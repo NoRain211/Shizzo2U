@@ -190,7 +190,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   Options). Tag Versus still requires two controllers.
 - **Christie, from your own DOA3 disc.** DOA2U's disc still lists DOA3's
   Christie and carries two of her costumes, but not her moves. After building
-  the game, run `python tools/import_christie.py <DOA3 ISO or extracted folder>`
+  the game, choose **Gameplay > Import DOA3 Christie** in the Windows launcher
+  and pick your DOA3 ISO, or run
+  `python tools/import_christie.py <DOA3 ISO or extracted folder>`
   (the Japan or Europe release; the USA release's earlier files are refused).
   She then has her own slot on Character Select in **Versus** and **Sparring**
   (not Tag): press **Down** on the bottom-left fighter or **Up** on the

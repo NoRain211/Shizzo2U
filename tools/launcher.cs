@@ -495,7 +495,7 @@ class LauncherForm : Form
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
     Process build, detectProcess;
-    string task = "build"; // "build", soundtrack "import", or "voices"
+    string task = "build"; // "build", soundtrack "import", "voices", or "christie"
     bool detecting;
     Row importRow;
     // A DOA4 disc imported for its music then gives its hit voices too, in one go.
@@ -655,7 +655,8 @@ class LauncherForm : Form
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
             new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard controls",
                 Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort,
-                    new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
+                    new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" },
+                    new Row { Label = "Import DOA3 Christie", Info = "Choose your Dead or Alive 3 ISO (Japan or Europe) to add Christie to Versus and Sparring; build the game first", Action = "christie" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 importRow,
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
@@ -899,7 +900,7 @@ class LauncherForm : Form
         if (action == "play") return "Launch";
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
-        if (action == "game" || action == "import" || action == "voices") return "Choose ISO";
+        if (action == "game" || action == "import" || action == "voices" || action == "christie") return "Choose ISO";
         return "Open";
     }
 
@@ -1458,24 +1459,29 @@ class LauncherForm : Form
     {
         if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
         if (game != "doa3" && game != "doa4" && game != "doaxbv") { notice = "Choose a Dead or Alive 3, 4 or Xtreme Beach Volleyball disc to import."; return; }
-        StartImport(iso, false, game == "doa4");
+        StartImport(iso, "import", game == "doa4");
     }
 
-    // Imports a DOA3, DOAXBV or DOA4 disc's music into jukebox\, as a build runs.
-    void StartImport(string iso, bool voices = false, bool thenVoices = false)
+    // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV or DOA4 disc's music into
+    // jukebox\, "voices" a DOA4 disc's hit voices and "christie" a DOA3 disc's Christie.
+    void StartImport(string iso, string kind = "import", bool thenVoices = false)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
+        // tools\import_christie.py reads the built disc.
+        if (kind == "christie" && !built) { notice = "Build the game first, then import Christie"; return; }
         // Set only once an import really starts, so a refused one cannot chain voices later.
-        if (!voices) voicesNext = thenVoices ? iso : null;
+        if (kind == "import") voicesNext = thenVoices ? iso : null;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
-        build = Game.StartPython(voices ? @"tools\import_doa4_voices.py" : @"tools\import_soundtrack.py",
-            Game.QuoteArg(iso), line => { lock (buildLines) buildLines.Add(line); });
-        task = voices ? "voices" : "import";
-        menu = voices ? AudioPage : JukeboxPage; inPage = true; row = voices ? 2 : 0; ClampScroll();
-        taskProgress = voices ? "Importing DOA4 hit voices..." : "Importing soundtrack...";
+        string script = kind == "voices" ? @"tools\import_doa4_voices.py" : kind == "christie" ? @"tools\import_christie.py" : @"tools\import_soundtrack.py";
+        build = Game.StartPython(script, Game.QuoteArg(iso), line => { lock (buildLines) buildLines.Add(line); });
+        task = kind;
+        menu = kind == "voices" ? AudioPage : kind == "christie" ? GameplayPage : JukeboxPage; inPage = true;
+        row = kind == "voices" ? 2 : kind == "christie" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "christie") : 0;
+        ClampScroll();
+        taskProgress = kind == "voices" ? "Importing DOA4 hit voices..." : kind == "christie" ? "Importing Christie..." : "Importing soundtrack...";
         notice = null;
         timer.Start();
     }
@@ -1546,12 +1552,20 @@ class LauncherForm : Form
         lock (buildLines) lines = buildLines.ToArray();
         if (task != "build")
         {
-            bool voices = task == "voices";
+            bool voices = task == "voices", christie = task == "christie";
+            string kind = task;
             task = "build";
-            string importLog = Game.Private(voices ? "voice-import.log" : "import.log");
+            string importLog = Game.Private(voices ? "voice-import.log" : christie ? "christie-import.log" : "import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
+            if (christie)
+            {
+                if (code == 0) { notice = "Christie imported. In Versus or Sparring, press Down on the bottom-left fighter"; return; }
+                notice = @"Christie import failed; see private\christie-import.log";
+                MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
+                return;
+            }
             pages[JukeboxPage].Info = JukeboxStatus();
-            if (code == 0 && !voices && voicesNext != null) { string iso = voicesNext; voicesNext = null; StartImport(iso, true); return; }
+            if (code == 0 && kind == "import" && voicesNext != null) { string iso = voicesNext; voicesNext = null; StartImport(iso, "voices"); return; }
             voicesNext = null;
             if (code == 0 && voices && voiceSetting.Index == 0)
             {
@@ -1722,7 +1736,13 @@ class LauncherForm : Form
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "Import voices from your Dead or Alive 4 ISO", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, true);
+                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "voices");
+        }
+        else if (r.Action == "christie")
+        {
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            using (var dialog = new OpenFileDialog { Title = "Import Christie from your Dead or Alive 3 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "christie");
         }
         else if (r.Action == "voice-editor")
         {
