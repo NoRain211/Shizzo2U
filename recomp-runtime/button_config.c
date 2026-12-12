@@ -579,7 +579,7 @@ static void draw_arrow(unsigned direction, float x, float y, unsigned layer, flo
 /* A keycap as wide as its label, centred at x but kept inside the plate. */
 static float draw_keycap(float x, float y, unsigned chars, float alpha)
 {
-    const float width = chars * 7.0f + 12.0f < 24.0f ? 24.0f : chars * 7.0f + 12.0f;
+    const float width = fmaxf(chars * 7.0f + 12.0f, 24.0f);
     if (x + width / 2.0f > ROW_RIGHT - 3) x = ROW_RIGHT - 3 - width / 2.0f;
     const float left = x - width / 2.0f;
     draw_art(REBIND_ART_KEY_LEFT, left, y + 3, 2u, alpha, WHITE, 1.0f, 0u);
@@ -765,7 +765,7 @@ static void config_sprite(void)
         static const float SCALE = 0.55f;
         const float width = id <= 0x019a001au ? 231.0f : id < PICTURE_LAST ? 212.0f : 256.0f;
         const float sx = real(kernel_arg(6u)), sy = real(kernel_arg(7u));
-        const bool lower = id == 0x019a001au || id == 0x019a001cu || id == 0x019a001eu; /* the pad's top, below its face */
+        const bool lower = (id - PICTURE_FIRST) % 2u == 1u; /* 0x1a, 0x1c, 0x1e: a pad's top, below its face */
         set_arg(2u, (uint32_t)lrintf(LIST_X - width * sx * SCALE / 2.0f));
         set_arg(3u, (uint32_t)lrintf(PICTURE_TOP + (lower ? ((int32_t)kernel_arg(3u) - PICTURE_Y) * SCALE : 0.0f)));
         set_arg(6u, bits(sx * SCALE));

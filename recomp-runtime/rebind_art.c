@@ -143,7 +143,7 @@ uint32_t recomp_rebind_art_sprite(unsigned art)
 
 void recomp_rebind_art_install(void)
 {
-    _Static_assert(ATLAS + 1 + REBIND_ART_COUNT <= RECOMP_RUNNER_SPRITE_REBIND_END, "rebind art fits its slots");
+    _Static_assert(ATLAS + 1 + REBIND_ART_COUNT <= RECOMP_RUNNER_SPRITE_SLOTS, "rebind art fits its slots");
     uint32_t colours;
     const uint32_t palette = recomp_runner_palette(&colours);
     for (uint32_t i = 0u; i < 256u; ++i)
