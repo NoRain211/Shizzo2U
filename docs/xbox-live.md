@@ -165,13 +165,22 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   continuing direct upgrade punches every 2 s for 30 s — reopened on mid-session
   relay fallback, repeated LPEER, `--relay-only` exit, or new rollback bind —
   and then every 15 s while traffic is active or rollback is bound unless
-  `--relay-only` was forced, upgrading seamlessly to direct P2P if a checked
-  punch arrives later). The relay carries
+  `--relay-only` was forced, upgrading seamlessly to direct P2P once a checked
+  punch answer arrives; one-way punches never move the other side off the
+  relay). The relay carries
   the largest rollback packet (1,185 bytes); a larger game datagram on the
-  relay fails with `WSAEMSGSIZE`. When the game has sent to a player and
-  heard nothing checked back for 10 s, the transport asks the matchmaker for
-  that player again, so a host whose game restarted elsewhere is found anew;
-  a quiet player the game is not sending to is left alone. An introduction
+  relay fails with `WSAEMSGSIZE`. When the game or a bound rollback session has
+  sent to a player and heard nothing checked back for 10 s, the transport asks
+  the matchmaker for that player again, so a host whose game restarted elsewhere
+  is found anew; a quiet player the game is not sending to is left alone. While
+  the game or a bound rollback session keeps sending to a player on a direct
+  path, the transport also punches it again for 1.5 s and keeps sending on that
+  path; an answer from a moved endpoint takes over the path, and with no answer
+  the player falls back to the relay. A peer left quiet after one final send,
+  such as on leaving a lobby, gets no such recovery. All of this is well
+  before the game's own 20 s silence drops the player. A one-way loss where
+  the other side still hears this one, as in #535, recovers only through the
+  relay. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
   a request per guest handle, and the transport sends five small `D2GD`

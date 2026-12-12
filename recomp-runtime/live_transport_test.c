@@ -449,6 +449,44 @@ static bool reachable(uint32_t virtual_ina)
 {
     return recomp_live_transport_heard(virtual_ina) || recomp_live_transport_relay(virtual_ina);
 }
+
+static void drain_socket(SOCKET handle)
+{
+    uint8_t packet[1500];
+    struct sockaddr_in source;
+    while (read_socket(handle, packet, sizeof packet, &source, QUIET_MS) > 0) {
+    }
+}
+
+static void send_punch_from(SOCKET handle, const struct sockaddr_in *to, uint32_t virtual_ina, uint16_t port,
+    const uint8_t token[8], bool answer)
+{
+    uint8_t packet[64];
+    size_t size = punch_wire(packet, virtual_ina, port, token);
+    if (answer) packet[size++] = 1u;
+    send_socket(handle, to, packet, size);
+}
+
+/* Reads until a datagram of this kind (1 game, 2 punch) with this payload size arrives; for a game
+   datagram, its payload must be text. */
+static bool read_guest_kind(SOCKET handle, uint8_t kind, size_t size, const char *text)
+{
+    uint8_t packet[1500];
+    struct sockaddr_in source;
+    uint32_t from_ina;
+    uint16_t from_port;
+    const uint8_t *payload;
+    size_t payload_size;
+    for (unsigned tries = 0u; tries < 16u; ++tries) {
+        const int got = read_socket(handle, packet, sizeof packet, &source, 500u);
+        if (got <= 0) return false;
+        if (parse_guest(packet, (size_t)got, &from_ina, &from_port, &payload, &payload_size) && parsed_kind == kind &&
+            payload_size == size && (text == NULL || memcmp(payload, text, size) == 0))
+            return true;
+    }
+    return false;
+}
+
 /* The pair token the matchmaker hands both players of one pairing in LPEER,
    which their punches repeat. */
 static const uint8_t PAIR_TOKEN[8] = {8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u};
@@ -456,6 +494,8 @@ static const uint8_t PAIR_TOKEN[8] = {8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u};
 static const uint8_t RELAY_TOKEN[8] = {33u, 34u, 35u, 36u, 37u, 38u, 39u, 40u};
 /* The pair token of the player whose direct path opens late. */
 static const uint8_t UPGRADE_TOKEN[8] = {41u, 42u, 43u, 44u, 45u, 46u, 47u, 48u};
+/* The pair token of a player whose proved direct path goes silent. */
+static const uint8_t SILENT_TOKEN[8] = {49u, 50u, 51u, 52u, 53u, 54u, 55u, 56u};
 /* The server's proof of this socket's address; the transport must store it and
    carry it on every later request. */
 static const uint8_t COOKIE[8] = {9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u};
@@ -1227,6 +1267,8 @@ int main(void)
     check("and tells the other side with a relayed punch", size > (int)MATCH_ASKED &&
         parse_live_relay(packet, (size_t)size, &destination, &from_ina, &from_port, &payload, &payload_size) &&
         destination == ina_d && payload_size == 8u && parsed_kind == 2u && memcmp(payload, RELAY_TOKEN, 8u) == 0);
+    /* Sends are stamped on the pump's clock: back on the wall clock, so the 10 s checks below count from now. */
+    recomp_live_transport_pump(netplay_now_ms());
     check("and sends there", recomp_live_transport_guest_send(ina_d, port_1000, (const uint8_t *)"late", 4u) == 4);
     size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
     check("the fallback's packet is relayed", size > (int)MATCH_ASKED && parse_live_relay(packet, (size_t)size,
@@ -1384,6 +1426,156 @@ int main(void)
     check("the pairing's packet is relayed", size > (int)MATCH_ASKED && parse_live_relay(packet, (size_t)size,
         &destination, &from_ina, &from_port, &payload, &payload_size) && destination == ina_e &&
         memcmp(payload, "none", 4u) == 0);
+
+    /* A proved direct path goes silent (#535): a departed peer is left alone;
+       while the game or a bound rollback session keeps sending, the path is
+       punched at 10 s, a moved endpoint's answer takes over, and no answer in
+       1.5 s relays. A relayed peer answers and probes back on punch requests
+       without leaving the relay until its own probe is answered. */
+    {
+        SOCKET old_socket = INVALID_SOCKET, new_socket = INVALID_SOCKET;
+        struct sockaddr_in old_address, new_address;
+        const uint32_t ina_i = net_ina(0x0a000009u);
+        if (!bind_loopback(&old_socket, &old_address) || !bind_loopback(&new_socket, &new_address)) {
+            check("silent-path sockets", false);
+        } else {
+            memset(&intro, 0, sizeof intro);
+            intro.virtual_ina = ina_i;
+            intro.public_endpoint = recomp_net_addr_from_ipv4(old_address.sin_addr.s_addr, old_address.sin_port);
+            memcpy(intro.token, SILENT_TOKEN, sizeof intro.token);
+            recomp_live_transport_peer(&intro);
+            send_punch_from(old_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, false);
+            recomp_live_transport_pump(netplay_now_ms());
+            check("the silent-path player connects", reachable(ina_i) && !recomp_live_transport_relay(ina_i));
+            drain_socket(old_socket);
+            check("send on the direct path", recomp_live_transport_guest_send(ina_i, port_1000,
+                (const uint8_t *)"ping", 4u) == 4);
+            const uint64_t base = netplay_now_ms();
+            drain_socket(old_socket);
+            recomp_live_transport_pump(base + 5000u);
+            check("a short silence sends no punch", read_socket(old_socket, packet, sizeof packet, &source,
+                QUIET_MS) < 0);
+            /* The player left cleanly: that one send was the last. */
+            recomp_live_transport_pump(base + 11000u);
+            recomp_live_transport_pump(base + 13000u);
+            check("a peer the game stopped sending to is not punched again", read_socket(old_socket, packet,
+                sizeof packet, &source, QUIET_MS) < 0);
+            check("nor does it fall back to the relay", !recomp_live_transport_relay(ina_i));
+
+            /* The game sends again after > 10 s of silence: repunches while keeping the path live. */
+            const uint64_t resumed = base + 14000u;
+            recomp_live_transport_pump(resumed);
+            check("send on the silent path", recomp_live_transport_guest_send(ina_i, port_1000,
+                (const uint8_t *)"again", 5u) == 5);
+            drain_socket(old_socket);
+            recomp_live_transport_pump(resumed + 100u);
+            check("after 10 s of unanswered sends the path is punched again", read_guest_kind(old_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            check("and the path stays in use", !recomp_live_transport_relay(ina_i));
+            check("a send while it is punched still goes out on the direct path",
+                recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"still", 5u) == 5 &&
+                read_guest_kind(old_socket, 1u, 5u, "still"));
+            /* The other runner's NAT moved: its answer comes from a new endpoint. */
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, true);
+            recomp_live_transport_pump(resumed + 300u);
+            check("a moved endpoint's answer keeps the path direct", !recomp_live_transport_relay(ina_i));
+            check("send after the move", recomp_live_transport_guest_send(ina_i, port_1000,
+                (const uint8_t *)"moved", 5u) == 5);
+            check("and the game's datagrams follow it", read_guest_kind(new_socket, 1u, 5u, "moved"));
+
+            /* Sends keep going and nothing answers: punched at 10 s, relayed 1.5 s later. */
+            const uint64_t moved_at = resumed + 300u;
+            recomp_live_transport_pump(moved_at + 9500u);
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"go", 2u);
+            drain_socket(new_socket);
+            drain_socket(server_socket);
+            recomp_live_transport_pump(moved_at + 11000u);
+            check("the moved endpoint is punched when it goes silent", read_guest_kind(new_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"go", 2u);
+            recomp_live_transport_pump(moved_at + 12000u);
+            check("still direct while the punches run", !recomp_live_transport_relay(ina_i));
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"go", 2u);
+            recomp_live_transport_pump(moved_at + 12600u);
+            check("no answer in 1.5 s falls back to the relay", recomp_live_transport_relay(ina_i));
+            size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+            check("and tells the other side with a relayed punch", size > (int)MATCH_ASKED &&
+                parse_live_relay(packet, (size_t)size, &destination, &from_ina, &from_port, &payload,
+                    &payload_size) && destination == ina_i && parsed_kind == 2u &&
+                memcmp(payload, SILENT_TOKEN, 8u) == 0);
+
+            /* Direct punch request while relayed: answers and probes back once, stays relayed until answered. */
+            drain_socket(new_socket);
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, false);
+            recomp_live_transport_pump(moved_at + 12700u);
+            check("a punch request answers", read_guest_kind(new_socket, 2u, 9u, NULL));
+            check("and probes back to prove the reverse path", read_guest_kind(new_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            check("while leaving a relayed peer on the relay", recomp_live_transport_relay(ina_i));
+            drain_socket(new_socket);
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, false);
+            recomp_live_transport_pump(moved_at + 12750u);
+            check("a repeat punch request still answers", read_guest_kind(new_socket, 2u, 9u, NULL));
+            check("without repeating the reverse probe inside the grace window",
+                read_socket(new_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, true);
+            recomp_live_transport_pump(moved_at + 12800u);
+            check("a punch answer upgrades it back to direct", !recomp_live_transport_relay(ina_i));
+
+            /* Stopping sends mid-repunch cancels recovery instead of falling back to relay. */
+            const uint64_t cancel_at = moved_at + 12800u;
+            recomp_live_transport_pump(cancel_at);
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"s0", 2u);
+            recomp_live_transport_pump(cancel_at + 8000u);
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"s8", 2u);
+            drain_socket(new_socket);
+            recomp_live_transport_pump(cancel_at + 10100u); /* 2.1 s since last send: repunch starts */
+            check("repunch starts while the last send is within 3 s", read_guest_kind(new_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            drain_socket(new_socket);
+            recomp_live_transport_pump(cancel_at + 11100u); /* 3.1 s since last send: cancels before 1.5 s */
+            recomp_live_transport_pump(cancel_at + 12000u);
+            check("stopping sends cancels an active repunch without relaying",
+                !recomp_live_transport_relay(ina_i) &&
+                read_socket(new_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+            /* Bound rollback sends count like the game's during a silent direct fight path. */
+            static RecompNetplay fight_net;
+            static RecompRollbackSession fight_session;
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, true);
+            recomp_live_transport_pump(netplay_now_ms());
+            drain_socket(new_socket);
+            drain_socket(server_socket);
+            const uint64_t fight_at = netplay_now_ms();
+            memset(&fight_net, 0, sizeof fight_net);
+            recomp_rollback_init(&fight_session, 0u);
+            RecompInputGamepad fight_pad;
+            memset(&fight_pad, 0, sizeof fight_pad);
+            recomp_rollback_add_local(&fight_session, &fight_pad);
+            check("bind the fight", recomp_live_transport_bind_rollback(ina_i, &fight_net));
+            recomp_live_transport_pump(fight_at);
+            recomp_netplay_send(&fight_net, &fight_session, 0);
+            check("the fight's send crosses directly", read_socket(new_socket, packet, sizeof packet, &source,
+                1000u) > 0 && !recomp_live_transport_relay(ina_i));
+            recomp_live_transport_pump(fight_at + 9500u);
+            recomp_netplay_send(&fight_net, &fight_session, 0);
+            drain_socket(new_socket);
+            recomp_live_transport_pump(fight_at + 11000u);
+            check("a silent fight path is punched after 10 s", read_guest_kind(new_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            recomp_netplay_send(&fight_net, &fight_session, 0);
+            recomp_live_transport_pump(fight_at + 12000u);
+            check("still direct while the fight's punches run", !recomp_live_transport_relay(ina_i));
+            recomp_netplay_send(&fight_net, &fight_session, 0);
+            recomp_live_transport_pump(fight_at + 12600u);
+            check("and falls back to the relay after 1.5 s", recomp_live_transport_relay(ina_i));
+            recomp_live_transport_unbind_rollback();
+        }
+        recomp_live_transport_forget(ina_i);
+        drain_socket(server_socket);
+        if (old_socket != INVALID_SOCKET) closesocket(old_socket);
+        if (new_socket != INVALID_SOCKET) closesocket(new_socket);
+    }
 
     /* --- a bound rollback session over the same route --- */
     static RecompNetplay net;
