@@ -51,8 +51,7 @@ enum {
     RECOMP_RUNNER_SPRITE_TV_CARD = 21,     /* DOA TV match box (unselected) */
     RECOMP_RUNNER_SPRITE_TV_CARD_SEL = 22, /* DOA TV match box (selected) */
     RECOMP_RUNNER_SPRITE_TV_PANEL = 23,    /* DOA TV translucent backdrop / HUD bar */
-    RECOMP_RUNNER_SPRITE_REBIND = 24,      /* Button Config's rebind art: an atlas, then its cells (button_config.c) */
-    RECOMP_RUNNER_SPRITE_REBIND_END = RECOMP_RUNNER_SPRITE_SLOTS,
+    RECOMP_RUNNER_SPRITE_REBIND = 24,      /* Button Config's rebind art to the last slot: an atlas, then its cells (rebind_art.c) */
 };
 static inline uint32_t recomp_runner_sprite_id(unsigned slot)
 {
