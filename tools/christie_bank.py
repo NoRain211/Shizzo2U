@@ -93,13 +93,14 @@ ARGS = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 2, 9: 1, 0xa: 1, 0xb:
         0x18: 0, 0x19: 0, 0x1a: 0, 0x1b: 2, 0x1c: 0, 0x1d: 3, 0x1e: 0, 0x20: 0, 0x21: 0, 0x22: 0,
         0x23: 2, 0x24: 1, 0x25: 1, 0x26: 0, 0x27: 0, 0x28: 0, 0x29: 0, 0x2a: 0, 0x2b: 3,
         **{k: 1 for k in range(0x2c, 0x33)}}
-ACCEPT2, ACCEPT3, NOP2, FAIL2 = 0x1f, 0x22, 0x1c, 0x15   # 0x1c: default case; 0x15: next record
+ACCEPT2, ACCEPT3 = 0x1f, 0x22   # a record's last op in each game
+NOP2, FAIL2 = 0x1c, 0x15       # the default case; on to the next record
 OPS = {**{k: k for k in range(0xe)}, 0xf: 0xf, 0x12: 0x10, 0x13: 0x11, 0x14: 0x12, 0x15: 0x13,
        0x17: 0x14, **{k: k - 3 for k in range(0x18, 0x29)}, 0x2b: 0x26, 0x2c: 0x27, 0x2d: 0x28,
        0x2e: 0x29, 0x2f: 0x2a, 0x30: 0x2b, **{k: k - 6 for k in range(0x32, 0x39)}}
 DOA3_ONLY = {0xe: 2, 0x10: 1, 0x11: 1, 0x16: 2, 0x29: 0, 0x2a: 0, 0x31: 1, 0x39: 0}
 ARGS3 = {**{k: ARGS[v] for k, v in OPS.items() if v in ARGS}, **DOA3_ONLY}
-OWN_MOVE_OPS = {0x10, 0x11, 0x12, 0x13, 0x23}      # DOA2U numbering, u16 move at op - 2
+OWN_MOVE_OPS = {*range(0x10, 0x14), 0x23}          # DOA2U numbering, u16 move at op - 2
 OPP_MOVE_OPS = {0x14}                              # the opponent's move at op - 2
 # DOA3 character id -> DOA2U's, by the two games' name tables.
 CHARS = {**{k: k for k in range(10)}, 11: 11, 12: 12, 13: 13, 14: 21, 17: 17, 19: 19, 20: 20, 24: 24}
@@ -229,7 +230,7 @@ def convert_bin(src, tables):
     sec20, frames = remap_rows(20, 12, False)
     need(frames == moves, "move and frame rows differ")
 
-    # Section 8 (16-byte motion records, "00 ff 00 00" ends) gains the two
+    # Section 8 (16-byte motion records, ended by a row whose second byte is 0xff) gains the two
     # records DOA2U moved out of the common table.
     rec8 = rows(src, h, 8, 16)
     d8o, d8n = rows(d3, hd3, 8, 16), rows(d2, hd2, 8, 16)
