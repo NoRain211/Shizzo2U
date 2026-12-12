@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import hashlib
+import os
+import struct
+import tempfile
+import unittest
+
+import christie_bank as bank
+import christie_model as model
+import import_christie as importer
+from disc_source import Folder
+from test_import_soundtrack import xbe_image
+
+
+def afs(files):
+    """An AFS archive of {name: bytes} with its name table at the end."""
+    at, table, body = 0x800, b"", b""
+    for data in files.values():
+        table += struct.pack("<II", at + len(body), len(data))
+        body += data
+    names = b"".join(name.encode().ljust(48, b"\0") for name in files)
+    head = b"AFS\0" + struct.pack("<I", len(files)) + table + struct.pack("<II", at + len(body), len(names))
+    return head.ljust(at, b"\0") + body + names
+
+
+class BankTests(unittest.TestCase):
+    def test_move_rows_renumber_without_gaps_around_the_inserted_row(self):
+        kept = [i for i in range(400) if i not in bank.DROPPED]
+        rows = [bank.move(i) for i in kept]
+        self.assertEqual(rows, [j for j in range(len(kept) + 1) if j != bank.INSERTED])
+        self.assertTrue(all(bank.move(i) is None for i in bank.DROPPED))
+        self.assertEqual([bank.unmove(j) for j in rows], kept)
+        self.assertIsNone(bank.unmove(bank.INSERTED))
+        self.assertEqual((bank.move(0x2001), bank.move(0xffff)), (0x2001, 0xffff))  # common motions, none
+
+    def test_a_dropped_motion_plays_the_default_and_its_data_goes(self):
+        def record(first):
+            return struct.pack("<44I", first, *[0] * 43)
+        mot = struct.pack("<4I", 16, 192, 16, 0) + record(368) + record(376) + b"AAAAAAAA" + b"BBBBBBBB"
+
+        def played(m):
+            """Each motion's first channel."""
+            index, size = bank.mot_parts(m)
+            return [m[bank.u32(m, r):][:size[bank.u32(m, r)]] for r in index]
+        self.assertEqual(played(mot), [b"AAAAAAAA", b"BBBBBBBB", b"AAAAAAAA"])
+        self.assertEqual(played(bank.convert_mot(mot, set())), played(mot))
+        out = bank.convert_mot(mot, {1})
+        self.assertEqual(played(out), [b"AAAAAAAA"] * 3)
+        self.assertNotIn(b"BBBB", out)
+
+
+class ModelTests(unittest.TestCase):
+    def test_turned_bones_swap_axes_and_resting_ones_do_not(self):
+        self.assertEqual(model.turn((1.0, 2.0, 3.0), 0), (1.0, 2.0, 3.0))
+        self.assertEqual(model.turn((1.0, 2.0, 3.0), 4), (-3.0, 2.0, 1.0))
+        for bone, matrix in model.C.items():       # every one is a rotation
+            self.assertEqual(sorted(abs(v) for row in matrix for v in row), [0] * 6 + [1] * 3, bone)
+            self.assertEqual(model.turn(model.turn(model.turn(model.turn((1.0, 2.0, 3.0), 4), 4), 4), 4), (1.0, 2.0, 3.0))
+
+    def test_collision_shapes_follow_their_bone(self):
+        sphere = bytes((4, 3, 0, 0)) + struct.pack("<6f", 1, 2, 3, 0.5, 0, 0)
+        self.assertEqual(model.convert_collision(sphere), bytes((4, 3, 0, 0)) + struct.pack("<6f", -3, 2, 1, 0.5, 0, 0))
+        capsule = bytes((4, 2, 0, 0)) + struct.pack("<6f", 0, 5, 6, 0.5, -1, 2)   # along x, at y 5, z 6
+        self.assertEqual(model.convert_collision(capsule),                         # x -> z: along z, at x -6, y 5
+            bytes((4, 2, 0, 0)) + struct.pack("<6f", 2, -6, 5, 0.5, -1, 2))
+        self.assertEqual(model.convert_collision(bytes((15, 2, 0, 0)) + capsule[4:]), bytes((17, 2, 0, 0)) + capsule[4:])
+        with self.assertRaises(ValueError):
+            model.convert_collision(bytes((4, 1, 0, 0)) + bytes(24))
+
+    def test_swizzle_interleaves_x_then_y_and_keeps_the_long_side(self):
+        self.assertEqual([model.swizzled(x, y, 4, 4) for y in range(2) for x in range(4)], [0, 1, 4, 5, 2, 3, 6, 7])
+        self.assertEqual([model.swizzled(x, 0, 8, 2) for x in range(8)], [0, 1, 4, 5, 8, 9, 12, 13])
+
+    def test_a_palette_sprite_reads_through_its_palette(self):
+        texture = struct.pack("<5I", 0x40001, 0, 0, 2 << 24 | 2 << 20 | 0x0b << 8, 0)
+        palette = struct.pack("<3I", 0x30001, 16, 0)
+        head = 12 + len(texture) + len(palette) + 4
+        xpr = b"XPR0" + struct.pack("<2I", 0, head) + texture + palette + bytes([0xff] * 4)
+        xpr += bytes(range(16)) + struct.pack("<256I", *[0xff000000 | 0x010101 * i for i in range(256)])
+        w, h, texels = model.sprite_texture(xpr, 0)
+        self.assertEqual((w, h, texels[:4]), (4, 4, [0xff000000, 0xff010101, 0xff040404, 0xff050505]))
+        with self.assertRaises(ValueError):
+            model.sprite_texture(xpr, 1)
+
+    def test_a_face_keeps_its_frame_and_takes_the_icon_inside(self):
+        frame = (64, 64, [0 if y >= 51 else 0xffc0c0c0 if min(x, 63 - x, y, 50 - y) < 2 else 0xff102030
+                          for y in range(64) for x in range(64)])
+        icon = (2, 2, [0xffff0000] * 4)
+        face = model.life_bar_face(icon, frame, (64, 51, 0, 0))
+        self.assertEqual((face[0], face[64 * 25 + 32], face[64 * 25 + 63], face[64 * 60]),
+                         (0xffc0c0c0, 0xffff0000, 0xffc0c0c0, 0))
+        self.assertEqual(face[64 * 3 + 3], 0xffff0000)              # a corner keeps the frame only where it is grey
+        self.assertEqual(model.resize((2, 1, [0xff000000, 0xff0000ff]), 4, 1)[2][1:3], [0xff000040, 0xff0000bf])
+
+    def test_the_body_table_moves_the_eyes_to_their_slots(self):
+        table = model.body_table(bytes(range(0x100)) + bytes(range(0x10)))
+        self.assertEqual((len(table), table[:0xf0], table[0x110:0x120], table[0x150:0x160]),
+            (0x180, bytes(range(0xf0)), bytes(range(0xf0, 0x100)), bytes(range(0x10))))
+
+
+class ImporterTests(unittest.TestCase):
+    def test_archive_entries_are_found_by_name_and_by_content(self):
+        with tempfile.TemporaryDirectory() as disc:
+            with open(os.path.join(disc, "loadfile.afs"), "wb") as file:
+                file.write(afs({"A.BIN": b"first", "b.mot": b"other", "c.mot": b"third"}))
+            archive = importer.Afs(Folder(disc), "loadfile.afs")
+            self.assertEqual((archive.names, archive.named("a.bin")), (["a.bin", "b.mot", "c.mot"], b"first"))
+            self.assertEqual(archive.matching(5, hashlib.sha256(b"third").hexdigest()), b"third")
+            for lookup in (lambda: archive.matching(5, "0" * 64), lambda: archive.named("d.bin"),
+                           lambda: importer.Afs(Folder(disc), "missing.afs")):
+                with self.assertRaises(ValueError):
+                    lookup()
+
+    def test_another_executable_is_refused(self):
+        loaded = importer.image(xbe_image({0: b"table"}, base=0x10000))
+        self.assertEqual(loaded[0x10400:0x10405], b"table")
+        for wrong in (loaded, bytes(0x300000)):
+            with self.assertRaises(ValueError):
+                importer.doa3_tables(wrong)
+        with self.assertRaises(ValueError):
+            importer.image(b"not an executable")
+
+    def test_it_stops_without_the_built_disc(self):
+        with tempfile.TemporaryDirectory() as empty, self.assertRaises(SystemExit) as stop:
+            importer.main([empty, "--disc", empty, "--out", os.path.join(empty, "out")])
+        self.assertIn("build the game first", str(stop.exception))
+        self.assertFalse(os.path.exists(os.path.join(empty, "out")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1214,6 +1214,32 @@ the synthetic `vs_cpu` test and have not been played in a live build; two-pad
 Versus, Tag, MAIN MENU from the post-match menu and a human win were not
 played.
 
+Christie plays from the player's DOA3 disc (`christie.c`,
+`tools/import_christie.py`). DOA2U's executable is DOA3's roster with Hitomi
+added: character `0x14` has a name, a Character Select template row and icon,
+and two DOA3-format costumes on the disc, but `select_build_grid_tables`
+(`0x11e640`) leaves her out and her file row (`0x693b50`) is Kasumi's. The
+importer converts her DOA3 BIN and MOT (`tools/christie_bank.py`: move rows,
+reaction ids and command byte-code renumbered, the hold table halved) and
+those two costumes (`tools/christie_model.py`: DOA2U's object layout and CAT
+script, limb bones turned into DOA2U's rest frame) into `private/christie`,
+and accepts only results that hash to the files that were played. The
+runtime adds her grid row as a cursor after the game's own, alone on a third
+row under the first column, and serves her files under file ids from `0x7f00`
+through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
+comment in `christie.c` has each table and limit. Played with a scripted pad
+in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
+the next round, with no runtime stop. Not converted or not there: her voice
+and 174 of her 640 sound cues, her CPU scripts and tag data (so only a
+player's side can pick her, without Tag), 124 hit reactions DOA2U dropped
+(substituted from Hitomi's choices), six commands whose DOA3-only tests have
+no DOA2U form (disabled) and her hand shapes. Her fights write no profile
+statistics, unlocks or replays, and she is off online. DOA3's life bar has
+no faces and DOA2U's has none of hers (its faces, in `spgame.xpr`, are the
+select icons scaled into a silver frame), so the importer makes her two the
+same way from her select icon, and they are runner sprites (`0x1f00018`,
+`0x1f00019`) that her entries at `0x68ee08` and `0x68ee88` name.
+
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
 (`frontend_options_menu_update`, `0x11cfc0`) keeps a cursor per depth at

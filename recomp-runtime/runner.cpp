@@ -26,6 +26,7 @@
 #include "mod_loader.h"
 #include "ko_replay.h"
 #include "cpu_costume.h"
+#include "christie.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "select_memory.h"
@@ -617,6 +618,7 @@ static void setOnlineMode(bool online)
     // A Live fight needs both players' guest state to agree.
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
+    recomp_christie_set_enabled(!online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
@@ -955,11 +957,15 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    /* Christie plays once tools/import_christie.py has put her files here, and offline only. */
+    recomp_christie_install((privateFolder() + "/christie").c_str());
+    recomp_christie_set_enabled(!online);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
+    recomp_christie_install_faces();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
     recomp_hold_feedback_install();

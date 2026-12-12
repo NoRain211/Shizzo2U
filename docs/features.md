@@ -188,6 +188,16 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - **Versus against the CPU (1 controller).** Normal Versus can be played solo
   against the CPU using a single controller (at the CPU difficulty from
   Options). Tag Versus still requires two controllers.
+- **Christie, from your own DOA3 disc.** DOA2U's disc still lists DOA3's
+  Christie and carries two of her costumes, but not her moves. After building
+  the game, run `python tools/import_christie.py <DOA3 ISO or extracted folder>`
+  (the Japan or Europe release; the USA release's earlier files are refused).
+  She then has her own slot on Character Select in **Versus** and **Sparring**
+  (not Tag): press **Down** on the bottom-left fighter or **Up** on the
+  top-left one. Offline only. She has no voice, the CPU cannot pick her, her
+  fights save no replay and count in no profile statistics or unlocks, and
+  her hands keep one shape. Her life-bar face is made from her Character
+  Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**
   - **Tengu's stage (The Miyama)** is selectable before **Random** (outside
     offline Tag, and in Live Tag / Team Battle). Press **Up / Down** on it to
@@ -537,6 +547,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Boot, menus, attract demo, character select | Working |
 | Stages and endings | Every stage, Story ending, credits and epilogue played |
 | Tengu's stage (The Miyama) | Selectable before Random (outside offline Tag, and in Live Tag / Team Battle); played in Sparring and Live single battle |
+| Christie (DOA3 import) | Scripted Versus fights against the CPU ran through rounds and a KO replay with her moves and each costume's model; her moves were not tried by hand |
 | Story, Watch, Sparring | Played in development runs (including 4K / 60 fps Watch fights on The Burai Zenin); other characters, Versus, Tag, Survival and Time Attack not fully played through |
 | Native 16:9, 16:10, 21:9, 32:9, up to 4K, MSAA (up to 8x), SMAA Ultra | Working; `32:9` tried in attract demo and Story character select on D3D11 and Vulkan |
 | Direct3D 11 & Vulkan (Windows) | Working (Vulkan not yet tested on AMD) |
