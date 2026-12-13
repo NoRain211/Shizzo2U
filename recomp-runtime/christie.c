@@ -341,6 +341,15 @@ enum {
     CHRISTIE = 0x14u,
     CHRISTIE_ROW = 16u,
     GRID = 0x006e0a98u,              /* the working grid: 20-byte rows, the character first */
+    MESSAGE_DRAW = 0x000a0b70u,      /* the bottom message bar's draw, a task's */
+    MESSAGE_KIND = 0x0067b4b0u,      /* 2: a button legend only, drawn at the back buffer's height - 0x24 */
+    LEGEND_ONLY = 2u,
+    BACK_BUFFER_HEIGHT = 0x00e65a84u,
+    SCENE_CURRENT = 0x00df5dd8u,     /* u8: g_frontend_scene_current, a row of */
+    SCENE_TABLE = 0x00df5e08u,       /* g_frontend_scene_table_ptr: 0x20 bytes a scene, its update at +4 */
+    SCENE_ROW = 0x20u,
+    SELECT_UPDATE = 0x0013c9b0u,     /* frontend_match_update: Character Select */
+    LEGEND_DROP = 12u,
     RANDOM = 0xffu,
     GRID_ROWS = 20u,
 };
@@ -380,6 +389,7 @@ extern void sub_000D3E60(void);
 extern void sub_000C4900(void);
 extern void sub_00016320(void);
 extern void sub_00017E50(void);
+extern void sub_000A0B70(void);
 
 static bool enabled;
 static bool press_down; /* the cursor handler's next Down reads as pressed */
@@ -1028,6 +1038,21 @@ static void live_record(void)
 
 static void live_board(void) { unless_fighting(sub_00297870); }
 
+/* With the third row, Character Select's Select/Back legend sits lower. */
+static void message_draw(void)
+{
+    const uint32_t scene = *recomp_memory_u32(SCENE_TABLE) + SCENE_ROW * *recomp_memory(SCENE_CURRENT, 1u);
+    if (!enabled || !extra_slot || *recomp_memory_u32(MESSAGE_KIND) != LEGEND_ONLY ||
+        *recomp_memory_u32(scene + 4u) != SELECT_UPDATE) {
+        sub_000A0B70();
+        return;
+    }
+    uint32_t *height = recomp_memory_u32(BACK_BUFFER_HEIGHT);
+    *height += LEGEND_DROP; /* in this kind the legend's y is the only reader */
+    sub_000A0B70();
+    *height -= LEGEND_DROP;
+}
+
 static void hold_link_apply(void)
 {
     const uint8_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
@@ -1118,6 +1143,7 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case TAG_PLAYS: return tag_plays;
     case AI_STEP: return ai_step;
     case AI_ENTRY: return ai_entry;
+    case MESSAGE_DRAW: return message_draw;
     case CHOOSE: return choose_character;
     case HOLD_LINK_APPLY: return hold_link_apply;
     case BANK_FILE: return bank_file;

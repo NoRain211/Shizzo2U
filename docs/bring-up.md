@@ -1226,7 +1226,11 @@ script, limb bones turned into DOA2U's rest frame) into `private/christie`,
 and accepts only results that hash to the files that were played. The
 runtime adds a cursor after the game's own, alone on a third row under the
 first column, and gives Random's cursor her grid row and the new one
-Random's (in Sparring itself the new cursor is hers, after Random), and serves her files under file ids from `0x7f00`
+Random's (in Sparring itself the new cursor is hers, after Random). With
+that row the Select/Back legend draws 12 px lower: the message bar's draw
+(`0xa0b70`) puts a legend-only bar (kind 2, `0x67b4b0`) at the back buffer's
+height minus `0x24`, so on Character Select (`frontend_match_update`) it runs
+with that height 12 more. It serves her files under file ids from `0x7f00`
 through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
 comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and

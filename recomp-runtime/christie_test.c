@@ -160,6 +160,8 @@ void sub_00016320(void)
     for (unsigned i = 0u; i < 3u; ++i) memcpy(&tag_moves[i], b(0x003c1ac4u + 0x20u * i), 2u);
 }
 void sub_00017E50(void) { sub_00016320(); }
+static uint32_t legend_height;
+void sub_000A0B70(void) { legend_height = *u(0x00e65a84u); }
 static uint8_t bank_index; /* her stat index as the bank functions saw it */
 void sub_000D46F0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000D60A0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
@@ -668,6 +670,18 @@ int main(void)
     expect("sparring: after random", *b(CURSOR_GRID_ROW + 15u) == 15u && *b(CURSOR_GRID_ROW + 16u) == 16u &&
         *b(CHARACTER_CURSOR + CHRISTIE) == 16u);
     *b(GRID + 15u * 20u) = 0x4fu;
+
+    /* On Character Select a legend-only bar draws 12 px lower; elsewhere as it was. */
+    *u(0x00e65a84u) = 480u;
+    *u(0x0067b4b0u) = 2u;
+    *u(0x00df5e08u) = 0x00442190u;
+    *b(0x00df5dd8u) = 3u;
+    *u(0x00442190u + 3u * 0x20u + 4u) = 0x0013c9b0u;
+    call(0x000a0b70u, 0u, 0u, 0u, 0u);
+    expect("legend lower", legend_height == 492u && *u(0x00e65a84u) == 480u);
+    *u(0x0067b4b0u) = 0u;
+    call(0x000a0b70u, 0u, 0u, 0u, 0u);
+    expect("other bars unchanged", legend_height == 480u);
 
     /* Switched off, the disc's tables are back. */
     recomp_christie_set_enabled(false);
