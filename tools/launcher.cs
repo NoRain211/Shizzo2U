@@ -2224,6 +2224,14 @@ class KeyBindingsDialog : Form
         return btn;
     }
 
+    // As the game's set_menu_key: the other menu key holding key takes this one's old key.
+    static void SetMenuKey(string[] menu, int m, string key)
+    {
+        for (int k = 0; k < menu.Length; k++)
+            if (string.Equals(menu[k], key, StringComparison.OrdinalIgnoreCase)) menu[k] = menu[m];
+        menu[m] = key;
+    }
+
     void LoadBindings()
     {
         for (int i = 0; i < Specs.Length; i++) bound[i] = Specs[i].DefaultKey;
@@ -2247,17 +2255,21 @@ class KeyBindingsDialog : Form
                     }
                 }
             }
-            // A file from before the menu keys: Confirm and Cancel keep A's and B's keys, as the game reads it.
-            for (int i = FirstMenuKey; i < Specs.Length; i++)
-                if (!given[i] && given[i - FirstMenuKey] && bound[i - FirstMenuKey].Length > 0)
-                {
-                    // As the game's set_menu_key: the other menu key holding it takes this one's old key.
-                    for (int j = FirstMenuKey; j < Specs.Length; j++)
-                        if (j != i && string.Equals(bound[j], bound[i - FirstMenuKey], StringComparison.OrdinalIgnoreCase))
-                            bound[j] = bound[i];
-                    bound[i] = bound[i - FirstMenuKey];
-                    given[i] = true;
-                }
+            // Replay the game's menu keys: A's and B's keys from a file before them, then "confirm" and
+            // "cancel" in file order, each swapping with the other menu key that held it.
+            var menu = new string[Specs.Length - FirstMenuKey];
+            for (int m = 0; m < menu.Length; m++) menu[m] = Specs[FirstMenuKey + m].DefaultKey;
+            for (int m = 0; m < menu.Length; m++)
+                if (given[m] && bound[m].Length > 0) SetMenuKey(menu, m, bound[m]);
+            foreach (var entry in data)
+                for (int m = 0; m < menu.Length; m++)
+                    if (entry.Key == Specs[FirstMenuKey + m].JsonKey && given[FirstMenuKey + m] && bound[FirstMenuKey + m].Length > 0)
+                        SetMenuKey(menu, m, bound[FirstMenuKey + m]);
+            for (int m = 0; m < menu.Length; m++)
+            {
+                bound[FirstMenuKey + m] = menu[m];
+                given[FirstMenuKey + m] = true;
+            }
             for (int i = 0; i < Specs.Length; i++)
                 for (int j = 0; j < Specs.Length; j++)
                     if (!given[i] && given[j] && SameKind(i, j) && bound[i].Length > 0 &&
