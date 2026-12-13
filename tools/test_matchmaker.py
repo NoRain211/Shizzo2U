@@ -3073,6 +3073,10 @@ class LiveTest(unittest.TestCase):
         self.send(live(mm.TV_SCORE, mm.TV_SCORE_BODY.pack(17, kid) + score), A_AT, 7.0)
         self._tv_lobby_state(A_AT, kid, 0, A, B, req=18, now=7.1)
         self.assertEqual(row(7.2, 19), b"")
+        # A reordered score that lands after the fight ended must not show in the next fight.
+        self.send(live(mm.TV_SCORE, mm.TV_SCORE_BODY.pack(21, kid) + score), A_AT, 7.25)
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=22, now=7.26)
+        self.assertEqual(row(7.27, 23), b"")
         # A malformed one is dropped by the length check.
         self.assertEqual(self.send(live(mm.TV_SCORE, mm.TV_SCORE_BODY.pack(20, kid) + score[:-1]), A_AT, 7.3), [])
 

@@ -497,6 +497,8 @@ class MatchmakerTv:
         session = self.mm.sessions.get(kid)
         if me is None or session is None or session.host is not me or not session.public_session:
             return []
+        if not session.tv.flags & TV_FLAG_IN_FIGHT:
+            return []  # a reordered score from a fight that already ended
         session.tv.score = bytes(body[TV_SCORE_BODY.size:])
         session.tv.score_at = now
         return []
