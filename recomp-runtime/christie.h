@@ -17,8 +17,12 @@ extern "C" {
    bank and at least one costume are there. */
 bool recomp_christie_install(const char *folder);
 void recomp_christie_set_enabled(bool enabled);
-/* Her life-bar faces as runner sprites: at each boot, after recomp_runner_assets_reset. */
-void recomp_christie_install_faces(void);
+/* A hash of her installed files, 0 without them: netplay pairs only games
+   with the same import. */
+uint64_t recomp_christie_digest(void);
+/* Her life-bar faces as runner sprites and her knock-back rows in runner
+   memory: at each boot, after recomp_runner_assets_reset. */
+void recomp_christie_install_assets(void);
 RecompFunction recomp_christie_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

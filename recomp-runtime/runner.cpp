@@ -329,6 +329,13 @@ static std::string installMods(const std::string &discRoot)
         const std::string combined = digest + '\n' + hex;
         digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
     }
+    /* Christie plays online too, so only games with the same import of her pair. */
+    if (recomp_christie_install((privateFolder() + "/christie").c_str())) {
+        char hex[17];
+        std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_christie_digest()));
+        const std::string combined = digest + "\nchristie " + hex;
+        digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
+    }
     /* Games pair only when these match, so a play log shows a mismatch at once. */
     std::fprintf(stderr, "recomp netplay: build %.16s (mods: %u)\n", digest.c_str(), recomp_mod_loader_count());
     return digest;
@@ -618,7 +625,6 @@ static void setOnlineMode(bool online)
     // A Live fight needs both players' guest state to agree.
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
-    recomp_christie_set_enabled(!online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
@@ -957,15 +963,14 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
-    /* Christie plays once tools/import_christie.py has put her files here, and offline only. */
-    recomp_christie_install((privateFolder() + "/christie").c_str());
-    recomp_christie_set_enabled(!online);
+    /* Christie plays once tools/import_christie.py has put her files in private/christie (installMods). */
+    recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
-    recomp_christie_install_faces();
+    recomp_christie_install_assets();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
     recomp_hold_feedback_install();

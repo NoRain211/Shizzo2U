@@ -18,6 +18,7 @@ import os
 import struct
 import sys
 
+import christie_ai
 import christie_bank
 import christie_model
 import xbe_info
@@ -43,11 +44,19 @@ ARCHIVES = ("DOA2/datadvd.afs", "DOA2/datahdd.afs", "DOA2/datahdd2.afs")
 # The fighters both games have, as DOA2U characters; Hitomi is the last but one.
 SHARED = (*range(10), 12, 13, 21, 24)
 HITOMI = SHARED.index(21)
-# DOA3's executable, Japan then Europe: its common reaction records and the
-# pointer to Christie's body table, with what each must hash to.
-DOA3_TABLES = ((0x2c94e0, 0x2dc5c8), (0x2c9ee8, 0x2dcfc8))
+# DOA3's executable, Japan then Europe: its common reaction records, the
+# pointer to Christie's body table, its throw-link table (146 rows) and its
+# knock-back lists (a pointer per character), with what each must hash to,
+# and its camera scripts (a pointer per script).
+DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3d0260), (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3d0cb8))
+# Character Select's camera scripts for her, while the cursor is on her and
+# once picked: DOA3's, and DOA2U's (g_camera_scripts) of the same shapes
+# (Helena's) that take their values. christie.c points their streams at them.
+CAMERAS3, CAMERA_SCRIPTS, CAMERA_TEMPLATES = (0x2b0, 0x2c3), 0x61fd70, (0x1e2, 0x1f1)
 REACTIONS = "4fa47082c305535f12a10e3ad67efd5a0136f8172ffc1319a78b879a73a8377c"
 BODY = "af27d8acca8b479298b2897905e41fb5082a954d9c7f17073945ffaa373fe6fa"
+LINKS, LINK_ROWS = "f8b88ef0c893038082fd46affa876d1ffcf9e89171ac3ae48cd8936b9469efb2", 146
+COLLISIONS, COLLISION_ROWS = "76f66bc1af80cca7954f7d10d7f715d4a6ea9d04c223c87660228bd3a608d1e5", 48
 # Christie's BIN, main MOT and her two other MOTs in DOA3's loadfile.afs, by size and hash.
 DOA3_FILES = (
     (68986, "43232c3b65ae6f1dc586759503fad652ffdc2dc7a47ce67d1f6d383c79f62c81"),
@@ -57,22 +66,77 @@ DOA3_FILES = (
 )
 # What the conversion must give: the files that were tested in the game.
 RESULTS = {
-    "christie.bin": "64e32354e9d1512b771a6bc32ea5ecc79840233b0e85cc33910347278de6670a",
+    "christie.bin": "80a1fea0fd075344095d299555889cce134bf0b2fc4496249db4564a7ed2cf6e",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
     "cos00.xpr": "af6d27352bd402fb0e2e8c62710f8067bb09f6dd11ac1b980064c19ec67cf62a",
-    "cos00.cat": "1fdd640b8ec598bc3a26cb39b8f6a286afd6651a999231442086f85e635922df",
+    "cos00.cat": "2fee973820111847fbe5178a5f7b154c3144f1bbf8998deee0c1c9da3a35b748",
     "cos01.xpr": "9c4a958e0be50b910057f18a34f9056ef1dd117279f52c9826e590e5c66372b8",
-    "cos01.cat": "5216cf11e72006133a138decd027746b6aae7033e61d84052acb3bff1f259851",
+    "cos01.cat": "ffbdbf0083aa23b4529a99c177eb8c78d7860b10bbc2ed39a7b5889de3fe828f",
     # The life bar's face, one per face set: 64 x 64 ARGB, row by row.
     "face0.argb": "26995b3c1690399f943c294db3064e9c01da5be2d2e669e8bc02afe2383eaf71",
     "face1.argb": "631358e7b07fd81bcdf77f8a01bdf051eaa6c3d15dfe6ccf996329bfb02ef0fa",
+    # Her rows of the throw-link table (christie_bank.throw_links), 20 bytes each.
+    "links.bin": "126f43be1a9728906d7f797cca9ade5a6d38660c0186bc3eacd6added1697515",
+    # Her sound bank, DOA3's voice_go.wva as it is: DOA2U's banks have the same format.
+    "voice_go.wva": "ceee94068fa25263d857a738dc36133898e7acbc8910e5e38d14f43d2f290dee",
+    # Her knock-back rows (christie_bank.collision_rows), 16 bytes each.
+    "collisions.bin": "6bf603f920828fd0099447cf0efbabfb2628db3951499eb2cb712838d9e4b790",
+    # Her intro, win and loss lines: DOA3 voice.afs entries 0x280 to 0x29c (afs_archive).
+    "voice.afs": "9793493ceb9d0409042ea948c80106605f474def7fec84dccdee9694bfa6069f",
+    # Her Character Select camera scripts (camera_script), 0xa0 bytes on her and 0xe0 once picked.
+    "cameras.bin": "f66dc5671bd3d8701c745eb23b86060dad216f306efa6341b4ca62f2e67c2b6e",
 }
+
+
+SECTOR = 0x800
+
+
+def afs_archive(entries):
+    """An AFS archive: "AFS\\0", the count, {offset, size} per entry, then the
+    entries from sector 1 on, each starting a sector (CRI's ADXF counts them so)."""
+    head = b"AFS\0" + struct.pack("<I", len(entries))
+    at, body = SECTOR, b""
+    for data in entries:
+        head += struct.pack("<II", at, len(data))
+        padded = data + b"\0" * (-len(data) % SECTOR)
+        body += padded
+        at += len(padded)
+    if len(head) > SECTOR:
+        raise ValueError("too many entries for one header sector")
+    return head + b"\0" * (SECTOR - len(head)) + body
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def camera_values(script):
+    """Where a camera script's values are: its set, line and curve ops (1, 2
+    and 3), words {u16 op, u16 words} with the values behind."""
+    x = 0
+    while x + 4 <= len(script):
+        op, words = struct.unpack_from("<2H", script, x)
+        if op in (1, 2, 3) and words:
+            yield x
+        x += 4 * max(words, 1)
+
+
+def camera_script(template, script3):
+    """DOA2U's camera script `template` with the values of DOA3's script3.
+    The games number the other ops and the scripts they link differently, so
+    only the look-at point, the camera's path and its lens are taken.
+    script3 may run on into the next script."""
+    out = bytearray(template)
+    theirs = camera_values(script3)
+    for x in camera_values(template):
+        y = next(theirs, None)
+        if y is None or template[x:x + 4] != script3[y:y + 4]:
+            raise ValueError("the camera scripts are not of the same shape")
+        size = 4 * struct.unpack_from("<H", template, x + 2)[0]
+        out[x:x + size] = script3[y:y + size]
+    return bytes(out)
 
 
 def image(xbe):
@@ -120,12 +184,19 @@ class Afs:
 
 
 def doa3_tables(x3):
-    """DOA3's common reaction records and Christie's body table."""
-    for reactions, body_pointer in DOA3_TABLES:
+    """DOA3's common reaction records, Christie's body table, the throw links,
+    her knock-back rows and her Character Select camera script."""
+    def pointed(pointer, size):
+        return x3[struct.unpack_from("<I", x3, pointer)[0]:][:size] if pointer + 4 <= len(x3) else b""
+
+    for reactions, body_pointer, links, collisions, scripts in DOA3_TABLES:
         table = x3[reactions:reactions + 16 * christie_bank.N3]
-        body = x3[struct.unpack_from("<I", x3, body_pointer)[0]:][:0x110] if body_pointer + 4 <= len(x3) else b""
-        if sha256(table) == REACTIONS and sha256(body) == BODY:
-            return table, body
+        body = pointed(body_pointer, 0x110)
+        link_table = x3[links:links + christie_bank.LINK_ROW * LINK_ROWS]
+        rows = pointed(collisions + 4 * CHRISTIE, christie_bank.COLLISION_ROW * COLLISION_ROWS)
+        if (sha256(table) == REACTIONS and sha256(body) == BODY and sha256(link_table) == LINKS
+                and sha256(rows) == COLLISIONS):
+            return table, body, link_table, rows, [pointed(scripts + 4 * script, 0x100) for script in CAMERAS3]
     raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
 
 
@@ -138,7 +209,7 @@ def convert(doa3, doa2u):
         archive, index = x2[FILE_TABLE + 4 * file_id], struct.unpack_from("<H", x2, FILE_TABLE + 4 * file_id + 2)[0]
         return archives[archive], index
 
-    table3, body = doa3_tables(image(doa3.read("default.xbe")))
+    table3, body, links, collisions, cameras3 = doa3_tables(image(doa3.read("default.xbe")))
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -149,7 +220,8 @@ def convert(doa3, doa2u):
         mots2.append(archive.read(index))
     bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
     tables = christie_bank.Tables(x2, table3, shared, HITOMI)
-    files = [*christie_bank.convert(tables, bin3, mot3, mots2), m_mot, c_mot]
+    bin2, mot2 = christie_bank.convert(tables, bin3, mot3, mots2)
+    files = [christie_ai.convert_ai(bin2, tables.notes), mot2, m_mot, c_mot]
     row = INSTALLED
     while x2[row + 2] & 0xf0 == 0xa0 and x2[row + 1] == 0:
         if x2[row] == CHRISTIE:
@@ -169,6 +241,14 @@ def convert(doa3, doa2u):
     for table, fit in zip(FACE_TABLES, christie_model.FACE_FITS):   # the frame keeps its transparent rows
         frame, _ = sprite(struct.unpack_from("<I", x2, table + 4 * FRAME_DONOR)[0])
         files.append(struct.pack("<4096I", *christie_model.life_bar_face(icon, frame, fit)))
+    files.append(christie_bank.throw_links(links, CHRISTIE))
+    files.append(loadfile.named("voice_go.wva"))
+    files.append(christie_bank.collision_rows(collisions))
+    voices = Afs(doa3, "voice.afs")
+    first = christie_bank.VOICE3 & 0x7fff
+    files.append(afs_archive([voices.read(first + i) for i in range(christie_bank.VOICES)]))
+    starts = [struct.unpack_from("<2I", x2, CAMERA_SCRIPTS + 4 * script) for script in CAMERA_TEMPLATES]
+    files.append(b"".join(camera_script(x2[start:end], script3) for (start, end), script3 in zip(starts, cameras3)))
     if [sha256(data) for data in files] != list(RESULTS.values()):
         raise ValueError("the files did not convert to the tested ones; is this the built DOA2U disc?")
     return dict(zip(RESULTS, files)), tables.notes

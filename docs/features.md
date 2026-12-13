@@ -194,10 +194,13 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   and pick your DOA3 ISO, or run
   `python tools/import_christie.py <DOA3 ISO or extracted folder>`
   (the Japan or Europe release; the USA release's earlier files are refused).
-  She then has her own slot on Character Select in **Versus** and **Sparring**
-  (not Tag): press **Down** on the bottom-left fighter or **Up** on the
-  top-left one. Offline only. She has no voice, the CPU cannot pick her, her
-  fights save no replay and count in no profile statistics or unlocks, and
+  She then has her own slot on Character Select in every mode but **Story**,
+  Tag included, and in **DOA ONLINE**: press **Down** on the
+  bottom-left fighter or **Up** on the top-left one. Online, you meet only
+  players whose import of her matches yours. She speaks with her DOA3 voice
+  and the CPU can play her (not as the Sparring dummy); her fights save no
+  replay, set no record and count in no profile statistics, unlocks or Live
+  rankings. In Tag she has the generic tag throw but no pair tag throws, and
   her hands keep one shape. Her life-bar face is made from her Character
   Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**

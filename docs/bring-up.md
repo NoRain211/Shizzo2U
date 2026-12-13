@@ -1229,16 +1229,172 @@ row under the first column, and serves her files under file ids from `0x7f00`
 through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
 comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
-the next round, with no runtime stop. Not converted or not there: her voice
-and 174 of her 640 sound cues, her CPU scripts and tag data (so only a
-player's side can pick her, without Tag), 124 hit reactions DOA2U dropped
+the next round, with no runtime stop. Not converted or not there: 12 of her
+640 sound cues, pair tag throws and the Sparring dummy's per-stat
+tables (so the dummy cannot be her), 124 hit reactions DOA2U dropped
 (substituted from Hitomi's choices), six commands whose DOA3-only tests have
 no DOA2U form (disabled) and her hand shapes. Her fights write no profile
-statistics, unlocks or replays, and she is off online. DOA3's life bar has
+statistics, unlocks, records or replays. Her slot is listed in every
+frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
+`0x12`), Tag included. In a tag match `fighter_motion_load_step`
+(`0xd50d0`) loads a motion patch per pair after the MOT (file id
+`0x693518[partner + 15 * own]` by stat index, at the MOT's base plus
+`g_tag_motion_patch_offset[own]`). Hers would be Zack's, at `0x120000`
+inside her `0x14ef5c`-byte MOT; DOA3 has no such patches. While the loader
+and its readiness check (`0xd3e60`) run she has Tengu's stat index 12, which
+no pair patches, so her pairs have no pair throw. The AI's tag move tables
+(`0x3c1ac4`, `0x3c1ae4`, `0x3c1b04` by stat index) get her DOA3 moves
+(`0x26c930` and `0x3f6238` by character in the Japan executable, renumbered)
+while `0x16320` and `0x17e50` run for her, and the tag play count
+(`0xc4900`, which does not check its pair index) skips her team. Tag throws
+read a row list per character in three tables (`0x6ac2ec`, by `0x10ab60` and
+`0x10de80`: `{u8 partner, 0, u16 move, u16 partner's move, 0, f32}`, partner
+`0xff` for any); a partner move of `0xfff0` makes the partner play its entry
+of `0x6ac300` (`{u16 move, u16, f32 distance}`). The disc gives her empty
+lists and `0xffff` there, so a generic tag throw with her as partner froze
+her. She gets her DOA3 generic row (move `0x19d`) and partner move (`0x19f`,
+`0x2d2900` in the Japan executable), renumbered. Time Attack and Survival records
+are by stat index, so a run with her (the player's picks at `0x855bf4`, side
+`0x879bf1`) gets no ranks from `0xc1440`, Live's copy of that record
+(`0x2b4a70`) stays empty, and a Live Versus with her writes no character
+board (`0x297870`). Online both games need the same files: the runner folds
+a hash of `private/christie` into its netplay digest. DOA3's life bar has
 no faces and DOA2U's has none of hers (its faces, in `spgame.xpr`, are the
 select icons scaled into a silver frame), so the importer makes her two the
 same way from her select icon, and they are runner sprites (`0x1f00018`,
-`0x1f00019`) that her entries at `0x68ee08` and `0x68ee88` name.
+`0x1f00019`) that her entries at `0x68ee08` and `0x68ee88` name. Her wall
+throws (6T facing a wall, 4T with her back to one) and her other linked throws
+need rows in the throw-link table that `fighter_hold_link_apply` (`0x1091b0`)
+reads at `0x440f60`. That table is DOA3's (`0x21e3f8` in the Japan executable)
+renumbered without her 7 rows, and the table after it leaves no room. The
+importer writes them to `links.bin`, and they stand in for the table's first
+rows while the function runs for her. DOA3's engine also checks her by id in
+code that DOA2U dropped: moves `0x18a`/`0x18e` count a type `0xe` surface as a
+wall (`0xa9bd0`), and there are a facing exception (`0xac060`), a dust-effect
+exclusion (`0x109460`) and a position offset (`0x95f00`). These are not
+ported, and neither are her rows in the five move tables that `0x10f990` and
+`0x10fe30` read.
+
+Her face moves through DOA2U's expression frames. DOA3 morphs the eyes, mouth
+and chest by blending targets: the costume CAT's LNK section (`0x4c910`,
+`0x4b380`) holds groups of vertices that share a position, a base and int16
+deltas per target. DOA2U plays whole frames instead. The CAT's `apv` section
+(`fighter_apv_section_bind` `0x60360`) gives each part an object, its vertex
+offsets and a float position per vertex per frame. The script's `apa` blob
+(tag 6, `0x605c0`) maps expression codes to the eyes' and mouth's frames
+(`0x5d3f0`). DOA2U built its frames as weighted DOA3 targets. Fitted on the DOA2U
+costumes made from DOA3 ones, her frames use the eye weights of Lei Fang (one
+eye target, like hers) and the mouth weights and code map of Ayane (whose
+five-target map is identical to hers). DOA2U's extra frames (codes from 101)
+show her neutral face, and the hands' morphs (DOA3 types 5 to 8) are not
+converted.
+
+Her grunts, kiai and cries are script cues (op 3) of her own sound bank, the
+cue's high byte naming the bank. DOA3's bank `0x1f` is hers, `voice_go.wva` in
+its `loadfile.afs`, in the same format as DOA2U's banks (`{count, offsets}`,
+then per sound a size, a WAVEFORMATEX for Xbox ADPCM, a loop and the data).
+DOA2U gave `0x1f` to Hitomi and no fighter `0x18`, which
+`game_sfx_id_category` (`0xfbaf0`) still counts as a fighter's voice. The
+importer copies her bank and renumbers her cues to `0x18`. A fighter's bank
+file is `0x693d50[stat index]` (read by `0xd46f0` and inline by `0xd60a0`)
+and its bank `0x6a1558[character]`; the disc gives her Zack's file under
+Kasumi's bank. `christie.c` sets her bank and, while those two functions run,
+gives her stat index 16, whose entry is the first of the other language's
+list (`0x693d70`), which `0xf7880` never picks.
+
+The post-match panel (`0xbd740`, with CHARACTER, AGAIN and MAIN MENU) shows
+each side's face through `0xbd240`, an 80 x 48 sprite of group `0x2a`
+(`spvs.xpr`) chosen by stat index, so hers was Zack's. `spvs.xpr` has her
+face as well, in the first cell of textures 11 and 14 (one per bit 0 of
+`g_video_mode_flags`, `0xe65a98`), which no sprite names. `christie.c`
+copies the group's rect table (`0x683628`, `0x83` rows) to runner memory
+with a row for each and answers her in `0xbd240` with those ids
+(`0x2a0083`, `0x2a0084`). A row is `{s16 left, top, right, bottom; u16
+texture, group}`; a row with group 0 draws from group 0's textures, the
+font's. The record screens' faces (`0xbd000`) are by stat
+index too, but her runs set no record.
+
+Her CPU AI is in section 29 of her BIN, which section 9 points at
+(`cpu_ai_side_reset` `0x141e0`): move tables by situation, weighted lists
+and scripts run by `cpu_ai_script_step` (`0x16320`). Its ops 0 to `0x57`
+mean the same in both games, so `tools/christie_ai.py` renumbers the moves
+in place; a move DOA2U lacks is never issued, picked or matched. Two AI
+tables are per stat index (`g_cpu_ai_reply_move_by_stat` `0x3c1a84`,
+`g_cpu_ai_comeback_move_by_stat` `0x3c1aa4`): `christie.c` writes her DOA3
+moves into their unused entry 15 and gives her index 15 while `0x13df0` and
+`0x149a0` read them. The CPU can pick her in Versus, also with one controller, where Character
+Select is Sparring's (`recomp_vs_cpu_active`). The Sparring dummy
+(`0x28a110`) reads other per-stat tables that would give her Zack's, so in
+Sparring only a player's side can pick her.
+
+Her intro, win and loss lines are ADX clips in DOA3's `voice.afs` (cues
+`0x8280` to `0x829c`, entries `0x280` to `0x29c`, mono 22050 Hz like DOA2U's).
+DOA2U plays cue `0x8000 + n` as entry n of its own `voice.afs`, partition 4
+(fighter lines through `adx_voice_play_3d` `0xfbff0` and
+`adx_voice_player_start_3d` `0xf8780`, the announcer's through
+`adx_voice_play` `0xfbd60` and `adx_voice_player_start` `0xf86c0`, then
+`ADXT_StartAfs` `0x2fdc30`); both refuse ids past `0x82ea`, and the
+partition's table (`g_voice_afs_ptinfo` `0x8b3024`) has room for no more
+entries. The importer renumbers her cues to `0x8300` on and packs her 29
+clips into `private/christie/voice.afs`, which the file layer serves as
+`d:\christie\voice.afs` (`recomp_kernel_file_alias`). `christie.c` gives
+both players a disc line in her cue's place (`0x8002`), so the game
+picks the player, volume and mix as for any line, and turns its
+`ADXT_StartAfs` into her entry of partition `0x40`, whose table
+(`g_adxf_partition_infos` `0xf5df80`) it builds in runner memory at each
+boot. Continue's loser line (`continue_play_loser_line` `0xc6750`) is chosen
+by stat index, so in a mode with Continue her loser line is Zack's.
+
+Character Select frames a fighter's preview with a camera script per
+character (`g_select_preview_camera_scripts` `0x6e1e58` while the cursor is
+on it, `g_select_preview_confirm_camera_scripts` `0x6e1ed8` once picked).
+The disc gives her the generic far one (`0x1dc`), which shows her whole
+body, and another fighter's does not fit her pose: the scripts do not
+follow the model. DOA3 has her own two (`0x2b0`, `0x2c3`), in the same
+format with other op numbers and script links. The importer writes DOA2U's
+scripts `0x1e2` and `0x1f1` (Helena's), which have the same shapes, with her
+DOA3 look-at point, camera path, roll and lens (`cameras.bin`). A script
+holds those values in four streams, one per channel, after its op `0x14`,
+each ending in op 9, but reads them through its op `0xd` (channel, entry)
+from that channel's stream table (`0x44090`), whose entries point into the
+disc's scripts: a copied script with the disc's entries runs the other
+fighter's values. The tables are `(count, pointer)` pairs from `0x62e46c`:
+the scripts (`0x106c`, `0x61fd70`), then the streams of the look-at point,
+camera path, roll and lens. `christie.c` copies all five to runner memory
+with her two scripts' entries after the disc's, points her ops `0xd` at
+them and points the pairs at the copies while she is on. Ops 4 and 6 both
+place the camera in the fighter's frame (`0x435a0`); op 4 (`0x43c10`) also
+turns on the camera's stage tests (wall `+0xa91`, ceiling `+0xa93`, target
+`+0xa94`, read in `0x39390`), and op `0xa` sets the floor and ceiling ones
+or the wall one. The older fighters' picked scripts start with op 6,
+Hitomi's and DOA3's with op 4. Once picked a fighter strikes pose
+`g_select_preview_confirm_motions` (`0x6e1f58`), `0x18e` for her as in
+DOA3, where it is a motion of her own MOT (`0x9c4d0` in the Japan release).
+
+`camera_pick_move_camera` (`0x376d0`) frames a win pose only if the winner's
+move is listed for its character in `g_character_pose_camera_lists`
+(`0x637a08`, 20-byte rows ended by a state above 1). Every fighter's list
+starts with the default wins `0xa8` to `0xac` in mode `0xb`; the disc gives
+her the empty list (`0x62e870`), so her wins kept the fight camera.
+`christie.c` gives her a list of those five rows in runner memory. Her own
+special wins and intros (moves `0xd8` to `0xe2`) stay unreachable: her
+entries in `g_character_match_win_moves` (`0x6ad958`) and the win and intro
+tables after it are empty. Her throw-camera list (`0x637908`) is empty too,
+so her throws get no close-up.
+
+A hit knocks the victim through a window or over an edge only if the
+attacker's move is listed for its character in `g_character_collision_records`
+(`0x6ab908`, read by `fighter_move_collision_record` `0x10b0e0`): 16-byte rows
+{u16 move, 0, f32 distance, f32, u8 kind, u8 flag, 0, 0} ended by a move of
+`0xffff`. Without a row, `fighter_state_airborne` (`0x114c50`) never sets the
+wall-hit state (`0xdf3a20`, then `0xdf3a90`) that the breakable-wall check
+(`0x103e30`, surface kind `0x14` in Demon's Church) needs. DOA2U retuned every
+fighter's list and gives her the empty one (`0x6ab8f8`); DOA3's table
+(`0x2d1dc8` in the Japan executable, `0x2d27d0` in the Europe one) has 48
+rows for her. The importer renumbers them into `collisions.bin` (46 rows: two
+are for moves DOA2U dropped), and `christie.c` copies them with an end row
+into runner memory at each boot and names them from her entry while she is
+on.
 
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu

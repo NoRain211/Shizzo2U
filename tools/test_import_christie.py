@@ -33,6 +33,32 @@ class BankTests(unittest.TestCase):
         self.assertIsNone(bank.unmove(bank.INSERTED))
         self.assertEqual((bank.move(0x2001), bank.move(0xffff)), (0x2001, 0xffff))  # common motions, none
 
+    def test_throw_links_keep_one_fighters_rows_renumbered(self):
+        def row(character, move, next_move, tail=b"\0" * 4 + bytes(range(1, 9))):
+            return bytes([character, 0]) + struct.pack("<HH", move, next_move) + b"\0\0" + tail
+        table = row(14, 0x169, 0x16b) + row(20, 0x16e, 0x164) + row(20, 0x194, 0x197)
+        self.assertEqual(bank.throw_links(table, 20), row(20, 0x161, 0x157) + row(20, 0x187, 0x18a))
+
+    def test_afs_archive_starts_each_entry_on_a_sector(self):
+        archive = importer.afs_archive([b"a" * 0x801, b"bc"])
+        self.assertEqual(archive[:4], b"AFS\0")
+        self.assertEqual(struct.unpack_from("<5I", archive, 4), (2, 0x800, 0x801, 0x1800, 2))
+        self.assertEqual((archive[0x800:0x1001], archive[0x1800:]), (b"a" * 0x801, b"bc" + b"\0" * 0x7fe))
+
+    def test_a_camera_script_takes_the_other_games_values(self):
+        words = lambda *w: struct.pack(f"<{len(w)}I", *w)
+        template = words(0x1000d, 0x10014, 0x20001, 1, 0x10009, 0, 0x30002, 2, 3, 0x10009, 0)
+        script3 = words(0x1000c, 0x1000c, 0x1000f, 0x20001, 7, 0x1000a, 0x30002, 8, 9, 0x1000a, 0x10000, 0x20001, 5)
+        self.assertEqual(importer.camera_script(template, script3),
+                         words(0x1000d, 0x10014, 0x20001, 7, 0x10009, 0, 0x30002, 8, 9, 0x10009, 0))
+        with self.assertRaises(ValueError):
+            importer.camera_script(template, words(0x1000f, 0x30001, 7, 7))
+
+    def test_collision_rows_are_renumbered(self):
+        def row(move):
+            return struct.pack("<HHff4B", move, 0, 3.0, 0.3, 1, 0, 0, 0)
+        self.assertEqual(bank.collision_rows(row(0x16e) + row(0xcc) + row(0x8e)), row(0x161) + row(0x89))
+
     def test_a_dropped_motion_plays_the_default_and_its_data_goes(self):
         def record(first):
             return struct.pack("<44I", first, *[0] * 43)
@@ -91,6 +117,34 @@ class ModelTests(unittest.TestCase):
                          (0xffc0c0c0, 0xffff0000, 0xffc0c0c0, 0))
         self.assertEqual(face[64 * 3 + 3], 0xffff0000)              # a corner keeps the frame only where it is grey
         self.assertEqual(model.resize((2, 1, [0xff000000, 0xff0000ff]), 4, 1)[2][1:3], [0xff000040, 0xff0000bf])
+
+    def test_face_targets_become_frames_that_codes_name(self):
+        def channel(targets):            # two groups: vertices 3 and 5 share one, vertex 7 has the other
+            groups = struct.pack("<4h", 2, 3, 5, 1) + struct.pack("<2h", 7, 0)
+            base = struct.pack("<6h", 32767, 0, 0, 0, 0, 0)
+            deltas = [struct.pack("<6h", 0, 32767 * (j + 1) // 10, 0, 0, 0, 0) for j in range(targets)]
+            head = 12 + 4 * targets
+            offs, at = [], head + len(groups) + len(base)
+            for d in deltas:
+                offs.append(at)
+                at += len(d)
+            return struct.pack("<i2I", targets, head, head + len(groups)) + struct.pack(
+                "<%dI" % targets, *offs) + groups + base + b"".join(deltas)
+        eyes, mouth = channel(1), channel(5)
+        table = struct.pack("<I4i", 4, 20, -1, 20 + len(eyes), -1) + eyes + mouth
+        lnk = b"LNK\0" + b"0100" + struct.pack("<4I", 1, 0x10, 0x20, 0) + bytes(8) + table
+        tables = {0xfe: [0, 1] + [None] * 13}
+        apv, maps = model.face(lnk, tables, [10, 10])
+        rec = struct.unpack_from("<7I", apv, struct.unpack_from("<I", apv, 8 + 4 * 3)[0])   # the mouth
+        frames, obj, count, _, table_at, listed, _ = rec
+        self.assertEqual((apv[:4], frames, obj, count), (b"apv\0", 6, 1, 3))
+        self.assertEqual(struct.unpack_from("<3I", apv, listed), (96, 160, 224))
+        frame2 = struct.unpack_from("<I", apv, table_at + 16)[0]     # frame 2 is target 3: y 0.4
+        self.assertEqual([round(v, 3) for v in struct.unpack_from("<6f", apv, frame2)], [1, 0.4, 0, 1, 0.4, 0])
+        self.assertEqual(maps[2][4], (4, 3))
+        blob = model.apa_blob(0x40, maps)
+        self.assertEqual(struct.unpack_from("<I", blob, 8 + 4 * 1)[0], 0x40 + 20 + 16)
+        self.assertEqual(model.face(b"", tables, [10, 10]), (None, None))
 
     def test_the_body_table_moves_the_eyes_to_their_slots(self):
         table = model.body_table(bytes(range(0x100)) + bytes(range(0x10)))

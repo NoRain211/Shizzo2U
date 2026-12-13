@@ -138,6 +138,16 @@ def scripts(b, h, lengths):
     return out
 
 
+# Her own sounds are DOA3's bank 0x1f (voice_go.wva). DOA2U gave 0x1f to Hitomi
+# and no fighter 0x18, which game_sfx_id_category (0xfbaf0) still counts as a
+# fighter's voice; recomp-runtime/christie.c loads her bank as 0x18.
+OWN_BANK3, OWN_BANK = 0x1f, 0x18
+# Her intro, win and loss lines are DOA3 voice cues 0x8280 on, entries of its
+# voice.afs; DOA2U's own lines end at 0x82e9, so hers play as 0x8300 on, from
+# her own voice.afs (recomp-runtime/christie.c).
+VOICE3, VOICE, VOICES = 0x8280, 0x8300, 29
+
+
 def sound_map(shared, lengths):
     """DOA3 -> DOA2U sound ids of script op 3 (0xdd290), from scripts both games kept."""
     seen = defaultdict(Counter)
@@ -335,7 +345,11 @@ def convert_bin(src, tables):
     for ops in scripts(src, h, tables.lengths).values():
         for q, op, a in ops:
             if op == 3:
-                if a[0] in tables.sounds:
+                if a[0] >> 8 == OWN_BANK3:
+                    put16(out, q + 2, OWN_BANK << 8 | a[0] & 0xff)
+                elif VOICE3 <= a[0] < VOICE3 + VOICES:
+                    put16(out, q + 2, VOICE + a[0] - VOICE3)
+                elif a[0] in tables.sounds:
                     put16(out, q + 2, tables.sounds[a[0]])
                 else:
                     put16(out, q, 0x6666)
@@ -393,6 +407,46 @@ def convert_mot(m, drop):
     for i, r in enumerate(index):
         struct.pack_into("<I", out, 4 * i, moved[r])
     need(len(out) <= MOT_LIMIT, f"the main MOT is {len(out):,} bytes; the game has room for {MOT_LIMIT:,}")
+    return bytes(out)
+
+
+# ---- throw links (DOA3 0xad790; DOA2U fighter_hold_link_apply 0x1091b0) -------
+# 20-byte rows {u8 character, 0, u16 move, u16 next move, ...}: a throw that
+# catches becomes the next move (the victim plays next + 1), some only near a
+# wall. DOA2U's table (0x440f60) is DOA3's with the moves renumbered and
+# without Christie's rows.
+LINK_ROW = 20
+
+
+def throw_links(table3, character):
+    """A character's rows of DOA3's throw-link table, in DOA2U's numbering."""
+    out = bytearray()
+    for x in range(0, len(table3), LINK_ROW):
+        row = bytearray(table3[x:x + LINK_ROW])
+        if row[0] == character:
+            for field in (2, 4):
+                put16(row, field, move(u16(row, field)))
+            out += row
+    return bytes(out)
+
+
+# ---- knock-back rows (DOA2U fighter_move_collision_record 0x10b0e0) ----------
+# 16-byte rows {u16 move, 0, f32 distance, f32, u8 kind, u8 flag, 0, 0}, ended
+# by a move of 0xffff, a list per character at 0x6ab908: a move listed there
+# knocks the victim back into the stage, through a window or over an edge.
+# DOA2U retuned every fighter's list and gave Christie an empty one.
+COLLISION_ROW = 16
+
+
+def collision_rows(rows3):
+    """DOA3 knock-back rows, without their end row, in DOA2U's numbering;
+    moves DOA2U dropped lose theirs."""
+    out = bytearray()
+    for x in range(0, len(rows3), COLLISION_ROW):
+        row, r = bytearray(rows3[x:x + COLLISION_ROW]), move(u16(rows3, x))
+        if r is not None:
+            put16(row, 0, r)
+            out += row
     return bytes(out)
 
 

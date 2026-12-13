@@ -846,8 +846,23 @@ static int append_relative_path(const char *relative, char *host_path, size_t ho
     return strlen(host_path) > 0;
 }
 
+static char alias_disc[MAX_PATH_LEN], alias_host[MAX_PATH_LEN];
+
+void recomp_kernel_file_alias(const char *disc_path, const char *host_path)
+{
+    alias_disc[0] = alias_host[0] = '\0';
+    if (disc_path == NULL || host_path == NULL ||
+        strlen(disc_path) >= sizeof alias_disc || strlen(host_path) >= sizeof alias_host) return;
+    strcpy(alias_disc, disc_path);
+    strcpy(alias_host, host_path);
+}
+
 static int build_host_path(const char *relative, char *host_path, size_t host_path_size)
 {
+    if (alias_disc[0] != '\0' && strcmp(relative, alias_disc) == 0 && strlen(alias_host) < host_path_size) {
+        strcpy(host_path, alias_host);
+        return 1;
+    }
     copy_root(host_path, host_path_size);
     return append_relative_path(relative, host_path, host_path_size);
 }
