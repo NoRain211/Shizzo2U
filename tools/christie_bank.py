@@ -9,6 +9,7 @@ feeds it; the addresses are DOA2U's code that reads each table.
 """
 from collections import Counter, defaultdict
 import difflib
+import math
 import struct
 
 BIN_LIMIT = 0x18000                     # 0xd8500: the bank's BIN region
@@ -73,6 +74,39 @@ def reaction_map(x2, table3):
         if 0x1e + i not in out and hits:
             out[0x1e + i] = min(hits, key=lambda h: abs(h - 0x1e - i))
     return out, r3
+
+
+# ---- launches ----------------------------------------------------------------
+# A reaction record's byte 12 picks the launch it throws the victim on (0xff:
+# none): a 12-byte row {s32 angle, f32 speed, u8 drag row} (0xf35d0, 0xf4be0).
+# DOA2U has 0x92 rows at 0x69dd08; DOA3 has the same rows and more after them,
+# so a DOA3 row past DOA2U's last reads what follows the table.
+LAUNCHES2, LAUNCH_ROWS2, LAUNCH_ROW = 0x69dd08, 0x92, 12
+
+
+def launch_map(rows2, rows3):
+    """{DOA3 launch row: DOA2U row}: the same row, else one DOA2U holds
+    elsewhere, else the closest launch velocity with the same drag row."""
+    def split(table):
+        return [table[x:x + LAUNCH_ROW] for x in range(0, len(table) - LAUNCH_ROW + 1, LAUNCH_ROW)]
+
+    def velocity(row):
+        angle, speed, drag = struct.unpack_from("<ifB", row)
+        turn = angle * math.tau / 0x10000
+        return speed * math.cos(turn), speed * math.sin(turn), drag
+
+    r2, r3 = split(rows2), split(rows3)
+    out = {}
+    for i, row in enumerate(r3):
+        if i < len(r2) and r2[i] == row:
+            out[i] = i
+        elif row in r2:
+            out[i] = r2.index(row)
+        else:
+            x, y, drag = velocity(row)
+            out[i] = min((j for j in range(len(r2)) if velocity(r2[j])[2] == drag),
+                         key=lambda j: math.hypot(velocity(r2[j])[0] - x, velocity(r2[j])[1] - y))
+    return out
 
 
 def learn_substitutes(known, b3, b2):
@@ -181,16 +215,31 @@ class Tables:
     """What the conversion reads from both executables and the fighters both games have.
 
     x2: DOA2U's executable as loaded. table3: DOA3's common reaction records.
-    shared: [(DOA3 BIN, DOA2U BIN)] of the shared fighters; hitomi: hers in that list."""
+    shared: [(DOA3 BIN, DOA2U BIN)] of the shared fighters; hitomi: hers in that list.
+    launches3: DOA3's launch rows."""
 
-    def __init__(self, x2, table3, shared, hitomi):
+    def __init__(self, x2, table3, shared, hitomi, launches3):
         self.x2 = x2
         self.reactions, self.records3 = reaction_map(x2, table3)
+        self.launch_rows = launch_map(x2[LAUNCHES2:LAUNCHES2 + LAUNCH_ROW * LAUNCH_ROWS2], launches3)
+        self.launches3 = launches3
         self.lengths = opcode_lengths(x2)
         self.donor3, self.donor2 = shared[hitomi]
         self.sounds = sound_map(shared, self.lengths)
         self.learned = learn_substitutes(self.reactions, self.donor3, self.donor2)
         self.notes = Counter()
+
+    def launch(self, record):
+        """A DOA3 reaction record with its launch renumbered."""
+        row = record[12]
+        if row == 0xff:
+            return record
+        need(row in self.launch_rows, f"launch row {row:#x} is past DOA3's table")
+        new = self.launch_rows[row]
+        if self.launches3[LAUNCH_ROW * row:LAUNCH_ROW * row + LAUNCH_ROW] != \
+                self.x2[LAUNCHES2 + LAUNCH_ROW * new:LAUNCHES2 + LAUNCH_ROW * new + LAUNCH_ROW]:
+            self.notes["launches substituted"] += 1
+        return record[:12] + bytes([new]) + record[13:]
 
     def reaction(self, v, rows8, field=None):
         """DOA3 0x4000 | id -> DOA2U id. rows8: the fighter's section 8 rows."""
@@ -244,11 +293,11 @@ def convert_bin(src, tables):
     # records DOA2U moved out of the common table.
     rec8 = rows(src, h, 8, 16)
     d8o, d8n = rows(d3, hd3, 8, 16), rows(d2, hd2, 8, 16)
-    rec8 = [d8n[i] if i < len(d8o) and rec8[i] == d8o[i] and i < len(d8n) else rec8[i]
+    rec8 = [d8n[i] if i < len(d8o) and rec8[i] == d8o[i] and i < len(d8n) else tables.launch(rec8[i])
             for i in range(len(rec8))]
-    extra = bytearray(tables.records3[0x237 - 0x1e])
+    extra = bytearray(tables.launch(tables.records3[0x237 - 0x1e]))
     extra[2] = 0x07
-    rec8 += [bytes(extra), tables.records3[0x236 - 0x1e]]
+    rec8 += [bytes(extra), tables.launch(tables.records3[0x236 - 0x1e])]
     rows8 = len(rec8) - 2
     sec8 = b"".join(rec8) + b"\x00\xff\x00\x00"
 

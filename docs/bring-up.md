@@ -1237,8 +1237,20 @@ in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
 the next round, with no runtime stop. Not converted or not there: 12 of her
 640 sound cues, pair tag throws and the Sparring dummy's per-stat
 tables (so the dummy cannot be her), 124 hit reactions DOA2U dropped
-(substituted from Hitomi's choices), six commands whose DOA3-only tests have
-no DOA2U form (disabled) and her hand shapes. Her fights write no profile
+(substituted from Hitomi's choices), four launches DOA2U lacks (below), six
+commands whose DOA3-only tests have no DOA2U form (disabled) and her hand
+shapes. A reaction record's byte 12 names the launch it throws the victim on:
+a 12-byte row `{s32 angle, f32 speed, u8 drag row}` (`0xf35d0`, `0xf4be0`,
+`0xf5ad0`). DOA2U has `0x92` rows at `0x69dd08`; DOA3 (Japan `0x2d95a0`,
+Europe `0x32f068`) has the same rows and more after them. Seven of her custom
+reactions named rows `0x91` to `0xa3`, which in DOA2U read what follows the
+table. A victim hit on a stun by her move `0x126` (a stunned fighter, class
+8, takes the counter-hit reaction) hung in the air; juggles by `0x76`,
+`0x7d`, `0xfe`, `0x12d` and `0x138` to `0x13a` read such rows too. The
+importer gives each the
+DOA2U row with the same values, or the closest launch velocity with the same
+drag row (`christie_bank.launch_map`); four have no exact row and launch a
+little differently. Her fights write no profile
 statistics, unlocks, records or replays. Her slot is listed in every
 frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
 `0x12`), Tag included. In a tag match `fighter_motion_load_step`
@@ -1289,8 +1301,7 @@ cdecl: table, the record whose byte 1 is the character, the record whose
 `+0x37` is the motion class and `+0x32` the move; 1 on a match). The wrapper
 returns 1 for her renumbered rows when the game's table has no match. Without
 `0x6a8ae8`'s rows the victim's own checks keep running during her
-attack-throws `0x120`/`0x121`. Without the rows a victim hung in the air after
-one of her launchers; with them it lands.
+attack-throws `0x120`/`0x121`.
 
 Her face moves through DOA2U's expression frames. DOA3 morphs the eyes, mouth
 and chest by blending targets: the costume CAT's LNK section (`0x4c910`,

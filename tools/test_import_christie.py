@@ -39,6 +39,14 @@ class BankTests(unittest.TestCase):
         table = row(14, 0x169, 0x16b) + row(20, 0x16e, 0x164) + row(20, 0x194, 0x197)
         self.assertEqual(bank.throw_links(table, 20), row(20, 0x161, 0x157) + row(20, 0x187, 0x18a))
 
+    def test_launch_rows_keep_theirs_or_take_the_closest_with_the_same_drag(self):
+        def row(angle, speed, drag=0):
+            return struct.pack("<ifB3x", angle, speed, drag)
+        rows2 = row(0x2000, 0.1) + row(0x3000, 0.05) + row(0x1000, 0.07, 1) + row(0x1500, 0.2)
+        rows3 = row(0x2000, 0.1) + row(0x1000, 0.07, 1) + row(0x3000, 0.05) + row(0x1100, 0.07)
+        # The last is nearest row 2, which drags differently.
+        self.assertEqual(bank.launch_map(rows2, rows3), {0: 0, 1: 2, 2: 1, 3: 0})
+
     def test_afs_archive_starts_each_entry_on_a_sector(self):
         archive = importer.afs_archive([b"a" * 0x801, b"bc"])
         self.assertEqual(archive[:4], b"AFS\0")

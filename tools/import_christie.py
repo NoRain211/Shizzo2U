@@ -47,8 +47,10 @@ HITOMI = SHARED.index(21)
 # DOA3's executable, Japan then Europe: its common reaction records, the
 # pointer to Christie's body table, its throw-link table (146 rows) and its
 # knock-back lists (a pointer per character), with what each must hash to,
-# and its camera scripts (a pointer per script).
-DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3d0260), (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3d0cb8))
+# its camera scripts (a pointer per script) and its launch rows (the 0xaa both
+# releases share).
+DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3d0260, 0x2d95a0),
+               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3d0cb8, 0x32f068))
 # Character Select's camera scripts for her, while the cursor is on her and
 # once picked: DOA3's, and DOA2U's (g_camera_scripts) of the same shapes
 # (Helena's) that take their values. christie.c points their streams at them.
@@ -57,6 +59,7 @@ REACTIONS = "4fa47082c305535f12a10e3ad67efd5a0136f8172ffc1319a78b879a73a8377c"
 BODY = "af27d8acca8b479298b2897905e41fb5082a954d9c7f17073945ffaa373fe6fa"
 LINKS, LINK_ROWS = "f8b88ef0c893038082fd46affa876d1ffcf9e89171ac3ae48cd8936b9469efb2", 146
 COLLISIONS, COLLISION_ROWS = "76f66bc1af80cca7954f7d10d7f715d4a6ea9d04c223c87660228bd3a608d1e5", 48
+LAUNCHES, LAUNCH_ROWS = "a54ad9d0d677f352438832e0409c5c7b01d3219e8d7ccb916066828463fce243", 0xaa
 # Christie's BIN, main MOT and her two other MOTs in DOA3's loadfile.afs, by size and hash.
 DOA3_FILES = (
     (68986, "43232c3b65ae6f1dc586759503fad652ffdc2dc7a47ce67d1f6d383c79f62c81"),
@@ -66,7 +69,7 @@ DOA3_FILES = (
 )
 # What the conversion must give: the files that were tested in the game.
 RESULTS = {
-    "christie.bin": "80a1fea0fd075344095d299555889cce134bf0b2fc4496249db4564a7ed2cf6e",
+    "christie.bin": "c416bb4b1ff46f06656b9384f010e31f4e67412beb64906ee0ee84d7f5d0f2fa",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -185,18 +188,20 @@ class Afs:
 
 def doa3_tables(x3):
     """DOA3's common reaction records, Christie's body table, the throw links,
-    her knock-back rows and her Character Select camera script."""
+    her knock-back rows, her Character Select camera script and the launch rows."""
     def pointed(pointer, size):
         return x3[struct.unpack_from("<I", x3, pointer)[0]:][:size] if pointer + 4 <= len(x3) else b""
 
-    for reactions, body_pointer, links, collisions, scripts in DOA3_TABLES:
+    for reactions, body_pointer, links, collisions, scripts, launches in DOA3_TABLES:
         table = x3[reactions:reactions + 16 * christie_bank.N3]
         body = pointed(body_pointer, 0x110)
         link_table = x3[links:links + christie_bank.LINK_ROW * LINK_ROWS]
         rows = pointed(collisions + 4 * CHRISTIE, christie_bank.COLLISION_ROW * COLLISION_ROWS)
+        launch_rows = x3[launches:launches + christie_bank.LAUNCH_ROW * LAUNCH_ROWS]
         if (sha256(table) == REACTIONS and sha256(body) == BODY and sha256(link_table) == LINKS
-                and sha256(rows) == COLLISIONS):
-            return table, body, link_table, rows, [pointed(scripts + 4 * script, 0x100) for script in CAMERAS3]
+                and sha256(rows) == COLLISIONS and sha256(launch_rows) == LAUNCHES):
+            return (table, body, link_table, rows, [pointed(scripts + 4 * script, 0x100) for script in CAMERAS3],
+                    launch_rows)
     raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
 
 
@@ -209,7 +214,7 @@ def convert(doa3, doa2u):
         archive, index = x2[FILE_TABLE + 4 * file_id], struct.unpack_from("<H", x2, FILE_TABLE + 4 * file_id + 2)[0]
         return archives[archive], index
 
-    table3, body, links, collisions, cameras3 = doa3_tables(image(doa3.read("default.xbe")))
+    table3, body, links, collisions, cameras3, launches3 = doa3_tables(image(doa3.read("default.xbe")))
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -219,7 +224,7 @@ def convert(doa3, doa2u):
         archive, index = entry(ids[1])
         mots2.append(archive.read(index))
     bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
-    tables = christie_bank.Tables(x2, table3, shared, HITOMI)
+    tables = christie_bank.Tables(x2, table3, shared, HITOMI, launches3)
     bin2, mot2 = christie_bank.convert(tables, bin3, mot3, mots2)
     files = [christie_ai.convert_ai(bin2, tables.notes), mot2, m_mot, c_mot]
     row = INSTALLED

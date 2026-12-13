@@ -1047,9 +1047,8 @@ static void live_board(void) { unless_fighting(sub_00297870); }
    its first record, the class and move from its second. DOA2U kept five
    without DOA3's rows for her (Japan 0x2cde60, 0x2ce058, 0x2ce0d0, 0x2ce228,
    0x2d3070), among them the one that keeps a victim's own state checks from
-   running during her attack-throws (0x6a8ae8); without them a victim hung in
-   the air after one of her launchers. Her rows, renumbered, answer when the
-   game's do not. */
+   running during her attack-throws (0x6a8ae8). Her rows, renumbered, answer
+   when the game's do not. */
 static const struct { uint32_t table; uint8_t motion_class; uint16_t move; } CONDITIONS[] = {
     {0x006a8a48u, 0xd, 0xe7}, {0x006a8a48u, 0xd, 0xe6}, {0x006a8a48u, 3, 0x136},
     {0x006a8a48u, 3, 0x137}, {0x006a8a48u, 3, 0x11c}, {0x006a8a48u, 3, 0x100},
