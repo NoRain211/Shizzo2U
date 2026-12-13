@@ -2101,6 +2101,9 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     check("TV_STATE callback fires", tv_state_calls == 1u && tv_got_state.spectator_count == 5u &&
         tv_got_state.public_open == 3u && tv_got_state.player_count == 1u &&
         strcmp(tv_got_state.players[0].gamertag, "RYU") == 0 && tv_got_state.players[0].grade == 11u);
+    state_pkt[32u + 2u + 27u] = 200u; /* a host-sent grade past the game's table */
+    feed_body(LIVE_TV_STATE, state_pkt, sizeof state_pkt);
+    check("TV_STATE clamps an out-of-range grade to F-", tv_state_calls == 2u && tv_got_state.players[0].grade == 0u);
 
     uint8_t frame_pkt[12u + 4u];
     memset(frame_pkt, 0, sizeof frame_pkt);

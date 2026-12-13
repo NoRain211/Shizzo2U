@@ -16,6 +16,8 @@ enum {
     TV_WIRE_STATE_HEAD = 8u + 5u + 8u + 8u + 2u + 1u,
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
+    /* rank_grade_index (0x2a82e0) indexes a 20-entry table with no bound check. */
+    TV_GRADE_MAX = 19u,
 };
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
@@ -161,7 +163,7 @@ bool recomp_live_tv_decode_state(const uint8_t *body, size_t size, RecompLiveTvS
         out->players[i].xuid = get64be(at);
         memcpy(&out->players[i].virtual_ina, at + 8u, 4u);
         copy_tag(out->players[i].gamertag, at + 12u);
-        out->players[i].grade = at[27];
+        out->players[i].grade = at[27] <= TV_GRADE_MAX ? at[27] : 0u;
         out->players[i].flags = at[28];
     }
     return true;
