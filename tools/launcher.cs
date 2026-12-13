@@ -2251,6 +2251,10 @@ class KeyBindingsDialog : Form
             for (int i = FirstMenuKey; i < Specs.Length; i++)
                 if (!given[i] && given[i - FirstMenuKey] && bound[i - FirstMenuKey].Length > 0)
                 {
+                    // As the game's set_menu_key: the other menu key holding it takes this one's old key.
+                    for (int j = FirstMenuKey; j < Specs.Length; j++)
+                        if (j != i && string.Equals(bound[j], bound[i - FirstMenuKey], StringComparison.OrdinalIgnoreCase))
+                            bound[j] = bound[i];
                     bound[i] = bound[i - FirstMenuKey];
                     given[i] = true;
                 }
@@ -2269,7 +2273,12 @@ class KeyBindingsDialog : Form
         var sb = new StringBuilder();
         sb.Append("{\n");
         for (int i = 0; i < Specs.Length; i++)
-            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, bound[i] ?? "", i + 1 < Specs.Length ? "," : "");
+        {
+            // The game refuses an empty Confirm or Cancel, so write the default instead.
+            string key = bound[i] ?? "";
+            if (key.Length == 0 && i >= FirstMenuKey) key = Specs[i].DefaultKey;
+            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, key, i + 1 < Specs.Length ? "," : "");
+        }
         sb.Append("}\n");
         File.WriteAllText(Game.Private("keyboard.json"), sb.ToString(), new UTF8Encoding(false));
     }
