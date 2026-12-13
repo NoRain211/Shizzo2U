@@ -3,6 +3,7 @@
 
 #include "game_state.h"
 #include "kernel_abi.h"
+#include "live_fight_rules.h"
 #include "live_session.h"
 #include "runtime.h"
 
