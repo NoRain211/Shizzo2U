@@ -1014,6 +1014,16 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     const unsigned leaves_before_reset = guest_leave_calls;
     recomp_live_tv_reset();
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
+
+    /* Logoff mid-fight leaves at once: no later tick finishes the deferred end. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(450u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    const unsigned leaves_before_fight_logoff = guest_leave_calls;
+    recomp_live_tv_on_logoff();
+    CHECK(guest_leave_calls == leaves_before_fight_logoff + 1u);
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
 }
 
 /* 6. Fight/match-setup RB guard (never steal fighting RB macro or tear down

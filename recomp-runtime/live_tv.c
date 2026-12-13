@@ -564,6 +564,8 @@ void recomp_live_tv_reset(void)
 void recomp_live_tv_on_logoff(void)
 {
     if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
+    /* No later tick finishes a deferred end, so leave now. */
+    if (tv.end_leave) recomp_live_tv_leave_guest_session();
     recomp_live_tv_reset();
 }
 
