@@ -659,6 +659,16 @@ int main(void)
     if (grown != NULL) { fputc(1, grown); fclose(grown); }
     expect("digest", digest != 0u && recomp_christie_digest() != digest);
 
+    /* With Random last, she takes its cursor and Random the third-row one; not in Sparring itself. */
+    *b(GRID + 15u * 20u) = 0xffu;
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    expect("swapped with random", *u(CURSOR_COUNT) == 17u && *b(CURSOR_GRID_ROW + 15u) == 16u &&
+        *b(CURSOR_GRID_ROW + 16u) == 15u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
+    call(0x0011e640u, 1u, SPARRING, 0u, 0u);
+    expect("sparring: after random", *b(CURSOR_GRID_ROW + 15u) == 15u && *b(CURSOR_GRID_ROW + 16u) == 16u &&
+        *b(CHARACTER_CURSOR + CHRISTIE) == 16u);
+    *b(GRID + 15u * 20u) = 0x4fu;
+
     /* Switched off, the disc's tables are back. */
     recomp_christie_set_enabled(false);
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);

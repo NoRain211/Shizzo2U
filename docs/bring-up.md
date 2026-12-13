@@ -1224,8 +1224,9 @@ reaction ids and command byte-code renumbered, the hold table halved) and
 those two costumes (`tools/christie_model.py`: DOA2U's object layout and CAT
 script, limb bones turned into DOA2U's rest frame) into `private/christie`,
 and accepts only results that hash to the files that were played. The
-runtime adds her grid row as a cursor after the game's own, alone on a third
-row under the first column, and serves her files under file ids from `0x7f00`
+runtime adds a cursor after the game's own, alone on a third row under the
+first column, and gives Random's cursor her grid row and the new one
+Random's (in Sparring itself the new cursor is hers, after Random), and serves her files under file ids from `0x7f00`
 through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
 comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and

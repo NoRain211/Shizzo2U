@@ -16,23 +16,25 @@
    no cursor can reach her cell.
 
    Her row is the last one the game would list (rows 17 to 19 are the other
-   two and an unused marker), so adding it after the game's own list keeps
-   the grid's order: she becomes one more slot after Random. The list that
+   two and an unused marker), so one more cursor goes after the game's own
+   list, which ends with Random: she takes Random's cursor and Random moves
+   to the new one. In Sparring itself she is the new cursor instead, after
+   Random, since the dummy must not reach her (see Limits). The list that
    mode 0x15 builds from 0x6e1270 is left alone (see Limits for the modes).
 
-   The grid draws its cursors in two rows of count / 2, so her odd slot falls
-   alone on a third row, under the first column. The cursor handler,
+   The grid draws its cursors in two rows of count / 2, so the extra odd slot
+   falls alone on a third row, under the first column. The cursor handler,
    select_state_choose_character (0x123760), moves with the same count / 2
    and count / columns and so never lands there. Her slot is kept out of
    the count while the handler runs for a cursor elsewhere, which leaves the
    game's two rows as they were, and the first column gets its third row:
-   Down from the second row or Up from the first lands on her, Up from her
+   Down from the second row or Up from the first lands on it, Up from it
    goes to the second row (the game's own result) and Down to the first.
 
-   For the two moves onto her the handler is left to land where it wraps to,
-   with her grid row and her costume group standing in at that cursor for
+   For the two moves onto it the handler is left to land where it wraps to,
+   with the slot's grid row and costume group standing in at that cursor for
    the call, so its own change path (portrait, slot pick, sound) runs for
-   her; the cursor is then put on her slot.
+   it; the cursor is then put on the slot.
 
    The select screen's preview takes an icon id, 0 to 14 for the fifteen
    fighters (g_character_icon_ids 0x6e1fa8 by character, and 0x6e1f98 back
@@ -338,6 +340,8 @@ enum {
     LINK_COPY = SIZE_LIST + MAX_COSTUMES, /* after her lists, in the same kernel page */
     CHRISTIE = 0x14u,
     CHRISTIE_ROW = 16u,
+    GRID = 0x006e0a98u,              /* the working grid: 20-byte rows, the character first */
+    RANDOM = 0xffu,
     GRID_ROWS = 20u,
 };
 
@@ -380,6 +384,7 @@ extern void sub_00017E50(void);
 static bool enabled;
 static bool press_down; /* the cursor handler's next Down reads as pressed */
 static uint32_t grid_mode; /* the mode Character Select was last built for */
+static bool extra_slot;    /* it has the third-row cursor after the game's own */
 static char folder[1024];
 static unsigned costumes;
 static bool faces;
@@ -774,6 +779,10 @@ static void start_read(void)
     kernel_return_caller_cleanup(READ_DONE_SLOT);
 }
 
+/* Sparring itself, where the other side is the dummy, which cannot be her.
+   One-pad Versus builds Character Select as Sparring's too (vs_cpu.c). */
+static bool sparring(void) { return grid_mode == SPARRING && !recomp_vs_cpu_active(); }
+
 /* Not Story, which has nothing for her, nor mode 0x15's own list. */
 static bool lists_her(uint32_t mode)
 {
@@ -791,17 +800,18 @@ static void build_grid(void)
     sub_0011E640();
     *recomp_memory(CHARACTER_ICON + CHRISTIE, 1u) = enabled ? CHRISTIE_ICON : NO_ICON;
     write_lists();
+    extra_slot = false;
     if (!enabled || !lists_her(mode)) return;
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    if (*count >= GRID_ROWS) return;
-    *recomp_memory(CURSOR_GRID_ROW + *count, 1u) = CHRISTIE_ROW;
-    *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)*count;
+    if (*count == 0u || *count >= GRID_ROWS) return;
+    uint8_t *last = recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u), *added = last + 1;
+    const bool swap = *recomp_memory(GRID + *last * 20u, 1u) == RANDOM && !sparring();
+    *added = swap ? *last : (uint8_t)CHRISTIE_ROW;
+    if (swap) *last = CHRISTIE_ROW;
+    *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)(*count - (swap ? 1u : 0u));
     ++*count;
+    extra_slot = true;
 }
-
-/* Sparring itself, where the other side is the dummy, which cannot be her.
-   One-pad Versus builds Character Select as Sparring's too (vs_cpu.c). */
-static bool sparring(void) { return grid_mode == SPARRING && !recomp_vs_cpu_active(); }
 
 /* Up is -1 and Down 1, Down winning, as the handler reads them. */
 static int vertical_move(uint32_t record)
@@ -817,7 +827,7 @@ static void choose_character(void)
 {
     const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    if (!enabled || *count < 3u || *recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u) != CHRISTIE_ROW) {
+    if (!enabled || !extra_slot || *count < 3u) {
         sub_00123760();
         return;
     }
@@ -854,7 +864,7 @@ static void choose_character(void)
     uint8_t *group = recomp_memory(record + (uint32_t)landing, 1u);
     uint8_t *my_group = recomp_memory(record + mine, 1u);
     const uint8_t saved_row = *row, saved_group = *group;
-    *row = CHRISTIE_ROW;
+    *row = *recomp_memory(CURSOR_GRID_ROW + mine, 1u);
     *group = *my_group;
     sub_00123760();
     ++*count;
@@ -904,8 +914,7 @@ static void repeat_down(void)
 static void resolve_random(void)
 {
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    const bool listed = enabled && sparring() && *count >= 3u &&
-        *recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u) == CHRISTIE_ROW;
+    const bool listed = enabled && sparring() && extra_slot && *count >= 3u; /* there she is the extra slot */
     if (listed) --*count;
     sub_00137530();
     if (listed) ++*count;

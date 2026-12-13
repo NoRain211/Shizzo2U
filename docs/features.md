@@ -195,8 +195,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   `python tools/import_christie.py <DOA3 ISO or extracted folder>`
   (the Japan or Europe release; the USA release's earlier files are refused).
   She then has her own slot on Character Select in every mode but **Story**,
-  Tag included, and in **DOA ONLINE**: press **Down** on the
-  bottom-left fighter or **Up** on the top-left one. Online, you meet only
+  Tag included, and in **DOA ONLINE**, in Random's old place at the end of
+  the second row; Random moves alone to a third row (press **Down** on the
+  bottom-left fighter or **Up** on the top-left one). In Sparring she stays
+  on that third row, after Random. Online, you meet only
   players whose import of her matches yours. She speaks with her DOA3 voice
   and the CPU can play her (not as the Sparring dummy); her fights save no
   replay, set no record and count in no profile statistics, unlocks or Live
