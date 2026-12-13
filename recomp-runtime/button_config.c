@@ -600,11 +600,12 @@ static float draw_keycap(float x, float y, unsigned chars, float alpha)
 
 static bool same(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
-/* What presses a row's button, in the plate's dark box: an Xbox pad's A, B,
+/* What presses a row's button, at the plate's dark box: an Xbox pad's A, B,
    X or Y as the game's own icon, a PlayStation pad's face buttons as its
    symbols on a dark ball, a d-pad direction or arrow key as an arrow on a
    keycap, and anything else - every other key or pad button - as its name
-   on a keycap. */
+   on a keycap. The box fits a keycap of three characters; a longer name grows
+   the keycap leftwards over the grey bar, kept whole rather than truncated. */
 static void draw_glyph(unsigned row, unsigned binding, unsigned device, float y, float alpha)
 {
     static const char *const FACES[4] = {"A", "B", "X", "Y"};
