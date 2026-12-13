@@ -53,7 +53,8 @@ when a costume import needs it. Keep your disc accessible and connect to the
 internet for the first import. See private/import.log for Jukebox details.
 
 Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
-ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
+lighting, texture filtering, dynamic shadows, global illumination,
+widescreen and the intro skip on VIDEO, stereo or
 5.1 on AUDIO and the unlocks and free camera on GAMEPLAY, then choose START
 GAME on the GAME page.
 Arrow keys move and change values, Q and E switch pages, Return or Space

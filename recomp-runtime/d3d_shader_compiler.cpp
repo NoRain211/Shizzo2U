@@ -419,10 +419,28 @@ std::string recomp_shader_draw_bindings(const std::string &hlsl)
         {"SamplerState bump_sampler", "[[vk::binding(2, 2)]] SamplerState bump_sampler"},
         {"Texture3D guest_volume : register(t3);", "[[vk::binding(3, 2)]] Texture3D guest_volume : register(t3);\n"
             "[[vk::binding(3, 2)]] SamplerState volume_sampler : register(s3);"},
+        {"Texture2D pack_normal : register(t4);", "[[vk::binding(4, 2)]] Texture2D pack_normal : register(t4);\n"
+            "[[vk::binding(4, 2)]] SamplerState pack_normal_sampler : register(s4);"},
+        {"Texture2D pack_material : register(t5);", "[[vk::binding(5, 2)]] Texture2D pack_material : register(t5);\n"
+            "[[vk::binding(5, 2)]] SamplerState pack_material_sampler : register(s5);"},
+        {"Texture2D pack_emissive : register(t6);", "[[vk::binding(6, 2)]] Texture2D pack_emissive : register(t6);\n"
+            "[[vk::binding(6, 2)]] SamplerState pack_emissive_sampler : register(s6);"},
+        // D3D11 binds the shadow sampler at s3; SDL_GPU pairs every texture with its own slot.
+        {"Texture2D<float> shadow_map : register(t7);", "[[vk::binding(7, 2)]] Texture2D<float> shadow_map : register(t7);"},
+        {"SamplerState shadow_sampler : register(s3);", "[[vk::binding(7, 2)]] SamplerState shadow_sampler : register(s7);"},
     };
     for (const auto &resource : resources) replaceOnce(text, resource[0], resource[1]);
-    for (size_t at; (at = text.find("guest_volume.Sample(guest_sampler")) != std::string::npos;) {
-        text.replace(at, 33u, "guest_volume.Sample(volume_sampler");
+    static const char *const sampler_rewrites[][2] = {
+        {"guest_volume.Sample(guest_sampler", "guest_volume.Sample(volume_sampler"},
+        {"pack_normal.Sample(guest_sampler", "pack_normal.Sample(pack_normal_sampler"},
+        {"pack_material.Sample(guest_sampler", "pack_material.Sample(pack_material_sampler"},
+        {"pack_emissive.Sample(guest_sampler", "pack_emissive.Sample(pack_emissive_sampler"},
+    };
+    for (const auto &rewrite : sampler_rewrites) {
+        const size_t from_len = std::strlen(rewrite[0]);
+        for (size_t at; (at = text.find(rewrite[0])) != std::string::npos;) {
+            text.replace(at, from_len, rewrite[1]);
+        }
     }
     /* glslang has no GetRenderTargetSamplePosition. The standard D3D patterns
        are also Vulkan's standard locations and Metal's defaults; the caller
@@ -493,9 +511,11 @@ std::string recomp_shader_keep_interpolants(const std::string &hlsl)
 std::string recomp_shader_emulate_sampler_bias(const std::string &hlsl)
 {
     std::string text = hlsl;
-    static const char *const textures[] = {"guest_texture", "alpha_mask", "bump_map", "guest_volume"};
-    static const char *const slots[] = {"x", "y", "z", "x"};  // the volume shares slot 0's sampler
-    for (unsigned i = 0u; i < 4u; ++i) {
+    static const char *const textures[] = {
+        "guest_texture", "alpha_mask", "bump_map", "guest_volume",
+        "pack_normal", "pack_material", "pack_emissive"};
+    static const char *const slots[] = {"x", "y", "z", "x", "x", "x", "x"};  // volume and pack sidecars share slot 0's sampler
+    for (unsigned i = 0u; i < 7u; ++i) {
         const std::string sample = std::string(textures[i]) + ".Sample";
         for (size_t at = 0u; (at = text.find(sample, at)) != std::string::npos; at += sample.size()) {
             const size_t name_end = at + sample.size();

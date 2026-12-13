@@ -188,6 +188,7 @@ RecompD3dPresenterError D3dInterpRunner::executeRecord(const D3dCapturePacket &p
 RecompD3dPresenterError D3dInterpRunner::executePass(const D3dCapturePacket &packet,
     const PassPlan &plan, const D3dInterpReplayHost &host)
 {
+    if (host.prepare_shadow_packet != nullptr) host.prepare_shadow_packet(host.context, &packet, plan.final_sub);
     RecompD3dPresenterCommand scratch{};
     for (size_t i = 0u; i < packet.count(); ++i) {
         if (stopped(host)) break;

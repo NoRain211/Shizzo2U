@@ -51,7 +51,7 @@ int main()
     // No file: the launchers' defaults (the display's height, 8x, SMAA on, 16:9, Everything).
     expect("missing file", !recomp_pc_settings_read(path, store, c));
     expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 1u &&
-        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
+        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
@@ -61,9 +61,12 @@ int main()
         c[RECOMP_PC_JUKEBOX_TOAST] == 1u && c[RECOMP_PC_NETPLAY_DELAY] == 0u &&
         c[RECOMP_PC_REMEMBER_PICKS] == 0u && c[RECOMP_PC_KEYBOARD_PORT] == 0u &&
         c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_TEXT_CHAT] == 0u &&
-        c[RECOMP_PC_SPARRING_DUMMY] == 0u);
+        c[RECOMP_PC_SPARRING_DUMMY] == 0u &&
+        c[RECOMP_PC_ANISOTROPY] == 0u &&
+        c[RECOMP_PC_SHADOWS] == 0u && c[RECOMP_PC_GI] == 0u);
 
-    // A launcher's file, with keys the page does not own.
+    // A launcher's file, with keys the page does not own, an older "per-pixel" lighting and the removed
+    // ambientOcclusion flag, which must load without error.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
@@ -71,7 +74,7 @@ int main()
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
-        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_AO] == 1u && c[RECOMP_PC_LIGHTING] == 1u &&
+        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
@@ -91,13 +94,12 @@ int main()
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
     expect("frame data", saved.find("\"frameData\":\"always\"") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
-    expect("occlusion saved", saved.find("\"ambientOcclusion\":true") != std::string::npos);
-    expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
+    expect("lighting saved", saved.find("\"lighting\":\"original\"") != std::string::npos);
     expect("msaa off", saved.find("\"msaa\":1") != std::string::npos);
     expect("no temporary file", !std::filesystem::exists(path + ".tmp"));
     std::uint8_t again[RECOMP_PC_SETTING_COUNT];
     expect("round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_MSAA] == 0u &&
-        again[RECOMP_PC_SHARPEN] == 2u && again[RECOMP_PC_AO] == 1u &&
+        again[RECOMP_PC_SHARPEN] == 2u &&
         again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
         again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_ALWAYS);
 
@@ -178,13 +180,6 @@ int main()
         expect("sharpen name", read(path).find(sharpens[i]) != std::string::npos);
         expect("sharpen read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SHARPEN] == i);
     }
-
-    // Ambient occlusion is a boolean beside the launchers' other flags.
-    write(path, "{\"ambientOcclusion\":false}");
-    expect("occlusion off", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_AO] == 0u);
-    again[RECOMP_PC_AO] = 1u;
-    recomp_pc_settings_write(path, store, again);
-    expect("occlusion written", read(path).find("\"ambientOcclusion\":true") != std::string::npos);
 
     // The Jukebox toast is on unless the file turns it off, and it round trips.
     write(path, "{\"jukeboxToast\":false}");
@@ -283,6 +278,22 @@ int main()
         expect("other text chat is left", recomp_pc_settings_read(path, store, again) &&
             again[RECOMP_PC_TEXT_CHAT] == 0u);
     }
+
+    // Realistic lighting, 16x anisotropy, dynamic shadows, and SSGI/RTGI round trip.
+    write(path, "{\"lighting\":\"realistic\",\"anisotropy\":true,\"shadows\":\"map\",\"globalIllumination\":\"rtgi\"}");
+    expect("graphics upgrades read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_LIGHTING] == 1u && again[RECOMP_PC_ANISOTROPY] == 1u &&
+        again[RECOMP_PC_SHADOWS] == 1u && again[RECOMP_PC_GI] == 2u);
+    recomp_pc_settings_write(path, store, again);
+    saved = read(path);
+    expect("graphics upgrades written",
+        saved.find("\"lighting\":\"realistic\"") != std::string::npos &&
+        saved.find("\"anisotropy\":true") != std::string::npos &&
+        saved.find("\"shadows\":\"map\"") != std::string::npos &&
+        saved.find("\"globalIllumination\":\"rtgi\"") != std::string::npos);
+    write(path, "{\"anisotropy\":16,\"globalIllumination\":\"ssgi\"}");
+    expect("aniso int and ssgi read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_ANISOTROPY] == 1u && again[RECOMP_PC_GI] == 1u);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;

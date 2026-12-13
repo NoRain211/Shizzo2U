@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "d3d_shadow.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <vector>
+
+int main()
+{
+    RecompShadowScene scene;
+    RecompD3dPresenterDrawCommand draw{};
+    RecompD3dVertexLayout layout{};
+    layout.position_offset = 0u;
+    layout.normal_offset = 12u;
+    layout.stride = 24u;
+
+    struct Vert { float p[3]; float n[3]; };
+    const Vert cube[4] = {
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+        {{0.0f, 2.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+        {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}},
+    };
+    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+    const float identity[16] = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    };
+    const float persp[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.01f, 1.0f,
+        0.0f, 0.0f, -0.1f, 0.0f
+    };
+
+    draw.has_transform = true;
+    draw.primitive_type = 5u;
+    draw.depth.depth_test_enable = true;
+    draw.depth.depth_write_enable = true;
+    draw.vertex_bytes = cube;
+    draw.vertex_count = 4u;
+    draw.vertex_stride = sizeof(Vert);
+    draw.index_bytes = indices;
+    draw.index_count = 6u;
+    std::memcpy(draw.view_projection, persp, sizeof persp);
+    std::memcpy(draw.projection, persp, sizeof persp);
+    draw.directional.enabled = true;
+    draw.directional.count = 1u;
+    std::memcpy(draw.directional.world_transforms[0], identity, sizeof identity);
+    draw.directional.directions[0][0] = 0.3f;
+    draw.directional.directions[0][1] = 0.9f;
+    draw.directional.directions[0][2] = 0.3f;
+    draw.directional.colors[0][0] = 1.0f;
+    draw.directional.colors[0][1] = 0.95f;
+    draw.directional.colors[0][2] = 0.85f;
+
+    recomp_shadow_record_draw(scene, draw, layout, 1920u, 1080u, 720u, 480u);
+    if (!scene.has_scene || !scene.has_sun || !scene.has_focus) return 1;
+    if (scene.vertices.size() != 12u || scene.indices.size() != 6u) return 2;
+
+    RecompShadowConstants constants{};
+    if (!recomp_shadow_prepare(scene, 1920u, 1080u, false, constants)) return 3;
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(constants.light_vp[i]) || !std::isfinite(constants.inv_vp[i])) return 4;
+    }
+
+    /* Reuse path preserves the 60 Hz shadow map on interpolated sub-frames. */
+    scene.vertices.clear();
+    scene.indices.clear();
+    RecompShadowConstants reused{};
+    if (!recomp_shadow_prepare(scene, 1920u, 1080u, true, reused)) return 5;
+    if (std::memcmp(reused.light_vp, constants.light_vp, sizeof reused.light_vp) != 0) return 6;
+
+    /* Reject huge unlit stage shells and skyboxes. */
+    scene.reset();
+    const Vert sky[3] = {
+        {{-200.0f, 0.0f, 0.0f}, {0, 1, 0}},
+        {{200.0f, 0.0f, 0.0f}, {0, 1, 0}},
+        {{0.0f, 200.0f, 0.0f}, {0, 1, 0}},
+    };
+    const uint16_t sky_idx[3] = {0, 1, 2};
+    draw.vertex_bytes = sky;
+    draw.vertex_count = 3u;
+    draw.index_bytes = sky_idx;
+    draw.index_count = 3u;
+    draw.directional.enabled = false;
+    draw.has_interp_transforms = true;
+    std::memcpy(draw.interp_world[0], identity, sizeof identity);
+    recomp_shadow_record_draw(scene, draw, layout, 1920u, 1080u, 720u, 480u);
+    if (!scene.vertices.empty() || !scene.indices.empty()) return 7;
+
+    /* Interpolated sub-frame collect_casters=false updates camera without transforming vertices. */
+    scene.reset();
+    draw.vertex_bytes = cube;
+    draw.vertex_count = 4u;
+    draw.index_bytes = indices;
+    draw.index_count = 6u;
+    draw.directional.enabled = true;
+    recomp_shadow_record_draw(scene, draw, layout, 1920u, 1080u, 720u, 480u, false);
+    if (!scene.has_scene || !scene.camera.valid || !scene.vertices.empty() || !scene.indices.empty()) return 8;
+
+    /* Rigid draw (draw.blend_weight_count == 0) on a blended FVF must ignore world_transforms[1]. */
+    scene.reset();
+    struct BlendedVert { float p[3]; float w; float n[3]; };
+    const BlendedVert rigid_on_blended[3] = {
+        {{0.0f, 0.0f, 0.0f}, 0.25f, {0, 1, 0}},
+        {{1.0f, 0.0f, 0.0f}, 0.25f, {0, 1, 0}},
+        {{0.0f, 1.0f, 0.0f}, 0.25f, {0, 1, 0}},
+    };
+    RecompD3dVertexLayout blended_layout{};
+    blended_layout.position_offset = 0u;
+    blended_layout.blend_weight_count = 1u;
+    blended_layout.normal_offset = 16u;
+    blended_layout.stride = sizeof(BlendedVert);
+    draw.vertex_bytes = rigid_on_blended;
+    draw.vertex_count = 3u;
+    draw.vertex_stride = sizeof(BlendedVert);
+    draw.index_bytes = sky_idx;
+    draw.index_count = 3u;
+    draw.blend_weight_count = 0u;
+    std::memcpy(draw.directional.world_transforms[1], identity, sizeof identity);
+    draw.directional.world_transforms[1][12] = 500.0f;
+    recomp_shadow_record_draw(scene, draw, blended_layout, 1920u, 1080u, 720u, 480u);
+    if (scene.vertices.size() != 9u || std::fabs(scene.vertices[0]) > 1e-4f) return 9;
+
+    /* Lit fighter draws with alpha-test enabled still capture sun + cast shadows, while
+       alpha-mask cutouts and unlit blended stage effects are excluded from depth-only casters. */
+    scene.reset();
+    draw.depth.alpha_test_enable = true;
+    draw.depth.alpha_ref = 1u;
+    recomp_shadow_record_draw(scene, draw, blended_layout, 1920u, 1080u, 720u, 480u);
+    if (!scene.has_sun || scene.vertices.size() != 9u) return 10;
+    scene.reset();
+    draw.has_alpha_mask = true;
+    recomp_shadow_record_draw(scene, draw, blended_layout, 1920u, 1080u, 720u, 480u);
+    if (!scene.has_sun || !scene.vertices.empty()) return 11;
+    scene.reset();
+    draw.has_alpha_mask = false;
+    draw.depth.alpha_test_enable = false;
+    draw.directional.enabled = false;
+    draw.blend.blend_enable = true;
+    draw.has_interp_transforms = true;
+    std::memcpy(draw.interp_world[0], identity, sizeof identity);
+    recomp_shadow_record_draw(scene, draw, blended_layout, 1920u, 1080u, 720u, 480u);
+    if (!scene.vertices.empty()) return 12;
+
+    /* A stage draw is unlit and rigid with an interpolation world; a fighter is a lit one-weight skinned
+       draw. Both copy `draw` as it stands where they are called. */
+    const auto make_stage = [&](const void *verts, uint32_t vertex_count, const uint16_t *idx,
+                                uint32_t index_count, uint32_t address) {
+        auto stage = draw;
+        stage.blend.blend_enable = false;
+        stage.has_alpha_mask = false;
+        stage.directional.enabled = false;
+        stage.has_interp_transforms = true;
+        stage.blend_weight_count = 0u;
+        std::memcpy(stage.interp_world[0], identity, sizeof identity);
+        stage.vertex_bytes = verts;
+        stage.vertex_count = vertex_count;
+        stage.vertex_stride = sizeof(Vert);
+        stage.index_bytes = idx;
+        stage.index_count = index_count;
+        stage.interp_source.vertex_address = address;
+        return stage;
+    };
+    const auto make_fighter = [&](const BlendedVert (&verts)[3]) {
+        auto fighter = draw;
+        fighter.blend.blend_enable = false;
+        fighter.has_alpha_mask = false;
+        fighter.directional.enabled = true;
+        fighter.blend_weight_count = 1u;
+        std::memcpy(fighter.directional.world_transforms[0], identity, sizeof identity);
+        std::memcpy(fighter.directional.world_transforms[1], identity, sizeof identity);
+        fighter.vertex_bytes = verts;
+        fighter.vertex_count = 3u;
+        fighter.vertex_stride = sizeof(BlendedVert);
+        fighter.index_bytes = sky_idx;
+        fighter.index_count = 3u;
+        return fighter;
+    };
+    const BlendedVert skinned_at_origin[3] = {
+        {{0.0f, 0.0f, 0.0f}, 1.0f, {0, 1, 0}},
+        {{1.0f, 0.0f, 0.0f}, 1.0f, {0, 1, 0}},
+        {{0.0f, 1.8f, 0.0f}, 1.0f, {0, 1, 0}},
+    };
+
+    /* Fighter-first budget: stage draws listed before the fighter cannot take its room. */
+    {
+        RecompShadowScene budget;
+        std::vector<Vert> big(kRecompShadowStageMaxVertices);
+        for (uint32_t i = 0u; i < big.size(); ++i) {
+            big[i] = {{(i % 10u) * 0.1f, ((i / 10u) % 10u) * 0.1f + 0.5f, (i / 100u % 10u) * 0.1f}, {0, 1, 0}};
+        }
+        const uint16_t span_idx[3] = {0u, 1u, static_cast<uint16_t>(kRecompShadowStageMaxVertices - 1u)};
+        const auto stage = make_stage(big.data(), kRecompShadowStageMaxVertices, span_idx, 3u, 0u);
+        const BlendedVert skinned[3] = {
+            {{3.0f, 0.0f, 3.0f}, 1.0f, {0, 1, 0}},
+            {{4.0f, 0.0f, 3.0f}, 1.0f, {0, 1, 0}},
+            {{3.0f, 1.8f, 3.0f}, 1.0f, {0, 1, 0}},
+        };
+        const auto fighter = make_fighter(skinned);
+        std::vector<RecompShadowPacketDraw> packet(
+            kRecompShadowMaxVertices / kRecompShadowStageMaxVertices + 1u, RecompShadowPacketDraw{&stage, layout});
+        packet.push_back({&fighter, blended_layout});
+        recomp_shadow_collect_casters(budget, packet.data(), packet.size());
+        if (!budget.has_skinned || budget.vertices.size() < 9u || budget.vertices[0] != 3.0f ||
+            budget.vertices.size() / 3u > kRecompShadowMaxVertices) return 13;
+        // The focus anchors on the skinned fighter, not the stage.
+        float focus[3], span = 0.0f;
+        if (!recomp_shadow_focus(budget, focus, span) || std::fabs(focus[0] - 3.5f) > 1e-4f) return 14;
+    }
+
+    /* half_ext tiers grow at once and shrink only after 30 frames asking. */
+    {
+        RecompShadowScene tiers;
+        tiers.last_half_ext = 12.0f;
+        if (recomp_shadow_quantize_half_ext(tiers, 15.0f) != 16.0f) return 15;
+        for (uint32_t i = 1u; i < kRecompShadowShrinkFrames; ++i) {
+            if (recomp_shadow_quantize_half_ext(tiers, 7.6f) != 16.0f) return 16;
+        }
+        if (recomp_shadow_quantize_half_ext(tiers, 7.6f) != 8.0f) return 17;
+        recomp_shadow_quantize_half_ext(tiers, 11.0f);  // grows to 12
+        recomp_shadow_quantize_half_ext(tiers, 7.6f);
+        recomp_shadow_quantize_half_ext(tiers, 11.5f);  // asking for the current tier restarts the count
+        for (uint32_t i = 1u; i < kRecompShadowShrinkFrames; ++i) recomp_shadow_quantize_half_ext(tiers, 7.6f);
+        if (tiers.last_half_ext != 12.0f) return 18;
+    }
+
+    /* Sun hysteresis: keep the last light unless another is 1.25x brighter; keep it on a dark frame. */
+    {
+        RecompShadowScene sun;
+        RecompD3dPresenterDrawCommand lights{};
+        lights.directional.enabled = true;
+        lights.directional.count = 2u;
+        const float a[3] = {0.0f, 1.0f, 0.0f}, b[3] = {0.8f, 0.6f, 0.0f};
+        std::memcpy(lights.directional.directions[0], a, sizeof a);
+        std::memcpy(lights.directional.directions[1], b, sizeof b);
+        lights.directional.colors[0][0] = lights.directional.colors[0][1] = lights.directional.colors[0][2] = 1.0f;
+        lights.directional.colors[1][0] = lights.directional.colors[1][1] = lights.directional.colors[1][2] = 0.5f;
+        float sun_true[3], cam[3];
+        recomp_shadow_note_lights(sun, lights);
+        if (!recomp_shadow_pick_sun(sun, sun_true, cam) || std::fabs(sun_true[1] - 1.0f) > 1e-4f) return 19;
+        sun.clearFrameCasters();
+        lights.directional.colors[1][0] = lights.directional.colors[1][1] = lights.directional.colors[1][2] = 1.2f;
+        recomp_shadow_note_lights(sun, lights);
+        if (!recomp_shadow_pick_sun(sun, sun_true, cam) || std::fabs(sun_true[1] - 1.0f) > 1e-4f) return 20;
+        sun.clearFrameCasters();
+        lights.directional.colors[1][0] = lights.directional.colors[1][1] = lights.directional.colors[1][2] = 1.3f;
+        recomp_shadow_note_lights(sun, lights);
+        if (!recomp_shadow_pick_sun(sun, sun_true, cam) || std::fabs(sun_true[0] - 0.8f) > 1e-4f) return 21;
+        sun.clearFrameCasters();
+        if (!recomp_shadow_pick_sun(sun, sun_true, cam) || std::fabs(sun_true[0] - 0.8f) > 1e-4f) return 22;
+        // A grazing light keeps its own direction forward; only the shadow camera rises.
+        RecompShadowScene low;
+        const float g[3] = {0.995f, 0.0998f, 0.0f};
+        std::memcpy(lights.directional.directions[0], g, sizeof g);
+        lights.directional.count = 1u;
+        recomp_shadow_note_lights(low, lights);
+        if (!recomp_shadow_pick_sun(low, sun_true, cam) || sun_true[1] > 0.11f ||
+            std::fabs(cam[1] - kRecompShadowMinElevation) > 1e-4f ||
+            std::fabs(cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2] - 1.0f) > 1e-4f) return 23;
+    }
+
+    /* Persistent static stage cache: off-screen stage casters stay near the fighters,
+       and a focus jump or a released range drops them. */
+    {
+        RecompShadowScene cache;
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        auto fighter = make_fighter(skinned_at_origin);
+        const RecompShadowPacketDraw both[2] = {{&stage, layout}, {&fighter, blended_layout}};
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (cache.stage_cache.size() != 1u || cache.vertices.size() != 21u) return 24;
+        // The stage leaves the screen: its cached casters still enter the batch.
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (cache.vertices.size() != 21u || cache.indices.size() != 9u) return 25;
+        // Seen again, it comes from the cache once, not twice.
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (cache.stage_cache.size() != 1u || cache.vertices.size() != 21u) return 26;
+        // A released vertex range drops its entry.
+        recomp_shadow_release(cache, 0x00123000u, 0x00124000ull, false);
+        if (!cache.stage_cache.empty() || cache.stage_cache_vertices != 0u) return 27;
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (cache.stage_cache.size() != 1u) return 28;
+        // The fighters jump 20 m (a new stage): the cache empties.
+        std::memcpy(fighter.directional.world_transforms[0], identity, sizeof identity);
+        fighter.directional.world_transforms[0][12] = 20.0f;
+        fighter.directional.world_transforms[1][12] = 20.0f;
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (!cache.stage_cache.empty() || cache.vertices.size() != 9u) return 29;
+    }
+
+    /* Forward constants: the light's own direction and floor once a map is ready, zero before. */
+    {
+        float lighting[kRecompD3dDrawLightingFloats];
+        std::fill(std::begin(lighting), std::end(lighting), 5.0f);
+        RecompShadowScene none;
+        recomp_shadow_forward_constants(none, true, lighting);
+        if (lighting[kRecompD3dDrawShadowOffset + 16u] != 0.0f || lighting[kRecompD3dDrawShadowOffset - 1u] != 5.0f) return 30;
+        RecompShadowScene ready;
+        ready.has_last_map = true;
+        ready.last_half_ext = 8.0f;
+        recomp_shadow_forward_constants(ready, true, lighting);
+        if (lighting[kRecompD3dDrawShadowOffset + 16u] != 1.0f ||
+            std::fabs(lighting[kRecompD3dDrawShadowOffset + 18u] - 16.0f / kRecompShadowMapSize) > 1e-7f ||
+            lighting[kRecompD3dDrawShadowOffset + 23u] != kRecompShadowForwardFloor) return 31;
+    }
+
+    /* Stage cache LRU, flat-sheet filter and slant-aware reach share one fighter at the origin. */
+    {
+        auto fighter = make_fighter(skinned_at_origin);
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        const RecompShadowPacketDraw both[2] = {{&stage, layout}, {&fighter, blended_layout}};
+
+        // A full cache keeps an entry this pass emitted, then evicts the oldest for a new stage draw.
+        RecompShadowScene lru;
+        RecompShadowStageEntry filler;
+        filler.vertex_address = 0x80200000u;
+        filler.vertices.resize(static_cast<size_t>(kRecompShadowCacheVertices - 2u) * 3u);
+        filler.indices = {0u, 1u, 2u};
+        filler.emitted_frame = lru.caster_frame + 1u;  // the coming pass
+        lru.stage_cache.push_back(filler);
+        lru.stage_cache_vertices = kRecompShadowCacheVertices - 2u;
+        lru.stage_cache_indices = 3u;
+        recomp_shadow_collect_casters(lru, both, 2u);
+        if (lru.stage_cache.size() != 1u || lru.stage_cache[0].vertex_address != 0x80200000u) return 32;
+        recomp_shadow_collect_casters(lru, both, 2u);
+        if (lru.stage_cache.size() != 1u || lru.stage_cache[0].vertex_address != 0x80123400u ||
+            lru.stage_cache_vertices != 4u || lru.stage_cache_indices != 6u) return 33;
+
+        // A flat sheet 3 m above the fighters' feet casts; the same sheet at their feet does not.
+        Vert sheet[4] = {
+            {{-2.5f, 3.0f, -2.5f}, {0, 1, 0}},
+            {{2.5f, 3.0f, -2.5f}, {0, 1, 0}},
+            {{2.5f, 3.0f, 2.5f}, {0, 1, 0}},
+            {{-2.5f, 3.0f, 2.5f}, {0, 1, 0}},
+        };
+        RecompD3dPresenterDrawCommand flat = stage;
+        flat.vertex_bytes = sheet;
+        flat.interp_source.vertex_address = 0u;
+        const RecompShadowPacketDraw sheets[2] = {{&flat, layout}, {&fighter, blended_layout}};
+        RecompShadowScene ceiling;
+        recomp_shadow_collect_casters(ceiling, sheets, 2u);
+        if (ceiling.vertices.size() != 21u) return 34;
+        for (Vert &v : sheet) v.p[1] = 0.0f;
+        RecompShadowScene ground;
+        recomp_shadow_collect_casters(ground, sheets, 2u);
+        if (ground.vertices.size() != 9u) return 35;
+
+        // A low sun from +x: a tall pole 14 m out (past the 12 m x/z reach) shades the fighters,
+        // while a box 20 m to the side, outside the light's footprint, stays out.
+        const auto cached = [](float x0, float x1, float y1, float z0, float z1) {
+            RecompShadowStageEntry entry;
+            entry.vertex_address = 0x80300000u;
+            entry.bmin[0] = x0; entry.bmin[1] = 0.0f; entry.bmin[2] = z0;
+            entry.bmax[0] = x1; entry.bmax[1] = y1; entry.bmax[2] = z1;
+            entry.vertices = {x0, 0.0f, z0, x1, 0.0f, z0, x0, y1, z1};
+            entry.indices = {0u, 1u, 2u};
+            return entry;
+        };
+        RecompShadowScene slant;
+        slant.last_half_ext = 8.0f;
+        slant.stage_cache.push_back(cached(14.0f, 15.0f, 20.0f, 0.0f, 1.0f));
+        slant.stage_cache.push_back(cached(0.0f, 1.0f, 2.0f, 20.0f, 21.0f));
+        const float sun[3] = {2.0f, 1.0f, 0.0f}, focus[3] = {0.5f, 0.9f, 0.0f};
+        recomp_shadow_collect_casters(slant, both + 1, 1u);
+        if (slant.vertices.size() != 9u) return 36;  // no map yet: the x/z reach drops both
+        if (!recomp_shadow_build_light_vp(sun, focus, slant.last_half_ext, slant.last_light_vp)) return 37;
+        slant.has_last_map = true;
+        recomp_shadow_collect_casters(slant, both + 1, 1u);
+        if (slant.vertices.size() != 18u || slant.vertices[9] != 14.0f) return 38;
+    }
+
+    {
+        /* Koku An interleaves lit props with unlit stage draws, then draws
+           rigid fighter pieces before the first skinned one. */
+        RecompD3dPresenterDrawCommand lit = draw;
+        lit.blend_weight_count = 0u;
+        lit.target = {};
+        lit.directional.enabled = true;
+        RecompD3dPresenterDrawCommand unlit = lit;
+        unlit.directional.enabled = false;
+        RecompD3dPresenterDrawCommand skinned = lit;
+        skinned.blend_weight_count = 2u;
+        RecompD3dPresenterDrawCommand translucent = lit;
+        translucent.depth.depth_write_enable = false;
+        RecompShadowScene order;
+        order.packet_draws = {{&unlit, layout}, {&lit, layout}, {&unlit, layout}, {&lit, layout},
+            {&translucent, layout}, {&unlit, layout}, {&lit, layout}, {&lit, layout}, {&skinned, blended_layout}};
+        for (int pass = 0; pass < 2; ++pass) {
+            recomp_shadow_find_fighters(order);
+            if (order.stage_lit_draws != 3u) return 39;
+            order.reset();  // main target clear during replay
+            for (size_t i = 0; i < order.packet_draws.size(); ++i) {
+                const bool fighter = i >= 6u;
+                if (recomp_shadow_note_lit_draw(order, *order.packet_draws[i].draw) != fighter) return 40;
+                if (recomp_shadow_fighters_drawing(order) != fighter) return 41;
+            }
+        }
+        // With no skinned draw the first lit draw still ends the stage.
+        order.packet_draws.resize(4u);
+        recomp_shadow_find_fighters(order);
+        if (order.stage_lit_draws != 0u || !recomp_shadow_note_lit_draw(order, lit)) return 42;
+    }
+
+    {
+        // Even if lit props and fighters fill their batch, a wall still fits.
+        RecompShadowScene full;
+        full.vertices.resize(kRecompShadowLitVertices * 3u);
+        full.indices.resize(kRecompShadowLitIndices);
+        const auto wall = make_stage(cube, 4u, indices, 6u, 0u);
+        recomp_shadow_collect_caster(full, wall, layout);
+        if (full.indices.size() != kRecompShadowLitIndices + 6u ||
+            full.indices.back() != kRecompShadowLitVertices + 3u) return 43;
+
+        // A wide room needs the far wall inside the map even when the
+        // fighters stand close together. Its props cannot shift their focus.
+        full.has_focus = full.has_skinned = full.has_sun = true;
+        full.stage_lit_draws = 1u;
+        full.skinned_min[0] = -7.0f;
+        full.skinned_max[0] = -5.0f;
+        full.focus_min[0] = -12.0f;
+        full.focus_max[0] = 20.0f;
+        if (!recomp_shadow_prepare_map(full) || full.last_half_ext != 24.0f ||
+            full.last_focus[0] != -6.0f) return 44;
+        // A briefly hidden prop must not make the shadow coverage pop.
+        full.stage_lit_draws = 0u;
+        if (!recomp_shadow_prepare_map(full) || full.last_half_ext != 24.0f) return 45;
+        for (uint32_t i = 1; i < kRecompShadowShrinkFrames; ++i)
+            if (!recomp_shadow_prepare_map(full)) return 46;
+        if (full.last_half_ext != 8.0f) return 47;
+    }
+
+    std::puts("PASS shadow map: caster capture, light selection, texel-snapped frustum, reuse, rigid-on-blended, "
+        "cutout rejection, fighter-first budget, half-extent and sun hysteresis, static stage cache, forward constants, "
+        "stage cache eviction, flat ceilings, slant-aware reach, fighter-group stage boundary, wide stage coverage");
+    return 0;
+}

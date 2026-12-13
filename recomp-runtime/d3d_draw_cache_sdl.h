@@ -28,10 +28,11 @@ struct DrawLookup {
 };
 
 // Whether r was resolved in this packet replay and nothing it names has retired since.
-bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, bool per_pixel_lighting)
+bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, uint32_t lighting_mode, uint32_t anisotropy)
 {
     return r.serial != 0u && r.serial == presenter->replay_serial &&
-        r.generation == presenter->resource_generation && r.per_pixel_lighting == per_pixel_lighting;
+        r.generation == presenter->resource_generation &&
+        r.lighting_mode == lighting_mode && r.anisotropy == anisotropy;
 }
 
 /* Takes the record d3d_backend_replay_draw named for this draw and finds what
@@ -46,12 +47,13 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
         lookup.slot = &presenter->replay_draws[index];
     }
     // Counted draws feed a visibility test, and offscreen draws resolve and track their targets.
-    lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen;
+    lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen && !recomp_texture_pack_frame_dumping();
     if (!lookup.cacheable) return lookup;
-    const bool per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
+    const uint32_t lighting_mode = recomp_d3d_draw_lighting_mode();
+    const uint32_t anisotropy = recomp_d3d_draw_anisotropy();
     if (lookup.slot != nullptr) {
         const ReplayDraw &slot = *lookup.slot;
-        if (fresh(presenter, slot.resolved, per_pixel_lighting) && slot.fvf == draw.fvf &&
+        if (fresh(presenter, slot.resolved, lighting_mode, anisotropy) && slot.fvf == draw.fvf &&
             slot.primitive_type == draw.primitive_type && slot.index_count == draw.index_count &&
             slot.vertex_count == draw.vertex_count && slot.vertex_stride == draw.vertex_stride) {
             lookup.cached = &slot.resolved;
@@ -60,15 +62,16 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     lookup.consecutive = draw.program_count == 0u;
     if (!lookup.consecutive) return lookup;
     LastDraw &last = presenter->last_draw;
-    lookup.same_state = last.valid && last.per_pixel_lighting == per_pixel_lighting &&
+    lookup.same_state = last.valid && last.lighting_mode == lighting_mode && last.anisotropy == anisotropy &&
         recompD3dSameDrawState(draw, last.draw);
     if (!lookup.same_state) {
         recompD3dCopyDrawCommandForSubmit(last.draw, draw);
         last.valid = true;
-        last.per_pixel_lighting = per_pixel_lighting;
+        last.lighting_mode = lighting_mode;
+        last.anisotropy = anisotropy;
         last.resolved.serial = 0u;
         last.constants_valid = false;
-    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, per_pixel_lighting)) {
+    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, lighting_mode, anisotropy)) {
         lookup.cached = &last.resolved;
     }
     return lookup;
@@ -76,15 +79,14 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
 
 /* Whether r still holds for a draw bound to bound, once useTarget has run:
    nothing it names retired, no visibility test open, the same target, size,
-   scale and samples, and the same ambient occlusion progress and depth sinks. */
+   scale and samples, and the same depth-copy sink state. */
 bool stillValid(const RecompD3dPresenter *presenter, const ResolvedDraw &r, const BoundTarget &bound)
 {
     return r.generation == presenter->resource_generation && !presenter->visibility_open &&
         bound.color == r.color && bound.depth == r.depth &&
         bound.host_width == r.host_width && bound.host_height == r.host_height &&
         bound.scale_x == r.scale_x && bound.scale_y == r.scale_y && bound.samples == r.samples &&
-        presenter->ao_done == r.ao_done && presenter->segment.depth_copy == r.depth_copy &&
-        presenter->segment.replay_depth == r.replay_depth;
+        presenter->segment.depth_copy == r.depth_copy;
 }
 
 /* Resolves draw against its target: shaders, scissor, textures, pipelines,
@@ -162,15 +164,19 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     useTarget(presenter, bound.color, bound.depth);
     out.drawn = shaders;
     if (presenter->segment.depth_copy != nullptr) {
-        const uint8_t copy_output = presenter->ao_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
+        const uint8_t copy_output = presenter->msaa_depth_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
         out.drawn = lookupShaders(presenter, shader_key, withOutput(key, copy_output));
         if (out.drawn.vertex == nullptr) {
-            dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Copy);
+            dropMsaaDepthSink(presenter, bound.color, bound.depth);
             out.drawn = shaders;
         }
     }
 
     SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
+    PackSidecars sidecars{};
+    bool first_sample = draw.has_texture;
+    // Heat haze and bump-env draws share one backbuffer snapshot per pass (markDrawWritten).
+    const bool haze = recompD3dHazeDraw(draw) && !draw.target.offscreen;
     const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
         draw, layout,
         [&](const RecompD3dTextureSample &sample) {
@@ -178,12 +184,17 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr))
                 out.host_texture = true;
-            return lookupTexture(presenter, sample);
+            if (first_sample) {
+                first_sample = false;
+                return lookupTexture(presenter, sample, &sidecars, draw.target.offscreen, haze);
+            }
+            return lookupTexture(presenter, sample, nullptr, draw.target.offscreen, haze);
         },
         [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
         texture, mask, bump);
     if (texture_error != RECOMP_D3D_PRESENTER_OK) return texture_error;
     out.has_texture = texture != nullptr;
+    std::memcpy(out.material_flags, sidecars.flags, sizeof out.material_flags);
 
     PipelineState state{};
     state.draw = &draw;
@@ -201,47 +212,41 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         : draw.slope_scaled_depth_bias;
     out.pipeline = lookupPipeline(presenter, state);
     if (out.pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    // Only depth-writing draws without stencil tests write ambient occlusion's depth.
-    const bool stencil_tested = draw.depth.stencil_enable && draw.depth.stencil_func != RECOMP_D3D_COMPARE_ALWAYS;
-    if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
-        draw.depth.depth_write_enable && !stencil_tested) {
-        PipelineState replay_state = state;
-        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), depthOnlyKey(key));
-        replay_state.depth_only = true;
-        replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
-        replay_state.depth_format = presenter->ao_replay_format;
-        replay_state.samples = SDL_GPU_SAMPLECOUNT_1;
-        out.replay_fragment = replay_state.shaders.ps_buffers != 0u;
-        if (replay_state.shaders.vertex != nullptr) out.replay_pipeline = lookupPipeline(presenter, replay_state);
-        if (out.replay_pipeline == nullptr) dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Replay);
-    }
-
     const bool volume = draw.texture.volume_depth != 0u;
+    const uint32_t aniso = recompD3dDrawAnisotropy(draw, layout.pretransformed);
     DrawBindings &bindings = out.bindings;
     bindings.textures[0] = !volume && texture != nullptr ? texture : presenter->white_texture;
     bindings.textures[1] = mask != nullptr ? mask : presenter->white_texture;
     bindings.textures[2] = bump != nullptr ? bump : presenter->white_texture;
     bindings.textures[3] = volume && texture != nullptr ? texture : presenter->white_volume;
+    bindings.textures[4] = sidecars.normal != nullptr ? sidecars.normal : presenter->white_texture;
+    bindings.textures[5] = sidecars.material != nullptr ? sidecars.material : presenter->white_texture;
+    bindings.textures[6] = sidecars.emissive != nullptr ? sidecars.emissive : presenter->white_texture;
+    bindings.textures[7] = presenter->white_texture;  // submitDraw binds the live shadow map
     bindings.samplers[0] = draw.four_tap_filter || draw.has_alpha_mask ||
             (draw.program_count && (!draw.address_u || !draw.address_v))
         ? presenter->filter_sampler
         : lookupDrawSampler(presenter, draw.address_u, draw.address_v, draw.point_min_filter,
             draw.point_mag_filter, draw.point_mip_filter, draw.mip_lod_bias,
-            volume ? draw.address_w : 1u);
+            volume ? draw.address_w : 1u, aniso);
     bindings.samplers[1] = draw.program_alpha_mask ? presenter->program_mask_sampler
         : draw.has_reflection || draw.distortion || draw.stage1_alpha_mask || draw.bump_env ||
             draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_address_u, draw.reflection_address_v,
-            false, false, draw.reflection_point_mip_filter, draw.reflection_mip_lod_bias)
+            false, false, draw.reflection_point_mip_filter, draw.reflection_mip_lod_bias, 1u, aniso)
         : presenter->filter_sampler;
     bindings.samplers[2] = draw.reflection_stage2 || draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_stage2_address_u, draw.reflection_stage2_address_v,
-            false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias)
+            false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias, 1u, aniso)
         : draw.bump_env ? lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v,
-            false, false, false, 0.0f)
+            false, false, false, 0.0f, 1u, aniso)
         : presenter->filter_sampler;
-    // The volume samples with the stage-0 sampler, as guest_sampler on D3D11.
+    // The volume and texture pack material sidecars share stage 0's sampler, as on D3D11.
     bindings.samplers[3] = bindings.samplers[0];
+    bindings.samplers[4] = bindings.samplers[0];
+    bindings.samplers[5] = bindings.samplers[0];
+    bindings.samplers[6] = bindings.samplers[0];
+    bindings.samplers[7] = presenter->point_sampler;
     // The LOD bias each chosen sampler carries; Metal applies it in the shader.
     const auto biasOf = [&](unsigned slot, float bias) {
         bindings.sampler_bias[slot] = bindings.samplers[slot] == presenter->filter_sampler ||
@@ -292,7 +297,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
 
     out.serial = presenter->replay_serial;
     out.generation = presenter->resource_generation;
-    out.per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
+    out.lighting_mode = recomp_d3d_draw_lighting_mode();
+    out.anisotropy = recomp_d3d_draw_anisotropy();
     out.color = bound.color;
     out.depth = bound.depth;
     out.host_width = bound.host_width;
@@ -300,9 +306,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.scale_x = bound.scale_x;
     out.scale_y = bound.scale_y;
     out.samples = bound.samples;
-    out.ao_done = presenter->ao_done;
     out.depth_copy = presenter->segment.depth_copy;
-    out.replay_depth = presenter->segment.replay_depth;
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -380,6 +384,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
     if (lookup.same_state && last.constants_valid && !(resolved.layout.pretransformed && resolved.has_texture) &&
         recompD3dSameDrawMatrices(draw, last.draw) && last.constants_texture == resolved.has_texture &&
         last.constants_bias == resolved.scaled_bias &&
+        std::memcmp(last.constants_material_flags, resolved.material_flags, sizeof resolved.material_flags) == 0 &&
         std::memcmp(&last.target_state, &target_state, sizeof target_state) == 0) {
         ++presenter->perf.counts[kConstantsHits];
         return true;
@@ -393,6 +398,8 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
             constants)) {
         return false;
     }
+    std::memcpy(constants.core + kRecompD3dDrawMaterialOffset, resolved.material_flags,
+        sizeof resolved.material_flags);
     if (recomp_d3d_draw_geometry_line(draw)) {
         // The expanded vertices are clip space already; the lines transform with the original.
         std::memcpy(out.line_transform, constants.core, 16u * sizeof(float));
@@ -404,6 +411,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
         last.target_state = target_state;
         last.constants_texture = resolved.has_texture;
         last.constants_bias = resolved.scaled_bias;
+        std::memcpy(last.constants_material_flags, resolved.material_flags, sizeof resolved.material_flags);
     }
     return true;
 }

@@ -13,7 +13,7 @@
    Jitter alone makes the picture shimmer; it is meant for an upscaler.
 
    A scene draw goes into the main colour and depth target, is depth-tested and
-   depth-written and is not pretransformed (ambient occlusion's test). Scene
+   depth-written and is not pretransformed (the same test as recompD3dSceneDraw). Scene
    draws take the jitter in clip space through the draw constants' taa_jitter,
    except while a visibility test counts: the glare fade reads those counts, so
    they stay unjittered. The fixed-function scene draw with the most indices
@@ -32,7 +32,7 @@
 #ifndef DOA2U_RECOMP_D3D_MOTION_H
 #define DOA2U_RECOMP_D3D_MOTION_H
 
-#include "d3d_ao.h"
+#include "d3d_scene.h"
 
 #include <cmath>
 #include <cstdint>
@@ -250,7 +250,7 @@ inline void recompD3dMotionDrawBoundary(
     RunMotionFn &&run_motion)
 {
     if (!vectors_enabled) return;
-    if (recompD3dAoSceneDraw(draw, layout)) {
+    if (recompD3dSceneDraw(draw, layout)) {
         motion_scene = true;
         if (!draw.has_transform || draw.program_count != 0u) return;
         /* The camera's viewport in host pixels of the main target, which may

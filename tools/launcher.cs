@@ -2,8 +2,9 @@
 // Windows launcher, built twice by tools/package_test.py with the .NET SDK
 // (Roslyn targeting net48):
 //   Launcher.exe builds the game from your Disc 2 ISO, picks resolution,
-//     display mode, anti-aliasing, SMAA, sharpening, ambient occlusion,
-//     lighting, widescreen, the renderer (Direct3D 11, Vulkan or Direct3D 12),
+//     display mode, anti-aliasing, SMAA, sharpening,
+//     lighting, texture filtering, dynamic shadows, global illumination,
+//     widescreen, the renderer (Direct3D 11, Vulkan or Direct3D 12),
 //     VRR, the intro skip, 5.1 surround, the free camera and texture dumping,
 //     remembers them in private\launcher.json, then plays.
 //   DOA2U.exe (PLAY_ONLY) plays with the saved settings.
@@ -486,6 +487,9 @@ class LauncherForm : Form
     static readonly int[] Samples = { 1, 2, 4, 8 };
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
+    static readonly string[] Lightings = { "original", "realistic" };
+    static readonly string[] ShadowModes = { "original", "map" };
+    static readonly string[] GiModes = { "off", "ssgi", "rtgi" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
@@ -508,7 +512,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -665,9 +669,17 @@ class LauncherForm : Form
         sharpen = new Row { Label = "Sharpening", Info = "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
             Names = new[] { "Off", "Low", "Medium", "High" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Sharpens, Game.Str(settings, "sharpen", "off"))) };
-        ao = Choice("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered", new[] { "Off", "On" }, Game.Bool(settings, "ambientOcclusion", false), 0, true);
-        lighting = Choice("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting", new[] { "Original", "Per-pixel" },
-            Game.Str(settings, "lighting", "original") == "per-pixel", 0);
+        lighting = new Row { Label = "Lighting", Info = "Realistic lights per pixel with smooth normals and PBR-style highlights (alters Xbox look)",
+            Names = new[] { "Original", "Realistic" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(Lightings, Game.Str(settings, "lighting", "original"))) };
+        bool savedAniso = Game.Bool(settings, "anisotropy", false) || Game.Int(settings, "anisotropy", 0) >= 2;
+        anisotropy = Choice("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles", new[] { "Off", "16x" }, savedAniso, 0);
+        shadows = new Row { Label = "Dynamic Shadows", Info = "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
+            Names = new[] { "Original", "Shadow Map" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(ShadowModes, Game.Str(settings, "shadows", "original"))) };
+        gi = new Row { Label = "Global Illumination", Info = "SSGI works on all GPUs; RTGI needs Windows D3D 11 + DXR 1.1 GPU (falls back to SSGI if unsupported)",
+            Names = new[] { "Off", "SSGI", "RTGI (DXR)" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(GiModes, Game.Str(settings, "globalIllumination", "off"))) };
         advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };
         renderer = new Row { Label = "Renderer", Advanced = true, Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
@@ -710,8 +722,8 @@ class LauncherForm : Form
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
                 chooseGame } },
-            new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
-                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
+            new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, lighting, shadows, and GI settings",
+                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
@@ -930,8 +942,10 @@ class LauncherForm : Form
         merged["msaa"] = Samples[msaa.Index];
         merged["smaa"] = smaa.Index == 1;
         merged["sharpen"] = Sharpens[sharpen.Index];
-        merged["ambientOcclusion"] = ao.Index == 1;
-        merged["lighting"] = lighting.Index == 1 ? "per-pixel" : "original";
+        merged["lighting"] = Lightings[lighting.Index];
+        merged["anisotropy"] = anisotropy.Index == 1;
+        merged["shadows"] = ShadowModes[shadows.Index];
+        merged["globalIllumination"] = GiModes[gi.Index];
         // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
         if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
             (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))

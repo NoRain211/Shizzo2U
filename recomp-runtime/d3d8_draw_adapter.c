@@ -2053,8 +2053,8 @@ static bool attach_draw_transforms(uint32_t device, bool program,
     const RecompD3dVertexLayout *layout, RecompD3dPresenterDrawCommand *draw)
 {
     if (layout->pretransformed) return true;
-    /* The projection alone, for ambient occlusion: a composed
-       world-view-projection cannot give back near and far. Program draws use
+    /* The projection alone, for view-space reconstruction (shadows,
+       SSGI): a composed world-view-projection cannot give back near and far. Program draws use
        the same device projection, so it is captured for them too. */
     recomp_guest_load(draw->projection, device + 0xca0u, sizeof draw->projection);
     const uint32_t projection_nonfinite = count_nonfinite(draw->projection, 16u);

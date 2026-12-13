@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// macOS launcher: pick resolution, display mode, anti-aliasing, sharpening, ambient occlusion,
-// lighting, widescreen, 5.1 surround, hit voices, the free camera, the intro skip, the staff-roll
+// macOS launcher: pick resolution, display mode, anti-aliasing, sharpening,
+// lighting, texture filtering, dynamic shadows, global illumination,
+// widescreen, 5.1 surround, hit voices, the free camera, the intro skip, the staff-roll
 // dedication card and texture dumping, remember them in private/launcher.json, then exit 0 so
 // launcher.sh starts the game. Mirrors tools/launcher.cs, including the GAME page,
 // with MSAA up to SDL_GPU's 8x. Adapted from committed DOA3 tools/launcher_macos.swift at ce393e4.
@@ -20,6 +21,9 @@ let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
+let lightings = ["original", "realistic"]
+let shadowModes = ["original", "map"]
+let giModes = ["off", "ssgi", "rtgi"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
@@ -238,10 +242,14 @@ final class LauncherView: NSView {
                    boolSetting("smaa", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let sharpen = Row("Sharpening", "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0, defaultIndex: 0)
-    let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered",
-                 ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
-    let lighting = Row("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
-                       ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
+    let lighting = Row("Lighting", "Realistic lights per pixel with smooth normals and PBR-style highlights (alters Xbox look)",
+                       ["Original", "Realistic"], lightings.firstIndex(of: stringSetting("lighting", "original")) ?? 0, defaultIndex: 0)
+    let anisotropy = Row("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles",
+                         ["Off", "16x"], (boolSetting("anisotropy", false) || intSetting("anisotropy", 0) >= 2) ? 1 : 0, defaultIndex: 0)
+    let shadows = Row("Dynamic Shadows", "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
+                      ["Original", "Shadow Map"], shadowModes.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
+    let gi = Row("Global Illumination", "SSGI works on all GPUs; RTGI is Windows D3D 11 + DXR 1.1 only (falls back to SSGI on macOS)",
+                 ["Off", "SSGI", "RTGI (DXR)"], giModes.firstIndex(of: stringSetting("globalIllumination", "off")) ?? 0, defaultIndex: 0)
     let surround = Row("Output", "5.1 plays the game's native surround mix", ["Stereo", "5.1"],
                        boolSetting("surround", false) ? 1 : 0, defaultIndex: 0, section: "Sound")
     let hitVoices: Row = {
@@ -288,8 +296,8 @@ final class LauncherView: NSView {
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
              rows: [playRow, chooseGame], hasDefaults: false),
-        Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
-             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
+        Page(name: "Video", info: "Display, frame rate, anti-aliasing, lighting, shadows, and global illumination settings",
+             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
              rows: [surround, hitVoices, musicFolder], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
@@ -436,8 +444,10 @@ final class LauncherView: NSView {
             "msaa": samples[msaa.index],
             "smaa": smaa.index == 1,
             "sharpen": sharpens[sharpen.index],
-            "ambientOcclusion": ao.index == 1,
-            "lighting": lighting.index == 1 ? "per-pixel" : "original",
+            "lighting": lightings[lighting.index],
+            "anisotropy": anisotropy.index == 1,
+            "shadows": shadowModes[shadows.index],
+            "globalIllumination": giModes[gi.index],
             "fps": fpsValues[fps.index],
             "skipIntro": intro.index == 1,
             "surround": surround.index == 1,

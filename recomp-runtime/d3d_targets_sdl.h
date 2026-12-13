@@ -101,7 +101,7 @@ bool createMainTargets(RecompD3dPresenter *presenter, uint32_t width, uint32_t h
     depth = nullptr;
     // The X8R8G8B8 back buffer clears with alpha 1 (recomp_d3d8_submit); its colour varies.
     if (!createColorTarget(presenter, width, height, msaa, color, resolve, 1.0f)) return false;
-    // Ambient occlusion samples the depth, which needs a single sample to bind.
+    // Shadows, SSGI and motion vectors sample the depth, which needs a single sample to bind.
     depth = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, presenter->depth_format,
         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
             (msaa == SDL_GPU_SAMPLECOUNT_1 ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0u),

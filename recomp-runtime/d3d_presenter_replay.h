@@ -52,6 +52,9 @@ inline D3dInterpReplayHost backendReplayHost(BackendReplayContext &context)
     };
     host.take_pace_sleep_us = [](void *) { return recomp_d3d_take_thread_sleep_us(); };
     host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
+    host.prepare_shadow_packet = [](void *p, const D3dCapturePacket *packet, bool final_sub) {
+        d3d_backend_prepare_shadow_packet(replayBackend(p), packet, final_sub);
+    };
 #ifdef RECOMP_PRESENTER_SDL_GPU
     host.replay_draw = [](void *p, uint64_t serial, uint32_t index, bool packet_geometry) {
         d3d_backend_replay_draw(replayBackend(p), serial, index, packet_geometry);

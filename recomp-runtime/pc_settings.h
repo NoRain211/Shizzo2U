@@ -20,8 +20,7 @@ enum RecompPcSetting {
     RECOMP_PC_MSAA,          /* Off, 2x, 4x, 8x */
     RECOMP_PC_SMAA,          /* Off, On */
     RECOMP_PC_SHARPEN,       /* Off, Low, Medium, High */
-    RECOMP_PC_AO,            /* Off, On */
-    RECOMP_PC_LIGHTING,      /* Original, Per-pixel */
+    RECOMP_PC_LIGHTING,      /* Original, Realistic */
     RECOMP_PC_SCREEN,        /* 4:3, 16:9, 16:10, 21:9, 32:9 */
     RECOMP_PC_RENDERER,      /* Direct3D 11, Vulkan, Direct3D 12 */
     RECOMP_PC_VRR,           /* Off, On */
@@ -50,6 +49,9 @@ enum RecompPcSetting {
     RECOMP_PC_VOICE_CHAT,    /* Muted, On, Off: Live voice chat and the microphone (voice_capture.h) */
     RECOMP_PC_TEXT_CHAT,     /* Left, Stretch, Float, Off: the Live text chat's placement (live_chat.h) */
     RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: first free pad controls the Sparring dummy (sparring_dummy.h) */
+    RECOMP_PC_ANISOTROPY,    /* Off, 16x: 3D anisotropic texture filtering */
+    RECOMP_PC_SHADOWS,       /* Original, Shadow Map: dynamic directional shadow map */
+    RECOMP_PC_GI,            /* Off, SSGI, RTGI (DXR): global illumination */
     RECOMP_PC_SETTING_COUNT
 };
 

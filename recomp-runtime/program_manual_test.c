@@ -3,6 +3,7 @@
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
+#include "pc_settings.h"
 #include "xbox_memory_layout.h"
 #include <setjmp.h>
 #include <stdarg.h>
@@ -34,6 +35,8 @@ static uint32_t bgm_frontend_mode, bgm_ret_eax;
 static bool stub_christie_enabled;
 static unsigned cpu_bgm_calls;
 static uint8_t last_cpu_bgm_id, last_cpu_bgm_char;
+static uint8_t shadow_pending, shadows_choice; /* 0x854de0, RECOMP_PC_SHADOWS */
+static unsigned ground_shadows;                /* sub_000632E0 calls */
 uint32_t *recomp_memory_u32_checked(uint32_t address)
 {
     if (address == XBOX_KERNEL_DATA_BASE + 0x40u) return &tick;
@@ -62,6 +65,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x008a3829u && width == 1u) return &bgm_story_char;
     if (address == 0x008783ecu && width == 1u) return &bgm_opp_index;
     if (address == 0x00f252a4u && width == 1u) return &bgm_online_active;
+    if (address == 0x00854de0u && width == 1u) return &shadow_pending;
     if (address < 0x2000u || address + width > 0x2000u + sizeof scene) abort();
     return &scene[address - 0x2000u];
 }
@@ -344,6 +348,10 @@ RecompFunction recomp_pc_settings_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+uint8_t recomp_pc_settings_choice(unsigned setting)
+{
+    return setting == RECOMP_PC_SHADOWS ? shadows_choice : 0u;
+}
 RecompFunction recomp_menu_quit_lookup_manual(uint32_t address)
 {
     (void)address;
@@ -423,6 +431,7 @@ void sub_00279D60(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A070(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A430(void) { seen_reflection = back_buffer_shape; }
 void sub_00280460(void) { seen_reflection = back_buffer_shape; }
+void sub_000632E0(void) { ++ground_shadows; }
 
 /* The culling views see the screen's shape during the call; the shared values come back after. */
 static int test_culling_shape(void)
@@ -825,6 +834,25 @@ static int test_extra_costumes_christie_chaining(void)
     return ok;
 }
 
+/* Shadow Map mode skips the game's fighter ground shadow (consuming its flag); Original draws it. */
+static int test_ground_shadow(void)
+{
+    RecompFunction function = recomp_lookup_manual(0x000632e0u);
+    if (function == NULL) return 0;
+    for (uint8_t choice = 0u; choice < 2u; ++choice) {
+        shadows_choice = choice;
+        shadow_pending = 1u;
+        ground_shadows = 0u;
+        recomp_runtime.registers.esp = 0x1000u;
+        function();
+        const int skipped = choice == 1u;
+        if (ground_shadows != (skipped ? 0u : 1u) || shadow_pending != (skipped ? 0u : 1u) ||
+            recomp_runtime.registers.esp != (skipped ? 0x1004u : 0x1000u)) return 0;
+    }
+    shadows_choice = 0u;
+    return 1;
+}
+
 int main(void)
 {
     /* The movie skips are opt-in. */
@@ -834,7 +862,7 @@ int main(void)
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
         !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
-        !test_extra_costumes_christie_chaining()) return 1;
+        !test_extra_costumes_christie_chaining() || !test_ground_shadow()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

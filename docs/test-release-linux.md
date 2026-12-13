@@ -64,7 +64,8 @@ To play in Game Mode, add launcher.sh with "Add a Non-Steam Game" in Desktop
 Mode. If one controller drives two players, turn Steam Input off for it.
 
 Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
-ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
+lighting, texture filtering, dynamic shadows, global illumination,
+widescreen and the intro skip on VIDEO, stereo or
 5.1 on AUDIO and the unlocks and free camera on GAMEPLAY, then choose START
 GAME on the GAME page.
 A controller, the mouse or touch work; on the keyboard, arrows move and

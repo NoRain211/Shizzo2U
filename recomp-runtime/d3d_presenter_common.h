@@ -602,8 +602,7 @@ inline uint64_t recompD3dTexturePackKey(
     const RecompD3dTextureSample &sample, const RecompD3dTextureLookupInfo &info)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
-    if (!(recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
-          recomp_playstation_buttons_replacing()) ||
+    if (!(recomp_texture_pack_active() || recomp_playstation_buttons_replacing()) ||
         info.volume || desc.linear || desc.depth || desc.render_target ||
         (info.palettized && sample.palette_bytes == nullptr)) {
         return 0u;
@@ -625,6 +624,58 @@ inline bool recompD3dUnswizzleVolumeRgba(
     return true;
 }
 
+/* A texture pack entry's material sidecars, by the backend's texture handle H.
+   flags: normal, material (1 roughness, 2 ORM), emissive, normal strength. */
+template <typename H>
+struct RecompPackSidecars {
+    H normal = nullptr;
+    H material = nullptr;
+    H emissive = nullptr;
+    float flags[4]{};
+};
+
+/* Loads pack_key's sidecars through upload(image), which returns a null H on
+   failure; a kind that fails to upload is rejected so it is not read again. */
+template <typename H, typename Upload>
+void recompLoadPackSidecars(uint64_t pack_key, RecompPackSidecars<H> &out, Upload &&upload)
+{
+    out = {};
+    const uint32_t mask = recomp_texture_pack_sidecar_mask(pack_key);
+    if (mask == 0u) return;
+    const auto loadOne = [&](RecompTexturePackKind kind, H &dst) -> bool {
+        RecompTexturePackImage image;
+        bool found = false;
+        try {
+            found = recomp_texture_pack_find_kind(pack_key, kind, image);
+        } catch (const std::bad_alloc &) {
+            found = false;
+        }
+        if (!found) return false;
+        dst = upload(image);
+        if (dst == nullptr) {
+            recomp_texture_pack_reject_kind(pack_key, kind);
+            return false;
+        }
+        return true;
+    };
+    if ((mask & RECOMP_TEXTURE_SIDECAR_NORMAL) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_NORMAL, out.normal)) {
+        out.flags[0] = 1.0f;
+        out.flags[3] = recomp_texture_pack_normal_strength();
+    }
+    if ((mask & RECOMP_TEXTURE_SIDECAR_ORM) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_ORM, out.material)) {
+        out.flags[1] = 2.0f;
+    } else if ((mask & RECOMP_TEXTURE_SIDECAR_ROUGHNESS) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_ROUGHNESS, out.material)) {
+        out.flags[1] = 1.0f;
+    }
+    if ((mask & RECOMP_TEXTURE_SIDECAR_EMISSIVE) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_EMISSIVE, out.emissive)) {
+        out.flags[2] = 1.0f;
+    }
+}
+
 inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)
 {
     static unsigned reported;
@@ -633,6 +684,31 @@ inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)
         std::fprintf(stderr, "recomp d3d presenter: PlayStation button art %016llx did not upload\n",
             static_cast<unsigned long long>(pack_key));
     }
+}
+
+/* Heat-haze and bump-env draws sample the backbuffer snapshot they share per pass. */
+inline bool recompD3dHazeDraw(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.distortion || draw.bump_env;
+}
+
+inline bool recompD3dDrawWritesDepth(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.depth.depth_test_enable && draw.depth.depth_write_enable;
+}
+
+/* The anisotropy a draw's samplers request: none for screen-space, volume,
+   haze or backbuffer draws. */
+inline uint32_t recompD3dDrawAnisotropy(const RecompD3dPresenterDrawCommand &draw, bool pretransformed)
+{
+    return !pretransformed && draw.texture.volume_depth == 0u && !recompD3dHazeDraw(draw) &&
+        !draw.texture_is_backbuffer ? recomp_d3d_draw_anisotropy() : 0u;
+}
+
+/* The anisotropy a sampler applies: none with a point min or mag filter. */
+inline uint32_t recompD3dSamplerAnisotropy(uint32_t anisotropy, bool point_min_filter, bool point_mag_filter)
+{
+    return anisotropy > 1u && !point_min_filter && !point_mag_filter ? (std::min)(anisotropy, 16u) : 0u;
 }
 
 /* Resolves and validates the secondary textures (mask, reflection, bump, projected stages)

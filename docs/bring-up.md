@@ -216,30 +216,17 @@ before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
 `RECOMP_D3D_DEPTH_FORMAT=d24s8` prefers D24S8, the guest's and Direct3D 11's
 format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
-off. `RECOMP_D3D_AO=1` (or the launcher's **Ambient Occlusion: On**) darkens
-creases and contact areas with screen-space ambient occlusion, off by default.
-It runs once per frame after depth-written 3D draws, at the first other draw
-into the main target: a pretransformed 2D layer, or a 3D draw without depth
-writes such as a blended effect. With no such draw it runs when the main color
-is copied or at PRESENT. A lit draw (the game's directional light, as on the
-fighters) does not start the scene, so a frame of only lit 3D, such as the
-character select portrait, gets no occlusion. The HUD, menus, fonts, movies, the game's own
-full-screen effects and blended 3D effects drawn afterwards keep their pixels;
-depth-written 3D drawn after that point is not occluded. It reconstructs view space from the main depth buffer and
-the projection the adapter attached to the scene's draws (`d3d_ao.h`), at half
-resolution up to 1440p and quarter resolution above 1500p (720×540 at 4K), with discontinuity-aware normals, attenuation by the scene's
-table fog (so heavy fog like Miyama's winter snowstorm is not darkened into grey
-halos), and a depth-aware blur. Direct3D 11 reads sample 0 of its
-multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA. SDL_GPU can neither sample nor resolve a multisampled
-depth. With MSAA and AO but no motion vectors, it draws each segment's
-depth-writing main-target draws (excluding stencil-tested draws) again into a single-sample depth at the AO
-size, with no color target, no stencil test and a pixel shader that keeps only
-their alpha discards, and AO reads that depth at each AO texel's centre.
-`RECOMP_D3D_AO_DEPTH_REPLAY=0`, or motion vectors, keeps the older path: the
+off. SDL_GPU can neither sample nor resolve a multisampled depth, so with
+MSAA, dynamic shadows, SSGI and motion vectors read a single-sample copy: the
 main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
-1 - z for AO alone) color target, which those passes resolve and read;
-silhouette edges then see the samples' average depth.
-`RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
+1 - z without motion vectors) color target, which those passes resolve and
+read; silhouette edges then see the samples' average depth. Direct3D 11 reads
+sample 0 of its multisampled depth; at feature level 10.0 it cannot, and the
+passes that read it stay off with MSAA. The scene helpers they share (the
+depth-written scene draw test, the projection and table fog, the working size)
+live in `d3d_scene.h`.
+`RECOMP_D3D_LIGHTING=realistic` (PC SETTINGS **Lighting: Realistic**, and Shadows: Map
+for fighters) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. On a scaled target a
 slope-scaled depth bias is exact per guest pixel: the pixel shader writes
@@ -266,10 +253,7 @@ their guest mip levels, and point min/mag filtering no longer stops the
 runner. The 16:9 mirror projection now has the screen's shape whenever
 widescreen is on, Live fights included. It is the only change that is not
 presenter-only: the projection is in guest RAM, outside the ranges a Live
-fight's desync check hashes. 16x anisotropic filtering is shelved. In in-game
-frame dumps, stage floors were bit-identical with and without it in both
-presenters. A possible cause, not confirmed: the stages request point mip
-filtering, and that turns anisotropy off. Scaling the depthless effect targets
+fight's desync check hashes. Scaling the depthless effect targets
 (bloom, heat haze) with the main scale stays open because their taps sit one
 guest texel apart. The fighters' shadows have no such target: each is a small
 hull blended onto the main target with a per-character 128x128 A8R8G8B8

@@ -14,6 +14,7 @@ void D3dVrrPacer::reset(uint32_t max_subframes)
     early_probe_ = EarlyProbe::None;
     tick_grid_us_ = 0;
     subn_work_us_.value = 0;
+    final_work_us_.value = 0;
     commit_work_us_.value = 0;
     perf_ticks_ = perf_sheds_ = perf_lag_drops_ = perf_subn_count_ = 0u;
     perf_prep_us_ = perf_commit_us_ = perf_sub0_us_ = perf_subn_us_ = 0;
@@ -113,7 +114,8 @@ void D3dVrrPacer::endPass(uint32_t sub, int64_t pass_start_us, int64_t pass_end_
         sub0_work_us_ = work_us;
         if (perf_log_) perf_sub0_us_ += work_us;
     } else {
-        if (work_us <= kTickPeriodUs) subn_work_us_.add(work_us);
+        // The final pass is the heavier one (shadows, RTGI); keep it out of the intermediate estimate.
+        if (work_us <= kTickPeriodUs) (sub + 1u == target_n_ ? final_work_us_ : subn_work_us_).add(work_us);
         if (perf_log_) {
             perf_subn_us_ += work_us;
             ++perf_subn_count_;
@@ -121,13 +123,15 @@ void D3dVrrPacer::endPass(uint32_t sub, int64_t pass_start_us, int64_t pass_end_
     }
     if (sub + 1u >= target_n_) return;
     const int64_t elapsed_us = (std::max)(int64_t{0}, pass_end_us - tick_start_us_);
-    const int64_t est_sub_us = sub == 0u && subn_work_us_.value > 0
-        ? (std::min)(subn_work_us_.value, work_us) : work_us;
+    const int64_t subn_us = subnEstimateUs();
+    const int64_t est_sub_us = sub == 0u && subn_us > 0 ? (std::min)(subn_us, work_us) : work_us;
+    const int64_t final_us = (std::max)(est_sub_us, final_work_us_.value);
     /* Project remaining subframes using measured non-sleep work so a heavier
-       first pass absorbs into sub1..subN's pace sleep instead of shedding. */
+       first pass absorbs into sub1..subN's pace sleep instead of shedding. The
+       last one is projected at its own, usually heavier, measured work. */
     while (target_n_ > sub + 2u &&
-           elapsed_us + static_cast<int64_t>(target_n_ - 1u - sub) * (est_sub_us + kShedSubMarginUs) +
-               commit_work_us_.value > kShedWorkBudgetUs) {
+           elapsed_us + static_cast<int64_t>(target_n_ - 2u - sub) * (est_sub_us + kShedSubMarginUs) +
+               final_us + kShedSubMarginUs + commit_work_us_.value > kShedWorkBudgetUs) {
         --target_n_;
         pace_n_ = target_n_ + (lag_tick_ ? 1u : 0u);
         shrank_ = true;
@@ -162,9 +166,11 @@ void D3dVrrPacer::noteCleanTick()
        projected work leaves 4 ms spare for 0.25 s, probe it once early. If
        that probe fails (e.g. rate-dependent GPU back-pressure), honor the
        full backoff until a normal hold expires or a probe succeeds. */
+    const int64_t subn_us = subnEstimateUs();
     const int64_t next_work_us = prep_us_ + sub0_work_us_ +
-        static_cast<int64_t>(active_) * (subn_work_us_.value + kShedSubMarginUs) + commit_work_us_.value;
-    if (early_probe_ != EarlyProbe::Spent && countdown_ > 1u && subn_work_us_.value > 0 &&
+        static_cast<int64_t>(active_ - 1u) * (subn_us + kShedSubMarginUs) +
+        (std::max)(subn_us, final_work_us_.value) + kShedSubMarginUs + commit_work_us_.value;
+    if (early_probe_ != EarlyProbe::Spent && countdown_ > 1u && subn_us > 0 &&
         next_work_us < kHeadroomWorkUs) {
         if (--streak_ <= -kHeadroomTicks) {
             countdown_ = 1u;

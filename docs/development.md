@@ -93,7 +93,7 @@ accepts the registry path as its first argument. Names outside
 `--seconds <n>` runs a bounded probe instead of `--play`:
 
 ```powershell
-python tools/run_game.py --play --resolution 2160 --widescreen --msaa 8 --smaa --sharpen medium --ao
+python tools/run_game.py --play --resolution 2160 --widescreen --msaa 8 --smaa --sharpen medium
 python tools/run_game.py --play --no-widescreen --msaa 1 --no-smaa --sharpen off
 python tools/run_game.py --play --resolution 1440 --screen 3440:1440
 ```
@@ -114,13 +114,28 @@ window is resizable and fits the picture the same way. MSAA resolves before
 SMAA, and gamma applies last; **Sharpening** adds AMD FidelityFX CAS after
 anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
-`1`). **Ambient occlusion** (`--ao`, or `RECOMP_D3D_AO=1`) darkens creases and
-contact areas of the 3D scene; it runs before the HUD and screen effects, so
-they stay as the game drew them, and it is off by default. **Lighting:
-Per-pixel** (`--lighting per-pixel`, `RECOMP_D3D_LIGHTING=per-pixel`) evaluates
-the game's fixed-function lights for each pixel instead of each vertex, so
-point lights and highlights fall between vertices; it changes the authentic
-look and is off by default. The launcher, PC SETTINGS and `run_game.py` stop
+`1`). **Lighting: Realistic** (`--lighting realistic`,
+`RECOMP_D3D_LIGHTING=realistic`) evaluates the game's fixed-function lights for
+each pixel instead of each vertex, so point lights and highlights fall between
+vertices, and adds area-weighted smooth normals
+(`RECOMP_D3D_SMOOTH_NORMALS=1` enables them independently), hemisphere ambient
+fill, and local-viewer GGX microfacet specular. It alters the authentic Xbox
+look and the default is **Original**; an older `per-pixel` choice loads as
+**Original**. **Texture Filtering:
+16x** (`--aniso`, `RECOMP_D3D_ANISOTROPY=1`) enables 16x anisotropic filtering
+on 3D draws (with linear mip filtering) to sharpen floors at oblique angles.
+**Dynamic Shadows: Shadow Map** (`--shadows map`, `RECOMP_D3D_SHADOWS=map`)
+renders a 2048x2048 fighter-focused directional PCF shadow map on both SDL_GPU
+and Direct3D 11 (`RECOMP_D3D_SUN_DIR=x,y,z` overrides the captured key light).
+**Global Illumination** (`--gi ssgi|rtgi`, `RECOMP_D3D_GI=ssgi|rtgi`) adds
+cross-platform half/quarter-res **SSGI** + contact occlusion on all GPUs, or
+hardware **DXR 1.1 RTGI** on Windows Direct3D 11 + DXR 1.1 GPUs (automatically
+falling back to SSGI on Vulkan, Direct3D 12, Metal, or non-DXR hardware).
+Dynamic shadows and SSGI reuse the 60 Hz shadow/GI pass across interpolated
+120/180/240 fps sub-frames to preserve frame pacing; all visual upgrades are
+opt-in presenter passes that do not modify guest RAM, except the Shadow Map hook
+described in [features.md](features.md). Custom texture packs are covered there;
+`RECOMP_TEXTURE_NORMAL_STRENGTH` tunes normal-map intensity. The launcher, PC SETTINGS and `run_game.py` stop
 MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11 for more on a GPU that has
 it, until a graphics row changes in PC SETTINGS. A count the GPU lacks falls

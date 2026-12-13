@@ -181,7 +181,7 @@ typedef struct RecompD3dPresenterDrawCommand {
     const void *index_bytes;
     /* World-view-projection rows, already composed by the adapter. */
     float transform[16];
-    /* The guest projection these were composed with, for ambient occlusion's
+    /* The guest projection these were composed with, for shadows' and SSGI's
        view-space reconstruction; zeros when the draw carries none. */
     float projection[16];
     /* View times projection of a fixed-function draw, the camera that motion
@@ -458,11 +458,11 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
 void recomp_d3d_presenter_set_immediate_present(bool enabled);
 
 /* PC Settings: asks for a new resolution scale (1-8, as RECOMP_D3D_SCALE),
-   MSAA sample count, SMAA, CAS sharpness (0-1, as RECOMP_D3D_SHARPEN) and
-   ambient occlusion (as RECOMP_D3D_AO) while the game runs. The renderer
+   MSAA sample count, SMAA and CAS sharpness (0-1, as RECOMP_D3D_SHARPEN)
+   while the game runs. The renderer
    applies them after its next presented frame, keeping what targets show, when
    recomp_d3d_presenter_quality_live says it can; otherwise at the next start. */
-void recomp_d3d_presenter_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao);
+void recomp_d3d_presenter_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen);
 /* Whether this renderer applies recomp_d3d_presenter_set_quality live. */
 bool recomp_d3d_presenter_quality_live(void);
 
@@ -476,10 +476,43 @@ bool recomp_d3d_presenter_quality_live(void);
    kind, which changes nothing here: only the player's saved choice does. */
 void recomp_d3d_presenter_set_display_mode(unsigned mode);
 
-/* PC Settings Lighting: evaluates fixed-function lights per pixel instead of
-   per vertex, from the next recorded draw. Starts from RECOMP_D3D_LIGHTING
-   (per-pixel); any thread. */
-void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled);
+/* PC Settings Lighting: evaluates fixed-function lights per vertex (0 = original),
+   or per pixel with smooth normals + local-viewer GGX/Fresnel linear shading
+   (1 = realistic), from the next recorded draw. Starts from
+   RECOMP_D3D_LIGHTING (original|realistic); any thread. */
+typedef enum RecompD3dLightingMode {
+    RECOMP_D3D_LIGHTING_ORIGINAL = 0u,
+    RECOMP_D3D_LIGHTING_REALISTIC = 1u,
+} RecompD3dLightingMode;
+
+typedef enum RecompD3dShadowsMode {
+    RECOMP_D3D_SHADOWS_ORIGINAL = 0u,
+    RECOMP_D3D_SHADOWS_MAP = 1u,
+} RecompD3dShadowsMode;
+
+typedef enum RecompD3dGiMode {
+    RECOMP_D3D_GI_OFF = 0u,
+    RECOMP_D3D_GI_SSGI = 1u,
+    RECOMP_D3D_GI_RTGI = 2u,
+} RecompD3dGiMode;
+
+void recomp_d3d_presenter_set_lighting_mode(uint32_t mode);
+/* Opt-in anisotropic filtering on 3D textured draws (0 or 1 = original, 2-16 = AF with
+   trilinear mip override so point-mip stage floors sharpen). Starts from RECOMP_D3D_ANISOTROPY. */
+void recomp_d3d_presenter_set_anisotropy(uint32_t max_aniso);
+/* Opt-in dynamic directional shadow map (RECOMP_D3D_SHADOWS=map). */
+void recomp_d3d_presenter_set_shadows_mode(uint32_t mode);
+/* Opt-in global illumination (0 = off, 1 = cross-platform SSGI, 2 = Windows DXR 1.1 RTGI
+   with graceful fallback). Starts from RECOMP_D3D_GI / RECOMP_D3D_RTGI. */
+void recomp_d3d_presenter_set_gi_mode(uint32_t mode);
+/* The RECOMP_D3D_LIGHTING / _SHADOWS / _GI / _RTGI / _ANISOTROPY spellings, shared by the
+   presenter's startup defaults and the runner's overrides; a null value reads as unset.
+   Lighting, shadows and GI return the enum value above; anisotropy returns 0 or 2-16.
+   RTGI=1 only counts when GI is unset or empty. */
+uint32_t recomp_d3d_parse_lighting(const char *value);
+uint32_t recomp_d3d_parse_shadows(const char *value);
+uint32_t recomp_d3d_parse_gi(const char *gi, const char *rtgi);
+uint32_t recomp_d3d_parse_anisotropy(const char *value);
 
 /* PC Settings Frame Rate: presenter-side semantic frame interpolation
    (60 = off, 120 = 2x, 180 = 3x, 240 = 4x; 0 restores RECOMP_D3D_FPS).

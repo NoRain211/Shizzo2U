@@ -72,8 +72,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_SMAA] = boolean(entries, "smaa", true) ? 1u : 0u;
     const std::string sharpen = text(entries, "sharpen", "off");
     choices[RECOMP_PC_SHARPEN] = sharpen == "low" ? 1u : sharpen == "medium" ? 2u : sharpen == "high" ? 3u : 0u;
-    choices[RECOMP_PC_AO] = boolean(entries, "ambientOcclusion", false) ? 1u : 0u;
-    choices[RECOMP_PC_LIGHTING] = text(entries, "lighting", "original") == "per-pixel" ? 1u : 0u;
+    const std::string lighting = text(entries, "lighting", "original");
+    choices[RECOMP_PC_LIGHTING] = lighting == "realistic" ? 1u : 0u; // older "per-pixel" shows as Original
     const std::string screen = text(entries, "screen", boolean(entries, "widescreen", true) ? "16:9" : "4:3");
     choices[RECOMP_PC_SCREEN] = RECOMP_PC_ULTRAWIDE; // any other W:H is an ultrawide shape
     for (std::uint8_t i = 0u; i < std::size(RECOMP_PC_SCREENS); ++i)
@@ -124,6 +124,10 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     const std::string chat = text(entries, "textChat", "left");
     choices[RECOMP_PC_TEXT_CHAT] = chat == "stretch" ? 1u : chat == "float" ? 2u : chat == "off" ? 3u : 0u;
     choices[RECOMP_PC_SPARRING_DUMMY] = boolean(entries, "sparringDummy2P", false) ? 1u : 0u;
+    choices[RECOMP_PC_ANISOTROPY] = (boolean(entries, "anisotropy", false) || integer(entries, "anisotropy", 0) >= 2) ? 1u : 0u;
+    choices[RECOMP_PC_SHADOWS] = text(entries, "shadows", "original") == "map" ? 1u : 0u;
+    const std::string gi = text(entries, "globalIllumination", "off");
+    choices[RECOMP_PC_GI] = gi == "rtgi" ? 2u : gi == "ssgi" ? 1u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -181,8 +185,8 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "smaa", flag(choices[RECOMP_PC_SMAA] == 1u));
     static const char *const SHARPENS[4] = {"off", "low", "medium", "high"};
     put(&entries, "sharpen", std::string("\"") + SHARPENS[choices[RECOMP_PC_SHARPEN] & 3u] + "\"");
-    put(&entries, "ambientOcclusion", flag(choices[RECOMP_PC_AO] == 1u));
-    put(&entries, "lighting", choices[RECOMP_PC_LIGHTING] == 1u ? "\"per-pixel\"" : "\"original\"");
+    static const char *const LIGHTINGS[2] = {"original", "realistic"};
+    put(&entries, "lighting", std::string("\"") + LIGHTINGS[choices[RECOMP_PC_LIGHTING] % 2u] + "\"");
     const unsigned screen = choices[RECOMP_PC_SCREEN] % std::size(RECOMP_PC_SCREENS);
     put(&entries, "widescreen", flag(screen != 0u));
     /* An ultrawide shape already saved stays; choosing Ultrawide saves the monitor's. */
@@ -231,6 +235,10 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const TEXT_CHATS[4] = {"left", "stretch", "float", "off"};
     put(&entries, "textChat", std::string("\"") + TEXT_CHATS[choices[RECOMP_PC_TEXT_CHAT] & 3u] + "\"");
     put(&entries, "sparringDummy2P", flag(choices[RECOMP_PC_SPARRING_DUMMY] == 1u));
+    put(&entries, "anisotropy", flag(choices[RECOMP_PC_ANISOTROPY] == 1u));
+    put(&entries, "shadows", choices[RECOMP_PC_SHADOWS] == 1u ? "\"map\"" : "\"original\"");
+    static const char *const GIS[3] = {"off", "ssgi", "rtgi"};
+    put(&entries, "globalIllumination", std::string("\"") + GIS[choices[RECOMP_PC_GI] % 3u] + "\"");
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

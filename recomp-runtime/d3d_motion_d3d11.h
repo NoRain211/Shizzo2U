@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The Direct3D 11 presenter's motion vector passes, included inside its
-   anonymous namespace after ambient occlusion's (d3d_motion.h has the HLSL).
+   anonymous namespace after the shadow and SSGI passes (d3d_motion.h has the HLSL).
    d3d_motion_sdl.h is the SDL_GPU presenter's. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_D3D11_H
 #define DOA2U_RECOMP_D3D_MOTION_D3D11_H
@@ -31,7 +31,7 @@ bool ensureMotion(RecompD3dPresenter *presenter)
         kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
         "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "motion",
         &presenter->motion_vertex_shader);
-    // An unsized Texture2DMS needs shader model 4.1, as ambient occlusion's does.
+    // An unsized Texture2DMS needs shader model 4.1, as the shadow and SSGI depth reads do.
     if (SUCCEEDED(result)) {
         result = createCachedPixelShader(presenter->device,
             motion_source, sizeof motion_source - 1u,
@@ -175,7 +175,7 @@ void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterD
     const RecompD3dVertexLayout &layout)
 {
     if (!presenter->motion.vectors) return;
-    if (aoSceneDraw(draw, layout)) {
+    if (recompD3dSceneDraw(draw, layout)) {
         presenter->motion_scene = true;
         if (!draw.has_transform || draw.program_count != 0u) return;
         /* The camera's viewport in host pixels, as submitDraw sets it. The main

@@ -60,11 +60,17 @@ Everything the native PC port adds or changes, in detail. See the
 - **SMAA Ultra:** Post-process anti-aliasing applied after MSAA.
 - **Sharpening:** AMD FidelityFX CAS (`Off`, `Low`, `Medium`, `High`), applied
   after anti-aliasing.
-- **Ambient Occlusion (opt-in):** Screen-space ambient occlusion that darkens
-  creases and contact areas of the 3D scene before HUD, menus and screen
-  effects draw.
-- **Per-pixel lighting (opt-in):** **Lighting: Per-pixel** smooths fighter and
-  stage lighting; **Original** keeps Xbox vertex lighting.
+- **Texture Filtering** offers 16x anisotropic filtering for sharper textures
+  viewed at an angle.
+- **Lighting** defaults to the Xbox vertex lighting. **Realistic** uses smooth
+  area-weighted normals and per-pixel highlights on fighters and stages.
+- **Dynamic Shadows** offers a 2048×2048 directional shadow map with PCF
+  filtering. It replaces the game's projected fighter shadows. Players in
+  the same Live fight can use different shadow settings.
+- **Global Illumination** offers **SSGI** on all renderers. **RTGI** uses
+  hardware ray tracing on Windows with Direct3D 11 and a DXR 1.1 GPU,
+  falling back to SSGI elsewhere. Shadows and GI reuse 60 Hz data across
+  interpolated frames.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
@@ -473,7 +479,8 @@ saved `private/launcher.json` settings.
 - **All platforms:** **Game** (Start Game, Disc 2 ISO; choosing or dropping the
   ISO starts the build automatically), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
+  Lighting, Texture Filtering, Dynamic Shadows, Global Illumination),
+  **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
   Swimsuits, Start In Favorite, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
 - **Windows and macOS:** **Gameplay > DOAXBV Disc** picker (Linux and Steam Deck
@@ -500,11 +507,13 @@ profile).
 | | Renderer | Direct3D 11, Vulkan, Direct3D 12 | Next launch |
 | | VRR | Off, On | Next launch |
 | | Frame Rate | 60, 120, 180, 240 fps | Immediately |
+| | Anisotropic | Off, 16x | Immediately |
 | **Graphics** | MSAA | Off, 2x, 4x, 8x | Immediately |
 | | SMAA | Off, On | Immediately |
 | | Sharpening | Off, Low, Medium, High | Immediately |
-| | Ambient Occlusion | Off, On | Immediately |
-| | Lighting | Original, Per-pixel | Immediately |
+| | Lighting | Original, Realistic | Immediately |
+| | Shadows | Original, Shadow Map | Immediately |
+| | Global Illum. | Off, SSGI, RTGI (DXR) | Immediately |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
@@ -589,9 +598,19 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
 
 ### Custom textures
 
-- Place PNG or DDS replacements in `textures/replacement/` named by texture key
+- Place PNG or DDS replacements (including DX10 BC7) in `textures/replacement/`
+  named by texture key
   (e.g. `256x256_90b9f6d015002a1c_DXT1.png`) at any resolution; packs made for
   DOA2U-XBERecomp work here too. `A8` and `V8U8` textures remain untouched.
+- Material maps use the same 16-hex key with a suffix before the extension.
+  **Realistic** lighting reads tangent-space normals (`_nrm` or `_normal`),
+  roughness in red (`_rough` or `_roughness`) and packed `_orm` maps (red for
+  occlusion, green for roughness, blue for metallic). Emissive maps
+  (`_emissive` or `_emit`) work with either lighting setting. All maps work
+  with or without a diffuse replacement.
+- **Ctrl+F12** (**Cmd+F12** on macOS) reloads texture packs. **Ctrl+Shift+F12**
+  or `RECOMP_TEXTURE_FRAME_AT=<present>` queues the next frame's guest textures
+  for export to `textures/dumps/frame-<present>` in the background.
 - Enable **Texture Dump** (`PNG` or `DDS`) on the launcher's **Gameplay** page
   (or `RECOMP_TEXTURE_DUMP=png|dds`) to dump each texture once to
   `textures/dumps/` for editing.
@@ -716,7 +735,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Direct3D 12 (Windows) | Available in launcher; presenter tests pass on NVIDIA, not yet played through |
 | macOS (Metal) & Linux / Steam Deck (Vulkan) | Boot, menus and attract demo render at 60 fps with MSAA and SMAA ([building](building.md)) |
 | Vulkan HDR (Windows) | Working on one NVIDIA GPU with HDR on; HDR off, live HDR toggle, multi-monitor moves, AMD/Intel and Linux HDR not yet tested |
-| CAS sharpening, Ambient Occlusion, Per-pixel lighting | Presenter tests pass across D3D11/Vulkan (and D3D12 for CAS/AO); CAS and AO spotted in runs, not yet played through or tried on Metal |
+| CAS sharpening, Realistic lighting | Presenter tests pass on D3D11 and Vulkan, with CAS also tested on D3D12. Metal remains untested. |
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |

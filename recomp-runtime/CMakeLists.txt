@@ -654,6 +654,12 @@ add_test(NAME recomp-runtime-d3d-vertex-declaration COMMAND recomp_d3d_vertex_de
 add_executable(recomp_d3d_draw_shader_test d3d_draw_shader.cpp d3d_vertex_program.cpp
     d3d_draw_model.c d3d_draw_shader_test.cpp)
 add_test(NAME recomp-runtime-d3d-draw-shader COMMAND recomp_d3d_draw_shader_test)
+add_executable(recomp_d3d_smooth_normals_test d3d_smooth_normals.cpp d3d_smooth_normals_test.cpp)
+add_test(NAME recomp-runtime-d3d-smooth-normals COMMAND recomp_d3d_smooth_normals_test)
+add_executable(recomp_d3d_shadow_test d3d_shadow_test.cpp)
+add_test(NAME recomp-runtime-d3d-shadow COMMAND recomp_d3d_shadow_test)
+add_executable(recomp_d3d_ssgi_test d3d_ssgi_test.cpp)
+add_test(NAME recomp-runtime-d3d-ssgi COMMAND recomp_d3d_ssgi_test)
 if(NOT MSVC)
     target_link_libraries(recomp_manual_test PRIVATE m)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
@@ -959,6 +965,7 @@ add_test(NAME recomp-runtime-d3d-interp-pacing COMMAND recomp_d3d_interp_pacing_
 # Direct3D 11 on Windows and SDL_GPU elsewhere. Windows also builds the SDL_GPU
 # presenter as its Vulkan renderer.
 set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_model.c
+    d3d_smooth_normals.cpp
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlays, chat and save screenshots.
@@ -979,10 +986,39 @@ if(WIN32)
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${imgui_SOURCE_DIR}")
+    option(RECOMP_ENABLE_RTGI "Build optional DXR 1.1 RTGI backend for the Direct3D 11 presenter" ON)
+    if(RECOMP_ENABLE_RTGI)
+        find_program(RECOMP_DXC_EXECUTABLE NAMES dxc
+            HINTS "${_dxc_dir}/bin/x64")
+        if(NOT RECOMP_DXC_EXECUTABLE)
+            message(STATUS "RTGI disabled: DXC executable not found")
+        endif()
+    endif()
     add_library(recomp_d3d_presenter STATIC
         d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(RECOMP_ENABLE_RTGI AND RECOMP_DXC_EXECUTABLE)
+        set(_rtgi_headers)
+        foreach(_stage IN ITEMS Trace Temporal Spatial)
+            string(TOLOWER "${_stage}" _name)
+            set(_header "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.h")
+            add_custom_command(OUTPUT "${_header}"
+                COMMAND "${RECOMP_DXC_EXECUTABLE}" -T cs_6_5 -E ${_name}Main -WX -O3
+                    -Fh "${_header}" -Vn kRtgi${_stage}Shader
+                    -Fo "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.dxil"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/d3d_rtgi.hlsl"
+                DEPENDS d3d_rtgi.hlsl "${RECOMP_DXC_EXECUTABLE}"
+                VERBATIM)
+            list(APPEND _rtgi_headers "${_header}")
+        endforeach()
+        add_custom_target(recomp_rtgi_shaders DEPENDS ${_rtgi_headers})
+        target_sources(recomp_d3d_presenter PRIVATE d3d_rtgi.cpp d3d_rtgi_capture.cpp)
+        add_dependencies(recomp_d3d_presenter recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_presenter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_compile_definitions(recomp_d3d_presenter PRIVATE RECOMP_RTGI)
+        target_link_libraries(recomp_d3d_presenter PUBLIC d3d12)
+    endif()
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
         recomp_keyboard recomp_live_chat recomp_imgui)
@@ -1031,7 +1067,7 @@ target_include_directories(recomp_texture_upscale_test PRIVATE "${_xbrz_dir}")
 add_test(NAME recomp-runtime-texture-upscale COMMAND recomp_texture_upscale_test)
 # Texture packs (texture_pack.cpp): edited images replace a guest texture and
 # RECOMP_TEXTURE_DUMP writes dumps, in the same names DOA2U-XBERecomp uses.
-add_library(recomp_texture_pack STATIC texture_pack.cpp playstation_buttons.cpp)
+add_library(recomp_texture_pack STATIC texture_pack.cpp texture_pack_codec.cpp playstation_buttons.cpp)
 target_include_directories(recomp_texture_pack PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_texture_pack)
 if(WIN32)
@@ -1078,7 +1114,7 @@ if(WIN32)
     recomp_use_shader_compiler(recomp_d3d_presenter_vulkan_test)
     add_test(NAME recomp-runtime-d3d-presenter-vulkan COMMAND recomp_d3d_presenter_vulkan_test)
     # The two presenter tests share the GPU; side by side they pass their timeouts,
-    # which boot shader precompile, AO and 240 fps replay-cache checks make most of.
+    # which boot shader precompile and 240 fps replay-cache checks make most of.
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)

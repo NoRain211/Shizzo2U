@@ -512,7 +512,7 @@ int main(void)
 {
     recomp_runtime.registers.esp = STACK;
     make_layout();
-    const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+    const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
     const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port, host_confirm_label};
@@ -533,23 +533,25 @@ int main(void)
     *recomp_memory(PROFILE + 0x1cu, 1u) = 100u;
     recomp_pc_settings_install(&host, choices);
     recomp_button_config_install(&rebind);
-    /* The layout: Display's 6 row records, 6 value records, then the end word. */
+    /* The layout: Display's 7 row records, 7 value records, then the end word. */
     uint32_t page = 19u;
     const uint32_t layout = hook(0x00090ad0u, &page, 1u);
-    expect("layout rows", rd32(layout) == (0x5du << 16 | 0x10au) && rd32(layout + 5u * 28u) == ((0x5du + 130u) << 16 | 0x10au));
-    expect("layout values", rd32(layout + 6u * 28u) == (0x5du << 16 | 0x1e0u) &&
-        rd32(layout + 6u * 28u + 0x14u) == 0x40001u && rd32(layout + 11u * 28u + 0x18u) == 0x883ec0u);
-    expect("layout end", rd32(layout + 12u * 28u) == 0u && layout >= XBOX_RUNNER_ASSET_BASE &&
-        layout + 12u * 28u + 4u <= XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE);
+    expect("layout rows", rd32(layout) == (0x5du << 16 | 0x10au) && rd32(layout + 6u * 28u) == ((0x5du + 156u) << 16 | 0x10au));
+    expect("layout values", rd32(layout + 7u * 28u) == (0x5du << 16 | 0x1e0u) &&
+        rd32(layout + 7u * 28u + 0x14u) == 0x40001u && rd32(layout + 13u * 28u + 0x18u) == 0x883ec0u);
+    expect("layout end", rd32(layout + 14u * 28u) == 0u && layout >= XBOX_RUNNER_ASSET_BASE &&
+        layout + 14u * 28u + 4u <= XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE);
     expect("page tables", rd32(0x0067af50u + 4u * 19u) != 0u && rd32(0x0067aff0u + 4u * 19u) != 0u &&
         rd32(0x0067afa0u + 4u * 19u) != 0u && rd32(0x0067af00u + 4u * 19u) != 0u &&
         rd32(0x0067b040u + 4u * 19u) != 0u);
     expect("choices kept", recomp_pc_settings_choice(RECOMP_PC_SCREEN) == 4u &&
-        recomp_pc_settings_choice(RECOMP_PC_INTRO) == 1u && recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 0u &&
-        recomp_pc_settings_choice(RECOMP_PC_AO) == 0u);
+        recomp_pc_settings_choice(RECOMP_PC_INTRO) == 1u && recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 0u);
     expect("choice counts", recomp_pc_settings_choices(RECOMP_PC_MSAA) == 4u &&
-        recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_ANISOTROPY) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_SHADOWS) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_GI) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
@@ -577,22 +579,24 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_FPS) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_TEXT_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SPARRING_DUMMY) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_ANISOTROPY) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_SHADOWS) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_GI) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
-        !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
+        !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
     recomp_pc_settings_set_live(RECOMP_PC_MSAA, true);
     recomp_pc_settings_set_live(RECOMP_PC_SHARPEN, true);
-    recomp_pc_settings_set_live(RECOMP_PC_AO, true);
     recomp_pc_settings_set_live(RECOMP_PC_FREE_CAMERA, false); /* as online */
     expect("renderer rows", recomp_pc_settings_applies_now(RECOMP_PC_MSAA) &&
-        recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) && recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS));
 
-    /* Row counts: the top list is the game's, page 19 Display's six settings, others the game's. */
+    /* Row counts: the top list is the game's, page 19 Display's seven settings, others the game's. */
     page = 0u;
     expect("top rows", hook(0x0011ac90u, &page, 1u) == 4u && hook(0x0011ad10u, &page, 1u) == 4u);
     page = 19u;
-    expect("pc rows", hook(0x0011ac90u, &page, 1u) == 6u);
+    expect("pc rows", hook(0x0011ac90u, &page, 1u) == 7u);
     page = 8u;
     expect("game rows", hook(0x0011ac90u, &page, 1u) == 4u);
 
@@ -643,26 +647,27 @@ int main(void)
     expect("categories", label_calls == 2u && label_list_counts[0] == 6u && ascii(label_lists[0][0]) == 'D' &&
         ascii(label_lists[0][1]) == 'G' && ascii(label_lists[0][4]) == 'H' && ascii(label_lists[0][5]) == 'C' &&
         label_cursors[0] == 0u && mark_cursors[0] == 0u);
-    expect("categories drawn left", text_count == 12u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
+    expect("categories drawn left", text_count == 13u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
         texts[5].x == texts[0].x && texts[6].x == 0x1d4u);
-    expect("display settings", label_list_counts[1] == 6u && ascii(label_lists[1][0]) == 'D' &&
-        ascii(label_lists[1][1]) == 'R' && ascii(label_lists[1][5]) == 'F' &&
+    expect("display settings", label_list_counts[1] == 7u && ascii(label_lists[1][0]) == 'D' &&
+        ascii(label_lists[1][1]) == 'R' && ascii(label_lists[1][5]) == 'F' && ascii(label_lists[1][6]) == 'A' &&
         label_cursors[1] == 0xffffu && mark_cursors[1] == 0xffffu);
-    expect("display values", value_count == 6u && ascii(values[0]) == 'B' && ascii(values[1]) == '1' &&
-        ascii(values[5]) == '6'); /* Borderless, 1080p, 60 fps */
-    expect("cursor marks", cursor_marks == 2u && layout_walked == 12u && cursor_visible == 1u);
+    expect("display values", value_count == 7u && ascii(values[0]) == 'B' && ascii(values[1]) == '1' &&
+        ascii(values[5]) == '6' && ascii(values[6]) == 'O'); /* Borderless, 1080p, 60 fps, Off */
+    expect("cursor marks", cursor_marks == 2u && layout_walked == 14u && cursor_visible == 1u);
     const uint32_t category_layout_page = 19u;
     expect("labels only while drawing", hook(0x000910a0u, (uint32_t[2]){19u, 0u}, 2u) == 0x9900u &&
         hook(0x00090ad0u, &category_layout_page, 1u) == layout);
 
-    /* Down to Graphics shows its five settings; right goes into them. */
+    /* Down to Graphics shows its six settings; right goes into them. */
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 5u &&
-        ascii(label_lists[1][0]) == 'M' && ascii(label_lists[1][4]) == 'L' && changed_setting == 99u);
+    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 6u &&
+        ascii(label_lists[1][0]) == 'M' && ascii(label_lists[1][3]) == 'L' &&
+        ascii(label_lists[1][4]) == 'S' && ascii(label_lists[1][5]) == 'G' && changed_setting == 99u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
@@ -671,14 +676,14 @@ int main(void)
     expect("into the settings", rd16(CURSORS + 2u) == 0u && label_cursors[0] == 1u && mark_cursors[0] == 0xffffu &&
         label_cursors[1] == 0u && mark_cursors[1] == 0u && changed_setting == 99u);
     const uint32_t msaa_help[3] = {19u, 0u, 0u}, smaa_help[3] = {19u, 1u, 0u}, sharpen_help[3] = {19u, 2u, 0u},
-        lighting_help[3] = {19u, 4u, 0u};
+        lighting_help[3] = {19u, 3u, 0u};
     /* A setting's help says what it does; a live one adds nothing about timing. */
     hook(0x00091560u, msaa_help, 3u);
     expect("live help", help_page == 0u && help_cursor == 0u &&
         strcmp(help_line(help_text), "Multisample anti-aliasing: smooths jagged 3D edges.") == 0);
     hook(0x00091560u, lighting_help, 3u);
     expect("lighting live help", strcmp(help_line(help_text),
-        "Per-pixel smooths lighting; Original uses vertex lighting.") == 0);
+        "Realistic smooths lighting and adds highlights.") == 0);
     hook(0x00091560u, smaa_help, 3u);
     expect("next launch help", strcmp(help_line(help_text),
         "SMAA post-process anti-aliasing: smooths edges cheaply. (Next launch)") == 0);
@@ -690,7 +695,8 @@ int main(void)
     hook(0x00091560u, sharpen_help, 3u);
     expect("sharpen help", strcmp(help_line(help_text), "FidelityFX CAS sharpening applied after anti-aliasing.") == 0);
     hook(draw, &context, 1u);
-    expect("values", value_count == 5u && ascii(values[2]) == 'L' && ascii(values[4]) == 'O'); /* Low, Original */
+    expect("values", value_count == 6u && ascii(values[2]) == 'L' && ascii(values[3]) == 'O' &&
+        ascii(values[4]) == 'O' && ascii(values[5]) == 'O'); /* Low, Original, Original, Off */
     /* Back returns to the categories, on Graphics; confirm goes in again. */
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -1470,13 +1476,13 @@ int main(void)
     plates = chosen_plates = titles = descriptions = left_texts = centred_texts = right_texts = 0u;
     recomp_pc_settings_quick_draw();
     const int category_x = chosen_x;
-    expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 6u && titles == 1u &&
-        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 6u && right_texts == 6u &&
+    expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 7u && titles == 1u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 7u && centred_texts == 6u && right_texts == 7u &&
         sounds == 0u);
-    quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
+    quick_press(0x2u);   /* Down: the next category, drawn with its six settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
+    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 6u);
     quick_press(0x1u);   /* Up: back to the first */
     quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has five in Quick Settings */
     plates = 0u;
@@ -1487,7 +1493,7 @@ int main(void)
     right_x_max = 0;
     quick_press(0x8u);   /* Right goes in */
     recomp_pc_settings_quick_draw();
-    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 6u && descriptions == 1u);
+    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 7u && descriptions == 1u);
     expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
     expect("quick setting help", strcmp(quick_desc,
         "Windowed, borderless window or exclusive fullscreen. (Next launch)") == 0); /* Display Mode */
