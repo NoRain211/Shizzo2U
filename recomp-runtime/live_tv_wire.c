@@ -5,6 +5,9 @@
 
 #include <string.h>
 
+/* rank_grade_index (0x2a82e0) indexes a 20-entry table with no bound check. */
+enum { TV_GRADE_MAX = 19u };
+
 enum {
     TV_WIRE_PORT = 1000u,
     TV_WIRE_PLAYER_BYTES = 8u + 4u + 15u + 1u + 1u, /* xuid, address, gamertag, grade, flags */
@@ -16,8 +19,6 @@ enum {
     TV_WIRE_STATE_HEAD = 8u + 5u + 8u + 8u + 2u + 1u,
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
-    /* rank_grade_index (0x2a82e0) indexes a 20-entry table with no bound check. */
-    TV_GRADE_MAX = 19u,
 };
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
