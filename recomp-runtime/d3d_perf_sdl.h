@@ -80,6 +80,7 @@ void reportPerformance(RecompD3dPresenter *presenter)
     const auto perFrame = [&](PerfCount count) {
         return static_cast<unsigned>(frames ? perf.counts[count] / frames : 0u);
     };
+    presenter->ssgi_history.report();
     std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f "
         "cpu_ms=%.3f present_ms=%.3f gpu_wait_ms=%.3f sleep_ms=%.3f draws=%u "
         "scaled_bias_draws=%u scaled_bias_indices=%u scaled_bias=%s\n",

@@ -320,6 +320,11 @@ int main()
     ok &= expect_flag("aniso-0", recomp_d3d_draw_anisotropy() == 0u, true);
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
     ok &= expect_flag("shadows-map", recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP, true);
+    ok &= expect_flag("stencil until first map", recomp_d3d_presenter_shadow_active(), false);
+    recomp_d3d_publish_shadow_map(true);
+    ok &= expect_flag("map replaces stencil", recomp_d3d_presenter_shadow_active(), true);
+    recomp_d3d_publish_shadow_map(false);
+    ok &= expect_flag("stencil after map loss", recomp_d3d_presenter_shadow_active(), false);
     /* Shadows: Map relights fighters per pixel even in Original lighting, and the
        forward shadow constants start off until the presenter has a map. */
     ok &= expect_flag("shadows-map-per-pixel", recomp_d3d_draw_per_pixel_lighting(), true);

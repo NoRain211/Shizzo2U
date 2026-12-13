@@ -17,6 +17,10 @@
 #define DOA2U_RECOMP_D3D_SSGI_H
 
 #include "d3d_scene.h"
+#include "d3d_matrix.h"
+
+#include <cstring>
+#include <cstdio>
 
 #include <algorithm>
 #include <cmath>
@@ -26,10 +30,55 @@ struct RecompSsgiConstants {
     float proj[4];       // 1/P00, 1/P11, P22, 1/P32
     float params[4];     // world_radius_scale, ao_strength, bounce_strength, thickness_scale
     float screen[4];     // full_w, full_h, work_w, work_h
-    float blur_step[4];  // (1,0) or (0,1), unused z/w
+    float blur_step[4];  // xy blur direction, z reproject the last trace
     float fog[4];        // RecompSceneFog encoding
     float fog_depth[4];  // x fog_depth[1]
     float depth_map[4];  // depth texels per work cell (x, y), depth size (z, w)
+    Float4x4 previous_clip;  // current clip space to the last traced camera
+};
+
+// Keep the packed depth and filtered GI from the same scene. Reproject into
+// the spare blur target so intermediate passes never feed back into history.
+struct RecompSsgiHistory {
+    Float4x4 camera{};
+    bool valid = false;
+    bool used = false;
+    uint32_t traces = 0, reuses = 0;
+
+    void report()
+    {
+        if (traces || reuses)
+            std::fprintf(stderr, "recomp ssgi: traced=%u reprojected=%u\n", traces, reuses);
+        traces = reuses = 0;
+    }
+
+    void reset(bool frame_end, bool had_scene)
+    {
+        if ((frame_end && !used) || (!frame_end && had_scene)) valid = false;
+        used = false;
+    }
+
+    bool reproject(const float vp[16], RecompSsgiConstants &c) const
+    {
+        Float4x4 inverse;
+        if (!valid || !matrixInverse(vp, &inverse.m[0][0])) return false;
+        c.previous_clip = inverse * camera;
+        // A point five metres ahead should stay near the centre, at a
+        // comparable depth. A cut needs a fresh trace, even mid-tick.
+        const Float4 p = Float4{0, 0, 5.0f * c.proj[2] + 1.0f / c.proj[3], 5.0f} * c.previous_clip;
+        if (!(p.w > 2.5f && p.w < 10.0f && std::fabs(p.x) < 0.5f * p.w && std::fabs(p.y) < 0.5f * p.w))
+            return false;
+        c.blur_step[2] = 1.0f;
+        return true;
+    }
+
+    void traced(const float vp[16], bool camera_valid)
+    {
+        std::memcpy(camera.m, vp, sizeof camera.m);
+        ++traces;
+        valid = camera_valid;
+        used = true;
+    }
 };
 
 /* Caps the SSGI working target so 4K doesn't run its taps + bilateral
@@ -86,7 +135,7 @@ inline RecompSsgiConstants recomp_ssgi_constants(
 
 #define RECOMP_SSGI_FIELDS \
     "float4 gi_proj; float4 gi_params; float4 gi_screen; float4 gi_blur_step; " \
-    "float4 gi_fog; float4 gi_fog_depth; float4 gi_depth_map;"
+    "float4 gi_fog; float4 gi_fog_depth; float4 gi_depth_map; row_major float4x4 gi_previous_clip;"
 
 /* Each pass macro defines the texture accessors it uses, so the backend declares
    the textures (ssgi_color + ssgi_color_smp, ssgi_packed, ssgi_src) before it. The
@@ -102,6 +151,19 @@ inline RecompSsgiConstants recomp_ssgi_constants(
     " int2 dp = recompSsgiDepthTexel(c);\n" \
     " float d = recompSsgiDepthAt(dp);\n" \
     " float2 uv = (float2(c) + 0.5) / gi_screen.zw;\n" \
+    " if (gi_blur_step.z > 0.5) {\n" \
+    "  float4 neutral = float4(0, 0, 0, 1);\n" \
+    "  if (d >= 0.9999) return neutral;\n" \
+    "  float2 ndc = uv * float2(2, -2) + float2(-1, 1);\n" \
+    "  float4 prev = mul(float4(ndc, d, 1), gi_previous_clip);\n" \
+    "  if (prev.w <= 0.0) return neutral;\n" \
+    "  float2 old_uv = prev.xy / prev.w * float2(0.5, -0.5) + 0.5;\n" \
+    "  if (any(old_uv < 0.0) || any(old_uv >= 1.0)) return neutral;\n" \
+    "  float old_z = ssgi_history.Load(int3(int2(old_uv * gi_screen.zw), 0)).a;\n" \
+    "  float expected = prev.w / max((d - gi_proj.z) * gi_proj.w, 1.0e-6);\n" \
+    "  if (abs(old_z - expected) > max(0.04, expected * 0.035)) return neutral;\n" \
+    "  return ssgi_color.SampleLevel(ssgi_color_smp, old_uv, 0.0);\n" \
+    " }\n" \
     " float3 col = pow(saturate(recompSsgiColorAt(uv)), 2.2);\n" \
     " if (d >= 0.9999) return float4(col, 0.0);\n" \
     " float invz = (d - gi_proj.z) * gi_proj.w;\n" \

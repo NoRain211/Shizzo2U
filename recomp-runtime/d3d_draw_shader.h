@@ -11,6 +11,26 @@
    SDL_GPU presenters. Both compile the same HLSL: D3D11 with D3DCompile, the
    SDL_GPU presenter through SPIR-V (d3d_shader_compiler.h). */
 
+// Evaluate the comparisons at texel centres, then filter the binary results.
+// Quadratic weights agree across texel boundaries as the receiver moves.
+#define RECOMP_SHADOW_PCF_HLSL \
+    "float3 recompShadowWeights(float d) {\n" \
+    " float2 a = float2(0.5 - d, 0.5 + d);\n" \
+    " return float3(0.5 * a.x * a.x, 0.75 - d * d, 0.5 * a.y * a.y); }\n" \
+    "float recompShadowOcclusion(float2 uv, float z, float texel) {\n" \
+    " float2 p = uv / texel;\n" \
+    " float2 centre = floor(p) + 0.5;\n" \
+    " float3 wx = recompShadowWeights(p.x - centre.x);\n" \
+    " float3 wy = recompShadowWeights(p.y - centre.y);\n" \
+    " float occ = 0.0;\n" \
+    " [unroll] for (int y = 0; y < 3; ++y) {\n" \
+    "  [unroll] for (int x = 0; x < 3; ++x) {\n" \
+    "   float2 tap = (centre + float2(x - 1, y - 1)) * texel;\n" \
+    "   occ += z > recompShadowMapAt(tap) ? wx[x] * wy[y] : 0.0;\n" \
+    "  }\n" \
+    " }\n" \
+    " return occ; }\n"
+
 /* Split into four constant buffers so 2D/unlit draws only upload the small
    core block (672 B) and shader stages bind only what they read:
      b0 Transform         (168 floats,  672 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter/material
@@ -104,6 +124,7 @@ uint32_t recomp_d3d_draw_lighting_mode();
 bool recomp_d3d_draw_smooth_normals();
 uint32_t recomp_d3d_draw_anisotropy();
 uint32_t recomp_d3d_draw_shadows_mode();
+void recomp_d3d_publish_shadow_map(bool ready);
 uint32_t recomp_d3d_draw_gi_mode();
 
 /* The bound target when a draw is recorded. */

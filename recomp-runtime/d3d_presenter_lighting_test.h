@@ -174,7 +174,8 @@ static bool testRealisticLightingShadowsAndGi()
     /* use_packet replays the frame as D3dInterpRunner does: the shadow map is built from
        the packet first, and the lit floor takes it in its forward pixel shader. */
     const auto submitScene = [&](RecompD3dPresenter *presenter, uint32_t frame_id,
-                                 bool use_packet = false, bool mixed_stage = false) -> bool {
+                                 bool use_packet = false, bool mixed_stage = false,
+                                 bool contact = false, bool final_sub = true) -> bool {
         D3dCapturePacket packet;
         const auto submit = [&](const RecompD3dPresenterCommand *command) {
             return use_packet ? packet.add(*command) : d3d_backend_submit(presenter, command);
@@ -222,7 +223,10 @@ static bool testRealisticLightingShadowsAndGi()
         };
 
         auto floor_cmd = makeDraw(floor_verts, 4u, quad_idx, 6u);
-        auto caster_cmd = makeDraw(caster_verts, 6u, caster_idx, 12u);
+        LitVertex box[6];
+        std::memcpy(box, caster_verts, sizeof box);
+        if (contact) for (auto &v : box) v.y -= 1.2f; // Put the front face against the floor.
+        auto caster_cmd = makeDraw(box, 6u, caster_idx, 12u);
         if (mixed_stage) {
             // A lit prop between two unlit stage meshes must not end the stage pass.
             // The elevated mesh should still cast onto the floor drawn after the prop.
@@ -267,7 +271,7 @@ static bool testRealisticLightingShadowsAndGi()
         if (submit(&present) != RECOMP_D3D_PRESENTER_OK) return false;
         if (!use_packet) return true;
         packet.seal();
-        d3d_backend_prepare_shadow_packet(presenter, &packet, true);
+        d3d_backend_prepare_shadow_packet(presenter, &packet, final_sub);
         for (size_t i = 0u; i < packet.count(); ++i) {
             if (packet.record(i).kind == D3dCapturePacket::COMMAND &&
                 d3d_backend_submit(presenter, &packet.command(i)) != RECOMP_D3D_PRESENTER_OK) return false;
@@ -287,7 +291,10 @@ static bool testRealisticLightingShadowsAndGi()
     projectPixel( 2.2f, 0.0f, 0.0f, lit_x, lit_y);
 
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "5");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "9");
+    // These synthetic frames arrive faster than the 60 Hz RTGI limiter.
+    _putenv_s("RECOMP_D3D_RTGI_HZ", "0");
+    _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "4");
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     recomp_d3d_presenter_set_anisotropy(16u);
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
@@ -363,6 +370,39 @@ static bool testRealisticLightingShadowsAndGi()
             std::fprintf(stderr, "FAIL mixed stage shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
             passed = false;
         }
+        if (!recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL mixed stage did not publish its shadow map\n");
+            passed = false;
+        }
+        // Compare the floor at the foot of the box with the same scene with
+        // GI off. A pass that never runs also passes a brightness-only check.
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+        if (recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL original shadow still suppressed after mode switch\n");
+            passed = false;
+        }
+        passed &= submitScene(presenter, 6u, true, false, true);
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
+        passed &= submitScene(presenter, 7u, true, false, true);
+        passed &= submitScene(presenter, 8u, true, false, true, false);
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_RTGI);
+        passed &= submitScene(presenter, 9u, true, false, true);
+        int x = 0, y = 0;
+        projectPixel(0.0f, 0.0f, -0.7f, x, y);
+        for (unsigned frame = 6; frame <= 8; ++frame) {
+            int changed = 0, peak = 0;
+            for (int i = -10; i <= 10; ++i) {
+                unsigned char base[3]{}, shaded[3]{};
+                passed &= readPixel(5u, x + i, y, base) && readPixel(frame, x + i, y, shaded);
+                const int delta = std::abs(int(shaded[1]) - int(base[1]));
+                if (delta >= 2) ++changed;
+                peak = (std::max)(peak, delta);
+            }
+            if (changed < 3) {
+                std::fprintf(stderr, "FAIL GI contact frame=%u changed=%d peak=%d\n", frame + 1u, changed, peak);
+                passed = false;
+            }
+        }
         passed &= expect("destroy realistic+shadow+gi presenter", d3d_backend_destroy(&presenter));
     }
 
@@ -373,7 +413,9 @@ static bool testRealisticLightingShadowsAndGi()
     _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
     _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
     DeleteFileA(path);
-    deleteDumpFrames(path, 5u);
+    _putenv_s("RECOMP_D3D_RTGI_HZ", "");
+    _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "");
+    deleteDumpFrames(path, 9u);
     if (passed) std::puts("PASS realistic lighting, 16x AF, dynamic shadow map, SSGI and RTGI/fallback");
     return passed;
 }

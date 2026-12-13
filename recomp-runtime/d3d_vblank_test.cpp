@@ -52,6 +52,12 @@ int main()
     fast_forward = false;
     recomp_xapi_fast_forward = nullptr;
     recomp_xapi_frame_clock_set_enabled(false);
+    if (recomp_d3d_vrr_in_range(240u, 99.0f) || recomp_d3d_vrr_in_range(120u, 119.88f) ||
+        recomp_d3d_vrr_in_range(240u, 240.0f) || !recomp_d3d_vrr_in_range(60u, 99.0f) ||
+        !recomp_d3d_vrr_in_range(120u, 0.0f)) {
+        std::fprintf(stderr, "vrr: wrong refresh ceiling\n");
+        return 1;
+    }
     // A VRR present waits for its 1/fps slot; a late one presents now and moves the grid.
     if (recomp_d3d_vrr_slot(1000000000, 1000000001) != 1016666666 ||
         recomp_d3d_vrr_slot(1016666666, 1040000000) != 1040000000 ||

@@ -262,6 +262,16 @@ all there is. The stage floor mirror's 512x256 target is not a shadow: it has it
 depth and scales with the render scale. Bloom looks the same as at 480. SDL_GPU
 parity (MSAA above 8x) is separate work.
 
+**Optional lighting.** Shadow Map uses a separate host depth target.
+The hook at `0x632e0` in `fighter_shadow.c` consumes the pending stencil flag
+at `0x854de0` on hidden rollback draws and while a replacement shadow is
+available. The Live session test replays the same delayed inputs under both
+settings and compares the confirmed frame 30 hashes. It uses an in-memory
+peer and a stub for the guest draw body.
+Interpolated frames reuse 60 Hz shadow and GI results. Hardware RTGI needs
+Windows Direct3D 11 and DXR 1.1. Other configurations use SSGI.
+See [development.md](development.md) for settings and diagnostics.
+
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180
 or 240 fps interpolates frames in the presenter (`d3d_interp.h`,
 `d3d_interp_pacing.h`, `d3d_interp_runner.h`) without AI or optical-flow frame

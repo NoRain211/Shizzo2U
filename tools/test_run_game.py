@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
+from run_game import (GRAPHICS, doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path,
+                      saved_settings, seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
                       sync_pending_doa3_costumes)
 
 
@@ -486,6 +486,26 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                                "--input-analog-pulse-at", "4600", "1"])
             self.assertEqual(save.read_text(), "user save")
             self.assertFalse((root / "private/probe-disc/.recomp-storage").exists())
+
+    def test_shared_graphics_choices(self):
+        # The PC SETTINGS rows and the renderer use these numeric indices.
+        expected = {"lighting": ["original", "realistic"], "shadows": ["original", "map"],
+                    "gi": ["off", "ssgi", "rtgi"]}
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            settings = Path(folder) / "private/launcher.json"
+            settings.parent.mkdir()
+            for option, values in expected.items():
+                mode = GRAPHICS[option]
+                self.assertEqual(mode["values"], values)
+                self.assertEqual(len(mode["labels"]), len(values))
+                key = "globalIllumination" if option == "gi" else option
+                for value in values:
+                    settings.write_text(json.dumps({key: value}), encoding="utf-8")
+                    self.assertEqual(saved_settings(), {option: value})
+            self.assertEqual(len(GRAPHICS["anisotropy"]["labels"]), 2)
+            for value, enabled in ((False, False), (True, True), (1, False), (2, True), (16, True)):
+                settings.write_text(json.dumps({"anisotropy": value}), encoding="utf-8")
+                self.assertEqual(saved_settings(), {"aniso": enabled})
 
     def test_saved_settings_read_the_launcher_choices_and_skip_invalid_ones(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -33,6 +33,7 @@ extern "C" {
 #include "kernel_abi.h"
 #include "hit_voice.h"
 #include "live_client.h"
+#include "live_fight.h"
 #include "live_fight_rules.h"
 #include "live_session.h"
 #include "live_transport.h"
@@ -74,6 +75,16 @@ static int failures;
 /* --- fake guest and runner boundaries ----------------------------------- */
 
 static std::uint8_t *ram;
+RecompRuntime recomp_runtime;
+static bool shadowMap, drewStencil;
+extern "C" bool recomp_d3d_presenter_shadow_active() { return shadowMap; }
+extern "C" void sub_000632E0()
+{
+    drewStencil = true;
+    ram[0x00854de0u] = 0;
+    recomp_runtime.registers.esp += 4u;
+}
+
 static std::size_t ramSize = RECOMP_XBOX_RAM_SIZE;
 
 // The guest's own state the fake frames fold the other player's pads into (g_game_state in the kept hash range).
@@ -1149,18 +1160,33 @@ static void testLoopbackPortsUnchanged()
     CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 5u && vibrations[0].right == 6u);
 }
 
-static void testSkipHiddenDrawLive()
+// Replay identical delayed inputs with each shadow setting. Run the real
+// hook on both visible and re-simulated frames, stubbing only the renderer
+// status and the guest draw body. Exchange the confirmed frame 30 hash.
+static std::uint64_t shadowSession(bool map, std::uint64_t originalHash)
 {
     resetWorld();
+    shadowMap = map;
+    const auto drawFrame = [] {
+        const Frame frame = runFrame();
+        ram[0x00854de0u] = 1;
+        recomp_runtime.registers.esp = 0x1040u;
+        drewStencil = false;
+        recomp_fighter_ground_shadow();
+        CHECK(drewStencil == (!shadowMap && !frame.hidden));
+        CHECK(ram[0x00854de0u] == 0 && recomp_runtime.registers.esp == 0x1044u);
+        return frame;
+    };
     CHECK(!recomp_live_skip_hidden_draw());
     remoteChanges[12u] = 0x2u;
     peer.know(12u);
     peer.send();
-    CHECK(startSession());
+    recomp_live_round_started(opponentIna);
+    CHECK(drawFrame().ran);
     // Visible Live frames never skip pure-draw passes.
     CHECK(!recomp_live_rollback_hidden() && !recomp_live_skip_hidden_draw());
     for (unsigned i = 0u; i < 64u && recomp_live_rollback_frame() < 16u; ++i) {
-        const Frame f = runFrame();
+        const Frame f = drawFrame();
         CHECK(f.ran && !f.hidden && !recomp_live_skip_hidden_draw());
     }
     CHECK(recomp_live_rollback_frame() == 16u);
@@ -1168,16 +1194,32 @@ static void testSkipHiddenDrawLive()
     peer.know(60u);
     peer.send();
     for (unsigned i = 0u; i < 4u; ++i) {
-        const Frame f = runFrame();
+        const Frame f = drawFrame();
         CHECK(f.ran && f.hidden && recomp_live_rollback_hidden() && recomp_live_skip_hidden_draw());
     }
     // Back at the frontier: visible again.
-    const Frame visible = runFrame();
+    const Frame visible = drawFrame();
     CHECK(visible.ran && !visible.hidden && !recomp_live_skip_hidden_draw());
+    while (recomp_live_rollback_frame() < 31u) drawFrame();
+    const std::uint64_t hash = frames.back().hash;
+    peer.send(30u, map ? originalHash : hash);
+    drawFrame();
+    CHECK(recomp_live_rollback_active() && !stops);
+    CHECK(boundNet && boundNet->check_count == 2u && boundNet->check_frames[0] == 1u &&
+        boundNet->check_frames[1] == 30u && boundNet->check_hashes[1] == hash &&
+        boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == hash);
     peer.goodbye();
     runFrame();
     CHECK(!recomp_live_rollback_active() && !recomp_live_skip_hidden_draw());
     ends();
+    shadowMap = false;
+    return hash;
+}
+
+static void testSkipHiddenDrawLive()
+{
+    const auto original = shadowSession(false, 0u);
+    CHECK(shadowSession(true, original) == original);
 }
 
 /* Runs after testLoopbackPortsUnchanged(), while in Loopback mode. */

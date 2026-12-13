@@ -21,6 +21,9 @@ extern "C" {
    its session or hidden-draw skip is inactive. */
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address);
 
+/* Shared by the offline shadow-map hook and Live's hidden replay frames. */
+void recomp_fighter_ground_shadow(void);
+
 /* netplay_session.cpp: Live / rollback session state for this boot. Declared
    here because live_fight.c is C and netplay_session.h is C++. */
 bool recomp_netplay_session_live(void);

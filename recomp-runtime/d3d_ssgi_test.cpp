@@ -29,6 +29,24 @@ int main()
     if (std::fabs(c.depth_map[0] - 4.0f) > 1e-5f || std::fabs(c.depth_map[1] - 4.0f) > 1e-5f) return 3;
     if (std::fabs(c.fog[0] - 1.0f) > 1e-5f || std::fabs(c.fog[2] - 0.02f) > 1e-5f) return 4;
 
+    RecompSsgiHistory history;
+    auto reuse = c;
+    if (history.reproject(persp, reuse)) return 6;
+    history.traced(persp, true);
+    history.reset(true, true);
+    history.reset(false, false); // ordinary start-of-frame clear
+    if (!history.reproject(persp, reuse) || reuse.blur_step[2] != 1.0f) return 7;
+    float cut[16];
+    std::memcpy(cut, persp, sizeof cut);
+    cut[12] = 20.0f;
+    if (history.reproject(cut, reuse)) return 8;
+    history.reset(false, true); // second main scene
+    if (history.reproject(persp, reuse)) return 9;
+    history.traced(persp, true);
+    history.reset(true, true);
+    history.reset(true, false); // menu
+    if (history.reproject(persp, reuse)) return 10;
+
     RecompSceneFog exp_fog{};
     exp_fog.mode = 2u;
     exp_fog.density = 0.05f;

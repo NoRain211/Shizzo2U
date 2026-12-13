@@ -131,11 +131,22 @@ and Direct3D 11 (`RECOMP_D3D_SUN_DIR=x,y,z` overrides the captured key light).
 cross-platform half/quarter-res **SSGI** + contact occlusion on all GPUs, or
 hardware **DXR 1.1 RTGI** on Windows Direct3D 11 + DXR 1.1 GPUs (automatically
 falling back to SSGI on Vulkan, Direct3D 12, Metal, or non-DXR hardware).
-Dynamic shadows and SSGI reuse the 60 Hz shadow/GI pass across interpolated
-120/180/240 fps sub-frames to preserve frame pacing; all visual upgrades are
-opt-in presenter passes that do not modify guest RAM, except the Shadow Map hook
-described in [features.md](features.md). Custom texture packs are covered there;
-`RECOMP_TEXTURE_NORMAL_STRENGTH` tunes normal-map intensity. The launcher, PC SETTINGS and `run_game.py` stop
+The legacy shortcut `RECOMP_D3D_RTGI=1` applies only when `RECOMP_D3D_GI` is
+empty or unset. At 120/180/240 fps the presenter reuses the 60 Hz shadow
+map and reprojects filtered SSGI using the last traced camera and depth.
+Camera cuts or missing history trigger a fresh trace. Set `RECOMP_PERF_COUNTER=1`
+to see traced and reprojected frame counts in the log.
+
+`tools/graphics_modes.json` defines the saved lighting, shadow and GI choices,
+their launcher labels and the legacy numeric anisotropy threshold. Keep
+the values in PC SETTINGS index order. CMake generates the C++ tables and
+`tools/package_test.py` embeds the Windows launcher tables. The macOS launcher
+and Python runner read the file directly. Legacy `per-pixel` lighting loads as
+Original.
+
+See [features.md](features.md) for custom texture packs.
+`RECOMP_TEXTURE_NORMAL_STRENGTH` tunes normal-map intensity.
+The launcher, PC SETTINGS and `run_game.py` stop
 MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11 for more on a GPU that has
 it, until a graphics row changes in PC SETTINGS. A count the GPU lacks falls

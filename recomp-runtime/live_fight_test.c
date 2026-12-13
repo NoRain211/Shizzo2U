@@ -41,6 +41,8 @@ static uint8_t fight_ram[0x8400];
 static uint8_t frontend_active_pad;
 /* 0x854de0: pending fighter stencil-shadow draw flag. */
 static uint8_t stencil_shadow_flag;
+static bool shadow_active;
+bool recomp_d3d_presenter_shadow_active(void) { return shadow_active; }
 /* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
 static uint8_t side_setup[2];
 
@@ -56,7 +58,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
-    if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
+    if (address == 0x00854de0u && width == 1u)
+        return &stencil_shadow_flag;
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -190,6 +193,7 @@ void sub_0005A740(void)
 void sub_000632E0(void)
 {
     ++stencil_shadow_body_calls;
+    *recomp_memory(0x00854de0u, 1u) = 0u;  /* the guest consumes it before drawing */
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -702,7 +706,7 @@ static void test_hidden_draw_skips(void)
             recomp_runtime.registers.esp = 0x1040u;
             stencil();
             CHECK(stencil_shadow_body_calls == 1u);
-            CHECK(stencil_shadow_flag == 1u);
+            CHECK(stencil_shadow_flag == 0u);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
 
             skip_hidden_draw = true;
@@ -716,6 +720,17 @@ static void test_hidden_draw_skips(void)
     }
 
     skip_hidden_draw = false;
+    session_enabled = false;
+    /* Offline, losing a map must restore the original draw. */
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        shadow_active = pass == 0u;
+        stencil_shadow_flag = 1u;
+        stencil_shadow_body_calls = 0;
+        recomp_runtime.registers.esp = 0x1040u;
+        recomp_fighter_ground_shadow();
+        CHECK(stencil_shadow_body_calls == pass);
+        CHECK(stencil_shadow_flag == 0u && recomp_runtime.registers.esp == 0x1044u);
+    }
 }
 
 static void test_should_crouch_after_move(void)

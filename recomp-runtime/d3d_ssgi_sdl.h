@@ -16,6 +16,8 @@ void releaseSsgi(RecompD3dPresenter *presenter)
         if (t != nullptr) SDL_ReleaseGPUTexture(presenter->device, t);
     }
     presenter->ssgi_packed = presenter->ssgi_work[0] = presenter->ssgi_work[1] = nullptr;
+    presenter->ssgi_history = {};
+    presenter->ssgi_failed = false;
     presenter->ssgi_width = presenter->ssgi_height = 0u;
     presenter->ssgi_samples = SDL_GPU_SAMPLECOUNT_1;
     presenter->ssgi_depth_reversed = false;
@@ -46,6 +48,8 @@ bool ensureSsgi(RecompD3dPresenter *presenter)
         " return ssgi_depth.Load(int3(p, 0)).x;\n"
         "#endif\n"
         "}\n"
+        "[[vk::binding(2, 2)]] Texture2D<float4> ssgi_history : register(t2);\n"
+        "[[vk::binding(2, 2)]] SamplerState ssgi_history_smp : register(s2);\n"
         RECOMP_FULLSCREEN_TRIANGLE_VS RECOMP_SSGI_PACK_HLSL
         "float4 ps_main(float4 p : SV_Position) : SV_Target { return recompSsgiPack(p); }\n");
 
@@ -102,7 +106,7 @@ bool ensureSsgi(RecompD3dPresenter *presenter)
 
     const std::vector<std::string> pack_defines =
         reversed ? std::vector<std::string>{"RECOMP_SSGI_REVERSED_DEPTH=1"} : std::vector<std::string>{};
-    presenter->ssgi_pack_pipeline = createFullscreenPipeline(presenter, pack_hlsl, 2u, 1u,
+    presenter->ssgi_pack_pipeline = createFullscreenPipeline(presenter, pack_hlsl, 3u, 1u,
         SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, nullptr, SDL_GPU_SAMPLECOUNT_1, pack_defines);
     presenter->ssgi_trace_pipeline = createFullscreenPipeline(presenter, trace_hlsl, 1u, 1u,
         SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
@@ -162,74 +166,85 @@ bool runSsgi(RecompD3dPresenter *presenter)
     const uint32_t mw = mainWidth(presenter), mh = mainHeight(presenter);
     RecompSsgiConstants constants = recomp_ssgi_constants(presenter->shadow_scene.projection,
         mw, mh, presenter->ssgi_width, presenter->ssgi_height, presenter->shadow_scene.fog);
+    const auto &camera = presenter->shadow_scene.camera;
+    const bool reuse = presenter->shadow_reuse_map && camera.valid &&
+        presenter->ssgi_history.reproject(camera.view_projection, constants);
+    if (!reuse) presenter->ssgi_history.valid = false;
 
     SDL_GPUTexture *const depth_src = copy ? presenter->msaa_depth_copy_resolved : presenter->main_depth;
     if (copy) resolveDepthCopy(presenter);
     else flushPendingClearFor(presenter, depth_src);
-    resolveMain(presenter);
-    SDL_GPUTexture *const color_src = presenter->main_resolve;
+    if (!reuse) resolveMain(presenter);
+    SDL_GPUTexture *const color_src = reuse ? presenter->ssgi_work[0] : presenter->main_resolve;
     if (color_src == nullptr) return false;
 
-    // Pass 0: pack color + linear Z
-    const SDL_GPUTextureSamplerBinding pack_in[2] = {
+    // Pack a fresh scene or reproject the retained trace into the spare target.
+    const SDL_GPUTextureSamplerBinding pack_in[3] = {
         {depth_src, presenter->point_sampler},
-        {color_src, presenter->filter_sampler}
+        {color_src, presenter->filter_sampler},
+        {reuse ? presenter->ssgi_packed : presenter->white_texture, presenter->point_sampler}
     };
     SDL_GPUColorTargetInfo target{};
-    target.texture = presenter->ssgi_packed;
+    target.texture = reuse ? presenter->ssgi_work[1] : presenter->ssgi_packed;
     target.load_op = SDL_GPU_LOADOP_DONT_CARE;
     target.store_op = SDL_GPU_STOREOP_STORE;
     if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
         SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_pack_pipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0u, pack_in, 2u);
+        SDL_BindGPUFragmentSamplers(pass, 0u, pack_in, 3u);
         SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
         SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
         SDL_EndGPURenderPass(pass);
-    }
+    } else return false;
 
-    // Pass 1: trace SSGI + contact occlusion -> ssgi_work[0]
-    const SDL_GPUTextureSamplerBinding trace_in = {presenter->ssgi_packed, presenter->point_sampler};
-    target.texture = presenter->ssgi_work[0];
-    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
-        SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_trace_pipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0u, &trace_in, 1u);
-        SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
-        SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
-        SDL_EndGPURenderPass(pass);
-    }
+    if (!reuse) {
+        // Pass 1: trace SSGI + contact occlusion -> ssgi_work[0]
+        const SDL_GPUTextureSamplerBinding trace_in = {presenter->ssgi_packed, presenter->point_sampler};
+        target.texture = presenter->ssgi_work[0];
+        if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
+            SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_trace_pipeline);
+            SDL_BindGPUFragmentSamplers(pass, 0u, &trace_in, 1u);
+            SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
+            SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+            SDL_EndGPURenderPass(pass);
+        } else return false;
 
-    // Pass 2: H bilateral blur -> ssgi_work[1]
-    constants.blur_step[0] = 1.0f; constants.blur_step[1] = 0.0f;
-    const SDL_GPUTextureSamplerBinding blur_h[2] = {
-        {presenter->ssgi_packed, presenter->point_sampler},
-        {presenter->ssgi_work[0], presenter->point_sampler}
-    };
-    target.texture = presenter->ssgi_work[1];
-    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
-        SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_blur_pipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0u, blur_h, 2u);
-        SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
-        SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
-        SDL_EndGPURenderPass(pass);
-    }
+        // Pass 2: H bilateral blur -> ssgi_work[1]
+        constants.blur_step[0] = 1.0f; constants.blur_step[1] = 0.0f;
+        const SDL_GPUTextureSamplerBinding blur_h[2] = {
+            {presenter->ssgi_packed, presenter->point_sampler},
+            {presenter->ssgi_work[0], presenter->point_sampler}
+        };
+        target.texture = presenter->ssgi_work[1];
+        if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
+            SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_blur_pipeline);
+            SDL_BindGPUFragmentSamplers(pass, 0u, blur_h, 2u);
+            SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
+            SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+            SDL_EndGPURenderPass(pass);
+        } else return false;
 
-    // Pass 3: V bilateral blur -> ssgi_work[0]
-    constants.blur_step[0] = 0.0f; constants.blur_step[1] = 1.0f;
-    const SDL_GPUTextureSamplerBinding blur_v[2] = {
-        {presenter->ssgi_packed, presenter->point_sampler},
-        {presenter->ssgi_work[1], presenter->point_sampler}
-    };
-    target.texture = presenter->ssgi_work[0];
-    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
-        SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_blur_pipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0u, blur_v, 2u);
-        SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
-        SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
-        SDL_EndGPURenderPass(pass);
+        // Pass 3: V bilateral blur -> ssgi_work[0]
+        constants.blur_step[0] = 0.0f; constants.blur_step[1] = 1.0f;
+        const SDL_GPUTextureSamplerBinding blur_v[2] = {
+            {presenter->ssgi_packed, presenter->point_sampler},
+            {presenter->ssgi_work[1], presenter->point_sampler}
+        };
+        target.texture = presenter->ssgi_work[0];
+        if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1u, nullptr)) {
+            SDL_BindGPUGraphicsPipeline(pass, presenter->ssgi_blur_pipeline);
+            SDL_BindGPUFragmentSamplers(pass, 0u, blur_v, 2u);
+            SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
+            SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+            SDL_EndGPURenderPass(pass);
+        } else return false;
+        presenter->ssgi_history.traced(camera.view_projection, camera.valid);
+    } else {
+        ++presenter->ssgi_history.reuses;
+        presenter->ssgi_history.used = true;
     }
 
     // Pass 4A + 4B: composite AO + bounce onto main_color inside one render pass
-    const SDL_GPUTextureSamplerBinding gi_tex = {presenter->ssgi_work[0], presenter->filter_sampler};
+    const SDL_GPUTextureSamplerBinding gi_tex = {presenter->ssgi_work[reuse ? 1 : 0], presenter->filter_sampler};
     target = SDL_GPUColorTargetInfo{};
     target.texture = presenter->main_color;
     SDL_FColor pending_clear{};

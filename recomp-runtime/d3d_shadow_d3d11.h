@@ -27,6 +27,8 @@ void releaseShadow(RecompD3dPresenter *presenter)
     presenter->shadow_scene.has_last_map = false;
     presenter->shadow_scene.clearStageCache();
     presenter->shadow_map_ready = false;
+    presenter->shadow_failed = false;
+    recomp_d3d_publish_shadow_map(false);
 }
 
 bool ensureShadowBuffers(RecompD3dPresenter *presenter, UINT vb_bytes, UINT ib_bytes)

@@ -494,7 +494,9 @@ struct RecompD3dPresenter {
     unsigned display_mode = 0u, preferred_fullscreen = 1u, display_mode_applied = 0u;
     // The last two presents' GPU work, oldest first. Swap waits for the newer one, so one frame is in flight.
     SDL_GPUFence *present_fences[2] = {};
-    bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
+    bool vrr_requested = false;
+    bool vrr = false;           // IMMEDIATE only below the display ceiling
+    long long next_refresh_check = 0;
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
     uint32_t target_fps = 60u;  // RECOMP_D3D_FPS: 60, 120, 180 or 240
     bool widescreen = false;
@@ -657,6 +659,7 @@ struct RecompD3dPresenter {
     uint32_t ssgi_width = 0u, ssgi_height = 0u;
     SDL_GPUSampleCount ssgi_samples = SDL_GPU_SAMPLECOUNT_1;
     bool ssgi_depth_reversed = false;
+    RecompSsgiHistory ssgi_history;
     bool ssgi_done = false;
     bool ssgi_failed = false;
     bool rtgi_fallback_logged = false;
@@ -769,11 +772,19 @@ long long steadyNs()
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// VRR presents IMMEDIATE and paces itself, so it outranks immediate_present, as in the D3D11 backend.
+// Use the configured rate, not the adaptive tier. Changing swapchain modes
+// every time a subframe is shed would introduce stalls of its own.
+bool vrrInRange(SDL_Window *window)
+{
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    return !mode || recomp_d3d_vrr_in_range(recomp_interp_current().target_fps, mode->refresh_rate);
+}
+
+// Above the ceiling prefer MAILBOX so old frames can be dropped without tearing.
 SDL_GPUPresentMode presentMode(RecompD3dPresenter *presenter, bool immediate)
 {
     if (presenter->vrr) return SDL_GPU_PRESENTMODE_IMMEDIATE;
-    return preferMailbox(immediate) &&
+    return (presenter->vrr_requested || preferMailbox(immediate)) &&
             SDL_WindowSupportsGPUPresentMode(presenter->device, presenter->window, SDL_GPU_PRESENTMODE_MAILBOX)
         ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
 }
@@ -2674,13 +2685,13 @@ void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresent
     const RecompD3dVertexLayout &layout)
 {
     recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
-        wantSsgi(presenter), false, [presenter] { runShadow(presenter); }, [presenter] { runSsgi(presenter); });
+        wantSsgi(presenter), false, [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
 }
 
 void finishSceneLighting(RecompD3dPresenter *presenter)
 {
     recompSceneLightingFinish(*presenter, wantSsgi(presenter), false,
-        [presenter] { runShadow(presenter); }, [presenter] { runSsgi(presenter); });
+        [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
 }
 
 /* Blits the picture to the window's acquired image in the game's aspect and
@@ -2820,13 +2831,20 @@ void updateFramesInFlight(RecompD3dPresenter *presenter)
 void applyPresentMode(RecompD3dPresenter *presenter)
 {
     const bool want = immediate_present.load(std::memory_order_relaxed);
-    if (want == presenter->immediate_present_applied) return;
-    presenter->immediate_present_applied = want;
-    if (presenter->window == nullptr || presenter->vrr) return;
-    if (!SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, presenter->hdr.composition,
-            presentMode(presenter))) {
-        std::fprintf(stderr, "recomp d3d presenter: swapchain present mode failed: %s\n", SDL_GetError());
+    if (!presenter->window) return;
+    const bool previous = presenter->vrr;
+    if (presenter->vrr_requested && steadyNs() >= presenter->next_refresh_check) {
+        presenter->next_refresh_check = steadyNs() + 1000000000LL;
+        presenter->vrr = vrrInRange(presenter->window);
     }
+    if (previous == presenter->vrr && (presenter->vrr_requested || want == presenter->immediate_present_applied)) return;
+    if (!SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, presenter->hdr.composition,
+            presentMode(presenter, want))) {
+        presenter->vrr = previous;
+        std::fprintf(stderr, "recomp d3d presenter: swapchain present mode failed: %s\n", SDL_GetError());
+        return;
+    }
+    presenter->immediate_present_applied = want;
 }
 
 RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const RecompD3dPresenterPresentCommand &present)
@@ -3577,19 +3595,21 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     /* IMMEDIATE shows each frame when it is presented, so any VRR display paces
        60 Hz evenly. SDL cannot tell whether VRR is active; without it this tears. */
     const bool want_vrr = recompD3dEnvFlag("RECOMP_D3D_VRR", false);
-    created->vrr = want_vrr && SDL_WindowSupportsGPUPresentMode(created->device, created->window,
+    created->vrr_requested = want_vrr && SDL_WindowSupportsGPUPresentMode(created->device, created->window,
         SDL_GPU_PRESENTMODE_IMMEDIATE);
+    created->vrr = created->vrr_requested && vrrInRange(created->window);
     created->immediate_present_applied = immediate_present.load(std::memory_order_relaxed);
     if (!SDL_SetGPUSwapchainParameters(created->device, created->window, created->hdr.composition,
-            presentMode(created)) && created->vrr) {
+            presentMode(created)) && created->vrr_requested) {
         // The VRR pacing must not run on top of a blocking present.
-        created->vrr = false;
+        created->vrr_requested = created->vrr = false;
         if (!SDL_SetGPUSwapchainParameters(created->device, created->window, created->hdr.composition,
                 presentMode(created))) {
             std::fprintf(stderr, "recomp d3d presenter: swapchain parameters failed: %s\n", SDL_GetError());
         }
     }
-    if (want_vrr) std::fprintf(stderr, "recomp d3d presenter: vrr %s\n", created->vrr ? "on" : "unsupported");
+    if (want_vrr) std::fprintf(stderr, "recomp d3d presenter: vrr %s\n",
+        created->vrr ? "on" : created->vrr_requested ? "at refresh ceiling" : "unsupported");
     if (!createResources(created)) return fail("presenter resources");
     startHdr(created);
     std::fprintf(stderr, "recomp d3d presenter: %s target=%ux%u msaa=%u window=%ux%u\n",

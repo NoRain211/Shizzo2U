@@ -1,0 +1,6 @@
+{
+  "lighting": { "values": ["original", "realistic"], "labels": ["Original", "Realistic"] },
+  "shadows": { "values": ["original", "map"], "labels": ["Original", "Shadow Map"] },
+  "gi": { "values": ["off", "ssgi", "rtgi"], "labels": ["Off", "SSGI", "RTGI (DXR)"] },
+  "anisotropy": { "minimum": 2, "labels": ["Off", "16x"] }
+}

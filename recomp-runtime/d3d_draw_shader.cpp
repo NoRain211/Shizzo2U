@@ -519,8 +519,8 @@ int buildDrawShaderSource(
    interpolated normal, so a lit fighter never takes the flat screen-space pass;
    the minimum clearance (~27 cm) keeps limbs and pose lag from self-shadowing. */
 constexpr char kDrawLightFunctions[] =
-    "static const float2 kCharShadowDisk[5] = {\n"
-    "    {0.0f, 0.0f}, {0.42f, 0.14f}, {-0.31f, 0.45f}, {-0.48f, -0.34f}, {0.36f, -0.52f}};\n"
+    "float recompShadowMapAt(float2 uv) { return shadow_map.SampleLevel(shadow_sampler, uv, 0.0f).x; }\n"
+    RECOMP_SHADOW_PCF_HLSL
     "float recomp_char_shadow(float3 smooth_n, float3 world_pos) {\n"
     "        if (shadow_params.x < 0.5f) return 1.0f;\n"
     "        float3 sp = world_pos + smooth_n * (shadow_params.z * 3.0f) + shadow_sun.xyz * (shadow_params.z * 4.0f);\n"
@@ -528,17 +528,9 @@ constexpr char kDrawLightFunctions[] =
     "        float2 suv = lp.xy * float2(0.5f, -0.5f) + 0.5f;\n"
     "        if (suv.x <= 0.0f || suv.x >= 1.0f || suv.y <= 0.0f || suv.y >= 1.0f || lp.z <= 0.0f || lp.z >= 1.0f) return 1.0f;\n"
     "        float edge = saturate(min(min(suv.x, 1.0f - suv.x), min(suv.y, 1.0f - suv.y)) * 8.0f);\n"
-    "        float ang = frac(sin(dot(world_pos, float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f) * 6.2831853f;\n"
-    "        float co = cos(ang), si = sin(ang);\n"
-    "        float radius = 1.6f * shadow_params.y;\n"
     "        float bias = max(0.0038f, shadow_params.z * 5.0f * shadow_params.w);\n"
-    "        float occ = 0.0f;\n"
-    "        [unroll] for (int k = 0; k < 5; ++k) {\n"
-    "            float2 o = float2(kCharShadowDisk[k].x * co - kCharShadowDisk[k].y * si,\n"
-    "                kCharShadowDisk[k].x * si + kCharShadowDisk[k].y * co) * radius;\n"
-    "            occ += (lp.z - bias > shadow_map.SampleLevel(shadow_sampler, suv + o, 0.0f).x) ? 1.0f : 0.0f;\n"
-    "        }\n"
-    "        return 1.0f - occ * 0.2f * edge;\n"
+    "        float occ = recompShadowOcclusion(suv, lp.z - bias, shadow_params.y);\n"
+    "        return 1.0f - occ * edge;\n"
     "}\n"
     /* Only the sun's diffuse and specular dim in shadow; ambient and fill stay. */
     "float recomp_sun_scale(float3 l, float is_point, float sun_vis) {\n"
@@ -904,6 +896,7 @@ namespace {
 std::atomic<int> lighting_mode{-1};
 std::atomic<int> anisotropy_level{-1};
 std::atomic<int> shadows_mode{-1};
+std::atomic<bool> shadow_available{false};
 std::atomic<int> gi_mode{-1};
 std::atomic<int> smooth_normals_env{-1};
 
@@ -1039,8 +1032,19 @@ uint32_t recomp_d3d_draw_anisotropy()
 
 void recomp_d3d_presenter_set_shadows_mode(uint32_t mode)
 {
+    if (mode != RECOMP_D3D_SHADOWS_MAP) recomp_d3d_publish_shadow_map(false);
     shadows_mode.store(mode == RECOMP_D3D_SHADOWS_MAP ? RECOMP_D3D_SHADOWS_MAP : RECOMP_D3D_SHADOWS_ORIGINAL,
         std::memory_order_relaxed);
+}
+
+void recomp_d3d_publish_shadow_map(bool ready)
+{
+    shadow_available.store(ready, std::memory_order_relaxed);
+}
+
+bool recomp_d3d_presenter_shadow_active()
+{
+    return currentShadowsMode() == RECOMP_D3D_SHADOWS_MAP && shadow_available.load(std::memory_order_relaxed);
 }
 
 uint32_t recomp_d3d_draw_shadows_mode()

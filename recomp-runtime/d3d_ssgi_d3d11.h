@@ -29,6 +29,8 @@ void releaseSsgi(RecompD3dPresenter *presenter)
         releaseCom(presenter->ssgi_work_rtv[i]);
         releaseCom(presenter->ssgi_work_srv[i]);
     }
+    presenter->ssgi_history = {};
+    presenter->ssgi_failed = false;
     presenter->ssgi_width = presenter->ssgi_height = 0u;
     presenter->ssgi_samples = 0u;
 }
@@ -99,6 +101,7 @@ bool ensureSsgi(RecompD3dPresenter *presenter)
         "Texture2D<float4> ssgi_color : register(t1);\n"
         "SamplerState ssgi_color_smp : register(s0);\n"
         "cbuffer Ssgi : register(b0) { " RECOMP_SSGI_FIELDS " };\n"
+        "Texture2D<float4> ssgi_history : register(t2);\n"
         RECOMP_SSGI_PACK_HLSL
         "float4 ps(float4 p : SV_Position) : SV_Target { return recompSsgiPack(p); }\n";
 
@@ -240,11 +243,16 @@ bool runSsgi(RecompD3dPresenter *presenter)
     const uint32_t mw = mainWidth(presenter), mh = mainHeight(presenter);
     RecompSsgiConstants constants = recomp_ssgi_constants(presenter->shadow_scene.projection,
         mw, mh, presenter->ssgi_width, presenter->ssgi_height, presenter->shadow_scene.fog);
+    const auto &camera = presenter->shadow_scene.camera;
+    const bool reuse = presenter->shadow_reuse_map && camera.valid &&
+        presenter->ssgi_history.reproject(camera.view_projection, constants);
+    if (!reuse) presenter->ssgi_history.valid = false;
 
     const D3D11_VIEWPORT work_vp = fullViewport(presenter->ssgi_width, presenter->ssgi_height);
     const D3D11_VIEWPORT full_vp = fullViewport(mw, mh);
     const D3D11_RECT scissor = {0, 0, static_cast<LONG>(mw), static_cast<LONG>(mh)};
-    ID3D11ShaderResourceView *null_srvs[2] = {nullptr, nullptr};
+    ID3D11ShaderResourceView *null_srvs[3]{};
+    if (!reuse && !copyMainToSceneColor(presenter)) return false;
 
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetInputLayout(nullptr);
@@ -256,49 +264,57 @@ bool runSsgi(RecompD3dPresenter *presenter)
     context->PSSetSamplers(0u, 1u, &presenter->ssgi_linear_sampler);
     context->PSSetConstantBuffers(0u, 1u, &presenter->ssgi_cb);
 
-    if (!copyMainToSceneColor(presenter)) return false;
     context->UpdateSubresource(presenter->ssgi_cb, 0u, nullptr, &constants, 0u, 0u);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     context->RSSetViewports(1u, &work_vp);
 
-    // Pass 0: pack color + linear Z
-    context->OMSetRenderTargets(1u, &presenter->ssgi_packed_rtv, nullptr);
+    // Pack a fresh scene or reproject the retained trace into the spare target.
+    auto *destination = reuse ? presenter->ssgi_work_rtv[1] : presenter->ssgi_packed_rtv;
+    context->OMSetRenderTargets(1u, &destination, nullptr);
     context->PSSetShader(presenter->ssgi_pack_ps, nullptr, 0u);
-    ID3D11ShaderResourceView *pack_srvs[2] = {presenter->depth_sample, presenter->ssgi_color_srv};
-    context->PSSetShaderResources(0u, 2u, pack_srvs);
+    ID3D11ShaderResourceView *pack_srvs[] = {presenter->depth_sample,
+        reuse ? presenter->ssgi_work_srv[0] : presenter->ssgi_color_srv,
+        reuse ? presenter->ssgi_packed_srv : nullptr};
+    context->PSSetShaderResources(0u, 3u, pack_srvs);
     context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 2u, null_srvs);
+    context->PSSetShaderResources(0u, 3u, null_srvs);
 
-    // Pass 1: trace
-    context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[0], nullptr);
-    context->PSSetShader(presenter->ssgi_trace_ps, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &presenter->ssgi_packed_srv);
-    context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 1u, null_srvs);
+    if (!reuse) {
+        // Pass 1: trace
+        context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[0], nullptr);
+        context->PSSetShader(presenter->ssgi_trace_ps, nullptr, 0u);
+        context->PSSetShaderResources(0u, 1u, &presenter->ssgi_packed_srv);
+        context->Draw(3u, 0u);
+        context->PSSetShaderResources(0u, 1u, null_srvs);
 
-    // Pass 2: H blur
-    constants.blur_step[0] = 1.0f; constants.blur_step[1] = 0.0f;
-    context->UpdateSubresource(presenter->ssgi_cb, 0u, nullptr, &constants, 0u, 0u);
-    context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[1], nullptr);
-    context->PSSetShader(presenter->ssgi_blur_ps, nullptr, 0u);
-    ID3D11ShaderResourceView *bh[2] = {presenter->ssgi_packed_srv, presenter->ssgi_work_srv[0]};
-    context->PSSetShaderResources(0u, 2u, bh);
-    context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 2u, null_srvs);
+        // Pass 2: H blur
+        constants.blur_step[0] = 1.0f; constants.blur_step[1] = 0.0f;
+        context->UpdateSubresource(presenter->ssgi_cb, 0u, nullptr, &constants, 0u, 0u);
+        context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[1], nullptr);
+        context->PSSetShader(presenter->ssgi_blur_ps, nullptr, 0u);
+        ID3D11ShaderResourceView *bh[2] = {presenter->ssgi_packed_srv, presenter->ssgi_work_srv[0]};
+        context->PSSetShaderResources(0u, 2u, bh);
+        context->Draw(3u, 0u);
+        context->PSSetShaderResources(0u, 2u, null_srvs);
 
-    // Pass 3: V blur
-    constants.blur_step[0] = 0.0f; constants.blur_step[1] = 1.0f;
-    context->UpdateSubresource(presenter->ssgi_cb, 0u, nullptr, &constants, 0u, 0u);
-    context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[0], nullptr);
-    ID3D11ShaderResourceView *bv[2] = {presenter->ssgi_packed_srv, presenter->ssgi_work_srv[1]};
-    context->PSSetShaderResources(0u, 2u, bv);
-    context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 2u, null_srvs);
+        // Pass 3: V blur
+        constants.blur_step[0] = 0.0f; constants.blur_step[1] = 1.0f;
+        context->UpdateSubresource(presenter->ssgi_cb, 0u, nullptr, &constants, 0u, 0u);
+        context->OMSetRenderTargets(1u, &presenter->ssgi_work_rtv[0], nullptr);
+        ID3D11ShaderResourceView *bv[2] = {presenter->ssgi_packed_srv, presenter->ssgi_work_srv[1]};
+        context->PSSetShaderResources(0u, 2u, bv);
+        context->Draw(3u, 0u);
+        context->PSSetShaderResources(0u, 2u, null_srvs);
+        presenter->ssgi_history.traced(camera.view_projection, camera.valid);
+    } else {
+        ++presenter->ssgi_history.reuses;
+        presenter->ssgi_history.used = true;
+    }
 
     // Pass 4A + 4B: composite AO + bounce
     context->OMSetRenderTargets(1u, &presenter->render_target_view, nullptr);
     context->RSSetViewports(1u, &full_vp);
-    context->PSSetShaderResources(0u, 1u, &presenter->ssgi_work_srv[0]);
+    context->PSSetShaderResources(0u, 1u, &presenter->ssgi_work_srv[reuse ? 1 : 0]);
 
     context->OMSetBlendState(presenter->ssgi_mul_blend, nullptr, 0xffffffffu);
     context->PSSetShader(presenter->ssgi_apply_ao_ps, nullptr, 0u);
@@ -425,13 +441,13 @@ void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresent
         (!presenter->ssgi_failed || (recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed));
     recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
         want_gi, presenter->rtgi_has_draws,
-        [presenter] { runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
+        [presenter] { return runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
 }
 
 void finishSceneLighting(RecompD3dPresenter *presenter)
 {
     recompSceneLightingFinish(*presenter, recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF, presenter->rtgi_has_draws,
-        [presenter] { runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
+        [presenter] { return runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
 }
 
 #endif

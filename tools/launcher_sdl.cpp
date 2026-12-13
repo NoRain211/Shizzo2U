@@ -7,6 +7,7 @@
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
 // Exits 1 when closed without Play.
 #include <SDL3/SDL.h>
+#include "graphics_modes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -40,16 +41,10 @@ const int kHeights[] = {480, 720, 1080, 1440, 2160};
 const int kSamples[] = {1, 2, 4, 8};
 const char *const kScreens[] = {"4:3", "16:9", "16:10", "21:9", "32:9"};
 const char *const kSharpens[] = {"off", "low", "medium", "high"};
-const char *const kLightings[] = {"original", "realistic"};
-const char *const kShadows[] = {"original", "map"};
-const char *const kGiModes[] = {"off", "ssgi", "rtgi"};
 const char *const kDumps[] = {"off", "png", "dds"};
 const char *const kDisplayModes[] = {"windowed", "borderless", "fullscreen"};
 const int kFpsValues[] = {60, 120, 180, 240};
 const char *const kSharpenLabels[] = {"Off", "Low", "Medium", "High"};
-const char *const kLightingLabels[] = {"Original", "Realistic"};
-const char *const kShadowLabels[] = {"Original", "Shadow Map"};
-const char *const kGiLabels[] = {"Off", "SSGI", "RTGI (DXR)"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
@@ -71,10 +66,10 @@ const Row kRows[] = {
     {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges, up to SDL_GPU's 8x"},
     {"SMAA", 2, true, nullptr, "Applies SMAA Ultra post-process anti-aliasing after MSAA"},
     {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS"},
-    {"Lighting", static_cast<int>(std::size(kLightings)), false, nullptr, "Realistic lights per pixel with smooth normals; alters Xbox look"},
+    {"Lighting", static_cast<int>(std::size(graphics_modes::lighting_values)), false, nullptr, "Realistic lights per pixel with smooth normals; alters Xbox look"},
     {"Texture Filtering", 2, false, nullptr, "16x anisotropic filtering sharpens floors at oblique angles"},
-    {"Dynamic Shadows", static_cast<int>(std::size(kShadows)), false, nullptr, "Directional shadow map; extra GPU cost and alters Xbox look"},
-    {"Global Illumination", static_cast<int>(std::size(kGiModes)), false, nullptr, "SSGI on all GPUs; RTGI is Windows D3D11 DXR only (uses SSGI on Linux)"},
+    {"Dynamic Shadows", static_cast<int>(std::size(graphics_modes::shadows_values)), false, nullptr, "Directional shadow map; extra GPU cost and alters Xbox look"},
+    {"Global Illumination", static_cast<int>(std::size(graphics_modes::gi_values)), false, nullptr, "SSGI on all GPUs; RTGI is Windows D3D11 DXR only (uses SSGI on Linux)"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the camera; 16:9 menus keep their shape"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
@@ -118,10 +113,10 @@ struct Settings {
     int msaa = 8;
     bool smaa = true;
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
-    std::string lighting = "original"; // "original" or "realistic"
+    std::string lighting = graphics_modes::lighting_values[0];
     bool anisotropy = false;
-    std::string shadows = "original"; // "original" or "map"
-    std::string gi = "off"; // "off", "ssgi" or "rtgi"
+    std::string shadows = graphics_modes::shadows_values[0];
+    std::string gi = graphics_modes::gi_values[0];
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
     int fps = 60; // 60, 120, 180 or 240
     bool surround = false;
@@ -335,12 +330,12 @@ Settings loadSettings(const std::string &path)
     settings.msaa = entryInt(entries, "msaa", 8);
     settings.smaa = entryBool(entries, "smaa", true);
     settings.sharpen = entryStr(entries, "sharpen", "off");
-    settings.lighting = entryStr(entries, "lighting", "original");
-    if (settings.lighting != "realistic") settings.lighting = "original"; // an older "per-pixel" is Original
-    settings.anisotropy = entryBool(entries, "anisotropy", false) || entryInt(entries, "anisotropy", 0) >= 2;
-    settings.shadows = entryStr(entries, "shadows", "original") == "map" ? "map" : "original";
-    settings.gi = entryStr(entries, "globalIllumination", "off");
-    if (settings.gi != "ssgi" && settings.gi != "rtgi") settings.gi = "off";
+    settings.lighting = entryStr(entries, "lighting", "");
+    settings.anisotropy = entryBool(entries, "anisotropy", false) ||
+        entryInt(entries, "anisotropy", 0) >= graphics_modes::anisotropy_minimum;
+    settings.shadows = entryStr(entries, "shadows", "");
+    settings.gi = entryStr(entries, "globalIllumination", "");
+
     // Settings saved before 16:10 hold only a widescreen flag.
     settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
     settings.fps = entryInt(entries, "fps", 60);
@@ -615,10 +610,10 @@ struct Launcher {
         case DISPLAY_MODE: return kDisplayLabels[value];
         case MSAA: return kSamples[value] == 1 ? "Off" : std::to_string(kSamples[value]) + "x";
         case SHARPEN: return kSharpenLabels[value];
-        case LIGHTING: return kLightingLabels[value];
-        case ANISOTROPY: return value ? "16x" : "Off";
-        case SHADOWS: return kShadowLabels[value];
-        case GI: return kGiLabels[value];
+        case LIGHTING: return graphics_modes::lighting_labels[value];
+        case ANISOTROPY: return graphics_modes::anisotropy_labels[value];
+        case SHADOWS: return graphics_modes::shadows_labels[value];
+        case GI: return graphics_modes::gi_labels[value];
         case WIDESCREEN: return kScreens[value];
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
@@ -1711,12 +1706,10 @@ int main(int argc, char **argv)
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
         std::max(settings.msaa, 1)) - std::begin(kSamples)) - 1;
     launcher.choice[SMAA] = settings.smaa ? 1 : 0;
-    launcher.choice[LIGHTING] = 0;
-    for (int i = 0; i < static_cast<int>(std::size(kLightings)); ++i)
-        if (settings.lighting == kLightings[i]) launcher.choice[LIGHTING] = i;
+    launcher.choice[LIGHTING] = graphics_modes::index(settings.lighting, graphics_modes::lighting_values);
     launcher.choice[ANISOTROPY] = settings.anisotropy ? 1 : 0;
-    launcher.choice[SHADOWS] = settings.shadows == "map" ? 1 : 0;
-    launcher.choice[GI] = settings.gi == "rtgi" ? 2 : settings.gi == "ssgi" ? 1 : 0;
+    launcher.choice[SHADOWS] = graphics_modes::index(settings.shadows, graphics_modes::shadows_values);
+    launcher.choice[GI] = graphics_modes::index(settings.gi, graphics_modes::gi_values);
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
     launcher.choice[WIDESCREEN] = 3; // a saved 21:9 "W:H"
@@ -1951,10 +1944,10 @@ int main(int argc, char **argv)
         settings.msaa = kSamples[launcher.choice[MSAA]];
         settings.smaa = launcher.choice[SMAA] != 0;
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
-        settings.lighting = kLightings[launcher.choice[LIGHTING]];
+        settings.lighting = graphics_modes::lighting_values[launcher.choice[LIGHTING]];
         settings.anisotropy = launcher.choice[ANISOTROPY] != 0;
-        settings.shadows = kShadows[launcher.choice[SHADOWS]];
-        settings.gi = kGiModes[launcher.choice[GI]];
+        settings.shadows = graphics_modes::shadows_values[launcher.choice[SHADOWS]];
+        settings.gi = graphics_modes::gi_values[launcher.choice[GI]];
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];
         if (launcher.choice[WIDESCREEN] == 3) {
             const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());

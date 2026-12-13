@@ -273,19 +273,6 @@ static void live_fighter_render_task(void)
     *recomp_memory_u32(options_arg) = saved;
 }
 
-/* fighter_stencil_shadow_draw_hook (0x632e0, cdecl RET): consumes the pending
-   flag at 0x854de0 and skips the stencil shadow passes. */
-extern void sub_000632E0(void);
-static void live_fighter_stencil_shadow_draw(void)
-{
-    if (!recomp_live_skip_hidden_draw()) {
-        sub_000632E0();
-        return;
-    }
-    *recomp_memory(0x00854de0u, 1u) = 0u;
-    recomp_runtime.registers.esp += 4u;
-}
-
 /* Both sides, at the start of the session frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void)
 {
@@ -512,7 +499,7 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x0005aef0u: return skip_0005AEF0;
     case 0x00063940u: return skip_00063940;
     case 0x00063840u: return skip_00063840;
-    case 0x000632e0u: return live_fighter_stencil_shadow_draw;
+    case 0x000632e0u: return recomp_fighter_ground_shadow;
     /* Lens flare visibility test. */
     case 0x00276d40u: return skip_00276D40;
     /* Stage snowfall and point-sprite draws. */

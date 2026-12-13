@@ -23,6 +23,8 @@ void releaseShadow(RecompD3dPresenter *presenter)
     presenter->shadow_scene.has_last_map = false;
     presenter->shadow_scene.clearStageCache();
     presenter->shadow_map_ready = false;
+    presenter->shadow_failed = false;
+    recomp_d3d_publish_shadow_map(false);
 }
 
 bool ensureShadowBuffers(RecompD3dPresenter *presenter, uint32_t vb_bytes, uint32_t ib_bytes)
@@ -237,7 +239,11 @@ bool runShadow(RecompD3dPresenter *presenter)
     const bool prepared = presenter->shadow_packet_prepared;
     if (prepared && (!presenter->shadow_map_ready || !presenter->shadow_scene.has_stage)) return false;
     const bool copy = presenter->msaa_count > 1u;
-    if (copy && (presenter->msaa_depth_copy == nullptr || presenter->msaa_depth_copy_failed)) return false;
+    if (copy && (presenter->msaa_depth_copy == nullptr || presenter->msaa_depth_copy_failed)) {
+        presenter->shadow_failed = true;
+        presenter->shadow_map_ready = false;
+        return false;
+    }
     if (!ensureShadow(presenter)) {
         presenter->shadow_failed = true;
         return false;
@@ -278,8 +284,9 @@ bool runShadow(RecompD3dPresenter *presenter)
         SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
         SDL_EndGPURenderPass(pass);
         markMainWritten(presenter);
+        return true;
     }
-    return true;
+    return false;
 }
 
 #endif

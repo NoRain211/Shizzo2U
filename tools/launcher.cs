@@ -487,9 +487,6 @@ class LauncherForm : Form
     static readonly int[] Samples = { 1, 2, 4, 8 };
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
-    static readonly string[] Lightings = { "original", "realistic" };
-    static readonly string[] ShadowModes = { "original", "map" };
-    static readonly string[] GiModes = { "off", "ssgi", "rtgi" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
@@ -670,16 +667,16 @@ class LauncherForm : Form
             Names = new[] { "Off", "Low", "Medium", "High" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Sharpens, Game.Str(settings, "sharpen", "off"))) };
         lighting = new Row { Label = "Lighting", Info = "Realistic lights per pixel with smooth normals and PBR-style highlights (alters Xbox look)",
-            Names = new[] { "Original", "Realistic" }, Default = 0,
-            Index = Math.Max(0, Array.IndexOf(Lightings, Game.Str(settings, "lighting", "original"))) };
-        bool savedAniso = Game.Bool(settings, "anisotropy", false) || Game.Int(settings, "anisotropy", 0) >= 2;
-        anisotropy = Choice("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles", new[] { "Off", "16x" }, savedAniso, 0);
+            Names = GraphicsModes.LightingLabels, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(GraphicsModes.LightingValues, Game.Str(settings, "lighting", "original"))) };
+        bool savedAniso = Game.Bool(settings, "anisotropy", false) || Game.Int(settings, "anisotropy", 0) >= GraphicsModes.AnisotropyMinimum;
+        anisotropy = Choice("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles", GraphicsModes.AnisotropyLabels, savedAniso, 0);
         shadows = new Row { Label = "Dynamic Shadows", Info = "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
-            Names = new[] { "Original", "Shadow Map" }, Default = 0,
-            Index = Math.Max(0, Array.IndexOf(ShadowModes, Game.Str(settings, "shadows", "original"))) };
+            Names = GraphicsModes.ShadowsLabels, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(GraphicsModes.ShadowsValues, Game.Str(settings, "shadows", "original"))) };
         gi = new Row { Label = "Global Illumination", Info = "SSGI works on all GPUs; RTGI needs Windows D3D 11 + DXR 1.1 GPU (falls back to SSGI if unsupported)",
-            Names = new[] { "Off", "SSGI", "RTGI (DXR)" }, Default = 0,
-            Index = Math.Max(0, Array.IndexOf(GiModes, Game.Str(settings, "globalIllumination", "off"))) };
+            Names = GraphicsModes.GiLabels, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(GraphicsModes.GiValues, Game.Str(settings, "globalIllumination", "off"))) };
         advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };
         renderer = new Row { Label = "Renderer", Advanced = true, Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
@@ -942,10 +939,10 @@ class LauncherForm : Form
         merged["msaa"] = Samples[msaa.Index];
         merged["smaa"] = smaa.Index == 1;
         merged["sharpen"] = Sharpens[sharpen.Index];
-        merged["lighting"] = Lightings[lighting.Index];
+        merged["lighting"] = GraphicsModes.LightingValues[lighting.Index];
         merged["anisotropy"] = anisotropy.Index == 1;
-        merged["shadows"] = ShadowModes[shadows.Index];
-        merged["globalIllumination"] = GiModes[gi.Index];
+        merged["shadows"] = GraphicsModes.ShadowsValues[shadows.Index];
+        merged["globalIllumination"] = GraphicsModes.GiValues[gi.Index];
         // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
         if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
             (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))

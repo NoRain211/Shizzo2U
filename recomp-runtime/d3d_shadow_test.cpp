@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_shadow.h"
+#include "d3d_presenter_capture.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,12 @@
 #include <cstring>
 #include <iterator>
 #include <vector>
+
+// Stand in for the renderer's setting and its notification to the guest.
+static uint32_t shadow_mode = RECOMP_D3D_SHADOWS_MAP;
+static bool shadow_available = true;
+uint32_t recomp_d3d_draw_shadows_mode() { return shadow_mode; }
+void recomp_d3d_publish_shadow_map(bool ready) { shadow_available = ready; }
 
 int main()
 {
@@ -196,8 +203,10 @@ int main()
         for (uint32_t i = 0u; i < big.size(); ++i) {
             big[i] = {{(i % 10u) * 0.1f, ((i / 10u) % 10u) * 0.1f + 0.5f, (i / 100u % 10u) * 0.1f}, {0, 1, 0}};
         }
-        const uint16_t span_idx[3] = {0u, 1u, static_cast<uint16_t>(kRecompShadowStageMaxVertices - 1u)};
-        const auto stage = make_stage(big.data(), kRecompShadowStageMaxVertices, span_idx, 3u, 0u);
+        std::vector<uint16_t> dense(big.size());
+        for (uint32_t i = 0u; i < dense.size(); ++i) dense[i] = static_cast<uint16_t>(i);
+        const auto stage = make_stage(big.data(), kRecompShadowStageMaxVertices, dense.data(),
+            kRecompShadowStageMaxVertices, 0u);
         const BlendedVert skinned[3] = {
             {{3.0f, 0.0f, 3.0f}, 1.0f, {0, 1, 0}},
             {{4.0f, 0.0f, 3.0f}, 1.0f, {0, 1, 0}},
@@ -213,6 +222,25 @@ int main()
         // The focus anchors on the skinned fighter, not the stage.
         float focus[3], span = 0.0f;
         if (!recomp_shadow_focus(budget, focus, span) || std::fabs(focus[0] - 3.5f) > 1e-4f) return 14;
+
+        // Church meshes share a large buffer across sparse material draws.
+        // An unrelated vertex in the gap must not affect the bounds or budget.
+        big[2].p[0] = 200.0f;
+        const uint16_t sparse[] = {0u, 1u, 6u, static_cast<uint16_t>(kRecompShadowStageMaxVertices - 1u)};
+        auto prop = make_stage(big.data(), kRecompShadowStageMaxVertices, sparse, 4u, 0x80123400u);
+        const RecompShadowPacketDraw pair[] = {{&prop, layout}, {&fighter, blended_layout}};
+        for (uint32_t type : {6u, 7u}) {
+            RecompShadowScene cached;
+            prop.primitive_type = type;
+            const auto expected = type == 6u
+                ? std::vector<uint32_t>{0, 1, 2, 3, 4, 5, 4, 6, 5}
+                : std::vector<uint32_t>{0, 1, 2, 3, 4, 5, 3, 5, 6};
+            recomp_shadow_collect_casters(cached, pair, 2u);
+            if (cached.stage_cache_vertices != 4u || cached.vertices.size() != 21u ||
+                cached.indices != expected) return 63;
+            recomp_shadow_collect_casters(cached, pair + 1, 1u);
+            if (cached.indices != expected) return 66;
+        }
     }
 
     /* half_ext tiers grow at once and shrink only after 30 frames asking. */
@@ -266,6 +294,99 @@ int main()
             std::fabs(cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2] - 1.0f) > 1e-4f) return 23;
     }
 
+    {
+        RecompShadowScene moving;
+        auto fighter = make_fighter(skinned_at_origin);
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        stage.interp_source.index_address = 0x80200000u;
+        const RecompShadowPacketDraw pair[] = {{&stage, layout}, {&fighter, blended_layout}};
+        for (int i = 0; i < 5; ++i) {
+            stage.interp_world[0][12] = static_cast<float>(i);
+            recomp_shadow_collect_casters(moving, pair, 2u);
+            if (moving.indices.size() != 9u || moving.stage_cache.size() != 1u ||
+                moving.vertices[9] != static_cast<float>(i)) return 48;
+        }
+        auto other = stage;
+        other.interp_world[0][12] = 7.0f;
+        const RecompShadowPacketDraw instances[] = {{&stage, layout}, {&other, layout}, {&fighter, blended_layout}};
+        recomp_shadow_collect_casters(moving, instances, 3u);
+        if (moving.indices.size() != 15u || moving.stage_cache.size() != 2u) return 49;
+
+        // Only the second instance is on screen. The first must still cast.
+        recomp_shadow_collect_casters(moving, instances + 1, 2u);
+        if (moving.indices.size() != 15u || moving.stage_cache.size() != 2u) return 56;
+
+        const uint16_t alternate[] = {0, 1, 3, 1, 2, 3};
+        other = stage;
+        other.index_bytes = alternate;
+        stage.interp_source.index_address = other.interp_source.index_address = 0u;
+        RecompShadowScene inline_indices;
+        recomp_shadow_collect_casters(inline_indices, instances, 3u);
+        if (inline_indices.indices.size() != 15u || inline_indices.stage_cache.size() != 2u) return 57;
+
+        stage.interp_source.index_address = 0x80200000u;
+        other.interp_source.index_address = 0x80300000u;
+        RecompShadowScene shared;
+        recomp_shadow_collect_casters(shared, instances, 3u);
+        if (shared.indices.size() != 15u || shared.stage_cache.size() != 2u) return 50;
+        recomp_shadow_release(shared, 0x300000u, 0x300100u, false);
+        if (shared.stage_cache.size() != 1u) return 51;
+        stage.index_bytes = alternate;  // same allocation, rewritten indices
+        recomp_shadow_collect_casters(shared, pair, 2u);
+        if (shared.indices.size() != 9u || shared.indices[5] != 6u) return 52;
+
+        D3dCapturePacket packet;
+        RecompD3dPresenterCommand mesh{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+        mesh.data.draw = stage;
+        mesh.data.draw.fvf = 0x12u;
+        mesh.data.draw.triangle_count = 2u;
+        RecompD3dPresenterCommand clear{RECOMP_D3D_PRESENTER_COMMAND_CLEAR};
+        clear.data.clear.clear_color = clear.data.clear.clear_depth = true;
+        clear.data.clear.z = 1.0f;
+        if (packet.add(mesh) != RECOMP_D3D_PRESENTER_OK || packet.add(clear) != RECOMP_D3D_PRESENTER_OK) return 53;
+        mesh.data.draw = other;
+        mesh.data.draw.fvf = 0x12u;
+        mesh.data.draw.triangle_count = 2u;
+        if (packet.add(mesh) != RECOMP_D3D_PRESENTER_OK) return 54;
+        packet.seal();
+        if (!recomp_shadow_collect_packet(shared, packet, true) || shared.packet_draws.size() != 1u ||
+            !shared.stage_cache.empty() || shared.packet_draws[0].draw->interp_source.index_address != 0x80300000u)
+            return 55;
+
+        // A failed allocation must restore the stencil and stop retrying
+        // until the user changes quality or turns maps off and back on.
+        struct Presenter {
+            RecompShadowScene shadow_scene;
+            bool shadow_map_ready = true, shadow_packet_prepared = false, shadow_failed = false;
+        } presenter;
+        // A scene restart applies once on the authentic pass. Earlier
+        // subframes still sample the resident map and need its stage cache.
+        presenter.shadow_scene = moving;
+        presenter.shadow_scene.has_last_map = true;
+        for (unsigned sub = 0; sub < 3; ++sub) {
+            recomp_shadow_prepare_packet(presenter, packet, false, true,
+                [] { return false; }, [](const RecompShadowConstants &) { return false; });
+            if (!presenter.shadow_map_ready || !presenter.shadow_scene.has_last_map ||
+                presenter.shadow_scene.stage_cache.size() != 2u ||
+                presenter.shadow_scene.packet_draws.size() != 1u) return 64;
+        }
+        unsigned attempts = 0u;
+        const auto fail = [&] {
+            recomp_shadow_prepare_packet(presenter, packet, true, false,
+                [&] { ++attempts; return false; }, [](const RecompShadowConstants &) { return true; });
+        };
+        fail();
+        if (presenter.shadow_scene.has_last_map || !presenter.shadow_scene.stage_cache.empty()) return 65;
+        fail();
+        if (!presenter.shadow_failed || shadow_available || presenter.shadow_map_ready || attempts != 1u) return 58;
+        shadow_mode = RECOMP_D3D_SHADOWS_ORIGINAL;
+        fail();
+        if (presenter.shadow_failed || shadow_available) return 59;
+        shadow_mode = RECOMP_D3D_SHADOWS_MAP;
+        fail();
+        if (attempts != 2u) return 60;
+    }
+
     /* Persistent static stage cache: off-screen stage casters stay near the fighters,
        and a focus jump or a released range drops them. */
     {
@@ -308,6 +429,45 @@ int main()
         if (lighting[kRecompD3dDrawShadowOffset + 16u] != 1.0f ||
             std::fabs(lighting[kRecompD3dDrawShadowOffset + 18u] - 16.0f / kRecompShadowMapSize) > 1e-7f ||
             lighting[kRecompD3dDrawShadowOffset + 23u] != kRecompShadowForwardFloor) return 31;
+    }
+
+    // A lit stage prop still casts when the camera turns away. Rigid
+    // fighter pieces use the same format but must never stay behind.
+    {
+        RecompShadowScene room;
+        auto fighter = make_fighter(skinned_at_origin);
+        auto prop = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        prop.directional.enabled = true;
+        std::memcpy(prop.directional.world_transforms[0], identity, sizeof identity);
+        prop.directional.world_transforms[0][12] = 3.0f;
+        auto rigid = prop;
+        rigid.interp_source.vertex_address = 0x80200000u;
+        rigid.directional.world_transforms[0][12] = 0.0f;
+        const RecompShadowPacketDraw draws[] = {{&prop, layout}, {&rigid, layout}, {&fighter, blended_layout}};
+        room.stage_lit_draws = 1u;
+        for (int pass = 0; pass < 2; ++pass) {
+            recomp_shadow_collect_casters(room, draws, 3u);
+            if (room.stage_cache.size() != 1u || room.indices.size() != 15u ||
+                !room.has_focus || room.focus_max[0] != 4.0f) return 67;
+        }
+        prop.directional.world_transforms[0][12] = 4.0f;
+        recomp_shadow_collect_casters(room, draws, 3u);
+        if (room.indices.size() != 15u || room.stage_cache[0].bmin[0] != 4.0f) return 68;
+        room.stage_lit_draws = 0u;
+        recomp_shadow_collect_casters(room, draws + 2, 1u);
+        if (room.indices.size() != 9u || room.vertices[9] != 4.0f) return 69;
+
+        // Two copies of a gear share the mesh. Rotating one in place
+        // replaces its own pose, not the other gear outside the view.
+        auto gear = prop;
+        gear.directional.world_transforms[0][12] = -4.0f;
+        const RecompShadowPacketDraw gears[] = {{&prop, layout}, {&gear, layout}, {&fighter, blended_layout}};
+        room.stage_lit_draws = 2u;
+        recomp_shadow_collect_casters(room, gears, 3u);
+        room.stage_lit_draws = 1u;
+        gear.directional.world_transforms[0][0] = gear.directional.world_transforms[0][10] = -1.0f;
+        recomp_shadow_collect_casters(room, gears + 1, 2u);
+        if (room.stage_cache.size() != 2u || room.indices.size() != 15u) return 70;
     }
 
     /* Stage cache LRU, flat-sheet filter and slant-aware reach share one fighter at the origin. */
@@ -427,12 +587,16 @@ int main()
         full.focus_max[0] = 20.0f;
         if (!recomp_shadow_prepare_map(full) || full.last_half_ext != 24.0f ||
             full.last_focus[0] != -6.0f) return 44;
-        // A briefly hidden prop must not make the shadow coverage pop.
+        // A rotating or hidden prop must not rescale the grid during the fight.
         full.stage_lit_draws = 0u;
         if (!recomp_shadow_prepare_map(full) || full.last_half_ext != 24.0f) return 45;
         for (uint32_t i = 1; i < kRecompShadowShrinkFrames; ++i)
             if (!recomp_shadow_prepare_map(full)) return 46;
-        if (full.last_half_ext != 8.0f) return 47;
+        if (full.last_half_ext != 24.0f) return 47;
+        recomp_shadow_release(full, 0u, 0u, true);
+        for (uint32_t i = 0; i < kRecompShadowShrinkFrames; ++i)
+            if (!recomp_shadow_prepare_map(full)) return 61;
+        if (full.last_half_ext != 8.0f) return 62;
     }
 
     std::puts("PASS shadow map: caster capture, light selection, texel-snapped frustum, reuse, rigid-on-blended, "

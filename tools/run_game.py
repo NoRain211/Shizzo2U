@@ -16,6 +16,7 @@ import dedication_card as card_builder
 from extract_iso import redact_private, sha256
 import optional_discs
 
+GRAPHICS = json.loads(Path(__file__).with_name("graphics_modes.json").read_text(encoding="utf-8"))
 RELAUNCH = 4  # runner exit code for XLaunchNewImage of the game's own XBE
 # The archives check_hdd_install (0xf6cc0) expects on Z:, copied there by hdd_install_thread.
 HDD_ARCHIVES = ("voice.afs", "datahdd.afs", "datahdd2.afs")
@@ -109,17 +110,17 @@ def saved_settings():
         options["msaa"] = min(saved["msaa"], 8)
     if saved.get("sharpen") in ("off", "low", "medium", "high"):
         options["sharpen"] = saved["sharpen"]
-    if saved.get("lighting") in ("original", "per-pixel", "realistic"):
-        # An older launcher's "per-pixel" is Original now.
-        options["lighting"] = "original" if saved["lighting"] == "per-pixel" else saved["lighting"]
-    if saved.get("shadows") in ("original", "map"):
-        options["shadows"] = saved["shadows"]
-    if saved.get("globalIllumination") in ("off", "ssgi", "rtgi"):
-        options["gi"] = saved["globalIllumination"]
+    for key, option in (("lighting", "lighting"), ("shadows", "shadows"), ("globalIllumination", "gi")):
+        value = saved.get(key)
+        choices = GRAPHICS[option]["values"]
+        if key == "lighting" and value == "per-pixel":
+            value = choices[0]
+        if value in choices:
+            options[option] = value
     if isinstance(saved.get("anisotropy"), bool):
         options["aniso"] = saved["anisotropy"]
     elif isinstance(saved.get("anisotropy"), int):
-        options["aniso"] = saved["anisotropy"] >= 2
+        options["aniso"] = saved["anisotropy"] >= GRAPHICS["anisotropy"]["minimum"]
     if saved.get("fps") in (60, 120, 180, 240):
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
@@ -370,11 +371,11 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("MSAA must be 1, 2, 4 or 8")
     if sharpen is not None and sharpen not in ("off", "low", "medium", "high"):
         raise ValueError("Sharpen must be off, low, medium or high")
-    if lighting is not None and lighting not in ("original", "realistic"):
+    if lighting is not None and lighting not in GRAPHICS["lighting"]["values"]:
         raise ValueError("Lighting must be original or realistic")
-    if shadows is not None and shadows not in ("original", "map"):
+    if shadows is not None and shadows not in GRAPHICS["shadows"]["values"]:
         raise ValueError("Shadows must be original or map")
-    if gi is not None and gi not in ("off", "ssgi", "rtgi"):
+    if gi is not None and gi not in GRAPHICS["gi"]["values"]:
         raise ValueError("Global illumination must be off, ssgi or rtgi")
     if fps is not None and fps not in (60, 120, 180, 240):
         raise ValueError("FPS must be 60, 120, 180 or 240")
@@ -519,13 +520,13 @@ if __name__ == "__main__":
                         help="Apply SMAA Ultra after MSAA resolve")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
-    parser.add_argument("--lighting", choices=("original", "realistic"),
+    parser.add_argument("--lighting", choices=GRAPHICS["lighting"]["values"],
                         help="Realistic lights characters and stages per pixel with smooth normals and realistic shading")
     parser.add_argument("--aniso", action=argparse.BooleanOptionalAction, default=None,
                         help="Apply 16x anisotropic filtering to 3D textures")
-    parser.add_argument("--shadows", choices=("original", "map"),
+    parser.add_argument("--shadows", choices=GRAPHICS["shadows"]["values"],
                         help="Render a dynamic directional shadow map over stages and fighters")
-    parser.add_argument("--gi", choices=("off", "ssgi", "rtgi"),
+    parser.add_argument("--gi", choices=GRAPHICS["gi"]["values"],
                         help="Global illumination: ssgi (all GPUs) or rtgi (Windows D3D11 + DXR 1.1; falls back to ssgi)")
     parser.add_argument("--surround", action=argparse.BooleanOptionalAction, default=None,
                         help="Output 5.1 through the game's own surround mix")

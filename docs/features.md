@@ -65,12 +65,14 @@ Everything the native PC port adds or changes, in detail. See the
 - **Lighting** defaults to the Xbox vertex lighting. **Realistic** uses smooth
   area-weighted normals and per-pixel highlights on fighters and stages.
 - **Dynamic Shadows** offers a 2048×2048 directional shadow map with PCF
-  filtering. It replaces the game's projected fighter shadows. Players in
-  the same Live fight can use different shadow settings.
+  filtering. The game keeps its projected fighter shadows until the presenter
+  applies a replacement. If the pass fails, the original shadows return on
+  subsequent draws. Toggle shadow mapping or rebuild the graphics targets
+  to retry. Players in the same Live fight can use different shadow settings.
 - **Global Illumination** offers **SSGI** on all renderers. **RTGI** uses
   hardware ray tracing on Windows with Direct3D 11 and a DXR 1.1 GPU,
-  falling back to SSGI elsewhere. Shadows and GI reuse 60 Hz data across
-  interpolated frames.
+  falling back to SSGI elsewhere. At 120, 180 and 240 fps the presenter
+  reuses 60 Hz shadow maps and reprojects GI for intermediate frames.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
@@ -83,8 +85,10 @@ Everything the native PC port adds or changes, in detail. See the
 
 - **Xbox-like 60 fps pacing.** Frames flip on the next refresh as on the Xbox,
   holding 60 fps even on heavy rain stages at 4K.
-- **VRR (`Off` / `On`).** Intended for G-SYNC and FreeSync displays; causes
-  tearing on fixed-refresh displays.
+- **VRR (`Off` / `On`).** For G-SYNC and FreeSync displays. At or above
+  the reported refresh rate the presenter stops requesting mid-refresh
+  flips. Leave VRR off on fixed-refresh displays to avoid tearing below
+  that rate.
 - **High-FPS interpolation (`60` / `120` / `180` / `240` fps).** Off at `60`.
   Higher rates render interpolated sub-frames in the presenter (cameras, rigid
   and skinned transforms, CPU-deformed cloth and hair vertices, programmable

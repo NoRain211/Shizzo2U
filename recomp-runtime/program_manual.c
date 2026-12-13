@@ -410,34 +410,16 @@ static void fighter_render_task_dispatch(void)
     recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
 }
 
-/* fighter_stencil_shadow_draw_hook (0x632e0, cdecl RET) projects each fighter's
-   joints onto the floor. Shadow Map mode casts the fighters itself, so it
-   consumes the pending flag at 0x854de0 and skips the game's copy; otherwise
-   Live's hidden-frame hook (live_fight.c), or the game, draws it. Safe when
-   the two sides of a Live fight differ: the game's function clears the flag
-   the same way before it draws, Live skips it this way on rollback's hidden
-   frames, and the flag is below the RAM a fight's desync check hashes
-   (live_fight_rules.c). */
-extern void sub_000632E0(void);
-static void fighter_ground_shadow(void)
-{
-    if (recomp_pc_settings_choice(RECOMP_PC_SHADOWS) == 1u) {  /* Shadow Map */
-        *recomp_memory(0x00854de0u, 1u) = 0u;
-        recomp_runtime.registers.esp += 4u;
-        return;
-    }
-    const RecompFunction live = recomp_live_fight_lookup(0x000632e0u);
-    if (live != NULL) live();
-    else sub_000632E0();
-}
-
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
     /* Xbox Live at the XOnline/XNet boundary, first: with a backend installed
        this replaces the guest's library; with none it returns NULL (offline). */
     RecompFunction live = recomp_live_lookup(guest_address);
     if (live != NULL) return live;
-    if (guest_address == 0x000632e0u) return fighter_ground_shadow;
+    /* 0x632e0, cdecl RET. The map replaces the projected fighter shadow only
+       once the presenter has one. Live also consumes the pending flag on
+       hidden frames. Both use the same hook and flag outside the fight hash. */
+    if (guest_address == 0x000632e0u) return recomp_fighter_ground_shadow;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
     if (live_fight != NULL) {
         /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's

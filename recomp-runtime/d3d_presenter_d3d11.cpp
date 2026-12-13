@@ -7,6 +7,7 @@
 #include "d3d_coverage.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
 #include "d3d_shadow.h"
@@ -408,6 +409,7 @@ struct RecompD3dPresenter {
     ID3D11RenderTargetView *ssgi_work_rtv[2]{};
     ID3D11ShaderResourceView *ssgi_work_srv[2]{};
     uint32_t ssgi_width = 0u, ssgi_height = 0u, ssgi_samples = 0u;
+    RecompSsgiHistory ssgi_history;
     bool ssgi_done = false;
     bool ssgi_failed = false;
     /* Optional DXR 1.1 hardware RTGI (d3d_rtgi.h, Windows D3D11 + DXR 1.1). */
@@ -506,6 +508,7 @@ struct RecompD3dPresenter {
        in QPC ticks, to line up with a PresentMon --qpc_time capture. */
     FILE *present_log = nullptr;
     UINT sync_interval = 1u;
+    UINT refresh_hz = 0u;
     std::chrono::steady_clock::time_point next_refresh_check{};
     bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
@@ -4479,13 +4482,12 @@ UINT syncInterval(RecompD3dPresenter *presenter)
         monitor.cbSize = sizeof monitor;
         DEVMODEW mode{};
         mode.dmSize = sizeof mode;
-        UINT interval = 1u;
         if (GetMonitorInfoW(MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST), &monitor) &&
             EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
-            interval = fixedRefreshInterval(mode.dmDisplayFrequency, presenter->target_fps);
+            presenter->refresh_hz = mode.dmDisplayFrequency;
         }
-        presenter->sync_interval = interval;
     }
+    presenter->sync_interval = fixedRefreshInterval(presenter->refresh_hz, presenter->target_fps);
     return presenter->sync_interval;
 }
 
@@ -4884,14 +4886,16 @@ RecompD3dPresenterError submitPresent(
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
     const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
-    if (desired_fps != presenter->target_fps) {
-        presenter->target_fps = desired_fps;
-        presenter->next_refresh_check = {};
-    }
+    presenter->target_fps = desired_fps;
     const bool immediate = immediatePresent(presenter);
-    const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
+    // Keep the paced flip queue above the display ceiling, without opting
+    // into a mid-scan flip. A blocking refresh wait would stall interpolation.
+    const UINT interval = immediate ? 0u : syncInterval(presenter);
+    const UINT sync_interval = presenter->vrr ? 0u : interval;
+    const bool allow_tearing = presenter->vrr &&
+        recomp_d3d_vrr_in_range(recomp_interp_current().target_fps, static_cast<float>(presenter->refresh_hz));
     const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
-        : presenter->vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        : allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
            became 12-23 ms frames. Present on the target_fps grid. */
@@ -4976,6 +4980,7 @@ RecompD3dPresenterError submitPresent(
                 presenter->refresh_holds[3], presenter->refresh_holds[4], presenter->refresh_holds[5],
                 presenter->refresh_holds[6], presenter->refresh_holds[7], presenter->refresh_holds[8],
                 presenter->textures_created, presenter->texture_create_ms);
+            presenter->ssgi_history.report();
             reportRtgiStats(presenter);
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
@@ -5253,8 +5258,8 @@ RecompD3dPresenterError d3d_backend_create(
         std::fprintf(stderr, "recomp d3d presenter: motion vectors on jitter=%d debug=%d\n",
             created->motion.jitter ? 1 : 0, created->motion.debug ? 1 : 0);
     }
-    /* VRR shows each frame when it is presented, so any VRR display paces 60 Hz
-       evenly. DXGI cannot tell whether VRR is active; without it this tears. */
+    // Allow variable refresh below the monitor ceiling. DXGI reports
+    // tearing support even when the display has adaptive sync disabled.
     if (recompD3dEnvFlag("RECOMP_D3D_VRR", false)) {
         IDXGIFactory5 *factory = nullptr;
         BOOL tearing = FALSE;

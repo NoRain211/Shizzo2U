@@ -1,6 +1,7 @@
 #ifndef DOAXBV_RECOMP_D3D_VBLANK_H
 #define DOAXBV_RECOMP_D3D_VBLANK_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -42,6 +43,13 @@ int64_t recomp_d3d_take_thread_sleep_us(void);
 struct RecompD3dPresenter;
 void recomp_d3d_pace_present(void (*flush)(struct RecompD3dPresenter *), struct RecompD3dPresenter *presenter,
     uint32_t fps RECOMP_D3D_DEFAULT_FPS);
+// At the refresh ceiling an immediate flip can tear even on a VRR display.
+// Preserve the requested mode when the platform reports no usable refresh.
+static inline bool recomp_d3d_vrr_in_range(uint32_t fps, float refresh_hz)
+{
+    return !(refresh_hz > 1.0f) || (float)fps < refresh_hz;
+}
+
 // RECOMP_D3D_VRR: the present slot after previous_ns on the guest's exact 1/fps s
 // grid (60, 120, 180, 240); a late frame presents now and moves the grid, as the guest timer does.
 long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns, uint32_t fps RECOMP_D3D_DEFAULT_FPS);

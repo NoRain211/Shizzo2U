@@ -21,9 +21,18 @@ let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
-let lightings = ["original", "realistic"]
-let shadowModes = ["original", "map"]
-let giModes = ["off", "ssgi", "rtgi"]
+struct GraphicsModes: Decodable {
+    struct Mode: Decodable { let values: [String]; let labels: [String] }
+    struct Filtering: Decodable { let minimum: Int; let labels: [String] }
+    let lighting, shadows, gi: Mode
+    let anisotropy: Filtering
+}
+let graphicsURL = root.appendingPathComponent("tools/graphics_modes.json")
+guard let graphicsData = try? Data(contentsOf: graphicsURL),
+      let graphics = try? JSONDecoder().decode(GraphicsModes.self, from: graphicsData) else {
+    fputs("Cannot load tools/graphics_modes.json. Please restore the launcher files.\n", stderr)
+    exit(1)
+}
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
@@ -243,13 +252,13 @@ final class LauncherView: NSView {
     let sharpen = Row("Sharpening", "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0, defaultIndex: 0)
     let lighting = Row("Lighting", "Realistic lights per pixel with smooth normals and PBR-style highlights (alters Xbox look)",
-                       ["Original", "Realistic"], lightings.firstIndex(of: stringSetting("lighting", "original")) ?? 0, defaultIndex: 0)
+                       graphics.lighting.labels, graphics.lighting.values.firstIndex(of: stringSetting("lighting", "original")) ?? 0, defaultIndex: 0)
     let anisotropy = Row("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles",
-                         ["Off", "16x"], (boolSetting("anisotropy", false) || intSetting("anisotropy", 0) >= 2) ? 1 : 0, defaultIndex: 0)
+                         graphics.anisotropy.labels, (boolSetting("anisotropy", false) || intSetting("anisotropy", 0) >= graphics.anisotropy.minimum) ? 1 : 0, defaultIndex: 0)
     let shadows = Row("Dynamic Shadows", "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
-                      ["Original", "Shadow Map"], shadowModes.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
+                      graphics.shadows.labels, graphics.shadows.values.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
     let gi = Row("Global Illumination", "SSGI works on all GPUs; RTGI is Windows D3D 11 + DXR 1.1 only (falls back to SSGI on macOS)",
-                 ["Off", "SSGI", "RTGI (DXR)"], giModes.firstIndex(of: stringSetting("globalIllumination", "off")) ?? 0, defaultIndex: 0)
+                 graphics.gi.labels, graphics.gi.values.firstIndex(of: stringSetting("globalIllumination", "off")) ?? 0, defaultIndex: 0)
     let surround = Row("Output", "5.1 plays the game's native surround mix", ["Stereo", "5.1"],
                        boolSetting("surround", false) ? 1 : 0, defaultIndex: 0, section: "Sound")
     let hitVoices: Row = {
@@ -444,10 +453,10 @@ final class LauncherView: NSView {
             "msaa": samples[msaa.index],
             "smaa": smaa.index == 1,
             "sharpen": sharpens[sharpen.index],
-            "lighting": lightings[lighting.index],
+            "lighting": graphics.lighting.values[lighting.index],
             "anisotropy": anisotropy.index == 1,
-            "shadows": shadowModes[shadows.index],
-            "globalIllumination": giModes[gi.index],
+            "shadows": graphics.shadows.values[shadows.index],
+            "globalIllumination": graphics.gi.values[gi.index],
             "fps": fpsValues[fps.index],
             "skipIntro": intro.index == 1,
             "surround": surround.index == 1,

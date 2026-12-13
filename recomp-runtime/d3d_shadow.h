@@ -5,8 +5,7 @@
    and HLSL. The map is a 2048x2048 depth target with a texel-snapped frustum
    on the fighters, built once per authentic 60 Hz frame; interpolated
    sub-frames reuse it. Lit fighters sample it in their forward pixel shader
-   (recomp_char_shadow); stage surfaces take a 5-tap rotated Vogel-disk PCF
-   screen-space pass. */
+   (recomp_char_shadow). The screen-space stage pass uses the same 3x3 PCF. */
 #ifndef DOA2U_RECOMP_D3D_SHADOW_H
 #define DOA2U_RECOMP_D3D_SHADOW_H
 
@@ -35,7 +34,7 @@ constexpr float kRecompShadowStageMaxExtent = 45.0f;
 // Persistent static stage caster cache budget.
 constexpr uint32_t kRecompShadowCacheVertices = 65536u;
 constexpr uint32_t kRecompShadowCacheIndices = 131072u;
-// Lit casters (fighters and props, strips expanded) have their own budget beside a full stage cache.
+// Fighters (strips expanded) have their own budget beside a full stage cache.
 constexpr uint32_t kRecompShadowLitVertices = 65536u;
 constexpr uint32_t kRecompShadowLitIndices = 196608u;
 constexpr uint32_t kRecompShadowMaxVertices = kRecompShadowLitVertices + kRecompShadowCacheVertices;
@@ -66,11 +65,13 @@ struct RecompShadowConstants {
     float fog_depth[4];  // x fog_depth[1], y 1/(far - near) bias scale, z P22, w 1/P32 (for linear z)
 };
 
-/* One static unlit stage draw's world-space caster triangles, kept across
+/* One stage draw's world-space caster triangles, kept across
    frames so stage casters stay in the map when the camera turns off them. */
 struct RecompShadowStageEntry {
     uint32_t vertex_address = 0u, vertex_count = 0u, index_count = 0u;
-    uint64_t world_hash = 0u;
+    uint32_t index_address = 0u;
+    uint64_t topology = 0u, world_hash = 0u, pivot_hash = 0u;
+    uint32_t superseded_frame = 0u;
     float bmin[3]{}, bmax[3]{};
     std::vector<float> vertices;    // xyz world positions
     std::vector<uint32_t> indices;  // triangle list, 0-based
@@ -86,6 +87,7 @@ struct RecompShadowPacketDraw {
 struct RecompShadowScene {
     std::vector<float> vertices;     // packed xyz world positions (3 floats/vertex)
     std::vector<uint32_t> indices;   // triangle list indices
+    std::vector<uint32_t> vertex_remap; // scratch for sparse indexed draws
     RecompMotionCamera camera{};
     int camera_rank = -1;            // recomp_shadow_record_scene_camera
     float projection[16]{};
@@ -112,6 +114,7 @@ struct RecompShadowScene {
     bool has_last_sun = false;
     float last_focus[3]{0.0f, 0.8f, 0.0f};
     bool has_last_focus = false;
+    float stage_reach = 0.0f;
     float last_half_ext = 12.0f;
     uint32_t shrink_frames = 0u;
     bool has_last_map = false;
@@ -121,7 +124,7 @@ struct RecompShadowScene {
     bool has_stage_anchor = false;
     uint32_t caster_frame = 0u;
     std::vector<RecompShadowPacketDraw> packet_draws;
-    // Per replayed pass, not per scene (recomp_shadow_find_fighters): a main clear keeps them.
+    // The packet predicts the final scene's boundary. A main clear restarts the replay count.
     uint32_t stage_lit_draws = 0u;   // lit main draws before the fighter group
     uint32_t lit_draws_seen = 0u;
 
@@ -161,6 +164,7 @@ struct RecompShadowScene {
         stage_cache.clear();
         stage_cache_vertices = stage_cache_indices = 0u;
         has_stage_anchor = false;
+        stage_reach = 0.0f;
     }
 };
 
@@ -432,26 +436,29 @@ inline void recomp_shadow_emit_cached(RecompShadowScene &scene, RecompShadowStag
     for (uint32_t index : entry.indices) scene.indices.push_back(base + index);
 }
 
-// Tells a static unlit stage draw's frames apart: its world matrices and first vertex bytes.
-inline uint64_t recomp_shadow_world_hash(const RecompD3dPresenterDrawCommand &draw, uint32_t matrices)
+// Hash complete buffers, including in-place guest edits. Mix words instead of
+// bytes since the stage is checked on every authentic frame.
+inline uint64_t recomp_shadow_hash(const void *data, size_t size, uint64_t hash = 1469598103934665603ull)
 {
-    uint64_t hash = 1469598103934665603ull;
-    const auto mix = [&hash](const void *bytes, size_t size) {
-        const auto *p = static_cast<const uint8_t *>(bytes);
-        for (size_t i = 0u; i < size; ++i) hash = (hash ^ p[i]) * 1099511628211ull;
-    };
-    mix(draw.interp_world, static_cast<size_t>(matrices) * sizeof draw.interp_world[0]);
-    mix(draw.vertex_bytes, std::min<size_t>(64u, static_cast<size_t>(draw.vertex_count) * draw.vertex_stride));
+    const auto *p = static_cast<const uint8_t *>(data);
+    while (size >= 8u) {
+        uint64_t word;
+        std::memcpy(&word, p, sizeof word);
+        hash = (hash ^ word) * 1099511628211ull;
+        size -= 8u;
+        p += 8u;
+    }
+    while (size-- != 0u) hash = (hash ^ *p++) * 1099511628211ull;
     return hash;
 }
 
 /* Adds one depth-writing scene draw's world-space triangles to the caster
-   batch and notes its lights and fighter bounds. Unlit stage draws are
-   looked up in, and added to, the persistent static stage cache. */
+   batch and notes its lights and fighter bounds. Only the packet's fighter
+   boundary can distinguish a lit stage prop from a rigid fighter piece. */
 inline void recomp_shadow_collect_caster(
     RecompShadowScene &scene,
     const RecompD3dPresenterDrawCommand &draw,
-    const RecompD3dVertexLayout &layout)
+    const RecompD3dVertexLayout &layout, bool lit_stage_prop = false)
 {
     if (!recompD3dSceneDraw(draw, layout)) return;
     if (!draw.has_transform || draw.program_count != 0u) return;
@@ -478,33 +485,69 @@ inline void recomp_shadow_collect_caster(
     else return;
     const uint32_t weights = std::min(draw.blend_weight_count, std::min(layout.blend_weight_count, 3u));
 
-    uint64_t world_hash = 0u;
-    const bool cacheable = !lit && draw.interp_source.vertex_address != 0u;
+    // Only compact lit objects contribute to the map's reach, even on cache hits.
+    const auto note_compact = [&](const float *lo, const float *hi) {
+        if (lit && std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) < 6.0f)
+            recomp_shadow_grow_box(scene.focus_min, scene.focus_max, scene.has_focus, lo, hi);
+    };
+    uint64_t world_hash = 0u, topology = 0u, pivot_hash = 0u;
+    const bool stage = !lit || (lit_stage_prop && draw.blend_weight_count == 0u);
+    const bool cacheable = stage && draw.interp_source.vertex_address != 0u;
     if (cacheable) {
-        world_hash = recomp_shadow_world_hash(draw, weights + 1u);
+        const uint32_t format[] = {draw.primitive_type, draw.fvf, draw.vertex_stride, weights};
+        topology = recomp_shadow_hash(draw.index_bytes, size_t(draw.index_count) * sizeof(uint16_t),
+            recomp_shadow_hash(format, sizeof format));
+        const uint64_t mesh = recomp_shadow_hash(draw.vertex_bytes, size_t(draw.vertex_count) * draw.vertex_stride);
+        world_hash = recomp_shadow_hash(worlds, (weights + 1u) * sizeof worlds[0], mesh);
+        pivot_hash = recomp_shadow_hash(worlds[0] + 12, 3u * sizeof(float), mesh);
+        const auto same_source = [&](const RecompShadowStageEntry &entry) {
+            return entry.vertex_address == draw.interp_source.vertex_address &&
+                entry.index_address == draw.interp_source.index_address &&
+                entry.vertex_count == draw.vertex_count && entry.index_count == draw.index_count &&
+                (entry.topology == topology || entry.index_address != 0u);
+        };
+        bool known_source = false, known_pivot = false;
         for (RecompShadowStageEntry &entry : scene.stage_cache) {
-            if (entry.vertex_address == draw.interp_source.vertex_address && entry.vertex_count == draw.vertex_count &&
-                entry.index_count == draw.index_count && entry.world_hash == world_hash) {
+            if (!same_source(entry)) continue;
+            known_source = true;
+            if (entry.topology == topology && entry.pivot_hash == pivot_hash) known_pivot = true;
+            if (entry.topology == topology && entry.world_hash == world_hash) {
+                note_compact(entry.bmin, entry.bmax);
                 if (entry.emitted_frame != scene.caster_frame) recomp_shadow_emit_cached(scene, entry);
                 return;
             }
         }
+        // An in-place rotation replaces only the instance at that pivot.
+        // A translated or rewritten mesh still retires unseen old poses.
+        if (known_source) {
+            for (RecompShadowStageEntry &entry : scene.stage_cache) {
+                if (same_source(entry) && (!known_pivot || entry.pivot_hash == pivot_hash))
+                    entry.superseded_frame = scene.caster_frame;
+            }
+        }
     }
 
+    // A material can reference a few dozen vertices scattered across a
+    // shared mesh. Counting the gaps exhausts the stage cache in Demon's
+    // Church and lets unrelated geometry inflate the caster bounds.
     const auto *src_indices = static_cast<const uint16_t *>(draw.index_bytes);
-    uint32_t first = UINT32_MAX, last = 0u;
+    auto &remap = scene.vertex_remap;
+    remap.assign(std::min(draw.vertex_count, UINT16_MAX + 1u), UINT32_MAX);
+    uint32_t vertex_count = 0u;
     for (uint32_t i = 0u; i < draw.index_count; ++i) {
-        if (src_indices[i] >= draw.vertex_count) return;
-        first = std::min(first, static_cast<uint32_t>(src_indices[i]));
-        last = std::max(last, static_cast<uint32_t>(src_indices[i]));
+        const uint32_t index = src_indices[i];
+        if (index >= draw.vertex_count) return;
+        if (remap[index] == UINT32_MAX) {
+            remap[index] = 0u;
+            ++vertex_count;
+        }
     }
-    const uint32_t vert_span = last - first + 1u;
     const uint32_t tri_count = draw.primitive_type == 5u ? draw.index_count / 3u
         : draw.index_count - 2u;
     if (tri_count == 0u) return;
-    const uint32_t max_vertices = lit ? kRecompShadowLitVertices : kRecompShadowMaxVertices;
-    const uint32_t max_indices = lit ? kRecompShadowLitIndices : kRecompShadowMaxIndices;
-    if (scene.vertices.size() / 3u + vert_span > max_vertices ||
+    const uint32_t max_vertices = stage ? kRecompShadowMaxVertices : kRecompShadowLitVertices;
+    const uint32_t max_indices = stage ? kRecompShadowMaxIndices : kRecompShadowLitIndices;
+    if (scene.vertices.size() / 3u + vertex_count > max_vertices ||
         scene.indices.size() + tri_count * 3u > max_indices) return;
 
     /* Transform referenced vertices into world space and compute bounds to reject sky domes / ground sheets. */
@@ -512,11 +555,14 @@ inline void recomp_shadow_collect_caster(
     const uint32_t base_v = static_cast<uint32_t>(scene.vertices.size() / 3u);
     float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
     const size_t prev_vsize = scene.vertices.size();
-    scene.vertices.resize(prev_vsize + static_cast<size_t>(vert_span) * 3u);
+    scene.vertices.resize(prev_vsize + static_cast<size_t>(vertex_count) * 3u);
     float *dst = scene.vertices.data() + prev_vsize;
 
-    for (uint32_t v = 0u; v < vert_span; ++v) {
-        const uint8_t *ptr = vb + static_cast<size_t>(first + v) * draw.vertex_stride;
+    uint32_t v = 0u;
+    for (uint32_t source = 0u; source < remap.size(); ++source) {
+        if (remap[source] == UINT32_MAX) continue;
+        remap[source] = base_v + v;
+        const uint8_t *ptr = vb + static_cast<size_t>(source) * draw.vertex_stride;
         float px, py, pz;
         std::memcpy(&px, ptr + layout.position_offset, 4u);
         std::memcpy(&py, ptr + layout.position_offset + 4u, 4u);
@@ -550,6 +596,7 @@ inline void recomp_shadow_collect_caster(
         dst[v * 3u + 0u] = wx;
         dst[v * 3u + 1u] = wy;
         dst[v * 3u + 2u] = wz;
+        ++v;
         bmin[0] = std::min(bmin[0], wx); bmax[0] = std::max(bmax[0], wx);
         bmin[1] = std::min(bmin[1], wy); bmax[1] = std::max(bmax[1], wy);
         bmin[2] = std::min(bmin[2], wz); bmax[2] = std::max(bmax[2], wz);
@@ -567,25 +614,19 @@ inline void recomp_shadow_collect_caster(
         return;
     }
 
-    // Ignore large shells when estimating the spread of lit objects.
     if (lit && draw.blend_weight_count > 0u) {
         recomp_shadow_grow_box(scene.skinned_min, scene.skinned_max, scene.has_skinned, bmin, bmax);
-    } else if (lit && max_ext < 6.0f) {
-        recomp_shadow_grow_box(scene.focus_min, scene.focus_max, scene.has_focus, bmin, bmax);
+    } else {
+        note_compact(bmin, bmax);
     }
 
     const size_t prev_isize = scene.indices.size();
+    const auto index = [&](uint32_t i) { return remap[src_indices[i]]; };
     if (draw.primitive_type == 5u) {
-        for (uint32_t t = 0u; t < tri_count; ++t) {
-            scene.indices.push_back(base_v + (src_indices[t * 3u + 0u] - first));
-            scene.indices.push_back(base_v + (src_indices[t * 3u + 1u] - first));
-            scene.indices.push_back(base_v + (src_indices[t * 3u + 2u] - first));
-        }
+        for (uint32_t i = 0u; i < tri_count * 3u; ++i) scene.indices.push_back(index(i));
     } else if (draw.primitive_type == 6u) {
         for (uint32_t t = 0u; t < tri_count; ++t) {
-            const uint32_t i0 = base_v + (src_indices[t] - first);
-            const uint32_t i1 = base_v + (src_indices[t + 1u] - first);
-            const uint32_t i2 = base_v + (src_indices[t + 2u] - first);
+            const uint32_t i0 = index(t), i1 = index(t + 1u), i2 = index(t + 2u);
             if (i0 == i1 || i1 == i2 || i0 == i2) continue;
             if ((t & 1u) != 0u) {
                 scene.indices.push_back(i0); scene.indices.push_back(i2); scene.indices.push_back(i1);
@@ -594,18 +635,18 @@ inline void recomp_shadow_collect_caster(
             }
         }
     } else {
-        const uint32_t root = base_v + (src_indices[0] - first);
+        const uint32_t root = index(0u);
         for (uint32_t t = 0u; t < tri_count; ++t) {
             scene.indices.push_back(root);
-            scene.indices.push_back(base_v + (src_indices[t + 1u] - first));
-            scene.indices.push_back(base_v + (src_indices[t + 2u] - first));
+            scene.indices.push_back(index(t + 1u));
+            scene.indices.push_back(index(t + 2u));
         }
     }
 
     const uint32_t added_indices = static_cast<uint32_t>(scene.indices.size() - prev_isize);
-    if (!cacheable || vert_span > kRecompShadowCacheVertices || added_indices > kRecompShadowCacheIndices) return;
+    if (!cacheable || vertex_count > kRecompShadowCacheVertices || added_indices > kRecompShadowCacheIndices) return;
     // A full cache drops its least recently emitted entries, never one this pass uses.
-    while (scene.stage_cache_vertices + vert_span > kRecompShadowCacheVertices ||
+    while (scene.stage_cache_vertices + vertex_count > kRecompShadowCacheVertices ||
         scene.stage_cache_indices + added_indices > kRecompShadowCacheIndices) {
         auto oldest = scene.stage_cache.end();
         for (auto it = scene.stage_cache.begin(); it != scene.stage_cache.end(); ++it) {
@@ -621,14 +662,17 @@ inline void recomp_shadow_collect_caster(
     entry.vertex_address = draw.interp_source.vertex_address;
     entry.vertex_count = draw.vertex_count;
     entry.index_count = draw.index_count;
+    entry.index_address = draw.interp_source.index_address;
+    entry.topology = topology;
     entry.world_hash = world_hash;
+    entry.pivot_hash = pivot_hash;
     std::memcpy(entry.bmin, bmin, sizeof bmin);
     std::memcpy(entry.bmax, bmax, sizeof bmax);
     entry.vertices.assign(scene.vertices.begin() + static_cast<std::ptrdiff_t>(prev_vsize), scene.vertices.end());
     entry.indices.reserve(added_indices);
     for (size_t i = prev_isize; i < scene.indices.size(); ++i) entry.indices.push_back(scene.indices[i] - base_v);
     entry.emitted_frame = scene.caster_frame;
-    scene.stage_cache_vertices += vert_span;
+    scene.stage_cache_vertices += vertex_count;
     scene.stage_cache_indices += added_indices;
     scene.stage_cache.push_back(std::move(entry));
 }
@@ -642,10 +686,12 @@ inline void recomp_shadow_release(RecompShadowScene &scene, uint32_t base, uint6
         scene.clearStageCache();
         return;
     }
-    const auto released = [base, end](const RecompShadowStageEntry &entry) {
-        uint32_t address = entry.vertex_address;
+    const auto in_range = [base, end](uint32_t address) {
         if (address >= 0x80000000u && address < 0x84000000u) address -= 0x80000000u;
         return address >= base && address < end;
+    };
+    const auto released = [&](const RecompShadowStageEntry &entry) {
+        return in_range(entry.vertex_address) || (entry.index_address != 0u && in_range(entry.index_address));
     };
     const auto first = std::remove_if(scene.stage_cache.begin(), scene.stage_cache.end(), released);
     if (first == scene.stage_cache.end()) return;
@@ -672,7 +718,7 @@ inline void recomp_shadow_record_draw(
     if (collect_casters) recomp_shadow_collect_caster(scene, draw, layout);
 }
 
-/* Builds a packet's caster batch before it replays: fighters (lit draws)
+/* Builds a packet's caster batch before it replays: fighters
    first, then stage draws, then cached static stage casters off screen whose
    bounds reach the shadow frustum. With a previous map, an entry is kept when
    its box, projected by that map's light, overlaps the map on x and y and is
@@ -682,8 +728,14 @@ inline void recomp_shadow_record_draw(
 inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const RecompShadowPacketDraw *draws, size_t count)
 {
     scene.beginCasterPass();
+    // Reserve the fighter budget first. Lit props before the group (the
+    // church clock, for example) must keep casting when the camera turns.
+    size_t stage_end = 0u;
+    uint32_t lit = 0u;
     for (size_t i = 0u; i < count; ++i) {
-        if (draws[i].draw->directional.enabled) recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+        if (!draws[i].draw->directional.enabled) continue;
+        if (lit++ < scene.stage_lit_draws) stage_end = i + 1u;
+        else recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
     }
     float focus[3];
     float span = 0.0f;
@@ -698,8 +750,18 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         scene.has_stage_anchor = true;
     }
     for (size_t i = 0u; i < count; ++i) {
-        if (!draws[i].draw->directional.enabled) recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+        const auto &draw = *draws[i].draw;
+        if (!draw.directional.enabled || i < stage_end)
+            recomp_shadow_collect_caster(scene, draw, draws[i].layout, draw.directional.enabled);
     }
+    const auto stale = [&](const RecompShadowStageEntry &entry) {
+        if (entry.superseded_frame != scene.caster_frame || entry.emitted_frame == scene.caster_frame) return false;
+        scene.stage_cache_vertices -= static_cast<uint32_t>(entry.vertices.size() / 3u);
+        scene.stage_cache_indices -= static_cast<uint32_t>(entry.indices.size());
+        return true;
+    };
+    scene.stage_cache.erase(std::remove_if(scene.stage_cache.begin(), scene.stage_cache.end(), stale),
+        scene.stage_cache.end());
     if (!has_focus) return;
     const float reach = scene.last_half_ext + 4.0f;
     const float *const vp = scene.last_light_vp;
@@ -729,13 +791,25 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
 // Decode the packet once per replay pass. A separate HUD packet has no
 // scene depth of its own and must not replace the map with cached walls.
 template <typename Packet>
-inline bool recomp_shadow_collect_packet(RecompShadowScene &scene, const Packet &packet)
+inline bool recomp_shadow_collect_packet(RecompShadowScene &scene, const Packet &packet, bool final_sub)
 {
     scene.packet_draws.clear();
     bool has_scene_draw = false;
     for (size_t i = 0u; i < packet.count(); ++i) {
         if (packet.record(i).kind != Packet::COMMAND) continue;
         const RecompD3dPresenterCommand &command = packet.command(i);
+        if (command.type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR &&
+            command.data.clear.clear_color && !command.data.clear.target.offscreen) {
+            // Every pass restarts the draw list, but only the authentic
+            // pass replaces the resident map and its cached casters.
+            if (final_sub && (has_scene_draw || scene.has_scene)) {
+                scene.clearStageCache();
+                scene.has_last_map = false;
+            }
+            scene.packet_draws.clear();
+            has_scene_draw = false;
+            continue;
+        }
         if (command.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW || command.data.draw.target.offscreen) continue;
         RecompShadowPacketDraw entry{&command.data.draw, {}};
         if (!recomp_d3d_fvf_layout(entry.draw->fvf, &entry.layout)) continue;
@@ -798,10 +872,13 @@ inline bool recomp_shadow_prepare_map(RecompShadowScene &scene)
         if (scene.has_skinned && scene.has_focus && scene.stage_lit_draws != 0u) {
             for (int a : {0, 2}) {
                 const float reach = std::max(focus[a] - scene.focus_min[a], scene.focus_max[a] - focus[a]);
-                target = std::max(target, reach);
+                scene.stage_reach = std::max(scene.stage_reach, reach);
             }
         }
-        recomp_shadow_quantize_half_ext(scene, target);
+        // A prop rotating out of view must not rescale every shadow in the
+        // room. Keep its reach until the stage cache resets. Fighter spread
+        // still contracts normally when it alone widened the map.
+        recomp_shadow_quantize_half_ext(scene, std::max(target, scene.stage_reach));
         std::memcpy(scene.last_focus, focus, sizeof focus);
         scene.has_last_focus = true;
     }
@@ -887,9 +964,16 @@ void recomp_shadow_prepare_packet(Presenter &p, const Packet &packet, bool final
 {
     RecompShadowScene &scene = p.shadow_scene;
     p.shadow_map_ready = p.shadow_packet_prepared = false;
-    if (recomp_d3d_draw_shadows_mode() != RECOMP_D3D_SHADOWS_MAP || p.shadow_failed) return;
+    if (recomp_d3d_draw_shadows_mode() != RECOMP_D3D_SHADOWS_MAP) {
+        scene.has_last_map = false;
+        scene.clearStageCache();
+        p.shadow_failed = false;
+        recomp_d3d_publish_shadow_map(false);
+        return;
+    }
+    if (p.shadow_failed) return;
     p.shadow_packet_prepared = true;
-    const bool has_scene_draw = recomp_shadow_collect_packet(scene, packet);
+    const bool has_scene_draw = recomp_shadow_collect_packet(scene, packet, final_sub);
     recomp_shadow_find_fighters(scene);
     if (!final_sub || !has_scene_draw) {
         p.shadow_map_ready = scene.has_last_map && map_resident;
@@ -897,19 +981,25 @@ void recomp_shadow_prepare_packet(Presenter &p, const Packet &packet, bool final
     }
     // Before the map is built: remaking the shadow resources forgets the last map.
     if (!ensure()) {
+        recomp_d3d_publish_shadow_map(false);
         p.shadow_failed = true;
         p.shadow_packet_prepared = false;
         return;
     }
     recomp_shadow_collect_casters(scene, scene.packet_draws.data(), scene.packet_draws.size());
     if (!recomp_shadow_prepare_map(scene)) {
+        recomp_d3d_publish_shadow_map(false);
         scene.has_last_map = false;  // a stale map must not flash back on a later pass
         return;
     }
     RecompShadowConstants constants{};
     std::memcpy(constants.light_vp, scene.last_light_vp, sizeof constants.light_vp);
     p.shadow_map_ready = rasterize(constants);
-    if (!p.shadow_map_ready) scene.has_last_map = false;
+    // The guest keeps its shadow until the receiver pass also succeeds.
+    if (!p.shadow_map_ready) {
+        scene.has_last_map = false;
+        recomp_d3d_publish_shadow_map(false);
+    }
 }
 
 /* Runs the stage shadow pass and GI where the scene ends, before a draw, and
@@ -930,14 +1020,14 @@ void recompSceneLightingBoundary(P &p, const RecompD3dPresenterDrawCommand &draw
     if (want_shadow && p.shadow_packet_prepared &&
         recomp_shadow_note_lit_draw(p.shadow_scene, draw) &&
         p.shadow_scene.has_stage && !p.shadow_scene.done)
-        run_shadow();
+        recomp_d3d_publish_shadow_map(run_shadow());
     if (scene_draw) {
         const bool collect_casters = want_shadow && !p.shadow_packet_prepared &&
             !(p.shadow_reuse_map && p.shadow_scene.has_last_map);
         recomp_shadow_record_draw(p.shadow_scene, draw, layout, main_width, main_height,
             p.config.width, p.config.height, collect_casters);
     } else if ((p.shadow_scene.has_scene || gi_input) && !draw.target.offscreen && layout.pretransformed) {
-        if (want_shadow && !p.shadow_scene.done) run_shadow();
+        if (want_shadow && !p.shadow_scene.done) recomp_d3d_publish_shadow_map(run_shadow());
         if (want_gi && !p.ssgi_done) run_gi();
     }
 }
@@ -947,7 +1037,8 @@ template <typename P, typename RunShadow, typename RunGi>
 void recompSceneLightingFinish(P &p, bool want_gi, bool gi_input, RunShadow &&run_shadow, RunGi &&run_gi)
 {
     if (p.shadow_scene.has_scene && !p.shadow_scene.done && !p.shadow_failed &&
-        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP) run_shadow();
+        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP)
+        recomp_d3d_publish_shadow_map(run_shadow());
     if ((p.shadow_scene.has_scene || gi_input) && !p.ssgi_done && want_gi) run_gi();
 }
 
@@ -955,13 +1046,19 @@ void recompSceneLightingFinish(P &p, bool want_gi, bool gi_input, RunShadow &&ru
 template <typename P>
 void recompSceneLightingReset(P &p, bool frame_end)
 {
+    if (frame_end && !p.shadow_scene.has_scene) {
+        p.shadow_scene.has_last_map = false;
+        recomp_d3d_publish_shadow_map(false);
+    }
+    p.ssgi_history.reset(frame_end, p.shadow_scene.has_scene);
     p.shadow_scene.reset();
+    p.shadow_scene.lit_draws_seen = 0u;
     p.ssgi_done = false;
     if (frame_end) p.shadow_reuse_map = p.shadow_map_ready = p.shadow_packet_prepared = false;
 }
 
 /* Shared HLSL for the shadow-map depth-only caster pass and the screen-space
-   5-tap rotated Vogel-disk PCF resolve pass. On the R16F MSAA depth copy,
+   3x3 PCF resolve pass. On the R16F MSAA depth copy,
    adjacent pixels of a sloping wall can quantize to the same depth at 4K.
    Space the same four normal samples farther apart as resolution grows. */
 #define RECOMP_SHADOW_FIELDS \
@@ -969,8 +1066,7 @@ void recompSceneLightingReset(P &p, bool frame_end)
     "float4 sh_sun; float4 sh_screen; float4 sh_depth_map; float4 sh_fog; float4 sh_fog_depth;"
 
 #define RECOMP_SHADOW_APPLY_HLSL \
-    "static const float2 kShadowDisk[5] = {\n" \
-    " {0.0, 0.0}, {0.42, 0.14}, {-0.31, 0.45}, {-0.48, -0.34}, {0.36, -0.52}};\n" \
+    RECOMP_SHADOW_PCF_HLSL \
     "int2 recompShadowDepthCoord(int2 p) {\n" \
     " return clamp(int2(float2(p) * sh_depth_map.xy), int2(0, 0), int2(sh_depth_map.zw) - 1); }\n" \
     "float3 recompShadowWorld(int2 dp, float d) {\n" \
@@ -1020,18 +1116,8 @@ void recompSceneLightingReset(P &p, bool frame_end)
     " float sz_ref = lp.z;\n" \
     " if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998 || sz_ref <= 0.0 || sz_ref >= 1.0) discard;\n" \
     " float edge = saturate(min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y)) * 8.0);\n" \
-    " float ang = frac(52.9829189 * frac(dot(float2(p), float2(0.06711056, 0.00583715)))) * 6.2831853;\n" \
-    " float co = cos(ang), si = sin(ang);\n" \
-    " float radius = 1.6 * sh_screen.z;\n" \
     " float bias = max(0.0026, texel_w * (4.5 + 4.5 * (1.0 - ndl_pos)) * sh_fog_depth.y);\n" \
-    " float occ = 0.0;\n" \
-    " [unroll] for (int i = 0; i < 5; ++i) {\n" \
-    "  float2 o = float2(kShadowDisk[i].x * co - kShadowDisk[i].y * si,\n" \
-    "                    kShadowDisk[i].x * si + kShadowDisk[i].y * co) * radius;\n" \
-    "  float sd = recompShadowMapAt(suv + o);\n" \
-    "  occ += (sz_ref - bias > sd) ? 1.0 : 0.0;\n" \
-    " }\n" \
-    " occ *= 0.2;\n" \
+    " float occ = recompShadowOcclusion(suv, sz_ref - bias, sh_screen.z);\n" \
     " float ndl_fade = smoothstep(-0.45, 0.05, ndl);\n" \
     " float factor = lerp(1.0, sh_sun.w, occ * edge * ndl_fade * recompShadowFog(d));\n" \
     " if (factor >= 0.999) discard;\n" \

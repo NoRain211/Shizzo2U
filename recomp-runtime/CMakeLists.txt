@@ -632,6 +632,9 @@ add_executable(recomp_ko_replay_test ko_replay.c ko_replay_test.c)
 add_test(NAME recomp-runtime-ko-replay COMMAND recomp_ko_replay_test)
 add_executable(recomp_spectator_stage_test spectator_stage.c spectator_stage_test.c)
 add_test(NAME recomp-runtime-spectator-stage COMMAND recomp_spectator_stage_test)
+include(../tools/graphics_modes.cmake)
+set_source_files_properties(pc_settings_store.cpp ../tools/launcher_sdl.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(recomp_pc_settings_store_test pc_settings_store.cpp settings_file.cpp pc_settings_store_test.cpp)
 add_test(NAME recomp-runtime-pc-settings-store COMMAND recomp_pc_settings_store_test)
 
@@ -656,7 +659,7 @@ add_executable(recomp_d3d_draw_shader_test d3d_draw_shader.cpp d3d_vertex_progra
 add_test(NAME recomp-runtime-d3d-draw-shader COMMAND recomp_d3d_draw_shader_test)
 add_executable(recomp_d3d_smooth_normals_test d3d_smooth_normals.cpp d3d_smooth_normals_test.cpp)
 add_test(NAME recomp-runtime-d3d-smooth-normals COMMAND recomp_d3d_smooth_normals_test)
-add_executable(recomp_d3d_shadow_test d3d_shadow_test.cpp)
+add_executable(recomp_d3d_shadow_test d3d_shadow_test.cpp d3d_draw_model.c d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-shadow COMMAND recomp_d3d_shadow_test)
 add_executable(recomp_d3d_ssgi_test d3d_ssgi_test.cpp)
 add_test(NAME recomp-runtime-d3d-ssgi COMMAND recomp_d3d_ssgi_test)
@@ -911,7 +914,7 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # WP4, rollback for Live fights: the stop bit, the fight-only hash ranges, the
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
-add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
+add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c fighter_shadow.c game_state.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
 add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_snapshot.c live_fight_rules.c
@@ -927,7 +930,7 @@ add_test(NAME recomp-runtime-live-tv COMMAND recomp_live_tv_test)
 # fake guest RAM, driven through the frame-boundary hook. The runner, presenter
 # and transport are stubbed; the rollback route is an in-memory queue.
 add_executable(recomp_netplay_session_test netplay_session.cpp netplay_desync_dump.cpp rollback.c netplay.c
-    live_fight_rules.c synctest.c guest_snapshot.c netplay_session_test.cpp)
+    live_fight_rules.c synctest.c guest_snapshot.c fighter_shadow.c netplay_session_test.cpp)
 if(WIN32)
     target_link_libraries(recomp_netplay_session_test PRIVATE ws2_32 bcrypt)
 endif()
@@ -1409,7 +1412,7 @@ if(RECOMP_PROGRAM_DIR)
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
-        host_diagnostics.cpp live_fight.c live_fight_rules.c)
+        host_diagnostics.cpp live_fight.c fighter_shadow.c live_fight_rules.c)
     # Netplay pairs runners whose runtime, executable reader and lifter trees match and that
     # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
     # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
