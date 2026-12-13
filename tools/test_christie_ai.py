@@ -11,7 +11,7 @@ def fighter_bin():
     """A bank with ROWS moves and an AI naming DOA3 moves, and the offsets of its parts."""
     sec0 = b"\1" * 8 * ROWS + bytes.fromhex("002000ffff000000")
     sec29 = 4 * 33 + len(sec0)
-    script = struct.pack("<16H", 0, 0x8a, 0x14, 0x30, 0x43, 1, 0x8b, 2, 3, 0x31, 0x59, 5, 0x1e, 0, 0x22, 0)
+    script = struct.pack("<3H", 0, 0x8a, 0x14) + struct.pack("<13H", 0x30, 0x43, 1, 0x8b, 2, 3, 0x31, 0x59, 5, 0x1e, 0, 0x22, 0)
     weighted = struct.pack("<BBHBB", 10, 0, 0x8a, 0, 0xff) + struct.pack("<BBHBB", 20, 0, 0x30, 1, 0xff)
     weighted += struct.pack("<BBHBB", 30, 0, 7, 5, 0xff) + struct.pack("<BBHBB", 0, 0, 0xffff, 9, 0)
     pairs, triples = struct.pack("<4H", 0x28, 0xb4, 0, 0xffff), struct.pack("<6H", 0x8a, 0x8b, 0x8c, 0xffff, 0, 0)

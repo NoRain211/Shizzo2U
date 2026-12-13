@@ -24,7 +24,7 @@ SCRIPT_KINDS = 5                        # a kind below 5 issues the value as a m
 # Ops whose argument is a move row: issued (0-7, 0x52, 0x53) or compared with
 # the fighter's (0x14, 0x32) or the opponent's (0x33, 0x50, 0x51) current move.
 ISSUE = {*range(8), 0x52, 0x53}
-COMPARE = {0x14, 0x32, 0x33, 0x50, 0x51}
+COMPARE = {0x14, *range(0x32, 0x34), *range(0x50, 0x52)}
 MOVE_LIST = 0x43                        # argument n, then n words {u16 move, u16 skip}
 SKIP = 0xffff                           # an op word the interpreter steps over
 LAST_OP = 0x69                          # DOA3's interpreter switches on 0 to 0x69
@@ -33,7 +33,7 @@ NEVER = 0xffff                          # a move no fighter plays
 # (DOA2U op 0x5d against an impossible health), skips the next word (0x3f 2)
 # or goes on (SKIP).
 END, SKIP_NEXT = (0x5d, 0xffff), (0x3f, 2)
-DOA3_ONLY = {0x1d: SKIP_NEXT, **{k: END for k in (0x58, 0x59, 0x5a, 0x5b, 0x64, 0x65)},
+DOA3_ONLY = {0x1d: SKIP_NEXT, **{k: END for k in (*range(0x58, 0x5c), 0x64, 0x65)},
              **{k: SKIP_NEXT for k in (*range(0x5c, 0x64), 0x68, 0x69)}, 0x66: (SKIP, 0), 0x67: (SKIP, 0)}
 
 
