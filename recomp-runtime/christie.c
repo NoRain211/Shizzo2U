@@ -350,6 +350,9 @@ enum {
     SCENE_ROW = 0x20u,
     SELECT_UPDATE = 0x0013c9b0u,     /* frontend_match_update: Character Select */
     LEGEND_DROP = 12u,
+    CONDITION_MATCH = 0x00108cb0u,   /* fighter_condition_table_match(table, record, record), cdecl */
+    RECORD_CLASS = 0x37u,            /* the second record's motion class and move */
+    RECORD_MOVE = 0x32u,
     RANDOM = 0xffu,
     GRID_ROWS = 20u,
 };
@@ -390,6 +393,7 @@ extern void sub_000C4900(void);
 extern void sub_00016320(void);
 extern void sub_00017E50(void);
 extern void sub_000A0B70(void);
+extern void sub_00108CB0(void);
 
 static bool enabled;
 static bool press_down; /* the cursor handler's next Down reads as pressed */
@@ -1038,6 +1042,38 @@ static void live_record(void)
 
 static void live_board(void) { unless_fighting(sub_00297870); }
 
+/* The engine's special cases are {character, motion class, move} rows in
+   tables fighter_condition_table_match (0x108cb0) walks: the character from
+   its first record, the class and move from its second. DOA2U kept five
+   without DOA3's rows for her (Japan 0x2cde60, 0x2ce058, 0x2ce0d0, 0x2ce228,
+   0x2d3070), among them the one that keeps a victim's own state checks from
+   running during her attack-throws (0x6a8ae8); without them a victim hung in
+   the air after one of her launchers. Her rows, renumbered, answer when the
+   game's do not. */
+static const struct { uint32_t table; uint8_t motion_class; uint16_t move; } CONDITIONS[] = {
+    {0x006a8a48u, 0xd, 0xe7}, {0x006a8a48u, 0xd, 0xe6}, {0x006a8a48u, 3, 0x136},
+    {0x006a8a48u, 3, 0x137}, {0x006a8a48u, 3, 0x11c}, {0x006a8a48u, 3, 0x100},
+    {0x006a8ae8u, 2, 0x120}, {0x006a8ae8u, 2, 0x121},
+    {0x006a8b28u, 9, 0x285}, /* a reaction: her first own (DOA3 0x42b1) */
+    {0x006a8ca4u, 0xb, 0x178},
+    {0x006ac928u, 2, 0x120}, {0x006ac928u, 2, 0x121}, {0x006ac928u, 2, 0x11f},
+};
+
+static void condition_match(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t table = *recomp_memory_u32(esp + 4u), who = *recomp_memory_u32(esp + 8u);
+    const uint32_t what = *recomp_memory_u32(esp + 12u);
+    sub_00108CB0();
+    if (!enabled || recomp_runtime.registers.eax != 0u || *recomp_memory(who + 1u, 1u) != CHRISTIE) return;
+    const uint8_t motion_class = *recomp_memory(what + RECORD_CLASS, 1u);
+    uint16_t move;
+    memcpy(&move, recomp_memory(what + RECORD_MOVE, 2u), 2u);
+    for (size_t i = 0u; i < sizeof CONDITIONS / sizeof CONDITIONS[0]; ++i)
+        if (CONDITIONS[i].table == table && CONDITIONS[i].motion_class == motion_class && CONDITIONS[i].move == move)
+            recomp_runtime.registers.eax = 1u;
+}
+
 /* With the third row, Character Select's Select/Back legend sits lower. */
 static void message_draw(void)
 {
@@ -1144,6 +1180,7 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case AI_STEP: return ai_step;
     case AI_ENTRY: return ai_entry;
     case MESSAGE_DRAW: return message_draw;
+    case CONDITION_MATCH: return condition_match;
     case CHOOSE: return choose_character;
     case HOLD_LINK_APPLY: return hold_link_apply;
     case BANK_FILE: return bank_file;

@@ -162,6 +162,7 @@ void sub_00016320(void)
 void sub_00017E50(void) { sub_00016320(); }
 static uint32_t legend_height;
 void sub_000A0B70(void) { legend_height = *u(0x00e65a84u); }
+void sub_00108CB0(void) { recomp_runtime.registers.eax = 0u; }
 static uint8_t bank_index; /* her stat index as the bank functions saw it */
 void sub_000D46F0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000D60A0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
@@ -682,6 +683,22 @@ int main(void)
     *u(0x0067b4b0u) = 0u;
     call(0x000a0b70u, 0u, 0u, 0u, 0u);
     expect("other bars unchanged", legend_height == 480u);
+
+    /* Her DOA3 condition rows answer where the game's tables have none: the
+       victim's checks stop while she is in attack-throw 0x121. */
+    const uint32_t her = 0x0087ae30u, victim = 0x0087ae30u + 0x94u;
+    *b(her + 1u) = CHRISTIE;
+    *b(her + 0x37u) = 2u;
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x121u;
+    expect("her condition row", call(0x00108cb0u, 3u, 0x006a8ae8u, her, her) == 1u &&
+        call(0x00108cb0u, 3u, 0x006a8b28u, her, her) == 0u);
+    *b(her + 1u) = KASUMI;
+    expect("others' rows unchanged", call(0x00108cb0u, 3u, 0x006a8ae8u, her, her) == 0u);
+    *b(her + 1u) = CHRISTIE;
+    *b(victim + 0x37u) = 9u;
+    *(uint16_t *)(void *)b(victim + 0x32u) = 0x285u;
+    expect("her reaction row", call(0x00108cb0u, 3u, 0x006a8b28u, her, victim) == 1u);
+    *b(her + 1u) = 0u;
 
     /* Switched off, the disc's tables are back. */
     recomp_christie_set_enabled(false);
