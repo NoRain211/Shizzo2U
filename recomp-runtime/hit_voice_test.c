@@ -378,6 +378,17 @@ int main(void)
     ram[0x01u + 0x94u] = 6u;
     spectate(1u, 60u);
     expect("spectator swap silent", submits[1] == before_spectate);
+
+    /* A new session starts with no fighter seen: its first frame, though it
+       drops the guest's old life, is no hit. */
+    spectate(1u, 300u);
+    write_wav("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav", 24000u);
+    recomp_hit_voice_install(root);
+    remove("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav");
+    recomp_hit_voice_advance_clock(5000.0);
+    before_spectate = submits[1];
+    spectate(1u, 20u);
+    expect("spectator first frame after reinstall silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
 
     if (failures == 0) puts("hit voice tests passed");

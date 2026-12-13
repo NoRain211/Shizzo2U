@@ -622,11 +622,12 @@ static void apply_life(void)
     recomp_hit_voice_pump();
 }
 
+static uint8_t last_character[2] = {0xffu, 0xffu}; /* 0xff: none seen this session */
+
 /* 0xffd90(frame, side): cdecl. A tag or Team Battle swap changes the side's
    character and life together; that fall is no hit. */
 static void spectator_side(void)
 {
-    static uint8_t last_character[2] = {0xffu, 0xffu};
     const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
     if (side >= 2u) {
         sub_000FFD90();
@@ -673,6 +674,7 @@ void recomp_hit_voice_install(const char *directory)
     timespec_get(&t, TIME_UTC);
     seed = ((uint32_t)t.tv_sec * 2654435761u ^ (uint32_t)t.tv_nsec) | 1u;
     base_damage[0] = base_damage[1] = 0u;
+    last_character[0] = last_character[1] = 0xffu;
     for (unsigned side = 0u; side < 2u; ++side) {
         Voice *voice = &voices[side];
         voice->clip = NULL;
