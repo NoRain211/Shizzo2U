@@ -61,6 +61,7 @@ enum {
     SIDE_LIFE = 0x0087ae54u,
     SIDE_CHARACTER = 0x0087ae31u,
     SIDE_STRIDE = 0x94u,
+    GAME_MODE_STATE = 0x008a56d0u, /* g_game_mode_state: 5 in a match */
 
     RATE = 48000u,
     LEAD = RATE / 12u,     /* ~83 ms queued ahead; the output drops past 250 */
@@ -555,8 +556,13 @@ static void note_event(unsigned side, const Bank *bank, unsigned level, unsigned
     events[event_count++] = (Event){ring_now(), (uint8_t)side, (uint8_t)level, (uint8_t)clip, bank->stamp};
 }
 
+static uint8_t last_character[2] = {0xffu, 0xffu}; /* 0xff: none seen this session */
+
 void recomp_hit_voice_frame(void)
 {
+    /* Any frame outside a match ends a spectated stream: the next one's first
+       frame must not read the guest's old life as a fall. */
+    if (*recomp_memory(GAME_MODE_STATE, 1u) != 5u) last_character[0] = last_character[1] = 0xffu;
     /* A re-run frame moves the game's replay ring backwards; watching it would
        drop every clip noted before the rewind. */
     if (rollback_replaying) {
@@ -622,7 +628,6 @@ static void apply_life(void)
     recomp_hit_voice_pump();
 }
 
-static uint8_t last_character[2] = {0xffu, 0xffu}; /* 0xff: none seen this session */
 
 /* 0xffd90(frame, side): cdecl. A tag or Team Battle swap changes the side's
    character and life together; that fall is no hit. */

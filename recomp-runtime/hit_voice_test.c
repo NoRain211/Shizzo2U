@@ -26,6 +26,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[0x100];
 static uint8_t stack[0x40];
+static uint8_t mode_state; /* 0x8a56d0 */
 static uint8_t shown[4], ring[0x24]; /* 0x87ae2c; 0x8a7ee0.. (length +0xc, write +0x18, held +0x20) */
 enum { BASE = 0x0087ae30u, STACK = 0x00100000u };
 static uint32_t ram_u32_at_esp(uint32_t offset)
@@ -36,6 +37,7 @@ static uint32_t ram_u32_at_esp(uint32_t offset)
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= STACK && address + width <= STACK + sizeof stack) return stack + (address - STACK);
+    if (address == 0x008a56d0u && width == 1u) return &mode_state;
     if (address >= 0x0087ae2cu && address + width <= 0x0087ae30u) return shown + (address - 0x0087ae2cu);
     if (address >= 0x008a7ee0u && address + width <= 0x008a7f04u) return ring + (address - 0x008a7ee0u);
     if (address < BASE || address + width > BASE + sizeof ram) {
@@ -379,16 +381,18 @@ int main(void)
     spectate(1u, 60u);
     expect("spectator swap silent", submits[1] == before_spectate);
 
-    /* A new session starts with no fighter seen: its first frame, though it
-       drops the guest's old life, is no hit. */
+    /* A second stream starts after a frame outside the match: its first
+       frame, though it drops the guest's old life, is no hit. */
     spectate(1u, 300u);
-    write_wav("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav", 24000u);
-    recomp_hit_voice_install(root);
-    remove("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav");
+    mode_state = 5u;
+    recomp_hit_voice_frame();
+    mode_state = 6u;
+    recomp_hit_voice_frame();
+    mode_state = 5u;
     recomp_hit_voice_advance_clock(5000.0);
     before_spectate = submits[1];
     spectate(1u, 20u);
-    expect("spectator first frame after reinstall silent", submits[1] == before_spectate);
+    expect("spectator first frame after a new stream silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
 
     if (failures == 0) puts("hit voice tests passed");
