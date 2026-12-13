@@ -102,7 +102,8 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
-  `overlay_imgui_panel.cpp`). Chat lives in host memory only so it cannot
+  `overlay_imgui_panel.cpp`). **PC Settings > HUD > Text Chat** draws it
+  bottom-left, stretched or floating across the bottom, or turns it off. Chat lives in host memory only so it cannot
   desync rollback, and both the matchmaker and client apply a word-aware slur
   filter (`recomp_netplay_chat_banned` / `chat_banned`).
 

@@ -20,6 +20,15 @@ enum {
     RECOMP_LIVE_CHAT_HOLD_MS = 8000,
 };
 
+/* PC Settings > HUD > Text Chat: where the overlay draws, or Off (hidden, T ignored). */
+typedef enum RecompLiveChatPlacement {
+    RECOMP_LIVE_CHAT_LEFT = 0,    /* panel in the bottom-left corner */
+    RECOMP_LIVE_CHAT_STRETCH = 1, /* panel across the bottom */
+    RECOMP_LIVE_CHAT_FLOAT = 2,   /* shadowed text across the bottom, no panel */
+    RECOMP_LIVE_CHAT_OFF = 3,
+    RECOMP_LIVE_CHAT_PLACEMENTS = 4
+} RecompLiveChatPlacement;
+
 typedef struct RecompLiveChatMessage {
     uint64_t xuid; /* 0 for a local system notice */
     char gamertag[RECOMP_LIVE_CHAT_TAG_MAX];
@@ -31,6 +40,7 @@ typedef struct RecompLiveChatSnapshot {
     bool active;
     bool hidden;
     bool typing;
+    RecompLiveChatPlacement placement;
     uint64_t now_ms;
     char draft[RECOMP_LIVE_CHAT_TEXT_MAX + 1];
     uint32_t count;
@@ -41,6 +51,8 @@ typedef bool (*RecompLiveChatSender)(const uint8_t kid[8], const char *text);
 
 void recomp_live_chat_reset(void);
 void recomp_live_chat_set_sender(RecompLiveChatSender sender);
+/* Survives recomp_live_chat_reset; under Off the next tick closes an open input box. */
+void recomp_live_chat_set_placement(unsigned placement);
 /* Called each frame with whether the local player is in a Live session and its
    8-byte session id. Leaving or switching sessions clears history and draft. */
 void recomp_live_chat_set_session(bool active, const uint8_t kid[8]);
