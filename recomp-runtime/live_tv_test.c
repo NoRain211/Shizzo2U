@@ -1015,15 +1015,31 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     recomp_live_tv_reset();
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
 
-    /* Logoff mid-fight leaves at once: no later tick finishes the deferred end. */
+    /* Logoff mid-fight keeps the deferred end: the battle task still sees the
+       abort, and the session goes only once the lobby page is back. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
     recomp_live_tv_tick(450u);
     CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
     *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 2u;
     const unsigned leaves_before_fight_logoff = guest_leave_calls;
     recomp_live_tv_on_logoff();
-    CHECK(guest_leave_calls == leaves_before_fight_logoff + 1u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight_logoff);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    recomp_live_tv_tick(451u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u && guest_leave_calls == leaves_before_fight_logoff);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
     *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(452u);
+    CHECK(guest_leave_calls == leaves_before_fight_logoff); /* not yet on the lobby page */
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    recomp_live_tv_tick(453u);
+    CHECK(guest_leave_calls == leaves_before_fight_logoff + 1u);
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
 }
 
 /* 6. Fight/match-setup RB guard (never steal fighting RB macro or tear down

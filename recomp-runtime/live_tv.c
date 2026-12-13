@@ -564,9 +564,16 @@ void recomp_live_tv_reset(void)
 void recomp_live_tv_on_logoff(void)
 {
     if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
-    /* No later tick finishes a deferred end, so leave now. */
-    if (tv.end_leave) recomp_live_tv_leave_guest_session();
+    /* The Live pump still ticks after logoff, so a deferred end outlives the reset:
+       the battle task must see the abort before the session goes. */
+    const uint8_t end_step = tv.end_step;
+    const bool end_leave = tv.end_leave;
+    const uint64_t end_ms = tv.end_ms;
+    tv.end_step = TV_END_NONE;
     recomp_live_tv_reset();
+    tv.end_step = end_step;
+    tv.end_leave = end_leave;
+    tv.end_ms = end_ms;
 }
 
 void recomp_live_tv_set_native_ui(bool enabled)
