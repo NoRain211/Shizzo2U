@@ -87,9 +87,9 @@ static unsigned long long tick_ms(void)
 /* Virtual-key codes the keyboard model is indexed by; the SDL_GPU presenter
    forwards SDL key events under these codes. */
 enum {
-    VK_BACK = 0x08, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
+    VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
     VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_F1 = 0x70, VK_F3 = 0x72,
-    VK_F4 = 0x73, VK_F5 = 0x74, VK_F12 = 0x7b,
+    VK_F4 = 0x73, VK_F5 = 0x74, VK_F6 = 0x75, VK_F12 = 0x7b,
     VK_OEM_PLUS = 0xbb, VK_OEM_MINUS = 0xbd, VK_OEM_PERIOD = 0xbe, VK_OEM_3 = 0xc0, VK_OEM_4 = 0xdb, VK_OEM_5 = 0xdc, VK_OEM_6 = 0xdd, VK_ESCAPE = 0x1b,
 };
 
@@ -499,7 +499,13 @@ static void read_pad(uint32_t port, SDL_Gamepad *host, RecompInputGamepad *gamep
     gamepad->thumb_ry = up_axis(host, SDL_GAMEPAD_AXIS_RIGHTY);
 }
 
+static RecompInputComboHook combo_hook;
 static RecompInputCaptureHook capture_hook;
+
+void recomp_input_host_set_combo_hook(RecompInputComboHook hook)
+{
+    combo_hook = hook;
+}
 
 void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook)
 {
@@ -511,11 +517,25 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad);
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad)
 {
     const bool present = sample(port, gamepad);
-    if (present && capture_hook != NULL) {
+    if (present) {
         const uint16_t stick_clicks = gamepad->buttons & (XBOX_LEFT_THUMB | XBOX_RIGHT_THUMB);
-        /* Port 0's right stick click is the free camera's own. */
-        if (port == 0u) gamepad->buttons &= (uint16_t)~XBOX_RIGHT_THUMB;
-        capture_hook(port, gamepad, stick_clicks);
+        if (combo_hook != NULL) {
+            const bool consumed = combo_hook(port, gamepad);
+            gamepad->buttons &= (uint16_t)~(XBOX_LEFT_THUMB | XBOX_RIGHT_THUMB);
+            if (consumed) {
+                /* Keep buttons, triggers, d-pad, Start and sticks from the game while
+                   the swimsuit menu is open on this pad. */
+                gamepad->buttons &= 0x0020u; /* Back stays free */
+                memset(gamepad->analog_buttons, 0, sizeof gamepad->analog_buttons);
+                gamepad->thumb_lx = gamepad->thumb_ly = 0;
+                gamepad->thumb_rx = gamepad->thumb_ry = 0;
+            }
+        }
+        if (capture_hook != NULL) {
+            /* Port 0's right stick click is the free camera's own. */
+            if (port == 0u) gamepad->buttons &= (uint16_t)~XBOX_RIGHT_THUMB;
+            capture_hook(port, gamepad, stick_clicks);
+        }
     }
     return present;
 }
@@ -690,6 +710,12 @@ static int host_key_vk(RecompInputHostKey key)
     case RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET: return VK_OEM_6;
     case RECOMP_INPUT_HOST_KEY_MINUS: return VK_OEM_MINUS;
     case RECOMP_INPUT_HOST_KEY_EQUALS: return VK_OEM_PLUS;
+    case RECOMP_INPUT_HOST_KEY_1: return '1';
+    case RECOMP_INPUT_HOST_KEY_2: return '2';
+    case RECOMP_INPUT_HOST_KEY_F6: return VK_F6;
+    case RECOMP_INPUT_HOST_KEY_F: return 'F';
+    case RECOMP_INPUT_HOST_KEY_G: return 'G';
+    case RECOMP_INPUT_HOST_KEY_TAB: return VK_TAB;
     case RECOMP_INPUT_HOST_KEY_COUNT: break;
     }
     return -1;
