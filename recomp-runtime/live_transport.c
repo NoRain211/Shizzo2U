@@ -82,7 +82,9 @@ enum {
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
-    LIVE_SENDING_MS = 3000u, /* a send this recent means the game still uses the path */
+    /* Cover idle lobby keepalives (241 frames, about 4 s) but expire a
+       final send before LIVE_SILENT_MS can trigger another punch. */
+    LIVE_SENDING_MS = 5000u,
     /* The matchmaker's cap: a Live request is at most this long, and a relay's
        whole packet at most MATCH_ASKED more, tools/matchmaker.py. */
     LIVE_MATCH_BYTES = 1200,
@@ -231,7 +233,7 @@ typedef struct LivePeer {
     uint64_t punch_start; /* initial connect, relay fast-upgrade window, or active direct repunch (0 when idle) */
     uint64_t next_punch;
     uint64_t probe_ms; /* next reverse punch request allowed while relayed */
-    uint64_t last_direct_ms; /* last verified direct packet, for relay-fallback grace */
+    uint64_t last_direct_ms; /* last direct traffic or punch answer, for relay-fallback grace */
     uint64_t last_ms; /* its last activity, for evicting the stalest peer */
     bool heard;       /* a checked packet came from it since its introduction */
     bool waiting;     /* the game sent to it since the last checked packet */
@@ -786,10 +788,12 @@ static bool on_path(const LivePeer *peer, const RecompNetAddr *from)
 }
 
 /* Whether a peer has no active direct path (never proved one, or no verified
-   direct packet within LIVE_DIRECT_GRACE_MS before peer->last_ms). */
+   direct traffic or two-way punch answer within LIVE_DIRECT_GRACE_MS before
+   peer->last_ms). */
 static bool direct_stale(const LivePeer *peer)
 {
-    return !peer->connected || peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
+    return !peer->connected || peer->last_direct_ms == 0u ||
+        peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
 }
 
 /* One guest datagram, from a direct source when from is set, or unwrapped from
@@ -894,7 +898,8 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
-        peer->last_direct_ms = peer->last_ms;
+        /* One-way probes must not keep the return path in its grace period. */
+        if (answer) peer->last_direct_ms = peer->last_ms;
         /* Answer a punch, not an answer: the other side may have been
            introduced after its own punches arrived here and were dropped. */
         if (!answer && from != NULL) send_punch(from, peer->token, true);

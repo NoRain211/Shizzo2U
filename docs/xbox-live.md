@@ -166,21 +166,19 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   relay fallback, repeated LPEER, `--relay-only` exit, or new rollback bind —
   and then every 15 s while traffic is active or rollback is bound unless
   `--relay-only` was forced, upgrading seamlessly to direct P2P once a checked
-  punch answer arrives; one-way punches never move the other side off the
-  relay). The relay carries
-  the largest rollback packet (1,185 bytes); a larger game datagram on the
-  relay fails with `WSAEMSGSIZE`. When the game or a bound rollback session has
-  sent to a player and heard nothing checked back for 10 s, the transport asks
-  the matchmaker for that player again, so a host whose game restarted elsewhere
-  is found anew; a quiet player the game is not sending to is left alone. While
-  the game or a bound rollback session keeps sending to a player on a direct
-  path, the transport also punches it again for 1.5 s and keeps sending on that
-  path; an answer from a moved endpoint takes over the path, and with no answer
-  the player falls back to the relay. A peer left quiet after one final send,
-  such as on leaving a lobby, gets no such recovery. All of this is well
-  before the game's own 20 s silence drops the player. A one-way loss where
-  the other side still hears this one, as in #535, recovers only through the
-  relay. An introduction
+  punch answer arrives). One-way punch requests neither move a player off
+  the relay nor extend the 500 ms grace period before accepting relay fallback.
+  The relay carries the largest rollback packet (1,185 bytes). A larger game
+  datagram on the relay fails with `WSAEMSGSIZE`. When the game or a bound
+  rollback session has sent to a player and heard nothing checked back for
+  10 s, the transport asks the matchmaker for that player again, so a host
+  whose game restarted elsewhere is found anew. If this side is still sending
+  on a direct path, it also punches again for 1.5 s while continuing to send.
+  The 5 s recent-send window covers idle lobby keepalives every 241 frames
+  (about 4 s) and expires before a single final send could trigger recovery.
+  An answer from a moved endpoint takes over the path. With no answer, the
+  player falls back to the relay. A one-way loss, as in #535, needs that
+  relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
   a request per guest handle, and the transport sends five small `D2GD`

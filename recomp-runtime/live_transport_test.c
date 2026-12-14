@@ -1329,6 +1329,11 @@ int main(void)
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
     nap_ms(550u);
+    /* A one-way upgrade probe just before the relayed packet must not
+       restart the grace period on the dead return path. */
+    send_punch_from(peer_socket, &client_endpoint, ina_h, port_1000, UPGRADE_TOKEN, false);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("one-way punch is answered on the direct path", read_guest_kind(peer_socket, 2u, 9u, NULL));
     size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"back", 4u);
     size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
     send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
@@ -1526,18 +1531,43 @@ int main(void)
             const uint64_t cancel_at = moved_at + 12800u;
             recomp_live_transport_pump(cancel_at);
             (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"s0", 2u);
-            recomp_live_transport_pump(cancel_at + 8000u);
-            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"s8", 2u);
+            recomp_live_transport_pump(cancel_at + 6000u);
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"s6", 2u);
             drain_socket(new_socket);
-            recomp_live_transport_pump(cancel_at + 10100u); /* 2.1 s since last send: repunch starts */
-            check("repunch starts while the last send is within 3 s", read_guest_kind(new_socket, 2u, 8u,
+            recomp_live_transport_pump(cancel_at + 10100u); /* 4.1 s since last send: repunch starts */
+            check("repunch starts while the last send is within 5 s", read_guest_kind(new_socket, 2u, 8u,
                 (const char *)SILENT_TOKEN));
             drain_socket(new_socket);
-            recomp_live_transport_pump(cancel_at + 11100u); /* 3.1 s since last send: cancels before 1.5 s */
+            recomp_live_transport_pump(cancel_at + 11100u); /* 5.1 s since last send: cancels before 1.5 s */
             recomp_live_transport_pump(cancel_at + 12000u);
             check("stopping sends cancels an active repunch without relaying",
                 !recomp_live_transport_relay(ina_i) &&
                 read_socket(new_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+            /* A quiet lobby sends a type-5 keepalive every 241 frames. The
+               next one comes after the whole 1.5 s repunch window. */
+            const uint8_t keepalive[3] = {1u, 0u, 5u};
+            const uint64_t idle_at = cancel_at + 12500u;
+            send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, true);
+            for (unsigned i = 0u; i < 3u; ++i) {
+                recomp_live_transport_pump(idle_at + i * 4017u);
+                (void)recomp_live_transport_guest_send(ina_i, port_1000, keepalive, sizeof keepalive);
+            }
+            drain_socket(new_socket);
+            drain_socket(server_socket);
+            recomp_live_transport_pump(idle_at + 10100u);
+            check("idle keepalives start a repunch after 10 s", read_guest_kind(new_socket, 2u, 8u,
+                (const char *)SILENT_TOKEN));
+            recomp_live_transport_pump(idle_at + 11100u); /* over 3 s since the last keepalive */
+            recomp_live_transport_pump(idle_at + 11650u);
+            check("idle keepalives keep the repunch alive until relay fallback", recomp_live_transport_relay(ina_i));
+            recomp_live_transport_pump(idle_at + 12051u);
+            (void)recomp_live_transport_guest_send(ina_i, port_1000, keepalive, sizeof keepalive);
+            size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
+            check("the next keepalive goes by relay", size > (int)MATCH_ASKED &&
+                parse_live_relay(packet, (size_t)size, &destination, &from_ina, &from_port, &payload,
+                    &payload_size) && destination == ina_i && parsed_kind == 1u &&
+                payload_size == sizeof keepalive && memcmp(payload, keepalive, sizeof keepalive) == 0);
 
             /* Bound rollback sends count like the game's during a silent direct fight path. */
             static RecompNetplay fight_net;
