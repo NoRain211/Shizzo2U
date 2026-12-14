@@ -178,7 +178,7 @@ void recomp_input_host_set_vibration(
     uint16_t left_motor,
     uint16_t right_motor);
 /* Stops every pad's motors and ignores later vibration, from any thread; for
-   exit and the crash filter. With a pad open, waits 100 ms for SDL to send it. */
+   exit and the crash filter. When a stop is sent, waits 100 ms for SDL to flush it. */
 void recomp_input_host_stop_vibration(void);
 
 #ifdef __cplusplus

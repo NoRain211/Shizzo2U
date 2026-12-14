@@ -443,16 +443,16 @@ void recomp_input_host_set_vibration(
    off SDL_CloseGamepad on the owner thread. */
 void recomp_input_host_stop_vibration(void)
 {
-    bool open = false;
+    bool sent = false;
     lock_host();
     vibration_stopped = true;
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-        if (pads[port] != NULL) open = SDL_RumbleGamepad(pads[port], 0u, 0u, 0u) || open;
+        if (pads[port] != NULL) sent = SDL_RumbleGamepad(pads[port], 0u, 0u, 0u) || sent;
     }
     unlock_host();
     /* shortcut: SDL's HIDAPI pads (DualSense) write rumble from a queue thread with
        no flush call, so give it time; replace if SDL adds a flush. */
-    if (open) SDL_Delay(100u);
+    if (sent) SDL_Delay(100u);
 }
 
 static void trace_sample(

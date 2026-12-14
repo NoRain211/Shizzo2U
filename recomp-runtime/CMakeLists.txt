@@ -35,6 +35,11 @@ if(WIN32)
             "${_sdl3_archive}"
             EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
     endif()
+    # Always populate from source so the D3D12 patch below lands on the built tree.
+    if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+        set(_sdl3_saved_find_mode "${FETCHCONTENT_TRY_FIND_PACKAGE_MODE}")
+    endif()
+    set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
     FetchContent_Declare(SDL3
         URL "${_sdl3_archive}"
         URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
@@ -45,15 +50,20 @@ if(WIN32)
     set(SDL_SHARED ON CACHE BOOL "" FORCE)
     set(SDL_STATIC OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(SDL3)
-    # Patched from the release's own copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
+    if(DEFINED _sdl3_saved_find_mode)
+        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "${_sdl3_saved_find_mode}")
+        unset(_sdl3_saved_find_mode)
+    else()
+        unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+    endif()
+    # Patched from a saved pristine copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
     if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
-        set(_sdl3_d3d12_upstream "${CMAKE_CURRENT_BINARY_DIR}/sdl3_upstream/SDL3-3.4.16/src/gpu/d3d12/SDL_gpu_d3d12.c")
-        if(NOT EXISTS "${_sdl3_d3d12_upstream}")
-            file(ARCHIVE_EXTRACT INPUT "${_sdl3_archive}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl3_upstream"
-                PATTERNS SDL3-3.4.16/src/gpu/d3d12/SDL_gpu_d3d12.c ${_archive_touch})
+        set(_sdl3_d3d12 "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+        if(NOT sdl3_SOURCE_DIR OR NOT EXISTS "${_sdl3_d3d12}")
+            message(FATAL_ERROR "SDL3 source tree was not populated (${_sdl3_d3d12} missing)")
         endif()
         include("${CMAKE_CURRENT_SOURCE_DIR}/sdl3_d3d12_patch.cmake")
-        recomp_patch_sdl3_d3d12("${_sdl3_d3d12_upstream}" "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+        recomp_patch_sdl3_d3d12("${_sdl3_d3d12}")
     endif()
     function(recomp_use_sdl3 target)
         target_link_libraries(${target} PRIVATE SDL3::SDL3)

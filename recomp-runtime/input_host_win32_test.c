@@ -584,6 +584,7 @@ int main(int argc, char **argv)
        rumble after that is ignored. */
     recomp_input_host_set_vibration(0u, 0x0102u, 0x0304u);
     recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
+    CHECK(rumbled[0] == 0x01020304u && rumbled[1] == 0x12345678u);
     thread = SDL_CreateThread(stop_thread, "stop", NULL);
     CHECK(thread != NULL);
     SDL_WaitThread(thread, NULL);

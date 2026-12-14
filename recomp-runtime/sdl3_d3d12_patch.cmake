@@ -14,9 +14,16 @@ function(_recomp_sdl3_replace var from to)
     set(${var} "${result}" PARENT_SCOPE)
 endfunction()
 
-# Writes only a changed file, so a reconfigure does not rebuild SDL3.dll and relink its users.
-function(recomp_patch_sdl3_d3d12 source destination)
-    file(READ "${source}" text)
+# Saves the pristine file to <file>.orig on first patch and writes <file> only when
+# changed, so reconfigures neither rebuild SDL3.dll nor need the release tarball again.
+function(recomp_patch_sdl3_d3d12 file)
+    set(orig "${file}.orig")
+    if(EXISTS "${orig}")
+        file(READ "${orig}" text)
+    else()
+        file(READ "${file}" text)
+        set(pristine "${text}")
+    endif()
     # shortcut: compute binds only switch heaps instead of overrunning; nothing here dispatches compute.
     _recomp_sdl3_replace(text [=[    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {]=] [=[    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex + resourceHandleCount > commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {]=])
     _recomp_sdl3_replace(text [=[    D3D12GraphicsPipeline *graphicsPipeline = commandBuffer->currentGraphicsPipeline;
@@ -47,11 +54,11 @@ function(recomp_patch_sdl3_d3d12 source destination)
         commandBuffer->needFragmentStorageBufferBind = true;
     }
 ]=])
-    set(old "")
-    if(EXISTS "${destination}")
-        file(READ "${destination}" old)
+    if(NOT EXISTS "${orig}")
+        file(WRITE "${orig}" "${pristine}")
     endif()
+    file(READ "${file}" old)
     if(NOT old STREQUAL text)
-        file(WRITE "${destination}" "${text}")
+        file(WRITE "${file}" "${text}")
     endif()
 endfunction()
