@@ -195,10 +195,6 @@ void sub_000632E0(void)
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
 {
-    (void)saved_esp;
-    (void)member;
-    (void)line;
-    if (address == 0x002936a0u) ++lockstep_resets; /* online_lockstep_reset */
     if (address == 0x000d3ac0u) { /* fighter_bank_unload: clears the flag and uses stack and registers */
         const uint32_t esp = recomp_runtime.registers.esp;
         const uint32_t slot = *recomp_memory_u32(esp + 4u);
@@ -207,6 +203,10 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
         memset(recomp_memory(esp - 0x100u, 0x100u), 0x5a, 0x100u);
         recomp_runtime.registers.eax = recomp_runtime.registers.ecx = 0xdeadu;
     }
+    (void)saved_esp;
+    (void)member;
+    (void)line;
+    if (address == 0x002936a0u) ++lockstep_resets; /* online_lockstep_reset */
 }
 
 /* --- the rules --------------------------------------------------------- */

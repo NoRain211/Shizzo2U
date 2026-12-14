@@ -292,27 +292,6 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void)
     return in;
 }
 
-static void live_lockstep_frame(void)
-{
-    if (!recomp_live_rollback_active()) {
-        sub_00298930();
-        return;
-    }
-    /* The active guest port (g_frontend_active_pad, usually 0) is this console's own
-       controller and the other port (1 when active is 0, else 0) is the opponent's, on both
-       sides (recomp_netplay_session_pad), so the pause menu stays local. The fight reads the
-       virtual slots, local first, on every player index. */
-    const uint32_t local_port = recomp_game_active_pad();
-    const uint32_t remote_port = local_port == 0u ? 1u : 0u;
-    memcpy(recomp_memory(PAD_STATE + LOCAL_PAD_SLOT * PAD_BYTES, PAD_BYTES),
-        recomp_memory(PAD_STATE + local_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
-    memcpy(recomp_memory(PAD_STATE + REMOTE_PAD_SLOT * PAD_BYTES, PAD_BYTES),
-        recomp_memory(PAD_STATE + remote_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
-    *recomp_memory_u32(LOCKSTEP_STALLED) = 0u;
-    ++*recomp_memory_u32(LOCKSTEP_BATCH);
-    kernel_return_caller_cleanup(0u);
-}
-
 /* A plain fight uses fighter slots 0 and 1 alone. A bank still loaded in slot
    2 or 3 (the two fighters a spectator watched, or the partners of an earlier
    Tag match) is on that side only: the game unloads those slots just where it
@@ -338,6 +317,27 @@ static void unload_idle_partner_banks(void)
         recomp_runtime.registers = registers;
         fprintf(stderr, "recomp live: unloaded the fighter bank left in slot %u\n", slot);
     }
+}
+
+static void live_lockstep_frame(void)
+{
+    if (!recomp_live_rollback_active()) {
+        sub_00298930();
+        return;
+    }
+    /* The active guest port (g_frontend_active_pad, usually 0) is this console's own
+       controller and the other port (1 when active is 0, else 0) is the opponent's, on both
+       sides (recomp_netplay_session_pad), so the pause menu stays local. The fight reads the
+       virtual slots, local first, on every player index. */
+    const uint32_t local_port = recomp_game_active_pad();
+    const uint32_t remote_port = local_port == 0u ? 1u : 0u;
+    memcpy(recomp_memory(PAD_STATE + LOCAL_PAD_SLOT * PAD_BYTES, PAD_BYTES),
+        recomp_memory(PAD_STATE + local_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
+    memcpy(recomp_memory(PAD_STATE + REMOTE_PAD_SLOT * PAD_BYTES, PAD_BYTES),
+        recomp_memory(PAD_STATE + remote_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
+    *recomp_memory_u32(LOCKSTEP_STALLED) = 0u;
+    ++*recomp_memory_u32(LOCKSTEP_BATCH);
+    kernel_return_caller_cleanup(0u);
 }
 
 static void live_round_start(void)
