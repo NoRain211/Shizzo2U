@@ -1220,8 +1220,9 @@ if(RECOMP_PROGRAM_DIR)
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
-        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp language_settings.cpp
+        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
+        language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c

@@ -14,10 +14,10 @@
    - g_subtitle_language (0x49b1fd): subtitle language, 0..5
    - *(g_profile_data + 0x6e): subtitles enabled, 0 or 1 (also saved in ups.dat)
 
-   At boot (FUN_000dabf0) and profile unload (FUN_0002a9a0 case 9),
+   At boot (game_mode_init) and profile unload (frontend_menu_page_update case 9),
    profile_main_reset_settings (0x227d0) sets g_default_language (0x7cac58)
    from XGetLanguage() and calls language_reset_defaults (0x22770), which
-   overwrites all three and DAT_0049b1fc (g_language != 0). Restoring the saved
+   overwrites all three and g_language_non_jp (g_language != 0). Restoring the saved
    values right after sub_000227D0() keeps the player's choices across restarts
    and sign-outs without altering g_default_language, so pressing Default on the
    Language page still resets to the console default. Loading a profile later
