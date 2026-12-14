@@ -474,7 +474,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -576,6 +576,14 @@ class LauncherForm : Form
         }
         catch (Exception) { return null; }
     }
+    // The DOAXBV disc the swimsuits are built from, as run_game.py reads it from private\doaxbv-path.txt.
+    string SwimsuitDiscName()
+    {
+        string file = Game.Private("doaxbv-path.txt");
+        string path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null;
+        return !string.IsNullOrWhiteSpace(path) ? "Disc: " + Path.GetFileName(path.Trim().TrimEnd('\\'))
+            : @"Found at start in private\ or doaxbv-re; or choose it here";
+    }
     static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
         return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback, IsToggle = isToggle, Section = section, Advanced = advanced };
@@ -628,6 +636,9 @@ class LauncherForm : Form
         cpuCostumes = Choice("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", new[] { "Default", "Random" }, Game.Bool(settings, "randomCpuCostumes", false), 0);
         dedication = Choice("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
         freeCamera = Choice("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
+        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
+        startFavorite = Choice("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)", new[] { "Off", "On" }, Game.Bool(settings, "swimsuit_start_favorite", false), 0, true);
+        chooseSwimsuitDisc = new Row { Label = "DOAXBV Disc", Info = SwimsuitDiscName(), Action = "swimsuit-disc" };
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
@@ -653,8 +664,8 @@ class LauncherForm : Form
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
-            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard controls",
-                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort,
+            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard controls",
+                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, textureDump, keyboardPort,
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 importRow,
@@ -872,6 +883,8 @@ class LauncherForm : Form
         merged["unlockAll"] = unlock.Index == 0;
         merged["freeCamera"] = freeCamera.Index == 1;
         merged["randomCpuCostumes"] = cpuCostumes.Index == 1;
+        merged["swimsuits"] = swimsuits.Index == 1;
+        merged["swimsuit_start_favorite"] = startFavorite.Index == 1;
         merged["dedicationCard"] = dedication.Index == 0;
         merged["textureDump"] = Dumps[textureDump.Index];
         merged["keyboardPort"] = keyboardPort.Index;
@@ -900,6 +913,7 @@ class LauncherForm : Form
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
         if (action == "game" || action == "import" || action == "voices") return "Choose ISO";
+        if (action == "swimsuit-disc") return "Choose Disc";
         return "Open";
     }
 
@@ -1710,6 +1724,17 @@ class LauncherForm : Form
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName, false);
+        }
+        else if (r.Action == "swimsuit-disc")
+        {
+            using (var dialog = new OpenFileDialog { Title = "DOAXBV disc image (.iso), or datahdd.afs in its extracted folder", Filter = "DOAXBV disc|*.iso;datahdd.afs|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    string file = Game.Private("doaxbv-path.txt");
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    File.WriteAllText(file, dialog.FileName.EndsWith(".afs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dialog.FileName) : dialog.FileName);
+                    r.Info = SwimsuitDiscName();
+                }
         }
         else if (r.Action == "build") StartBuild();
         else if (r.Action == "import")

@@ -1,0 +1,155 @@
+# DOAXBV swimsuits
+
+Every woman DOA2U shares with _Dead or Alive Xtreme Beach Volleyball_
+(Kasumi, Tina, Helena, Lei Fang, Ayane and Hitomi) can wear any of her DOAXBV
+swimsuits, switched live during a fight. Christie (fighter `0x14`) is mapped
+too when she is present in a fight. Each fighter keeps DOA2U's own animated
+head, eyeballs, face morphs and hair physics, **and her live animated DOA2U
+hands**; from the neck down she wears her DOAXBV body in the chosen suit.
+Lisa has no DOA2U fighter.
+
+The swimsuits are built on the fly from **your own DOAXBV disc**. No DOAXBV
+data ships: the suit recipes (`recipes/doaxbv-suits.pack.gz`, in this
+repository) hold only numbers and locations on the disc (see
+[How it works](#how-it-works)). The pack holds 2,149 recipes across its seven
+girls, 307 for each of the six fighters above.
+
+## Getting the swimsuits
+
+You need DOA2U built and playing, and your own _Dead or Alive Xtreme Beach
+Volleyball_ (Xbox) disc.
+
+1. **Get your DOAXBV disc onto the PC**, either way:
+   - a disc image (`.iso`) dumped from your disc; or
+   - its extracted folder, the one holding `datahdd.afs` and `datadvd.afs`.
+2. **Show the game where it is:**
+   - **Windows:** open **Gameplay** > **DOAXBV Disc** in the launcher and
+     choose it. Dropping an `.iso` on the Windows launcher window still
+     imports its soundtrack, not the swimsuits;
+   - **macOS:** **Gameplay** > **DOAXBV Disc** in the launcher;
+   - **Linux and Steam Deck:** put the `.iso` (with _xtreme_, _doax_ or
+     _beach_ in its name) in `private/`, or write its path on the first line of
+     `private/doaxbv-path.txt`;
+   - **any platform:** set `RECOMP_DOAXBV_DISC` to the `.iso` or folder.
+
+   A found disc is remembered in `private/doaxbv-path.txt`.
+3. **Leave Swimsuits on** in the launcher (**Gameplay** page; it is on by
+   default) and start the game. `tools/run_game.py` takes `--swimsuits` and
+   `--no-swimsuits` to override the saved choice for one run.
+4. **In a fight with one of the women, click L3** (or press Tab) and press
+   **LB** (see [In a fight](#in-a-fight)). The first time a suit is chosen it
+   is built from the disc, in a few milliseconds.
+
+The suit recipes ship with the port (`recipes/doaxbv-suits.pack.gz`) and are
+unpacked to `private/doaxbv-suits.pack` on first start. Without them or a
+disc the game is unchanged. If nothing happens on L3, the game log in
+`private/play-logs/` should show a `recomp costume inject: DOAXBV disc ...`
+line; "not usable" or "unset" there means the disc was not found.
+
+The launcher saves two choices in `private/launcher.json`:
+
+| Key | Default | Effect |
+|---|---|---|
+| `swimsuits` | `true` | Turns the swimsuit switch on or off (the **Swimsuits** row). |
+| `swimsuit_start_favorite` | `false` | Each fighter starts in her first favorite (**Start In Favorite**). |
+
+## In a fight
+
+Everyone starts in her DOA2U costume. Nothing changes until a switch is used.
+
+Click **L3** (press in the left stick) on any controller, or press **Tab** on
+the keyboard, to open the Swimsuits menu, and again to close it. While the
+menu is open, the controller's left half sets P1 and its right half P2, and a
+panel shows both players' swimsuits.
+
+| Menu open (**L3** or **Tab**) | P1 (left half) | P2 (right half) |
+|---|---|---|
+| Next / previous swimsuit | **LB** / **LT** | **RB** / **RT** |
+| Mark or unmark a favorite | **X** | **B** |
+| Browse only favorites, or every swimsuit again | **Y** | **Y** |
+
+On the keyboard these keys work as well:
+
+| Keyboard | Effect |
+|---|---|
+| **1** / **2**, or **F5** / **F6** (hold **Shift** to go back) | P1 / P2 swimsuit |
+| **F** (**Shift+F**: P2) | Mark the swimsuit as a favorite |
+| **G** | Browse favorites only, or every swimsuit again |
+
+Holding a switch scrolls. A box under the life bars shows each player's
+swimsuit number and name while switching. The list for each fighter runs from
+her DOA2U costume through every DOAXBV swimsuit she can wear.
+
+Favorites are kept per girl in `private/suit-favorites.txt` and last between
+sessions.
+
+### In Free Camera
+
+In [Free Camera and Photo Mode](free-camera.md), **LB + D-Pad Left/Right**
+browses the suit of the fighter the camera is aimed at; her suit name shows in
+the camera telemetry bar. **L3** cycles the camera speed there and does not
+open the Swimsuits menu.
+
+## How it works
+
+The swimsuits are an engine-assisted host overlay. The runtime reads DOA2U's
+live fighter slot state (`g_render_model`, each slot's XPR banks, its draw
+lists, the physics root-bone tables and the bone matrix palette) and draws the
+DOAXBV suit in place of the fighter's body, with **zero guest RAM writes**.
+Nothing in the simulation changes, so the overlay is safe for rollback netplay
+and SyncTest. It works on both the Direct3D 11 and the SDL_GPU (Vulkan,
+Direct3D 12, Metal) backends.
+
+DOAXBV keeps every suit as a separate file fitted to each girl's body; its
+body and suit pieces, their textures and their vertex weights are all on the
+disc. What the disc does not say is how the game puts them together: which
+bone each piece hangs on, which body pieces a suit hides, and how the game
+bends its CPU-skinned pieces each frame. Those were taken once, offline, and
+reduced to a recipe per suit: bone bindings and offsets, materials, weld
+lists for the joints, and for every piece where its bytes are on the disc and
+the steps that turn them into the suit's. The pack stores identical pieces
+once.
+
+At run time the costume injector (`recomp-runtime/costume_inject.c`) loads a
+suit when it is chosen: `costume_menu.c` manages the suit catalog, favorites
+and overlay controls, `costume_asset.c` and `suit_recipe.c` read the ranges
+the recipe names from the disc image or folder and parse its `DXC1` image,
+`costume_pose.c` retargets DOAXBV's skeleton and simulates physics, and the
+injector draws the suit over the fighter's body. Ankles, elbows, wrists and
+toes bend each frame as DOAXBV bends them (`suit_joints.c`, with
+`body_joints.c`); legs, skirts and tassels follow `suit_legs.c`,
+`suit_skirt.c` and `suit_chain.c`. `costume_teams.c` keeps each girl's suit per
+player team, so each Tag Battle partner keeps her own.
+
+The fighter's own head, hair and eyes stay DOA2U's, so the overlay joins them
+to the DOAXBV body at the neck. The hands are DOA2U's live animated hands,
+re-seated onto the DOAXBV wrist in bone-local space (`costume_pose.c` /
+`costume_inject.c`); set `RECOMP_COSTUME_NATIVE_HANDS=0` to use DOAXBV's
+morph-driven hands (`suit_hands.c`) instead.
+
+See [Sister-project reuse](reuse.md#doaxbv-swimsuits) for where this code comes
+from.
+
+## Limits
+
+- Lisa is absent from DOA2U, so only six fighters (plus Christie when
+  present) wear suits.
+- Only chains that move a suit piece's vertices are read; DOAXBV's chains that
+  draw rigid pieces at their nodes keep their rest shape.
+- Past about 30 degrees the neck can crease slightly at the throat.
+- Cloth highlights are a little strong under some stages' lights.
+
+## Runtime options
+
+| Variable | Effect |
+|---|---|
+| `RECOMP_DOAXBV_DISC` | The DOAXBV disc: an `.iso` or a folder with `datahdd.afs` and `datadvd.afs`. |
+| `RECOMP_COSTUME_PACK` | The unpacked recipe pack. `tools/run_game.py` unpacks `recipes/doaxbv-suits.pack.gz` into `private/`. |
+| `RECOMP_COSTUME_FAVORITES` | The favorites file. Default: `suit-favorites.txt` beside the recipe pack. |
+| `RECOMP_COSTUME_START_FAVORITE=1` | Each fighter starts in her first favorite (the launcher's **Start In Favorite**). |
+| `RECOMP_COSTUME_NATIVE_HANDS=0` | Uses DOAXBV's hands instead of DOA2U's live animated hands. |
+| `RECOMP_COSTUME_SKIN_MATCH=0` | Keeps DOAXBV's own skin colour. |
+| `RECOMP_CHEST_PLACE=0` | Leaves the chest where DOAXBV's spine puts it. |
+| `RECOMP_NECK_FOLLOW=0` | Skins the neck as DOAXBV does, without carrying it to the head. |
+| `RECOMP_SKIRT_PHYSICS=0` | Leaves skirts and tassels in their captured shape. |
+| `RECOMP_COSTUME_HEAD_UP`, `RECOMP_COSTUME_HEAD_FORWARD` | Override the girl's head offset, in cm. |
