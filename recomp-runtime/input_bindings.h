@@ -55,9 +55,10 @@ void recomp_input_bindings_apply_pad(
     RecompInputGamepad *gamepad);
 
 /* Applies keyboard bindings using is_pressed(vk) and writes into gamepad;
-   outside fights A and B come from the menu keys instead. A key held when
-   that changes, whose meaning changes with it, presses nothing until
-   released, so a fight's last press never lands on a menu. */
+   outside fights A and B come from the menu keys instead, which take priority
+   over any other binding sharing their key. A key held when that changes,
+   whose meaning changes with it, presses nothing until released, so a fight's
+   last press never lands on a menu. */
 void recomp_input_bindings_apply_keyboard(
     bool (*is_pressed)(int key),
     bool in_fight,

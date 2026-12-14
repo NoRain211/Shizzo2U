@@ -1594,8 +1594,8 @@ rebound button across menu/fight transitions until released so menus keep the
 standard 1:1 pad buttons while keyboard bindings stay global. The one
 exception is the keyboard's A and B: outside a fight (the same predicate) they
 come from the menu Confirm and Cancel keys (`recomp_input_host_menu_key`,
-saved as `confirm` and `cancel`), held keys masked across the switch the same
-way, so F+P and Kick can move without moving menu navigation.
+saved as `confirm` and `cancel`), which override other bindings on the same
+keys. Keys that change meaning stay masked until released.
 The per-pad lookups live in host memory, and the sets persist
 in the controller file. The Rebind device list is the game's five-row list (a
 pad type other than 4), which is as tall as it gets: its items are the

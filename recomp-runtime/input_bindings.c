@@ -413,12 +413,24 @@ void recomp_input_bindings_apply_keyboard(
     memcpy(menus, menu_keys, sizeof menus);
     unlock_bindings();
     const bool switched = keyboard_known && in_fight != keyboard_in_fight;
-    for (unsigned m = 0u; m < RECOMP_INPUT_MENU_COUNT; ++m) {
-        const int keys[2] = {menus[m], sources[menu_bindings[m]]};
-        if (switched && keys[0] != keys[1])
+    /* A menu key can also be bound to e.g. Start or X in a fight. Only its
+       menu action should reach the guest outside fights. */
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
+        const int fight_key = sources[i];
+        int menu_key = fight_key;
+        for (unsigned m = 0u; m < RECOMP_INPUT_MENU_COUNT; ++m) {
+            if (i == menu_bindings[m]) {
+                menu_key = menus[m];
+                break;
+            }
+            if (fight_key == menus[m]) menu_key = -1;
+        }
+        if (switched && fight_key != menu_key) {
+            const int keys[2] = {fight_key, menu_key};
             for (unsigned k = 0u; k < 2u; ++k)
                 if (keys[k] >= 0 && keys[k] < RECOMP_INPUT_KEY_COUNT) keyboard_held_over[keys[k]] = is_pressed(keys[k]);
-        if (!in_fight) sources[menu_bindings[m]] = menus[m]; /* outside fights the menu keys press A and B */
+        }
+        if (!in_fight) sources[i] = menu_key;
     }
     keyboard_known = true;
     keyboard_in_fight = in_fight;

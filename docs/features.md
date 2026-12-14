@@ -470,7 +470,8 @@ keyboard input on any chosen player port (**P1** by default).
 | Menu Confirm / Cancel | **Z** / **X** |
 
 Outside fights the keyboard's A and B come from the **Confirm** and
-**Cancel** keys, so rebinding A or B for a fight leaves menus on Z and X.
+**Cancel** keys. If a key also has a fight binding, only its menu action
+applies outside fights.
 
 ### Global and feature hotkeys
 

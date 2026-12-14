@@ -84,8 +84,8 @@ void recomp_input_host_bind_menu_key(unsigned menu, int key);
 const char *recomp_input_host_binding_label(unsigned binding);
 /* Predicate checked when sampling: while it returns false, host pad bindings
    fall back to the default 1:1 Xbox pad layout so menus stay navigable, and
-   the keyboard's A and B come from its menu keys; its other bindings always
-   apply. NULL enables pad rebinds and the keyboard's A and B keys always. */
+   the keyboard's menu keys press A and B and override any other binding on
+   the same key. NULL enables pad rebinds and the keyboard's fight bindings. */
 typedef bool (*RecompInputPadRebindPredicate)(void);
 void recomp_input_host_set_pad_rebind_predicate(RecompInputPadRebindPredicate predicate);
 /* True when the pad the menus speak for (port 0's, else the first connected)

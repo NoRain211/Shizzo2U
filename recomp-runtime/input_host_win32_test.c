@@ -390,6 +390,33 @@ static int menu_keys(void)
     recomp_rebind_save();
     CHECK(strstr(read_whole(keyboard), "\"confirm\": \"Z\"") != NULL &&
           strstr(read_whole(keyboard), "\"cancel\": \"X\"") != NULL);
+    /* Enter and A normally press Start and X. In a menu those would
+       also start or refresh while trying to confirm or cancel. */
+    recomp_input_host_bind_menu_key(RECOMP_INPUT_MENU_CONFIRM, 0x0d);
+    recomp_input_host_bind_menu_key(RECOMP_INPUT_MENU_CANCEL, 'A');
+    recomp_input_keyboard_reset();
+    fight_rebind_flag = false;
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_input_keyboard_event('A', true);
+    recomp_input_keyboard_event(0x0d, true);
+    recomp_input_keyboard_event('S', true); /* unrelated Y stays live */
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu && (pad.buttons & 0x0010u) == 0u);
+    fight_rebind_flag = true;
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu && (pad.buttons & 0x0010u) == 0u);
+    recomp_input_keyboard_event('A', false);
+    recomp_input_keyboard_event(0x0d, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_input_keyboard_event('A', true);
+    recomp_input_keyboard_event(0x0d, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu &&
+          (pad.buttons & 0x0010u) != 0u);
+    fight_rebind_flag = false;
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu);
     /* Pads have no menu keys to listen for. */
     recomp_rebind_listen(RECOMP_REBIND_MENU, 1u);
     CHECK(recomp_rebind_name(RECOMP_REBIND_MENU, 1u) == NULL);
