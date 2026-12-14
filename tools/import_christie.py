@@ -31,7 +31,7 @@ CHRISTIE = 20
 # +2); and the costumes the disc installs: {u8 character, 0, u8 0xa0 + n, 0,
 # u32 XPR id, u32 CAT id, sizes}, 20 bytes each.
 FILE_LISTS, FILE_TABLE, INSTALLED = 0x693b50, 0x69f120, 0x694018
-COMMON_MOTIONS = 2                      # comon.mot's file id (common_files_load, 0xd35c0)
+COMMON_SCRIPTS, COMMON_MOTIONS = 1, 2   # anime_cm.bin and comon.mot (common_files_load, 0xd35c0)
 # Sprites: a sprite id is group << 16 | index, its 12-byte rectangle {left,
 # top, right, bottom, u16 texture} is in the group's table at 0x686698; group
 # 1 (the fight's) is loaded from spgame.xpr and group 4 (Character Select's)
@@ -93,8 +93,9 @@ RESULTS = {
     "voice.afs": "9793493ceb9d0409042ea948c80106605f474def7fec84dccdee9694bfa6069f",
     # Her Character Select camera scripts (camera_script), 0xa0 bytes on her and 0xe0 once picked.
     "cameras.bin": "f66dc5671bd3d8701c745eb23b86060dad216f306efa6341b4ca62f2e67c2b6e",
-    # DOA2U's common motions with the DOA3 ones her reactions play (christie_bank.common_motions).
+    # DOA2U's common motions and scripts with the DOA3 ones her reactions play.
     "comon.mot": "bb3bc8e39c70300b28bc986b1c21a37128b7842850c0cb68e5bf53e0d0458ce2",
+    "anime_cm.bin": "74ecd832359475a701d873a3743c9e976ad977fc14cd779620b1ab2de0ab1b9e",
     # Her two edge-throw rows (christie_bank.edge_rows), 28 bytes each.
     "edges.bin": "4efc7f17a01a4d788b10934bd587bbb11a4f74e9e5aee1567c1bb36370c32775",
     # Her DOA3 throw/hold camera rows, scripts and streams (christie_bank.throw_cameras).
@@ -270,6 +271,8 @@ def convert(doa3, doa2u):
     files.append(b"".join(camera_script(x2[start:end], script3) for (start, end), script3 in zip(starts, cameras3)))
     archive, index = entry(COMMON_MOTIONS)
     files.append(christie_bank.common_motions(bin2, archive.read(index), loadfile.named("comon.mot")))
+    archive, index = entry(COMMON_SCRIPTS)
+    files.append(christie_bank.common_scripts(bin2, archive.read(index), loadfile.named("anime_cm.bin")))
     files.append(christie_bank.edge_rows(tables.edge_moves, CHRISTIE))
     files.append(christie_bank.throw_cameras(x3, throw_cam_rows, cam_tables, tables.edge_moves))
     if [sha256(data) for data in files] != list(RESULTS.values()):

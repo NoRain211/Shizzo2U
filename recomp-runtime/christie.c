@@ -414,6 +414,8 @@ enum {
     ANTI_AIR_KICK_HOLD = 0x181u,
     BANK_ALLOC = 0x000d8500u,        /* fighter_bank_memory_alloc */
     COMMON_MOTION_DATA = 0x0087cfc4u, /* g_common_motion_data */
+    COMMON_SCRIPTS_ID = 1u,          /* anime_cm.bin (common_files_load, 0xd35c0) */
+    COMMON_SCRIPTS_ROOM = 0xa000u,   /* 0xd8500 allocates this much for it */
     COMMON_MOTIONS_ID = 2u,          /* comon.mot (common_files_load, 0xd35c0) */
     DISC_COMMON_ROOM = 0x130000u,    /* 0xd8500 allocates this much for it */
     COMMON_ROOM = 0x140000u,         /* christie_bank.COMMON_LIMIT */
@@ -491,6 +493,7 @@ static uint8_t edges[2u * LEDGE_ROW]; /* her two edge-throw rows (edges.bin) */
 static bool edge_throws;
 static bool sound_bank;
 static bool common_motions; /* comon.mot with the DOA3 motions her reactions play, and room for it */
+static bool common_scripts; /* anime_cm.bin with the DOA3 scripts for those motions */
 static uint32_t collision_list; /* her rows in runner memory, or 0 */
 static uint32_t pose_cameras;   /* her win camera rows in runner memory, or 0 */
 static uint32_t move_cameras;   /* her throw/hold camera rows in runner memory, or 0 */
@@ -513,6 +516,11 @@ static bool file_of(uint16_t id, char *path, size_t size, uint32_t *room)
     if (id >= FIRST_ID && id < FIRST_ID + 4u) {
         snprintf(path, size, "%s/%s", folder, bank[id - FIRST_ID]);
         *room = id == FIRST_ID ? BIN_ROOM : MOT_ROOM;
+        return true;
+    }
+    if (id == COMMON_SCRIPTS_ID) {
+        snprintf(path, size, "%s/anime_cm.bin", folder);
+        *room = COMMON_SCRIPTS_ROOM;
         return true;
     }
     if (id == COMMON_MOTIONS_ID) {
@@ -590,6 +598,7 @@ bool recomp_christie_install(const char *files)
     if (edge_throws) memcpy(edges, edge_file, sizeof edges); /* an older import has none: her normal throw */
     sound_bank = file_size(SOUND_BANK_ID) != 0u; /* an older import has none: she keeps the disc's */
     common_motions = file_size(COMMON_MOTIONS_ID) != 0u; /* nor its own common motions */
+    common_scripts = common_motions && file_size(COMMON_SCRIPTS_ID) != 0u; /* nor their scripts */
     snprintf(path, sizeof path, "%s/voice.afs", folder);
     voice_count = costumes != 0u ? read_voices(path) : 0u;
     recomp_kernel_file_alias(VOICE_DISC_PATH, voice_count != 0u ? path : NULL);
@@ -611,7 +620,7 @@ uint64_t recomp_christie_digest(void)
 {
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
         "voice_go.wva", "voice.afs", "links.bin", "collisions.bin", "cameras.bin", "face0.argb", "face1.argb",
-        "comon.mot", "edges.bin", "throw_cameras.bin"};
+        "comon.mot", "anime_cm.bin", "edges.bin", "throw_cameras.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -1011,7 +1020,9 @@ static void start_read(void)
     const uint16_t id = *(const uint16_t *)(const void *)recomp_memory(esp + 4u, 2u);
     char path[1100];
     uint32_t room;
-    if (!enabled || !file_of(id, path, sizeof path, &room) || (id == COMMON_MOTIONS_ID && !common_motions)) {
+    if (!enabled || !file_of(id, path, sizeof path, &room) ||
+        (id == COMMON_MOTIONS_ID && !common_motions) ||
+        (id == COMMON_SCRIPTS_ID && (!common_scripts || !common_motions))) {
         sub_000D6F60();
         return;
     }
@@ -1472,7 +1483,10 @@ static void facing_turn(void)
     uint16_t move;
     memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
     if (enabled && *recomp_memory_u32(esp + 8u) == 1u && *recomp_memory(record + 1u, 1u) == CHRISTIE &&
-        *recomp_memory(record + RECORD_CLASS, 1u) == 3u && move == UNTURNED_MOVE) return;
+        *recomp_memory(record + RECORD_CLASS, 1u) == 3u && move == UNTURNED_MOVE) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
     sub_0010F230();
 }
 
@@ -1554,6 +1568,7 @@ static void move_test(void)
     memcpy(&previous, recomp_memory(PREVIOUS_MOVES + 2u * *recomp_memory(COMMAND_SIDE, 1u), 2u), 2u);
     *recomp_memory_u32(state) = cursor - 2u;
     if (previous != (operand & ~PREVIOUS_MOVE)) *recomp_memory(state + 4u, 1u) = 1u;
+    kernel_return_caller_cleanup(0u);
 }
 
 /* With the third row, Character Select's Select/Back legend sits lower. */

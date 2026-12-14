@@ -686,8 +686,34 @@ def stored_motions(mots2):
     return ids
 
 
-# ---- common motions (comon.mot, file id 2: 0xd35c0, relocated by 0xd33a0) ----
+# ---- common motions and scripts (anime_cm.bin id 1, comon.mot id 2: 0xd35c0) -
 COMMON_LIMIT = 0x140000                 # christie.c's buffer for it; 0xd8500 allocates 0x130000
+COMMON_SCRIPTS_LIMIT = 0xa000           # 0xd8500 allocates 0xa000 for anime_cm.bin
+
+
+def common_scripts(bin2, scr2, scr3):
+    """DOA2U's common move scripts (anime_cm.bin) with DOA3's scripts for the
+    common reactions section 8 plays that DOA2U dropped (pointed at its empty
+    0xffff script)."""
+    wanted = {u16(r, 0) & 0x1fff for r in rows(bin2, header(bin2), 8, 16) if 0x2000 <= u16(r, 0) < 0x4000}
+    off2, off3 = u32(scr2, 0), u32(scr3, 0)
+    out = bytearray(scr2)
+    for n in sorted(wanted):
+        need(n < 0x400, f"common script {n:#x} is out of range")
+        p2, p3 = u32(scr2, off2 + 4 * n), u32(scr3, off3 + 4 * n)
+        if u16(scr2, p2) != 0xffff or u16(scr3, p3) == 0xffff:
+            continue
+        q = p3
+        while q + 2 <= len(scr3) and u16(scr3, q) != 0xffff:
+            q += 2
+        need(q + 2 <= len(scr3), f"unterminated DOA3 common script {n:#x}")
+        if len(out) & 1:
+            out.append(0)
+        struct.pack_into("<I", out, off2 + 4 * n, len(out))
+        out.extend(scr3[p3:q + 2])
+    need(len(out) <= COMMON_SCRIPTS_LIMIT,
+         f"the common scripts are {len(out):,} bytes; the buffer has {COMMON_SCRIPTS_LIMIT:,}")
+    return bytes(out)
 
 
 def common_motions(bin2, com2, com3):

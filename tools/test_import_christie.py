@@ -99,6 +99,32 @@ class BankTests(unittest.TestCase):
         self.assertEqual(payload[offs[2]:offs[3]], words(0x20001, 0, 0x20008, 10, 0x10009))
         self.assertEqual(payload[offs[3]:], words(0x10009))
 
+    def test_common_scripts_adds_only_missing_doa3_scripts(self):
+        # Build a tiny fake BIN whose section 8 references common reactions 0x2001 (present) and 0x2002 (dropped).
+        hdr = [0] * 33
+        hdr[8] = 132
+        sec8 = struct.pack("<H14x", 0x2001) + struct.pack("<H14x", 0x2002)
+        bin2 = struct.pack("<33I", *hdr) + sec8
+
+        def script_file(entries):
+            head = bytearray(4 + 4 * 0x400)
+            struct.pack_into("<I", head, 0, 4)
+            body = bytearray(struct.pack("<H", 0xffff))   # empty script at offset 0x1004
+            for i in range(0x400):
+                struct.pack_into("<I", head, 4 + 4 * i, len(head))
+            for idx, data in entries.items():
+                struct.pack_into("<I", head, 4 + 4 * idx, len(head) + len(body))
+                body += data
+            return bytes(head + body)
+
+        s1_2 = struct.pack("<3H", 0, 1, 0xffff)
+        s1_3 = struct.pack("<4H", 0, 1, 9, 0xffff)
+        s2_3 = struct.pack("<4H", 0, 2, 7, 0xffff)
+        out = bank.common_scripts(bin2, script_file({1: s1_2}), script_file({1: s1_3, 2: s2_3}))
+        p1, p2 = struct.unpack_from("<2I", out, 4 + 4 * 1)
+        self.assertEqual(out[p1:p1 + len(s1_2)], s1_2)    # DOA2U's existing script is kept
+        self.assertEqual(out[p2:p2 + len(s2_3)], s2_3)    # dropped DOA3 script is appended
+
     def test_a_dropped_motion_plays_the_default_and_its_data_goes(self):
         def record(first):
             return struct.pack("<44I", first, *[0] * 43)

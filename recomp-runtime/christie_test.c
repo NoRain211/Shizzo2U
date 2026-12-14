@@ -93,12 +93,15 @@ static uint32_t *u(uint32_t address) { return recomp_memory_u32_checked(address)
 static uint32_t argument(unsigned i) { return *u(recomp_runtime.registers.esp + 4u + 4u * i); }
 
 /* Calls a guest address as the game's code would: through this module's hook. */
+static int32_t last_esp_delta;
 static uint32_t call(uint32_t address, unsigned count, uint32_t a, uint32_t c, uint32_t d)
 {
     const uint32_t arguments[3] = {a, c, d}, saved = recomp_runtime.registers.esp;
     for (unsigned i = count; i > 0u; --i) *u(recomp_runtime.registers.esp -= 4u) = arguments[i - 1u];
     *u(recomp_runtime.registers.esp -= 4u) = 0u;
+    const uint32_t entry = recomp_runtime.registers.esp;
     recomp_christie_lookup_manual(address)();
+    last_esp_delta = (int32_t)(recomp_runtime.registers.esp - entry);
     recomp_runtime.registers.esp = saved;
     return recomp_runtime.registers.eax;
 }
@@ -307,7 +310,7 @@ static void expect(const char *name, bool ok)
 }
 
 static const char *const files[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
-    "cos00.xpr", "cos00.cat", "cos01.xpr", "cos01.cat", "voice_go.wva", "comon.mot"};
+    "cos00.xpr", "cos00.cat", "cos01.xpr", "cos01.cat", "voice_go.wva", "comon.mot", "anime_cm.bin"};
 enum { FILES = sizeof files / sizeof *files };
 
 static void write_files(const char *folder)
@@ -701,6 +704,8 @@ int main(void)
     expect("disc file", call(0x000d6f60u, 3u, 0x0018u, BUFFER, 0u) == 0u && disc_reads == 2u);
     expect("her common motions", call(0x000d6f60u, 3u, 2u, BUFFER, 0u) == 3u &&
         memcmp(b(BUFFER), "comon.mot", 9u) == 0 && disc_reads == 2u);
+    expect("her common scripts", call(0x000d6f60u, 3u, 1u, BUFFER, 0u) == 3u &&
+        memcmp(b(BUFFER), "anime_cm.bin", 12u) == 0 && disc_reads == 2u);
 
     /* Their buffer grows at the heap's end, or moves when something follows it. */
     call(0x000d8500u, 0u, 0u, 0u, 0u);
@@ -959,7 +964,7 @@ int main(void)
     *(uint16_t *)(void *)b(her + 0x32u) = 0x113u;
     turns = 0u;
     call(0x0010f230u, 2u, 0u, 1u, 0u);
-    expect("her 0x113 unturned", turns == 0u);
+    expect("her 0x113 unturned", turns == 0u && last_esp_delta == 4);
     call(0x0010f230u, 2u, 0u, 2u, 0u);
     *b(her + 1u) = KASUMI;
     call(0x0010f230u, 2u, 0u, 1u, 0u);
@@ -1012,11 +1017,13 @@ int main(void)
     *u(state) = operand + 1u;
     *b(state + 4u) = 0u;
     call(0x0001a5b0u, 1u, state, 0u, 0u);
-    expect("previous move matches", *u(state) == operand - 1u && *b(state + 4u) == 0u && own_move_tests == 0u);
+    expect("previous move matches", *u(state) == operand - 1u && *b(state + 4u) == 0u &&
+        own_move_tests == 0u && last_esp_delta == 4);
     *(uint16_t *)(void *)b(0x007caa2cu + 2u) = 6u;
     *u(state) = operand + 1u;
     call(0x0001a5b0u, 1u, state, 0u, 0u);
-    expect("previous move differs", *u(state) == operand - 1u && *b(state + 4u) == 1u && own_move_tests == 0u);
+    expect("previous move differs", *u(state) == operand - 1u && *b(state + 4u) == 1u &&
+        own_move_tests == 0u && last_esp_delta == 4);
     *b(operand + 1u) = 0u;
     *u(state) = operand + 1u;
     call(0x0001a5b0u, 1u, state, 0u, 0u);

@@ -1241,8 +1241,12 @@ her hand shapes. Her hit slots also name 12 common reaction records that DOA2U
 dropped with their motions. The importer adds the records after her own in
 section 8 (`motion_record_for_fighter`, `0x109910`, has no upper bound) and
 their nine motions to a copy of DOA2U's common motions (`comon.mot`, file id
-2, `christie_bank.common_motions`) at their DOA3 numbers, which no DOA2U
-record uses. `motion_common_relocate` (`0xd33a0`) skips a record it has
+2, `christie_bank.common_motions`) and their 11 motion scripts to a copy of
+DOA2U's common move scripts (`anime_cm.bin`, file id 1,
+`christie_bank.common_scripts`) at their DOA3 numbers, which no DOA2U
+record uses (`anime_cm.bin` grows from `0x917e` to `0x94ce` bytes, inside
+`0xd8500`'s `0xa000` buffer, and `christie.c` serves it as file id 1).
+`motion_common_relocate` (`0xd33a0`) skips a record it has
 moved, so the added ones can follow the disc's. The copy is `0x13a608`
 bytes, but `fighter_bank_memory_alloc` (`0xd8500`) gives
 `g_common_motion_data` (`0x87cfc4`) `0x130000`: `christie.c` grows that
