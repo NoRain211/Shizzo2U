@@ -56,6 +56,7 @@ enum {
     PLAYER = 0x00a00000u,
     HELENA = 7u,
     POSE_CAMERAS = 0x00637a08u,
+    MOVE_CAMERAS = 0x00637908u,
     CAMERA_SCRIPT_COUNT = 0x0062e46cu,
     CAMERA_SCRIPTS = 0x0062e470u,
     SCRIPT_TABLE = 0x00b00000u,
@@ -149,6 +150,47 @@ static unsigned ranked, captured, boards;
 void sub_000C1440(void) { ++ranked; recomp_runtime.registers.eax = 1u; }
 void sub_002B4A70(void) { ++captured; }
 void sub_00297870(void) { ++boards; }
+static unsigned dbcc0_calls, single_play_calls, match_play_calls, shuffle_calls, ta_calls, ta_tag_calls, tag_battle_calls;
+static uint8_t bayman_unlocked = 1u, hitomi_unlocked = 1u;
+static uint32_t rand_seq;
+void sub_00021420(void) { recomp_runtime.registers.eax = bayman_unlocked; }
+void sub_00021430(void) { recomp_runtime.registers.eax = hitomi_unlocked; }
+void sub_003352A4(void) { recomp_runtime.registers.eax = rand_seq++; }
+void sub_000DBCC0(void) { ++dbcc0_calls; recomp_runtime.registers.eax = 0u; }
+void sub_000C48C0(void) { ++single_play_calls; }
+void sub_000C8040(void)
+{
+    ++match_play_calls;
+    const uint32_t profile = *u(0x0087cfa8u);
+    if (profile != 0u && *b(TAG_MATCH) == 0u) {
+        const uint8_t s0 = *b(STAT_INDEX + *b(SIDE_CHARACTER));
+        const uint8_t s1 = *b(STAT_INDEX + *b(SIDE_CHARACTER + 0x94u));
+        ++*u(profile + 0x2c68u + 4u * s0);
+        ++*u(profile + 0x2c68u + 4u * s1);
+    }
+}
+void sub_000C3F70(void) { ++shuffle_calls; }
+void sub_000CA010(void) { ++ta_calls; }
+void sub_000C7770(void)
+{
+    ++ta_tag_calls;
+    *b(0x008a3924u) = 0u;
+    for (unsigned i = 0u; i < 10u; ++i) *b(0x008a3a24u + i) = (uint8_t)i;
+}
+void sub_000C7410(void)
+{
+    ++tag_battle_calls;
+    *b(0x008a3924u) = 0u;
+    for (unsigned i = 0u; i < 10u; ++i) *b(0x008a3a24u + i) = (uint8_t)i;
+}
+void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
+{
+    (void)saved_esp; (void)member; (void)line;
+    if (guest_address == 0x000c6b00u) {
+        uint8_t c = 0xffu;
+        recomp_runtime.registers.eax = recomp_christie_tag_costume((uint8_t)argument(0u), &c) ? c : 0x55u;
+    } else abort();
+}
 static unsigned tag_plays;
 static uint8_t patch_index;
 static uint16_t tag_moves[3];
@@ -163,6 +205,37 @@ void sub_00017E50(void) { sub_00016320(); }
 static uint32_t legend_height;
 void sub_000A0B70(void) { legend_height = *u(0x00e65a84u); }
 void sub_00108CB0(void) { recomp_runtime.registers.eax = 0u; }
+static unsigned turns;
+void sub_0010F230(void) { ++turns; }
+static unsigned own_move_tests;
+void sub_0001A5B0(void) { ++own_move_tests; }
+/* fighter_command_to_motion as entry 0xd0 of DOA2U's table has it: her move 0x16a. */
+void sub_0010EFF0(void) { *(uint16_t *)(void *)b(0x0087ae30u + 0x94u * argument(0u) + 0x32u) = 0x16au; }
+
+/* The edge-throw table readers see the rows as they are during the call. */
+enum { LEDGE_TABLE = 0x004417f0u, LEDGE_ROW = 28u };
+static uint8_t ledge_seen[30u * LEDGE_ROW];
+static unsigned ledge_reads;
+static void ledge_read(void) { memcpy(ledge_seen, b(LEDGE_TABLE), sizeof ledge_seen); ++ledge_reads; }
+void sub_0010BEC0(void) { ledge_read(); }
+void sub_0010BA60(void) { ledge_read(); }
+void sub_0010EBE0(void) { ledge_read(); }
+
+/* The guest heap only bumps; the bank allocator may allocate after the common motions. */
+static uint32_t heap_cursor = 0x01000000u;
+static bool heap_tail;
+uint32_t xbox_HeapCheckpoint(void) { return heap_cursor; }
+uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
+{
+    const uint32_t start = (heap_cursor + alignment - 1u) & ~(alignment - 1u);
+    heap_cursor = start + size;
+    return start;
+}
+void sub_000D8500(void)
+{
+    *u(0x0087cfc4u) = xbox_HeapAlloc(0x130000u, 0x1000u);
+    if (heap_tail) xbox_HeapAlloc(0x10u, 4u);
+}
 static uint8_t bank_index; /* her stat index as the bank functions saw it */
 void sub_000D46F0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000D60A0(void) { bank_index = *b(STAT_INDEX + CHRISTIE); }
@@ -234,7 +307,7 @@ static void expect(const char *name, bool ok)
 }
 
 static const char *const files[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
-    "cos00.xpr", "cos00.cat", "cos01.xpr", "cos01.cat", "voice_go.wva"};
+    "cos00.xpr", "cos00.cat", "cos01.xpr", "cos01.cat", "voice_go.wva", "comon.mot"};
 enum { FILES = sizeof files / sizeof *files };
 
 static void write_files(const char *folder)
@@ -315,6 +388,43 @@ static void write_cameras(const char *folder)
     fclose(file);
 }
 
+static void write_throw_cameras(const char *folder)
+{
+    uint8_t blob[512];
+    uint32_t at = 0u;
+    const uint32_t hdr[6] = {2u, 2u, 1u, 1u, 1u, 1u};
+    memcpy(blob + at, hdr, sizeof hdr); at += (uint32_t)sizeof hdr;
+    /* Row 0: move 0x83, mode 3, script 0; Row 1: move 0x83, mode 5, frames 0x64. */
+    uint8_t rows[40] = {0};
+    rows[2] = 0x83u; rows[8] = 0xffu; rows[9] = 0xffu; rows[10] = 0xffu; rows[11] = 0xffu; rows[12] = 3u;
+    rows[22] = 0x83u; rows[28] = 0xffu; rows[29] = 0xffu; rows[30] = 0xffu; rows[31] = 0xffu; rows[32] = 5u; rows[36] = 0x64u;
+    memcpy(blob + at, rows, sizeof rows); at += (uint32_t)sizeof rows;
+    const uint32_t scr0[] = {
+        0x3000cu, 4u, 1u,
+        0x3000du, 0u, 0u, 0x3000du, 1u, 0u, 0x3000du, 2u, 0u, 0x3000du, 3u, 0u,
+        0x20013u, 0x5cu, 0x10014u,
+    };
+    const uint32_t scr1[] = {0x3000du, 0u, 0u, 0x10014u};
+    const uint32_t st[] = {0x10009u, 0x10009u, 0x10009u, 0x10009u};
+    const uint32_t offs[6] = {
+        0u,
+        (uint32_t)sizeof scr0,
+        (uint32_t)(sizeof scr0 + sizeof scr1),
+        (uint32_t)(sizeof scr0 + sizeof scr1 + 4u),
+        (uint32_t)(sizeof scr0 + sizeof scr1 + 8u),
+        (uint32_t)(sizeof scr0 + sizeof scr1 + 12u),
+    };
+    memcpy(blob + at, offs, sizeof offs); at += (uint32_t)sizeof offs;
+    memcpy(blob + at, scr0, sizeof scr0); at += (uint32_t)sizeof scr0;
+    memcpy(blob + at, scr1, sizeof scr1); at += (uint32_t)sizeof scr1;
+    memcpy(blob + at, st, sizeof st); at += (uint32_t)sizeof st;
+    char path[256];
+    snprintf(path, sizeof path, "%s/throw_cameras.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL || fwrite(blob, 1u, at, file) != at) abort();
+    fclose(file);
+}
+
 static void write_collisions(const char *folder)
 {
     uint8_t rows[32] = {0};
@@ -340,16 +450,34 @@ static void write_links(const char *folder)
     fclose(file);
 }
 
+/* Two edge-throw rows for her, the second's bytes after the first's. */
+static void write_edges(const char *folder)
+{
+    uint8_t rows[2u * LEDGE_ROW];
+    for (unsigned i = 0u; i < sizeof rows; ++i) rows[i] = (uint8_t)(0x80u + i);
+    rows[0] = rows[LEDGE_ROW] = CHRISTIE;
+    rows[1] = rows[LEDGE_ROW + 1u] = 0u;
+    char path[256];
+    snprintf(path, sizeof path, "%s/edges.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL || fwrite(rows, 1u, sizeof rows, file) != sizeof rows) abort();
+    fclose(file);
+}
+
 static void remove_files(const char *folder)
 {
     char links[256];
     snprintf(links, sizeof links, "%s/links.bin", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/edges.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/collisions.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/voice.afs", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/cameras.bin", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/throw_cameras.bin", folder);
     remove(links);
     for (unsigned set = 0u; set < 2u; ++set) {
         char path[256];
@@ -394,6 +522,7 @@ int main(void)
 
     write_files(folder);
     write_links(folder);
+    write_edges(folder);
     write_voices(folder);
     expect("install", recomp_christie_install(folder) && strstr(alias_host, "voice.afs") != NULL);
     recomp_christie_set_enabled(true);
@@ -440,11 +569,13 @@ int main(void)
     recomp_christie_install_assets();
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
     expect("no cameras: other fighters'", *u(PREVIEW_CAMERA + 4u * CHRISTIE) == 0x1e2u &&
-        *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x1fau && *u(CAMERA_SCRIPTS) == SCRIPT_TABLE);
+        *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x1fau && *u(CAMERA_SCRIPTS) == SCRIPT_TABLE &&
+        *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u);
     /* Group 0x2a's rect table, ending at row 0x82. */
     *u(SPRITE_GROUPS + 0x2au * 4u) = PANEL_TABLE;
     *u(PANEL_TABLE + 0x82u * 12u) = 0x12345678u;
     write_cameras(folder);
+    write_throw_cameras(folder);
     recomp_christie_install_assets();
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
     /* Her knock-back rows: copied to runner memory with an end row, named by her entry. */
@@ -453,24 +584,34 @@ int main(void)
         *(uint16_t *)(void *)b(rows) == 0x89u && *(uint16_t *)(void *)b(rows + 16u) == 0x8au &&
         *(uint16_t *)(void *)b(rows + 32u) == 0xffffu);
 
-    /* Character Select frames her with her own two scripts, the next ids after the disc's,
-       each linked to streams of its own after the disc's in each channel's table. */
+    /* Character Select frames her with her own two scripts, followed by her throw camera
+       scripts and streams in each channel's table. */
     const uint32_t scripts = *u(CAMERA_SCRIPTS), on = *u(scripts + 0x200u * 4u);
     bool linked = true;
     for (uint32_t channel = 0u; channel < 4u; ++channel) {
         const uint32_t count = 0x10u * (channel + 1u), table = *u(CAMERA_SCRIPTS + 8u + 8u * channel);
         const uint32_t on_stream = channel == 0u ? 0x40u : channel == 1u ? 0x54u : channel == 2u ? 0x68u : 0x74u;
         const uint32_t picked_stream = channel == 0u ? 0x40u : channel == 1u ? 0x6cu : channel == 2u ? 0xacu : 0xb8u;
-        linked = linked && table >= RUNNER_MEMORY && *u(CAMERA_SCRIPT_COUNT + 8u + 8u * channel) == count + 2u &&
+        linked = linked && table >= RUNNER_MEMORY && *u(CAMERA_SCRIPT_COUNT + 8u + 8u * channel) == count + 3u &&
             *u(table) == 0xcafe0000u + channel &&
             *u(table + count * 4u) == on + on_stream &&
             *u(table + (count + 1u) * 4u) == on + 0xa0u + picked_stream &&
+            *u(table + (count + 2u) * 4u) >= RUNNER_MEMORY &&
             *u(on + 12u + 12u * channel + 8u) == count && *u(on + 0xa0u + 12u + 12u * channel + 8u) == count + 1u;
     }
     expect("her preview cameras", *u(PREVIEW_CAMERA + 4u * CHRISTIE) == 0x200u &&
-        *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x201u && *u(CAMERA_SCRIPT_COUNT) == 0x202u &&
+        *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x201u && *u(CAMERA_SCRIPT_COUNT) == 0x204u &&
         scripts >= RUNNER_MEMORY && *u(scripts + 0x1ffu * 4u) == DISC_SCRIPT &&
         *u(scripts + 0x201u * 4u) == on + 0xa0u && *u(on) == 0x10000u && linked);
+    const uint32_t move_cams = *u(MOVE_CAMERAS + 4u * CHRISTIE);
+    const uint32_t throw_scr0 = *u(scripts + 0x202u * 4u), throw_scr1 = *u(scripts + 0x203u * 4u);
+    expect("her throw cameras", move_cams >= RUNNER_MEMORY && throw_scr0 >= RUNNER_MEMORY &&
+        throw_scr1 == throw_scr0 + 72u &&
+        *(uint16_t *)(void *)b(move_cams + 2u) == 0x83u && *(uint16_t *)(void *)b(move_cams + 12u) == 3u &&
+        *(uint16_t *)(void *)b(move_cams + 14u) == 0x202u && *(uint16_t *)(void *)b(move_cams + 32u) == 5u &&
+        *(uint16_t *)(void *)b(move_cams + 36u) == 0x64u && *(uint16_t *)(void *)b(move_cams + 40u) == 2u &&
+        *u(throw_scr0 + 8u) == 0x203u && *u(throw_scr0 + 20u) == 0x12u && *u(throw_scr0 + 32u) == 0x22u &&
+        *u(throw_scr0 + 44u) == 0x32u && *u(throw_scr0 + 56u) == 0x42u && *u(throw_scr1 + 8u) == 0x12u);
     /* Her wins 0xa8 to 0xac get the framed win shot, then the end row. */
     const uint32_t poses = *u(POSE_CAMERAS + 4u * CHRISTIE);
     expect("her win cameras", poses >= RUNNER_MEMORY &&
@@ -558,6 +699,22 @@ int main(void)
         memcmp(b(BUFFER), "cos01.cat", 9u) == 0 && *b(BUFFER + 9u) == 0u && *b(BUFFER + 0x7ffu) == 0u &&
         *b(BUFFER + 0x800u) == 0xeeu && *u(BUFFER + 0x2000u) == 0x800u);
     expect("disc file", call(0x000d6f60u, 3u, 0x0018u, BUFFER, 0u) == 0u && disc_reads == 2u);
+    expect("her common motions", call(0x000d6f60u, 3u, 2u, BUFFER, 0u) == 3u &&
+        memcmp(b(BUFFER), "comon.mot", 9u) == 0 && disc_reads == 2u);
+
+    /* Their buffer grows at the heap's end, or moves when something follows it. */
+    call(0x000d8500u, 0u, 0u, 0u, 0u);
+    const uint32_t in_place = *u(0x0087cfc4u);
+    expect("common motions grown", heap_cursor == in_place + 0x140000u);
+    heap_tail = true;
+    call(0x000d8500u, 0u, 0u, 0u, 0u);
+    const uint32_t moved = *u(0x0087cfc4u);
+    expect("common motions moved", moved > in_place + 0x140000u && moved % 0x1000u == 0u &&
+        heap_cursor == moved + 0x140000u);
+
+    /* Her anti-air holds. */
+    expect("anti-air holds", *(uint16_t *)(void *)b(0x006ac8bcu + 2u * CHRISTIE) == 0x17du &&
+        *(uint16_t *)(void *)b(0x006ac8f0u + 2u * CHRISTIE) == 0x181u);
 
     /* Her rumble rows come from the common list only. */
     *(uint16_t *)(void *)b(COMMON_RUMBLE + 20u) = 0x0123u;
@@ -583,16 +740,114 @@ int main(void)
     expect("ai comeback", ai_index == 0x1fu && *(uint16_t *)(void *)b(AI_COMEBACK_MOVES + 30u) == 0x185u &&
         *b(STAT_INDEX + CHRISTIE) == 0u);
 
-    /* Her fights change no profile record. */
+    /* Her fights change no profile record; awards still run when she is only the CPU opponent. */
     call(0x00025450u, 0u, 0u, 0u, 0u);
     expect("stats skip her", stats_index == 15u && *b(STAT_INDEX + CHRISTIE) == 0u);
-    call(0x000dc640u, 1u, 0u, 0u, 0u);
+    *b(PLAYER_SIDE) = 0u;
+    *b(PICKS) = KASUMI;
+    *b(SIDE_CHARACTER) = KASUMI;
     *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
     call(0x000dc640u, 1u, 0u, 0u, 0u);
+    expect("awards run when she is CPU opponent", awards == 1u);
+    *b(PICKS) = CHRISTIE;
+    call(0x000dc640u, 1u, 0u, 0u, 0u);
     call(0x000dc4c0u, 1u, 0u, 0u, 0u);
-    expect("awards skip her fights", awards == 1u);
+    expect("awards skip when player picked her", awards == 1u);
+    *b(PICKS) = KASUMI;
     call(0x00297870u, 2u, 0u, 1u, 0u);
     expect("no Live board for her fights", boards == 0u);
+
+    /* Unlock-preview check treats all her costumes as unlocked; single-play counts skip her. */
+    expect("all costumes unlocked for her", call(0x000dbcc0u, 1u, CHRISTIE, 0u, 0u) == 1u && dbcc0_calls == 0u);
+    expect("all costumes unlocked passes others through", call(0x000dbcc0u, 1u, KASUMI, 0u, 0u) == 0u && dbcc0_calls == 1u);
+    call(0x000c48c0u, 1u, 0u, 0u, 0u);
+    call(0x000c48c0u, 1u, 1u, 0u, 0u);
+    expect("single plays skip her side only", single_play_calls == 1u);
+    *u(0x0087cfa8u) = 0x00400000u; /* profile data */
+    *b(STAT_INDEX + KASUMI) = 5u;
+    *b(STAT_INDEX + CHRISTIE) = 2u; /* Zack's stat index */
+    *u(0x00400000u + 0x2c68u + 4u * 5u) = 10u;
+    *u(0x00400000u + 0x2c68u + 4u * 2u) = 20u;
+    call(0x000c8040u, 1u, 0u, 0u, 0u);
+    expect("match plays bump Kasumi but not Zack",
+        match_play_calls == 1u && *u(0x00400000u + 0x2c68u + 4u * 5u) == 11u &&
+        *u(0x00400000u + 0x2c68u + 4u * 2u) == 20u);
+    *b(STAT_INDEX + CHRISTIE) = 0u;
+
+    /* Time Attack Single appends her into the spare byte of 0x692b94. */
+    for (unsigned i = 0u; i < 14u; ++i) *b(0x00692b94u + i) = (uint8_t)i;
+    *b(0x00692b94u + 14u) = 0xffu;
+    *b(0x00692b94u + 15u) = 0u;
+    call(0x000ca010u, 0u, 0u, 0u, 0u);
+    expect("time attack pool includes her", ta_calls == 1u &&
+        *b(0x00692b94u + 14u) == CHRISTIE && *b(0x00692b94u + 15u) == 0xffu);
+
+    /* Survival Single & Tag shuffle draws from the 15-fighter pool including her, without overflowing count. */
+    const uint8_t stat_chars[15] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 0x11, 0x18, 0x15};
+    memcpy(b(0x006959dcu), stat_chars, 15u);
+    *b(0x008a3824u) = 14u;
+    *b(0x008783ecu) = 0u;
+    *b(TAG_MATCH) = 0u;
+    *b(0x008a3a08u + 14u) = 0x5au; /* sentinel right past 14 entries */
+    rand_seq = 0u;
+    call(0x000c3f70u, 0u, 0u, 0u, 0u);
+    bool saw_christie = false, saw_tengu = false, unique = true;
+    for (unsigned i = 0u; i < 14u; ++i) {
+        const uint8_t c = *b(0x008a3a08u + i);
+        if (c == CHRISTIE) saw_christie = true;
+        if (c == 0x11u) saw_tengu = true;
+        for (unsigned j = i + 1u; j < 14u; ++j)
+            if (*b(0x008a3a08u + j) == c) unique = false;
+    }
+    expect("survival single includes her without overflow",
+        shuffle_calls == 0u && saw_christie && !saw_tengu && unique && *b(0x008a3a08u + 14u) == 0x5au);
+    /* Tag Survival excludes active CPU opponents by character id (so Christie does not exclude Zack). */
+    *b(TAG_MATCH) = 1u;
+    *b(0x008a3824u) = 12u;
+    *b(0x008783ecu) = 12u;
+    *b(0x0087ae30u) = 1u; /* side 0 human -> side 1 CPU */
+    *b(0x0087ae0cu + 7u) = CHRISTIE;
+    *b(0x0087ae0cu + 8u) = 1u;
+    rand_seq = 0u;
+    call(0x000c3f70u, 0u, 0u, 0u, 0u);
+    bool tag_has_christie = false, tag_has_zack = false;
+    for (unsigned i = 0u; i < 12u; ++i) {
+        if (*b(0x008a3a08u + i) == CHRISTIE) tag_has_christie = true;
+        if (*b(0x008a3a08u + i) == 2u) tag_has_zack = true;
+    }
+    expect("survival tag excludes active Christie without excluding Zack", !tag_has_christie && tag_has_zack);
+    *b(TAG_MATCH) = 0u;
+    *b(0x0087ae0cu + 7u) = 0u;
+    *b(0x0087ae0cu + 8u) = 0u;
+
+    /* Time Attack Tag & Tag Battle inject her into the 5-pair ladder and track her own costume. */
+    *b(0x0087ae30u) = 1u; /* side 0 human -> side 1 CPU */
+    *b(0x0087ae0cu) = CHRISTIE;
+    *b(0x0087d24cu) = 0u; /* player wears costume 0 -> CPU Christie gets costume 1 */
+    *b(0x008783ecu) = 0u;
+    *b(0x008a3924u) = 1u;
+    rand_seq = 0u; /* slot 0 -> bout 0 first fighter */
+    call(0x000c7770u, 0u, 0u, 0u, 0u);
+    uint8_t tag_c = 0xffu;
+    expect("time attack tag places her and avoids mirror costume",
+        ta_tag_calls == 1u && *b(0x008a3a24u) == CHRISTIE &&
+        recomp_christie_tag_costume(CHRISTIE, &tag_c) && tag_c == 1u &&
+        *b(0x0087ae0cu + 7u) == CHRISTIE && *b(0x0087d24cu + 7u) == 1u &&
+        *b(SIDE_CHARACTER + 0x94u) == CHRISTIE && *b(SIDE_CHARACTER + 0x94u + 1u) == 1u);
+    /* Tag Battle preset run skips mirroring player's Christie; random-pairs run allows her. */
+    *b(0x008a3acdu) = 0u;
+    *b(0x008a3924u) = 1u;
+    rand_seq = 1u;
+    call(0x000c7410u, 0u, 0u, 0u, 0u);
+    expect("tag battle preset skips player mirror", tag_battle_calls == 1u && *b(0x008a3a24u + 1u) == 1u);
+    *b(0x008a3acdu) = 1u;
+    *b(0x008a3924u) = 1u;
+    rand_seq = 3u; /* slot 3 -> bout 1 partner */
+    call(0x000c7410u, 0u, 0u, 0u, 0u);
+    expect("tag battle random pairs places her", tag_battle_calls == 2u && *b(0x008a3a24u + 3u) == CHRISTIE);
+    *b(0x0087ae0cu) = 0u;
+    *b(0x0087ae0cu + 7u) = 0u;
+    *b(0x0087d24cu + 7u) = 0u;
 
     /* A run the player made with her ranks nowhere, here or on Live. */
     call(0x000c1440u, 2u, RANKS, RESULT, 0u);
@@ -698,7 +953,74 @@ int main(void)
     *b(victim + 0x37u) = 9u;
     *(uint16_t *)(void *)b(victim + 0x32u) = 0x285u;
     expect("her reaction row", call(0x00108cb0u, 3u, 0x006a8b28u, her, victim) == 1u);
+
+    /* Like DOA3, her move 0x113 does not turn her after it hits. */
+    *b(her + 0x37u) = 3u;
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x113u;
+    turns = 0u;
+    call(0x0010f230u, 2u, 0u, 1u, 0u);
+    expect("her 0x113 unturned", turns == 0u);
+    call(0x0010f230u, 2u, 0u, 2u, 0u);
+    *b(her + 1u) = KASUMI;
+    call(0x0010f230u, 2u, 0u, 1u, 0u);
+    expect("other turns unchanged", turns == 2u);
+    *b(her + 1u) = CHRISTIE;
+
+    /* While the edge-throw table is read with her on a side, her rows stand in for
+       the first pair of a fighter on neither side, and the table is whole after. */
+    uint8_t ledge_rows[30u * LEDGE_ROW];
+    for (unsigned i = 0u; i < 30u; ++i) {
+        memset(b(LEDGE_TABLE + LEDGE_ROW * i), (int)i, LEDGE_ROW);
+        *(uint16_t *)(void *)b(LEDGE_TABLE + LEDGE_ROW * i) = (uint16_t)(i / 2u);
+    }
+    memcpy(ledge_rows, b(LEDGE_TABLE), sizeof ledge_rows);
+    *b(victim + 1u) = 0u;   /* Zack, the first pair's */
+    const uint32_t readers[3] = {0x0010bec0u, 0x0010ba60u, 0x0010ebe0u};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        ledge_reads = 0u;
+        call(readers[i], 2u, 0u, 0u, 0u);
+        expect("her edge rows", ledge_reads == 1u && ledge_seen[2u * LEDGE_ROW] == CHRISTIE &&
+            ledge_seen[3u * LEDGE_ROW] == CHRISTIE && ledge_seen[4u * LEDGE_ROW - 1u] == 0x80u + 2u * LEDGE_ROW - 1u &&
+            memcmp(ledge_seen, ledge_rows, 2u * LEDGE_ROW) == 0 &&
+            memcmp(ledge_seen + 4u * LEDGE_ROW, ledge_rows + 4u * LEDGE_ROW, sizeof ledge_rows - 4u * LEDGE_ROW) == 0 &&
+            memcmp(b(LEDGE_TABLE), ledge_rows, sizeof ledge_rows) == 0);
+    }
+    *b(her + 1u) = KASUMI;
+    call(0x0010bec0u, 1u, 0u, 0u, 0u);
+    expect("others' edge rows unchanged", memcmp(ledge_seen, ledge_rows, sizeof ledge_rows) == 0);
+    *b(her + 1u) = CHRISTIE;
+
+    /* Her 4P+K charge ends in its strike, as in DOA3; other moves as the game has them. */
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
+    call(0x0010eff0u, 1u, 0u, 0u, 0u);
+    expect("her charge ends in its strike", *(uint16_t *)(void *)b(her + 0x32u) == 0x117u);
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x115u;
+    call(0x0010eff0u, 1u, 0u, 0u, 0u);
+    expect("her other ends unchanged", *(uint16_t *)(void *)b(her + 0x32u) == 0x16au);
+    *b(her + 1u) = KASUMI;
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
+    call(0x0010eff0u, 1u, 0u, 0u, 0u);
+    expect("others' ends unchanged", *(uint16_t *)(void *)b(her + 0x32u) == 0x16au);
     *b(her + 1u) = 0u;
+
+    /* Op 0x13 with 0x8000 on its move tests the side's previous move. */
+    const uint32_t operand = 0x00c00000u, state = 0x00c00100u;
+    *b(operand) = 0x05u;
+    *b(operand + 1u) = 0x80u;
+    *b(0x007ca98cu) = 1u;
+    *(uint16_t *)(void *)b(0x007caa2cu + 2u) = 5u;
+    *u(state) = operand + 1u;
+    *b(state + 4u) = 0u;
+    call(0x0001a5b0u, 1u, state, 0u, 0u);
+    expect("previous move matches", *u(state) == operand - 1u && *b(state + 4u) == 0u && own_move_tests == 0u);
+    *(uint16_t *)(void *)b(0x007caa2cu + 2u) = 6u;
+    *u(state) = operand + 1u;
+    call(0x0001a5b0u, 1u, state, 0u, 0u);
+    expect("previous move differs", *u(state) == operand - 1u && *b(state + 4u) == 1u && own_move_tests == 0u);
+    *b(operand + 1u) = 0u;
+    *u(state) = operand + 1u;
+    call(0x0001a5b0u, 1u, state, 0u, 0u);
+    expect("current move test unchanged", own_move_tests == 1u);
 
     /* Switched off, the disc's tables are back. */
     recomp_christie_set_enabled(false);
@@ -711,11 +1033,18 @@ int main(void)
         *u(PREVIEW_CAMERA + 4u * CHRISTIE) == 0x1dcu && *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x1dcu &&
         *u(CAMERA_SCRIPTS + 8u) == STREAM_TABLES && *u(CAMERA_SCRIPT_COUNT + 32u) == 0x40u &&
         *u(POSE_CAMERAS + 4u * CHRISTIE) == 0x0062e870u &&
+        *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u &&
         *u(CAMERA_SCRIPTS) == SCRIPT_TABLE && *u(CAMERA_SCRIPT_COUNT) == 0x200u &&
         *u(SPRITE_GROUPS + 0x2au * 4u) == PANEL_TABLE && *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
-        *(uint16_t *)(void *)b(0x006ac300u + 8u * CHRISTIE) == 0xffffu);
+        *(uint16_t *)(void *)b(0x006ac300u + 8u * CHRISTIE) == 0xffffu &&
+        *(uint16_t *)(void *)b(0x006ac8bcu + 2u * CHRISTIE) == 0xffffu &&
+        *(uint16_t *)(void *)b(0x006ac8f0u + 2u * CHRISTIE) == 0xffffu);
     expect("off: disc bank", *(uint16_t *)(void *)b(BANKS + CHRISTIE * 2u) == 0x1000u &&
         *(uint16_t *)(void *)b(BANK_FILES + 32u) == 0x0503u && bank_index == 0u);
+    call(0x000ca010u, 0u, 0u, 0u, 0u);
+    call(0x000c3f70u, 0u, 0u, 0u, 0u);
+    expect("off: opponent pools restored", *b(0x00692b94u + 14u) == 0xffu && *b(0x00692b94u + 15u) == 0u &&
+        shuffle_calls == 1u && !recomp_christie_tag_costume(CHRISTIE, &tag_c));
 
     remove_files(folder);
     free(recomp_fast_ram);

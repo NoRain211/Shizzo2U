@@ -3,9 +3,11 @@
 
 DOA2U's fighters are DOA3's with the engine's move rows renumbered, the common
 reactions and the command byte-code renumbered, the hold table halved and one
-table narrowed. What the renumbering cannot say (sound ids, reactions DOA2U
-dropped) is learned from the fighters both games have. tools/import_christie.py
-feeds it; the addresses are DOA2U's code that reads each table.
+table narrowed. What the renumbering cannot say (sound ids) is learned from the
+fighters both games have; common reactions DOA2U dropped become the fighter's
+own, with their motions added to a copy of DOA2U's common motions.
+tools/import_christie.py feeds it; the addresses are DOA2U's code that reads
+each table.
 """
 from collections import Counter, defaultdict
 import difflib
@@ -32,6 +34,12 @@ def need(ok, what):
 # DOA2U inserts one row at 55, in every fighter both games have.
 DROPPED = set(range(48, 54)) | set(range(204, 208)) | {216, 217, 222, 223}
 INSERTED = 55
+# A move row's byte 2 picks the move it ends in from a table (DOA2U 0x6b23a0,
+# DOA3 Japan 0x2cbfd0: u16 kind, u16 move; fighter_command_to_motion, 0x10eff0)
+# whose entries past 0xb9 serve each game's own fighters. Her 236KK's second kick
+# ends in 0xe5 (DOA3 0xf2), DOA2U's entry 0x2d. DOA2U has none for her 4P+K
+# charge's end in its strike (entry 0xd0): christie.c gives it.
+END_ENTRIES = {0xbd: 0x2d}
 COMMON_ROWS = 211                       # DOA2U rows below this are the engine's
 
 
@@ -54,11 +62,8 @@ def unmove(j):
 # (0x109910). DOA3 stores 0x4000 | id and its common table has 0x293 records.
 T2, N2, N3 = 0x6afbe0, 0x267, 0x293
 NEW_ROWS = (0x237, 0x236)               # DOA3 common records DOA2U moved into section 8
-# DOA3 common reactions whose motions DOA2U dropped have no DOA2U id. First
-# choice: what DOA2U's Hitomi has for the same id in the same hit-table field;
-# else these, her most frequent choices.
-SUBSTITUTE = {0x88: 0x1, 0x8a: 0x1, 0x16a: 0x14c, 0x1d5: 0x1b5, 0x22f: 0x1e, 0x230: 0x192,
-              0x231: 0x1b4, 0x232: 0x1c6, 0x233: 0x18c, 0x234: 0x18c, 0x235: 0x18c}
+# Common records DOA2U dropped with their motions (0x88, 0x168, 0x22f-0x235...)
+# have no DOA2U id: the ones a fighter's hit slots use follow those two.
 
 
 def reaction_map(x2, table3):
@@ -109,18 +114,6 @@ def launch_map(rows2, rows3):
     return out
 
 
-def learn_substitutes(known, b3, b2):
-    """{(DOA3 id, hit-table field): DOA2U id} from Hitomi's two banks."""
-    h3, h2 = header(b3), header(b2)
-    seen = defaultdict(Counter)
-    for r in range((section_end(h2, 2, len(b2)) - h2[2]) // 0x24):
-        for k in range(12):
-            x, y = u16(b3, h3[2] + 0x24 * r + 2 * k) & 0x3fff, u16(b2, h2[2] + 0x24 * r + 2 * k)
-            if 0x1e <= x < 0x1e + N3 and x not in known and x not in NEW_ROWS and y < 0x285:
-                seen[(x, k)][y] += 1
-    return {key: c.most_common(1)[0][0] for key, c in seen.items()}
-
-
 # ---- command byte-code (read backwards, 0x1cc90) -----------------------------
 ARGS = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 2, 9: 1, 0xa: 1, 0xb: 1, 0xc: 1, 0xd: 2,
         0xe: 2, 0xf: 1, 0x10: 2, 0x11: 2, 0x12: 2, 0x13: 2, 0x14: 2, 0x15: 0, 0x16: 0, 0x17: 0,
@@ -136,6 +129,12 @@ DOA3_ONLY = {0xe: 2, 0x10: 1, 0x11: 1, 0x16: 2, 0x29: 0, 0x2a: 0, 0x31: 1, 0x39:
 ARGS3 = {**{k: ARGS[v] for k, v in OPS.items() if v in ARGS}, **DOA3_ONLY}
 OWN_MOVE_OPS = {*range(0x10, 0x14), 0x23}          # DOA2U numbering, u16 move at op - 2
 OPP_MOVE_OPS = {0x14}                              # the opponent's move at op - 2
+# DOA3's op 0x16 tests the move before the current one, which DOA2U still keeps
+# (0x7caa2c) but no op reads: it becomes op 0x13 (0x1a5b0, which no fighter's
+# records use) with this bit on its move, and christie.c answers it.
+PREVIOUS_MOVE_OP3, PREVIOUS_MOVE_OP, PREVIOUS_MOVE = 0x16, 0x13, 0x8000
+MID_HOLDS = (0x6f, 0x70)                           # DOA2U's mid punch and mid kick holds
+HELD, BACK, FORWARD = 0x09, 0x80, 0x40             # op 0x09 tests a held direction
 # DOA3 character id -> DOA2U's, by the two games' name tables.
 CHARS = {**{k: k for k in range(10)}, 11: 11, 12: 12, 13: 13, 14: 21, 17: 17, 19: 19, 20: 20, 24: 24}
 
@@ -226,7 +225,6 @@ class Tables:
         self.lengths = opcode_lengths(x2)
         self.donor3, self.donor2 = shared[hitomi]
         self.sounds = sound_map(shared, self.lengths)
-        self.learned = learn_substitutes(self.reactions, self.donor3, self.donor2)
         self.notes = Counter()
 
     def launch(self, record):
@@ -241,8 +239,9 @@ class Tables:
             self.notes["launches substituted"] += 1
         return record[:12] + bytes([new]) + record[13:]
 
-    def reaction(self, v, rows8, field=None):
-        """DOA3 0x4000 | id -> DOA2U id. rows8: the fighter's section 8 rows."""
+    def reaction(self, v, added):
+        """DOA3 0x4000 | id -> DOA2U id. added: {DOA3 common id: DOA2U id} of the
+        common records the fighter's section 8 holds."""
         if v == 0xffff:
             return v
         need(v & 0x4000, f"reaction {v:#x} is not a DOA3 id")
@@ -251,12 +250,10 @@ class Tables:
             return x
         if x >= 0x1e + N3:
             return x - (N3 - N2)
-        if x in NEW_ROWS:
-            return 0x267 + rows8 + NEW_ROWS.index(x)
-        if x in self.reactions:
-            return self.reactions[x]
-        self.notes["reactions substituted"] += 1
-        return self.learned.get((x, field), SUBSTITUTE.get(x, 0x1e))
+        if x in added:
+            return added[x]
+        need(x in self.reactions, f"reaction {x:#x} has no DOA2U record")
+        return self.reactions[x]
 
 
 def convert_bin(src, tables):
@@ -286,19 +283,37 @@ def convert_bin(src, tables):
         return b"".join(new + ([old[-1]] if terminator else [])), count
 
     sec0, moves = remap_rows(0, 8, True)
+    sec0 = bytearray(sec0)
+    for x in range(8 * COMMON_ROWS + 2, 8 * moves, 8):
+        sec0[x] = END_ENTRIES.get(sec0[x], sec0[x])
     sec20, frames = remap_rows(20, 12, False)
     need(frames == moves, "move and frame rows differ")
+    # Her edge throws (edge_rows): copies of two throw pairs after her last move.
+    tables.edge_moves, added0, added20 = [], b"", b""
+    for throw, _probe, _place in EDGE_THROWS:
+        need(sec0[8 * throw + 3] == 4 and sec0[8 * throw + 11] == 0xa, "an edge throw is not a throw pair")
+        tables.edge_moves.append(moves + len(added0) // 8)
+        victim = bytearray(sec0[8 * throw + 8:8 * throw + 16])
+        victim[2] = EDGE_VICTIM_END
+        added0 += bytes(sec0[8 * throw:8 * throw + 8]) + bytes(victim)
+        added20 += sec20[12 * throw:12 * throw + 24]
+    sec0[8 * moves:8 * moves] = added0          # before the end row
+    sec20 += added20
 
     # Section 8 (16-byte motion records, ended by a row whose second byte is 0xff) gains the two
-    # records DOA2U moved out of the common table.
+    # records DOA2U moved out of the common table, then the dropped ones the hit slots use.
     rec8 = rows(src, h, 8, 16)
     d8o, d8n = rows(d3, hd3, 8, 16), rows(d2, hd2, 8, 16)
     rec8 = [d8n[i] if i < len(d8o) and rec8[i] == d8o[i] and i < len(d8n) else tables.launch(rec8[i])
             for i in range(len(rec8))]
+    slots = range(h[2], section_end(h, 2, len(src)) - 0x23, 0x24)
+    dropped = sorted({x for s in slots for k in range(12) if 0x1e <= (x := u16(src, s + 2 * k) & 0x3fff) < 0x1e + N3
+                      and x not in tables.reactions and x not in NEW_ROWS})
     extra = bytearray(tables.launch(tables.records3[0x237 - 0x1e]))
     extra[2] = 0x07
-    rec8 += [bytes(extra), tables.launch(tables.records3[0x236 - 0x1e])]
-    rows8 = len(rec8) - 2
+    added = {x: 0x285 + len(rec8) - 0x1e + i for i, x in enumerate(NEW_ROWS + tuple(dropped))}
+    rec8 += [bytes(extra)] + [tables.launch(tables.records3[x - 0x1e]) for x in NEW_ROWS[1:] + tuple(dropped)]
+    tables.notes["reactions added"] += len(dropped)
     sec8 = b"".join(rec8) + b"\x00\xff\x00\x00"
 
     def own(v, where):
@@ -308,10 +323,12 @@ def convert_bin(src, tables):
         need(r is not None and r < moves, f"{where}: move {v:#x} has no DOA2U row")
         return r
 
-    # Section 2: hit slots, 12 reaction ids at +0 (0x10afa0), 0x24 bytes each.
-    for x in range(h[2], section_end(h, 2, len(src)) - 0x23, 0x24):
+    # Section 2: hit slots, 12 reaction ids at +0 (0x10afa0), 0x24 bytes each,
+    # and at +0x1c the move an attack that hit goes on to (0x1097e0).
+    for x in slots:
         for k in range(12):
-            put16(out, x + 2 * k, tables.reaction(u16(src, x + 2 * k), rows8, k))
+            put16(out, x + 2 * k, tables.reaction(u16(src, x + 2 * k), added))
+        put16(out, x + 0x1c, own(u16(src, x + 0x1c), "section 2"))
     # Section 3: hold catch rows, 6 moves per hit slot. DOA2U reads row = slot
     # (0x109d80); DOA3 holds every row twice, so DOA2U row k is DOA3 row 2k.
     end3 = section_end(h, 3, len(src))
@@ -329,7 +346,7 @@ def convert_bin(src, tables):
         throw_rows = max(throw_rows, src[x + 0x1c] + 1)
     # Section 5: the victim's reactions, 8 ids per throw row (0x1119b0).
     for x in range(h[5], h[5] + 16 * throw_rows, 2):
-        put16(out, x, tables.reaction(u16(src, x), rows8))
+        put16(out, x, tables.reaction(u16(src, x), added))
     # Section 30: the CPU's move pairs (0x16320 op 0x25).
     for x in range(h[30], section_end(h, 30, len(src)), 2):
         put16(out, x, own(u16(src, x), "section 30"))
@@ -371,6 +388,10 @@ def convert_bin(src, tables):
                 continue
             done.add(q)
             op3 = src[q]
+            if op3 == PREVIOUS_MOVE_OP3:
+                out[q] = PREVIOUS_MOVE_OP
+                put16(out, q - 2, own(u16(src, q - 2), "command") | PREVIOUS_MOVE)
+                continue
             if op3 in DOA3_ONLY:
                 # 0x10, an input test, is gone from DOA2U Hitomi's records: no-ops.
                 # The other DOA3-only tests have no DOA2U equivalent: the record
@@ -389,6 +410,32 @@ def convert_bin(src, tables):
             elif op == 0x2b:                            # the opponent's id and move
                 put16(out, q - 3, move(u16(src, q - 3)) if u16(src, q - 3) < 224 else u16(src, q - 3))
                 out[q - 1] = CHARS.get(src[q - 1], src[q - 1])
+
+    # DOA3 folds its two mid holds together (0xaf580): her 4F also catches mid
+    # kicks. DOA2U does not (0x109d80) and gives every fighter a 6F for the kick
+    # hold (0x70, section 3 row 6), so each group with her 4F gets a 6F like it.
+    punch = [p for p in starts if u16(out, walk(out, p, ACCEPT2, ARGS)[1] - 2) == MID_HOLDS[0]]
+    need(len(punch) == 1, "not one 4F hold record")
+    ops, acc = walk(out, punch[0], ACCEPT2, ARGS)
+    back = [q for q in ops if out[q] == HELD and out[q - 1] == BACK]
+    need(len(back) == 1, "the 4F record holds no single back")
+    record = bytearray(out[acc - 2:punch[0] + 1])
+    put16(record, 0, MID_HOLDS[1])
+    record[back[0] - 1 - (acc - 2)] = FORWARD
+    kick = len(out) + len(record) - 1               # a record pointer names its last byte
+    out += record
+    for g in sorted(set(groups)):
+        members = []
+        while u32(out, g + 4 * len(members)):
+            members.append(u32(out, g + 4 * len(members)))
+        if punch[0] in members:
+            while len(out) % 4:
+                out.append(0)
+            at = len(out)
+            out += struct.pack(f"<{len(members) + 2}I", *members, kick, 0)
+            for i, v in enumerate(groups):
+                if v == g:
+                    struct.pack_into("<I", out, h[1] + 4 * i, at)
 
     # Motion scripts: op 3 plays a sound (0xdd290); ids DOA2U lacks become skip words.
     for ops in scripts(src, h, tables.lengths).values():
@@ -479,6 +526,128 @@ def throw_links(table3, character):
     return bytes(out)
 
 
+# ---- edge throws (fighter_ledge_throw_try 0x10bec0) ---------------------------
+# Near a drop (a stage wall of type 0x21, such as stairs) a basic throw, move 0x7f,
+# becomes the move a 28-byte row of g_ledge_throw_table (0x4417f0) names for the
+# thrower's character, and the victim that move + 1. DOA3 has no such throws and
+# the table has no room for her (christie.c lends her rows). Hers copy her 4T,
+# which throws the victim behind her, for a drop behind her (a probe of -1.5),
+# and her wall 6T (0x157), her only standing throw that drives the victim forward
+# without switching sides, for one behind the victim (+3.0). Their victim ends in
+# entry 0xba like the other one-move edge throws, and ledge_fall_motion_check
+# (0x10ebe0) sends it over the edge. The placements start from her wall throws'
+# (links.bin), which put the victim that far from the wall.
+EDGE_THROWS = ((0x151, -1.5, 2.2), (0x157, 3.0, 0.75))   # (throw, probe, placement)
+EDGE_TRIGGER, EDGE_VICTIM_END, EDGE_ROW = 0x7f, 0xba, 28
+
+
+def edge_rows(moves, character):
+    """Her edges.bin: a g_ledge_throw_table row per edge throw {u16 character,
+    u16 trigger, u16 throw, u16 fall, land and follow-up (none), f32 probe,
+    f32 placement, f32 side offset, u8 0}."""
+    return b"".join(struct.pack("<6H3fB3x", character, EDGE_TRIGGER, m, 0xffff, 0xffff, 0xffff, probe, place, 0.0, 0)
+                    for m, (_throw, probe, place) in zip(moves, EDGE_THROWS))
+
+
+# ---- throw cameras (DOA2U g_character_move_camera_lists 0x637908) ------------
+# DOA3's rows are 16 bytes {u16 state, u16 move, f32 dist, u16 mode, u16 script,
+# u16 frames, u16 flags}; DOA2U inserts {s16 stage1, s16 stage2} (-1, -1) at +8.
+# Camera scripts and channel streams share the same format with renumbered ops:
+# DOA3 script ops 0x09/0x0b/0x0c/0x0e/0x0f -> DOA2U 0x0a/0x0c/0x0d/0x13/0x14;
+# DOA3 stream ops 0x09/0x0a -> DOA2U 0x08/0x09.
+THROW_CAMERA_ROW3 = 16
+SCRIPT_OPS = {0x00: 0x00, 0x04: 0x04, 0x05: 0x05, 0x09: 0x0a, 0x0b: 0x0c, 0x0c: 0x0d, 0x0e: 0x13, 0x0f: 0x14}
+STREAM_OPS = {0x01: 0x01, 0x02: 0x02, 0x03: 0x03, 0x05: 0x05, 0x09: 0x08, 0x0a: 0x09}
+
+
+def _camera_ops(image, addr, end_op):
+    """Read {u16 op, u16 words, ...} records from a DOA3 camera script or stream."""
+    out, x = [], addr
+    while x + 4 <= len(image):
+        op, words = struct.unpack_from("<2H", image, x)
+        need(words > 0 and x + 4 * words <= len(image), f"truncated camera op {op:#x} at {x:#x}")
+        out.append((op, words, list(struct.unpack_from(f"<{words}I", image, x))))
+        x += 4 * words
+        if op == end_op:
+            return out
+    raise ValueError(f"unterminated camera script or stream at {addr:#x}")
+
+
+def throw_cameras(image3, rows3, cam_tables, edge_moves=()):
+    """Her throw_cameras.bin: header {u32 rows, u32 scripts, u32 streams[4]},
+    DOA2U 20-byte move-camera rows (script ids 0-based), script and stream byte
+    offsets into the payload, then the translated DOA2U scripts and streams."""
+    need(len(rows3) % THROW_CAMERA_ROW3 == 0, "throw camera rows are truncated")
+    scripts_ptr, *stream_ptrs = cam_tables
+    script_ids, script_order = {}, []
+    stream_ids, stream_order = [{} for _ in range(4)], [[] for _ in range(4)]
+
+    def add_script(sid):
+        if sid not in script_ids:
+            script_ids[sid] = len(script_order)
+            script_order.append(sid)
+        return script_ids[sid]
+
+    def add_stream(ch, sid):
+        need(0 <= ch < 4, f"bad camera stream channel {ch}")
+        if sid not in stream_ids[ch]:
+            stream_ids[ch][sid] = len(stream_order[ch])
+            stream_order[ch].append(sid)
+        return stream_ids[ch][sid]
+
+    edge_copy = {src: dst for (src, _probe, _place), dst in zip(EDGE_THROWS, edge_moves)}
+    rows_out = []
+    for x in range(0, len(rows3), THROW_CAMERA_ROW3):
+        st, mv3, dist, mode, scr, frames, flags = struct.unpack_from("<HHfHHHH", rows3, x)
+        mv2 = move(mv3)
+        if mv2 is None:
+            continue
+        local_scr = add_script(scr) if mode == 3 else scr
+        rows_out.append((st, mv2, dist, mode, local_scr, frames, flags))
+        if mv2 in edge_copy:
+            rows_out.append((st, edge_copy[mv2], dist, mode, local_scr, frames, flags))
+
+    translated_scripts = []
+    i = 0
+    while i < len(script_order):
+        addr = u32(image3, scripts_ptr + 4 * script_order[i])
+        out = bytearray()
+        for op, words, raw in _camera_ops(image3, addr, 0x0f):
+            need(op in SCRIPT_OPS, f"unknown DOA3 camera script op {op:#x}")
+            raw[0] = SCRIPT_OPS[op] | (words << 16)
+            if op == 0x0b:
+                need(words == 3, "bad alt-script op size")
+                raw[2] = add_script(raw[2])
+            elif op == 0x0c:
+                need(words == 3, "bad stream-link op size")
+                raw[2] = add_stream(raw[1], raw[2])
+            out += struct.pack(f"<{words}I", *raw)
+        translated_scripts.append(bytes(out))
+        i += 1
+
+    translated_streams = []
+    for ch in range(4):
+        ch_streams = []
+        for sid in stream_order[ch]:
+            addr = u32(image3, stream_ptrs[ch] + 4 * sid)
+            out = bytearray()
+            for op, words, raw in _camera_ops(image3, addr, 0x0a):
+                need(op in STREAM_OPS, f"unknown DOA3 camera stream op {op:#x}")
+                raw[0] = STREAM_OPS[op] | (words << 16)
+                out += struct.pack(f"<{words}I", *raw)
+            ch_streams.append(bytes(out))
+        translated_streams.append(ch_streams)
+
+    row_bytes = b"".join(struct.pack("<HHfhhHHHH", st, mv, dist, -1, -1, mode, scr, frames, flags)
+                         for st, mv, dist, mode, scr, frames, flags in rows_out)
+    offsets, payload = [], bytearray()
+    for blob in translated_scripts + [b for ch in translated_streams for b in ch]:
+        offsets.append(len(payload))
+        payload += blob
+    head = struct.pack("<6I", len(rows_out), len(translated_scripts), *(len(ch) for ch in translated_streams))
+    return head + row_bytes + struct.pack(f"<{len(offsets)}I", *offsets) + bytes(payload)
+
+
 # ---- knock-back rows (DOA2U fighter_move_collision_record 0x10b0e0) ----------
 # 16-byte rows {u16 move, 0, f32 distance, f32, u8 kind, u8 flag, 0, 0}, ended
 # by a move of 0xffff, a list per character at 0x6ab908: a move listed there
@@ -515,6 +684,40 @@ def stored_motions(mots2):
         default = Counter(index).most_common(1)[0][0]
         ids |= {i for i, r in enumerate(index) if r != default}
     return ids
+
+
+# ---- common motions (comon.mot, file id 2: 0xd35c0, relocated by 0xd33a0) ----
+COMMON_LIMIT = 0x140000                 # christie.c's buffer for it; 0xd8500 allocates 0x130000
+
+
+def common_motions(bin2, com2, com3):
+    """DOA2U's common motions with DOA3's that the converted BIN's section 8
+    plays and DOA2U dropped, at their numbers. The relocation walks the index
+    and skips a record it has moved, so the added ones can go at the end."""
+    wanted = {u16(r, 0) & 0x1fff for r in rows(bin2, header(bin2), 8, 16) if 0x2000 <= u16(r, 0) < 0x4000}
+    (index2, _), (index3, size3) = mot_parts(com2), mot_parts(com3)
+    default2, default3 = (Counter(index).most_common(1)[0][0] for index in (index2, index3))
+    out = bytearray(com2)
+    placed = {}
+
+    def place(p):
+        if p not in placed:
+            while len(out) % 4:
+                out.append(0)
+            placed[p] = len(out)
+            out.extend(com3[p:p + size3[p]])
+        return placed[p]
+
+    for n in sorted(wanted):
+        if index2[n] != default2 or index3[n] == default3:
+            continue                                # DOA2U has it, or neither game does
+        record = place(index3[n])
+        for k in range(44):
+            c = u32(com3, index3[n] + 4 * k)
+            struct.pack_into("<I", out, record + 4 * k, place(c) if c else 0)
+        struct.pack_into("<I", out, 4 * n, record)
+    need(len(out) <= COMMON_LIMIT, f"the common motions are {len(out):,} bytes; the buffer has {COMMON_LIMIT:,}")
+    return bytes(out)
 
 
 def convert(tables, bin3, mot3, mots2):

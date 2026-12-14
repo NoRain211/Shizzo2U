@@ -199,10 +199,11 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   the second row; Random moves alone to a third row (press **Down** on the
   bottom-left fighter or **Up** on the top-left one). In Sparring she stays
   on that third row, after Random. Online, you meet only
-  players whose import of her matches yours. She speaks with her DOA3 voice
-  and the CPU can play her (not as the Sparring dummy); her fights save no
-  replay, set no record and count in no profile statistics, unlocks or Live
-  rankings. In Tag she has the generic tag throw but no pair tag throws, and
+  players whose import of her matches yours. She speaks with her DOA3 voice,
+  the CPU can play her (including as a random opponent in Story, Time Attack,
+  Survival and Tag Battle, though not as the Sparring dummy), and runs you play
+  as her save no replay, set no record and count in no profile statistics,
+  unlocks or Live rankings. In Tag she has the generic tag throw but no pair tag throws, and
   her hands keep one shape. Her life-bar face is made from her Character
   Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**

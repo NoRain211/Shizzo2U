@@ -1236,13 +1236,36 @@ comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
 the next round, with no runtime stop. Not converted or not there: 12 of her
 640 sound cues, pair tag throws and the Sparring dummy's per-stat
-tables (so the dummy cannot be her), 124 hit reactions DOA2U dropped
-(substituted from Hitomi's choices), four launches DOA2U lacks (below), six
-commands whose DOA3-only tests have no DOA2U form (disabled) and her hand
-shapes. A reaction record's byte 12 names the launch it throws the victim on:
+tables (so the dummy cannot be her), four launches DOA2U lacks (below) and
+her hand shapes. Her hit slots also name 12 common reaction records that DOA2U
+dropped with their motions. The importer adds the records after her own in
+section 8 (`motion_record_for_fighter`, `0x109910`, has no upper bound) and
+their nine motions to a copy of DOA2U's common motions (`comon.mot`, file id
+2, `christie_bank.common_motions`) at their DOA3 numbers, which no DOA2U
+record uses. `motion_common_relocate` (`0xd33a0`) skips a record it has
+moved, so the added ones can follow the disc's. The copy is `0x13a608`
+bytes, but `fighter_bank_memory_alloc` (`0xd8500`) gives
+`g_common_motion_data` (`0x87cfc4`) `0x130000`: `christie.c` grows that
+buffer to `0x140000` at the guest heap's end, or moves it, and serves the
+copy as file id 2. DOA3's command op `0x16` tests the move before the current
+one, in six of her commands (her running 2K slide among them). DOA2U keeps
+that move per side (`g_command_previous_move`, `0x7caa2c`, written at
+`0x12682`) but no op reads it, so the importer writes op `0x13`
+(`command_op_own_move_is`, `0x1a5b0`, which no DOA2U fighter's records use)
+with bit `0x8000` on the move, and `christie.c` tests the previous move for
+that bit. DOA3 folds its mid punch and mid kick holds together (Japan
+`0xaf580`), so her 4F also catches mid kicks; DOA2U does not (`0x109d80`) and
+gives every fighter a 6F record for the mid kick hold (move `0x70`). The
+importer adds a 6F like her 4F (`0x6f`) to each command group that has it.
+A fighter's anti-air holds are a u16 per character in
+`g_anti_air_punch_hold_moves` (`0x6ac8bc`) and `g_anti_air_kick_hold_moves`
+(`0x6ac8f0`); hers are `0xffff`, so her holds against a jump played the
+generic evade. `christie.c` writes her DOA3 ones (Japan `0x2d3008` and
+`0x2d303c`: `0x18a` and `0x18e`, DOA2U `0x17d` and `0x181`). A reaction
+record's byte 12 names the launch it throws the victim on:
 a 12-byte row `{s32 angle, f32 speed, u8 drag row}` (`0xf35d0`, `0xf4be0`,
 `0xf5ad0`). DOA2U has `0x92` rows at `0x69dd08`; DOA3 (Japan `0x2d95a0`,
-Europe `0x32f068`) has the same rows and more after them. Seven of her custom
+Europe `0x2d9fa0`) has the same rows and more after them. Seven of her custom
 reactions named rows `0x91` to `0xa3`, which in DOA2U read what follows the
 table. A victim hit on a stun by her move `0x126` (a stunned fighter, class
 8, takes the counter-hit reaction) hung in the air; juggles by `0x76`,
@@ -1250,7 +1273,40 @@ table. A victim hit on a stun by her move `0x126` (a stunned fighter, class
 importer gives each the
 DOA2U row with the same values, or the closest launch velocity with the same
 drag row (`christie_bank.launch_map`); four have no exact row and launch a
-little differently. Her fights write no profile
+little differently. A hit slot's word at `+0x1c` is the fighter's move that an
+attack which hit goes on to when it ends (`fighter_hit_followup_move`,
+`0x1097e0`, for `fighter_motion_end_pick_next`, `0x113350`; `0xffff` none),
+and the importer renumbers it with her other moves. Left as DOA3's row, her
+236KK's second kick (move `0x11f`) went on to her attack `0xf1`, a third hit,
+instead of its landing `0xe4`. A move row's byte 2 picks the move it ends in
+when nothing else follows: an entry `{u16 kind, u16 move}` of a table
+(`fighter_command_to_motion`, `0x10eff0`; DOA2U `0x6b23a0`, DOA3 Japan
+`0x2cbfd0`) whose entries past `0xb9` serve each game's own fighters. Left as
+DOA3's, her 236KK's second kick ended in her move `0x167` instead of `0xe5`
+(DOA2U's entry `0x2d`, which the importer writes), and her full 4P+K charge
+(`0x116`, entry `0xd0`) in her throw motion `0x16a` instead of its strike
+`0x117`. DOA2U has no entry for that strike, so `christie.c` ends the charge
+in it. DOA2U Hitomi's charge (`0x144`) ends in entry 0, standing, where DOA3's
+ended in her strike. DOA2U's slope throws are edge throws: near a drop (a stage
+wall of type `0x21`, such as the Great Wall's and the Shrine's stairs) a basic
+throw, move `0x7f`, becomes the move a row of `g_ledge_throw_table`
+(`0x4417f0`: 28-byte rows `{u16 character, u16 trigger, u16 throw, u16 fall,
+land and follow-up, f32 probe, f32 placement, f32 side offset, u8}`, two per
+character, 30 rows) names, and the victim that move + 1
+(`fighter_ledge_throw_try`, `0x10bec0`). A probe of -1.5 finds a drop behind
+the thrower and +3.0 one behind the victim; the victim is placed the
+placement's distance from it. Nine fighters use one move pair per row: the
+victim's ends in entry `0xba`, and `ledge_fall_motion_check` (`0x10ebe0`) sets
+its danger flag so it falls over the edge. DOA3 has no such table. DOA4 does
+have her edge throws (rows 563 to 574 of its `gokei.bin`, the chain Zack's
+DOA2U ones have, whose motions DOA4 keeps byte for byte, swapped); bringing
+them over would need the player's DOA4 disc and a translation of their
+scripts. Hers instead copy her 4T (`0x151`, thrown behind her, for a drop
+behind her) and her wall 6T (`0x157`, her only standing throw that drives the
+victim forward without switching sides, for one behind the victim) after her
+last move, with her wall throws' placements (2.2 and 0.75) as a start; the
+importer writes their rows to `edges.bin`, and `christie.c` lends them two rows
+of a fighter on neither side while `0x10bec0`, `0x10ba60` or `0x10ebe0` runs. Her fights write no profile
 statistics, unlocks, records or replays. Her slot is listed in every
 frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
 `0x12`), Tag included. In a tag match `fighter_motion_load_step`
@@ -1301,7 +1357,13 @@ cdecl: table, the record whose byte 1 is the character, the record whose
 `+0x37` is the motion class and `+0x32` the move; 1 on a match). The wrapper
 returns 1 for her renumbered rows when the game's table has no match. Without
 `0x6a8ae8`'s rows the victim's own checks keep running during her
-attack-throws `0x120`/`0x121`.
+attack-throws `0x120`/`0x121`. The same function turns an attacker whose hit
+left the victim reeling toward it (`0x10f230`, mode 1), but not Bass in his
+move `0x113`; DOA3 (Japan `0xac060`) also spares her move `0x120`, DOA2U's
+`0x113`, and `christie.c` skips that turn for her. DOA3 checks her only once
+more, in a wall probe for the victim (Japan `0xa9bd0`) that also counts wall
+type `0xe` when she holds with her anti-air holds `0x18a`/`0x18e`. DOA2U's
+fight code (`0x90000` to `0x130000`) tests no list of those wall types.
 
 Her face moves through DOA2U's expression frames. DOA3 morphs the eyes, mouth
 and chest by blending targets: the costume CAT's LNK section (`0x4c910`,
@@ -1351,7 +1413,21 @@ tables are per stat index (`g_cpu_ai_reply_move_by_stat` `0x3c1a84`,
 `g_cpu_ai_comeback_move_by_stat` `0x3c1aa4`): `christie.c` writes her DOA3
 moves into their unused entry 15 and gives her index 15 while `0x13df0` and
 `0x149a0` read them. The CPU can pick her in Versus, also with one controller, where Character
-Select is Sparring's (`recomp_vs_cpu_active`). The Sparring dummy
+Select is Sparring's (`recomp_vs_cpu_active`), and she joins the CPU opponent
+pools in Story's random bouts (`story_roster.c`, `0x692b84`'s last spare byte,
+clearing stage-9/0 scene ids `0x15` and `0x5d` on bouts that draw her),
+Time Attack Single (`0xca010`, `0x692b94`'s spare byte), Survival Single and
+Tag (`0xc3f70`, keeping the 14/12-entry block size while drawing from the
+unlocked non-Tengu pool plus her and excluding active Tag opponents by
+character id), and Time Attack Tag / Tag Battle (`0xc7770`, `0xc7410`, placed
+into the five-pair ladder with probability `10 / pool` while keeping her
+costume outside `0x8a388c` via `cpu_costume.c` so Zack's slot stays clean).
+`0xdbcc0` answers all-unlocked for her so Story and Time Attack never read
+Zack's unlock count for her, single-play usage counters (`0xc48c0`, `0xc8040`)
+skip her, and unlock awards (`0xdc100`..`0xdc640`) check only whether the
+player picked her so beating her as a CPU opponent still awards the player's
+unlocks. These opponent-pool hooks are covered by unit tests and have not yet
+been played live in every ladder mode. The Sparring dummy
 (`0x28a110`) reads other per-stat tables that would give her Zack's, so in
 Sparring only a player's side can pick her.
 
@@ -1407,8 +1483,17 @@ her the empty list (`0x62e870`), so her wins kept the fight camera.
 `christie.c` gives her a list of those five rows in runner memory. Her own
 special wins and intros (moves `0xd8` to `0xe2`) stay unreachable: her
 entries in `g_character_match_win_moves` (`0x6ad958`) and the win and intro
-tables after it are empty. Her throw-camera list (`0x637908`) is empty too,
-so her throws get no close-up.
+tables after it are empty. Her throw-camera list
+(`g_character_move_camera_lists`, `0x637908`, 20-byte rows) is empty on the
+disc (`0x62f734`). The importer converts her 44 DOA3 rows (Japan `0x3e3c48`,
+Europe `0x3e46a0`, 16 bytes each without DOA2U's stage pair `{-1, -1}` at `+8`),
+duplicates the rows for her two edge-throw copies (`0x1aa` and `0x1ac`), and
+translates their 53 camera scripts and 108 channel streams (DOA3 script ops
+`0x09`/`0x0b`/`0x0c`/`0x0e`/`0x0f` -> DOA2U `0x0a`/`0x0c`/`0x0d`/`0x13`/`0x14`,
+stream ops `0x09`/`0x0a` -> `0x08`/`0x09`) into `throw_cameras.bin`. `christie.c`
+appends those scripts and streams to the same extended camera tables in runner
+memory, relocates their relative indices and writes her list into `0x637908`
+while she is enabled.
 
 A hit knocks the victim through a window or over an edge only if the
 attacker's move is listed for its character in `g_character_collision_records`

@@ -133,6 +133,13 @@
    the row it keeps for the thrown side (0xdf3de8, whose byte at +0x10
    0x109580 reads later) is moved to a copy that stays.
 
+   Near a drop (a stage wall of type 0x21, such as stairs) a basic throw,
+   move 0x7f, becomes an edge throw named by g_ledge_throw_table (0x4417f0):
+   two 28-byte rows per character, matched by character, 30 rows with no room
+   for hers. The importer appends copies of her 4T and 6T to her moves and
+   writes their rows to edges.bin; while a reader of the table runs with her on
+   a side, her rows stand in for the two of a fighter on neither side.
+
    A fighter's sounds (grunts, kiai, cries) are script cues of its own bank:
    the cue's high byte names the bank, and game_sfx_play_ex (0xfe450) plays
    it from the slot holding that bank. A fighter's bank file is
@@ -182,7 +189,10 @@
    pose, motion 0x18e of her MOT (g_select_preview_confirm_motions 0x6e1f58,
    as in DOA3), which her DOA3 script frames. Her win poses get the framed win shot every
    fighter has in g_character_pose_camera_lists (0x637a08); the disc gives
-   her an empty list, which leaves the fight camera. */
+   her an empty list, which leaves the fight camera. Her throws and holds get
+   her DOA3 throw cameras in g_character_move_camera_lists (0x637908) and the
+   same extended camera tables (throw_cameras.bin); the disc gives her an empty
+   list (0x62f734). */
 enum {
     BUILD_GRID = 0x0011e640u,        /* select_build_grid_tables(mode), cdecl */
     CHOOSE = 0x00123760u,            /* select_state_choose_character(state, record) */
@@ -253,6 +263,30 @@ enum {
     AWARD_CHARACTERS = 0x000dc100u,
     AWARD_OTHER = 0x000dc2d0u,
     AWARD_SPARRING = 0x000dc4c0u,
+    ALL_COSTUMES_UNLOCKED = 0x000dbcc0u, /* (character): Story / Time Attack unlock preview check */
+    SINGLE_PLAYS = 0x000c48c0u,      /* (side): +1 to side fighter's single play count */
+    MATCH_PLAYS = 0x000c8040u,       /* (flags): +1 to both sides' single play counts */
+    GAME_DATA = 0x0087cfa8u,         /* g_profile_data pointer; single play counts at +0x2c68 */
+    PLAY_COUNTS_OFFSET = 0x2c68u,
+    SHUFFLE_OPPONENTS = 0x000c3f70u, /* battle_shuffle_opponent_list (Survival Single & Tag) */
+    TIME_ATTACK_SELECT = 0x000ca010u, /* battle_select_opponent_mode4 (Time Attack Single) */
+    TIME_ATTACK_TAG_SELECT = 0x000c7770u, /* battle_select_opponent_mode4_tag */
+    TAG_BATTLE_SELECT = 0x000c7410u, /* battle_select_opponent_mode7 */
+    FIGHTER_COSTUME = 0x000c6b00u,   /* battle_get_fighter_costume(character, index) */
+    TIME_ATTACK_POOL = 0x00692b94u,  /* 14 fighters + 0xff + 1 spare byte before 0x692ba4 */
+    STAT_TO_CHAR = 0x006959dcu,      /* 15 characters in stat-index order */
+    OPPONENT_COUNT = 0x008a3824u,    /* g_battle_opponent_count (Survival block size) */
+    OPPONENT_INDEX = 0x008783ecu,    /* g_battle_opponent_index */
+    OPPONENT_LIST_PENDING = 0x008a3924u,
+    OPPONENT_LIST = 0x008a3a08u,     /* g_battle_opponent_list */
+    TEAM_PAIRS = 0x008a3a24u,        /* g_battle_opponent_team_pairs (5 pairs = 10 bytes) */
+    TAG_RANDOM_PAIRS = 0x008a3acdu,  /* 0: Tag Battle uses preset pairs; != 0: random pairs */
+    SIDE_SETUP = 0x0087ae30u,        /* 1 when side 0 is human; +1 character, +2 costume */
+    SIDE_COSTUME = 0x0087ae32u,
+    TAG_COSTUMES = 0x0087d24cu,      /* u8 per member, 7 a side */
+    TENGU = 0x11u,
+    HITOMI = 0x15u,
+    BAYMAN = 0x18u,
     START_READ = 0x000d6f60u,        /* file_queue_start_read(id, buffer, size out), cdecl */
     READ_DONE_SLOT = 3u,
     SECTOR = 0x800u,                 /* the queue reports sizes in whole sectors */
@@ -307,6 +341,8 @@ enum {
     CONFIRM_CAMERA = 0x1fau,         /* Hitomi's */
     POSE_CAMERAS = 0x00637a08u,      /* g_character_pose_camera_lists: win shots per character */
     DISC_POSE_CAMERAS = 0x0062e870u, /* the empty list the disc gives her */
+    MOVE_CAMERAS = 0x00637908u,      /* g_character_move_camera_lists: throw/hold shots per character */
+    DISC_MOVE_CAMERAS = 0x0062f734u, /* the empty list the disc gives her */
     POSE_ROW = 20u,
     FIRST_WIN = 0xa8u,               /* g_default_win_moves 0xa8 to 0xac, which she plays */
     WINS = 5u,
@@ -315,9 +351,13 @@ enum {
     CAMERA_TABLES = 5u,
     ON_SCRIPT_SIZE = 0xa0u,          /* cameras.bin: her script while the cursor is on her, */
     PICKED_SCRIPT_SIZE = 0xe0u,      /* then once picked */
+    SCRIPT_ALT = 12u,                /* (mode, script): jumps to an alternate script (0x46450) */
     SCRIPT_LINK = 13u,               /* (channel, stream): the channel runs that stream (0x44090) */
     STREAMS = 20u,                   /* the script's own streams follow, each to its op 9 */
     STREAM_END = 9u,
+    THROW_CAMERA_HEADER = 24u,       /* throw_cameras.bin: {rows, scripts, streams[4]} */
+    THROW_CAMERA_MAX = 32768u,       /* max file size (her DOA3 set is ~14 KB) */
+    THROW_CAMERA_LIMIT = 256u,       /* per-table cap on rows, scripts and streams */
     FACE_TABLE = 0x0068ee08u,        /* u32 sprite id per character, and the second set: */
     FACE_TABLE_ALT = 0x0068ee88u,
     FACE_LOG_SIZE = 6u, FACE_SIZE = 64u, FACE_ROWS = 51u,
@@ -353,6 +393,30 @@ enum {
     CONDITION_MATCH = 0x00108cb0u,   /* fighter_condition_table_match(table, record, record), cdecl */
     RECORD_CLASS = 0x37u,            /* the second record's motion class and move */
     RECORD_MOVE = 0x32u,
+    FACING_TURN = 0x0010f230u,       /* (side, mode), cdecl: turns a fighter toward the other */
+    UNTURNED_MOVE = 0x113u,          /* hers that DOA3 does not turn after a hit: its 0x120 */
+    END_MOVE = 0x0010eff0u,          /* fighter_command_to_motion(side), cdecl: the move a move ends in */
+    CHARGE_MOVE = 0x116u,            /* her 4P+K charge, which DOA3 ends in its strike */
+    CHARGE_STRIKE = 0x117u,
+    LEDGE_TRY = 0x0010bec0u,         /* fighter_ledge_throw_try(side), cdecl */
+    LEDGE_PHASE = 0x0010ba60u,       /* fighter_ledge_throw_phase(side, out), cdecl */
+    LEDGE_FALL = 0x0010ebe0u,        /* ledge_fall_motion_check() */
+    LEDGE_TABLE = 0x004417f0u,       /* g_ledge_throw_table: two rows per character, u16 character first */
+    LEDGE_ROW = 28u,
+    LEDGE_ROWS = 30u,
+    MOVE_TEST = 0x0001a5b0u,         /* command_op_own_move_is(state), cdecl: op 0x13 */
+    COMMAND_SIDE = 0x007ca98cu,      /* u8: g_command_side */
+    PREVIOUS_MOVES = 0x007caa2cu,    /* u16 per side: g_command_previous_move */
+    PREVIOUS_MOVE = 0x8000u,         /* on her op 0x13 moves: DOA3's op 0x16 (christie_bank.py) */
+    ANTI_AIR_PUNCH_HOLDS = 0x006ac8bcu, /* u16 per character: g_anti_air_punch_hold_moves */
+    ANTI_AIR_KICK_HOLDS = 0x006ac8f0u,
+    ANTI_AIR_PUNCH_HOLD = 0x17du,    /* hers: DOA3's 0x18a and 0x18e */
+    ANTI_AIR_KICK_HOLD = 0x181u,
+    BANK_ALLOC = 0x000d8500u,        /* fighter_bank_memory_alloc */
+    COMMON_MOTION_DATA = 0x0087cfc4u, /* g_common_motion_data */
+    COMMON_MOTIONS_ID = 2u,          /* comon.mot (common_files_load, 0xd35c0) */
+    DISC_COMMON_ROOM = 0x130000u,    /* 0xd8500 allocates this much for it */
+    COMMON_ROOM = 0x140000u,         /* christie_bank.COMMON_LIMIT */
     RANDOM = 0xffu,
     GRID_ROWS = 20u,
 };
@@ -394,23 +458,47 @@ extern void sub_00016320(void);
 extern void sub_00017E50(void);
 extern void sub_000A0B70(void);
 extern void sub_00108CB0(void);
+extern void sub_0010F230(void);
+extern void sub_0001A5B0(void);
+extern void sub_0010EFF0(void);
+extern void sub_0010BEC0(void);
+extern void sub_0010BA60(void);
+extern void sub_0010EBE0(void);
+extern void sub_000D8500(void);
+extern void sub_00021420(void); /* save_is_char_0x18_unlocked (Bayman) */
+extern void sub_00021430(void); /* save_is_char_0x15_unlocked (Hitomi) */
+extern void sub_003352A4(void); /* _rand */
+extern void sub_000C3F70(void);
+extern void sub_000C48C0(void);
+extern void sub_000C7410(void);
+extern void sub_000C7770(void);
+extern void sub_000C8040(void);
+extern void sub_000CA010(void);
+extern void sub_000DBCC0(void);
 
 static bool enabled;
 static bool press_down; /* the cursor handler's next Down reads as pressed */
 static uint32_t grid_mode; /* the mode Character Select was last built for */
 static bool extra_slot;    /* it has the third-row cursor after the game's own */
+static uint8_t tag_costume; /* her costume in the current Time Attack Tag / Tag Battle ladder */
 static char folder[1024];
 static unsigned costumes;
 static bool faces;
 static uint32_t panel_rects, disc_panel_rects; /* group 0x2a's rect table with her rows, and the disc's */
 static uint8_t links[MAX_LINKS * LINK_ROW];
 static uint32_t link_bytes;
+static uint8_t edges[2u * LEDGE_ROW]; /* her two edge-throw rows (edges.bin) */
+static bool edge_throws;
 static bool sound_bank;
+static bool common_motions; /* comon.mot with the DOA3 motions her reactions play, and room for it */
 static uint32_t collision_list; /* her rows in runner memory, or 0 */
 static uint32_t pose_cameras;   /* her win camera rows in runner memory, or 0 */
+static uint32_t move_cameras;   /* her throw/hold camera rows in runner memory, or 0 */
 static uint32_t tag_throws;     /* her generic tag throw row list in runner memory, or 0 */
 static uint32_t disc_tables[CAMERA_TABLES][2]; /* the disc's (count, table) of scripts and streams */
-static uint32_t her_tables[CAMERA_TABLES];    /* those tables with her two scripts' entries after, or 0 */
+static uint32_t her_tables[CAMERA_TABLES];    /* those tables with her scripts/streams after, or 0 */
+static uint32_t her_camera_added[CAMERA_TABLES];
+static bool preview_cameras;                  /* her two Character Select scripts are in her_tables */
 static uint16_t voice_sectors[MAX_VOICES]; /* per entry of her voice.afs */
 static uint32_t voice_count;
 static uint32_t voice_partition; /* its table in runner memory, or 0 */
@@ -425,6 +513,11 @@ static bool file_of(uint16_t id, char *path, size_t size, uint32_t *room)
     if (id >= FIRST_ID && id < FIRST_ID + 4u) {
         snprintf(path, size, "%s/%s", folder, bank[id - FIRST_ID]);
         *room = id == FIRST_ID ? BIN_ROOM : MOT_ROOM;
+        return true;
+    }
+    if (id == COMMON_MOTIONS_ID) {
+        snprintf(path, size, "%s/comon.mot", folder);
+        *room = COMMON_ROOM;
         return true;
     }
     if (id == SOUND_BANK_ID) {
@@ -489,7 +582,14 @@ bool recomp_christie_install(const char *files)
     link_bytes = file != NULL ? (uint32_t)fread(links, 1u, sizeof links, file) : 0u;
     if (file != NULL) fclose(file);
     if (link_bytes % LINK_ROW != 0u) link_bytes = 0u;
+    snprintf(path, sizeof path, "%s/edges.bin", folder);
+    file = fopen(path, "rb");
+    uint8_t edge_file[sizeof edges + 1u];
+    edge_throws = file != NULL && fread(edge_file, 1u, sizeof edge_file, file) == sizeof edges;
+    if (file != NULL) fclose(file);
+    if (edge_throws) memcpy(edges, edge_file, sizeof edges); /* an older import has none: her normal throw */
     sound_bank = file_size(SOUND_BANK_ID) != 0u; /* an older import has none: she keeps the disc's */
+    common_motions = file_size(COMMON_MOTIONS_ID) != 0u; /* nor its own common motions */
     snprintf(path, sizeof path, "%s/voice.afs", folder);
     voice_count = costumes != 0u ? read_voices(path) : 0u;
     recomp_kernel_file_alias(VOICE_DISC_PATH, voice_count != 0u ? path : NULL);
@@ -498,13 +598,23 @@ bool recomp_christie_install(const char *files)
 
 void recomp_christie_set_enabled(bool on) { enabled = on && costumes != 0u; }
 
+bool recomp_christie_enabled(void) { return enabled; }
+
+bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
+{
+    if (!enabled || character != CHRISTIE) return false;
+    if (costume != NULL) *costume = tag_costume;
+    return true;
+}
+
 uint64_t recomp_christie_digest(void)
 {
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
-        "voice_go.wva", "voice.afs", "links.bin", "collisions.bin", "cameras.bin", "face0.argb", "face1.argb"};
+        "voice_go.wva", "voice.afs", "links.bin", "collisions.bin", "cameras.bin", "face0.argb", "face1.argb",
+        "comon.mot", "edges.bin", "throw_cameras.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
-    char path[1100], name[16];
+    char path[1100], name[32];
     uint8_t buffer[32768];
     for (unsigned i = 0u; i < sizeof names / sizeof names[0] + 2u * costumes; ++i) {
         const unsigned costume = i - (unsigned)(sizeof names / sizeof names[0]);
@@ -597,34 +707,147 @@ static bool link_streams(uint32_t script, uint32_t size, uint32_t stream)
     return true;
 }
 
-/* The camera script table and its channels' stream tables, each with her two
-   scripts' entries after the disc's; false without cameras.bin (an older
-   import: she keeps Helena's and Hitomi's). A script names its channels'
-   streams by entry, so her values count only through entries of her own. */
+/* Rewrites a throw camera script's relative alt-script and stream indices into
+   runner-memory table indices, starting at base_scr and base_st[0..3]. */
+static bool link_throw_script(uint32_t payload, uint32_t payload_size, uint32_t start,
+    uint32_t nscr, const uint32_t nst[4], uint32_t base_scr, const uint32_t base_st[4])
+{
+    uint32_t x = start, op = 0u;
+    while (x + 4u <= payload_size) {
+        op = *(const uint16_t *)(const void *)recomp_memory(payload + x, 2u);
+        const uint32_t words = *(const uint16_t *)(const void *)recomp_memory(payload + x + 2u, 2u);
+        if (words == 0u || x + 4u * words > payload_size) return false;
+        if (op == SCRIPT_ALT) {
+            const uint32_t alt = *recomp_memory_u32(payload + x + 8u);
+            if (words != 3u || alt >= nscr) return false;
+            *recomp_memory_u32(payload + x + 8u) = base_scr + alt;
+        } else if (op == SCRIPT_LINK) {
+            const uint32_t ch = *recomp_memory_u32(payload + x + 4u);
+            const uint32_t st = *recomp_memory_u32(payload + x + 8u);
+            if (words != 3u || ch >= CAMERA_TABLES - 1u || st >= nst[ch]) return false;
+            *recomp_memory_u32(payload + x + 8u) = base_st[ch] + st;
+        }
+        x += 4u * words;
+        if (op == STREAMS) return true;
+    }
+    return false;
+}
+
+/* The camera script table and its channels' stream tables, extended with her
+   Character Select preview scripts (cameras.bin) and DOA3 throw/hold camera
+   scripts/streams/rows (throw_cameras.bin). Either file may be absent in an
+   older import; she falls back on the disc's entry for whichever is missing. */
 static bool install_cameras(void)
 {
     static uint8_t scripts[ON_SCRIPT_SIZE + PICKED_SCRIPT_SIZE];
+    static uint8_t throw_blob[THROW_CAMERA_MAX];
     char path[1100];
     snprintf(path, sizeof path, "%s/cameras.bin", folder);
     FILE *file = fopen(path, "rb");
-    const bool read = file != NULL && fread(scripts, 1u, sizeof scripts, file) == sizeof scripts;
+    bool has_preview = file != NULL && fread(scripts, 1u, sizeof scripts, file) == sizeof scripts;
     if (file != NULL) fclose(file);
-    if (!read) return false;
-    const uint32_t copy = recomp_runner_alloc((uint32_t)sizeof scripts, 4u);
-    if (copy == 0u) return false;
-    memcpy(recomp_memory(copy, sizeof scripts), scripts, sizeof scripts);
+
+    snprintf(path, sizeof path, "%s/throw_cameras.bin", folder);
+    file = fopen(path, "rb");
+    const size_t throw_size = file != NULL ? fread(throw_blob, 1u, sizeof throw_blob, file) : 0u;
+    if (file != NULL) fclose(file);
+    bool has_throw = false;
+    uint32_t hdr[6] = {0}, rows_off = 0u, offs_off = 0u, payload_off = 0u, payload_size = 0u;
+    if (throw_size >= THROW_CAMERA_HEADER && throw_size < sizeof throw_blob) {
+        memcpy(hdr, throw_blob, sizeof hdr);
+        bool ok = hdr[0] > 0u && hdr[0] <= THROW_CAMERA_LIMIT && hdr[1] <= THROW_CAMERA_LIMIT;
+        uint32_t total_offs = hdr[1];
+        for (uint32_t ch = 0u; ch < 4u; ++ch) {
+            ok = ok && hdr[2u + ch] <= THROW_CAMERA_LIMIT;
+            total_offs += hdr[2u + ch];
+        }
+        rows_off = THROW_CAMERA_HEADER;
+        offs_off = rows_off + hdr[0] * POSE_ROW;
+        payload_off = offs_off + total_offs * 4u;
+        if (ok && payload_off <= throw_size) {
+            payload_size = (uint32_t)throw_size - payload_off;
+            ok = (payload_size & 3u) == 0u;
+            for (uint32_t k = 0u; ok && k < total_offs; ++k) {
+                uint32_t off;
+                memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
+                ok = (off & 3u) == 0u && off + 4u <= payload_size;
+            }
+            has_throw = ok;
+        }
+    }
+    if (!has_preview && !has_throw) return false;
+
+    const uint32_t preview_count = has_preview ? 2u : 0u;
     for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
+        const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u);
         const uint32_t count = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t);
         const uint32_t table = *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t);
         disc_tables[t][0] = count;
         disc_tables[t][1] = table;
-        her_tables[t] = recomp_runner_alloc((count + 2u) * 4u, 4u);
+        her_camera_added[t] = preview_count;
+        her_tables[t] = recomp_runner_alloc((count + add) * 4u, 4u);
         if (her_tables[t] == 0u) return false;
         memcpy(recomp_memory(her_tables[t], count * 4u), recomp_memory(table, count * 4u), count * 4u);
     }
-    *recomp_memory_u32(her_tables[0] + disc_tables[0][0] * 4u) = copy;
-    *recomp_memory_u32(her_tables[0] + (disc_tables[0][0] + 1u) * 4u) = copy + ON_SCRIPT_SIZE;
-    return link_streams(copy, ON_SCRIPT_SIZE, 0u) && link_streams(copy + ON_SCRIPT_SIZE, PICKED_SCRIPT_SIZE, 1u);
+
+    if (has_preview) {
+        const uint32_t copy = recomp_runner_alloc((uint32_t)sizeof scripts, 4u);
+        if (copy == 0u) return false;
+        memcpy(recomp_memory(copy, sizeof scripts), scripts, sizeof scripts);
+        *recomp_memory_u32(her_tables[0] + disc_tables[0][0] * 4u) = copy;
+        *recomp_memory_u32(her_tables[0] + (disc_tables[0][0] + 1u) * 4u) = copy + ON_SCRIPT_SIZE;
+        if (!link_streams(copy, ON_SCRIPT_SIZE, 0u) || !link_streams(copy + ON_SCRIPT_SIZE, PICKED_SCRIPT_SIZE, 1u))
+            return false;
+        preview_cameras = true;
+    }
+
+    if (has_throw) {
+        const uint32_t base_scr = disc_tables[0][0] + preview_count;
+        uint32_t base_st[4];
+        for (uint32_t ch = 0u; ch < 4u; ++ch) base_st[ch] = disc_tables[1u + ch][0] + preview_count;
+        if (base_scr + hdr[1] > 0x7fffu) return preview_cameras;
+        const uint32_t payload = payload_size != 0u ? recomp_runner_alloc(payload_size, 4u) : 0u;
+        if (payload_size != 0u && payload == 0u) return preview_cameras;
+        if (payload_size != 0u) memcpy(recomp_memory(payload, payload_size), throw_blob + payload_off, payload_size);
+        uint32_t k = 0u;
+        for (uint32_t i = 0u; i < hdr[1]; ++i, ++k) {
+            uint32_t off;
+            memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
+            *recomp_memory_u32(her_tables[0] + (base_scr + i) * 4u) = payload + off;
+        }
+        for (uint32_t ch = 0u; ch < 4u; ++ch) {
+            for (uint32_t i = 0u; i < hdr[2u + ch]; ++i, ++k) {
+                uint32_t off;
+                memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
+                *recomp_memory_u32(her_tables[1u + ch] + (base_st[ch] + i) * 4u) = payload + off;
+            }
+        }
+        for (uint32_t i = 0u; i < hdr[1]; ++i) {
+            uint32_t off;
+            memcpy(&off, throw_blob + offs_off + i * 4u, 4u);
+            if (!link_throw_script(payload, payload_size, off, hdr[1], hdr + 2, base_scr, base_st))
+                return preview_cameras;
+        }
+        const uint32_t list_size = (hdr[0] + 1u) * POSE_ROW;
+        const uint32_t list = recomp_runner_alloc(list_size, 4u);
+        if (list == 0u) return preview_cameras;
+        memcpy(recomp_memory(list, hdr[0] * POSE_ROW), throw_blob + rows_off, hdr[0] * POSE_ROW);
+        for (uint32_t i = 0u; i < hdr[0]; ++i) {
+            const uint32_t row = list + i * POSE_ROW;
+            const uint16_t mode = *(const uint16_t *)(const void *)recomp_memory(row + 12u, 2u);
+            if (mode == 3u) {
+                const uint16_t rel = *(const uint16_t *)(const void *)recomp_memory(row + 14u, 2u);
+                if (rel >= hdr[1]) return preview_cameras;
+                put_u16(row + 14u, (uint16_t)(base_scr + rel));
+            }
+        }
+        memset(recomp_memory(list + hdr[0] * POSE_ROW, POSE_ROW), 0, POSE_ROW);
+        put_u16(list + hdr[0] * POSE_ROW, 2u);
+        *recomp_memory_u32(list + hdr[0] * POSE_ROW + 4u) = 0x3f800000u;
+        move_cameras = list;
+        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) her_camera_added[t] += hdr[1u + t];
+    }
+    return preview_cameras || move_cameras != 0u;
 }
 
 /* Group 0x2a's rect table with two more rows, her face in spvs.xpr's
@@ -686,13 +909,20 @@ void recomp_christie_install_assets(void)
     static uint32_t argb[2][FACE_SIZE * FACE_SIZE];
     faces = false;
     panel_rects = 0u;
-    collision_list = voice_partition = pose_cameras = tag_throws = 0u;
+    collision_list = voice_partition = pose_cameras = move_cameras = tag_throws = 0u;
+    preview_cameras = false;
     memset(her_tables, 0, sizeof her_tables);
+    memset(her_camera_added, 0, sizeof her_camera_added);
     if (costumes == 0u) return;
     collision_list = install_collisions();
     tag_throws = install_tag_throws();
     pose_cameras = install_pose_cameras();
-    if (!install_cameras()) memset(her_tables, 0, sizeof her_tables);
+    if (!install_cameras()) {
+        memset(her_tables, 0, sizeof her_tables);
+        memset(her_camera_added, 0, sizeof her_camera_added);
+        move_cameras = 0u;
+        preview_cameras = false;
+    }
     voice_partition = install_voice_partition();
     panel_rects = install_panel_rects();
     for (unsigned set = 0u; set < 2u; ++set) {
@@ -730,6 +960,7 @@ static void write_lists(void)
     if (panel_rects != 0u)
         *recomp_memory_u32(SPRITE_GROUPS + PANEL_GROUP * 4u) = enabled ? panel_rects : disc_panel_rects;
     *recomp_memory_u32(POSE_CAMERAS + CHRISTIE * 4u) = enabled && pose_cameras != 0u ? pose_cameras : DISC_POSE_CAMERAS;
+    *recomp_memory_u32(MOVE_CAMERAS + CHRISTIE * 4u) = enabled && move_cameras != 0u ? move_cameras : DISC_MOVE_CAMERAS;
     for (uint32_t kind = 0u; kind < 3u; kind += 2u) /* the second kind has no row for her, as in DOA3 */
         *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS + 4u * kind) + CHRISTIE * 4u) =
             enabled && tag_throws != 0u ? tag_throws : DISC_TAG_THROWS;
@@ -738,15 +969,18 @@ static void write_lists(void)
     put_u16(TAG_PARTNER + CHRISTIE * 8u, enabled ? TAG_PARTNER_MOVE : 0xffffu);
     put_u16(TAG_PARTNER + CHRISTIE * 8u + 2u, enabled ? TAG_PARTNER_MOVE + 1u : 0xffffu);
     memcpy(recomp_memory(TAG_PARTNER + CHRISTIE * 8u + 4u, 4u), &distance, 4u);
+    /* Without them her 4H and 6H against a jump play the generic evade. */
+    put_u16(ANTI_AIR_PUNCH_HOLDS + CHRISTIE * 2u, enabled ? ANTI_AIR_PUNCH_HOLD : 0xffffu);
+    put_u16(ANTI_AIR_KICK_HOLDS + CHRISTIE * 2u, enabled ? ANTI_AIR_KICK_HOLD : 0xffffu);
     if (her_tables[0] != 0u) /* every script and stream keeps its entry: hers are past the disc's */
         for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
-            *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t) = disc_tables[t][0] + (enabled ? 2u : 0u);
+            *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t) = disc_tables[t][0] + (enabled ? her_camera_added[t] : 0u);
             *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t) = enabled ? her_tables[t] : disc_tables[t][1];
         }
     *recomp_memory_u32(PREVIEW_CAMERA + CHRISTIE * 4u) = !enabled ? GENERIC_CAMERA
-        : her_tables[0] != 0u ? disc_tables[0][0] : *recomp_memory_u32(PREVIEW_CAMERA + HELENA * 4u);
+        : preview_cameras ? disc_tables[0][0] : *recomp_memory_u32(PREVIEW_CAMERA + HELENA * 4u);
     *recomp_memory_u32(PREVIEW_CONFIRM_CAMERA + CHRISTIE * 4u) = !enabled ? GENERIC_CAMERA
-        : her_tables[0] != 0u ? disc_tables[0][0] + 1u : CONFIRM_CAMERA;
+        : preview_cameras ? disc_tables[0][0] + 1u : CONFIRM_CAMERA;
     uint32_t *row = recomp_memory_u32(FILE_LISTS + CHRISTIE * 8u);
     if (!enabled) {
         memcpy(row, recomp_memory_u32(FILE_LISTS + KASUMI * 8u), 8u);
@@ -777,7 +1011,7 @@ static void start_read(void)
     const uint16_t id = *(const uint16_t *)(const void *)recomp_memory(esp + 4u, 2u);
     char path[1100];
     uint32_t room;
-    if (!enabled || !file_of(id, path, sizeof path, &room)) {
+    if (!enabled || !file_of(id, path, sizeof path, &room) || (id == COMMON_MOTIONS_ID && !common_motions)) {
         sub_000D6F60();
         return;
     }
@@ -1015,8 +1249,162 @@ static void unless_fighting(RecompFunction award)
 static bool player_picked_her(void)
 {
     const uint32_t picks = PICKS + PICK_SIDE * (*recomp_memory(PLAYER_SIDE, 1u) & 1u);
-    return enabled && (*recomp_memory(picks, 1u) == CHRISTIE || *recomp_memory(picks + 1u, 1u) == CHRISTIE);
+    return enabled && (*recomp_memory(picks, 1u) == CHRISTIE ||
+        (*recomp_memory(TAG_MATCH, 1u) != 0u && *recomp_memory(picks + 1u, 1u) == CHRISTIE));
 }
+
+static void unless_player_is_her(RecompFunction award)
+{
+    if (player_picked_her()) kernel_return_caller_cleanup(0u);
+    else award();
+}
+
+/* Story and Time Attack check whether an opponent still has locked costumes to
+   preview, reading g_profile_data[stat_index + 0x2ed8]. All of hers are unlocked. */
+static void all_costumes_unlocked(void)
+{
+    if (enabled && *recomp_memory(recomp_runtime.registers.esp + 4u, 1u) == CHRISTIE)
+        kernel_return_caller_cleanup(1u);
+    else sub_000DBCC0();
+}
+
+/* Single-fighter play counters index g_profile_data + 0x2c68 by stat index;
+   skip her so fighting with or against her does not bump Zack's tally. */
+static void single_plays(void)
+{
+    const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u) & 1u;
+    if (enabled && *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == CHRISTIE)
+        kernel_return_caller_cleanup(0u);
+    else sub_000C48C0();
+}
+
+static void match_plays(void)
+{
+    if (!enabled || *recomp_memory(TAG_MATCH, 1u) != 0u) {
+        sub_000C8040();
+        return;
+    }
+    const uint32_t profile = *recomp_memory_u32(GAME_DATA);
+    const uint32_t christies = (uint32_t)(*recomp_memory(SIDE_CHARACTER, 1u) == CHRISTIE) +
+        (uint32_t)(*recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u) == CHRISTIE);
+    const uint32_t slot = profile + PLAY_COUNTS_OFFSET + 4u * *recomp_memory(STAT_INDEX + CHRISTIE, 1u);
+    const uint32_t before = profile != 0u && christies != 0u ? *recomp_memory_u32(slot) : 0u;
+    sub_000C8040();
+    if (profile != 0u && christies != 0u && before != 0xffffffffu) {
+        const uint32_t added = *recomp_memory_u32(slot) - before;
+        *recomp_memory_u32(slot) -= added < christies ? added : christies;
+    }
+}
+
+/* Time Attack Single reads the 0xff-ended list at 0x692b94 (14 fighters, 0xff
+   and one alignment byte before 0x692ba4); she fits in that spare byte. */
+static void time_attack_select(void)
+{
+    uint8_t *end = recomp_memory(TIME_ATTACK_POOL + 14u, 2u);
+    const bool known = *recomp_memory(TIME_ATTACK_POOL, 1u) == 0u &&
+        ((end[0] == 0xffu && end[1] == 0u) || (end[0] == CHRISTIE && end[1] == 0xffu));
+    if (known) {
+        end[0] = enabled ? CHRISTIE : 0xffu;
+        end[1] = enabled ? 0xffu : 0u;
+    }
+    sub_000CA010();
+}
+
+/* Survival (Single & Tag): draw the game's opponent block size (14 or 12,
+   never growing past g_battle_opponent_list's existing span) from the unlocked
+   non-Tengu roster plus Christie, excluding active Tag opponents by character
+   id rather than stat index so she and Zack do not collide. */
+static void shuffle_opponents(void)
+{
+    if (!enabled) {
+        sub_000C3F70();
+        return;
+    }
+    const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0u;
+    const uint8_t index = *recomp_memory(OPPONENT_INDEX, 1u);
+    const uint8_t count = *recomp_memory(OPPONENT_COUNT, 1u);
+    const uint32_t cpu_side = *recomp_memory(SIDE_SETUP, 1u) == 1u ? 1u : 0u;
+    const uint8_t active0 = tag && index != 0u ? *recomp_memory(TEAM_PICKS + PICK_SIDE * cpu_side, 1u) : 0xffu;
+    const uint8_t active1 = tag && index != 0u ? *recomp_memory(TEAM_PICKS + PICK_SIDE * cpu_side + 1u, 1u) : 0xffu;
+    const uint8_t prev_last = !tag && index != 0u && count != 0u ? *recomp_memory(OPPONENT_LIST + count - 1u, 1u) : 0xffu;
+    const bool bayman = kernel_call_lifted(sub_00021420, NULL, 0u) != 0u;
+    const bool hitomi = kernel_call_lifted(sub_00021430, NULL, 0u) != 0u;
+    uint8_t pool[16];
+    uint32_t pool_size = 0u;
+    for (uint32_t i = 0u; i < 15u; ++i) {
+        const uint8_t ch = *recomp_memory(STAT_TO_CHAR + i, 1u);
+        if (ch == TENGU || (ch == BAYMAN && !bayman) || (ch == HITOMI && !hitomi)) continue;
+        if (ch == active0 || ch == active1) continue;
+        pool[pool_size++] = ch;
+    }
+    if (CHRISTIE != active0 && CHRISTIE != active1) pool[pool_size++] = CHRISTIE;
+    const uint32_t draw = count < pool_size ? count : pool_size;
+    for (uint32_t i = 0u; i < draw; ++i) {
+        const uint32_t pick = kernel_call_lifted(sub_003352A4, NULL, 0u) % (pool_size - i);
+        *recomp_memory(OPPONENT_LIST + i, 1u) = pool[pick];
+        pool[pick] = pool[pool_size - 1u - i];
+    }
+    if (!tag && index != 0u && draw > 1u && *recomp_memory(OPPONENT_LIST, 1u) == prev_last) {
+        const uint32_t swap = 1u + (kernel_call_lifted(sub_003352A4, NULL, 0u) % (draw - 1u));
+        *recomp_memory(OPPONENT_LIST, 1u) = *recomp_memory(OPPONENT_LIST + swap, 1u);
+        *recomp_memory(OPPONENT_LIST + swap, 1u) = prev_last;
+    }
+    kernel_return_caller_cleanup(0u);
+}
+
+/* Time Attack Tag (mode 4 tag) and Tag Battle (mode 7) pick five opponent pairs
+   into 0x8a3a24 and keep costumes in the 15-byte stat-indexed table 0x8a388c.
+   Let the game build the ladder cleanly (leaving Zack's costume slot untouched),
+   then place Christie into one of the ten pair slots with uniform probability
+   10 / unlocked_roster and keep her costume in tag_costume. */
+static void tag_ladder_select(RecompFunction select, bool mode7)
+{
+    const bool pending = enabled && *recomp_memory(OPPONENT_INDEX, 1u) == 0u &&
+        *recomp_memory(OPPONENT_LIST_PENDING, 1u) == 1u;
+    select();
+    if (!pending) return;
+    const bool random_pairs = !mode7 || *recomp_memory(TAG_RANDOM_PAIRS, 1u) != 0u;
+    const uint32_t human_side = *recomp_memory(SIDE_SETUP, 1u) != 1u ? 1u : 0u;
+    const uint32_t human_team = TEAM_PICKS + PICK_SIDE * human_side;
+    const uint32_t human_costumes = TAG_COSTUMES + PICK_SIDE * human_side;
+    if (mode7 && !random_pairs &&
+        (*recomp_memory(human_team, 1u) == CHRISTIE || *recomp_memory(human_team + 1u, 1u) == CHRISTIE))
+        return;
+    uint32_t pool = 13u; /* 12 base + Christie */
+    if (kernel_call_lifted(sub_00021420, NULL, 0u) != 0u) ++pool;
+    if (kernel_call_lifted(sub_00021430, NULL, 0u) != 0u) ++pool;
+    const uint32_t slot = kernel_call_lifted(sub_003352A4, NULL, 0u) % pool;
+    if (slot >= 10u) return;
+    *recomp_memory(TEAM_PAIRS + slot, 1u) = CHRISTIE;
+    uint8_t first = 0u;
+    if (mode7 && random_pairs && costumes > 1u)
+        first = (uint8_t)(kernel_call_lifted(sub_003352A4, NULL, 0u) % costumes);
+    tag_costume = first;
+    for (uint32_t step = 0u; step < costumes; ++step) {
+        const uint8_t candidate = (uint8_t)((first + step) % costumes);
+        bool clash = false;
+        for (uint32_t i = 0u; i < 2u; ++i)
+            if (*recomp_memory(human_team + i, 1u) == CHRISTIE &&
+                *recomp_memory(human_costumes + i, 1u) == candidate)
+                clash = true;
+        if (!clash) { tag_costume = candidate; break; }
+    }
+    if (slot < 2u) {
+        const uint32_t cpu_side = human_side ^ 1u;
+        const uint32_t args[2] = {CHRISTIE, 0u};
+        kernel_call_guest(FIGHTER_COSTUME, args, 2u);
+        const uint8_t picked = (uint8_t)recomp_runtime.registers.eax;
+        *recomp_memory(TEAM_PICKS + PICK_SIDE * cpu_side + slot, 1u) = CHRISTIE;
+        *recomp_memory(TAG_COSTUMES + PICK_SIDE * cpu_side + slot, 1u) = picked;
+        if (slot == 0u) {
+            *recomp_memory(SIDE_CHARACTER + SIDE_SIZE * cpu_side, 1u) = CHRISTIE;
+            *recomp_memory(SIDE_COSTUME + SIDE_SIZE * cpu_side, 1u) = picked;
+        }
+    }
+}
+
+static void time_attack_tag_select(void) { tag_ladder_select(sub_000C7770, false); }
+static void tag_battle_select(void) { tag_ladder_select(sub_000C7410, true); }
 
 /* Her Time Attack and Survival runs rank nowhere: no ranks, as the game reports
    when none is set (a tag match's result is 2). */
@@ -1071,6 +1459,101 @@ static void condition_match(void)
     for (size_t i = 0u; i < sizeof CONDITIONS / sizeof CONDITIONS[0]; ++i)
         if (CONDITIONS[i].table == table && CONDITIONS[i].motion_class == motion_class && CONDITIONS[i].move == move)
             recomp_runtime.registers.eax = 1u;
+}
+
+/* fighter_command_conditions_run (0x10f990) turns an attacker whose hit left
+   the victim reeling toward it (mode 1), but not Bass in his move 0x113.
+   DOA3 (Japan 0xac060) spares her move 0x120 too, DOA2U's 0x113. Its other
+   mode-1 call, a 0x6a8a48 row, never names that move for her. */
+static void facing_turn(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t record = SIDE_SETUP + SIDE_SIZE * *recomp_memory_u32(esp + 4u);
+    uint16_t move;
+    memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
+    if (enabled && *recomp_memory_u32(esp + 8u) == 1u && *recomp_memory(record + 1u, 1u) == CHRISTIE &&
+        *recomp_memory(record + RECORD_CLASS, 1u) == 3u && move == UNTURNED_MOVE) return;
+    sub_0010F230();
+}
+
+/* A move ends in the move its row's byte 2 picks from a table (0x6b23a0) whose
+   entries past 0xb9 serve each game's own fighters. christie_bank.py renumbers
+   hers, but DOA2U has no entry for her 4P+K charge's end in its strike (DOA3
+   Japan 0x2cbfd0, entry 0xd0): a full charge would end in her move 0x16a. */
+static void end_move(void)
+{
+    const uint32_t record = SIDE_SETUP + SIDE_SIZE * *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    uint16_t move;
+    memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
+    sub_0010EFF0();
+    if (enabled && *recomp_memory(record + 1u, 1u) == CHRISTIE && move == CHARGE_MOVE)
+        put_u16(record + RECORD_MOVE, CHARGE_STRIKE); /* entry 0xd0 is kind 0, her own move, too */
+}
+
+/* fighter_ledge_throw_try, fighter_ledge_throw_phase and ledge_fall_motion_check
+   match g_ledge_throw_table's rows by character, and the table has no room for
+   hers (christie_bank.edge_rows): while one runs with her on a side, her rows
+   stand in for the two of a fighter on neither side. */
+static void with_edge_rows(RecompFunction read)
+{
+    const uint8_t first = *recomp_memory(SIDE_CHARACTER, 1u), second = *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u);
+    uint32_t lent = LEDGE_ROWS;
+    if (enabled && edge_throws && (first == CHRISTIE || second == CHRISTIE))
+        for (uint32_t i = 0u; i < LEDGE_ROWS; i += 2u) {
+            uint16_t owner;
+            memcpy(&owner, recomp_memory(LEDGE_TABLE + LEDGE_ROW * i, 2u), 2u);
+            if (owner == CHRISTIE) { /* lent already: one reader inside another */
+                lent = LEDGE_ROWS;
+                break;
+            }
+            if (owner != first && owner != second && lent == LEDGE_ROWS) lent = i;
+        }
+    if (lent == LEDGE_ROWS) {
+        read();
+        return;
+    }
+    uint8_t *rows = recomp_memory(LEDGE_TABLE + LEDGE_ROW * lent, sizeof edges), saved[sizeof edges];
+    memcpy(saved, rows, sizeof edges);
+    memcpy(rows, edges, sizeof edges);
+    read();
+    memcpy(rows, saved, sizeof edges);
+}
+
+static void ledge_try(void) { with_edge_rows(sub_0010BEC0); }
+static void ledge_phase(void) { with_edge_rows(sub_0010BA60); }
+static void ledge_fall(void) { with_edge_rows(sub_0010EBE0); }
+
+/* Her import's common motions outgrow the 0x130000 bytes fighter_bank_memory_alloc
+   gives them; the guest heap only bumps, so the buffer grows at its end or moves. */
+static void bank_alloc(void)
+{
+    sub_000D8500();
+    if (!enabled || !common_motions) return;
+    uint32_t *data = recomp_memory_u32(COMMON_MOTION_DATA);
+    if (xbox_HeapCheckpoint() == *data + DISC_COMMON_ROOM &&
+        xbox_HeapAlloc(COMMON_ROOM - DISC_COMMON_ROOM, 4u) == *data + DISC_COMMON_ROOM)
+        return;
+    const uint32_t moved = xbox_HeapAlloc(COMMON_ROOM, 0x1000u);
+    if (moved != 0u) *data = moved;
+    else common_motions = false; /* the disc's then: her added reactions play its default motion */
+}
+
+/* command_op_own_move_is, op 0x13, tests the current move, and no DOA2U
+   fighter's records use it. Hers mark the move with PREVIOUS_MOVE for DOA3's
+   op 0x16, which tests the move before it: her running 2K slide. */
+static void move_test(void)
+{
+    const uint32_t state = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint32_t cursor = *recomp_memory_u32(state); /* the operand's high byte, read backwards */
+    const uint16_t operand = (uint16_t)(*recomp_memory(cursor, 1u) << 8 | *recomp_memory(cursor - 1u, 1u));
+    if (!(operand & PREVIOUS_MOVE)) {
+        sub_0001A5B0();
+        return;
+    }
+    uint16_t previous;
+    memcpy(&previous, recomp_memory(PREVIOUS_MOVES + 2u * *recomp_memory(COMMAND_SIDE, 1u), 2u), 2u);
+    *recomp_memory_u32(state) = cursor - 2u;
+    if (previous != (operand & ~PREVIOUS_MOVE)) *recomp_memory(state + 4u, 1u) = 1u;
 }
 
 /* With the third row, Character Select's Select/Back legend sits lower. */
@@ -1146,10 +1629,10 @@ static void start_afs(void)
     *entry = STAND_IN & 0x7fffu;
 }
 
-static void award_costumes(void) { unless_fighting(sub_000DC640); }
-static void award_characters(void) { unless_fighting(sub_000DC100); }
-static void award_other(void) { unless_fighting(sub_000DC2D0); }
-static void award_sparring(void) { unless_fighting(sub_000DC4C0); }
+static void award_costumes(void) { unless_player_is_her(sub_000DC640); }
+static void award_characters(void) { unless_player_is_her(sub_000DC100); }
+static void award_other(void) { unless_player_is_her(sub_000DC2D0); }
+static void award_sparring(void) { unless_player_is_her(sub_000DC4C0); }
 
 RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
 {
@@ -1170,6 +1653,13 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case AWARD_CHARACTERS: return award_characters;
     case AWARD_OTHER: return award_other;
     case AWARD_SPARRING: return award_sparring;
+    case ALL_COSTUMES_UNLOCKED: return all_costumes_unlocked;
+    case SINGLE_PLAYS: return single_plays;
+    case MATCH_PLAYS: return match_plays;
+    case SHUFFLE_OPPONENTS: return shuffle_opponents;
+    case TIME_ATTACK_SELECT: return time_attack_select;
+    case TIME_ATTACK_TAG_SELECT: return time_attack_tag_select;
+    case TAG_BATTLE_SELECT: return tag_battle_select;
     case RECORD_RANKS: return record_ranks;
     case LIVE_RECORD: return live_record;
     case LIVE_BOARD: return live_board;
@@ -1180,6 +1670,13 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case AI_ENTRY: return ai_entry;
     case MESSAGE_DRAW: return message_draw;
     case CONDITION_MATCH: return condition_match;
+    case FACING_TURN: return facing_turn;
+    case MOVE_TEST: return move_test;
+    case END_MOVE: return end_move;
+    case LEDGE_TRY: return ledge_try;
+    case LEDGE_PHASE: return ledge_phase;
+    case LEDGE_FALL: return ledge_fall;
+    case BANK_ALLOC: return bank_alloc;
     case CHOOSE: return choose_character;
     case HOLD_LINK_APPLY: return hold_link_apply;
     case BANK_FILE: return bank_file;

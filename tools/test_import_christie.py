@@ -67,6 +67,38 @@ class BankTests(unittest.TestCase):
             return struct.pack("<HHff4B", move, 0, 3.0, 0.3, 1, 0, 0, 0)
         self.assertEqual(bank.collision_rows(row(0x16e) + row(0xcc) + row(0x8e)), row(0x161) + row(0x89))
 
+    def test_throw_cameras_translate_ops_renumber_moves_and_copy_edge_throws(self):
+        words = lambda *w: struct.pack(f"<{len(w)}I", *w)
+        # Script 0 links alt script 1 (op 0x0b -> 0x0c) and channel 0 stream 0 (op 0x0c -> 0x0d).
+        scr0 = words(0x3000b, 4, 1, 0x30009, 1, 0, 0x3000c, 0, 0, 0x2000e, 0x3c, 0x1000f)
+        scr1 = words(0x10000, 0x3000c, 1, 0, 0x1000f)
+        st0 = words(0x20001, 0, 0x20009, 10, 0x1000a)
+        st1 = words(0x1000a)
+        img = bytearray(0x400)
+        addrs = (0x100, 0x180, 0x200, 0x240)
+        for addr, blob in zip(addrs, (scr0, scr1, st0, st1)):
+            img[addr:addr + len(blob)] = blob
+        # Five tables at 0x40..0x80: scripts [0x100, 0x180], ch0 [0x200], ch1 [0x240], ch2 [], ch3 [].
+        struct.pack_into("<2I", img, 0x40, 0x100, 0x180)
+        struct.pack_into("<I", img, 0x50, 0x200)
+        struct.pack_into("<I", img, 0x60, 0x240)
+        rows3 = (struct.pack("<HHfHHHH", 0, 0x15e, 3.5, 3, 0, 0, 0x10)
+                 + struct.pack("<HHfHHHH", 0, 0x15e, -3.5, 5, 0, 0x64, 0))
+        out = bank.throw_cameras(bytes(img), rows3, [0x40 + 0x10 * min(i, 3) for i in range(5)], edge_moves=(0x1aa, 0x1ac))
+        nrows, nscr, n0, n1, n2, n3 = struct.unpack_from("<6I", out, 0)
+        self.assertEqual((nrows, nscr, n0, n1, n2, n3), (4, 2, 1, 1, 0, 0))
+        rows2 = [struct.unpack_from("<HHfhhHHHH", out, 24 + 20 * i) for i in range(4)]
+        self.assertEqual([r[1] for r in rows2], [0x151, 0x1aa, 0x151, 0x1aa])
+        self.assertEqual(rows2[0], (0, 0x151, 3.5, -1, -1, 3, 0, 0, 0x10))
+        self.assertEqual(rows2[2], (0, 0x151, -3.5, -1, -1, 5, 0, 0x64, 0))
+        offs = struct.unpack_from("<4I", out, 24 + 4 * 20)
+        payload = out[24 + 4 * 20 + 16:]
+        self.assertEqual(payload[offs[0]:offs[1]],
+                         words(0x3000c, 4, 1, 0x3000a, 1, 0, 0x3000d, 0, 0, 0x20013, 0x3c, 0x10014))
+        self.assertEqual(payload[offs[1]:offs[2]], words(0x10000, 0x3000d, 1, 0, 0x10014))
+        self.assertEqual(payload[offs[2]:offs[3]], words(0x20001, 0, 0x20008, 10, 0x10009))
+        self.assertEqual(payload[offs[3]:], words(0x10009))
+
     def test_a_dropped_motion_plays_the_default_and_its_data_goes(self):
         def record(first):
             return struct.pack("<44I", first, *[0] * 43)

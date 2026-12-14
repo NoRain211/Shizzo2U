@@ -17,6 +17,10 @@ extern "C" {
    bank and at least one costume are there. */
 bool recomp_christie_install(const char *folder);
 void recomp_christie_set_enabled(bool enabled);
+bool recomp_christie_enabled(void);
+/* Her costume for the active Time Attack Tag or Tag Battle ladder, kept
+   outside the game's 15-slot stat-indexed table (0x8a388c). */
+bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume);
 /* A hash of her installed files, 0 without them: netplay pairs only games
    with the same import. */
 uint64_t recomp_christie_digest(void);

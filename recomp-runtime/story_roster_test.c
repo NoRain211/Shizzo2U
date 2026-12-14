@@ -9,7 +9,14 @@ uint8_t *recomp_fast_ram;
 static uint8_t pool[0x14];       /* 0x692b84, up to the next list */
 static uint32_t game_data;       /* 0x87cfa8 */
 static uint8_t flags[2];         /* game data +0x2ed3 (Bayman), +0x2ed4 (Hitomi) */
+static uint8_t opponent_index;   /* 0x8783ec */
+static uint8_t list_pending;     /* 0x8a3924 */
+static uint8_t opponent_list[7]; /* 0x8a3a08 */
+static uint8_t ladder[7 * 12];   /* 0x8a3838 */
+static bool christie_on;
 static unsigned setups;
+
+bool recomp_christie_enabled(void) { return christie_on; }
 
 enum { DATA = 0x00100000u };
 
@@ -19,6 +26,12 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087cfa8u && width <= 4u) return (uint8_t *)&game_data;
     if (address >= DATA + 0x2ed3u && address + width <= DATA + 0x2ed3u + sizeof flags)
         return &flags[address - DATA - 0x2ed3u];
+    if (address == 0x008783ecu && width == 1u) return &opponent_index;
+    if (address == 0x008a3924u && width == 1u) return &list_pending;
+    if (address >= 0x008a3a08u && address + width <= 0x008a3a08u + sizeof opponent_list)
+        return &opponent_list[address - 0x008a3a08u];
+    if (address >= 0x008a3838u && address + width <= 0x008a3838u + sizeof ladder)
+        return &ladder[address - 0x008a3838u];
     abort();
 }
 uint32_t *recomp_memory_u32_checked(uint32_t address)
@@ -69,5 +82,38 @@ int main(void)
     game_data = DATA;
     pool[13] = 0x07u; /* not a layout the disc or this hook wrote */
     expect("foreign layout kept", setup_ends(true, true, (const uint8_t[4]){0xff, 0x07, 0, 0}));
+
+    /* With Christie enabled she joins after Hitomi/Bayman, fitting in the 4-byte tail,
+       and stage-9 (0x15) / stage-0 (0x5d) random-bout scenes on her bouts clear to 0xffff. */
+    enum { HITOMI_ID = 0x15u, BAYMAN_ID = 0x18u, CHRISTIE_ID = 0x14u };
+    memcpy(pool, start, sizeof pool);
+    christie_on = true;
+    expect("Christie only", setup_ends(false, false, (const uint8_t[4]){CHRISTIE_ID, 0xff, 0, 0}));
+    expect("Hitomi + Christie", setup_ends(true, false, (const uint8_t[4]){HITOMI_ID, CHRISTIE_ID, 0xff, 0}));
+    expect("all three", setup_ends(true, true, (const uint8_t[4]){HITOMI_ID, BAYMAN_ID, CHRISTIE_ID, 0xff}));
+    christie_on = false;
+    expect("Christie off again", setup_ends(true, true, (const uint8_t[4]){HITOMI_ID, BAYMAN_ID, 0xff, 0}));
+
+    christie_on = true;
+    memset(opponent_list, 5, sizeof opponent_list);
+    memset(ladder, 0, sizeof ladder);
+    opponent_list[1] = 0x14u;
+    opponent_list[3] = 0x14u;
+    opponent_list[4] = 0x14u;
+    ladder[0 * 12 + 0] = 0x15u; /* non-Christie bout on stage 9 keeps its scene */
+    ladder[1 * 12 + 0] = 0x15u; ladder[1 * 12 + 2] = 0xffu; ladder[1 * 12 + 3] = 0x1eu; ladder[1 * 12 + 4] = 1u;
+    ladder[3 * 12 + 0] = 0x5du; ladder[3 * 12 + 2] = 0x11u; ladder[3 * 12 + 3] = 0u;    ladder[3 * 12 + 4] = 0u;
+    ladder[4 * 12 + 0] = 0x72u; /* unrelated scene stays untouched */
+    opponent_index = 0u;
+    list_pending = 1u;
+    recomp_story_roster_lookup_manual(0x000c6d40u)();
+    expect("non-Christie scene kept", ladder[0 * 12 + 0] == 0x15u);
+    expect("Christie stage-9 scene cleared",
+        ladder[1 * 12 + 0] == 0xffu && ladder[1 * 12 + 1] == 0xffu &&
+        ladder[1 * 12 + 2] == 0xffu && ladder[1 * 12 + 3] == 0u && ladder[1 * 12 + 4] == 1u);
+    expect("Christie stage-0 scene cleared",
+        ladder[3 * 12 + 0] == 0xffu && ladder[3 * 12 + 1] == 0xffu &&
+        ladder[3 * 12 + 2] == 0xffu && ladder[3 * 12 + 3] == 0u && ladder[3 * 12 + 4] == 1u);
+    expect("Christie other scene untouched", ladder[4 * 12 + 0] == 0x72u);
     return fails == 0 ? 0 : 1;
 }
