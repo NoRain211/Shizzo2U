@@ -461,6 +461,8 @@ add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
+add_executable(recomp_language_settings_test language_settings.cpp settings_file.cpp language_settings_test.cpp)
+add_test(NAME recomp-runtime-language-settings COMMAND recomp_language_settings_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
@@ -1218,7 +1220,7 @@ if(RECOMP_PROGRAM_DIR)
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
-        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
+        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp language_settings.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
         story_roster.c vs_cpu.c
