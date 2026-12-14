@@ -1434,9 +1434,9 @@ int main(void)
 
     /* A proved direct path goes silent (#535): a departed peer is left alone;
        while the game or a bound rollback session keeps sending, the path is
-       punched at 10 s, a moved endpoint's answer takes over, and no answer in
-       1.5 s relays. A relayed peer answers and probes back on punch requests
-       without leaving the relay until its own probe is answered. */
+       punched for the last 1.5 s of a 10 s wait. A moved endpoint's answer
+       takes over. With no answer, both sides relay. A relayed peer answers
+       and probes back without leaving the relay until its own probe is answered. */
     {
         SOCKET old_socket = INVALID_SOCKET, new_socket = INVALID_SOCKET;
         struct sockaddr_in old_address, new_address;
@@ -1488,7 +1488,7 @@ int main(void)
                 (const uint8_t *)"moved", 5u) == 5);
             check("and the game's datagrams follow it", read_guest_kind(new_socket, 1u, 5u, "moved"));
 
-            /* Sends keep going and nothing answers: punched at 10 s, relayed 1.5 s later. */
+            /* Sends keep going and nothing answers: relayed after the 1.5 s retry. */
             const uint64_t moved_at = resumed + 300u;
             recomp_live_transport_pump(moved_at + 9500u);
             (void)recomp_live_transport_guest_send(ina_i, port_1000, (const uint8_t *)"go", 2u);
@@ -1544,24 +1544,30 @@ int main(void)
                 !recomp_live_transport_relay(ina_i) &&
                 read_socket(new_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
 
-            /* A quiet lobby sends a type-5 keepalive every 241 frames. The
-               next one comes after the whole 1.5 s repunch window. */
+            /* The first unanswered keepalive can be 241 frames after the
+               last reply. Leave time for the other player's next keepalive
+               to come back through the relay before the 20 s timeout. */
             const uint8_t keepalive[3] = {1u, 0u, 5u};
             const uint64_t idle_at = cancel_at + 12500u;
             send_punch_from(new_socket, &client_endpoint, ina_i, port_1000, SILENT_TOKEN, true);
-            for (unsigned i = 0u; i < 3u; ++i) {
+            recomp_live_transport_pump(idle_at);
+            for (unsigned i = 1u; i <= 3u; ++i) {
                 recomp_live_transport_pump(idle_at + i * 4017u);
                 (void)recomp_live_transport_guest_send(ina_i, port_1000, keepalive, sizeof keepalive);
             }
             drain_socket(new_socket);
             drain_socket(server_socket);
-            recomp_live_transport_pump(idle_at + 10100u);
-            check("idle keepalives start a repunch after 10 s", read_guest_kind(new_socket, 2u, 8u,
+            recomp_live_transport_pump(idle_at + 12400u);
+            check("no repunch before 8.5 s of unanswered sends", read_socket(new_socket, packet, sizeof packet,
+                &source, QUIET_MS) < 0);
+            recomp_live_transport_pump(idle_at + 12600u);
+            check("idle keepalives start a repunch inside the 10 s window", read_guest_kind(new_socket, 2u, 8u,
                 (const char *)SILENT_TOKEN));
-            recomp_live_transport_pump(idle_at + 11100u); /* over 3 s since the last keepalive */
-            recomp_live_transport_pump(idle_at + 11650u);
+            recomp_live_transport_pump(idle_at + 14000u);
+            check("the direct path gets the full 1.5 s to answer", !recomp_live_transport_relay(ina_i));
+            recomp_live_transport_pump(idle_at + 14150u);
             check("idle keepalives keep the repunch alive until relay fallback", recomp_live_transport_relay(ina_i));
-            recomp_live_transport_pump(idle_at + 12051u);
+            recomp_live_transport_pump(idle_at + 16068u);
             (void)recomp_live_transport_guest_send(ina_i, port_1000, keepalive, sizeof keepalive);
             size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
             check("the next keepalive goes by relay", size > (int)MATCH_ASKED &&

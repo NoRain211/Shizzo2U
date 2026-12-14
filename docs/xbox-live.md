@@ -173,7 +173,8 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   rollback session has sent to a player and heard nothing checked back for
   10 s, the transport asks the matchmaker for that player again, so a host
   whose game restarted elsewhere is found anew. If this side is still sending
-  on a direct path, it also punches again for 1.5 s while continuing to send.
+  on a direct path, it punches again during the last 1.5 s of that 10 s wait.
+  Running the retry inside the wait leaves time for both players' keepalives.
   The 5 s recent-send window covers idle lobby keepalives every 241 frames
   (about 4 s) and expires before a single final send could trigger recovery.
   An answer from a moved endpoint takes over the path. With no answer, the

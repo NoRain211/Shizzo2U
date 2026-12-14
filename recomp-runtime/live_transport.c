@@ -82,8 +82,11 @@ enum {
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
+    /* Retry inside the silence window. Two idle peers can each take another
+       four seconds to send their first unanswered or first relayed packet. */
+    LIVE_REPUNCH_MS = LIVE_SILENT_MS - LIVE_PUNCH_GIVE_UP_MS,
     /* Cover idle lobby keepalives (241 frames, about 4 s) but expire a
-       final send before LIVE_SILENT_MS can trigger another punch. */
+       final send before LIVE_REPUNCH_MS can trigger another punch. */
     LIVE_SENDING_MS = 5000u,
     /* The matchmaker's cap: a Live request is at most this long, and a relay's
        whole packet at most MATCH_ASKED more, tools/matchmaker.py. */
@@ -1078,10 +1081,9 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     }
     if (peer->connected && !peer->relay) {
         peer_flush(peer);
-        /* The game sent and nothing checked came back for LIVE_SILENT_MS on a
-           proved path: punch again while it still sends so a moved endpoint can
-           take over, or fall back to the relay; a quiet peer is left alone. */
-        if (!peer->waiting || now <= peer->waiting_ms + LIVE_SILENT_MS || now > peer->sent_ms + LIVE_SENDING_MS) {
+        /* Leave the direct path in use during the retry so a moved endpoint
+           can take over. Stop retrying if the game stopped sending. */
+        if (!peer->waiting || now <= peer->waiting_ms + LIVE_REPUNCH_MS || now > peer->sent_ms + LIVE_SENDING_MS) {
             peer->punch_start = 0u;
             return;
         }
