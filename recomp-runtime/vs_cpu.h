@@ -4,12 +4,17 @@
 
 #include "runtime.h"
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Versus against the CPU with one controller (issue #116; vs_cpu.c). */
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address);
+
+/* One-controller Versus is on: Character Select is Sparring's, the fight Versus's. */
+bool recomp_vs_cpu_active(void);
 
 #ifdef __cplusplus
 }
