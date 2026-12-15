@@ -45,6 +45,8 @@
     "tools/test_import_doa4_voices.py",
     "tools/import_christie.py",
     "tools/christie_bank.py",
+    "tools/christie_tables.py",
+    "tools/christie_doa4.py",
     "tools/christie_model.py",
     "tools/christie_ai.py",
     "tools/test_christie_ai.py",
