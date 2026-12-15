@@ -73,9 +73,14 @@ static bool xiso_find(FILE *f, uint64_t partition, uint32_t dir_sector, uint32_t
 {
     if (dir_size == 0u || dir_size > 16u << 20) return false;
     uint8_t *dir = malloc((size_t)dir_size + 1u);
-    if (!dir || !seek(f, partition + (uint64_t)dir_sector * 2048u) || fread(dir, 1, dir_size, f) != dir_size) { free(dir); return false; }
+    const size_t node_cap = (size_t)dir_size / 4u + 1u;
+    uint8_t *visited = calloc((node_cap + 7u) / 8u, 1u);
+    if (!dir || !visited || !seek(f, partition + (uint64_t)dir_sector * 2048u) || fread(dir, 1, dir_size, f) != dir_size) {
+        free(visited); free(dir); return false;
+    }
     uint32_t stack[256], depth = 0; bool found = false;
     stack[depth++] = 0;
+    visited[0] |= 1u;
     while (depth && !found) {
         const uint32_t o = stack[--depth] * 4u;
         if (o + 14 > dir_size) continue;
@@ -93,9 +98,16 @@ static bool xiso_find(FILE *f, uint64_t partition, uint32_t dir_sector, uint32_t
             }
             if (same) { *at = partition + (uint64_t)sector * 2048u; *size = length; found = true; }
         }
-        if (left && depth < 256) stack[depth++] = left;
-        if (right && depth < 256) stack[depth++] = right;
+        if (left && depth < 256 && (size_t)left < node_cap && !(visited[left >> 3] & (1u << (left & 7u)))) {
+            visited[left >> 3] |= (uint8_t)(1u << (left & 7u));
+            stack[depth++] = left;
+        }
+        if (right && depth < 256 && (size_t)right < node_cap && !(visited[right >> 3] & (1u << (right & 7u)))) {
+            visited[right >> 3] |= (uint8_t)(1u << (right & 7u));
+            stack[depth++] = right;
+        }
     }
+    free(visited);
     free(dir);
     return found;
 }
@@ -298,10 +310,13 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
         float A[16]; take(c, A, sizeof A);
         r->stride = u32(c); r->fvf = u32(c);
         const uint32_t welds = u32(c);
-        if (!c->ok || type > 4 || r->stride < 32 || !fits(r->fvf, r->stride)) return false;
+        const Layout dl = layout(r->fvf, r->stride);
+        const uint32_t fst = 32u + 4u * type;
+        const uint32_t cw = dl.weights;
+        const uint32_t uv_off = dl.normal >= 0 ? (uint32_t)dl.normal + 12u : 12u + 4u * cw;
+        if (!c->ok || type > 4 || r->stride < 32 || !fits(r->fvf, r->stride) || uv_off + 8u > r->stride) return false;
         g_record.valid = true; g_record.arc = l.arc; g_record.entry = l.entry; g_record.vbo = l.offset; g_record.nv = nv;
-        g_record.stride = 32u + 4u * type;
-        const uint32_t fst = 32u + 4u * type, cw = (r->stride - 32u) / 4u;
+        g_record.stride = fst;
         uint8_t *file = malloc((size_t)nv * fst + 1);
         r->n = nv;
         r->data = calloc((size_t)nv, r->stride);
@@ -317,8 +332,8 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
             for (int k = 0; k < 3; ++k) n[k] /= len;
             memcpy(o, p, 12);
             for (uint32_t k = 0; k < cw; ++k) { float v = k < type ? w[k] : 0.0f; memcpy(o + 12 + 4 * k, &v, 4); }
-            memcpy(o + 12 + 4 * cw, n, 12);
-            memcpy(o + 24 + 4 * cw, s + 24 + 4 * type, 8);
+            if (dl.normal >= 0) memcpy(o + dl.normal, n, 12);
+            memcpy(o + uv_off, s + 24 + 4 * type, 8);
         }
         free(file);
         /* Welds: the game moves a joint's parent-side ring onto the parent
@@ -332,11 +347,11 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
             uint8_t *o = r->data + (size_t)k * r->stride;
             xform(p, M, p, true);
             memcpy(o, p, 12);
-            if (want == 24) {
+            if (want == 24 && dl.normal >= 0) {
                 float n[3]; xform(p + 3, M, n, false);
                 const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) + 1e-12f;
                 for (int q = 0; q < 3; ++q) n[q] /= len;
-                memcpy(o + 12 + 4 * cw, n, 12);
+                memcpy(o + dl.normal, n, 12);
             }
         }
         free(g_own); g_own = NULL; g_own_count = 0;
@@ -608,7 +623,7 @@ static uint32_t find_skirts(RecompSuitDisc *d, const SkirtSource *src, uint32_t 
                 uint32_t cap = 64, n = 0;
                 chain.ref = malloc(cap * sizeof *chain.ref);
                 for (uint32_t node = 0; node < chain.shape.nodes && chain.ref; ++node) {
-                    for (; points_at + 16u <= bs && rdf(b, bs, points_at) != 999.0f; points_at += 16u) {
+                    for (; points_at + 16u <= bs && rdf(b, bs, points_at) != 999.0f && chain.ref; points_at += 16u) {
                         uint32_t w = rd32(b, bs, map_at); map_at += 4u;
                         if (w == 0xFFFFFFFFu) continue;
                         for (;;) {
@@ -617,12 +632,20 @@ static uint32_t find_skirts(RecompSuitDisc *d, const SkirtSource *src, uint32_t 
                                 if (s->arc != src[i].arc || s->entry != src[i].entry || s->vbo != vbo || !s->stride) continue;
                                 const uint32_t vertex = source_vertex(s, w);
                                 if (vertex == UINT32_MAX) continue;
-                                if (n == cap) { cap *= 2; RecompSuitChainVertex *grown = realloc(chain.ref, cap * sizeof *chain.ref); if (!grown) break; chain.ref = grown; }
+                                if (n == cap) {
+                                    if (cap > UINT32_MAX / 2u || (size_t)cap > SIZE_MAX / 2u / sizeof *chain.ref) {
+                                        free(chain.ref); chain.ref = NULL; break;
+                                    }
+                                    const uint32_t next_cap = cap * 2u;
+                                    RecompSuitChainVertex *grown = realloc(chain.ref, (size_t)next_cap * sizeof *chain.ref);
+                                    if (!grown) { free(chain.ref); chain.ref = NULL; break; }
+                                    chain.ref = grown; cap = next_cap;
+                                }
                                 chain.ref[n].node = node; chain.ref[n].part = s->part; chain.ref[n].vertex = vertex;
                                 for (unsigned q = 0; q < 3u; ++q) chain.ref[n].point[q] = rdf(b, bs, points_at + 4u * q);
                                 ++n;
                             }
-                            if (!(w & 1u) || map_at >= bs) break;
+                            if (!chain.ref || !(w & 1u) || map_at >= bs) break;
                             w = rd32(b, bs, map_at); map_at += 4u;
                         }
                     }
@@ -663,10 +686,19 @@ static uint32_t find_skirts(RecompSuitDisc *d, const SkirtSource *src, uint32_t 
                             if (s->own_count) { for (uint32_t q = 0; q < s->own_count; ++q) if (s->own[q] == original) { vertex = q; break; } }
                             else if (original < s->nv) vertex = original;
                             if (vertex == UINT32_MAX) continue;
-                            if (n == cap) { cap *= 2; RecompSuitSkirtVertex *grown = realloc(skirt.ref, cap * sizeof *skirt.ref); if (!grown) break; skirt.ref = grown; }
+                            if (n == cap) {
+                                if (cap > UINT32_MAX / 2u || (size_t)cap > SIZE_MAX / 2u / sizeof *skirt.ref) {
+                                    free(skirt.ref); skirt.ref = NULL; break;
+                                }
+                                const uint32_t next_cap = cap * 2u;
+                                RecompSuitSkirtVertex *grown = realloc(skirt.ref, (size_t)next_cap * sizeof *skirt.ref);
+                                if (!grown) { free(skirt.ref); skirt.ref = NULL; break; }
+                                skirt.ref = grown; cap = next_cap;
+                            }
                             skirt.ref[n].point = p; skirt.ref[n].part = s->part; skirt.ref[n].vertex = vertex;
                             memcpy(skirt.ref[n].offset, offset, sizeof offset); ++n;
                         }
+                    if (!skirt.ref) break;
                     if (!(w & 1u) || w == 0xFFFFFFFFu || map_at >= bs) {
                         if (!offsets_at) break;
                         offsets_at += 16u;
