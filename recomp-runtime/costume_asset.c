@@ -320,27 +320,35 @@ bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
 void recomp_costume_asset_free(RecompCostumeAsset *a)
 {
     if (!a) return;
-    for (uint32_t i = 0; i < a->texture_count; ++i) {
-        free(a->textures[i].bytes);
-        free(a->textures[i].palette);
+    if (a->textures) {
+        for (uint32_t i = 0; i < a->texture_count; ++i) {
+            free(a->textures[i].bytes);
+            free(a->textures[i].palette);
+        }
     }
-    for (uint32_t i = 0; i < a->part_count; ++i) {
-        RecompCostumePart *p = &a->parts[i];
-        free(p->vertices);
-        free(p->indices);
-        free(p->skinned);
-        free(p->mask);
-        free(p->fist);
-        free(p->flat);
-        free(p->leg);
-        free(p->follow_delta);
-        free(p->wrap);
-        free(p->wrap_w);
-        if (p->joint) { recomp_suit_joint_free(p->joint); free(p->joint); }
+    if (a->parts) {
+        for (uint32_t i = 0; i < a->part_count; ++i) {
+            RecompCostumePart *p = &a->parts[i];
+            free(p->vertices);
+            free(p->indices);
+            free(p->skinned);
+            free(p->mask);
+            free(p->fist);
+            free(p->flat);
+            free(p->leg);
+            free(p->follow_delta);
+            free(p->wrap);
+            free(p->wrap_w);
+            if (p->joint) { recomp_suit_joint_free(p->joint); free(p->joint); }
+        }
     }
-    for (uint32_t i = 0; i < a->skirt_count; ++i) free(a->skirts[i].ref);
+    if (a->skirts) {
+        for (uint32_t i = 0; i < a->skirt_count; ++i) free(a->skirts[i].ref);
+    }
     free(a->skirts);
-    for (uint32_t i = 0; i < a->chain_count; ++i) free(a->chains[i].ref);
+    if (a->chains) {
+        for (uint32_t i = 0; i < a->chain_count; ++i) free(a->chains[i].ref);
+    }
     free(a->chains);
     free(a->textures);
     free(a->parts);
@@ -364,10 +372,12 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     ++cache->clock;
     int slot = -1;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k)
-        if (cache->slots[k].asset && cache->slots[k].index == index) {
+        if (cache->slots[k].asset && cache->slots[k].index == index &&
+            cache->slots[k].pack == pack && cache->slots[k].disc == disc) {
             cache->slots[k].used = cache->clock;
             return cache->slots[k].asset;
         }
+    if (!disc) return NULL;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k) {
         if (cache->slots[k].asset && asset_in_use(cache->slots[k].asset, worn, worn_count)) continue;
         if (slot < 0 || !cache->slots[k].asset ||
@@ -377,9 +387,10 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     }
     if (slot < 0) return NULL;
     RecompCostumeAsset *a = calloc(1, sizeof *a);
-    if (a) a->serial = ++cache->serial;
+    if (!a) return NULL;
+    a->serial = ++cache->serial;
     const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, (uint32_t)index);
-    if (!a || !recomp_costume_asset_load(pack, (uint32_t)index, (unsigned)slot, disc, a)) {
+    if (!recomp_costume_asset_load(pack, (uint32_t)index, (unsigned)slot, disc, a)) {
         fprintf(stderr, "recomp costume inject: failed to load %s\n", su->name);
         recomp_costume_asset_free(a);
         if (failed) failed[index] = true;
@@ -391,6 +402,8 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     recomp_costume_asset_free(cache->slots[slot].asset);
     cache->slots[slot].asset = a;
     cache->slots[slot].index = index;
+    cache->slots[slot].pack = pack;
+    cache->slots[slot].disc = disc;
     cache->slots[slot].used = cache->clock;
     return a;
 }

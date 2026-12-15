@@ -104,6 +104,8 @@ enum { RECOMP_COSTUME_CACHE_SLOTS = 12 };
 typedef struct RecompCostumeCache {
     struct {
         int index;
+        const RecompSuitPack *pack;
+        const RecompSuitDisc *disc;
         RecompCostumeAsset *asset;
         uint64_t used;
     } slots[RECOMP_COSTUME_CACHE_SLOTS];

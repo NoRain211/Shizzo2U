@@ -774,13 +774,20 @@ static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
     const float bank[RECOMP_COSTUME_DOAX_BONES][16])
 {
     if ((!a->skirt_count && !a->chain_count) || !skirt_physics_enabled()) return;
-    if (pose->skirt_serial != a->serial) {
+    if (!pose->skirt || !pose->chain || pose->skirt_serial != a->serial) {
         free(pose->skirt);
         free(pose->chain);
         pose->skirt = calloc(a->skirt_count + 1u, sizeof *pose->skirt);
         pose->chain = calloc(a->chain_count + 1u, sizeof *pose->chain);
-        pose->skirt_serial = pose->skirt && pose->chain ? a->serial : 0u;
-        if (!pose->skirt_serial) return;
+        if (!pose->skirt || !pose->chain) {
+            free(pose->skirt);
+            free(pose->chain);
+            pose->skirt = NULL;
+            pose->chain = NULL;
+            pose->skirt_serial = 0u;
+            return;
+        }
+        pose->skirt_serial = a->serial;
     }
     move_chains(pose, a, bank);
     bool moved[256] = {false};
