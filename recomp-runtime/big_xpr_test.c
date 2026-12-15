@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "big_xpr.h"
+#include "kernel_abi.h"
+#include "mod_loader.h"
+#include "stop_report.h"
+#include "xbox_memory_layout.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Synthetic oversized models in two slots: a vertex buffer, user data, a
+   texture, and a data section the stub mod loader supplies. */
+enum {
+    STACK = 0x00100000u,
+    FILE_AT = 0x80200000u,
+    FILE2_AT = 0x80600000u,
+    BLOCK_AT = RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE,
+    BLOCK2_AT = BLOCK_AT + RECOMP_BIG_XPR_MAX_DATA,
+    HEADER = 0x100u,
+    TOTAL = 0x00300000u,
+    BANK = 0x00100020u,
+    REGISTERED = 0x1000u,    /* what registering adds to each data offset */
+    VERTICES = 12u,          /* resource records */
+    USER = 12u + 12u,
+    TEXTURE = 12u + 12u + 8u + 0x20u,
+};
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+RecompRuntime recomp_runtime;
+uint8_t *recomp_fast_ram;
+static uint8_t stack[0x40], slots[2][HEADER], blocks[RECOMP_BIG_XPR_MAX_LOADED][16];
+static unsigned opened, reads, lookups;
+static bool mod_has_file = true;
+
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4u); }
+static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4u); return v; }
+
+uint8_t *recomp_memory(uint32_t address, size_t width)
+{
+    static const uint32_t slot_at[2] = {FILE_AT, FILE2_AT};
+    if (address >= STACK && address + width <= STACK + sizeof stack) return &stack[address - STACK];
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (address >= slot_at[i] && address + width <= slot_at[i] + HEADER) return &slots[i][address - slot_at[i]];
+    }
+    for (unsigned i = 0u; i < RECOMP_BIG_XPR_MAX_LOADED; ++i) {
+        const uint32_t base = BLOCK_AT + i * RECOMP_BIG_XPR_MAX_DATA;
+        if (address >= base && address < base + sizeof blocks[i]) return &blocks[i][address - base];
+    }
+    fprintf(stderr, "unexpected guest access %08x\n", address);
+    ++failures;
+    static uint8_t spare[8];
+    return spare;
+}
+uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)recomp_memory(address, 4u); }
+/* The game's bank load registers each resource, adding its base to the data offset. */
+void sub_0028A080(void)
+{
+    uint8_t *slot = recomp_memory(get32(stack + 8u), HEADER);
+    put32(slot + VERTICES + 4u, get32(slot + VERTICES + 4u) + REGISTERED);
+    put32(slot + TEXTURE + 4u, get32(slot + TEXTURE + 4u) + REGISTERED);
+    ++opened;
+}
+void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "stop %s\n", format); exit(code); }
+int recomp_mod_xpr_data(const uint8_t *header, uint32_t header_size, uint32_t total_size, uint8_t *data)
+{
+    ++lookups;
+    CHECK((header == slots[0] || header == slots[1]) && header_size == get32(header + 8u) && total_size == TOTAL);
+    if (!mod_has_file) return 0;
+    if (data == NULL) return 1;
+    if (header_size == HEADER) CHECK(get32(header + TEXTURE + 4u) == 0x40u); /* still the file's own bytes */
+    memset(data, 0x5a, sizeof blocks[0]);
+    ++reads;
+    return 1;
+}
+
+static void fill_slot(unsigned i, uint32_t total)
+{
+    uint8_t *slot = slots[i];
+    memset(slot, 0, HEADER);
+    memcpy(slot, "XPR0", 4u);
+    put32(slot + 4u, total);
+    put32(slot + 8u, HEADER);
+    put32(slot + VERTICES, 0x00000001u);       /* a vertex buffer */
+    put32(slot + VERTICES + 4u, 0x10u);        /* its offset in the data section */
+    put32(slot + USER, 0x80000000u);           /* user data keeps its own bytes */
+    put32(slot + USER + 4u, 0x20u);
+    put32(slot + USER + 12u, 0x30u);
+    put32(slot + TEXTURE, 0x00040001u);
+    put32(slot + TEXTURE + 4u, 0x40u);
+    put32(slot + TEXTURE + 20u, 0xffffffffu);
+}
+
+static void open_slot(unsigned i)
+{
+    recomp_runtime.registers.esp = STACK;
+    put32(stack + 4u, BANK);
+    put32(stack + 8u, i == 0u ? FILE_AT : FILE2_AT);
+    recomp_big_xpr_lookup_manual(0x0028a080u)();
+}
+
+int main(void)
+{
+    const uint32_t delta = BLOCK_AT - (FILE_AT + HEADER), delta2 = BLOCK2_AT - (FILE2_AT + HEADER);
+    CHECK(recomp_big_xpr_lookup_manual(0x000ab090u) == NULL);
+
+    fill_slot(0u, TOTAL);
+    open_slot(0u);
+    CHECK(opened == 1u && reads == 1u && lookups == 1u); /* single pass: no double header scan */
+    CHECK(get32(slots[0] + TEXTURE + 4u) == 0x40u + delta + REGISTERED);
+    CHECK(get32(slots[0] + VERTICES + 4u) == 0x10u + delta + REGISTERED);
+    CHECK(get32(slots[0] + USER + 12u) == 0x30u);
+    CHECK(blocks[0][0] == 0x5a);
+
+    fill_slot(1u, TOTAL); /* a second model while the first is in use takes its own block */
+    open_slot(1u);
+    CHECK(opened == 2u && reads == 2u && lookups == 2u);
+    CHECK(get32(slots[1] + TEXTURE + 4u) == 0x40u + delta2 + REGISTERED);
+    CHECK(blocks[1][0] == 0x5a);
+
+    fill_slot(0u, 0x1000u); /* an ordinary file read into the first slot frees its block */
+    open_slot(0u);
+    CHECK(opened == 3u && reads == 2u);
+    CHECK(get32(slots[0] + TEXTURE + 4u) == 0x40u + REGISTERED);
+
+    fill_slot(0u, TOTAL); /* so the next oversized file there takes the first block again */
+    open_slot(0u);
+    CHECK(opened == 4u && reads == 3u);
+    CHECK(get32(slots[0] + TEXTURE + 4u) == 0x40u + delta + REGISTERED);
+
+    fill_slot(0u, TOTAL); /* the game's own large bundle, which no mod supplies, is left alone */
+    mod_has_file = false;
+    open_slot(0u);
+    CHECK(opened == 5u && reads == 3u);
+    CHECK(get32(slots[0] + TEXTURE + 4u) == 0x40u + REGISTERED);
+
+    /* A model with a shorter header leaves the last one's later words in the
+       slot, its registered data offset among them, and is still placed. */
+    mod_has_file = true;
+    memset(slots[0], 0, HEADER);
+    memcpy(slots[0], "XPR0", 4u);
+    put32(slots[0] + 4u, TOTAL);
+    put32(slots[0] + 8u, 0x80u);
+    put32(slots[0] + 12u, 0x80000000u);     /* user data first, */
+    put32(slots[0] + 16u, 0x40u);
+    put32(slots[0] + 0x54u, 0x00000001u);   /* so the vertex buffer comes late */
+    put32(slots[0] + 0x58u, 0x10u);
+    put32(slots[0] + 0x60u, 0xffffffffu);
+    open_slot(0u);
+    CHECK(reads == 4u && get32(slots[0] + 0x58u) == 0x10u + BLOCK_AT - (FILE_AT + 0x80u));
+    memset(slots[0], 0, 0x40u);             /* the read of a 0x40-byte header */
+    memcpy(slots[0], "XPR0", 4u);
+    put32(slots[0] + 4u, TOTAL);
+    put32(slots[0] + 8u, 0x40u);
+    put32(slots[0] + VERTICES, 0x00000001u);
+    put32(slots[0] + VERTICES + 4u, 0x10u);
+    put32(slots[0] + VERTICES + 12u, 0xffffffffu);
+    open_slot(0u);
+    CHECK(reads == 5u && get32(slots[0] + VERTICES + 4u) == 0x10u + BLOCK_AT - (FILE_AT + 0x40u) + REGISTERED);
+
+    /* Reset forgets loaded entries so a fresh boot reuses block 0. */
+    recomp_big_xpr_reset();
+    fill_slot(1u, TOTAL);
+    open_slot(1u);
+    CHECK(reads == 6u && get32(slots[1] + TEXTURE + 4u) == 0x40u + BLOCK_AT - (FILE2_AT + HEADER) + REGISTERED);
+
+    if (failures == 0) puts("big xpr test passed");
+    return failures != 0;
+}

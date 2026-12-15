@@ -6,6 +6,7 @@
 #include "adx_encoder.h"
 #include "adx_decoder.h"
 #include "atomic_file.h"
+#include "big_xpr.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -294,6 +295,8 @@ static RecompModOverlay **overlays;
 static unsigned overlay_count;
 static struct { char key[PATH_SIZE]; char path[PATH_SIZE]; unsigned mod_index; } *replacements;
 static unsigned replacement_count;
+static struct { const char *path; uint32_t total, header; } *big_xprs;
+static unsigned big_xpr_count;
 static unsigned mods_on;
 static uint64_t digest;
 static char cache_root[PATH_SIZE];
@@ -358,6 +361,33 @@ typedef struct Walk {
     char folder[PATH_SIZE];   /* host path of the folder being walked */
     char relative[PATH_SIZE]; /* its key */
 } Walk;
+
+/* A fighter model larger than the game's 2 MiB load slot is served as its
+   header alone, which holds everything but the vertices and textures;
+   big_xpr.c gives the game those when it opens the file. */
+static bool big_xpr_header(const HostFile *file, uint32_t *header_size)
+{
+    uint8_t head[12];
+    uint32_t got;
+    if (file->size <= RECOMP_BIG_XPR_SLOT_BYTES || file->size > UINT32_MAX ||
+        !host_read(file, 0u, head, sizeof head, &got) || got != sizeof head ||
+        memcmp(head, "XPR0", 4u) != 0 || le32(head + 4) != file->size) return false;
+    *header_size = le32(head + 8);
+    return *header_size >= 20u && *header_size <= RECOMP_BIG_XPR_SLOT_BYTES;
+}
+
+static void add_big_xpr(const char *path, uint32_t total, uint32_t header)
+{
+    for (unsigned i = 0u; i < big_xpr_count; ++i)
+        if (strcmp(big_xprs[i].path, path) == 0) return;
+    void *grown = realloc(big_xprs, (big_xpr_count + 1u) * sizeof *big_xprs);
+    if (grown == NULL) return;
+    big_xprs = grown;
+    big_xprs[big_xpr_count].path = path;
+    big_xprs[big_xpr_count].total = total;
+    big_xprs[big_xpr_count].header = header;
+    ++big_xpr_count;
+}
 
 /* The name a folder stores for one of a key's parts: that name if it is
    there, else the one that differs only in case, as the kernel finds guest
@@ -659,6 +689,11 @@ static RecompModOverlay *layout_archive(const ArchiveSpec *s, uint64_t slot_size
         const Entry *e = &s->entries[k];
         const HostFile *file = s->chosen[e->index].file;
         uint64_t size = file != NULL ? file->size : e->size;
+        uint32_t header_size;
+        if (file != NULL && o->slots == NULL && big_xpr_header(file, &header_size)) {
+            add_big_xpr(file->path, (uint32_t)file->size, header_size);
+            size = header_size;
+        }
         if (e->size == 0u && file == NULL) { /* an empty slot keeps its zero offset */
             put_le32(o->header + 8u + 8u * e->index, e->offset);
             continue;
@@ -890,10 +925,13 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     for (unsigned r = 0u; r < replacement_count; ++r) {
         HostFile file;
         if (!host_open(&file, replacements[r].path)) continue;
+        uint32_t header_size;
+        if (big_xpr_header(&file, &header_size)) add_big_xpr(replacements[r].path, (uint32_t)file.size, header_size);
         digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
-        fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        if (strncmp(replacements[r].key, "costumes/", 9u) != 0)
+            fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
     }
     /* Archives, each once. */
     for (unsigned c = 0u; c < change_count; ++c) {
@@ -952,12 +990,14 @@ void recomp_mod_loader_shutdown(void)
     free(overlays);
     free(files);
     free(replacements);
+    free(big_xprs);
     free(changes);
     overlays = NULL;
     files = NULL;
     replacements = NULL;
+    big_xprs = NULL;
     changes = NULL;
-    overlay_count = file_count = replacement_count = change_count = change_capacity = 0u;
+    overlay_count = file_count = replacement_count = big_xpr_count = change_count = change_capacity = 0u;
     mods_on = 0u;
     digest = 0u;
 }
@@ -1055,6 +1095,30 @@ bool recomp_mod_overlay_read(const RecompModOverlay *o, RecompModBaseRead base, 
         *read += want;
     }
     return true;
+}
+
+int recomp_mod_xpr_data(const uint8_t *header, uint32_t header_size, uint32_t total_size, uint8_t *data)
+{
+    for (unsigned i = 0u; i < big_xpr_count; ++i) {
+        if (big_xprs[i].total != total_size || big_xprs[i].header != header_size) continue;
+        HostFile file;
+        if (!host_open(&file, big_xprs[i].path)) continue;
+        uint8_t chunk[4096];
+        uint32_t got, at = 0u;
+        while (at < header_size) {
+            const uint32_t length = header_size - at < sizeof chunk ? header_size - at : (uint32_t)sizeof chunk;
+            if (!host_read(&file, at, chunk, length, &got) || got != length || memcmp(chunk, header + at, length) != 0) break;
+            at += length;
+        }
+        int status = 0;
+        if (at == header_size) {
+            status = data == NULL || (host_read(&file, header_size, data, total_size - header_size, &got) &&
+                got == total_size - header_size) ? 1 : -1;
+        }
+        host_close(&file);
+        if (status != 0) return status;
+    }
+    return 0;
 }
 
 bool recomp_mod_open_writes(uint32_t desired_access, uint32_t create_disposition, uint32_t create_options)

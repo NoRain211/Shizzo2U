@@ -10,7 +10,10 @@
 #include "vs_cpu.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
+#include "big_xpr.h"
 #include "cpu_costume.h"
+#include "extra_costumes.h"
+#include "multi_cloth.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
@@ -20,6 +23,7 @@
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
 #include "live_fight.h"
+#include "live_session.h"
 #include "live_tv.h"
 #include "live_tv_ui.h"
 #include "live_xapi.h"
@@ -297,7 +301,15 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction live = recomp_live_lookup(guest_address);
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
-    if (live_fight != NULL) return live_fight;
+    if (live_fight != NULL) {
+        /* Outside hidden rollback frames, let offline MULTI_CLOTH wrap fighter_render_task
+           (0x5a740); online sessions disable multi_cloth so live_fight keeps it. */
+        if (guest_address == 0x0005a740u && !recomp_live_skip_hidden_draw()) {
+            RecompFunction multi_cloth = recomp_multi_cloth_lookup_manual(guest_address);
+            if (multi_cloth != NULL) return multi_cloth;
+        }
+        return live_fight;
+    }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);
     if (live_tv != NULL) return live_tv;
     if (recomp_live_backend() != NULL) {
@@ -342,6 +354,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Offline costume additions: list length, reverse lookup and loose files. */
+    if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
+    /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
+    if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
+    /* Native DOA4 MULTI_CLOTH solver for offline add-on costumes (multi_cloth.c). */
+    if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
     /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
