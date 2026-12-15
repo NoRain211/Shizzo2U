@@ -77,6 +77,7 @@ enum {
     SIDE_CHARACTER = 0x0087ae31u,    /* u8, a side every 0x94 bytes */
     SIDE_SIZE = 0x94u,
     STAT_INDEX = 0x006959c0u,        /* u8 per character: its profile record */
+    FIRST_PAIR = 106u,               /* pair 105 is the disc's invalid sentinel */
     NO_RECORD = 15u,
     AI_REPLY = 0x00013df0u,          /* reads g_cpu_ai_reply_move_by_stat (u16 per stat index) */
     AI_COMEBACK = 0x000149a0u,       /* reads g_cpu_ai_comeback_move_by_stat, fastcall */
@@ -393,6 +394,12 @@ static inline uint16_t christie_buf_u16(const uint8_t *buf, size_t offset)
 uint32_t christie_install_pose_cameras(void);
 bool christie_install_cameras(void);
 void christie_write_lists(void);
+void christie_records_init(void);
+void christie_record_face(unsigned set, const uint32_t *face);
+void christie_count_plays(unsigned index, unsigned count);
+bool christie_player_picked(void);
+RecompFunction christie_lookup_records(uint32_t guest_address);
+RecompFunction christie_lookup_online(uint32_t guest_address);
 RecompFunction christie_lookup_ui(uint32_t guest_address);
 RecompFunction christie_lookup_combat(uint32_t guest_address);
 

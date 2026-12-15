@@ -25,7 +25,7 @@ static void test_ladders_and_stats(const char *folder)
     expect("awards skip when player picked her", awards == 1u);
     *b(PICKS) = KASUMI;
     call(0x00297870u, 2u, 0u, 1u, 0u);
-    expect("no Live board for her fights", boards == 0u);
+    expect("stock player still uploads against Christie", boards == 1u);
 
     /* Unlock-preview check treats all her costumes as unlocked; single-play counts skip her. */
     expect("all costumes unlocked for her", call(0x000dbcc0u, 1u, CHRISTIE, 0u, 0u) == 1u && dbcc0_calls == 0u);
@@ -117,17 +117,17 @@ static void test_ladders_and_stats(const char *folder)
     *b(0x0087ae0cu + 7u) = 0u;
     *b(0x0087d24cu + 7u) = 0u;
 
-    /* A run the player made with her ranks nowhere, here or on Live. */
+    /* Only Time Attack and Survival feed her local ranking boards. */
     call(0x000c1440u, 2u, RANKS, RESULT, 0u);
     call(0x002b4a70u, 0u, 0u, 0u, 0u);
     expect("others rank", ranked == 1u && captured == 1u);
     *b(PLAYER_SIDE) = 1u;
     *b(PICKS + 7u) = CHRISTIE;
     *u(RESULT) = 7u;
-    expect("her run sets no record", call(0x000c1440u, 2u, RANKS, RESULT, 0u) == 0u && ranked == 1u &&
+    expect("other modes set no record", call(0x000c1440u, 2u, RANKS, RESULT, 0u) == 0u && ranked == 1u &&
         *u(RANKS) == 0xffu && *u(RANKS + 12u) == 0xffu && *u(RESULT) == 0u);
     call(0x002b4a70u, 0u, 0u, 0u, 0u);
-    expect("her run uploads nothing", captured == 1u);
+    expect("her run goes through Live capture", captured == 2u);
     *b(PICKS + 7u) = 0u;
 
     /* Tag throws, no pair motion patch, tag AI moves, no tag play count. */

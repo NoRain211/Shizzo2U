@@ -437,6 +437,7 @@ void recomp_christie_install_assets(void)
     memset(&christie.assets, 0, sizeof christie.assets);
     if (christie.costumes == 0u) return;
     ChristieAssets *const a = &christie.assets;
+    christie_records_init();
     a->collision_list = install_collisions();
     a->tag_throws = install_tag_throws();
     a->launch_rows = install_table("launches.bin", LAUNCH_BYTES);
@@ -480,6 +481,7 @@ void recomp_christie_install_assets(void)
             const unsigned slot = set == 0u ? RECOMP_RUNNER_SPRITE_CHRISTIE_FACE : RECOMP_RUNNER_SPRITE_CHRISTIE_FACE_ALT;
             recomp_runner_sprite_argb(slot, FACE_LOG_SIZE, FACE_LOG_SIZE, argb + set * FACE_SIZE * FACE_SIZE);
             recomp_runner_sprite_size(slot, FACE_SIZE, FACE_ROWS);
+            christie_record_face(set, argb + set * FACE_SIZE * FACE_SIZE);
         }
         a->faces = true;
     }
@@ -618,5 +620,7 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     if (guest_address == START_READ) return start_read;
     if (guest_address == BANK_ALLOC) return bank_alloc;
     RecompFunction fn = christie_lookup_ui(guest_address);
-    return fn != NULL ? fn : christie_lookup_combat(guest_address);
+    if (fn == NULL) fn = christie_lookup_combat(guest_address);
+    if (fn == NULL) fn = christie_lookup_records(guest_address);
+    return fn != NULL ? fn : christie_lookup_online(guest_address);
 }
