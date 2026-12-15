@@ -1300,7 +1300,15 @@ than an engine multiplier, so `christie_bank.scale_hold_damage` patches her
 eight active `sec7` rows (`4..11`: standard holds plus both anti-air holds) in
 place to match Hitomi's official DOA3-to-DOA2U conversion (`45 -> 58`,
 `[20, 25] -> [28, 30]`, and low punch `[20, 10] -> [30, 15]`, leaving generic
-rows `0..3` untouched). A reaction
+rows `0..3` untouched). `christie_bank.patch_6fk` also tunes her `6F+K`
+(`Ren-Ken-Kyaku`, moves `0x127`/`0x128`, motion `0xed`): it replaces Hit 1's
+front standing stumble reactions (`0x80`/`0x84`) with `0x40` (in-place critical
+stun so Hit 2 connects consistently with stock hitboxes), drops `op 0x28(0xb4)`,
+and changes `op 0x45(0xb4, 0xa)` to `(0, 0xa)` so she ends front-facing;
+`pose_sample` (`0x000e3df0`) in `christie.c` smoothsteps an extra 180° across
+frames `24..44` (calling `0x000dfbd0` / `0x000dcbc0` with facing-sign mirroring)
+and holds it through frame 47 so she finishes the spin as both feet plant with
+zero crouch/standup slide. A reaction
 record's byte 12 names the launch it throws the victim on:
 a 12-byte row `{s32 angle, f32 speed, u8 drag row}` (`0xf35d0`, `0xf4be0`,
 `0xf5ad0`). DOA2U has `0x92` rows at `0x69dd08`; DOA3 (Japan `0x2d95a0`,
@@ -1356,8 +1364,10 @@ rows at slots 0..1 intact when he throws her), chains `e1/e2 -> fall -> land`
 match The White Storm's 17.85 m cliff, appends cloned DOA2U stage-specific
 Camera A (above-slope chase) rows (Tina's `0x168` for `e1`, Jann Lee's `0x144`
 plus Tina's remaining `0x16a` stages for `e2`, skipping Camera B's low
-bottom-of-slope rows that sit behind the crest for her larger `place`) to her
-`g_character_move_camera_lists` entry, hooks `0x2f120`/`0x2f2e0` so The White
+bottom-of-slope rows that sit behind the crest for her larger `place`, and
+cloning their scripts/streams to raise the slope-ride `TGT` by `+0.80 m` and
+`EYE` by `+0.40 m` from the slope cut onward for her upright surfing stance) to
+her `g_character_move_camera_lists` entry, hooks `0x2f120`/`0x2f2e0` so The White
 Storm's lower ice cavern (stage 3) plays Tengu's 27f/60f fall camera (`0x74`)
 for her ride-down throw instead of skipping `0x14 > 0x11`, and folds
 `edges.bin` into the netplay digest. Without `--doa4`, no `edges.bin` is written
@@ -1369,7 +1379,7 @@ frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
 (`0xd50d0`) loads a motion patch per pair after the MOT (file id
 `0x693518[partner + 15 * own]` by stat index, at the MOT's base plus
 `g_tag_motion_patch_offset[own]`). Hers would be Zack's, at `0x120000`
-inside her `0x14ef5c`-byte MOT; DOA3 has no such patches. While the loader
+inside her main MOT. While the loader
 and its readiness check (`0xd3e60`) run she has Tengu's stat index 12, which
 no pair patches, so her pairs have no pair throw. The AI's tag move tables
 (`0x3c1ac4`, `0x3c1ae4`, `0x3c1b04` by stat index) get her DOA3 moves
@@ -1439,9 +1449,11 @@ five-target map is identical to hers). DOA2U's extra frames (codes from 101)
 show her neutral face. Hand morphs (DOA3 `LNK` types 5 to 8) are converted into
 `apv` slots 0 and 1 with separate normal streams, Lei Fang's target order and
 `apa` transition maps, and mirrored left-hand playback (`0x5deb0`). Shin cloth
-grids (`turn_grid`) and tapered shin capsules (`convert_collision`, approximated
-as Y-axis capsules at the mean radius since DOA2U tapers only along Z) are
-turned into DOA2U's bone space for her extra DOA3 costumes. DOA2U's joint
+grids (`turn_grid`: ring anchors, per-node offsets, `+0x54` `cloth_twist_limit`
+axis/cross-section centre, and `+0x4c` border-normal seeds) and tapered shin
+capsules (`convert_collision`, approximated as Y-axis capsules at the mean
+radius since DOA2U tapers only along Z) are turned into DOA2U's bone space for
+her extra DOA3 costumes. DOA2U's joint
 extra-list relocator (`0x638e0`) stops on `0xffffffff` while its runtime copy
 and transform readers (`0x633f0`, `0x63460`) stop on `0`, so `christie.c`
 zeroes the outer sentinel after `0x638e0` for Christie's C1 (`cos00.cat`)
@@ -1519,15 +1531,22 @@ DOA2U plays cue `0x8000 + n` as entry n of its own `voice.afs`, partition 4
 `ADXT_StartAfs` `0x2fdc30`); both refuse ids past `0x82ea`, and the
 partition's table (`g_voice_afs_ptinfo` `0x8b3024`) has room for no more
 entries. The importer renumbers her cues to `0x8300` on and packs her 29
-clips into `private/christie/voice.afs`, which the file layer serves as
+clips followed by Helena's tag win line (`0x8225` to `0x831d`) into
+`private/christie/voice.afs`, which the file layer serves as
 `d:\christie\voice.afs` (`recomp_kernel_file_alias`). `christie.c` gives
 both players a disc line in her cue's place (`0x8002`), so the game
 picks the player, volume and mix as for any line, and turns its
 `ADXT_StartAfs` into her entry of partition `0x40`, whose table
 (`g_adxf_partition_infos` `0xf5df80`) it builds in runner memory at each
 boot. `christie.c` hooks `continue_play_loser_line` (`0x000c6750`) to play Christie's
-DOA3 Continue voice (`0x8319`) and localized subtitles (`continue.bin`, 6
-languages converted from DOA3 `cp932`/`cp1252` to UTF-16LE).
+DOA3 Continue voices (`0x8319` / `0x831a`, `rand() % 2`) and localized subtitles
+(`continue.bin` and the last row of `subtitles.bin`, 6 languages converted from
+DOA3 `cp932`/`cp1252` to UTF-16LE). `subtitles.bin` also provides her 9 intro
+and 9 victory subtitle rows (`0x691088` / `0x690348`) plus Helena's side of
+their shared tag intro and win poses (`0x1c1` / `0x1c2`), and a hook on the
+partner script sound handler (`0x000ee420`) dispatches `0x000babf0` / `0x000ba910`
+when the partner speaks in those tag poses (keeping `0x8a31a8` on the lead's
+move so `0xbb3d0` does not clear the win subtitle).
 
 Character Select frames a fighter's preview with a camera script per
 character (`g_select_preview_camera_scripts` `0x6e1e58` while the cursor is
@@ -1564,7 +1583,16 @@ her the empty list (`0x62e870`), so her wins kept the fight camera.
 special win and intro move lists (`g_character_match_win_moves` `0x6ad958` and
 sibling tables), her pose camera rows in `g_character_pose_camera_lists`
 (`0x637a08`), and her Christie/Helena tag poses in both lead orders (falling
-back to the five default wins `0xa8..0xac` on older imports without `poses.bin`). Her throw-camera list
+back to the five default wins `0xa8..0xac` on older imports without `poses.bin`).
+The tag intro and win selectors (`0x110d20`, `0x110a10`) read the partner move
+at `+2` and the lead move at `+4`. Christie uses `0xe1/0xe2`. Helena's DOA3
+pair moves `0xf2/0xf5` have no stock equivalents, so the importer appends
+them at `0x1c1/0x1c2` in a copy of her DOA2U bank and adds motions
+`0x29a/0x297` from her DOA3 pair patch to her main MOT. The MOT ends below
+the other pairs' patch area at `0x120000`. Without both extended files the
+runner keeps Helena's disc files and the ordinary tag poses.
+
+Her throw-camera list
 (`g_character_move_camera_lists`, `0x637908`, 20-byte rows) is empty on the
 disc (`0x62f734`). The importer converts her 44 DOA3 rows (Japan `0x3e3c48`,
 Europe `0x3e46a0`, 16 bytes each without DOA2U's stage pair `{-1, -1}` at `+8`)

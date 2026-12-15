@@ -299,7 +299,36 @@ def scale_hold_damage(out, h, hold_damage):
     return patched
 
 
-def convert_bin(src, tables, drop_commands=(), hold_damage=None):
+def patch_6fk(out, h, lengths, hit1_slot=0x59):
+    """Tune Christie's 6F+K (Ren-Ken-Kyaku, motion 0xed):
+    1. Drop op 0x28(0xb4) and change op 0x45(0xb4, 0xa) -> (0x0, 0xa) so
+       logical and ending yaw stay front-facing (christie.c's pose_sample
+       spins the airborne landing pose 180 deg to match).
+    2. Replace Hit 1's front standing reactions (0x80/0x84 side stumble) with
+       0x40 (in-place critical stun) so Hit 2 connects consistently with stock
+       hitboxes on both kicks."""
+    mot = 0xed
+    script_off = u32(out, h[21] + 4 * mot)
+    ops = scripts(out, h, lengths)[script_off]
+    # Replace Hit 1's front standing normal/CH stumble (0x80/0x84) with 0x40 in-place stun.
+    slot_off = h[2] + 0x24 * hit1_slot
+    need(u16(out, slot_off) == 0x80 and u16(out, slot_off + 6) == 0x84,
+         f"unexpected 6F+K Hit 1 reactions: {u16(out, slot_off):#x}, {u16(out, slot_off + 6):#x}")
+    put16(out, slot_off, 0x40)
+    put16(out, slot_off + 6, 0x40)
+    dropped_turn = turned = False
+    for q, op, a in ops:
+        if op == 0x28 and a[0] == 0xb4 and not dropped_turn:
+            put16(out, q, 0x6666)
+            put16(out, q + 2, 0x6666)
+            dropped_turn = True
+        elif op == 0x45 and a[0] == 0xb4:
+            put16(out, q + 2, 0)
+            turned = True
+    need(dropped_turn and turned, "unexpected 6F+K (mot 0xed) script layout")
+
+
+def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False):
     src = bytes(src)
     out = bytearray(src)
     h = header(src)
@@ -490,6 +519,9 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None):
     if hold_damage:
         tables.notes["hold damage rows scaled"] += scale_hold_damage(out, h, hold_damage)
 
+    if tune_6fk:
+        patch_6fk(out, h, tables.lengths, hit1_slot=u16(sec0, 8 * 0x127 + 4) & 0xff)
+
     # The rebuilt sections go at the end; nothing else points into the old ones.
     for i, data in ((0, sec0), (20, sec20), (8, sec8)):
         while len(out) % 16:
@@ -572,19 +604,50 @@ def throw_links(table3, character):
 CONTINUE_LANGS = 6
 
 
-def continue_subtitles(image3, row_ptr):
-    """Her continue.bin: 6 u32 byte offsets then NUL-terminated UTF-16LE
-    subtitles for JP, EN, FR, DE, IT and ES."""
-    offsets, payload = [], bytearray()
-    base = 4 * CONTINUE_LANGS
+def subtitle_texts(image3, row_ptr):
+    """NUL-terminated UTF-16LE for JP, EN, FR, DE, IT and ES, including spacing codes."""
     for lang in range(CONTINUE_LANGS):
         p = u32(image3, row_ptr + 4 * lang)
         end = image3.find(b"\0", p)
-        need(p != 0 and end != -1, f"bad Continue subtitle pointer for language {lang}")
+        need(p != 0 and end != -1, f"bad subtitle pointer for language {lang}")
         text = image3[p:end].decode("cp932" if lang == 0 else "cp1252")
-        offsets.append(base + len(payload))
-        payload += text.encode("utf-16le") + b"\0\0"
-    return struct.pack(f"<{CONTINUE_LANGS}I", *offsets) + bytes(payload)
+        yield text.encode("utf-16le") + b"\0\0"
+
+
+def continue_subtitles(image3, row_ptr):
+    out = bytearray(4 * CONTINUE_LANGS)
+    for lang, text in enumerate(subtitle_texts(image3, row_ptr)):
+        struct.pack_into("<I", out, 4 * lang, len(out))
+        out += text
+    return bytes(out)
+
+
+def pose_subtitles(image3, continue_row, character):
+    """Nine Christie rows and one Helena tag row per list, then the alternate Continue."""
+    # DOA3 0x58fc0 / 0x59690: both pointer tables move with the Continue rows.
+    delta = continue_row - 0x30b4c0
+    rows = []
+    for table, tag in ((0x30afd8, 1), (0x30c7e8, 0)):
+        p = u32(image3, table + delta + 4 * character)
+        for i in range(9):
+            action = move(u16(image3, p + 24))
+            need(action is not None and action != 0xffff, "bad Christie subtitle move")
+            rows.append((p, action))
+            p += 28
+        need(u16(image3, p + 24) == 0xffff, "unexpected Christie subtitle count")
+        p = u32(image3, table + delta + 4 * 7)
+        while u16(image3, p + 24) != HELENA_TAG[tag][0]:
+            need(u16(image3, p + 24) != 0xffff, "missing Helena tag subtitle")
+            p += 28
+        rows.append((p, HELENA_FIRST + tag))
+    rows.append((continue_row + 24, VOICE + 0x1a))
+    out = bytearray(28 * len(rows))
+    for i, (p, action) in enumerate(rows):
+        for lang, text in enumerate(subtitle_texts(image3, p)):
+            struct.pack_into("<I", out, i * 28 + lang * 4, len(out))
+            out += text
+        struct.pack_into("<HH", out, i * 28 + 24, action, 1)
+    return bytes(out)
 
 
 # ---- throw cameras (DOA2U g_character_move_camera_lists 0x637908) ------------
@@ -781,10 +844,11 @@ def common_motions(bin2, com2, com3):
     return bytes(out)
 
 
-def convert(tables, bin3, mot3, mots2, drop_commands=(), hold_damage=None):
+def convert(tables, bin3, mot3, mots2, drop_commands=(), hold_damage=None, tune_6fk=False):
     """A DOA3 fighter's BIN and main MOT -> DOA2U's. mots2: DOA2U's main MOTs.
     Only motions no DOA2U fighter has and the BIN never plays are dropped."""
-    bin2 = convert_bin(bin3, tables, drop_commands=drop_commands, hold_damage=hold_damage)
+    bin2 = convert_bin(
+        bin3, tables, drop_commands=drop_commands, hold_damage=hold_damage, tune_6fk=tune_6fk)
     keep = stored_motions(mots2) | played_motions(bin2)
     index, _ = mot_parts(mot3)
     default = Counter(index).most_common(1)[0][0]
@@ -1098,6 +1162,58 @@ def dummy_actions(image, delta, character):
     return header + combos
 
 
+# Helena's DOA2U bank ends at move 0x1c0. The two DOA3 pair poses are
+# fighter-specific, so Christie's move() renumbering does not apply to them.
+HELENA_TAG = ((0xf2, 0x29a), (0xf5, 0x297))  # intro, win: DOA3 move and motion
+HELENA_FIRST = 0x1c1
+HELENA_VOICE = 0x8225
+
+
+def helena_poses(bin2, mot2, bin3, patch, lengths):
+    """Extend Helena's stock moves and main MOT with just the two tag poses."""
+    h2, h3 = header(bin2), header(bin3)
+    moves, frames = rows(bin2, h2, 0, 8), rows(bin2, h2, 20, 12)
+    need(len(moves) == HELENA_FIRST + 1 and len(frames) == HELENA_FIRST, "unexpected Helena move count")
+    end = moves.pop()
+    bank = bytearray(bin2)
+    ops = scripts(bin3, h3, lengths)
+    for action, motion in HELENA_TAG:
+        p, q = h3[0] + 8 * action, h3[20] + 12 * action
+        need(u16(bin3, p) == motion, "unexpected Helena pose")
+        moves.append(bin3[p:p + 8])
+        frames.append(bin3[q:q + 12])
+        struct.pack_into("<I", bank, h2[21] + 4 * motion, len(bank))
+        for _, op, args in ops[u32(bin3, h3[21] + 4 * motion)]:
+            if op == 3 and args[0] == HELENA_VOICE:
+                args = [VOICE + VOICES]
+            bank += struct.pack(f"<H{len(args)}H", op, *args)
+        bank += b"\xff\xff"
+    moves.append(end)
+    for section, records in ((0, moves), (20, frames)):
+        bank += bytes(-len(bank) % 4)
+        struct.pack_into("<I", bank, section * 4, len(bank))
+        bank += b"".join(records)
+    need(len(bank) <= BIN_LIMIT, "Helena's pose bank is too large")
+
+    # The pair MOT starts with the win and intro. Each record stores 44
+    # channel offsets after the data. Leave out the following tag throw.
+    win, win_at, intro, intro_at = struct.unpack_from("<4I", patch)
+    limit = intro_at + 44 * 4
+    need((win, intro) == (HELENA_TAG[1][1], HELENA_TAG[0][1]) and win_at + 176 <= intro_at
+         and limit <= len(patch), "unexpected Helena pair motions")
+    base = len(mot2)
+    need(base + limit <= 0x120000, "Helena's poses overlap the tag patch")
+    mot = bytearray(mot2 + patch[:limit])
+    for motion, record in ((win, win_at), (intro, intro_at)):
+        struct.pack_into("<I", mot, 4 * motion, base + record)
+        for p in range(record, record + 176, 4):
+            channel = u32(patch, p)
+            need(channel < record, "bad Helena pose channel")
+            if channel:
+                struct.pack_into("<I", mot, base + p, base + channel)
+    return bytes(bank), bytes(mot)
+
+
 def pose_lists(image, delta, character):
     """Win conditions, timed intros, both Story intro lists, then pose cameras.
     DOA3 0xe1..0xe7 and DOA2U 0x81..0x87 test the same one-based Story round."""
@@ -1116,15 +1232,21 @@ def pose_lists(image, delta, character):
         need(state == 2 if i == 10 else state == 0 and mode in (11, 12) and script == 0xffff,
              "unexpected pose camera")
         out += struct.pack("<HHfhh4H", state, move(action), distance, -1, -1, mode, script, frames, flags)
-    # Both lead orders of her tag intro and win with Helena. Her partner's
-    # moves 0xee/0xef retain their motions 0x2c/0x294 at 0xe1/0xe2.
-    for base in (0x2cd318, 0x2cd720):
+    # 0x110d20 and 0x110a10 read the partner move at +2 and the lead at +4.
+    for i, base in enumerate((0x2cd318, 0x2cd720)):
         for lead, partner in ((character, 7), (7, character)):
             p = u32(image, base + delta + 4 * lead)
             while u16(image, p) != partner:
                 need(u16(image, p) != 0xff, "missing partner pose")
                 p += 16
-            out += struct.pack("<4H", partner, move(u16(image, p + 2)), move(u16(image, p + 4)), 0)
+            pair = []
+            for fighter, action in zip((partner, lead), struct.unpack_from("<2H", image, p + 2)):
+                if fighter == character:
+                    pair.append(move(action))
+                else:
+                    need(action == HELENA_TAG[i][0], "unexpected Helena tag move")
+                    pair.append(HELENA_FIRST + i)
+            out += struct.pack("<4H", partner, *pair, 0)
             out += image[p + 8:p + 16]
     return out
 

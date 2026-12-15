@@ -88,7 +88,8 @@
    for the pair after the MOT, its file id at 0x693518[partner + 15 x own]
    by stat index, at the MOT's base plus 0x6936dc[own]: her MOT (0x14ef5c
    bytes) runs past Zack's 0x120000, and Zack's pairs' motions are not hers.
-   DOA3 has no such patches. While it and the readiness check 0xd3e60 run
+   The importer folds the two tag poses into Helena's main MOT, below her
+   patch area. While the loader and the readiness check 0xd3e60 run
    she has Tengu's index, 12, which no pair patches, so neither she nor her
    partner loads one and the pair has no pair throw. The AI's three tag move
    tables (0x3c1ac4, 0x3c1ae4, 0x3c1b04 by stat index, read by 0x16320 and
@@ -175,9 +176,9 @@
    ADXT_StartAfs then reads her entry from partition 0x40, whose table
    (g_adxf_partition_infos 0xf5df80, 256 slots) names her archive. The Continue
    screen plays the loser's line in continue_play_loser_line (0xc6750), which
-   has no case for her; the hook queues her DOA3 Continue voice (0x8319) via
+   has no case for her; the hook queues her DOA3 Continue line (0x8319 or 0x831a) via
    sfx_queue_push (0xfc800), sets DAT_008a3814 to 0xb4 frames, and temporarily
-   points slot 0 of PTR_DAT_006903c8[6] at her six UTF-16LE subtitles from
+   points slot 0 of PTR_DAT_006903c8[6] at the matching UTF-16LE subtitles from
    continue.bin while calling 0xbaac0(0, 0xb4).
 
    Character Select frames each fighter's preview with a camera script per
@@ -321,6 +322,10 @@ enum {
     SIZE_LIST = ID_LIST + MAX_COSTUMES,
     FIRST_ID = 0x7f00u,              /* BIN, MOT, m_ MOT, c_ MOT, sound bank */
     SOUND_BANK_ID = FIRST_ID + 4u,
+    HELENA_BIN_ID = 0x20u,           /* first pair in 0x693b50[7] */
+    HELENA_MOT_ID = 0x21u,
+    HELENA_BIN_BYTES = 0x13e54u,
+    HELENA_MOT_BYTES = 0x11d9c8u,    /* below her pair patch at 0x120000 */
     FIRST_COSTUME_ID = 0x7f10u,      /* XPR, CAT per costume */
     /* The bank's regions (0xd8500): no file may be larger. */
     BIN_ROOM = 0x18000u,
@@ -378,6 +383,7 @@ enum {
     THROW_CAMERA_MAX = 32768u,       /* max file size (her DOA3 set is ~14 KB) */
     THROW_CAMERA_LIMIT = 256u,       /* per-table cap on rows, scripts and streams */
     SLOPE_CAMERA_CAP = 128u,         /* max cloned DOA2U slope-throw camera rows (Tina/Jann = 68) */
+    SLOPE_SCRIPT_CAP = 64u,          /* max unique slope scripts + alt scripts (DOA2U uses 50) */
     TINA = 1u, JANN = 2u,
     TINA_EDGE1 = 0x0168u, TINA_EDGE2 = 0x016au, JANN_EDGE2 = 0x0144u,
     FACE_TABLE = 0x0068ee08u,        /* u32 sprite id per character, and the second set: */
@@ -406,6 +412,13 @@ enum {
     STAGE_DROP_HAS_CAM = 0x0002f120u,/* stage_drop_has_camera(void), cdecl */
     STAGE_DROP_CAM = 0x0002f2e0u,    /* stage_drop_camera_script(void), cdecl */
     POSE_SAMPLE = 0x000e3df0u,       /* fighter_motion_pose_sample(side, pose, frame), cdecl */
+    POSE_ACTIVE_PTR = 0x008a7550u,   /* u32[2]: active pose pointer read by 0xdfbd0 / 0xdcbc0 */
+    POSE_YAW_REF = 0x008a75e8u,      /* u32[2]: yaw reference updated by 0xdfbd0 */
+    SIDE_FACING_SIGN = 0x0087d248u,  /* u8[2]: 1 when facing right */
+    MOVE_6FK_1 = 0x127u,             /* Ren-Ken-Kyaku (6F+K) hit 1 and hit 2 */
+    MOVE_6FK_2 = 0x128u,
+    SPIN_6FK_START = 23u,            /* smoothstep full 180 deg across frames 24..44 (done as both feet plant, zero standup slide) */
+    SPIN_6FK_FRAMES = 21u,
     STAGE_AREA = 0x008783a9u,        /* u8: active stage area index (0 or 1) */
     STAGE_IDS = 0x0087cfa4u,         /* u8[2]: stage id per area (White Storm: 0 upper, 3 lower) */
     WHITE_STORM_LOWER = 3u,
@@ -446,6 +459,23 @@ enum {
     CONTINUE_FRAMES = 0xb4u,         /* 180 frames, standard Continue line duration */
     CONTINUE_LANGS = 6u,
     CONTINUE_MAX = 2048u,
+    SUBTITLE_BYTES = 5500u,
+    SUBTITLE_ROW = 28u,              /* six language pointers, u16 move, u16 flags */
+    SUBTITLE_ROWS = 21u,             /* wins, intros (9 + Helena each), second Continue */
+    PARTNER_VOICE = 0x000ee420u,     /* partner script op 3 sound/voice handler, cdecl */
+    PARTNER_VOICE_SIDE = 0x008a9730u,/* u32: active partner's team side (0 or 1) */
+    PARTNER_STATE_0 = 0x008a8c78u,   /* side 0 partner state (+0x56, +0x58 mute flags) */
+    PARTNER_STATE_1 = 0x008a8498u,   /* side 1 partner state */
+    BATTLE_PHASE = 0x00878394u,      /* u8: 1 = intro, 5 = win */
+    SUBTITLE_KIND = 0x008a3ad0u,     /* u32: 0 = intro (0xbabf0), 1 = win (0xba910) */
+    WIN_SUBTITLE_MOVE = 0x008a31a8u, /* u16: move checked by 0xbb3d0 against slot 0/1 */
+    TAG_INTRO_CHRISTIE = 0xe1u,
+    TAG_WIN_CHRISTIE = 0xe2u,
+    TAG_INTRO_HELENA = 0x1c1u,
+    TAG_WIN_HELENA = 0x1c2u,
+    TAG_INTRO_VOICE = 0x830du,       /* Christie's "Who do you think you are?" */
+    TAG_WIN_VOICE_CHRISTIE = 0x8300u,/* Christie's "You look pathetic" */
+    TAG_WIN_VOICE_HELENA = 0x831du,  /* Helena's "How stupid..." */
     CMD_LIST_JP_WIDTHS = 0x00447914u,/* u32[15]: PTR_PTR_00447914 (Hitomi uses 0) */
     CMD_LIST_PAGES = 0x00447950u,    /* u32[15]: g_command_list_pages (7 pages each) */
     CMD_LIST_COUNTS = 0x0044798cu,   /* u32[15]: g_command_list_counts (7 bytes each) */
@@ -522,6 +552,8 @@ extern void sub_0010EBE0(void);
 extern void sub_0002F120(void);
 extern void sub_0002F2E0(void);
 extern void sub_000E3DF0(void);
+extern void sub_000DFBD0(void);
+extern void sub_000DCBC0(void);
 extern void sub_000D46F0(void);
 extern void sub_000D60A0(void);
 extern void sub_000FBD60(void);
@@ -545,7 +577,10 @@ extern void sub_0001A5B0(void);
 extern void sub_0010EFF0(void);
 extern void sub_000C6750(void);
 extern void sub_000FC800(void);
+extern void sub_000BA910(void);
 extern void sub_000BAAC0(void);
+extern void sub_000BABF0(void);
+extern void sub_000EE420(void);
 extern void sub_000D8500(void);
 extern void sub_000E6090(void);
 extern void sub_00146E90(void); /* stage_floor_height_at(ground, x, z) -> ST(0) */
@@ -586,6 +621,7 @@ static bool common_motions; /* comon.mot with the DOA3 motions her reactions pla
 static bool common_scripts; /* anime_cm.bin with the DOA3 scripts for those motions */
 static uint32_t collision_list; /* her rows in runner memory, or 0 */
 static uint32_t tag_pose_lists[2][2];
+static bool helena_poses;
 static uint32_t pose_lists, dummy_actions, rumble_list, launch_rows;
 static uint32_t pose_cameras;   /* her win camera rows in runner memory, or 0 */
 static uint32_t move_cameras;   /* her throw/hold camera rows in runner memory, or 0 */
@@ -600,6 +636,7 @@ static uint32_t voice_partition; /* its table in runner memory, or 0 */
 static int voice_entry = -1;     /* her entry while adx_voice_play runs for it */
 static uint32_t continue_subs[CONTINUE_LANGS];
 static bool has_continue_subs;
+static uint32_t pose_subs[2], helena_subs[2], alternate_continue;
 static uint32_t cmd_list_pages, cmd_list_counts, cmd_list_title;
 static bool has_command_list;
 static const char VOICE_GUEST_PATH[] = "d:\\christie\\voice.afs";
@@ -617,6 +654,11 @@ static bool file_of(uint16_t id, char *path, size_t size, uint32_t *room)
     if (id == COMMON_SCRIPTS_ID) {
         snprintf(path, size, "%s/anime_cm.bin", folder);
         *room = COMMON_SCRIPTS_ROOM;
+        return true;
+    }
+    if (id == HELENA_BIN_ID || id == HELENA_MOT_ID) {
+        snprintf(path, size, "%s/helena.%s", folder, id == HELENA_BIN_ID ? "bin" : "mot");
+        *room = id == HELENA_BIN_ID ? BIN_ROOM : 0x120000u;
         return true;
     }
     if (id == COMMON_MOTIONS_ID) {
@@ -717,7 +759,7 @@ uint64_t recomp_christie_digest(void)
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
         "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
         "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin", "command_list.bin",
-        "launches.bin", "dummy.bin", "poses.bin", "rumble.bin"};
+        "launches.bin", "dummy.bin", "poses.bin", "rumble.bin", "helena.bin", "helena.mot", "subtitles.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -736,6 +778,13 @@ uint64_t recomp_christie_digest(void)
         fclose(file);
     }
     return hash;
+}
+
+static uint16_t get_u16(uint32_t address)
+{
+    uint16_t value;
+    memcpy(&value, recomp_memory(address, 2u), sizeof value);
+    return value;
 }
 
 static void put_u16(uint32_t address, uint16_t value)
@@ -890,15 +939,97 @@ static uint32_t collect_slope_cameras(uint8_t *dst, uint32_t cap)
     return count;
 }
 
+/* Christie's DOA4 slope-ride (0x1ae) surfs upright on the opponent and starts
+   further back (place 1.75 / 2.80) than Tina/Jann's crouched slides. Lift the
+   cloned slope-chase camera eye and look-at target from the slope cut onward. */
+static const float SLOPE_TGT_LIFT = 0.80f;
+static const float SLOPE_EYE_LIFT = 0.40f;
+
+static uint32_t measure_camera_stream(uint32_t addr, uint32_t *cut_t)
+{
+    if (addr == 0u) return 0u;
+    uint32_t x = 0u, t = 0u, found = 0u;
+    for (uint32_t n = 0u; n < 512u; ++n) {
+        const uint16_t op = *(const uint16_t *)(const void *)recomp_memory(addr + x, 2u);
+        const uint16_t words = *(const uint16_t *)(const void *)recomp_memory(addr + x + 2u, 2u);
+        if (words == 0u) return 0u;
+        if (op == 8u && words >= 2u) t += *recomp_memory_u32(addr + x + 4u);
+        else if (op == 2u && t > 0u && found == 0u) found = t;
+        x += 4u * (uint32_t)words;
+        if (op == STREAM_END) {
+            if (cut_t != NULL) *cut_t = found;
+            return x;
+        }
+    }
+    return 0u;
+}
+
+static void raise_camera_stream_y(uint32_t addr, uint32_t size, uint32_t cut_t, float dy)
+{
+    uint32_t x = 0u, t = 0u;
+    while (x + 4u <= size) {
+        const uint16_t op = *(const uint16_t *)(const void *)recomp_memory(addr + x, 2u);
+        const uint16_t words = *(const uint16_t *)(const void *)recomp_memory(addr + x + 2u, 2u);
+        if (words == 0u || x + 4u * (uint32_t)words > size) break;
+        if (op == 8u && words >= 2u) {
+            t += *recomp_memory_u32(addr + x + 4u);
+        } else if (t >= cut_t) {
+            uint32_t pts = 0u;
+            if (op == 2u && words == 9u) pts = 2u;
+            else if (op == 5u && words == 6u) pts = 1u;
+            else if (op == 3u && words == 15u) pts = 4u;
+            for (uint32_t k = 0u; k < pts; ++k) {
+                float y;
+                const uint32_t at = addr + x + 16u + 12u * k;
+                memcpy(&y, recomp_memory(at, 4u), 4u);
+                y += dy;
+                memcpy(recomp_memory(at, 4u), &y, 4u);
+            }
+        }
+        x += 4u * (uint32_t)words;
+        if (op == STREAM_END) break;
+    }
+}
+
+static uint32_t measure_slope_script(uint32_t addr, uint32_t *alt_out, uint32_t *ch0_out, uint32_t *ch1_out)
+{
+    if (addr == 0u) return 0u;
+    uint32_t x = 0u, alt = UINT32_MAX, ch0 = UINT32_MAX, ch1 = UINT32_MAX;
+    for (uint32_t n = 0u; n < 64u; ++n) {
+        const uint16_t op = *(const uint16_t *)(const void *)recomp_memory(addr + x, 2u);
+        const uint16_t words = *(const uint16_t *)(const void *)recomp_memory(addr + x + 2u, 2u);
+        if (words == 0u) return 0u;
+        if (op == SCRIPT_ALT && words == 3u) alt = *recomp_memory_u32(addr + x + 8u);
+        else if (op == SCRIPT_LINK && words == 3u) {
+            const uint32_t ch = *recomp_memory_u32(addr + x + 4u);
+            const uint32_t st = *recomp_memory_u32(addr + x + 8u);
+            if (ch == 0u) ch0 = st;
+            else if (ch == 1u) ch1 = st;
+        }
+        x += 4u * (uint32_t)words;
+        if (op == STREAMS) {
+            if (alt_out != NULL) *alt_out = alt;
+            if (ch0_out != NULL) *ch0_out = ch0;
+            if (ch1_out != NULL) *ch1_out = ch1;
+            return x;
+        }
+    }
+    return 0u;
+}
+
 /* The camera script table and its channels' stream tables, extended with her
-   Character Select preview scripts (cameras.bin) and DOA3 throw/hold camera
-   scripts/streams/rows (throw_cameras.bin). Either file may be absent in an
-   older import; she falls back on the disc's entry for whichever is missing. */
+   Character Select preview scripts (cameras.bin), DOA3 throw/hold camera
+   scripts/streams/rows (throw_cameras.bin), and lifted DOA2U slope-chase
+   scripts when edges.bin is present. */
 static bool install_cameras(void)
 {
     static uint8_t scripts[ON_SCRIPT_SIZE + PICKED_SCRIPT_SIZE];
     static uint8_t throw_blob[THROW_CAMERA_MAX];
     static uint8_t slope_rows[SLOPE_CAMERA_CAP * POSE_ROW];
+    struct slope_clone {
+        uint32_t orig_scr, orig_alt, orig_ch0, orig_ch1;
+        uint32_t scr_size, ch0_size, ch1_size, cut_t;
+    } slope_clones[SLOPE_SCRIPT_CAP];
     char path[1100];
     snprintf(path, sizeof path, "%s/cameras.bin", folder);
     FILE *file = fopen(path, "rb");
@@ -936,10 +1067,48 @@ static bool install_cameras(void)
     const uint32_t slope_count = collect_slope_cameras(slope_rows, SLOPE_CAMERA_CAP);
     if (!has_preview && !has_throw && slope_count == 0u) return false;
 
+    /* Discover unique built-in slope scripts (plus their SCRIPT_ALT mirrors) that
+       exist in the disc's camera tables so we can clone and raise their slope chase. */
+    uint32_t slope_scr_count = 0u;
+    const uint32_t disc_scr_n = *recomp_memory_u32(CAMERA_SCRIPT_COUNT);
+    const uint32_t disc_scr_tbl = *recomp_memory_u32(CAMERA_SCRIPTS);
+    const uint32_t disc_ch0_n = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u);
+    const uint32_t disc_ch0_tbl = *recomp_memory_u32(CAMERA_SCRIPTS + 8u);
+    const uint32_t disc_ch1_n = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 16u);
+    const uint32_t disc_ch1_tbl = *recomp_memory_u32(CAMERA_SCRIPTS + 16u);
+    for (uint32_t pass = 0u; pass < 2u && disc_scr_tbl != 0u && disc_ch0_tbl != 0u && disc_ch1_tbl != 0u; ++pass) {
+        const uint32_t lim = pass == 0u ? slope_count : slope_scr_count;
+        for (uint32_t i = 0u; i < lim && slope_scr_count < SLOPE_SCRIPT_CAP; ++i) {
+            uint32_t sid;
+            if (pass == 0u) {
+                uint16_t mode, scr;
+                memcpy(&mode, slope_rows + i * POSE_ROW + 12u, 2u);
+                memcpy(&scr, slope_rows + i * POSE_ROW + 14u, 2u);
+                if (mode != 3u) continue;
+                sid = scr;
+            } else {
+                sid = slope_clones[i].orig_alt;
+            }
+            if (sid >= disc_scr_n) continue;
+            bool dup = false;
+            for (uint32_t j = 0u; j < slope_scr_count; ++j)
+                if (slope_clones[j].orig_scr == sid) { dup = true; break; }
+            if (dup) continue;
+            const uint32_t sp = *recomp_memory_u32(disc_scr_tbl + sid * 4u);
+            uint32_t alt = UINT32_MAX, ch0 = UINT32_MAX, ch1 = UINT32_MAX, cut_t = 0u;
+            const uint32_t sn = measure_slope_script(sp, &alt, &ch0, &ch1);
+            if (sn == 0u || ch0 >= disc_ch0_n || ch1 >= disc_ch1_n) continue;
+            const uint32_t n0 = measure_camera_stream(*recomp_memory_u32(disc_ch0_tbl + ch0 * 4u), NULL);
+            const uint32_t n1 = measure_camera_stream(*recomp_memory_u32(disc_ch1_tbl + ch1 * 4u), &cut_t);
+            if (n0 == 0u || n1 == 0u || cut_t == 0u) continue;
+            slope_clones[slope_scr_count++] = (struct slope_clone){sid, alt, ch0, ch1, sn, n0, n1, cut_t};
+        }
+    }
+
     const uint32_t preview_count = has_preview ? 2u : 0u;
-    if (has_preview || has_throw) {
+    if (has_preview || has_throw || slope_scr_count > 0u) {
         for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
-            const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u);
+            const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u) + (t < 3u ? slope_scr_count : 0u);
             const uint32_t count = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t);
             const uint32_t table = *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t);
             disc_tables[t][0] = count;
@@ -991,6 +1160,66 @@ static bool install_cameras(void)
                 return preview_cameras;
         }
     }
+    uint32_t slope_cloned = 0u;
+    if (slope_scr_count > 0u) {
+        const uint32_t s_base_scr = disc_tables[0][0] + preview_count + (has_throw ? hdr[1] : 0u);
+        const uint32_t s_base_ch0 = disc_tables[1][0] + preview_count + (has_throw ? hdr[2] : 0u);
+        const uint32_t s_base_ch1 = disc_tables[2][0] + preview_count + (has_throw ? hdr[3] : 0u);
+        uint32_t bytes = 0u;
+        for (uint32_t i = 0u; i < slope_scr_count; ++i)
+            bytes += slope_clones[i].scr_size + slope_clones[i].ch0_size + slope_clones[i].ch1_size;
+        const uint32_t buf = s_base_scr + slope_scr_count <= 0x7fffu ? recomp_runner_alloc(bytes, 4u) : 0u;
+        if (buf != 0u) {
+            uint32_t cur = buf;
+            for (uint32_t i = 0u; i < slope_scr_count; ++i) {
+                const struct slope_clone *c = &slope_clones[i];
+                const uint32_t sp = *recomp_memory_u32(disc_tables[0][1] + c->orig_scr * 4u);
+                const uint32_t p0 = *recomp_memory_u32(disc_tables[1][1] + c->orig_ch0 * 4u);
+                const uint32_t p1 = *recomp_memory_u32(disc_tables[2][1] + c->orig_ch1 * 4u);
+                const uint32_t dst_sp = cur; cur += c->scr_size;
+                const uint32_t dst_p0 = cur; cur += c->ch0_size;
+                const uint32_t dst_p1 = cur; cur += c->ch1_size;
+                memcpy(recomp_memory(dst_sp, c->scr_size), recomp_memory(sp, c->scr_size), c->scr_size);
+                memcpy(recomp_memory(dst_p0, c->ch0_size), recomp_memory(p0, c->ch0_size), c->ch0_size);
+                memcpy(recomp_memory(dst_p1, c->ch1_size), recomp_memory(p1, c->ch1_size), c->ch1_size);
+                raise_camera_stream_y(dst_p0, c->ch0_size, c->cut_t, SLOPE_TGT_LIFT);
+                raise_camera_stream_y(dst_p1, c->ch1_size, c->cut_t, SLOPE_EYE_LIFT);
+                for (uint32_t x = 0u; x + 4u <= c->scr_size; ) {
+                    const uint16_t op = *(const uint16_t *)(const void *)recomp_memory(dst_sp + x, 2u);
+                    const uint16_t words = *(const uint16_t *)(const void *)recomp_memory(dst_sp + x + 2u, 2u);
+                    if (op == SCRIPT_ALT && words == 3u) {
+                        for (uint32_t j = 0u; j < slope_scr_count; ++j)
+                            if (slope_clones[j].orig_scr == c->orig_alt) {
+                                *recomp_memory_u32(dst_sp + x + 8u) = s_base_scr + j;
+                                break;
+                            }
+                    } else if (op == SCRIPT_LINK && words == 3u) {
+                        const uint32_t ch = *recomp_memory_u32(dst_sp + x + 4u);
+                        if (ch == 0u) *recomp_memory_u32(dst_sp + x + 8u) = s_base_ch0 + i;
+                        else if (ch == 1u) *recomp_memory_u32(dst_sp + x + 8u) = s_base_ch1 + i;
+                    }
+                    x += 4u * (uint32_t)words;
+                    if (op == STREAMS) break;
+                }
+                *recomp_memory_u32(her_tables[0] + (s_base_scr + i) * 4u) = dst_sp;
+                *recomp_memory_u32(her_tables[1] + (s_base_ch0 + i) * 4u) = dst_p0;
+                *recomp_memory_u32(her_tables[2] + (s_base_ch1 + i) * 4u) = dst_p1;
+            }
+            for (uint32_t r = 0u; r < slope_count; ++r) {
+                uint16_t mode, scr;
+                memcpy(&mode, slope_rows + r * POSE_ROW + 12u, 2u);
+                memcpy(&scr, slope_rows + r * POSE_ROW + 14u, 2u);
+                if (mode != 3u) continue;
+                for (uint32_t j = 0u; j < slope_scr_count; ++j)
+                    if (slope_clones[j].orig_scr == scr) {
+                        const uint16_t mapped = (uint16_t)(s_base_scr + j);
+                        memcpy(slope_rows + r * POSE_ROW + 14u, &mapped, 2u);
+                        break;
+                    }
+            }
+            slope_cloned = slope_scr_count;
+        }
+    }
     if (has_throw || slope_count > 0u) {
         const uint32_t base_rows = has_throw ? hdr[0] : 0u;
         const uint32_t total_rows = base_rows + slope_count;
@@ -1018,6 +1247,7 @@ static bool install_cameras(void)
         move_cameras = list;
         if (has_throw)
             for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) her_camera_added[t] += hdr[1u + t];
+        for (uint32_t t = 0u; t < 3u; ++t) her_camera_added[t] += slope_cloned;
     }
     return preview_cameras || move_cameras != 0u;
 }
@@ -1107,9 +1337,9 @@ static void install_continue_subs(void)
     has_continue_subs = true;
 }
 
-static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off)
+static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off, uint32_t header)
 {
-    if (off < CMD_LIST_HEADER || off + 2u > size || (off & 1u) != 0u) return false;
+    if (off < header || off > size - 2u || (off & 1u) != 0u) return false;
     for (uint32_t pos = off; pos + 2u <= size; pos += 2u) {
         uint16_t ch;
         memcpy(&ch, blob + pos, 2u);
@@ -1150,7 +1380,7 @@ static void install_command_list(void)
     uint32_t page_offs[7], title_off;
     memcpy(page_offs, blob + 8u, sizeof page_offs);
     memcpy(&title_off, blob + 36u, 4u);
-    if (!valid_utf16_off(blob, size, title_off)) return;
+    if (!valid_utf16_off(blob, size, title_off, CMD_LIST_HEADER)) return;
 
     for (uint32_t p = 0u; p < 7u; ++p) {
         const uint32_t count = blob[p];
@@ -1167,7 +1397,7 @@ static void install_command_list(void)
             for (uint32_t f = 0u; f < 4u; ++f) {
                 uint32_t off;
                 memcpy(&off, blob + entry + str_fields[f], 4u);
-                if (off != 0u && !valid_utf16_off(blob, size, off)) return;
+                if (off != 0u && !valid_utf16_off(blob, size, off, CMD_LIST_HEADER)) return;
             }
             for (uint32_t m = 0u; m < 6u; ++m) {
                 uint32_t off;
@@ -1212,6 +1442,43 @@ static uint32_t install_table(const char *name, uint32_t size)
     return ok ? table : 0u;
 }
 
+/* 0xdd290 dispatches the current move to 0xba910 (win) or 0xbabf0 (intro).
+   Both walk 28-byte rows until move 0xffff. Preserve Helena's original lists. */
+static const struct { uint32_t table, empty, helena, rows; } subtitle_lists[] = {
+    {0x690348u, 0x69032cu, 0x68fa10u, 11u},
+    {0x691088u, 0x691068u, 0x690b18u, 7u}
+};
+
+static void install_pose_subtitles(void)
+{
+    const uint32_t base = install_table("subtitles.bin", SUBTITLE_BYTES);
+    if (!base) return;
+    const uint8_t *blob = recomp_memory(base, SUBTITLE_BYTES);
+    for (unsigned i = 0; i < SUBTITLE_ROWS; ++i) {
+        const uint32_t row = base + i * SUBTITLE_ROW;
+        for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang) {
+            uint32_t *offset = recomp_memory_u32(row + 4u * lang);
+            if (!valid_utf16_off(blob, SUBTITLE_BYTES, *offset, SUBTITLE_ROWS * SUBTITLE_ROW)) return;
+            *offset += base;
+        }
+    }
+    alternate_continue = base + (SUBTITLE_ROWS - 1u) * SUBTITLE_ROW;
+    for (unsigned i = 0; i < 2u; ++i) {
+        pose_subs[i] = base + i * 10u * SUBTITLE_ROW;
+        const uint32_t partner = pose_subs[i] + 9u * SUBTITLE_ROW;
+        if (helena_poses) {
+            const uint32_t size = (subtitle_lists[i].rows + 1u) * SUBTITLE_ROW;
+            const uint32_t list = recomp_runner_alloc(SUBTITLE_ROW + size, 4u);
+            if (list) {
+                memcpy(recomp_memory(list, SUBTITLE_ROW), recomp_memory(partner, SUBTITLE_ROW), SUBTITLE_ROW);
+                memcpy(recomp_memory(list + SUBTITLE_ROW, size), recomp_memory(subtitle_lists[i].helena, size), size);
+                helena_subs[i] = list;
+            }
+        }
+        put_u16(partner + 24u, 0xffffu);
+    }
+}
+
 static uint32_t install_dummy(void)
 {
     /* Four words, then {u32 script, u16 label[8]}. Leave labels in place
@@ -1240,6 +1507,18 @@ static const struct { uint32_t table, empty, helena, rows; } tag_poses[] = {
 
 static void install_tag_poses(void)
 {
+    /* The old poses file has the same size. Check partner, partner move
+       and lead move before enabling either order with the extended bank. */
+    static const uint16_t pairs[4][3] = {
+        {HELENA, 0x1c1u, 0xe1u}, {CHRISTIE, 0xe1u, 0x1c1u},
+        {HELENA, 0x1c2u, 0xe2u}, {CHRISTIE, 0xe2u, 0x1c2u}
+    };
+    if (file_size(HELENA_BIN_ID) != HELENA_BIN_BYTES || file_size(HELENA_MOT_ID) != HELENA_MOT_BYTES)
+        return;
+    for (unsigned i = 0; i < 4u; ++i)
+        if (memcmp(recomp_memory(pose_lists + TAG_POSE_OFFSET + 16u * i, sizeof pairs[i]),
+                   pairs[i], sizeof pairs[i]) != 0) return;
+    helena_poses = true;
     for (unsigned t = 0; t < 2u; ++t) {
         for (unsigned lead = 0; lead < 2u; ++lead) {
             const uint32_t size = (lead ? tag_poses[t].rows + 1u : 1u) * 16u;
@@ -1259,11 +1538,15 @@ void recomp_christie_install_assets(void)
     static uint32_t argb[2][FACE_SIZE * FACE_SIZE];
     faces = false;
     has_continue_subs = false;
+    alternate_continue = 0u;
+    memset(pose_subs, 0, sizeof pose_subs);
+    memset(helena_subs, 0, sizeof helena_subs);
     memset(continue_subs, 0, sizeof continue_subs);
     has_command_list = false;
     cmd_list_pages = cmd_list_counts = cmd_list_title = 0u;
     panel_rects = 0u;
     memset(tag_pose_lists, 0, sizeof tag_pose_lists);
+    helena_poses = false;
     pose_lists = dummy_actions = rumble_list = launch_rows = 0u;
     collision_list = voice_partition = pose_cameras = move_cameras = tag_throws = 0u;
     preview_cameras = false;
@@ -1295,6 +1578,7 @@ void recomp_christie_install_assets(void)
     }
     voice_partition = install_voice_partition();
     install_continue_subs();
+    install_pose_subtitles();
     install_command_list();
     panel_rects = install_panel_rects();
     for (unsigned set = 0u; set < 2u; ++set) {
@@ -1345,6 +1629,13 @@ static void write_lists(void)
     for (unsigned i = 0; i < sizeof poses / sizeof poses[0]; ++i)
         *recomp_memory_u32(poses[i].table + 4u * CHRISTIE) =
             enabled && pose_lists ? pose_lists + poses[i].offset : poses[i].empty;
+    for (unsigned i = 0; i < 2u; ++i) {
+        *recomp_memory_u32(subtitle_lists[i].table + 4u * CHRISTIE) =
+            enabled && pose_subs[i] ? pose_subs[i] : subtitle_lists[i].empty;
+        if (helena_subs[i])
+            *recomp_memory_u32(subtitle_lists[i].table + 4u * HELENA) =
+                enabled ? helena_subs[i] : subtitle_lists[i].helena;
+    }
     for (unsigned t = 0; t < 2u; ++t)
         for (unsigned lead = 0; lead < 2u; ++lead)
             if (tag_pose_lists[t][lead])
@@ -1403,6 +1694,7 @@ static void start_read(void)
     char path[1100];
     uint32_t room;
     if (!enabled || !file_of(id, path, sizeof path, &room) ||
+        ((id == HELENA_BIN_ID || id == HELENA_MOT_ID) && !helena_poses) ||
         (id == COMMON_MOTIONS_ID && !common_motions) ||
         (id == COMMON_SCRIPTS_ID && (!common_scripts || !common_motions))) {
         sub_000D6F60();
@@ -2057,16 +2349,20 @@ static void continue_line(void)
         return;
     }
     const RecompRegisters saved_regs = recomp_runtime.registers;
+    /* DOA3 0x7c710 chooses between two unconditional rows with rand() % 2. */
+    const bool alternate = alternate_continue && CONTINUE_VOICE + 1u - FIRST_VOICE < voice_count &&
+        kernel_call_lifted(sub_003352A4, NULL, 0u) % 2u != 0u;
     if (voice_partition != 0u && CONTINUE_VOICE - FIRST_VOICE < voice_count) {
-        const uint32_t args[3] = {loser, CONTINUE_VOICE, 0u};
+        const uint32_t args[3] = {loser, CONTINUE_VOICE + alternate, 0u};
         kernel_call_lifted(sub_000FC800, args, 3u);
     }
     *recomp_memory_u32(CONTINUE_DURATION) = CONTINUE_FRAMES;
-    if (has_continue_subs) {
+    if (alternate || has_continue_subs) {
         uint32_t saved_subs[CONTINUE_LANGS];
         for (uint32_t i = 0u; i < CONTINUE_LANGS; ++i) {
             saved_subs[i] = *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i);
-            *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i) = continue_subs[i];
+            *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i) =
+                alternate ? *recomp_memory_u32(alternate_continue + 4u * i) : continue_subs[i];
         }
         const uint32_t args[2] = {0u, CONTINUE_FRAMES};
         kernel_call_lifted(sub_000BAAC0, args, 2u);
@@ -2075,6 +2371,51 @@ static void continue_line(void)
     }
     recomp_runtime.registers = saved_regs;
     kernel_return_caller_cleanup(0u);
+}
+
+/* Partner script op 3 (0xee420) queues voices via 0xfc800 but never calls
+   0xbabf0 (intro) or 0xba910 (win) for subtitles. Fire the matching Christie /
+   Helena tag-pose subtitle when the partner speaks, keeping 0x8a31a8 on the
+   lead's move so 0xbb3d0 does not clear the win subtitle on the next frame. */
+static void partner_voice(void)
+{
+    const uint32_t op = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint32_t side = *recomp_memory_u32(PARTNER_VOICE_SIDE);
+    const uint32_t state = side == 1u ? PARTNER_STATE_1 : PARTNER_STATE_0;
+    const uint16_t sound = op ? get_u16(op + 2u) : 0u;
+    const bool active = enabled && helena_poses && pose_subs[0] && pose_subs[1] &&
+        helena_subs[0] && helena_subs[1] && side <= 1u &&
+        *recomp_memory(state + 0x56u, 1u) == 0u && *recomp_memory(state + 0x58u, 1u) == 0u &&
+        sound >= 0x1000u;
+    sub_000EE420();
+    if (!active) return;
+    const uint8_t phase = *recomp_memory(BATTLE_PHASE, 1u);
+    if (phase != 1u && phase != 5u) return;
+    const uint32_t kind = *recomp_memory_u32(SUBTITLE_KIND);
+    uint8_t *const lead_char = recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u);
+    const uint32_t lead_move_addr = SIDE_SETUP + side * SIDE_SIZE + 0x32u;
+    const uint16_t lead_move = get_u16(lead_move_addr);
+    const RecompRegisters saved_regs = recomp_runtime.registers;
+    if (kind == 0u && *lead_char == HELENA && lead_move == TAG_INTRO_HELENA && sound == TAG_INTRO_VOICE) {
+        kernel_call_lifted(sub_000BABF0, &side, 1u);
+    } else if (kind == 1u && *lead_char == CHRISTIE && lead_move == TAG_WIN_CHRISTIE &&
+               sound == TAG_WIN_VOICE_HELENA) {
+        *lead_char = HELENA;
+        put_u16(lead_move_addr, TAG_WIN_HELENA);
+        kernel_call_lifted(sub_000BA910, &side, 1u);
+        *lead_char = CHRISTIE;
+        put_u16(lead_move_addr, TAG_WIN_CHRISTIE);
+        put_u16(WIN_SUBTITLE_MOVE, TAG_WIN_CHRISTIE);
+    } else if (kind == 1u && *lead_char == HELENA && lead_move == TAG_WIN_HELENA &&
+               sound == TAG_WIN_VOICE_CHRISTIE) {
+        *lead_char = CHRISTIE;
+        put_u16(lead_move_addr, TAG_WIN_CHRISTIE);
+        kernel_call_lifted(sub_000BA910, &side, 1u);
+        *lead_char = HELENA;
+        put_u16(lead_move_addr, TAG_WIN_HELENA);
+        put_u16(WIN_SUBTITLE_MOVE, TAG_WIN_HELENA);
+    }
+    recomp_runtime.registers = saved_regs;
 }
 
 /* Her import's common motions outgrow the 0x130000 bytes fighter_bank_memory_alloc
@@ -2304,13 +2645,39 @@ static void pose_sample(void)
     const uint32_t pose = *recomp_memory_u32(esp + 8u);
     const int32_t frame = (int32_t)*recomp_memory_u32(esp + 12u);
     sub_000E3DF0();
-    if (!enabled || !edge_throws || side > 1u || pose == 0u || frame <= (int32_t)FUP_DROP_START) return;
-    uint16_t fup, move;
+    if (!enabled || side > 1u || pose == 0u) return;
+    const uint32_t record = SIDE_SETUP + side * SIDE_SIZE;
+    uint16_t move;
+    memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
+    /* 6F+K (mot 0xed) spins 0->180 itself through frame ~42; smoothstep an extra
+       180 deg across frames 24..44 so the turn finishes on one leg as both feet
+       plant (f44) and holds 180 deg so crouch/standup have zero foot slide. */
+    if (*recomp_memory(record + 1u, 1u) == CHRISTIE &&
+        (move == MOVE_6FK_1 || move == MOVE_6FK_2) && frame > (int32_t)SPIN_6FK_START) {
+        const int32_t n = (int32_t)SPIN_6FK_FRAMES;
+        const int32_t s = frame >= (int32_t)(SPIN_6FK_START + SPIN_6FK_FRAMES)
+            ? n : (frame - (int32_t)SPIN_6FK_START);
+        int32_t delta = (int32_t)(((int64_t)0x8000 * s * s * (3 * n - 2 * s)) / ((int64_t)n * n * n));
+        if (*recomp_memory(SIDE_FACING_SIGN + side, 1u) == 1u) delta = -delta;
+        const RecompRegisters saved_regs = recomp_runtime.registers;
+        uint32_t *const active_pose = recomp_memory_u32(POSE_ACTIVE_PTR + side * 4u);
+        uint32_t *const yaw_ref = recomp_memory_u32(POSE_YAW_REF + side * 4u);
+        const uint32_t saved_pose = *active_pose, saved_ref = *yaw_ref;
+        *active_pose = pose;
+        const uint32_t pelvis_args[2] = {side, (uint32_t)(-delta)};
+        const uint32_t limb_args[2] = {side, (uint32_t)(delta)};
+        kernel_call_lifted(sub_000DFBD0, pelvis_args, 2u);
+        kernel_call_lifted(sub_000DCBC0, limb_args, 2u);
+        *active_pose = saved_pose;
+        *yaw_ref = saved_ref;
+        recomp_runtime.registers = saved_regs;
+        return;
+    }
+    if (!edge_throws || frame <= (int32_t)FUP_DROP_START) return;
+    uint16_t fup;
     memcpy(&fup, edges + 10u, 2u);
     if (fup == 0xffffu) return;
-    const uint32_t record = SIDE_SETUP + side * SIDE_SIZE;
     const uint8_t cls = *recomp_memory(record + RECORD_CLASS, 1u);
-    memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
     const bool hers = (cls == 4u && *recomp_memory(record + 1u, 1u) == CHRISTIE && move == fup) ||
         (cls == 10u && *recomp_memory(SIDE_CHARACTER + (side ^ 1u) * SIDE_SIZE, 1u) == CHRISTIE &&
          move == (uint16_t)(fup + 1u));
@@ -2480,6 +2847,7 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case MOVE_TEST: return move_test;
     case END_MOVE: return end_move;
     case CONTINUE_LINE: return continue_line;
+    case PARTNER_VOICE: return partner_voice;
     case BANK_ALLOC: return bank_alloc;
     case TIMERS_UPDATE: return timers_update;
     case CHOOSE: return choose_character;

@@ -87,16 +87,53 @@ class BankTests(unittest.TestCase):
         for i in range(10):
             struct.pack_into("<HHf4H", image, 32 + i * 16, 0, 0xef, 0, 12, 65535, 120, 0)
         image[192] = 2
-        for base in (0x2cd318, 0x2cd720):
+        for offset, base, helena, christie in ((256, 0x2cd318, 0xf2, 0xee), (512, 0x2cd720, 0xf5, 0xef)):
             for lead, partner in ((0, 7), (7, 0)):
-                struct.pack_into("<I", image, base + 4 * lead, 256 + lead * 16)
-                struct.pack_into("<4Hff", image, 256 + lead * 16, partner, 0xf2, 0xee, 0, 0.5, -0.5)
+                struct.pack_into("<I", image, base + 4 * lead, offset + lead * 16)
+                pair = (christie, helena) if lead else (helena, christie)
+                struct.pack_into("<4Hff", image, offset + lead * 16, partner, *pair, 0, 0.5, -0.5)
         poses = bank.pose_lists(image, 0, 0)
         self.assertEqual(len(poses), 428)
         self.assertEqual(struct.unpack_from("<HH", poses), (0x86, 0xd6))
         self.assertEqual(struct.unpack_from("<HHfhh4H", poses, 144), (0, 0xe2, 0, -1, -1, 12, 65535, 120, 0))
-        self.assertEqual(struct.unpack_from("<4Hff", poses, 364), (7, 0xe5, 0xe1, 0, 0.5, -0.5))
-        self.assertEqual(bank.u16(poses, 412), 0)
+        for i, pair in enumerate(((7, 0x1c1, 0xe1), (0, 0xe1, 0x1c1), (7, 0x1c2, 0xe2), (0, 0xe2, 0x1c2))):
+            self.assertEqual(struct.unpack_from("<4Hff", poses, 364 + 16 * i), (*pair, 0, 0.5, -0.5))
+
+    def test_helena_tag_poses_append_moves_scripts_and_only_the_two_motions(self):
+        moves = 0x100
+        frames = moves + 450 * 8
+        scripts = frames + 449 * 12
+        stock = bytearray(scripts + 4096)
+        for section, offset in ((0, moves), (20, frames), (21, scripts)):
+            struct.pack_into("<I", stock, 4 * section, offset)
+        stock[frames - 8:frames] = b"sentinel"
+        source = stock.copy()
+        source += struct.pack("<4H", 0xffff, 3, 0x8225, 0xffff)
+        for i in range(1024):
+            struct.pack_into("<I", source, scripts + 4 * i, len(stock) + (2 if i == 0x297 else 0))
+        for action, motion in ((0xf2, 0x29a), (0xf5, 0x297)):
+            struct.pack_into("<H", source, moves + 8 * action, motion)
+            source[frames + 12 * action] = action
+        mot = bytes(4004)
+        patch = bytearray(416)
+        struct.pack_into("<4I", patch, 0, 0x297, 32, 0x29a, 224)
+        struct.pack_into("<I", patch, 32, 24)
+        struct.pack_into("<I", patch, 224 + 43 * 4, 208)
+        b, m = bank.helena_poses(stock, mot, source, patch, {3: 1})
+        h = bank.header(b)
+        self.assertEqual(b[h[0]:h[0] + 449 * 8], stock[moves:frames - 8])
+        self.assertEqual([bank.u16(b, h[0] + i * 8) for i in (449, 450)], [0x29a, 0x297])
+        self.assertEqual(b[h[0] + 451 * 8:h[20]], b"sentinel")
+        self.assertEqual(b[h[20] + 449 * 12::12], bytes([0xf2, 0xf5]))
+        self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x297)), (3, 0x831d, 0xffff))
+        self.assertEqual(len(m), len(mot) + 400)
+        for motion, record, k, channel in ((0x297, 32, 0, 24), (0x29a, 224, 43, 208)):
+            pos = bank.u32(m, motion * 4)
+            self.assertEqual(pos, len(mot) + record)
+            self.assertEqual(bank.u32(m, pos + k * 4), len(mot) + channel)
+            self.assertEqual(bank.u32(m, pos + 4), 0)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            bank.helena_poses(stock, bytes(0x120000), source, patch, {3: 1})
 
     def test_rumble_matches_strike_damage_and_keeps_effect_pairs(self):
         x = bytearray(0x695a00)
@@ -222,6 +259,29 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<I", img, 0x10, 0)
         with self.assertRaises(ValueError):
             bank.continue_subtitles(bytes(img), 0x10)
+
+    def test_pose_subtitles_use_each_fighters_moves_and_second_continue(self):
+        image = bytearray(0x310000)
+        cont = 0x30b4c0
+        for table, first, partner in ((0x30afd8, 0xad, 0xf5), (0x30c7e8, 0xac, 0xf2)):
+            for character in (20, 7):
+                start = table - (0x800 if character == 20 else 0x400)
+                struct.pack_into("<I", image, table + 4 * character, start)
+                actions = list(range(first, first + 9)) if character == 20 else [0xab, partner]
+                for i, action in enumerate(actions + [0xffff]):
+                    struct.pack_into("<6IHH", image, start + i * 28, *([32] * 6), action, 1)
+        image[32:37] = b"@+3.\0"
+        image[64:69] = b"next\0"
+        struct.pack_into("<6I", image, cont + 24, *([64] * 6))
+        blob = bank.pose_subtitles(image, cont, 20)
+        self.assertEqual([bank.u16(blob, i * 28 + 24) for i in (0, 9, 10, 19, 20)],
+                         [0xa8, 0x1c2, 0xa7, 0x1c1, 0x831a])
+        for i in range(21):
+            for off in struct.unpack_from("<6I", blob, i * 28):
+                self.assertEqual(blob[off:off + 10].decode("utf-16le"), "next\0" if i == 20 else "@+3.\0")
+        bank.put16(image, bank.u32(image, 0x30afd8 + 7 * 4) + 28 + 24, 0xffff)
+        with self.assertRaisesRegex(ValueError, "Helena"):
+            bank.pose_subtitles(image, cont, 20)
 
     def test_common_scripts_adds_only_missing_doa3_scripts(self):
         # Build a tiny fake BIN whose section 8 references common reactions 0x2001 (present) and 0x2002 (dropped).
@@ -624,6 +684,33 @@ class ImporterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as empty, self.assertRaises(SystemExit) as stop:
             importer.main([empty, empty, "--doa4", empty, "--disc", empty])
         self.assertEqual(stop.exception.code, 2)
+
+    def test_patch_6fk_turns_front_and_sets_hit1_stun(self):
+        hdr = [0] * bank.SECTIONS
+        out = bytearray(4 * bank.SECTIONS)
+        # Minimal sec 2 (1 hit slot with 0x80/0x84 front standing stumble reactions)
+        hdr[2] = len(out)
+        out += struct.pack("<12H", 0x80, 0x64, 0x3, 0x84, 0x64,
+                           0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0x1a6, 0x1af) + bytes(12)
+        # Minimal sec 21 (1024 script pointers; mot 0xed has op 0x21(5), 0x21(6), 0x28(0xb4), 0x45(0xb4, 0xa))
+        hdr[21] = len(out)
+        empty_scr = hdr[21] + 4 * 1024
+        scr_off = empty_scr + 2
+        ptrs = [empty_scr] * 1024
+        ptrs[0xed] = scr_off
+        out += struct.pack("<1024I", *ptrs)
+        out += struct.pack("<H", 0xffff)
+        out += struct.pack("<12H", 0x21, 5, 0x21, 6, 0x28, 0xb4, 0x1, 0x2a, 0x45, 0xb4, 0xa, 0xffff)
+        for i, off in enumerate(hdr):
+            struct.pack_into("<I", out, 4 * i, off)
+        lengths = {0x1: 1, 0x21: 1, 0x28: 1, 0x45: 2}
+        bank.patch_6fk(out, hdr, lengths, hit1_slot=0)
+        ops = [(op, a) for _, op, a in bank.scripts(out, hdr, lengths)[scr_off]]
+        self.assertEqual(
+            ops, [(0x21, [5]), (0x21, [6]), (0x6666, []), (0x6666, []), (0x1, [0x2a]), (0x45, [0, 0xa])])
+        self.assertEqual(bank.u16(out, hdr[2]), 0x40)
+        self.assertEqual(bank.u16(out, hdr[2] + 6), 0x40)
+        self.assertEqual(bank.u16(out, hdr[2] + 2), 0x64)
 
 
 if __name__ == "__main__":

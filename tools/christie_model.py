@@ -256,7 +256,7 @@ def convert_collision(entry):
 
 
 def turn_grid(sec, o):
-    """Turn the shin grid's ring and per-node offsets into the new bone space."""
+    """Turn the shin grid's ring, per-node offsets, twist clamp and seed normals into DOA2U bone space."""
     bone = sec[o + 2]
     if C[bone] == I3:
         return
@@ -278,6 +278,27 @@ def turn_grid(sec, o):
             turn_floats(sec, at, bone, (0,))
     need(nodes == columns * rows and struct.unpack_from("<f", sec, end - 16)[0] == 999,
          "invalid cloth grid offsets")
+    # 0x520b0 / 0x4df60 (cloth_twist_limit): axial clamp & cross-section circle.
+    # DOA3 axis 2 (Z, plane XY) becomes DOA2U axis 1 (Y, plane XZ); +Z -> +Y keeps step sign.
+    twist = u32(sec, o + 0x54)
+    if twist:
+        need(twist + 44 <= len(sec) and u32(sec, twist) == 2, "unsupported rotated cloth twist limit")
+        cx, cy = struct.unpack_from("<2f", sec, twist + 4)
+        tx, _, tz = turn((cx, cy, 0.0), bone)
+        struct.pack_into("<I2f", sec, twist, 1, tx, tz)
+    # 0x51110 / fighter_vertex_chain_constrain: border-vertex normal seeds (u16 idx, u16, 4f).
+    normals = u32(sec, o + 0x4c)
+    if normals:
+        seeds = u32(sec, normals + 8)
+        if seeds:
+            q = seeds
+            while True:
+                need(q + 2 <= len(sec), "invalid cloth normal seed list")
+                if struct.unpack_from("<H", sec, q)[0] == 0xffff:
+                    break
+                need(q + 20 <= len(sec), "invalid cloth normal seed entry")
+                turn_floats(sec, q + 4, bone, (0,))
+                q += 20
 
 
 def convert_physics(sec):

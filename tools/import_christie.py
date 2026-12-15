@@ -92,16 +92,16 @@ HOLD_DAMAGE = {
 }
 # Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "2997fd0c9bb42aee54c2f40d723da875453ec8529deec05ac2ea7d4ffc29f5e7",
+    "christie.bin": "d3188a82efa0e6c144454fc178ef97400bcaedc90836057e110a718142067ec0",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
     "cos00.xpr": "59493f6c182702f174147e4febd61e3ac8dfe1d220a0d96bb499785793c7cd94",
     "cos00.cat": "57bf374f68fc57e694aa83c6d5b6b5b03cfa966887eaede2aba91665098ee0f1",
     "cos01.xpr": "b2ae0277a90aed4ca16f60481ce9cc49af034d3d4cac9659dede512cc79da409",
-    "cos01.cat": "b7989643b19a5c512920e7e8da36970d4814a6556d1a8cd38d992e081f558f13",
+    "cos01.cat": "75696a50b29b3c7e73ddb12a7d8b74ac00cc5b1da74f0e75ec6e8b71baf416e4",
     "cos02.xpr": "347b70d9db5ffb0536b2aa16f6ab7e5c27a6d30ccc98baebe690448459cb2304",
-    "cos02.cat": "d3886d5bb3689acfe2a9fec3b306f5d74d8690d0081d273547ddfa7d74c3a6ed",
+    "cos02.cat": "8c65672c49898dd3d6398994dd1f028b008fccb1666a154e10113c06aca64faa",
     "cos03.xpr": "af6d27352bd402fb0e2e8c62710f8067bb09f6dd11ac1b980064c19ec67cf62a",
     "cos03.cat": "ee61516fde65f1ede2269b32d2daebf95977d0d642a7f1a4d892a04b614b45da",
     "cos04.xpr": "9c4a958e0be50b910057f18a34f9056ef1dd117279f52c9826e590e5c66372b8",
@@ -115,8 +115,8 @@ RESULTS = {
     "voice_go.wva": "d055b4cee5e5ac620e86f544ed57af2ed84ae658389dd529369440ecab817368",
     # Her knock-back rows (christie_bank.collision_rows), 16 bytes each.
     "collisions.bin": "6bf603f920828fd0099447cf0efbabfb2628db3951499eb2cb712838d9e4b790",
-    # Her intro, win and loss lines: DOA3 voice.afs entries 0x280 to 0x29c (afs_archive).
-    "voice.afs": "9793493ceb9d0409042ea948c80106605f474def7fec84dccdee9694bfa6069f",
+    # Her intro, win and loss lines, followed by Helena's tag win line.
+    "voice.afs": "ff2f4ad86cdc2bc06b43152a231af3c753d8a766922971827c22b787c7db9747",
     # Her Character Select camera scripts (camera_script), 0xa0 bytes on her and 0xe0 once picked.
     "cameras.bin": "f66dc5671bd3d8701c745eb23b86060dad216f306efa6341b4ca62f2e67c2b6e",
     # DOA2U's common motions and scripts with the DOA3 ones her reactions play.
@@ -130,8 +130,11 @@ RESULTS = {
     "command_list.bin": "034ed15ac9fc4fb05ae35cad6f4a4170e1efd47156589bff6f14e1c8466a00f1",
     "launches.bin": "9003072aeda178670e0d6560ecc3a398dac652f3ad81491e1bc717b540ce4c86",
     "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
-    "poses.bin": "87f5efd25198a05e2833d3c198d95026adf5712d631eaba7bc7911146202f6e3",
+    "poses.bin": "4a9d5138be64ccd674d15b172f1f8830268df96aa921a683b20307b266cfa3d6",
     "rumble.bin": "7815e8dd85b76b34eb2e009acfde8db05b9f30019073cdc386a0a057b1d6c67b",
+    "helena.bin": "65e424e3bb722b8b61f9617df2e8ccf01b9a619a62041d707abd4ea84168b201",
+    "helena.mot": "2f3198cf782cd6e1803fb24f4c24a14404d476560b543626ce82337f4ed0b585",
+    "subtitles.bin": "fd43e7b24d9f6c3221dc098c4f383b95233210d1a22639d35934bfb7e8d7e95b",
 }
 # Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
 DOA4_FILES = (
@@ -139,7 +142,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "0bc5cec83488849f18aa632d94ffb6dc041fe4da7479d5efbd0771cfe395c195",
+    "christie.bin": "b43590310e0c071e4d87fd8e91e89e646cd12fb8e9ba2bb900b8a04a238d9eff",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -311,7 +314,7 @@ def convert(doa3, doa2u, doa4=None):
                                                 for cue in cues])
     tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i) for i, cue in enumerate(cues)})
     bin2, mot2 = christie_bank.convert(
-        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE)
+        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE, tune_6fk=True)
     files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
     for index in DOA3_COSTUMES:
         files += christie_model.convert(loadfile.read(index), loadfile.read(index + 1), body)
@@ -339,7 +342,9 @@ def convert(doa3, doa2u, doa4=None):
     files.append(christie_bank.collision_rows(collisions))
     voices = Afs(doa3, "voice.afs")
     first = christie_bank.VOICE3 & 0x7fff
-    files.append(afs_archive([voices.read(first + i) for i in range(christie_bank.VOICES)]))
+    lines = [voices.read(first + i) for i in range(christie_bank.VOICES)]
+    lines.append(voices.read(christie_bank.HELENA_VOICE & 0x7fff))
+    files.append(afs_archive(lines))
     starts = [struct.unpack_from("<2I", x2, CAMERA_SCRIPTS + 4 * script) for script in CAMERA_TEMPLATES]
     files.append(b"".join(camera_script(x2[start:end], script3) for (start, end), script3 in zip(starts, cameras3)))
     archive, index = entry(COMMON_MOTIONS)
@@ -353,6 +358,11 @@ def convert(doa3, doa2u, doa4=None):
     files.append(christie_bank.dummy_actions(x3, delta, CHRISTIE))
     files.append(christie_bank.pose_lists(x3, 0xa08 if delta else 0, CHRISTIE))
     files.append(christie_bank.rumble_rows(x2, zip(SHARED, (pair[1] for pair in shared)), bin2))
+    helena = SHARED.index(7)
+    helena3, helena2 = shared[helena]
+    patch = loadfile.matching(57356, "e9fdca0546228db1410d75a230688feeb12efc991e5cb2ae47d7b590bd2cb7fa")
+    files.extend(christie_bank.helena_poses(helena2, mots2[helena], helena3, patch, tables.lengths))
+    files.append(christie_bank.pose_subtitles(x3, cont_subs, CHRISTIE))
     expected = dict(RESULTS)
     if doa4 is not None:
         bin4, mot4 = doa4_files(doa4)

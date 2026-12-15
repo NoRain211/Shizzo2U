@@ -300,9 +300,45 @@ void sub_000BAAC0(void)
     continue_sub_args[1] = argument(1u);
     for (unsigned i = 0u; i < 6u; ++i) continue_sub_seen[i] = *u(CONTINUE_SUB_TABLE + 4u * i);
 }
+static unsigned partner_voice_calls, intro_sub_calls, win_sub_calls;
+static uint32_t sub_seen_side;
+static uint8_t sub_seen_char;
+static uint16_t sub_seen_move;
+void sub_000EE420(void) { ++partner_voice_calls; }
+void sub_000BABF0(void)
+{
+    ++intro_sub_calls;
+    sub_seen_side = argument(0u);
+    sub_seen_char = *b(SIDE_CHARACTER + sub_seen_side * 0x94u);
+    sub_seen_move = *(uint16_t *)(void *)b(0x0087ae30u + sub_seen_side * 0x94u + 0x32u);
+}
+void sub_000BA910(void)
+{
+    ++win_sub_calls;
+    sub_seen_side = argument(0u);
+    sub_seen_char = *b(SIDE_CHARACTER + sub_seen_side * 0x94u);
+    sub_seen_move = *(uint16_t *)(void *)b(0x0087ae30u + sub_seen_side * 0x94u + 0x32u);
+    *(uint16_t *)(void *)b(0x008a31a8u) = sub_seen_move;
+}
 
 static unsigned timers_calls;
 void sub_000E6090(void) { ++timers_calls; }
+static unsigned pelvis_rot_calls, limb_rot_calls;
+static int32_t pelvis_rot_arg, limb_rot_arg;
+static uint32_t rot_seen_pose;
+void sub_000DFBD0(void)
+{
+    ++pelvis_rot_calls;
+    const uint32_t side = argument(0u);
+    pelvis_rot_arg = (int32_t)argument(1u);
+    rot_seen_pose = *u(0x008a7550u + side * 4u);
+    *u(0x008a75e8u + side * 4u) += (uint32_t)pelvis_rot_arg;
+}
+void sub_000DCBC0(void)
+{
+    ++limb_rot_calls;
+    limb_rot_arg = (int32_t)argument(1u);
+}
 void sub_00146E90(void)
 {
     float x, z;
@@ -448,15 +484,15 @@ static void write_faces(const char *folder)
     }
 }
 
-/* voice.afs: 26 entries (0x8300..0x8319), 0x801 then 2 bytes each, from sector 1. */
+/* voice.afs: 27 entries (0x8300..0x831a), 0x801 then 2 bytes each, from sector 1. */
 static void write_voices(const char *folder)
 {
     static uint32_t head[0x800u / 4u];
     memset(head, 0, sizeof head);
     head[0] = 0x00534641u; /* AFS */
-    head[1] = 26u;
+    head[1] = 27u;
     head[2] = 0x800u; head[3] = 0x801u;
-    for (uint32_t i = 1u; i < 26u; ++i) {
+    for (uint32_t i = 1u; i < head[1]; ++i) {
         head[2u + 2u * i] = 0x1800u + 0x800u * (i - 1u);
         head[3u + 2u * i] = 2u;
     }
@@ -628,13 +664,33 @@ static void write_command_list(const char *folder)
     fclose(file);
 }
 
-static const char *const gameplay[] = {"dummy.bin", "launches.bin", "poses.bin", "rumble.bin"};
+static void write_subtitles(const char *folder, bool malformed)
+{
+    uint32_t blob[5500 / 4] = {0};
+    for (uint32_t i = 0; i < 21u; ++i) {
+        for (uint32_t lang = 0; lang < 6u; ++lang) {
+            const uint32_t text = 147u + 6u * i + lang;
+            blob[7u * i + lang] = text * 4u;
+            blob[text] = 'A' + i + lang;
+        }
+        blob[7u * i + 6u] = 0x10000u + i;
+    }
+    if (malformed) blob[7u * 20u + 5u] = 0xfffffffeu;
+    char path[256];
+    snprintf(path, sizeof path, "%s/subtitles.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (!file || fwrite(blob, 1u, sizeof blob, file) != sizeof blob) abort();
+    fclose(file);
+}
+
+static const char *const gameplay[] = {"dummy.bin", "launches.bin", "poses.bin", "rumble.bin",
+    "helena.bin", "helena.mot"};
 
 static void write_gameplay(const char *folder)
 {
     uint8_t data[880] = {0};
-    const unsigned sizes[] = {288u, 48u, 428u, 880u};
-    for (unsigned i = 0; i < 4u; ++i) {
+    const unsigned sizes[] = {288u, 48u, 428u, 880u, 0x13e54u, 0x11d9c8u};
+    for (unsigned i = 0; i < sizeof gameplay / sizeof *gameplay; ++i) {
         const uint64_t before = recomp_christie_digest();
         char path[256];
         snprintf(path, sizeof path, "%s/%s", folder, gameplay[i]);
@@ -656,14 +712,21 @@ static void write_gameplay(const char *folder)
             }
             data[144u + 9u * 20u + 12u] = 12u;
             data[344] = 2u;
-            data[364] = HELENA;
-            data[412] = CHRISTIE;
-        } else {
+            const uint16_t pairs[4][8] = {
+                {HELENA, 0x1c1u, 0xe1u}, {CHRISTIE, 0xe1u, 0x1c1u},
+                {HELENA, 0x1c2u, 0xe2u}, {CHRISTIE, 0xe2u, 0x1c2u}
+            };
+            memcpy(data + 364, pairs, sizeof pairs);
+        } else if (i == 3u) {
             data[0] = 0x23u;
             data[1] = 1u;
             data[2] = 42u;
         }
-        if (!file || fwrite(data, 1u, sizes[i], file) != sizes[i]) abort();
+        if (!file) abort();
+        if (i >= 4u) {
+            fputs(gameplay[i], file);
+            if (fseek(file, sizes[i] - 1u, SEEK_SET) || fputc(0, file) == EOF) abort();
+        } else if (fwrite(data, 1u, sizes[i], file) != sizes[i]) abort();
         fclose(file);
         expect("digest includes gameplay file", before != recomp_christie_digest());
     }
@@ -672,7 +735,7 @@ static void write_gameplay(const char *folder)
 static void remove_files(const char *folder)
 {
     char links[256];
-    for (unsigned i = 0; i < 4u; ++i) {
+    for (unsigned i = 0; i < sizeof gameplay / sizeof *gameplay; ++i) {
         snprintf(links, sizeof links, "%s/%s", folder, gameplay[i]);
         remove(links);
     }
@@ -681,6 +744,8 @@ static void remove_files(const char *folder)
     snprintf(links, sizeof links, "%s/edges.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/continue.bin", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/subtitles.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/command_list.bin", folder);
     remove(links);
@@ -840,13 +905,13 @@ int main(void)
     call(0x000fbd60u, 1u, 0x8301u, 0u, 0u);
     const uint32_t table = *u(PARTITIONS + 4u * 0x40u);
     expect("her line", played_id == 0x8002u && afs_partition == 0x40u && afs_entry == 1u &&
-        *u(PLAYER + 4u) == 0x8301u && *u(table + 8u) == 26u && *(uint16_t *)(void *)b(table + 0x118u) == 1u &&
+        *u(PLAYER + 4u) == 0x8301u && *u(table + 8u) == 27u && *(uint16_t *)(void *)b(table + 0x118u) == 1u &&
         *(uint16_t *)(void *)b(table + 0x11au) == 2u && *(uint16_t *)(void *)b(table + 0x11cu) == 1u &&
         strcmp((const char *)b(table + 0x10u), "d:\\christie\\voice.afs") == 0);
     call(0x000fbd60u, 1u, 0x8001u, 0u, 0u);
     expect("the disc's line", played_id == 0x8001u && afs_partition == 4u && afs_entry == 1u);
-    call(0x000fbd60u, 1u, 0x831au, 0u, 0u);
-    expect("past her lines", played_id == 0x831au && afs_partition == 4u);
+    call(0x000fbd60u, 1u, 0x831bu, 0u, 0u);
+    expect("past her lines", played_id == 0x831bu && afs_partition == 4u);
     call(0x000fbff0u, 3u, 1u, 0x8300u, 0u);
     expect("her fight line", played_id == 0x8002u && afs_partition == 0x40u && afs_entry == 0u &&
         *u(PLAYER + 4u) == 0x8300u);
@@ -1433,6 +1498,82 @@ int main(void)
     }
     slope_cams_ok = slope_cams_ok && *(uint16_t *)(void *)b(her_cams + 6u * 20u) == 2u;
     expect("slope throws clone Camera A rows from Tina e1 and Jann/Tina e2", slope_cams_ok);
+
+    /* When the disc camera tables contain the donor slope script (and its SCRIPT_ALT
+       mirror), install_cameras clones them and raises TGT (+0.80) and EYE (+0.40)
+       from the slope-cut frame onward while leaving upper-ledge keyframes untouched. */
+    const uint32_t s_scr_tbl = *u(CAMERA_SCRIPTS);
+    const uint32_t s_ch0_tbl = *u(CAMERA_SCRIPTS + 8u);
+    const uint32_t s_ch1_tbl = *u(CAMERA_SCRIPTS + 16u);
+    /* Re-read disc tables by disabling Christie first. */
+    recomp_christie_set_enabled(false);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    (void)s_scr_tbl; (void)s_ch0_tbl; (void)s_ch1_tbl;
+    const uint32_t d_scr_n = *u(CAMERA_SCRIPT_COUNT);
+    const uint32_t d_scr_tbl = *u(CAMERA_SCRIPTS);
+    const uint32_t d_ch0_tbl = *u(CAMERA_SCRIPTS + 8u);
+    const uint32_t d_ch1_tbl = *u(CAMERA_SCRIPTS + 16u);
+    const uint32_t mock_base = 0x00c11000u;
+    const uint32_t mock_scr0 = mock_base, mock_scr1 = mock_base + 0x40u;
+    const uint32_t mock_ch0 = mock_base + 0x80u, mock_ch1 = mock_base + 0x100u;
+    /* Script 0 -> alt=1, ch0=0, ch1=0, end; Script 1 -> ch0=0, ch1=0, end. */
+    uint32_t *w = u(mock_scr0);
+    w[0] = (3u << 16) | 12u; w[1] = 4u; w[2] = 1u;
+    w[3] = (3u << 16) | 13u; w[4] = 0u; w[5] = 0u;
+    w[6] = (3u << 16) | 13u; w[7] = 1u; w[8] = 0u;
+    w[9] = (1u << 16) | 20u;
+    w = u(mock_scr1);
+    w[0] = (3u << 16) | 13u; w[1] = 0u; w[2] = 0u;
+    w[3] = (3u << 16) | 13u; w[4] = 1u; w[5] = 0u;
+    w[6] = (1u << 16) | 20u;
+    /* Stream ch0 (TGT): t=0 op=2 (y=1.0 -> 2.0), wait 65, t=65 op=2 (y=0.0 -> -5.0), end. */
+    const float pre0 = 1.0f, pre1 = 2.0f, post0 = 0.0f, post1 = -5.0f;
+    w = u(mock_ch0);
+    w[0] = (9u << 16) | 2u; w[1] = 40u; w[2] = 0u;
+    memcpy(&w[4], &pre0, 4u); memcpy(&w[7], &pre1, 4u);
+    w[9] = (2u << 16) | 8u; w[10] = 65u;
+    w[11] = (9u << 16) | 2u; w[12] = 50u; w[13] = 0u;
+    memcpy(&w[15], &post0, 4u); memcpy(&w[18], &post1, 4u);
+    w[20] = (1u << 16) | 9u;
+    /* Stream ch1 (EYE): identical shape so cut_t=65. */
+    memcpy(b(mock_ch1), b(mock_ch0), 21u * 4u);
+    const uint32_t save_s0 = *u(d_scr_tbl), save_s1 = *u(d_scr_tbl + 4u);
+    const uint32_t save_c0 = *u(d_ch0_tbl), save_c1 = *u(d_ch1_tbl);
+    *u(d_scr_tbl) = mock_scr0; *u(d_scr_tbl + 4u) = mock_scr1;
+    *u(d_ch0_tbl) = mock_ch0; *u(d_ch1_tbl) = mock_ch1;
+    *(uint16_t *)(void *)b(jann_cams + 14u) = 0u; /* point Jann e2 White Storm at mock script 0 */
+    recomp_christie_install_assets();
+    recomp_christie_set_enabled(true);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    const uint32_t her_cams2 = *u(MOVE_CAMERAS + 4u * CHRISTIE);
+    const uint16_t mapped_scr = *(uint16_t *)(void *)b(her_cams2 + 4u * 20u + 14u);
+    const uint32_t cur_scr_tbl = *u(CAMERA_SCRIPTS);
+    const uint32_t cur_ch0_tbl = *u(CAMERA_SCRIPTS + 8u);
+    const uint32_t cur_ch1_tbl = *u(CAMERA_SCRIPTS + 16u);
+    bool lifted_ok = mapped_scr >= d_scr_n && mapped_scr < *u(CAMERA_SCRIPT_COUNT);
+    if (lifted_ok) {
+        const uint32_t csp = *u(cur_scr_tbl + mapped_scr * 4u);
+        const uint32_t alt_id = *u(csp + 8u);
+        const uint32_t c0_id = *u(csp + 20u), c1_id = *u(csp + 32u);
+        const uint32_t cp0 = *u(cur_ch0_tbl + c0_id * 4u);
+        const uint32_t cp1 = *u(cur_ch1_tbl + c1_id * 4u);
+        float t_pre, t_post0, t_post1, e_pre, e_post0, e_post1;
+        memcpy(&t_pre, b(cp0 + 16u), 4u);
+        memcpy(&t_post0, b(cp0 + 44u + 16u), 4u);
+        memcpy(&t_post1, b(cp0 + 44u + 28u), 4u);
+        memcpy(&e_pre, b(cp1 + 16u), 4u);
+        memcpy(&e_post0, b(cp1 + 44u + 16u), 4u);
+        memcpy(&e_post1, b(cp1 + 44u + 28u), 4u);
+        lifted_ok = alt_id == (uint32_t)mapped_scr + 1u &&
+            t_pre == pre0 && e_pre == pre0 &&
+            t_post0 > 0.79f && t_post0 < 0.81f &&
+            t_post1 > -4.21f && t_post1 < -4.19f &&
+            e_post0 > 0.39f && e_post0 < 0.41f &&
+            e_post1 > -4.61f && e_post1 < -4.59f;
+    }
+    expect("cloned slope camera scripts lift TGT (+0.80) and EYE (+0.40) after cut_t", lifted_ok);
+    *u(d_scr_tbl) = save_s0; *u(d_scr_tbl + 4u) = save_s1;
+    *u(d_ch0_tbl) = save_c0; *u(d_ch1_tbl) = save_c1;
     *u(MOVE_CAMERAS + 4u * 1u) = 0u;
     *u(MOVE_CAMERAS + 4u * 2u) = 0u;
     *b(victim + 1u) = 0u; *b(victim + 0x36u) = 0u; *b(victim + 0x37u) = 0u;
@@ -1514,8 +1655,18 @@ int main(void)
     expect("off: opponent pools restored", *b(0x00692b94u + 14u) == 0xffu && *b(0x00692b94u + 15u) == 0u &&
         shuffle_calls == 1u && !recomp_christie_tag_costume(CHRISTIE, &tag_c));
 
-    write_gameplay(folder);
     recomp_christie_set_enabled(true);
+    expect("older import uses Helena's disc bank", call(0xd6f60u, 3u, 0x20u, BUFFER, 0u) == 0u);
+    write_gameplay(folder);
+    const uint64_t before_subs = recomp_christie_digest();
+    write_subtitles(folder, true);
+    recomp_christie_install_assets();
+    call(0x11e640u, 1u, SPARRING, 0u, 0u);
+    expect("bad subtitle offset rejects the whole file", *u(0x690348u + CHRISTIE * 4u) == 0x69032cu);
+    write_subtitles(folder, false);
+    expect("digest includes subtitles", before_subs != recomp_christie_digest());
+    *u(0x68fa10u) = 123u;
+    *u(0x690b18u) = 456u;
     recomp_christie_install_assets();
     *b(GRID + 15u * 20u) = 0xffu;
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
@@ -1560,6 +1711,86 @@ int main(void)
         *b(*u(POSE_CAMERAS + CHRISTIE * 4u) + 192u) == 12u);
     expect("tag poses for both leads", *b(*u(0x6ae360u + CHRISTIE * 4u)) == HELENA &&
         *b(*u(0x6ae738u + HELENA * 4u)) == CHRISTIE);
+    const uint32_t wins = *u(0x690348u + CHRISTIE * 4u), intros = *u(0x691088u + CHRISTIE * 4u);
+    const uint32_t hw = *u(0x690348u + HELENA * 4u), hi = *u(0x691088u + HELENA * 4u);
+    expect("subtitle lists relocate all languages and terminate", wins >= RUNNER_MEMORY && intros >= RUNNER_MEMORY &&
+        *b(*u(wins + 20u)) == 'F' && *b(*u(intros)) == 'K' &&
+        (*u(wins + 9u * 28u + 24u) & 0xffffu) == 0xffffu && (*u(intros + 9u * 28u + 24u) & 0xffffu) == 0xffffu);
+    expect("partner subtitles retain Helena's other pairs", hw >= RUNNER_MEMORY && hi >= RUNNER_MEMORY &&
+        *b(*u(hw)) == 'J' && *b(*u(hi)) == 'T' && *u(hw + 28u) == 123u && *u(hi + 28u) == 456u);
+    {
+        const uint32_t op = 0x00530000u;
+        *u(0x008a9730u) = 0u;
+        *b(0x008a8c78u + 0x56u) = 0u;
+        *b(0x008a8c78u + 0x58u) = 0u;
+        *b(0x00878394u) = 1u;
+        *u(0x008a3ad0u) = 0u;
+        *b(SIDE_CHARACTER) = HELENA;
+        *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) = 0x1c1u;
+        *(uint16_t *)(void *)b(op + 2u) = 0x830du;
+        partner_voice_calls = intro_sub_calls = win_sub_calls = 0u;
+        call(0x000ee420u, 1u, op, 0u, 0u);
+        expect("Helena-lead tag intro partner voice triggers intro subtitle",
+            partner_voice_calls == 1u && intro_sub_calls == 1u &&
+            sub_seen_side == 0u && sub_seen_char == HELENA && sub_seen_move == 0x1c1u);
+        *b(0x00878394u) = 5u;
+        *u(0x008a3ad0u) = 1u;
+        *b(SIDE_CHARACTER) = CHRISTIE;
+        *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) = 0xe2u;
+        *(uint16_t *)(void *)b(op + 2u) = 0x831du;
+        call(0x000ee420u, 1u, op, 0u, 0u);
+        expect("Christie-lead tag win partner voice triggers Helena subtitle and keeps lead move",
+            win_sub_calls == 1u && sub_seen_char == HELENA && sub_seen_move == 0x1c2u &&
+            *b(SIDE_CHARACTER) == CHRISTIE &&
+            *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) == 0xe2u &&
+            *(uint16_t *)(void *)b(0x008a31a8u) == 0xe2u);
+        *b(SIDE_CHARACTER) = HELENA;
+        *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) = 0x1c2u;
+        *(uint16_t *)(void *)b(op + 2u) = 0x8300u;
+        call(0x000ee420u, 1u, op, 0u, 0u);
+        expect("Helena-lead tag win partner voice triggers Christie subtitle and keeps lead move",
+            win_sub_calls == 2u && sub_seen_char == CHRISTIE && sub_seen_move == 0xe2u &&
+            *b(SIDE_CHARACTER) == HELENA &&
+            *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) == 0x1c2u &&
+            *(uint16_t *)(void *)b(0x008a31a8u) == 0x1c2u);
+        *b(0x008a8c78u + 0x56u) = 1u;
+        call(0x000ee420u, 1u, op, 0u, 0u);
+        expect("muted partner skips subtitle", win_sub_calls == 2u);
+        *b(0x008a8c78u + 0x56u) = 0u;
+        *b(SIDE_CHARACTER) = CHRISTIE;
+        /* 6F+K pose_sample smoothsteps full 180 deg across frames 24..44 (zero slide on standup). */
+        const uint32_t pose_buf = 0x00540000u;
+        *u(0x008a7550u) = 0x11112222u;
+        *u(0x008a75e8u) = 0x33334444u;
+        *b(0x0087d248u) = 1u;
+        *(uint16_t *)(void *)b(0x0087ae30u + 0x32u) = 0x128u;
+        pelvis_rot_calls = limb_rot_calls = 0u;
+        call(0x000e3df0u, 3u, 0u, pose_buf, 23u);
+        expect("6F+K pose untouched before frame 24", pelvis_rot_calls == 0u && limb_rot_calls == 0u);
+        call(0x000e3df0u, 3u, 0u, pose_buf, 24u);
+        expect("6F+K pose smoothsteps at frame 24 and restores state",
+            pelvis_rot_calls == 1u && limb_rot_calls == 1u && rot_seen_pose == pose_buf &&
+            pelvis_rot_arg == 215 && limb_rot_arg == -215 &&
+            *u(0x008a7550u) == 0x11112222u && *u(0x008a75e8u) == 0x33334444u);
+        call(0x000e3df0u, 3u, 0u, pose_buf, 50u);
+        expect("6F+K pose holds full 180 deg at and after frame 44",
+            pelvis_rot_arg == 0x8000 && limb_rot_arg == -0x8000);
+        *b(0x0087d248u) = 0u;
+        call(0x000e3df0u, 3u, 0u, pose_buf, 44u);
+        expect("6F+K pose mirrors spin sign on facing-left side",
+            pelvis_rot_arg == -0x8000 && limb_rot_arg == 0x8000);
+    }
+    *b(MATCH_WINNER) = 1u;
+    rand_seq = 0u;
+    call(0xc6750u, 0u, 0u, 0u, 0u);
+    expect("first Continue matches voice", sfx_queue_args[1] == 0x8319u && *b(continue_sub_seen[0]) == 'L');
+    call(0xc6750u, 0u, 0u, 0u, 0u);
+    expect("alternate Continue matches voice", sfx_queue_args[1] == 0x831au && *b(continue_sub_seen[5]) == 'Z' &&
+        *u(CONTINUE_SUB_TABLE) == 0x00500000u);
+    expect("Helena's extended bank", call(0xd6f60u, 3u, 0x20u, BUFFER, 0u) == 3u &&
+        memcmp(b(BUFFER), "helena.bin", 10u) == 0);
+    expect("Helena's extended motions", call(0xd6f60u, 3u, 0x21u, 0x2000000u, 0u) == 3u &&
+        memcmp(b(0x2000000u), "helena.mot", 10u) == 0);
     *u(0x69e710u) = 88u;
     call(0xf35d0u, 0u, 0u, 0u, 0u);
     expect("launch speed", seen_launch == 51u && *u(0x69e710u) == 88u);
@@ -1586,6 +1817,11 @@ int main(void)
     recomp_christie_set_enabled(false);
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     expect("stock pose table restored", *u(0x6ad958u + CHRISTIE * 4u) == 0x6ad954u);
+    expect("stock subtitles restored", *u(0x690348u + CHRISTIE * 4u) == 0x69032cu &&
+        *u(0x691088u + CHRISTIE * 4u) == 0x691068u && *u(0x690348u + HELENA * 4u) == 0x68fa10u &&
+        *u(0x691088u + HELENA * 4u) == 0x690b18u);
+    expect("stock Helena restored", *u(0x6ae360u + HELENA * 4u) == 0x6ae240u &&
+        *u(0x6ae738u + HELENA * 4u) == 0x6ae588u && call(0xd6f60u, 3u, 0x21u, BUFFER, 0u) == 0u);
 
     remove_files(folder);
     free(recomp_fast_ram);

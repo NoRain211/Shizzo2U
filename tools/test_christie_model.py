@@ -111,16 +111,24 @@ class CostumeTests(unittest.TestCase):
 
     def test_shin_ring_and_offsets_preserve_empty_nodes(self):
         for bone, sign in ((7, -1), (13, 1)):
-            grid = bytearray(160)
+            grid = bytearray(260)
             grid[:7] = bytes((0, 2, bone, 0, 1, 1, 2))
             struct.pack_into("<I", grid, 8, 0xc0)
             struct.pack_into("<2I", grid, 64, 96, 160)
-            struct.pack_into("<I", grid, 88, 112)
+            struct.pack_into("<I", grid, 76, 160)       # p4c: normal rebuild header
+            struct.pack_into("<I", grid, 84, 212)       # p54: cloth_twist_limit
+            struct.pack_into("<I", grid, 88, 112)       # p58: node offsets
             struct.pack_into("<16f", grid, 96, 1, 2, 3, 0, 999, 999, 999, 0, 4, 5, 6, 0, 999, 999, 999, 0)
+            struct.pack_into("<I", grid, 168, 180)      # p4c->ptr2 seed list
+            struct.pack_into("<2H4f", grid, 180, 3, 0, 1, 2, 3, 0)
+            struct.pack_into("<H", grid, 200, 0xffff)
+            struct.pack_into("<I2f", grid, 212, 2, 0.25, -0.5)
             model.turn_grid(grid, 0)
             self.assertEqual(grid[1], 1)
             self.assertEqual(struct.unpack_from("<16f", grid, 96),
                              (sign * 2, 3, sign, 0, 999, 999, 999, 0, sign * 5, 6, sign * 4, 0, 999, 999, 999, 0))
+            self.assertEqual(struct.unpack_from("<I2f", grid, 212), (1, sign * -0.5, sign * 0.25))
+            self.assertEqual(struct.unpack_from("<3f", grid, 184), (sign * 2, 3, sign))
 
     def test_unrecognized_rotated_grid_is_refused(self):
         grid = bytearray(96)
