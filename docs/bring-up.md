@@ -30,8 +30,11 @@ Guest RAM is 128 MB, as on a development kit, but the game sees only the
 retail 64 MB: its allocators stop below `0x04000000` and memory statistics
 report 64 MB in total. The upper 64 MB (`XBOX_MOD_RAM_BASE`) belongs to the
 runtime: `big_xpr.c` keeps the data of mod models larger than the game's
-2 MiB costume slot there, in eight fixed 8 MB blocks. Rollback and SyncTest
-snapshots cover only the lower 64 MB.
+2 MiB costume slot there, in eight fixed 8 MB blocks. A fixed-address virtual
+allocation that reaches into that half is refused, since zeroing it would
+drop a model's data. Rollback and SyncTest snapshots copy only the lower
+64 MB; the `big_xpr` module records which file each block holds and, on a
+rewind, re-reads only the blocks a later load took over.
 
 The loader fills a scratch image that the runner then copies into the guest
 block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which

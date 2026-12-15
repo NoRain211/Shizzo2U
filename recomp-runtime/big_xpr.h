@@ -15,7 +15,9 @@ extern "C" {
    reads each one into. mod_loader.c serves such a file as its header alone
    (resources, objects, materials, indices), which still fits; when the game
    loads the file, its data section (vertices, textures) is read into a guest
-   block of its own and the header's offsets are turned to reach it. */
+   block of its own and the header's offsets are turned to reach it. The table
+   of blocks is part of the rewind state: a restore puts a model's data back
+   in its block, from the file that gave it, when a later load took it over. */
 enum {
     RECOMP_BIG_XPR_SLOT_BYTES = 0x00200000u,
     RECOMP_BIG_XPR_MAX_LOADED = 8u,
@@ -24,6 +26,14 @@ enum {
 
 void recomp_big_xpr_reset(void);
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t guest_address);
+
+/* The blocks' state in the rewind table (synctest_modules.c), beside kernel
+   memory and the heap: where each block is registered, its sizes and the mod
+   file it holds. A restore re-reads only the blocks whose file changed. */
+size_t recomp_big_xpr_state_size(void);
+void recomp_big_xpr_state_save(void *state);
+void recomp_big_xpr_state_restore(const void *state);
+bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size);
 
 #ifdef __cplusplus
 }
