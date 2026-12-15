@@ -133,13 +133,6 @@
    the row it keeps for the thrown side (0xdf3de8, whose byte at +0x10
    0x109580 reads later) is moved to a copy that stays.
 
-   Near a drop (a stage wall of type 0x21, such as stairs) a basic throw,
-   move 0x7f, becomes an edge throw named by g_ledge_throw_table (0x4417f0):
-   two 28-byte rows per character, matched by character, 30 rows with no room
-   for hers. The importer appends copies of her 4T and 6T to her moves and
-   writes their rows to edges.bin; while a reader of the table runs with her on
-   a side, her rows stand in for the two of a fighter on neither side.
-
    A fighter's sounds (grunts, kiai, cries) are script cues of its own bank:
    the cue's high byte names the bank, and game_sfx_play_ex (0xfe450) plays
    it from the slot holding that bank. A fighter's bank file is
@@ -150,6 +143,11 @@
    which no fighter has. Her bank is 0x18 while she is on, and while
    those two functions run her stat index is 16, whose entry is the first
    of 0x693d70, the other language's list, which 0xf7880 never picks.
+   motion_script_step (0xdd590) also plays per-character shouts from two
+   private tables, PTR_DAT_00697c50[character] (op 0x3f: throw-break/tech)
+   and PTR_DAT_00697db0[character] (op 0x58: stage-transition jump/fall);
+   her entries (0x697c38 and 0x697d88) hold Kasumi's bank 0x10 cues on the
+   disc and get her renumbered DOA3 cues in bank 0x18 while her bank is on.
 
    Only a move listed for the attacker in g_character_collision_records
    (0x6ab908, read by fighter_move_collision_record 0x10b0e0) knocks the
@@ -174,7 +172,12 @@
    line of the disc's that is always there and has no language variant
    (0x8002), so the game picks the player, volume and mix as for any line;
    ADXT_StartAfs then reads her entry from partition 0x40, whose table
-   (g_adxf_partition_infos 0xf5df80, 256 slots) names her archive.
+   (g_adxf_partition_infos 0xf5df80, 256 slots) names her archive. The Continue
+   screen plays the loser's line in continue_play_loser_line (0xc6750), which
+   has no case for her; the hook queues her DOA3 Continue voice (0x8319) via
+   sfx_queue_push (0xfc800), sets DAT_008a3814 to 0xb4 frames, and temporarily
+   points slot 0 of PTR_DAT_006903c8[6] at her six UTF-16LE subtitles from
+   continue.bin while calling 0xbaac0(0, 0xb4).
 
    Character Select frames each fighter's preview with a camera script per
    character, g_select_preview_camera_scripts (0x6e1e58) while the cursor is
@@ -319,6 +322,8 @@ enum {
     BANKS = 0x006a1558u,             /* u16 bank per character */
     BANK = 0x1800u,
     DISC_BANK = 0x1000u,
+    SHOUT_BREAK = 0x00697c38u,       /* 3 x u16: op 0x3f throw-break/tech shouts (PTR_DAT_00697c50[20]) */
+    SHOUT_STAGE = 0x00697d88u,       /* 6 x u16: op 0x58 stage-transition shouts (PTR_DAT_00697db0[20]) */
     COLLISIONS = 0x006ab908u,        /* g_character_collision_records: a list per character */
     DISC_COLLISIONS = 0x006ab8f8u,   /* the empty list the disc gives her */
     COLLISION_ROW = 16u,
@@ -378,6 +383,15 @@ enum {
     LINK_ROW = 20u,
     MAX_LINKS = 8u,
     LINK_COPY = SIZE_LIST + MAX_COSTUMES, /* after her lists, in the same kernel page */
+    LEDGE_TRY = 0x0010bec0u,         /* fighter_ledge_throw_try(side), cdecl */
+    LEDGE_PHASE = 0x0010ba60u,       /* fighter_ledge_throw_phase(side, out_flag), cdecl */
+    LEDGE_FALL = 0x0010ebe0u,        /* ledge_fall_motion_check(void), cdecl */
+    POSE_SAMPLE = 0x000e3df0u,       /* fighter_motion_pose_sample(side, pose, frame), cdecl */
+    LEDGE_TABLE = 0x004417f0u,       /* g_ledge_throw_table: 28-byte rows */
+    EDGE_ROW = 28u,
+    EDGE_ROWS = 2u,
+    FUP_DROP_START = 25u,            /* DOA4 0x1e6/0x1e7 apex frame before the cliff fall */
+    FUP_DROP_END = 51u,              /* ground impact frame (0x33) in both 0x1e6 and 0x1e7 */
     CHRISTIE = 0x14u,
     CHRISTIE_ROW = 16u,
     GRID = 0x006e0a98u,              /* the working grid: 20-byte rows, the character first */
@@ -391,6 +405,7 @@ enum {
     SELECT_UPDATE = 0x0013c9b0u,     /* frontend_match_update: Character Select */
     LEGEND_DROP = 12u,
     CONDITION_MATCH = 0x00108cb0u,   /* fighter_condition_table_match(table, record, record), cdecl */
+    RECORD_VICTIM = 0x36u,           /* 0 for throw attacker, 1 for throw victim (DAT_0087ae66) */
     RECORD_CLASS = 0x37u,            /* the second record's motion class and move */
     RECORD_MOVE = 0x32u,
     FACING_TURN = 0x0010f230u,       /* (side, mode), cdecl: turns a fighter toward the other */
@@ -398,12 +413,16 @@ enum {
     END_MOVE = 0x0010eff0u,          /* fighter_command_to_motion(side), cdecl: the move a move ends in */
     CHARGE_MOVE = 0x116u,            /* her 4P+K charge, which DOA3 ends in its strike */
     CHARGE_STRIKE = 0x117u,
-    LEDGE_TRY = 0x0010bec0u,         /* fighter_ledge_throw_try(side), cdecl */
-    LEDGE_PHASE = 0x0010ba60u,       /* fighter_ledge_throw_phase(side, out), cdecl */
-    LEDGE_FALL = 0x0010ebe0u,        /* ledge_fall_motion_check() */
-    LEDGE_TABLE = 0x004417f0u,       /* g_ledge_throw_table: two rows per character, u16 character first */
-    LEDGE_ROW = 28u,
-    LEDGE_ROWS = 30u,
+    CONTINUE_LINE = 0x000c6750u,     /* continue_play_loser_line(void), cdecl */
+    SFX_QUEUE_PUSH = 0x000fc800u,    /* sfx_queue_push(side, id, flag), cdecl */
+    CONTINUE_SUBTITLE_SHOW = 0x000baac0u, /* FUN_000baac0(slot, duration), cdecl */
+    MATCH_WINNER = 0x0087d23au,      /* u8: g_match_winner_side */
+    CONTINUE_DURATION = 0x008a3814u, /* u32: DAT_008a3814 */
+    CONTINUE_SUB_TABLE = 0x006903c8u, /* u32[6]: PTR_DAT_006903c8 for slot 0 */
+    CONTINUE_VOICE = 0x8319u,        /* DOA3 0x8299 in her voice.afs */
+    CONTINUE_FRAMES = 0xb4u,         /* 180 frames, standard Continue line duration */
+    CONTINUE_LANGS = 6u,
+    CONTINUE_MAX = 2048u,
     MOVE_TEST = 0x0001a5b0u,         /* command_op_own_move_is(state), cdecl: op 0x13 */
     COMMAND_SIDE = 0x007ca98cu,      /* u8: g_command_side */
     PREVIOUS_MOVES = 0x007caa2cu,    /* u16 per side: g_command_previous_move */
@@ -413,6 +432,12 @@ enum {
     ANTI_AIR_PUNCH_HOLD = 0x17du,    /* hers: DOA3's 0x18a and 0x18e */
     ANTI_AIR_KICK_HOLD = 0x181u,
     BANK_ALLOC = 0x000d8500u,        /* fighter_bank_memory_alloc */
+    TIMERS_UPDATE = 0x000e6090u,     /* fighter_timers_update(void), cdecl */
+    STAGE_GROUND = 0x00e0d690u,      /* g_stage_ground, passed to stage_floor_height_at (0x146e90) */
+    TASKS_SUSPENDED = 0x008783c9u,   /* g_game_tasks_suspended */
+    PELVIS_POS = 0x00879410u,        /* float[3] x, y, z per side, 0x200 apart */
+    PELVIS_STRIDE = 0x200u,
+    AIRBORNE_HEIGHT = 0x008a6cfcu,   /* float[2] pelvis height above floor (DOA3 0x5cbc40), read by 0xe3df0 */
     COMMON_MOTION_DATA = 0x0087cfc4u, /* g_common_motion_data */
     COMMON_SCRIPTS_ID = 1u,          /* anime_cm.bin (common_files_load, 0xd35c0) */
     COMMON_SCRIPTS_ROOM = 0xa000u,   /* 0xd8500 allocates this much for it */
@@ -442,6 +467,10 @@ extern void sub_000DC100(void);
 extern void sub_000DC2D0(void);
 extern void sub_000DC4C0(void);
 extern void sub_001091B0(void);
+extern void sub_0010BA60(void);
+extern void sub_0010BEC0(void);
+extern void sub_0010EBE0(void);
+extern void sub_000E3DF0(void);
 extern void sub_000D46F0(void);
 extern void sub_000D60A0(void);
 extern void sub_000FBD60(void);
@@ -463,10 +492,12 @@ extern void sub_00108CB0(void);
 extern void sub_0010F230(void);
 extern void sub_0001A5B0(void);
 extern void sub_0010EFF0(void);
-extern void sub_0010BEC0(void);
-extern void sub_0010BA60(void);
-extern void sub_0010EBE0(void);
+extern void sub_000C6750(void);
+extern void sub_000FC800(void);
+extern void sub_000BAAC0(void);
 extern void sub_000D8500(void);
+extern void sub_000E6090(void);
+extern void sub_00146E90(void); /* stage_floor_height_at(ground, x, z) -> ST(0) */
 extern void sub_00021420(void); /* save_is_char_0x18_unlocked (Bayman) */
 extern void sub_00021430(void); /* save_is_char_0x15_unlocked (Hitomi) */
 extern void sub_003352A4(void); /* _rand */
@@ -489,7 +520,7 @@ static bool faces;
 static uint32_t panel_rects, disc_panel_rects; /* group 0x2a's rect table with her rows, and the disc's */
 static uint8_t links[MAX_LINKS * LINK_ROW];
 static uint32_t link_bytes;
-static uint8_t edges[2u * LEDGE_ROW]; /* her two edge-throw rows (edges.bin) */
+static uint8_t edges[EDGE_ROWS * EDGE_ROW];
 static bool edge_throws;
 static bool sound_bank;
 static bool common_motions; /* comon.mot with the DOA3 motions her reactions play, and room for it */
@@ -506,6 +537,8 @@ static uint16_t voice_sectors[MAX_VOICES]; /* per entry of her voice.afs */
 static uint32_t voice_count;
 static uint32_t voice_partition; /* its table in runner memory, or 0 */
 static int voice_entry = -1;     /* her entry while adx_voice_play runs for it */
+static uint32_t continue_subs[CONTINUE_LANGS];
+static bool has_continue_subs;
 static const char VOICE_GUEST_PATH[] = "d:\\christie\\voice.afs";
 static const char VOICE_DISC_PATH[] = "christie\\voice.afs"; /* as the file layer compares it */
 
@@ -592,10 +625,10 @@ bool recomp_christie_install(const char *files)
     if (link_bytes % LINK_ROW != 0u) link_bytes = 0u;
     snprintf(path, sizeof path, "%s/edges.bin", folder);
     file = fopen(path, "rb");
-    uint8_t edge_file[sizeof edges + 1u];
-    edge_throws = file != NULL && fread(edge_file, 1u, sizeof edge_file, file) == sizeof edges;
+    const size_t edge_size = file != NULL ? fread(edges, 1u, sizeof edges, file) : 0u;
+    const bool edge_extra = file != NULL && fgetc(file) != EOF;
     if (file != NULL) fclose(file);
-    if (edge_throws) memcpy(edges, edge_file, sizeof edges); /* an older import has none: her normal throw */
+    edge_throws = edge_size == sizeof edges && !edge_extra;
     sound_bank = file_size(SOUND_BANK_ID) != 0u; /* an older import has none: she keeps the disc's */
     common_motions = file_size(COMMON_MOTIONS_ID) != 0u; /* nor its own common motions */
     common_scripts = common_motions && file_size(COMMON_SCRIPTS_ID) != 0u; /* nor their scripts */
@@ -619,8 +652,8 @@ bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
 uint64_t recomp_christie_digest(void)
 {
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
-        "voice_go.wva", "voice.afs", "links.bin", "collisions.bin", "cameras.bin", "face0.argb", "face1.argb",
-        "comon.mot", "anime_cm.bin", "edges.bin", "throw_cameras.bin"};
+        "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
+        "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -913,10 +946,43 @@ static uint32_t install_tag_throws(void)
     return list;
 }
 
+/* Her six Continue screen subtitles (UTF-16LE) from continue.bin: six u32
+   byte offsets followed by six NUL-terminated UTF-16LE strings. */
+static void install_continue_subs(void)
+{
+    static uint8_t blob[CONTINUE_MAX + 1u];
+    char path[1100];
+    snprintf(path, sizeof path, "%s/continue.bin", folder);
+    FILE *file = fopen(path, "rb");
+    const size_t size = file != NULL ? fread(blob, 1u, sizeof blob, file) : 0u;
+    if (file != NULL) fclose(file);
+    const uint32_t header = CONTINUE_LANGS * 4u;
+    if (size < header || size > CONTINUE_MAX) return;
+    uint32_t offs[CONTINUE_LANGS];
+    for (uint32_t i = 0u; i < CONTINUE_LANGS; ++i) {
+        memcpy(&offs[i], blob + i * 4u, 4u);
+        if (offs[i] < header || offs[i] > size - 2u || (offs[i] & 1u) != 0u) return;
+        bool terminated = false;
+        for (uint32_t pos = offs[i]; pos + 2u <= size; pos += 2u) {
+            uint16_t ch;
+            memcpy(&ch, blob + pos, 2u);
+            if (ch == 0u) { terminated = true; break; }
+        }
+        if (!terminated) return;
+    }
+    const uint32_t copy = recomp_runner_alloc((uint32_t)size, 4u);
+    if (copy == 0u) return;
+    memcpy(recomp_memory(copy, size), blob, size);
+    for (uint32_t i = 0u; i < CONTINUE_LANGS; ++i) continue_subs[i] = copy + offs[i];
+    has_continue_subs = true;
+}
+
 void recomp_christie_install_assets(void)
 {
     static uint32_t argb[2][FACE_SIZE * FACE_SIZE];
     faces = false;
+    has_continue_subs = false;
+    memset(continue_subs, 0, sizeof continue_subs);
     panel_rects = 0u;
     collision_list = voice_partition = pose_cameras = move_cameras = tag_throws = 0u;
     preview_cameras = false;
@@ -933,6 +999,7 @@ void recomp_christie_install_assets(void)
         preview_cameras = false;
     }
     voice_partition = install_voice_partition();
+    install_continue_subs();
     panel_rects = install_panel_rects();
     for (unsigned set = 0u; set < 2u; ++set) {
         char path[1100];
@@ -962,6 +1029,12 @@ static void write_lists(void)
     const bool own_sounds = enabled && sound_bank;
     put_u16(BANKS + CHRISTIE * 2u, own_sounds ? BANK : DISC_BANK);
     put_u16(BANK_FILES + BANK_INDEX * 2u, own_sounds ? SOUND_BANK_ID : DISC_BANK_FILE);
+    static const uint16_t her_break[3] = {0x1801u, 0x1801u, 0x1801u};
+    static const uint16_t disc_break[3] = {0x1000u, 0x1000u, 0x1000u};
+    static const uint16_t her_stage[6] = {0x1806u, 0x1819u, 0x1819u, 0x1806u, 0x1819u, 0x1819u};
+    static const uint16_t disc_stage[6] = {0x1001u, 0x100cu, 0x100cu, 0x1001u, 0x100cu, 0x100cu};
+    for (uint32_t i = 0u; i < 3u; ++i) put_u16(SHOUT_BREAK + i * 2u, (own_sounds ? her_break : disc_break)[i]);
+    for (uint32_t i = 0u; i < 6u; ++i) put_u16(SHOUT_STAGE + i * 2u, (own_sounds ? her_stage : disc_stage)[i]);
     *recomp_memory_u32(COLLISIONS + CHRISTIE * 4u) = enabled && collision_list != 0u ? collision_list : DISC_COLLISIONS;
     /* Entry 15 is no fighter's: read only through her hooks, so it can stay when she is off. */
     put_u16(AI_REPLY_MOVES + NO_RECORD * 2u, AI_REPLY_MOVE);
@@ -1463,7 +1536,9 @@ static void condition_match(void)
     const uint32_t table = *recomp_memory_u32(esp + 4u), who = *recomp_memory_u32(esp + 8u);
     const uint32_t what = *recomp_memory_u32(esp + 12u);
     sub_00108CB0();
-    if (!enabled || recomp_runtime.registers.eax != 0u || *recomp_memory(who + 1u, 1u) != CHRISTIE) return;
+    /* sub_00108CB0 walks EAX over the table and returns false via XOR AL, AL,
+       leaving non-zero upper bytes in EAX; test AL only. */
+    if (!enabled || (recomp_runtime.registers.eax & 0xffu) != 0u || *recomp_memory(who + 1u, 1u) != CHRISTIE) return;
     const uint8_t motion_class = *recomp_memory(what + RECORD_CLASS, 1u);
     uint16_t move;
     memcpy(&move, recomp_memory(what + RECORD_MOVE, 2u), 2u);
@@ -1493,49 +1568,75 @@ static void facing_turn(void)
 /* A move ends in the move its row's byte 2 picks from a table (0x6b23a0) whose
    entries past 0xb9 serve each game's own fighters. christie_bank.py renumbers
    hers, but DOA2U has no entry for her 4P+K charge's end in its strike (DOA3
-   Japan 0x2cbfd0, entry 0xd0): a full charge would end in her move 0x16a. */
+   Japan 0x2cbfd0, entry 0xd0) or for her optional DOA4 slope-throw phases
+   (e1/e2 -> fall -> land, and +1 for the victim). */
 static void end_move(void)
 {
-    const uint32_t record = SIDE_SETUP + SIDE_SIZE * *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint32_t side = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint32_t record = SIDE_SETUP + SIDE_SIZE * side;
+    const uint8_t cls = *recomp_memory(record + RECORD_CLASS, 1u);
     uint16_t move;
     memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
     sub_0010EFF0();
-    if (enabled && *recomp_memory(record + 1u, 1u) == CHRISTIE && move == CHARGE_MOVE)
+    if (!enabled) return;
+    if (*recomp_memory(record + 1u, 1u) == CHRISTIE && move == CHARGE_MOVE) {
         put_u16(record + RECORD_MOVE, CHARGE_STRIKE); /* entry 0xd0 is kind 0, her own move, too */
-}
-
-/* fighter_ledge_throw_try, fighter_ledge_throw_phase and ledge_fall_motion_check
-   match g_ledge_throw_table's rows by character, and the table has no room for
-   hers (christie_bank.edge_rows): while one runs with her on a side, her rows
-   stand in for the two of a fighter on neither side. */
-static void with_edge_rows(RecompFunction read)
-{
-    const uint8_t first = *recomp_memory(SIDE_CHARACTER, 1u), second = *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u);
-    uint32_t lent = LEDGE_ROWS;
-    if (enabled && edge_throws && (first == CHRISTIE || second == CHRISTIE))
-        for (uint32_t i = 0u; i < LEDGE_ROWS; i += 2u) {
-            uint16_t owner;
-            memcpy(&owner, recomp_memory(LEDGE_TABLE + LEDGE_ROW * i, 2u), 2u);
-            if (owner == CHRISTIE) { /* lent already: one reader inside another */
-                lent = LEDGE_ROWS;
-                break;
-            }
-            if (owner != first && owner != second && lent == LEDGE_ROWS) lent = i;
-        }
-    if (lent == LEDGE_ROWS) {
-        read();
         return;
     }
-    uint8_t *rows = recomp_memory(LEDGE_TABLE + LEDGE_ROW * lent, sizeof edges), saved[sizeof edges];
-    memcpy(saved, rows, sizeof edges);
-    memcpy(rows, edges, sizeof edges);
-    read();
-    memcpy(rows, saved, sizeof edges);
+    if (!edge_throws || side > 1u) return;
+    uint16_t e1, e2, fall, land;
+    memcpy(&e1, edges + 4u, 2u);
+    memcpy(&fall, edges + 6u, 2u);
+    memcpy(&land, edges + 8u, 2u);
+    memcpy(&e2, edges + EDGE_ROW + 4u, 2u);
+    if (cls == 4u && *recomp_memory(record + 1u, 1u) == CHRISTIE) {
+        if (move == e1 || move == e2) {
+            put_u16(record + RECORD_MOVE, fall);
+            recomp_runtime.registers.eax = 0u;
+        } else if (move == fall) {
+            put_u16(record + RECORD_MOVE, land);
+            recomp_runtime.registers.eax = 0u;
+        }
+    } else if (cls == 10u && *recomp_memory(SIDE_CHARACTER + (side ^ 1u) * SIDE_SIZE, 1u) == CHRISTIE) {
+        if (move == (uint16_t)(e1 + 1u) || move == (uint16_t)(e2 + 1u)) {
+            put_u16(record + RECORD_MOVE, (uint16_t)(fall + 1u));
+            recomp_runtime.registers.eax = 0u;
+        } else if (move == (uint16_t)(fall + 1u)) {
+            put_u16(record + RECORD_MOVE, (uint16_t)(land + 1u));
+            recomp_runtime.registers.eax = 0u;
+        }
+    }
 }
 
-static void ledge_try(void) { with_edge_rows(sub_0010BEC0); }
-static void ledge_phase(void) { with_edge_rows(sub_0010BA60); }
-static void ledge_fall(void) { with_edge_rows(sub_0010EBE0); }
+/* continue_play_loser_line has no switch arm for her. Queue her DOA3 Continue
+   voice and show her imported subtitles in slot 0 of PTR_DAT_006903c8[6]. */
+static void continue_line(void)
+{
+    const uint32_t loser = (uint32_t)(*recomp_memory(MATCH_WINNER, 1u) ^ 1u);
+    if (!enabled || loser > 1u || *recomp_memory(SIDE_CHARACTER + loser * SIDE_SIZE, 1u) != CHRISTIE) {
+        sub_000C6750();
+        return;
+    }
+    const RecompRegisters saved_regs = recomp_runtime.registers;
+    if (voice_partition != 0u && CONTINUE_VOICE - FIRST_VOICE < voice_count) {
+        const uint32_t args[3] = {loser, CONTINUE_VOICE, 0u};
+        kernel_call_lifted(sub_000FC800, args, 3u);
+    }
+    *recomp_memory_u32(CONTINUE_DURATION) = CONTINUE_FRAMES;
+    if (has_continue_subs) {
+        uint32_t saved_subs[CONTINUE_LANGS];
+        for (uint32_t i = 0u; i < CONTINUE_LANGS; ++i) {
+            saved_subs[i] = *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i);
+            *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i) = continue_subs[i];
+        }
+        const uint32_t args[2] = {0u, CONTINUE_FRAMES};
+        kernel_call_lifted(sub_000BAAC0, args, 2u);
+        for (uint32_t i = 0u; i < CONTINUE_LANGS; ++i)
+            *recomp_memory_u32(CONTINUE_SUB_TABLE + 4u * i) = saved_subs[i];
+    }
+    recomp_runtime.registers = saved_regs;
+    kernel_return_caller_cleanup(0u);
+}
 
 /* Her import's common motions outgrow the 0x130000 bytes fighter_bank_memory_alloc
    gives them; the guest heap only bumps, so the buffer grows at its end or moves. */
@@ -1550,6 +1651,55 @@ static void bank_alloc(void)
     const uint32_t moved = xbox_HeapAlloc(COMMON_ROOM, 0x1000u);
     if (moved != 0u) *data = moved;
     else common_motions = false; /* the disc's then: her added reactions play its default motion */
+}
+
+/* motion_script_start (0xe00d0) starts a 10-frame height blend (0x8a6d88) for
+   DOA3's airborne slam motions 0x2257, 0x227a and 0x227b (236KK's second kick,
+   among others), and fighter_motion_pose_sample (0xe3df0) lowers the victim
+   from 0x8a6cfc[side]. DOA2U dropped DOA3's per-frame write (Japan 0x990f0 ->
+   0x5cbc40) of pelvis_y - floor_y(x, z), leaving 0x8a6cfc at 0 and snapping
+   the victim straight to the floor on frame 1 (most visible on downward slopes). */
+static void timers_update(void)
+{
+    sub_000E6090();
+    if (!enabled || *recomp_memory(TASKS_SUSPENDED, 1u) != 0u) return;
+    if (*recomp_memory(SIDE_CHARACTER, 1u) != CHRISTIE &&
+        *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u) != CHRISTIE) return;
+    const RecompRegisters saved_regs = recomp_runtime.registers;
+    RecompXmm saved_xmm[8];
+    RecompMmx saved_mmx[8];
+    double saved_fpu[8];
+    memcpy(saved_xmm, recomp_runtime.xmm, sizeof saved_xmm);
+    memcpy(saved_mmx, recomp_runtime.mmx, sizeof saved_mmx);
+    memcpy(saved_fpu, recomp_runtime.fpu_stack, sizeof saved_fpu);
+    const uint32_t saved_top = recomp_runtime.fpu_top;
+    const uint16_t saved_cw = recomp_runtime.fpu_control_word, saved_cc = recomp_runtime.fpu_status_cc;
+    const int saved_cmp = recomp_runtime.fpu_compare, saved_df = recomp_runtime.direction_flag;
+    const uint32_t saved_eflags = recomp_runtime.arithmetic_flags;
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const uint32_t pelvis = PELVIS_POS + side * PELVIS_STRIDE;
+        uint32_t x, z;
+        float y;
+        memcpy(&x, recomp_memory(pelvis, 4u), 4u);
+        memcpy(&y, recomp_memory(pelvis + 4u, 4u), 4u);
+        memcpy(&z, recomp_memory(pelvis + 8u, 4u), 4u);
+        const uint32_t args[3] = {STAGE_GROUND, x, z};
+        kernel_call_lifted(sub_00146E90, args, 3u);
+        const double floor_y = recomp_runtime.fpu_stack[recomp_runtime.fpu_top & 7u];
+        recomp_runtime.fpu_top = (recomp_runtime.fpu_top + 1u) & 7u;
+        const float height = (float)((double)y - floor_y);
+        memcpy(recomp_memory(AIRBORNE_HEIGHT + side * 4u, 4u), &height, 4u);
+    }
+    recomp_runtime.registers = saved_regs;
+    memcpy(recomp_runtime.xmm, saved_xmm, sizeof saved_xmm);
+    memcpy(recomp_runtime.mmx, saved_mmx, sizeof saved_mmx);
+    memcpy(recomp_runtime.fpu_stack, saved_fpu, sizeof saved_fpu);
+    recomp_runtime.fpu_top = saved_top;
+    recomp_runtime.fpu_control_word = saved_cw;
+    recomp_runtime.fpu_status_cc = saved_cc;
+    recomp_runtime.fpu_compare = saved_cmp;
+    recomp_runtime.direction_flag = saved_df;
+    recomp_runtime.arithmetic_flags = saved_eflags;
 }
 
 /* command_op_own_move_is, op 0x13, tests the current move, and no DOA2U
@@ -1602,6 +1752,101 @@ static void hold_link_apply(void)
     for (uint32_t kept = 0u; kept < 2u; ++kept) {
         uint32_t *row = recomp_memory_u32(LINK_KEPT + 4u * kept);
         if (*row >= LINK_TABLE && *row < LINK_TABLE + link_bytes) *row += LINK_COPY - LINK_TABLE;
+    }
+}
+
+/* Optional DOA4 slope throws (edges.bin): stand in for the first two rows of
+   g_ledge_throw_table (0x4417f0) only when Christie is the thrower, so Zack's
+   own rows at slots 0..1 stay intact when he throws her. */
+static void with_edge_rows(RecompFunction fn)
+{
+    uint8_t *table = recomp_memory(LEDGE_TABLE, sizeof edges), saved[sizeof edges];
+    memcpy(saved, table, sizeof edges);
+    memcpy(table, edges, sizeof edges);
+    fn();
+    memcpy(table, saved, sizeof edges);
+}
+
+static void ledge_try(void)
+{
+    const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    if (enabled && edge_throws && side < 2u && *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == CHRISTIE)
+        with_edge_rows(sub_0010BEC0);
+    else sub_0010BEC0();
+}
+
+static void ledge_phase(void)
+{
+    const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    if (enabled && edge_throws && side < 2u) {
+        const uint32_t who = *recomp_memory(SIDE_SETUP + side * SIDE_SIZE + RECORD_VICTIM, 1u) == 0u ? side : (side ^ 1u);
+        if (*recomp_memory(SIDE_CHARACTER + who * SIDE_SIZE, 1u) == CHRISTIE) {
+            with_edge_rows(sub_0010BA60);
+            return;
+        }
+    }
+    sub_0010BA60();
+}
+
+static void ledge_fall(void)
+{
+    if (enabled && edge_throws) {
+        bool her = false;
+        for (uint32_t s = 0u; s < 2u; ++s) {
+            const uint32_t rec = SIDE_SETUP + s * SIDE_SIZE;
+            const uint32_t opp = SIDE_SETUP + (s ^ 1u) * SIDE_SIZE;
+            const uint8_t cls = *recomp_memory(rec + RECORD_CLASS, 1u);
+            const uint8_t ocls = *recomp_memory(opp + RECORD_CLASS, 1u);
+            if (*recomp_memory(rec + 1u, 1u) == CHRISTIE &&
+                ((*recomp_memory(rec + RECORD_VICTIM, 1u) == 0u && (cls == 4u || cls == 6u)) ||
+                 (*recomp_memory(opp + RECORD_VICTIM, 1u) == 1u && (ocls == 10u || ocls == 11u))))
+                her = true;
+        }
+        if (her) {
+            with_edge_rows(sub_0010EBE0);
+            return;
+        }
+    }
+    sub_0010EBE0();
+}
+
+/* DOA2U only enters phase 4 (fup) on The White Storm (stage 0), whose cliff
+   drops 17.85 m to the ice cavern floor (every DOA2U 4-phase fup lands at
+   -17.85 m). DOA4's 0x1e6/0x1e7 lands at -6.03 m, leaving both fighters 11.82 m
+   above the cavern floor until move end releases danger_flag. Add the missing
+   -11.82 m quadratically across the fall (frames 25..51) and hold it through
+   the landing on all five floor-relative pose Y slots (root + 4 IK limbs). */
+static void pose_sample(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t side = *recomp_memory_u32(esp + 4u);
+    const uint32_t pose = *recomp_memory_u32(esp + 8u);
+    const int32_t frame = (int32_t)*recomp_memory_u32(esp + 12u);
+    sub_000E3DF0();
+    if (!enabled || !edge_throws || side > 1u || pose == 0u || frame <= (int32_t)FUP_DROP_START) return;
+    uint16_t fup, move;
+    memcpy(&fup, edges + 10u, 2u);
+    if (fup == 0xffffu) return;
+    const uint32_t record = SIDE_SETUP + side * SIDE_SIZE;
+    const uint8_t cls = *recomp_memory(record + RECORD_CLASS, 1u);
+    memcpy(&move, recomp_memory(record + RECORD_MOVE, 2u), 2u);
+    const bool hers = (cls == 4u && *recomp_memory(record + 1u, 1u) == CHRISTIE && move == fup) ||
+        (cls == 10u && *recomp_memory(SIDE_CHARACTER + (side ^ 1u) * SIDE_SIZE, 1u) == CHRISTIE &&
+         move == (uint16_t)(fup + 1u));
+    if (!hers) return;
+    float dy = -11.82f;
+    if (frame < (int32_t)FUP_DROP_END) {
+        const float u = (float)(frame - (int32_t)FUP_DROP_START) /
+            (float)(FUP_DROP_END - FUP_DROP_START);
+        dy *= u * u;
+    }
+    /* Root Y at +0x04 and the four IK limb Y coordinates at +0x38, stride 0x24. */
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        const uint32_t off = i == 0u ? 0x04u : (0x38u + (i - 1u) * 0x24u);
+        float y;
+        memcpy(&y, recomp_memory(pose + off, 4u), 4u);
+        y += dy;
+        memcpy(recomp_memory(pose + off, 4u), &y, 4u);
     }
 }
 
@@ -1688,12 +1933,15 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case FACING_TURN: return facing_turn;
     case MOVE_TEST: return move_test;
     case END_MOVE: return end_move;
+    case CONTINUE_LINE: return continue_line;
+    case BANK_ALLOC: return bank_alloc;
+    case TIMERS_UPDATE: return timers_update;
+    case CHOOSE: return choose_character;
+    case HOLD_LINK_APPLY: return hold_link_apply;
     case LEDGE_TRY: return ledge_try;
     case LEDGE_PHASE: return ledge_phase;
     case LEDGE_FALL: return ledge_fall;
-    case BANK_ALLOC: return bank_alloc;
-    case CHOOSE: return choose_character;
-    case HOLD_LINK_APPLY: return hold_link_apply;
+    case POSE_SAMPLE: return pose_sample;
     case BANK_FILE: return bank_file;
     case BANK_PRELOAD: return bank_preload;
     case AI_REPLY: return ai_reply;
