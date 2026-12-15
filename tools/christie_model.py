@@ -17,6 +17,8 @@ Material animations are not converted.
 import math
 import struct
 
+from christie_bank import need, u32
+
 # v_doa3 = v_doa2u @ C[bone] for a point in the bone's space (row vectors),
 # per DOA3 bone. Every one is an axis swap with signs.
 I3 = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
@@ -32,13 +34,7 @@ LIGHTING = {0: 3, 2: 0, 4: 1, 6: 1}       # DOA3 block word 8 -> DOA2U +0x68 (bi
 CULL = {0: 0, 0x900: 1, 0x901: 2}          # DOA3 first strip's word 3 -> DOA2U cull index
 
 
-def u32(d, o): return struct.unpack_from("<I", d, o)[0]
 def align(x, a): return (x + a - 1) // a * a
-
-
-def need(ok, what):
-    if not ok:
-        raise ValueError(what)
 
 
 def turn(v, bone):
