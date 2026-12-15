@@ -55,7 +55,9 @@ The launcher saves two choices in `private/launcher.json`:
 
 ## In a fight
 
-Everyone starts in her DOA2U costume. Nothing changes until a switch is used.
+By default, everyone starts in her DOA2U costume and nothing changes until a
+switch is used. With **Start In Favorite** enabled and a favorite saved for a
+fighter, she starts in her first favorite swimsuit instead.
 
 Click **L3** (press in the left stick) on any controller, or press **Tab** on
 the keyboard, to open the Swimsuits menu, and again to close it. While the
@@ -85,10 +87,11 @@ sessions.
 
 ### In Free Camera
 
-In [Free Camera and Photo Mode](free-camera.md), **LB + D-Pad Left/Right**
-browses the suit of the fighter the camera is aimed at; her suit name shows in
-the camera telemetry bar. **L3** cycles the camera speed there and does not
-open the Swimsuits menu.
+In [Free Camera and Photo Mode](free-camera.md), press **D-Pad Left** (without
+**LB**) to select the next fighter, then hold **LB + D-Pad Left/Right** to
+browse that selected fighter's suit; her suit name shows in the camera telemetry
+bar. Turning the camera manually does not change the selected fighter. **L3**
+cycles the camera speed there and does not open the Swimsuits menu.
 
 ## How it works
 

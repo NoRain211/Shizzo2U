@@ -235,7 +235,8 @@ DOA2U's animated head, face, hair physics and live animated hands.
   **LB / LT** P1 suit, **RB / RT** P2 suit, **X / B** favorite, **Y**
   favorites-only. Keyboard: **1** / **2** (or **F5** / **F6**, **Shift** goes
   back), **F** favorite (**Shift+F** for P2), **G** favorites-only. In Free
-  Camera, **LB + D-Pad Left/Right** browses the aimed fighter's suit.
+  Camera, **D-Pad Left** selects the next fighter and **LB + D-Pad Left/Right**
+  browses that selected fighter's suit.
 - **Setup.** **Gameplay > DOAXBV Disc** in the Windows and macOS launchers; on
   Linux and Steam Deck, put the ISO in `private/` or its path in
   `private/doaxbv-path.txt`. `--swimsuits` / `--no-swimsuits` on
@@ -386,7 +387,9 @@ saved `private/launcher.json` settings.
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
-  Swimsuits, Start In Favorite, DOAXBV Disc, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
+  Swimsuits, Start In Favorite, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
+- **Windows and macOS:** **Gameplay > DOAXBV Disc** picker (Linux and Steam Deck
+  read a DOAXBV `.iso` in `private/` or `private/doaxbv-path.txt`).
 - **Windows extras:** **Video > Advanced** (Renderer and VRR), **Audio**
   (Import DOA4 Voices, Voice Editor), **Gameplay** (Key Bindings editor), and
   the **Jukebox** page (Import Disc, Track Editor).

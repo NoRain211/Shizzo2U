@@ -9,8 +9,9 @@ pass `--free-camera` to `tools/run_game.py`, or set
 press **F1** or **`** (backquote), or click the right stick, to take
 the camera; press again to give it back. The controls are the DOA3 port's;
 no control uses **Back**, which the game acts on itself. With
-[DOAXBV swimsuits](doaxbv-swimsuits.md) on, **LB + D-Pad Left/Right** browses the
-aimed fighter's suit (see the table).
+[DOAXBV swimsuits](doaxbv-swimsuits.md) on, **D-Pad Left** selects the next
+fighter and **LB + D-Pad Left/Right** browses that selected fighter's suit (see
+the table).
 
 Menus (title screen, main menu, character/stage select, options, gallery, etc.),
 the attract loop, a synctest, and a logon to DOA ONLINE keep it off: moving one
@@ -40,7 +41,7 @@ under the camera.
 | Freeze / resume the game (P works in offline fight modes, camera on or off) | **P** | **Start** / **Options** (while flying) |
 | Hide / show the camera HUD (and the game's 2D overlay outside photo mode) | **H** | Left shoulder (toggles when let go, if the stick did not roll or step speed) |
 | Advance one frame while frozen; hold to keep stepping | **.** (period) | Right shoulder |
-| Browse the aimed fighter's DOAXBV swimsuit ([swimsuits](doaxbv-swimsuits.md); name shown in the telemetry bar) | Not bound | Hold the left shoulder, D-pad left / right |
+| Browse the selected fighter's DOAXBV swimsuit (select with **D-Pad Left**; [swimsuits](doaxbv-swimsuits.md), name shown in the telemetry bar) | Not bound | Hold the left shoulder, D-pad left / right |
 | Turn to the next fighter | **\\** (backslash) | D-pad left |
 | Screenshot of the game's frame, without the HUD | **F12** (works with the camera off too) | D-pad right (while flying) |
 

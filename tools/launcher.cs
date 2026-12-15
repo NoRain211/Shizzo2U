@@ -580,7 +580,10 @@ class LauncherForm : Form
     string SwimsuitDiscName()
     {
         string file = Game.Private("doaxbv-path.txt");
-        string path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null;
+        string path = null;
+        try { path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         return !string.IsNullOrWhiteSpace(path) ? "Disc: " + Path.GetFileName(path.Trim().TrimEnd('\\'))
             : @"Found at start in private\ or doaxbv-re; or choose it here";
     }
@@ -1731,9 +1734,17 @@ class LauncherForm : Form
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
                     string file = Game.Private("doaxbv-path.txt");
-                    Directory.CreateDirectory(Path.GetDirectoryName(file));
-                    File.WriteAllText(file, dialog.FileName.EndsWith(".afs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dialog.FileName) : dialog.FileName);
-                    r.Info = SwimsuitDiscName();
+                    string target = dialog.FileName.EndsWith(".afs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dialog.FileName) : dialog.FileName;
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(file));
+                        File.WriteAllText(file, target);
+                        r.Info = SwimsuitDiscName();
+                    }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                    {
+                        notice = "Could not save DOAXBV disc path: " + error.Message;
+                    }
                 }
         }
         else if (r.Action == "build") StartBuild();

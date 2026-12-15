@@ -397,6 +397,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(doaxbv_disc(), image)
                 (private / "doaxbv-path.txt").write_text(str(private / "gone.iso"))
                 self.assertEqual(doaxbv_disc(), image)  # a stale path falls through to the search
+                (private / "doaxbv-path.txt").write_text("   \n")
+                self.assertEqual(doaxbv_disc(), image)  # a blank path falls through too
                 os.environ["RECOMP_DOAXBV_DISC"] = "named"
                 self.assertEqual(doaxbv_disc(), Path("named"))
 
@@ -414,7 +416,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 os.utime(packed, (pack.stat().st_mtime + 10,) * 2)
                 self.assertEqual(suit_pack(), pack)
                 self.assertEqual(pack.read_bytes(), b"two")
-                self.assertFalse(pack.with_name(pack.name + ".tmp").exists())
+                self.assertEqual(list(pack.parent.glob(pack.name + ".*.tmp")), [])
 
     def test_swimsuit_env_needs_a_disc_and_a_pack(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -424,8 +426,9 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("run_game.suit_pack", return_value=None):
                 self.assertEqual(swimsuit_env(), {})
             with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None), \
-                    patch("run_game.suit_pack", return_value=Path("pack")):
+                    patch("run_game.suit_pack") as unpack:
                 self.assertEqual(swimsuit_env(), {})
+                unpack.assert_not_called()
             with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
                     patch("run_game.suit_pack", return_value=Path("pack")):
                 expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
@@ -460,10 +463,14 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertTrue(applied(True))  # the default is On
                 settings.write_text(json.dumps({"swimsuits": False}))
                 self.assertFalse(applied(True))
+                inherited = {**suits, "RECOMP_COSTUME_START_FAVORITE": "1"}
+                for key in inherited:
+                    self.assertNotIn(key, settings_env(inherited, {}, True))
                 self.assertTrue(applied(True, True))
                 settings.write_text(json.dumps({"swimsuits": True}))
                 self.assertFalse(applied(True, False))  # --no-swimsuits beats the saved On
-                self.assertNotIn("RECOMP_COSTUME_PACK", settings_env(suits, {}, True, False))
+                self.assertNotIn("RECOMP_COSTUME_PACK", settings_env(inherited, {}, True, False))
+                self.assertNotIn("RECOMP_COSTUME_START_FAVORITE", settings_env(inherited, {}, True))
                 self.assertEqual(settings_env({"X": "1"}, {}, True, True), {"X": "1", **suits})
 
     def test_run_forwards_swimsuits_to_every_runner_start(self):
@@ -486,7 +493,10 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("run_game.program_manifest", return_value=("hash", 0)), \
                     patch("run_game.sha256", return_value="hash"), \
                     patch("run_game.swimsuit_env", return_value={"RECOMP_COSTUME_PACK": "pack"}), \
-                    patch("run_game.subprocess.Popen", side_effect=start):
+                    patch("run_game.subprocess.Popen", side_effect=start), \
+                    patch.dict(os.environ):
+                for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_COSTUME_START_FAVORITE"):
+                    os.environ.pop(key, None)
                 for options, expected in (({"saved": True}, None), ({"saved": True, "swimsuits": True}, "pack"),
                                           ({"swimsuits": True}, "pack"), ({"swimsuits": False}, None), ({}, None)):
                     envs.clear()

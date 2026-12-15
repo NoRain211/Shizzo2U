@@ -144,8 +144,9 @@ def doaxbv_disc():
     path_file = ROOT / "private" / "doaxbv-path.txt"
     if path_file.is_file():
         lines = path_file.read_text(encoding="utf-8").splitlines()
-        if lines and Path(lines[0].strip()).exists():
-            return Path(lines[0].strip())
+        remembered = lines[0].strip() if lines else ""
+        if remembered and Path(remembered).exists():
+            return Path(remembered)
     for image in sorted((ROOT / "private").glob("*.iso")):
         name = image.name.lower()
         if "xtreme" in name or "doax" in name or "beach" in name:
@@ -172,8 +173,10 @@ def suit_pack():
                   ROOT / "recipes" / "doaxbv-suits.pack.gz")
     if packed.is_file() and (not pack.is_file() or pack.stat().st_mtime < packed.stat().st_mtime):
         import gzip
+        import tempfile
         pack.parent.mkdir(parents=True, exist_ok=True)
-        staging = pack.with_name(pack.name + ".tmp")
+        with tempfile.NamedTemporaryFile(dir=pack.parent, prefix=pack.name + ".", suffix=".tmp", delete=False) as tmp:
+            staging = Path(tmp.name)
         try:
             with gzip.open(packed, "rb") as source, staging.open("wb") as target:
                 shutil.copyfileobj(source, target)
@@ -187,8 +190,11 @@ def suit_pack():
 def swimsuit_env():
     """Variables for the swimsuit switch: every DOA2U woman can wear her DOAXBV
     swimsuits, built from the player's own DOAXBV disc."""
-    disc, pack = doaxbv_disc(), suit_pack()
-    if disc is None or pack is None:
+    disc = doaxbv_disc()
+    if disc is None:
+        return {}
+    pack = suit_pack()
+    if pack is None:
         return {}
     env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
     if _launcher_json().get("swimsuit_start_favorite"):
@@ -227,10 +233,12 @@ def settings_env(env, cli, saved, swimsuits=None):
         env["RECOMP_D3D_FPS"] = str(options["fps"])
     if "resolution" in options:
         env["RECOMP_D3D_SCALE"] = str(options["resolution"] / 480)
-    if swimsuits is False:
+    use_swimsuits = swimsuits if swimsuits is not None else (saved and swimsuits_enabled())
+    if swimsuits is False or (saved and not use_swimsuits):
         for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_COSTUME_START_FAVORITE"):
             env.pop(key, None)
-    elif swimsuits or (saved and swimsuits_enabled()):
+    elif use_swimsuits:
+        env.pop("RECOMP_COSTUME_START_FAVORITE", None)
         env.update(swimsuit_env())
     return env
 

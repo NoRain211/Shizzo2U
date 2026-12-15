@@ -369,10 +369,15 @@ final class LauncherView: NSView {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        doaxbvPath = url.path
-        try? FileManager.default.createDirectory(at: doaxbvPathURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? (doaxbvPath + "\n").write(to: doaxbvPathURL, atomically: true, encoding: .utf8)
-        showDisc()
+        let chosen = url.path
+        do {
+            try FileManager.default.createDirectory(at: doaxbvPathURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (chosen + "\n").write(to: doaxbvPathURL, atomically: true, encoding: .utf8)
+            doaxbvPath = chosen
+            showDisc()
+        } catch {
+            notice = "Could not save DOAXBV disc path: \(error.localizedDescription)"
+        }
     }
 
     func showGame() {
