@@ -17,6 +17,8 @@ Material animations are not converted.
 import math
 import struct
 
+from christie_bank import need, u32
+
 # v_doa3 = v_doa2u @ C[bone] for a point in the bone's space (row vectors),
 # per DOA3 bone. Every one is an axis swap with signs.
 I3 = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
@@ -32,13 +34,7 @@ LIGHTING = {0: 3, 2: 0, 4: 1, 6: 1}       # DOA3 block word 8 -> DOA2U +0x68 (bi
 CULL = {0: 0, 0x900: 1, 0x901: 2}          # DOA3 first strip's word 3 -> DOA2U cull index
 
 
-def u32(d, o): return struct.unpack_from("<I", d, o)[0]
 def align(x, a): return (x + a - 1) // a * a
-
-
-def need(ok, what):
-    if not ok:
-        raise ValueError(what)
 
 
 def turn(v, bone):
@@ -364,23 +360,36 @@ HEAD, CHEST = 1, 0                        # the piece map's bones they deform
 VERTEX = 32                               # bytes per vertex; positions first
 
 
+MAX_LNK_CHANNELS = 32
+MAX_LNK_TARGETS = 64
+MAX_LNK_TRIPLES = 1 << 20
+
+
 def lnk_channels(lnk):
     """{LNK type: ([(vertex, group)], base, [deltas])}, positions as int16 triples."""
     need(lnk[:4] == b"LNK\0" and u32(lnk, 8) >= 1, "not a DOA3 LNK section")
     t = u32(lnk, 0x10)
-    out = {}
-    for kind in range(u32(lnk, t)):
+    count = u32(lnk, t)
+    need(count <= MAX_LNK_CHANNELS, f"too many LNK channels ({count})")
+    out, total_triples = {}, 0
+    for kind in range(count):
         o = struct.unpack_from("<i", lnk, t + 4 + 4 * kind)[0]
         if o < 0:
             continue
         at = t + o
         targets, groups_at, base_at = struct.unpack_from("<i2I", lnk, at)
+        need(0 <= targets <= MAX_LNK_TARGETS, f"invalid LNK target count ({targets})")
         refs, groups, p = [], 0, at + groups_at
         while (n := struct.unpack_from("<h", lnk, p)[0]) != 0:
+            need(n > 0, f"invalid LNK group size ({n})")
             refs += [(v, groups) for v in struct.unpack_from("<%dh" % n, lnk, p + 2)]
             groups += 1
             p += 2 + 2 * n
-        def triples(q): return [struct.unpack_from("<3h", lnk, q + 6 * g) for g in range(groups)]
+        total_triples += groups * (1 + targets)
+        need(total_triples <= MAX_LNK_TRIPLES, "too many LNK morph triples")
+        def triples(q):
+            need(0 <= q and q + 6 * groups <= len(lnk), "truncated LNK morph data")
+            return [struct.unpack_from("<3h", lnk, q + 6 * g) for g in range(groups)]
         out[kind] = (refs, triples(at + base_at),
                      [triples(at + u32(lnk, at + 12 + 4 * j)) for j in range(targets)])
     return out
@@ -486,6 +495,7 @@ def convert_cat(cat, vertices, body):
     tables = piece_map(section(script_off))
     joint_sec = section(joint_off)
     joints = [(joint_sec[d + 8], joint_bones(joint_sec, d)[0]) for d in joint_list(joint_sec)]
+    need(all(0 <= obj < objects for obj, _ in joints), "a joint names an object the model lacks")
 
     def draws(table_bones):
         return b"".join(bytes((1, SLOT[bone], obj)) for bone, obj in table_bones if obj is not None) + b"\0"
@@ -495,9 +505,12 @@ def convert_cat(cat, vertices, body):
     apv, maps = face(section(lnk_off) if lnk_off else b"", tables, vertices)
     blobs = [(main, 1, 1)]
     if 0xf9 in tables:
-        blobs.append((draws(zip(range(15), tables[0xf9])), 9, 1))
+        refl = draws(zip(range(15), tables[0xf9]))
+        need(all(obj < objects for obj in refl[2::3]), "the reflection map names an object the model lacks")
+        blobs.append((refl, 9, 1))
     # DOA3's f8 shadow prisms are DOA2U's tag 5 list: f0, the objects in bone order, fe.
     if 0xf8 in tables and None not in tables[0xf8]:
+        need(all(0 <= obj < objects for obj in tables[0xf8]), "the shadow map names an object the model lacks")
         blobs.append((bytes((0xf0, *tables[0xf8], 0xfe)), 5, 1))
     blobs.append((body_table(body), 8, 16))
     if maps:
@@ -576,7 +589,9 @@ def sprite_texture(xpr, index):
 
 
 def crop(image, left, top, right, bottom):
-    w, _, texels = image
+    w, h, texels = image
+    need(0 <= left < right <= w and 0 <= top < bottom <= h,
+         f"crop ({left}, {top}, {right}, {bottom}) outside {w}x{h} texture")
     return right - left, bottom - top, [texels[y * w + x] for y in range(top, bottom) for x in range(left, right)]
 
 
