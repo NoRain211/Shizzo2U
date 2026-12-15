@@ -787,6 +787,42 @@ static void test_atomic_file(const char *root)
     if (file != NULL) fclose(file);
 }
 
+static void test_big_xpr_data(const char *root)
+{
+    char dir[768], disc[768], mods[768], path[768];
+    snprintf(dir, sizeof dir, "%s/bigxpr", root);
+    snprintf(disc, sizeof disc, "%s/disc", dir);
+    snprintf(mods, sizeof mods, "%s/mods", dir);
+    make_dir(dir); make_dir(disc); make_dir(mods);
+    snprintf(path, sizeof path, "%s/m1", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes/05", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes/05/00.xpr", mods);
+
+    const uint32_t header_size = 64u, total_size = 0x200000u + 256u, data_size = total_size - header_size;
+    uint8_t *buf = calloc(1u, total_size);
+    CHECK(buf != NULL);
+    if (buf == NULL) return;
+    memcpy(buf, "XPR0", 4u);
+    put32(buf + 4u, total_size);
+    put32(buf + 8u, header_size);
+    buf[16] = 0x42u;
+    buf[header_size] = 0x7au;
+    buf[total_size - 1u] = 0x9bu;
+    write_file(path, buf, total_size);
+
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_xpr_data(buf, header_size, total_size, NULL) == 1);
+    uint8_t *out = calloc(1u, data_size);
+    CHECK(out != NULL && recomp_mod_xpr_data(buf, header_size, total_size, out) == 1);
+    CHECK(out != NULL && out[0] == 0x7au && out[data_size - 1u] == 0x9bu);
+    buf[16] = 0x99u;
+    CHECK(recomp_mod_xpr_data(buf, header_size, total_size, out) == 0);
+    free(out);
+    free(buf);
+    recomp_mod_loader_shutdown();
+}
+
 int main(void)
 {
     char root[512];
@@ -812,6 +848,7 @@ int main(void)
     test_wav();
     test_atomic_file(root);
     test_cache_recovery(root);
+    test_big_xpr_data(root);
     if (failures == 0) printf("mod loader: ok\n");
     return failures == 0 ? 0 : 1;
 }

@@ -65,6 +65,12 @@ typedef bool (*RecompModBaseRead)(void *context, uint64_t offset, void *buffer, 
 bool recomp_mod_overlay_read(const RecompModOverlay *overlay, RecompModBaseRead base, void *context,
     uint64_t offset, void *buffer, uint32_t length, uint32_t *read);
 
+/* A model served as its header alone (a mod's .xpr over 2 MiB): reads the
+   data section of the mod file whose header is these bytes; with data NULL,
+   only says whether a mod has such a file. Returns 1 if matched and read
+   (or matched with data NULL), 0 if no mod has it, -1 on read error. */
+int recomp_mod_xpr_data(const uint8_t *header, uint32_t header_size, uint32_t total_size, uint8_t *data);
+
 /* ---- Swappable entries ------------------------------------------------
 
    The Jukebox assigns tracks to the game's music. Before install, a reserved

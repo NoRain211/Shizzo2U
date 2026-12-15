@@ -375,8 +375,8 @@ static void bridge_mm_get_physical_address(void)
 {
     uint32_t address = kernel_arg(1u);
 
-    if (address >= 0x80000000u && address < 0x84000000u) {
-        address -= 0x80000000u;
+    if (address >= RECOMP_XBOX_CACHED_ALIAS && address - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
+        address -= RECOMP_XBOX_CACHED_ALIAS;
     }
     kernel_return(1u, address);
 }
@@ -442,7 +442,7 @@ uint32_t recomp_kernel_query_memory_statistics(uint32_t *statistics)
        and no guest cache-page allocator. Categories are byte sums rounded up. */
     uint32_t result[MEMORY_STATISTICS_WORDS] = {
         sizeof result,
-        RECOMP_XBOX_RAM_SIZE / MEMORY_PAGE_BYTES,
+        XBOX_MOD_RAM_BASE / MEMORY_PAGE_BYTES, /* the retail total */
         available,
         (uint32_t)virtual_bytes,
         (uint32_t)virtual_bytes,

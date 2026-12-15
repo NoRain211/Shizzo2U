@@ -26,8 +26,15 @@ overwrite PCR. Heap and contiguous allocations grow toward each other and
 reject overlap. The loader checks sections, source digests, stack/TLS bounds
 and reserved ranges before running code.
 
-The loader fills a scratch image that the runner then copies into the 64 MB
-guest block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
+Guest RAM is 128 MB, as on a development kit, but the game sees only the
+retail 64 MB: its allocators stop below `0x04000000` and memory statistics
+report 64 MB in total. The upper 64 MB (`XBOX_MOD_RAM_BASE`) belongs to the
+runtime: `big_xpr.c` keeps the data of mod models larger than the game's
+2 MiB costume slot there, in eight fixed 8 MB blocks. Rollback and SyncTest
+snapshots cover only the lower 64 MB.
+
+The loader fills a scratch image that the runner then copies into the guest
+block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
 cannot be added later, so rollback snapshots (`guest_snapshot.c`,
 `docs/rollback-netcode.md`) can copy only the pages written since the last
 save.
