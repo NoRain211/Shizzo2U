@@ -18,8 +18,8 @@
    Her row is the last one the game would list (rows 17 to 19 are the other
    two and an unused marker), so one more cursor goes after the game's own
    list, which ends with Random: she takes Random's cursor and Random moves
-   to the new one. In Sparring itself she is the new cursor instead, after
-   Random, since the dummy must not reach her (see Limits). The list that
+   to the new one. In Sparring with an older import she follows
+   Random, since the dummy lacks her actions (see Limits). The list that
    mode 0x15 builds from 0x6e1270 is left alone (see Limits for the modes).
 
    The grid draws its cursors in two rows of count / 2, so the extra odd slot
@@ -42,14 +42,14 @@
    (0x12f2a0) and its draw refuse. She gets icon 15. The preview's entry
    (0x12f970) takes any icon above 14 as icon 0, so for hers icon 0 names
    her for that call. Limits of icon 15: battle_record_header_validate
-   (0x23750) rejects it, so her fights have no replay, and the tag select's
-   partner line (0x129f00, 0x12a100) reads a name past its fifteen.
+   (0x23750) rejects it, so her fights have no replay. Tag Select resolves
+   her partner line separately (see tag_icon below).
 
    In a fight, 0x292970 finds a move's rumble row (five int16: the move, then
-   the attacker's and defender's effects for a throw and for a hold) in the
+   two pairs of attacker and defender effects, selected by 0x292f00) in the
    fighter's own list (0x468698 by save slot) and then in a common one. Its
    switch on the character has no arm for her and jumps to null, so for her
-   only the common list is searched.
+   search her imported strike profiles then the common list.
 
    The disc has none of her files in DOA2U's formats. The importer
    (tools/import_christie.py) converts her moves from the player's DOA3 disc
@@ -98,7 +98,7 @@
    rows (0x6ac2ec, read by 0x10ab60 and 0x10de80) are a list per character;
    the disc gives her empty ones and no partner move (0x6ac300), which a
    generic tag throw (partner move 0xfff0) plays on the partner. She gets her
-   DOA3 generic tag throw and partner move, renumbered. In Sparring
+   DOA3 generic tag throw and partner move, renumbered. In older imports without dummy.bin
    only a side a player controls can move onto it: the sparring dummy's
    actions (0x28a110) read per-stat tables that would give her Zack's. There
    the CPU's pick, made with the player's pad, starts on the player's cursor;
@@ -139,7 +139,8 @@
    0x693d50[stat index] (0xd46f0, and inline in 0xd60a0), loaded into its
    slot under the bank 0x6a1558[character]; the disc gives her Zack's file
    under Kasumi's bank, 0x10. The importer copies her DOA3 bank
-   (voice_go.wva, the same format) and renumbers her cues to bank 0x18,
+   (voice_go.wva, plus seven samples absent from the shared script map)
+   and renumbers her cues to bank 0x18,
    which no fighter has. Her bank is 0x18 while she is on, and while
    those two functions run her stat index is 16, whose entry is the first
    of 0x693d70, the other language's list, which 0xf7880 never picks.
@@ -211,6 +212,19 @@ enum {
     CHARACTER_ICON = 0x006e1fa8u,    /* u8 per character */
     ICON_CHARACTER = 0x006e1f98u,    /* u8 per icon */
     CHRISTIE_ICON = 15u,
+    TAG_NAMES = 0x00442078u,         /* 15 UTF-16 pointers, followed by Jan Lee's text */
+    CHRISTIE_NAME = 0x003c3c06u,
+    DUMMY_SIDE = 0x00eb8680u,
+    DUMMY_COMBOS = 0x00445310u,
+    DUMMY_COUNTS = 0x0044534cu,
+    DUMMY_ACTIONS = 0x0044535cu,     /* four u16[16] tables */
+    COMBOS = 14u,
+    EXTRA_LAUNCHES = 0x0069dd08u + 0xd6u * 12u,
+    LAUNCH_BYTES = 4u * 12u,
+    POSE_LIST_BYTES = 144u,
+    TAG_POSE_OFFSET = POSE_LIST_BYTES + 11u * 20u,
+    POSE_BYTES = TAG_POSE_OFFSET + 4u * 16u,
+    RUMBLE_ROWS = 88u,
     REPEAT_DOWN = 0x0011b450u,
     RESOLVE_RANDOM = 0x00137530u,
     TIME_ATTACK = 1u,                /* frontend modes (g_frontend_selected_mode 0xdf57b4) */
@@ -477,6 +491,17 @@ extern void sub_00123760(void);
 extern void sub_0011B3F0(void); /* frontend_pad_repeat_up(slot, period, delay): reads only */
 extern void sub_0011B450(void); /* frontend_pad_repeat_down */
 extern void sub_0012F970(void);
+extern void sub_00129F00(void);
+extern void sub_0012A100(void);
+extern void sub_0012EC80(void);
+extern void sub_0028A110(void);
+extern void sub_0028A8D0(void);
+extern void sub_00097C90(void);
+extern void sub_00292050(void);
+extern void sub_000F35D0(void);
+extern void sub_000F4BE0(void);
+extern void sub_000F5AD0(void);
+extern void sub_000638E0(void);
 extern void sub_00292970(void);
 extern void sub_000D6F60(void);
 extern void sub_0011E410(void);
@@ -560,6 +585,8 @@ static bool sound_bank;
 static bool common_motions; /* comon.mot with the DOA3 motions her reactions play, and room for it */
 static bool common_scripts; /* anime_cm.bin with the DOA3 scripts for those motions */
 static uint32_t collision_list; /* her rows in runner memory, or 0 */
+static uint32_t tag_pose_lists[2][2];
+static uint32_t pose_lists, dummy_actions, rumble_list, launch_rows;
 static uint32_t pose_cameras;   /* her win camera rows in runner memory, or 0 */
 static uint32_t move_cameras;   /* her throw/hold camera rows in runner memory, or 0 */
 static uint32_t tag_throws;     /* her generic tag throw row list in runner memory, or 0 */
@@ -689,7 +716,8 @@ uint64_t recomp_christie_digest(void)
 {
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
         "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
-        "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin", "command_list.bin"};
+        "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin", "command_list.bin",
+        "launches.bin", "dummy.bin", "poses.bin", "rumble.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -1172,6 +1200,60 @@ static void install_command_list(void)
     has_command_list = true;
 }
 
+static uint32_t install_table(const char *name, uint32_t size)
+{
+    char path[1100];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0u;
+    const uint32_t table = recomp_runner_alloc(size, 4u);
+    const bool ok = table && fread(recomp_memory(table, size), 1u, size, file) == size && fgetc(file) == EOF;
+    fclose(file);
+    return ok ? table : 0u;
+}
+
+static uint32_t install_dummy(void)
+{
+    /* Four words, then {u32 script, u16 label[8]}. Leave labels in place
+       while compacting the records into {script, pointer} after a copy. */
+    const uint32_t data = install_table("dummy.bin", 8u + COMBOS * 20u);
+    if (!data || (*recomp_memory_u32(data) & 0xffffu) >= 0xfcu ||
+        (*recomp_memory_u32(data) >> 16) >= 0xfcu) return 0u;
+    const uint32_t list = recomp_runner_alloc(8u + COMBOS * 8u, 4u);
+    if (!list) return 0u;
+    memcpy(recomp_memory(list, 8u), recomp_memory(data, 8u), 8u);
+    for (uint32_t i = 0; i < COMBOS; ++i) {
+        const uint32_t src = data + 8u + i * 20u, dst = list + 8u + i * 8u;
+        if (*recomp_memory_u32(src) >= 0xfcu || (*recomp_memory_u32(src + 16u) >> 16) != 0u) return 0u;
+        *recomp_memory_u32(dst) = *recomp_memory_u32(src);
+        *recomp_memory_u32(dst + 4u) = src + 4u;
+    }
+    return list;
+}
+
+/* Each list begins with the imported pair, then the original list
+   including its terminator. Helena keeps her two intro and five win pairs. */
+static const struct { uint32_t table, empty, helena, rows; } tag_poses[] = {
+    {0x6ae360u, 0x6ae350u, 0x6ae240u, 2u},
+    {0x6ae738u, 0x6ae728u, 0x6ae588u, 5u}
+};
+
+static void install_tag_poses(void)
+{
+    for (unsigned t = 0; t < 2u; ++t) {
+        for (unsigned lead = 0; lead < 2u; ++lead) {
+            const uint32_t size = (lead ? tag_poses[t].rows + 1u : 1u) * 16u;
+            const uint32_t list = recomp_runner_alloc(size + 16u, 4u);
+            if (!list) continue;
+            memcpy(recomp_memory(list, 16u),
+                   recomp_memory(pose_lists + TAG_POSE_OFFSET + (2u * t + lead) * 16u, 16u), 16u);
+            memcpy(recomp_memory(list + 16u, size),
+                   recomp_memory(lead ? tag_poses[t].helena : tag_poses[t].empty, size), size);
+            tag_pose_lists[t][lead] = list;
+        }
+    }
+}
+
 void recomp_christie_install_assets(void)
 {
     static uint32_t argb[2][FACE_SIZE * FACE_SIZE];
@@ -1181,6 +1263,8 @@ void recomp_christie_install_assets(void)
     has_command_list = false;
     cmd_list_pages = cmd_list_counts = cmd_list_title = 0u;
     panel_rects = 0u;
+    memset(tag_pose_lists, 0, sizeof tag_pose_lists);
+    pose_lists = dummy_actions = rumble_list = launch_rows = 0u;
     collision_list = voice_partition = pose_cameras = move_cameras = tag_throws = 0u;
     preview_cameras = false;
     memset(her_tables, 0, sizeof her_tables);
@@ -1188,7 +1272,21 @@ void recomp_christie_install_assets(void)
     if (costumes == 0u) return;
     collision_list = install_collisions();
     tag_throws = install_tag_throws();
-    pose_cameras = install_pose_cameras();
+    launch_rows = install_table("launches.bin", LAUNCH_BYTES);
+    for (unsigned i = 0; launch_rows && i < LAUNCH_BYTES; i += 12u)
+        if (*recomp_memory(launch_rows + i + 8u, 1u) >= 5u) launch_rows = 0u;
+    rumble_list = install_table("rumble.bin", RUMBLE_ROWS * RUMBLE_ROW_SIZE);
+    dummy_actions = install_dummy();
+    pose_lists = install_table("poses.bin", POSE_BYTES);
+    /* The game's list walks have no bound beyond their sentinel. */
+    if (pose_lists && (*recomp_memory_u32(pose_lists + 12u) != 0xffff00ffu ||
+                       *recomp_memory_u32(pose_lists + 68u) != 0xffff00ffu ||
+                       *recomp_memory_u32(pose_lists + 104u) != 0xffff00ffu ||
+                       *recomp_memory_u32(pose_lists + 140u) != 0xffff00ffu ||
+                       *recomp_memory_u32(pose_lists + TAG_POSE_OFFSET - POSE_ROW) != 2u))
+        pose_lists = 0u;
+    if (pose_lists) install_tag_poses();
+    pose_cameras = pose_lists ? pose_lists + POSE_LIST_BYTES : install_pose_cameras();
     if (!install_cameras()) {
         memset(her_tables, 0, sizeof her_tables);
         memset(her_camera_added, 0, sizeof her_camera_added);
@@ -1239,6 +1337,19 @@ static void write_lists(void)
     put_u16(AI_COMEBACK_MOVES + NO_RECORD * 2u, AI_COMEBACK_MOVE);
     if (panel_rects != 0u)
         *recomp_memory_u32(SPRITE_GROUPS + PANEL_GROUP * 4u) = enabled ? panel_rects : disc_panel_rects;
+    /* 0x1106c0 and 0x110b70 read these four terminated lists. */
+    static const struct { uint32_t table, offset, empty; } poses[] = {
+        {0x6ad958u, 0u, 0x6ad954u}, {0x6adcf0u, 16u, 0x6adce8u},
+        {0x6adf00u, 72u, 0x6adefcu}, {0x6ae098u, 108u, 0x6adefcu}
+    };
+    for (unsigned i = 0; i < sizeof poses / sizeof poses[0]; ++i)
+        *recomp_memory_u32(poses[i].table + 4u * CHRISTIE) =
+            enabled && pose_lists ? pose_lists + poses[i].offset : poses[i].empty;
+    for (unsigned t = 0; t < 2u; ++t)
+        for (unsigned lead = 0; lead < 2u; ++lead)
+            if (tag_pose_lists[t][lead])
+                *recomp_memory_u32(tag_poses[t].table + 4u * (lead ? HELENA : CHRISTIE)) =
+                    enabled ? tag_pose_lists[t][lead] : (lead ? tag_poses[t].helena : tag_poses[t].empty);
     *recomp_memory_u32(POSE_CAMERAS + CHRISTIE * 4u) = enabled && pose_cameras != 0u ? pose_cameras : DISC_POSE_CAMERAS;
     *recomp_memory_u32(MOVE_CAMERAS + CHRISTIE * 4u) = enabled && move_cameras != 0u ? move_cameras : DISC_MOVE_CAMERAS;
     for (uint32_t kind = 0u; kind < 3u; kind += 2u) /* the second kind has no row for her, as in DOA3 */
@@ -1309,7 +1420,7 @@ static void start_read(void)
     kernel_return_caller_cleanup(READ_DONE_SLOT);
 }
 
-/* Sparring itself, where the other side is the dummy, which cannot be her.
+/* Sparring itself, where the other side is the dummy.
    One-pad Versus builds Character Select as Sparring's too (vs_cpu.c). */
 static bool sparring(void) { return grid_mode == SPARRING && !recomp_vs_cpu_active(); }
 
@@ -1335,7 +1446,7 @@ static void build_grid(void)
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
     if (*count == 0u || *count >= GRID_ROWS) return;
     uint8_t *last = recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u), *added = last + 1;
-    const bool swap = *recomp_memory(GRID + *last * 20u, 1u) == RANDOM && !sparring();
+    const bool swap = *recomp_memory(GRID + *last * 20u, 1u) == RANDOM && (!sparring() || dummy_actions);
     *added = swap ? *last : (uint8_t)CHRISTIE_ROW;
     if (swap) *last = CHRISTIE_ROW;
     *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)(*count - (swap ? 1u : 0u));
@@ -1364,9 +1475,9 @@ static void choose_character(void)
     const uint8_t mine = (uint8_t)(*count - 1u), columns = mine / 2u;
     uint8_t *cursor = recomp_memory(record + RECORD_CURSOR, 1u);
     /* One pad picks the CPU's fighter too: then the slot it fills is the other
-       side's, which in Sparring is the dummy, which cannot be her. */
+       side's, which in Sparring needs her imported dummy actions. */
     const uint8_t side = *recomp_memory(record + RECORD_SIDE, 1u);
-    const bool played = !sparring() || (*recomp_memory(SIDE_IN_USE + side, 1u) != 0u &&
+    const bool played = dummy_actions || !sparring() || (*recomp_memory(SIDE_IN_USE + side, 1u) != 0u &&
         ((kernel_call_lifted(sub_0011EFF0, &record, 1u) ^ side) & 1u) == 0u);
     const int move = played ? vertical_move(record) : 0;
     if (*cursor == mine) {
@@ -1419,6 +1530,132 @@ static void show_preview(void)
     *first = saved;
 }
 
+/* 0x21490 decodes only the 105 pairs of the original 15 icons. For an
+   unrepresentable pair it returns (15,15), and 0x12ec80 clamps both to
+   Zack. At the final name lookup use the actual partner of the selected
+   team. Borrow just Zack's name pointer for Christie, never slot 15. */
+static void tag_icon(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp, caller = *recomp_memory_u32(esp);
+    if (enabled && (caller == 0x129f91u || caller == 0x12a3cfu) &&
+        *recomp_memory(esp + 4u, 1u) == CHRISTIE_ICON) {
+        const uint8_t left = *recomp_memory(SIDE_CHARACTER - 1u, 1u);
+        const uint8_t right = *recomp_memory(SIDE_CHARACTER + SIDE_SIZE - 1u, 1u);
+        const uint32_t side = left == right ? 2u : left == 1u ? 0u : 1u;
+        const uint32_t team = PICKS + side * PICK_SIDE;
+        const uint8_t partner = *recomp_memory(team + 1u, 1u);
+        if (partner == CHRISTIE) {
+            *recomp_memory_u32(TAG_NAMES) = CHRISTIE_NAME;
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
+        if (*recomp_memory(team, 1u) == CHRISTIE && partner < 25u &&
+            *recomp_memory(CHARACTER_ICON + partner, 1u) < CHRISTIE_ICON) {
+            kernel_return_caller_cleanup(partner);
+            return;
+        }
+    }
+    sub_0012EC80();
+}
+
+static void with_tag_name(RecompFunction draw)
+{
+    const uint32_t saved = *recomp_memory_u32(TAG_NAMES);
+    draw();
+    *recomp_memory_u32(TAG_NAMES) = saved;
+}
+
+static void tag_line(void) { with_tag_name(sub_00129F00); }
+static void tag_detail(void) { with_tag_name(sub_0012A100); }
+
+/* Only these three functions address the launch rows. The four extension
+   indices span a zero-filled part of another table, 0x69e710..0x69e73f.
+   Keep it intact outside those reads, including across nested calls. */
+static void with_launches(RecompFunction read_rows)
+{
+    if (!enabled || !launch_rows || (*recomp_memory(SIDE_CHARACTER, 1u) != CHRISTIE &&
+        *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u) != CHRISTIE)) {
+        read_rows();
+        return;
+    }
+    uint8_t saved[LAUNCH_BYTES];
+    uint8_t *rows = recomp_memory(EXTRA_LAUNCHES, LAUNCH_BYTES);
+    memcpy(saved, rows, sizeof saved);
+    memcpy(rows, recomp_memory(launch_rows, LAUNCH_BYTES), sizeof saved);
+    read_rows();
+    memcpy(rows, saved, sizeof saved);
+}
+
+static void launch_speed(void) { with_launches(sub_000F35D0); }
+static void launch_start(void) { with_launches(sub_000F4BE0); }
+static void launch_step(void) { with_launches(sub_000F5AD0); }
+
+/* 0x28a110 and 0x28a8d0 run with the active AI fighter. The menu draws
+   and cycles the same combos by the dummy side, outside the AI update. */
+static void with_dummy(RecompFunction step, bool menu)
+{
+    if (!enabled || !dummy_actions) {
+        step();
+        return;
+    }
+    const uint32_t side = *recomp_memory(DUMMY_SIDE, 1u);
+    const uint32_t fighter = menu ? (side < 2u ? SIDE_CHARACTER - 1u + side * SIDE_SIZE : 0u)
+                                  : *recomp_memory_u32(AI_FIGHTER);
+    if (!fighter || *recomp_memory(fighter + 1u, 1u) != CHRISTIE) {
+        step();
+        return;
+    }
+    const uint32_t combos = *recomp_memory_u32(DUMMY_COMBOS);
+    const uint8_t count = *recomp_memory(DUMMY_COUNTS, 1u);
+    uint16_t saved[4];
+    for (unsigned i = 0; i < 4u; ++i) {
+        uint8_t *slot = recomp_memory(DUMMY_ACTIONS + 0x20u * i, 2u);
+        memcpy(&saved[i], slot, 2u);
+        memcpy(slot, recomp_memory(dummy_actions + 2u * i, 2u), 2u);
+    }
+    *recomp_memory_u32(DUMMY_COMBOS) = dummy_actions + 8u;
+    *recomp_memory(DUMMY_COUNTS, 1u) = COMBOS;
+    step();
+    *recomp_memory(DUMMY_COUNTS, 1u) = count;
+    *recomp_memory_u32(DUMMY_COMBOS) = combos;
+    for (unsigned i = 0; i < 4u; ++i) put_u16(DUMMY_ACTIONS + 0x20u * i, saved[i]);
+}
+
+static void dummy_step(void) { with_dummy(sub_0028A110, false); }
+static void dummy_reply(void) { with_dummy(sub_0028A8D0, false); }
+/* 0x291900 tail-jumps to 0x2905f0 without a lookup. Wrap fight_screen_update
+   so fight_menu.c retains both its 0xba120 and 0x291900 hooks. */
+static void dummy_draw(void) { with_dummy(sub_00097C90, true); }
+static void dummy_menu(void) { with_dummy(sub_00292050, true); }
+
+/* DOA2U's joint extra-list relocator (0x638e0, eax=source_obj, ecx=list_ptr)
+   stops on 0xffffffff, while both runtime consumers (0x633f0 copy, 0x63460
+   transform) stop on 0x00000000. No shipping DOA2U costume sets flags 0x10/0x20,
+   but DOA3 Christie's C1 (cos00.cat) does, so zero the outer 0xffffffff sentinel
+   after relocation. */
+static void joint_relocate_extra(void)
+{
+    const uint32_t obj = recomp_runtime.registers.eax;
+    const uint32_t list = recomp_runtime.registers.ecx;
+    sub_000638E0();
+    if (!enabled || obj == 0u || list == 0u) return;
+    uint32_t p = list;
+    for (unsigned guard = 0u; guard < 4096u; ++guard) {
+        uint32_t *src = recomp_memory_u32(p);
+        if (*src == 0xffffffffu) {
+            *src = 0u;
+            return;
+        }
+        p += 4u;
+        while (guard < 4096u) {
+            const uint32_t dst = *recomp_memory_u32(p);
+            p += 4u;
+            if (dst == 0xffffffffu) break;
+            ++guard;
+        }
+    }
+}
+
 static void rumble_row(void)
 {
     const uint32_t esp = recomp_runtime.registers.esp;
@@ -1428,6 +1665,10 @@ static void rumble_row(void)
     }
     const uint16_t move = *(const uint16_t *)(const void *)recomp_memory(esp + 8u, 2u);
     uint32_t row = 0u;
+    for (unsigned i = 0u; rumble_list && i < RUMBLE_ROWS && !row; ++i) {
+        const uint32_t address = rumble_list + i * RUMBLE_ROW_SIZE;
+        if (*(const uint16_t *)(const void *)recomp_memory(address, 2u) == move) row = address;
+    }
     for (unsigned i = 0u; i < COMMON_RUMBLE_ROWS && row == 0u; ++i) {
         const uint32_t address = COMMON_RUMBLE + i * RUMBLE_ROW_SIZE;
         if (*(const uint16_t *)(const void *)recomp_memory(address, 2u) == move) row = address;
@@ -1444,7 +1685,7 @@ static void repeat_down(void)
 static void resolve_random(void)
 {
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    const bool listed = enabled && sparring() && extra_slot && *count >= 3u; /* there she is the extra slot */
+    const bool listed = enabled && !dummy_actions && sparring() && extra_slot && *count >= 3u; /* there she is the extra slot */
     if (listed) --*count;
     sub_00137530();
     if (listed) ++*count;
@@ -2193,6 +2434,17 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     switch (guest_address) {
     case BUILD_GRID: return build_grid;
     case SHOW_PREVIEW: return show_preview;
+    case 0x00129f00u: return tag_line;
+    case 0x0012a100u: return tag_detail;
+    case 0x0012ec80u: return tag_icon;
+    case 0x0028a110u: return dummy_step;
+    case 0x0028a8d0u: return dummy_reply;
+    case 0x00097c90u: return dummy_draw;
+    case 0x00292050u: return dummy_menu;
+    case 0x000f35d0u: return launch_speed;
+    case 0x000f4be0u: return launch_start;
+    case 0x000f5ad0u: return launch_step;
+    case 0x000638e0u: return joint_relocate_extra;
     case RUMBLE_ROW: return rumble_row;
     case START_READ: return start_read;
     case REPEAT_DOWN: return repeat_down;

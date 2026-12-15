@@ -11,7 +11,6 @@ each table.
 """
 from collections import Counter, defaultdict
 import difflib
-import math
 import re
 import struct
 
@@ -95,28 +94,19 @@ def reaction_map(x2, table3):
 LAUNCHES2, LAUNCH_ROWS2, LAUNCH_ROW = 0x69dd08, 0x92, 12
 
 
+# 0xd6..0xd9 are a transient extension in christie.c, scoped to the three
+# launch readers. Allocate only rows the converted bank actually references.
+EXTRA_LAUNCH = 0xd6
+
+
 def launch_map(rows2, rows3):
-    """{DOA3 launch row: DOA2U row}: the same row, else one DOA2U holds
-    elsewhere, else the closest launch velocity with the same drag row."""
-    def split(table):
-        return [table[x:x + LAUNCH_ROW] for x in range(0, len(table) - LAUNCH_ROW + 1, LAUNCH_ROW)]
-
-    def velocity(row):
-        angle, speed, drag = struct.unpack_from("<ifB", row)
-        turn = angle * math.tau / 0x10000
-        return speed * math.cos(turn), speed * math.sin(turn), drag
-
-    r2, r3 = split(rows2), split(rows3)
+    """Keep exact matches only, preferring the original index."""
+    stock = [rows2[i:i + LAUNCH_ROW] for i in range(0, len(rows2), LAUNCH_ROW)]
     out = {}
-    for i, row in enumerate(r3):
-        if i < len(r2) and r2[i] == row:
-            out[i] = i
-        elif row in r2:
-            out[i] = r2.index(row)
-        else:
-            x, y, drag = velocity(row)
-            out[i] = min((j for j in range(len(r2)) if velocity(r2[j])[2] == drag),
-                         key=lambda j: math.hypot(velocity(r2[j])[0] - x, velocity(r2[j])[1] - y))
+    for i in range(0, len(rows3), LAUNCH_ROW):
+        row = rows3[i:i + LAUNCH_ROW]
+        if row in stock:
+            out[i // LAUNCH_ROW] = i // LAUNCH_ROW if rows2[i:i + LAUNCH_ROW] == row else stock.index(row)
     return out
 
 
@@ -241,6 +231,7 @@ class Tables:
         self.reactions, self.records3 = reaction_map(x2, table3)
         self.launch_rows = launch_map(x2[LAUNCHES2:LAUNCHES2 + LAUNCH_ROW * LAUNCH_ROWS2], launches3)
         self.launches3 = launches3
+        self.extra_launches = bytearray()
         self.lengths = opcode_lengths(x2)
         self.donor3, self.donor2 = shared[hitomi]
         self.sounds = sound_map(shared, self.lengths)
@@ -251,11 +242,13 @@ class Tables:
         row = record[12]
         if row == 0xff:
             return record
-        need(row in self.launch_rows, f"launch row {row:#x} is past DOA3's table")
+        if row not in self.launch_rows:
+            data = self.launches3[row * LAUNCH_ROW:(row + 1) * LAUNCH_ROW]
+            need(len(data) == LAUNCH_ROW and data[8] < 5, f"invalid launch row {row:#x}")
+            need(len(self.extra_launches) < 4 * LAUNCH_ROW, "too many extra launches")
+            self.launch_rows[row] = EXTRA_LAUNCH + len(self.extra_launches) // LAUNCH_ROW
+            self.extra_launches += data
         new = self.launch_rows[row]
-        if self.launches3[LAUNCH_ROW * row:LAUNCH_ROW * row + LAUNCH_ROW] != \
-                self.x2[LAUNCHES2 + LAUNCH_ROW * new:LAUNCHES2 + LAUNCH_ROW * new + LAUNCH_ROW]:
-            self.notes["launches substituted"] += 1
         return record[:12] + bytes([new]) + record[13:]
 
     def reaction(self, v, added):
@@ -1065,3 +1058,105 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
     while len(out) % 4:
         out.append(0)
     return bytes(out)
+
+
+def extra_sounds(bank, samples):
+    """Append missing op 3 samples to her bank. Each offset names a complete
+    Xbox ADPCM record including the 32-byte size/format/loop header."""
+    count = u32(bank, 0)
+    offsets = [u32(bank, 4 + 4 * i) for i in range(count)]
+    data = bytearray(bank[4 + count * 4:])
+    for source, index in samples:
+        need(index < u32(source, 0), "sound index outside bank")
+        p = u32(source, 4 + 4 * index)
+        end = p + 32 + u32(source, p)
+        need(p and end <= len(source) and u16(source, p + 4) == 0x69, "bad ADPCM sample")
+        offsets.append(4 + count * 4 + len(data))
+        data += source[p:end]
+    added = 4 * len(samples)
+    return struct.pack(f"<{len(offsets)+1}I", len(offsets), *(p + added if p else 0 for p in offsets)) + data
+
+
+def dummy_actions(image, delta, character):
+    """DOA3's first two words are AI script indices (unchanged by convert_ai),
+    the next two are moves. Each combo is a script and a UTF-16 input label."""
+    def word(base):
+        return u16(image, base + delta + character * 2)
+
+    header = struct.pack("<4H", word(0x259c78), word(0x259cac),
+                         move(word(0x26c930)), move(word(0x26c964)))
+    start = u32(image, 0x259cf0 + delta + character * 4)
+    combos = bytearray()
+    for i in range(image[0x259d54 + delta + character]):
+        script, label = struct.unpack_from("<II", image, start + i * 8)
+        # Her last two strings begin with a DOA3-only op retired by convert_ai.
+        if script in (0x51, 0x52):
+            continue
+        text = image[label:image.index(0, label)].decode("ascii").upper().encode("utf-16le")
+        need(script < 0xfc and len(text) <= 14, "invalid dummy combo")
+        combos += struct.pack("<I16s", script, text)
+    return header + combos
+
+
+def pose_lists(image, delta, character):
+    """Win conditions, timed intros, both Story intro lists, then pose cameras.
+    DOA3 0xe1..0xe7 and DOA2U 0x81..0x87 test the same one-based Story round."""
+    out = bytearray()
+    for base, count in ((0x2cc4e8, 4), (0x2cc9c0, 14), (0x2cccc0, 9), (0x2ccf80, 9)):
+        p = u32(image, base + delta + 4 * character)
+        for i in range(count):
+            key, action = struct.unpack_from("<HH", image, p + i * 4)
+            need((action == 0xffff) == (i == count - 1), "bad pose list terminator")
+            if 0xe1 <= key <= 0xe7:
+                key -= 0x60
+            out += struct.pack("<HH", key, move(action))
+    p = u32(image, 0x3e3d48 + (0xa58 if delta else 0) + 4 * character)
+    for i in range(11):
+        state, action, distance, mode, script, frames, flags = struct.unpack_from("<HHf4H", image, p + 16 * i)
+        need(state == 2 if i == 10 else state == 0 and mode in (11, 12) and script == 0xffff,
+             "unexpected pose camera")
+        out += struct.pack("<HHfhh4H", state, move(action), distance, -1, -1, mode, script, frames, flags)
+    # Both lead orders of her tag intro and win with Helena. Her partner's
+    # moves 0xee/0xef retain their motions 0x2c/0x294 at 0xe1/0xe2.
+    for base in (0x2cd318, 0x2cd720):
+        for lead, partner in ((character, 7), (7, character)):
+            p = u32(image, base + delta + 4 * lead)
+            while u16(image, p) != partner:
+                need(u16(image, p) != 0xff, "missing partner pose")
+                p += 16
+            out += struct.pack("<4H", partner, move(u16(image, p + 2)), move(u16(image, p + 4)), 0)
+            out += image[p + 8:p + 16]
+    return out
+
+
+def rumble_rows(x2, fighters, converted):
+    """Fit DOA2U hit effects to her converted strikes. DOA3 chooses a generic
+    effect by state (JP 0xbb3f0, EU 0xbb630), with no per-move effect list.
+    Use the most frequent stock profile at the same attack class and damage,
+    keeping each attack/defence pair together. Leave common moves to the game."""
+    profiles = defaultdict(Counter)
+
+    def strike(bank, h, action):
+        row = h[0] + 8 * action
+        kind, slot = bank[row + 3:row + 5]
+        if kind not in (2, 3):
+            return None
+        return kind, bank[h[2] + 36 * slot + 35]
+
+    for character, bank in fighters:
+        stat = x2[0x6959c0 + character]
+        start = u32(x2, 0x468698 + stat * 4)
+        h = header(bank)
+        for i in range(x2[0x4686d4 + stat]):
+            p = start + 10 * i
+            key = strike(bank, h, u16(x2, p))
+            if key:
+                profiles[key][bytes(x2[p + 2:p + 10])] += 1
+    out = bytearray()
+    h = header(converted)
+    for action in range(0xe6, len(rows(converted, h, 0, 8))):
+        key = strike(converted, h, action)
+        if key:
+            nearest = min((k for k in profiles if k[0] == key[0]), key=lambda k: abs(k[1] - key[1]))
+            out += struct.pack("<H", action) + profiles[nearest].most_common(1)[0][0]
+    return out

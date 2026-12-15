@@ -9,13 +9,12 @@ list (tag 1), reflection set (9), shadow set (5) and the fighter's skeleton
 turned, so vertices, spheres, joints and collision shapes on those bones are
 turned into DOA2U's bone space.
 
-The face's morph targets (DOA3's LNK section) become DOA2U's expression frames
-(apv and the script's apa) for the eyes, the mouth and the chest.
+DOA3's LNK targets become DOA2U's apv frames and apa script for the hands,
+eyes, mouth and chest.
 
-Not converted: the hands' morphs, so the hands keep their rest shape, and
-material animations. A costume using what is not converted is refused
-(ValueError).
+Material animations are not converted.
 """
+import math
 import struct
 
 # v_doa3 = v_doa2u @ C[bone] for a point in the bone's space (row vectors),
@@ -99,7 +98,7 @@ def joint_list(sec):
 def joint_bones(sec, d):
     """A joint's two DOA3 bones. An unflagged joint stores the other forearm twist."""
     a, b, flags = sec[d + 9], sec[d + 10], sec[d + 11]
-    need(not flags & 0x30, "a joint with copy or transform lists is not converted")
+    need(flags in (0, 1, 0x11, 0x21), "unsupported joint flags")
     return a, b ^ 7 if flags == 0 and b in (19, 20) else b
 
 
@@ -206,7 +205,9 @@ def convert_joints(sec):
         f = struct.unpack_from("<40f", sec, frame)
         need(all(abs(f[8 * k + i] - f[8 * k + 4 + i]) < 1e-3 for k in range(3) for i in range(3)),
              f"joint of bones {a} and {b} does not rest as DOA2U's bones do")
-        sec[d + 9:d + 12] = bytes((SLOT[a], SLOT[b], 1))
+        # 0x639d0 binds the same optional lists at +12 and +16. They refer
+        # to objects and vertex byte offsets, both unchanged by convert_xpr.
+        sec[d + 9:d + 12] = bytes((SLOT[a], SLOT[b], sec[d + 11] | 1))
         # The vertices inside the joint: a group placed by a blended frame (step
         # below 16) is in that frame's space and stays; one placed before any
         # blended step is in bone b's.
@@ -230,6 +231,11 @@ def convert_collision(entry):
     bone, kind = entry[0], entry[1]
     f = list(struct.unpack_from("<6f", entry, 4))
     if C[bone] != I3:
+        if kind == 7 and bone in (7, 13):
+            # 0x4c610 only tapers along Z. The shin now runs along Y, so
+            # approximate its taper by a capsule at the mean radius.
+            kind = 2
+            f = [2, f[0], f[1], (f[2] + f[3]) / 2, f[4], f[5]]
         if kind == 2:                        # capsule: axis, the other two coordinates, radius, low, high
             a = int(f[0])
             centre = [0.0, 0.0, 0.0]
@@ -249,10 +255,35 @@ def convert_collision(entry):
     return bytes((SLOT[bone], kind)) + entry[2:4] + struct.pack("<6f", *f)
 
 
+def turn_grid(sec, o):
+    """Turn the shin grid's ring and per-node offsets into the new bone space."""
+    bone = sec[o + 2]
+    if C[bone] == I3:
+        return
+    columns, rows = sec[o + 5:o + 7]
+    ring, end = struct.unpack_from("<2I", sec, o + 0x40)
+    offsets = u32(sec, o + 0x58)
+    need(bone in (7, 13) and sec[o + 1] == 2 and u32(sec, o + 8) == 0xc0
+         and not u32(sec, o + 0x3c) and 0 < ring < offsets < end <= len(sec)
+         and ring + 16 * columns == offsets, "unsupported rotated cloth grid")
+    sec[o + 1] = 1                         # 0x4cad0: negative Z becomes negative Y
+    for col in range(columns):
+        turn_floats(sec, ring + 16 * col, bone, (0,))
+    # 0x50a50: each node ends with a 999 sentinel, including empty nodes.
+    nodes = 0
+    for at in range(offsets, end, 16):
+        if struct.unpack_from("<f", sec, at)[0] == 999:
+            nodes += 1
+        else:
+            turn_floats(sec, at, bone, (0,))
+    need(nodes == columns * rows and struct.unpack_from("<f", sec, end - 16)[0] == 999,
+         "invalid cloth grid offsets")
+
+
 def convert_physics(sec):
     """DOA3's physics section -> DOA2U's. The records are the same in both
     games (0x587f0): {u8 type, u32 offset} until 0xff. Chains and cloth grids
-    must hang on bones that rest alike; collision shapes are turned."""
+    use bone-local anchors and collision shapes."""
     sec = bytearray(sec)
     lists, i = set(), 0
     while sec[i] != 0xff:
@@ -263,7 +294,7 @@ def convert_physics(sec):
             if u32(sec, o + 0x48):
                 lists.add(u32(sec, o + 0x48))
         elif t == 2:
-            need(C[sec[o + 2]] == I3, f"a cloth grid on bone {sec[o + 2]} is not converted")
+            turn_grid(sec, o)
             lists.add(u32(sec, o + 0x48))
         elif t == 3:
             lists.add(o + 0x1c)
@@ -285,18 +316,24 @@ def body_table(doa3_table):
     return bytes(t)
 
 
-# ---- the face (DOA3 LNK -> DOA2U apv and apa) --------------------------------
+# ---- morphs (DOA3 LNK -> DOA2U apv and apa) --------------------------------
 # DOA3 (0x4c910, 0x4b380) morphs a mesh by blending targets: a LNK channel is
 # {target count, groups, base, a delta per target}, the groups being (n,
 # vertex indices) that share one position, positions int16 / 32767. DOA2U
 # (fighter_apv_section_bind 0x60360) plays whole frames instead: an apv record
-# is {frames, object, vertex count, 0, frame table, vertex byte offsets, 0},
+# is {frames, object, position count, normal count, frame table, position offsets, normal offsets},
 # and the CAT script's apa blob (tag 6, 0x605c0) maps expression codes to the
 # eyes' and the mouth's frames (0x5d3f0). DOA2U built its frames from DOA3's
 # targets; these are the weights it used, read from its costumes made from DOA3
 # ones: the eyes of Lei Fang (one target, as Christie), the mouth of Ayane (the
 # same five-target map as Christie's) and the chest jiggle of every fighter.
 LNK_EYES, LNK_MOUTH, LNK_CHEST = 0, 2, 3
+# Christie's ten hand targets are the first ten of Lei Fang's. Her DOA2U
+# frames put the endpoint first, then the two intermediate poses for each
+# transition from codes 0 and 4 (0x5d420). Code 10 has just one target.
+HAND_FRAMES = ({}, *({i: 1.0} for i in (2, 0, 1, 9, 8, 6, 7, 5, 3, 4)))
+HAND_CODES = ((0, 0), (1, 1), (10, 4), (6, 5), (3, 8))
+HAND_TRANSITIONS = ((1, 2, 2, 3), (5, 2, 6, 7), (8, 2, 9, 10))
 EYE_FRAMES = ({}, {0: 1.0}, {0: 0.5})
 EYE_CODES = ((0, 0), (1, 1), (2, 2))
 MOUTH_FRAMES = ({}, {0: 1.0}, {3: 1.0}, {1: 1.0}, {4: 1.0}, {2: 1.0})
@@ -328,16 +365,22 @@ def lnk_channels(lnk):
     return out
 
 
-def morph_record(channel, recipes, obj, vertices):
-    """An apv record's data: (object, vertex byte offsets, frames of float triples)."""
+def morph_stream(channel, recipes, vertices, *, normal=False, mirror=False):
+    """One position or normal stream: byte offsets and frames of float triples."""
     refs, base, deltas = channel
-    need(all(j < len(deltas) for r in recipes for j in r), "the face has fewer targets than DOA2U's frames use")
-    need(all(0 <= v < vertices for v, _ in refs), "the face moves a vertex its object lacks")
+    need(all(j < len(deltas) for r in recipes for j in r), "the morph has too few targets")
+    need(refs and all(0 <= v < vertices for v, _ in refs), "the morph moves a vertex its object lacks")
     frames = []
     for recipe in recipes:
-        frames.append([tuple((base[g][c] + sum(w * deltas[j][g][c] for j, w in recipe.items())) / 32767
-                             for c in range(3)) for _, g in refs])
-    return obj, [VERTEX * v for v, _ in refs], frames
+        points = []
+        for g, point in enumerate(base):
+            x, y, z = (point[c] + sum(w * deltas[j][g][c] for j, w in recipe.items()) for c in range(3))
+            # DOA3 clamps large normal deltas to int16. Restore unit length.
+            scale = math.hypot(x, y, z) if normal else 32767
+            need(scale, "zero morph normal")
+            points.append(((-x if mirror else x) / scale, y / scale, z / scale))
+        frames.append([points[g] for _, g in refs])
+    return [VERTEX * v + (12 if normal else 0) for v, _ in refs], frames
 
 
 def apv_section(records):
@@ -348,16 +391,20 @@ def apv_section(records):
         if rec:
             at[i] = len(out)
             out += bytes(0x1c)
-    for i, (obj, offsets, frames) in ((i, r) for i, r in enumerate(records) if r):
+    for i, (obj, streams) in ((i, r) for i, r in enumerate(records) if r):
         struct.pack_into("<I", out, 8 + 4 * i, at[i])
-        listed = len(out)
-        out += struct.pack("<%dI" % len(offsets), *offsets)
+        count = len(streams[0][1])
         table = len(out)
-        out += bytes(8 * len(frames))
-        for k, frame in enumerate(frames):
-            struct.pack_into("<I", out, table + 8 * k, len(out))
-            out += struct.pack("<%df" % (3 * len(frame)), *(c for p in frame for c in p))
-        struct.pack_into("<7I", out, at[i], len(frames), obj, len(offsets), 0, table, listed, 0)
+        out += bytes(8 * count)
+        struct.pack_into("<2I", out, at[i], count, obj)
+        struct.pack_into("<I", out, at[i] + 16, table)
+        for stream, (offsets, frames) in enumerate(streams):
+            struct.pack_into("<I", out, at[i] + 8 + stream * 4, len(offsets))
+            struct.pack_into("<I", out, at[i] + 20 + stream * 4, len(out))
+            out += struct.pack("<%dI" % len(offsets), *offsets)
+            for k, frame in enumerate(frames):
+                struct.pack_into("<I", out, table + 8 * k + stream * 4, len(out))
+                out += struct.pack("<%df" % (3 * len(frame)), *(c for p in frame for c in p))
     return bytes(out)
 
 
@@ -372,6 +419,12 @@ def apa_blob(at, maps):
         if pairs:
             struct.pack_into("<2I", out, entries + 16 * i, len(pairs), at + len(out))
             out += bytes(c & 0xff for pair in pairs for c in pair)
+            if i == 0:
+                transitions = at + len(out)
+                out += bytes(c for row in HAND_TRANSITIONS for c in row) + b"\xff"
+                out += bytes(align(len(out), 4) - len(out))
+                struct.pack_into("<2I", out, entries + 8, 2, at + len(out))
+                out += struct.pack("<4I", 0, transitions, 4, transitions)
     return bytes(out)
 
 
@@ -380,13 +433,26 @@ def face(lnk, tables, vertices):
     channels = lnk_channels(lnk) if lnk else {}
     if LNK_EYES not in channels or LNK_MOUTH not in channels:
         return None, None
-    head, chest = tables[0xfe][HEAD], tables[0xfe][CHEST]
-    records = [None, None,                # the hands: not converted
-               morph_record(channels[LNK_EYES], EYE_FRAMES, head, vertices[head]),
-               morph_record(channels[LNK_MOUTH], MOUTH_FRAMES, head, vertices[head]),
-               morph_record(channels[LNK_CHEST], CHEST_FRAMES, chest, vertices[chest])
-               if LNK_CHEST in channels else None]
-    return apv_section(records), [None, EYE_CODES, MOUTH_CODES]
+
+    def record(bone, kind, recipes, normals=None, mirror=False):
+        obj = tables[0xfe][bone]
+        need(obj is not None and 0 <= obj < len(vertices), "missing morph object")
+        streams = [morph_stream(channels[kind], recipes, vertices[obj], mirror=mirror)]
+        if normals is not None:
+            streams.append(morph_stream(channels[normals], recipes, vertices[obj], normal=True, mirror=mirror))
+        return obj | (0x80000000 if mirror else 0), streams
+
+    records = [None, None, record(HEAD, LNK_EYES, EYE_FRAMES), record(HEAD, LNK_MOUTH, MOUTH_FRAMES),
+               record(CHEST, LNK_CHEST, CHEST_FRAMES) if LNK_CHEST in channels else None]
+    maps = [None, EYE_CODES, MOUTH_CODES]
+    if any(k in channels for k in range(5, 9)):
+        need(all(k in channels and len(channels[k][2]) == 10 for k in range(5, 9)), "unsupported hand targets")
+        # Both hands rest in I3. 0x60467/0x6049a select the second hand's
+        # mirrored writer (0x5deb0), which negates X on positions and normals.
+        records[0] = record(11, 6, HAND_FRAMES, 8)
+        records[1] = record(5, 5, HAND_FRAMES, 7, mirror=True)
+        maps[0] = HAND_CODES
+    return apv_section(records), maps
 
 
 def convert_cat(cat, vertices, body):

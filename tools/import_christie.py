@@ -73,6 +73,9 @@ DOA3_FILES = (
     (527488, "dfef4b0773b059bd6b45e62903d7d791173e7cd386c79597f87a116396c24ee7"),
     (26608, "3d8a067b62af9e1c72352724e7a2461fce12788aeeb40d578fccb94d9806ef01"),
 )
+# Her first three DOA3 costumes (C1, C2, C2 alt) in loadfile.afs as (XPR, CAT = +1) pairs;
+# C3 and C3 alt follow from DOA2U's installed costume table.
+DOA3_COSTUMES = (763, 768, 773)
 # Christie's 8P+K (0xe6) and 2P+K (0xe7) Jakeiho sidesteps: DOA2U has no sidesteps.
 SIDESTEPS = (0xe6, 0xe7)
 # DOA2U hold damage scaling matching Hitomi's official DOA3 -> DOA2U sec7
@@ -87,23 +90,29 @@ HOLD_DAMAGE = {
     10: (28, 30),
     11: (28, 30),
 }
-# What the conversion must give: the files that were tested in the game.
+# Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "35c076fbf78b8de5fa7a26e38035f2ef94aa4dd80e550d10ed875978a90356d5",
+    "christie.bin": "2997fd0c9bb42aee54c2f40d723da875453ec8529deec05ac2ea7d4ffc29f5e7",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
-    "cos00.xpr": "af6d27352bd402fb0e2e8c62710f8067bb09f6dd11ac1b980064c19ec67cf62a",
-    "cos00.cat": "2fee973820111847fbe5178a5f7b154c3144f1bbf8998deee0c1c9da3a35b748",
-    "cos01.xpr": "9c4a958e0be50b910057f18a34f9056ef1dd117279f52c9826e590e5c66372b8",
-    "cos01.cat": "ffbdbf0083aa23b4529a99c177eb8c78d7860b10bbc2ed39a7b5889de3fe828f",
+    "cos00.xpr": "59493f6c182702f174147e4febd61e3ac8dfe1d220a0d96bb499785793c7cd94",
+    "cos00.cat": "57bf374f68fc57e694aa83c6d5b6b5b03cfa966887eaede2aba91665098ee0f1",
+    "cos01.xpr": "b2ae0277a90aed4ca16f60481ce9cc49af034d3d4cac9659dede512cc79da409",
+    "cos01.cat": "b7989643b19a5c512920e7e8da36970d4814a6556d1a8cd38d992e081f558f13",
+    "cos02.xpr": "347b70d9db5ffb0536b2aa16f6ab7e5c27a6d30ccc98baebe690448459cb2304",
+    "cos02.cat": "d3886d5bb3689acfe2a9fec3b306f5d74d8690d0081d273547ddfa7d74c3a6ed",
+    "cos03.xpr": "af6d27352bd402fb0e2e8c62710f8067bb09f6dd11ac1b980064c19ec67cf62a",
+    "cos03.cat": "ee61516fde65f1ede2269b32d2daebf95977d0d642a7f1a4d892a04b614b45da",
+    "cos04.xpr": "9c4a958e0be50b910057f18a34f9056ef1dd117279f52c9826e590e5c66372b8",
+    "cos04.cat": "55b3d29585ce828e7acdc978e231a76999aa97e78f27f2ec8a1fdee5eab607b1",
     # The life bar's face, one per face set: 64 x 64 ARGB, row by row.
     "face0.argb": "26995b3c1690399f943c294db3064e9c01da5be2d2e669e8bc02afe2383eaf71",
     "face1.argb": "631358e7b07fd81bcdf77f8a01bdf051eaa6c3d15dfe6ccf996329bfb02ef0fa",
     # Her rows of the throw-link table (christie_bank.throw_links), 20 bytes each.
     "links.bin": "126f43be1a9728906d7f797cca9ade5a6d38660c0186bc3eacd6added1697515",
-    # Her sound bank, DOA3's voice_go.wva as it is: DOA2U's banks have the same format.
-    "voice_go.wva": "ceee94068fa25263d857a738dc36133898e7acbc8910e5e38d14f43d2f290dee",
+    # Her sound bank with the seven missing script sounds appended.
+    "voice_go.wva": "d055b4cee5e5ac620e86f544ed57af2ed84ae658389dd529369440ecab817368",
     # Her knock-back rows (christie_bank.collision_rows), 16 bytes each.
     "collisions.bin": "6bf603f920828fd0099447cf0efbabfb2628db3951499eb2cb712838d9e4b790",
     # Her intro, win and loss lines: DOA3 voice.afs entries 0x280 to 0x29c (afs_archive).
@@ -119,6 +128,10 @@ RESULTS = {
     "throw_cameras.bin": "b8a32886f415f65fcdf130b072bbbe6009df44bf704f40512df93835328bf754",
     # Her DOA3 Pause / Exercise command list (christie_bank.command_list), minus 2P+K / 8P+K sidesteps.
     "command_list.bin": "034ed15ac9fc4fb05ae35cad6f4a4170e1efd47156589bff6f14e1c8466a00f1",
+    "launches.bin": "9003072aeda178670e0d6560ecc3a398dac652f3ad81491e1bc717b540ce4c86",
+    "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
+    "poses.bin": "87f5efd25198a05e2833d3c198d95026adf5712d631eaba7bc7911146202f6e3",
+    "rumble.bin": "7815e8dd85b76b34eb2e009acfde8db05b9f30019073cdc386a0a057b1d6c67b",
 }
 # Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
 DOA4_FILES = (
@@ -126,7 +139,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "452b48c3476f0624ccdca39db22ea87b0d76d8bfa2fd53351ccf0e5d003fbbba",
+    "christie.bin": "0bc5cec83488849f18aa632d94ffb6dc041fe4da7479d5efbd0771cfe395c195",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -247,7 +260,8 @@ def doa3_tables(x3):
             cmd_pages_ptr = struct.unpack_from("<I", x3, cmd_pages + 4 * CHRISTIE)[0]
             cmd_counts_ptr = struct.unpack_from("<I", x3, cmd_pages + 0x68 + 4 * CHRISTIE)[0]
             return (table, body, link_table, rows, [pointed(cam_tables[0] + 4 * script, 0x100) for script in CAMERAS3],
-                    launch_rows, throw_cam_rows, cam_tables, cont_subs, (cmd_pages_ptr, cmd_counts_ptr))
+                    launch_rows, throw_cam_rows, cam_tables, cont_subs, (cmd_pages_ptr, cmd_counts_ptr),
+                    cmd_pages - DOA3_TABLES[0][-1])
     raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
 
 
@@ -272,7 +286,7 @@ def convert(doa3, doa2u, doa4=None):
         return archives[archive], index
 
     x3 = image(doa3.read("default.xbe"))
-    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs, cmd_ptrs = doa3_tables(x3)
+    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs, cmd_ptrs, delta = doa3_tables(x3)
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -283,9 +297,24 @@ def convert(doa3, doa2u, doa4=None):
         mots2.append(archive.read(index))
     bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
     tables = christie_bank.Tables(x2, table3, shared, HITOMI, launches3)
+    # DOA3 bank ids by stat (0x302c2c) and file indices (0x2d3e30).
+    # These seven sounds occur twelve times. Keep the original recordings,
+    # including the partner voices, even when that partner has no DOA2U bank.
+    cues = (0x4e, 0x58, 0x1c03, 0x1c05, 0x2002, 0x200e, 0x1008)
+    banks = {christie_bank.u16(x3, 0x302c2c + delta + 2 * i) >> 8:
+             christie_bank.u16(x3, 0x2d3e30 + delta + 4 * i) for i in range(19)}
+    banks[0] = 0
+    sounds = loadfile.named("voice_go.wva")
+    first_sound = christie_bank.u32(sounds, 0)
+    base = loadfile.names.index("voice_go.wva") - banks[christie_bank.OWN_BANK3]
+    sounds = christie_bank.extra_sounds(sounds, [(loadfile.read(base + banks[cue >> 8]), cue & 255)
+                                                for cue in cues])
+    tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i) for i, cue in enumerate(cues)})
     bin2, mot2 = christie_bank.convert(
         tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE)
     files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
+    for index in DOA3_COSTUMES:
+        files += christie_model.convert(loadfile.read(index), loadfile.read(index + 1), body)
     row = INSTALLED
     while x2[row + 2] & 0xf0 == 0xa0 and x2[row + 1] == 0:
         if x2[row] == CHRISTIE:
@@ -306,7 +335,7 @@ def convert(doa3, doa2u, doa4=None):
         frame, _ = sprite(struct.unpack_from("<I", x2, table + 4 * FRAME_DONOR)[0])
         files.append(struct.pack("<4096I", *christie_model.life_bar_face(icon, frame, fit)))
     files.append(christie_bank.throw_links(links, CHRISTIE))
-    files.append(loadfile.named("voice_go.wva"))
+    files.append(sounds)
     files.append(christie_bank.collision_rows(collisions))
     voices = Afs(doa3, "voice.afs")
     first = christie_bank.VOICE3 & 0x7fff
@@ -320,6 +349,10 @@ def convert(doa3, doa2u, doa4=None):
     files.append(christie_bank.continue_subtitles(x3, cont_subs))
     files.append(christie_bank.throw_cameras(x3, throw_cam_rows, cam_tables))
     files.append(christie_bank.command_list(x3, *cmd_ptrs))
+    files.append(tables.extra_launches)
+    files.append(christie_bank.dummy_actions(x3, delta, CHRISTIE))
+    files.append(christie_bank.pose_lists(x3, 0xa08 if delta else 0, CHRISTIE))
+    files.append(christie_bank.rumble_rows(x2, zip(SHARED, (pair[1] for pair in shared)), bin2))
     expected = dict(RESULTS)
     if doa4 is not None:
         bin4, mot4 = doa4_files(doa4)

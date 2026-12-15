@@ -1221,23 +1221,29 @@ and two DOA3-format costumes on the disc, but `select_build_grid_tables`
 (`0x11e640`) leaves her out and her file row (`0x693b50`) is Kasumi's. The
 importer converts her DOA3 BIN and MOT (`tools/christie_bank.py`: move rows,
 reaction ids and command byte-code renumbered, the hold table halved) and
-those two costumes (`tools/christie_model.py`: DOA2U's object layout and CAT
-script, limb bones turned into DOA2U's rest frame) into `private/christie`,
+all five of her DOA3 costumes (`tools/christie_model.py`: C1, C2 and C2 alt from
+DOA3's `loadfile.afs` indices 763/768/773 as `cos00`..`cos02`, plus C3 and C3
+alt from DOA2U's disc as `cos03`..`cos04`, rewritten into DOA2U's object layout,
+CAT script, turned limb bones, shin cloth grids, and face/chest/hand morphs)
+into `private/christie`,
 and accepts only results that hash to the files that were played. The
 runtime adds a cursor after the game's own, alone on a third row under the
 first column, and gives Random's cursor her grid row and the new one
-Random's (in Sparring itself the new cursor is hers, after Random). With
+Random's (only on older imports without `dummy.bin` does Sparring put her after
+Random). With
 that row the Select/Back legend draws 12 px lower: the message bar's draw
 (`0xa0b70`) puts a legend-only bar (kind 2, `0x67b4b0`) at the back buffer's
 height minus `0x24`, so on Character Select (`frontend_match_update`) it runs
 with that height 12 more. It serves her files under file ids from `0x7f00`
 through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
-comment in `christie.c` has each table and limit. Played with a scripted pad
+comment in `christie.c` has each table and limit. Tag Select's partner line
+(`0x129f00`, `0x12a100`, `0x12ec80`) resolves her name cleanly despite icon 15.
+All three launchers (`tools/launcher.cs`, `tools/launcher_sdl.cpp`,
+`tools/launcher_macos.swift`) expose **Gameplay > Import DOA3 Christie** with an
+optional DOA4 ISO prompt for slope throws. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
-the next round, with no runtime stop. Not converted or not there: 12 of her
-640 sound cues, edge throws (below), pair tag throws, the Sparring dummy's
-per-stat tables (so the dummy cannot be her), four launches
-DOA2U lacks (below) and her hand shapes. Her Pause Command List and Sparring
+the next round, with no runtime stop. Still omitted: pair tag throws (generic
+tag throws and Christie/Helena tag poses work) and Story mode. Her Pause Command List and Sparring
 Exercise list are converted from DOA3 (`0x26c6c0` Japan / `0x26d0c0` Europe,
 identical) into `command_list.bin` (`christie_bank.command_list`): 7 pages
 (omitting DOA3's Brad Wong stance page 3), UTF-16LE English/Japanese names and
@@ -1302,11 +1308,13 @@ Europe `0x2d9fa0`) has the same rows and more after them. Seven of her custom
 reactions named rows `0x91` to `0xa3`, which in DOA2U read what follows the
 table. A victim hit on a stun by her move `0x126` (a stunned fighter, class
 8, takes the counter-hit reaction) hung in the air; juggles by `0x76`,
-`0x7d`, `0xfe`, `0x12d` and `0x138` to `0x13a` read such rows too. The
-importer gives each the
-DOA2U row with the same values, or the closest launch velocity with the same
-drag row (`christie_bank.launch_map`); four have no exact row and launch a
-little differently. A hit slot's word at `+0x1c` is the fighter's move that an
+`0x7d`, `0xfe`, `0x12d` and `0x138` to `0x13a` read such rows too. The importer gives each matching row its
+DOA2U index and exports the four missing DOA3 rows into `launches.bin`
+(`christie_bank.launch_map`, indices `0xd6..0xd9`). During the three launch
+readers (`0xf35d0`, `0xf4be0`, `0xf5ad0`), `christie.c` temporarily places those
+four exact rows into the zero-filled slice at `0x69dd08 + 0xd6 * 12` and
+restores it on return, keeping DOA3's exact trajectories for all seven custom
+launch reactions. A hit slot's word at `+0x1c` is the fighter's move that an
 attack which hit goes on to when it ends (`fighter_hit_followup_move`,
 `0x1097e0`, for `fighter_motion_end_pick_next`, `0x113350`; `0xffff` none),
 and the importer renumbers it with her other moves. Left as DOA3's row, her
@@ -1428,8 +1436,16 @@ offsets and a float position per vertex per frame. The script's `apa` blob
 costumes made from DOA3 ones, her frames use the eye weights of Lei Fang (one
 eye target, like hers) and the mouth weights and code map of Ayane (whose
 five-target map is identical to hers). DOA2U's extra frames (codes from 101)
-show her neutral face, and the hands' morphs (DOA3 types 5 to 8) are not
-converted.
+show her neutral face. Hand morphs (DOA3 `LNK` types 5 to 8) are converted into
+`apv` slots 0 and 1 with separate normal streams, Lei Fang's target order and
+`apa` transition maps, and mirrored left-hand playback (`0x5deb0`). Shin cloth
+grids (`turn_grid`) and tapered shin capsules (`convert_collision`, approximated
+as Y-axis capsules at the mean radius since DOA2U tapers only along Z) are
+turned into DOA2U's bone space for her extra DOA3 costumes. DOA2U's joint
+extra-list relocator (`0x638e0`) stops on `0xffffffff` while its runtime copy
+and transform readers (`0x633f0`, `0x63460`) stop on `0`, so `christie.c`
+zeroes the outer sentinel after `0x638e0` for Christie's C1 (`cos00.cat`)
+`0x11`/`0x21` joint lists.
 
 Her grunts, kiai and cries are script cues (op 3) of her own sound bank, the
 cue's high byte naming the bank. DOA3's bank `0x1f` is hers, `voice_go.wva` in
@@ -1437,7 +1453,9 @@ its `loadfile.afs`, in the same format as DOA2U's banks (`{count, offsets}`,
 then per sound a size, a WAVEFORMATEX for Xbox ADPCM, a loop and the data).
 DOA2U gave `0x1f` to Hitomi and no fighter `0x18`, which
 `game_sfx_id_category` (`0xfbaf0`) still counts as a fighter's voice. The
-importer copies her bank and renumbers her cues to `0x18`. A fighter's bank
+importer copies her bank (appending the 7 DOA3 recordings used by her 12
+previously unmapped script cues so zero cues are dropped) and renumbers her cues
+to `0x18`. A fighter's bank
 file is `0x693d50[stat index]` (read by `0xd46f0` and inline by `0xd60a0`)
 and its bank `0x6a1558[character]`; the disc gives her Zack's file under
 Kasumi's bank. `christie.c` sets her bank and, while those two functions run,
@@ -1448,7 +1466,9 @@ cues cannot pollute common mappings (fixing DOA3 `0x56` erroneously mapping to
 Ayane's `0x1a21` across 16 moves). `christie.c` also patches Christie's private
 shout slots for `op 0x3f` (`0x00697c38`: `{0x1801 x3}`) and `op 0x58`
 (`0x00697d88`: `{0x1806, 0x1819, 0x1819 x2}`) for throw breaks and
-stage-transition jumps/falls.
+stage-transition jumps/falls. For controller vibration (`0x292970`), the
+importer fits 88 per-move rumble profiles (`rumble.bin`) from DOA2U fighters
+and `christie.c` searches them before falling back to the common rumble list.
 
 The post-match panel (`0xbd740`, with CHARACTER, AGAIN and MAIN MENU) shows
 each side's face through `0xbd240`, an 80 x 48 sprite of group `0x2a`
@@ -1485,9 +1505,10 @@ Zack's unlock count for her, single-play usage counters (`0xc48c0`, `0xc8040`)
 skip her, and unlock awards (`0xdc100`..`0xdc640`) check only whether the
 player picked her so beating her as a CPU opponent still awards the player's
 unlocks. These opponent-pool hooks are covered by unit tests and have not yet
-been played live in every ladder mode. The Sparring dummy
-(`0x28a110`) reads other per-stat tables that would give her Zack's, so in
-Sparring only a player's side can pick her.
+been played live in every ladder mode. The Sparring dummy (`0x28a110`, `0x28a8d0`, `0x97c90`, `0x292050`) receives her
+converted DOA3 dummy actions, 14 combos and menu labels from `dummy.bin`,
+enabling her as a Sparring dummy and in Random (older imports without
+`dummy.bin` keep the player-only restriction).
 
 Her intro, win and loss lines are ADX clips in DOA3's `voice.afs` (cues
 `0x8280` to `0x829c`, entries `0x280` to `0x29c`, mono 22050 Hz like DOA2U's).
@@ -1539,10 +1560,11 @@ move is listed for its character in `g_character_pose_camera_lists`
 (`0x637a08`, 20-byte rows ended by a state above 1). Every fighter's list
 starts with the default wins `0xa8` to `0xac` in mode `0xb`; the disc gives
 her the empty list (`0x62e870`), so her wins kept the fight camera.
-`christie.c` gives her a list of those five rows in runner memory. Her own
-special wins and intros (moves `0xd8` to `0xe2`) stay unreachable: her
-entries in `g_character_match_win_moves` (`0x6ad958`) and the win and intro
-tables after it are empty. Her throw-camera list
+`christie.c` loads `poses.bin` (`christie_bank.pose_lists`) to restore her
+special win and intro move lists (`g_character_match_win_moves` `0x6ad958` and
+sibling tables), her pose camera rows in `g_character_pose_camera_lists`
+(`0x637a08`), and her Christie/Helena tag poses in both lead orders (falling
+back to the five default wins `0xa8..0xac` on older imports without `poses.bin`). Her throw-camera list
 (`g_character_move_camera_lists`, `0x637908`, 20-byte rows) is empty on the
 disc (`0x62f734`). The importer converts her 44 DOA3 rows (Japan `0x3e3c48`,
 Europe `0x3e46a0`, 16 bytes each without DOA2U's stage pair `{-1, -1}` at `+8`)

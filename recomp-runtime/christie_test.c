@@ -138,6 +138,45 @@ void sub_00123760(void)
     ++changes;
 }
 void sub_0012F970(void) { preview_first = *b(ICON_CHARACTER); }
+static uint32_t seen_name, seen_partner, seen_launch, seen_combos, seen_action;
+static void draw_partner(uint32_t caller)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    *u(recomp_runtime.registers.esp -= 4u) = 15u;
+    *u(recomp_runtime.registers.esp -= 4u) = caller;
+    recomp_christie_lookup_manual(0x12ec80u)();
+    seen_partner = recomp_runtime.registers.eax;
+    seen_name = *u(0x442078u + 4u * *b(CHARACTER_ICON + seen_partner));
+    recomp_runtime.registers.esp = esp;
+}
+void sub_00129F00(void) { draw_partner(0x129f91u); }
+void sub_0012A100(void) { draw_partner(0x12a3cfu); }
+void sub_0012EC80(void) { recomp_runtime.registers.eax = 0u; }
+void sub_000F35D0(void) { seen_launch = *u(0x69e710u); }
+void sub_000F4BE0(void) { seen_launch = *u(0x69e71cu); }
+void sub_000F5AD0(void) { seen_launch = *u(0x69e734u); }
+void sub_000638E0(void)
+{
+    uint32_t p = recomp_runtime.registers.ecx;
+    if (!recomp_runtime.registers.eax || !p) return;
+    while (*u(p) != 0xffffffffu) {
+        *u(p) += 0x1000u;
+        p += 4u;
+        while (*u(p) != 0xffffffffu) {
+            *u(p) += 0x2000u;
+            p += 4u;
+        }
+        p += 4u;
+    }
+}
+void sub_0028A110(void)
+{
+    seen_action = *b(0x44535cu) + 256u * *b(0x4453bcu);
+    seen_combos = *u(0x445310u);
+}
+void sub_0028A8D0(void) { sub_0028A110(); }
+void sub_00097C90(void) { sub_0028A110(); }
+void sub_00292050(void) { sub_0028A110(); }
 void sub_00292970(void) { recomp_runtime.registers.eax = 0x1234u; }
 void sub_000D6F60(void) { ++disc_reads; recomp_runtime.registers.eax = 0u; }
 void sub_0011E410(void) { recomp_runtime.registers.eax = 7u; }
@@ -589,9 +628,54 @@ static void write_command_list(const char *folder)
     fclose(file);
 }
 
+static const char *const gameplay[] = {"dummy.bin", "launches.bin", "poses.bin", "rumble.bin"};
+
+static void write_gameplay(const char *folder)
+{
+    uint8_t data[880] = {0};
+    const unsigned sizes[] = {288u, 48u, 428u, 880u};
+    for (unsigned i = 0; i < 4u; ++i) {
+        const uint64_t before = recomp_christie_digest();
+        char path[256];
+        snprintf(path, sizeof path, "%s/%s", folder, gameplay[i]);
+        FILE *file = fopen(path, "wb");
+        memset(data, 0, sizeof data);
+        if (i == 0u) {
+            data[0] = 6u;
+            data[6] = 68u;
+            data[8] = 21u;
+            data[12] = 'P';
+        } else if (i == 1u) {
+            for (unsigned k = 0; k < 4u; ++k) data[k * 12u] = (uint8_t)(51u + k);
+        } else if (i == 2u) {
+            data[2] = 0xd7u;
+            const unsigned ends[] = {12u, 68u, 104u, 140u};
+            for (unsigned j = 0; j < 4u; ++j) {
+                data[ends[j]] = 0xffu;
+                data[ends[j] + 2u] = data[ends[j] + 3u] = 0xffu;
+            }
+            data[144u + 9u * 20u + 12u] = 12u;
+            data[344] = 2u;
+            data[364] = HELENA;
+            data[412] = CHRISTIE;
+        } else {
+            data[0] = 0x23u;
+            data[1] = 1u;
+            data[2] = 42u;
+        }
+        if (!file || fwrite(data, 1u, sizes[i], file) != sizes[i]) abort();
+        fclose(file);
+        expect("digest includes gameplay file", before != recomp_christie_digest());
+    }
+}
+
 static void remove_files(const char *folder)
 {
     char links[256];
+    for (unsigned i = 0; i < 4u; ++i) {
+        snprintf(links, sizeof links, "%s/%s", folder, gameplay[i]);
+        remove(links);
+    }
     snprintf(links, sizeof links, "%s/links.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/edges.bin", folder);
@@ -1429,6 +1513,79 @@ int main(void)
     call(0x000c3f70u, 0u, 0u, 0u, 0u);
     expect("off: opponent pools restored", *b(0x00692b94u + 14u) == 0xffu && *b(0x00692b94u + 15u) == 0u &&
         shuffle_calls == 1u && !recomp_christie_tag_costume(CHRISTIE, &tag_c));
+
+    write_gameplay(folder);
+    recomp_christie_set_enabled(true);
+    recomp_christie_install_assets();
+    *b(GRID + 15u * 20u) = 0xffu;
+    call(0x11e640u, 1u, SPARRING, 0u, 0u);
+    *cursor = 7u;
+    pad = 1;
+    pick_slot = 1u;
+    call(0x123760u, 2u, 0u, RECORD, 0u);
+    call(0x137530u, 0u, 0u, 0u, 0u);
+    expect("dummy and random can pick her", *cursor == 15u && shown_character == CHRISTIE &&
+        *b(CHARACTER_CURSOR + CHRISTIE) == 15u && random_count == 17u);
+    *b(0xeb8680u) = 1u;
+    *b(SIDE_CHARACTER) = CHRISTIE;
+    *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
+    *u(0x7ca870u) = SIDE_CHARACTER + 0x94u - 1u;
+    *u(0x445310u) = 77u;
+    const uint32_t dummy_calls[] = {0x28a110u, 0x28a8d0u, 0x97c90u, 0x292050u};
+    for (unsigned i = 0; i < 4u; ++i) {
+        call(dummy_calls[i], 0u, 0u, 0u, 0u);
+        expect("dummy actions and labels", seen_action == 0x4406u && seen_combos >= RUNNER_MEMORY &&
+            *u(seen_combos) == 21u && *b(*u(seen_combos + 4u)) == 'P' && *u(0x445310u) == 77u);
+    }
+    *b(SIDE_CHARACTER + 0x94u) = KASUMI;
+    call(0x28a110u, 0u, 0u, 0u, 0u);
+    expect("stock dummy", seen_combos == 77u);
+    *b(SIDE_CHARACTER - 1u) = 1u;
+    *b(SIDE_CHARACTER + 0x94u - 1u) = 0u;
+    *b(PICKS) = KASUMI;
+    *b(PICKS + 1u) = CHRISTIE;
+    *u(0x442078u) = 123u;
+    *b(CHARACTER_ICON) = 0u;
+    call(0x129f00u, 0u, 0u, 0u, 0u);
+    expect("tag partner name", seen_name == 0x3c3c06u && *u(0x442078u) == 123u);
+    *b(PICKS) = CHRISTIE;
+    *b(PICKS + 1u) = KASUMI;
+    *b(CHARACTER_ICON + KASUMI) = 5u;
+    call(0x12a100u, 0u, 0u, 0u, 0u);
+    expect("tag lead's partner", seen_partner == KASUMI);
+    const uint32_t win_list = *u(0x6ad958u + CHRISTIE * 4u);
+    expect("poses and camera", win_list >= RUNNER_MEMORY && *b(win_list + 2u) == 0xd7u &&
+        *u(0x6adcf0u + CHRISTIE * 4u) == win_list + 16u &&
+        *u(0x6ae098u + CHRISTIE * 4u) == win_list + 108u &&
+        *b(*u(POSE_CAMERAS + CHRISTIE * 4u) + 192u) == 12u);
+    expect("tag poses for both leads", *b(*u(0x6ae360u + CHRISTIE * 4u)) == HELENA &&
+        *b(*u(0x6ae738u + HELENA * 4u)) == CHRISTIE);
+    *u(0x69e710u) = 88u;
+    call(0xf35d0u, 0u, 0u, 0u, 0u);
+    expect("launch speed", seen_launch == 51u && *u(0x69e710u) == 88u);
+    call(0xf4be0u, 0u, 0u, 0u, 0u);
+    expect("launch start", seen_launch == 52u);
+    call(0xf5ad0u, 0u, 0u, 0u, 0u);
+    expect("launch step", seen_launch == 54u);
+    *b(SIDE_CHARACTER) = KASUMI;
+    call(0xf35d0u, 0u, 0u, 0u, 0u);
+    expect("stock launch table untouched", seen_launch == 88u);
+    const uint32_t own = call(0x292970u, 2u, CHRISTIE, 0x123u, 0u);
+    expect("own rumble precedes common", own >= RUNNER_MEMORY && *b(own + 2u) == 42u);
+    const uint32_t jlist = 0x00520000u;
+    *u(jlist + 0u) = 0x20u;
+    *u(jlist + 4u) = 0x40u;
+    *u(jlist + 8u) = 0xffffffffu;
+    *u(jlist + 12u) = 0xffffffffu;
+    recomp_runtime.registers.eax = 0x100u;
+    recomp_runtime.registers.ecx = jlist;
+    recomp_christie_lookup_manual(0x000638e0u)();
+    expect("joint extra list sentinel zeroed",
+        *u(jlist + 0u) == 0x1020u && *u(jlist + 4u) == 0x2040u &&
+        *u(jlist + 8u) == 0xffffffffu && *u(jlist + 12u) == 0u);
+    recomp_christie_set_enabled(false);
+    call(0x11e640u, 1u, SPARRING, 0u, 0u);
+    expect("stock pose table restored", *u(0x6ad958u + CHRISTIE * 4u) == 0x6ad954u);
 
     remove_files(folder);
     free(recomp_fast_ram);

@@ -39,13 +39,78 @@ class BankTests(unittest.TestCase):
         table = row(14, 0x169, 0x16b) + row(20, 0x16e, 0x164) + row(20, 0x194, 0x197)
         self.assertEqual(bank.throw_links(table, 20), row(20, 0x161, 0x157) + row(20, 0x187, 0x18a))
 
-    def test_launch_rows_keep_theirs_or_take_the_closest_with_the_same_drag(self):
+    def test_launch_rows_keep_exact_matches_and_append_missing_once(self):
         def row(angle, speed, drag=0):
             return struct.pack("<ifB3x", angle, speed, drag)
         rows2 = row(0x2000, 0.1) + row(0x3000, 0.05) + row(0x1000, 0.07, 1) + row(0x1500, 0.2)
         rows3 = row(0x2000, 0.1) + row(0x1000, 0.07, 1) + row(0x3000, 0.05) + row(0x1100, 0.07)
-        # The last is nearest row 2, which drags differently.
-        self.assertEqual(bank.launch_map(rows2, rows3), {0: 0, 1: 2, 2: 1, 3: 0})
+        tables = bank.Tables.__new__(bank.Tables)
+        tables.launch_rows = bank.launch_map(rows2, rows3)
+        tables.launches3 = rows3
+        tables.extra_launches = bytearray()
+        self.assertEqual(tables.launch_rows, {0: 0, 1: 2, 2: 1})
+        record = bytes(12) + bytes([3, 4, 5, 6])
+        for _ in range(2):
+            self.assertEqual(tables.launch(record), bytes(12) + bytes([0xd6, 4, 5, 6]))
+        self.assertEqual(tables.extra_launches, rows3[-12:])
+        with self.assertRaises(ValueError):
+            tables.launch(bytes(12) + bytes([4]))
+
+    def test_extra_sounds_relocate_offsets_and_keep_sample_headers(self):
+        sample = struct.pack("<IH26x", 4, 0x69) + b"test"
+        source = struct.pack("<II", 1, 8) + sample
+        bank3 = struct.pack("<III", 2, 12, 0) + sample
+        new = bank.extra_sounds(bank3, [(source, 0)])
+        self.assertEqual(new, struct.pack("<4I", 3, 16, 0, 52) + sample * 2)
+        with self.assertRaises(ValueError):
+            bank.extra_sounds(bank3, [(source[:-1], 0)])
+
+    def test_dummy_keeps_script_indices_and_converts_moves_and_labels(self):
+        image = bytearray(0x270000)
+        for p, n in zip((0x259c78, 0x259cac, 0x26c930, 0x26c964), (6, 7, 0x14f, 0x151)):
+            bank.put16(image, p, n)
+        image[0x259d54] = 2
+        struct.pack_into("<I", image, 0x259cf0, 64)
+        struct.pack_into("<4I", image, 64, 0x14, 80, 0x51, 80)
+        image[80:84] = b"pp2k"
+        self.assertEqual(bank.dummy_actions(image, 0, 0),
+                         struct.pack("<4HI16s", 6, 7, 0x142, 0x144, 0x14, "PP2K".encode("utf-16le")))
+
+    def test_pose_lists_translate_conditions_and_both_tag_orders(self):
+        image = bytearray(0x3e4000)
+        for base, count in ((0x2cc4e8, 4), (0x2cc9c0, 14), (0x2cccc0, 9), (0x2ccf80, 9)):
+            struct.pack_into("<I", image, base, base - 64)
+            for i in range(count - 1):
+                struct.pack_into("<HH", image, base - 64 + i * 4, 0xe6, 0xe3)
+            struct.pack_into("<HH", image, base - 64 + (count - 1) * 4, 255, 65535)
+        struct.pack_into("<I", image, 0x3e3d48, 32)
+        for i in range(10):
+            struct.pack_into("<HHf4H", image, 32 + i * 16, 0, 0xef, 0, 12, 65535, 120, 0)
+        image[192] = 2
+        for base in (0x2cd318, 0x2cd720):
+            for lead, partner in ((0, 7), (7, 0)):
+                struct.pack_into("<I", image, base + 4 * lead, 256 + lead * 16)
+                struct.pack_into("<4Hff", image, 256 + lead * 16, partner, 0xf2, 0xee, 0, 0.5, -0.5)
+        poses = bank.pose_lists(image, 0, 0)
+        self.assertEqual(len(poses), 428)
+        self.assertEqual(struct.unpack_from("<HH", poses), (0x86, 0xd6))
+        self.assertEqual(struct.unpack_from("<HHfhh4H", poses, 144), (0, 0xe2, 0, -1, -1, 12, 65535, 120, 0))
+        self.assertEqual(struct.unpack_from("<4Hff", poses, 364), (7, 0xe5, 0xe1, 0, 0.5, -0.5))
+        self.assertEqual(bank.u16(poses, 412), 0)
+
+    def test_rumble_matches_strike_damage_and_keeps_effect_pairs(self):
+        x = bytearray(0x695a00)
+        struct.pack_into("<I", x, 0x468698, 32)
+        x[0x4686d4] = 2
+        struct.pack_into("<10H", x, 32, 0xe6, 1, 2, 3, 4, 0xe7, 5, 6, 7, 8)
+        v = bytearray(2300)
+        struct.pack_into("<III", v, 0, 132, 132 + 8 * 232, 2100)
+        struct.pack_into("<BB6xBB", v, 132 + 8 * 230 + 3, 3, 0, 3, 1)
+        v[2135], v[2171] = 10, 30
+        converted = bytearray(v)
+        converted[2135] = 27
+        converted[132 + 8 * 231 + 3] = 13
+        self.assertEqual(bank.rumble_rows(x, [(0, v)], converted), struct.pack("<5H", 0xe6, 5, 6, 7, 8))
 
     def test_afs_archive_starts_each_entry_on_a_sector(self):
         archive = importer.afs_archive([b"a" * 0x801, b"bc"])

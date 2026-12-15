@@ -176,6 +176,8 @@ final class LauncherView: NSView {
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
+    let christieRow = Row("Import DOA3 Christie", "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws",
+                          ["Choose ISO"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
     let buildRow = Row("Build Game", "Builds the game from your Disc 2 ISO (~10 minutes)", ["Build"], 0)
     let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
@@ -204,7 +206,7 @@ final class LauncherView: NSView {
         Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
              rows: [surround, hitVoices], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort], hasDefaults: true),
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort, christieRow], hasDefaults: true),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
              : "Updates are for the release ZIP; this is a source checkout",
              rows: [updateRow, checkAtStart], hasDefaults: true),
@@ -227,6 +229,7 @@ final class LauncherView: NSView {
     var segRects: [[NSRect]] = []
 
     var buildProcess: Process?
+    var importing = false
     var buildTimer: Timer?
     var buildStart = Date()
     var stopDeadline = Date.distantPast
@@ -266,6 +269,7 @@ final class LauncherView: NSView {
         super.init(frame: frame)
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
+        christieRow.action = { [weak self] in self?.chooseChristie() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
         buildRow.action = { [weak self] in self?.toggleBuild() }
         showGame()
@@ -354,8 +358,12 @@ final class LauncherView: NSView {
 
     func chooseGameDisc() {
         if buildProcess != nil || installing { notice = "Wait for the current task to finish"; return }
+        if let path = chooseISO("Choose your Dead or Alive Ultimate Disc 2 image (.iso or .xiso)") { useGame(path) }
+    }
+
+    func chooseISO(_ message: String) -> String? {
         let panel = NSOpenPanel()
-        panel.message = "Choose your Dead or Alive Ultimate Disc 2 image (.iso or .xiso)"
+        panel.message = message
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -367,12 +375,34 @@ final class LauncherView: NSView {
         } else {
             panel.allowedFileTypes = ["iso", "xiso"]
         }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        useGame(url.path)
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    func chooseChristie() {
+        guard built else { notice = "Build the game first, then import Christie"; return }
+        guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
+        guard let doa3 = chooseISO("Import Christie from your Dead or Alive 3 ISO (Japan or Europe)") else { return }
+        let prompt = NSAlert()
+        prompt.messageText = "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?"
+        prompt.informativeText = "Choose No to import from DOA3 only."
+        prompt.addButton(withTitle: "Yes")
+        prompt.addButton(withTitle: "No")
+        prompt.addButton(withTitle: "Cancel")
+        var args = [root.appendingPathComponent("tools/import_christie.py").path, doa3]
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn:
+            guard let doa4 = chooseISO("Choose your Dead or Alive 4 ISO for Christie's slope throws") else { return }
+            args += ["--doa4", doa4]
+        case .alertSecondButtonReturn: break
+        default: return
+        }
+        let venv = root.appendingPathComponent("private/venv/bin/python3").path
+        let python = FileManager.default.isExecutableFile(atPath: venv) ? venv : "python3"
+        startTask("/usr/bin/env", [python] + args, christie: true)
     }
 
     func useGame(_ path: String) {
-        guard buildProcess == nil else { notice = "Wait for the build to finish"; return }
+        guard buildProcess == nil else { notice = "Wait for the current task to finish"; return }
         guard !installing else { notice = "Wait for the update to finish"; return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
@@ -418,7 +448,8 @@ final class LauncherView: NSView {
         buildRow.names = ["Build"]
         taskProgress = nil
         stopDeadline = .distantPast
-        notice = "Build cancelled"
+        notice = importing ? "Christie import cancelled" : "Build cancelled"
+        importing = false
         needsDisplay = true
     }
 
@@ -426,13 +457,18 @@ final class LauncherView: NSView {
         guard buildProcess == nil else { return }
         if installing { notice = "Wait for the update to finish"; return }
         if gameSource.isEmpty { notice = "Choose your Disc 2 ISO first"; return }
+        startTask("/bin/bash", [root.appendingPathComponent("build_game.sh").path, gameSource], christie: false)
+    }
+
+    func startTask(_ executable: String, _ arguments: [String], christie: Bool) {
         let manager = FileManager.default
-        try? manager.createDirectory(at: buildLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        manager.createFile(atPath: buildLogURL.path, contents: nil)
-        guard let log = try? FileHandle(forWritingTo: buildLogURL) else { notice = "Cannot write private/build.log"; return }
+        let logURL = christie ? root.appendingPathComponent("private/christie-import.log") : buildLogURL
+        try? manager.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        manager.createFile(atPath: logURL.path, contents: nil)
+        guard let log = try? FileHandle(forWritingTo: logURL) else { notice = "Cannot write private/\(logURL.lastPathComponent)"; return }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [root.appendingPathComponent("build_game.sh").path, gameSource]
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
         process.currentDirectoryURL = root
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONUNBUFFERED"] = "1"
@@ -443,13 +479,23 @@ final class LauncherView: NSView {
         process.standardInput = FileHandle.nullDevice
         process.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus, exited = finished.terminationReason == .exit
-            DispatchQueue.main.async { self?.buildFinished(status: status, exited: exited) }
+            DispatchQueue.main.async { self?.taskFinished(finished, status: status, exited: exited) }
         }
-        do { try process.run() } catch { notice = "Cannot start the build: \(error.localizedDescription)"; return }
+        do { try process.run() } catch {
+            notice = (christie ? "Cannot start Christie import: " : "Cannot start the build: ") + error.localizedDescription
+            return
+        }
+        importing = christie
         buildProcess = process
         stopDeadline = .distantPast
         buildStart = Date()
         buildRow.names = ["Cancel"]
+        if christie {
+            taskProgress = "Importing Christie..."
+            notice = nil
+            needsDisplay = true
+            return
+        }
         taskProgress = "Building 00:00  \u{00B7}  Starting..."
         notice = nil
         buildTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -471,14 +517,22 @@ final class LauncherView: NSView {
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
-    func buildFinished(status: Int32, exited: Bool) {
-        // Ignore late termination callback if cancelBuild already cleared buildProcess.
-        guard buildProcess != nil else { return }
+    func taskFinished(_ process: Process, status: Int32, exited: Bool) {
+        // A cancelled task can finish after another one has started.
+        guard buildProcess === process else { return }
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
         buildRow.names = ["Build"]
         taskProgress = nil
+        if importing {
+            importing = false
+            notice = exited && status == 0
+                ? "Christie imported. In Versus or Sparring, press Down on the bottom-left fighter"
+                : "Christie import failed; see private/christie-import.log"
+            needsDisplay = true
+            return
+        }
         built = isBuilt()
         showGame()
         if exited && status == 0 {
@@ -509,7 +563,7 @@ final class LauncherView: NSView {
         guard buildProcess != nil else { return false }
         if Date() < stopDeadline { stopBuild(); return false }
         stopDeadline = Date().addingTimeInterval(4)
-        notice = "A build is running. Quit again (or click Cancel) to stop it"
+        notice = importing ? "Quit again or click Cancel to stop importing Christie" : "A build is running. Quit again (or click Cancel) to stop it"
         needsDisplay = true
         return true
     }
@@ -520,7 +574,7 @@ final class LauncherView: NSView {
             if !quiet { notice = "Updates are for the release ZIP; this is a source checkout" }
             return
         }
-        if pending != nil && buildProcess != nil { notice = "Wait for the build to finish"; return }
+        if pending != nil && buildProcess != nil { notice = "Wait for the current task to finish"; return }
         installing = pending != nil
         updating = true
         updateRow.names = ["Working"]
@@ -588,7 +642,7 @@ final class LauncherView: NSView {
         if waitForInstall() { return }
         if buildProcess != nil {
             tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
-            notice = "Wait for the build to finish"
+            notice = "Wait for the current task to finish"
             return
         }
         if !built {
@@ -601,7 +655,7 @@ final class LauncherView: NSView {
 
     func pressPrimaryCta() {
         if waitForInstall() { return }
-        if buildProcess != nil { notice = "Wait for the build to finish"; return }
+        if buildProcess != nil { notice = "Wait for the current task to finish"; return }
         if built { startGame(); return }
         if !gameSource.isEmpty { tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0; startBuild(); return }
         tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
