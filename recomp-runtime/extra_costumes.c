@@ -57,22 +57,34 @@ typedef struct CostumeFile {
     uint32_t size;
 } CostumeFile;
 
+typedef struct VariantSpan {
+    uint8_t base;
+    uint8_t hairs;
+} VariantSpan;
+
+typedef struct HairGroup {
+    uint8_t ids[MAX_HAIRS];
+    uint8_t count;
+} HairGroup;
+
+typedef struct ExtraGroup {
+    uint8_t var_hairs[MAX_COLS];
+    uint8_t var_count;
+    uint8_t width;
+} ExtraGroup;
+
 typedef struct CostumeRow {
     uint32_t ids, widths, pairs, values;
     uint32_t stock_ids, stock_widths, stock_pairs, stock_values;
     uint8_t stock_count, stock_groups, visible, visible_stock_groups, total_groups;
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
-    uint8_t group_widths[SLOTS];
-    uint8_t extra_var_count[SLOTS];
-    uint8_t extra_var_hairs[SLOTS][MAX_COLS];
-    uint8_t stock_extra[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS][MAX_HAIRS];
-    uint8_t stock_extra_hairs[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS];
+    ExtraGroup extra_groups[SLOTS];
+    HairGroup stock_extra[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS];
     uint8_t stock_extra_count[MAX_STOCK_GROUPS];
     uint8_t stock_merge_parent[MAX_STOCK_GROUPS];
     uint8_t vis_var_count[MAX_GROUPS];
-    uint8_t vis_var_base[MAX_GROUPS][MAX_VARIANTS];
-    uint8_t vis_var_hairs[MAX_GROUPS][MAX_VARIANTS];
+    VariantSpan vis_vars[MAX_GROUPS][MAX_VARIANTS];
     bool has_stock_merges;
 } CostumeRow;
 
@@ -82,16 +94,23 @@ static CostumeFile stock_files[2u * MAX_STOCK_REPLACEMENTS];
 static unsigned stock_file_count;
 static bool installed, session_online;
 
-static bool row_active(const CostumeRow *row)
-{
-    return row->added != 0u || row->has_stock_merges || row->stock_replaced != 0u;
-}
 static uint8_t selected_var[2];
 static uint8_t last_char[2] = { 0xffu, 0xffu };
 static uint8_t last_group[2] = { 0xffu, 0xffu };
 static uint8_t active_side = 0xffu;
 static uint8_t confirm_preview_col;
 static bool confirmed_this_tick;
+
+static bool row_active(const CostumeRow *row)
+{
+    return row->added != 0u || row->has_stock_merges || row->stock_replaced != 0u;
+}
+
+static CostumeRow *active_row(unsigned c)
+{
+    if (session_online || c >= CHARACTERS) return NULL;
+    return row_active(&rows[c]) ? &rows[c] : NULL;
+}
 
 static void reset_variant_state(void)
 {
@@ -103,45 +122,32 @@ static void reset_variant_state(void)
     confirmed_this_tick = false;
 }
 
-static uint8_t current_variant_count(unsigned c, unsigned group)
+static bool find_id_in_row(const CostumeRow *row, unsigned group_limit, uint8_t id,
+    uint8_t *group_out, uint8_t *col_out)
 {
-    if (session_online || c >= CHARACTERS) return 1u;
-    const CostumeRow *row = &rows[c];
-    if (!row_active(row) || group >= row->total_groups) return 1u;
-    return row->vis_var_count[group] > 0u ? row->vis_var_count[group] : 1u;
-}
-
-static uint8_t variant_base_col(unsigned c, unsigned group, unsigned var_idx)
-{
-    if (session_online || c >= CHARACTERS) return 0u;
-    const CostumeRow *row = &rows[c];
-    if (!row_active(row) || group >= row->total_groups) return 0u;
-    if (var_idx >= row->vis_var_count[group]) return 0u;
-    return row->vis_var_base[group][var_idx];
-}
-
-static uint8_t variant_of_id(unsigned c, unsigned group, uint8_t id)
-{
-    if (session_online || c >= CHARACTERS) return 0u;
-    const CostumeRow *row = &rows[c];
-    if (!row_active(row) || group >= row->total_groups) return 0u;
-    const unsigned vc = row->vis_var_count[group];
-    if (vc <= 1u) return 0u;
-    const uint32_t widths_ptr = *recomp_memory_u32(WIDTHS + c * 4u);
-    const uint32_t ids_ptr = *recomp_memory_u32(IDS + c * 4u);
-    const unsigned id_count = *recomp_memory(ID_COUNT + c, 1u);
-    if (widths_ptr == 0u || ids_ptr == 0u) return 0u;
-    const uint8_t *widths = recomp_memory(widths_ptr, group + 1u);
-    unsigned base = 0u;
-    for (unsigned g = 0u; g < group; ++g) base += widths[g];
-    if (base + widths[group] > id_count) return 0u;
-    const uint8_t *ids = recomp_memory(ids_ptr, id_count);
-    for (unsigned v = 0u; v < vc; ++v) {
-        const unsigned vb = row->vis_var_base[group][v];
-        const unsigned vh = row->vis_var_hairs[group][v];
-        for (unsigned h = 0u; h < vh && vb + h < widths[group]; ++h) {
-            if (ids[base + vb + h] == id) return (uint8_t)v;
+    const uint8_t *widths = recomp_memory(row->widths, group_limit);
+    const uint8_t *ids = recomp_memory(row->ids, row->stock_count + row->added);
+    unsigned at = 0u;
+    for (unsigned group = 0u; group < group_limit; ++group) {
+        for (unsigned col = 0u; col < widths[group]; ++col) {
+            if (ids[at++] != id) continue;
+            if (group_out != NULL) *group_out = (uint8_t)group;
+            if (col_out != NULL) *col_out = (uint8_t)col;
+            return true;
         }
+    }
+    return false;
+}
+
+static uint8_t variant_of_id(const CostumeRow *row, unsigned group, uint8_t id)
+{
+    if (row == NULL || group >= row->total_groups || row->vis_var_count[group] <= 1u) return 0u;
+    uint8_t found_group = 0u, found_col = 0u;
+    if (!find_id_in_row(row, row->total_groups, id, &found_group, &found_col) || found_group != group) return 0u;
+    const unsigned vc = row->vis_var_count[group];
+    for (unsigned v = 0u; v < vc; ++v) {
+        const VariantSpan span = row->vis_vars[group][v];
+        if (found_col >= span.base && found_col < span.base + span.hairs) return (uint8_t)v;
     }
     return 0u;
 }
@@ -235,6 +241,34 @@ static const char *inspect_costume(const char *key, bool model, uint32_t *bytes)
     return path;
 }
 
+static bool inspect_pair(unsigned c, const char *stem, const char *kind_label, CostumeFile pair[2])
+{
+    char key[48];
+    snprintf(key, sizeof key, "costumes/%02u/%s.xpr", c, stem);
+    pair[0].path = inspect_costume(key, true, &pair[0].size);
+    snprintf(key, sizeof key, "costumes/%02u/%s.cat", c, stem);
+    pair[1].path = inspect_costume(key, false, &pair[1].size);
+    if (pair[0].path == NULL || pair[1].path == NULL) {
+        if (pair[0].path != NULL || pair[1].path != NULL)
+            fprintf(stderr, "recomp mods: incomplete %s %02u/%s skipped\n", kind_label, c, stem);
+        pair[0].path = pair[1].path = NULL;
+        return false;
+    }
+    return true;
+}
+
+static void append_variant(CostumeRow *row, unsigned out_g, unsigned *vc, unsigned *w,
+    unsigned *out_id, uint8_t *ids, const uint8_t *src_ids, uint8_t hair_count)
+{
+    if (*vc < MAX_VARIANTS) {
+        row->vis_vars[out_g][*vc] = (VariantSpan){ (uint8_t)*w, hair_count };
+        ++(*vc);
+    }
+    memcpy(ids + *out_id, src_ids, hair_count);
+    *out_id += hair_count;
+    *w += hair_count;
+}
+
 /* In Earn mode only the unlocked prefix precedes the new outfits. Restore
    that prefix from the original rows whenever the profile or setting changes,
    folding same-outfit stock recolors and stock-attached mod variants onto
@@ -262,52 +296,15 @@ static void show_groups(unsigned character, unsigned unlocked)
     for (unsigned g = 0u; g < unlocked; ++g) {
         if (row->stock_merge_parent[g] < unlocked) continue;
         unsigned w = 0u, vc = 0u;
-        if (vc < MAX_VARIANTS) {
-            row->vis_var_base[out_g][vc] = (uint8_t)w;
-            row->vis_var_hairs[out_g][vc] = stock_widths[g];
-            ++vc;
+        for (unsigned src = g; src < unlocked; ++src) {
+            if (src != g && row->stock_merge_parent[src] != g) continue;
+            append_variant(row, out_g, &vc, &w, &out_id, ids, stock_ids + orig_off[src], stock_widths[src]);
         }
-        for (unsigned k = 0u; k < stock_widths[g]; ++k) {
-            ids[out_id++] = stock_ids[orig_off[g] + k];
-            ++w;
-        }
-        for (unsigned ch = g + 1u; ch < unlocked; ++ch) {
-            if (row->stock_merge_parent[ch] != g) continue;
-            if (vc < MAX_VARIANTS) {
-                row->vis_var_base[out_g][vc] = (uint8_t)w;
-                row->vis_var_hairs[out_g][vc] = stock_widths[ch];
-                ++vc;
-            }
-            for (unsigned k = 0u; k < stock_widths[ch]; ++k) {
-                ids[out_id++] = stock_ids[orig_off[ch] + k];
-                ++w;
-            }
-        }
-        for (unsigned k = 0u; k < row->stock_extra_count[g]; ++k) {
-            const uint8_t hairs = row->stock_extra_hairs[g][k];
-            if (vc < MAX_VARIANTS) {
-                row->vis_var_base[out_g][vc] = (uint8_t)w;
-                row->vis_var_hairs[out_g][vc] = hairs;
-                ++vc;
-            }
-            for (unsigned h = 0u; h < hairs; ++h) {
-                ids[out_id++] = row->stock_extra[g][k][h];
-                ++w;
-            }
-        }
-        for (unsigned ch = g + 1u; ch < unlocked; ++ch) {
-            if (row->stock_merge_parent[ch] != g) continue;
-            for (unsigned k = 0u; k < row->stock_extra_count[ch]; ++k) {
-                const uint8_t hairs = row->stock_extra_hairs[ch][k];
-                if (vc < MAX_VARIANTS) {
-                    row->vis_var_base[out_g][vc] = (uint8_t)w;
-                    row->vis_var_hairs[out_g][vc] = hairs;
-                    ++vc;
-                }
-                for (unsigned h = 0u; h < hairs; ++h) {
-                    ids[out_id++] = row->stock_extra[ch][k][h];
-                    ++w;
-                }
+        for (unsigned src = g; src < unlocked; ++src) {
+            if (src != g && row->stock_merge_parent[src] != g) continue;
+            for (unsigned k = 0u; k < row->stock_extra_count[src]; ++k) {
+                const HairGroup *hg = &row->stock_extra[src][k];
+                append_variant(row, out_g, &vc, &w, &out_id, ids, hg->ids, hg->count);
             }
         }
         row->vis_var_count[out_g] = (uint8_t)vc;
@@ -316,18 +313,14 @@ static void show_groups(unsigned character, unsigned unlocked)
     row->visible_stock_groups = (uint8_t)out_g;
 
     for (unsigned eg = 0u; eg < row->added_groups; ++eg) {
+        const ExtraGroup *grp = &row->extra_groups[eg];
         unsigned w = 0u, vc = 0u;
-        for (unsigned v = 0u; v < row->extra_var_count[eg]; ++v) {
-            const uint8_t hairs = row->extra_var_hairs[eg][v];
-            if (vc < MAX_VARIANTS) {
-                row->vis_var_base[out_g][vc] = (uint8_t)w;
-                row->vis_var_hairs[out_g][vc] = hairs;
-                ++vc;
-            }
-            w += hairs;
+        for (unsigned v = 0u; v < grp->var_count; ++v) {
+            if (vc < MAX_VARIANTS) row->vis_vars[out_g][vc++] = (VariantSpan){ (uint8_t)w, grp->var_hairs[v] };
+            w += grp->var_hairs[v];
         }
         row->vis_var_count[out_g] = (uint8_t)vc;
-        widths[out_g++] = row->group_widths[eg];
+        widths[out_g++] = grp->width;
     }
     memcpy(ids + out_id, row->extra, row->standalone_added);
     out_id += row->standalone_added;
@@ -335,12 +328,10 @@ static void show_groups(unsigned character, unsigned unlocked)
     /* Battle records validate against the full list, including locked IDs. */
     for (unsigned g = unlocked; g < row->stock_groups; ++g) {
         row->vis_var_count[out_g] = 1u;
-        row->vis_var_base[out_g][0] = 0u;
-        row->vis_var_hairs[out_g][0] = stock_widths[g];
+        row->vis_vars[out_g][0] = (VariantSpan){ 0u, stock_widths[g] };
         widths[out_g++] = stock_widths[g];
-        for (unsigned k = 0u; k < stock_widths[g]; ++k) {
-            ids[out_id++] = stock_ids[orig_off[g] + k];
-        }
+        memcpy(ids + out_id, stock_ids + orig_off[g], stock_widths[g]);
+        out_id += stock_widths[g];
     }
     row->total_groups = (uint8_t)out_g;
     *recomp_memory(ID_COUNT + character, 1u) = (uint8_t)out_id;
@@ -370,19 +361,8 @@ void recomp_extra_costumes_set_online(bool online)
 static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uint8_t *id_out)
 {
     const unsigned raw_idx = row->added;
-    const unsigned index = (c * SLOTS + raw_idx) * 2u;
-    CostumeFile *pair = &files[index];
-    char key[48];
-    snprintf(key, sizeof key, "costumes/%02u/%s.xpr", c, stem);
-    pair[0].path = inspect_costume(key, true, &pair[0].size);
-    snprintf(key, sizeof key, "costumes/%02u/%s.cat", c, stem);
-    pair[1].path = inspect_costume(key, false, &pair[1].size);
-    if (pair[0].path == NULL || pair[1].path == NULL) {
-        if (pair[0].path != NULL || pair[1].path != NULL)
-            fprintf(stderr, "recomp mods: incomplete costume %02u/%s skipped\n", c, stem);
-        pair[0].path = pair[1].path = NULL;
-        return false;
-    }
+    CostumeFile *pair = &files[(c * SLOTS + raw_idx) * 2u];
+    if (!inspect_pair(c, stem, "costume", pair)) return false;
     *id_out = (uint8_t)(FIRST_EXTRA + raw_idx);
     ++row->added;
     return true;
@@ -407,21 +387,20 @@ static void install_row(unsigned c)
             snprintf(stem, sizeof stem, "s%02u_%u", g, col);
             uint8_t id = 0u;
             if (!load_costume_pair(c, row, stem, &id)) continue;
-            const unsigned idx = row->stock_extra_count[g]++;
-            row->stock_extra[g][idx][0] = id;
-            uint8_t hairs = 1u;
+            HairGroup *hg = &row->stock_extra[g][row->stock_extra_count[g]++];
+            hg->ids[0] = id;
+            hg->count = 1u;
             for (unsigned h = 1u; h < MAX_HAIRS && row->added < SLOTS; ++h) {
                 snprintf(stem, sizeof stem, "s%02u_%uh%u", g, col, h);
                 if (!load_costume_pair(c, row, stem, &id)) break;
-                row->stock_extra[g][idx][hairs++] = id;
+                hg->ids[hg->count++] = id;
             }
-            row->stock_extra_hairs[g][idx] = hairs;
         }
     }
 
     /* Standalone extra rows: costumes/<cc>/<slot>[_<col>][h<h>]. */
     for (unsigned slot = 0u; slot < SLOTS && row->added < SLOTS; ++slot) {
-        uint8_t group_width = 0u, var_count = 0u;
+        ExtraGroup grp = {0};
         for (unsigned col = 0u; col < MAX_COLS && row->added < SLOTS; ++col) {
             char stem[20];
             if (col == 0u) snprintf(stem, sizeof stem, "%02u", slot);
@@ -440,39 +419,28 @@ static void install_row(unsigned c)
                 row->extra[row->standalone_added++] = id;
                 ++hairs;
             }
-            row->extra_var_hairs[row->added_groups][var_count++] = hairs;
-            group_width = (uint8_t)(group_width + hairs);
+            grp.var_hairs[grp.var_count++] = hairs;
+            grp.width = (uint8_t)(grp.width + hairs);
         }
-        if (group_width > 0u) {
-            row->extra_var_count[row->added_groups] = var_count;
-            row->group_widths[row->added_groups++] = group_width;
-        }
+        if (grp.width > 0u) row->extra_groups[row->added_groups++] = grp;
     }
 
-    /* Offline stock costume replacements: costumes/<cc>/r<raw_id>.{xpr,cat,mcl}.
+    /* Offline stock costume replacements: costumes/<cc>/r<raw_id>.{xpr,cat}.
        Overwrites row->pairs[raw_id] offline; online restores row->stock_pairs. */
     const uint8_t *ids = recomp_memory(row->stock_ids, row->stock_count);
     unsigned span = 0u;
     for (unsigned i = 0u; i < row->stock_count; ++i)
         if (span <= ids[i]) span = ids[i] + 1u;
-    uint16_t stock_rep_file[FIRST_EXTRA];
-    memset(stock_rep_file, 0, sizeof stock_rep_file);
+    uint16_t stock_rep_file[FIRST_EXTRA] = {0};
     const unsigned rep_limit = span < FIRST_EXTRA ? span : FIRST_EXTRA;
     for (unsigned raw_id = 0u; raw_id < rep_limit && stock_file_count + 2u <= 2u * MAX_STOCK_REPLACEMENTS; ++raw_id) {
-        char key[48];
-        uint32_t xpr_size = 0u, cat_size = 0u;
-        snprintf(key, sizeof key, "costumes/%02u/r%02u.xpr", c, raw_id);
-        const char *xpr_path = inspect_costume(key, true, &xpr_size);
-        snprintf(key, sizeof key, "costumes/%02u/r%02u.cat", c, raw_id);
-        const char *cat_path = inspect_costume(key, false, &cat_size);
-        if (xpr_path == NULL || cat_path == NULL) {
-            if (xpr_path != NULL || cat_path != NULL)
-                fprintf(stderr, "recomp mods: incomplete stock replacement %02u/r%02u skipped\n", c, raw_id);
-            continue;
-        }
+        char stem[20];
+        snprintf(stem, sizeof stem, "r%02u", raw_id);
+        CostumeFile pair[2];
+        if (!inspect_pair(c, stem, "stock replacement", pair)) continue;
         const unsigned file = FIRST_STOCK_FILE + stock_file_count;
-        stock_files[stock_file_count++] = (CostumeFile){ xpr_path, xpr_size };
-        stock_files[stock_file_count++] = (CostumeFile){ cat_path, cat_size };
+        stock_files[stock_file_count++] = pair[0];
+        stock_files[stock_file_count++] = pair[1];
         stock_rep_file[raw_id] = (uint16_t)file;
         ++row->stock_replaced;
     }
@@ -510,20 +478,12 @@ static void install_row(unsigned c)
 
 uint8_t recomp_extra_costume_group(unsigned character, unsigned id, unsigned unlocked)
 {
-    if (session_online || character >= CHARACTERS) return 0u;
-    const CostumeRow *row = &rows[character];
-    if (!row_active(row)) return 0u;
+    CostumeRow *row = active_row(character);
+    if (row == NULL) return 0u;
     show_groups(character, unlocked);
+    uint8_t group = 0u;
     const unsigned active_groups = (unsigned)row->visible_stock_groups + row->added_groups;
-    const uint8_t *widths = recomp_memory(row->widths, active_groups);
-    const uint8_t *ids = recomp_memory(row->ids, row->stock_count + row->added);
-    unsigned at = 0u;
-    for (unsigned group = 0u; group < active_groups; ++group) {
-        for (unsigned col = 0u; col < widths[group]; ++col) {
-            if (ids[at++] == id) return (uint8_t)group;
-        }
-    }
-    return 0u;
+    return find_id_in_row(row, active_groups, (uint8_t)id, &group, NULL) ? group : 0u;
 }
 
 void recomp_extra_costumes_install(void)
@@ -546,11 +506,12 @@ static void unlocked_groups(void)
 {
     const unsigned c = (uint8_t)kernel_arg(1u);
     sub_0011E410();
-    if (session_online || c >= CHARACTERS || !row_active(&rows[c])) return;
+    CostumeRow *row = active_row(c);
+    if (row == NULL) return;
     const unsigned unlocked = (uint8_t)recomp_runtime.registers.eax;
     show_groups(c, unlocked);
     recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu)
-        | (uint32_t)(rows[c].visible_stock_groups + rows[c].added_groups);
+        | (uint32_t)(row->visible_stock_groups + row->added_groups);
 }
 
 /* select_find_costume_position(character, id, column_out) stops at the
@@ -558,23 +519,12 @@ static void unlocked_groups(void)
 static void find_position(void)
 {
     const unsigned c = (uint8_t)kernel_arg(1u);
-    const unsigned id = (uint8_t)kernel_arg(2u);
-    if (!session_online && c < CHARACTERS && row_active(&rows[c])) {
-        const CostumeRow *row = &rows[c];
-        const unsigned total_groups = row->total_groups;
-        const uint8_t *widths = recomp_memory(row->widths, total_groups);
-        const uint8_t *ids = recomp_memory(row->ids, row->stock_count + row->added);
-        unsigned at = 0u;
-        for (unsigned group = 0u; group < total_groups; ++group) {
-            for (unsigned col = 0u; col < widths[group]; ++col) {
-                if (ids[at++] != id) continue;
-                *recomp_memory(kernel_arg(3u), 1u) = (uint8_t)col;
-                kernel_return_caller_cleanup(group);
-                return;
-            }
-        }
-        *recomp_memory(kernel_arg(3u), 1u) = 0u;
-        kernel_return_caller_cleanup(0u);
+    const CostumeRow *row = active_row(c);
+    if (row != NULL) {
+        uint8_t group = 0u, col = 0u;
+        find_id_in_row(row, row->total_groups, (uint8_t)kernel_arg(2u), &group, &col);
+        *recomp_memory(kernel_arg(3u), 1u) = col;
+        kernel_return_caller_cleanup(group);
         return;
     }
     sub_0011E490();
@@ -587,10 +537,9 @@ static void group_width(void)
 {
     const unsigned c = (uint8_t)kernel_arg(1u);
     const unsigned group = (uint8_t)kernel_arg(2u);
-    if (!session_online && c < CHARACTERS && row_active(&rows[c])) {
-        const CostumeRow *row = &rows[c];
-        const unsigned total = row->total_groups;
-        const unsigned clamped = group < total ? group : total - 1u;
+    const CostumeRow *row = active_row(c);
+    if (row != NULL && row->total_groups > 0u) {
+        const unsigned clamped = group < row->total_groups ? group : row->total_groups - 1u;
         const uint8_t w = *recomp_memory(row->widths + clamped, 1u);
         recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu) | w;
         recomp_runtime.registers.esp += 4u;
@@ -609,24 +558,22 @@ static void select_column(void)
     const unsigned group = (uint8_t)recomp_runtime.registers.eax;
     const unsigned side = active_side;
     confirmed_this_tick = true;
-    if (!session_online && c < CHARACTERS && row_active(&rows[c])) {
-        const CostumeRow *row = &rows[c];
-        const unsigned total = row->total_groups;
-        const unsigned clamped = group < total ? group : total - 1u;
+    const CostumeRow *row = active_row(c);
+    if (row != NULL && row->total_groups > 0u) {
+        const unsigned clamped = group < row->total_groups ? group : row->total_groups - 1u;
         const unsigned vc = row->vis_var_count[clamped];
         const unsigned v = (side < 2u && selected_var[side] < vc) ? selected_var[side] : 0u;
-        const uint8_t base = vc > 0u ? row->vis_var_base[clamped][v] : 0u;
-        const uint8_t hairs = vc > 0u ? row->vis_var_hairs[clamped][v] : 1u;
+        const VariantSpan span = vc > 0u ? row->vis_vars[clamped][v] : (VariantSpan){ 0u, 1u };
         const unsigned slot = clamped < 0x14u ? clamped : 0x14u;
         uint8_t *wslot = recomp_memory(row->widths + slot, 1u);
         const uint8_t saved = *wslot;
-        *wslot = hairs;
+        *wslot = span.hairs;
         sub_001235E0();
         *wslot = saved;
         const uint8_t hair_off = (uint8_t)(recomp_runtime.registers.eax & 0xffu);
-        const uint8_t final_col = (uint8_t)(base + (hair_off < hairs ? hair_off : 0u));
+        const uint8_t final_col = (uint8_t)(span.base + (hair_off < span.hairs ? hair_off : 0u));
         recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu) | final_col;
-        confirm_preview_col = base;
+        confirm_preview_col = span.base;
         return;
     }
     sub_001235E0();
@@ -663,7 +610,7 @@ static void costume_menu_tick(void)
     if (!session_online && side < 2u && (char_before != last_char[side] || group_before != last_group[side])) {
         last_char[side] = char_before;
         last_group[side] = group_before;
-        selected_var[side] = variant_of_id(char_before, group_before, *recomp_memory(state + 0x13u, 1u));
+        selected_var[side] = variant_of_id(active_row(char_before), group_before, *recomp_memory(state + 0x13u, 1u));
     }
     active_side = side < 2u ? (uint8_t)side : 0xffu;
     confirm_preview_col = 0u;
@@ -689,14 +636,16 @@ static void costume_menu_tick(void)
 
     const uint8_t c = *recomp_memory(state + 0x12u, 1u);
     const uint8_t group = read_group(state);
-    const unsigned var_count = current_variant_count(c, group);
+    const CostumeRow *row = active_row(c);
     if (c != last_char[side] || group != last_group[side] || c != char_before || group != group_before) {
         last_char[side] = c;
         last_group[side] = group;
-        selected_var[side] = variant_of_id(c, group, *recomp_memory(state + 0x13u, 1u));
+        selected_var[side] = variant_of_id(row, group, *recomp_memory(state + 0x13u, 1u));
         recomp_runtime.registers = saved;
         return;
     }
+    const unsigned var_count = (row != NULL && group < row->total_groups && row->vis_var_count[group] > 0u)
+        ? row->vis_var_count[group] : 1u;
     if (var_count <= 1u) {
         selected_var[side] = 0u;
         recomp_runtime.registers = saved;
@@ -713,7 +662,7 @@ static void costume_menu_tick(void)
     if (left != right) {
         const unsigned cur = selected_var[side] < var_count ? selected_var[side] : 0u;
         const uint8_t next_var = (uint8_t)(right ? (cur + 1u) % var_count : (cur + var_count - 1u) % var_count);
-        const uint8_t next_col = variant_base_col(c, group, next_var);
+        const uint8_t next_col = row->vis_vars[group][next_var].base;
         selected_var[side] = next_var;
 
         const uint32_t pslot = kernel_call_lifted(sub_0011EFF0, &state, 1u) & 0xffu;
