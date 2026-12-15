@@ -111,15 +111,6 @@ void recomp_costume_inject_install(void)
 
 static bool neckwear(const RecompD3dPresenterDrawCommand *d)
 {
-    static const void *last_vertices, *last_indices;
-    static uint32_t last_count;
-    static bool last;
-    if (d->vertex_bytes == last_vertices && d->index_bytes == last_indices && d->index_count == last_count)
-        return last;
-    last_vertices = d->vertex_bytes;
-    last_indices = d->index_bytes;
-    last_count = d->index_count;
-    last = false;
     if (!d->vertex_bytes || !d->index_bytes || d->vertex_stride < 12 || !d->index_count || d->index_count > 3000)
         return false;
     const uint8_t *v = d->vertex_bytes;
@@ -130,7 +121,6 @@ static bool neckwear(const RecompD3dPresenterDrawCommand *d)
         memcpy(p, v + (size_t)idx[i] * d->vertex_stride, sizeof p);
         if (p[1] > 0.05f || p[1] < -0.04f || p[0] * p[0] + p[2] * p[2] > 0.09f * 0.09f) return false;
     }
-    last = true;
     return true;
 }
 
@@ -266,6 +256,8 @@ static void submit_fighter_pass(unsigned fighter, RecompCostumeAsset *a, const f
             d->depth.alpha_test_enable = p->alpha_test;
             d->depth.alpha_func = (RecompD3dCompareFunc)p->alpha_func;
             d->depth.alpha_ref = p->alpha_ref;
+        } else {
+            d->depth.alpha_test_enable = false;
         }
         recomp_d3d8_submit(&command);
     }

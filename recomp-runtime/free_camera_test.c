@@ -117,7 +117,9 @@ void sub_0014B690(void) { ++cyl_calls; recomp_runtime.registers.esp += 4u; }
 static bool suit_menu_open, suit_on;
 static unsigned browse_calls, browse_team;
 static int browse_steps;
+bool recomp_costume_inject_enabled(void) { return suit_on; }
 bool recomp_costume_inject_menu_open(void) { return suit_menu_open; }
+bool recomp_costume_inject_pending(unsigned fighter) { (void)fighter; return false; }
 void recomp_costume_inject_browse(unsigned team, int steps) { ++browse_calls; browse_team = team; browse_steps = steps; }
 bool recomp_costume_inject_describe(unsigned team, char *line, size_t size)
 {
@@ -557,13 +559,17 @@ static void suit_tests(void)
     check(browse_calls == 1u && browse_steps == 1 && shots == shots_before,
         "LB + D-pad right browses one suit forward without a screenshot");
     check(memcmp(&pad, &still, sizeof pad) == 0, "the game sees a still pad while LB + D-pad right browses");
+    /* Releasing LB while D-pad right stays held must not trigger a screenshot. */
+    sample_pad(0x0008u, 0u, 0u);
+    check(shots == shots_before, "releasing LB with D-pad right held does not take a screenshot");
     sample_pad(0u, 0u, 0u);
     recomp_overlay_take(&shown);
     check(shown.camera.active, "releasing LB after browsing does not hide the UI");
     check(has_control_pair(&shown, "LB", "D-Pad L/R", "Suit"), "the pad's controls list the swimsuit browse");
 
-    /* LB + D-pad left browses back without aiming. */
+    /* LB + D-pad left browses back without aiming, even if LB is released first. */
     sample_pad(0x0004u, 0xffu, 0u);
+    sample_pad(0x0004u, 0u, 0u);
     sample_pad(0u, 0u, 0u);
     recomp_overlay_take(&shown);
     check(browse_calls == 2u && browse_steps == -1 && strcmp(shown.camera.suit, team_line) == 0,
@@ -580,26 +586,36 @@ static void suit_tests(void)
     sample_pad(0x0008u, 0xffu, 0u);
     check(browse_calls == 2u, "LB + D-pad right does not browse while the swimsuit menu is open");
     sample_pad(0u, 0u, 0u);
-    sample_pad(0u, 0u, 0x0040u); /* L3 */
+    sample_pad(0u, 0u, 0x0040u); /* L3 while open */
     sample_pad(0u, 0u, 0u);
-    sample_pad(0u, 0u, 0x0080u); /* R3 */
+    sample_pad(0u, 0u, 0x0080u); /* R3 while open */
     build();
     check(recomp_free_camera_photo_active(), "R3 does not toggle the camera while the swimsuit menu is open");
     sample_pad(0u, 0u, 0u);
+    /* Closing the menu via L3 (combo hook closes menu before capture runs) must
+       not step speed on that press or while L3 stays held. */
     suit_menu_open = false;
+    sample_pad(0u, 0u, 0x0040u);
+    sample_pad(0u, 0u, 0x0040u);
+    sample_pad(0u, 0u, 0u);
 
-    /* Bring the UI back and confirm L3 did not step speed while the menu was open. */
+    /* Bring the UI back and confirm L3 did not step speed while closing the menu. */
     tap_key(RECOMP_INPUT_HOST_KEY_H);
     recomp_overlay_take(&shown);
     check(shown.camera.active && near(shown.camera.speed_multiplier, 1.0f),
-        "L3 does not step the speed while the swimsuit menu is open");
+        "L3 closing the swimsuit menu does not step the camera speed");
+
+    /* With swimsuits unavailable, LB + D-pad right keeps taking a screenshot. */
+    suit_on = false;
+    sample_pad(0x0008u, 0xffu, 0u);
+    check(shots == shots_before + 1u, "LB + D-pad right still takes a screenshot when swimsuits are off");
+    sample_pad(0u, 0u, 0u);
 
     /* With the menu closed R3 leaves again. */
     sample_pad(0u, 0u, 0x0080u);
     build();
     check(!recomp_free_camera_photo_active(), "R3 leaves the camera once the swimsuit menu is closed");
     sample_pad(0u, 0u, 0u);
-    suit_on = false;
 }
 
 /* Regression and feature tests: LB hide UI in photo mode, per-controller

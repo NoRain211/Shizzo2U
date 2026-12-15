@@ -9,6 +9,10 @@
 #include "input_pulse_source.h"
 #include "overlay_text.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,9 +34,9 @@ static struct {
     bool *failed;
     RecompCostumeCache cache;
     RecompCostumeAsset *worn[RECOMP_COSTUME_FIGHTERS];
-    int choice[RECOMP_COSTUME_TEAMS];
-    int pending[RECOMP_COSTUME_TEAMS];
-    uint64_t pending_ms[RECOMP_COSTUME_TEAMS];
+    int choice[RECOMP_COSTUME_FIGHTERS];
+    int pending[RECOMP_COSTUME_FIGHTERS];
+    uint64_t pending_ms[RECOMP_COSTUME_FIGHTERS];
     uint32_t key_present;
     uint64_t overlay_until;
     bool fav_only[RECOMP_COSTUME_TEAMS];
@@ -43,7 +47,7 @@ static struct {
 } menu;
 
 static RecompCostumeTeams teams;
-static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, open; } pad_state[PADS];
+static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, open, connected; } pad_state[PADS];
 
 static RecompSuitDisc *doaxbv_disc(void)
 {
@@ -71,26 +75,56 @@ static RecompCostumeAsset *pool_get(int index)
         menu.failed, menu.worn, RECOMP_COSTUME_FIGHTERS);
 }
 
-static void choose(unsigned team, int index)
+static int bank_girl(unsigned bank)
 {
-    menu.choice[team] = menu.pending[team] = index;
-    const int g = teams.team_girl[team];
-    if (g >= 0) teams.choice[team][g] = index;
-    RecompCostumeAsset *a = pool_get(index);
-    for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS)
-        if (g < 0 || teams.bank_girl[f] == g) menu.worn[f] = a;
-    fprintf(stderr, "recomp costume inject: P%u -> %s\n", team + 1u, suit_label(index));
+    const int g = teams.bank_girl[bank];
+    return g >= 0 ? g : teams.team_girl[bank % RECOMP_COSTUME_TEAMS];
 }
 
-static void scroll(unsigned team, int steps, uint64_t now)
+static unsigned active_bank(unsigned team)
+{
+    const int g = teams.team_girl[team];
+    if (g >= 0) {
+        if (teams.bank_girl[team] == g) return team;
+        if (teams.bank_girl[team + RECOMP_COSTUME_TEAMS] == g) return team + RECOMP_COSTUME_TEAMS;
+    }
+    return team;
+}
+
+static void choose_bank(unsigned bank, int index)
+{
+    const unsigned team = bank % RECOMP_COSTUME_TEAMS;
+    const int g = bank_girl(bank);
+    RecompCostumeAsset *a = index >= 0 ? pool_get(index) : NULL;
+    if (index >= 0 && !a) {
+        /* Preserve the previously worn suit when a non-stock suit fails to load. */
+        menu.pending[bank] = menu.choice[bank];
+        fprintf(stderr, "recomp costume inject: P%u%s kept %s (%s failed to load)\n",
+            team + 1u, bank < RECOMP_COSTUME_TEAMS ? "" : " partner",
+            suit_label(menu.choice[bank]), suit_label(index));
+        return;
+    }
+    menu.choice[bank] = menu.pending[bank] = index;
+    if (g >= 0) teams.choice[team][g] = index;
+    for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS)
+        if (f == bank || (g >= 0 && teams.bank_girl[f] == g)) {
+            menu.worn[f] = a;
+            menu.choice[f] = menu.pending[f] = index;
+        }
+    fprintf(stderr, "recomp costume inject: P%u%s -> %s\n",
+        team + 1u, bank < RECOMP_COSTUME_TEAMS ? "" : " partner", suit_label(index));
+}
+
+static void scroll_bank(unsigned bank, int steps, uint64_t now)
 {
     if (!steps) return;
-    const int g = teams.team_girl[team];
+    const unsigned team = bank % RECOMP_COSTUME_TEAMS;
+    const int g = bank_girl(bank);
     if (g < 0) return;
     int total = 1, at = 0;
     for (uint32_t i = 0; i < menu.count; ++i)
         if (menu.girl[i] == g && (!menu.fav_only[team] || menu.fav[i])) {
-            if ((int)i == menu.pending[team]) at = total;
+            if ((int)i == menu.pending[bank]) at = total;
             ++total;
         }
     if (total == 1) { menu.overlay_until = now + 2000u; return; }
@@ -104,8 +138,8 @@ static void scroll(unsigned team, int steps, uint64_t now)
                 break;
             }
     }
-    menu.pending[team] = pick;
-    menu.pending_ms[team] = now;
+    menu.pending[bank] = pick;
+    menu.pending_ms[bank] = now;
     menu.overlay_until = now + 2000u;
 }
 
@@ -116,12 +150,21 @@ static void favorites_save(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", menu.favorites_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    for (uint32_t i = 0; i < menu.count; ++i)
+    bool ok = true;
+    for (uint32_t i = 0; i < menu.count && ok; ++i)
         if (menu.fav[i] && menu.girl[i] >= 0)
-            fprintf(f, "%s %u\n", girls[menu.girl[i]], recomp_suit_pack_suit(menu.pack, i)->suit);
-    fclose(f);
-    remove(menu.favorites_path);
-    rename(tmp, menu.favorites_path);
+            ok = fprintf(f, "%s %u\n", girls[menu.girl[i]], recomp_suit_pack_suit(menu.pack, i)->suit) > 0;
+    if (ferror(f)) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        remove(tmp);
+        return;
+    }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, menu.favorites_path, MOVEFILE_REPLACE_EXISTING)) remove(tmp);
+#else
+    if (rename(tmp, menu.favorites_path) != 0) remove(tmp);
+#endif
 }
 
 static void favorites_load(void)
@@ -149,7 +192,7 @@ static void favorites_load(void)
 
 static void toggle_favorite(unsigned team, uint64_t now)
 {
-    const int i = menu.choice[team];
+    const int i = menu.choice[active_bank(team)];
     menu.overlay_until = now + 2000u;
     if (i < 0 || menu.girl[i] < 0) return;
     menu.fav[i] = !menu.fav[i];
@@ -201,6 +244,16 @@ static int held_steps(Hold *h, bool down, uint64_t now)
 static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
 {
     if (port >= PADS) return false;
+    if (!g) {
+        memset(&pad_state[port], 0, sizeof pad_state[port]);
+        return false;
+    }
+    const bool connected = recomp_input_host_pad_connected(port);
+    if (pad_state[port].connected && !connected) {
+        memset(&pad_state[port], 0, sizeof pad_state[port]);
+        return menu.tab_open;
+    }
+    pad_state[port].connected = connected;
     pad_state[port].lb = g->analog_buttons[RECOMP_INPUT_ANALOG_WHITE] != 0u;
     pad_state[port].rb = g->analog_buttons[RECOMP_INPUT_ANALOG_BLACK] != 0u;
     pad_state[port].lt = g->analog_buttons[RECOMP_INPUT_ANALOG_LTRIG] > 0x80u;
@@ -213,7 +266,7 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
         pad_state[port].open = !pad_state[port].open;
     pad_state[port].l3 = l3;
     pad_state[port].r3 = (g->buttons & 0x0080u) != 0;
-    return pad_state[port].open;
+    return pad_state[port].open || menu.tab_open;
 }
 
 static void adjust_opacity(unsigned team, int steps)
@@ -221,9 +274,13 @@ static void adjust_opacity(unsigned team, int steps)
     for (; steps > 0; --steps) menu.opacity[team] = menu.opacity[team] > 0 ? menu.opacity[team] - 25 : 100;
 }
 
-static void suit_line(unsigned team, char *line, size_t size)
+static void suit_line_bank(unsigned bank, char *line, size_t size)
 {
-    const int i = menu.pending[team], g = teams.team_girl[team];
+    const unsigned team = bank % RECOMP_COSTUME_TEAMS;
+    const int i = menu.pending[bank], g = bank_girl(bank);
+    const bool is_pending = menu.pending[bank] != menu.choice[bank];
+    const char *tag = bank >= RECOMP_COSTUME_TEAMS && teams.bank_girl[bank] >= 0 &&
+        teams.bank_girl[bank] != teams.team_girl[team] ? "b" : "";
     int pos = 0, total = 0;
     for (uint32_t k = 0; k < menu.count; ++k)
         if (g >= 0 && menu.girl[k] == g && (!menu.fav_only[team] || menu.fav[k])) {
@@ -231,11 +288,12 @@ static void suit_line(unsigned team, char *line, size_t size)
             if ((int)k == i) pos = total;
         }
     const char *mode = menu.fav_only[team] ? " fav" : "";
-    if (g < 0) snprintf(line, size, "P%u  no suits for this fighter", team + 1u);
-    else if (!total) snprintf(line, size, "P%u%s  no favorites yet (X / B in the L3 menu)", team + 1u, mode);
-    else if (i < 0) snprintf(line, size, "P%u%s  stock", team + 1u, mode);
-    else snprintf(line, size, "P%u%s  %d / %d  %s%s", team + 1u, mode, pos, total, suit_label(i),
-        menu.fav[i] ? "  *" : "");
+    const char *pend = is_pending ? " ..." : "";
+    if (g < 0) snprintf(line, size, "P%u%s  no suits for this fighter", team + 1u, tag);
+    else if (!total) snprintf(line, size, "P%u%s%s  no favorites yet (X / B in the L3 menu)", team + 1u, tag, mode);
+    else if (i < 0) snprintf(line, size, "P%u%s%s  stock%s", team + 1u, tag, mode, pend);
+    else snprintf(line, size, "P%u%s%s  %d / %d  %s%s%s", team + 1u, tag, mode, pos, total, suit_label(i),
+        menu.fav[i] ? "  *" : "", pend);
 }
 
 bool recomp_costume_menu_enabled(void)
@@ -264,14 +322,14 @@ bool recomp_costume_menu_enabled(void)
             }
         }
         recomp_costume_teams_init(&teams);
-        for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) menu.choice[t] = menu.pending[t] = -1;
+        for (unsigned b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b) menu.choice[b] = menu.pending[b] = -1;
         favorites_load();
         const char *opacity = getenv("RECOMP_COSTUME_OPACITY");
         menu.opacity[0] = menu.opacity[1] =
             opacity ? (atoi(opacity) < 0 ? 0 : atoi(opacity) > 100 ? 100 : atoi(opacity) / 25 * 25) : 100;
         const char *fav_only = getenv("RECOMP_COSTUME_FAVORITES_ONLY");
         if (fav_only && *fav_only == '1') menu.fav_only[0] = menu.fav_only[1] = true;
-        menu.enabled = menu.count > 0u;
+        menu.enabled = menu.count > 0u && doaxbv_disc() != NULL;
         if (menu.enabled) {
             recomp_input_host_set_combo_hook(pad_hook);
             fprintf(stderr, "recomp costume inject: %u suits available; 1 / 2 (Shift back), Tab or L3 menu\n",
@@ -293,17 +351,24 @@ bool recomp_costume_inject_menu_open(void)
     return false;
 }
 
-void recomp_costume_inject_browse(unsigned team, int steps)
+void recomp_costume_inject_browse(unsigned fighter, int steps)
 {
     if (!steps || !recomp_costume_menu_enabled()) return;
-    scroll(team % RECOMP_COSTUME_TEAMS, steps, SDL_GetTicks());
+    scroll_bank(fighter % RECOMP_COSTUME_FIGHTERS, steps, SDL_GetTicks());
 }
 
-bool recomp_costume_inject_describe(unsigned team, char *line, size_t size)
+bool recomp_costume_inject_describe(unsigned fighter, char *line, size_t size)
 {
     if (!recomp_costume_menu_enabled() || size == 0u) return false;
-    suit_line(team % RECOMP_COSTUME_TEAMS, line, size);
+    suit_line_bank(fighter % RECOMP_COSTUME_FIGHTERS, line, size);
     return true;
+}
+
+bool recomp_costume_inject_pending(unsigned fighter)
+{
+    if (!recomp_costume_menu_enabled()) return false;
+    const unsigned b = fighter % RECOMP_COSTUME_FIGHTERS;
+    return menu.pending[b] != menu.choice[b];
 }
 
 void recomp_costume_menu_poll(uint32_t present)
@@ -323,7 +388,11 @@ void recomp_costume_menu_poll(uint32_t present)
         char *end;
         const unsigned long at = strtoul(c, &end, 10);
         if (end == c) break;
-        if (at == present) { scroll(0, 1, now); choose(0, menu.pending[0]); }
+        if (at == present) {
+            const unsigned b = active_bank(0);
+            scroll_bank(b, 1, now);
+            choose_bank(b, menu.pending[b]);
+        }
         c = *end == ',' ? end + 1 : end;
     }
     unsigned fav_n = 0;
@@ -346,7 +415,7 @@ void recomp_costume_menu_poll(uint32_t present)
     const bool shift = KEY(SHIFT);
     const bool cycle[RECOMP_COSTUME_TEAMS] = {KEY(1) || KEY(F5), KEY(2) || KEY(F6)};
     for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
-        scroll(t, (shift ? -1 : 1) * held_steps(&keys_hold[t], cycle[t], now), now);
+        scroll_bank(active_bank(t), (shift ? -1 : 1) * held_steps(&keys_hold[t], cycle[t], now), now);
     const bool f_key = KEY(F), g_key = KEY(G);
     if (f_key && !f_down) toggle_favorite(shift ? 1u : 0u, now);
     if (g_key && !g_down) toggle_favorites_only(now);
@@ -363,9 +432,9 @@ void recomp_costume_menu_poll(uint32_t present)
         adjust_opacity(0, held_steps(&opacity_hold[port][0], all_held && pad_state[port].lb, now));
         adjust_opacity(1, held_steps(&opacity_hold[port][1], all_held && pad_state[port].rb, now));
         const bool on = held && !both;
-        scroll(0, held_steps(&suit_hold[port][0], on && pad_state[port].lb, now) -
+        scroll_bank(active_bank(0), held_steps(&suit_hold[port][0], on && pad_state[port].lb, now) -
             held_steps(&suit_hold[port][1], on && pad_state[port].lt, now), now);
-        scroll(1, held_steps(&suit_hold[port][2], on && pad_state[port].rb, now) -
+        scroll_bank(active_bank(1), held_steps(&suit_hold[port][2], on && pad_state[port].rb, now) -
             held_steps(&suit_hold[port][3], on && pad_state[port].rt, now), now);
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             const bool press = on && (t == 0u ? pad_state[port].x : pad_state[port].b);
@@ -376,8 +445,8 @@ void recomp_costume_menu_poll(uint32_t present)
         if (y && !y_down[port]) toggle_favorites_only(now);
         y_down[port] = y;
     }
-    for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
-        if (menu.pending[t] != menu.choice[t] && now - menu.pending_ms[t] >= 150u) choose(t, menu.pending[t]);
+    for (unsigned b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b)
+        if (menu.pending[b] != menu.choice[b] && now - menu.pending_ms[b] >= 150u) choose_bank(b, menu.pending[b]);
     static bool shown;
     if (recomp_free_camera_active() && !menu.modifier_held) { shown = false; return; }
     RecompOverlayText text;
@@ -386,7 +455,7 @@ void recomp_costume_menu_poll(uint32_t present)
         recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 or Tab closes)" : "Swimsuit");
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             char line[RECOMP_OVERLAY_LINE_SIZE];
-            suit_line(t, line, sizeof line);
+            suit_line_bank(active_bank(t), line, sizeof line);
             recomp_overlay_add_line(&text, "%s", line);
         }
         if (menu.modifier_held)
@@ -407,27 +476,28 @@ RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned f, unsigned slot,
     uint8_t ch, int girl, bool is_head, uint32_t present)
 {
     const unsigned team = f % RECOMP_COSTUME_TEAMS;
-    if (menu.keep_head) {
-        if (recomp_costume_teams_note(&teams, f, girl, -1, is_head, present)) {
-            if (teams.choice[team][girl] == RECOMP_COSTUME_UNSET) {
-                static int start_fav = -1;
-                if (start_fav < 0) {
-                    const char *t = getenv("RECOMP_COSTUME_START_FAVORITE");
-                    start_fav = t && *t == '1';
-                }
-                int pick = start_suit_for_girl(girl);
-                if (pick < 0 && start_fav) pick = first_favorite(girl);
-                teams.choice[team][girl] = pick;
+    if (recomp_costume_teams_note(&teams, f, girl, -1, is_head, present)) {
+        if (teams.choice[team][girl] == RECOMP_COSTUME_UNSET) {
+            static int start_fav = -1;
+            if (start_fav < 0) {
+                const char *t = getenv("RECOMP_COSTUME_START_FAVORITE");
+                start_fav = t && *t == '1';
             }
-            menu.worn[f] = pool_get(teams.choice[team][girl]);
-            fprintf(stderr, "recomp costume inject: P%u%s (slot %u char 0x%02x) is %s in %s\n",
-                team + 1u, f < RECOMP_COSTUME_TEAMS ? "" : " partner", slot, ch, girls[girl],
-                suit_label(teams.choice[team][girl]));
+            int pick = start_suit_for_girl(girl);
+            if (pick < 0 && start_fav) pick = first_favorite(girl);
+            teams.choice[team][girl] = pick;
         }
-        const int on = teams.team_girl[team];
-        if (on >= 0 && teams.choice[team][on] != RECOMP_COSTUME_UNSET &&
-            menu.choice[team] != teams.choice[team][on])
-            menu.choice[team] = menu.pending[team] = teams.choice[team][on];
+        int pick = teams.choice[team][girl];
+        RecompCostumeAsset *a = pick >= 0 ? pool_get(pick) : NULL;
+        if (pick >= 0 && !a) pick = teams.choice[team][girl] = -1;
+        menu.worn[f] = a;
+        menu.choice[f] = menu.pending[f] = pick;
+        fprintf(stderr, "recomp costume inject: P%u%s (slot %u char 0x%02x) is %s in %s\n",
+            team + 1u, f < RECOMP_COSTUME_TEAMS ? "" : " partner", slot, ch, girls[girl],
+            suit_label(pick));
     }
+    if (girl >= 0 && teams.choice[team][girl] != RECOMP_COSTUME_UNSET &&
+        menu.choice[f] != teams.choice[team][girl])
+        menu.choice[f] = menu.pending[f] = teams.choice[team][girl];
     return menu.worn[f];
 }

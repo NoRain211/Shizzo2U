@@ -20,8 +20,9 @@
 extern "C" {
 #endif
 
-/* Installs the draw intercept when swimsuits are configured. Safe to call once
-   at runner startup; disabled when no pack/dir is set or online_forced. */
+/* Installs the draw intercept when both the recipe pack and DOAXBV disc are
+   usable. Safe to call once at runner startup; purely host-side (no guest RAM
+   writes), so it remains safe in rollback netplay and SyncTest. */
 void recomp_costume_inject_install(void);
 bool recomp_costume_inject_enabled(void);
 
@@ -32,9 +33,11 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const RecompD3dPresenterDrawCommand *template_draw,
     const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */);
 
-/* Free camera / photo mode integration: browse a team's suit and describe it. */
-void recomp_costume_inject_browse(unsigned team, int steps);
-bool recomp_costume_inject_describe(unsigned team, char *line, size_t size);
+/* Free camera / photo mode integration: browse a fighter bank's suit (0-3)
+   and describe or check whether a suit change is still pending. */
+void recomp_costume_inject_browse(unsigned fighter, int steps);
+bool recomp_costume_inject_describe(unsigned fighter, char *line, size_t size);
+bool recomp_costume_inject_pending(unsigned fighter);
 bool recomp_costume_inject_menu_open(void);
 
 #ifdef __cplusplus
