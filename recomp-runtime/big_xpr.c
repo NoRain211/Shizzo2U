@@ -14,9 +14,9 @@
    data section kept elsewhere needs only the resources' data offsets moved by
    the distance between the two. Each file in use owns one fixed block of
    the memory above the game's 64 MB, until its slot is read again.
-   shortcut: the table of blocks is not part of a rollback snapshot, so a
-   rewind across a model load keeps the newer table; track it there before
-   allowing oversized models online. */
+   A rewind puts back the table of blocks and, for any block that no longer
+   holds the model it names, its data section, so a rollback across a model
+   load replays onto the same bytes; frames that load no model do no I/O. */
 enum {
     BANK_LOAD = 0x0028a080u,
     SLOT_BYTES = RECOMP_BIG_XPR_SLOT_BYTES,
@@ -61,27 +61,54 @@ static uint32_t turn_offsets(uint8_t *header, uint32_t header_size, uint32_t del
     return turned;
 }
 
-/* One oversized file in use: where its slot is, its sizes, and one data offset
-   as the game left it after registering. A fresh read of the slot changes the
-   sizes or, with the same header size, puts that offset back.
-   Entry i owns block i. */
-static struct { uint32_t file, total, header, check, value; } loaded[MAX_LOADED];
+/* One oversized file in use: where its slot is, its sizes, one data offset as
+   the game left it after registering, and the mod file it came from. A fresh
+   read of the slot changes the sizes or, with the same header size, puts that
+   offset back. Entry i owns block i. */
+typedef struct Loaded {
+    uint32_t file, total, header, check, value;
+    int xpr; /* its registry entry in mod_loader.c, which names the file */
+} Loaded;
+
+/* What each block holds now, so a rewind re-reads only what changed. */
+typedef struct Resident { int xpr; uint32_t total, header; } Resident;
+
+static Loaded loaded[MAX_LOADED];
+static Resident resident[MAX_LOADED];
 
 void recomp_big_xpr_reset(void)
 {
     memset(loaded, 0, sizeof loaded);
+    for (unsigned i = 0u; i < MAX_LOADED; ++i) resident[i] = (Resident){-1, 0u, 0u};
+}
+
+static uint32_t block_at(unsigned entry)
+{
+    return RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE + entry * BLOCK_BYTES;
 }
 
 static int place_data(uint32_t file)
 {
+    /* The file the read into this slot named. Two mod files can share these
+       header bytes, so the slot alone cannot say which model it holds. */
+    const int noted = recomp_mod_xpr_noted(file);
     unsigned free_entry = MAX_LOADED;
     for (unsigned i = 0u; i < MAX_LOADED; ++i) {
         const bool in_use = loaded[i].file != 0u && *recomp_memory_u32(loaded[i].file + 4u) == loaded[i].total &&
             *recomp_memory_u32(loaded[i].file + 8u) == loaded[i].header &&
             *recomp_memory_u32(loaded[i].check) == loaded[i].value;
-        if (in_use && loaded[i].file == file) return (int)i; /* loaded again, not read again */
+        if (in_use && loaded[i].file == file) {
+            /* Loaded again, not read again: its block still holds this model.
+               A read of another file with the same header leaves the slot
+               looking the same, so only a note that names another file says
+               the block is stale; then keep the block and read it again. */
+            if (noted < 0 || noted == loaded[i].xpr) return (int)i;
+            loaded[i] = (Loaded){0};
+            free_entry = i;
+            break;
+        }
         if (in_use) continue;
-        loaded[i].file = 0u; /* its slot was read again or reused */
+        loaded[i] = (Loaded){0}; /* its slot was read again or reused */
         if (free_entry == MAX_LOADED) free_entry = i;
     }
     const uint32_t total = *recomp_memory_u32(file + 4u), header_size = *recomp_memory_u32(file + 8u);
@@ -91,20 +118,19 @@ static int place_data(uint32_t file)
     uint8_t *header = recomp_memory(file, header_size);
     const uint32_t data_size = total - header_size;
     if (free_entry == MAX_LOADED || data_size > BLOCK_BYTES) {
-        if (recomp_mod_xpr_data(header, header_size, total, NULL) == 0) return -1;
+        if (recomp_mod_xpr_data(file, header, header_size, total, NULL, NULL) == 0) return -1;
         recomp_stop(2, free_entry == MAX_LOADED ? "big-xpr:slots" : "big-xpr:memory:%u-bytes", data_size);
     }
-    const uint32_t block = RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE + free_entry * BLOCK_BYTES;
-    const int status = recomp_mod_xpr_data(header, header_size, total, recomp_memory(block, data_size));
+    const uint32_t block = block_at(free_entry);
+    resident[free_entry] = (Resident){-1, 0u, 0u};
+    int xpr = -1;
+    const int status = recomp_mod_xpr_data(file, header, header_size, total, recomp_memory(block, data_size), &xpr);
     if (status == 0) return -1;
     if (status < 0) recomp_stop(2, "big-xpr:data");
     uint32_t first = 0u;
     if (turn_offsets(header, header_size, block - (file + header_size), &first) == 0u) return -1;
-    loaded[free_entry].file = file;
-    loaded[free_entry].total = total;
-    loaded[free_entry].header = header_size;
-    loaded[free_entry].check = file + first;
-    loaded[free_entry].value = *recomp_memory_u32(file + first);
+    loaded[free_entry] = (Loaded){file, total, header_size, file + first, *recomp_memory_u32(file + first), xpr};
+    resident[free_entry] = (Resident){xpr, total, header_size};
     fprintf(stderr, "recomp mods: model at %08x keeps %u data bytes at %08x\n", file, data_size, block);
     return (int)free_entry;
 }
@@ -117,6 +143,43 @@ static void bank_load(void)
     /* Registering the resources adds their base to each data offset, so the
        slot holds the model while the registered value stays. */
     if (slot >= 0) loaded[slot].value = *recomp_memory_u32(loaded[slot].check);
+}
+
+size_t recomp_big_xpr_state_size(void)
+{
+    return sizeof loaded + recomp_mod_xpr_notes_state_size();
+}
+
+void recomp_big_xpr_state_save(void *state)
+{
+    uint8_t *out = state;
+    memcpy(out, loaded, sizeof loaded);
+    recomp_mod_xpr_notes_state_save(out + sizeof loaded);
+}
+
+bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size)
+{
+    return memcmp(left, right, size) == 0;
+}
+
+void recomp_big_xpr_state_restore(const void *state)
+{
+    const uint8_t *in = state;
+    const Loaded *saved = (const Loaded *)in;
+    for (unsigned i = 0u; i < MAX_LOADED; ++i) {
+        const Loaded *want = &saved[i];
+        if (want->file == 0u) continue;
+        if (resident[i].xpr == want->xpr && resident[i].total == want->total &&
+            resident[i].header == want->header) continue; /* still its model */
+        if (want->xpr < 0 || want->total <= want->header ||
+            want->total - want->header > BLOCK_BYTES ||
+            recomp_mod_xpr_read(want->xpr, want->header, want->total,
+                recomp_memory(block_at(i), want->total - want->header)) != 1)
+            recomp_stop(2, "big-xpr:rewind");
+        resident[i] = (Resident){want->xpr, want->total, want->header};
+    }
+    memcpy(loaded, saved, sizeof loaded);
+    recomp_mod_xpr_notes_state_restore(in + sizeof loaded);
 }
 
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t guest_address)

@@ -65,11 +65,40 @@ typedef bool (*RecompModBaseRead)(void *context, uint64_t offset, void *buffer, 
 bool recomp_mod_overlay_read(const RecompModOverlay *overlay, RecompModBaseRead base, void *context,
     uint64_t offset, void *buffer, uint32_t length, uint32_t *read);
 
-/* A model served as its header alone (a mod's .xpr over 2 MiB): reads the
-   data section of the mod file whose header is these bytes; with data NULL,
-   only says whether a mod has such a file. Returns 1 if matched and read
-   (or matched with data NULL), 0 if no mod has it, -1 on read error. */
-int recomp_mod_xpr_data(const uint8_t *header, uint32_t header_size, uint32_t total_size, uint8_t *data);
+/* ---- Oversized models ---------------------------------------------------
+
+   A mod's fighter model (.xpr) may be larger than the 2 MiB slot the game
+   reads each one into, so it is served as its header alone and big_xpr.c
+   places its data section in the runtime's memory above the retail 64 MB
+   when the game loads it. A load names no file, only the header bytes in the
+   slot, and two recolors of one model can carry the same header and sizes;
+   the read that filled the slot therefore names its file, and the load takes
+   that one. */
+/* The registered oversized model at this host path, or NULL. */
+const char *recomp_mod_big_xpr_path(const char *host_path);
+/* The file whose shortened header a read at `offset` of the overlay starts;
+   *starts says the read begins an entry's own first bytes. */
+const char *recomp_mod_overlay_big_xpr_at(const RecompModOverlay *overlay, uint64_t offset, bool *starts);
+/* Notes the file whose first bytes a read put at a guest address; NULL (or a
+   path that is no oversized model) clears the note. Both addresses lose their
+   cached alias, so 0x80xxxxxx and 0x00xxxxxx name one buffer. */
+void recomp_mod_note_xpr_read(uint32_t address, const char *path);
+/* The registry entry noted for a guest address's last read, or -1. */
+int recomp_mod_xpr_noted(uint32_t address);
+/* The data section for the model the game is loading at guest address `file`,
+   whose header is these bytes; index receives the registry entry read. With
+   data NULL it only says whether a mod has such a file. Returns 1 if matched
+   and read (or matched with data NULL), 0 if no mod has it, -1 on read error. */
+int recomp_mod_xpr_data(uint32_t file, const uint8_t *header, uint32_t header_size, uint32_t total_size,
+    uint8_t *data, int *index);
+/* Reads registered entry `index`'s data section again, for a rewind that put
+   back a model this slot no longer holds: 1 read, 0 no such file or sizes
+   differ, -1 on read error. */
+int recomp_mod_xpr_read(int index, uint32_t header_size, uint32_t total_size, uint8_t *data);
+/* Rewind state for the read notes, carried in big_xpr's snapshot. */
+size_t recomp_mod_xpr_notes_state_size(void);
+void recomp_mod_xpr_notes_state_save(void *state);
+void recomp_mod_xpr_notes_state_restore(const void *state);
 
 /* ---- Swappable entries ------------------------------------------------
 

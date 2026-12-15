@@ -33,6 +33,8 @@ static uint8_t pad_held_override;
 static bool stub_left, stub_right, stub_online, stub_confirm, stub_close, stub_up_down;
 static unsigned stub_sfx_calls, stub_resolve_calls, stub_set_calls, stub_load_calls;
 static uint32_t stub_last_resolve_col, stub_last_set_costume, stub_confirmed_col, stub_confirm_preview_col;
+static uint32_t stub_noted_addr;
+static const char *stub_noted_path;
 
 uint8_t *recomp_memory(uint32_t at, size_t size)
 {
@@ -129,6 +131,11 @@ void sub_00123E90(void)
     kernel_return_caller_cleanup(1u);
 }
 void sub_000D6F60(void) { kernel_return_caller_cleanup(2u); }
+void recomp_mod_note_xpr_read(uint32_t address, const char *path)
+{
+    stub_noted_addr = address;
+    stub_noted_path = path;
+}
 
 const char *recomp_mod_replacement(const char *key)
 {
@@ -369,9 +376,11 @@ int main(void)
     memset(ram + BUFFER, 0xee, 2049u);
     /* Oversized XPR serves only its 80-byte header into the 2048-byte sector. */
     CHECK(call(0xd6f60u, pair & 0xffffu, BUFFER, 0x80u) == 3u && memcmp(ram + BUFFER, "XPR0", 4u) == 0);
+    CHECK(stub_noted_addr == BUFFER && stub_noted_path == test_paths[2]);
     CHECK(WORD(0x80u) == 2048u && ram[BUFFER + 79u] == 3u && ram[BUFFER + 80u] == 0u);
     CHECK(ram[BUFFER + 2047u] == 0u && ram[BUFFER + 2048u] == 0xeeu);
     CHECK(call(0xd6f60u, pair >> 16, BUFFER, 0u) == 3u && ram[BUFFER + 4u] == 4u);
+    CHECK(stub_noted_addr == BUFFER && stub_noted_path == test_paths[3]);
 
     /* Remember Picks in Earn mode must sync the guest table to `unlocked`
        before the caller resolves the returned group to a costume ID. */

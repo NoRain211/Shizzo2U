@@ -506,10 +506,12 @@ static void bridge_nt_allocate_virtual_memory(void)
     } else if (existing != NULL && existing->kind == ALLOCATION_VIRTUAL &&
                (uint64_t)base + size <= (uint64_t)existing->base + existing->size) {
         /* Committing inside a tracked region keeps its contents. */
-    } else if (!guest_range_is_mapped(base, size) ||
+    } else if ((uint64_t)base + size > XBOX_MOD_RAM_BASE || !guest_range_is_mapped(base, size) ||
                track_allocation(
                    base, size, protect == 0u ? PAGE_READWRITE : protect,
                    ALLOCATION_VIRTUAL) == NULL) {
+        /* The runtime's memory above the retail 64 MB holds mod models; a
+           mapping there would zero them. */
         status = STATUS_NO_MEMORY;
     } else {
         recomp_guest_memset(base, 0, size);

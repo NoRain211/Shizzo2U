@@ -700,14 +700,16 @@ static void start_read(void)
         sub_000D6F60();
         return;
     }
+    const uint32_t dest = kernel_arg(2u);
     const uint32_t size = (file->size + 2047u) & ~2047u;
-    uint8_t *out = recomp_memory(kernel_arg(2u), size);
+    uint8_t *out = recomp_memory(dest, size);
     FILE *f = file->path != NULL ? fopen(file->path, "rb") : NULL;
     const bool ok = f != NULL && fread(out, 1u, file->size, f) == file->size;
     if (f != NULL) fclose(f);
     if (!ok) recomp_stop(2, "extra-costumes:read:%u", file_id);
     memset(out + file->size, 0, size - file->size);
-    recomp_multi_cloth_note_cat(kernel_arg(2u), file->size, file->path);
+    recomp_multi_cloth_note_cat(dest, file->size, file->path);
+    recomp_mod_note_xpr_read(dest, file->path);
     if (kernel_arg(3u) != 0u) *recomp_memory_u32(kernel_arg(3u)) = size;
     kernel_return_caller_cleanup(COMPLETE);
 }
