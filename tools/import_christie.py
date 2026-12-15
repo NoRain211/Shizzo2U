@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Make Christie playable from your own Dead or Alive 3 disc.
+
+DOA2U's disc still lists Christie, DOA3's fighter, and carries two of her DOA3
+costumes, but not her moves. This tool converts her move bank and motions
+from your DOA3 ISO or extracted disc (the Japan or Europe release) and those
+two costumes from your DOA2U disc into private/christie/, where the game
+finds them (recomp-runtime/christie.c) and gives her a slot on Character
+Select. Build the game first: it reads the DOA2U disc in private/play-disc.
+Nothing it writes may be committed.
+
+    python tools/import_christie.py F:/DOA3/doa3.iso
+    python tools/import_christie.py F:/DOA3/doa3.iso F:/DOA4/doa4.iso
+    python tools/import_christie.py F:/DOA3/doa3.iso --doa4 F:/DOA4/doa4.iso
+"""
+import argparse
+import hashlib
+import os
+import struct
+import sys
+
+import christie_ai
+import christie_bank
+import christie_model
+import xbe_info
+from disc_source import Folder, open_source
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+CHRISTIE = 20
+# DOA2U (DOA2.xbe): a fighter's (BIN, MOT) file ids, three pairs behind the
+# first pointer of its 8-byte row; a file id's archive (u8) and entry (u16 at
+# +2); and the costumes the disc installs: {u8 character, 0, u8 0xa0 + n, 0,
+# u32 XPR id, u32 CAT id, sizes}, 20 bytes each.
+FILE_LISTS, FILE_TABLE, INSTALLED = 0x693b50, 0x69f120, 0x694018
+COMMON_SCRIPTS, COMMON_MOTIONS = 1, 2   # anime_cm.bin and comon.mot (common_files_load, 0xd35c0)
+# Sprites: a sprite id is group << 16 | index, its 12-byte rectangle {left,
+# top, right, bottom, u16 texture} is in the group's table at 0x686698; group
+# 1 (the fight's) is loaded from spgame.xpr and group 4 (Character Select's)
+# from spchrsel.xpr. Christie's select icon is the first sprite of her row of
+# the select grid's template (20 bytes a row from 0x6e0c28, sprites from +4);
+# the life bar's faces are per character at 0x68ee08 and 0x68ee88.
+SPRITE_RECTS, SELECT_TEMPLATE, CHRISTIE_ROW = 0x686698, 0x6e0c28, 16
+FACE_TABLES, FRAME_DONOR = (0x68ee08, 0x68ee88), 13          # Ayane's frames
+SPRITE_FILES = {1: "spgame.xpr", 4: "spchrsel.xpr"}
+ARCHIVES = ("DOA2/datadvd.afs", "DOA2/datahdd.afs", "DOA2/datahdd2.afs")
+# The fighters both games have, as DOA2U characters; Hitomi is the last but one.
+SHARED = (*range(10), 12, 13, 21, 24)
+HITOMI = SHARED.index(21)
+# DOA3's executable, Japan then Europe: its common reaction records, the
+# pointer to Christie's body table, its throw-link table (146 rows), its
+# knock-back lists (a pointer per character), its camera table descriptors
+# (5 {count, pointer} pairs: scripts then channels 0 to 3), its launch rows
+# (the 0xaa both releases share), its throw-camera lists (a pointer per
+# character), entry 0x2f of its Continue subtitle table (6 language pointers),
+# and its command list page/count tables (0x68 bytes apart, per character).
+DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3dcaf8, 0x2d95a0, 0x3e3c48, 0x30b4c0, 0x26c6c0),
+               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3dd550, 0x2d9fa0, 0x3e46a0, 0x30bed0, 0x26d0c0))
+# Character Select's camera scripts for her, while the cursor is on her and
+# once picked: DOA3's, and DOA2U's (g_camera_scripts) of the same shapes
+# (Helena's) that take their values. christie.c points their streams at them.
+CAMERAS3, CAMERA_SCRIPTS, CAMERA_TEMPLATES = (0x2b0, 0x2c3), 0x61fd70, (0x1e2, 0x1f1)
+REACTIONS = "4fa47082c305535f12a10e3ad67efd5a0136f8172ffc1319a78b879a73a8377c"
+BODY = "af27d8acca8b479298b2897905e41fb5082a954d9c7f17073945ffaa373fe6fa"
+LINKS, LINK_ROWS = "f8b88ef0c893038082fd46affa876d1ffcf9e89171ac3ae48cd8936b9469efb2", 146
+COLLISIONS, COLLISION_ROWS = "76f66bc1af80cca7954f7d10d7f715d4a6ea9d04c223c87660228bd3a608d1e5", 48
+LAUNCHES, LAUNCH_ROWS = "a54ad9d0d677f352438832e0409c5c7b01d3219e8d7ccb916066828463fce243", 0xaa
+THROW_CAMERAS, THROW_CAMERA_ROWS = "82bedc5a422aff5dee67e4508f6e27c17809e6425fda430df481ac18fc092fda", 44
+# Christie's BIN, main MOT and her two other MOTs in DOA3's loadfile.afs, by size and hash.
+DOA3_FILES = (
+    (68986, "43232c3b65ae6f1dc586759503fad652ffdc2dc7a47ce67d1f6d383c79f62c81"),
+    (1523452, "fc80abd678aa71642b30fa960326f2aac9320dd72341dfb845b469f5635cb598"),
+    (527488, "dfef4b0773b059bd6b45e62903d7d791173e7cd386c79597f87a116396c24ee7"),
+    (26608, "3d8a067b62af9e1c72352724e7a2461fce12788aeeb40d578fccb94d9806ef01"),
+)
+# Her first three DOA3 costumes (C1, C2, C2 alt) in loadfile.afs as (XPR, CAT = +1) pairs;
+# C3 and C3 alt follow from DOA2U's installed costume table.
+DOA3_COSTUMES = (763, 768, 773)
+# Christie's 8P+K (0xe6) and 2P+K (0xe7) Jakeiho sidesteps: DOA2U has no sidesteps.
+SIDESTEPS = (0xe6, 0xe7)
+# DOA2U hold damage scaling matching Hitomi's official DOA3 -> DOA2U sec7
+# conversion (45 -> 58, [20, 25] -> [28, 30], [20, 10] -> [30, 15]; s7[0..3] stay raw).
+HOLD_DAMAGE = {
+    4: (58,),
+    5: (58,),
+    6: (28, 30),
+    7: (28, 30),
+    8: (30, 15),
+    9: (28, 30),
+    10: (28, 30),
+    11: (28, 30),
+}
+# Expected outputs from both supported releases.
+RESULTS = {
+    "christie.bin": "d3188a82efa0e6c144454fc178ef97400bcaedc90836057e110a718142067ec0",
+    "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
+    "m_christie.mot": DOA3_FILES[2][1],
+    "c_christie.mot": DOA3_FILES[3][1],
+    "cos00.xpr": "59493f6c182702f174147e4febd61e3ac8dfe1d220a0d96bb499785793c7cd94",
+    "cos00.cat": "57bf374f68fc57e694aa83c6d5b6b5b03cfa966887eaede2aba91665098ee0f1",
+    "cos01.xpr": "b2ae0277a90aed4ca16f60481ce9cc49af034d3d4cac9659dede512cc79da409",
+    "cos01.cat": "75696a50b29b3c7e73ddb12a7d8b74ac00cc5b1da74f0e75ec6e8b71baf416e4",
+    "cos02.xpr": "347b70d9db5ffb0536b2aa16f6ab7e5c27a6d30ccc98baebe690448459cb2304",
+    "cos02.cat": "8c65672c49898dd3d6398994dd1f028b008fccb1666a154e10113c06aca64faa",
+    "cos03.xpr": "af6d27352bd402fb0e2e8c62710f8067bb09f6dd11ac1b980064c19ec67cf62a",
+    "cos03.cat": "ee61516fde65f1ede2269b32d2daebf95977d0d642a7f1a4d892a04b614b45da",
+    "cos04.xpr": "9c4a958e0be50b910057f18a34f9056ef1dd117279f52c9826e590e5c66372b8",
+    "cos04.cat": "55b3d29585ce828e7acdc978e231a76999aa97e78f27f2ec8a1fdee5eab607b1",
+    # The life bar's face, one per face set: 64 x 64 ARGB, row by row.
+    "face0.argb": "26995b3c1690399f943c294db3064e9c01da5be2d2e669e8bc02afe2383eaf71",
+    "face1.argb": "631358e7b07fd81bcdf77f8a01bdf051eaa6c3d15dfe6ccf996329bfb02ef0fa",
+    # Her rows of the throw-link table (christie_bank.throw_links), 20 bytes each.
+    "links.bin": "126f43be1a9728906d7f797cca9ade5a6d38660c0186bc3eacd6added1697515",
+    # Her sound bank with the seven missing script sounds appended.
+    "voice_go.wva": "d055b4cee5e5ac620e86f544ed57af2ed84ae658389dd529369440ecab817368",
+    # Her knock-back rows (christie_bank.collision_rows), 16 bytes each.
+    "collisions.bin": "6bf603f920828fd0099447cf0efbabfb2628db3951499eb2cb712838d9e4b790",
+    # Her intro, win and loss lines, followed by Helena's tag win line.
+    "voice.afs": "ff2f4ad86cdc2bc06b43152a231af3c753d8a766922971827c22b787c7db9747",
+    # Her Character Select camera scripts (camera_script), 0xa0 bytes on her and 0xe0 once picked.
+    "cameras.bin": "f66dc5671bd3d8701c745eb23b86060dad216f306efa6341b4ca62f2e67c2b6e",
+    # DOA2U's common motions and scripts with the DOA3 ones her reactions play.
+    "comon.mot": "bb3bc8e39c70300b28bc986b1c21a37128b7842850c0cb68e5bf53e0d0458ce2",
+    "anime_cm.bin": "74ecd832359475a701d873a3743c9e976ad977fc14cd779620b1ab2de0ab1b9e",
+    # Her DOA3 Continue screen subtitles in 6 languages (christie_bank.continue_subtitles).
+    "continue.bin": "5c433cfcf04e3858b9878e46283554524f6a154969310f97822955f202a3d8c6",
+    # Her DOA3 throw/hold camera rows, scripts and streams (christie_bank.throw_cameras).
+    "throw_cameras.bin": "b8a32886f415f65fcdf130b072bbbe6009df44bf704f40512df93835328bf754",
+    # Her DOA3 Pause / Exercise command list (christie_bank.command_list), minus 2P+K / 8P+K sidesteps.
+    "command_list.bin": "034ed15ac9fc4fb05ae35cad6f4a4170e1efd47156589bff6f14e1c8466a00f1",
+    "launches.bin": "9003072aeda178670e0d6560ecc3a398dac652f3ad81491e1bc717b540ce4c86",
+    "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
+    "poses.bin": "4a9d5138be64ccd674d15b172f1f8830268df96aa921a683b20307b266cfa3d6",
+    "rumble.bin": "7815e8dd85b76b34eb2e009acfde8db05b9f30019073cdc386a0a057b1d6c67b",
+    "helena.bin": "65e424e3bb722b8b61f9617df2e8ccf01b9a619a62041d707abd4ea84168b201",
+    "helena.mot": "2f3198cf782cd6e1803fb24f4c24a14404d476560b543626ce82337f4ed0b585",
+    "subtitles.bin": "fd43e7b24d9f6c3221dc098c4f383b95233210d1a22639d35934bfb7e8d7e95b",
+}
+# Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
+DOA4_FILES = (
+    ("anm.afs", "gokei.bin", 123308, "96261e842510e6f65970179a5a6cda646152b4eb96c32edad84f6f0c2ec14f71"),
+    ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
+)
+RESULTS_DOA4 = {
+    "christie.bin": "b43590310e0c071e4d87fd8e91e89e646cd12fb8e9ba2bb900b8a04a238d9eff",
+    "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
+    # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
+    "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
+}
+
+
+SECTOR = 0x800
+
+
+def afs_archive(entries):
+    """An AFS archive: "AFS\\0", the count, {offset, size} per entry, then the
+    entries from sector 1 on, each starting a sector (CRI's ADXF counts them so)."""
+    head = b"AFS\0" + struct.pack("<I", len(entries))
+    at, body = SECTOR, b""
+    for data in entries:
+        head += struct.pack("<II", at, len(data))
+        padded = data + b"\0" * (-len(data) % SECTOR)
+        body += padded
+        at += len(padded)
+    if len(head) > SECTOR:
+        raise ValueError("too many entries for one header sector")
+    return head + b"\0" * (SECTOR - len(head)) + body
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def camera_values(script):
+    """Where a camera script's values are: its set, line and curve ops (1, 2
+    and 3), words {u16 op, u16 words} with the values behind."""
+    x = 0
+    while x + 4 <= len(script):
+        op, words = struct.unpack_from("<2H", script, x)
+        if op in (1, 2, 3) and words:
+            yield x
+        x += 4 * max(words, 1)
+
+
+def camera_script(template, script3):
+    """DOA2U's camera script `template` with the values of DOA3's script3.
+    The games number the other ops and the scripts they link differently, so
+    only the look-at point, the camera's path and its lens are taken.
+    script3 may run on into the next script."""
+    out = bytearray(template)
+    theirs = camera_values(script3)
+    for x in camera_values(template):
+        y = next(theirs, None)
+        if y is None or template[x:x + 4] != script3[y:y + 4]:
+            raise ValueError("the camera scripts are not of the same shape")
+        size = 4 * struct.unpack_from("<H", template, x + 2)[0]
+        out[x:x + size] = script3[y:y + size]
+    return bytes(out)
+
+
+def image(xbe):
+    """An Xbox executable as it is loaded: its sections at their addresses."""
+    if xbe is None or xbe[:4] != b"XBEH":
+        raise ValueError("no Xbox executable")
+    _base, sections = xbe_info.load(xbe)
+    out = bytearray(max(virtual + size for virtual, size, _on_disc, _offset, _name in sections))
+    for virtual, _size, on_disc, offset, _name in sections:
+        out[virtual:virtual + on_disc] = xbe[offset:offset + on_disc]
+    return bytes(out)
+
+
+class Afs:
+    """An AFS archive on a disc, read in place: its entries and their names."""
+
+    def __init__(self, source, path):
+        self.source, self.path = source, path
+        head = source.read_at(path, 0, 8)
+        if head is None or head[:3] != b"AFS":
+            raise ValueError(f"{path} is not on the disc")
+        count = struct.unpack_from("<I", head, 4)[0]
+        table = source.read_at(path, 8, 8 * count + 8)
+        self.entries = [struct.unpack_from("<II", table, 8 * i) for i in range(count)]
+        names_at, names_size = struct.unpack_from("<II", table, 8 * count)
+        if not names_at:                    # some archives keep that pair before the first file
+            names_at, names_size = struct.unpack("<II", source.read_at(path, self.entries[0][0] - 8, 8))
+        names = source.read_at(path, names_at, names_size)
+        self.names = [names[48 * i:48 * i + 32].split(b"\0")[0].decode("latin-1").lower() for i in range(count)]
+
+    def read(self, index):
+        return self.source.read_at(self.path, *self.entries[index])
+
+    def named(self, name):
+        if name not in self.names:
+            raise ValueError(f"{self.path} has no {name}")
+        return self.read(self.names.index(name))
+
+    def matching(self, size, digest):
+        """The entry of that size and SHA-256."""
+        for index, (_offset, length) in enumerate(self.entries):
+            if length == size and sha256(self.read(index)) == digest:
+                return self.read(index)
+        raise ValueError(f"{self.path} does not hold Christie's files of the Japan and Europe releases")
+
+
+def doa3_tables(x3):
+    """DOA3's common reaction records, Christie's body table, the throw links,
+    her knock-back rows, her Character Select camera scripts, the launch rows,
+    and her throw-camera rows and camera table pointers."""
+    def pointed(pointer, size):
+        return x3[struct.unpack_from("<I", x3, pointer)[0]:][:size] if pointer + 4 <= len(x3) else b""
+
+    for reactions, body_pointer, links, collisions, cam_desc, launches, throw_cams, cont_subs, cmd_pages in DOA3_TABLES:
+        table = x3[reactions:reactions + 16 * christie_bank.N3]
+        body = pointed(body_pointer, 0x110)
+        link_table = x3[links:links + christie_bank.LINK_ROW * LINK_ROWS]
+        rows = pointed(collisions + 4 * CHRISTIE, christie_bank.COLLISION_ROW * COLLISION_ROWS)
+        launch_rows = x3[launches:launches + christie_bank.LAUNCH_ROW * LAUNCH_ROWS]
+        throw_cam_rows = pointed(throw_cams + 4 * CHRISTIE, christie_bank.THROW_CAMERA_ROW3 * THROW_CAMERA_ROWS)
+        if (sha256(table) == REACTIONS and sha256(body) == BODY and sha256(link_table) == LINKS
+                and sha256(rows) == COLLISIONS and sha256(launch_rows) == LAUNCHES
+                and sha256(throw_cam_rows) == THROW_CAMERAS):
+            cam_tables = [struct.unpack_from("<I", x3, cam_desc + 4 + 8 * t)[0] for t in range(5)]
+            cmd_pages_ptr = struct.unpack_from("<I", x3, cmd_pages + 4 * CHRISTIE)[0]
+            cmd_counts_ptr = struct.unpack_from("<I", x3, cmd_pages + 0x68 + 4 * CHRISTIE)[0]
+            return (table, body, link_table, rows, [pointed(cam_tables[0] + 4 * script, 0x100) for script in CAMERAS3],
+                    launch_rows, throw_cam_rows, cam_tables, cont_subs, (cmd_pages_ptr, cmd_counts_ptr),
+                    cmd_pages - DOA3_TABLES[0][-1])
+    raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
+
+
+def doa4_files(doa4):
+    """Christie's BIN and main MOT from a Dead or Alive 4 disc."""
+    out = []
+    for archive_path, name, size, digest in DOA4_FILES:
+        data = Afs(doa4, archive_path).named(name)
+        if len(data) != size or sha256(data) != digest:
+            raise ValueError(f"{archive_path}/{name} does not match Dead or Alive 4's Christie files")
+        out.append(data)
+    return out
+
+
+def convert(doa3, doa2u, doa4=None):
+    """{file name: bytes} of Christie's folder, from the two discs (and optional DOA4)."""
+    x2 = image(doa2u.read("DOA2.xbe"))
+    archives = [Afs(doa2u, path) for path in ARCHIVES]
+
+    def entry(file_id):
+        archive, index = x2[FILE_TABLE + 4 * file_id], struct.unpack_from("<H", x2, FILE_TABLE + 4 * file_id + 2)[0]
+        return archives[archive], index
+
+    x3 = image(doa3.read("default.xbe"))
+    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs, cmd_ptrs, delta = doa3_tables(x3)
+    loadfile = Afs(doa3, "loadfile.afs")
+    shared, mots2 = [], []
+    for character in SHARED:                # the same fighter's BIN has the same name in both games
+        ids = struct.unpack_from("<2H", x2, struct.unpack_from("<I", x2, FILE_LISTS + 8 * character)[0])
+        archive, index = entry(ids[0])
+        shared.append((loadfile.named(archive.names[index]), archive.read(index)))
+        archive, index = entry(ids[1])
+        mots2.append(archive.read(index))
+    bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
+    tables = christie_bank.Tables(x2, table3, shared, HITOMI, launches3)
+    # DOA3 bank ids by stat (0x302c2c) and file indices (0x2d3e30).
+    # These seven sounds occur twelve times. Keep the original recordings,
+    # including the partner voices, even when that partner has no DOA2U bank.
+    cues = (0x4e, 0x58, 0x1c03, 0x1c05, 0x2002, 0x200e, 0x1008)
+    banks = {christie_bank.u16(x3, 0x302c2c + delta + 2 * i) >> 8:
+             christie_bank.u16(x3, 0x2d3e30 + delta + 4 * i) for i in range(19)}
+    banks[0] = 0
+    sounds = loadfile.named("voice_go.wva")
+    first_sound = christie_bank.u32(sounds, 0)
+    base = loadfile.names.index("voice_go.wva") - banks[christie_bank.OWN_BANK3]
+    sounds = christie_bank.extra_sounds(sounds, [(loadfile.read(base + banks[cue >> 8]), cue & 255)
+                                                for cue in cues])
+    tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i) for i, cue in enumerate(cues)})
+    bin2, mot2 = christie_bank.convert(
+        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE, tune_6fk=True)
+    files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
+    for index in DOA3_COSTUMES:
+        files += christie_model.convert(loadfile.read(index), loadfile.read(index + 1), body)
+    row = INSTALLED
+    while x2[row + 2] & 0xf0 == 0xa0 and x2[row + 1] == 0:
+        if x2[row] == CHRISTIE:
+            pair = [archive.read(index) for archive, index in map(entry, struct.unpack_from("<2I", x2, row + 4))]
+            files += christie_model.convert(*pair, body)
+        row += 20
+    sprites = {group: archives[1].named(name) for group, name in SPRITE_FILES.items()}
+
+    def sprite(sprite_id):
+        """A sprite's whole texture and its rectangle."""
+        group, index = sprite_id >> 16, sprite_id & 0xffff
+        *rect, texture = struct.unpack_from("<4hH", x2, struct.unpack_from("<I", x2, SPRITE_RECTS + 4 * group)[0] + 12 * index)
+        return christie_model.sprite_texture(sprites[group], texture), rect
+
+    texture, rect = sprite(struct.unpack_from("<I", x2, SELECT_TEMPLATE + 20 * CHRISTIE_ROW + 4)[0])
+    icon = christie_model.crop(texture, *rect)
+    for table, fit in zip(FACE_TABLES, christie_model.FACE_FITS):   # the frame keeps its transparent rows
+        frame, _ = sprite(struct.unpack_from("<I", x2, table + 4 * FRAME_DONOR)[0])
+        files.append(struct.pack("<4096I", *christie_model.life_bar_face(icon, frame, fit)))
+    files.append(christie_bank.throw_links(links, CHRISTIE))
+    files.append(sounds)
+    files.append(christie_bank.collision_rows(collisions))
+    voices = Afs(doa3, "voice.afs")
+    first = christie_bank.VOICE3 & 0x7fff
+    lines = [voices.read(first + i) for i in range(christie_bank.VOICES)]
+    lines.append(voices.read(christie_bank.HELENA_VOICE & 0x7fff))
+    files.append(afs_archive(lines))
+    starts = [struct.unpack_from("<2I", x2, CAMERA_SCRIPTS + 4 * script) for script in CAMERA_TEMPLATES]
+    files.append(b"".join(camera_script(x2[start:end], script3) for (start, end), script3 in zip(starts, cameras3)))
+    archive, index = entry(COMMON_MOTIONS)
+    files.append(christie_bank.common_motions(bin2, archive.read(index), loadfile.named("comon.mot")))
+    archive, index = entry(COMMON_SCRIPTS)
+    files.append(christie_bank.common_scripts(bin2, archive.read(index), loadfile.named("anime_cm.bin")))
+    files.append(christie_bank.continue_subtitles(x3, cont_subs))
+    files.append(christie_bank.throw_cameras(x3, throw_cam_rows, cam_tables))
+    files.append(christie_bank.command_list(x3, *cmd_ptrs))
+    files.append(tables.extra_launches)
+    files.append(christie_bank.dummy_actions(x3, delta, CHRISTIE))
+    files.append(christie_bank.pose_lists(x3, 0xa08 if delta else 0, CHRISTIE))
+    files.append(christie_bank.rumble_rows(x2, zip(SHARED, (pair[1] for pair in shared)), bin2))
+    helena = SHARED.index(7)
+    helena3, helena2 = shared[helena]
+    patch = loadfile.matching(57356, "e9fdca0546228db1410d75a230688feeb12efc991e5cb2ae47d7b590bd2cb7fa")
+    files.extend(christie_bank.helena_poses(helena2, mots2[helena], helena3, patch, tables.lengths))
+    files.append(christie_bank.pose_subtitles(x3, cont_subs, CHRISTIE))
+    expected = dict(RESULTS)
+    if doa4 is not None:
+        bin4, mot4 = doa4_files(doa4)
+        files[0], files[1], edges = christie_bank.doa4_slope_throws(
+            files[0], files[1], bin4, mot4, tables.lengths, CHRISTIE)
+        files.append(edges)
+        expected.update(RESULTS_DOA4)
+        tables.notes["DOA4 slope throws"] = 2
+    if [sha256(data) for data in files] != list(expected.values()):
+        raise ValueError("the files did not convert to the tested ones; is this the built DOA2U disc?")
+    return dict(zip(expected, files)), tables.notes
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("source", help="your DOA3 ISO or extracted disc folder (Japan or Europe release)")
+    parser.add_argument("doa4_pos", nargs="?", metavar="doa4",
+                        help="optional DOA4 ISO or extracted disc folder for her slope throws")
+    parser.add_argument("--doa4", help="optional DOA4 ISO or extracted disc folder for her slope throws")
+    parser.add_argument("--disc", default=os.path.join(ROOT, "private", "play-disc"), help="the built DOA2U disc folder")
+    parser.add_argument("--out", default=os.path.join(ROOT, "private", "christie"))
+    args = parser.parse_args(argv)
+    if args.doa4 is not None and args.doa4_pos is not None:
+        parser.error("pass the DOA4 disc either as the second argument or with --doa4, not both")
+    doa4_source = args.doa4 if args.doa4 is not None else args.doa4_pos
+    if not os.path.isfile(os.path.join(args.disc, "DOA2.xbe")):
+        sys.exit(f"{args.disc} has no DOA2U disc; build the game first")
+    try:
+        doa3 = open_source(args.source)
+    except (OSError, ValueError) as error:
+        sys.exit(f"Cannot read {args.source}: {error}")
+    doa4 = None
+    if doa4_source is not None:
+        try:
+            doa4 = open_source(doa4_source)
+        except (OSError, ValueError) as error:
+            doa3.close()
+            sys.exit(f"Cannot read {doa4_source}: {error}")
+    try:
+        files, notes = convert(doa3, Folder(args.disc), doa4)
+    except (ValueError, KeyError, IndexError, struct.error) as error:   # a disc that is not the expected one
+        sys.exit(f"Christie was not imported: {error if isinstance(error, ValueError) else repr(error)}")
+    finally:
+        doa3.close()
+        if doa4 is not None:
+            doa4.close()
+    os.makedirs(args.out, exist_ok=True)
+    for name, data in files.items():
+        with open(os.path.join(args.out, name), "wb") as file:
+            file.write(data)
+    if doa4 is None:
+        stale = os.path.join(args.out, "edges.bin")
+        if os.path.isfile(stale):
+            os.remove(stale)
+    print(f"Wrote Christie's {len(files)} files to {os.path.abspath(args.out)}: "
+          f"{sum(name.endswith('.xpr') for name in files)} costumes; " +
+          ", ".join(f"{count} {what}" for what, count in sorted(notes.items())))
+    print("She is on Character Select in Versus and Sparring, under the first column.")
+
+
+if __name__ == "__main__":
+    main()
