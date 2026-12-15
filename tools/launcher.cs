@@ -1560,22 +1560,23 @@ class LauncherForm : Form
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
             if (christie)
             {
-                if (code == 0) { notice = "Christie imported. In Versus or Sparring, press Down on the bottom-left fighter"; return; }
+                if (code == 0) { notice = "Christie imported. Pick her at the end of the second row on Character Select"; return; }
                 notice = @"Christie import failed; see private\christie-import.log";
-                MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
-                return;
             }
-            pages[JukeboxPage].Info = JukeboxStatus();
-            if (code == 0 && kind == "import" && voicesNext != null) { string iso = voicesNext; voicesNext = null; StartImport(iso, "voices"); return; }
-            voicesNext = null;
-            if (code == 0 && voices && voiceSetting.Index == 0)
+            else
             {
-                // The player imported voices to hear them: turn Hit Voices on.
-                voiceSetting.Index = voiceSetting.Default;
-                TrySaveSettings(false);
+                pages[JukeboxPage].Info = JukeboxStatus();
+                if (code == 0 && kind == "import" && voicesNext != null) { string iso = voicesNext; voicesNext = null; StartImport(iso, "voices"); return; }
+                voicesNext = null;
+                if (code == 0 && voices && voiceSetting.Index == 0)
+                {
+                    // The player imported voices to hear them: turn Hit Voices on.
+                    voiceSetting.Index = voiceSetting.Default;
+                    TrySaveSettings(false);
+                }
+                if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
+                notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
             }
-            if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
-            notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
             MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;
         }

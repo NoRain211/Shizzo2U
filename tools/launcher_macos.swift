@@ -528,7 +528,7 @@ final class LauncherView: NSView {
         if importing {
             importing = false
             notice = exited && status == 0
-                ? "Christie imported. In Versus or Sparring, press Down on the bottom-left fighter"
+                ? "Christie imported. Pick her at the end of the second row on Character Select"
                 : "Christie import failed; see private/christie-import.log"
             needsDisplay = true
             return
