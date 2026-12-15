@@ -1,0 +1,421 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "multi_cloth_internal.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint16_t rd_u16(const uint8_t *p)
+{
+    return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8);
+}
+
+static uint32_t rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static float rd_f32(const uint8_t *p)
+{
+    const uint32_t bits = rd_u32(p);
+    float value = 0.0f;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static void free_layer(McLayer *layer)
+{
+    free(layer->nodes);
+    free(layer->pins);
+    free(layer->edges);
+    free(layer->thread_links);
+    free(layer->tris);
+    free(layer->writes);
+    free(layer->colliders);
+    free(layer->cohesions);
+    free(layer->pos);
+    free(layer->prev);
+    free(layer->norm);
+    free(layer->root_stiff);
+    memset(layer, 0, sizeof *layer);
+}
+
+void mc_clear_slot(unsigned slot)
+{
+    if (slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
+    for (uint32_t i = 0u; i < mc_slots[slot].layer_count; ++i) {
+        free_layer(&mc_slots[slot].layers[i]);
+    }
+    free(mc_slots[slot].layer_links);
+    mc_slots[slot].layer_links = NULL;
+    mc_slots[slot].layer_link_count = 0u;
+    mc_slots[slot].layer_count = 0u;
+    mc_any_loaded = false;
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        if (mc_slots[s].layer_count > 0u) {
+            mc_any_loaded = true;
+            break;
+        }
+    }
+}
+
+static uint16_t uf_find(uint16_t *comp, uint16_t x)
+{
+    while (comp[x] != x) {
+        comp[x] = comp[comp[x]];
+        x = comp[x];
+    }
+    return x;
+}
+
+/* Geodesic distance in meters from pinned roots, used for crown guidance
+   and length-tapered cohesion during load. */
+static void compute_root_distances(McLayer *l, float *root_dist)
+{
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
+        root_dist[i] = l->nodes[i].is_free ? 1e6f : 0.0f;
+    }
+    for (unsigned pass = 0u; pass < 32u; ++pass) {
+        bool changed = false;
+        for (uint32_t t = 0u; t < l->thread_link_count; ++t) {
+            const uint16_t pa = l->thread_links[t].parent;
+            const uint16_t ch = l->thread_links[t].child;
+            const float nd = root_dist[pa] + l->thread_links[t].rest_len;
+            if (nd + 1e-6f < root_dist[ch]) {
+                root_dist[ch] = nd;
+                changed = true;
+            }
+        }
+        for (uint32_t e = 0u; e < l->edge_count; ++e) {
+            if (l->edges[e].kind != 1u) continue;
+            const uint16_t a = l->edges[e].a;
+            const uint16_t b = l->edges[e].b;
+            const float rl = l->edges[e].rest_len;
+            if (root_dist[a] + rl + 1e-6f < root_dist[b]) {
+                root_dist[b] = root_dist[a] + rl;
+                changed = true;
+            }
+            if (root_dist[b] + rl + 1e-6f < root_dist[a]) {
+                root_dist[a] = root_dist[b] + rl;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+
+    const float crown_len = (l->target_bone == 1u) ? 0.085f : 0.030f;
+    const float crown_peak = (l->target_bone == 1u) ? 0.20f : 0.08f;
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
+        if (!l->nodes[i].is_free || root_dist[i] >= crown_len) {
+            l->root_stiff[i] = 0.0f;
+        } else {
+            const float t = 1.0f - root_dist[i] / crown_len;
+            l->root_stiff[i] = crown_peak * t * t;
+        }
+    }
+}
+
+/* Link adjacent free nodes across disconnected ribbons in bone-1 hair layers
+   so multi-strip hair moves as one sheet instead of splitting apart. */
+static bool build_strip_cohesion(McLayer *l, const float *root_dist)
+{
+    if (l->target_bone != 1u || l->node_count <= 2u) return true;
+
+    uint16_t comp[MC_MAX_NODES_PER_LAYER];
+    for (uint32_t i = 0u; i < l->node_count; ++i) comp[i] = (uint16_t)i;
+    for (uint32_t e = 0u; e < l->edge_count; ++e) {
+        const uint16_t ra = uf_find(comp, l->edges[e].a);
+        const uint16_t rb = uf_find(comp, l->edges[e].b);
+        if (ra != rb) comp[ra] = rb;
+    }
+    uint32_t comp_count = 0u;
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
+        comp[i] = uf_find(comp, (uint16_t)i);
+        if (comp[i] == (uint16_t)i) ++comp_count;
+    }
+    if (comp_count <= 1u) return true;
+
+    const uint32_t max_coh = l->node_count * 2u;
+    l->cohesions = (McCohesion *)calloc(max_coh, sizeof *l->cohesions);
+    if (l->cohesions == NULL) return false;
+
+    const float max_d2 = 0.030f * 0.030f;
+    const float max_dy = 0.015f;
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
+        if (!l->nodes[i].is_free) continue;
+        const float *ri = l->nodes[i].rest;
+        uint16_t best_c[2] = { 0xffffu, 0xffffu };
+        uint16_t best_j[2] = { 0xffffu, 0xffffu };
+        float best_d2[2] = { max_d2, max_d2 };
+        for (uint32_t j = 0u; j < l->node_count; ++j) {
+            if (!l->nodes[j].is_free || comp[j] == comp[i]) continue;
+            const float *rj = l->nodes[j].rest;
+            const float dy = rj[1] - ri[1];
+            if (fabsf(dy) > max_dy) continue;
+            const float dx = rj[0] - ri[0];
+            const float dz = rj[2] - ri[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= best_d2[1]) continue;
+            const uint16_t cj = comp[j];
+            if (cj == best_c[0]) {
+                if (d2 < best_d2[0]) { best_j[0] = (uint16_t)j; best_d2[0] = d2; }
+            } else if (cj == best_c[1]) {
+                if (d2 < best_d2[1]) {
+                    best_j[1] = (uint16_t)j; best_d2[1] = d2;
+                    if (best_d2[1] < best_d2[0]) {
+                        const uint16_t tc = best_c[0], tj = best_j[0];
+                        const float td = best_d2[0];
+                        best_c[0] = best_c[1]; best_j[0] = best_j[1]; best_d2[0] = best_d2[1];
+                        best_c[1] = tc; best_j[1] = tj; best_d2[1] = td;
+                    }
+                }
+            } else if (d2 < best_d2[0]) {
+                best_c[1] = best_c[0]; best_j[1] = best_j[0]; best_d2[1] = best_d2[0];
+                best_c[0] = cj; best_j[0] = (uint16_t)j; best_d2[0] = d2;
+            } else {
+                best_c[1] = cj; best_j[1] = (uint16_t)j; best_d2[1] = d2;
+            }
+        }
+        for (unsigned k = 0u; k < 2u; ++k) {
+            if (best_j[k] == 0xffffu || l->cohesion_count >= max_coh) continue;
+            uint16_t a = (uint16_t)i, b = best_j[k];
+            if (a > b) { const uint16_t tmp = a; a = b; b = tmp; }
+            bool dup = false;
+            for (uint32_t q = 0u; q < l->cohesion_count; ++q) {
+                if (l->cohesions[q].a == a && l->cohesions[q].b == b) { dup = true; break; }
+            }
+            if (dup) continue;
+            float u = fmaxf(root_dist[a], root_dist[b]) / 0.45f;
+            if (u > 1.0f) u = 1.0f;
+            const float pull = 0.38f * (1.0f - 0.55f * u);
+            l->cohesions[l->cohesion_count++] = (McCohesion){
+                a, b, sqrtf(best_d2[k]), pull, pull * 0.15f
+            };
+        }
+    }
+    return true;
+}
+
+/* Stitch upper-crown centerline pairs between left/right bone-1 hair layers. */
+static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
+{
+    uint32_t max_ll = 0u;
+    for (uint32_t a = 0u; a < slot->layer_count; ++a) {
+        if (slot->layers[a].target_bone != 1u) continue;
+        for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
+            if (slot->layers[b].target_bone == 1u) max_ll += slot->layers[a].node_count;
+        }
+    }
+    if (max_ll == 0u) return true;
+
+    McLayerLink *links = (McLayerLink *)calloc(max_ll, sizeof *links);
+    if (links == NULL) return false;
+
+    uint32_t lcnt = 0u;
+    for (uint32_t a = 0u; a < slot->layer_count; ++a) {
+        const McLayer *la = &slot->layers[a];
+        if (la->target_bone != 1u) continue;
+        for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
+            const McLayer *lb = &slot->layers[b];
+            if (lb->target_bone != 1u) continue;
+            for (uint32_t ia = 0u; ia < la->node_count; ++ia) {
+                if (!la->nodes[ia].is_free) continue;
+                const float *ra = la->nodes[ia].rest;
+                uint32_t best_ib = UINT32_MAX;
+                float best_d2 = 0.020f * 0.020f;
+                for (uint32_t ib = 0u; ib < lb->node_count; ++ib) {
+                    if (!lb->nodes[ib].is_free) continue;
+                    const float *rb = lb->nodes[ib].rest;
+                    const float dy = rb[1] - ra[1];
+                    if (fabsf(dy) > 0.015f) continue;
+                    const float dx = rb[0] - ra[0];
+                    const float dz = rb[2] - ra[2];
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        best_ib = ib;
+                    }
+                }
+                if (best_ib == UINT32_MAX) continue;
+                const float dist = sqrtf(best_d2);
+                const float *rb = lb->nodes[best_ib].rest;
+                if (dist > 0.012f || ra[0] * rb[0] > 0.0004f) continue;
+                const float rd = fmaxf(layer_root_dist[a][ia], layer_root_dist[b][best_ib]);
+                if (rd > 0.16f) continue;
+                links[lcnt++] = (McLayerLink){
+                    (uint8_t)a, (uint8_t)b, (uint16_t)ia, (uint16_t)best_ib,
+                    dist, 0.32f * (1.0f - 0.65f * (rd / 0.16f))
+                };
+            }
+        }
+    }
+    if (lcnt > 0u) {
+        McLayerLink *shrunk = (McLayerLink *)realloc(links, (size_t)lcnt * sizeof *links);
+        slot->layer_links = shrunk != NULL ? shrunk : links;
+        slot->layer_link_count = lcnt;
+    } else {
+        free(links);
+    }
+    return true;
+}
+
+static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *pos_io)
+{
+    size_t pos = *pos_io;
+    if (pos + 56u > size) return false;
+    l->target_bone = data[pos + 0u];
+    /* Bytes [1..3] (substeps, flags) and [52..55] (wind_scale) are kept in the
+       MCL0 v1 wire header for format compatibility but unused by the solver. */
+    l->node_count = rd_u32(data + pos + 4u);
+    l->pin_count = rd_u32(data + pos + 8u);
+    l->edge_count = rd_u32(data + pos + 12u);
+    l->thread_link_count = rd_u32(data + pos + 16u);
+    l->tri_count = rd_u32(data + pos + 20u);
+    l->write_count = rd_u32(data + pos + 24u);
+    l->collider_count = rd_u32(data + pos + 28u);
+    l->gravity = rd_f32(data + pos + 32u);
+    l->damping = rd_f32(data + pos + 36u);
+    l->stiff_struct = rd_f32(data + pos + 40u);
+    l->stiff_shear = rd_f32(data + pos + 44u);
+    l->stiff_bend = rd_f32(data + pos + 48u);
+    pos += 56u;
+
+    if (l->target_bone >= MC_BONE_COUNT || l->node_count == 0u || l->node_count > MC_MAX_NODES_PER_LAYER ||
+        l->pin_count > l->node_count || l->edge_count > MC_MAX_ITEMS_PER_ARRAY ||
+        l->thread_link_count > MC_MAX_ITEMS_PER_ARRAY || l->tri_count > MC_MAX_ITEMS_PER_ARRAY ||
+        l->write_count > MC_MAX_ITEMS_PER_ARRAY || l->collider_count > 128u) {
+        return false;
+    }
+
+    const size_t need =
+        (size_t)l->node_count * 16u + (size_t)l->pin_count * 16u +
+        (size_t)l->edge_count * 12u + (size_t)l->thread_link_count * 8u +
+        (size_t)l->tri_count * 8u + (size_t)l->write_count * 8u +
+        (size_t)l->collider_count * 44u;
+    if (pos + need > size) return false;
+
+    l->nodes = (McNode *)calloc(l->node_count, sizeof *l->nodes);
+    l->pins = l->pin_count ? (McPin *)calloc(l->pin_count, sizeof *l->pins) : NULL;
+    l->edges = l->edge_count ? (McEdge *)calloc(l->edge_count, sizeof *l->edges) : NULL;
+    l->thread_links = l->thread_link_count ? (McThreadLink *)calloc(l->thread_link_count, sizeof *l->thread_links) : NULL;
+    l->tris = l->tri_count ? (McTri *)calloc(l->tri_count, sizeof *l->tris) : NULL;
+    l->writes = l->write_count ? (McWrite *)calloc(l->write_count, sizeof *l->writes) : NULL;
+    l->colliders = l->collider_count ? (McCollider *)calloc(l->collider_count, sizeof *l->colliders) : NULL;
+    l->pos = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
+    l->prev = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
+    l->norm = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
+    l->root_stiff = (float *)calloc(l->node_count, sizeof(float));
+
+    if (l->nodes == NULL || l->pos == NULL || l->prev == NULL || l->norm == NULL || l->root_stiff == NULL ||
+        (l->pin_count && l->pins == NULL) || (l->edge_count && l->edges == NULL) ||
+        (l->thread_link_count && l->thread_links == NULL) || (l->tri_count && l->tris == NULL) ||
+        (l->write_count && l->writes == NULL) || (l->collider_count && l->colliders == NULL)) {
+        return false;
+    }
+
+    for (uint32_t i = 0u; i < l->node_count; ++i, pos += 16u) {
+        l->nodes[i].rest[0] = rd_f32(data + pos + 0u);
+        l->nodes[i].rest[1] = rd_f32(data + pos + 4u);
+        l->nodes[i].rest[2] = rd_f32(data + pos + 8u);
+        l->nodes[i].is_free = rd_u32(data + pos + 12u) != 0u ? 1u : 0u;
+    }
+    for (uint32_t i = 0u; i < l->pin_count; ++i, pos += 16u) {
+        l->pins[i].node = rd_u16(data + pos + 0u);
+        l->pins[i].bone = rd_u16(data + pos + 2u);
+        l->pins[i].local[0] = rd_f32(data + pos + 4u);
+        l->pins[i].local[1] = rd_f32(data + pos + 8u);
+        l->pins[i].local[2] = rd_f32(data + pos + 12u);
+        if (l->pins[i].node >= l->node_count || l->pins[i].bone >= MC_BONE_COUNT) return false;
+        l->nodes[l->pins[i].node].is_free = 0u;
+    }
+    for (uint32_t i = 0u; i < l->edge_count; ++i, pos += 12u) {
+        l->edges[i].a = rd_u16(data + pos + 0u);
+        l->edges[i].b = rd_u16(data + pos + 2u);
+        l->edges[i].kind = rd_u16(data + pos + 4u);
+        l->edges[i].rest_len = rd_f32(data + pos + 8u);
+        if (l->edges[i].a >= l->node_count || l->edges[i].b >= l->node_count) return false;
+    }
+    for (uint32_t i = 0u; i < l->thread_link_count; ++i, pos += 8u) {
+        l->thread_links[i].parent = rd_u16(data + pos + 0u);
+        l->thread_links[i].child = rd_u16(data + pos + 2u);
+        l->thread_links[i].rest_len = rd_f32(data + pos + 4u);
+        if (l->thread_links[i].parent >= l->node_count || l->thread_links[i].child >= l->node_count) return false;
+    }
+    for (uint32_t i = 0u; i < l->tri_count; ++i, pos += 8u) {
+        l->tris[i].a = rd_u16(data + pos + 0u);
+        l->tris[i].b = rd_u16(data + pos + 2u);
+        l->tris[i].c = rd_u16(data + pos + 4u);
+        if (l->tris[i].a >= l->node_count || l->tris[i].b >= l->node_count || l->tris[i].c >= l->node_count) return false;
+    }
+    for (uint32_t i = 0u; i < l->write_count; ++i, pos += 8u) {
+        l->writes[i].obj = rd_u16(data + pos + 0u);
+        l->writes[i].node = rd_u16(data + pos + 2u);
+        l->writes[i].vb_offset = rd_u32(data + pos + 4u);
+        if (l->writes[i].obj >= MC_MAX_OBJ_INDEX || l->writes[i].node >= l->node_count) return false;
+    }
+    for (uint32_t i = 0u; i < l->collider_count; ++i, pos += 44u) {
+        l->colliders[i].type = data[pos + 0u];
+        l->colliders[i].bone = data[pos + 1u];
+        for (unsigned k = 0u; k < 3u; ++k) l->colliders[i].p0[k] = rd_f32(data + pos + 4u + k * 4u);
+        for (unsigned k = 0u; k < 3u; ++k) l->colliders[i].p1[k] = rd_f32(data + pos + 16u + k * 4u);
+        for (unsigned k = 0u; k < 3u; ++k) l->colliders[i].p2[k] = rd_f32(data + pos + 28u + k * 4u);
+        l->colliders[i].radius = rd_f32(data + pos + 40u);
+        if (l->colliders[i].bone >= MC_BONE_COUNT) return false;
+    }
+    l->initialized = false;
+    *pos_io = pos;
+    return true;
+}
+
+bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t size)
+{
+    if (slot >= RECOMP_MULTI_CLOTH_SLOTS || data == NULL || size < 16u) return false;
+    if (rd_u32(data) != RECOMP_MULTI_CLOTH_MAGIC || rd_u32(data + 4u) != RECOMP_MULTI_CLOTH_VERSION) {
+        return false;
+    }
+    const uint32_t layer_count = rd_u32(data + 8u);
+    if (layer_count == 0u || layer_count > RECOMP_MULTI_CLOTH_MAX_LAYERS) return false;
+
+    mc_clear_slot(slot);
+    float *layer_root_dist[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { NULL };
+    size_t pos = 16u;
+    bool ok = true;
+
+    for (uint32_t li = 0u; li < layer_count; ++li) {
+        McLayer *l = &mc_slots[slot].layers[li];
+        mc_slots[slot].layer_count = li + 1u;
+        if (!parse_layer(l, data, size, &pos)) { ok = false; break; }
+        layer_root_dist[li] = (float *)malloc((size_t)l->node_count * sizeof(float));
+        if (layer_root_dist[li] == NULL) { ok = false; break; }
+        compute_root_distances(l, layer_root_dist[li]);
+        if (!build_strip_cohesion(l, layer_root_dist[li])) { ok = false; break; }
+    }
+    if (ok) ok = build_centerline_links(&mc_slots[slot], layer_root_dist);
+
+    for (uint32_t li = 0u; li < layer_count; ++li) free(layer_root_dist[li]);
+    if (!ok) {
+        mc_clear_slot(slot);
+        return false;
+    }
+    mc_any_loaded = true;
+    return true;
+}
+
+bool mc_load_mcl_file(unsigned slot, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return false;
+    const long end = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    uint8_t *buf = (end >= 16 && end <= 8 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0)
+        ? (uint8_t *)malloc((size_t)end) : NULL;
+    const bool ok = buf != NULL && fread(buf, 1u, (size_t)end, f) == (size_t)end;
+    fclose(f);
+    const bool loaded = ok && recomp_multi_cloth_load_bytes(slot, buf, (size_t)end);
+    free(buf);
+    if (loaded) {
+        fprintf(stderr, "recomp multi-cloth: slot %u loaded %u layers from %s\n",
+            slot, mc_slots[slot].layer_count, path);
+    }
+    return loaded;
+}

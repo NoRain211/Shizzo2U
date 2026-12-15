@@ -168,8 +168,13 @@ int main(void)
     const float z3[3] = {0.0f, 0.0f, 0.0f};
     const uint32_t vb_data = 0x00100000u;
 
-    /* 1. Reject bad magic/truncated input cleanly. */
+    /* 1. Reject bad magic/truncated/out-of-range-obj input cleanly. */
     ok &= check(!recomp_multi_cloth_load_bytes(0u, (const uint8_t *)"BAD!", 4u), "reject bad magic");
+    {
+        size_t bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        put_u16(mcl + bad_sz - 24u, 128u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject out-of-range write obj");
+    }
 
     /* 2. Load, initialize, follow bone translation, preserve edge lengths, write smooth +Z normal. */
     memset(g_ram, 0, sizeof g_ram);
