@@ -839,11 +839,38 @@ static void test_rollback_voice_reconcile(void)
     free(saved);
 }
 
+static void test_music_mute(void)
+{
+    fixture(1, 1, 0);
+    uint32_t bgm = create();
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t sfx = read32(OUTPUT);
+    CHECK(CALL(0x365793, bgm, DATA, 80) == 0);
+    CHECK(CALL(0x365793, sfx, DATA, 80) == 0);
+    int32_t vol = 0;
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x364802, bgm, 0, 0, 1) == 0); /* Play looping */
+    CHECK(CALL(0x364802, sfx, 0, 0, 1) == 0);
+    recomp_dsound_buffer_set_music_mute(bgm);
+    CHECK(recomp_dsound_buffer_music_mute_status(&vol) && vol == -600);
+    now += 20;
+    recomp_dsound_buffers_pump();
+    /* bgm submits muted (-10000), sfx submits at its real volume (-600). */
+    CHECK(output_calls == 2 && output.volume == -600);
+    /* Stopping bgm reports not playing; clearing music mute restores normal status. */
+    CHECK(CALL(0x364826, bgm) == 0);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    recomp_dsound_buffer_set_music_mute(0u);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x363641, bgm) == 0 && CALL(0x363641, sfx) == 0);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
     test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
+    test_music_mute();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;
