@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 import christie_bank as bank
+import christie_doa4 as doa4
 import christie_model as model
+import christie_tables as tables
 import import_christie as importer
 from disc_source import Folder
 from test_import_soundtrack import xbe_image
@@ -37,7 +39,7 @@ class BankTests(unittest.TestCase):
         def row(character, move, next_move, tail=b"\0" * 4 + bytes(range(1, 9))):
             return bytes([character, 0]) + struct.pack("<HH", move, next_move) + b"\0\0" + tail
         table = row(14, 0x169, 0x16b) + row(20, 0x16e, 0x164) + row(20, 0x194, 0x197)
-        self.assertEqual(bank.throw_links(table, 20), row(20, 0x161, 0x157) + row(20, 0x187, 0x18a))
+        self.assertEqual(tables.throw_links(table, 20), row(20, 0x161, 0x157) + row(20, 0x187, 0x18a))
 
     def test_launch_rows_keep_exact_matches_and_append_missing_once(self):
         def row(angle, speed, drag=0):
@@ -60,10 +62,10 @@ class BankTests(unittest.TestCase):
         sample = struct.pack("<IH26x", 4, 0x69) + b"test"
         source = struct.pack("<II", 1, 8) + sample
         bank3 = struct.pack("<III", 2, 12, 0) + sample
-        new = bank.extra_sounds(bank3, [(source, 0)])
+        new = tables.extra_sounds(bank3, [(source, 0)])
         self.assertEqual(new, struct.pack("<4I", 3, 16, 0, 52) + sample * 2)
         with self.assertRaises(ValueError):
-            bank.extra_sounds(bank3, [(source[:-1], 0)])
+            tables.extra_sounds(bank3, [(source[:-1], 0)])
 
     def test_dummy_keeps_script_indices_and_converts_moves_and_labels(self):
         image = bytearray(0x270000)
@@ -73,7 +75,7 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<I", image, 0x259cf0, 64)
         struct.pack_into("<4I", image, 64, 0x14, 80, 0x51, 80)
         image[80:84] = b"pp2k"
-        self.assertEqual(bank.dummy_actions(image, 0, 0),
+        self.assertEqual(tables.dummy_actions(image, 0, 0),
                          struct.pack("<4HI16s", 6, 7, 0x142, 0x144, 0x14, "PP2K".encode("utf-16le")))
 
     def test_pose_lists_translate_conditions_and_both_tag_orders(self):
@@ -92,7 +94,7 @@ class BankTests(unittest.TestCase):
                 struct.pack_into("<I", image, base + 4 * lead, offset + lead * 16)
                 pair = (christie, helena) if lead else (helena, christie)
                 struct.pack_into("<4Hff", image, offset + lead * 16, partner, *pair, 0, 0.5, -0.5)
-        poses = bank.pose_lists(image, 0, 0)
+        poses = tables.pose_lists(image, 0, 0)
         self.assertEqual(len(poses), 428)
         self.assertEqual(struct.unpack_from("<HH", poses), (0x86, 0xd6))
         self.assertEqual(struct.unpack_from("<HHfhh4H", poses, 144), (0, 0xe2, 0, -1, -1, 12, 65535, 120, 0))
@@ -119,7 +121,7 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<4I", patch, 0, 0x297, 32, 0x29a, 224)
         struct.pack_into("<I", patch, 32, 24)
         struct.pack_into("<I", patch, 224 + 43 * 4, 208)
-        b, m = bank.helena_poses(stock, mot, source, patch, {3: 1})
+        b, m = tables.helena_poses(stock, mot, source, patch, {3: 1})
         h = bank.header(b)
         self.assertEqual(b[h[0]:h[0] + 449 * 8], stock[moves:frames - 8])
         self.assertEqual([bank.u16(b, h[0] + i * 8) for i in (449, 450)], [0x29a, 0x297])
@@ -133,7 +135,7 @@ class BankTests(unittest.TestCase):
             self.assertEqual(bank.u32(m, pos + k * 4), len(mot) + channel)
             self.assertEqual(bank.u32(m, pos + 4), 0)
         with self.assertRaisesRegex(ValueError, "overlap"):
-            bank.helena_poses(stock, bytes(0x120000), source, patch, {3: 1})
+            tables.helena_poses(stock, bytes(0x120000), source, patch, {3: 1})
 
     def test_rumble_matches_strike_damage_and_keeps_effect_pairs(self):
         x = bytearray(0x695a00)
@@ -147,7 +149,7 @@ class BankTests(unittest.TestCase):
         converted = bytearray(v)
         converted[2135] = 27
         converted[132 + 8 * 231 + 3] = 13
-        self.assertEqual(bank.rumble_rows(x, [(0, v)], converted), struct.pack("<5H", 0xe6, 5, 6, 7, 8))
+        self.assertEqual(tables.rumble_rows(x, [(0, v)], converted), struct.pack("<5H", 0xe6, 5, 6, 7, 8))
 
     def test_afs_archive_starts_each_entry_on_a_sector(self):
         archive = importer.afs_archive([b"a" * 0x801, b"bc"])
@@ -167,7 +169,7 @@ class BankTests(unittest.TestCase):
     def test_collision_rows_are_renumbered(self):
         def row(move):
             return struct.pack("<HHff4B", move, 0, 3.0, 0.3, 1, 0, 0, 0)
-        self.assertEqual(bank.collision_rows(row(0x16e) + row(0xcc) + row(0x8e)), row(0x161) + row(0x89))
+        self.assertEqual(tables.collision_rows(row(0x16e) + row(0xcc) + row(0x8e)), row(0x161) + row(0x89))
 
     def test_throw_cameras_translate_ops_and_renumber_moves(self):
         words = lambda *w: struct.pack(f"<{len(w)}I", *w)
@@ -186,7 +188,7 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<I", img, 0x60, 0x240)
         rows3 = (struct.pack("<HHfHHHH", 0, 0x15e, 3.5, 3, 0, 0, 0x10)
                  + struct.pack("<HHfHHHH", 0, 0x15e, -3.5, 5, 0, 0x64, 0))
-        out = bank.throw_cameras(bytes(img), rows3, [0x40 + 0x10 * min(i, 3) for i in range(5)])
+        out = tables.throw_cameras(bytes(img), rows3, [0x40 + 0x10 * min(i, 3) for i in range(5)])
         nrows, nscr, n0, n1, n2, n3 = struct.unpack_from("<6I", out, 0)
         self.assertEqual((nrows, nscr, n0, n1, n2, n3), (2, 2, 1, 1, 0, 0))
         rows2 = [struct.unpack_from("<HHfhhHHHH", out, 24 + 20 * i) for i in range(2)]
@@ -238,29 +240,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<2I", buf, g0), (recs[2], 0))
         self.assertEqual(struct.unpack_from("<2I", buf, g1), (recs[2], 0))
 
-    def test_continue_subtitles_decodes_six_languages_to_utf16le(self):
-        texts = ["テスト", "test", "café", "über", "città", "¡sí!"]
-        img = bytearray(0x40)
-        ptrs = []
-        for lang, text in enumerate(texts):
-            ptrs.append(len(img))
-            img += text.encode("cp932" if lang == 0 else "cp1252") + b"\0"
-        struct.pack_into("<6I", img, 0x10, *ptrs)
-        out = bank.continue_subtitles(bytes(img), 0x10)
-        offs = struct.unpack_from("<6I", out, 0)
-        self.assertEqual(offs[0], 24)
-        decoded = []
-        for i, off in enumerate(offs):
-            end = offs[i + 1] if i + 1 < len(offs) else len(out)
-            raw = out[off:end]
-            self.assertEqual(raw[-2:], b"\0\0")
-            decoded.append(raw[:-2].decode("utf-16le"))
-        self.assertEqual(decoded, texts)
-        struct.pack_into("<I", img, 0x10, 0)
-        with self.assertRaises(ValueError):
-            bank.continue_subtitles(bytes(img), 0x10)
-
-    def test_pose_subtitles_use_each_fighters_moves_and_second_continue(self):
+    def test_pose_subtitles_decode_six_languages_and_both_continue_rows(self):
         image = bytearray(0x310000)
         cont = 0x30b4c0
         for table, first, partner in ((0x30afd8, 0xad, 0xf5), (0x30c7e8, 0xac, 0xf2)):
@@ -271,17 +251,36 @@ class BankTests(unittest.TestCase):
                 for i, action in enumerate(actions + [0xffff]):
                     struct.pack_into("<6IHH", image, start + i * 28, *([32] * 6), action, 1)
         image[32:37] = b"@+3.\0"
-        image[64:69] = b"next\0"
-        struct.pack_into("<6I", image, cont + 24, *([64] * 6))
-        blob = bank.pose_subtitles(image, cont, 20)
-        self.assertEqual([bank.u16(blob, i * 28 + 24) for i in (0, 9, 10, 19, 20)],
-                         [0xa8, 0x1c2, 0xa7, 0x1c1, 0x831a])
-        for i in range(21):
+        texts = ["テスト", "test", "café", "über", "città", "¡sí!"]
+        ptrs = []
+        at = 64
+        for lang, text in enumerate(texts):
+            raw = text.encode("cp932" if lang == 0 else "cp1252") + b"\0"
+            ptrs.append(at)
+            image[at:at + len(raw)] = raw
+            at += len(raw)
+        struct.pack_into("<6I", image, cont, *ptrs)
+        image[at:at + 5] = b"next\0"
+        struct.pack_into("<6I", image, cont + 24, *([at] * 6))
+        blob = tables.pose_subtitles(image, cont, 20)
+        self.assertEqual([bank.u16(blob, i * 28 + 24) for i in (0, 9, 10, 19, 20, 21)],
+                         [0xa8, 0x1c2, 0xa7, 0x1c1, 0x8319, 0x831a])
+        row20 = struct.unpack_from("<6I", blob, 20 * 28)
+        decoded = []
+        for off in row20:
+            end = blob.find(b"\0\0", off)
+            while end != -1 and (end - off) % 2:
+                end = blob.find(b"\0\0", end + 1)
+            decoded.append(blob[off:end].decode("utf-16le"))
+        self.assertEqual(decoded, texts)
+        for i in range(22):
+            if i == 20:
+                continue
             for off in struct.unpack_from("<6I", blob, i * 28):
-                self.assertEqual(blob[off:off + 10].decode("utf-16le"), "next\0" if i == 20 else "@+3.\0")
+                self.assertEqual(blob[off:off + 10].decode("utf-16le"), "next\0" if i == 21 else "@+3.\0")
         bank.put16(image, bank.u32(image, 0x30afd8 + 7 * 4) + 28 + 24, 0xffff)
         with self.assertRaisesRegex(ValueError, "Helena"):
-            bank.pose_subtitles(image, cont, 20)
+            tables.pose_subtitles(image, cont, 20)
 
     def test_common_scripts_adds_only_missing_doa3_scripts(self):
         # Build a tiny fake BIN whose section 8 references common reactions 0x2001 (present) and 0x2002 (dropped).
@@ -363,15 +362,15 @@ class BankTests(unittest.TestCase):
                 struct.pack("<44I", def_ch, *([0] * 43)) + struct.pack("<2H", 0x1111, 0x2222))
 
         # Minimal big-endian DOA4 BIN holding the 10 DOA4_SLOPE_MOVES rows (up to 0x23e), 5 sec6 rows, and 10 scripts.
-        hdr4 = [0] * bank.DOA4_SECTIONS
-        out4 = bytearray(4 * bank.DOA4_SECTIONS)
+        hdr4 = [0] * doa4.DOA4_SECTIONS
+        out4 = bytearray(4 * doa4.DOA4_SECTIONS)
         hdr4[0] = len(out4)
-        n4 = max(bank.DOA4_SLOPE_MOVES) + 1
+        n4 = max(doa4.DOA4_SLOPE_MOVES) + 1
         sec0_4 = bytearray(10 * n4)
         sec20_4 = bytearray(16 * n4)
         s6_for = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
         mot_ids = [0x1ee, 0x1ef, 0x1ec, 0x1ed, 0x1f0, 0x1f1, 0x1f2, 0x1f3, 0x1e6, 0x1e7]
-        for idx, (mv4, mot_id, s6i) in enumerate(zip(bank.DOA4_SLOPE_MOVES, mot_ids, s6_for)):
+        for idx, (mv4, mot_id, s6i) in enumerate(zip(doa4.DOA4_SLOPE_MOVES, mot_ids, s6_for)):
             cls = 4 if idx % 2 == 0 else 10
             struct.pack_into(">HHBBI", sec0_4, 10 * mv4, mot_id, 0, cls, s6i, 0)
             struct.pack_into(">8H", sec20_4, 16 * mv4, 30 + idx, 0, 0, 4 if cls == 4 else 0, 0, 0, 30 + idx, 0)
@@ -423,7 +422,7 @@ class BankTests(unittest.TestCase):
             mot4_body += struct.pack(">2H", 0xaa00 | (mot_id & 0xff), 0x1234)
         mot4 = struct.pack(f">{n_mots + 1}I", *mot4_idx) + bytes(mot4_body)
 
-        bin_out, mot_out, edges = bank.doa4_slope_throws(bytes(out2), mot2, bytes(out4), mot4, {3: 1}, character=20)
+        bin_out, mot_out, edges = doa4.doa4_slope_throws(bytes(out2), mot2, bytes(out4), mot4, {3: 1}, character=20)
         h_out = bank.header(bin_out)
         # 10 appended sec0 rows at indices 2..11 + terminator at 12.
         self.assertEqual(struct.unpack_from("<HBBBBBB", bin_out, h_out[0] + 8 * 2), (0x1ee, 0, 4, 1, 0, 0, 0))
@@ -533,7 +532,7 @@ class BankTests(unittest.TestCase):
         counts_ptr = len(img)
         img.extend(struct.pack("<8I", 3, 0, 0, 0, 0, 2, 1, 4))
 
-        out = bank.command_list(bytes(img), pages_ptr, counts_ptr)
+        out = tables.command_list(bytes(img), pages_ptr, counts_ptr)
         counts = list(out[:7])
         page_offs = struct.unpack_from("<7I", out, 8)
         title_off = struct.unpack_from("<I", out, 36)[0]
@@ -664,6 +663,34 @@ class ImporterTests(unittest.TestCase):
                            lambda: importer.Afs(Folder(disc), "missing.afs")):
                 with self.assertRaises(ValueError):
                     lookup()
+
+    def test_malformed_afs_raises_value_error(self):
+        cases = (
+            b"AFS\0" + struct.pack("<I", 0),                              # zero entries
+            b"AFS\0" + struct.pack("<I", 999999),                         # huge count
+            b"AFS\0" + struct.pack("<I", 2) + b"\0" * 4,                  # truncated table
+            b"AFS\0" + struct.pack("<IIII", 1, 0x800, 4, 0) + b"\0" * 4,  # truncated names
+        )
+        with tempfile.TemporaryDirectory() as disc:
+            for i, raw in enumerate(cases):
+                name = f"bad{i}.afs"
+                with open(os.path.join(disc, name), "wb") as file:
+                    file.write(raw)
+                with self.assertRaises(ValueError):
+                    importer.Afs(Folder(disc), name)
+
+    def test_write_outputs_replaces_files_and_removes_stale(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "a.bin"), "wb") as file:
+                file.write(b"old")
+            with open(os.path.join(out, "edges.bin"), "wb") as file:
+                file.write(b"stale")
+            importer.write_outputs(out, {"a.bin": b"new", "b.bin": b"two"}, remove_stale=("edges.bin",))
+            with open(os.path.join(out, "a.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"new")
+            with open(os.path.join(out, "b.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"two")
+            self.assertFalse(os.path.exists(os.path.join(out, "edges.bin")))
 
     def test_another_executable_is_refused(self):
         loaded = importer.image(xbe_image({0: b"table"}, base=0x10000))

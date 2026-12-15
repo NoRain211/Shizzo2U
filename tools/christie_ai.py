@@ -14,7 +14,7 @@ Nothing else in the AI changed, so a conversion renumbers moves in place.
 import struct
 
 import christie_bank
-from christie_bank import need, u16, u32
+from christie_bank import move_rows, need, put16, u16, u32
 
 SITUATIONS = 46                         # the move tables 0x12e80, 0x14b30, 0x14c90, 0x149a0 read
 PAIRS = (0x20, 0x21)                    # {u16 key, u16 move} to a key of 0 (0x149a0)
@@ -35,18 +35,6 @@ NEVER = 0xffff                          # a move no fighter plays
 END, SKIP_NEXT = (0x5d, 0xffff), (0x3f, 2)
 DOA3_ONLY = {0x1d: SKIP_NEXT, **{k: END for k in (*range(0x58, 0x5c), 0x64, 0x65)},
              **{k: SKIP_NEXT for k in (*range(0x5c, 0x64), 0x68, 0x69)}, 0x66: (SKIP, 0), 0x67: (SKIP, 0)}
-
-
-def put16(b, x, v):
-    struct.pack_into("<H", b, x, v)
-
-
-def move_rows(b):
-    h = christie_bank.header(b)
-    end = christie_bank.section_end(h, 0, len(b))
-    while not any(b[end - 8:end]):      # convert_bin pads the section to 16 bytes
-        end -= 8
-    return (end - h[0]) // 8 - 1        # the last row ends the section
 
 
 def convert_ai(bin2, notes=None, drop_moves=()):
