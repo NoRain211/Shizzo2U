@@ -928,7 +928,8 @@ static void bootGuest()
     if (recomp_synctest_enabled() || rollbackEnabled) {
         const char *clock = std::getenv("RECOMP_FRAME_CLOCK");
         frameClockWanted = clock == nullptr || std::strcmp(clock, "0") != 0;
-        // Rewinds cover the game's 64 MB; mod memory above it changes only when a model loads.
+        // Rewinds cover the game's 64 MB; the big_xpr module puts back which model
+        // each block above it holds, re-reading only the blocks a later load took over.
         recomp_synctest_set_guest_ram(guestRam, XBOX_MOD_RAM_BASE, guestRamWriteWatch);
         recomp_synctest_install_default_modules();
         if (!rollbackEnabled) {

@@ -1,5 +1,6 @@
 #include "synctest.h"
 
+#include "big_xpr.h"
 #include "combo_hud.h"
 #include "d3d8_adapter.h"
 #include "d3d8_resource_adapter.h"
@@ -201,7 +202,7 @@ static bool host_reads_restorable(const void *state, size_t size)
 
 void recomp_synctest_install_default_modules(void)
 {
-    RecompSyncTestModule table[18];
+    RecompSyncTestModule table[19];
     size_t count = 0u;
     recomp_synctest_set_ram_equal(ram_equal);
     table[count++] = (RecompSyncTestModule){"cpu", recomp_runtime_state_size(),
@@ -253,5 +254,9 @@ void recomp_synctest_install_default_modules(void)
         recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, NULL, NULL, true};
     table[count++] = (RecompSyncTestModule){"hold_feedback", recomp_hold_feedback_state_size(),
         recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
+    /* The oversized models' blocks: a rewind puts back which model each block
+       holds, and re-reads the ones a later load took over. */
+    table[count++] = (RecompSyncTestModule){"big_xpr", recomp_big_xpr_state_size(),
+        recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, NULL, false};
     recomp_synctest_set_modules(table, count);
 }

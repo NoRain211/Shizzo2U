@@ -16,10 +16,14 @@
 #include <direct.h>
 #include <process.h>
 #define make_dir(p) _mkdir(p)
+/* Mod paths are compared as strings, and the loader joins them with the host's
+   separator. */
+#define MOD_SEP "\\"
 #else
 #include <unistd.h>
 #include <dirent.h>
 #define make_dir(p) mkdir(p, 0777)
+#define MOD_SEP "/"
 #endif
 
 static int failures;
@@ -812,12 +816,83 @@ static void test_big_xpr_data(const char *root)
     write_file(path, buf, total_size);
 
     CHECK(recomp_mod_loader_install(mods, disc));
-    CHECK(recomp_mod_xpr_data(buf, header_size, total_size, NULL) == 1);
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, NULL, NULL) == 1);
     uint8_t *out = calloc(1u, data_size);
-    CHECK(out != NULL && recomp_mod_xpr_data(buf, header_size, total_size, out) == 1);
+    int index = -1;
+    CHECK(out != NULL &&
+        recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, &index) == 1 && index == 0);
     CHECK(out != NULL && out[0] == 0x7au && out[data_size - 1u] == 0x9bu);
     buf[16] = 0x99u;
-    CHECK(recomp_mod_xpr_data(buf, header_size, total_size, out) == 0);
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, NULL) == 0);
+    free(out);
+    free(buf);
+    recomp_mod_loader_shutdown();
+}
+
+/* Two recolors of one model can carry the same header and sizes, so the load
+   takes the file whose read filled the slot; a note that names no oversized
+   model, or none at all, falls back to the header scan. */
+static void test_big_xpr_shared_header(const char *root)
+{
+    char dir[768], disc[768], mods[768], path[768], first[768], second[768], plain[768];
+    snprintf(dir, sizeof dir, "%s/bigxpr_shared", root);
+    snprintf(disc, sizeof disc, "%s/disc", dir);
+    snprintf(mods, sizeof mods, "%s/mods", dir);
+    make_dir(dir); make_dir(disc); make_dir(mods);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m1", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m1" MOD_SEP "costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m1" MOD_SEP "costumes" MOD_SEP "03", mods); make_dir(path);
+    snprintf(first, sizeof first, "%s" MOD_SEP "m1" MOD_SEP "costumes" MOD_SEP "03" MOD_SEP "00.xpr", mods);
+    snprintf(plain, sizeof plain, "%s" MOD_SEP "m1" MOD_SEP "costumes" MOD_SEP "03" MOD_SEP "other.xpr", mods);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m2" MOD_SEP "costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s" MOD_SEP "m2" MOD_SEP "costumes" MOD_SEP "05", mods); make_dir(path);
+    snprintf(second, sizeof second, "%s" MOD_SEP "m2" MOD_SEP "costumes" MOD_SEP "05" MOD_SEP "00.xpr", mods);
+
+    const uint32_t header_size = 64u, total_size = 0x200000u + 256u, data_size = total_size - header_size;
+    uint8_t *buf = calloc(1u, total_size), *out = calloc(1u, data_size);
+    CHECK(buf != NULL && out != NULL);
+    if (buf == NULL || out == NULL) { free(buf); free(out); return; }
+    memcpy(buf, "XPR0", 4u);
+    put32(buf + 4u, total_size);
+    put32(buf + 8u, header_size);
+    buf[16] = 0x42u;   /* the header both files carry */
+    buf[header_size] = 0x7au;
+    write_file(first, buf, total_size);
+    buf[header_size] = 0x3cu;
+    write_file(second, buf, total_size);
+
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_big_xpr_path(first) != NULL && recomp_mod_big_xpr_path(second) != NULL);
+    CHECK(recomp_mod_big_xpr_path(plain) == NULL);
+    /* By key, so the first file is the one the scan reaches first. */
+    int index = -1;
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, &index) == 1 && index == 0);
+    CHECK(out[0] == 0x7au || out[0] == 0x3cu);
+    const uint8_t first_byte = out[0];
+    recomp_mod_note_xpr_read(0x80200000u, second);
+    CHECK(recomp_mod_xpr_noted(0x80200000u) == 1);
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, &index) == 1 && index == 1);
+    CHECK(out[0] != first_byte);
+    recomp_mod_note_xpr_read(0x80200000u, first);
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, &index) == 1 && index == 0);
+    CHECK(out[0] == first_byte);
+    /* A read of a file no mod supplies clears the note; the header scan picks. */
+    recomp_mod_note_xpr_read(0x80200000u, plain);
+    CHECK(recomp_mod_xpr_noted(0x80200000u) < 0);
+    CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, out, &index) == 1 && index == 0);
+    /* The cached alias of a buffer names the same note, and address 0 never matches. */
+    CHECK(recomp_mod_xpr_noted(0u) < 0 && recomp_mod_xpr_noted(0x80000000u) < 0);
+    recomp_mod_note_xpr_read(0x80200000u, second);
+    CHECK(recomp_mod_xpr_noted(0x00200000u) == 1);
+    /* Snapshot round-trip restores read notes too. */
+    uint8_t note_state[128];
+    CHECK(recomp_mod_xpr_notes_state_size() <= sizeof note_state);
+    recomp_mod_xpr_notes_state_save(note_state);
+    recomp_mod_note_xpr_read(0x80200000u, first);
+    CHECK(recomp_mod_xpr_noted(0x80200000u) == 0);
+    recomp_mod_xpr_notes_state_restore(note_state);
+    CHECK(recomp_mod_xpr_noted(0x80200000u) == 1);
     free(out);
     free(buf);
     recomp_mod_loader_shutdown();
@@ -849,6 +924,7 @@ int main(void)
     test_atomic_file(root);
     test_cache_recovery(root);
     test_big_xpr_data(root);
+    test_big_xpr_shared_header(root);
     if (failures == 0) printf("mod loader: ok\n");
     return failures == 0 ? 0 : 1;
 }
