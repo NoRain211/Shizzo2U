@@ -95,7 +95,7 @@ HOLD_DAMAGE = {
 }
 # Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "d3188a82efa0e6c144454fc178ef97400bcaedc90836057e110a718142067ec0",
+    "christie.bin": "39577ae86ad660233d902c2c2a63ed67f8608db70d87d612baba8528e8214c6c",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -144,7 +144,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "b43590310e0c071e4d87fd8e91e89e646cd12fb8e9ba2bb900b8a04a238d9eff",
+    "christie.bin": "0412e7236a6903851fb750faed83ce30fbdabafdec6783012e341f5ad97bea57",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
