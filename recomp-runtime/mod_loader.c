@@ -927,11 +927,15 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         if (!host_open(&file, replacements[r].path)) continue;
         uint32_t header_size;
         if (big_xpr_header(&file, &header_size)) add_big_xpr(replacements[r].path, (uint32_t)file.size, header_size);
-        digest = digest_file(digest, replacements[r].key, "", &file);
+        /* Offline-only extra costumes stay out of the online netplay digest and count
+           so players with costume packs still pair with unmodded peers online. */
+        const bool offline_costume = strncmp(replacements[r].key, "costumes/", 9u) == 0;
+        if (!offline_costume) digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
-        if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
-        if (strncmp(replacements[r].key, "costumes/", 9u) != 0)
+        if (!offline_costume) {
+            if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
             fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        }
     }
     /* Archives, each once. */
     for (unsigned c = 0u; c < change_count; ++c) {

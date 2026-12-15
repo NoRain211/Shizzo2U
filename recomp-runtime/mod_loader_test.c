@@ -812,6 +812,9 @@ static void test_big_xpr_data(const char *root)
     write_file(path, buf, total_size);
 
     CHECK(recomp_mod_loader_install(mods, disc));
+    /* Offline-only costumes/ files stay out of the online netplay digest and mod count. */
+    CHECK(recomp_mod_replacement("costumes/05/00.xpr") != NULL);
+    CHECK(recomp_mod_loader_count() == 0u && recomp_mod_loader_digest() == 0u);
     CHECK(recomp_mod_xpr_data(buf, header_size, total_size, NULL) == 1);
     uint8_t *out = calloc(1u, data_size);
     CHECK(out != NULL && recomp_mod_xpr_data(buf, header_size, total_size, out) == 1);
