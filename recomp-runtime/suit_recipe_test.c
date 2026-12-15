@@ -151,6 +151,35 @@ static void check_rejected(const char *disc_path)
     CHECK(!recomp_suit_recipe_build(narrow.p, narrow.n, disc, &img, &n));   /* rows narrower than XYZ */
     CHECK(!recomp_suit_recipe_build(deep.p, deep.n, disc, &img, &n));       /* nesting past the limit */
     free(ok.p); free(narrow.p); free(deep.p);
+
+    /* CPU-skinned record with FVF 0x218 (2 blend weights, normal at byte 20,
+       TEX2 -> stride 48): both own normal and welded normal land at byte 20. */
+    Buf rec = {0};
+    put(&rec, "DXR1", 4); u32(&rec, 1); u32(&rec, 4); put(&rec, "HEAD", 4); u32(&rec, 0); u32(&rec, 1);
+    u32(&rec, 48); u32(&rec, 0x218); u32(&rec, 4); u32(&rec, 2); u32(&rec, (unsigned)-1); u32(&rec, 2); u32(&rec, 1);
+    u32(&rec, 0); identity(&rec);
+    u32(&rec, 0); for (int i = 0; i < 17; ++i) f32(&rec, 0); u32(&rec, 0); u32(&rec, 0); u32(&rec, 0);
+    u32(&rec, 0);
+    loc(&rec, 1, 0, 96); u32(&rec, 6);
+    unsigned char k2[4] = {2}; put(&rec, k2, 4); loc(&rec, 1, 0, 0); u32(&rec, 0); u32(&rec, 3); u32(&rec, 0);
+    identity(&rec);
+    u32(&rec, 48); u32(&rec, 0x218); u32(&rec, 1);
+    u32(&rec, 0x80000000u); loc(&rec, 0, 0, 0); identity(&rec);
+    u32(&rec, 2); u32(&rec, 0); u32(&rec, 2);
+    CHECK(recomp_suit_recipe_build(rec.p, rec.n, disc, &img, &n));
+    if (img) {
+        const size_t at = 4 + 32 + 68 + 72 + 12;
+        float v0[12], v1[12];
+        memcpy(v0, img + at, 48);
+        memcpy(v1, img + at + 48, 48);
+        /* v0 welded normal at floats[5..7] (byte 20), uv0 at floats[8..9] (byte 32) */
+        CHECK(fabsf(v0[5] * v0[5] + v0[6] * v0[6] + v0[7] * v0[7] - 1.0f) < 1e-5f && fabsf(v0[6] / v0[5] - 1.25f) < 1e-5f);
+        CHECK(v0[8] == 0.5f);
+        /* v1 own normal at floats[5..7] (byte 20): (0, 0, 1) */
+        CHECK(fabsf(v1[7] - 1.0f) < 1e-6f);
+        free(img); img = NULL;
+    }
+    free(rec.p);
     recomp_suit_disc_close(disc);
 }
 
@@ -187,6 +216,14 @@ int main(void)
         write_file("suit_recipe_test_bad.iso", &iso);
         CHECK(recomp_suit_disc_open("suit_recipe_test_bad.iso") == NULL);
     }
+
+    /* A cyclic XDVDFS directory terminates cleanly instead of looping. */
+    memcpy(iso.p + 32 * sector + 24, &root_size, 4);
+    unsigned short back_to_root = 8;
+    memcpy(iso.p + 33 * sector + 32, &back_to_root, 2); /* entry 1 left -> self */
+    memcpy(iso.p + 33 * sector + 46, "other00.afs", 11);
+    write_file("suit_recipe_test_bad.iso", &iso);
+    CHECK(recomp_suit_disc_open("suit_recipe_test_bad.iso") == NULL);
 
     /* A pack holding the recipe as two chunks. */
     Buf pk = {0};
