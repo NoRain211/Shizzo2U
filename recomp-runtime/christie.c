@@ -363,6 +363,9 @@ enum {
     THROW_CAMERA_HEADER = 24u,       /* throw_cameras.bin: {rows, scripts, streams[4]} */
     THROW_CAMERA_MAX = 32768u,       /* max file size (her DOA3 set is ~14 KB) */
     THROW_CAMERA_LIMIT = 256u,       /* per-table cap on rows, scripts and streams */
+    SLOPE_CAMERA_CAP = 128u,         /* max cloned DOA2U slope-throw camera rows (Tina/Jann = 68) */
+    TINA = 1u, JANN = 2u,
+    TINA_EDGE1 = 0x0168u, TINA_EDGE2 = 0x016au, JANN_EDGE2 = 0x0144u,
     FACE_TABLE = 0x0068ee08u,        /* u32 sprite id per character, and the second set: */
     FACE_TABLE_ALT = 0x0068ee88u,
     FACE_LOG_SIZE = 6u, FACE_SIZE = 64u, FACE_ROWS = 51u,
@@ -386,7 +389,13 @@ enum {
     LEDGE_TRY = 0x0010bec0u,         /* fighter_ledge_throw_try(side), cdecl */
     LEDGE_PHASE = 0x0010ba60u,       /* fighter_ledge_throw_phase(side, out_flag), cdecl */
     LEDGE_FALL = 0x0010ebe0u,        /* ledge_fall_motion_check(void), cdecl */
+    STAGE_DROP_HAS_CAM = 0x0002f120u,/* stage_drop_has_camera(void), cdecl */
+    STAGE_DROP_CAM = 0x0002f2e0u,    /* stage_drop_camera_script(void), cdecl */
     POSE_SAMPLE = 0x000e3df0u,       /* fighter_motion_pose_sample(side, pose, frame), cdecl */
+    STAGE_AREA = 0x008783a9u,        /* u8: active stage area index (0 or 1) */
+    STAGE_IDS = 0x0087cfa4u,         /* u8[2]: stage id per area (White Storm: 0 upper, 3 lower) */
+    WHITE_STORM_LOWER = 3u,
+    WHITE_STORM_FALL_CAMERA = 0x74u, /* Tengu's 27f/60f ice-cavern fall camera (same fup facing) */
     LEDGE_TABLE = 0x004417f0u,       /* g_ledge_throw_table: 28-byte rows */
     EDGE_ROW = 28u,
     EDGE_ROWS = 2u,
@@ -470,6 +479,8 @@ extern void sub_001091B0(void);
 extern void sub_0010BA60(void);
 extern void sub_0010BEC0(void);
 extern void sub_0010EBE0(void);
+extern void sub_0002F120(void);
+extern void sub_0002F2E0(void);
 extern void sub_000E3DF0(void);
 extern void sub_000D46F0(void);
 extern void sub_000D60A0(void);
@@ -775,6 +786,57 @@ static bool link_throw_script(uint32_t payload, uint32_t payload_size, uint32_t 
     return false;
 }
 
+/* When edges.bin is present, Christie has no DOA3 slope-throw camera rows of
+   her own. Clone DOA2U's built-in stage-specific rows from Tina (0x168 -> e1,
+   91f vs Tina's 100f cut at 94f) and Jann Lee (0x144 -> e2, 72f vs Jann's 84f
+   cut at 65f; Tina's 0x16a fills the remaining stages Jann lacks). Keep only
+   the first (Camera A, above-slope chase) row per (move, stage, area) because
+   DOA2U's second (Camera B, bottom-of-slope) row is calibrated to the donor's
+   smaller place distance and sits behind the snow crest for Christie's e1/e2.
+   Script ids stay in DOA2U's built-in range (not rebased by base_scr). */
+static uint32_t collect_slope_cameras(uint8_t *dst, uint32_t cap)
+{
+    if (!edge_throws) return 0u;
+    uint16_t e1, e2;
+    memcpy(&e1, edges + 4u, 2u);
+    memcpy(&e2, edges + 28u + 4u, 2u);
+    const struct { uint32_t donor; uint16_t src; uint16_t dst; bool skip_any; } passes[] = {
+        {TINA, TINA_EDGE1, e1, false},
+        {JANN, JANN_EDGE2, e2, true},
+        {TINA, TINA_EDGE2, e2, false},
+    };
+    uint32_t count = 0u;
+    for (size_t pass = 0u; pass < sizeof passes / sizeof passes[0]; ++pass) {
+        const uint32_t table = *recomp_memory_u32(MOVE_CAMERAS + 4u * passes[pass].donor);
+        if (table == 0u) continue;
+        for (uint32_t p = table; ; p += POSE_ROW) {
+            int16_t state, stage, area;
+            uint16_t move;
+            memcpy(&state, recomp_memory(p, 2u), 2u);
+            if (state >= 2) break;
+            memcpy(&move, recomp_memory(p + 2u, 2u), 2u);
+            memcpy(&stage, recomp_memory(p + 8u, 2u), 2u);
+            if (move != passes[pass].src || (passes[pass].skip_any && stage < 0)) continue;
+            memcpy(&area, recomp_memory(p + 10u, 2u), 2u);
+            bool seen = false;
+            for (uint32_t j = 0u; j < count; ++j) {
+                uint16_t jm;
+                int16_t js, ja;
+                memcpy(&jm, dst + j * POSE_ROW + 2u, 2u);
+                memcpy(&js, dst + j * POSE_ROW + 8u, 2u);
+                memcpy(&ja, dst + j * POSE_ROW + 10u, 2u);
+                if (jm == passes[pass].dst && js == stage && ja == area) { seen = true; break; }
+            }
+            if (seen) continue;
+            if (count >= cap) break;
+            memcpy(dst + count * POSE_ROW, recomp_memory(p, POSE_ROW), POSE_ROW);
+            memcpy(dst + count * POSE_ROW + 2u, &passes[pass].dst, 2u);
+            ++count;
+        }
+    }
+    return count;
+}
+
 /* The camera script table and its channels' stream tables, extended with her
    Character Select preview scripts (cameras.bin) and DOA3 throw/hold camera
    scripts/streams/rows (throw_cameras.bin). Either file may be absent in an
@@ -783,6 +845,7 @@ static bool install_cameras(void)
 {
     static uint8_t scripts[ON_SCRIPT_SIZE + PICKED_SCRIPT_SIZE];
     static uint8_t throw_blob[THROW_CAMERA_MAX];
+    static uint8_t slope_rows[SLOPE_CAMERA_CAP * POSE_ROW];
     char path[1100];
     snprintf(path, sizeof path, "%s/cameras.bin", folder);
     FILE *file = fopen(path, "rb");
@@ -817,19 +880,22 @@ static bool install_cameras(void)
             has_throw = ok;
         }
     }
-    if (!has_preview && !has_throw) return false;
+    const uint32_t slope_count = collect_slope_cameras(slope_rows, SLOPE_CAMERA_CAP);
+    if (!has_preview && !has_throw && slope_count == 0u) return false;
 
     const uint32_t preview_count = has_preview ? 2u : 0u;
-    for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
-        const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u);
-        const uint32_t count = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t);
-        const uint32_t table = *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t);
-        disc_tables[t][0] = count;
-        disc_tables[t][1] = table;
-        her_camera_added[t] = preview_count;
-        her_tables[t] = recomp_runner_alloc((count + add) * 4u, 4u);
-        if (her_tables[t] == 0u) return false;
-        memcpy(recomp_memory(her_tables[t], count * 4u), recomp_memory(table, count * 4u), count * 4u);
+    if (has_preview || has_throw) {
+        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
+            const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u);
+            const uint32_t count = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t);
+            const uint32_t table = *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t);
+            disc_tables[t][0] = count;
+            disc_tables[t][1] = table;
+            her_camera_added[t] = preview_count;
+            her_tables[t] = recomp_runner_alloc((count + add) * 4u, 4u);
+            if (her_tables[t] == 0u) return false;
+            memcpy(recomp_memory(her_tables[t], count * 4u), recomp_memory(table, count * 4u), count * 4u);
+        }
     }
 
     if (has_preview) {
@@ -843,8 +909,9 @@ static bool install_cameras(void)
         preview_cameras = true;
     }
 
+    uint32_t base_scr = 0u;
     if (has_throw) {
-        const uint32_t base_scr = disc_tables[0][0] + preview_count;
+        base_scr = disc_tables[0][0] + preview_count;
         uint32_t base_st[4];
         for (uint32_t ch = 0u; ch < 4u; ++ch) base_st[ch] = disc_tables[1u + ch][0] + preview_count;
         if (base_scr + hdr[1] > 0x7fffu) return preview_cameras;
@@ -870,24 +937,34 @@ static bool install_cameras(void)
             if (!link_throw_script(payload, payload_size, off, hdr[1], hdr + 2, base_scr, base_st))
                 return preview_cameras;
         }
-        const uint32_t list_size = (hdr[0] + 1u) * POSE_ROW;
+    }
+    if (has_throw || slope_count > 0u) {
+        const uint32_t base_rows = has_throw ? hdr[0] : 0u;
+        const uint32_t total_rows = base_rows + slope_count;
+        const uint32_t list_size = (total_rows + 1u) * POSE_ROW;
         const uint32_t list = recomp_runner_alloc(list_size, 4u);
         if (list == 0u) return preview_cameras;
-        memcpy(recomp_memory(list, hdr[0] * POSE_ROW), throw_blob + rows_off, hdr[0] * POSE_ROW);
-        for (uint32_t i = 0u; i < hdr[0]; ++i) {
-            const uint32_t row = list + i * POSE_ROW;
-            const uint16_t mode = *(const uint16_t *)(const void *)recomp_memory(row + 12u, 2u);
-            if (mode == 3u) {
-                const uint16_t rel = *(const uint16_t *)(const void *)recomp_memory(row + 14u, 2u);
-                if (rel >= hdr[1]) return preview_cameras;
-                put_u16(row + 14u, (uint16_t)(base_scr + rel));
+        if (base_rows > 0u) {
+            memcpy(recomp_memory(list, base_rows * POSE_ROW), throw_blob + rows_off, base_rows * POSE_ROW);
+            for (uint32_t i = 0u; i < base_rows; ++i) {
+                const uint32_t row = list + i * POSE_ROW;
+                const uint16_t mode = *(const uint16_t *)(const void *)recomp_memory(row + 12u, 2u);
+                if (mode == 3u) {
+                    const uint16_t rel = *(const uint16_t *)(const void *)recomp_memory(row + 14u, 2u);
+                    if (rel >= hdr[1]) return preview_cameras;
+                    put_u16(row + 14u, (uint16_t)(base_scr + rel));
+                }
             }
         }
-        memset(recomp_memory(list + hdr[0] * POSE_ROW, POSE_ROW), 0, POSE_ROW);
-        put_u16(list + hdr[0] * POSE_ROW, 2u);
-        *recomp_memory_u32(list + hdr[0] * POSE_ROW + 4u) = 0x3f800000u;
+        if (slope_count > 0u)
+            memcpy(recomp_memory(list + base_rows * POSE_ROW, slope_count * POSE_ROW),
+                   slope_rows, slope_count * POSE_ROW);
+        memset(recomp_memory(list + total_rows * POSE_ROW, POSE_ROW), 0, POSE_ROW);
+        put_u16(list + total_rows * POSE_ROW, 2u);
+        *recomp_memory_u32(list + total_rows * POSE_ROW + 4u) = 0x3f800000u;
         move_cameras = list;
-        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) her_camera_added[t] += hdr[1u + t];
+        if (has_throw)
+            for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) her_camera_added[t] += hdr[1u + t];
     }
     return preview_cameras || move_cameras != 0u;
 }
@@ -1810,6 +1887,48 @@ static void ledge_fall(void)
     sub_0010EBE0();
 }
 
+/* On The White Storm's lower ice cavern (stage 3), 0x2f120 and 0x2f2e0 check
+   character id <= 0x11 for the six 4-phase ride-down fighters (0x6d..0x74),
+   skipping Christie (0x14) and falling back to the generic cavern camera.
+   Match her thrower side and return Tengu's 27f/60f fall camera (0x74), which
+   tracks her ~17-25f cliff drop and shares her fup facing (no op 0x84). */
+static bool her_white_storm_fall(void)
+{
+    if (!enabled || !edge_throws) return false;
+    const uint8_t area = *recomp_memory(STAGE_AREA, 1u);
+    if (*recomp_memory(STAGE_IDS + area, 1u) != WHITE_STORM_LOWER) return false;
+    uint16_t e1, e2, fall, land, fup;
+    memcpy(&e1, edges + 4u, 2u);
+    memcpy(&fall, edges + 6u, 2u);
+    memcpy(&land, edges + 8u, 2u);
+    memcpy(&fup, edges + 10u, 2u);
+    memcpy(&e2, edges + EDGE_ROW + 4u, 2u);
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const uint32_t rec = SIDE_SETUP + side * SIDE_SIZE;
+        if (*recomp_memory(rec + 1u, 1u) != CHRISTIE || *recomp_memory(rec + RECORD_VICTIM, 1u) != 0u) continue;
+        const uint8_t cls = *recomp_memory(rec + RECORD_CLASS, 1u);
+        if (cls != 4u && cls != 10u) continue;
+        uint16_t move;
+        memcpy(&move, recomp_memory(rec + RECORD_MOVE, 2u), 2u);
+        if (move == e1 || move == e2 || move == fall || move == land || move == fup) return true;
+    }
+    return false;
+}
+
+static void stage_drop_has_cam(void)
+{
+    sub_0002F120();
+    if (recomp_runtime.registers.eax == 0u && her_white_storm_fall())
+        recomp_runtime.registers.eax = 1u;
+}
+
+static void stage_drop_cam(void)
+{
+    sub_0002F2E0();
+    if (recomp_runtime.registers.eax == 0xffffffffu && her_white_storm_fall())
+        recomp_runtime.registers.eax = WHITE_STORM_FALL_CAMERA;
+}
+
 /* DOA2U only enters phase 4 (fup) on The White Storm (stage 0), whose cliff
    drops 17.85 m to the ice cavern floor (every DOA2U 4-phase fup lands at
    -17.85 m). DOA4's 0x1e6/0x1e7 lands at -6.03 m, leaving both fighters 11.82 m
@@ -1941,6 +2060,8 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case LEDGE_TRY: return ledge_try;
     case LEDGE_PHASE: return ledge_phase;
     case LEDGE_FALL: return ledge_fall;
+    case STAGE_DROP_HAS_CAM: return stage_drop_has_cam;
+    case STAGE_DROP_CAM: return stage_drop_cam;
     case POSE_SAMPLE: return pose_sample;
     case BANK_FILE: return bank_file;
     case BANK_PRELOAD: return bank_preload;

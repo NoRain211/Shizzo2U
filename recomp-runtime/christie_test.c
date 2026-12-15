@@ -222,6 +222,9 @@ static uint16_t ledge_try_seen, ledge_phase_seen, ledge_fall_seen;
 void sub_0010BEC0(void) { ledge_try_seen = *(uint16_t *)(void *)b(0x004417f0u + 4u); }
 void sub_0010BA60(void) { ledge_phase_seen = *(uint16_t *)(void *)b(0x004417f0u + 4u); }
 void sub_0010EBE0(void) { ledge_fall_seen = *(uint16_t *)(void *)b(0x004417f0u + 4u); }
+static uint32_t stage_drop_has_result, stage_drop_cam_result = 0xffffffffu;
+void sub_0002F120(void) { recomp_runtime.registers.eax = stage_drop_has_result; }
+void sub_0002F2E0(void) { recomp_runtime.registers.eax = stage_drop_cam_result; }
 void sub_000E3DF0(void)
 {
     const uint32_t pose = argument(1u);
@@ -1162,7 +1165,84 @@ int main(void)
     call(0x000e3df0u, 3u, 0u, pose, 51u);
     memcpy(&py0, b(pose + 0x04u), 4u);
     expect("land move untouched by fup drop", py0 == 1.0f);
+    /* White Storm lower ice cavern (stage 3) fall camera hooks (0x2f120 / 0x2f2e0). */
+    *b(0x008783a9u) = 1u;
+    *b(0x0087cfa4u + 0u) = 0u;
+    *b(0x0087cfa4u + 1u) = 3u;
+    *b(her + 1u) = CHRISTIE; *b(her + 0x36u) = 0u; *b(her + 0x37u) = 4u;
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x1b2u;
+    stage_drop_has_result = 0u; stage_drop_cam_result = 0xffffffffu;
+    expect("White Storm stage 3 fall cam matches Christie fup",
+        call(0x0002f120u, 0u, 0u, 0u, 0u) == 1u && call(0x0002f2e0u, 0u, 0u, 0u, 0u) == 0x74u);
+    stage_drop_has_result = 1u; stage_drop_cam_result = 0x1d1u;
+    expect("White Storm stage 3 preserves original hit",
+        call(0x0002f120u, 0u, 0u, 0u, 0u) == 1u && call(0x0002f2e0u, 0u, 0u, 0u, 0u) == 0x1d1u);
+    stage_drop_has_result = 0u; stage_drop_cam_result = 0xffffffffu;
+    *b(her + 0x36u) = 1u; /* victim, not thrower */
+    expect("White Storm stage 3 ignores Christie as victim",
+        call(0x0002f120u, 0u, 0u, 0u, 0u) == 0u && call(0x0002f2e0u, 0u, 0u, 0u, 0u) == 0xffffffffu);
+    *b(her + 0x36u) = 0u; *b(0x008783a9u) = 0u; /* stage 0 (upper), not stage 3 */
+    expect("White Storm stage 0 untouched",
+        call(0x0002f120u, 0u, 0u, 0u, 0u) == 0u && call(0x0002f2e0u, 0u, 0u, 0u, 0u) == 0xffffffffu);
     *b(her + 1u) = 0u; *b(her + 0x36u) = 0u; *b(her + 0x37u) = 0u;
+
+    /* With edges.bin present, install_cameras clones DOA2U's stage-specific Camera A
+       (above-slope chase) rows from Tina (0x168 -> e1, plus 0x16a -> e2 for stages Jann
+       lacks) and Jann Lee (0x144 -> e2, skipping generic stage -1 and Camera B rows). */
+    const uint32_t tina_cams = 0x00c10000u, jann_cams = 0x00c10200u;
+    memset(b(tina_cams), 0, 8u * 20u);
+    memset(b(jann_cams), 0, 5u * 20u);
+    const struct { uint32_t base; uint32_t idx; uint16_t mv; int16_t st; int16_t area; uint16_t scr; } donor_cams[] = {
+        {tina_cams, 0u, 0x0168u,  0,  1, 0x04fbu}, /* Tina e1 White Storm A (kept) */
+        {tina_cams, 1u, 0x0168u,  0,  1, 0x04fdu}, /* Tina e1 White Storm B (deduped) */
+        {tina_cams, 2u, 0x0168u, 18, -1, 0x04ffu}, /* Tina e1 extra stage A (kept) */
+        {tina_cams, 3u, 0x016au,  0,  1, 0x053bu}, /* Tina e2 White Storm (overridden by Jann) */
+        {tina_cams, 4u, 0x016au, 18, -1, 0x053fu}, /* Tina e2 extra stage A (kept) */
+        {tina_cams, 5u, 0x016au, 18, -1, 0x0541u}, /* Tina e2 extra stage B (deduped) */
+        {jann_cams, 0u, 0x0144u,  0,  1, 0x062au}, /* Jann e2 White Storm A (kept) */
+        {jann_cams, 1u, 0x0144u,  0,  1, 0x062cu}, /* Jann e2 White Storm B (deduped) */
+        {jann_cams, 2u, 0x0144u, -1, -1, 0x0714u}, /* Jann generic fallback (skipped) */
+    };
+    for (size_t i = 0u; i < sizeof donor_cams / sizeof donor_cams[0]; ++i) {
+        const uint32_t r = donor_cams[i].base + donor_cams[i].idx * 20u;
+        *(uint16_t *)(void *)b(r + 2u) = donor_cams[i].mv;
+        *(int16_t *)(void *)b(r + 8u) = donor_cams[i].st;
+        *(int16_t *)(void *)b(r + 10u) = donor_cams[i].area;
+        *(uint16_t *)(void *)b(r + 12u) = 3u;
+        *(uint16_t *)(void *)b(r + 14u) = donor_cams[i].scr;
+        *(uint16_t *)(void *)b(r + 16u) = 113u;
+    }
+    *(uint16_t *)(void *)b(tina_cams + 6u * 20u) = 2u;
+    *(uint16_t *)(void *)b(jann_cams + 3u * 20u) = 2u;
+    *u(MOVE_CAMERAS + 4u * 1u) = tina_cams;
+    *u(MOVE_CAMERAS + 4u * 2u) = jann_cams;
+    recomp_christie_set_enabled(false);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    recomp_christie_install_assets();
+    recomp_christie_set_enabled(true);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    const uint32_t her_cams = *u(MOVE_CAMERAS + 4u * CHRISTIE);
+    /* Expect 2 throw_cameras.bin rows + 4 cloned Camera A slope rows: e1(0,1)=0x4fb,
+       e1(18,-1)=0x4ff, e2(0,1)=0x62a (Jann A), e2(18,-1)=0x53f (Tina A), then state==2. */
+    bool slope_cams_ok = her_cams != 0u;
+    const struct { uint16_t mv; int16_t st; int16_t area; uint16_t scr; } want_cams[] = {
+        {0x01aau,  0,  1, 0x04fbu},
+        {0x01aau, 18, -1, 0x04ffu},
+        {0x01acu,  0,  1, 0x062au},
+        {0x01acu, 18, -1, 0x053fu},
+    };
+    for (size_t i = 0u; slope_cams_ok && i < sizeof want_cams / sizeof want_cams[0]; ++i) {
+        const uint32_t r = her_cams + (2u + (uint32_t)i) * 20u;
+        slope_cams_ok = *(uint16_t *)(void *)b(r) == 0u &&
+            *(uint16_t *)(void *)b(r + 2u) == want_cams[i].mv &&
+            *(int16_t *)(void *)b(r + 8u) == want_cams[i].st &&
+            *(int16_t *)(void *)b(r + 10u) == want_cams[i].area &&
+            *(uint16_t *)(void *)b(r + 14u) == want_cams[i].scr;
+    }
+    slope_cams_ok = slope_cams_ok && *(uint16_t *)(void *)b(her_cams + 6u * 20u) == 2u;
+    expect("slope throws clone Camera A rows from Tina e1 and Jann/Tina e2", slope_cams_ok);
+    *u(MOVE_CAMERAS + 4u * 1u) = 0u;
+    *u(MOVE_CAMERAS + 4u * 2u) = 0u;
     *b(victim + 1u) = 0u; *b(victim + 0x36u) = 0u; *b(victim + 0x37u) = 0u;
 
     /* Op 0x13 with 0x8000 on its move tests the side's previous move. */

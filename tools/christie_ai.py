@@ -49,17 +49,19 @@ def move_rows(b):
     return (end - h[0]) // 8 - 1        # the last row ends the section
 
 
-def convert_ai(bin2, notes=None):
+def convert_ai(bin2, notes=None, drop_moves=()):
     """A BIN from christie_bank.convert_bin, whose AI still names DOA3 moves, with the AI renumbered.
 
-    Moves DOA2U lacks: an op issuing one is stepped over, a list entry naming one
-    gets weight 0 (never picked), a comparison or table row never matches."""
+    Moves DOA2U lacks (or in drop_moves, in DOA2U numbering): an op issuing one is
+    stepped over (and any script issuing a dropped move is retired), a list entry
+    naming one gets weight 0 (never picked), a comparison or table row never matches."""
     out = bytearray(bin2)
     rows = move_rows(out)
     h = christie_bank.header(out)
     situations, _params, lists, scripts = (u32(out, h[9] + 12 * k) for k in range(4))
     done = set()                        # tables share bytes; each word is renumbered once
     count = notes if notes is not None else {}
+    dropped = set(drop_moves)
 
     def renumber(x, keep=()):
         if x in done:
@@ -69,18 +71,52 @@ def convert_ai(bin2, notes=None):
         if v in keep:
             return True
         r = christie_bank.move(v)
-        if r is None or r >= rows:
+        if r is None or r >= rows or r in dropped:
             count["moves dropped"] = count.get("moves dropped", 0) + 1
             return False
         put16(out, x, r)
         return True
 
-    def weighted(p):
+    def weighted(p, drop_scripts=()):
         while out[p + 4] != LIST_END:
             need(out[p + 4] <= SCRIPT_KINDS, f"AI list entry at {p:#x} has kind {out[p + 4]}")
             if out[p + 4] < SCRIPT_KINDS and not renumber(p + 2):
                 out[p] = 0
+            elif out[p + 4] == SCRIPT_KINDS and u16(out, p + 2) in drop_scripts:
+                out[p] = 0
             p += LIST_ROW
+
+    table = []
+    p = scripts
+    while 0 < u32(out, p) < scripts:
+        table.append(u32(out, p))
+        p += 4
+    script_at = {start: i for i, start in enumerate(table)}
+    p, used, current, drop_scripts = min(table), set(), -1, set()
+    while p < scripts:                  # the scripts fill the bytes before their table
+        if p in script_at:
+            current = script_at[p]
+        op, arg = u16(out, p), u16(out, p + 2)
+        need(op <= LAST_OP or op == SKIP, f"AI script word at {p:#x} has op {op:#x}")
+        if op in (0x1e, 0x1f):
+            used.add(arg)
+        if op in DOA3_ONLY:
+            struct.pack_into("<2H", out, p, *DOA3_ONLY[op])
+            count["DOA3-only ops failed"] = count.get("DOA3-only ops failed", 0) + 1
+        elif op in ISSUE and not renumber(p + 2):
+            struct.pack_into("<2H", out, p, SKIP, 0)
+            if christie_bank.move(arg) in dropped and current >= 0:
+                drop_scripts.add(current)
+        elif op in COMPARE and not renumber(p + 2):
+            put16(out, p + 2, NEVER)
+        elif op == MOVE_LIST:
+            for x in range(p + 4, p + 4 + 4 * arg, 4):
+                if not renumber(x):
+                    put16(out, x, NEVER)
+            p += 4 * arg
+        p += 4
+    for i in drop_scripts:
+        struct.pack_into("<2H", out, table[i], *END)
 
     for k in range(SITUATIONS):
         p = u32(out, situations + 4 * k)
@@ -100,32 +136,7 @@ def convert_ai(bin2, notes=None):
                         put16(out, x, NEVER)
                 p += 6
         else:
-            weighted(p)
-
-    table = []
-    p = scripts
-    while 0 < u32(out, p) < scripts:
-        table.append(u32(out, p))
-        p += 4
-    p, used = min(table), set()
-    while p < scripts:                  # the scripts fill the bytes before their table
-        op, arg = u16(out, p), u16(out, p + 2)
-        need(op <= LAST_OP or op == SKIP, f"AI script word at {p:#x} has op {op:#x}")
-        if op in (0x1e, 0x1f):
-            used.add(arg)
-        if op in DOA3_ONLY:
-            struct.pack_into("<2H", out, p, *DOA3_ONLY[op])
-            count["DOA3-only ops failed"] = count.get("DOA3-only ops failed", 0) + 1
-        elif op in ISSUE and not renumber(p + 2):
-            struct.pack_into("<2H", out, p, SKIP, 0)
-        elif op in COMPARE and not renumber(p + 2):
-            put16(out, p + 2, NEVER)
-        elif op == MOVE_LIST:
-            for x in range(p + 4, p + 4 + 4 * arg, 4):
-                if not renumber(x):
-                    put16(out, x, NEVER)
-            p += 4 * arg
-        p += 4
+            weighted(p, drop_scripts)
     for i in used:
-        weighted(u32(out, lists + 4 * i))
+        weighted(u32(out, lists + 4 * i), drop_scripts)
     return bytes(out)

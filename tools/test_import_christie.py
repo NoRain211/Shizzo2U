@@ -119,6 +119,23 @@ class BankTests(unittest.TestCase):
         ]
         self.assertEqual(bank.sound_map(shared, {3: 1}), {0x56: 0x17, 0x1201: 0x1301})
 
+    def test_drop_command_records_removes_only_matching_moves_from_groups(self):
+        # Three minimal DOA2U command records (read backwards): [u16 move, ACCEPT2, op 0x1c].
+        buf = bytearray(32)
+        recs = []
+        for mv in (0xe6, 0xe7, 0x131):
+            at = len(buf)
+            buf += struct.pack("<HBB", mv, bank.ACCEPT2, bank.NOP2)
+            recs.append(at + 3)
+        g0 = len(buf)
+        buf += struct.pack("<4I", recs[0], recs[1], recs[2], 0)
+        g1 = len(buf)
+        buf += struct.pack("<3I", recs[1], recs[2], 0)
+        dropped = bank.drop_command_records(buf, [g0, g1, g0], set(recs), (0xe6, 0xe7))
+        self.assertEqual(dropped, 2)
+        self.assertEqual(struct.unpack_from("<2I", buf, g0), (recs[2], 0))
+        self.assertEqual(struct.unpack_from("<2I", buf, g1), (recs[2], 0))
+
     def test_continue_subtitles_decodes_six_languages_to_utf16le(self):
         texts = ["テスト", "test", "café", "über", "città", "¡sí!"]
         img = bytearray(0x40)
@@ -309,6 +326,31 @@ class BankTests(unittest.TestCase):
         self.assertEqual(r1[:6], (20, 0x7f, 4, 6, 8, 10))
         self.assertEqual((r0[6], r1[6]), (-1.5, 3.0))
 
+    def test_scale_hold_damage_patches_sec7_in_place_and_rejects_bad_rows(self):
+        h = [0] * bank.SECTIONS
+        out = bytearray(4 * bank.SECTIONS)
+        h[7] = len(out)
+        # 3 sec7 rows + sentinel, followed by distinct 0xff-terminated damage lists.
+        dmg_base = h[7] + 24 * 4
+        out += struct.pack("<f4sI4sfI", 0.0, b"\0" * 4, dmg_base, b"\0" * 4, 0.0, 0)
+        out += struct.pack("<f4sI4sfI", 0.0, b"\0" * 4, dmg_base + 2, b"\0" * 4, 0.0, 0)
+        out += struct.pack("<f4sI4sfI", 0.0, b"\0" * 4, dmg_base + 4, b"\0" * 4, 0.0, 0)
+        out += struct.pack("<f4sI4sfI", 0.0, b"\0" * 4, 0xffffffff, b"\0" * 4, 0.0, 0)
+        out += bytes([25, 0xff, 45, 0xff, 20, 25, 0xff])
+
+        patched = bank.scale_hold_damage(out, h, {1: (58,), 2: (28, 30)})
+        self.assertEqual(patched, 2)
+        self.assertEqual(bytes(out[dmg_base:]), bytes([25, 0xff, 58, 0xff, 28, 30, 0xff]))
+
+        with self.assertRaises(ValueError):
+            bank.scale_hold_damage(out, h, {1: (28, 30)})  # length mismatch
+        with self.assertRaises(ValueError):
+            bank.scale_hold_damage(out, h, {3: (58,)})     # out of range
+        # Aliased dmg_off between two rows must be refused.
+        struct.pack_into("<I", out, h[7] + 24 * 2 + 8, dmg_base + 2)
+        with self.assertRaises(ValueError):
+            bank.scale_hold_damage(out, h, {1: (58,)})
+
 
 class ModelTests(unittest.TestCase):
     def test_turned_bones_swap_axes_and_resting_ones_do_not(self):
@@ -414,6 +456,11 @@ class ImporterTests(unittest.TestCase):
             importer.main([empty, "--disc", empty, "--out", os.path.join(empty, "out")])
         self.assertIn("build the game first", str(stop.exception))
         self.assertFalse(os.path.exists(os.path.join(empty, "out")))
+
+    def test_positional_and_flag_doa4_cannot_both_be_passed(self):
+        with tempfile.TemporaryDirectory() as empty, self.assertRaises(SystemExit) as stop:
+            importer.main([empty, empty, "--doa4", empty, "--disc", empty])
+        self.assertEqual(stop.exception.code, 2)
 
 
 if __name__ == "__main__":

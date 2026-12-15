@@ -191,9 +191,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - **Christie, from your own DOA3 disc.** DOA2U's disc still lists DOA3's
   Christie and carries two of her costumes, but not her moves. After building
   the game, choose **Gameplay > Import DOA3 Christie** in the Windows launcher
-  and pick your DOA3 ISO, or run
-  `python tools/import_christie.py <DOA3 ISO or extracted folder>`
-  (the Japan or Europe release; the USA release's earlier files are refused).
+  and pick your DOA3 ISO (plus an optional DOA4 ISO when prompted to add her
+  slope throws), or run
+  `python tools/import_christie.py <DOA3 ISO or extracted folder> [<DOA4 ISO or folder>]`
+  (the Japan or Europe DOA3 release; the USA release's earlier files are refused).
   She then has her own slot on Character Select in every mode but **Story**,
   Tag included, and in **DOA ONLINE**, in Random's old place at the end of
   the second row; Random moves alone to a third row (press **Down** on the

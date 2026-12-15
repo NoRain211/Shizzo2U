@@ -656,7 +656,7 @@ class LauncherForm : Form
             new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard controls",
                 Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort,
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" },
-                    new Row { Label = "Import DOA3 Christie", Info = "Choose your Dead or Alive 3 ISO (Japan or Europe) to add Christie to Versus and Sparring; build the game first", Action = "christie" } } },
+                    new Row { Label = "Import DOA3 Christie", Info = "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws; build the game first", Action = "christie" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 importRow,
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
@@ -1464,7 +1464,7 @@ class LauncherForm : Form
 
     // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV or DOA4 disc's music into
     // jukebox\, "voices" a DOA4 disc's hit voices and "christie" a DOA3 disc's Christie.
-    void StartImport(string iso, string kind = "import", bool thenVoices = false)
+    void StartImport(string iso, string kind = "import", bool thenVoices = false, string extraArgs = null)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
@@ -1476,7 +1476,8 @@ class LauncherForm : Form
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
         string script = kind == "voices" ? @"tools\import_doa4_voices.py" : kind == "christie" ? @"tools\import_christie.py" : @"tools\import_soundtrack.py";
-        build = Game.StartPython(script, Game.QuoteArg(iso), line => { lock (buildLines) buildLines.Add(line); });
+        string args = extraArgs != null ? Game.QuoteArg(iso) + " " + extraArgs : Game.QuoteArg(iso);
+        build = Game.StartPython(script, args, line => { lock (buildLines) buildLines.Add(line); });
         task = kind;
         menu = kind == "voices" ? AudioPage : kind == "christie" ? GameplayPage : JukeboxPage; inPage = true;
         row = kind == "voices" ? 2 : kind == "christie" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "christie") : 0;
@@ -1741,8 +1742,27 @@ class LauncherForm : Form
         else if (r.Action == "christie")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            if (!built) { notice = "Build the game first, then import Christie"; return; }
             using (var dialog = new OpenFileDialog { Title = "Import Christie from your Dead or Alive 3 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "christie");
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string extra = null;
+                DialogResult addDoa4 = MessageBox.Show(
+                    this,
+                    "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?\n\nYes: pick your DOA4 ISO\nNo: import from DOA3 only",
+                    Game.Title,
+                    MessageBoxButtons.YesNoCancel);
+                if (addDoa4 == DialogResult.Cancel) return;
+                if (addDoa4 == DialogResult.Yes)
+                {
+                    using (var doa4Dialog = new OpenFileDialog { Title = "Optional: choose your Dead or Alive 4 ISO for Christie's slope throws", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+                    {
+                        if (doa4Dialog.ShowDialog(this) != DialogResult.OK) return;
+                        extra = "--doa4 " + Game.QuoteArg(doa4Dialog.FileName);
+                    }
+                }
+                StartImport(dialog.FileName, "christie", false, extra);
+            }
         }
         else if (r.Action == "voice-editor")
         {

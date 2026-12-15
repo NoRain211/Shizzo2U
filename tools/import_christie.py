@@ -11,6 +11,7 @@ Select. Build the game first: it reads the DOA2U disc in private/play-disc.
 Nothing it writes may be committed.
 
     python tools/import_christie.py F:/DOA3/doa3.iso
+    python tools/import_christie.py F:/DOA3/doa3.iso F:/DOA4/doa4.iso
     python tools/import_christie.py F:/DOA3/doa3.iso --doa4 F:/DOA4/doa4.iso
 """
 import argparse
@@ -71,9 +72,23 @@ DOA3_FILES = (
     (527488, "dfef4b0773b059bd6b45e62903d7d791173e7cd386c79597f87a116396c24ee7"),
     (26608, "3d8a067b62af9e1c72352724e7a2461fce12788aeeb40d578fccb94d9806ef01"),
 )
+# Christie's 8P+K (0xe6) and 2P+K (0xe7) Jakeiho sidesteps: DOA2U has no sidesteps.
+SIDESTEPS = (0xe6, 0xe7)
+# DOA2U hold damage scaling matching Hitomi's official DOA3 -> DOA2U sec7
+# conversion (45 -> 58, [20, 25] -> [28, 30], [20, 10] -> [30, 15]; s7[0..3] stay raw).
+HOLD_DAMAGE = {
+    4: (58,),
+    5: (58,),
+    6: (28, 30),
+    7: (28, 30),
+    8: (30, 15),
+    9: (28, 30),
+    10: (28, 30),
+    11: (28, 30),
+}
 # What the conversion must give: the files that were tested in the game.
 RESULTS = {
-    "christie.bin": "3da72a4dc1e81b53e64070a68933a8b0f0fce08222ef63299f426ac12d47d46f",
+    "christie.bin": "35c076fbf78b8de5fa7a26e38035f2ef94aa4dd80e550d10ed875978a90356d5",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -108,7 +123,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "c25d233e7dde33b32b547e108e10865b398d25527ef74c40faf0003a8e3bd8b7",
+    "christie.bin": "452b48c3476f0624ccdca39db22ea87b0d76d8bfa2fd53351ccf0e5d003fbbba",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -263,8 +278,9 @@ def convert(doa3, doa2u, doa4=None):
         mots2.append(archive.read(index))
     bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
     tables = christie_bank.Tables(x2, table3, shared, HITOMI, launches3)
-    bin2, mot2 = christie_bank.convert(tables, bin3, mot3, mots2)
-    files = [christie_ai.convert_ai(bin2, tables.notes), mot2, m_mot, c_mot]
+    bin2, mot2 = christie_bank.convert(
+        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE)
+    files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
     row = INSTALLED
     while x2[row + 2] & 0xf0 == 0xa0 and x2[row + 1] == 0:
         if x2[row] == CHRISTIE:
@@ -314,10 +330,15 @@ def convert(doa3, doa2u, doa4=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", help="your DOA3 ISO or extracted disc folder (Japan or Europe release)")
+    parser.add_argument("doa4_pos", nargs="?", metavar="doa4",
+                        help="optional DOA4 ISO or extracted disc folder for her slope throws")
     parser.add_argument("--doa4", help="optional DOA4 ISO or extracted disc folder for her slope throws")
     parser.add_argument("--disc", default=os.path.join(ROOT, "private", "play-disc"), help="the built DOA2U disc folder")
     parser.add_argument("--out", default=os.path.join(ROOT, "private", "christie"))
     args = parser.parse_args(argv)
+    if args.doa4 is not None and args.doa4_pos is not None:
+        parser.error("pass the DOA4 disc either as the second argument or with --doa4, not both")
+    doa4_source = args.doa4 if args.doa4 is not None else args.doa4_pos
     if not os.path.isfile(os.path.join(args.disc, "DOA2.xbe")):
         sys.exit(f"{args.disc} has no DOA2U disc; build the game first")
     try:
@@ -325,12 +346,12 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         sys.exit(f"Cannot read {args.source}: {error}")
     doa4 = None
-    if args.doa4 is not None:
+    if doa4_source is not None:
         try:
-            doa4 = open_source(args.doa4)
+            doa4 = open_source(doa4_source)
         except (OSError, ValueError) as error:
             doa3.close()
-            sys.exit(f"Cannot read {args.doa4}: {error}")
+            sys.exit(f"Cannot read {doa4_source}: {error}")
     try:
         files, notes = convert(doa3, Folder(args.disc), doa4)
     except (ValueError, KeyError, IndexError, struct.error) as error:   # a disc that is not the expected one

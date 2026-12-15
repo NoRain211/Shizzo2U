@@ -153,6 +153,19 @@ def walk(b, p, accept, args):
     return ops, p
 
 
+def drop_command_records(out, groups, starts, moves):
+    """Remove command records targeting any move in `moves` from every group."""
+    dropped = {p for p in starts if u16(out, walk(out, p, ACCEPT2, ARGS)[1] - 2) in moves}
+    for g in sorted(set(groups)):
+        members = []
+        while u32(out, g + 4 * len(members)):
+            members.append(u32(out, g + 4 * len(members)))
+        kept = [m for m in members if m not in dropped]
+        if len(kept) != len(members):
+            struct.pack_into(f"<{len(kept) + 1}I", out, g, *kept, 0)
+    return len(dropped)
+
+
 # ---- motion scripts (section 21, 0xdd590) ------------------------------------
 def opcode_lengths(x2):
     out, a = {}, 0x69db80             # (op, argument words) pairs ended by 0xfffe; 0xf1f80
@@ -261,7 +274,38 @@ class Tables:
         return self.reactions[x]
 
 
-def convert_bin(src, tables):
+def scale_hold_damage(out, h, hold_damage):
+    """Patch section 7 (hold) damage byte lists in place for DOA2U damage parity.
+
+    hold_damage maps a sec7 row index to a tuple of byte values of the same
+    length as the existing 0xff-terminated list. Refuses aliased dmg_off
+    pointers or length mismatches so section offsets stay valid."""
+    offs = []
+    p = h[7]
+    while p + 24 <= len(out):
+        off = u32(out, p + 8)
+        if off == 0xffffffff:
+            break
+        offs.append(off)
+        p += 24
+    need(p + 24 <= len(out), "unterminated section 7")
+    counts = Counter(offs)
+    patched = 0
+    for row, values in sorted(hold_damage.items()):
+        need(0 <= row < len(offs), f"hold damage row {row} is out of range")
+        off = offs[row]
+        need(counts[off] == 1, f"hold damage row {row} shares dmg_off {off:#x}")
+        end = out.find(b"\xff", off)
+        need(end != -1, f"unterminated hold damage list at {off:#x}")
+        need(len(values) == end - off,
+             f"hold damage row {row} expects {end - off} byte(s), got {len(values)}")
+        need(all(0 <= v < 0xff for v in values), f"hold damage row {row} out of range: {values}")
+        out[off:end] = bytes(values)
+        patched += 1
+    return patched
+
+
+def convert_bin(src, tables, drop_commands=(), hold_damage=None):
     src = bytes(src)
     out = bytearray(src)
     h = header(src)
@@ -405,6 +449,9 @@ def convert_bin(src, tables):
                 put16(out, q - 3, move(u16(src, q - 3)) if u16(src, q - 3) < 224 else u16(src, q - 3))
                 out[q - 1] = CHARS.get(src[q - 1], src[q - 1])
 
+    if drop_commands:
+        tables.notes["commands disabled"] += drop_command_records(out, groups, starts, drop_commands)
+
     # DOA3 folds its two mid holds together (0xaf580): her 4F also catches mid
     # kicks. DOA2U does not (0x109d80) and gives every fighter a 6F for the kick
     # hold (0x70, section 3 row 6), so each group with her 4F gets a 6F like it.
@@ -445,6 +492,9 @@ def convert_bin(src, tables):
                     put16(out, q, 0x6666)
                     put16(out, q + 2, 0x6666)
                     tables.notes["sound cues removed"] += 1
+
+    if hold_damage:
+        tables.notes["hold damage rows scaled"] += scale_hold_damage(out, h, hold_damage)
 
     # The rebuilt sections go at the end; nothing else points into the old ones.
     for i, data in ((0, sec0), (20, sec20), (8, sec8)):
@@ -737,10 +787,10 @@ def common_motions(bin2, com2, com3):
     return bytes(out)
 
 
-def convert(tables, bin3, mot3, mots2):
+def convert(tables, bin3, mot3, mots2, drop_commands=(), hold_damage=None):
     """A DOA3 fighter's BIN and main MOT -> DOA2U's. mots2: DOA2U's main MOTs.
     Only motions no DOA2U fighter has and the BIN never plays are dropped."""
-    bin2 = convert_bin(bin3, tables)
+    bin2 = convert_bin(bin3, tables, drop_commands=drop_commands, hold_damage=hold_damage)
     keep = stored_motions(mots2) | played_motions(bin2)
     index, _ = mot_parts(mot3)
     default = Counter(index).most_common(1)[0][0]

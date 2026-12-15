@@ -47,6 +47,18 @@ class ConvertAiTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<3H", out, at["triples"]), (0x85, 0x86, 0x87))
         self.assertEqual(notes, {"moves dropped": 3, "DOA3-only ops failed": 1})
 
+    def test_drop_moves_retires_scripts_and_zeroes_their_weights(self):
+        b, at = fighter_bin()
+        # Add a script reference to script 0 in the weighted list (row 2 currently names script 7).
+        out = bytearray(b)
+        struct.pack_into("<H", out, at["weighted"] + 6 * 2 + 2, 0)
+        notes = {}
+        converted = ai.convert_ai(bytes(out), notes, drop_moves=(0x85,))
+        # Script 0 issued DOA3 0x8a -> DOA2U 0x85: retired to END and zero-weighted in the list.
+        self.assertEqual(struct.unpack_from("<2H", converted, at["script"]), ai.END)
+        rows = [struct.unpack_from("<BBHBB", converted, at["weighted"] + 6 * k) for k in range(3)]
+        self.assertEqual(rows, [(0, 0, 0x8a, 0, 0xff), (0, 0, 0x30, 1, 0xff), (0, 0, 0, 5, 0xff)])
+
 
 if __name__ == "__main__":
     unittest.main()

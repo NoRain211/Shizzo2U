@@ -1276,7 +1276,13 @@ A fighter's anti-air holds are a u16 per character in
 `g_anti_air_punch_hold_moves` (`0x6ac8bc`) and `g_anti_air_kick_hold_moves`
 (`0x6ac8f0`); hers are `0xffff`, so her holds against a jump played the
 generic evade. `christie.c` writes her DOA3 ones (Japan `0x2d3008` and
-`0x2d303c`: `0x18a` and `0x18e`, DOA2U `0x17d` and `0x181`). A reaction
+`0x2d303c`: `0x18a` and `0x18e`, DOA2U `0x17d` and `0x181`). DOA2U's higher hold
+damage lives in section 7's per-hold damage lists (`0x109620`/`0x10ce60`) rather
+than an engine multiplier, so `christie_bank.scale_hold_damage` patches her
+eight active `sec7` rows (`4..11`: standard holds plus both anti-air holds) in
+place to match Hitomi's official DOA3-to-DOA2U conversion (`45 -> 58`,
+`[20, 25] -> [28, 30]`, and low punch `[20, 10] -> [30, 15]`, leaving generic
+rows `0..3` untouched). A reaction
 record's byte 12 names the launch it throws the victim on:
 a 12-byte row `{s32 angle, f32 speed, u8 drag row}` (`0xf35d0`, `0xf4be0`,
 `0xf5ad0`). DOA2U has `0x92` rows at `0x69dd08`; DOA3 (Japan `0x2d95a0`,
@@ -1327,8 +1333,15 @@ while she is the thrower in `0x10bec0`/`0x10ba60`/`0x10ebe0` (leaving Zack's
 rows at slots 0..1 intact when he throws her), chains `e1/e2 -> fall -> land`
 (and `+1` for the victim) in `0x10eff0`, extends DOA4's -6.03 m `fup` drop by
 -11.82 m across frames 25..51 in `fighter_motion_pose_sample` (`0xe3df0`) to
-match The White Storm's 17.85 m cliff, and folds `edges.bin` into the netplay
-digest. Without `--doa4`, no `edges.bin` is written and she safely performs her
+match The White Storm's 17.85 m cliff, appends cloned DOA2U stage-specific
+Camera A (above-slope chase) rows (Tina's `0x168` for `e1`, Jann Lee's `0x144`
+plus Tina's remaining `0x16a` stages for `e2`, skipping Camera B's low
+bottom-of-slope rows that sit behind the crest for her larger `place`) to her
+`g_character_move_camera_lists` entry, hooks `0x2f120`/`0x2f2e0` so The White
+Storm's lower ice cavern (stage 3) plays Tengu's 27f/60f fall camera (`0x74`)
+for her ride-down throw instead of skipping `0x14 > 0x11`, and folds
+`edges.bin` into the netplay digest. Without `--doa4`, no `edges.bin` is written
+and she safely performs her
 normal `5T` near drops. Her fights write no profile
 statistics, unlocks, records or replays. Her slot is listed in every
 frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
@@ -1380,8 +1393,9 @@ cdecl: table, the record whose byte 1 is the character, the record whose
 `+0x37` is the motion class and `+0x32` the move; 1 in `al` on a match, leaving
 non-zero upper bytes in `eax` on `xor al, al`). The wrapper checks
 `eax & 0xff == 0` and returns 1 for her renumbered rows (including `0x6a8a48`
-whole-move tracking for 214P `0x11c` and Jakeiho `0xe6`/`0xe7`/`0x136`/`0x137`)
-when the game's table has no match. Without
+whole-move tracking for 214P `0x11c`; her DOA3 `8P+K`/`2P+K` sidesteps
+`0xe6`/`0xe7` are stripped from both player command groups and CPU AI scripts
+since DOA2U has no sidesteps) when the game's table has no match. Without
 `0x6a8ae8`'s rows the victim's own checks keep running during her
 attack-throws `0x120`/`0x121`. The same function turns an attacker whose hit
 left the victim reeling toward it (`0x10f230`, mode 1), but not Bass in his
