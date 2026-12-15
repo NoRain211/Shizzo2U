@@ -420,6 +420,15 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   entry name (full name including `.xpr` or `.cat`) or index, e.g.
   `mods/<mod>/DOA2/<archive>.afs/<entry>.adx` (or `<number>.adx`). If an entry
   exists in multiple archives, provide it in each.
+- **Extra costumes:** `mods/<mod>/costumes/<fighter>/<slot>.xpr` with its
+  `<slot>.cat` adds one costume after the fighter's own instead of replacing
+  one. `<slot>` is `00`–`47`; `<fighter>` is the game's fighter number: `00`
+  Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
+  Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
+  Tengu, `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
+  every fighter keeps the game's own list. A costume model, added or
+  replaced, may carry up to 8 MB of vertex and texture data beyond the game's
+  2 MiB costume slot.
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
   and cached in `mods/.cache`, preserving `smpl` loop points (or looping the

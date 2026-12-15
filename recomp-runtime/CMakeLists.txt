@@ -486,6 +486,8 @@ add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_executable(recomp_big_xpr_test big_xpr.c big_xpr_test.c)
 add_test(NAME recomp-runtime-big-xpr COMMAND recomp_big_xpr_test)
+add_executable(recomp_extra_costumes_test extra_costumes.c extra_costumes_test.c)
+add_test(NAME recomp-runtime-extra-costumes COMMAND recomp_extra_costumes_test)
 add_executable(recomp_combo_hud_test combo_hud.c frame_data.c frame_data_view.c frame_meter.c overlay_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
 add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
@@ -1218,7 +1220,7 @@ if(RECOMP_PROGRAM_DIR)
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
-        game_hud_text.c
+        game_hud_text.c extra_costumes.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
