@@ -375,6 +375,39 @@ int main()
     assert(recomp_save_initialize(root_name.c_str()));
     assert(get(payload) == "delete released");
 #endif
+#ifdef _WIN32
+    /* A junction above the save root (a OneDrive-style Desktop redirect)
+       resolves first, so initialization succeeds through it. */
+    const auto real = root / "real";
+    assert(fs::create_directory(real));
+    const auto joined = root / "joined";
+    const std::wstring join_command = L"cmd /c mklink /J \"" +
+        joined.wstring() + L"\" \"" + real.wstring() + L"\" >NUL";
+    assert(_wsystem(join_command.c_str()) == 0);
+    const auto through = joined / "game";
+    assert(fs::create_directory(through));
+    assert(recomp_save_initialize(through.string().c_str()));
+    assert(fs::is_directory(real / "game" / ".recomp-storage" / "save-undo-v1"));
+    assert(!recomp_save_initialize(nullptr));
+
+    /* A reparse point inside the resolved tree still fails closed; the
+       storage folder itself is a junction to elsewhere. */
+    const auto cloud_game = root / "cloud-game";
+    assert(fs::create_directory(cloud_game));
+    const auto cloud_storage = cloud_game / ".recomp-storage";
+    const std::wstring cloud_command = L"cmd /c mklink /J \"" +
+        cloud_storage.wstring() + L"\" \"" + outside.wstring() + L"\" >NUL";
+    assert(_wsystem(cloud_command.c_str()) == 0);
+    assert(!recomp_save_initialize(cloud_game.string().c_str()));
+    assert(get(outside / "untouched") == "outside data");
+    assert(!fs::exists(outside / ".recomp-storage" / "save-undo-v1"));
+    assert(!recomp_save_initialize(nullptr));
+
+    fs::remove(joined);
+    fs::remove(cloud_storage);
+    fs::remove_all(real);
+    fs::remove_all(cloud_game);
+#endif
     /* Release the lifetime lock before removing this disposable fixture. */
     assert(!recomp_save_initialize(nullptr));
     fs::remove_all(root);
