@@ -2,6 +2,7 @@
 /* The guest's XOnlineStatWrite, XOnlineStatRead and leaderboard thunks, split
    from live_xapi.c (docs/xbox-live.md). They run on its task table. */
 #include "live_xapi_internal.h"
+#include "live_xapi.h"
 #include "live_backend.h"
 #include "kernel_abi.h"
 
@@ -60,6 +61,38 @@ enum {
     LIVE_STAT_TYPE_STRING = 4, /* wide string pointer in the guest entry */
 };
 static RecompLiveLeaderRow live_rows[RECOMP_LIVE_MAX_LEADER_ROWS];
+
+/* Keep the raw counters until the game consumes this request. Its 15-slot
+   decoder overwrites them with sorted percentages before drawing the page. */
+static struct {
+    uint32_t array;
+    RecompCharacterCounts counts[16];
+} character_rows[2];
+
+void live_xapi_stat_reset(void)
+{
+    memset(character_rows, 0, sizeof character_rows);
+}
+
+const RecompCharacterCounts *recomp_live_character_counts(uint32_t array, bool summed)
+{
+    return array && character_rows[summed].array == array ? character_rows[summed].counts : NULL;
+}
+
+static void remember_characters(uint32_t array, bool summed, const RecompLiveLeaderRow *row)
+{
+    RecompCharacterCounts *counts = character_rows[summed].counts;
+    character_rows[summed].array = array;
+    memset(counts, 0, sizeof character_rows[summed].counts);
+    for (unsigned i = 0; i < row->stat_count && i < RECOMP_LIVE_MAX_STAT_ATTRS; ++i) {
+        const RecompLiveStat stat = row->stats[i];
+        if (stat.type != LIVE_STAT_TYPE_INT32 || stat.value < 0 || stat.value > INT32_MAX) continue;
+        if (stat.id < 15) counts[stat.id].picks = (uint32_t)stat.value;
+        else if (stat.id < 30) counts[stat.id - 15].wins = (uint32_t)stat.value;
+        else if (stat.id == 31) counts[15].picks = (uint32_t)stat.value;
+        else if (stat.id == 32) counts[15].wins = (uint32_t)stat.value;
+    }
+}
 
 /* A stat write is one request per record, while the console library packed
    every record of a call into one service request (xonline_stat_write_request
@@ -385,6 +418,7 @@ static void live_fill_stat_result(uint32_t record, const RecompLiveLeaderRow *ro
     const uint32_t count = live_xapi_u32(record + LIVE_STAT_COUNT);
     const uint32_t board = live_xapi_u32(record + LIVE_STAT_BOARD);
     if (array == 0u) return;
+    if (board == 43u) remember_characters(array, false, row);
     text->row = 0u;
     text->row_written = false;
     for (uint32_t i = 0u; i < count; ++i) {
@@ -541,6 +575,10 @@ void live_xapi_stat_leader_results(void)
         if (count > available) count = available;
         LiveStatText text;
         live_stat_text_begin(&text, kernel_arg(9), kernel_arg(8));
+        if (task->board >= 39u && task->board <= 42u) {
+            character_rows[1].array = 0u;
+            if (count) remember_characters(kernel_arg(5), true, live_rows);
+        }
         live_write_leader_rows(kernel_arg(3), capacity, kernel_arg(5), kernel_arg(4),
             task->stat_count, task->stat_ids, task->board, &text, live_rows, count);
     }

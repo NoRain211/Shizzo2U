@@ -1373,7 +1373,7 @@ for her ride-down throw instead of skipping `0x14 > 0x11`, and folds
 `edges.bin` into the netplay digest. Without `--doa4`, no `edges.bin` is written
 and she safely performs her
 normal `5T` near drops. Her fights write no profile
-statistics, unlocks, records or replays. Her slot is listed in every
+statistics, unlocks or replays. Her local ranking records are separate. Her slot is listed in every
 frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
 `0x12`), Tag included. In a tag match `fighter_motion_load_step`
 (`0xd50d0`) loads a motion patch per pair after the MOT (file id
@@ -1392,11 +1392,25 @@ read a row list per character in three tables (`0x6ac2ec`, by `0x10ab60` and
 of `0x6ac300` (`{u16 move, u16, f32 distance}`). The disc gives her empty
 lists and `0xffff` there, so a generic tag throw with her as partner froze
 her. She gets her DOA3 generic row (move `0x19d`) and partner move (`0x19f`,
-`0x2d2900` in the Japan executable), renumbered. Time Attack and Survival records
-are by stat index, so a run with her (the player's picks at `0x855bf4`, side
-`0x879bf1`) gets no ranks from `0xc1440`, Live's copy of that record
-(`0x2b4a70`) stays empty, and a Live Versus with her writes no character
-board (`0x297870`). Online both games need the same files: the runner folds
+`0x2d2900` in the Japan executable), renumbered.
+
+`christie_records.c` keeps the player's Christie runs (`0x855bf4`, side
+`0x879bf1`) in `.recomp-storage/christie-records-v1` under the disc root.
+This file stores single and tag records, including the best three per
+partner, and usage counts. The Xbox profile still has 15 slots. Record
+displays use index 15 for Christie and 106–120 for her pairs, leaving 105
+as the invalid pair. The hook at `0xc1440` ranks her runs by ascending time
+or descending Survival score with wins as the tiebreaker. The results
+and Bonus screens merge the two top tens for the draw and restore the
+profile immediately. Character Select (`0x127690`) reads both sets of
+personal bests. The six ranking reset calls clear their matching data
+only from the confirmation menu.
+
+`christie_online.c` labels the native Live capture (`0x2b4a70`) with the
+same single or pair id. The character writer (`0x297870`) queues the local
+player's picks and wins as stats 31 and 32. The Live adapter preserves the
+raw counts before the 15-character decoder runs, and the draw hook presents
+ten rows followed by six. Online both games need the same files: the runner folds
 a hash of `private/christie` into its netplay digest. DOA3's life bar has
 no faces and DOA2U's has none of hers (its faces, in `spgame.xpr`, are the
 select icons scaled into a silver frame), so the importer makes her two the
@@ -1491,8 +1505,8 @@ copies the group's rect table (`0x683628`, `0x83` rows) to runner memory
 with a row for each and answers her in `0xbd240` with those ids
 (`0x2a0083`, `0x2a0084`). A row is `{s16 left, top, right, bottom; u16
 texture, group}`; a row with group 0 draws from group 0's textures, the
-font's. The record screens' faces (`0xbd000`) are by stat
-index too, but her runs set no record.
+font's. The results and ranking screens use two 52×24 portraits cropped
+from the imported HUD faces at boot.
 
 Her CPU AI is in section 29 of her BIN, which section 9 points at
 (`cpu_ai_side_reset` `0x141e0`): move tables by situation, weighted lists
@@ -1514,7 +1528,7 @@ into the five-pair ladder with probability `10 / pool` while keeping her
 costume outside `0x8a388c` via `cpu_costume.c` so Zack's slot stays clean).
 `0xdbcc0` answers all-unlocked for her so Story and Time Attack never read
 Zack's unlock count for her, single-play usage counters (`0xc48c0`, `0xc8040`)
-skip her, and unlock awards (`0xdc100`..`0xdc640`) check only whether the
+save her plays separately, and unlock awards (`0xdc100`..`0xdc640`) check only whether the
 player picked her so beating her as a CPU opponent still awards the player's
 unlocks. These opponent-pool hooks are covered by unit tests and have not yet
 been played live in every ladder mode. The Sparring dummy (`0x28a110`, `0x28a8d0`, `0x97c90`, `0x292050`) receives her

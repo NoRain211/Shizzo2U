@@ -203,9 +203,15 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   bottom-left fighter or **Up** on the top-left one). Online, you meet only
   players whose import of her matches yours. She speaks with her DOA3 voice,
   the CPU can play her (including as a random opponent in Story, Time Attack,
-  Survival, Tag Battle and as the Sparring dummy), and runs you play as her
-  save no replay, set no record and count in no profile statistics, unlocks or
-  Live rankings. In Tag she has the generic tag throw and Christie/Helena tag
+  Survival, Tag Battle and as the Sparring dummy). **Bonus > Ranking** includes
+  her single and tag Time Attack, Survival and usage records. Character Select
+  shows her three best results. The game saves these records separately in
+  `private/play-disc/.recomp-storage/christie-records-v1` and clears them with
+  the corresponding **Reset ranking** option. Existing imports work as-is.
+  **DOA ONLINE > Ranking** supports her Time Attack and Survival uploads.
+  Popularity and win rate require an updated matchmaker. Her runs still
+  skip Xbox profile statistics, unlocks and replay saving.
+  In Tag she has the generic tag throw and Christie/Helena tag
   intro/win poses with subtitles, but no pair tag throws. Her life-bar face is
   made from her Character Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**

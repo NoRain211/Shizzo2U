@@ -129,7 +129,7 @@ void sub_000DC4C0(void) { ++awards; }
 unsigned ranked, captured, boards;
 void sub_000C1440(void) { ++ranked; recomp_runtime.registers.eax = 1u; }
 void sub_002B4A70(void) { ++captured; }
-void sub_00297870(void) { ++boards; }
+void test_records(const char *folder);
 unsigned dbcc0_calls, single_play_calls, match_play_calls, ta_calls, ta_tag_calls, tag_battle_calls;
 unsigned shuffle_calls;
 static uint8_t bayman_unlocked = 1u, hitomi_unlocked = 1u;
@@ -931,6 +931,7 @@ int main(void)
 
     test_combat_and_subtitles(folder);
 
+    test_records(folder);
     remove_files(folder);
     free(recomp_fast_ram);
     if (fails != 0) return 1;

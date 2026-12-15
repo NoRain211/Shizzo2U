@@ -25,7 +25,7 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment);
    12-byte rectangle {left, top, right, bottom, u16 index, u16 group} and
    0xaa9b0 its texture entry {texture, palette}. The game has 0x1a5 groups,
    which it loads and unloads by number, so the runner's are a group past them. */
-enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 26 };
+enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 28 };
 enum {
     RECOMP_RUNNER_SPRITE_PC_LABEL = 0,  /* the main menu's PC Settings label and pictures, with PC_WIDE */
     RECOMP_RUNNER_SPRITE_PC_PICTURE = 1,
@@ -53,6 +53,8 @@ enum {
     RECOMP_RUNNER_SPRITE_TV_PANEL = 23,    /* DOA TV translucent backdrop / HUD bar */
     RECOMP_RUNNER_SPRITE_CHRISTIE_FACE = 24, /* Christie's life-bar face, per face set (christie.c) */
     RECOMP_RUNNER_SPRITE_CHRISTIE_FACE_ALT = 25,
+    RECOMP_RUNNER_SPRITE_CHRISTIE_RECORD_FACE = 26, /* her 52x24 Ranking and records row face */
+    RECOMP_RUNNER_SPRITE_CHRISTIE_RECORD_FACE_ALT = 27,
 };
 static inline uint32_t recomp_runner_sprite_id(unsigned slot)
 {
