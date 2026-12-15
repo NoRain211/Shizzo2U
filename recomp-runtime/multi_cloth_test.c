@@ -1,0 +1,299 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "multi_cloth.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t g_ram[16u * 1024u * 1024u];
+RecompRuntime recomp_runtime;
+uint8_t *recomp_fast_ram;
+
+/* Stubs for the lifted functions referenced by multi_cloth.c. */
+void sub_000587F0(void) { recomp_runtime.registers.esp += 4u; }
+void sub_0005A740(void) { recomp_runtime.registers.esp += 4u; }
+
+uint8_t *recomp_memory(uint32_t guest_address, size_t size)
+{
+    const uint32_t addr = guest_address & 0x0fffffffu;
+    if ((size_t)addr + size > sizeof g_ram) {
+        fprintf(stderr, "out-of-range guest read %08x (%zu)\n", guest_address, size);
+        abort();
+    }
+    return g_ram + addr;
+}
+
+uint32_t *recomp_memory_u32_checked(uint32_t guest_address)
+{
+    return (uint32_t *)(void *)recomp_memory(guest_address, 4u);
+}
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void put_f32(uint8_t *p, float v)
+{
+    uint32_t bits = 0u;
+    memcpy(&bits, &v, sizeof bits);
+    put_u32(p, bits);
+}
+
+static void set_identity_bones(unsigned bone_slot)
+{
+    const uint32_t fwd_base = 0x00875c20u + (bone_slot << 11);
+    const uint32_t inv_base = 0x0087afa0u + (bone_slot << 11);
+    float id[16] = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    };
+    for (unsigned b = 0u; b < 32u; ++b) {
+        memcpy(recomp_memory(fwd_base + (b << 6), sizeof id), id, sizeof id);
+        memcpy(recomp_memory(inv_base + (b << 6), sizeof id), id, sizeof id);
+    }
+}
+
+static void set_bone_translation(unsigned bone_slot, unsigned bone, float tx, float ty, float tz)
+{
+    const uint32_t fwd = 0x00875c20u + (bone_slot << 11) + (bone << 6);
+    const uint32_t inv = 0x0087afa0u + (bone_slot << 11) + (bone << 6);
+    float *mf = (float *)recomp_memory(fwd, 64u);
+    float *mi = (float *)recomp_memory(inv, 64u);
+    mf[12] = tx; mf[13] = ty; mf[14] = tz;
+    mi[12] = -tx; mi[13] = -ty; mi[14] = -tz;
+}
+
+static void setup_vb(unsigned phys_slot, unsigned obj_idx, uint32_t obj_addr, uint32_t vb_handle, uint32_t vb_data)
+{
+    *recomp_memory_u32(0x00eb34a0u + (phys_slot << 9) + obj_idx * 4u) = obj_addr;
+    *recomp_memory_u32(obj_addr + 0x24u) = vb_handle;
+    *recomp_memory_u32(vb_handle + 4u) = vb_data;
+}
+
+static int check(int cond, const char *label)
+{
+    if (!cond) {
+        fprintf(stderr, "FAIL: %s\n", label);
+        return 0;
+    }
+    return 1;
+}
+
+/* Builds a 3-node triangle sheet (1 pinned top node, 2 free bottom nodes) with one collider. */
+static size_t build_test_mcl(uint8_t *buf, uint8_t col_type, const float p0[3], const float p1[3],
+    const float p2[3], float radius)
+{
+    uint8_t *w = buf;
+    put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
+    put_u32(w, RECOMP_MULTI_CLOTH_VERSION); w += 4;
+    put_u32(w, 1u); w += 4;
+    put_u32(w, 0u); w += 4;
+
+    /* Layer header (56 bytes). */
+    w[0] = 1u; /* target_bone = head */
+    w[1] = 1u; /* substeps */
+    put_u16(w + 2, 0u);
+    put_u32(w + 4, 3u);  /* nodes */
+    put_u32(w + 8, 1u);  /* pins */
+    put_u32(w + 12, 3u); /* edges */
+    put_u32(w + 16, 2u); /* thread_links */
+    put_u32(w + 20, 1u); /* tris */
+    put_u32(w + 24, 3u); /* writes */
+    put_u32(w + 28, col_type ? 1u : 0u);
+    put_f32(w + 32, -0.005f); /* gravity */
+    put_f32(w + 36, 0.90f);   /* damping */
+    put_f32(w + 40, 0.95f);   /* stiff_struct */
+    put_f32(w + 44, 0.50f);   /* stiff_shear */
+    put_f32(w + 48, 0.25f);   /* stiff_bend */
+    put_f32(w + 52, 0.0f);    /* wind */
+    w += 56;
+
+    /* 3 nodes: (0, 0.5, 0) pinned; (-0.1, 0.4, 0) and (0.1, 0.4, 0) free. */
+    const float rest[3][3] = {{0.0f, 0.5f, 0.0f}, {-0.1f, 0.4f, 0.0f}, {0.1f, 0.4f, 0.0f}};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        put_f32(w + 0, rest[i][0]);
+        put_f32(w + 4, rest[i][1]);
+        put_f32(w + 8, rest[i][2]);
+        put_u32(w + 12, i == 0u ? 0u : 1u);
+        w += 16;
+    }
+    /* 1 pin: node 0 on bone 1. */
+    put_u16(w + 0, 0u); put_u16(w + 2, 1u);
+    put_f32(w + 4, 0.0f); put_f32(w + 8, 0.5f); put_f32(w + 12, 0.0f);
+    w += 16;
+
+    /* 3 structural edges. */
+    const float side_len = sqrtf(0.1f * 0.1f + 0.1f * 0.1f);
+    put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, side_len); w += 12;
+    put_u16(w + 0, 0u); put_u16(w + 2, 2u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, side_len); w += 12;
+    put_u16(w + 0, 1u); put_u16(w + 2, 2u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.2f); w += 12;
+
+    /* 2 thread links: 0->1 and 0->2. */
+    put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, side_len); w += 8;
+    put_u16(w + 0, 0u); put_u16(w + 2, 2u); put_f32(w + 4, side_len); w += 8;
+
+    /* 1 triangle (0, 1, 2) -> normal along +Z. */
+    put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 2u); put_u16(w + 6, 0u); w += 8;
+
+    /* 3 writes into obj 5 at offsets 0, 32, 64. */
+    for (uint16_t i = 0u; i < 3u; ++i) {
+        put_u16(w + 0, 5u); put_u16(w + 2, i); put_u32(w + 4, (uint32_t)i * 32u); w += 8;
+    }
+
+    if (col_type) {
+        w[0] = col_type; w[1] = 1u; w[2] = 0u; w[3] = 0u;
+        for (unsigned k = 0u; k < 3u; ++k) put_f32(w + 4 + k * 4, p0[k]);
+        for (unsigned k = 0u; k < 3u; ++k) put_f32(w + 16 + k * 4, p1[k]);
+        for (unsigned k = 0u; k < 3u; ++k) put_f32(w + 28 + k * 4, p2[k]);
+        put_f32(w + 40, radius);
+        w += 44;
+    }
+    return (size_t)(w - buf);
+}
+
+int main(void)
+{
+    int ok = 1;
+    uint8_t mcl[1024];
+    const float z3[3] = {0.0f, 0.0f, 0.0f};
+    const uint32_t vb_data = 0x00100000u;
+
+    /* 1. Reject bad magic/truncated input cleanly. */
+    ok &= check(!recomp_multi_cloth_load_bytes(0u, (const uint8_t *)"BAD!", 4u), "reject bad magic");
+
+    /* 2. Load, initialize, follow bone translation, preserve edge lengths, write smooth +Z normal. */
+    memset(g_ram, 0, sizeof g_ram);
+    set_identity_bones(0u);
+    set_bone_translation(0u, 1u, 0.0f, 1.0f, 0.0f);
+    setup_vb(0u, 5u, 0x00110000u, 0x00110100u, vb_data);
+    size_t sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+    ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load valid mcl");
+
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    float *v0 = (float *)recomp_memory(vb_data + 0u, 24u);
+    float *v1 = (float *)recomp_memory(vb_data + 32u, 24u);
+    ok &= check(fabsf(v0[0]) < 1e-5f && fabsf(v0[1] - 0.5f) < 1e-5f, "pin stays at rest local pos");
+    ok &= check(fabsf(v0[5] - 1.0f) < 1e-4f, "normal points +Z");
+
+    /* Move head sideways slightly and step 15 frames: cloth lags then settles without stretching. */
+    set_bone_translation(0u, 1u, 0.05f, 1.0f, 0.0f);
+    for (int f = 0; f < 15; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
+    const float dx = v1[0] - v0[0], dy = v1[1] - v0[1], dz = v1[2] - v0[2];
+    const float edge_len = sqrtf(dx * dx + dy * dy + dz * dz);
+    const float want = sqrtf(0.02f);
+    ok &= check(fabsf(edge_len - want) < 0.01f, "structural edge length preserved");
+    ok &= check(fabsf(v0[0]) < 1e-5f && fabsf(v0[1] - 0.5f) < 1e-5f, "pin tracks moving bone");
+
+    /* 3. Sphere collider pushes node 1 & 2 out in Z without launching them away. */
+    const float sp_c[3] = {0.0f, 0.4f, -0.05f};
+    sz = build_test_mcl(mcl, 2u, sp_c, z3, z3, 0.15f);
+    ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load sphere collider mcl");
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    const float z_after_reset = v1[2];
+    recomp_multi_cloth_step_slot(0u, 0u, false);
+    const float sdx = v1[0] - sp_c[0], sdy = v1[1] - sp_c[1], sdz = v1[2] - sp_c[2];
+    ok &= check(sqrtf(sdx * sdx + sdy * sdy + sdz * sdz) >= 0.145f, "sphere pushes node outside radius");
+    ok &= check(fabsf(v1[2] - z_after_reset) < 0.02f, "collider pushout does not bounce node away");
+
+    /* 4. Ellipsoid collider pushes node out. */
+    const float el_c[3] = {0.0f, 0.4f, -0.02f}, el_r[3] = {0.15f, 0.15f, 0.10f};
+    sz = build_test_mcl(mcl, 4u, el_c, el_r, z3, 0.0f);
+    ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load ellipsoid collider mcl");
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    recomp_multi_cloth_step_slot(0u, 0u, false);
+    const float ux = (v1[0] - el_c[0]) / el_r[0], uy = (v1[1] - el_c[1]) / el_r[1], uz = (v1[2] - el_c[2]) / el_r[2];
+    ok &= check(sqrtf(ux * ux + uy * uy + uz * uz) >= 0.95f, "ellipsoid pushes node outside surface");
+
+    /* 5. OBB collider pushes node out (both Y-axis and X-axis orientations). */
+    const float ob_c[3] = {0.0f, 0.4f, 0.0f}, ob_y[3] = {0.0f, 1.0f, 0.0f}, ob_h[3] = {0.15f, 0.15f, 0.05f};
+    sz = build_test_mcl(mcl, 8u, ob_c, ob_y, ob_h, 0.0f);
+    ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load obb collider mcl");
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    recomp_multi_cloth_step_slot(0u, 0u, false);
+    ok &= check(fabsf(v1[2]) >= 0.045f || fabsf(v1[0]) >= 0.145f, "obb pushes node outside box");
+
+    /* X-axis OBB: p1=(1,0,0), hx=0.12 along X, hy=0.04 along Y, hz=0.05 along Z.
+       Node 1 at (-0.1, 0.4, 0) is inside X (-0.12..0.12), Y (0.36..0.44), Z (-0.05..0.05) -> pushed out. */
+    const float ob_x[3] = {1.0f, 0.0f, 0.0f}, ob_hx[3] = {0.12f, 0.04f, 0.05f};
+    sz = build_test_mcl(mcl, 8u, ob_c, ob_x, ob_hx, 0.0f);
+    ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load x-axis obb collider mcl");
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    recomp_multi_cloth_step_slot(0u, 0u, false);
+    ok &= check(fabsf(v1[0]) >= 0.115f || fabsf(v1[1] - 0.4f) >= 0.035f || fabsf(v1[2]) >= 0.045f,
+        "x-axis obb respects hx along X");
+
+    /* 6. Cross-strip cohesion keeps two disconnected hair strips from splitting wide apart. */
+    {
+        uint8_t strip_mcl[2048];
+        uint8_t *w = strip_mcl;
+        put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
+        put_u32(w, RECOMP_MULTI_CLOTH_VERSION); w += 4;
+        put_u32(w, 1u); w += 4;
+        put_u32(w, 0u); w += 4;
+        w[0] = 1u; w[1] = 1u; put_u16(w + 2, 0u);
+        put_u32(w + 4, 4u);  /* 2 disconnected 2-node strips: (0->1) at x=-0.005, (2->3) at x=+0.005 */
+        put_u32(w + 8, 2u);  /* 2 pins: nodes 0 and 2 */
+        put_u32(w + 12, 2u); /* 2 structural edges: 0-1 and 2-3 (no cross edge in file) */
+        put_u32(w + 16, 2u); /* 2 thread links */
+        put_u32(w + 20, 0u);
+        put_u32(w + 24, 4u);
+        put_u32(w + 28, 1u); /* sphere pushing only strip 0 (+X side untouched) */
+        put_f32(w + 32, -0.003f); put_f32(w + 36, 0.88f);
+        put_f32(w + 40, 0.95f); put_f32(w + 44, 0.50f); put_f32(w + 48, 0.20f); put_f32(w + 52, 0.0f);
+        w += 56;
+        const float pts[4][3] = {
+            {-0.005f, 0.5f, 0.0f}, {-0.005f, 0.3f, 0.0f},
+            { 0.005f, 0.5f, 0.0f}, { 0.005f, 0.3f, 0.0f},
+        };
+        for (unsigned i = 0u; i < 4u; ++i) {
+            put_f32(w + 0, pts[i][0]); put_f32(w + 4, pts[i][1]); put_f32(w + 8, pts[i][2]);
+            put_u32(w + 12, (i == 0u || i == 2u) ? 0u : 1u);
+            w += 16;
+        }
+        put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, -0.005f); put_f32(w + 8, 0.5f); put_f32(w + 12, 0.0f); w += 16;
+        put_u16(w + 0, 2u); put_u16(w + 2, 1u); put_f32(w + 4,  0.005f); put_f32(w + 8, 0.5f); put_f32(w + 12, 0.0f); w += 16;
+        put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.2f); w += 12;
+        put_u16(w + 0, 2u); put_u16(w + 2, 3u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.2f); w += 12;
+        put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, 0.2f); w += 8;
+        put_u16(w + 0, 2u); put_u16(w + 2, 3u); put_f32(w + 4, 0.2f); w += 8;
+        for (uint16_t i = 0u; i < 4u; ++i) {
+            put_u16(w + 0, 5u); put_u16(w + 2, i); put_u32(w + 4, (uint32_t)i * 32u); w += 8;
+        }
+        /* Sphere at (-0.06, 0.3, -0.04) r=0.09 pushes strip 0 (+Z/-X) while strip 1 starts outside. */
+        w[0] = 2u; w[1] = 1u; w[2] = 0u; w[3] = 0u;
+        put_f32(w + 4, -0.06f); put_f32(w + 8, 0.3f); put_f32(w + 12, -0.04f);
+        for (unsigned k = 0u; k < 6u; ++k) put_f32(w + 16 + k * 4, 0.0f);
+        put_f32(w + 40, 0.09f);
+        w += 44;
+        ok &= check(recomp_multi_cloth_load_bytes(0u, strip_mcl, (size_t)(w - strip_mcl)), "load two-strip hair mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        for (int f = 0; f < 10; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
+        float *s1 = (float *)recomp_memory(vb_data + 32u, 24u);
+        float *s3 = (float *)recomp_memory(vb_data + 96u, 24u);
+        const float gap = sqrtf((s3[0] - s1[0]) * (s3[0] - s1[0]) +
+            (s3[1] - s1[1]) * (s3[1] - s1[1]) + (s3[2] - s1[2]) * (s3[2] - s1[2]));
+        ok &= check(gap < 0.03f, "cross-strip cohesion keeps adjacent hair strips together");
+    }
+
+    /* 7. Online mode disables manual lookup. */
+    recomp_multi_cloth_set_online(true);
+    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) == NULL, "online disables physics init hook");
+    ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) == NULL, "online disables render task hook");
+    recomp_multi_cloth_set_online(false);
+    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "offline enables physics init hook");
+
+    recomp_multi_cloth_reset();
+    if (!ok) return 1;
+    printf("multi_cloth_test: PASS\n");
+    return 0;
+}

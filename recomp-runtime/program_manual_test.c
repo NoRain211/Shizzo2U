@@ -114,10 +114,15 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
     return NULL;
 }
 
+static RecompFunction stub_live_fight_render_task;
+static RecompFunction stub_multi_cloth_render_task;
+static bool stub_skip_hidden_draw;
+static void dummy_live_fight_render_task(void) {}
+static void dummy_multi_cloth_render_task(void) {}
+
 RecompFunction recomp_live_fight_lookup(uint32_t address)
 {
-    (void)address;
-    return NULL;
+    return address == 0x0005a740u ? stub_live_fight_render_task : NULL;
 }
 
 RecompFunction recomp_live_tv_lookup(uint32_t address)
@@ -162,6 +167,7 @@ uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *ou
 void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
 bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
+bool recomp_live_skip_hidden_draw(void) { return stub_skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
@@ -218,6 +224,10 @@ RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
+}
+RecompFunction recomp_multi_cloth_lookup_manual(uint32_t address)
+{
+    return address == 0x0005a740u ? stub_multi_cloth_render_task : NULL;
 }
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t address)
 {
@@ -562,6 +572,25 @@ static int test_launch_new_image(void)
     return 1;
 }
 
+static int test_fighter_render_task_multi_cloth(void)
+{
+    int ok = 1;
+    stub_live_fight_render_task = dummy_live_fight_render_task;
+    stub_multi_cloth_render_task = dummy_multi_cloth_render_task;
+    stub_skip_hidden_draw = false;
+    /* Offline with Live enabled: multi_cloth must not be shadowed by live_fight. */
+    ok &= recomp_lookup_manual(0x0005a740u) == dummy_multi_cloth_render_task;
+    /* Hidden rollback frame: live_fight takes 0x5a740 to set skip-draw bit 15. */
+    stub_skip_hidden_draw = true;
+    ok &= recomp_lookup_manual(0x0005a740u) == dummy_live_fight_render_task;
+    /* Online: multi_cloth returns NULL so live_fight keeps 0x5a740. */
+    stub_skip_hidden_draw = false;
+    stub_multi_cloth_render_task = NULL;
+    ok &= recomp_lookup_manual(0x0005a740u) == dummy_live_fight_render_task;
+    stub_live_fight_render_task = NULL;
+    return ok;
+}
+
 int main(void)
 {
     /* The movie skips are opt-in. */
@@ -569,7 +598,8 @@ int main(void)
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
-        !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes()) return 1;
+        !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
+        !test_fighter_render_task_multi_cloth()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;
