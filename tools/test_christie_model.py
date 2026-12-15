@@ -141,3 +141,63 @@ class CostumeTests(unittest.TestCase):
             shape = struct.pack("<4B6f", bone, 7, 0, 0, 1, 2, 3, 5, -6, -1)
             self.assertEqual(model.convert_collision(shape),
                              struct.pack("<4B6f", bone, 2, 0, 0, 1, sign * 2, sign, 4, -6, -1))
+
+    def test_crop_validates_bounds_and_allows_exact_edges(self):
+        image = (4, 4, list(range(16)))
+        self.assertEqual(model.crop(image, 2, 1, 4, 4), (2, 3, [6, 7, 10, 11, 14, 15]))
+        for rect in ((3, 0, 5, 1), (0, 3, 1, 5), (-1, 0, 1, 1), (0, -1, 1, 1), (2, 0, 2, 1), (0, 2, 1, 1)):
+            with self.subTest(rect=rect):
+                with self.assertRaisesRegex(ValueError, "crop"):
+                    model.crop(image, *rect)
+
+    def test_lnk_channels_rejects_excessive_counts_and_triples(self):
+        bad_channels = b"LNK\0" + b"0100" + struct.pack("<4I", 1, 16, 32, 0) + bytes(8) + struct.pack("<I", 99)
+        with self.assertRaisesRegex(ValueError, "LNK channels"):
+            model.lnk_channels(bad_channels)
+        bad_targets = (b"LNK\0" + b"0100" + struct.pack("<4I", 1, 16, 32, 0) + bytes(8)
+                       + struct.pack("<Ii", 1, 8) + struct.pack("<i2I", 999, 12, 12))
+        with self.assertRaisesRegex(ValueError, "LNK target count"):
+            model.lnk_channels(bad_targets)
+        # Reusing one large group block across channels must trip the aggregate triple cap before decoding.
+        n_groups = 18000
+        groups = struct.pack("<2h", 1, 0) * n_groups + struct.pack("<h", 0)
+        targets = 60
+        head = 12 + 4 * targets
+        chan = (struct.pack("<i2I", targets, head, head + len(groups))
+                + struct.pack(f"<{targets}I", *([head] * targets)) + groups)
+        table = bytearray(struct.pack("<Ii", 1, 8)) + chan
+        huge_lnk = b"LNK\0" + b"0100" + struct.pack("<4I", 1, 16, 32, 0) + bytes(8) + table
+        with self.assertRaisesRegex(ValueError, "morph triples"):
+            model.lnk_channels(huge_lnk)
+
+    def test_convert_cat_validates_reflection_shadow_and_joint_objects(self):
+        def make_cat(refl=None, shadow=None, joint_obj=None):
+            script = bytearray(struct.pack("<4I", 0, 1, 16, 0))
+            script += bytes((0xfe, 0, *([0xe0] * 14)))
+            if refl is not None:
+                script += bytes((0xf9, refl, *([0xe0] * 14)))
+            if shadow is not None:
+                script += bytes((0xf8, *shadow))
+            script += bytes((0xff,))
+            while len(script) % 16:
+                script.append(0)
+            joint = bytearray(224)
+            if joint_obj is not None:
+                struct.pack_into("<I", joint, 0, 8)
+                struct.pack_into("<2I4B", joint, 8, 192, 32, joint_obj, 0, 1, 0x11)
+                struct.pack_into("<I", joint, 20, 196)
+                struct.pack_into("<5I", joint, 196, 2, 32, 64, 0xffffffff, 0xffffffff)
+            cat_head = struct.pack("<5I", 0, 0x14, 0, 0, 0x14 + len(script))
+            return cat_head + script + joint
+
+        body = bytes(0x110)
+        # Valid single-object CAT with absent optional entries passes.
+        model.convert_cat(make_cat(), [4], body)
+        # Valid optional entries referencing object 0 pass.
+        model.convert_cat(make_cat(refl=0, shadow=[0] * 15, joint_obj=0), [4], body)
+        with self.assertRaisesRegex(ValueError, "reflection"):
+            model.convert_cat(make_cat(refl=1), [4], body)
+        with self.assertRaisesRegex(ValueError, "shadow"):
+            model.convert_cat(make_cat(shadow=[0] * 14 + [1]), [4], body)
+        with self.assertRaisesRegex(ValueError, "joint"):
+            model.convert_cat(make_cat(joint_obj=1), [4], body)

@@ -226,19 +226,29 @@ class BankTests(unittest.TestCase):
     def test_drop_command_records_removes_only_matching_moves_from_groups(self):
         # Three minimal DOA2U command records (read backwards): [u16 move, ACCEPT2, op 0x1c].
         buf = bytearray(32)
+        h1 = len(buf)
+        buf += bytes(16)            # room for 3 section 1 group pointers + terminator
         recs = []
         for mv in (0xe6, 0xe7, 0x131):
             at = len(buf)
             buf += struct.pack("<HBB", mv, bank.ACCEPT2, bank.NOP2)
             recs.append(at + 3)
+        # g0 = [A, B, C, 0] and g1 = g0 + 4 = [B, C, 0] share a suffix; g2 = [C, 0] is unchanged.
         g0 = len(buf)
         buf += struct.pack("<4I", recs[0], recs[1], recs[2], 0)
-        g1 = len(buf)
-        buf += struct.pack("<3I", recs[1], recs[2], 0)
-        dropped = bank.drop_command_records(buf, [g0, g1, g0], set(recs), (0xe6, 0xe7))
+        g1 = g0 + 4
+        g2 = len(buf)
+        buf += struct.pack("<2I", recs[2], 0)
+        groups = [g0, g1, g2]
+        struct.pack_into("<4I", buf, h1, *groups, 0)
+        dropped = bank.drop_command_records(buf, h1, groups, set(recs), (0xe6, 0xe7))
         self.assertEqual(dropped, 2)
-        self.assertEqual(struct.unpack_from("<2I", buf, g0), (recs[2], 0))
-        self.assertEqual(struct.unpack_from("<2I", buf, g1), (recs[2], 0))
+        p0, p1, p2 = struct.unpack_from("<3I", buf, h1)
+        self.assertEqual(groups, [p0, p1, p2])
+        self.assertEqual(struct.unpack_from("<2I", buf, p0), (recs[2], 0))
+        self.assertEqual(struct.unpack_from("<2I", buf, p1), (recs[2], 0))
+        self.assertEqual(p2, g2)
+        self.assertEqual(struct.unpack_from("<2I", buf, p2), (recs[2], 0))
 
     def test_pose_subtitles_decode_six_languages_and_both_continue_rows(self):
         image = bytearray(0x310000)
@@ -474,6 +484,13 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<I", out, h[7] + 24 * 2 + 8, dmg_base + 2)
         with self.assertRaises(ValueError):
             bank.scale_hold_damage(out, h, {1: (58,)})
+        # Overlapping suffix bytes between two distinct dmg_off pointers must also be refused.
+        struct.pack_into("<I", out, h[7] + 24 * 2 + 8, dmg_base + 4)
+        struct.pack_into("<I", out, h[7] + 24 * 1 + 8, dmg_base + 5)
+        with self.assertRaises(ValueError):
+            bank.scale_hold_damage(out, h, {1: (30,)})
+        with self.assertRaises(ValueError):
+            bank.scale_hold_damage(out, h, {2: (28, 30)})
 
     def test_command_list_converts_pages_holds_analog_and_drops_sidesteps(self):
         img = bytearray(0x100)
@@ -513,11 +530,11 @@ class BankTests(unittest.TestCase):
         ])
         # Page 6 (DOA2U page 5): Ground attack 8P+K (sit 0x0a) stays!
         p6_rows = make_entry("Toku-Jasen", "騰空蛇穿手", 0x0a, "8P+K", "8F+P+K", [(0xb5,)])
-        # Page 7 (DOA2U page 6): 3P+K stays; Jakeiho 8P+K + continuation 2P+K are dropped; Appeal stays.
+        # Page 7 (DOA2U page 6): 3P+K stays; Jakeiho 8P+K + unnamed continuation PP are dropped; Appeal stays.
         p7_rows = b"".join([
             make_entry("Zenten-Shin", "前転身", 0x00, "3P+K", "3P!", [(0xf0,)]),
             make_entry("Jakeiho", "蛇形歩", 0x00, "8P+K", "8P!", [(0xf3,), (0xf4,)]),
-            make_entry(None, None, 0x00, "2P+K", "2P!"),
+            make_entry(None, None, 0x00, "PP", None),
             make_entry("Appeal", "アピール", 0x00, "464F+P+K", None, [(0xec,)]),
         ])
 
@@ -578,9 +595,15 @@ class ModelTests(unittest.TestCase):
     def test_turned_bones_swap_axes_and_resting_ones_do_not(self):
         self.assertEqual(model.turn((1.0, 2.0, 3.0), 0), (1.0, 2.0, 3.0))
         self.assertEqual(model.turn((1.0, 2.0, 3.0), 4), (-3.0, 2.0, 1.0))
-        for bone, matrix in model.C.items():       # every one is a rotation
-            self.assertEqual(sorted(abs(v) for row in matrix for v in row), [0] * 6 + [1] * 3, bone)
-            self.assertEqual(model.turn(model.turn(model.turn(model.turn((1.0, 2.0, 3.0), 4), 4), 4), 4), (1.0, 2.0, 3.0))
+        for bone, matrix in model.C.items():       # every one is a proper rotation (R^T R = I, det = +1)
+            prod = [[sum(matrix[k][i] * matrix[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+            self.assertEqual(prod, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], bone)
+            a, b, c = matrix
+            det = (a[0] * (b[1] * c[2] - b[2] * c[1])
+                   - a[1] * (b[0] * c[2] - b[2] * c[0])
+                   + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            self.assertEqual(det, 1, bone)
+        self.assertEqual(model.turn(model.turn(model.turn(model.turn((1.0, 2.0, 3.0), 4), 4), 4), 4), (1.0, 2.0, 3.0))
 
     def test_collision_shapes_follow_their_bone(self):
         sphere = bytes((4, 3, 0, 0)) + struct.pack("<6f", 1, 2, 3, 0.5, 0, 0)

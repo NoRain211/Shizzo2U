@@ -143,16 +143,30 @@ def walk(b, p, accept, args):
     return ops, p
 
 
-def drop_command_records(out, groups, starts, moves):
-    """Remove command records targeting any move in `moves` from every group."""
+def drop_command_records(out, h1, groups, starts, moves):
+    """Remove command records targeting any move in `moves` from every group.
+
+    Reads every group before modifying anything and appends changed groups to
+    new storage, updating section 1 pointers and `groups` in place so groups
+    that share a suffix never clobber one another."""
     dropped = {p for p in starts if u16(out, walk(out, p, ACCEPT2, ARGS)[1] - 2) in moves}
+    original = {}
     for g in sorted(set(groups)):
         members = []
         while u32(out, g + 4 * len(members)):
             members.append(u32(out, g + 4 * len(members)))
+        original[g] = members
+    for g, members in original.items():
         kept = [m for m in members if m not in dropped]
         if len(kept) != len(members):
-            struct.pack_into(f"<{len(kept) + 1}I", out, g, *kept, 0)
+            while len(out) % 4:
+                out.append(0)
+            at = len(out)
+            out += struct.pack(f"<{len(kept) + 1}I", *kept, 0)
+            for i, v in enumerate(groups):
+                if v == g:
+                    groups[i] = at
+                    struct.pack_into("<I", out, h1 + 4 * i, at)
     return len(dropped)
 
 
@@ -283,25 +297,27 @@ def scale_hold_damage(out, h, hold_damage):
     """Patch section 7 (hold) damage byte lists in place for DOA2U damage parity.
 
     hold_damage maps a sec7 row index to a tuple of byte values of the same
-    length as the existing 0xff-terminated list. Refuses aliased dmg_off
-    pointers or length mismatches so section offsets stay valid."""
-    offs = []
+    length as the existing 0xff-terminated list. Refuses overlapping damage
+    ranges or length mismatches so section offsets stay valid."""
+    ranges = []
     p = h[7]
     while p + 24 <= len(out):
         off = u32(out, p + 8)
         if off == 0xffffffff:
             break
-        offs.append(off)
-        p += 24
-    need(p + 24 <= len(out), "unterminated section 7")
-    counts = Counter(offs)
-    patched = 0
-    for row, values in sorted(hold_damage.items()):
-        need(0 <= row < len(offs), f"hold damage row {row} is out of range")
-        off = offs[row]
-        need(counts[off] == 1, f"hold damage row {row} shares dmg_off {off:#x}")
+        need(off < len(out), f"hold damage list offset {off:#x} is out of range")
         end = out.find(b"\xff", off)
         need(end != -1, f"unterminated hold damage list at {off:#x}")
+        ranges.append((off, end))
+        p += 24
+    need(p + 24 <= len(out), "unterminated section 7")
+    patched = 0
+    for row, values in sorted(hold_damage.items()):
+        need(0 <= row < len(ranges), f"hold damage row {row} is out of range")
+        off, end = ranges[row]
+        for other, (o_off, o_end) in enumerate(ranges):
+            if other != row and off <= o_end and o_off <= end:
+                raise ValueError(f"hold damage row {row} shares bytes with row {other} at {off:#x}..{end:#x}")
         need(len(values) == end - off,
              f"hold damage row {row} expects {end - off} byte(s), got {len(values)}")
         need(all(0 <= v < 0xff for v in values), f"hold damage row {row} out of range: {values}")
@@ -484,7 +500,7 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False)
                 out[q - 1] = CHARS.get(src[q - 1], src[q - 1])
 
     if drop_commands:
-        tables.notes["commands disabled"] += drop_command_records(out, groups, starts, drop_commands)
+        tables.notes["commands disabled"] += drop_command_records(out, h[1], groups, starts, drop_commands)
 
     # DOA3 folds its two mid holds together (0xaf580): her 4F also catches mid
     # kicks. DOA2U does not (0x109d80) and gives every fighter a 6F for the kick
