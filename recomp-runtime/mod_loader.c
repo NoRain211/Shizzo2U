@@ -930,8 +930,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
-        if (strncmp(replacements[r].key, "costumes/", 9u) != 0)
-            fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
     }
     /* Archives, each once. */
     for (unsigned c = 0u; c < change_count; ++c) {
