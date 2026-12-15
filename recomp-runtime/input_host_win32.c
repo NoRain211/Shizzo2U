@@ -536,6 +536,8 @@ bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad)
             if (port == 0u) gamepad->buttons &= (uint16_t)~XBOX_RIGHT_THUMB;
             capture_hook(port, gamepad, stick_clicks);
         }
+    } else if (combo_hook != NULL) {
+        combo_hook(port, NULL);
     }
     return present;
 }

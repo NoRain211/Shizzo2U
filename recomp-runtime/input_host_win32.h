@@ -22,10 +22,11 @@ bool recomp_input_host_pad_connected(uint32_t port);
    for no pad. Safe from any thread. */
 enum { RECOMP_INPUT_PAD_NAME_MAX = 64 };
 bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_MAX]);
-/* Optional hook on each pad sample. While it is set the stick clicks (L3,
-   R3) never reach the game; when it returns true (a combo or menu) the face
-   buttons, shoulder buttons, triggers, d-pad, Start and sticks are kept from
-   the game too. */
+/* Optional hook on each pad sample. Called with gamepad == NULL when a port is
+   disconnected so pad-local menu state can reset. While it is set the stick
+   clicks (L3, R3) never reach the game; when it returns true (a combo or menu)
+   the face buttons, shoulder buttons, triggers, d-pad, Start and sticks are
+   kept from the game too. */
 typedef bool (*RecompInputComboHook)(uint32_t port, const RecompInputGamepad *gamepad);
 void recomp_input_host_set_combo_hook(RecompInputComboHook hook);
 /* Sees every finished sample (pad and keyboard) and may change it: the free

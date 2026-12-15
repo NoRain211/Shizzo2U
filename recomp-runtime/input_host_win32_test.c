@@ -14,10 +14,14 @@
 
 /* A combo held with the left stick's click, as the swimsuit switch uses. */
 static uint16_t combo_seen;
+static uint32_t combo_disconnect_port = 99u;
 
 static bool combo_on_left_thumb(uint32_t port, const RecompInputGamepad *gamepad)
 {
-    (void)port;
+    if (!gamepad) {
+        combo_disconnect_port = port;
+        return false;
+    }
     combo_seen = gamepad->buttons;
     return (gamepad->buttons & 0x0040u) != 0;
 }
@@ -612,6 +616,9 @@ int main(int argc, char **argv)
     CHECK(captured_clicks == 0x00c0u);
     CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
     recomp_input_host_set_capture_hook(NULL);
+    /* Disconnected port notifies combo_hook with NULL so menu state resets. */
+    CHECK(!recomp_input_host_sample(2u, &pad));
+    CHECK(combo_disconnect_port == 2u);
     recomp_input_host_set_combo_hook(NULL);
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_DPAD_UP, false);
