@@ -339,7 +339,7 @@ in-game music.
 ### DOA4 hit voices
 
 DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
-4*, you can import hit grunts and KO cries for all 15 fighters:
+4*, you can import hit grunts and KO cries for all 16 fighters (including Christie):
 
 - **Import:** Drag your DOA4 ISO onto the Windows launcher, choose **Audio >
   Import DOA4 Voices**, or run
