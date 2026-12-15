@@ -168,12 +168,20 @@ int main(void)
     const float z3[3] = {0.0f, 0.0f, 0.0f};
     const uint32_t vb_data = 0x00100000u;
 
-    /* 1. Reject bad magic/truncated/out-of-range-obj input cleanly. */
+    /* 1. Reject bad magic, out-of-range write obj/vb_offset, and non-finite floats cleanly. */
     ok &= check(!recomp_multi_cloth_load_bytes(0u, (const uint8_t *)"BAD!", 4u), "reject bad magic");
     {
         size_t bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
         put_u16(mcl + bad_sz - 24u, 128u);
         ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject out-of-range write obj");
+
+        bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        put_u32(mcl + bad_sz - 20u, RECOMP_XBOX_RAM_SIZE);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject out-of-range vb_offset");
+
+        bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        put_u32(mcl + 16u + 32u, 0x7fc00000u); /* NaN gravity */
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject NaN header float");
     }
 
     /* 2. Load, initialize, follow bone translation, preserve edge lengths, write smooth +Z normal. */
@@ -290,7 +298,96 @@ int main(void)
         ok &= check(gap < 0.03f, "cross-strip cohesion keeps adjacent hair strips together");
     }
 
-    /* 7. Online mode disables manual lookup. */
+    /* 7. Cross-layer centerline stitching keeps left/right hair layers together. */
+    {
+        uint8_t cl_mcl[1024];
+        uint8_t *w = cl_mcl;
+        put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
+        put_u32(w, RECOMP_MULTI_CLOTH_VERSION); w += 4;
+        put_u32(w, 2u); w += 4; /* 2 bone-1 hair layers */
+        put_u32(w, 0u); w += 4;
+        for (unsigned li = 0u; li < 2u; ++li) {
+            const float x = li == 0u ? -0.004f : 0.004f;
+            w[0] = 1u; w[1] = 1u; put_u16(w + 2, 0u);
+            put_u32(w + 4, 2u);  /* pin 0 at y=0.5, free 1 at y=0.4 (rd=0.10 <= 0.16) */
+            put_u32(w + 8, 1u);
+            put_u32(w + 12, 1u);
+            put_u32(w + 16, 1u);
+            put_u32(w + 20, 0u);
+            put_u32(w + 24, 2u);
+            put_u32(w + 28, li == 0u ? 1u : 0u); /* sphere pushes only layer 0 */
+            put_f32(w + 32, -0.003f); put_f32(w + 36, 0.88f);
+            put_f32(w + 40, 0.95f); put_f32(w + 44, 0.50f); put_f32(w + 48, 0.20f); put_f32(w + 52, 0.0f);
+            w += 56;
+            put_f32(w + 0, x); put_f32(w + 4, 0.5f); put_f32(w + 8, 0.0f); put_u32(w + 12, 0u); w += 16;
+            put_f32(w + 0, x); put_f32(w + 4, 0.4f); put_f32(w + 8, 0.0f); put_u32(w + 12, 1u); w += 16;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, x); put_f32(w + 8, 0.5f); put_f32(w + 12, 0.0f); w += 16;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.1f); w += 12;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, 0.1f); w += 8;
+            put_u16(w + 0, 5u); put_u16(w + 2, 0u); put_u32(w + 4, (li * 2u + 0u) * 32u); w += 8;
+            put_u16(w + 0, 5u); put_u16(w + 2, 1u); put_u32(w + 4, (li * 2u + 1u) * 32u); w += 8;
+            if (li == 0u) {
+                w[0] = 2u; w[1] = 1u; w[2] = 0u; w[3] = 0u;
+                put_f32(w + 4, 0.03f); put_f32(w + 8, 0.4f); put_f32(w + 12, 0.0f);
+                for (unsigned k = 0u; k < 6u; ++k) put_f32(w + 16 + k * 4, 0.0f);
+                put_f32(w + 40, 0.06f); /* pushes layer 0 free node to x=-0.03 */
+                w += 44;
+            }
+        }
+        ok &= check(recomp_multi_cloth_load_bytes(0u, cl_mcl, (size_t)(w - cl_mcl)), "load 2-layer centerline mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        for (int f = 0; f < 10; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
+        float *l0 = (float *)recomp_memory(vb_data + 32u, 24u);
+        float *l1 = (float *)recomp_memory(vb_data + 96u, 24u);
+        ok &= check(l1[0] < -0.002f && fabsf(l1[0] - l0[0]) < 0.025f, "centerline stitching pulls partner hair layer");
+    }
+
+    /* 8. note_cat + physics_init_hook (0x587f0) loads companion .mcl and clears on NULL/wrap. */
+    {
+        char cat_path[256], mcl_path[256];
+        const char *tmp = getenv("TEMP");
+        if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+        snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test.CAT", tmp);
+        snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test.mcl", tmp);
+        size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        FILE *f = fopen(mcl_path, "wb");
+        ok &= check(f != NULL && fwrite(mcl, 1u, fsz, f) == fsz, "write temp mcl");
+        if (f != NULL) fclose(f);
+
+        recomp_multi_cloth_reset();
+        recomp_multi_cloth_note_cat(0x00200000u, 0x1000u, "ignored.xpr");
+        recomp_multi_cloth_note_cat(0xffffff00u, 0x0200u, cat_path); /* uint32 wrap rejected */
+        recomp_multi_cloth_note_cat(0x00200000u, 0x1000u, cat_path);
+        const uint32_t stack = 0x00020000u;
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);          /* slot 0 */
+        put_u32(g_ram + stack + 8u, 0x00200100u); /* phys_table inside noted .cat range */
+        recomp_multi_cloth_lookup_manual(0x000587f0u)();
+
+        memset(g_ram + vb_data, 0, 96u);
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);
+        put_u32(g_ram + stack + 8u, 0u);
+        recomp_multi_cloth_lookup_manual(0x0005a740u)();
+        float *v0 = (float *)recomp_memory(vb_data, 24u);
+        ok &= check(fabsf(v0[1] - 0.5f) < 1e-4f, "note_cat + 0x587f0/0x5a740 loads and steps sidecar mcl");
+
+        /* Clearing the noted .cat causes the next physics_init to unload the slot. */
+        recomp_multi_cloth_note_cat(0x00200000u, 0u, NULL);
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);
+        put_u32(g_ram + stack + 8u, 0x00200100u);
+        recomp_multi_cloth_lookup_manual(0x000587f0u)();
+        memset(g_ram + vb_data, 0, 24u);
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);
+        put_u32(g_ram + stack + 8u, 0u);
+        recomp_multi_cloth_lookup_manual(0x0005a740u)();
+        ok &= check(fabsf(v0[1]) < 1e-6f, "clearing note_cat unloads sidecar on next physics init");
+        remove(mcl_path);
+    }
+
+    /* 9. Online mode disables manual lookup. */
     recomp_multi_cloth_set_online(true);
     ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) == NULL, "online disables physics init hook");
     ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) == NULL, "online disables render task hook");

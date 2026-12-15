@@ -58,6 +58,9 @@ typedef struct McCollider {
     float p1[3];
     float p2[3];
     float radius;
+    float obb_x[3];
+    float obb_y[3];
+    float obb_z[3];
 } McCollider;
 
 typedef struct McCohesion {

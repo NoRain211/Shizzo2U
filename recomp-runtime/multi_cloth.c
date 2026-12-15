@@ -151,34 +151,6 @@ static bool project_out_of_sphere(float p[3], const float center[3], float r, un
     return true;
 }
 
-static void build_obb_basis(const float axis[3], float bx[3], float by[3], float bz[3])
-{
-    const bool x_major = fabsf(axis[0]) > fabsf(axis[1]) && fabsf(axis[0]) > fabsf(axis[2]);
-    float *primary = x_major ? bx : by;
-    primary[0] = axis[0];
-    primary[1] = axis[1];
-    primary[2] = axis[2];
-    if (!vec3_normalize(primary)) {
-        primary[0] = x_major ? 1.0f : 0.0f;
-        primary[1] = x_major ? 0.0f : 1.0f;
-        primary[2] = 0.0f;
-    }
-    float ref[3] = { 0.0f, 0.0f, 1.0f };
-    if (fabsf(primary[2]) > 0.99f) {
-        ref[0] = x_major ? 0.0f : 1.0f;
-        ref[1] = x_major ? 1.0f : 0.0f;
-        ref[2] = 0.0f;
-    }
-    if (x_major) {
-        vec3_cross(ref, bx, by);
-        vec3_normalize(by);
-    } else {
-        vec3_cross(by, ref, bx);
-        vec3_normalize(bx);
-    }
-    vec3_cross(bx, by, bz);
-}
-
 static bool collide_point_local(const McCollider *c, float p[3])
 {
     if (c->type == MC_COLLIDER_SPHERE) {
@@ -216,8 +188,7 @@ static bool collide_point_local(const McCollider *c, float p[3])
     if (c->type == MC_COLLIDER_OBB) {
         const float hx = c->p2[0], hy = c->p2[1], hz = c->p2[2];
         if (hx <= 1e-6f || hy <= 1e-6f || hz <= 1e-6f) return false;
-        float bx[3], by[3], bz[3];
-        build_obb_basis(c->p1, bx, by, bz);
+        const float *bx = c->obb_x, *by = c->obb_y, *bz = c->obb_z;
 
         const float rel[3] = { p[0] - c->p0[0], p[1] - c->p0[1], p[2] - c->p0[2] };
         float lx = rel[0] * bx[0] + rel[1] * bx[1] + rel[2] * bx[2];
@@ -522,10 +493,12 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
             const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)wr->obj * 4u);
             if (obj_ptr != 0u) {
                 const uint32_t vb_handle = *recomp_memory_u32(obj_ptr + 0x24u);
-                if (vb_handle != 0u) cached_vb = *recomp_memory_u32(vb_handle + 4u) & 0x0fffffffu;
+                if (vb_handle != 0u) cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
             }
         }
         if (cached_vb == 0u) continue;
+        const uint32_t off = wr->vb_offset & 0x7fffffffu;
+        if (off > RECOMP_XBOX_RAM_SIZE - 24u || cached_vb > RECOMP_XBOX_RAM_SIZE - 24u - off) continue;
         float lp[3], ln[3];
         xform_point(m_target_inv, &l->pos[(size_t)wr->node * 3u], lp);
         xform_dir(m_target_inv, &l->norm[(size_t)wr->node * 3u], ln);
@@ -533,7 +506,7 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
         if ((wr->vb_offset & 0x80000000u) != 0u) {
             ln[0] = -ln[0]; ln[1] = -ln[1]; ln[2] = -ln[2];
         }
-        float *dst = (float *)recomp_memory(cached_vb + (wr->vb_offset & 0x7fffffffu), 24u);
+        float *dst = (float *)recomp_memory(cached_vb + off, 24u);
         dst[0] = lp[0]; dst[1] = lp[1]; dst[2] = lp[2];
         dst[3] = ln[0]; dst[4] = ln[1]; dst[5] = ln[2];
     }

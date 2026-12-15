@@ -159,22 +159,19 @@ static bool build_strip_cohesion(McLayer *l, const float *root_dist)
             if (d2 >= best_d2[1]) continue;
             const uint16_t cj = comp[j];
             if (cj == best_c[0]) {
-                if (d2 < best_d2[0]) { best_j[0] = (uint16_t)j; best_d2[0] = d2; }
-            } else if (cj == best_c[1]) {
-                if (d2 < best_d2[1]) {
-                    best_j[1] = (uint16_t)j; best_d2[1] = d2;
-                    if (best_d2[1] < best_d2[0]) {
-                        const uint16_t tc = best_c[0], tj = best_j[0];
-                        const float td = best_d2[0];
-                        best_c[0] = best_c[1]; best_j[0] = best_j[1]; best_d2[0] = best_d2[1];
-                        best_c[1] = tc; best_j[1] = tj; best_d2[1] = td;
-                    }
-                }
-            } else if (d2 < best_d2[0]) {
-                best_c[1] = best_c[0]; best_j[1] = best_j[0]; best_d2[1] = best_d2[0];
-                best_c[0] = cj; best_j[0] = (uint16_t)j; best_d2[0] = d2;
+                if (d2 >= best_d2[0]) continue;
+                best_j[0] = (uint16_t)j;
+                best_d2[0] = d2;
             } else {
-                best_c[1] = cj; best_j[1] = (uint16_t)j; best_d2[1] = d2;
+                best_c[1] = cj;
+                best_j[1] = (uint16_t)j;
+                best_d2[1] = d2;
+                if (best_d2[1] < best_d2[0]) {
+                    const uint16_t tc = best_c[0], tj = best_j[0];
+                    const float td = best_d2[0];
+                    best_c[0] = best_c[1]; best_j[0] = best_j[1]; best_d2[0] = best_d2[1];
+                    best_c[1] = tc; best_j[1] = tj; best_d2[1] = td;
+                }
             }
         }
         for (unsigned k = 0u; k < 2u; ++k) {
@@ -260,6 +257,48 @@ static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
     return true;
 }
 
+static bool finite3(const float v[3])
+{
+    return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+
+static void init_obb_basis(McCollider *col)
+{
+    const float *axis = col->p1;
+    const bool x_major = fabsf(axis[0]) > fabsf(axis[1]) && fabsf(axis[0]) > fabsf(axis[2]);
+    float *primary = x_major ? col->obb_x : col->obb_y;
+    primary[0] = axis[0]; primary[1] = axis[1]; primary[2] = axis[2];
+    const float len2 = primary[0] * primary[0] + primary[1] * primary[1] + primary[2] * primary[2];
+    if (len2 > 1e-12f) {
+        const float inv = 1.0f / sqrtf(len2);
+        primary[0] *= inv; primary[1] *= inv; primary[2] *= inv;
+    } else {
+        primary[0] = x_major ? 1.0f : 0.0f;
+        primary[1] = x_major ? 0.0f : 1.0f;
+        primary[2] = 0.0f;
+    }
+    float ref[3] = { 0.0f, 0.0f, 1.0f };
+    if (fabsf(primary[2]) > 0.99f) {
+        ref[0] = x_major ? 0.0f : 1.0f;
+        ref[1] = x_major ? 1.0f : 0.0f;
+        ref[2] = 0.0f;
+    }
+    float *sec = x_major ? col->obb_y : col->obb_x;
+    const float *a = x_major ? ref : col->obb_y;
+    const float *b = x_major ? col->obb_x : ref;
+    sec[0] = a[1] * b[2] - a[2] * b[1];
+    sec[1] = a[2] * b[0] - a[0] * b[2];
+    sec[2] = a[0] * b[1] - a[1] * b[0];
+    const float s2 = sec[0] * sec[0] + sec[1] * sec[1] + sec[2] * sec[2];
+    if (s2 > 1e-12f) {
+        const float inv = 1.0f / sqrtf(s2);
+        sec[0] *= inv; sec[1] *= inv; sec[2] *= inv;
+    }
+    col->obb_z[0] = col->obb_x[1] * col->obb_y[2] - col->obb_x[2] * col->obb_y[1];
+    col->obb_z[1] = col->obb_x[2] * col->obb_y[0] - col->obb_x[0] * col->obb_y[2];
+    col->obb_z[2] = col->obb_x[0] * col->obb_y[1] - col->obb_x[1] * col->obb_y[0];
+}
+
 static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *pos_io)
 {
     size_t pos = *pos_io;
@@ -280,6 +319,11 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     l->stiff_shear = rd_f32(data + pos + 44u);
     l->stiff_bend = rd_f32(data + pos + 48u);
     pos += 56u;
+
+    if (!isfinite(l->gravity) || !isfinite(l->damping) || !isfinite(l->stiff_struct) ||
+        !isfinite(l->stiff_shear) || !isfinite(l->stiff_bend)) {
+        return false;
+    }
 
     if (l->target_bone >= MC_BONE_COUNT || l->node_count == 0u || l->node_count > MC_MAX_NODES_PER_LAYER ||
         l->pin_count > l->node_count || l->edge_count > MC_MAX_ITEMS_PER_ARRAY ||
@@ -319,6 +363,7 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         l->nodes[i].rest[1] = rd_f32(data + pos + 4u);
         l->nodes[i].rest[2] = rd_f32(data + pos + 8u);
         l->nodes[i].is_free = rd_u32(data + pos + 12u) != 0u ? 1u : 0u;
+        if (!finite3(l->nodes[i].rest)) return false;
     }
     for (uint32_t i = 0u; i < l->pin_count; ++i, pos += 16u) {
         l->pins[i].node = rd_u16(data + pos + 0u);
@@ -326,7 +371,9 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         l->pins[i].local[0] = rd_f32(data + pos + 4u);
         l->pins[i].local[1] = rd_f32(data + pos + 8u);
         l->pins[i].local[2] = rd_f32(data + pos + 12u);
-        if (l->pins[i].node >= l->node_count || l->pins[i].bone >= MC_BONE_COUNT) return false;
+        if (l->pins[i].node >= l->node_count || l->pins[i].bone >= MC_BONE_COUNT || !finite3(l->pins[i].local)) {
+            return false;
+        }
         l->nodes[l->pins[i].node].is_free = 0u;
     }
     for (uint32_t i = 0u; i < l->edge_count; ++i, pos += 12u) {
@@ -334,13 +381,19 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         l->edges[i].b = rd_u16(data + pos + 2u);
         l->edges[i].kind = rd_u16(data + pos + 4u);
         l->edges[i].rest_len = rd_f32(data + pos + 8u);
-        if (l->edges[i].a >= l->node_count || l->edges[i].b >= l->node_count) return false;
+        if (l->edges[i].a >= l->node_count || l->edges[i].b >= l->node_count ||
+            !isfinite(l->edges[i].rest_len) || l->edges[i].rest_len < 0.0f) {
+            return false;
+        }
     }
     for (uint32_t i = 0u; i < l->thread_link_count; ++i, pos += 8u) {
         l->thread_links[i].parent = rd_u16(data + pos + 0u);
         l->thread_links[i].child = rd_u16(data + pos + 2u);
         l->thread_links[i].rest_len = rd_f32(data + pos + 4u);
-        if (l->thread_links[i].parent >= l->node_count || l->thread_links[i].child >= l->node_count) return false;
+        if (l->thread_links[i].parent >= l->node_count || l->thread_links[i].child >= l->node_count ||
+            !isfinite(l->thread_links[i].rest_len) || l->thread_links[i].rest_len < 0.0f) {
+            return false;
+        }
     }
     for (uint32_t i = 0u; i < l->tri_count; ++i, pos += 8u) {
         l->tris[i].a = rd_u16(data + pos + 0u);
@@ -352,7 +405,10 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         l->writes[i].obj = rd_u16(data + pos + 0u);
         l->writes[i].node = rd_u16(data + pos + 2u);
         l->writes[i].vb_offset = rd_u32(data + pos + 4u);
-        if (l->writes[i].obj >= MC_MAX_OBJ_INDEX || l->writes[i].node >= l->node_count) return false;
+        if (l->writes[i].obj >= MC_MAX_OBJ_INDEX || l->writes[i].node >= l->node_count ||
+            (l->writes[i].vb_offset & 0x7fffffffu) > RECOMP_XBOX_RAM_SIZE - 24u) {
+            return false;
+        }
     }
     for (uint32_t i = 0u; i < l->collider_count; ++i, pos += 44u) {
         l->colliders[i].type = data[pos + 0u];
@@ -361,7 +417,11 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         for (unsigned k = 0u; k < 3u; ++k) l->colliders[i].p1[k] = rd_f32(data + pos + 16u + k * 4u);
         for (unsigned k = 0u; k < 3u; ++k) l->colliders[i].p2[k] = rd_f32(data + pos + 28u + k * 4u);
         l->colliders[i].radius = rd_f32(data + pos + 40u);
-        if (l->colliders[i].bone >= MC_BONE_COUNT) return false;
+        if (l->colliders[i].bone >= MC_BONE_COUNT || !finite3(l->colliders[i].p0) ||
+            !finite3(l->colliders[i].p1) || !finite3(l->colliders[i].p2) || !isfinite(l->colliders[i].radius)) {
+            return false;
+        }
+        if (l->colliders[i].type == MC_COLLIDER_OBB) init_obb_basis(&l->colliders[i]);
     }
     l->initialized = false;
     *pos_io = pos;
