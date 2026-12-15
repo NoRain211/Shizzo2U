@@ -153,7 +153,7 @@ static void tag_icon(void)
         const uint32_t side = left == right ? 2u : left == 1u ? 0u : 1u;
         const uint32_t team = PICKS + side * PICK_SIDE;
         const uint8_t partner = *recomp_memory(team + 1u, 1u);
-        if (partner == CHRISTIE) {
+        if (partner == CHRISTIE || *recomp_memory(team, 1u) != CHRISTIE) {
             *recomp_memory_u32(TAG_NAMES) = CHRISTIE_NAME;
             kernel_return_caller_cleanup(0u);
             return;

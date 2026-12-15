@@ -16,7 +16,6 @@ extern void sub_0002F120(void);
 extern void sub_0002F2E0(void);
 extern void sub_000638E0(void);
 extern void sub_00097C90(void);
-extern void sub_000C1440(void);
 extern void sub_000C3F70(void);
 extern void sub_000C48C0(void);
 extern void sub_000C4900(void);
@@ -52,8 +51,6 @@ extern void sub_0028A110(void);
 extern void sub_0028A8D0(void);
 extern void sub_00292050(void);
 extern void sub_00292970(void);
-extern void sub_00297870(void);
-extern void sub_002B4A70(void);
 extern void sub_003352A4(void);
 
 static void with_launches(RecompFunction read_rows)
@@ -196,21 +193,21 @@ static void ai_entry(void) { with_tag_moves(sub_00017E50); }
 
 static void tag_plays(void)
 {
-    const uint32_t team = TEAM_PICKS + PICK_SIDE * (*recomp_memory(recomp_runtime.registers.esp + 4u, 1u) & 1u);
-    if (christie.enabled && (*recomp_memory(team, 1u) == CHRISTIE || *recomp_memory(team + 1u, 1u) == CHRISTIE))
-        kernel_return_caller_cleanup(0u);
-    else sub_000C4900();
+    const uint32_t team = TEAM_PICKS + PICK_SIDE * (kernel_arg(1) & 1u);
+    const uint8_t a = *recomp_memory(team, 1u), b = *recomp_memory(team + 1u, 1u);
+    if (!christie.enabled || (a != CHRISTIE && b != CHRISTIE)) {
+        sub_000C4900();
+        return;
+    }
+    const uint8_t other = a == CHRISTIE ? b : a;
+    if (other != CHRISTIE && other <= BAYMAN) {
+        const uint8_t partner = *recomp_memory(STAT_INDEX + other, 1u);
+        if (partner < NO_RECORD) christie_count_plays(partner, 1u);
+    }
+    kernel_return_caller_cleanup(0u);
 }
 
-static void unless_fighting(RecompFunction award)
-{
-    if (christie.enabled && (*recomp_memory(SIDE_CHARACTER, 1u) == CHRISTIE ||
-            *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u) == CHRISTIE))
-        kernel_return_caller_cleanup(0u);
-    else award();
-}
-
-static bool player_picked_her(void)
+bool christie_player_picked(void)
 {
     const uint32_t picks = PICKS + PICK_SIDE * (*recomp_memory(PLAYER_SIDE, 1u) & 1u);
     return christie.enabled && (*recomp_memory(picks, 1u) == CHRISTIE ||
@@ -219,7 +216,7 @@ static bool player_picked_her(void)
 
 static void unless_player_is_her(RecompFunction award)
 {
-    if (player_picked_her()) kernel_return_caller_cleanup(0u);
+    if (christie_player_picked()) kernel_return_caller_cleanup(0u);
     else award();
 }
 
@@ -238,9 +235,10 @@ static void all_costumes_unlocked(void)
 static void single_plays(void)
 {
     const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u) & 1u;
-    if (christie.enabled && *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == CHRISTIE)
+    if (christie.enabled && *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == CHRISTIE) {
+        christie_count_plays(NO_RECORD, 1u);
         kernel_return_caller_cleanup(0u);
-    else sub_000C48C0();
+    } else sub_000C48C0();
 }
 
 static void match_plays(void)
@@ -255,6 +253,7 @@ static void match_plays(void)
     const uint32_t slot = profile + PLAY_COUNTS_OFFSET + 4u * *recomp_memory(STAT_INDEX + CHRISTIE, 1u);
     const uint32_t before = profile != 0u && christies != 0u ? *recomp_memory_u32(slot) : 0u;
     sub_000C8040();
+    if (christies) christie_count_plays(NO_RECORD, christies);
     if (profile != 0u && christies != 0u && before != 0xffffffffu) {
         const uint32_t added = *recomp_memory_u32(slot) - before;
         *recomp_memory_u32(slot) -= added < christies ? added : christies;
@@ -359,28 +358,6 @@ static void tag_ladder_select(RecompFunction select, bool mode7)
 
 static void time_attack_tag_select(void) { tag_ladder_select(sub_000C7770, false); }
 static void tag_battle_select(void) { tag_ladder_select(sub_000C7410, true); }
-
-static void record_ranks(void)
-{
-    if (!player_picked_her()) {
-        sub_000C1440();
-        return;
-    }
-    const uint32_t esp = recomp_runtime.registers.esp;
-    const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0u;
-    const uint32_t ranks = *recomp_memory_u32(esp + 4u);
-    for (uint32_t i = 0u; i < (tag ? 6u : 4u); ++i) *recomp_memory_u32(ranks + 4u * i) = 0xffu;
-    *recomp_memory_u32(*recomp_memory_u32(esp + 8u)) = tag ? 2u : 0u;
-    kernel_return_caller_cleanup(0u);
-}
-
-static void live_record(void)
-{
-    if (player_picked_her()) kernel_return_caller_cleanup(0u);
-    else sub_002B4A70();
-}
-
-static void live_board(void) { unless_fighting(sub_00297870); }
 
 static const struct { uint32_t table; uint8_t motion_class; uint16_t move; } CONDITIONS[] = {
     {0x006a8a48u, 0xd, 0xe7}, {0x006a8a48u, 0xd, 0xe6}, {0x006a8a48u, 3, 0x136},
@@ -704,9 +681,6 @@ RecompFunction christie_lookup_combat(uint32_t guest_address)
     case TIME_ATTACK_SELECT: return time_attack_select;
     case TIME_ATTACK_TAG_SELECT: return time_attack_tag_select;
     case TAG_BATTLE_SELECT: return tag_battle_select;
-    case RECORD_RANKS: return record_ranks;
-    case LIVE_RECORD: return live_record;
-    case LIVE_BOARD: return live_board;
     case MOTION_LOAD: return motion_load;
     case PATCH_READY: return patch_ready;
     case TAG_PLAYS: return tag_plays;
