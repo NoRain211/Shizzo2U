@@ -1540,7 +1540,7 @@ picks the player, volume and mix as for any line, and turns its
 (`g_adxf_partition_infos` `0xf5df80`) it builds in runner memory at each
 boot. `christie.c` hooks `continue_play_loser_line` (`0x000c6750`) to play Christie's
 DOA3 Continue voices (`0x8319` / `0x831a`, `rand() % 2`) and localized subtitles
-(`continue.bin` and the last row of `subtitles.bin`, 6 languages converted from
+(the last two rows of `subtitles.bin`, 6 languages converted from
 DOA3 `cp932`/`cp1252` to UTF-16LE). `subtitles.bin` also provides her 9 intro
 and 9 victory subtitle rows (`0x691088` / `0x690348`) plus Helena's side of
 their shared tag intro and win poses (`0x1c1` / `0x1c2`), and a hook on the

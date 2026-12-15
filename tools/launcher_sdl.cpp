@@ -871,7 +871,7 @@ struct Launcher {
         stop_armed = false;
         if (importing) {
             importing = false;
-            notice = code == 0 ? "Christie imported. In Versus or Sparring, press Down on the bottom-left fighter"
+            notice = code == 0 ? "Christie imported. Pick her at the end of the second row on Character Select"
                                : "Christie import failed; see private/christie-import.log";
             return;
         }
