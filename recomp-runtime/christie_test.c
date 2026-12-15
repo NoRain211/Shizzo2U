@@ -73,6 +73,10 @@ enum {
     SPARRING = 6u,
     AI_REPLY_MOVES = 0x003c1a84u,
     AI_COMEBACK_MOVES = 0x003c1aa4u,
+    CMD_LIST_JP_WIDTHS = 0x00447914u,
+    CMD_LIST_PAGES = 0x00447950u,
+    CMD_LIST_COUNTS = 0x0044798cu,
+    CMD_LIST_TITLES = 0x004479c8u,
 };
 
 RecompRuntime recomp_runtime;
@@ -330,6 +334,25 @@ void sub_002FDC30(void)
     afs_entry = argument(2u);
 }
 
+static unsigned cmd_list_calls;
+static uint32_t cmd_list_seen[4];
+static void record_cmd_list(void)
+{
+    ++cmd_list_calls;
+    cmd_list_seen[0] = *u(CMD_LIST_PAGES);
+    cmd_list_seen[1] = *u(CMD_LIST_COUNTS);
+    cmd_list_seen[2] = *u(CMD_LIST_TITLES);
+    cmd_list_seen[3] = *u(CMD_LIST_JP_WIDTHS);
+}
+void sub_0028B3A0(void) { record_cmd_list(); }
+void sub_0028B4C0(void) { record_cmd_list(); }
+void sub_0028B590(void) { record_cmd_list(); }
+void sub_0028B760(void) { record_cmd_list(); }
+void sub_0028B8F0(void) { record_cmd_list(); }
+void sub_0028D3C0(void) { record_cmd_list(); }
+void sub_0028D580(void) { record_cmd_list(); }
+void sub_0028D960(void) { record_cmd_list(); }
+
 static unsigned faces_made;
 static uint32_t face_texel[2], face_slot[2];
 static int face_rows[2];
@@ -535,6 +558,37 @@ static void write_continue(const char *folder)
     fclose(file);
 }
 
+/* Synthetic command_list.bin: 1 entry on page 0 ("Jab", sit=0x31, inp="6F", move 0x141),
+   title "CHRISTIE", matching christie_bank.command_list layout. */
+static void write_command_list(const char *folder)
+{
+    uint8_t blob[40u + 48u + 4u + 18u + 8u + 6u];
+    memset(blob, 0, sizeof blob);
+    const uint32_t entry_off = 40u, mv_base = 88u, mv_last = 90u;
+    const uint32_t title_off = 92u, en_off = 110u, inp_off = 118u;
+    blob[0] = 1u; /* counts[0] = 1, pages 1..6 = 0 */
+    memcpy(blob + 8u, &entry_off, 4u);
+    memcpy(blob + 36u, &title_off, 4u);
+    const uint32_t sit = 0x31u;
+    memcpy(blob + entry_off + 0u, &en_off, 4u);
+    memcpy(blob + entry_off + 8u, &sit, 4u);
+    memcpy(blob + entry_off + 12u, &inp_off, 4u);
+    memcpy(blob + entry_off + 20u, &mv_last, 4u);
+    const uint16_t seq[2] = {0xffffu, 0x0141u};
+    memcpy(blob + mv_base, seq, sizeof seq);
+    const uint16_t title[] = {'C', 'H', 'R', 'I', 'S', 'T', 'I', 'E', 0u};
+    const uint16_t en[] = {'J', 'a', 'b', 0u};
+    const uint16_t inp[] = {'6', 'F', 0u};
+    memcpy(blob + title_off, title, sizeof title);
+    memcpy(blob + en_off, en, sizeof en);
+    memcpy(blob + inp_off, inp, sizeof inp);
+    char path[256];
+    snprintf(path, sizeof path, "%s/command_list.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL || fwrite(blob, 1u, sizeof blob, file) != sizeof blob) abort();
+    fclose(file);
+}
+
 static void remove_files(const char *folder)
 {
     char links[256];
@@ -543,6 +597,8 @@ static void remove_files(const char *folder)
     snprintf(links, sizeof links, "%s/edges.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/continue.bin", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/command_list.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/collisions.bin", folder);
     remove(links);
@@ -650,7 +706,9 @@ int main(void)
     write_cameras(folder);
     write_throw_cameras(folder);
     write_continue(folder);
-    expect("digest covers continue.bin", digest_no_continue != 0u && recomp_christie_digest() != digest_no_continue);
+    write_command_list(folder);
+    expect("digest covers continue.bin and command_list.bin",
+        digest_no_continue != 0u && recomp_christie_digest() != digest_no_continue);
     recomp_christie_install_assets();
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
     /* Her knock-back rows: copied to runner memory with an end row, named by her entry. */
@@ -1081,6 +1139,56 @@ int main(void)
         continue_sub_args[0] == 0u && continue_sub_args[1] == 0xb4u &&
         subs_ok && subs_restored && last_esp_delta == 4);
     *b(her + 1u) = CHRISTIE;
+
+    /* Command list / Exercise hooks swap stat slot 0 to Christie's relocated blob only for her. */
+    const uint32_t zack_pages = 0x00445bacu, zack_counts = 0x00445bc8u;
+    const uint32_t zack_title = 0x003c3d48u, zack_jp = 0x00446eb8u;
+    *u(CMD_LIST_PAGES) = zack_pages;
+    *u(CMD_LIST_COUNTS) = zack_counts;
+    *u(CMD_LIST_TITLES) = zack_title;
+    *u(CMD_LIST_JP_WIDTHS) = zack_jp;
+    *b(her + 1u) = CHRISTIE;
+    *b(victim + 1u) = KASUMI;
+    cmd_list_calls = 0u;
+    call(0x0028d580u, 1u, 1u, 0u, 0u); /* non-Christie side keeps Zack's slot 0 */
+    expect("command list leaves non-Christie side on disc tables",
+        cmd_list_calls == 1u && cmd_list_seen[0] == zack_pages && cmd_list_seen[1] == zack_counts &&
+        cmd_list_seen[2] == zack_title && cmd_list_seen[3] == zack_jp);
+    call(0x0028d580u, 1u, 0u, 0u, 0u); /* Christie side swaps slot 0 and restores after */
+    const uint32_t her_pages = cmd_list_seen[0], her_counts = cmd_list_seen[1], her_title = cmd_list_seen[2];
+    const uint32_t page0 = her_pages >= RUNNER_MEMORY ? *u(her_pages) : 0u;
+    const uint32_t en_ptr = page0 >= RUNNER_MEMORY ? *u(page0) : 0u;
+    const uint32_t inp_ptr = page0 >= RUNNER_MEMORY ? *u(page0 + 12u) : 0u;
+    const uint32_t mv_ptr = page0 >= RUNNER_MEMORY ? *u(page0 + 20u) : 0u;
+    const uint16_t want_title[] = {'C', 'H', 'R', 'I', 'S', 'T', 'I', 'E', 0u};
+    const uint16_t want_en[] = {'J', 'a', 'b', 0u};
+    const uint16_t want_inp[] = {'6', 'F', 0u};
+    expect("command list relocates and swaps for Christie side",
+        cmd_list_calls == 2u && her_pages >= RUNNER_MEMORY && her_counts >= RUNNER_MEMORY &&
+        cmd_list_seen[3] == 0u && *b(her_counts) == 1u && *b(her_counts + 1u) == 0u &&
+        memcmp(b(her_title), want_title, sizeof want_title) == 0 &&
+        en_ptr >= RUNNER_MEMORY && memcmp(b(en_ptr), want_en, sizeof want_en) == 0 &&
+        *u(page0 + 8u) == 0x31u &&
+        inp_ptr >= RUNNER_MEMORY && memcmp(b(inp_ptr), want_inp, sizeof want_inp) == 0 &&
+        mv_ptr >= RUNNER_MEMORY && *(uint16_t *)(void *)b(mv_ptr) == 0x0141u &&
+        *(uint16_t *)(void *)b(mv_ptr - 2u) == 0xffffu &&
+        *u(CMD_LIST_PAGES) == zack_pages && *u(CMD_LIST_COUNTS) == zack_counts &&
+        *u(CMD_LIST_TITLES) == zack_title && *u(CMD_LIST_JP_WIDTHS) == zack_jp);
+    /* Exercise character-based (0x28b590, 0x28b760), record-based (0x28b4c0) and remaining side hooks. */
+    call(0x0028b590u, 3u, CHRISTIE, 0u, 0u);
+    const bool next_todo_ok = cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages;
+    call(0x0028b760u, 3u, KASUMI, 0u, 0u);
+    const bool next_other_ok = cmd_list_seen[0] == zack_pages;
+    call(0x0028b4c0u, 2u, her, 0u, 0u);
+    const bool match_her_ok = cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages;
+    call(0x0028b8f0u, 2u, 0u, 0u, 0u);
+    const bool input_her_ok = cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages;
+    call(0x0028b3a0u, 1u, 0u, 0u, 0u);
+    call(0x0028d3c0u, 1u, 0u, 0u, 0u);
+    call(0x0028d960u, 1u, 0u, 0u, 0u);
+    expect("exercise and input command list hooks swap for Christie",
+        next_todo_ok && next_other_ok && match_her_ok && input_her_ok &&
+        cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages);
 
     /* Her 4P+K charge ends in its strike, as in DOA3; other moves as the game has them. */
     *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;

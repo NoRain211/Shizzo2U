@@ -52,9 +52,10 @@ HITOMI = SHARED.index(21)
 # knock-back lists (a pointer per character), its camera table descriptors
 # (5 {count, pointer} pairs: scripts then channels 0 to 3), its launch rows
 # (the 0xaa both releases share), its throw-camera lists (a pointer per
-# character), and entry 0x2f of its Continue subtitle table (6 language pointers).
-DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3dcaf8, 0x2d95a0, 0x3e3c48, 0x30b4c0),
-               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3dd550, 0x2d9fa0, 0x3e46a0, 0x30bed0))
+# character), entry 0x2f of its Continue subtitle table (6 language pointers),
+# and its command list page/count tables (0x68 bytes apart, per character).
+DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3dcaf8, 0x2d95a0, 0x3e3c48, 0x30b4c0, 0x26c6c0),
+               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3dd550, 0x2d9fa0, 0x3e46a0, 0x30bed0, 0x26d0c0))
 # Character Select's camera scripts for her, while the cursor is on her and
 # once picked: DOA3's, and DOA2U's (g_camera_scripts) of the same shapes
 # (Helena's) that take their values. christie.c points their streams at them.
@@ -116,6 +117,8 @@ RESULTS = {
     "continue.bin": "5c433cfcf04e3858b9878e46283554524f6a154969310f97822955f202a3d8c6",
     # Her DOA3 throw/hold camera rows, scripts and streams (christie_bank.throw_cameras).
     "throw_cameras.bin": "b8a32886f415f65fcdf130b072bbbe6009df44bf704f40512df93835328bf754",
+    # Her DOA3 Pause / Exercise command list (christie_bank.command_list), minus 2P+K / 8P+K sidesteps.
+    "command_list.bin": "034ed15ac9fc4fb05ae35cad6f4a4170e1efd47156589bff6f14e1c8466a00f1",
 }
 # Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
 DOA4_FILES = (
@@ -230,7 +233,7 @@ def doa3_tables(x3):
     def pointed(pointer, size):
         return x3[struct.unpack_from("<I", x3, pointer)[0]:][:size] if pointer + 4 <= len(x3) else b""
 
-    for reactions, body_pointer, links, collisions, cam_desc, launches, throw_cams, cont_subs in DOA3_TABLES:
+    for reactions, body_pointer, links, collisions, cam_desc, launches, throw_cams, cont_subs, cmd_pages in DOA3_TABLES:
         table = x3[reactions:reactions + 16 * christie_bank.N3]
         body = pointed(body_pointer, 0x110)
         link_table = x3[links:links + christie_bank.LINK_ROW * LINK_ROWS]
@@ -241,8 +244,10 @@ def doa3_tables(x3):
                 and sha256(rows) == COLLISIONS and sha256(launch_rows) == LAUNCHES
                 and sha256(throw_cam_rows) == THROW_CAMERAS):
             cam_tables = [struct.unpack_from("<I", x3, cam_desc + 4 + 8 * t)[0] for t in range(5)]
+            cmd_pages_ptr = struct.unpack_from("<I", x3, cmd_pages + 4 * CHRISTIE)[0]
+            cmd_counts_ptr = struct.unpack_from("<I", x3, cmd_pages + 0x68 + 4 * CHRISTIE)[0]
             return (table, body, link_table, rows, [pointed(cam_tables[0] + 4 * script, 0x100) for script in CAMERAS3],
-                    launch_rows, throw_cam_rows, cam_tables, cont_subs)
+                    launch_rows, throw_cam_rows, cam_tables, cont_subs, (cmd_pages_ptr, cmd_counts_ptr))
     raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
 
 
@@ -267,7 +272,7 @@ def convert(doa3, doa2u, doa4=None):
         return archives[archive], index
 
     x3 = image(doa3.read("default.xbe"))
-    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs = doa3_tables(x3)
+    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs, cmd_ptrs = doa3_tables(x3)
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -314,6 +319,7 @@ def convert(doa3, doa2u, doa4=None):
     files.append(christie_bank.common_scripts(bin2, archive.read(index), loadfile.named("anime_cm.bin")))
     files.append(christie_bank.continue_subtitles(x3, cont_subs))
     files.append(christie_bank.throw_cameras(x3, throw_cam_rows, cam_tables))
+    files.append(christie_bank.command_list(x3, *cmd_ptrs))
     expected = dict(RESULTS)
     if doa4 is not None:
         bin4, mot4 = doa4_files(doa4)

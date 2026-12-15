@@ -351,6 +351,104 @@ class BankTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bank.scale_hold_damage(out, h, {1: (58,)})
 
+    def test_command_list_converts_pages_holds_analog_and_drops_sidesteps(self):
+        img = bytearray(0x100)
+
+        def put_cstr(s, enc="ascii"):
+            if s is None:
+                return 0
+            at = len(img)
+            img.extend(s.encode(enc) + b"\x00")
+            return at
+
+        def put_seq(moves):
+            if len(img) & 1:
+                img.append(0)
+            at = len(img)
+            img.extend(struct.pack(f"<{1 + len(moves)}H", 0xffff, *moves))
+            return at + 2 * len(moves)
+
+        def make_entry(en, jp, sit, inp, alt, seqs=()):
+            mvs = [put_seq(s) for s in seqs] + [0] * (6 - len(seqs))
+            return struct.pack(
+                "<11IB3x",
+                put_cstr(en), put_cstr(jp, "cp932"), sit, put_cstr(inp), put_cstr(alt),
+                *mvs[:6], 0,
+            )
+
+        # Page 0: crouching 0x36 -> 0x31 with P! -> 強P, running 0x31 -> 0x00, and dropped 2P+KPP.
+        p0_rows = b"".join([
+            make_entry("Dokuja-Bunsho", "毒蛇分掌", 0x36, "46P", "P!", [(0x14e,)]),
+            make_entry("Jakei-Sototsu", "蛇形歩双突", 0x00, "2P+KPP", "2P!PP", [(0x149,)]),
+            make_entry("Kacchi-Shu", "滑地襲", 0x31, "2_K", None, [(0x140,)]),
+        ])
+        # Page 5 (DOA2U page 4): Mid Kick Hold 0x0e and Anti-air Kick Hold 0x14 rewrite 4F -> 6F.
+        p5_rows = b"".join([
+            make_entry("Ryutsui-Ren-Kyaku", "龍墜連脚", 0x0e, "4F", None, [(0x182,)]),
+            make_entry("Suisha-Rakushu", "水車落蹴撃", 0x14, "4F", None, [(0x18e,)]),
+        ])
+        # Page 6 (DOA2U page 5): Ground attack 8P+K (sit 0x0a) stays!
+        p6_rows = make_entry("Toku-Jasen", "騰空蛇穿手", 0x0a, "8P+K", "8F+P+K", [(0xb5,)])
+        # Page 7 (DOA2U page 6): 3P+K stays; Jakeiho 8P+K + continuation 2P+K are dropped; Appeal stays.
+        p7_rows = b"".join([
+            make_entry("Zenten-Shin", "前転身", 0x00, "3P+K", "3P!", [(0xf0,)]),
+            make_entry("Jakeiho", "蛇形歩", 0x00, "8P+K", "8P!", [(0xf3,), (0xf4,)]),
+            make_entry(None, None, 0x00, "2P+K", "2P!"),
+            make_entry("Appeal", "アピール", 0x00, "464F+P+K", None, [(0xec,)]),
+        ])
+
+        while len(img) % 4:
+            img.append(0)
+        page_addrs = [0] * 8
+        for idx, blob in ((0, p0_rows), (5, p5_rows), (6, p6_rows), (7, p7_rows)):
+            page_addrs[idx] = len(img)
+            img.extend(blob)
+        pages_ptr = len(img)
+        img.extend(struct.pack("<8I", *page_addrs))
+        counts_ptr = len(img)
+        img.extend(struct.pack("<8I", 3, 0, 0, 0, 0, 2, 1, 4))
+
+        out = bank.command_list(bytes(img), pages_ptr, counts_ptr)
+        counts = list(out[:7])
+        page_offs = struct.unpack_from("<7I", out, 8)
+        title_off = struct.unpack_from("<I", out, 36)[0]
+        self.assertEqual(counts, [2, 0, 0, 0, 2, 1, 2])
+        self.assertEqual(page_offs[1:4], (0, 0, 0))
+
+        def rd_wstr(off):
+            if not off:
+                return None
+            chars, pos = [], off
+            while True:
+                c = struct.unpack_from("<H", out, pos)[0]
+                if c == 0:
+                    return "".join(chars)
+                chars.append(chr(c))
+                pos += 2
+
+        self.assertEqual(rd_wstr(title_off), "CHRISTIE")
+        # Page 0[0]: Dokuja-Bunsho sit 0x36->0x31, alt P!->強P, move 0x14e->0x141.
+        e0 = struct.unpack_from("<11IB", out, page_offs[0])
+        self.assertEqual((rd_wstr(e0[0]), rd_wstr(e0[1]), e0[2], rd_wstr(e0[3]), rd_wstr(e0[4])),
+                         ("Dokuja-Bunsho", "毒蛇分掌", 0x31, "46P", "強P"))
+        self.assertEqual(struct.unpack_from("<2H", out, e0[5] - 2), (0xffff, bank.move(0x14e)))
+        # Page 0[1]: Kacchi-Shu sit 0x31->0x00 (2P+KPP was dropped).
+        e1 = struct.unpack_from("<11IB", out, page_offs[0] + 48)
+        self.assertEqual((rd_wstr(e1[0]), e1[2], rd_wstr(e1[3])), ("Kacchi-Shu", 0x00, "2_K"))
+        # Page 4 (DOA3 page 5): both kick holds rewritten 4F -> 6F.
+        h0 = struct.unpack_from("<11IB", out, page_offs[4])
+        h1 = struct.unpack_from("<11IB", out, page_offs[4] + 48)
+        self.assertEqual((rd_wstr(h0[3]), rd_wstr(h1[3])), ("6F", "6F"))
+        # Page 5 (DOA3 page 6): Ground attack 8P+K kept with sit 0x0a.
+        g0 = struct.unpack_from("<11IB", out, page_offs[5])
+        self.assertEqual((rd_wstr(g0[0]), g0[2], rd_wstr(g0[3]), rd_wstr(g0[4])),
+                         ("Toku-Jasen", 0x0a, "8P+K", "8F+P+K"))
+        # Page 6 (DOA3 page 7): Zenten-Shin and Appeal kept; Jakeiho 8P+K and 2P+K dropped.
+        s0 = struct.unpack_from("<11IB", out, page_offs[6])
+        s1 = struct.unpack_from("<11IB", out, page_offs[6] + 48)
+        self.assertEqual((rd_wstr(s0[0]), rd_wstr(s0[4])), ("Zenten-Shin", "3強P"))
+        self.assertEqual(rd_wstr(s1[0]), "Appeal")
+
 
 class ModelTests(unittest.TestCase):
     def test_turned_bones_swap_axes_and_resting_ones_do_not(self):

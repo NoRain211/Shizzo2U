@@ -1236,9 +1236,21 @@ comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
 the next round, with no runtime stop. Not converted or not there: 12 of her
 640 sound cues, edge throws (below), pair tag throws, the Sparring dummy's
-per-stat tables (so the dummy cannot be her), her Pause Command List (still
-falls back to Zack's; porting DOA3's is a separate follow-up), four launches
-DOA2U lacks (below) and her hand shapes. Her hit slots also name 12 common reaction records that DOA2U
+per-stat tables (so the dummy cannot be her), four launches
+DOA2U lacks (below) and her hand shapes. Her Pause Command List and Sparring
+Exercise list are converted from DOA3 (`0x26c6c0` Japan / `0x26d0c0` Europe,
+identical) into `command_list.bin` (`christie_bank.command_list`): 7 pages
+(omitting DOA3's Brad Wong stance page 3), UTF-16LE English/Japanese names and
+inputs, `4F -> 6F` on her Mid and Anti-air Kick Holds (`sit` `0x0e`/`0x14`),
+DOA3 `X!` analog markers converted to DOA2U `強X` (`0x2903b0`), situation codes
+remapped (`0x36 -> 0x31` crouching, `0x31 -> 0x00` running), backwards
+`0xffff`-prefixed Exercise move sequences renumbered to DOA2U moves, and her 5
+removed `2P+K`/`8P+K` Jakeiho sidestep entries dropped while keeping her
+ground-attack `8P+K` (`sit 0x0a`); `christie.c` relocates `command_list.bin` in
+runner memory and swaps it into stat slot 0 (`0x447950`/`0x44798c`/`0x4479c8`/
+`0x447914`) while Pause Command List and Exercise functions (`0x28b3a0`,
+`0x28b4c0`, `0x28b590`, `0x28b760`, `0x28b8f0`, `0x28d3c0`, `0x28d580`,
+`0x28d960`) run for her. Her hit slots also name 12 common reaction records that DOA2U
 dropped with their motions. The importer adds the records after her own in
 section 8 (`motion_record_for_fighter`, `0x109910`, has no upper bound) and
 their nine motions to a copy of DOA2U's common motions (`comon.mot`, file id

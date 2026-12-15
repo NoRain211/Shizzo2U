@@ -432,6 +432,21 @@ enum {
     CONTINUE_FRAMES = 0xb4u,         /* 180 frames, standard Continue line duration */
     CONTINUE_LANGS = 6u,
     CONTINUE_MAX = 2048u,
+    CMD_LIST_JP_WIDTHS = 0x00447914u,/* u32[15]: PTR_PTR_00447914 (Hitomi uses 0) */
+    CMD_LIST_PAGES = 0x00447950u,    /* u32[15]: g_command_list_pages (7 pages each) */
+    CMD_LIST_COUNTS = 0x0044798cu,   /* u32[15]: g_command_list_counts (7 bytes each) */
+    CMD_LIST_TITLES = 0x004479c8u,   /* u32[15]: g_command_list_titles (UTF-16LE) */
+    CMD_LIST_SYNC = 0x0028b3a0u,     /* FUN_0028b3a0(side), cdecl: sync Exercise scroll */
+    CMD_LIST_MATCH = 0x0028b4c0u,    /* sub_0028B4C0(fighter_record, history), cdecl: Exercise check */
+    CMD_LIST_NEXT_TODO = 0x0028b590u,/* FUN_0028b590(character, &page, &index), cdecl */
+    CMD_LIST_NEXT = 0x0028b760u,     /* FUN_0028b760(character, &page, &index), cdecl */
+    CMD_LIST_INPUT = 0x0028b8f0u,    /* pause_command_list_input(side, pad), cdecl */
+    CMD_LIST_EXERCISE_HUD = 0x0028d3c0u, /* FUN_0028d3c0(side), cdecl */
+    CMD_LIST_DRAW = 0x0028d580u,     /* pause_command_list_draw(side), cdecl */
+    CMD_LIST_EXERCISE_DRAW = 0x0028d960u, /* FUN_0028d960(side), cdecl */
+    CMD_LIST_HEADER = 40u,           /* u8 counts[7], u8 0, u32 page_offs[7], u32 title_off */
+    CMD_LIST_ENTRY = 48u,
+    CMD_LIST_MAX = 32768u,
     MOVE_TEST = 0x0001a5b0u,         /* command_op_own_move_is(state), cdecl: op 0x13 */
     COMMAND_SIDE = 0x007ca98cu,      /* u8: g_command_side */
     PREVIOUS_MOVES = 0x007caa2cu,    /* u16 per side: g_command_previous_move */
@@ -519,6 +534,14 @@ extern void sub_000C7770(void);
 extern void sub_000C8040(void);
 extern void sub_000CA010(void);
 extern void sub_000DBCC0(void);
+extern void sub_0028B3A0(void);
+extern void sub_0028B4C0(void);
+extern void sub_0028B590(void);
+extern void sub_0028B760(void);
+extern void sub_0028B8F0(void);
+extern void sub_0028D3C0(void);
+extern void sub_0028D580(void);
+extern void sub_0028D960(void);
 
 static bool enabled;
 static bool press_down; /* the cursor handler's next Down reads as pressed */
@@ -550,6 +573,8 @@ static uint32_t voice_partition; /* its table in runner memory, or 0 */
 static int voice_entry = -1;     /* her entry while adx_voice_play runs for it */
 static uint32_t continue_subs[CONTINUE_LANGS];
 static bool has_continue_subs;
+static uint32_t cmd_list_pages, cmd_list_counts, cmd_list_title;
+static bool has_command_list;
 static const char VOICE_GUEST_PATH[] = "d:\\christie\\voice.afs";
 static const char VOICE_DISC_PATH[] = "christie\\voice.afs"; /* as the file layer compares it */
 
@@ -664,7 +689,7 @@ uint64_t recomp_christie_digest(void)
 {
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
         "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
-        "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin"};
+        "face1.argb", "comon.mot", "anime_cm.bin", "continue.bin", "throw_cameras.bin", "command_list.bin"};
     if (costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -1054,12 +1079,107 @@ static void install_continue_subs(void)
     has_continue_subs = true;
 }
 
+static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off)
+{
+    if (off < CMD_LIST_HEADER || off + 2u > size || (off & 1u) != 0u) return false;
+    for (uint32_t pos = off; pos + 2u <= size; pos += 2u) {
+        uint16_t ch;
+        memcpy(&ch, blob + pos, 2u);
+        if (ch == 0u) return true;
+    }
+    return false;
+}
+
+static bool valid_move_seq_off(const uint8_t *blob, size_t size, uint32_t off)
+{
+    if (off < CMD_LIST_HEADER + 2u || off + 2u > size || (off & 1u) != 0u) return false;
+    uint16_t last;
+    memcpy(&last, blob + off, 2u);
+    if (last == 0xffffu) return false;
+    for (uint32_t pos = off; pos >= CMD_LIST_HEADER + 2u; pos -= 2u) {
+        uint16_t prev;
+        memcpy(&prev, blob + pos - 2u, 2u);
+        if (prev == 0xffffu) return true;
+    }
+    return false;
+}
+
+/* Her DOA3 Pause / Exercise command list from command_list.bin:
+   {u8 counts[7], u8 0, u32 page_offs[7], u32 title_off} followed by 48-byte
+   entries whose non-zero string/move pointers are offsets from the start of the
+   file. Relocated in runner memory and swapped into stat slot 0 while command
+   list / Exercise code runs for Christie (whose g_character_to_stat_index is 0). */
+static void install_command_list(void)
+{
+    static uint8_t blob[CMD_LIST_MAX + 1u];
+    char path[1100];
+    snprintf(path, sizeof path, "%s/command_list.bin", folder);
+    FILE *file = fopen(path, "rb");
+    const size_t size = file != NULL ? fread(blob, 1u, sizeof blob, file) : 0u;
+    if (file != NULL) fclose(file);
+    if (size < CMD_LIST_HEADER || size > CMD_LIST_MAX || (size & 3u) != 0u) return;
+
+    uint32_t page_offs[7], title_off;
+    memcpy(page_offs, blob + 8u, sizeof page_offs);
+    memcpy(&title_off, blob + 36u, 4u);
+    if (!valid_utf16_off(blob, size, title_off)) return;
+
+    for (uint32_t p = 0u; p < 7u; ++p) {
+        const uint32_t count = blob[p];
+        if (count == 0u) {
+            if (page_offs[p] != 0u) return;
+            continue;
+        }
+        if (page_offs[p] < CMD_LIST_HEADER || (page_offs[p] & 3u) != 0u ||
+            page_offs[p] + count * CMD_LIST_ENTRY > size)
+            return;
+        for (uint32_t j = 0u; j < count; ++j) {
+            const uint32_t entry = page_offs[p] + j * CMD_LIST_ENTRY;
+            static const uint32_t str_fields[4] = {0u, 4u, 12u, 16u};
+            for (uint32_t f = 0u; f < 4u; ++f) {
+                uint32_t off;
+                memcpy(&off, blob + entry + str_fields[f], 4u);
+                if (off != 0u && !valid_utf16_off(blob, size, off)) return;
+            }
+            for (uint32_t m = 0u; m < 6u; ++m) {
+                uint32_t off;
+                memcpy(&off, blob + entry + 20u + m * 4u, 4u);
+                if (off != 0u && !valid_move_seq_off(blob, size, off)) return;
+            }
+        }
+    }
+
+    const uint32_t base = recomp_runner_alloc((uint32_t)size, 4u);
+    if (base == 0u) return;
+    memcpy(recomp_memory(base, size), blob, size);
+    for (uint32_t p = 0u; p < 7u; ++p) {
+        const uint32_t count = blob[p];
+        if (count == 0u) continue;
+        *recomp_memory_u32(base + 8u + p * 4u) = base + page_offs[p];
+        for (uint32_t j = 0u; j < count; ++j) {
+            const uint32_t entry = base + page_offs[p] + j * CMD_LIST_ENTRY;
+            static const uint32_t ptr_fields[10] = {0u, 4u, 12u, 16u, 20u, 24u, 28u, 32u, 36u, 40u};
+            for (uint32_t f = 0u; f < 10u; ++f) {
+                uint32_t *slot = recomp_memory_u32(entry + ptr_fields[f]);
+                if (*slot != 0u) *slot += base;
+            }
+            *recomp_memory(entry + 44u, 1u) = 0u;
+        }
+    }
+    cmd_list_counts = base;
+    cmd_list_pages = base + 8u;
+    cmd_list_title = base + title_off;
+    has_command_list = true;
+}
+
 void recomp_christie_install_assets(void)
 {
     static uint32_t argb[2][FACE_SIZE * FACE_SIZE];
     faces = false;
     has_continue_subs = false;
     memset(continue_subs, 0, sizeof continue_subs);
+    has_command_list = false;
+    cmd_list_pages = cmd_list_counts = cmd_list_title = 0u;
     panel_rects = 0u;
     collision_list = voice_partition = pose_cameras = move_cameras = tag_throws = 0u;
     preview_cameras = false;
@@ -1077,6 +1197,7 @@ void recomp_christie_install_assets(void)
     }
     voice_partition = install_voice_partition();
     install_continue_subs();
+    install_command_list();
     panel_rects = install_panel_rects();
     for (unsigned set = 0u; set < 2u; ++set) {
         char path[1100];
@@ -2013,6 +2134,60 @@ static void award_characters(void) { unless_player_is_her(sub_000DC100); }
 static void award_other(void) { unless_player_is_her(sub_000DC2D0); }
 static void award_sparring(void) { unless_player_is_her(sub_000DC4C0); }
 
+/* Swap Christie's relocated command list into stat slot 0 (which her
+   g_character_to_stat_index entry maps to) for the duration of a Pause Command
+   List or Sparring Exercise call. Save/restore makes nested calls re-entrant. */
+static void with_command_list(RecompFunction fn)
+{
+    uint32_t *const pages = recomp_memory_u32(CMD_LIST_PAGES);
+    uint32_t *const counts = recomp_memory_u32(CMD_LIST_COUNTS);
+    uint32_t *const titles = recomp_memory_u32(CMD_LIST_TITLES);
+    uint32_t *const jp_widths = recomp_memory_u32(CMD_LIST_JP_WIDTHS);
+    const uint32_t saved_pages = *pages, saved_counts = *counts;
+    const uint32_t saved_titles = *titles, saved_jp = *jp_widths;
+    *pages = cmd_list_pages;
+    *counts = cmd_list_counts;
+    *titles = cmd_list_title;
+    *jp_widths = 0u;
+    fn();
+    *pages = saved_pages;
+    *counts = saved_counts;
+    *titles = saved_titles;
+    *jp_widths = saved_jp;
+}
+
+static void cmd_list_for_side(RecompFunction fn)
+{
+    const uint8_t side = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    if (enabled && has_command_list && side < 4u &&
+        *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == CHRISTIE)
+        with_command_list(fn);
+    else fn();
+}
+
+static void cmd_list_for_character(RecompFunction fn)
+{
+    const uint8_t character = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    if (enabled && has_command_list && character == CHRISTIE) with_command_list(fn);
+    else fn();
+}
+
+static void cmd_list_match(void)
+{
+    const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    if (enabled && has_command_list && record != 0u && *recomp_memory(record + 1u, 1u) == CHRISTIE)
+        with_command_list(sub_0028B4C0);
+    else sub_0028B4C0();
+}
+
+static void cmd_list_sync(void) { cmd_list_for_side(sub_0028B3A0); }
+static void cmd_list_next_todo(void) { cmd_list_for_character(sub_0028B590); }
+static void cmd_list_next(void) { cmd_list_for_character(sub_0028B760); }
+static void cmd_list_input(void) { cmd_list_for_side(sub_0028B8F0); }
+static void cmd_list_exercise_hud(void) { cmd_list_for_side(sub_0028D3C0); }
+static void cmd_list_draw(void) { cmd_list_for_side(sub_0028D580); }
+static void cmd_list_exercise_draw(void) { cmd_list_for_side(sub_0028D960); }
+
 RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
@@ -2071,6 +2246,14 @@ RecompFunction recomp_christie_lookup_manual(uint32_t guest_address)
     case VOICE_PLAY: return voice_play;
     case VOICE_PLAY_3D: return voice_play_3d;
     case START_AFS: return start_afs;
+    case CMD_LIST_SYNC: return cmd_list_sync;
+    case CMD_LIST_MATCH: return cmd_list_match;
+    case CMD_LIST_NEXT_TODO: return cmd_list_next_todo;
+    case CMD_LIST_NEXT: return cmd_list_next;
+    case CMD_LIST_INPUT: return cmd_list_input;
+    case CMD_LIST_EXERCISE_HUD: return cmd_list_exercise_hud;
+    case CMD_LIST_DRAW: return cmd_list_draw;
+    case CMD_LIST_EXERCISE_DRAW: return cmd_list_exercise_draw;
     default: return NULL;
     }
 }

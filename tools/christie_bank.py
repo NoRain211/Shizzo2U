@@ -12,6 +12,7 @@ each table.
 from collections import Counter, defaultdict
 import difflib
 import math
+import re
 import struct
 
 BIN_LIMIT = 0x18000                     # 0xd8500: the bank's BIN region
@@ -945,3 +946,122 @@ def doa4_slope_throws(bin2, mot2, bin4, mot4, lengths, character=20):
     edges = (struct.pack("<6H3fB3x", character, 0x7f, e1, fall, land, fup, *DOA4_EDGE_GEOMETRY[0], 0) +
              struct.pack("<6H3fB3x", character, 0x7f, e2, fall, land, fup, *DOA4_EDGE_GEOMETRY[1], 0))
     return bytes(out), bytes(out_mot), edges
+
+
+# ---- command list (DOA2U 0x447950 / 0x44798c / 0x4479c8, 0x28ae30) ----------
+# DOA3 stores 8 pages per character (page 3 is Brad Wong's extra stance); DOA2U
+# stores 7 pages (DOA3 pages 0, 1, 2, 4, 5, 6, 7). Each 48-byte entry is
+# {en, jp, sit, inp, alt, moves[6], u8 completed, 3 pad}. DOA3 uses ASCII/CP932
+# strings and X! analog markers; DOA2U uses UTF-16LE strings and 強X/中X markers
+# (command_list_draw_input, 0x2903b0), 6F for Mid/Anti-air Kick Holds (sit 0x0e,
+# 0x14), and sit 0x31 for "While crouching" (DOA3 0x36). Each non-null moves[k]
+# pointer names the LAST u16 of a 0xffff-prefixed sequence (0x28b4c0 walks back).
+DOA3_COMMAND_PAGES = (0, 1, 2, 4, 5, 6, 7)
+COMMAND_LIST_HEADER = 40
+COMMAND_LIST_ENTRY = 48
+COMMAND_SIT_MAP = {0x36: 0x31, 0x31: 0x00}
+COMMAND_KICK_HOLD_SITS = (0x0e, 0x14)
+
+
+def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=("2P+K", "8P+K")):
+    """Convert a DOA3 fighter's command list to a relocatable DOA2U blob
+    (command_list.bin): {u8 counts[7], u8 0, u32 page_offs[7], u32 title_off}
+    followed by 48-byte entries (non-zero string/move pointers as file offsets),
+    0xffff-prefixed move sequences, and a UTF-16LE string pool."""
+    def cstr(va, encoding):
+        if not va:
+            return None
+        end = image3.find(b"\x00", va)
+        need(end != -1, f"unterminated command list string at {va:#x}")
+        return image3[va:end].decode(encoding)
+
+    def move_seq(va):
+        if not va:
+            return None
+        seq, cur = [], va
+        while cur >= 2:
+            v = u16(image3, cur)
+            if v == 0xffff:
+                need(seq, f"empty command list move sequence at {va:#x}")
+                return tuple(reversed(seq))
+            r = move(v)
+            need(r is not None, f"command list move {v:#x} has no DOA2U row")
+            seq.append(r)
+            cur -= 2
+        raise ValueError(f"unterminated command list move sequence at {va:#x}")
+
+    counts3 = struct.unpack_from("<8I", image3, counts_ptr)
+    pages_data = []
+    for pg3 in DOA3_COMMAND_PAGES:
+        arr = u32(image3, pages_ptr + 4 * pg3)
+        rows_out = []
+        dropped_prev = False
+        for j in range(counts3[pg3]):
+            e = struct.unpack_from("<11IB", image3, arr + COMMAND_LIST_ENTRY * j)
+            en = cstr(e[0], "ascii")
+            jp = cstr(e[1], "cp932")
+            sit = COMMAND_SIT_MAP.get(e[2], e[2])
+            inp = cstr(e[3], "ascii")
+            alt = cstr(e[4], "ascii")
+            if sit != 0x0a and inp is not None and any(inp.startswith(p) for p in drop_prefixes):
+                dropped_prev = True
+                continue
+            if en is None and dropped_prev:
+                continue
+            dropped_prev = False
+            if sit in COMMAND_KICK_HOLD_SITS and inp == "4F":
+                inp = "6F"
+            if alt is not None:
+                alt = re.sub(r"([FKP])!", lambda m: "\u5f37" + m.group(1), alt)
+                need("!" not in alt, f"unconverted analog marker in {alt!r}")
+            mvs = [move_seq(p) for p in e[5:11]]
+            rows_out.append((en, jp, sit, inp, alt, mvs))
+        need(len(rows_out) <= 0xff, f"command list page {pg3} exceeds u8 count")
+        pages_data.append(rows_out)
+
+    counts2 = [len(p) for p in pages_data]
+    total_entries = sum(counts2)
+    entries_end = COMMAND_LIST_HEADER + total_entries * COMMAND_LIST_ENTRY
+    move_pool, move_offs = bytearray(), {}
+
+    def put_moves(seq):
+        if seq is None:
+            return 0
+        if seq not in move_offs:
+            start = entries_end + len(move_pool)
+            move_pool.extend(struct.pack(f"<{1 + len(seq)}H", 0xffff, *seq))
+            move_offs[seq] = start + 2 * len(seq)  # points to the LAST u16 (0x28b4c0 walks backwards)
+        return move_offs[seq]
+
+    # Pre-register all move sequences so string_base is known before writing entries.
+    entry_move_offs = [[[put_moves(seq) for seq in mvs] for *_r, mvs in page] for page in pages_data]
+    str_base = entries_end + len(move_pool)
+    str_pool, str_offs = bytearray(), {}
+
+    def put_str(text):
+        if text is None:
+            return 0
+        if text not in str_offs:
+            str_offs[text] = str_base + len(str_pool)
+            str_pool.extend((text + "\0").encode("utf-16le"))
+        return str_offs[text]
+
+    title_off = put_str(title)
+    page_offs, entries_blob = [], bytearray()
+    for page, page_mvs in zip(pages_data, entry_move_offs):
+        if not page:
+            page_offs.append(0)
+            continue
+        page_offs.append(COMMAND_LIST_HEADER + len(entries_blob))
+        for (en, jp, sit, inp, alt, _mvs), mv_offs in zip(page, page_mvs):
+            entries_blob.extend(struct.pack(
+                "<11IB3x",
+                put_str(en), put_str(jp), sit, put_str(inp), put_str(alt),
+                *mv_offs, 0,
+            ))
+
+    head = struct.pack("<7BB7II", *counts2, 0, *page_offs, title_off)
+    out = bytearray(head + entries_blob + move_pool + str_pool)
+    while len(out) % 4:
+        out.append(0)
+    return bytes(out)
