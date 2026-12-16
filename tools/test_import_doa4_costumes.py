@@ -10,6 +10,7 @@ import costume_doa4
 import costume_doa4_cloth
 import costume_doa4_rig
 import costume_doa4_x360 as x360
+import costume_format
 from costume_format import FIGHTERS
 import import_doa4_costumes
 
@@ -303,14 +304,14 @@ class Doa4LayoutTests(unittest.TestCase):
             mods = Path(tmp) / "mods"
             rel = Path("costumes", "06", "00")
             import_doa4_costumes._publish_mod_dir(mods, "gen02", rel, b"OLD_XPR", b"OLD_CAT", b"")
-            orig_write = import_doa4_costumes.write_if_changed
+            orig_write = costume_format.write_if_changed
 
             def fail_on_cat(path, data):
                 if Path(path).suffix == ".cat":
                     raise OSError("disk full")
                 return orig_write(path, data)
 
-            with mock.patch.object(import_doa4_costumes, "write_if_changed", side_effect=fail_on_cat):
+            with mock.patch.object(costume_format, "write_if_changed", side_effect=fail_on_cat):
                 with self.assertRaises(OSError):
                     import_doa4_costumes._publish_mod_dir(mods, "gen02", rel, b"NEW_XPR", b"NEW_CAT", b"")
             # Old matching pair remains untouched and no staging dir is left behind.
@@ -365,6 +366,83 @@ class Doa4LayoutTests(unittest.TestCase):
         with mock.patch.dict("sys.modules", {"PIL": fake_pil, "PIL.Image": fake_image_mod}):
             with self.assertRaisesRegex(ValueError, r"Pillow>=11\.2\.1"):
                 costume_doa4._halve_texture((15, 8, 8, bytes(64)))
+
+    def test_layout_uses_free_rows_below_47_and_resolves_loose_variant_against_installed_primary(self):
+        # Row 47 occupied alone -> kas02 allocates free row 00 while honoring 48-pair budget.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas02"],
+            existing_next_slots={5: 48},
+            existing_occupied_slots={5: {47}},
+            existing_pair_counts={5: 1},
+        )
+        self.assertEqual(planned[0][2].as_posix(), "costumes/05/00")
+
+        # Loose folder containing only kor05 resolves against installed kor02 primary at 21/03.
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            p = mods / "kor02" / "costumes" / "21" / "03.xpr"
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b"P_X")
+            p.with_suffix(".cat").write_bytes(b"P_C")
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"kor05": (b"t", cat)}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kor05", b"VX", b"VC", b"", [], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kor05" / "costumes" / "21" / "03_1.xpr").read_bytes(), b"VX")
+
+    def test_import_doa4_applies_only_before_capacity_check(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        bodies = {"kor02": (b"t", cat), "kor05": (b"t", cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # 47 existing Hitomi pairs (00..46): 1 pair remains, so --only kor02 must succeed
+            # even though kor05 is also in the source!
+            for s in range(47):
+                p = mods / "full" / "costumes" / "21" / f"{s:02d}.xpr"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"X")
+                p.with_suffix(".cat").write_bytes(b"C")
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kor02", b"X2", b"C2", b"", [], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, only=["kor02"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kor02" / "costumes" / "21" / "47.xpr").read_bytes(), b"X2")
+
+    def test_morph_sets_handles_one_sided_hand_mpp_slots(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        # Left-hand-only MPP (slot 0 missing, slot 1 present): slot 0 uses static fallback,
+        # slot 1 gets 0x80000000 mirror bit and negated X coordinates.
+        model = SimpleNamespace(
+            name="gen02",
+            high={11: 10, 5: 11, 1: 12, 0: 13},
+            vertices={
+                10: np.array([[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+                11: np.array([[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+            },
+            notes=[],
+        )
+        fake_apv = [(0, 0, None, [None, None], None, None), (0, 1, None, [None, None], None, None)]
+        src_poses = np.array([[[2.0, 3.0, 4.0, 0.5, 0.0, 0.0]]], dtype=np.float32)
+
+        def fake_info(_m, slot):
+            return (0, 0, 11) if slot == 1 else None
+
+        with mock.patch.object(costume_doa4, "apv_sets", return_value=fake_apv), \
+             mock.patch.object(costume_doa4, "mpp_info", side_effect=fake_info), \
+             mock.patch.object(costume_doa4, "pose_keys", return_value=[0, 0]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.array([0]), np.array([0]), src_poses)):
+            sets = costume_doa4.morph_sets(model, b"")
+        self.assertEqual(len(sets), 2)
+        self.assertEqual(sets[0][0], 10)
+        self.assertEqual(sets[1][0], 11 | 0x80000000)
+        self.assertTrue(np.allclose(sets[1][2][0, 0], [-2.0, 3.0, 4.0, -0.5, 0.0, 0.0]))
 
 
 if __name__ == "__main__":

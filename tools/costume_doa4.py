@@ -373,7 +373,7 @@ def pose_keys(model, template, slot, size):
 def morph_sets(model, template):
     sizes = [len(s[3]) for s in apv_sets(template)]
     sets = []
-    if mpp_info(model, 0):
+    if mpp_info(model, 0) and mpp_info(model, 1):
         sets.extend(hand_sets(model, pose_keys(model, template, 0, sizes[0])))
     for slot in range(len(sets), len(sizes)):
         info = mpp_info(model, slot)
@@ -388,7 +388,13 @@ def morph_sets(model, template):
         keys = pose_keys(model, template, slot, sizes[slot])
         vi, group, src = mpp(model, slot)
         poses = src[keys][:, group]
-        if slot == 2 and model.name.startswith("kas"):
+        if slot == 1:
+            mesh |= 0x80000000
+            poses = poses.copy()
+            poses[:, :, 0] = -poses[:, :, 0] + 0.0
+            if poses.shape[2] == 6:
+                poses[:, :, 3] = -poses[:, :, 3] + 0.0
+        elif slot == 2 and model.name.startswith("kas"):
             poses[3] += poses[4] - poses[0]
             right = poses[0, :, 0] < 0
             poses[6, right] = poses[0, right]

@@ -22,7 +22,6 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 import traceback
 
 from costume_doa4 import convert_doa4_costume
@@ -32,11 +31,15 @@ from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    allocate_primary_slot,
+    extra_pair_counts_in,
+    find_mod_primary_slots,
     next_slots_in,
+    occupied_slots_in,
+    publish_mod_files,
     require_numpy,
     run_parallel,
     safe_mod_dir,
-    write_if_changed,
 )
 from disc_source import detect, open_source
 
@@ -108,33 +111,15 @@ def host_of_doa4(name):
     return prefix if prefix in FIGHTERS else None
 
 
-def _existing_extra_pair_counts(mods_dir, ignore_mods=()):
-    """Per fighter character ID -> count of existing non-rNN extra costume stems."""
-    mods_dir = Path(mods_dir)
-    ignored = {m.lower() for m in ignore_mods}
-    stems_by_char = {}
-    if not mods_dir.is_dir():
-        return {}
-    for mod in sorted(mods_dir.iterdir()):
-        if not mod.is_dir() or mod.name.startswith((".", "_")) or mod.name.lower() in ignored:
-            continue
-        costumes = mod / "costumes"
-        if not costumes.is_dir():
-            continue
-        for p in costumes.rglob("*.xpr"):
-            stem = p.stem.lower()
-            if stem.startswith("r"):
-                continue
-            try:
-                char_id = int(p.parent.name)
-            except ValueError:
-                continue
-            stems_by_char.setdefault(char_id, set()).add(stem)
-    return {c: len(stems) for c, stems in stems_by_char.items()}
-
-
 def plan_doa4_layout(
-    names, *, existing_next_slots=None, existing_pair_counts=None, stock_replacements=True
+    names,
+    *,
+    existing_next_slots=None,
+    existing_occupied_slots=None,
+    existing_pair_counts=None,
+    existing_mod_slots=None,
+    preserve_primary_slots=None,
+    stock_replacements=True,
 ):
     """Assign (name, host, relative_stem) for all playable DOA2U-fighter DOA4 costumes."""
     playable = []
@@ -147,7 +132,17 @@ def plan_doa4_layout(
         playable.append((raw, host))
 
     counts = dict(existing_next_slots or {})
-    pair_counts = dict(existing_pair_counts) if existing_pair_counts is not None else dict(counts)
+    if existing_occupied_slots is not None:
+        occupied = {c: set(slots) for c, slots in existing_occupied_slots.items()}
+    else:
+        occupied = {c: set(range(min(n, MAX_EXTRA_SLOTS))) for c, n in counts.items()}
+    if existing_pair_counts is not None:
+        pair_counts = dict(existing_pair_counts)
+    else:
+        pair_counts = {c: len(slots) for c, slots in occupied.items()}
+    mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
+    preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
+    other_primaries = set(mod_slots.values())
 
     def reserve_pair(host, char_id):
         used = pair_counts.get(char_id, 0)
@@ -157,18 +152,22 @@ def plan_doa4_layout(
             )
         pair_counts[char_id] = used + 1
 
-    base_slots = {}
+    base_slots = dict(mod_slots)
     planned = []
     # Primary rows first so Left/Right variants can resolve their parent's slot.
     for name, host in playable:
         if name in VARIANT_OF or name in STOCK_VARIANT_OF or name in STOCK_REPLACEMENT_OF:
             continue
         char_id, _ = FIGHTERS[host]
-        slot = counts.get(char_id, 0)
-        if slot >= MAX_EXTRA_SLOTS:
-            raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
         reserve_pair(host, char_id)
-        counts[char_id] = slot + 1
+        kept = preserve.get(name)
+        if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept not in other_primaries:
+            slot = kept[1]
+            occupied.setdefault(char_id, set()).add(slot)
+        else:
+            slot = allocate_primary_slot(counts, occupied, char_id)
+            if slot is None:
+                raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
         base_slots[name] = (char_id, slot)
         planned.append((name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}")))
 
@@ -239,36 +238,24 @@ def _primary_installed(out_dir, parent_name, parent_rel_stem):
 
 
 def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
-    """Stage a complete costume mod folder and swap it into place atomically."""
+    """Stage and swap one DOA4 costume mod's files into `out_dir/name`."""
     mod_dir = safe_mod_dir(out_dir, name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stage_dir = Path(tempfile.mkdtemp(prefix=f".staging-{name}-", dir=out_dir))
-    backup_dir = None
-    try:
-        dst = stage_dir / rel_stem
-        write_if_changed(dst.with_suffix(".xpr"), xpr)
-        write_if_changed(dst.with_suffix(".cat"), cat)
-        if mcl:
-            write_if_changed(dst.with_suffix(".mcl"), mcl)
-        if mod_dir.exists():
-            backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{name}-", dir=out_dir))
-            backup_dir.rmdir()
-            os.replace(mod_dir, backup_dir)
-        os.replace(stage_dir, mod_dir)
-        stage_dir = None
-    except Exception:
-        if backup_dir is not None and backup_dir.exists() and not mod_dir.exists():
-            try:
-                os.replace(backup_dir, mod_dir)
-                backup_dir = None
-            except OSError:
-                pass
-        raise
-    finally:
-        if stage_dir is not None and stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        if backup_dir is not None and backup_dir.exists():
-            shutil.rmtree(backup_dir, ignore_errors=True)
+    new_files = {
+        rel_stem.with_suffix(".xpr"): xpr,
+        rel_stem.with_suffix(".cat"): cat,
+    }
+    if mcl:
+        new_files[rel_stem.with_suffix(".mcl")] = mcl
+    new_rel_set = {p.as_posix().lower() for p in new_files}
+    remove = []
+    costumes_dir = mod_dir / "costumes"
+    if costumes_dir.is_dir():
+        for existing in sorted(costumes_dir.rglob("*")):
+            if existing.is_file() and existing.suffix.lower() in (".xpr", ".cat", ".mcl"):
+                rel = existing.relative_to(mod_dir)
+                if rel.as_posix().lower() not in new_rel_set:
+                    remove.append(rel)
+    publish_mod_files(out_dir, name, new_files, remove_paths=remove)
 
 
 def _convert_worker(task):
@@ -299,26 +286,39 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         return 1
 
     all_names = set(bodies.keys())
-    existing_next = next_slots_in(out_dir, ignore_mods=all_names)
-    existing_pairs = _existing_extra_pair_counts(out_dir, ignore_mods=all_names)
-    full_plan = plan_doa4_layout(
-        all_names,
-        existing_next_slots=existing_next,
-        existing_pair_counts=existing_pairs,
-        stock_replacements=stock_replacements,
-    )
-    plan_by_name = {name: (name, host, rel_stem) for name, host, rel_stem in full_plan}
+    all_primary = find_mod_primary_slots(out_dir)
+
+    # Apply --only (and auto-pull missing required primaries) BEFORE reserving
+    # capacity so unselected costumes never fail a filtered run on a full fighter.
     if only:
         wanted = {n.lower() for n in only}
-        for name in list(wanted):
-            if name in VARIANT_OF and name in plan_by_name:
+        selected = {n for n in all_names if n in wanted}
+        for name in list(selected):
+            if name in VARIANT_OF:
                 parent, _col = VARIANT_OF[name]
-                if parent not in wanted and parent in plan_by_name:
-                    if not _primary_installed(out_dir, parent, plan_by_name[parent][2]):
-                        wanted.add(parent)
-        planned = [p for p in full_plan if p[0] in wanted]
+                if parent not in selected and parent not in all_primary and parent in all_names:
+                    selected.add(parent)
+        ignore_mods = selected
     else:
-        planned = full_plan
+        selected = all_names
+        ignore_mods = all_names
+
+    existing_next = next_slots_in(out_dir, ignore_mods=ignore_mods)
+    existing_occ = occupied_slots_in(out_dir, ignore_mods=ignore_mods)
+    existing_pairs = extra_pair_counts_in(out_dir, ignore_mods=ignore_mods)
+    installed_primaries = {k: v for k, v in all_primary.items() if k not in ignore_mods}
+    preserve_primaries = {k: v for k, v in all_primary.items() if k in ignore_mods}
+
+    planned = plan_doa4_layout(
+        selected,
+        existing_next_slots=existing_next,
+        existing_occupied_slots=existing_occ,
+        existing_pair_counts=existing_pairs,
+        existing_mod_slots=installed_primaries,
+        preserve_primary_slots=preserve_primaries,
+        stock_replacements=stock_replacements,
+    )
+    plan_by_name = {name: (name, host, rel_stem) for name, host, rel_stem in planned}
     if not planned:
         if not only:
             for name in all_names:
@@ -349,7 +349,11 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
             continue
         if name in VARIANT_OF:
             parent, _col = VARIANT_OF[name]
-            parent_rel = plan_by_name[parent][2]
+            if parent in plan_by_name:
+                parent_rel = plan_by_name[parent][2]
+            else:
+                pc, ps = installed_primaries[parent]
+                parent_rel = Path("costumes", f"{pc:02d}", f"{ps:02d}")
             if parent in failed_names or not _primary_installed(out_dir, parent, parent_rel):
                 failed += 1
                 failed_names.add(name)
