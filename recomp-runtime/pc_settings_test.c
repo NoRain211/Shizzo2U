@@ -1242,13 +1242,25 @@ int main(void)
     expect("music follows the deck", jb_confirms == 1u && jb_confirmed == RECOMP_JUKEBOX_TRACK);
     for (unsigned frame = 0u; frame < 20u; ++frame) hook(0x0011cfc0u, none, 2u);
     expect("once", jb_confirms == 1u);
+    /* Pressing Y on the frame a delayed switch would fire cancels it instead of confirming twice. */
+    jb_playing = 1u;
+    step_delta = 1; /* track 1 -> 0 */
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    for (unsigned frame = 0u; frame < 14u; ++frame) hook(0x0011cfc0u, none, 2u);
+    wr32(PRESSED, 0x800u); /* Y */
+    hook(0x0011cfc0u, none, 2u);
+    wr32(PRESSED, 0u);
+    expect("y cancels delayed follow", jb_confirms == 2u);
+    for (unsigned frame = 0u; frame < 20u; ++frame) hook(0x0011cfc0u, none, 2u);
+    expect("y leaves no pending follow", jb_confirms == 2u);
     /* Stopped, the deck moves and nothing starts. */
     jb_playing = 99u;
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
     for (unsigned frame = 0u; frame < 20u; ++frame) hook(0x0011cfc0u, none, 2u);
-    expect("stopped stays stopped", jb_choice[RECOMP_JUKEBOX_TRACK] == 0u && jb_confirms == 1u);
+    expect("stopped stays stopped", jb_choice[RECOMP_JUKEBOX_TRACK] == 1u && jb_confirms == 2u);
     /* Back leaves Options for the main menu, as the top list's back does. */
     const unsigned left_before = left_options;
     back_pressed = 1u;

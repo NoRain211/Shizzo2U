@@ -140,16 +140,23 @@ class Ctr:
         _, _, _, dir_at, dir_size, _, _, file_at, file_size, data_at = struct.unpack("<10I", self._at(level, 0x28))
         dirs, files = self._at(level + dir_at, dir_size), self._at(level + file_at, file_size)
         found, pending = {}, [(0, "")]
+        seen_dirs, seen_files = {0}, set()
         while pending:
             at, path = pending.pop()
             _, _, child, entry, _, length = struct.unpack_from("<6I", dirs, at)
             here = path + dirs[at + 24:at + 24 + length].decode("utf-16-le").lower() + ("/" if at else "")
             while entry != 0xFFFFFFFF:
+                if entry in seen_files:
+                    raise ValueError(f"{name} has a cycle in its RomFS")
+                seen_files.add(entry)
                 _, sibling, offset, size, _, length = struct.unpack_from("<IIQQII", files, entry)
                 found[here + files[entry + 32:entry + 32 + length].decode("utf-16-le").lower()] = (
                     level + data_at + offset, size)
                 entry = sibling
             while child != 0xFFFFFFFF:
+                if child in seen_dirs:
+                    raise ValueError(f"{name} has a cycle in its RomFS")
+                seen_dirs.add(child)
                 pending.append((child, here))
                 child = struct.unpack_from("<I", dirs, child + 4)[0]
         return found

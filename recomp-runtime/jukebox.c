@@ -743,7 +743,6 @@ typedef struct Player {
     unsigned passes;                    /* loops played */
     double start_ms;                    /* the clock at sample 0 of the output */
     uint64_t sent;                      /* samples submitted */
-    uint64_t position;                  /* the track's sample */
     double fade_from;                   /* sent at which the fade began; < 0 none */
     bool finished;                      /* decoded to its end */
     int16_t carry[RECOMP_ADX_FRAME_SAMPLES * 2];
@@ -857,7 +856,6 @@ static bool next_sample(int16_t out[2])
             p->decoder.decoded = (uint32_t)(frame * RECOMP_ADX_FRAME_SAMPLES);
             p->decoder.ended = false;
             p->skip = (uint32_t)(p->loop_start % RECOMP_ADX_FRAME_SAMPLES);
-            p->position = (uint64_t)p->loop_start;
             ++p->passes;
         }
         if (p->at + block > p->size) return false;
@@ -877,7 +875,6 @@ static bool next_sample(int16_t out[2])
     const uint32_t i = p->carry_used++;
     out[0] = p->carry[i * channels];
     out[1] = p->carry[i * channels + (channels > 1u ? 1u : 0u)];
-    ++p->position;
     return true;
 }
 
@@ -1504,11 +1501,17 @@ bool recomp_jukebox_progress(unsigned *seconds, unsigned *length, unsigned *loop
 {
     if (!player.playing || player.data == NULL || player.decoder.sample_rate == 0u) return false;
     const uint32_t rate = player.decoder.sample_rate;
-    /* The decoder is ahead of the ear by what is queued. */
-    const uint64_t ahead = player.sent - heard();
-    *seconds = (unsigned)((player.position > ahead ? player.position - ahead : 0u) / rate);
+    uint64_t sample = heard();
+    unsigned completed = 0u;
+    if (player.loop_end > 0 && player.loop_end > player.loop_start && sample >= (uint64_t)player.loop_end) {
+        const uint64_t span = (uint64_t)(player.loop_end - player.loop_start);
+        const uint64_t past = sample - (uint64_t)player.loop_end;
+        completed = (unsigned)(1u + past / span);
+        sample = (uint64_t)player.loop_start + past % span;
+    }
+    *seconds = (unsigned)(sample / rate);
     *length = (unsigned)((player.loop_end > 0 ? (uint64_t)player.loop_end : player.decoder.total_samples) / rate);
-    *loops = player.passes;
+    *loops = completed;
     return true;
 }
 

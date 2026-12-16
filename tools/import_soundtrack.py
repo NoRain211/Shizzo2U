@@ -865,22 +865,37 @@ def cwav_pcm(data):
     recomp_adx_encode if the wait matters."""
     if data[:4] != b"CWAV":
         raise ValueError("a stream of bgm.ssw is not a BCWAV")
-    info, block = struct.unpack_from("<I", data, 0x18)[0], struct.unpack_from("<I", data, 0x24)[0]
-    encoding, looped, _, rate, loop_start, frames = struct.unpack_from("<BBHIII", data, info + 8)
-    table = info + 0x1C
-    channels = struct.unpack_from("<I", data, table)[0]
+    try:
+        info, block = struct.unpack_from("<I", data, 0x18)[0], struct.unpack_from("<I", data, 0x24)[0]
+        encoding, looped, _, rate, loop_start, frames = struct.unpack_from("<BBHIII", data, info + 8)
+        table = info + 0x1C
+        channels = struct.unpack_from("<I", data, table)[0]
+    except struct.error as error:
+        raise ValueError("a stream of bgm.ssw is truncated") from error
     if encoding != 2 or channels not in (1, 2):
         raise ValueError("a stream of bgm.ssw is not DSP-ADPCM in one or two channels")
+    rem = frames % 14
+    need = (frames // 14) * 8 + (1 + (rem + 1) // 2 if rem else 0)
+    sources = []
+    try:
+        for channel in range(channels):
+            channel_info = table + struct.unpack_from("<I", data, table + 8 + 8 * channel)[0]
+            at = block + 8 + struct.unpack_from("<I", data, channel_info + 4)[0]
+            adpcm = channel_info + struct.unpack_from("<I", data, channel_info + 12)[0]
+            coefficients = struct.unpack_from("<16h", data, adpcm)
+            old, older = struct.unpack_from("<hh", data, adpcm + 0x22)  # the two samples before the first
+            if at + need > len(data):
+                raise ValueError("a stream of bgm.ssw is truncated")
+            sources.append((at, coefficients, old, older))
+    except struct.error as error:
+        raise ValueError("a stream of bgm.ssw is truncated") from error
     out = array.array("h", bytes(4 * frames))
-    for channel in range(channels):
-        channel_info = table + struct.unpack_from("<I", data, table + 8 + 8 * channel)[0]
-        at = block + 8 + struct.unpack_from("<I", data, channel_info + 4)[0]
-        adpcm = channel_info + struct.unpack_from("<I", data, channel_info + 12)[0]
-        coefficients = struct.unpack_from("<16h", data, adpcm)
-        old, older = struct.unpack_from("<hh", data, adpcm + 0x22)  # the two samples before the first
+    for channel, (at, coefficients, old, older) in enumerate(sources):
         i, left = channel, frames
         while left > 0:
             head = data[at]
+            if head >> 4 >= 8:
+                raise ValueError("a stream of bgm.ssw has an invalid ADPCM predictor")
             scale, first, second = 1 << (head & 15), coefficients[(head >> 4) * 2], coefficients[(head >> 4) * 2 + 1]
             for byte in data[at + 1:at + 8]:
                 for nibble in (byte >> 4, byte & 15):

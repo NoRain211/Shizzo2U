@@ -169,6 +169,22 @@ class DimensionsTests(unittest.TestCase):
             ctr_image(image, {"sound/bgm.ssw": b"bank"}, encrypted=True)
             with self.assertRaisesRegex(ValueError, "encrypted"):
                 soundtrack.open_source(image)
+            # Cyclic RomFS file or directory chains fail cleanly instead of looping forever.
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(Path(image).read_bytes())
+            _, _, _, dir_at, _, _, _, file_at, _, _ = struct.unpack_from("<10I", raw, 0x6000)
+            struct.pack_into("<I", raw, 0x6000 + file_at + 4, 0)  # file 0's sibling points to itself
+            Path(image).write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                soundtrack.open_source(image)
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(Path(image).read_bytes())
+            _, _, _, dir_at, _, _, _, _, _, _ = struct.unpack_from("<10I", raw, 0x6000)
+            child = struct.unpack_from("<I", raw, 0x6000 + dir_at + 8)[0]
+            struct.pack_into("<I", raw, 0x6000 + dir_at + child + 4, child)  # dir sibling points to itself
+            Path(image).write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                soundtrack.open_source(image)
             # An extracted RomFS is the same album; another game's files are not.
             os.makedirs(os.path.join(folder, "romfs", "sound"))
             for name in ("bgm.ssw", "bgm.sso"):
@@ -195,6 +211,12 @@ class DimensionsTests(unittest.TestCase):
         self.assertEqual(list(values[1::2]), ones)
         with self.assertRaises(ValueError):
             soundtrack.cwav_pcm(b"RIFF" + bytes(64))
+        # A tiny CWAV claiming a huge frame count is rejected before allocating PCM.
+        huge = bytearray(cwav([[(0x00, [0] * 14)]]))
+        info = struct.unpack_from("<I", huge, 0x18)[0]
+        struct.pack_into("<I", huge, info + 8 + 12, 0x40000000)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            soundtrack.cwav_pcm(bytes(huge))
 
     def test_dimensions_bank_becomes_the_doad_album(self):
         silence = [(0x00, [0] * 14)]

@@ -884,6 +884,24 @@ static void test_deck(void)
     recomp_jukebox_levels(levels, METER_BANDS);
     CHECK(levels[0] == 0.0f && levels[METER_BANDS - 1u] == 0.0f); /* the track is silent */
 
+    /* Progress and loop count follow the heard sample even after the decoder
+       wraps ahead of the ear. */
+    tracks[0].loop_start = RATE;
+    tracks[0].loop_end = 2 * RATE;
+    play(0u, 0u);
+    allow_submit = true;
+    for (unsigned step = 0u; step < 3u; ++step) {
+        player.start_ms -= step < 2u ? 800.0 : 320.0; /* 1.92 s heard; +120 ms lead wraps past 2.0 s */
+        feed();
+    }
+    CHECK(player.passes == 1u && player.sent > 2u * RATE);
+    CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 0u);
+    player.start_ms -= 200.0; /* 2.12 s heard: 0.12 s into loop 1 (at loop_start = 1 s) */
+    feed();
+    allow_submit = false;
+    CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 1u);
+    tracks[0].loop_start = tracks[0].loop_end = 0;
+
     /* Its end moves Play All on, and the page with it; a page on another track stays. */
     player.finished = true;
     player.start_ms -= 5000.0;

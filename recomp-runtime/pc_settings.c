@@ -901,8 +901,9 @@ static void jukebox_input(void)
         recomp_jukebox_confirm(acts[i][1]);
         play_game_sound(SOUND_CONFIRM);
     }
-    if (moved && playing) jb_play_in = JB_PLAY_DELAY;
-    else if (jb_play_in > 0u && --jb_play_in == 0u && playing &&
+    if ((pressed & BTN_Y) != 0u || !playing) jb_play_in = 0u;
+    else if (moved) jb_play_in = JB_PLAY_DELAY;
+    else if (jb_play_in > 0u && --jb_play_in == 0u &&
         !recomp_jukebox_previewing(recomp_jukebox_choice(RECOMP_JUKEBOX_TRACK)))
         recomp_jukebox_confirm(RECOMP_JUKEBOX_TRACK);
 }
