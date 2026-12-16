@@ -173,13 +173,29 @@ class PlanAndPromptTests(unittest.TestCase):
         discover.assert_called_once()
         self.assertEqual({entry["id"]: entry for entry in plan}["doa4"]["missing"], ["voices"])
 
-        # Once the completion receipt exists alongside selections, DOA4 is complete.
+        # Once the completion receipt records every expected fighter alongside selections, DOA4 is complete.
         receipt = voices / optional_discs.DOA4_VOICES_RECEIPT
-        receipt.write_text("ok\n", encoding="utf-8")
+        receipt.write_text(
+            json.dumps({"fighters": list(optional_discs._DEFAULT_DOA4_FIGHTERS)}) + "\n",
+            encoding="utf-8",
+        )
         with patch("optional_discs.discover_discs", return_value={}) as discover:
             plan = optional_discs.plan_optional_discs(self.root)
         discover.assert_not_called()
         self.assertTrue(all(entry["imported"] for entry in plan))
+
+        # If a new fighter (e.g. Christie 'cri') is added to the manifest after an earlier 15-fighter import,
+        # the older receipt no longer satisfies the manifest so DOA4 voices are re-imported.
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "doa4_voice_selections.json").write_text(
+            json.dumps({"fighters": {p: {} for p in (*optional_discs._DEFAULT_DOA4_FIGHTERS, "cri")}}),
+            encoding="utf-8",
+        )
+        with patch("optional_discs.discover_discs", return_value={}) as discover:
+            plan = optional_discs.plan_optional_discs(self.root)
+        discover.assert_called_once()
+        self.assertEqual({entry["id"]: entry for entry in plan}["doa4"]["missing"], ["voices"])
+        (self.root / "tools" / "doa4_voice_selections.json").unlink()
 
         # A legacy complete import (no receipt, but index.csv + every fighter's selections) counts too.
         receipt.unlink()
@@ -284,6 +300,59 @@ class ImportAndCliTests(unittest.TestCase):
         optional_discs.import_optional_assets(self.root, {"doa3": swapped}, run=run, output=out)
         run.assert_not_called()
         self.assertIn("no longer matches", out.getvalue())
+
+    def test_import_christie_when_script_exists_with_and_without_doa4(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "private" / "play-disc").mkdir(parents=True, exist_ok=True)
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        doa3 = self.base / "doa3.iso"
+        doa4 = self.base / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+
+        with patch("optional_discs.discover_discs", return_value={}):
+            plan = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertIn("christie", plan["doa3"]["missing"])
+        self.assertIn("Christie", plan["doa3"]["summary"])
+        self.assertNotIn("christie-slopes", plan["doa4"]["missing"])
+
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3, "doa4": doa4}, run=run, output=io.StringIO())
+        calls = [c.args[0][1:] for c in run.call_args_list]
+        self.assertEqual(calls, [
+            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
+            [str(self.root / "tools" / "import_christie.py"), str(doa3),
+             "--disc", str(self.root / "private" / "play-disc"), "--doa4", str(doa4)],
+            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
+        ])
+
+        # Existing DOA3-only Christie install (without edges.bin) upgrades when DOA4 is later supplied.
+        christie_dir = self.root / "private" / "christie"
+        christie_dir.mkdir(parents=True)
+        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+            (christie_dir / name).write_bytes(b"data")
+        (self.root / "jukebox" / "doa4").mkdir(parents=True, exist_ok=True)
+        (self.root / "jukebox" / "doa4" / "tracks.txt").write_text("#title\tDOA4\n", encoding="utf-8")
+        voices = self.root / "private" / "doa4-voice-all"
+        (voices / "kas" / "selections").mkdir(parents=True, exist_ok=True)
+        (voices / "kas" / "selections" / "kas_HIT_LV1_01.wav").write_bytes(b"RIFF")
+        (voices / optional_discs.DOA4_VOICES_RECEIPT).write_text(
+            json.dumps({"fighters": list(optional_discs._DEFAULT_DOA4_FIGHTERS)}) + "\n", encoding="utf-8"
+        )
+
+        with patch("optional_discs.discover_discs", return_value={}):
+            plan2 = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertEqual(plan2["doa4"]["missing"], ["christie-slopes"])
+
+        run2 = Mock(return_value=0)
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
+        self.assertEqual(
+            [c.args[0][1:] for c in run2.call_args_list],
+            [[str(self.root / "tools" / "import_christie.py"), str(doa3.resolve()),
+              "--doa4", str(doa4), "--disc", str(self.root / "private" / "play-disc")]],
+        )
 
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
