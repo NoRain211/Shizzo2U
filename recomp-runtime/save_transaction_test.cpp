@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
@@ -398,9 +399,16 @@ int main()
     const std::wstring cloud_command = L"cmd /c mklink /J \"" +
         cloud_storage.wstring() + L"\" \"" + outside.wstring() + L"\" >NUL";
     assert(_wsystem(cloud_command.c_str()) == 0);
+    std::set<fs::path> outside_before;
+    for (const auto &entry : fs::directory_iterator(outside))
+        outside_before.insert(entry.path().filename());
     assert(!recomp_save_initialize(cloud_game.string().c_str()));
     assert(get(outside / "untouched") == "outside data");
-    assert(!fs::exists(outside / ".recomp-storage" / "save-undo-v1"));
+    assert(!fs::exists(outside / "save-undo-v1"));
+    std::set<fs::path> outside_after;
+    for (const auto &entry : fs::directory_iterator(outside))
+        outside_after.insert(entry.path().filename());
+    assert(outside_after == outside_before);
     assert(!recomp_save_initialize(nullptr));
 
     fs::remove(joined);
