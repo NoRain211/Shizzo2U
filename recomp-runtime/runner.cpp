@@ -29,6 +29,7 @@
 #include "cpu_costume.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
+#include "language_settings.h"
 #include "select_memory.h"
 #include "button_config.h"
 #include "runner_assets.h"
@@ -966,6 +967,7 @@ static void bootGuest()
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
+    recomp_language_settings_install(recomp_disc_root_path, online);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
