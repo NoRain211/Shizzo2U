@@ -344,13 +344,21 @@ static void tick_shadow_end(uint64_t now_ms, bool guest_ready, bool session_empt
     if (tv.end_step == TV_END_NONE) return;
     const bool late = !guest_ready || now_ms >= tv.end_ms;
     if (tv.end_step == TV_END_ABORT) {
-        if (!late) {
+        if (guest_ready) {
             /* A game still waiting for the fight's header (2) or first frame (4)
-               goes on to its battle task only when that state changes (0xd0cf0). */
+               goes on to its battle task only when that state changes (0xd0cf0).
+               Even on a late first tick, clear the wait and give the battle task
+               one step window to consume TV_BATTLE_ABORT before dropping it. */
             uint32_t *state = recomp_memory_u32(TV_MSG10_STATE);
-            if (*state == 2u || *state == 4u) *state = 0u;
-            if (*recomp_memory_u32(TV_BATTLE_ABORT) != 0u || recomp_game_in_fight()) return;
+            if (*state == 2u || *state == 4u) {
+                *state = 0u;
+                if (late) {
+                    tv.end_ms = now_ms + TV_END_STEP_MS;
+                    return;
+                }
+            }
         }
+        if (!late && (*recomp_memory_u32(TV_BATTLE_ABORT) != 0u || recomp_game_in_fight())) return;
         const bool leave = tv.end_leave;
         drop_shadow_end(guest_ready);
         if (leave) {
