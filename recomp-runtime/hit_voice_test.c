@@ -166,11 +166,11 @@ static void spectate(unsigned side, unsigned life)
 
 int main(void)
 {
-    /* The 15 fighters and their DOA4 banks; no others. */
-    const unsigned ids[15] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 17, 21, 24};
-    const char *names[15] = {"zac", "tin", "jan", "ein", "ryu", "kas", "gen", "hel", "leo", "bas",
-        "lei", "aya", "tng", "kor", "bay"};
-    for (unsigned i = 0; i < 15u; ++i)
+    /* The 16 fighters (15 stock + Christie) and their DOA4 banks; no others. */
+    const unsigned ids[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 17, 20, 21, 24};
+    const char *names[16] = {"zac", "tin", "jan", "ein", "ryu", "kas", "gen", "hel", "leo", "bas",
+        "lei", "aya", "tng", "cri", "kor", "bay"};
+    for (unsigned i = 0; i < 16u; ++i)
         expect(names[i], recomp_hit_voice_prefix((uint8_t)ids[i]) != NULL &&
             strcmp(recomp_hit_voice_prefix((uint8_t)ids[i]), names[i]) == 0);
     expect("no clone", recomp_hit_voice_prefix(10u) == NULL && recomp_hit_voice_prefix(25u) == NULL &&
