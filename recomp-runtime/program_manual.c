@@ -337,6 +337,28 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+static void file_queue_start_read(void)
+{
+    if (recomp_extra_costumes_try_start_read()) return;
+    RecompFunction christie = recomp_christie_lookup_manual(0x000d6f60u);
+    if (christie != NULL) christie();
+}
+
+static void unlocked_costume_groups(void)
+{
+    /* Christie (character 20) is outside extra_costumes's 15-fighter stock
+       table, so route her unlocked-row query to christie.c and everyone
+       else to extra_costumes.c. */
+    if (*recomp_memory(recomp_runtime.registers.esp + 4u, 1u) == 20u) {
+        RecompFunction christie = recomp_christie_lookup_manual(0x0011e410u);
+        if (christie != NULL) { christie(); return; }
+    }
+    RecompFunction extra = recomp_extra_costumes_lookup_manual(0x0011e410u);
+    if (extra != NULL) { extra(); return; }
+    RecompFunction christie = recomp_christie_lookup_manual(0x0011e410u);
+    if (christie != NULL) christie();
+}
+
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
     /* Xbox Live at the XOnline/XNet boundary, first: with a backend installed
@@ -399,6 +421,17 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Both extra_costumes.c and christie.c hook file_queue_start_read (0xd6f60)
+       and select_get_unlocked_costume_group_count (0x11e410 / 0x11ed40); chain
+       them when both are active so neither shadows the other. */
+    if (function == NULL && guest_address == 0x000d6f60u &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return file_queue_start_read;
+    if (function == NULL && (guest_address == 0x0011e410u || guest_address == 0x0011ed40u) &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return unlocked_costume_groups;
     /* Offline costume additions: list length, reverse lookup and loose files. */
     if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */

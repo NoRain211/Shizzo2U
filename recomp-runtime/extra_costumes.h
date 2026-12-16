@@ -16,6 +16,7 @@ void recomp_extra_costumes_set_online(bool online);
    IDs 80..127 stay below the game's signed byte boundary. */
 enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
 uint8_t recomp_extra_costume_group(unsigned character, unsigned id, unsigned unlocked);
+bool recomp_extra_costumes_try_start_read(void);
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address);
 
 #ifdef __cplusplus

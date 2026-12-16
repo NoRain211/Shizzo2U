@@ -686,8 +686,9 @@ static void costume_menu_tick(void)
    queue pump and the blocking reader poll the returned slot. A loose file
    is already complete: poll and cancel both ignore indices outside 0..2.
    Keep sector rounding and the game's own file cache bookkeeping. */
-static void start_read(void)
+bool recomp_extra_costumes_try_start_read(void)
 {
+    if (!installed) return false;
     const uint16_t file_id = (uint16_t)kernel_arg(1u);
     const CostumeFile *file = NULL;
     if (file_id >= FIRST_FILE && file_id < FIRST_FILE + (unsigned)(sizeof files / sizeof files[0])) {
@@ -697,8 +698,7 @@ static void start_read(void)
     }
     if (file == NULL) {
         recomp_multi_cloth_note_cat(kernel_arg(2u), 0u, NULL);
-        sub_000D6F60();
-        return;
+        return false;
     }
     const uint32_t dest = kernel_arg(2u);
     const uint32_t size = (file->size + 2047u) & ~2047u;
@@ -712,6 +712,12 @@ static void start_read(void)
     recomp_mod_note_xpr_read(dest, file->path);
     if (kernel_arg(3u) != 0u) *recomp_memory_u32(kernel_arg(3u)) = size;
     kernel_return_caller_cleanup(COMPLETE);
+    return true;
+}
+
+static void start_read(void)
+{
+    if (!recomp_extra_costumes_try_start_read()) sub_000D6F60();
 }
 
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
