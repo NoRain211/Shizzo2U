@@ -9,8 +9,8 @@ stock templates in private/play-disc/DOA2/datahdd2.afs, and writes offline mod
 additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C,rNN}.{xpr,cat,mcl}.
 
 Requires a built DOA2U disc in --disc (private/play-disc) and numpy
-(`pip install numpy`; plus optional `Pillow` if any costume exceeds 8 MiB
-and requires texture downscaling). Nothing written into mods/ may be committed.
+(`pip install numpy`; plus optional `Pillow>=11.2.1` if any costume exceeds
+8 MiB and requires compressed texture downscaling). Nothing written into mods/ may be committed.
 
     python tools/import_doa4_costumes.py path/to/doa4.iso
     python tools/import_doa4_costumes.py path/to/doa4.iso --only kas06 kor01
@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 import traceback
 
 from costume_doa4 import convert_doa4_costume
@@ -107,7 +108,34 @@ def host_of_doa4(name):
     return prefix if prefix in FIGHTERS else None
 
 
-def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True):
+def _existing_extra_pair_counts(mods_dir, ignore_mods=()):
+    """Per fighter character ID -> count of existing non-rNN extra costume stems."""
+    mods_dir = Path(mods_dir)
+    ignored = {m.lower() for m in ignore_mods}
+    stems_by_char = {}
+    if not mods_dir.is_dir():
+        return {}
+    for mod in sorted(mods_dir.iterdir()):
+        if not mod.is_dir() or mod.name.startswith((".", "_")) or mod.name.lower() in ignored:
+            continue
+        costumes = mod / "costumes"
+        if not costumes.is_dir():
+            continue
+        for p in costumes.rglob("*.xpr"):
+            stem = p.stem.lower()
+            if stem.startswith("r"):
+                continue
+            try:
+                char_id = int(p.parent.name)
+            except ValueError:
+                continue
+            stems_by_char.setdefault(char_id, set()).add(stem)
+    return {c: len(stems) for c, stems in stems_by_char.items()}
+
+
+def plan_doa4_layout(
+    names, *, existing_next_slots=None, existing_pair_counts=None, stock_replacements=True
+):
     """Assign (name, host, relative_stem) for all playable DOA2U-fighter DOA4 costumes."""
     playable = []
     for raw in sorted(set(n.lower() for n in names)):
@@ -119,6 +147,16 @@ def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True
         playable.append((raw, host))
 
     counts = dict(existing_next_slots or {})
+    pair_counts = dict(existing_pair_counts) if existing_pair_counts is not None else dict(counts)
+
+    def reserve_pair(host, char_id):
+        used = pair_counts.get(char_id, 0)
+        if used >= MAX_EXTRA_SLOTS:
+            raise ValueError(
+                f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra costume pairs"
+            )
+        pair_counts[char_id] = used + 1
+
     base_slots = {}
     planned = []
     # Primary rows first so Left/Right variants can resolve their parent's slot.
@@ -129,6 +167,7 @@ def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True
         slot = counts.get(char_id, 0)
         if slot >= MAX_EXTRA_SLOTS:
             raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
+        reserve_pair(host, char_id)
         counts[char_id] = slot + 1
         base_slots[name] = (char_id, slot)
         planned.append((name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}")))
@@ -139,6 +178,7 @@ def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True
             raw_id = STOCK_REPLACEMENT_OF[name]
             planned.append((name, host, Path("costumes", f"{char_id:02d}", f"r{raw_id:02d}")))
         elif name in STOCK_VARIANT_OF:
+            reserve_pair(host, char_id)
             stock_group, col = STOCK_VARIANT_OF[name]
             planned.append((name, host, Path("costumes", f"{char_id:02d}", f"s{stock_group:02d}_{col}")))
         elif name in VARIANT_OF:
@@ -146,6 +186,7 @@ def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True
             if parent not in base_slots:
                 raise ValueError(f"variant {name} references missing parent {parent}")
             parent_char, slot = base_slots[parent]
+            reserve_pair(host, parent_char)
             planned.append((name, host, Path("costumes", f"{parent_char:02d}", f"{slot:02d}_{col}")))
 
     seen = set()
@@ -192,9 +233,54 @@ def collect_doa4_sources(source_path):
         source.close()
 
 
-def _convert_worker(task):
-    name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets = task
+def _primary_installed(out_dir, parent_name, parent_rel_stem):
+    dst = safe_mod_dir(out_dir, parent_name) / parent_rel_stem
+    return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
+
+
+def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
+    """Stage a complete costume mod folder and swap it into place atomically."""
+    mod_dir = safe_mod_dir(out_dir, name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".staging-{name}-", dir=out_dir))
+    backup_dir = None
     try:
+        dst = stage_dir / rel_stem
+        write_if_changed(dst.with_suffix(".xpr"), xpr)
+        write_if_changed(dst.with_suffix(".cat"), cat)
+        if mcl:
+            write_if_changed(dst.with_suffix(".mcl"), mcl)
+        if mod_dir.exists():
+            backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{name}-", dir=out_dir))
+            backup_dir.rmdir()
+            os.replace(mod_dir, backup_dir)
+        os.replace(stage_dir, mod_dir)
+        stage_dir = None
+    except Exception:
+        if backup_dir is not None and backup_dir.exists() and not mod_dir.exists():
+            try:
+                os.replace(backup_dir, mod_dir)
+                backup_dir = None
+            except OSError:
+                pass
+        raise
+    finally:
+        if stage_dir is not None and stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _convert_worker(task):
+    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets = task
+    try:
+        needs_head = 1 not in x360.lists(body_cat)[0]
+        if needs_head:
+            if head_pair is None:
+                raise KeyError(f"{name} requires head {name[:3]}aa which was not found in source")
+            head_tpr, head_cat = head_pair
+        else:
+            head_tpr, head_cat = None, None
         xpr, cat, mcl, notes = convert_doa4_costume(
             name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets
         )
@@ -214,15 +300,31 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
 
     all_names = set(bodies.keys())
     existing_next = next_slots_in(out_dir, ignore_mods=all_names)
-    planned = plan_doa4_layout(
+    existing_pairs = _existing_extra_pair_counts(out_dir, ignore_mods=all_names)
+    full_plan = plan_doa4_layout(
         all_names,
         existing_next_slots=existing_next,
+        existing_pair_counts=existing_pairs,
         stock_replacements=stock_replacements,
     )
+    plan_by_name = {name: (name, host, rel_stem) for name, host, rel_stem in full_plan}
     if only:
         wanted = {n.lower() for n in only}
-        planned = [p for p in planned if p[0] in wanted]
+        for name in list(wanted):
+            if name in VARIANT_OF and name in plan_by_name:
+                parent, _col = VARIANT_OF[name]
+                if parent not in wanted and parent in plan_by_name:
+                    if not _primary_installed(out_dir, parent, plan_by_name[parent][2]):
+                        wanted.add(parent)
+        planned = [p for p in full_plan if p[0] in wanted]
+    else:
+        planned = full_plan
     if not planned:
+        if not only:
+            for name in all_names:
+                old = safe_mod_dir(out_dir, name)
+                if old.is_dir():
+                    shutil.rmtree(old)
         print("No matching DOA4 costumes to import.")
         return 0
 
@@ -230,34 +332,39 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
     tasks = []
     for name, host, _rel_stem in planned:
         body_tpr, body_cat = bodies[name]
-        needs_head = 1 not in x360.lists(body_cat)[0]
-        head_key = f"{name[:3]}aa"
-        if needs_head:
-            if head_key not in heads:
-                raise KeyError(f"{name} requires head {head_key} which was not found in source")
-            head_tpr, head_cat = heads[head_key]
-        else:
-            head_tpr, head_cat = None, None
-        tasks.append((name, body_tpr, body_cat, head_tpr, head_cat, host, templates[host], stock_offsets[host]))
+        head_pair = heads.get(f"{name[:3]}aa")
+        tasks.append((name, body_tpr, body_cat, head_pair, host, templates[host], stock_offsets[host]))
 
     by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
 
     written, failed = 0, 0
+    failed_names = set()
     planned_names = {name for name, _, _ in planned}
     for name, host, rel_stem in planned:
         xpr, cat, mcl, notes, err = by_name[name]
         if err is not None:
             failed += 1
+            failed_names.add(name)
             print(f"{name}: ERROR\n{err}", file=sys.stderr)
             continue
-        mod_dir = safe_mod_dir(out_dir, name)
-        if mod_dir.is_dir():
-            shutil.rmtree(mod_dir)
-        dst = mod_dir / rel_stem
-        write_if_changed(dst.with_suffix(".xpr"), xpr)
-        write_if_changed(dst.with_suffix(".cat"), cat)
-        if mcl:
-            write_if_changed(dst.with_suffix(".mcl"), mcl)
+        if name in VARIANT_OF:
+            parent, _col = VARIANT_OF[name]
+            parent_rel = plan_by_name[parent][2]
+            if parent in failed_names or not _primary_installed(out_dir, parent, parent_rel):
+                failed += 1
+                failed_names.add(name)
+                print(
+                    f"{name}: ERROR: required primary costume {parent} is not installed",
+                    file=sys.stderr,
+                )
+                continue
+        try:
+            _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl)
+        except OSError as error:
+            failed += 1
+            failed_names.add(name)
+            print(f"{name}: ERROR: {error}", file=sys.stderr)
+            continue
         written += 1
         mcl_note = f", {len(mcl)} mcl" if mcl else ""
         extra_note = f" [{'; '.join(notes)}]" if notes else ""

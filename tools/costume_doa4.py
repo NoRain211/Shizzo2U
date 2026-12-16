@@ -485,7 +485,23 @@ def make_cat(model, template):
         struct.pack_into("<2I", section, 8 * j, *pair)
     section += bytes(-len(section) % 4)
     phy = 20 + len(section)
-    section += physics_section(model)
+    base_notes = list(model.notes)
+    limit = getattr(model, "max_links", MAX_CHAIN_LINKS)
+    while True:
+        model.notes, model.shortened = list(base_notes), []
+        model.max_links = limit
+        phy_bytes = physics_section(model)
+        used = physics_pool_bytes(
+            struct.pack("<5I", 0x20, 20, 20, 20 + len(phy_bytes), 20 + len(phy_bytes)) + phy_bytes
+        )
+        if used <= PHYSICS_POOL_LIMIT:
+            break
+        if limit <= 2:
+            raise ValueError(f"physics pool {used} still exceeds {PHYSICS_POOL_LIMIT}")
+        limit -= 1
+    if model.shortened:
+        model.notes.append("chains " + " ".join(sorted(set(model.shortened))))
+    section += phy_bytes
     morph = 20 + len(section)
     rings = joint_section(model, template)
     sets = morph_sets(model, template)
@@ -580,7 +596,8 @@ def _halve_texture(tex):
             from PIL import Image
         except ImportError:
             raise ImportError(
-                "Pillow is required to downscale >8 MiB textures; install it with: pip install Pillow"
+                "Pillow>=11.2.1 is required to downscale >8 MiB textures; "
+                "install it with: pip install 'Pillow>=11.2.1'"
             ) from None
 
         img = Image.frombytes("RGBA", (w, h), raw, "bcn", (1 if fmt == 12 else 3,))
@@ -589,8 +606,10 @@ def _halve_texture(tex):
             buf, "DDS", pixel_format="DXT1" if fmt == 12 else "DXT5"
         )
         raw = buf.getvalue()[128:]
-    if len(raw) != texture_bytes(fmt, w // 2, h // 2):
-        raise ValueError("halved texture byte size mismatch")
+    expected = texture_bytes(fmt, w // 2, h // 2)
+    if len(raw) != expected:
+        hint = " (requires Pillow>=11.2.1 for DXT1/DXT5 DDS output)" if fmt != 6 else ""
+        raise ValueError(f"halved texture byte size mismatch: got {len(raw)}, expected {expected}{hint}")
     return fmt, w // 2, h // 2, raw
 
 
@@ -712,18 +731,7 @@ def convert_doa4_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, tem
         raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
     fit_textures(model)
     xpr = make_xpr(model)
-    base_notes = list(model.notes)
-    while True:
-        model.notes, model.shortened = list(base_notes), []
-        cat = make_cat(model, template_cat)
-        if physics_pool_bytes(cat) <= PHYSICS_POOL_LIMIT:
-            break
-        next_limit = getattr(model, "max_links", MAX_CHAIN_LINKS) - 1
-        if next_limit < 2:
-            raise ValueError(f"physics pool {physics_pool_bytes(cat)} still exceeds {PHYSICS_POOL_LIMIT}")
-        model.max_links = next_limit
-    if model.shortened:
-        model.notes.append("chains " + " ".join(sorted(set(model.shortened))))
+    cat = make_cat(model, template_cat)
     verify_converted(model, template_cat, xpr, cat)
     mcl = make_mcl(model)
     return xpr, cat, mcl, [*model.reduced, *model.notes]

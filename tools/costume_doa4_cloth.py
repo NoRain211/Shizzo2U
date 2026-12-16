@@ -134,10 +134,10 @@ def _filter_physics_entries(model):
     entries = list(model.entries)
     for i, e in enumerate(entries):
         kind, off, _obj, src, tag = e
-        if kind == 2 and not grid_fits(src[off + 6], src[off + 7], x360.u32s(src, off + 12, 1)[0]):
+        if tag == 2 and not grid_fits(src[off + 6], src[off + 7], x360.u32s(src, off + 12, 1)[0]):
             model.notes.append("dropped %dx%d grid" % (src[off + 6], src[off + 7]))
             entries[i] = None
-        elif kind != 2 and tag != 3:
+        elif tag != 2 and tag != 3:
             first = x360.u32s(src, off + 0x50, 1)[0]
             if not (node_rows(src, first, 0, src[off])[:, 0] != 999).any():
                 model.notes.append("dropped empty chain")
@@ -228,15 +228,15 @@ def physics_section(model):
             struct.pack_into("<3f", record, 4, *moved_points(model, src[off + 3], struct.unpack_from("<3f", record, 4)))
             struct.pack_into("<II", out, 8 * i, kind, append(bytes(record)))
             continue
-        if kind != 2:
+        if tag != 2:
             collision, _, first, ix, _tail = x360.u32s(src, off + 0x48, 5)
             pins, seps = 0, src[off]
         else:
             lengths, widths, angles, first, ix, collision = x360.u32s(src, off + 0x38, 6)
             pins = src[off + 6]
             seps = pins * src[off + 7]
-        nodes = node_rows(src, first, pins, 0 if kind == 2 and ix == first + 16 * pins else seps)
-        if kind == 2 and len(nodes) == pins:
+        nodes = node_rows(src, first, pins, 0 if tag == 2 and ix == first + 16 * pins else seps)
+        if tag == 2 and len(nodes) == pins:
             point = np.array([[0, 0, 0, 0], [999, 0, 0, 0]], "<f4")
             nodes = np.vstack([nodes, np.tile(point, (seps, 1))])
             model.notes.append("direct grid %dx%d" % (pins, src[off + 7]))
@@ -259,7 +259,7 @@ def physics_section(model):
         if next(groups, None) is not None:
             raise ValueError(f"unconsumed physics vertex group on OBJ {obj}")
         header = bytearray(src[off:off + 4] + words(src, off + 4, 17))
-        if kind != 2:
+        if tag != 2:
             struct.pack_into("<3f", header, 0x14, *moved_points(model, header[1], struct.unpack_from("<3f", header, 0x14)))
             # DOA4 criAA hair chains ship with damp=0.35, |rest|~0.09, rdec=0.7-0.9,
             # maxd=0.008, which snaps her bob rigid in DOA2U's kind-1 solver.
@@ -276,7 +276,7 @@ def physics_section(model):
         elif pins:
             nodes[:pins, :3] = moved_points(model, src[off + 2], nodes[:pins, :3])
         limit = getattr(model, "max_links", MAX_CHAIN_LINKS)
-        if kind != 2 and src[off] > limit:
+        if tag != 2 and src[off] > limit:
             if row != src[off] + 1:
                 raise ValueError(f"chain row count mismatch on OBJ {obj}")
             step, = struct.unpack_from("<f", header, 4)
@@ -287,7 +287,7 @@ def physics_section(model):
             row = limit + 1
         points = append(nodes.tobytes())
         refs = append(offsets)
-        if kind != 2:
+        if tag != 2:
             if row != header[0] + 1:
                 raise ValueError(f"chain link count mismatch on OBJ {obj}")
             stop = append(struct.pack("<3I", 0xFFFFFFFF, 0, 0))

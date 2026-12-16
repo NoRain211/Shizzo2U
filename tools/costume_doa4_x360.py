@@ -267,10 +267,20 @@ def texture(xpr, number):
         raise ValueError(f"unexpected TX2D swizzle {swizzle:#x}")
     if (width & (width - 1)) or (height & (height - 1)):
         raise ValueError(f"non-power-of-two TX2D {width}x{height}")
-    addr = tiled_addresses(width // scale, height // scale, pitch // scale, size)
+    bw, bh, bp = width // scale, height // scale, pitch // scale
+    if bw <= 0 or bh <= 0 or bp < bw:
+        raise ValueError(f"invalid TX2D block geometry {width}x{height} pitch={pitch}")
+    data_off = xpr.data + (loc & ~4095)
+    min_bytes = bw * bh * size
+    if data_off > len(xpr.d) or len(xpr.d) - data_off < min_bytes:
+        raise ValueError(f"truncated TX2D {width}x{height}: need at least {min_bytes} bytes at {data_off:#x}")
+    addr = tiled_addresses(bw, bh, bp, size)
     if np.unique(addr).size != addr.size or (addr % size).any():
         raise ValueError("invalid Xenos tile map")
-    data = np.frombuffer(xpr.d, np.uint8, int(addr.max()) + size, xpr.data + (loc & ~4095))
+    need_bytes = int(addr.max()) + size
+    if len(xpr.d) - data_off < need_bytes:
+        raise ValueError(f"truncated TX2D {width}x{height}: need {need_bytes} bytes at {data_off:#x}")
+    data = np.frombuffer(xpr.d, np.uint8, need_bytes, data_off)
     pixels = data.reshape(-1, size)[addr // size]
     if fmt == 6:
         y, xx = np.indices((height, width))
