@@ -1155,13 +1155,13 @@ static int read_big_xpr(int index, const uint8_t *header, uint32_t header_size, 
     if (!host_open(&file, xpr->path)) return 0;
     uint8_t chunk[4096];
     uint32_t got, at = 0u;
-    while (header != NULL && at < header_size) {
+    while (at < header_size) {
         const uint32_t length = header_size - at < sizeof chunk ? header_size - at : (uint32_t)sizeof chunk;
         if (!host_read(&file, at, chunk, length, &got) || got != length || memcmp(chunk, header + at, length) != 0) break;
         at += length;
     }
     int status = 0;
-    if (header == NULL || at == header_size) {
+    if (at == header_size) {
         const uint32_t size = total_size - header_size;
         status = data == NULL || (host_read(&file, header_size, data, size, &got) && got == size) ? 1 : -1;
     }
@@ -1246,11 +1246,6 @@ int recomp_mod_xpr_data(uint32_t address, const uint8_t *header, uint32_t header
         }
     }
     return 0;
-}
-
-int recomp_mod_xpr_read(int index, uint32_t header_size, uint32_t total_size, uint8_t *data)
-{
-    return read_big_xpr(index, NULL, header_size, total_size, data);
 }
 
 size_t recomp_mod_xpr_notes_state_size(void) { return sizeof read_notes; }

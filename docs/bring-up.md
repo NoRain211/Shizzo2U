@@ -33,8 +33,9 @@ runtime: `big_xpr.c` keeps the data of mod models larger than the game's
 2 MiB costume slot there, in eight fixed 8 MB blocks. A fixed-address virtual
 allocation that reaches into that half is refused, since zeroing it would
 drop a model's data. Rollback and SyncTest snapshots copy only the lower
-64 MB; the `big_xpr` module records which file each block holds and, on a
-rewind, re-reads only the blocks a later load took over.
+64 MB. The `big_xpr` module copies each loaded payload on its first snapshot
+and shares that copy across frames. A rewind restores displaced blocks from
+those bytes even if the file on disk has changed.
 
 The loader fills a scratch image that the runner then copies into the guest
 block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
