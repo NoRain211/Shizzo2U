@@ -53,6 +53,21 @@
         {"file": "bayman_KO_03.wav", "wave": 85, "cue": "down_03l"}
       ]
     },
+    "cri": {
+      "name": "Christie",
+      "clips": [
+        {"file": "christie_HIT_LV1_01.wav", "wave": 57, "cue": "down_03a"},
+        {"file": "christie_HIT_LV1_02.wav", "wave": 58, "cue": "down_03b"},
+        {"file": "christie_HIT_LV1_03.wav", "wave": 61, "cue": "down_03e"},
+        {"file": "christie_HIT_LV2_01.wav", "wave": 60, "cue": "down_03d"},
+        {"file": "christie_HIT_LV2_02.wav", "wave": 63, "cue": "down_03g"},
+        {"file": "christie_HIT_LV2_03.wav", "wave": 64, "cue": "down_03h"},
+        {"file": "christie_HIT_LV3_01.wav", "wave": 59, "cue": "down_03c"},
+        {"file": "christie_HIT_LV3_02.wav", "wave": 62, "cue": "down_03f"},
+        {"file": "christie_KO_01.wav", "wave": 65, "cue": "down_03i"},
+        {"file": "christie_KO_02.wav", "wave": 66, "cue": "down_03j"}
+      ]
+    },
     "ein": {
       "name": "Ein",
       "clips": [
