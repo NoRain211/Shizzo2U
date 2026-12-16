@@ -752,6 +752,17 @@ def find_mod_primary_slots(mods_dir):
     return found
 
 
+def safe_mod_dir(out_dir, mod_name):
+    """Return `out_dir / mod_name`, rejecting empty names, dot segments, or path traversal."""
+    if not mod_name or mod_name in (".", "..") or any(ch in mod_name for ch in ("/", "\\", ":", "\0")):
+        raise ValueError(f"invalid mod folder name: {mod_name!r}")
+    root = Path(out_dir).resolve()
+    target = (root / mod_name).resolve()
+    if target.parent != root or target.name != mod_name:
+        raise ValueError(f"mod folder {mod_name!r} escapes {out_dir}")
+    return Path(out_dir) / mod_name
+
+
 def write_if_changed(path, data):
     """Write `data` to `path` only when missing or different."""
     path = Path(path)

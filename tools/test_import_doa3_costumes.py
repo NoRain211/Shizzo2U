@@ -3,10 +3,12 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import costume_doa3
 import costume_doa3_physics
 import costume_format
+from disc_source import Folder
 import import_doa3_costumes
 
 
@@ -57,6 +59,43 @@ class CostumeFormatTests(unittest.TestCase):
                     self.assertEqual(afs.read_named("kas00.xpr"), b"XPR0hello")
                     self.assertEqual(afs.read_named("KAS00.CAT"), b"CATdata1234")
                     self.assertEqual(list(afs.iter_pairs("xpr", "cat")), [("kas00", 0, 1)])
+                with costume_format.AfsReader.open_disc(Folder(tmp), "TEST.AFS") as afs:
+                    self.assertEqual(afs.read_named("kas00.xpr"), b"XPR0hello")
+
+    def test_pack_apv_section_round_trip(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        vi = np.array([2, 5], dtype=int)
+        p0 = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+        p1 = np.array([[1.5, 2.5, 3.5], [4.5, 5.5, 6.5]], dtype=np.float32)
+        ni = np.array([2], dtype=int)
+        n0 = np.array([[0.0, 1.0, 0.0]], dtype=np.float32)
+        n1 = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
+        apv = costume_format.pack_apv_section([
+            (7, vi, [p0, p1], ni, [n0, n1]),
+            (8 | 0x80000000, vi, [p0, p0], np.zeros(0, int), []),
+        ])
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20 + len(apv)) + apv
+        parsed = costume_format.apv_sets(cat)
+        self.assertEqual(len(parsed), 2)
+        mesh0, mir0, pi0, ps0, ni0, ns0 = parsed[0]
+        self.assertEqual((mesh0, mir0), (7, 0))
+        self.assertTrue(np.array_equal(pi0, vi))
+        self.assertTrue(np.array_equal(ps0[1], p1))
+        self.assertTrue(np.array_equal(ni0, ni))
+        self.assertTrue(np.array_equal(ns0[1], n1))
+        mesh1, mir1, _pi1, ps1, ni1, _ns1 = parsed[1]
+        self.assertEqual((mesh1, mir1), (8, 1))
+        self.assertEqual(len(ni1), 0)
+        self.assertTrue(np.array_equal(ps1[0], ps1[1]))
+
+    def test_safe_mod_dir_rejects_traversal_and_special_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ("", ".", "..", "../private", "a/b", "a\\b", "C:foo"):
+                with self.assertRaises(ValueError):
+                    costume_format.safe_mod_dir(tmp, bad)
+            self.assertEqual(costume_format.safe_mod_dir(tmp, "doa3-pack"), Path(tmp) / "doa3-pack")
 
     def test_doa2u_xpr_and_cat_decrypt_round_trip(self):
         # Plain XPR0 passes through unchanged.
@@ -218,6 +257,36 @@ class BoosterLayoutTests(unittest.TestCase):
         # Verify the converter modules can be imported cleanly in any Python environment.
         self.assertTrue(callable(costume_doa3.convert_doa3_pair))
         self.assertTrue(callable(costume_doa3_physics.convert_physics))
+
+    def test_import_pairs_writes_slots_and_preserves_existing_mod_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            existing = mods / "other" / "costumes" / "05" / "00.xpr"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"XPR0")
+
+            pairs = [("kas05", "kas", b"sx", b"sc")]
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas05", b"OUTX", b"OUTC", None)]):
+                rc = import_doa3_costumes.import_pairs(pairs, "pack", tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            installed = mods / "pack" / "costumes" / "05" / "01.xpr"
+            self.assertEqual(installed.read_bytes(), b"OUTX")
+
+            # A failed re-import must not delete the previously installed mod folder.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas05", None, None, "boom")]):
+                rc = import_doa3_costumes.import_pairs(pairs, "pack", tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual(installed.read_bytes(), b"OUTX")
+
+            # Unsafe mod_name must fail before touching disk.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"):
+                with self.assertRaises(ValueError):
+                    import_doa3_costumes.import_pairs(pairs, "..", tmp, mods, jobs=1)
+            self.assertTrue(existing.is_file())
 
 
 if __name__ == "__main__":
