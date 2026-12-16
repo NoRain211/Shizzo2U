@@ -165,13 +165,25 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   continuing direct upgrade punches every 2 s for 30 s — reopened on mid-session
   relay fallback, repeated LPEER, `--relay-only` exit, or new rollback bind —
   and then every 15 s while traffic is active or rollback is bound unless
-  `--relay-only` was forced, upgrading seamlessly to direct P2P if a checked
-  punch arrives later). The relay carries
-  the largest rollback packet (1,185 bytes); a larger game datagram on the
-  relay fails with `WSAEMSGSIZE`. When the game has sent to a player and
-  heard nothing checked back for 10 s, the transport asks the matchmaker for
-  that player again, so a host whose game restarted elsewhere is found anew;
-  a quiet player the game is not sending to is left alone. An introduction
+  `--relay-only` was forced, upgrading seamlessly to direct P2P once a checked
+  punch answer arrives). One-way punch requests neither move a player off
+  the relay nor extend the 500 ms grace period before accepting relay fallback.
+  The relay carries the largest rollback packet (1,185 bytes). A larger game
+  datagram on the relay fails with `WSAEMSGSIZE`. When the game or a bound
+  rollback session has sent to a player and heard nothing checked back for
+  10 s, the transport asks the matchmaker for that player again, so a host
+  whose game restarted elsewhere is found anew. If this side is still sending
+  on a direct path, it punches again during the last 1.5 s of that 10 s wait.
+  Running the retry inside the wait leaves time for both players' keepalives.
+  The 5 s recent-send window covers idle lobby keepalives every 241 frames
+  (about 4 s) and expires before an isolated final send could trigger recovery
+  (if an earlier send was already unanswered, a later send near the end of the
+  silence window can still carry that wait into a repunch and relay fallback).
+  An answer from a moved endpoint takes over the path; any token-checked
+  inbound traffic (including a punch request) clears the wait and cancels the
+  repunch timer, whereas with no checked inbound traffic the player falls back
+  to the relay. A one-way loss, as in #535, needs that
+  relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
   a request per guest handle, and the transport sends five small `D2GD`
