@@ -958,6 +958,21 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     recomp_live_tv_tick(418u);
     CHECK(injected_count == 1u && recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
 
+    /* A delayed first tick past the 5 s step deadline must still clear a
+       msg10 wait state and keep TV_BATTLE_ABORT armed for the battle task. */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f1ac04u) = 4u;
+    mock.cbs.on_frame(&header_frame, mock.cbs.user);
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    recomp_live_tv_tick(6000u);
+    CHECK(*recomp_memory_u32(0x00f1ac04u) == 0u && *recomp_memory_u32(0x008a3ca4u) == 1u);
+    *recomp_memory_u32(0x008a3ca4u) = 0u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(6001u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+
     /* Leaving mid-round goes the same way, and the session goes only once the
        fight is gone and the lobby page is back. g_game_mode stays 5 after a
        fight, so the Live scene lets the match list open again. */
