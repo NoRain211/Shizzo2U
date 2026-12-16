@@ -728,7 +728,7 @@ def plain_doa3_cat(cat):
 # ---- Mods folder layout helpers ---------------------------------------------
 
 def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Yield (mod_name_lower, char_id, stem_lower) for active `.xpr` files under `mods_dir`."""
+    """Yield (mod_name_lower, char_id, stem_lower, xpr_path) for active `.xpr` files under `mods_dir`."""
     mods_dir = Path(mods_dir)
     ignored = {m.lower() for m in ignore_mods}
     ignored_rels = {
@@ -753,13 +753,13 @@ def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
                 char_id = int(p.parent.name)
             except ValueError:
                 continue
-            yield mod_low, char_id, p.stem.lower()
+            yield mod_low, char_id, p.stem.lower(), p
 
 
 def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
     """Per fighter character ID -> set of occupied primary slot numbers under `mods_dir`."""
     occupied = {}
-    for _mod, char_id, stem in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
+    for _mod, char_id, stem, _p in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
         if stem.startswith(("s", "r")):
             continue
         try:
@@ -772,10 +772,10 @@ def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
 
 
 def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Per fighter character ID -> count of existing non-rNN extra costume stems."""
+    """Per fighter character ID -> count of existing complete non-rNN extra costume pairs."""
     stems_by_char = {}
-    for _mod, char_id, stem in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
-        if stem.startswith("r"):
+    for _mod, char_id, stem, p in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
+        if stem.startswith("r") or not p.with_suffix(".cat").is_file():
             continue
         stems_by_char.setdefault(char_id, set()).add(stem)
     return {c: len(stems) for c, stems in stems_by_char.items()}
@@ -818,6 +818,8 @@ def find_mod_primary_slots(mods_dir):
         for p in sorted(costumes.rglob("*.xpr")):
             stem = p.stem.lower()
             if stem.startswith(("s", "r")) or "_" in stem or "h" in stem:
+                continue
+            if not p.with_suffix(".cat").is_file():
                 continue
             try:
                 found[mod.name.lower()] = (int(p.parent.name), int(stem))
@@ -864,19 +866,20 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
     """Atomically write `files` ({rel_path: bytes}) into `out_dir/mod_name` and remove `remove_paths`.
 
     Unrelated files inside `out_dir/mod_name` are preserved. New files are staged in a
-    sibling temporary directory first; if any write or swap fails, every overwritten or
-    removed file is restored so no partial costume pair is left behind.
+    sibling temporary directory first; if any write, swap, or KeyboardInterrupt occurs,
+    every backed-up file is restored. Any backup that cannot be restored is kept on disk
+    and its path is reported on stderr.
     """
     out_dir = Path(out_dir)
     mod_dir = safe_mod_dir(out_dir, mod_name)
     out_dir.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(tempfile.mkdtemp(prefix=f".staging-{mod_name}-", dir=out_dir))
     backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{mod_name}-", dir=out_dir))
-    moved_out = []
-    moved_in = []
+    staged = []
+    committed = False
+    keep_backup = False
     created_mod_dir = not mod_dir.exists()
     try:
-        staged = []
         for rel, data in files.items():
             rel = Path(rel)
             if rel.is_absolute() or ".." in rel.parts:
@@ -894,35 +897,42 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
                 bak = backup_dir / rel
                 bak.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(live, bak)
-                moved_out.append((rel, bak))
 
         for rel, src in staged:
             live = mod_dir / rel
             live.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, live)
-            moved_in.append(rel)
 
+        committed = True
         for rel in remove_paths:
             _prune_empty_parents((mod_dir / rel).parent, stop_at=out_dir)
-    except Exception:
-        for rel in reversed(moved_in):
-            live = mod_dir / rel
-            try:
-                if live.is_file():
-                    live.unlink()
-            except OSError:
-                pass
-        for rel, bak in reversed(moved_out):
-            live = mod_dir / rel
-            try:
-                live.parent.mkdir(parents=True, exist_ok=True)
-                if bak.is_file():
+    except BaseException:
+        if not committed:
+            for rel, src in reversed(staged):
+                live = mod_dir / rel
+                if not src.exists() and live.is_file():
+                    try:
+                        live.unlink()
+                    except OSError:
+                        pass
+            for bak in sorted(backup_dir.rglob("*"), reverse=True):
+                if not bak.is_file():
+                    continue
+                rel = bak.relative_to(backup_dir)
+                live = mod_dir / rel
+                try:
+                    live.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(bak, live)
-            except OSError:
-                pass
-        if created_mod_dir and mod_dir.is_dir():
-            shutil.rmtree(mod_dir, ignore_errors=True)
+                except OSError as restore_err:
+                    keep_backup = True
+                    print(
+                        f"Warning: could not restore {live} ({restore_err}); backup kept at {backup_dir}",
+                        file=sys.stderr,
+                    )
+            if created_mod_dir and not keep_backup and mod_dir.is_dir():
+                shutil.rmtree(mod_dir, ignore_errors=True)
         raise
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        if not keep_backup:
+            shutil.rmtree(backup_dir, ignore_errors=True)

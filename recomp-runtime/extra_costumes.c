@@ -87,7 +87,6 @@ typedef struct CostumeRow {
     uint8_t stock_merge_parent[MAX_STOCK_GROUPS];
     uint8_t vis_var_count[MAX_GROUPS];
     VariantSpan vis_vars[MAX_GROUPS][MAX_VARIANTS];
-    bool has_stock_merges;
 } CostumeRow;
 
 static CostumeRow rows[CHARACTERS];
@@ -105,7 +104,7 @@ static bool confirmed_this_tick;
 
 static bool row_active(const CostumeRow *row)
 {
-    return row->added != 0u || row->has_stock_merges || row->stock_replaced != 0u;
+    return row->added != 0u || row->stock_replaced != 0u;
 }
 
 static CostumeRow *active_row(unsigned c)
@@ -193,14 +192,12 @@ static const StockMergeRule stock_merges[] = {
 static void init_stock_merges(unsigned c, CostumeRow *row)
 {
     memset(row->stock_merge_parent, 0xff, sizeof row->stock_merge_parent);
-    row->has_stock_merges = false;
     for (unsigned i = 0u; i < sizeof stock_merges / sizeof stock_merges[0]; ++i) {
         const StockMergeRule *r = &stock_merges[i];
         if (r->character == c && r->expected_groups == row->stock_groups &&
             r->expected_count == row->stock_count &&
             r->child < row->stock_groups && r->parent < r->child) {
             row->stock_merge_parent[r->child] = r->parent;
-            row->has_stock_merges = true;
         }
     }
 }
@@ -380,7 +377,6 @@ static void install_row(unsigned c)
     row->stock_widths = *recomp_memory_u32(WIDTHS + c * 4u);
     row->stock_pairs = *recomp_memory_u32(FILE_PAIRS + c * 8u);
     row->stock_values = *recomp_memory_u32(COSTUME_VALUES + c * 4u);
-    init_stock_merges(c, row);
 
     /* Mod variants attached to stock rows: costumes/<cc>/s<stock_group>_<col>[h<h>]. */
     const unsigned sg_limit = row->stock_groups < MAX_STOCK_GROUPS ? row->stock_groups : MAX_STOCK_GROUPS;
@@ -448,6 +444,7 @@ static void install_row(unsigned c)
         ++row->stock_replaced;
     }
     if (!row_active(row)) return;
+    init_stock_merges(c, row);
 
     const unsigned width_alloc = row->stock_groups + row->added_groups > 0x15u
         ? (unsigned)(row->stock_groups + row->added_groups) : 0x15u;

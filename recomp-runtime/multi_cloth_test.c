@@ -432,6 +432,91 @@ int main(void)
     ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1]) < 1e-6f, "online suppresses stepping");
     recomp_multi_cloth_set_online(false);
 
+    /* 10. Order-independent crown guidance on a 35-edge tip-to-root chain (35 mm < 85 mm radius),
+           and aggregate collider work cap rejects adversarial node*collider counts. */
+    {
+        set_identity_bones(0u);
+        uint8_t chain_buf[8192];
+        float tip_y[3] = { 0.0f, 0.0f, 0.0f }; /* 0=reversed 1mm, 1=forward 1mm, 2=reversed 10mm (outside crown) */
+        const float edge_lens[3] = { 0.0005f, 0.0005f, 0.002f };
+        for (int mode = 0; mode < 3; ++mode) {
+            size_t pos = 0u;
+            put_u32(chain_buf + pos, 0x304c434du); pos += 4u;
+            put_u32(chain_buf + pos, 1u); pos += 4u;
+            put_u32(chain_buf + pos, 1u); pos += 4u;
+            put_u32(chain_buf + pos, 0u); pos += 4u;
+            const uint32_t nn = 36u, ne = 35u;
+            const float elen = edge_lens[mode];
+            chain_buf[pos + 0u] = 0u; /* non-hair (30 mm crown radius, allows st_struct = 0 to isolate crown guidance) */
+            chain_buf[pos + 1u] = 2u; chain_buf[pos + 2u] = 0u; chain_buf[pos + 3u] = 0u;
+            put_u32(chain_buf + pos + 4u, nn);
+            put_u32(chain_buf + pos + 8u, 1u);  /* pin_count */
+            put_u32(chain_buf + pos + 12u, ne); /* edge_count */
+            put_u32(chain_buf + pos + 16u, 0u);
+            put_u32(chain_buf + pos + 20u, 0u);
+            put_u32(chain_buf + pos + 24u, 1u); /* write_count (tip node) */
+            put_u32(chain_buf + pos + 28u, 0u);
+            put_f32(chain_buf + pos + 32u, -0.02f); /* downward gravity */
+            put_f32(chain_buf + pos + 36u, 0.9f);
+            put_f32(chain_buf + pos + 40u, 0.0f);
+            put_f32(chain_buf + pos + 44u, 0.0f);
+            put_f32(chain_buf + pos + 48u, 0.0f);
+            put_f32(chain_buf + pos + 52u, 0.0f);
+            pos += 56u;
+            for (uint32_t i = 0u; i < nn; ++i) {
+                put_f32(chain_buf + pos + 0u, (float)i * elen);
+                put_f32(chain_buf + pos + 4u, 0.5f);
+                put_f32(chain_buf + pos + 8u, 0.0f);
+                put_u32(chain_buf + pos + 12u, i == 0u ? 0u : 1u);
+                pos += 16u;
+            }
+            put_u16(chain_buf + pos + 0u, 0u); put_u16(chain_buf + pos + 2u, 1u);
+            put_f32(chain_buf + pos + 4u, 0.0f); put_f32(chain_buf + pos + 8u, 0.5f); put_f32(chain_buf + pos + 12u, 0.0f);
+            pos += 16u;
+            for (uint32_t step = 0u; step < ne; ++step) {
+                const uint32_t i = (mode == 1) ? (step + 1u) : (ne - step);
+                put_u16(chain_buf + pos + 0u, (uint16_t)(i - 1u));
+                put_u16(chain_buf + pos + 2u, (uint16_t)i);
+                put_u16(chain_buf + pos + 4u, 1u);
+                put_u16(chain_buf + pos + 6u, 0u);
+                put_f32(chain_buf + pos + 8u, elen);
+                pos += 12u;
+            }
+            put_u16(chain_buf + pos + 0u, 5u);
+            put_u16(chain_buf + pos + 2u, (uint16_t)(nn - 1u));
+            put_u32(chain_buf + pos + 4u, 0u);
+            pos += 8u;
+
+            ok &= check(recomp_multi_cloth_load_bytes(0u, chain_buf, pos), "load 35-edge hair chain");
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+            recomp_multi_cloth_step_slot(0u, 0u, false);
+            tip_y[mode] = ((const float *)recomp_memory(vb_data, 24u))[1];
+        }
+        ok &= check(fabsf(tip_y[0] - tip_y[1]) < 1e-6f, "35-edge crown guidance is edge-order independent");
+        ok &= check(tip_y[0] > tip_y[2] + 1e-4f, "35-edge tip-to-root chain receives crown guidance");
+
+        /* Aggregate collider work cap: 3000 free nodes * 100 colliders = 300,000 > 250,000 -> rejected. */
+        const uint32_t big_n = 3000u, big_c = 100u;
+        const size_t cap_sz = 16u + 56u + (size_t)big_n * 16u + (size_t)big_c * 44u;
+        uint8_t *cap_buf = (uint8_t *)calloc(1u, cap_sz);
+        ok &= check(cap_buf != NULL, "alloc collider cap fixture");
+        if (cap_buf != NULL) {
+            size_t cp = 0u;
+            put_u32(cap_buf + cp, 0x304c434du); cp += 4u;
+            put_u32(cap_buf + cp, 1u); cp += 4u;
+            put_u32(cap_buf + cp, 1u); cp += 4u;
+            put_u32(cap_buf + cp, 0u); cp += 4u;
+            cap_buf[cp + 0u] = 1u;
+            put_u32(cap_buf + cp + 4u, big_n);
+            put_u32(cap_buf + cp + 28u, big_c);
+            cp += 56u;
+            for (uint32_t i = 0u; i < big_n; ++i, cp += 16u) put_u32(cap_buf + cp + 12u, 1u);
+            for (uint32_t i = 0u; i < big_c; ++i, cp += 44u) { cap_buf[cp] = 2u; cap_buf[cp + 1u] = 1u; }
+            ok &= check(!recomp_multi_cloth_load_bytes(0u, cap_buf, cp), "reject excessive slot collider work");
+            free(cap_buf);
+        }
+    }
+
     recomp_multi_cloth_reset();
     if (!ok) return 1;
     printf("multi_cloth_test: PASS\n");
