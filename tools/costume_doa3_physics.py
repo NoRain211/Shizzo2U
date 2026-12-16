@@ -1,0 +1,591 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""DOA3 Section-B physics bone-frame conversion and head/eye bone alignment."""
+import struct
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+from costume_format import (
+    cat_section_end,
+    parse_xpr,
+    read_joints,
+    require_numpy,
+    u32,
+)
+
+# DOA3 numbers the second forearm segments 19/20; DOA2U lists them as 0x80/0x81.
+FOREARM2_LIST = {19: 0x80, 20: 0x81}
+
+# DOA2U capsule handlers (0x4d290/0x4c4d0/0x4c770) pair span axis 0 with (z, y),
+# 1 with (x, z), and 2 with (x, y).
+CAP_UV = ((2, 1), (0, 2), (0, 1))
+
+
+def parse_physics_dir(phys):
+    """Parse Section-B directory into (eff_entries [(kind, eff_kind, off)], collider_list_offs)."""
+    eff_entries, lists = [], set()
+    q, prev_kind = 0, None
+    while q + 8 <= len(phys) and u32(phys, q) != 0xFF:
+        kind, off = u32(phys, q), u32(phys, q + 4)
+        q += 8
+        ek = prev_kind if kind == 0xFE else kind
+        if kind != 0xFE:
+            prev_kind = kind
+        eff_entries.append((kind, ek, off))
+        if off >= len(phys):
+            continue
+        if ek == 1 and off + 0x4C <= len(phys) and u32(phys, off + 0x48):
+            lists.add(u32(phys, off + 0x48))
+        elif ek == 2 and off + 0x4C <= len(phys) and phys[off + 7] == 0xFF and u32(phys, off + 0x48):
+            lists.add(u32(phys, off + 0x48))
+    return eff_entries, sorted(lists)
+
+
+def _iter_collider_offsets(phys, lists):
+    """Yield each unique 28-byte collider record offset across `lists`."""
+    seen = set()
+    for at in lists:
+        while at + 2 <= len(phys) and phys[at + 1] != 0xFF:
+            if at not in seen:
+                seen.add(at)
+                yield at
+            at += 28
+
+
+def _iter_grid_nodes(phys, p58, need, *, strict=False, bone=0):
+    """Yield byte offsets of non-sentinel 4-float nodes in a kind-2 cloth grid block."""
+    sentinels, p = 0, p58
+    while sentinels < need and p + 16 <= len(phys):
+        if abs(struct.unpack_from("<f", phys, p)[0]) >= 900.0:
+            sentinels += 1
+        else:
+            yield p
+        p += 16
+    if strict and sentinels != need:
+        raise ValueError(f"cloth grid nodes at {p58:#x} on bone {bone} ended early ({sentinels}/{need})")
+
+
+def _rotate_grid_angle(raw, b1_in, b1_out, M):
+    """Rotate a kind-2 cloth column u16 angle (0x10000 = 2*pi) from DOA3 bone frame to DOA2U."""
+    if raw == 0xFFFFFFFF:
+        return raw
+    scale = 2.0 * np.pi / 65536.0
+    if b1_in == 0:
+        ang = (raw & 0xFFFF) * scale
+        u_in = np.array([0.0, np.sin(ang), np.cos(ang)])
+    elif b1_in == 1:
+        ang = ((raw + 0x4000) & 0xFFFF) * scale
+        u_in = np.array([np.cos(ang), 0.0, np.sin(ang)])
+    else:
+        ang = ((raw + 0x4000) & 0xFFFF) * scale
+        u_in = np.array([np.cos(ang), np.sin(ang), 0.0])
+    u_out = M @ u_in
+    if b1_out == 0:
+        return int(round(np.arctan2(u_out[1], u_out[2]) / scale)) & 0xFFFF
+    if b1_out == 1:
+        return (int(round(np.arctan2(u_out[2], u_out[0]) / scale)) - 0x4000) & 0xFFFF
+    return (int(round(np.arctan2(u_out[1], u_out[0]) / scale)) - 0x4000) & 0xFFFF
+
+
+def _rotate_chain_rest(physics, ch_off, M, seen_buf):
+    """Rotate dynamic-normal base bias vectors (0x4fd00) from DOA3 bone space to DOA2U."""
+    if not ch_off or ch_off + 12 > len(physics):
+        return
+    p_rest = u32(physics, ch_off + 8)
+    if not p_rest or p_rest in seen_buf:
+        return
+    seen_buf.add(p_rest)
+    r = p_rest
+    while r + 0x14 <= len(physics) and struct.unpack_from("<H", physics, r)[0] != 0xFFFF:
+        nv = M @ np.array(struct.unpack_from("<3f", physics, r + 4))
+        struct.pack_into("<3f", physics, r + 4, *nv)
+        r += 0x14
+
+
+def _rotate_axis_unit(M, axis_in, label, bone):
+    e_out = M[:, axis_in]
+    axis_out = int(np.argmax(np.abs(e_out)))
+    if abs(abs(e_out[axis_out]) - 1.0) > 1e-4:
+        raise ValueError(f"{label} on turned bone {bone}")
+    return axis_out, e_out[axis_out]
+
+
+def _rotate_collider(physics, at, bone, M):
+    shape = physics[at + 1]
+    values = struct.unpack_from("<6f", physics, at + 4)
+    if shape in (2, 6) and values[0] in (0.0, 1.0, 2.0):
+        axis_in = int(values[0])
+        u_in, v_in = CAP_UV[axis_in]
+        c_in = np.zeros(3)
+        c_in[u_in], c_in[v_in] = values[1], values[2]
+        axis_out, sign = _rotate_axis_unit(M, axis_in, f"collision shape {shape}", bone)
+        c_out = M @ c_in
+        lo, hi = sorted((sign * values[4], sign * values[5]))
+        u_out, v_out = CAP_UV[axis_out]
+        struct.pack_into("<6f", physics, at + 4, float(axis_out), c_out[u_out], c_out[v_out], values[3], lo, hi)
+    elif shape == 7:
+        cx, cy, r0, r1, z0, z1 = values
+        axis_out, sign = _rotate_axis_unit(M, 2, "collision shape 7", bone)
+        c_out = M @ np.array([cx, cy, 0.0])
+        lo, hi = sorted((sign * z0, sign * z1))
+        u_out, v_out = CAP_UV[axis_out]
+        physics[at + 1] = 2
+        struct.pack_into("<6f", physics, at + 4, float(axis_out), c_out[u_out], c_out[v_out], max(r0, r1), lo, hi)
+    elif shape == 3:
+        c_out = M @ np.array(values[:3])
+        struct.pack_into("<6f", physics, at + 4, *c_out, *values[3:])
+    elif shape == 4:
+        c_out = M @ np.array(values[:3])
+        r_out = np.abs(M) @ np.array(values[3:])
+        struct.pack_into("<6f", physics, at + 4, *c_out, *r_out)
+    elif shape in (0, 1, 5):
+        p0 = M @ np.array(values[0::2])
+        p1 = M @ np.array(values[1::2])
+        lo, hi = np.minimum(p0, p1), np.maximum(p0, p1)
+        struct.pack_into("<6f", physics, at + 4, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
+    else:
+        raise ValueError(f"collision shape {shape} on turned bone {bone}")
+
+
+def _rotate_cloth_grid(physics, off, bone, M, seen_buf):
+    b1_in = physics[off + 1]
+    cols, rows = physics[off + 5], physics[off + 6]
+    flags = u32(physics, off + 8)
+    b1_out, sign = _rotate_axis_unit(M, b1_in, f"cloth grid axis {b1_in}", bone)
+    physics[off + 1] = b1_out
+    if -sign > 0.0:
+        axial = struct.unpack_from("<f", physics, off + 0x20)[0]
+        struct.pack_into("<f", physics, off + 0x20, -axial)
+    p3c = u32(physics, off + 0x3C)
+    if p3c and p3c not in seen_buf:
+        seen_buf.add(p3c)
+        for i in range(cols):
+            raw = u32(physics, p3c + 4 * i)
+            struct.pack_into("<I", physics, p3c + 4 * i, _rotate_grid_angle(raw, b1_in, b1_out, M))
+    p40 = u32(physics, off + 0x40)
+    if p40 and p40 not in seen_buf:
+        seen_buf.add(p40)
+        roots = np.frombuffer(physics, "<f4", cols * 4, p40).reshape(cols, 4).copy()
+        roots[:, :3] = roots[:, :3] @ M.T.astype(np.float32)
+        physics[p40:p40 + cols * 16] = roots.tobytes()
+    _rotate_chain_rest(physics, u32(physics, off + 0x4C), M, seen_buf)
+    p54 = u32(physics, off + 0x54)
+    if p54 and p54 + 0x34 <= len(physics) and p54 not in seen_buf:
+        seen_buf.add(p54)
+        ax_in = u32(physics, p54)
+        if ax_in in (0, 1, 2):
+            u_in, v_in = CAP_UV[ax_in]
+            c_in = np.zeros(3)
+            c_in[u_in], c_in[v_in] = struct.unpack_from("<2f", physics, p54 + 4)
+            ax_out, p54_sign = _rotate_axis_unit(M, ax_in, f"cloth yaw axis {ax_in}", bone)
+            c_out = M @ c_in
+            u_out, v_out = CAP_UV[ax_out]
+            struct.pack_into("<I2f", physics, p54, ax_out, c_out[u_out], c_out[v_out])
+            f20, _f24, f28 = struct.unpack_from("<3f", physics, p54 + 0x20)
+            if p54_sign < 0.0:
+                f28 = -f28
+                struct.pack_into("<f", physics, p54 + 0x28, f28)
+            # cloth_turn_segment assumes a Z-aligned limb; keep yaw_active off if rotated off Z.
+            if ax_out != 2 and abs(rows * f28) > f20:
+                struct.pack_into("<f", physics, p54 + 0x20, abs(rows * f28) + 0.01)
+    p58 = u32(physics, off + 0x58)
+    if p58 and (flags & 0x100) == 0 and p58 not in seen_buf:
+        seen_buf.add(p58)
+        for p in _iter_grid_nodes(physics, p58, cols * rows, strict=True, bone=bone):
+            nv = M @ np.array(struct.unpack_from("<3f", physics, p))
+            struct.pack_into("<3f", physics, p, *nv)
+    if bone in FOREARM2_LIST:
+        physics[off + 2] = FOREARM2_LIST[bone]
+
+
+def convert_physics(cat, W, *, no_physics=False):
+    """Rotate DOA3 Section-B physics records sitting on turned limbs into DOA2U bone space."""
+    require_numpy()
+    if no_physics:
+        return bytearray(struct.pack("<II", 0xFF, 0))
+    b_start = u32(cat, 8)
+    physics = bytearray(cat[b_start:cat_section_end(cat, b_start)])
+    turned = {b for b, M in W.items() if not np.allclose(M, np.eye(3))}
+    eff_entries, lists = parse_physics_dir(physics)
+
+    for at in _iter_collider_offsets(physics, lists):
+        bone = physics[at]
+        if bone in turned:
+            _rotate_collider(physics, at, bone, W[bone])
+        if bone in FOREARM2_LIST:
+            physics[at] = FOREARM2_LIST[bone]
+
+    seen_off, seen_buf = set(), set()
+    for _kind, ek, off in eff_entries:
+        if off >= len(physics) or off in seen_off:
+            continue
+        seen_off.add(off)
+        if ek == 1 and off + 0x30 <= len(physics) and physics[off + 1] in turned:
+            bone = physics[off + 1]
+            M = W[bone]
+            for field in (0x14, 0x24):
+                vec = M @ np.array(struct.unpack_from("<3f", physics, off + field))
+                struct.pack_into("<3f", physics, off + field, *vec)
+            if off + 0x60 <= len(physics):
+                _rotate_chain_rest(physics, u32(physics, off + 0x5C), M, seen_buf)
+            if bone in FOREARM2_LIST:
+                physics[off + 1] = FOREARM2_LIST[bone]
+        elif ek == 2 and off + 0x5C <= len(physics) and physics[off + 7] == 0xFF and physics[off + 2] in turned:
+            _rotate_cloth_grid(physics, off, physics[off + 2], W[physics[off + 2]], seen_buf)
+        elif ek == 3 and off + 4 <= len(physics) and physics[off + 3] in FOREARM2_LIST:
+            physics[off + 3] = FOREARM2_LIST[physics[off + 3]]
+        elif ek == 5 and physics[off] in turned:
+            first, last = u32(physics, off + 0x1C), u32(physics, off + 0x24)
+            nodes = np.frombuffer(physics, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+            real = np.abs(nodes[:, 0]) < 900  # (999, 999, 999) sentinel rows stay untouched
+            nodes[real, :3] = nodes[real, :3] @ W[physics[off]].T.astype(np.float32)
+            physics[first:last] = nodes.tobytes()
+
+    return physics
+
+
+# ---- Head-bone & eye alignment ----------------------------------------------
+
+def _flood_fill(mask, seeds):
+    """4-connected flood fill over True cells of `mask`, returning a visited boolean array."""
+    H, W = mask.shape
+    visited = np.zeros_like(mask)
+    stack = []
+    for r, col in seeds:
+        if mask[r, col] and not visited[r, col]:
+            visited[r, col] = True
+            stack.append((r, col))
+    while stack:
+        r, col = stack.pop()
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, col + dc
+            if 0 <= nr < H and 0 <= nc < W and mask[nr, nc] and not visited[nr, nc]:
+                visited[nr, nc] = True
+                stack.append((nr, nc))
+    return visited
+
+
+def _eye_metrics(xpr, cat):
+    """Return (bone->obj map, left-eye radius, front z, box centre) from a DOA2U XPR/CAT."""
+    objs = parse_xpr(xpr)[3]
+    q, t1 = 0x14, None
+    while u32(cat, q) or u32(cat, q + 4):
+        if u32(cat, q + 4) == 1:
+            t1 = 0x14 + u32(cat, q)
+            break
+        q += 8
+    if t1 is None:
+        return None
+    bm, p = {}, t1
+    while cat[p]:
+        if cat[p] == 1:
+            bm[cat[p + 1]] = cat[p + 2]
+        p += 3
+    if 17 not in bm or 21 not in bm:
+        return None
+    le = objs[bm[17]].slots[0]
+    ev = np.frombuffer(xpr, "<f4", le[0] * 8, le[1]).reshape(-1, 8)[:, :3]
+    r = float(ev[:, 0].max() - ev[:, 0].min()) / 2.0
+    ezmax = float(ev[:, 2].max())
+    ec = (ev.min(0) + ev.max(0)) / 2.0
+    return bm, r, ezmax, ec
+
+
+def _eye_opening_center(xpr, head_obj_idx):
+    """Raycast the opaque head mesh on a 1mm grid to locate the left eye opening (cx, cy, rim_z)."""
+    objs = parse_xpr(xpr)[3]
+    hb = objs[head_obj_idx]
+    vn, vo, inum, io = hb.slots[0]
+    v = np.frombuffer(xpr, "<f4", vn * 8, vo).reshape(vn, 8)[:, :3]
+    idx = np.frombuffer(xpr, "<u2", inum, io)
+    p0s, p1s, p2s = [], [], []
+    for m in hb.mats:
+        if m.id & 1:
+            continue  # skip alpha-blended hair/eyebrows/lashes
+        st_i = idx[m.tail[1]:m.tail[1] + m.tail[2] + 2]
+        a, b, cc = st_i[:-2], st_i[1:-1], st_i[2:]
+        ok = (a != b) & (b != cc) & (a != cc)
+        t0, t1, t2 = v[a[ok]], v[b[ok]], v[cc[ok]]
+        in_box = (
+            (np.maximum(np.maximum(t0[:, 2], t1[:, 2]), t2[:, 2]) > 0.04)
+            & (np.maximum(np.maximum(t0[:, 0], t1[:, 0]), t2[:, 0]) > 0.005)
+            & (np.minimum(np.minimum(t0[:, 0], t1[:, 0]), t2[:, 0]) < 0.065)
+            & (np.maximum(np.maximum(t0[:, 1], t1[:, 1]), t2[:, 1]) > 0.085)
+            & (np.minimum(np.minimum(t0[:, 1], t1[:, 1]), t2[:, 1]) < 0.185)
+        )
+        if in_box.any():
+            p0s.append(t0[in_box])
+            p1s.append(t1[in_box])
+            p2s.append(t2[in_box])
+    if not p0s:
+        return None
+    P0, P1, P2 = np.concatenate(p0s), np.concatenate(p1s), np.concatenate(p2s)
+    xs = np.linspace(0.014, 0.052, 39)
+    ys = np.linspace(0.095, 0.168, 74)
+    gx, gy = np.meshgrid(xs, ys)
+    qx, qy = gx.ravel(), gy.ravel()
+    v0x, v0y = P2[:, 0] - P0[:, 0], P2[:, 1] - P0[:, 1]
+    v1x, v1y = P1[:, 0] - P0[:, 0], P1[:, 1] - P0[:, 1]
+    d00 = v0x * v0x + v0y * v0y
+    d01 = v0x * v1x + v0y * v1y
+    d11 = v1x * v1x + v1y * v1y
+    denom = d00 * d11 - d01 * d01
+    valid = np.abs(denom) > 1e-12
+    if not valid.any():
+        return None
+    P0, P1, P2 = P0[valid], P1[valid], P2[valid]
+    v0x, v0y, v1x, v1y = v0x[valid], v0y[valid], v1x[valid], v1y[valid]
+    d00, d01, d11, denom = d00[valid], d01[valid], d11[valid], denom[valid]
+    v2x = qx[:, None] - P0[None, :, 0]
+    v2y = qy[:, None] - P0[None, :, 1]
+    d20 = v2x * v0x[None, :] + v2y * v0y[None, :]
+    d21 = v2x * v1x[None, :] + v2y * v1y[None, :]
+    u = (d11[None, :] * d20 - d01[None, :] * d21) / denom[None, :]
+    w = (d00[None, :] * d21 - d01[None, :] * d20) / denom[None, :]
+    hit = (u >= -1e-4) & (w >= -1e-4) & (u + w <= 1.0001)
+    zs = P0[None, :, 2] + u * (P2[None, :, 2] - P0[None, :, 2]) + w * (P1[None, :, 2] - P0[None, :, 2])
+    zmax = np.where(hit, zs, -1.0).max(axis=1).reshape(len(ys), len(xs))
+    solid = zmax > 0.0
+    H, W = solid.shape
+    border = [(r, c) for r in range(H) for c in (0, W - 1)] + [(r, c) for c in range(W) for r in (0, H - 1)]
+    hole = (~solid) & (~_flood_fill(~solid, border))
+    if not hole.any():
+        return None
+    remaining = hole.copy()
+    best = np.empty((0, 2), dtype=int)
+    for r, col in np.argwhere(hole):
+        if not remaining[r, col]:
+            continue
+        comp_mask = _flood_fill(remaining, [(int(r), int(col))])
+        remaining &= ~comp_mask
+        comp = np.argwhere(comp_mask)
+        if len(comp) > len(best):
+            best = comp
+    if len(best) < 15:
+        return None
+    rim_z = [
+        zmax[r + dr, col + dc]
+        for r, col in best
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+        if 0 <= r + dr < H and 0 <= col + dc < W and solid[r + dr, col + dc]
+    ]
+    return np.array([float(xs[best[:, 1]].mean()), float(ys[best[:, 0]].mean()), float(np.median(rim_z))])
+
+
+def _transform_xpr_obj(out_xpr, ob, delta, scale=1.0):
+    """Scale and translate an XPR object's vertices and bounding spheres in-place."""
+    vn, vo = ob.slots[0][:2]
+    d32 = delta.astype(np.float32)
+    s32 = np.float32(scale)
+    v = np.frombuffer(out_xpr, "<f4", vn * 8, vo).reshape(vn, 8).copy()
+    v[:, 0:3] = v[:, 0:3] * s32 + d32
+    out_xpr[vo:vo + vn * 32] = v.tobytes()
+    bc = np.array(ob.bound[:3], dtype=np.float32) * s32 + d32
+    struct.pack_into("<4f", out_xpr, ob.off + 0x10, float(bc[0]), float(bc[1]), float(bc[2]), float(ob.bound[3] * scale))
+    for m in ob.mats:
+        mc = np.array(m.bound[:3], dtype=np.float32) * s32 + d32
+        struct.pack_into("<4f", out_xpr, m.off + 0x10, float(mc[0]), float(mc[1]), float(mc[2]), float(m.bound[3] * scale))
+
+
+def _shift_bone1_physics(out_cat, lift):
+    """Translate Section-B physics colliders and records anchored to bone 1 (head) by `lift`."""
+    b_start = u32(out_cat, 8)
+    b_end = cat_section_end(out_cat, b_start)
+    phys = out_cat[b_start:b_end]
+    eff_entries, lists = parse_physics_dir(phys)
+    lx, ly, lz = float(lift[0]), float(lift[1]), float(lift[2])
+
+    for at in _iter_collider_offsets(phys, lists):
+        if phys[at] != 1:
+            continue
+        shape = phys[at + 1]
+        vals = list(struct.unpack_from("<6f", phys, at + 4))
+        if shape in (2, 6) and vals[0] in (0.0, 1.0, 2.0):
+            ax = int(vals[0])
+            u_i, v_i = CAP_UV[ax]
+            vals[1] += float(lift[u_i])
+            vals[2] += float(lift[v_i])
+            vals[4] += float(lift[ax])
+            vals[5] += float(lift[ax])
+        elif shape == 7:
+            vals[0] += lx
+            vals[1] += ly
+            vals[4] += lz
+            vals[5] += lz
+        elif shape in (3, 4):
+            vals[0] += lx
+            vals[1] += ly
+            vals[2] += lz
+        elif shape in (0, 1, 5):
+            vals[0] += lx
+            vals[1] += lx
+            vals[2] += ly
+            vals[3] += ly
+            vals[4] += lz
+            vals[5] += lz
+        else:
+            continue
+        struct.pack_into("<6f", phys, at + 4, *vals)
+
+    seen_off, seen_buf = set(), set()
+    lift32 = lift.astype(np.float32)
+    for _kind, ek, off in eff_entries:
+        if off >= len(phys) or off in seen_off:
+            continue
+        seen_off.add(off)
+        if ek == 1 and off + 0x30 <= len(phys) and phys[off + 1] == 1:
+            root = np.array(struct.unpack_from("<3f", phys, off + 0x14)) + lift
+            struct.pack_into("<3f", phys, off + 0x14, *root)
+        elif ek == 2 and off + 0x5C <= len(phys) and phys[off + 7] == 0xFF and phys[off + 2] == 1:
+            cols, rows = phys[off + 5], phys[off + 6]
+            flags = u32(phys, off + 8)
+            p40 = u32(phys, off + 0x40)
+            if p40 and p40 not in seen_buf:
+                seen_buf.add(p40)
+                roots = np.frombuffer(phys, "<f4", cols * 4, p40).reshape(cols, 4).copy()
+                roots[:, :3] += lift32
+                phys[p40:p40 + cols * 16] = roots.tobytes()
+            p54 = u32(phys, off + 0x54)
+            if p54 and p54 + 0x10 <= len(phys) and p54 not in seen_buf:
+                seen_buf.add(p54)
+                ax = u32(phys, p54)
+                if ax in (0, 1, 2):
+                    u_i, v_i = CAP_UV[ax]
+                    c0, c1 = struct.unpack_from("<2f", phys, p54 + 4)
+                    struct.pack_into("<2f", phys, p54 + 4, c0 + float(lift[u_i]), c1 + float(lift[v_i]))
+            p58 = u32(phys, off + 0x58)
+            if p58 and (flags & 0x100) == 0 and p58 not in seen_buf:
+                seen_buf.add(p58)
+                for q in _iter_grid_nodes(phys, p58, cols * rows):
+                    vx, vy, vz = struct.unpack_from("<3f", phys, q)
+                    struct.pack_into("<3f", phys, q, vx + lx, vy + ly, vz + lz)
+        elif ek == 3 and off + 16 <= len(phys) and phys[off + 3] == 1:
+            t3 = np.array(struct.unpack_from("<3f", phys, off + 4)) + lift
+            struct.pack_into("<3f", phys, off + 4, *t3)
+        elif ek == 5 and off + 0x28 <= len(phys) and phys[off] == 1:
+            first, last = u32(phys, off + 0x1C), u32(phys, off + 0x24)
+            if first < last <= len(phys) and first not in seen_buf:
+                seen_buf.add(first)
+                nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+                real = np.abs(nodes[:, 0]) < 900
+                nodes[real, :3] += lift32
+                phys[first:last] = nodes.tobytes()
+    out_cat[b_start:b_end] = phys
+
+
+def _shift_head_bone(out_xpr, out_cat, lift):
+    """Shift bone 1 (head) meshes, APV morphs, neck joint (1, 0), and bone-1 physics by lift."""
+    objs = parse_xpr(out_xpr)[3]
+    head_objs = set()
+    primary_head = None
+    q = 0x14
+    while u32(out_cat, q):
+        tag = u32(out_cat, q + 4)
+        p = 0x14 + u32(out_cat, q)
+        if tag in (1, 9):
+            while out_cat[p]:
+                if out_cat[p] == 1 and out_cat[p + 1] == 1:
+                    head_objs.add(out_cat[p + 2])
+                    if tag == 1:
+                        primary_head = out_cat[p + 2]
+                p += 3
+        elif tag == 5 and out_cat[p] == 0xF0 and out_cat[p + 1] != 0xFE and out_cat[p + 2] != 0xFE:
+            head_objs.add(out_cat[p + 2])
+        q += 8
+    for oi in head_objs:
+        if oi < len(objs):
+            _transform_xpr_obj(out_xpr, objs[oi], lift)
+
+    m_off = u32(out_cat, 12)
+    if primary_head is not None and out_cat[m_off:m_off + 3] == b"apv":
+        d32 = lift.astype(np.float32)
+        for k in range(u32(out_cat, m_off + 4)):
+            s = m_off + u32(out_cat, m_off + 8 + 4 * k)
+            nshapes, mesh, npos, _nnrm, table, _plist, _nlist = struct.unpack_from("<7I", out_cat, s)
+            if (mesh & 0x7FFFFFFF) != primary_head or npos == 0:
+                continue
+            mir = np.array([-1.0, 1.0, 1.0], dtype=np.float32) if (mesh >> 31) else np.ones(3, dtype=np.float32)
+            ld = d32 * mir
+            for j in range(nshapes):
+                po = u32(out_cat, m_off + table + 8 * j)
+                arr = np.frombuffer(out_cat, "<f4", npos * 3, m_off + po).reshape(-1, 3).copy()
+                arr += ld
+                out_cat[m_off + po:m_off + po + npos * 12] = arr.tobytes()
+
+    # Neck joint (a=1, b=0): keep pivots and torso-side weight-16 rings fixed;
+    # blend intermediate rings linearly toward lift; shift static head-side verts by lift.
+    for _r, fb, ib, joint_obj, a, b in read_joints(out_cat):
+        if a != 1 or b != 0 or fb >= ib:
+            continue
+        block = np.frombuffer(out_cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4).copy()
+        ring, p = 10, ib
+        weighted_verts = set()
+        while ring < len(block):
+            weight = u32(out_cat, p)
+            p += 4
+            if weight == 0 or weight > 16:
+                break
+            frac = (16.0 - float(weight)) / 16.0
+            while True:
+                n = 0
+                while True:
+                    voff = u32(out_cat, p)
+                    p += 4
+                    if voff == 0xFFFFFFFF:
+                        break
+                    weighted_verts.add(voff // 32)
+                    n += 1
+                if n == 0:
+                    break
+                if frac > 0.0:
+                    block[ring, :3] += lift * frac
+                ring += 2
+        out_cat[fb:ib] = block.astype("<f4").tobytes()
+        if joint_obj < len(objs):
+            ob = objs[joint_obj]
+            vn, vo = ob.slots[0][:2]
+            v = np.frombuffer(out_xpr, "<f4", vn * 8, vo).reshape(vn, 8).copy()
+            d32 = lift.astype(np.float32)
+            for vi in range(vn):
+                if vi not in weighted_verts:
+                    v[vi, 0:3] += d32
+            out_xpr[vo:vo + vn * 32] = v.tobytes()
+
+    _shift_bone1_physics(out_cat, lift)
+
+
+def fit_doa3_eyes(xpr, cat, stock_xpr, stock_cat):
+    """Align DOA3 head eye openings onto the stock fighter's eye bones (via head-lift in Y/Z
+    so eyeballs rotate around their own centers) and scale oversized DOA3 eyeballs to stock radius."""
+    require_numpy()
+    st_s = _eye_metrics(stock_xpr, stock_cat)
+    st_d = _eye_metrics(xpr, cat)
+    if not st_s or not st_d:
+        return xpr, cat
+    sbm, sr, sz, sec = st_s
+    bm, dr, dz, dec = st_d
+    scale = sr / dr if dr > sr * 1.05 else 1.0
+    st_open = _eye_opening_center(stock_xpr, sbm[1]) if 1 in sbm else None
+    do_open = _eye_opening_center(xpr, bm[1]) if 1 in bm else None
+
+    out_xpr = bytearray(xpr)
+    out_cat = bytearray(cat)
+    eye_shift = np.array([sec[0] - dec[0] * scale, sec[1] - dec[1] * scale, sz - dz * scale])
+
+    if st_open is not None and do_open is not None:
+        delta = do_open - st_open
+        if abs(delta[1]) > 0.0025 or abs(delta[2]) > 0.0025:
+            # Lift the head so its eye openings land on the stock eye bone's Y/Z pivot;
+            # keep only the horizontal inter-pupillary offset on the eyeballs themselves.
+            _shift_head_bone(out_xpr, out_cat, np.array([0.0, -delta[1], -delta[2]]))
+            eye_shift[0] += delta[0]
+        else:
+            eye_shift += delta
+
+    if scale != 1.0 or np.linalg.norm(eye_shift) > 0.0015:
+        objs = parse_xpr(out_xpr)[3]
+        for bone, sx in ((17, 1.0), (21, -1.0)):
+            _transform_xpr_obj(out_xpr, objs[bm[bone]], eye_shift * np.array([sx, 1.0, 1.0]), scale=scale)
+    return bytes(out_xpr), bytes(out_cat)

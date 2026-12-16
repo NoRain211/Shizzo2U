@@ -20,7 +20,6 @@ Nothing written into mods/ may be committed.
     python tools/import_doa3_costumes.py --folder path/to/doa3-pack --name my-doa3-pack
 """
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -28,7 +27,7 @@ import shutil
 import sys
 import traceback
 
-from costume_doa3 import convert_doa3_pair, require_numpy
+from costume_doa3 import convert_doa3_pair
 from costume_format import (
     AfsReader,
     FIGHTERS,
@@ -37,6 +36,8 @@ from costume_format import (
     find_mod_primary_slots,
     host_of_doa3,
     next_slots_in,
+    require_numpy,
+    run_parallel,
     write_if_changed,
 )
 from disc_source import detect, open_source
@@ -150,13 +151,6 @@ def _convert_worker(task):
         return label, None, None, traceback.format_exc()
 
 
-def _run_conversions(tasks, jobs):
-    if jobs <= 1 or len(tasks) <= 1:
-        return [_convert_worker(t) for t in tasks]
-    with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
-        return list(pool.map(_convert_worker, tasks))
-
-
 def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=False):
     """Convert DOA3 Booster Pack costumes from DOA2U's datadvd.afs into `out_dir`."""
     require_numpy()
@@ -166,21 +160,12 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     if not dvd.is_file():
         raise FileNotFoundError(f"{dvd} not found; build the DOA2U game first")
 
-    raw_pairs = {}
     with AfsReader.open_file(dvd) as afs:
-        stems_by_ext = {}
-        for idx, name in enumerate(afs.names):
-            if not name:
-                continue
-            low = name.lower()
-            if not low.endswith((".xpr", ".cat")):
-                continue
-            stem, ext = low[:-4], low[-3:]
-            if BOOSTER_PATTERN.fullmatch(stem):
-                stems_by_ext.setdefault(stem, {})[ext] = idx
-        for stem, exts in sorted(stems_by_ext.items()):
-            if "xpr" in exts and "cat" in exts:
-                raw_pairs[stem] = (afs.read(exts["xpr"]), afs.read(exts["cat"]))
+        raw_pairs = {
+            stem: (afs.read(xpr_i), afs.read(cat_i))
+            for stem, xpr_i, cat_i in afs.iter_pairs("xpr", "cat")
+            if BOOSTER_PATTERN.fullmatch(stem)
+        }
 
     booster_mod_names = {f"doa3-{s}" for s in raw_pairs}
     # Ignore previously installed booster folders when choosing slots so re-imports are idempotent.
@@ -207,7 +192,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         (mod_name, raw_pairs[raw][0], raw_pairs[raw][1], templates[host][0], templates[host][1], False)
         for mod_name, host, _, raw in planned
     ]
-    results = {label: (xpr, cat, err) for label, xpr, cat, err in _run_conversions(tasks, jobs)}
+    results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
 
     if not only:
         for mod_name in booster_mod_names:
@@ -245,7 +230,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
         (stem, xpr, cat, templates[host][0], templates[host][1], True)
         for stem, host, xpr, cat in pairs
     ]
-    results = _run_conversions(tasks, jobs)
+    results = run_parallel(_convert_worker, tasks, jobs)
 
     mod_dir = out_dir / mod_name
     if mod_dir.is_dir():
@@ -304,22 +289,12 @@ def collect_doa3_disc_pairs(source_path, only=None):
         wanted = {n.lower() for n in only} if only else None
         pairs = []
         with AfsReader.open_disc(source, "loadfile.afs") as afs:
-            by_stem = {}
-            for idx, name in enumerate(afs.names):
-                if not name:
-                    continue
-                low = name.lower()
-                if low.endswith((".xpr", ".cat")):
-                    by_stem.setdefault(low[:-4], {})[low[-3:]] = idx
-            for stem, exts in sorted(by_stem.items()):
-                if "xpr" not in exts or "cat" not in exts:
-                    continue
+            for stem, xpr_i, cat_i in afs.iter_pairs("xpr", "cat"):
                 if wanted is not None and stem not in wanted:
                     continue
                 host = host_of_doa3(stem)
-                if host is None:
-                    continue
-                pairs.append((stem, host, afs.read(exts["xpr"]), afs.read(exts["cat"])))
+                if host is not None:
+                    pairs.append((stem, host, afs.read(xpr_i), afs.read(cat_i)))
         return pairs
     finally:
         source.close()

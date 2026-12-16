@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import costume_doa3
+import costume_doa3_physics
 import costume_format
 import import_doa3_costumes
 
@@ -55,6 +56,7 @@ class CostumeFormatTests(unittest.TestCase):
                     self.assertEqual(afs.find("KAS00.CAT"), 1)
                     self.assertEqual(afs.read_named("kas00.xpr"), b"XPR0hello")
                     self.assertEqual(afs.read_named("KAS00.CAT"), b"CATdata1234")
+                    self.assertEqual(list(afs.iter_pairs("xpr", "cat")), [("kas00", 0, 1)])
 
     def test_doa2u_xpr_and_cat_decrypt_round_trip(self):
         # Plain XPR0 passes through unchanged.
@@ -213,8 +215,9 @@ class BoosterLayoutTests(unittest.TestCase):
         self.assertEqual(by_name["doa3-baya1"], ("leo", "costumes/08/00_1"))
 
     def test_module_imports_cleanly_without_requiring_numpy(self):
-        # Verify the converter module can be imported cleanly in any Python environment.
+        # Verify the converter modules can be imported cleanly in any Python environment.
         self.assertTrue(callable(costume_doa3.convert_doa3_pair))
+        self.assertTrue(callable(costume_doa3_physics.convert_physics))
 
 
 if __name__ == "__main__":

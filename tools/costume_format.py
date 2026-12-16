@@ -5,9 +5,15 @@ Pure Python standard library so tools/ unit tests and discovery run without
 third-party packages; geometry converters import numpy lazily when converting.
 """
 from array import array
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import struct
 import sys
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 # DOA2U fighter code -> (character ID, stock groups when every costume is unlocked).
 FIGHTERS = {
@@ -57,6 +63,24 @@ def u16(data, offset):
 
 def f32s(data, offset, count):
     return struct.unpack_from(f"<{count}f", data, offset)
+
+
+def require_numpy():
+    if np is None:
+        raise ImportError("numpy is required to convert costumes; install it with: pip install numpy")
+    return np
+
+
+def rgba8(color):
+    return sum(int(max(0.0, min(1.0, c)) * 255.0 + 0.5) << (8 * i) for i, c in enumerate(color))
+
+
+def run_parallel(worker, tasks, jobs):
+    """Run `worker` across `tasks` in parallel when `jobs > 1` and there are multiple tasks."""
+    if jobs <= 1 or len(tasks) <= 1:
+        return [worker(t) for t in tasks]
+    with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+        return list(pool.map(worker, tasks))
 
 
 def host_of_doa3(name):
@@ -158,6 +182,23 @@ class AfsReader:
         if index is None:
             raise KeyError(name)
         return self.read(index)
+
+    def iter_pairs(self, ext_a, ext_b):
+        """Yield sorted (stem, index_a, index_b) for lowercase stems with both extensions."""
+        ext_a, ext_b = ext_a.lower(), ext_b.lower()
+        suffix_a, suffix_b = f".{ext_a}", f".{ext_b}"
+        by_stem = {}
+        for idx, name in enumerate(self.names):
+            if not name:
+                continue
+            low = name.lower()
+            if low.endswith(suffix_a):
+                by_stem.setdefault(low[:-len(suffix_a)], {})[ext_a] = idx
+            elif low.endswith(suffix_b):
+                by_stem.setdefault(low[:-len(suffix_b)], {})[ext_b] = idx
+        for stem, exts in sorted(by_stem.items()):
+            if ext_a in exts and ext_b in exts:
+                yield stem, exts[ext_a], exts[ext_b]
 
 
 # ---- DOA2U MT19937 decryption -----------------------------------------------
@@ -344,7 +385,136 @@ def parse_xpr(data):
     return res, mdl, mdlsize, objs
 
 
-# ---- DOA2U pose tables & physics limits -------------------------------------
+# ---- DOA2U pose, morph, joint & physics helpers -----------------------------
+
+def cat_section_end(cat, start):
+    """End of a DOA2U/DOA3 .cat section: the next section offset above `start`, or EOF."""
+    offs = [u32(cat, 4 * i) for i in range(1, 5)] + [len(cat)]
+    return min(o for o in offs if o > start)
+
+
+def read_joints(cat):
+    """[(record offset, float block offset, index block offset, obj, a, b)] of section D."""
+    d = u32(cat, 16)
+    out, q = [], d
+    while u32(cat, q):
+        r = d + u32(cat, q)
+        q += 4
+        out.append((r, d + u32(cat, r + 4), d + u32(cat, r), cat[r + 8], cat[r + 9], cat[r + 10]))
+    return out
+
+
+def joint_rotation(cat, fb):
+    require_numpy()
+    rows = np.frombuffer(cat, "<f4", 24, fb).reshape(6, 4)[:, :3].astype(np.float64)
+    return rows[1::2]
+
+
+def nearest(ref, pts):
+    """Distance to, and index of, the closest ref point for each of pts."""
+    require_numpy()
+    d = np.linalg.norm(pts[:, None, :] - ref[None, :, :], axis=2)
+    return d.min(axis=1), d.argmin(axis=1)
+
+
+def strip_sign(v, idx):
+    """+1 when a strip's triangles face along stored normals, -1 against, 0 unclear."""
+    require_numpy()
+    idx = np.asarray(idx)
+    a, b, c = idx[:-2], idx[1:-1], idx[2:]
+    g = np.cross(v[b, :3] - v[a, :3], v[c, :3] - v[a, :3])
+    g[1::2] *= -1
+    s = (g * (v[a, 3:6] + v[b, 3:6] + v[c, 3:6])).sum(1)
+    total = np.abs(s).sum()
+    return 0 if total == 0 or abs(s.sum()) < 0.5 * total else int(np.sign(s.sum()))
+
+
+def apa_block(template, at):
+    """The template's pose-to-shape block ('apa') rebased to sit `at` bytes into section A."""
+    p = 0x14
+    old = None
+    while u32(template, p):
+        if u32(template, p + 4) == 6:
+            old = u32(template, p)
+        p += 8
+    if old is None:
+        raise ValueError("template has no pose block")
+    # Each character has different key counts and in-between chains. The
+    # last table header ends the block, after its variable length payload.
+    start = 0x14 + old
+    pointers = list(range(8, 8 + 4 * u32(template, start + 4), 4))
+    tables = [u32(template, start + k) - old for k in pointers]
+    block = bytearray(template[start:start + max(tables) + 20])
+    if block[:4] != b"apa\0":
+        raise ValueError("unexpected pose block")
+    for t in tables:
+        pointers.append(t + 4)
+        count, chains = struct.unpack_from("<II", block, t + 8)
+        if count:
+            pointers.append(t + 12)
+            pointers.extend(chains - old + i * 8 + 4 for i in range(count))
+    for k in pointers:
+        if not old <= u32(block, k) < old + len(block):
+            raise ValueError("pose pointer outside block")
+        struct.pack_into("<I", block, k, u32(block, k) - old + at)
+    return bytes(block)
+
+
+def apv_sets(cat):
+    """DOA2U shape sets: [(mesh, mirrored, pos_idx, [pos...], nrm_idx, [nrm...])]."""
+    require_numpy()
+    m = u32(cat, 12)
+    if cat[m:m + 3] != b"apv":
+        return []
+    out = []
+    for k in range(u32(cat, m + 4)):
+        s = m + u32(cat, m + 8 + 4 * k)
+        nshapes, mesh, npos, nnrm, table, plist, nlist = struct.unpack_from("<7I", cat, s)
+        pidx = np.frombuffer(cat, "<u4", npos, m + plist) // 32
+        nidx = (np.frombuffer(cat, "<u4", nnrm, m + nlist) - 12) // 32 if nnrm else np.zeros(0, int)
+        pos, nrm = [], []
+        for j in range(nshapes):
+            po, no = struct.unpack_from("<II", cat, m + table + 8 * j)
+            pos.append(np.frombuffer(cat, "<f4", npos * 3, m + po).reshape(-1, 3))
+            nrm.append(np.frombuffer(cat, "<f4", nnrm * 3, m + no).reshape(-1, 3) if nnrm else None)
+        out.append((mesh & 0x7FFFFFFF, mesh >> 31, pidx, pos, nidx, nrm))
+    return out
+
+
+def pack_apv_section(sets):
+    """Serialize DOA2U 'apv' shape sets [(mesh, vi, pos_list, ni, nrm_list)], deduplicating blocks."""
+    require_numpy()
+    out = bytearray(8 + 32 * len(sets))
+    struct.pack_into("<4sI", out, 0, b"apv\0", len(sets))
+    written = {}
+
+    def store(values):
+        data = np.asarray(values, "<f4").tobytes()
+        if data not in written:
+            written[data] = len(out)
+            out.extend(data)
+        return written[data]
+
+    for k, (mesh, vi, pos, ni, nrm) in enumerate(sets):
+        has_nrm = len(ni) > 0
+        table = len(out)
+        out += bytes(8 * len(pos))
+        for s in range(len(pos)):
+            struct.pack_into(
+                "<II", out, table + 8 * s,
+                store(pos[s]),
+                store(nrm[s]) if has_nrm else 0,
+            )
+        plist = len(out)
+        out += (np.asarray(vi) * 32).astype("<u4").tobytes()
+        nlist = len(out) if has_nrm else 0
+        if has_nrm:
+            out += (np.asarray(ni) * 32 + 12).astype("<u4").tobytes()
+        at = 8 + 4 * len(sets) + 28 * k
+        struct.pack_into("<I", out, 8 + 4 * k, at)
+        struct.pack_into("<7I", out, at, len(pos), mesh, len(vi), len(ni), table, plist, nlist)
+    return bytes(out)
+
 
 def pose_tables(cat):
     """DOA2U pose block ('apa'): per table ([(key, shape)], {shape: [in-betweens]})."""
@@ -436,22 +606,28 @@ def check_physics_limits(cat):
 _VALID_DOA3_PHYS = frozenset(range(12)) | frozenset(range(249, 255))
 
 
-def _doa3_section_b(cat, c):
-    a = 0x14
+def doa3_section_a_tags(cat, a, end):
+    """Scan DOA3 section A header words for tag 3 (materials) and tag 4 offsets, plus raw words."""
     words, p = [], a + 12
-    while p < c and u32(cat, p) != 0:
+    while p < end and u32(cat, p) != 0:
         words.append(u32(cat, p))
         p += 4
     mat_off = next(
         (words[i + 1] for i, w in enumerate(words)
-         if w == 3 and i + 1 < len(words) and 0x14 <= words[i + 1] < c - a),
+         if w == 3 and i + 1 < len(words) and 0x14 <= words[i + 1] < end - a),
         None,
     )
     tag4_off = next(
         (words[i + 1] for i, w in enumerate(words)
-         if w == 4 and i + 1 < len(words) and 0x14 <= words[i + 1] < c - a),
+         if w == 4 and i + 1 < len(words) and 0x14 <= words[i + 1] < end - a),
         None,
     )
+    return words, mat_off, tag4_off
+
+
+def _doa3_section_b(cat, c):
+    a = 0x14
+    _words, mat_off, tag4_off = doa3_section_a_tags(cat, a, c)
     if tag4_off is not None:
         start = (a + tag4_off + 15) & ~15
     else:
