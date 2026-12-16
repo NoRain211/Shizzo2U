@@ -46,6 +46,9 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
   fourth games from your own discs, and the option to swap any track in the game.
 - **Hit voices** from your own copy of the series' fourth game, since this
   game's fighters are silent when hit.
+- **DOAXBV swimsuits**: the women can wear their Xtreme Beach Volleyball
+  swimsuits, switched live in a fight, built from your own disc. See
+  [DOAXBV swimsuits](docs/doaxbv-swimsuits.md).
 - **Extras**: a dynamic KO replay, combo damage and stun readouts, life bar
   colours, a free camera for screenshots.
 - **Mods and texture packs**: drop files in a folder, no rebuild needed.

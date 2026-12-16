@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic checks for the disc view used by boot probes."""
 from pathlib import Path
+import gzip
+import sys
 import tempfile
 import unittest
 import json
@@ -10,7 +12,8 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings, seed_hdd_cache
+from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
+                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled)
 
 
 def runner(code, output=()):
@@ -31,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
 $type = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE).GetType('LauncherForm')
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'dedication') {
+foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -61,6 +64,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                     saved = saved_settings()
                 choices = json.loads((root / "private/launcher.json").read_text())
                 self.assertEqual(choices["dedicationCard"], not last)
+                self.assertEqual((choices["swimsuits"], choices["swimsuit_start_favorite"]), (last, last))
                 if last:
                     self.assertEqual(saved.pop("widescreen"), "32:9")  # the last Screen choice
                 self.assertEqual(saved, expected)
@@ -370,6 +374,141 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(saved_settings(), {})
                 settings.write_text("{", encoding="utf-8")
                 self.assertEqual(saved_settings(), {})
+
+    def test_doaxbv_disc_prefers_the_environment_then_the_remembered_path_then_private(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "doa2u"
+            private = root / "private"
+            private.mkdir(parents=True)
+            with patch("run_game.ROOT", root), patch.dict(os.environ):
+                os.environ.pop("RECOMP_DOAXBV_DISC", None)
+                self.assertIsNone(doaxbv_disc())
+                (private / "game.iso").write_bytes(b"")  # not named for DOAXBV
+                self.assertIsNone(doaxbv_disc())
+                extracted = private / "xbv" / "datahdd.afs"
+                extracted.parent.mkdir()
+                extracted.write_bytes(b"")
+                (extracted.parent / "datadvd.afs").write_bytes(b"")
+                self.assertEqual(doaxbv_disc(), extracted.parent)
+                self.assertEqual((private / "doaxbv-path.txt").read_text(), str(extracted.parent))  # remembered
+                image = private / "Xtreme Beach.iso"
+                image.write_bytes(b"")
+                (private / "doaxbv-path.txt").write_text(str(image) + "\n")
+                self.assertEqual(doaxbv_disc(), image)
+                (private / "doaxbv-path.txt").write_text(str(private / "gone.iso"))
+                self.assertEqual(doaxbv_disc(), image)  # a stale path falls through to the search
+                (private / "doaxbv-path.txt").write_text("   \n")
+                self.assertEqual(doaxbv_disc(), image)  # a blank path falls through too
+                os.environ["RECOMP_DOAXBV_DISC"] = "named"
+                self.assertEqual(doaxbv_disc(), Path("named"))
+
+    def test_suit_pack_unpacks_once_and_again_when_the_archive_is_newer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "recipes").mkdir()
+            packed, pack = root / "recipes/doaxbv-suits.pack.gz", root / "private/doaxbv-suits.pack"
+            with patch("run_game.ROOT", root):
+                self.assertIsNone(suit_pack())
+                packed.write_bytes(gzip.compress(b"one"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"one")
+                packed.write_bytes(gzip.compress(b"two"))
+                os.utime(packed, (pack.stat().st_mtime + 10,) * 2)
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"two")
+                self.assertEqual(list(pack.parent.glob(pack.name + ".*.tmp")), [])
+
+    def test_swimsuit_env_needs_a_disc_and_a_pack(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
+                    patch("run_game.suit_pack", return_value=None):
+                self.assertEqual(swimsuit_env(), {})
+            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None), \
+                    patch("run_game.suit_pack") as unpack:
+                self.assertEqual(swimsuit_env(), {})
+                unpack.assert_not_called()
+            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
+                    patch("run_game.suit_pack", return_value=Path("pack")):
+                expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+                self.assertEqual(swimsuit_env(), expected)
+                (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
+                self.assertEqual(swimsuit_env(), {**expected, "RECOMP_COSTUME_START_FAVORITE": "1"})
+
+    def test_swimsuits_are_on_unless_the_launcher_turned_them_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root):
+                self.assertTrue(swimsuits_enabled())
+                (root / "private/launcher.json").write_text(json.dumps({"swimsuits": False}))
+                self.assertFalse(swimsuits_enabled())
+                (root / "private/launcher.json").write_text("{broken")
+                self.assertTrue(swimsuits_enabled())
+
+    def test_settings_env_applies_swimsuits_by_override_then_saved_choice(self):
+        suits = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            settings = root / "private/launcher.json"
+            with patch("run_game.ROOT", root), patch("run_game.swimsuit_env", return_value=suits):
+                def applied(saved, swimsuits=None):
+                    return "RECOMP_COSTUME_PACK" in settings_env({}, {}, saved, swimsuits)
+
+                # Isolated probes (no saved choices) stay fixed unless --swimsuits asks.
+                self.assertFalse(applied(False))
+                self.assertTrue(applied(False, True))
+                self.assertTrue(applied(True))  # the default is On
+                settings.write_text(json.dumps({"swimsuits": False}))
+                self.assertFalse(applied(True))
+                inherited = {**suits, "RECOMP_COSTUME_START_FAVORITE": "1"}
+                for key in inherited:
+                    self.assertNotIn(key, settings_env(inherited, {}, True))
+                self.assertTrue(applied(True, True))
+                settings.write_text(json.dumps({"swimsuits": True}))
+                self.assertFalse(applied(True, False))  # --no-swimsuits beats the saved On
+                self.assertNotIn("RECOMP_COSTUME_PACK", settings_env(inherited, {}, True, False))
+                self.assertNotIn("RECOMP_COSTUME_START_FAVORITE", settings_env(inherited, {}, True))
+                self.assertEqual(settings_env({"X": "1"}, {}, True, True), {"X": "1", **suits})
+
+    def test_run_forwards_swimsuits_to_every_runner_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program").mkdir(parents=True)
+            selected = root / "private/import/game.input"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic input")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash", ebp_count=0, runner_sha256="hash")
+            (root / "private/program/receipt.json").write_text(json.dumps(receipt))
+            (root / "private/launcher.json").write_text(json.dumps({"swimsuits": False}))
+            envs = []
+
+            def start(command, **kwargs):
+                envs.append(kwargs["env"])
+                return runner(0)
+
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), \
+                    patch("run_game.swimsuit_env", return_value={"RECOMP_COSTUME_PACK": "pack"}), \
+                    patch("run_game.subprocess.Popen", side_effect=start), \
+                    patch.dict(os.environ):
+                for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_COSTUME_START_FAVORITE"):
+                    os.environ.pop(key, None)
+                for options, expected in (({"saved": True}, None), ({"saved": True, "swimsuits": True}, "pack"),
+                                          ({"swimsuits": True}, "pack"), ({"swimsuits": False}, None), ({}, None)):
+                    envs.clear()
+                    self.assertEqual(run(None, **options), 0)
+                    self.assertEqual(envs[0].get("RECOMP_COSTUME_PACK"), expected, options)
+
+    def test_command_line_offers_swimsuits_and_no_swimsuits(self):
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("run_game.py")), "--help"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--swimsuits", result.stdout)
+        self.assertIn("--no-swimsuits", result.stdout)
 
     def test_runner_path_follows_the_build_generator(self):
         root = Path("/checkout")
