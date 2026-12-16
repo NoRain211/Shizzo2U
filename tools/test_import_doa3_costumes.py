@@ -219,10 +219,18 @@ class CostumeFormatTests(unittest.TestCase):
                 p = mods / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"XPR0")
-            self.assertEqual(costume_format.next_slots_in(mods, ignore_mods=("doa3-old",)), {8: 2})
+                p.with_suffix(".cat").write_bytes(b"CAT0")
+            # Incomplete XPR-only file reserves filename slot (02) but does NOT count
+            # toward extra_pair_counts_in or find_mod_primary_slots.
+            incomplete = mods / "partial" / "costumes" / "08" / "02.xpr"
+            incomplete.parent.mkdir(parents=True, exist_ok=True)
+            incomplete.write_bytes(b"XPR0")
+            self.assertEqual(costume_format.next_slots_in(mods, ignore_mods=("doa3-old",)), {8: 3})
+            self.assertEqual(costume_format.extra_pair_counts_in(mods, ignore_mods=("doa3-old",)), {8: 3})
             primary = costume_format.find_mod_primary_slots(mods)
             self.assertEqual(primary["leo01"], (8, 0))
             self.assertEqual(primary["leo03"], (8, 1))
+            self.assertNotIn("partial", primary)
             self.assertNotIn("_disabled", primary)
 
 
@@ -343,7 +351,10 @@ class BoosterLayoutTests(unittest.TestCase):
                 p = mods / "full" / "costumes" / "05" / f"{slot:02d}.xpr"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"XPR0")
-            (mods / "full" / "costumes" / "05" / "00_1.xpr").write_bytes(b"XPR0")
+                p.with_suffix(".cat").write_bytes(b"CAT0")
+            v = mods / "full" / "costumes" / "05" / "00_1.xpr"
+            v.write_bytes(b"XPR0")
+            v.with_suffix(".cat").write_bytes(b"CAT0")
             pairs = [("kas05", "kas", b"sx", b"sc")]
             with mock.patch.object(import_doa3_costumes, "require_numpy"), \
                  mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
@@ -494,6 +505,142 @@ class BoosterLayoutTests(unittest.TestCase):
                 rc = import_doa3_costumes.import_booster(disc, mods2, jobs=1)
             self.assertEqual(rc, 1)
             self.assertFalse((mods2 / "doa3-baya1").exists())
+
+    def test_publish_mod_files_recovers_on_keyboard_interrupt_and_keeps_unrestored_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            rel_x = Path("costumes/05/00.xpr")
+            rel_c = Path("costumes/05/00.cat")
+            costume_format.publish_mod_files(mods, "pack", {rel_x: b"OLD_X", rel_c: b"OLD_C"})
+
+            # KeyboardInterrupt mid-swap must restore BOTH original files and re-raise.
+            real_replace = costume_format.os.replace
+            calls = [0]
+
+            def interrupt_on_fourth(src, dst):
+                calls[0] += 1
+                if calls[0] == 4:
+                    raise KeyboardInterrupt("ctrl-c")
+                return real_replace(src, dst)
+
+            with mock.patch.object(costume_format.os, "replace", side_effect=interrupt_on_fourth):
+                with self.assertRaises(KeyboardInterrupt):
+                    costume_format.publish_mod_files(mods, "pack", {rel_x: b"NEW_X", rel_c: b"NEW_C"})
+            self.assertEqual((mods / "pack" / rel_x).read_bytes(), b"OLD_X")
+            self.assertEqual((mods / "pack" / rel_c).read_bytes(), b"OLD_C")
+
+            # If restore ALSO fails, backup_dir must be retained on disk for recovery.
+            calls[0] = 0
+
+            def fail_swap_and_restore(src, dst):
+                calls[0] += 1
+                if calls[0] >= 3:
+                    raise OSError("io error")
+                return real_replace(src, dst)
+
+            with mock.patch.object(costume_format.os, "replace", side_effect=fail_swap_and_restore):
+                with self.assertRaises(OSError):
+                    costume_format.publish_mod_files(mods, "pack", {rel_x: b"NEW_X", rel_c: b"NEW_C"})
+            backups = [p for p in mods.iterdir() if p.name.startswith(".backup-pack-")]
+            self.assertEqual(len(backups), 1)
+            self.assertEqual((backups[0] / rel_x).read_bytes(), b"OLD_X")
+
+    def test_import_pairs_reserves_reused_slots_before_new_stems_and_rejects_dupes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # Install kas06 first so it owns 05/00.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas06", b"X6_V1", b"C6_V1", None)]):
+                rc = import_doa3_costumes.import_pairs([("kas06", "kas", b"x6", b"c6")], "pack", tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X6_V1")
+
+            # Filtered --only kas05 kas06 (sorted: kas05 before kas06) must keep kas06 at 05/00 and give kas05 05/01.
+            pairs = [("kas05", "kas", b"x5", b"c5"), ("kas06", "kas", b"x6", b"c6")]
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[
+                     ("kas05", b"X5_V2", b"C5_V2", None),
+                     ("kas06", b"X6_V2", b"C6_V2", None),
+                 ]):
+                rc = import_doa3_costumes.import_pairs(pairs, "pack", tmp, mods, jobs=1, partial=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X6_V2")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "01.xpr").read_bytes(), b"X5_V2")
+
+            # Duplicate stems across subdirectories must be rejected upfront.
+            src = Path(tmp) / "src"
+            for sub in ("a", "b"):
+                p = src / sub / "kas05.xpr"
+                p.parent.mkdir(parents=True)
+                p.write_bytes(b"X")
+                p.with_suffix(".cat").write_bytes(b"C")
+            with self.assertRaisesRegex(ValueError, "duplicate costume stem"):
+                import_doa3_costumes.collect_folder_pairs(src)
+
+    def test_import_booster_filters_before_capacity_and_protects_manifestless_and_full_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datadvd.afs").write_bytes(
+                _make_afs([
+                    ("ayaa0.xpr", b"XA"), ("ayaa0.cat", b"CA"),
+                    ("baya0.xpr", b"X0"), ("baya0.cat", b"C0"),
+                    ("baya1.xpr", b"X1"), ("baya1.cat", b"C1"),
+                ])
+            )
+            mods = Path(tmp) / "mods"
+            # Fill Leon (08) to 48 complete pairs; --only ayaa0 (Ayane 13) must still succeed!
+            for s in range(48):
+                p = mods / "full-leo" / "costumes" / "08" / f"{s:02d}.xpr"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"X")
+                p.with_suffix(".cat").write_bytes(b"C")
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"aya": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("doa3-ayaa0", b"OA", b"OC", None)]):
+                rc = import_doa3_costumes.import_booster(disc, mods, only=["ayaa0"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-ayaa0" / "costumes" / "13" / "s03_0.xpr").read_bytes(), b"OA")
+
+            # Manifestless manual folder doa3-baya0/costumes/08/00 must stay counted and not overwritten!
+            mods2 = Path(tmp) / "mods2"
+            manual = mods2 / "doa3-baya0" / "costumes" / "08" / "00.xpr"
+            manual.parent.mkdir(parents=True)
+            manual.write_bytes(b"MANUAL_X")
+            manual.with_suffix(".cat").write_bytes(b"MANUAL_C")
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("doa3-baya0", b"NEW_X", b"NEW_C", None)]):
+                rc = import_doa3_costumes.import_booster(disc, mods2, only=["baya0"], jobs=1)
+            self.assertEqual(rc, 0)
+            # Manual 08/00 stayed intact; importer wrote into free slot 08/01 instead of clobbering 08/00!
+            self.assertEqual(manual.read_bytes(), b"MANUAL_X")
+            self.assertEqual((mods2 / "doa3-baya0" / "costumes" / "08" / "01.xpr").read_bytes(), b"NEW_X")
+
+            # Full refresh preserves doa3-baya0 at 08/00 when another mod is at 08/01 and baya1 fails.
+            mods3 = Path(tmp) / "mods3"
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"aya": (b"tx", b"tc"), "leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=lambda _f, ts, _j: [(t[0], b"V1X", b"V1C", None) for t in ts]):
+                rc = import_doa3_costumes.import_booster(disc, mods3, jobs=1)
+            self.assertEqual(rc, 0)
+            other = mods3 / "other" / "costumes" / "08" / "01.xpr"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"OX")
+            other.with_suffix(".cat").write_bytes(b"OC")
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"aya": (b"tx", b"tc"), "leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[
+                     ("doa3-ayaa0", b"V2X", b"V2C", None),
+                     ("doa3-baya0", b"V2X", b"V2C", None),
+                     ("doa3-baya1", None, None, "variant boom"),
+                 ]):
+                rc = import_doa3_costumes.import_booster(disc, mods3, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods3 / "doa3-baya0" / "costumes" / "08" / "00.xpr").read_bytes(), b"V2X")
+            self.assertEqual((mods3 / "doa3-baya1" / "costumes" / "08" / "00_1.xpr").read_bytes(), b"V1X")
 
 
 if __name__ == "__main__":
