@@ -15,26 +15,56 @@ if(MINGW)
     add_link_options(-static)
 endif()
 
-# Official SDL3 VC build for the Windows input host; SDL3.dll is copied beside
-# each target that uses it. macOS and Linux render, play audio and read input
-# through SDL3 (docs/building.md).
+# Windows builds SDL3 from its source release, with sdl3_d3d12_patch.cmake's
+# fix to the Direct3D 12 backend; SDL3.dll is copied beside each target that
+# uses it. macOS and Linux render, play audio and read input through SDL3
+# (docs/building.md).
 if(WIN32)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
+    # Restoring archive file times fails on some player drives; FetchContent skips them too (CMP0135).
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        set(_archive_touch TOUCH)
+    endif()
     include(FetchContent)
-    set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-VC.zip")
+    set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.16.tar.gz")
     if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
         file(DOWNLOAD
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
             "${_sdl3_archive}"
-            EXPECTED_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+            EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
     endif()
+    # Always populate from source so the D3D12 patch below lands on the built tree.
+    if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+        set(_sdl3_saved_find_mode "${FETCHCONTENT_TRY_FIND_PACKAGE_MODE}")
+    endif()
+    set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
     FetchContent_Declare(SDL3
         URL "${_sdl3_archive}"
-        URL_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+        URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(SDL3)
-    find_package(SDL3 3.4 CONFIG REQUIRED PATHS "${sdl3_SOURCE_DIR}/cmake" NO_DEFAULT_PATH)
+    if(DEFINED _sdl3_saved_find_mode)
+        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "${_sdl3_saved_find_mode}")
+        unset(_sdl3_saved_find_mode)
+    else()
+        unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+    endif()
+    # Patched from a saved pristine copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
+    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+        set(_sdl3_d3d12 "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+        if(NOT sdl3_SOURCE_DIR OR NOT EXISTS "${_sdl3_d3d12}")
+            message(FATAL_ERROR "SDL3 source tree was not populated (${_sdl3_d3d12} missing)")
+        endif()
+        include("${CMAKE_CURRENT_SOURCE_DIR}/sdl3_d3d12_patch.cmake")
+        recomp_patch_sdl3_d3d12("${_sdl3_d3d12}")
+    endif()
     function(recomp_use_sdl3 target)
         target_link_libraries(${target} PRIVATE SDL3::SDL3)
         add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
@@ -46,12 +76,8 @@ if(WIN32)
     file(DOWNLOAD https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar
         "${_shaderc_jar}"
         EXPECTED_HASH SHA256=e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc)
-    # Restoring the jar's file times fails on some player drives; SDL3 above skips them too (CMP0135).
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
-        set(_shaderc_touch TOUCH)
-    endif()
     file(ARCHIVE_EXTRACT INPUT "${_shaderc_jar}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/shaderc"
-        PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll ${_shaderc_touch})
+        PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll ${_archive_touch})
     set(RECOMP_SHADERC_DLL "${CMAKE_CURRENT_BINARY_DIR}/shaderc/windows/x64/org/lwjgl/shaderc/shaderc.dll")
     # SDL_shadercross (zlib; see NOTICE) turns the presenter's SPIR-V into DXIL
     # for SDL_GPU's Direct3D 12 backend, through Microsoft's DXC. Both are
@@ -65,7 +91,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=60aae35ff71bd1d5f85b363e9d077a86bb27dd36333c42685e56c2fd541174d2)
     if(NOT EXISTS "${_shadercross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross.tar.gz"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross" ${_shaderc_touch})
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross" ${_archive_touch})
     endif()
     # shadercross's SPIR-V to HLSL step is SPIRV-Cross's C API, at the revision
     # shadercross pins (Apache-2.0; see NOTICE).
@@ -77,7 +103,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=0f295b214b164e42a1d21537c8da7b44569806c16220dda9798558edfaacd11e)
     if(NOT EXISTS "${_spirv_cross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross.tar.gz"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross" ${_shaderc_touch})
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross" ${_archive_touch})
     endif()
     # shadercross looks for the prebuilt DXC in external/DirectXShaderCompiler-binaries.
     set(_dxc_dir "${_shadercross_root}/external/DirectXShaderCompiler-binaries/windows")
@@ -87,7 +113,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e)
     if(NOT EXISTS "${_dxc_dir}/bin/x64/dxcompiler.dll")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/dxc_2026_02_20.zip" DESTINATION "${_dxc_dir}"
-            ${_shaderc_touch})
+            ${_archive_touch})
     endif()
     set(RECOMP_DXC_DLLS "${_dxc_dir}/bin/x64/dxcompiler.dll" "${_dxc_dir}/bin/x64/dxil.dll")
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)

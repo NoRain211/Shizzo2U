@@ -17,7 +17,9 @@ Both presenters build their draw shaders from one HLSL source
 platform. Windows builds a second runner, `recomp_program_runner_vulkan.exe`,
 with the SDL_GPU presenter; the launcher's Renderer setting picks it, and the
 build fetches LWJGL's `shaderc.dll` for it, plus SDL_shadercross and
-Microsoft's `dxcompiler.dll` and `dxil.dll` for Direct3D 12. The rendering
+Microsoft's `dxcompiler.dll` and `dxil.dll` for Direct3D 12. It compiles
+SDL3 from source, with a fix for an SDL Direct3D 12 crash
+(`recomp-runtime/sdl3_d3d12_patch.cmake`). The rendering
 differences listed below apply to it too; it keeps XAudio2. The macOS and
 Linux host layer comes from the sister projects
 [doaxbv-re](https://github.com/NoRain211/doaxbv-re) and
