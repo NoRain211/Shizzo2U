@@ -25,7 +25,7 @@ extern void sub_0005A740(void);
 typedef struct CatRecord {
     uint32_t start;
     uint32_t end;
-    char mcl_path[512];
+    char mcl_path[1024];
 } CatRecord;
 
 McSlot mc_slots[RECOMP_MULTI_CLOTH_SLOTS];
@@ -50,32 +50,46 @@ void recomp_multi_cloth_set_online(bool online)
     g_online = online;
 }
 
+static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
+{
+    const bool has_span = size > 0u && size <= UINT32_MAX - guest_address;
+    const uint32_t end = has_span ? guest_address + size : guest_address;
+    for (unsigned i = 0u; i < CAT_HISTORY; ++i) {
+        if (g_cats[i].start == 0u) continue;
+        const bool overlaps = has_span
+            ? (g_cats[i].start < end && guest_address < g_cats[i].end)
+            : (g_cats[i].start == guest_address || (guest_address >= g_cats[i].start && guest_address < g_cats[i].end));
+        if (overlaps) {
+            g_cats[i].start = 0u;
+            g_cats[i].end = 0u;
+            g_cats[i].mcl_path[0] = '\0';
+        }
+    }
+}
+
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
 {
     if (cat_path == NULL || size == 0u || size > UINT32_MAX - guest_address) {
-        for (unsigned i = 0u; i < CAT_HISTORY; ++i) {
-            if (g_cats[i].start != 0u &&
-                (g_cats[i].start == guest_address ||
-                 (guest_address >= g_cats[i].start && guest_address < g_cats[i].end))) {
-                g_cats[i].start = 0u;
-                g_cats[i].end = 0u;
-                g_cats[i].mcl_path[0] = '\0';
-            }
-        }
+        clear_overlapping_cats(guest_address, size <= UINT32_MAX - guest_address ? size : 0u);
         return;
     }
     const size_t len = strlen(cat_path);
-    if (len < 4u || len + 1u > sizeof g_cats[0].mcl_path) return;
+    if (len < 4u || len + 1u > sizeof g_cats[0].mcl_path) {
+        clear_overlapping_cats(guest_address, size);
+        return;
+    }
     const char *ext = cat_path + len - 4u;
     if (ext[0] != '.' ||
         (ext[1] != 'c' && ext[1] != 'C') ||
         (ext[2] != 'a' && ext[2] != 'A') ||
         (ext[3] != 't' && ext[3] != 'T')) {
+        clear_overlapping_cats(guest_address, size);
         return;
     }
+    clear_overlapping_cats(guest_address, size);
     unsigned idx = g_cat_next % CAT_HISTORY;
     for (unsigned i = 0u; i < CAT_HISTORY; ++i) {
-        if (g_cats[i].start == guest_address) {
+        if (g_cats[i].start == 0u) {
             idx = i;
             break;
         }
@@ -165,7 +179,21 @@ static bool collide_point_local(const McCollider *c, float p[3])
         if (t < 0.0f) t = 0.0f;
         else if (t > 1.0f) t = 1.0f;
         const float q[3] = { c->p0[0] + ax * t, c->p0[1] + ay * t, c->p0[2] + az * t };
-        return project_out_of_sphere(p, q, c->radius, 2u, -1.0f);
+        const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= c->radius * c->radius) return false;
+        if (d2 > 1e-12f || a2 <= 1e-12f) {
+            return project_out_of_sphere(p, q, c->radius, 2u, -1.0f);
+        }
+        /* Node lies on the capsule centerline: push perpendicular to the capsule axis. */
+        const float ref[3] = { fabsf(az) < 0.9f * sqrtf(a2) ? 0.0f : 1.0f, 0.0f, fabsf(az) < 0.9f * sqrtf(a2) ? 1.0f : 0.0f };
+        float perp[3];
+        vec3_cross(c->p1, ref, perp);
+        if (!vec3_normalize(perp)) { perp[0] = 1.0f; perp[1] = 0.0f; perp[2] = 0.0f; }
+        p[0] = q[0] + perp[0] * c->radius;
+        p[1] = q[1] + perp[1] * c->radius;
+        p[2] = q[2] + perp[2] * c->radius;
+        return true;
     }
     if (c->type == MC_COLLIDER_ELLIPSOID) {
         const float rx = c->p1[0], ry = c->p1[1], rz = c->p1[2];
@@ -485,26 +513,36 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
 
     uint16_t cached_obj = 0xffffu;
     uint32_t cached_vb = 0u;
+    uint32_t cached_vb_bytes = 0u;
     for (uint32_t w = 0u; w < l->write_count; ++w) {
         const McWrite *wr = &l->writes[w];
         if (wr->obj != cached_obj) {
             cached_obj = wr->obj;
             cached_vb = 0u;
+            cached_vb_bytes = 0u;
             const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)wr->obj * 4u);
             if (obj_ptr != 0u) {
+                const uint32_t vn = *recomp_memory_u32(obj_ptr + 0x20u);
                 const uint32_t vb_handle = *recomp_memory_u32(obj_ptr + 0x24u);
-                if (vb_handle != 0u) cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
+                if (vb_handle != 0u && vn > 0u && vn <= RECOMP_XBOX_RAM_SIZE / 32u) {
+                    cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
+                    cached_vb_bytes = vn * 32u;
+                }
             }
         }
-        if (cached_vb == 0u) continue;
+        if (cached_vb == 0u || cached_vb_bytes < 24u) continue;
         const uint32_t off = wr->vb_offset & 0x7fffffffu;
-        if (off > RECOMP_XBOX_RAM_SIZE - 24u || cached_vb > RECOMP_XBOX_RAM_SIZE - 24u - off) continue;
+        if (off > cached_vb_bytes - 24u || cached_vb > RECOMP_XBOX_RAM_SIZE - 24u - off) continue;
         float lp[3], ln[3];
         xform_point(m_target_inv, &l->pos[(size_t)wr->node * 3u], lp);
         xform_dir(m_target_inv, &l->norm[(size_t)wr->node * 3u], ln);
         vec3_normalize(ln);
         if ((wr->vb_offset & 0x80000000u) != 0u) {
             ln[0] = -ln[0]; ln[1] = -ln[1]; ln[2] = -ln[2];
+        }
+        if (!isfinite(lp[0]) || !isfinite(lp[1]) || !isfinite(lp[2]) ||
+            !isfinite(ln[0]) || !isfinite(ln[1]) || !isfinite(ln[2])) {
+            continue;
         }
         float *dst = (float *)recomp_memory(cached_vb + off, 24u);
         dst[0] = lp[0]; dst[1] = lp[1]; dst[2] = lp[2];
@@ -594,10 +632,14 @@ static void physics_init_hook(void)
 
 static void render_task_hook(void)
 {
+    if (g_online) {
+        sub_0005A740();
+        return;
+    }
     const unsigned bone_slot = (uint8_t)kernel_arg(1u);
     const unsigned phys_slot = (uint8_t)kernel_arg(2u);
     bool force_reset = false;
-    if (!g_online && phys_slot < RECOMP_MULTI_CLOTH_SLOTS && mc_slots[phys_slot].layer_count > 0u) {
+    if (phys_slot < RECOMP_MULTI_CLOTH_SLOTS && mc_slots[phys_slot].layer_count > 0u) {
         force_reset = *recomp_memory(GUEST_PHYSICS_BASE + phys_slot * GUEST_PHYSICS_STRIDE, 1u) == 0xffu;
     }
     sub_0005A740();
@@ -608,7 +650,8 @@ static void render_task_hook(void)
 
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address)
 {
-    if (g_online) return NULL;
+    /* Return cache-stable wrappers; online suppression is checked at call time so
+       recomp_program_lookup's permanent cache remains valid across offline/online changes. */
     switch (guest_address) {
     case FN_PHYSICS_INIT: return physics_init_hook;
     case FN_RENDER_TASK: return render_task_hook;

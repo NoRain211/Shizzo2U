@@ -742,8 +742,14 @@ static void start_read(void)
         file = &stock_files[file_id - FIRST_STOCK_FILE];
     }
     if (file == NULL) {
-        recomp_multi_cloth_note_cat(kernel_arg(2u), 0u, NULL);
+        const uint32_t fallback_dest = kernel_arg(2u);
+        const uint32_t size_out_ptr = kernel_arg(3u);
+        recomp_multi_cloth_note_cat(fallback_dest, 0u, NULL);
         sub_000D6F60();
+        if (size_out_ptr != 0u) {
+            const uint32_t stock_size = *recomp_memory_u32(size_out_ptr);
+            if (stock_size > 0u) recomp_multi_cloth_note_cat(fallback_dest, stock_size, NULL);
+        }
         return;
     }
     const uint32_t dest = kernel_arg(2u);

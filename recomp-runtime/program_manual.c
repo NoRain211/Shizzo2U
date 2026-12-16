@@ -294,6 +294,24 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+static void fighter_render_task_dispatch(void)
+{
+    if (recomp_live_skip_hidden_draw()) {
+        RecompFunction live_fight = recomp_live_fight_lookup(0x0005a740u);
+        if (live_fight != NULL) {
+            live_fight();
+            return;
+        }
+    }
+    RecompFunction multi_cloth = recomp_multi_cloth_lookup_manual(0x0005a740u);
+    if (multi_cloth != NULL) {
+        multi_cloth();
+        return;
+    }
+    RecompFunction live_fight = recomp_live_fight_lookup(0x0005a740u);
+    if (live_fight != NULL) live_fight();
+}
+
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
     /* Xbox Live at the XOnline/XNet boundary, first: with a backend installed
@@ -302,12 +320,9 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
     if (live_fight != NULL) {
-        /* Outside hidden rollback frames, let offline MULTI_CLOTH wrap fighter_render_task
-           (0x5a740); online sessions disable multi_cloth so live_fight keeps it. */
-        if (guest_address == 0x0005a740u && !recomp_live_skip_hidden_draw()) {
-            RecompFunction multi_cloth = recomp_multi_cloth_lookup_manual(guest_address);
-            if (multi_cloth != NULL) return multi_cloth;
-        }
+        /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's
+           permanent cache never freezes an offline or hidden-frame target across transitions. */
+        if (guest_address == 0x0005a740u) return fighter_render_task_dispatch;
         return live_fight;
     }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);

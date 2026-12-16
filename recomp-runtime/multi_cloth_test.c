@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#define test_pid() ((unsigned long)_getpid())
+#else
+#include <unistd.h>
+#define test_pid() ((unsigned long)getpid())
+#endif
 
 static uint8_t g_ram[16u * 1024u * 1024u];
 RecompRuntime recomp_runtime;
@@ -73,9 +80,10 @@ static void set_bone_translation(unsigned bone_slot, unsigned bone, float tx, fl
     mi[12] = -tx; mi[13] = -ty; mi[14] = -tz;
 }
 
-static void setup_vb(unsigned phys_slot, unsigned obj_idx, uint32_t obj_addr, uint32_t vb_handle, uint32_t vb_data)
+static void setup_vb(unsigned phys_slot, unsigned obj_idx, uint32_t obj_addr, uint32_t vb_handle, uint32_t vb_data, uint32_t vertex_count)
 {
     *recomp_memory_u32(0x00eb34a0u + (phys_slot << 9) + obj_idx * 4u) = obj_addr;
+    *recomp_memory_u32(obj_addr + 0x20u) = vertex_count;
     *recomp_memory_u32(obj_addr + 0x24u) = vb_handle;
     *recomp_memory_u32(vb_handle + 4u) = vb_data;
 }
@@ -168,10 +176,13 @@ int main(void)
     const float z3[3] = {0.0f, 0.0f, 0.0f};
     const uint32_t vb_data = 0x00100000u;
 
-    /* 1. Reject bad magic, out-of-range write obj/vb_offset, and non-finite floats cleanly. */
-    ok &= check(!recomp_multi_cloth_load_bytes(0u, (const uint8_t *)"BAD!", 4u), "reject bad magic");
+    /* 1. Reject bad magic (on a full-size fixture), out-of-range write obj/vb_offset, and bad floats. */
     {
         size_t bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        memcpy(mcl, "BAD!", 4u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject bad magic on complete header");
+
+        bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
         put_u16(mcl + bad_sz - 24u, 128u);
         ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject out-of-range write obj");
 
@@ -182,13 +193,17 @@ int main(void)
         bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
         put_u32(mcl + 16u + 32u, 0x7fc00000u); /* NaN gravity */
         ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject NaN header float");
+
+        bad_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        put_f32(mcl + 16u + 32u, -1e30f); /* absurd gravity that would overflow settle */
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, bad_sz), "reject out-of-range gravity");
     }
 
     /* 2. Load, initialize, follow bone translation, preserve edge lengths, write smooth +Z normal. */
     memset(g_ram, 0, sizeof g_ram);
     set_identity_bones(0u);
     set_bone_translation(0u, 1u, 0.0f, 1.0f, 0.0f);
-    setup_vb(0u, 5u, 0x00110000u, 0x00110100u, vb_data);
+    setup_vb(0u, 5u, 0x00110000u, 0x00110100u, vb_data, 4u);
     size_t sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
     ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, sz), "load valid mcl");
 
@@ -342,13 +357,14 @@ int main(void)
         ok &= check(l1[0] < -0.002f && fabsf(l1[0] - l0[0]) < 0.025f, "centerline stitching pulls partner hair layer");
     }
 
-    /* 8. note_cat + physics_init_hook (0x587f0) loads companion .mcl and clears on NULL/wrap. */
+    /* 8. note_cat + physics_init_hook (0x587f0) loads companion .mcl, clears overlaps, and respects VB extent. */
     {
         char cat_path[256], mcl_path[256];
         const char *tmp = getenv("TEMP");
         if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
-        snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test.CAT", tmp);
-        snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test.mcl", tmp);
+        const unsigned long pid = test_pid();
+        snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test_%lu.CAT", tmp, pid);
+        snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test_%lu.mcl", tmp, pid);
         size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
         FILE *f = fopen(mcl_path, "wb");
         ok &= check(f != NULL && fwrite(mcl, 1u, fsz, f) == fsz, "write temp mcl");
@@ -358,19 +374,39 @@ int main(void)
         recomp_multi_cloth_note_cat(0x00200000u, 0x1000u, "ignored.xpr");
         recomp_multi_cloth_note_cat(0xffffff00u, 0x0200u, cat_path); /* uint32 wrap rejected */
         recomp_multi_cloth_note_cat(0x00200000u, 0x1000u, cat_path);
+        /* An overlapping non-CAT read at +0x0800 invalidates the earlier CAT record. */
+        recomp_multi_cloth_note_cat(0x00200800u, 0x1000u, "overwrite.xpr");
         const uint32_t stack = 0x00020000u;
         recomp_runtime.registers.esp = stack;
-        put_u32(g_ram + stack + 4u, 0u);          /* slot 0 */
-        put_u32(g_ram + stack + 8u, 0x00200100u); /* phys_table inside noted .cat range */
+        put_u32(g_ram + stack + 4u, 0u);
+        put_u32(g_ram + stack + 8u, 0x00200100u);
         recomp_multi_cloth_lookup_manual(0x000587f0u)();
-
         memset(g_ram + vb_data, 0, 96u);
         recomp_runtime.registers.esp = stack;
         put_u32(g_ram + stack + 4u, 0u);
         put_u32(g_ram + stack + 8u, 0u);
         recomp_multi_cloth_lookup_manual(0x0005a740u)();
         float *v0 = (float *)recomp_memory(vb_data, 24u);
+        ok &= check(fabsf(v0[1]) < 1e-6f, "overlapping read invalidates earlier CAT record");
+
+        recomp_multi_cloth_note_cat(0x00200000u, 0x1000u, cat_path);
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);          /* slot 0 */
+        put_u32(g_ram + stack + 8u, 0x00200100u); /* phys_table inside noted .cat range */
+        recomp_multi_cloth_lookup_manual(0x000587f0u)();
+
+        /* Limit VB to 1 vertex (32 bytes): vertex 0 writes, vertex 1 at +32 must NOT overwrite canary. */
+        setup_vb(0u, 5u, 0x00110000u, 0x00110100u, vb_data, 1u);
+        memset(g_ram + vb_data, 0, 96u);
+        const uint32_t canary = 0x5a5a5a5au;
+        put_u32(g_ram + vb_data + 32u, canary);
+        recomp_runtime.registers.esp = stack;
+        put_u32(g_ram + stack + 4u, 0u);
+        put_u32(g_ram + stack + 8u, 0u);
+        recomp_multi_cloth_lookup_manual(0x0005a740u)();
         ok &= check(fabsf(v0[1] - 0.5f) < 1e-4f, "note_cat + 0x587f0/0x5a740 loads and steps sidecar mcl");
+        ok &= check(*recomp_memory_u32(vb_data + 32u) == canary, "out-of-VB-extent write skipped");
+        setup_vb(0u, 5u, 0x00110000u, 0x00110100u, vb_data, 4u);
 
         /* Clearing the noted .cat causes the next physics_init to unload the slot. */
         recomp_multi_cloth_note_cat(0x00200000u, 0u, NULL);
@@ -387,12 +423,14 @@ int main(void)
         remove(mcl_path);
     }
 
-    /* 9. Online mode disables manual lookup. */
+    /* 9. Lookup stays cache-stable across online mode changes, while online suppresses stepping. */
     recomp_multi_cloth_set_online(true);
-    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) == NULL, "online disables physics init hook");
-    ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) == NULL, "online disables render task hook");
+    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "physics hook stays cache-stable online");
+    ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) != NULL, "render hook stays cache-stable online");
+    memset(g_ram + vb_data, 0, 96u);
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1]) < 1e-6f, "online suppresses stepping");
     recomp_multi_cloth_set_online(false);
-    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "offline enables physics init hook");
 
     recomp_multi_cloth_reset();
     if (!ok) return 1;
