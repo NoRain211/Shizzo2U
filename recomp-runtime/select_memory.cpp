@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "extra_costumes.h"
 #include "kernel_abi.h"
 #include "settings_file.h"
 #include "stage_select.h"
@@ -49,7 +50,7 @@ enum {
     SIDE_IN_USE = 0x008a56d4u, /* per side: a human pad plays it */
     SELECT_DEFAULT_CURSOR = 0xffu,
     MAX_CHARACTER = 0x1cu,
-    MAX_COSTUME_GROUP = 0x14u,
+    MAX_COSTUME_GROUP = RECOMP_EXTRA_COSTUME_FIRST + RECOMP_EXTRA_COSTUME_SLOTS - 1u,
     FRONTEND_SELECTED_MODE = 0x00df57b4u,
     FRONTEND_ONLINE_MODE = 0x12u,
     ONLINE_SELECT_FLAG = 0x00f252a4u,
@@ -198,7 +199,9 @@ void apply_costume(uint32_t record, unsigned pad, uint32_t character, uint32_t c
     uint32_t groupsArguments[2] = {character, side};
     const uint32_t groups = call_byte(sub_0011E410, groupsArguments, 2u);
     const uint32_t remembered = static_cast<uint32_t>(picks[pad].costume);
-    fields[cursor] = picks[pad].costume >= 0 && remembered < groups ? static_cast<uint8_t>(remembered) : 0u;
+    fields[cursor] = picks[pad].costume < 0 ? 0u
+        : remembered < groups ? static_cast<uint8_t>(remembered)
+        : recomp_extra_costume_group(character, remembered, groups);
     uint32_t costumeArguments[4] = {character, fields[cursor], 0u, side};
     fields[SELECT_RECORD_COSTUME] = static_cast<uint8_t>(call_byte(sub_0011E570, costumeArguments, 4u));
 }
@@ -267,8 +270,11 @@ void confirm_character()
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
         const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
         if (character <= MAX_CHARACTER && cursor < SELECT_RECORD_GROUPS && side < SELECT_RECORD_COUNT &&
-            guest_byte(SIDE_IN_USE + side) != 0u && (pickSlot & 1u) == (side & 1u))
-            remember(static_cast<unsigned>(slot), character, guest_byte(record + cursor));
+            guest_byte(SIDE_IN_USE + side) != 0u && (pickSlot & 1u) == (side & 1u)) {
+            const uint8_t id = guest_byte(record + SELECT_RECORD_COSTUME);
+            remember(static_cast<unsigned>(slot), character,
+                id >= RECOMP_EXTRA_COSTUME_FIRST && id <= MAX_COSTUME_GROUP ? id : guest_byte(record + cursor));
+        }
     }
     kernel_return(0u, result);
 }
