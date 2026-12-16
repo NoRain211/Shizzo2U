@@ -71,8 +71,9 @@ typedef struct Loaded {
     int xpr; /* its registry entry in mod_loader.c, which names the file */
 } Loaded;
 
-/* Keep one immutable copy per load, only if a frame saves it. The resident
-   block and each snapshot share it until the last one lets it go. */
+/* Keep one copy per distinct resident block state, only if a frame saves it.
+   Unchanged saves share the same Payload; in-place writes (such as skinned
+   strand vertices) allocate a new Payload on save and are reverted on restore. */
 typedef struct Payload {
     unsigned refs;
     uint8_t bytes[];
@@ -171,13 +172,17 @@ void recomp_big_xpr_state_save(void *state)
     Saved *out = state;
     memcpy(out->slots, loaded, sizeof loaded);
     for (unsigned i = 0u; i < MAX_LOADED; ++i) {
-        if (loaded[i].file != 0u && resident[i] == NULL) {
+        if (loaded[i].file != 0u) {
             const uint32_t size = loaded[i].total - loaded[i].header;
-            Payload *payload = malloc(sizeof *payload + size);
-            if (payload == NULL) recomp_stop(2, "big-xpr:snapshot");
-            payload->refs = 1u;
-            memcpy(payload->bytes, recomp_memory(block_at(i), size), size);
-            resident[i] = payload;
+            const uint8_t *live = recomp_memory(block_at(i), size);
+            if (resident[i] == NULL || memcmp(resident[i]->bytes, live, size) != 0) {
+                release(&resident[i]);
+                Payload *payload = malloc(sizeof *payload + size);
+                if (payload == NULL) recomp_stop(2, "big-xpr:snapshot");
+                payload->refs = 1u;
+                memcpy(payload->bytes, live, size);
+                resident[i] = payload;
+            }
         }
         out->payloads[i] = resident[i];
         if (resident[i] != NULL) ++resident[i]->refs;
@@ -210,11 +215,18 @@ void recomp_big_xpr_state_restore(const void *state)
     const Saved *saved = state;
     for (unsigned i = 0u; i < MAX_LOADED; ++i) {
         Payload *want = saved->payloads[i];
-        if (want == resident[i]) continue;
-        release(&resident[i]);
-        if (want == NULL) continue;
+        if (want == NULL) {
+            release(&resident[i]);
+            continue;
+        }
         const uint32_t size = saved->slots[i].total - saved->slots[i].header;
-        memcpy(recomp_memory(block_at(i), size), want->bytes, size);
+        uint8_t *live = recomp_memory(block_at(i), size);
+        if (want == resident[i]) {
+            if (memcmp(live, want->bytes, size) != 0) memcpy(live, want->bytes, size);
+            continue;
+        }
+        release(&resident[i]);
+        memcpy(live, want->bytes, size);
         ++want->refs;
         resident[i] = want;
     }
