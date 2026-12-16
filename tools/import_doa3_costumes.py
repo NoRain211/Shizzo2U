@@ -38,6 +38,7 @@ from costume_format import (
     next_slots_in,
     require_numpy,
     run_parallel,
+    safe_mod_dir,
     write_if_changed,
 )
 from disc_source import detect, open_source
@@ -194,24 +195,27 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     ]
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
 
-    if not only:
-        for mod_name in booster_mod_names:
-            old = out_dir / mod_name
-            if old.is_dir():
-                shutil.rmtree(old)
-
     written, failed = 0, 0
+    planned_names = {mod_name for mod_name, _, _, _ in planned}
     for mod_name, host, rel_stem, raw in planned:
         out_xpr, out_cat, err = results[mod_name]
         if err is not None:
             failed += 1
             print(f"{mod_name}: ERROR\n{err}", file=sys.stderr)
             continue
-        dst = out_dir / mod_name / rel_stem
+        mod_dir = safe_mod_dir(out_dir, mod_name)
+        if mod_dir.is_dir():
+            shutil.rmtree(mod_dir)
+        dst = mod_dir / rel_stem
         write_if_changed(dst.with_suffix(".xpr"), out_xpr)
         write_if_changed(dst.with_suffix(".cat"), out_cat)
         written += 1
         print(f"{mod_name}: {host} -> {rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
+    if not only and failed == 0:
+        for mod_name in booster_mod_names - planned_names:
+            old = safe_mod_dir(out_dir, mod_name)
+            if old.is_dir():
+                shutil.rmtree(old)
     print(f"Imported {written} DOA3 Booster Pack costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
@@ -220,6 +224,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
     """Convert arbitrary DOA3 (stem, host, xpr_bytes, cat_bytes) pairs into `mods/<mod_name>/costumes/`."""
     require_numpy()
     out_dir = Path(out_dir)
+    mod_dir = safe_mod_dir(out_dir, mod_name)
     if not pairs:
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
         return 0
@@ -232,11 +237,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
     ]
     results = run_parallel(_convert_worker, tasks, jobs)
 
-    mod_dir = out_dir / mod_name
-    if mod_dir.is_dir():
-        shutil.rmtree(mod_dir)
-
-    written, failed = 0, 0
+    ready, failed = [], 0
     for (stem, host, _, _), (_label, out_xpr, out_cat, err) in zip(pairs, results):
         if err is not None:
             failed += 1
@@ -249,13 +250,21 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
             print(f"{stem}: fighter {host} ({char_id:02d}) has no free extra slots (limit {MAX_EXTRA_SLOTS})", file=sys.stderr)
             continue
         next_slot[char_id] = slot + 1
-        rel_stem = Path("costumes", f"{char_id:02d}", f"{slot:02d}")
+        ready.append((stem, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}"), out_xpr, out_cat))
+
+    # Only replace an existing mod folder when every costume converted cleanly.
+    if failed == 0 and mod_dir.is_dir():
+        shutil.rmtree(mod_dir)
+    if failed > 0 and mod_dir.is_dir():
+        print(f"Kept existing {mod_dir} intact because {failed} costume(s) failed.", file=sys.stderr)
+        return 1
+
+    for stem, host, rel_stem, out_xpr, out_cat in ready:
         dst = mod_dir / rel_stem
         write_if_changed(dst.with_suffix(".xpr"), out_xpr)
         write_if_changed(dst.with_suffix(".cat"), out_cat)
-        written += 1
         print(f"{stem}: {host} -> {mod_name}/{rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
-    print(f"Imported {written} DOA3 costume(s) into {mod_dir}" + (f" ({failed} failed)" if failed else ""))
+    print(f"Imported {len(ready)} DOA3 costume(s) into {mod_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
 
