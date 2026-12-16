@@ -422,7 +422,10 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   exists in multiple archives, provide it in each.
 - **Extra costumes:** `mods/<mod>/costumes/<fighter>/<slot>.xpr` with its
   `<slot>.cat` adds one costume after the fighter's own instead of replacing
-  one. `<slot>` is `00`–`47`; `<fighter>` is the game's fighter number: `00`
+  one. `<slot>` is `00`–`47`; standalone costumes, Left/Right color variants,
+  held-button hairstyles, and stock-attached (`s<group>_<col>`) variants share
+  a 48-pair limit per fighter, with stock-attached variants loaded first.
+  `<fighter>` is the game's fighter number: `00`
   Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
   Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
   Tengu, `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
