@@ -20,10 +20,10 @@ Nothing written into mods/ may be committed.
     python tools/import_doa3_costumes.py --folder path/to/doa3-pack --name my-doa3-pack
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import traceback
 
@@ -32,19 +32,24 @@ from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    allocate_primary_slot,
     decrypt_doa2u,
+    extra_pair_counts_in,
     find_mod_primary_slots,
     host_of_doa3,
     next_slots_in,
+    occupied_slots_in,
+    publish_mod_files,
     require_numpy,
     run_parallel,
     safe_mod_dir,
-    write_if_changed,
 )
 from disc_source import detect, open_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOSTER_PATTERN = re.compile(r"^[a-z]{3}a[012]$")
+# Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
+MANIFEST_REL = Path("costumes", "._doa3_manifest.json")
 
 # DOA3 Booster Pack costumes already present in stock DOA2U.
 BOOSTER_STOCK_DUPES = frozenset({
@@ -66,7 +71,72 @@ BOOSTER_STOCK_VARIANTS = {
 }
 
 
-def plan_booster_layout(stems, existing_next_slots=None, existing_mod_slots=None, include_duplicates=False):
+def _load_manifest(mod_dir):
+    """Return {stem_lower: rel_stem_posix} owned by this importer in `mod_dir`."""
+    path = Path(mod_dir) / MANIFEST_REL
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    stems = data.get("stems") if isinstance(data, dict) else None
+    if not isinstance(stems, dict):
+        return {}
+    out = {}
+    for k, v in stems.items():
+        if isinstance(k, str) and isinstance(v, str):
+            p = Path(v)
+            if not p.is_absolute() and ".." not in p.parts:
+                out[k.lower()] = p.as_posix()
+    return out
+
+
+def _manifest_bytes(stems_map):
+    return (json.dumps({"stems": dict(sorted(stems_map.items()))}, indent=2) + "\n").encode("utf-8")
+
+
+def _pair_files(rel_stem):
+    p = Path(rel_stem)
+    return (p.with_suffix(".xpr"), p.with_suffix(".cat"))
+
+
+def _primary_installed(out_dir, mod_name, rel_stem):
+    dst = safe_mod_dir(out_dir, mod_name) / rel_stem
+    return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
+
+
+def _reject_path_overlap(src_dir, dst_dir):
+    src = Path(src_dir).resolve()
+    dst = Path(dst_dir).resolve()
+    if src == dst or src in dst.parents or dst in src.parents:
+        raise ValueError(f"source folder {src} overlaps output mod folder {dst}")
+
+
+def _remove_owned_mod_files(out_dir, mod_name):
+    """Remove only importer-owned costume files from `out_dir/mod_name`, preserving other files."""
+    mod_dir = safe_mod_dir(out_dir, mod_name)
+    if not mod_dir.is_dir():
+        return
+    owned = _load_manifest(mod_dir)
+    if not owned:
+        return
+    remove = [MANIFEST_REL]
+    for rel in owned.values():
+        remove.extend(_pair_files(rel))
+    publish_mod_files(out_dir, mod_name, {}, remove_paths=remove)
+
+
+def plan_booster_layout(
+    stems,
+    existing_next_slots=None,
+    existing_mod_slots=None,
+    include_duplicates=False,
+    *,
+    existing_occupied_slots=None,
+    existing_pair_counts=None,
+    preserve_primary_slots=None,
+):
     """Assign (mod_name, host, relative_stem, source_stem) for DOA3 Booster Pack costumes.
 
     `stems` is an iterable of lowercase DOA3 Booster stems (e.g. 'ayaa0', 'baya1').
@@ -75,8 +145,25 @@ def plan_booster_layout(stems, existing_next_slots=None, existing_mod_slots=None
     Otherwise `doa3-baya0` takes a primary row and `doa3-baya1` attaches to it.
     """
     next_slot = dict(existing_next_slots or {})
+    if existing_occupied_slots is not None:
+        occupied = {c: set(slots) for c, slots in existing_occupied_slots.items()}
+    else:
+        occupied = {c: set(range(min(n, MAX_EXTRA_SLOTS))) for c, n in next_slot.items()}
+    if existing_pair_counts is not None:
+        pair_counts = dict(existing_pair_counts)
+    else:
+        pair_counts = {c: len(slots) for c, slots in occupied.items()}
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
+    preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
     has_doa4_leo03 = "leo03" in mod_slots
+
+    def reserve_pair(host, char_id):
+        used = pair_counts.get(char_id, 0)
+        if used >= MAX_EXTRA_SLOTS:
+            raise ValueError(
+                f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra costume pairs"
+            )
+        pair_counts[char_id] = used + 1
 
     items = []
     for raw in sorted(set(s.lower() for s in stems)):
@@ -104,10 +191,15 @@ def plan_booster_layout(stems, existing_next_slots=None, existing_mod_slots=None
         if mod_name in BOOSTER_STOCK_VARIANTS or mod_name in variant_of:
             continue
         char_id, _ = FIGHTERS[host]
-        slot = next_slot.get(char_id, 0)
-        if slot >= MAX_EXTRA_SLOTS:
-            raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
-        next_slot[char_id] = slot + 1
+        reserve_pair(host, char_id)
+        kept = preserve.get(mod_name)
+        if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept[1] not in occupied.get(char_id, ()):
+            slot = kept[1]
+            occupied.setdefault(char_id, set()).add(slot)
+        else:
+            slot = allocate_primary_slot(next_slot, occupied, char_id)
+            if slot is None:
+                raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
         base_slots[mod_name] = (char_id, slot)
         planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}"), raw))
 
@@ -115,10 +207,12 @@ def plan_booster_layout(stems, existing_next_slots=None, existing_mod_slots=None
         if mod_name in BOOSTER_STOCK_VARIANTS:
             stock_group, col = BOOSTER_STOCK_VARIANTS[mod_name]
             char_id, _ = FIGHTERS[host]
+            reserve_pair(host, char_id)
             planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"s{stock_group:02d}_{col}"), raw))
         elif mod_name in variant_of:
             parent, col = variant_of[mod_name]
             char_id, slot = base_slots[parent]
+            reserve_pair(host, char_id)
             planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}_{col}"), raw))
 
     return planned
@@ -169,22 +263,54 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         }
 
     booster_mod_names = {f"doa3-{s}" for s in raw_pairs}
-    # Ignore previously installed booster folders when choosing slots so re-imports are idempotent.
-    existing_next = next_slots_in(out_dir, ignore_mods=booster_mod_names)
-    existing_mods = find_mod_primary_slots(out_dir)
+    owned_by_booster = {}
     for m in booster_mod_names:
-        existing_mods.pop(m, None)
+        owned = _load_manifest(out_dir / m)
+        if owned:
+            owned_by_booster[m] = list(owned.values())
+    # Ignore previously installed booster-owned files so re-imports are idempotent
+    # while keeping any user-added files counted in slot/pair budgets.
+    ignore_mods = {m for m in booster_mod_names if m not in owned_by_booster}
+    existing_next = next_slots_in(out_dir, ignore_mods=ignore_mods, ignore_rel_by_mod=owned_by_booster)
+    existing_occ = occupied_slots_in(out_dir, ignore_mods=ignore_mods, ignore_rel_by_mod=owned_by_booster)
+    existing_pairs = extra_pair_counts_in(out_dir, ignore_mods=ignore_mods, ignore_rel_by_mod=owned_by_booster)
+    all_primary = find_mod_primary_slots(out_dir)
+    existing_mods = {k: v for k, v in all_primary.items() if k not in booster_mod_names}
+    preserve_primary = (
+        {k: v for k, v in all_primary.items() if k in booster_mod_names}
+        if only else None
+    )
 
-    planned = plan_booster_layout(
+    full_plan = plan_booster_layout(
         raw_pairs.keys(),
         existing_next_slots=existing_next,
         existing_mod_slots=existing_mods,
         include_duplicates=include_duplicates,
+        existing_occupied_slots=existing_occ,
+        existing_pair_counts=existing_pairs,
+        preserve_primary_slots=preserve_primary,
     )
+    plan_by_name = {p[0]: p for p in full_plan}
+    variant_parents = {}
+    if "doa3-baya1" in plan_by_name and "leo03" not in existing_mods and "doa3-baya0" in plan_by_name:
+        variant_parents["doa3-baya1"] = "doa3-baya0"
+
     if only:
         wanted = {n.lower() for n in only}
-        planned = [p for p in planned if p[0] in wanted or p[3] in wanted]
+        selected_mods = {p[0] for p in full_plan if p[0] in wanted or p[3] in wanted}
+        for mod_name in list(selected_mods):
+            parent = variant_parents.get(mod_name)
+            if parent and parent not in selected_mods:
+                if not _primary_installed(out_dir, parent, plan_by_name[parent][2]):
+                    selected_mods.add(parent)
+        planned = [p for p in full_plan if p[0] in selected_mods]
+    else:
+        planned = full_plan
+
     if not planned:
+        if not only:
+            for mod_name in booster_mod_names:
+                _remove_owned_mod_files(out_dir, mod_name)
         print("No matching DOA3 Booster Pack costumes to import.")
         return 0
 
@@ -196,31 +322,55 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
 
     written, failed = 0, 0
+    failed_names = set()
     planned_names = {mod_name for mod_name, _, _, _ in planned}
     for mod_name, host, rel_stem, raw in planned:
         out_xpr, out_cat, err = results[mod_name]
         if err is not None:
             failed += 1
+            failed_names.add(mod_name)
             print(f"{mod_name}: ERROR\n{err}", file=sys.stderr)
             continue
+        parent = variant_parents.get(mod_name)
+        if parent is not None:
+            parent_rel = plan_by_name[parent][2]
+            if parent in failed_names or not _primary_installed(out_dir, parent, parent_rel):
+                failed += 1
+                failed_names.add(mod_name)
+                print(
+                    f"{mod_name}: ERROR: required primary costume {parent} is not installed",
+                    file=sys.stderr,
+                )
+                continue
         mod_dir = safe_mod_dir(out_dir, mod_name)
-        if mod_dir.is_dir():
-            shutil.rmtree(mod_dir)
-        dst = mod_dir / rel_stem
-        write_if_changed(dst.with_suffix(".xpr"), out_xpr)
-        write_if_changed(dst.with_suffix(".cat"), out_cat)
+        prev_owned = _load_manifest(mod_dir)
+        new_rel_posix = rel_stem.as_posix()
+        remove = []
+        for old_rel in prev_owned.values():
+            if old_rel != new_rel_posix:
+                remove.extend(_pair_files(old_rel))
+        new_files = {
+            rel_stem.with_suffix(".xpr"): out_xpr,
+            rel_stem.with_suffix(".cat"): out_cat,
+            MANIFEST_REL: _manifest_bytes({raw: new_rel_posix}),
+        }
+        try:
+            publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove)
+        except OSError as error:
+            failed += 1
+            failed_names.add(mod_name)
+            print(f"{mod_name}: ERROR: {error}", file=sys.stderr)
+            continue
         written += 1
-        print(f"{mod_name}: {host} -> {rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
+        print(f"{mod_name}: {host} -> {new_rel_posix} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
     if not only and failed == 0:
         for mod_name in booster_mod_names - planned_names:
-            old = safe_mod_dir(out_dir, mod_name)
-            if old.is_dir():
-                shutil.rmtree(old)
+            _remove_owned_mod_files(out_dir, mod_name)
     print(f"Imported {written} DOA3 Booster Pack costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
 
-def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
+def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     """Convert arbitrary DOA3 (stem, host, xpr_bytes, cat_bytes) pairs into `mods/<mod_name>/costumes/`."""
     require_numpy()
     out_dir = Path(out_dir)
@@ -229,7 +379,18 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
         return 0
 
-    next_slot = next_slots_in(out_dir, ignore_mods=(mod_name,))
+    prev_owned = _load_manifest(mod_dir)
+    selected_stems = {stem.lower() for stem, *_ in pairs}
+    if partial:
+        replaced_rels = [prev_owned[s] for s in selected_stems if s in prev_owned]
+    else:
+        replaced_rels = list(prev_owned.values())
+    ignore_rel = {mod_name: replaced_rels} if replaced_rels else None
+
+    next_slot = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    occupied = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    pair_counts = extra_pair_counts_in(out_dir, ignore_rel_by_mod=ignore_rel)
+
     templates = load_stock_templates(disc_dir, (host for _, host, _, _ in pairs))
     tasks = [
         (stem, xpr, cat, templates[host][0], templates[host][1], True)
@@ -244,25 +405,60 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4):
             print(f"{stem}: ERROR\n{err}", file=sys.stderr)
             continue
         char_id, _ = FIGHTERS[host]
-        slot = next_slot.get(char_id, 0)
-        if slot >= MAX_EXTRA_SLOTS:
+        if pair_counts.get(char_id, 0) >= MAX_EXTRA_SLOTS:
             failed += 1
-            print(f"{stem}: fighter {host} ({char_id:02d}) has no free extra slots (limit {MAX_EXTRA_SLOTS})", file=sys.stderr)
+            print(
+                f"{stem}: fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra costume pairs",
+                file=sys.stderr,
+            )
             continue
-        next_slot[char_id] = slot + 1
-        ready.append((stem, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}"), out_xpr, out_cat))
+        reused = None
+        if partial and stem.lower() in prev_owned:
+            cand = Path(prev_owned[stem.lower()])
+            if cand.parent.name == f"{char_id:02d}" and (mod_dir / cand).with_suffix(".xpr").is_file():
+                reused = cand
+        if reused is not None:
+            rel_stem = reused
+            try:
+                occupied.setdefault(char_id, set()).add(int(reused.stem.split("_", 1)[0].split("h", 1)[0]))
+            except ValueError:
+                pass
+        else:
+            slot = allocate_primary_slot(next_slot, occupied, char_id)
+            if slot is None:
+                failed += 1
+                print(
+                    f"{stem}: fighter {host} ({char_id:02d}) has no free extra slots (limit {MAX_EXTRA_SLOTS})",
+                    file=sys.stderr,
+                )
+                continue
+            rel_stem = Path("costumes", f"{char_id:02d}", f"{slot:02d}")
+        pair_counts[char_id] = pair_counts.get(char_id, 0) + 1
+        ready.append((stem.lower(), host, rel_stem, out_xpr, out_cat))
 
-    # Only replace an existing mod folder when every costume converted cleanly.
-    if failed == 0 and mod_dir.is_dir():
-        shutil.rmtree(mod_dir)
     if failed > 0 and mod_dir.is_dir():
         print(f"Kept existing {mod_dir} intact because {failed} costume(s) failed.", file=sys.stderr)
         return 1
+    if not ready:
+        return 1 if failed else 0
 
+    new_stems = dict(prev_owned) if partial else {}
+    new_files = {}
+    for stem, _host, rel_stem, out_xpr, out_cat in ready:
+        new_stems[stem] = rel_stem.as_posix()
+        new_files[rel_stem.with_suffix(".xpr")] = out_xpr
+        new_files[rel_stem.with_suffix(".cat")] = out_cat
+    new_files[MANIFEST_REL] = _manifest_bytes(new_stems)
+
+    remove = []
+    if not partial:
+        kept_rels = set(new_stems.values())
+        for old_rel in prev_owned.values():
+            if old_rel not in kept_rels:
+                remove.extend(_pair_files(old_rel))
+
+    publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove)
     for stem, host, rel_stem, out_xpr, out_cat in ready:
-        dst = mod_dir / rel_stem
-        write_if_changed(dst.with_suffix(".xpr"), out_xpr)
-        write_if_changed(dst.with_suffix(".cat"), out_cat)
         print(f"{stem}: {host} -> {mod_name}/{rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
     print(f"Imported {len(ready)} DOA3 costume(s) into {mod_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
@@ -327,12 +523,13 @@ def main(argv=None):
     try:
         if args.folder:
             mod_name = args.name or Path(args.folder).resolve().name
+            _reject_path_overlap(args.folder, safe_mod_dir(args.out, mod_name))
             pairs = collect_folder_pairs(args.folder, only=args.only)
-            return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs)
+            return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs, partial=bool(args.only))
         if args.doa3:
             mod_name = args.name or "doa3-disc"
             pairs = collect_doa3_disc_pairs(args.doa3, only=args.only)
-            return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs)
+            return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs, partial=bool(args.only))
         return import_booster(
             args.disc, args.out, only=args.only, jobs=args.jobs,
             include_duplicates=args.include_duplicates,
