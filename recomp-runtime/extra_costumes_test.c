@@ -41,6 +41,12 @@ uint8_t *recomp_memory(uint32_t at, size_t size)
     if (at >= sizeof ram || size > sizeof ram - at) abort();
     return ram + at;
 }
+static const char *last_noted_cat_path;
+void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
+{
+    (void)guest_address; (void)size;
+    last_noted_cat_path = cat_path;
+}
 uint32_t *recomp_memory_u32_checked(uint32_t at) { return (uint32_t *)(void *)recomp_memory(at, 4u); }
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
 {
@@ -437,11 +443,12 @@ int main(void)
     call(0x123e90u, 0u, STATE, 0u);
     CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 1u);
     pad_held_override = 0u; stub_confirm = false;
-    /* Stock replacement r02 on Zack raw ID 2: offline reads replacement XPR/CAT; online restores ZACK_PAIRS. */
+    /* Stock replacement r02 on Zack raw ID 2: offline reads replacement XPR/CAT and notes .cat; online restores ZACK_PAIRS. */
     const uint32_t zack_pair2 = WORD(WORD(0x693b54u) + 2u * 4u);
     CHECK((zack_pair2 & 0xffffu) >= 0x4960u && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
+    last_noted_cat_path = NULL;
     CHECK(call(0xd6f60u, (zack_pair2 >> 16) & 0xffffu, BUFFER, 0x94u) == 3u);
-    CHECK(ram[BUFFER + 4u] == 4u);
+    CHECK(ram[BUFFER + 4u] == 4u && last_noted_cat_path == test_paths[3]);
     recomp_extra_costumes_set_online(true);
     CHECK(WORD(0x693b54u) == ZACK_PAIRS);
     recomp_extra_costumes_set_online(false);

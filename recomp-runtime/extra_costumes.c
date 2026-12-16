@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "extra_costumes.h"
 #include "big_xpr.h"
+#include "multi_cloth.h"
 #include "kernel_abi.h"
 #include "mod_loader.h"
 #include "runner_assets.h"
@@ -695,6 +696,7 @@ static void start_read(void)
         file = &stock_files[file_id - FIRST_STOCK_FILE];
     }
     if (file == NULL) {
+        recomp_multi_cloth_note_cat(kernel_arg(2u), 0u, NULL);
         sub_000D6F60();
         return;
     }
@@ -706,6 +708,7 @@ static void start_read(void)
     if (f != NULL) fclose(f);
     if (!ok) recomp_stop(2, "extra-costumes:read:%u", file_id);
     memset(out + file->size, 0, size - file->size);
+    recomp_multi_cloth_note_cat(dest, file->size, file->path);
     recomp_mod_note_xpr_read(dest, file->path);
     if (kernel_arg(3u) != 0u) *recomp_memory_u32(kernel_arg(3u)) = size;
     kernel_return_caller_cleanup(COMPLETE);

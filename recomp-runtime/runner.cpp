@@ -30,6 +30,7 @@
 #include "cpu_costume.h"
 #include "costume_inject.h"
 #include "extra_costumes.h"
+#include "multi_cloth.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "language_settings.h"
@@ -632,6 +633,7 @@ static void setOnlineMode(bool online)
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
     recomp_extra_costumes_set_online(online);
+    recomp_multi_cloth_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
@@ -980,6 +982,7 @@ static void bootGuest()
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
     recomp_big_xpr_reset();
+    recomp_multi_cloth_reset();
     recomp_extra_costumes_install();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
