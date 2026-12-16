@@ -176,9 +176,13 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   on a direct path, it punches again during the last 1.5 s of that 10 s wait.
   Running the retry inside the wait leaves time for both players' keepalives.
   The 5 s recent-send window covers idle lobby keepalives every 241 frames
-  (about 4 s) and expires before a single final send could trigger recovery.
-  An answer from a moved endpoint takes over the path. With no answer, the
-  player falls back to the relay. A one-way loss, as in #535, needs that
+  (about 4 s) and expires before an isolated final send could trigger recovery
+  (if an earlier send was already unanswered, a later send near the end of the
+  silence window can still carry that wait into a repunch and relay fallback).
+  An answer from a moved endpoint takes over the path; any token-checked
+  inbound traffic (including a punch request) clears the wait and cancels the
+  repunch timer, whereas with no checked inbound traffic the player falls back
+  to the relay. A one-way loss, as in #535, needs that
   relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
