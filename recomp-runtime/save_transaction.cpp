@@ -10,10 +10,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -70,6 +72,7 @@ std::string pathText(const fs::path &path)
     return path.u8string();
 }
 
+#ifdef _WIN32
 std::string hex_format(uint32_t value)
 {
     char buffer[16];
@@ -77,7 +80,6 @@ std::string hex_format(uint32_t value)
     return buffer;
 }
 
-#ifdef _WIN32
 std::string win32_error(const char *operation, DWORD error)
 {
     char buffer[128];
@@ -98,6 +100,12 @@ std::string reparse_tag(const fs::path &path)
     std::snprintf(buffer, sizeof buffer, "reparse point tag=0x%lx",
         static_cast<unsigned long>(tag));
     return buffer;
+}
+#else
+std::string posix_error(const char *operation, int error)
+{
+    const std::string description = std::error_code(error, std::generic_category()).message();
+    return std::string(operation) + ": errno=" + std::to_string(error) + " (" + description + ")";
 }
 #endif
 
@@ -235,15 +243,19 @@ void sync_to_disk(const fs::path &path)
 #ifndef _WIN32
     for (const fs::path &target : {path, path.parent_path()}) {
         const int fd = open(target.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) require(false, pathText(target) + ": open for sync failed");
+        if (fd < 0) {
+            const int error = errno;
+            require(false, pathText(target) + ": " + posix_error("open for sync", error));
+        }
 #ifdef __APPLE__
         // macOS fsync leaves data in the drive cache; F_FULLFSYNC flushes it.
         const bool synced = fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0;
 #else
         const bool synced = fsync(fd) == 0;
 #endif
+        const int sync_error = synced ? 0 : errno;
         close(fd);
-        if (!synced) require(false, pathText(target) + ": sync failed");
+        if (!synced) require(false, pathText(target) + ": " + posix_error("sync", sync_error));
     }
 #else
     // shortcut: Windows keeps its tested behavior; flush here if a Windows torn save is reported.
@@ -265,20 +277,37 @@ std::string read_file(const fs::path &path)
     }
     std::string data;
     LARGE_INTEGER size{};
+    const char *read_op = nullptr;
     DWORD read_error = 0u;
-    bool read = GetFileSizeEx(handle, &size) != 0 && size.QuadPart >= 0;
-    if (!read) read_error = GetLastError();
-    if (read) data.resize(static_cast<size_t>(size.QuadPart));
-    for (size_t at = 0; read && at < data.size();) {
-        const DWORD chunk = static_cast<DWORD>((std::min)(data.size() - at, size_t(1) << 30));
-        DWORD got = 0;
-        read = ReadFile(handle, data.data() + at, chunk, &got, nullptr) != 0 && got != 0;
-        if (!read) read_error = GetLastError();
-        at += got;
+    bool negative_size = false;
+    bool eof = false;
+    if (GetFileSizeEx(handle, &size) == 0) {
+        read_op = "GetFileSizeEx";
+        read_error = GetLastError();
+    } else if (size.QuadPart < 0) {
+        negative_size = true;
+    } else {
+        data.resize(static_cast<size_t>(size.QuadPart));
+        for (size_t at = 0; at < data.size();) {
+            const DWORD chunk = static_cast<DWORD>((std::min)(data.size() - at, size_t(1) << 30));
+            DWORD got = 0;
+            if (ReadFile(handle, data.data() + at, chunk, &got, nullptr) == 0) {
+                read_op = "ReadFile";
+                read_error = GetLastError();
+                break;
+            }
+            if (got == 0) {
+                eof = true;
+                break;
+            }
+            at += got;
+        }
     }
     const bool closed = CloseHandle(handle) != 0;
     const DWORD close_error = closed ? 0u : GetLastError();
-    if (!read) require(false, pathText(path) + ": " + win32_error("ReadFile", read_error));
+    if (negative_size) require(false, pathText(path) + ": negative file size");
+    if (eof) require(false, pathText(path) + ": unexpected EOF");
+    if (read_op != nullptr) require(false, pathText(path) + ": " + win32_error(read_op, read_error));
     if (!closed) require(false, pathText(path) + ": " + win32_error("CloseHandle", close_error));
     return data;
 #else
@@ -639,9 +668,14 @@ extern "C" bool recomp_save_initialize(const char *disc_root)
         if (exists_plain(lock_path) && !fs::is_regular_file(lock_path))
             require(false, pathText(lock_path) + ": not a regular file");
         journal_lock = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-        if (journal_lock < 0) require(false, pathText(lock_path) + ": open failed");
-        if (flock(journal_lock, LOCK_EX | LOCK_NB) != 0)
-            require(false, pathText(lock_path) + ": journal lock held by another process");
+        if (journal_lock < 0) {
+            const int error = errno;
+            require(false, pathText(lock_path) + ": " + posix_error("open journal lock", error));
+        }
+        if (flock(journal_lock, LOCK_EX | LOCK_NB) != 0) {
+            const int error = errno;
+            require(false, pathText(lock_path) + ": " + posix_error("flock journal lock", error));
+        }
 #endif
         if (created) {
             write_file(journal / "version", version);

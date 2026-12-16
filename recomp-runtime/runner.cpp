@@ -885,18 +885,11 @@ int main(int argc, char **argv)
     if (!loadImage()) return 1;
     if (precompileShaders) return precompileBootShaders();
     if (discRoot.empty()) discRoot = std::filesystem::absolute(std::filesystem::u8path(xbePath)).parent_path().string();
-    auto discPath = std::filesystem::u8path(discRoot);
+    const auto discPath = std::filesystem::u8path(discRoot);
     std::error_code filesystemError;
     if (!std::filesystem::is_directory(discPath, filesystemError)) {
         std::cerr << "recomp runner: disc root is not a readable directory\n";
         return 1;
-    }
-    /* Resolve ancestor junctions/symlinks once so guest partition I/O and the
-       save journal share one storage root. */
-    std::error_code canonicalError;
-    if (const auto resolved = std::filesystem::canonical(discPath, canonicalError); !canonicalError) {
-        discPath = resolved;
-        discRoot = discPath.string();
     }
     recomp_disc_root_path = discRoot.c_str();
     static const std::string netplayDigest = installMods(discRoot);
