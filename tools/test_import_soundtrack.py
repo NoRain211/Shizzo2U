@@ -75,6 +75,181 @@ def xbe_image(blobs, base=0x40000000):
     return bytes(data)
 
 
+def ctr_image(path, files, encrypted=False):
+    """A tiny Nintendo 3DS card image whose RomFS holds files {"folder/name" or "name": bytes}."""
+    def name(text):
+        raw = text.encode("utf-16-le")
+        return struct.pack("<I", len(raw)) + raw + bytes((-len(raw)) % 4)
+
+    folders = sorted({n.split("/")[0] for n in files if "/" in n})
+    dirs, dir_at = bytearray(), {}
+    dirs += struct.pack("<5I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF) + name("")
+    for folder in folders:
+        dir_at[folder] = len(dirs)
+        dirs += struct.pack("<5I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF) + name(folder)
+    for i, folder in enumerate(folders):  # the root's children, each the next one's sibling
+        struct.pack_into("<I", dirs, 8 if i == 0 else dir_at[folders[i - 1]] + 4, dir_at[folder])
+    table, data, last = bytearray(), bytearray(), {}
+    for path_in, content in files.items():
+        folder, _, leaf = path_in.rpartition("/")
+        owner = dir_at.get(folder, 0)
+        if owner in last:
+            struct.pack_into("<I", table, last[owner] + 4, len(table))
+        else:
+            struct.pack_into("<I", dirs, owner + 12, len(table))
+        last[owner] = len(table)
+        table += struct.pack("<IIQQI", owner, 0xFFFFFFFF, len(data), len(content), 0xFFFFFFFF) + name(leaf)
+        data += content + bytes((-len(content)) % 16)
+    level = struct.pack("<10I", 0x28, 0, 0, 0x28, len(dirs), 0, 0, 0x28 + len(dirs), len(table),
+        0x28 + len(dirs) + len(table)) + dirs + table + data
+    image = bytearray(0x6000 + len(level))
+    image[0x100:0x104] = b"NCSD"
+    struct.pack_into("<II", image, 0x120, 0x4000 // 0x200, (len(image) - 0x4000) // 0x200 + 1)
+    image[0x4100:0x4104] = b"NCCH"
+    image[0x418F] = 0 if encrypted else 4
+    struct.pack_into("<I", image, 0x41B0, 0x1000 // 0x200)  # the RomFS, from the partition's start
+    image[0x5000:0x5004] = b"IVFC"
+    struct.pack_into("<I", image, 0x5008, 0x20)             # the master hash: level 3 is a page on
+    image[0x6000:] = level
+    with open(path, "wb") as file:
+        file.write(image)
+
+
+def cwav(channels, rate=32000, loop_start=None, coefficients=(0, 0)):
+    """A BCWAV of DSP-ADPCM: channels is each one's [(predictor and scale byte, 14 nibbles)] frames."""
+    frames = 14 * len(channels[0])
+    info = bytearray(struct.pack("<BBHIII", 2, loop_start is not None, 0, rate, loop_start or 0, frames))
+    info += bytes(4)                                   # to 0x1c of the block: the channel table
+    table = struct.pack("<I", len(channels))
+    per_channel, body = 0x14 + 0x2E, bytearray()
+    for i in range(len(channels)):
+        table += struct.pack("<HHI", 0x7100, 0, 4 + 8 * len(channels) + per_channel * i)
+    block = bytearray()
+    for frames_of in channels:
+        block += struct.pack("<HHIHHII", 0x1F00, 0, len(body), 0x0300, 0, 0x14, 0)
+        block += struct.pack("<16h", *(coefficients * 8)[:16]) + bytes(14)
+        for head, nibbles in frames_of:
+            body += bytes([head] + [(nibbles[k] & 15) << 4 | (nibbles[k + 1] & 15) for k in range(0, 14, 2)])
+    info_block = b"INFO" + struct.pack("<I", 8 + len(info) + len(table) + len(block)) + info + table + block
+    data_at = 0x40 + len(info_block)
+    head = b"CWAV" + bytes(0x14) + struct.pack("<I", 0x40) + bytes(8) + struct.pack("<I", data_at) + bytes(0x18)
+    return bytes(head + info_block + b"DATA" + struct.pack("<I", 8 + len(body)) + body)
+
+
+def xws(streams):
+    """A Team Ninja XWSFILE: a filler chunk, then the MSFBANK listing each stream's offset and size."""
+    head = b"XWSFILE\0" + bytes(0x28) + b"CUEBANK\0" + bytes(8)
+    bank = bytearray(b"MSFBANK\0" + bytes(12) + struct.pack("<I", len(streams)) + bytes(0x18))
+    at = 0x30 + 8 * len(streams)
+    for stream in streams:
+        bank += struct.pack("<I", at)
+        at += len(stream)
+    for stream in streams:
+        bank += struct.pack("<I", len(stream))
+    return head + bytes(bank) + b"".join(streams)
+
+
+class DimensionsTests(unittest.TestCase):
+    def test_a_3ds_image_is_read_and_detected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = os.path.join(folder, "game.cci")
+            ctr_image(image, {"sound/bgm.ssw": b"bank", "sound/bgm.sso": b"cues", "sound/se.ssw": b"x" * 40,
+                "banner.bin": b"banner"})
+            source = soundtrack.open_source(image)
+            try:
+                self.assertIsInstance(source, soundtrack.Ctr)
+                self.assertEqual(soundtrack.detect(source), "doad")
+                self.assertEqual(source.read("Sound/BGM.ssw"), b"bank")
+                self.assertEqual(source.read_at("sound/se.ssw", 38, 10), b"xx")
+                self.assertEqual(source.list("sound"), ["bgm.sso", "bgm.ssw", "se.ssw"])
+                self.assertEqual(source.list(""), ["banner.bin"])
+                self.assertIsNone(source.read("sound/missing.ssw"))
+            finally:
+                source.close()
+            ctr_image(image, {"sound/bgm.ssw": b"bank"}, encrypted=True)
+            with self.assertRaisesRegex(ValueError, "encrypted"):
+                soundtrack.open_source(image)
+            # Cyclic RomFS file or directory chains fail cleanly instead of looping forever.
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(Path(image).read_bytes())
+            _, _, _, dir_at, _, _, _, file_at, _, _ = struct.unpack_from("<10I", raw, 0x6000)
+            struct.pack_into("<I", raw, 0x6000 + file_at + 4, 0)  # file 0's sibling points to itself
+            Path(image).write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                soundtrack.open_source(image)
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(Path(image).read_bytes())
+            _, _, _, dir_at, _, _, _, _, _, _ = struct.unpack_from("<10I", raw, 0x6000)
+            child = struct.unpack_from("<I", raw, 0x6000 + dir_at + 8)[0]
+            struct.pack_into("<I", raw, 0x6000 + dir_at + child + 4, child)  # dir sibling points to itself
+            Path(image).write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                soundtrack.open_source(image)
+            # An extracted RomFS is the same album; another game's files are not.
+            os.makedirs(os.path.join(folder, "romfs", "sound"))
+            for name in ("bgm.ssw", "bgm.sso"):
+                Path(folder, "romfs", "sound", name).write_bytes(b"x")
+            self.assertEqual(soundtrack.detect(soundtrack.open_source(os.path.join(folder, "romfs"))), "doad")
+            os.remove(os.path.join(folder, "romfs", "sound", "bgm.sso"))
+            self.assertIsNone(soundtrack.detect(soundtrack.open_source(os.path.join(folder, "romfs"))))
+
+    def test_dsp_adpcm_decodes_to_stereo_pcm(self):
+        samples = [1, -2, 3, 7, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        # Scale 4 and no prediction: each sample is its nibble times 16.
+        pcm, rate, loop_start, frames, looped = soundtrack.cwav_pcm(cwav([[(0x04, samples)]], rate=22050))
+        self.assertEqual((rate, loop_start, frames, looped), (22050, 0, 14, False))
+        left = struct.unpack("<28h", pcm)[0::2]
+        self.assertEqual(list(left), [16 * n for n in samples])
+        self.assertEqual(pcm[0::4], pcm[2::4])  # one channel plays on both sides
+        # The second predictor's first coefficient of 1.0 adds the sample before: a running sum.
+        ones = [1] * 14
+        pcm, _, loop_start, _, looped = soundtrack.cwav_pcm(
+            cwav([[(0x10, ones)], [(0x00, ones)]], loop_start=5, coefficients=(0, 0, 2048, 0)))
+        values = struct.unpack("<28h", pcm)
+        self.assertEqual((loop_start, looped), (5, True))
+        self.assertEqual(list(values[0::2]), list(range(1, 15)))
+        self.assertEqual(list(values[1::2]), ones)
+        with self.assertRaises(ValueError):
+            soundtrack.cwav_pcm(b"RIFF" + bytes(64))
+        # A tiny CWAV claiming a huge frame count is rejected before allocating PCM.
+        huge = bytearray(cwav([[(0x00, [0] * 14)]]))
+        info = struct.unpack_from("<I", huge, 0x18)[0]
+        struct.pack_into("<I", huge, info + 8 + 12, 0x40000000)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            soundtrack.cwav_pcm(bytes(huge))
+
+    def test_dimensions_bank_becomes_the_doad_album(self):
+        silence = [(0x00, [0] * 14)]
+        bank = xws([cwav([silence, silence], loop_start=3), cwav([silence, silence])])
+        source = mock.Mock()
+        source.read.return_value = bank
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append((args, kwargs.get("input")))
+            Path(args[-1]).write_bytes(b"adx")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(soundtrack.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(SystemExit):
+                soundtrack.import_doad(source, folder, None)
+            os.makedirs(os.path.join(folder, "doad"))
+            # A name the player gave a track in an earlier import stays.
+            Path(folder, "doad", "tracks.txt").write_text("02.adx\t-2\t-2\tMine\n", encoding="utf-8")
+            self.assertEqual(soundtrack.import_doad(source, folder, "encoder"), 2)
+            lines = Path(folder, "doad", "tracks.txt").read_text(encoding="utf-8").splitlines()
+        by_target = {os.path.basename(args[-1]): (args, data) for args, data in calls}
+        self.assertEqual(by_target["01.adx"][0][:6], ["encoder", "--level", "-17.0", "3", "14", "-"])
+        self.assertEqual(by_target["02.adx"][0][:6], ["encoder", "--level", "-17.0", "-2", "-2", "-"])
+        self.assertTrue(by_target["01.adx"][1].startswith(b"RIFF") and len(by_target["01.adx"][1]) == 44 + 14 * 4)
+        self.assertEqual(lines[:2], ["#title\tDead or Alive Dimensions", soundtrack.LEVEL_MARK])
+        self.assertEqual(lines[3:], ["01.adx\t-1\t-1\tAlpha-152", "02.adx\t-2\t-2\tMine"])
+        self.assertEqual(len(soundtrack.DOAD_TRACKS), 36)
+        with self.assertRaises(ValueError):
+            soundtrack.xws_streams(b"AFS\0" + bytes(64))
+
+
 class NameTests(unittest.TestCase):
     def test_doa4_names(self):
         self.assertEqual(soundtrack.doa4_name("bgm_aya"), "Ayane")

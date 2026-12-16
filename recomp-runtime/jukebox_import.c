@@ -70,7 +70,7 @@ bool recomp_jukebox_import_start(const char *out)
     import.line[0] = '\0';
     SDL_SetAtomicInt(&answered, 0);
     import.state = RECOMP_JUKEBOX_IMPORT_PICKING;
-    static const SDL_DialogFileFilter FILTERS[] = {{"Disc images", "iso;xiso"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter FILTERS[] = {{"Disc images", "iso;xiso;cci;3ds"}, {"All files", "*"}};
     SDL_ShowOpenFileDialog(on_picked, NULL, NULL, FILTERS, 2, NULL, false);
     return true;
 }
