@@ -131,6 +131,10 @@ void sub_00095A70(void)
             row == cursor ? 0xffffffu : 0x808080u, 0x3f800000u, 2u, 0u};
         hook(0x00097830u, w, 9u);
     }
+    /* One of its lines across the screen, a row's band and the line beside the list. */
+    static const uint32_t top_rects[3][7] = {{0u, 10u, 0x168u, 1u, 0u, 6u, 0u}, {0u, 0x5cu, 0x21eu, 0x16u, 0u, 4u, 0u},
+        {0xfdu, 0x5au, 2u, 0xb6u, 0u, 4u, 0u}};
+    for (unsigned i = 0u; i < 3u; ++i) hook(0x000976f0u, top_rects[i], 7u);
     ret(1u);
 }
 void sub_00091560(void)
@@ -193,10 +197,11 @@ void sub_00093270(void)
     ret(0u);
 }
 /* Like 0x90b60: every layout record up to the end word gets animation state. */
-static uint32_t layout_walked, cursor_visible = 99u, mark_cursors[2];
+static uint32_t layout_walked, cursor_visible = 99u, mark_cursors[2], mark_layout;
 void sub_00090F00(void)
 {
     mark_cursors[cursor_marks % 2u] = arg(4u);
+    mark_layout = arg(2u);
     ++cursor_marks;
     cursor_visible = arg(6u);
     layout_walked = 0u;
@@ -209,7 +214,7 @@ void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base;
 /* Button Config, as far as its rebinding hooks see it. */
 static unsigned config_updates, config_leaves, config_sprites, config_lines, list_sprites, pad_type_seen;
 typedef struct { uint32_t text, x, y; char s[40]; } Text;
-static Text texts[16];
+static Text texts[40];
 static unsigned text_count;
 void sub_0011D480(void) { ++config_updates; ret(1u); }
 void sub_0011B260(void) { ++config_leaves; ret(1u); }
@@ -218,13 +223,32 @@ void sub_000FAB80(void) { ret(1u); }
 void sub_00097C10(void) { ++list_sprites; ret(0u); }
 void sub_000978E0(void)
 {
-    if (text_count < 16u) {
+    if (text_count < 40u) {
         texts[text_count] = (Text){arg(1u), arg(2u), arg(3u), ""};
         snapshot(texts[text_count++].s, arg(1u));
     }
     ret(0u);
 }
 void sub_00097790(void) { ++config_sprites; ret(0u); }
+/* The Jukebox's: the frontend's input checks, its sounds, the help bar, the
+   rectangles and the text engine (a line's text at +4, its x and y in 1/16
+   pixel at +8 and +0xa). */
+static uint32_t help_bar_text, help_bar_legend, game_sounds, rects;
+void sub_00134840(void) { ret(0u); }
+void sub_00091E20(void) { ret(1u); }
+void sub_0009B7B0(void) { ret(0u); }
+void sub_000FE450(void) { ++game_sounds; ret(0u); }
+void sub_000A0920(void) { help_bar_text = arg(3u); help_bar_legend = arg(4u); ret(0u); }
+void sub_000976F0(void) { ++rects; ret(0u); }
+void sub_000B20B0(void)
+{
+    const uint32_t line = arg(1u);
+    if (text_count < 40u) {
+        texts[text_count] = (Text){rd32(line + 4u), rd16(line + 8u) / 16u, rd16(line + 0xau) / 16u, ""};
+        snapshot(texts[text_count++].s, rd32(line + 4u));
+    }
+    ret(0u);
+}
 void sub_000B1700(void) { ++config_lines; ret(0u); }
 /* The left list: the plates page has the one chosen label; the device page
    has five rows when the pad type is not 4, Type A to D then Free Settings. */
@@ -266,14 +290,56 @@ void recomp_jukebox_request_page(void) { jb_requested = true; }
 bool recomp_jukebox_take_request(void) { const bool r = jb_requested; jb_requested = false; return r; }
 void recomp_jukebox_page_opened(void) { ++jb_opened; }
 void recomp_jukebox_page_closed(void) { ++jb_closed; }
-const char *recomp_jukebox_label(unsigned row) { static const char *const l[6] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS", "IMPORT DISC"}; return l[row]; }
-unsigned recomp_jukebox_choices(unsigned row) { return row == 1u ? 46u : 3u; }
+/* Three slots (Leon's assigned to album 0's first track), and three albums:
+   DOA2U's two tracks, then two with none. jb_playing is the track of album 0
+   that plays, 20 seconds into 80. */
+static unsigned jb_playing = 99u, jb_confirms;
+static const char *jb_status = "Status";
+unsigned recomp_jukebox_choices(unsigned row)
+{
+    return row == RECOMP_JUKEBOX_TRACK ? (jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u ? 2u : 1u) : 3u;
+}
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }
-void recomp_jukebox_confirm(unsigned row) { jb_confirmed = row; }
-static const char *jb_track = "Ayane";
-const char *recomp_jukebox_value(unsigned row) { return row == 1u ? jb_track : "DOA4"; }
-const char *recomp_jukebox_help(unsigned row) { (void)row; return "Help"; }
+void recomp_jukebox_confirm(unsigned row) { jb_confirmed = row; ++jb_confirms; }
+const char *recomp_jukebox_value(unsigned row)
+{
+    return row == RECOMP_JUKEBOX_ALBUM ? "DOA2U" : row == RECOMP_JUKEBOX_MODE ? "Shuffle" : "Import Disc";
+}
+const char *recomp_jukebox_album_name(unsigned album, unsigned *tracks)
+{
+    static const char *const names[3] = {"DOA2U", "DOA3", "DOA4"};
+    *tracks = album == 0u ? 2u : 0u;
+    return album < 3u ? names[album] : NULL;
+}
+const char *recomp_jukebox_slot_name(unsigned slot)
+{
+    static const char *const names[3] = {"Kasumi", "Leon", "Genfu"};
+    return slot < 3u ? names[slot] : NULL;
+}
+const char *recomp_jukebox_track_name(unsigned track)
+{
+    static const char *const names[2] = {"Ayane", "Bass"};
+    if (jb_choice[RECOMP_JUKEBOX_ALBUM] != 0u) return track == 0u ? "Not imported yet" : NULL;
+    return track < 2u ? names[track] : NULL;
+}
+bool recomp_jukebox_slot_song(unsigned slot, unsigned *album, unsigned *track)
+{
+    *album = 0u;
+    *track = slot == 1u ? 0u : slot;
+    return slot == 1u;
+}
+const char *recomp_jukebox_slot_text(unsigned slot) { return slot == 1u ? "DOA2U - Ayane" : NULL; }
+bool recomp_jukebox_previewing(unsigned track) { return jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u && track == jb_playing; }
+const char *recomp_jukebox_playing(void) { return jb_playing < 2u ? "DOA2U - Bass" : NULL; }
+bool recomp_jukebox_progress(unsigned *seconds, unsigned *length, unsigned *loops)
+{
+    *seconds = 20u; *length = 80u; *loops = 2u;
+    return jb_playing < 2u;
+}
+void recomp_jukebox_levels(float *levels, unsigned bands) { for (unsigned b = 0u; b < bands; ++b) levels[b] = 0.5f; }
+const char *recomp_jukebox_status(void) { return jb_status; }
+const char *recomp_input_host_binding_label(unsigned binding) { (void)binding; return NULL; }
 
 /* ---- Host ---------------------------------------------------------------------- */
 static unsigned changed_setting = 99u, changed_choice = 99u, closed;
@@ -482,8 +548,10 @@ int main(void)
     expect("game top list", drawn_count == 8u && drawn[6].id == 0x3000du + 5u && drawn[6].y == 0x5du + 5u * 26u);
     expect("sprite rect", recomp_runner_assets_lookup_manual(0x000aa970u) != NULL &&
         recomp_pc_settings_lookup_manual(0x000aa970u) == NULL && recomp_pc_settings_lookup_manual(0x0006a3e0u) == NULL);
-    expect("no top-list hooks", recomp_pc_settings_lookup_manual(0x000976f0u) == NULL &&
-        recomp_pc_settings_lookup_manual(0x00095a10u) == NULL);
+    expect("no top-list hook", recomp_pc_settings_lookup_manual(0x00095a10u) == NULL);
+    rects = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("game lines and bands", rects == 3u);
     const uint32_t top_help[3] = {0u, 5u, 0u};
     hook(0x00091560u, top_help, 3u);
     expect("game help", help_page == 0u && help_cursor == 5u && help_text == 0x1234u);
@@ -1055,36 +1123,132 @@ int main(void)
         memcmp(recomp_memory(LARGE + 0x14u, 4u), recomp_memory(LARGE + 0x18u, 4u), 4u) == 0 &&
         rd32(LARGE + 0x1cu) == 0xffffffffu);
     const uint32_t page19 = 19u;
-    expect("jukebox rows", hook(0x0011ac90u, &page19, 1u) == RECOMP_JUKEBOX_ROWS);
+    expect("jukebox rows", hook(0x0011ac90u, &page19, 1u) == 2u); /* the deck and the cards */
+    /* The albums, and the play mode and the import; the deck, stopped on
+       DOA2U's first track, which two slots play; the tracks beside it; the
+       cards around the first slot, the last one's song its own. */
+    text_count = 0u; cursor_marks = 0u; rects = 0u;
     hook(draw, &context, 1u);
-    expect("jukebox labels", label_count == RECOMP_JUKEBOX_ROWS && ascii(labels[0]) == 'A' && ascii(labels[3]) == 'M' &&
-        rd16(labels[2] + 2u) == 'L');
-    expect("jukebox values", value_count == RECOMP_JUKEBOX_ROWS && ascii(values[1]) == 'A' && rd16(values[1] + 10u) == 0u &&
-        ascii(values[0]) == 'D');
-    jb_track = "Caf\xc3\xa9 \xe6\x97\xa5\xf0\x9f\x8e\xb5";
+    static const char *const stopped[18] = {"LB   @cY DOA2U]   @cR DOA3]   @cR DOA4]",
+        "LT/RT  Shuffle        Start  Import Di", "Stopped   DOA2U", "Ayane", ">> Plays for: Kasumi, Leon", "1 / 2", "<",
+        "Bass", "Bass", ">", "Music slots", "1 / 3", "Genfu", "Default", "Kasumi", "Default", "Leon", "DOA2U - Ayane"};
+    bool as_listed = text_count == 18u;
+    for (unsigned i = 0u; i < 18u && as_listed; ++i) as_listed = strncmp(texts[i].s, stopped[i], strlen(stopped[i])) == 0;
+    expect("jukebox page", as_listed);
+    expect("jukebox layout", texts[3].y > texts[2].y && texts[5].x == 360u && texts[8].x > texts[7].x &&
+        texts[14].x > texts[12].x && texts[16].x > texts[14].x && texts[14].y < texts[12].y && texts[1].y > texts[17].y);
+    expect("jukebox track plate", cursor_marks == 1u && mark_cursors[0] == 0u && layout_walked == 1u);
+    /* Three lines' shades, the deck's frame and bar, the meter's 120 lights and the three cards. */
+    expect("jukebox rectangles", rects == 3u + 5u + 1u + 121u + 15u);
+    /* Options' lines, bands and the line beside its list stay off the page. */
+    rects = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("no game lines", rects == 0u);
+    /* What plays shows its time, its loops and a bar; the deck names it when it shows another track. */
+    jb_playing = 0u;
+    text_count = 0u; rects = 0u;
     hook(draw, &context, 1u);
-    expect("UTF-8 names become UTF-16", rd16(values[1] + 6u) == 0xe9u &&
-        rd16(values[1] + 10u) == 0x65e5u && rd16(values[1] + 12u) == 0xd83cu && rd16(values[1] + 14u) == 0xdfb5u);
-    jb_track = "bad\xc0x";
+    expect("now playing", text_count == 20u && strcmp(texts[2].s, "@cY > Now Playing]   DOA2U") == 0 &&
+        strcmp(texts[5].s, "00:20") == 0 && strcmp(texts[6].s, "01:20   Loop 2") == 0 && rects == 3u + 5u + 2u + 121u + 15u);
+    jb_playing = 1u;
+    text_count = 0u;
     hook(draw, &context, 1u);
-    expect("invalid UTF-8 is replaced", rd16(values[1] + 6u) == '?' && rd16(values[1] + 8u) == 'x');
-    jb_track = "Ayane";
+    expect("playing another track", strcmp(texts[2].s, "@cY > Playing DOA2U - Bass]") == 0 && strcmp(texts[5].s, "00:20") == 0);
+    jb_playing = 99u;
+    /* The status line and the buttons go to the game's help bar, in UTF-16. */
+    const uint32_t help_args[3] = {19u, 0u, 0u};
+    wr16(0x008840bcu, 2u);
+    jb_status = "Caf\xc3\xa9 \xe6\x97\xa5\xf0\x9f\x8e\xb5";
+    hook(0x00091560u, help_args, 3u);
+    char legend[40];
+    snapshot(legend, help_bar_legend);
+    expect("UTF-8 status becomes UTF-16", rd16(help_bar_text + 6u) == 0xe9u && rd16(help_bar_text + 10u) == 0x65e5u &&
+        rd16(help_bar_text + 12u) == 0xd83cu && rd16(help_bar_text + 14u) == 0xdfb5u);
+    expect("jukebox legend", strncmp(legend, "@A@s+1Set song  @Y@s+1Play/Stop", 31u) == 0);
+    jb_status = "bad\xc0x";
+    hook(0x00091560u, help_args, 3u);
+    expect("invalid UTF-8 is replaced", rd16(help_bar_text + 6u) == '?' && rd16(help_bar_text + 8u) == 'x');
+    static char long_status[200];
+    memset(long_status, 'a', sizeof long_status - 1u);
+    jb_status = long_status;
+    hook(0x00091560u, help_args, 3u);
+    expect("long status is cut", rd16(help_bar_text + 2u * 155u) == 'a' && rd16(help_bar_text + 2u * 156u) == '.' &&
+        rd16(help_bar_text + 2u * 158u) == '.' && rd16(help_bar_text + 2u * 159u) == 0u);
+    jb_status = "Status";
     /* The top list stays hidden beside it. */
     drawn_count = 0u;
     hook(0x00095a70u, &context, 1u);
     expect("no top list", drawn_count == 0u);
-    /* Down to Track, right steps it, A plays. */
-    nav_delta = 1; step_delta = 1;
+    /* On the deck, right steps the track and leaves the slot. */
+    step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
-    nav_delta = 0; step_delta = 0;
-    expect("track stepped", rd16(CURSORS + 2u) == 1u && jb_choice[1] == 1u);
-    confirm_pressed = 1u;
+    step_delta = 0;
+    expect("track stepped", jb_choice[RECOMP_JUKEBOX_TRACK] == 1u && jb_choice[RECOMP_JUKEBOX_SLOT] == 0u);
+    /* Down goes to the cards, where right steps the slot and leaves the track. */
+    nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
-    confirm_pressed = 0u;
-    expect("track confirmed", jb_confirmed == 1u);
-    const uint32_t help_args[3] = {19u, 1u, 0u};
-    hook(0x00091560u, help_args, 3u);
-    expect("jukebox help", help_page == 0u && ascii(help_text) == 'H');
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("slot stepped", jb_choice[RECOMP_JUKEBOX_SLOT] == 1u && jb_choice[RECOMP_JUKEBOX_TRACK] == 1u);
+    cursor_marks = 0u; text_count = 0u;
+    hook(draw, &context, 1u);
+    expect("cards chosen", cursor_marks == 1u && mark_cursors[0] == 0xffffu && strcmp(texts[13].s, "Leon") == 0 &&
+        strcmp(texts[10].s, "2 / 3") == 0);
+    /* A gives the slot the deck's track, Y plays or stops it, X restores the slot and Start imports. */
+    enum { PRESSED = 0x0087d268u };
+    static const struct { uint32_t button, confirmed; } acts[4] = {{0x100u, RECOMP_JUKEBOX_SLOT},
+        {0x800u, RECOMP_JUKEBOX_TRACK}, {0x400u, RECOMP_JUKEBOX_DEFAULT}, {0x10u, RECOMP_JUKEBOX_IMPORT}};
+    for (unsigned i = 0u; i < 4u; ++i) {
+        jb_confirmed = 99u;
+        wr32(PRESSED, acts[i].button);
+        hook(0x0011cfc0u, none, 2u);
+        expect("jukebox button", jb_confirmed == acts[i].confirmed);
+    }
+    /* RB and LB step the album, RT and LT the mode. */
+    const unsigned jb_sounds = game_sounds;
+    static const struct { uint32_t button, row, choice; } steps[4] = {{0x1000u, RECOMP_JUKEBOX_ALBUM, 1u},
+        {0x2000u, RECOMP_JUKEBOX_ALBUM, 0u}, {0x4000u, RECOMP_JUKEBOX_MODE, 2u}, {0x8000u, RECOMP_JUKEBOX_MODE, 0u}};
+    for (unsigned i = 0u; i < 4u; ++i) {
+        wr32(PRESSED, steps[i].button);
+        hook(0x0011cfc0u, none, 2u);
+        expect("jukebox step", jb_choice[steps[i].row] == steps[i].choice);
+    }
+    wr32(PRESSED, 0u);
+    expect("jukebox sounds", game_sounds == jb_sounds + 4u);
+    /* An album without tracks shows why, and no tracks beside it. */
+    jb_choice[RECOMP_JUKEBOX_ALBUM] = 1u;
+    jb_choice[RECOMP_JUKEBOX_TRACK] = 0u;
+    text_count = 0u;
+    hook(draw, &context, 1u);
+    expect("empty album", text_count == 13u && strncmp(texts[0].s, "LB   DOA2U   @cY DOA3]", 22u) == 0 &&
+        strcmp(texts[3].s, "Not imported yet") == 0 && strcmp(texts[4].s, "0 / 0") == 0);
+    jb_choice[RECOMP_JUKEBOX_ALBUM] = 0u;
+    /* While music plays it follows the deck: not as the track steps, but once it rests there. */
+    nav_delta = -1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    jb_playing = 0u;
+    jb_confirms = 0u;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("deck moved, same music", jb_choice[RECOMP_JUKEBOX_TRACK] == 1u && jb_confirms == 0u);
+    for (unsigned frame = 0u; frame < 14u; ++frame) hook(0x0011cfc0u, none, 2u);
+    expect("music waits", jb_confirms == 0u);
+    jb_confirmed = 99u;
+    hook(0x0011cfc0u, none, 2u);
+    expect("music follows the deck", jb_confirms == 1u && jb_confirmed == RECOMP_JUKEBOX_TRACK);
+    for (unsigned frame = 0u; frame < 20u; ++frame) hook(0x0011cfc0u, none, 2u);
+    expect("once", jb_confirms == 1u);
+    /* Stopped, the deck moves and nothing starts. */
+    jb_playing = 99u;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    for (unsigned frame = 0u; frame < 20u; ++frame) hook(0x0011cfc0u, none, 2u);
+    expect("stopped stays stopped", jb_choice[RECOMP_JUKEBOX_TRACK] == 0u && jb_confirms == 1u);
     /* Back leaves Options for the main menu, as the top list's back does. */
     const unsigned left_before = left_options;
     back_pressed = 1u;

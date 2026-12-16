@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read files from Xbox / Xbox 360 disc images (XDVDFS) or extracted disc folders.
+"""Read files from Xbox / Xbox 360 disc images (XDVDFS), Nintendo 3DS card images
+(NCSD) or extracted disc folders.
 
 Shared by tools/import_soundtrack.py and tools/import_doa4_voices.py.
 """
@@ -99,6 +100,85 @@ class Xdvdfs:
                        if not is_dir), key=str.lower)
 
 
+class Ctr:
+    """Reads files from a Nintendo 3DS card image (.cci, .3ds) without extracting it: the game's
+    RomFS, from the image's first partition. Only an image that is not encrypted can be read."""
+
+    UNIT = 0x200
+
+    def __init__(self, path):
+        self.file = open(path, "rb")
+        self._lock = threading.Lock()
+        try:
+            self.files = self._index()
+        except (struct.error, IndexError, UnicodeDecodeError):
+            self.file.close()
+            raise ValueError(f"{path} is not a readable 3DS card image")
+        except ValueError:
+            self.file.close()
+            raise
+
+    def _at(self, offset, length):
+        self.file.seek(offset)
+        return self.file.read(length)
+
+    def _index(self):
+        """{lower-case path: (offset in the image, size)} of every RomFS file."""
+        name = self.file.name
+        partition = struct.unpack_from("<I", self._at(0x120, 4))[0] * self.UNIT
+        ncch = self._at(partition, 0x200)
+        if ncch[0x100:0x104] != b"NCCH":
+            raise ValueError(f"{name} has no game partition")
+        if not ncch[0x18F] & 4:  # NoCrypto
+            raise ValueError(f"{name} is encrypted: only a decrypted 3DS image can be read")
+        romfs = partition + struct.unpack_from("<I", ncch, 0x1B0)[0] * self.UNIT
+        head = self._at(romfs, 0x60)
+        if head[:4] != b"IVFC":
+            raise ValueError(f"{name} has no RomFS")
+        # The file system is the third hash level, after the header and its master hash.
+        level = romfs + ((0x60 + struct.unpack_from("<I", head, 8)[0] + 0xFFF) & ~0xFFF)
+        _, _, _, dir_at, dir_size, _, _, file_at, file_size, data_at = struct.unpack("<10I", self._at(level, 0x28))
+        dirs, files = self._at(level + dir_at, dir_size), self._at(level + file_at, file_size)
+        found, pending = {}, [(0, "")]
+        while pending:
+            at, path = pending.pop()
+            _, _, child, entry, _, length = struct.unpack_from("<6I", dirs, at)
+            here = path + dirs[at + 24:at + 24 + length].decode("utf-16-le").lower() + ("/" if at else "")
+            while entry != 0xFFFFFFFF:
+                _, sibling, offset, size, _, length = struct.unpack_from("<IIQQII", files, entry)
+                found[here + files[entry + 32:entry + 32 + length].decode("utf-16-le").lower()] = (
+                    level + data_at + offset, size)
+                entry = sibling
+            while child != 0xFFFFFFFF:
+                pending.append((child, here))
+                child = struct.unpack_from("<I", dirs, child + 4)[0]
+        return found
+
+    def close(self):
+        self.file.close()
+
+    def find(self, path):
+        return self.files.get(path.replace("\\", "/").strip("/").lower())
+
+    def read(self, path):
+        entry = self.find(path)
+        return None if entry is None else self.read_at(path, 0, entry[1])
+
+    def read_at(self, path, offset, length):
+        entry = self.find(path)
+        if entry is None or offset < 0:
+            return None
+        with self._lock:
+            return self._at(entry[0] + offset, max(0, min(length, entry[1] - offset)))
+
+    def list(self, path):
+        """A folder's file names; empty if it is not there."""
+        folder = path.replace("\\", "/").strip("/").lower()
+        prefix = folder + "/" if folder else ""
+        return sorted(name[len(prefix):] for name in self.files
+                      if name.startswith(prefix) and "/" not in name[len(prefix):])
+
+
 class Folder:
     """The same reads from an extracted disc folder."""
 
@@ -162,11 +242,18 @@ def open_source(path):
         return Folder(disc_root(path))
     if os.path.isfile(path) and os.path.basename(path).lower() in ("bgm.afs", "bgm_stream.xwb", "snd.afs"):
         return Folder(disc_root(os.path.dirname(os.path.abspath(path))))
+    with open(path, "rb") as file:
+        file.seek(0x100)
+        if file.read(4) == b"NCSD":
+            return Ctr(path)
     return Xdvdfs(path)
 
 
 def detect(source):
-    """doa3, doa4, doa2u, doaxbv or None, from the files on the disc."""
+    """doa3, doa4, doa2u, doaxbv, doad or None, from the files on the disc."""
+    # Dead or Alive Dimensions (3DS): its music bank and the bank's cues.
+    if source.find("sound/bgm.ssw") and source.find("sound/bgm.sso"):
+        return "doad"
     if source.find("SOUND/bgm_stream.xwb") and source.find("snd.afs"):
         return "doa4"
     if source.find("DOA2/bgm.afs"):
