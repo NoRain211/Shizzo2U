@@ -4,13 +4,16 @@
 #include <stdlib.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>
 #define make_folder(path) _mkdir(path)
 #define remove_folder(path) _rmdir(path)
+#define test_pid() ((unsigned long)_getpid())
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #define make_folder(path) mkdir(path, 0777)
 #define remove_folder(path) rmdir(path)
+#define test_pid() ((unsigned long)getpid())
 #endif
 
 RecompRuntime recomp_runtime;
@@ -685,7 +688,9 @@ static void remove_files(const char *folder)
 
 int main(void)
 {
-    const char *folder = "christie_test_files";
+    char folder[64];
+    snprintf(folder, sizeof folder, "christie_test_files_%lu", test_pid());
+    remove_files(folder);
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
     if (recomp_fast_ram == NULL) return 2;
     recomp_runtime.registers.esp = STACK;

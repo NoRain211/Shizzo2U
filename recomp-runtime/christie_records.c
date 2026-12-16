@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
 #include "atomic_file.h"
+#include <errno.h>
 
 extern void sub_00020910(void);
 extern void sub_00020920(void);
@@ -51,11 +52,40 @@ typedef struct {
 } Records;
 static Records records;
 static char path[2048];
+static char loaded_root[1900];
+static uint8_t loaded_profile[30];
+static bool loaded_has_profile;
+static bool records_loaded;
+static bool records_writable;
 static uint32_t names;
+
+static uint64_t profile_key_hash(const uint8_t key[30])
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < 30u; ++i) {
+        h ^= key[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+static bool read_active_profile(uint8_t out[30])
+{
+    memset(out, 0, 30u);
+    if (!recomp_fast_ram || !*recomp_memory_u32(GAME_DATA)) return false;
+    const RecompRegisters saved = recomp_runtime.registers;
+    const uint32_t name = kernel_call_lifted(sub_00023BE0, NULL, 0);
+    recomp_runtime.registers = saved;
+    if (!name) return false;
+    memcpy(out, recomp_memory(name, 30u), 30u);
+    for (unsigned i = 0; i < 30u; ++i)
+        if (out[i] != 0u) return true;
+    return false;
+}
 
 static void save_records(void)
 {
-    if (!path[0]) return;
+    if (!path[0] || !records_writable) return;
     char temp[sizeof path + 48];
     FILE *out = recomp_atomic_open(path, temp, sizeof temp);
     if (!out || !recomp_atomic_commit(out, temp, path, fwrite(&records, sizeof records, 1u, out) == 1u))
@@ -85,25 +115,69 @@ static bool valid_records(void)
     return true;
 }
 
-void christie_records_init(void)
+static void sync_profile_records(void)
 {
-    names = recomp_runner_alloc(FIGHTERS * 32u, 4u);
+    uint8_t profile[30];
+    const bool has_profile = read_active_profile(profile);
+    const char *root = recomp_disc_root_path ? recomp_disc_root_path : "";
+    if (records_loaded && has_profile == loaded_has_profile &&
+        memcmp(profile, loaded_profile, sizeof profile) == 0 &&
+        strcmp(root, loaded_root) == 0)
+        return;
+    loaded_has_profile = has_profile;
+    memcpy(loaded_profile, profile, sizeof profile);
+    snprintf(loaded_root, sizeof loaded_root, "%s", root);
     path[0] = 0;
-    if (recomp_disc_root_path && snprintf(path, sizeof path, "%s/.recomp-storage/christie-records-v1",
-            recomp_disc_root_path) >= (int)sizeof path) path[0] = 0;
-    FILE *in = path[0] ? fopen(path, "rb") : NULL;
-    if (in) {
-        const bool ok = fread(&records, sizeof records, 1u, in) == 1u && fgetc(in) == EOF && valid_records();
-        fclose(in);
-        if (ok) return;
-        fprintf(stderr, "recomp christie: ignoring invalid local records\n");
+    if (root[0]) {
+        const int n = has_profile
+            ? snprintf(path, sizeof path, "%s/.recomp-storage/christie-records-v1-%016llx",
+                root, (unsigned long long)profile_key_hash(profile))
+            : snprintf(path, sizeof path, "%s/.recomp-storage/christie-records-v1", root);
+        if (n < 0 || n >= (int)sizeof path) path[0] = 0;
+    }
+    records_writable = false;
+    records_loaded = false;
+    if (path[0]) {
+        errno = 0;
+        FILE *in = fopen(path, "rb");
+        if (in) {
+            const bool ok = fread(&records, sizeof records, 1u, in) == 1u && fgetc(in) == EOF && valid_records();
+            fclose(in);
+            records_writable = true;
+            records_loaded = true;
+            if (ok) return;
+            fprintf(stderr, "recomp christie: ignoring invalid local records\n");
+        } else if (errno == ENOENT) {
+            records_writable = true;
+            records_loaded = true;
+        } else {
+            fprintf(stderr, "recomp christie: could not read local records (%s); keeping file untouched\n",
+                strerror(errno));
+        }
+    } else {
+        records_loaded = true;
     }
     memset(&records, 0, sizeof records);
     records.version = 1;
 }
 
+void christie_records_init(void)
+{
+    names = recomp_runner_alloc(FIGHTERS * 32u, 4u);
+    records_loaded = false;
+    records_writable = false;
+    loaded_has_profile = false;
+    loaded_root[0] = 0;
+    memset(loaded_profile, 0, sizeof loaded_profile);
+    path[0] = 0;
+    memset(&records, 0, sizeof records);
+    records.version = 1;
+    sync_profile_records();
+}
+
 void christie_count_plays(unsigned index, unsigned count)
 {
+    sync_profile_records();
     uint32_t *plays = &records.plays[index];
     *plays += UINT32_MAX - *plays < count ? UINT32_MAX - *plays : count;
     save_records();
@@ -140,6 +214,7 @@ static void merge_rows(Record *out, uint32_t address, const Record *extra, unsig
 
 static void record_ranks(void)
 {
+    sync_profile_records();
     const uint32_t ranks = kernel_arg(1), result = kernel_arg(2);
     const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0;
     const unsigned mode = *recomp_memory(BATTLE_MODE, 1u);
@@ -150,16 +225,32 @@ static void record_ranks(void)
         sub_000C1440();
         if (!christie.enabled || !board->overall[0].reserved || (mode != 4 && !survival)) return;
         /* The stock insertion still owns the save. Shift the highlight past
-           better Christie results on the combined screen. */
+           Christie results that sort ahead of it on the combined screen. */
         uint32_t *rank = recomp_memory_u32(ranks + 4u * overall);
         if (*rank < TOP) {
             Record row;
             memcpy(&row, recomp_memory(overall_address(survival, tag) + *rank * 40u, 40u), 40u);
             for (unsigned i = 0; i < TOP && board->overall[i].reserved; ++i) {
                 const Record r = board->overall[i];
-                if (better(r.value, r.wins, row.value, row.wins, survival)) ++*rank;
+                if (!better(row.value, row.wins, r.value, r.wins, survival)) ++*rank;
             }
             if (*rank >= TOP) *rank = 0xffu;
+        }
+        if (tag) {
+            for (unsigned p = 4u; p < 6u; ++p) {
+                uint32_t *prank = recomp_memory_u32(ranks + 4u * p);
+                const unsigned idx = *prank & 0xffu;
+                unsigned place = *prank >> 8;
+                if (idx >= NO_RECORD || place >= BEST || !board->best[idx][0].reserved) continue;
+                const uint32_t addr = overall_address(survival, true) + (10u + idx * BEST) * 40u;
+                Record row;
+                memcpy(&row, recomp_memory(addr + place * 40u, 40u), 40u);
+                for (unsigned i = 0; i < BEST && board->best[idx][i].reserved; ++i) {
+                    const Record r = board->best[idx][i];
+                    if (!better(row.value, row.wins, r.value, r.wins, survival)) ++place;
+                }
+                *prank = place < BEST ? (idx | (place << 8)) : 0xffu;
+            }
         }
         return;
     }
@@ -216,6 +307,7 @@ static void record_ranks(void)
    fighter can change before the player has confirmed a character. */
 static void select_record(void)
 {
+    sync_profile_records();
     const uint32_t side = *recomp_memory(SIDE_SETUP, 1u) == 1u ? 0u : 1u;
     const bool her = *recomp_memory(PICKS + side * PICK_SIDE, 1u) == CHRISTIE;
     const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0;
@@ -249,6 +341,7 @@ static void select_record(void)
    Bonus pages use a separate sorted array with guest pointers to names. */
 static void draw_records(RecompFunction draw, bool survival, bool bonus)
 {
+    sync_profile_records();
     const unsigned page = bonus ? christie_get_u16(recomp_runtime.registers.ecx + 2u) % 4u : kernel_arg(3);
     if (!christie.enabled || (bonus && page != 0 && page != 2) || !*recomp_memory_u32(GAME_DATA)) {
         draw();
@@ -308,6 +401,7 @@ _Static_assert(sizeof(BonusRow) == 16, "ranking display row");
 
 static void bonus_rows(void)
 {
+    sync_profile_records();
     const uint32_t ui = recomp_runtime.registers.ecx;
     const unsigned page = christie_get_u16(ui + 2u);
     const bool single = page == 1 || page == 5 || page == 8;
@@ -356,6 +450,7 @@ static void bonus_rows(void)
 
 static void reset_records(RecompFunction reset, uint32_t caller, unsigned group)
 {
+    sync_profile_records();
     const bool clear = christie.enabled && kernel_arg(0) == caller;
     reset();
     if (!clear) return;

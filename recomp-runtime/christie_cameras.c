@@ -60,18 +60,20 @@ static bool link_throw_script(uint32_t payload, uint32_t payload_size, uint32_t 
     uint32_t nscr, const uint32_t nst[4], uint32_t base_scr, const uint32_t base_st[4])
 {
     uint32_t x = start;
-    while (x + 4u <= payload_size) {
+    while (payload_size >= 4u && x <= payload_size - 4u) {
         const uint16_t op = christie_get_u16(payload + x);
         const uint32_t words = christie_get_u16(payload + x + 2u);
-        if (words == 0u || x + 4u * words > payload_size) return false;
+        if (words == 0u || words > (payload_size - x) / 4u) return false;
         if (op == SCRIPT_ALT) {
+            if (words != 3u) return false;
             const uint32_t alt = *recomp_memory_u32(payload + x + 8u);
-            if (words != 3u || alt >= nscr) return false;
+            if (alt >= nscr) return false;
             *recomp_memory_u32(payload + x + 8u) = base_scr + alt;
         } else if (op == SCRIPT_LINK) {
+            if (words != 3u) return false;
             const uint32_t ch = *recomp_memory_u32(payload + x + 4u);
             const uint32_t st = *recomp_memory_u32(payload + x + 8u);
-            if (words != 3u || ch >= CAMERA_TABLES - 1u || st >= nst[ch]) return false;
+            if (ch >= CAMERA_TABLES - 1u || st >= nst[ch]) return false;
             *recomp_memory_u32(payload + x + 8u) = base_st[ch] + st;
         }
         x += 4u * words;
@@ -247,7 +249,7 @@ bool christie_install_cameras(void)
             for (uint32_t k = 0u; ok && k < total_offs; ++k) {
                 uint32_t off;
                 memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
-                ok = (off & 3u) == 0u && off + 4u <= payload_size;
+                ok = (off & 3u) == 0u && payload_size >= 4u && off <= payload_size - 4u;
             }
             has_throw = ok;
         }

@@ -140,13 +140,34 @@ static void test_online(void)
         shown_value == 20 && *b(UI + 0x80e) == 5 && *b(UI + 0x810) == 10);
 }
 
+static uint64_t test_profile_hash(const uint8_t key[30])
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < 30u; ++i) {
+        h ^= key[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
 void test_records(const char *folder)
 {
-    char storage[256], file[300];
+    char storage[256], file[300], file_a[300], file_b[300], file_c[300];
+    uint8_t key_a[30] = {'A'}, key_b[30] = {'B'}, key_c[30] = {'C'};
     snprintf(storage, sizeof storage, "%s/.recomp-storage", folder);
     snprintf(file, sizeof file, "%s/christie-records-v1", storage);
+    snprintf(file_a, sizeof file_a, "%s/christie-records-v1-%016llx", storage,
+        (unsigned long long)test_profile_hash(key_a));
+    snprintf(file_b, sizeof file_b, "%s/christie-records-v1-%016llx", storage,
+        (unsigned long long)test_profile_hash(key_b));
+    snprintf(file_c, sizeof file_c, "%s/christie-records-v1-%016llx", storage,
+        (unsigned long long)test_profile_hash(key_c));
     make_folder(storage);
     remove(file);
+    remove(file_a);
+    remove(file_b);
+    remove_folder(file_c);
+    remove(file_c);
     recomp_disc_root_path = folder;
     christie_records_init();
     recomp_christie_set_enabled(true);
@@ -246,12 +267,52 @@ void test_records(const char *folder)
     expect("clear single", *u(ROWS + 8) == 0);
     bonus(7);
     expect("tag survives single reset", *u(ROWS + 8) == 12500);
-    FILE *out = fopen(file, "wb");
+    /* Non-pick tie & tag partner personal highlight shift. */
+    *b(TAG_MATCH) = 1;
+    *b(MODE) = 4;
+    *b(PICKS) = HELENA;
+    *b(PICKS + 1) = KASUMI;
+    *u(PROFILE + 0x74 + 0x898) = 800; /* tied with Christie+Helena overall (800) */
+    *u(PROFILE + 0x74 + 0x898 + (10u + 7u * 3u) * 40u) = 800; /* tied with Helena personal (800) */
+    *u(RANKS + 4u * 2u) = 0u;
+    *u(RANKS + 4u * 4u) = 7u | (0u << 8);
+    *u(RANKS + 4u * 5u) = 0xffu;
+    call(0xc1440, 2, RANKS, RESULT, 0);
+    expect("tie shifts overall and partner personal",
+        *u(RANKS + 4u * 2u) == 1u && *u(RANKS + 4u * 4u) == (7u | (1u << 8)));
+    *u(PROFILE + 0x74 + 0x898) = 2000;
+    *u(PROFILE + 0x74 + 0x898 + (10u + 7u * 3u) * 40u) = 2000;
+
+    /* Separate profiles keep separate sidecars; clearing B leaves A intact. */
+    *b(0x8019f8) = 'B';
+    bonus(7);
+    expect("profile B starts empty", *u(ROWS + 8) == 0);
+    *u(recomp_runtime.registers.esp -= 4u) = 0x11db32;
+    recomp_christie_lookup_manual(0x22430)();
+    recomp_runtime.registers.esp += 4u;
+    *b(0x8019f8) = 'A';
+    bonus(7);
+    expect("profile A survives B clear", *u(ROWS + 8) == 12500);
+
+    /* Unreadable sidecar (directory blocking fopen) must not be overwritten. */
+    make_folder(file_c);
+    *b(0x8019f8) = 'C';
+    *b(TAG_MATCH) = 0;
+    *b(PICKS) = CHRISTIE;
+    *b(MODE) = 4;
+    ticks = 700;
+    call(0xc1440, 2, RANKS, RESULT, 0);
+    expect("failed open keeps path untouched", remove_folder(file_c) == 0);
+    *b(0x8019f8) = 'A';
+
+    FILE *out = fopen(file_a, "wb");
     if (out) { fputs("bad", out); fclose(out); }
     christie_records_init();
     bonus(7);
     expect("truncated file ignored", *u(ROWS + 8) == 0);
     remove(file);
+    remove(file_a);
+    remove(file_b);
     remove_folder(storage);
     recomp_disc_root_path = NULL;
     test_online();
