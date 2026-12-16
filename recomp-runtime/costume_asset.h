@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* DOAXBV swimsuit asset representation and DXC1 loader. Pure asset/format layer:
+   no DOA2U guest RAM, D3D8 presenter, or UI dependencies. */
+#ifndef DOA2U_RECOMP_COSTUME_ASSET_H
+#define DOA2U_RECOMP_COSTUME_ASSET_H
+
+#include "d3d_presenter.h"
+#include "suit_chain.h"
+#include "suit_joints.h"
+#include "suit_legs.h"
+#include "suit_recipe.h"
+#include "suit_skirt.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+    RECOMP_COSTUME_DOAX_BONES = 32,
+    RECOMP_COSTUME_MAX_WORLDS = 4,
+};
+
+typedef struct RecompCostumeTexture {
+    RecompD3dTextureDesc desc;
+    uint8_t *bytes, *palette;
+    uint32_t byte_count, palette_count;
+} RecompCostumeTexture;
+
+typedef struct RecompCostumePart {
+    uint32_t stride, fvf, primitive, vertex_count, index_count, flags, world_count;
+    int32_t texture;
+    uint32_t bones[RECOMP_COSTUME_MAX_WORLDS];
+    float offsets[RECOMP_COSTUME_MAX_WORLDS][16];
+    uint8_t *vertices;
+    uint16_t *indices;
+    float *skinned; /* vertex_count * 8 floats: position, normal, uv */
+    bool has_material;
+    float material[17]; /* source D3DMATERIAL8: diffuse, ambient, specular, emissive, power */
+    bool has_alpha_test, alpha_test;
+    uint32_t alpha_func, alpha_ref;
+    bool soft;
+    float soft_params[4];
+    float source_rotation[9];
+    float anchor[3];
+    bool hang;
+    float *mask;
+    uint32_t file_index;
+    RecompSuitJoint *joint;
+    uint32_t hand_bone;
+    float *fist, *flat;
+    uint32_t leg_count, leg_foot, leg_on_shin;
+    float leg_inverse[16];
+    RecompSuitLegVertex *leg;
+    bool leg_moved;
+    float *follow_delta;
+    uint32_t *wrap;
+    float *wrap_w;
+} RecompCostumePart;
+
+typedef struct RecompCostumeAssetSkirt {
+    RecompSuitSkirtShape shape;
+    uint32_t ref_count;
+    RecompSuitSkirtVertex *ref;
+} RecompCostumeAssetSkirt;
+
+typedef struct RecompCostumeAssetChain {
+    RecompSuitChainShape shape;
+    uint32_t ref_count;
+    RecompSuitChainVertex *ref;
+} RecompCostumeAssetChain;
+
+typedef struct RecompCostumeAsset {
+    uint32_t relative_count;
+    uint32_t relative_bone[16], relative_parent[16];
+    float relative[16][16];
+    uint32_t hierarchy_count;
+    uint32_t hierarchy_bone[32], hierarchy_parent[32];
+    float hierarchy_offset[32][3];
+    RecompCostumeTexture *textures;
+    uint32_t texture_count;
+    RecompCostumePart *parts;
+    uint32_t part_count;
+    bool leg_fitted[2];
+    float leg_rest[2][16];
+    float head_up, head_forward;
+    float chest_to_head[16];
+    int chest_to_head_state;
+    bool cloth_bound;
+    uint32_t serial, skirt_count;
+    RecompCostumeAssetSkirt *skirts;
+    uint32_t chain_count;
+    RecompCostumeAssetChain *chains;
+} RecompCostumeAsset;
+
+/* Builds a suit recipe from pack[pack_index] against disc and parses its DXC1
+   image into out (zero-initialized by the caller). slot assigns synthetic
+   texture addresses so cached assets do not collide in the presenter cache. */
+bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
+    unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *out);
+
+void recomp_costume_asset_free(RecompCostumeAsset *asset);
+
+enum { RECOMP_COSTUME_CACHE_SLOTS = 12 };
+
+typedef struct RecompCostumeCache {
+    struct {
+        int index;
+        const RecompSuitPack *pack;
+        const RecompSuitDisc *disc;
+        RecompCostumeAsset *asset;
+        uint64_t used;
+    } slots[RECOMP_COSTUME_CACHE_SLOTS];
+    uint64_t clock;
+    uint32_t serial;
+} RecompCostumeCache;
+
+/* Returns a cached or freshly built asset for pack[index], evicting the least
+   recently used slot not currently worn by any fighter in worn[worn_count]. */
+RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
+    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
+    RecompCostumeAsset *const *worn, unsigned worn_count);
+
+#endif
