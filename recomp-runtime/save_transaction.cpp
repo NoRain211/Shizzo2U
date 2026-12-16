@@ -121,8 +121,8 @@ bool exists_plain(const fs::path &path)
         if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
         require(false, pathText(path) + ": " + win32_error("GetFileAttributesW", error));
     }
-    require((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0,
-        pathText(path) + ": " + reparse_tag(path));
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        require(false, pathText(path) + ": " + reparse_tag(path));
     return true;
 #else
     std::error_code ec;
@@ -132,8 +132,8 @@ bool exists_plain(const fs::path &path)
     if (status.type() == fs::file_type::not_found) {
         return false;
     }
-    require(status.type() != fs::file_type::symlink,
-        pathText(path) + ": symlink");
+    if (status.type() == fs::file_type::symlink)
+        require(false, pathText(path) + ": symlink");
     return true;
 #endif
 }
@@ -143,16 +143,16 @@ void check_parents(const fs::path &path)
     fs::path part;
     for (const auto &component : path) {
         part /= component;
-        if (exists_plain(part))
-            require(fs::is_directory(part), pathText(part) + ": not a directory");
+        if (exists_plain(part) && !fs::is_directory(part))
+            require(false, pathText(part) + ": not a directory");
     }
 }
 
 void check_tree(const fs::path &path)
 {
     if (!exists_plain(path)) return;
-    require(fs::is_directory(path) || fs::is_regular_file(path),
-        pathText(path) + ": neither a directory nor a regular file");
+    if (!fs::is_directory(path) && !fs::is_regular_file(path))
+        require(false, pathText(path) + ": neither a directory nor a regular file");
     if (fs::is_directory(path)) {
         for (const auto &entry : fs::directory_iterator(path))
             check_tree(entry.path());
@@ -165,9 +165,10 @@ void remove_tree(const fs::path &path)
 #ifdef _WIN32
     auto clear_readonly = [&](auto &&self, const fs::path &entry) -> void {
         const DWORD attributes = GetFileAttributesW(entry.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES)
-            require(false, pathText(entry) + ": " +
-                win32_error("GetFileAttributesW", GetLastError()));
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            require(false, pathText(entry) + ": " + win32_error("GetFileAttributesW", error));
+        }
         if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
             for (const auto &child : fs::directory_iterator(entry))
                 self(self, child.path());
@@ -176,9 +177,10 @@ void remove_tree(const fs::path &path)
             DWORD writable = attributes & ~(FILE_ATTRIBUTE_READONLY |
                 FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
             if (writable == 0u) writable = FILE_ATTRIBUTE_NORMAL;
-            if (SetFileAttributesW(entry.c_str(), writable) == 0)
-                require(false, pathText(entry) + ": " +
-                    win32_error("SetFileAttributesW", GetLastError()));
+            if (SetFileAttributesW(entry.c_str(), writable) == 0) {
+                const DWORD error = GetLastError();
+                require(false, pathText(entry) + ": " + win32_error("SetFileAttributesW", error));
+            }
         }
     };
     if (exists_plain(path)) clear_readonly(clear_readonly, path);
@@ -213,7 +215,7 @@ void remove_file(const fs::path &path)
         Sleep((500u - elapsed < 10u) ? 500u - elapsed : 10u);
     }
 #else
-    require(fs::remove(path), pathText(path) + ": remove failed");
+    if (!fs::remove(path)) require(false, pathText(path) + ": remove failed");
 #endif
 }
 
@@ -222,7 +224,7 @@ void write_file(const fs::path &path, std::string_view data)
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream.write(data.data(), static_cast<std::streamsize>(data.size()));
     stream.close();
-    require(!stream.fail(), pathText(path) + ": write failed");
+    if (stream.fail()) require(false, pathText(path) + ": write failed");
 }
 
 /* Syncs a path and the directory holding it. The undo journal must be on disk
@@ -233,7 +235,7 @@ void sync_to_disk(const fs::path &path)
 #ifndef _WIN32
     for (const fs::path &target : {path, path.parent_path()}) {
         const int fd = open(target.c_str(), O_RDONLY | O_CLOEXEC);
-        require(fd >= 0, pathText(target) + ": open for sync failed");
+        if (fd < 0) require(false, pathText(target) + ": open for sync failed");
 #ifdef __APPLE__
         // macOS fsync leaves data in the drive cache; F_FULLFSYNC flushes it.
         const bool synced = fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0;
@@ -241,7 +243,7 @@ void sync_to_disk(const fs::path &path)
         const bool synced = fsync(fd) == 0;
 #endif
         close(fd);
-        require(synced, pathText(target) + ": sync failed");
+        if (!synced) require(false, pathText(target) + ": sync failed");
     }
 #else
     // shortcut: Windows keeps its tested behavior; flush here if a Windows torn save is reported.
@@ -257,26 +259,33 @@ std::string read_file(const fs::path &path)
     HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        require(false, pathText(path) + ": " + win32_error("CreateFileW", GetLastError()));
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        require(false, pathText(path) + ": " + win32_error("CreateFileW", error));
+    }
     std::string data;
     LARGE_INTEGER size{};
+    DWORD read_error = 0u;
     bool read = GetFileSizeEx(handle, &size) != 0 && size.QuadPart >= 0;
+    if (!read) read_error = GetLastError();
     if (read) data.resize(static_cast<size_t>(size.QuadPart));
     for (size_t at = 0; read && at < data.size();) {
         const DWORD chunk = static_cast<DWORD>((std::min)(data.size() - at, size_t(1) << 30));
         DWORD got = 0;
         read = ReadFile(handle, data.data() + at, chunk, &got, nullptr) != 0 && got != 0;
+        if (!read) read_error = GetLastError();
         at += got;
     }
     const bool closed = CloseHandle(handle) != 0;
-    require(read && closed, pathText(path) + ": read or close failed");
+    const DWORD close_error = closed ? 0u : GetLastError();
+    if (!read) require(false, pathText(path) + ": " + win32_error("ReadFile", read_error));
+    if (!closed) require(false, pathText(path) + ": " + win32_error("CloseHandle", close_error));
     return data;
 #else
     std::string data(static_cast<size_t>(fs::file_size(path)), '\0');
     std::ifstream stream(path, std::ios::binary);
     stream.read(data.data(), static_cast<std::streamsize>(data.size()));
-    require(!stream.fail());
+    if (stream.fail()) require(false, pathText(path) + ": read failed");
     return data;
 #endif
 }
@@ -301,26 +310,31 @@ void save_node(std::string &out, const fs::path &path, const fs::path &relative)
     HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        require(false, pathText(path) + ": " + win32_error("CreateFileW", GetLastError()));
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        require(false, pathText(path) + ": " + win32_error("CreateFileW", error));
+    }
     FILE_BASIC_INFO info{};
     const bool queried = GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof info) != 0;
     const DWORD query_error = queried ? 0u : GetLastError();
     const bool closed = CloseHandle(handle) != 0;
     const DWORD close_error = closed ? 0u : GetLastError();
-    require(queried, pathText(path) + ": " +
-        win32_error("GetFileInformationByHandleEx", query_error));
-    require(closed, pathText(path) + ": " + win32_error("CloseHandle", close_error));
-    require((info.FileAttributes & unsupported_attributes) == 0,
-        pathText(path) + ": unsupported attributes " +
-        hex_format(info.FileAttributes & unsupported_attributes));
+    if (!queried)
+        require(false, pathText(path) + ": " +
+            win32_error("GetFileInformationByHandleEx", query_error));
+    if (!closed)
+        require(false, pathText(path) + ": " + win32_error("CloseHandle", close_error));
+    if ((info.FileAttributes & unsupported_attributes) != 0)
+        require(false, pathText(path) + ": unsupported attributes " +
+            hex_format(info.FileAttributes & unsupported_attributes));
     saved_attributes = info.FileAttributes;
     const bool directory = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     times = {uint64_t(info.CreationTime.QuadPart), uint64_t(info.LastAccessTime.QuadPart),
         uint64_t(info.LastWriteTime.QuadPart), uint64_t(info.ChangeTime.QuadPart)};
 #else
     const auto status = fs::symlink_status(path);
-    require(fs::is_directory(status) || fs::is_regular_file(status));
+    if (!fs::is_directory(status) && !fs::is_regular_file(status))
+        require(false, pathText(path) + ": neither a directory nor a regular file");
     const bool directory = fs::is_directory(status);
     times.write = static_cast<uint64_t>(fs::last_write_time(path).time_since_epoch().count());
 #endif
@@ -346,7 +360,7 @@ std::string snapshot_live()
     std::string out(undo_magic, sizeof undo_magic);
     put(out, uint64_t(0));
     if (exists_plain(live)) {
-        require(fs::is_directory(live));
+        if (!fs::is_directory(live)) require(false, pathText(live) + ": not a directory");
         save_node(out, live, fs::path());
     }
     const uint64_t size = out.size();
@@ -381,8 +395,10 @@ void set_metadata(const Node &node)
     HANDLE handle = CreateFileW(node.path.c_str(), FILE_WRITE_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        require(false, pathText(node.path) + ": " + win32_error("CreateFileW", GetLastError()));
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        require(false, pathText(node.path) + ": " + win32_error("CreateFileW", error));
+    }
     FILE_BASIC_INFO info{};
     info.CreationTime.QuadPart = LONGLONG(node.times.creation);
     info.LastAccessTime.QuadPart = LONGLONG(node.times.access);
@@ -393,9 +409,11 @@ void set_metadata(const Node &node)
     const DWORD copy_error = copied ? 0u : GetLastError();
     const bool closed = CloseHandle(handle) != 0;
     const DWORD close_error = closed ? 0u : GetLastError();
-    require(copied, pathText(node.path) + ": " +
-        win32_error("SetFileInformationByHandle", copy_error));
-    require(closed, pathText(node.path) + ": " + win32_error("CloseHandle", close_error));
+    if (!copied)
+        require(false, pathText(node.path) + ": " +
+            win32_error("SetFileInformationByHandle", copy_error));
+    if (!closed)
+        require(false, pathText(node.path) + ": " + win32_error("CloseHandle", close_error));
 #else
     fs::last_write_time(node.path, fs::file_time_type(
         fs::file_time_type::duration(static_cast<int64_t>(node.times.write))));
@@ -441,9 +459,9 @@ void restore(std::string_view image)
                 "undo image: node attributes overflow");
             node.attributes = static_cast<uint32_t>(attributes);
 #ifdef _WIN32
-            require((node.attributes & unsupported_attributes) == 0u,
-                "undo image: unsupported attributes " +
-                hex_format(node.attributes & unsupported_attributes));
+            if ((node.attributes & unsupported_attributes) != 0u)
+                require(false, "undo image: unsupported attributes " +
+                    hex_format(node.attributes & unsupported_attributes));
 #endif
         }
         const auto name = in.take(in.number());
@@ -472,8 +490,8 @@ void restore(std::string_view image)
     fs::create_directories(root.parent_path());
     for (const auto &node : nodes) {
         if (node.directory) {
-            require(fs::create_directory(node.path),
-                pathText(node.path) + ": create directory failed");
+            if (!fs::create_directory(node.path))
+                require(false, pathText(node.path) + ": create directory failed");
         } else {
             write_file(node.path, node.data);
             set_metadata(node);
@@ -535,11 +553,11 @@ bool check_journal()
                 "save journal from an older build; run that build once to recover it");
         }
         /* An upgrade interrupted before its rename leaves version.tmp. */
-        require(name == "version" || name == "lock" || name == "undo" ||
-            (legacy && name == "version.tmp"),
-            pathText(journal) + ": unexpected entry \"" + pathText(name) + "\"");
-        require(exists_plain(entry.path()) && fs::is_regular_file(entry.path()),
-            pathText(entry.path()) + ": not a regular file");
+        if (name != "version" && name != "lock" && name != "undo" &&
+            !(legacy && name == "version.tmp"))
+            require(false, pathText(journal) + ": unexpected entry \"" + pathText(name) + "\"");
+        if (!exists_plain(entry.path()) || !fs::is_regular_file(entry.path()))
+            require(false, pathText(entry.path()) + ": not a regular file");
     }
     return legacy;
 }
@@ -589,9 +607,8 @@ extern "C" bool recomp_save_initialize(const char *disc_root)
             pathText(journal) + ": journal folder missing or not a directory");
 #ifdef _WIN32
         const auto lock_path = journal / "lock";
-        if (exists_plain(lock_path))
-            require(fs::is_regular_file(lock_path),
-                pathText(lock_path) + ": not a regular file");
+        if (exists_plain(lock_path) && !fs::is_regular_file(lock_path))
+            require(false, pathText(lock_path) + ": not a regular file");
         /* The lock opens with no sharing; a second runner that is still
            starting up holds it briefly, so retry for a moment before failing. */
         const DWORD lock_started = GetTickCount();
@@ -601,29 +618,30 @@ extern "C" bool recomp_save_initialize(const char *disc_root)
             if (journal_lock != INVALID_HANDLE_VALUE) break;
             const DWORD error = GetLastError();
             const DWORD elapsed = GetTickCount() - lock_started;
-            require(journal_lock != INVALID_HANDLE_VALUE ||
-                ((error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) &&
-                 elapsed < 2000u),
-                pathText(lock_path) + ": " + win32_error("CreateFileW journal lock", error));
+            if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) ||
+                elapsed >= 2000u)
+                require(false, pathText(lock_path) + ": " +
+                    win32_error("CreateFileW journal lock", error));
             Sleep(100u);
         }
         BY_HANDLE_FILE_INFORMATION lock_info;
-        if (GetFileInformationByHandle(journal_lock, &lock_info) == 0)
+        if (GetFileInformationByHandle(journal_lock, &lock_info) == 0) {
+            const DWORD error = GetLastError();
             require(false, pathText(lock_path) + ": " +
-                win32_error("GetFileInformationByHandle", GetLastError()));
-        require((lock_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0,
-            pathText(lock_path) + ": " + reparse_tag(lock_path));
-        require(lock_info.nFileSizeHigh == 0 && lock_info.nFileSizeLow == 0,
-            pathText(lock_path) + ": nonzero size");
+                win32_error("GetFileInformationByHandle", error));
+        }
+        if ((lock_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            require(false, pathText(lock_path) + ": " + reparse_tag(lock_path));
+        if (lock_info.nFileSizeHigh != 0 || lock_info.nFileSizeLow != 0)
+            require(false, pathText(lock_path) + ": nonzero size");
 #else
         const auto lock_path = journal / "lock";
-        if (exists_plain(lock_path))
-            require(fs::is_regular_file(lock_path),
-                pathText(lock_path) + ": not a regular file");
+        if (exists_plain(lock_path) && !fs::is_regular_file(lock_path))
+            require(false, pathText(lock_path) + ": not a regular file");
         journal_lock = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-        require(journal_lock >= 0, pathText(lock_path) + ": open failed");
-        require(flock(journal_lock, LOCK_EX | LOCK_NB) == 0,
-            pathText(lock_path) + ": journal lock held by another process");
+        if (journal_lock < 0) require(false, pathText(lock_path) + ": open failed");
+        if (flock(journal_lock, LOCK_EX | LOCK_NB) != 0)
+            require(false, pathText(lock_path) + ": journal lock held by another process");
 #endif
         if (created) {
             write_file(journal / "version", version);
@@ -669,7 +687,7 @@ extern "C" bool recomp_save_begin(uint32_t owner)
         return true;
     }
     try {
-        require(!exists_plain(undo));
+        if (exists_plain(undo)) require(false, pathText(undo) + ": undo image already exists");
         write_file(undo, snapshot_live());
         sync_to_disk(undo);
         active_owner = owner;
@@ -689,7 +707,7 @@ extern "C" bool recomp_save_end(uint32_t owner, bool success)
     failed = failed || !success;
     if (--depth != 0) return !failed;
     try {
-        require(exists_plain(undo));
+        if (!exists_plain(undo)) require(false, pathText(undo) + ": undo image missing");
         if (failed) {
             recover();
         } else {
