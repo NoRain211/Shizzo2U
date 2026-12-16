@@ -185,7 +185,8 @@ class Doa4LayoutTests(unittest.TestCase):
         swizzle = 0xD10
         struct.pack_into(">4I", blob, 12 + 20 + 16, flags, loc, dims, swizzle)
         xpr = x360.Xpr2.from_bytes("big", bytes(blob))
-        with mock.patch.object(x360, "tiled_addresses", side_effect=AssertionError("should not allocate")):
+        with mock.patch.object(x360, "require_numpy"), \
+             mock.patch.object(x360, "tiled_addresses", side_effect=AssertionError("should not allocate")):
             with self.assertRaisesRegex(ValueError, "truncated TX2D"):
                 x360.texture(xpr, 0)
 
