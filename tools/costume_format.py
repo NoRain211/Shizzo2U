@@ -6,9 +6,12 @@ third-party packages; geometry converters import numpy lazily when converting.
 """
 from array import array
 from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
+import shutil
 import struct
 import sys
+import tempfile
 
 try:
     import numpy as np
@@ -112,12 +115,23 @@ class AfsReader:
         if count == 0 or count > 0x100000 or 8 + 8 * (count + 1) > size:
             self.close()
             raise ValueError(f"unsupported AFS entry count {count}")
-        table = struct.unpack(f"<{2 * count + 2}I", stream.read(8 * count + 8))
+        raw_table = stream.read(8 * count + 8)
+        if len(raw_table) != 8 * count + 8:
+            self.close()
+            raise ValueError("truncated AFS entry table")
+        table = struct.unpack(f"<{2 * count + 2}I", raw_table)
         self.entries = [(table[2 * i], table[2 * i + 1]) for i in range(count)]
         names_off, names_len = table[2 * count], table[2 * count + 1]
         if not names_off and self.entries and self.entries[0][0] >= 8:
+            if self.entries[0][0] > size:
+                self.close()
+                raise ValueError("AFS first entry offset exceeds archive size")
             stream.seek(base + self.entries[0][0] - 8)
-            names_off, names_len = struct.unpack("<II", stream.read(8))
+            raw_ptr = stream.read(8)
+            if len(raw_ptr) != 8:
+                self.close()
+                raise ValueError("truncated AFS name-table pointer")
+            names_off, names_len = struct.unpack("<II", raw_ptr)
         self.names = [None] * count
         if names_off and names_len >= 48 * count and names_off + 48 * count <= size:
             stream.seek(base + names_off)
@@ -641,17 +655,28 @@ def _doa3_section_b(cat, c):
         while q < c and cat[q] != 0xFF:
             q += 0x4C
         start = (q + 0x4C + 15) & ~15
-    for cand in range(start, c, 16):
+    cand = start
+    while cand < c:
         q, n = cand, 0
+        failed_at = None
         while q + 8 <= c and u32(cat, q) != 0xFF:
             k, o = u32(cat, q), u32(cat, q + 4)
             if k not in _VALID_DOA3_PHYS or (o != 0xFFFFFFFF and (o < 8 or o >= c - cand)):
+                failed_at = q
                 break
             q += 8
             n += 1
-        else:
-            if q + 4 <= c and u32(cat, q) == 0xFF and (n > 0 or cand == start):
+        if failed_at is not None:
+            # Every cand' in (cand, failed_at] (step 16) visits failed_at with an
+            # equal or tighter (c - cand') bound and fails at the same record.
+            cand = start + ((failed_at + 8 - start + 15) // 16) * 16
+            continue
+        if q + 4 <= c and u32(cat, q) == 0xFF:
+            if n > 0 or cand == start:
                 return cand
+            cand = start + ((q + 4 - start + 15) // 16) * 16
+            continue
+        break
     return start
 
 
@@ -702,30 +727,80 @@ def plain_doa3_cat(cat):
 
 # ---- Mods folder layout helpers ---------------------------------------------
 
-def next_slots_in(mods_dir, ignore_mods=()):
-    """Per fighter character ID -> first unused primary slot under `mods_dir`."""
+def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Yield (mod_name_lower, char_id, stem_lower) for active `.xpr` files under `mods_dir`."""
     mods_dir = Path(mods_dir)
     ignored = {m.lower() for m in ignore_mods}
-    used = {}
+    ignored_rels = {
+        m.lower(): {Path(r).as_posix().lower() for r in rels}
+        for m, rels in (ignore_rel_by_mod or {}).items()
+    }
     if not mods_dir.is_dir():
-        return {}
+        return
     for mod in sorted(mods_dir.iterdir()):
-        if not mod.is_dir() or mod.name.startswith((".", "_")) or mod.name.lower() in ignored:
+        mod_low = mod.name.lower()
+        if not mod.is_dir() or mod.name.startswith((".", "_")) or mod_low in ignored:
             continue
         costumes = mod / "costumes"
         if not costumes.is_dir():
             continue
-        for p in costumes.rglob("*.xpr"):
-            stem = p.stem.lower()
-            if stem.startswith(("s", "r")):
+        skip_rels = ignored_rels.get(mod_low, ())
+        for p in sorted(costumes.rglob("*.xpr")):
+            rel_no_ext = p.relative_to(mod).with_suffix("").as_posix().lower()
+            if rel_no_ext in skip_rels:
                 continue
             try:
                 char_id = int(p.parent.name)
-                slot = int(stem.split("_", 1)[0].split("h", 1)[0])
             except ValueError:
                 continue
-            used[char_id] = max(used.get(char_id, -1), slot)
-    return {c: s + 1 for c, s in used.items()}
+            yield mod_low, char_id, p.stem.lower()
+
+
+def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Per fighter character ID -> set of occupied primary slot numbers under `mods_dir`."""
+    occupied = {}
+    for _mod, char_id, stem in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
+        if stem.startswith(("s", "r")):
+            continue
+        try:
+            slot = int(stem.split("_", 1)[0].split("h", 1)[0])
+        except ValueError:
+            continue
+        if slot >= 0:
+            occupied.setdefault(char_id, set()).add(slot)
+    return occupied
+
+
+def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Per fighter character ID -> count of existing non-rNN extra costume stems."""
+    stems_by_char = {}
+    for _mod, char_id, stem in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
+        if stem.startswith("r"):
+            continue
+        stems_by_char.setdefault(char_id, set()).add(stem)
+    return {c: len(stems) for c, stems in stems_by_char.items()}
+
+
+def next_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Per fighter character ID -> first unused primary slot under `mods_dir`."""
+    occupied = occupied_slots_in(mods_dir, ignore_mods, ignore_rel_by_mod)
+    return {c: max(slots) + 1 for c, slots in occupied.items() if slots}
+
+
+def allocate_primary_slot(next_slots, occupied_slots, char_id):
+    """Pick a primary slot for `char_id`, appending first and falling back to gaps."""
+    used = occupied_slots.setdefault(char_id, set())
+    slot = next_slots.get(char_id, 0)
+    while slot < MAX_EXTRA_SLOTS and slot in used:
+        slot += 1
+    if slot >= MAX_EXTRA_SLOTS:
+        slot = next((s for s in range(MAX_EXTRA_SLOTS) if s not in used), None)
+        if slot is None:
+            return None
+    used.add(slot)
+    if slot >= next_slots.get(char_id, 0):
+        next_slots[char_id] = slot + 1
+    return slot
 
 
 def find_mod_primary_slots(mods_dir):
@@ -769,3 +844,85 @@ def write_if_changed(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.is_file() or path.read_bytes() != data:
         path.write_bytes(data)
+
+
+def _prune_empty_parents(directory, stop_at):
+    """Remove empty directories upward until reaching `stop_at` (not removed)."""
+    stop = Path(stop_at).resolve()
+    cur = Path(directory)
+    while cur.exists():
+        if cur.resolve() == stop:
+            break
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
+def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
+    """Atomically write `files` ({rel_path: bytes}) into `out_dir/mod_name` and remove `remove_paths`.
+
+    Unrelated files inside `out_dir/mod_name` are preserved. New files are staged in a
+    sibling temporary directory first; if any write or swap fails, every overwritten or
+    removed file is restored so no partial costume pair is left behind.
+    """
+    out_dir = Path(out_dir)
+    mod_dir = safe_mod_dir(out_dir, mod_name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".staging-{mod_name}-", dir=out_dir))
+    backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{mod_name}-", dir=out_dir))
+    moved_out = []
+    moved_in = []
+    created_mod_dir = not mod_dir.exists()
+    try:
+        staged = []
+        for rel, data in files.items():
+            rel = Path(rel)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"invalid relative path {rel}")
+            src = stage_dir / rel
+            write_if_changed(src, data)
+            staged.append((rel, src))
+
+        to_backup = list(dict.fromkeys([Path(r) for r in files] + [Path(r) for r in remove_paths]))
+        for rel in to_backup:
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"invalid relative path {rel}")
+            live = mod_dir / rel
+            if live.is_file():
+                bak = backup_dir / rel
+                bak.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(live, bak)
+                moved_out.append((rel, bak))
+
+        for rel, src in staged:
+            live = mod_dir / rel
+            live.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src, live)
+            moved_in.append(rel)
+
+        for rel in remove_paths:
+            _prune_empty_parents((mod_dir / rel).parent, stop_at=out_dir)
+    except Exception:
+        for rel in reversed(moved_in):
+            live = mod_dir / rel
+            try:
+                if live.is_file():
+                    live.unlink()
+            except OSError:
+                pass
+        for rel, bak in reversed(moved_out):
+            live = mod_dir / rel
+            try:
+                live.parent.mkdir(parents=True, exist_ok=True)
+                if bak.is_file():
+                    os.replace(bak, live)
+            except OSError:
+                pass
+        if created_mod_dir and mod_dir.is_dir():
+            shutil.rmtree(mod_dir, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)

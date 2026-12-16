@@ -8,7 +8,9 @@ except ImportError:
     np = None
 
 from costume_format import (
+    apv_sets,
     cat_section_end,
+    pack_apv_section,
     parse_xpr,
     read_joints,
     require_numpy,
@@ -338,15 +340,20 @@ def _eye_opening_center(xpr, head_obj_idx):
     P0, P1, P2 = P0[valid], P1[valid], P2[valid]
     v0x, v0y, v1x, v1y = v0x[valid], v0y[valid], v1x[valid], v1y[valid]
     d00, d01, d11, denom = d00[valid], d01[valid], d11[valid], denom[valid]
-    v2x = qx[:, None] - P0[None, :, 0]
-    v2y = qy[:, None] - P0[None, :, 1]
-    d20 = v2x * v0x[None, :] + v2y * v0y[None, :]
-    d21 = v2x * v1x[None, :] + v2y * v1y[None, :]
-    u = (d11[None, :] * d20 - d01[None, :] * d21) / denom[None, :]
-    w = (d00[None, :] * d21 - d01[None, :] * d20) / denom[None, :]
-    hit = (u >= -1e-4) & (w >= -1e-4) & (u + w <= 1.0001)
-    zs = P0[None, :, 2] + u * (P2[None, :, 2] - P0[None, :, 2]) + w * (P1[None, :, 2] - P0[None, :, 2])
-    zmax = np.where(hit, zs, -1.0).max(axis=1).reshape(len(ys), len(xs))
+    zmax = np.full(len(qx), -1.0, dtype=np.float64)
+    for start in range(0, len(P0), 256):
+        end = start + 256
+        p0, p1, p2 = P0[start:end], P1[start:end], P2[start:end]
+        v2x = qx[:, None] - p0[None, :, 0]
+        v2y = qy[:, None] - p0[None, :, 1]
+        d20 = v2x * v0x[None, start:end] + v2y * v0y[None, start:end]
+        d21 = v2x * v1x[None, start:end] + v2y * v1y[None, start:end]
+        u = (d11[None, start:end] * d20 - d01[None, start:end] * d21) / denom[None, start:end]
+        w = (d00[None, start:end] * d21 - d01[None, start:end] * d20) / denom[None, start:end]
+        hit = (u >= -1e-4) & (w >= -1e-4) & (u + w <= 1.0001)
+        zs = p0[None, :, 2] + u * (p2[None, :, 2] - p0[None, :, 2]) + w * (p1[None, :, 2] - p0[None, :, 2])
+        np.maximum(zmax, np.where(hit, zs, -1.0).max(axis=1), out=zmax)
+    zmax = zmax.reshape(len(ys), len(xs))
     solid = zmax > 0.0
     H, W = solid.shape
     border = [(r, c) for r in range(H) for c in (0, W - 1)] + [(r, c) for c in range(W) for r in (0, H - 1)]
@@ -500,19 +507,27 @@ def _shift_head_bone(out_xpr, out_cat, lift):
 
     m_off = u32(out_cat, 12)
     if primary_head is not None and out_cat[m_off:m_off + 3] == b"apv":
+        m_end = cat_section_end(out_cat, m_off)
         d32 = lift.astype(np.float32)
-        for k in range(u32(out_cat, m_off + 4)):
-            s = m_off + u32(out_cat, m_off + 8 + 4 * k)
-            nshapes, mesh, npos, _nnrm, table, _plist, _nlist = struct.unpack_from("<7I", out_cat, s)
-            if (mesh & 0x7FFFFFFF) != primary_head or npos == 0:
-                continue
-            mir = np.array([-1.0, 1.0, 1.0], dtype=np.float32) if (mesh >> 31) else np.ones(3, dtype=np.float32)
-            ld = d32 * mir
-            for j in range(nshapes):
-                po = u32(out_cat, m_off + table + 8 * j)
-                arr = np.frombuffer(out_cat, "<f4", npos * 3, m_off + po).reshape(-1, 3).copy()
-                arr += ld
-                out_cat[m_off + po:m_off + po + npos * 12] = arr.tobytes()
+        repacked = []
+        changed = False
+        for mesh, mir, pidx, pos_list, nidx, nrm_list in apv_sets(bytes(out_cat)):
+            if mesh == primary_head and len(pidx) > 0:
+                mir_vec = np.array([-1.0, 1.0, 1.0], dtype=np.float32) if mir else np.ones(3, dtype=np.float32)
+                ld = d32 * mir_vec
+                pos_list = [p + ld for p in pos_list]
+                changed = True
+            repacked.append((mesh | (0x80000000 if mir else 0), pidx, pos_list, nidx, nrm_list))
+        if changed:
+            new_apv = pack_apv_section(repacked)
+            new_apv += bytes(-len(new_apv) % 4)
+            delta_len = len(new_apv) - (m_end - m_off)
+            out_cat[m_off:m_end] = new_apv
+            if delta_len != 0:
+                for i in (1, 2, 3, 4):
+                    sec = u32(out_cat, 4 * i)
+                    if sec >= m_end:
+                        struct.pack_into("<I", out_cat, 4 * i, sec + delta_len)
 
     # Neck joint (a=1, b=0): keep pivots and torso-side weight-16 rings fixed;
     # blend intermediate rings linearly toward lift; shift static head-side verts by lift.

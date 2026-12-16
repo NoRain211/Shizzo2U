@@ -288,6 +288,213 @@ class BoosterLayoutTests(unittest.TestCase):
                     import_doa3_costumes.import_pairs(pairs, "..", tmp, mods, jobs=1)
             self.assertTrue(existing.is_file())
 
+    def test_afs_reader_rejects_out_of_bounds_fallback_name_pointer(self):
+        # Craft an AFS with 1 entry whose offset exceeds archive size and main name pointer == 0.
+        blob = bytearray(64)
+        blob[0:4] = b"AFS\0"
+        struct.pack_into("<I", blob, 4, 1)
+        struct.pack_into("<II", blob, 8, 4096, 16)  # entry 0 offset > len(blob)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.afs"
+            p.write_bytes(bytes(blob))
+            with self.assertRaisesRegex(ValueError, "exceeds archive size"):
+                costume_format.AfsReader.open_file(p)
+
+    def test_doa3_section_b_recovery_is_linear_on_long_unterminated_region(self):
+        # 64 KiB of valid-looking (kind=1, off=16) records with no 0xFF terminator.
+        c = 0x10100
+        body = bytearray(c + 16)
+        struct.pack_into("<3I", body, 0x14, 0, 0, 0x14)
+        body[0x14 + 0x14] = 0xFF
+        body[0x14 + 0x18] = 0xFF
+        for off in range(0x80, c - 8, 8):
+            struct.pack_into("<II", body, off, 1, 16)
+        # Must complete immediately and fall back to start without O(N^2) rescanning.
+        res = costume_format._doa3_section_b(bytes(body), c)
+        self.assertGreaterEqual(res, 0x14)
+        self.assertLess(res, c)
+
+    def test_allocate_primary_slot_reuses_gaps_when_max_slot_is_47(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            p = mods / "manual" / "costumes" / "05" / "47.xpr"
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b"XPR0")
+            next_s = costume_format.next_slots_in(mods)
+            occ = costume_format.occupied_slots_in(mods)
+            self.assertEqual(next_s, {5: 48})
+            self.assertEqual(costume_format.allocate_primary_slot(next_s, occ, 5), 0)
+            self.assertEqual(costume_format.allocate_primary_slot(next_s, occ, 5), 1)
+
+    def test_plan_booster_and_import_pairs_enforce_shared_48_pair_budget(self):
+        # 47 existing pairs (slots 00..45 + 00_1) leaves only 1 pair; baya0 + baya1 needs 2 -> ValueError.
+        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+            import_doa3_costumes.plan_booster_layout(
+                ["baya0", "baya1"],
+                existing_next_slots={8: 46},
+                existing_occupied_slots={8: set(range(46))},
+                existing_pair_counts={8: 47},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # 47 primaries (00..46) + 1 color variant (00_1) = 48 existing pairs for Kasumi (05).
+            for slot in range(47):
+                p = mods / "full" / "costumes" / "05" / f"{slot:02d}.xpr"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"XPR0")
+            (mods / "full" / "costumes" / "05" / "00_1.xpr").write_bytes(b"XPR0")
+            pairs = [("kas05", "kas", b"sx", b"sc")]
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas05", b"OUTX", b"OUTC", None)]):
+                rc = import_doa3_costumes.import_pairs(pairs, "extra", tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertFalse((mods / "extra").exists())
+
+    def test_shift_head_bone_translates_shared_apv_payload_only_once(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        # Build a minimal CAT with Section A draw list (tag 1: bone 1 -> obj 0),
+        # empty Section B, Section C APV where head mesh 0 has 3 shapes sharing the
+        # exact same rest payload AND non-head mesh 1 also shares that payload,
+        # and empty Section D.
+        sec_a = bytearray(32)
+        struct.pack_into("<II", sec_a, 0, 16, 1)  # tag 1 at +16
+        sec_a[16:20] = bytes([1, 1, 0, 0])  # draw bone 1 -> obj 0, terminator 0
+        sec_b = struct.pack("<I", 0xFF)
+        shared = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+        apv = costume_format.pack_apv_section([
+            (0, np.array([0, 1]), [shared, shared, shared], np.zeros(0, int), []),
+            (1, np.array([0, 1]), [shared, shared], np.zeros(0, int), []),
+        ])
+        apv += bytes(-len(apv) % 4)
+        at_b = 20 + len(sec_a)
+        at_c = at_b + len(sec_b)
+        at_d = at_c + len(apv)
+        cat = bytearray(struct.pack("<5I", 0x20, 20, at_b, at_c, at_d) + sec_a + sec_b + apv + struct.pack("<I", 0))
+
+        lift = np.array([0.0, 0.5, -0.25], dtype=np.float64)
+        with mock.patch.object(costume_doa3_physics, "parse_xpr", return_value=([], None, 0, [])), \
+             mock.patch.object(costume_doa3_physics, "read_joints", return_value=[]):
+            costume_doa3_physics._shift_head_bone(bytearray(), cat, lift)
+
+        parsed = costume_format.apv_sets(bytes(cat))
+        head_ps = parsed[0][3]
+        other_ps = parsed[1][3]
+        expected_head = shared + lift.astype(np.float32)
+        for s in head_ps:
+            self.assertTrue(np.allclose(s, expected_head), f"expected {expected_head}, got {s}")
+        for s in other_ps:
+            self.assertTrue(np.allclose(s, shared), f"non-head payload mutated: {s}")
+
+    def test_import_pairs_preserves_unowned_files_unselected_stems_and_old_pair_on_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # Pre-existing unrelated file inside mods/pack must never be deleted.
+            unrelated = mods / "pack" / "DOA2" / "intro.sfd"
+            unrelated.parent.mkdir(parents=True)
+            unrelated.write_bytes(b"MOVIE")
+
+            # Initial full import of kas05 + kas06.
+            pairs2 = [("kas05", "kas", b"x5", b"c5"), ("kas06", "kas", b"x6", b"c6")]
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[
+                     ("kas05", b"X5_V1", b"C5_V1", None),
+                     ("kas06", b"X6_V1", b"C6_V1", None),
+                 ]):
+                rc = import_doa3_costumes.import_pairs(pairs2, "pack", tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(unrelated.read_bytes(), b"MOVIE")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X5_V1")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "01.xpr").read_bytes(), b"X6_V1")
+
+            # Filtered (--only kas05) update must update kas05 in-place and keep kas06 + intro.sfd!
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[
+                     ("kas05", b"X5_V2", b"C5_V2", None),
+                 ]):
+                rc = import_doa3_costumes.import_pairs([pairs2[0]], "pack", tmp, mods, jobs=1, partial=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(unrelated.read_bytes(), b"MOVIE")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X5_V2")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "01.xpr").read_bytes(), b"X6_V1")
+
+            # Mid-write OSError during staged publish must preserve the old matching V2 pair.
+            orig_write = costume_format.write_if_changed
+
+            def fail_cat(path, data):
+                if Path(path).suffix == ".cat":
+                    raise OSError("disk full")
+                return orig_write(path, data)
+
+            with mock.patch.object(costume_format, "write_if_changed", side_effect=fail_cat):
+                with self.assertRaises(OSError):
+                    costume_format.publish_mod_files(
+                        mods, "pack",
+                        {Path("costumes/05/00.xpr"): b"X5_V3", Path("costumes/05/00.cat"): b"C5_V3"},
+                    )
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X5_V2")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.cat").read_bytes(), b"C5_V2")
+
+            # Overlapping --folder and output mod dir must be rejected before modifying anything.
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                import_doa3_costumes._reject_path_overlap(mods / "pack", mods / "pack")
+
+    def test_import_booster_pulls_missing_primary_preserves_slot_and_blocks_orphan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datadvd.afs").write_bytes(
+                _make_afs([
+                    ("baya0.xpr", b"X0"), ("baya0.cat", b"C0"),
+                    ("baya1.xpr", b"X1"), ("baya1.cat", b"C1"),
+                ])
+            )
+            mods = Path(tmp) / "mods"
+            seen = []
+
+            def fake_parallel(_fn, tasks, _jobs):
+                seen.extend(t[0] for t in tasks)
+                return [(t[0], b"OUTX", b"OUTC", None) for t in tasks]
+
+            # Clean install with --only baya1 must auto-include primary doa3-baya0.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_booster(disc, mods, only=["baya1"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["doa3-baya0", "doa3-baya1"])
+            self.assertTrue((mods / "doa3-baya0" / "costumes" / "08" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-baya1" / "costumes" / "08" / "00_1.xpr").is_file())
+
+            # Add another mod at 08/01, then --only baya0 must keep doa3-baya0 at 08/00 so baya1 stays bound!
+            other = mods / "other" / "costumes" / "08" / "01.xpr"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"OTHER")
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("doa3-baya0", b"NEWX", b"NEWC", None)]):
+                rc = import_doa3_costumes.import_booster(disc, mods, only=["baya0"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-baya0" / "costumes" / "08" / "00.xpr").read_bytes(), b"NEWX")
+            self.assertFalse((mods / "doa3-baya0" / "costumes" / "08" / "02.xpr").exists())
+
+            # Fresh dir where doa3-baya0 fails conversion must NOT publish orphaned doa3-baya1.
+            mods2 = Path(tmp) / "mods2"
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[
+                     ("doa3-baya0", None, None, "primary boom"),
+                     ("doa3-baya1", b"OUTX", b"OUTC", None),
+                 ]):
+                rc = import_doa3_costumes.import_booster(disc, mods2, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertFalse((mods2 / "doa3-baya1").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
