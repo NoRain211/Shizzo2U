@@ -616,10 +616,13 @@ static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
 static void live_logoff_backend(bool guest_alive)
 {
-    if (guest_alive) recomp_live_tv_on_logoff();
-    else recomp_live_tv_reset();
     const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
+    /* Logged off: clear every peer slot and queued datagram from this account
+       before DOA TV queues any shadow role-1 packet to unwind a watched fight. */
+    recomp_live_transport_forget(0u);
+    if (guest_alive) recomp_live_tv_on_logoff();
+    else recomp_live_tv_reset();
 }
 
 static void live_xonline_cleanup(void)
@@ -627,8 +630,6 @@ static void live_xonline_cleanup(void)
     live_notification_valid = false;
     live_members_valid = false;
     live_logoff_backend(true);
-    /* Logged off: every peer slot and route this account introduced is gone. */
-    recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
 }
 /* Drops the guest pool addresses and tasks the glue holds. */
@@ -647,7 +648,6 @@ void recomp_live_xapi_reset(void)
         if (live_qos_slots[i].started) recomp_live_transport_qos_stop(i);
     memset(live_qos_slots, 0, sizeof live_qos_slots);
     live_logoff_backend(false);
-    recomp_live_transport_forget(0u);
     live_logon_task = NULL;
     live_logon_users = 0u;
     live_logon_slot = 0u;
@@ -713,6 +713,8 @@ static void live_logon(void)
     }
     live_notification_valid = false;
     live_members_valid = false;
+    /* Drop any peer route or unconsumed logoff packet before a new account logs on. */
+    recomp_live_transport_forget(0u);
     LiveTask *task = live_xapi_task_new(LIVE_KIND_LOGON);
     if (!live_xapi_task_start(task, backend->logon(backend->self), task_out)) {
         kernel_return(5u, LIVE_E_FAIL);
