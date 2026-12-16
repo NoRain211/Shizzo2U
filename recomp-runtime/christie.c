@@ -277,7 +277,7 @@ static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off, uint
 
 static bool valid_move_seq_off(const uint8_t *blob, size_t size, uint32_t off)
 {
-    if (off < CMD_LIST_HEADER + 2u || off + 2u > size || (off & 1u) != 0u) return false;
+    if (off < CMD_LIST_HEADER + 2u || off > size - 2u || (off & 1u) != 0u) return false;
     if (christie_buf_u16(blob, off) == 0xffffu) return false;
     for (uint32_t pos = off; pos >= CMD_LIST_HEADER + 2u; pos -= 2u)
         if (christie_buf_u16(blob, pos - 2u) == 0xffffu) return true;
@@ -308,9 +308,18 @@ static void install_command_list(void)
             continue;
         }
         if (page_offs[p] < CMD_LIST_HEADER || (page_offs[p] & 3u) != 0u ||
-            page_offs[p] + count * CMD_LIST_ENTRY > size) {
+            page_offs[p] > size || count * CMD_LIST_ENTRY > size - page_offs[p]) {
             free(blob);
             return;
+        }
+        const uint32_t page_end = page_offs[p] + count * CMD_LIST_ENTRY;
+        for (uint32_t q = 0u; q < p; ++q) {
+            if (blob[q] == 0u) continue;
+            const uint32_t other_end = page_offs[q] + blob[q] * CMD_LIST_ENTRY;
+            if (page_offs[p] < other_end && page_offs[q] < page_end) {
+                free(blob);
+                return;
+            }
         }
         for (uint32_t j = 0u; j < count; ++j) {
             const uint32_t entry = page_offs[p] + j * CMD_LIST_ENTRY;
