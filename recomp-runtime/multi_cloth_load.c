@@ -210,36 +210,36 @@ static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
     if (links == NULL) return false;
 
     uint32_t lcnt = 0u;
-    for (uint32_t a = 0u; a < slot->layer_count; ++a) {
+    uint32_t checks_left = 4000000u; /* bound worst-case O(n^2) scan on adversarial layers */
+    for (uint32_t a = 0u; a < slot->layer_count && checks_left > 0u; ++a) {
         const McLayer *la = &slot->layers[a];
         if (la->target_bone != 1u) continue;
-        for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
+        for (uint32_t b = a + 1u; b < slot->layer_count && checks_left > 0u; ++b) {
             const McLayer *lb = &slot->layers[b];
             if (lb->target_bone != 1u) continue;
-            for (uint32_t ia = 0u; ia < la->node_count; ++ia) {
-                if (!la->nodes[ia].is_free) continue;
+            for (uint32_t ia = 0u; ia < la->node_count && checks_left > 0u; ++ia) {
+                if (!la->nodes[ia].is_free || layer_root_dist[a][ia] > 0.16f) continue;
                 const float *ra = la->nodes[ia].rest;
                 uint32_t best_ib = UINT32_MAX;
-                float best_d2 = 0.020f * 0.020f;
+                float best_d2 = 0.012f * 0.012f;
                 for (uint32_t ib = 0u; ib < lb->node_count; ++ib) {
-                    if (!lb->nodes[ib].is_free) continue;
+                    if (--checks_left == 0u) break;
+                    if (!lb->nodes[ib].is_free || layer_root_dist[b][ib] > 0.16f) continue;
                     const float *rb = lb->nodes[ib].rest;
+                    if (ra[0] * rb[0] > 0.0004f) continue;
                     const float dy = rb[1] - ra[1];
-                    if (fabsf(dy) > 0.015f) continue;
+                    if (fabsf(dy) > 0.012f) continue;
                     const float dx = rb[0] - ra[0];
                     const float dz = rb[2] - ra[2];
                     const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < best_d2) {
+                    if (d2 <= best_d2) {
                         best_d2 = d2;
                         best_ib = ib;
                     }
                 }
                 if (best_ib == UINT32_MAX) continue;
                 const float dist = sqrtf(best_d2);
-                const float *rb = lb->nodes[best_ib].rest;
-                if (dist > 0.012f || ra[0] * rb[0] > 0.0004f) continue;
                 const float rd = fmaxf(layer_root_dist[a][ia], layer_root_dist[b][best_ib]);
-                if (rd > 0.16f) continue;
                 links[lcnt++] = (McLayerLink){
                     (uint8_t)a, (uint8_t)b, (uint16_t)ia, (uint16_t)best_ib,
                     dist, 0.32f * (1.0f - 0.65f * (rd / 0.16f))
@@ -320,8 +320,11 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     l->stiff_bend = rd_f32(data + pos + 48u);
     pos += 56u;
 
-    if (!isfinite(l->gravity) || !isfinite(l->damping) || !isfinite(l->stiff_struct) ||
-        !isfinite(l->stiff_shear) || !isfinite(l->stiff_bend)) {
+    if (!isfinite(l->gravity) || fabsf(l->gravity) > 1.0f ||
+        !isfinite(l->damping) || l->damping < 0.0f || l->damping > 1.0f ||
+        !isfinite(l->stiff_struct) || l->stiff_struct < 0.0f || l->stiff_struct > 1.0f ||
+        !isfinite(l->stiff_shear) || l->stiff_shear < 0.0f || l->stiff_shear > 1.0f ||
+        !isfinite(l->stiff_bend) || l->stiff_bend < 0.0f || l->stiff_bend > 1.0f) {
         return false;
     }
 
