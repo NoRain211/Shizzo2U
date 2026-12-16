@@ -208,16 +208,32 @@ int main(void)
     recomp_big_xpr_state_save(other);
     CHECK(!recomp_big_xpr_state_equal(saved, other, state));
     recomp_big_xpr_state_release(other);
-    const unsigned before = block_accesses;
+    const unsigned reads_before = reads;
     recomp_big_xpr_state_restore(saved);
-    CHECK(block_accesses == before + 1u);
+    CHECK(reads == reads_before);
     CHECK(blocks[0][TOTAL - HEADER - 1u] == 0x5a);
     CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
     recomp_big_xpr_state_save(other);
     CHECK(recomp_big_xpr_state_equal(saved, other, state));
     recomp_big_xpr_state_release(other);
-    recomp_big_xpr_state_restore(saved); /* nothing changed: no I/O */
-    CHECK(block_accesses == before + 1u);
+    recomp_big_xpr_state_restore(saved); /* nothing changed: no disk I/O */
+    CHECK(reads == reads_before);
+
+    /* In-place writes to a resident block (e.g. cloth strand vertex updates)
+       must be captured on save, detected by state_equal, and reverted on
+       restore both with and without an intermediate save. */
+    blocks[0][0x10] = 0x77;
+    recomp_big_xpr_state_save(other);
+    CHECK(!recomp_big_xpr_state_equal(saved, other, state));
+    recomp_big_xpr_state_restore(saved);
+    CHECK(blocks[0][0x10] == 0x5a);
+    recomp_big_xpr_state_release(other);
+    recomp_big_xpr_state_save(other);
+    CHECK(recomp_big_xpr_state_equal(saved, other, state));
+    recomp_big_xpr_state_release(other);
+    blocks[0][0x10] = 0x88; /* mutate without an intermediate save */
+    recomp_big_xpr_state_restore(saved);
+    CHECK(blocks[0][0x10] == 0x5a);
     /* A new load at the same path and size may have different bytes. */
     next_model = 0;
     fill_slot(1u, TOTAL);
