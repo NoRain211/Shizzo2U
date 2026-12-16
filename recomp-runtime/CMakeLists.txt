@@ -467,6 +467,10 @@ add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
 add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
+add_executable(recomp_christie_test
+    christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
+    christie_test.c christie_test_combat.c christie_test_records.c)
+add_test(NAME recomp-runtime-christie COMMAND recomp_christie_test)
 add_executable(recomp_pc_settings_test pc_settings.c pc_settings_text.c button_config.c controller_names.c runner_assets.c d3d_texture_model.c
     pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
@@ -1221,7 +1225,7 @@ if(RECOMP_PROGRAM_DIR)
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
-        story_roster.c vs_cpu.c
+        story_roster.c vs_cpu.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c

@@ -695,6 +695,33 @@ static RecompLiveRequest local_stat_read(void *self, uint32_t board, const uint6
     return request->id;
 }
 
+/* Like the matchmaker, expose one aggregate popularity/win-rate row for
+   the global and regional boards. Stats 30 and -2 are timestamps. */
+static unsigned local_character_totals(uint32_t board, RecompLiveLeaderRow *out)
+{
+    int64_t totals[33] = {0};
+    bool any = false;
+    for (unsigned i = 0; i < local.stat_count; ++i) {
+        const LocalStatRow *row = &local.stats[i];
+        if (row->board != board + 4) continue;
+        for (unsigned j = 0; j < row->stat_count; ++j) {
+            const RecompLiveStat stat = row->stats[j];
+            if (stat.id >= 33 || stat.id == 30 || stat.type != RECOMP_LIVE_STAT_INT32 || stat.value <= 0)
+                continue;
+            totals[stat.id] += stat.value < 65535 ? stat.value : 65535;
+            any = true;
+        }
+    }
+    if (!any || !out) return any;
+    memset(out, 0, sizeof *out);
+    out->rank = 1;
+    for (uint16_t i = 0; i < 33; ++i) {
+        if (i == 30) continue;
+        out->stats[out->stat_count++] = (RecompLiveStat){i, RECOMP_LIVE_STAT_INT32, totals[i]};
+    }
+    return 1;
+}
+
 static uint32_t local_stat_results(void *self, RecompLiveRequest id, RecompLiveLeaderRow *out, uint32_t capacity)
 {
     (void)self;
@@ -721,6 +748,8 @@ static uint32_t local_stat_results(void *self, RecompLiveRequest id, RecompLiveL
         return count;
     }
     if (request->kind == LOCAL_REQUEST_LEADER) {
+        if (request->board >= 39 && request->board <= 42)
+            return request->count && request->first_rank <= 1 ? local_character_totals(request->board, out) : 0;
         const LocalStatRow *rows[LOCAL_STAT_ROWS];
         const unsigned total = local_rank_board(request->board, rows, LOCAL_STAT_ROWS);
         /* Ranks are 1-based, as live_leaders() in tools/matchmaker.py reads
@@ -762,6 +791,7 @@ static uint32_t local_leader_total(void *self, RecompLiveRequest id)
     (void)self;
     LocalRequest *request = local_request_at(id);
     if (request == NULL || request->kind != LOCAL_REQUEST_LEADER) return 0u;
+    if (request->board >= 39 && request->board <= 42) return local_character_totals(request->board, NULL);
     const LocalStatRow *rows[LOCAL_STAT_ROWS];
     return local_rank_board(request->board, rows, LOCAL_STAT_ROWS);
 }
