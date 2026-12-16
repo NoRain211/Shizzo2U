@@ -466,13 +466,15 @@ int main(void)
     CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
     unlocked = 20u;
-    ram[ORDER + 1u] = 0xffu;
 
+    /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
+       stay untouched on the stock tables rather than folding down to 6 rows. */
     recomp_extra_costumes_set_online(true);
     mods = false;
     recomp_extra_costumes_install();
     recomp_extra_costumes_set_online(false);
-    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL && WORD(IDS_AT) == IDS);
+    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL);
+    CHECK(WORD(IDS_AT) == IDS && WORD(0x6e0fa0u) == ZACK_WIDTHS && ram[0x6e0f08u] == 8u);
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;
