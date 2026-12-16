@@ -91,10 +91,6 @@ int recomp_mod_xpr_noted(uint32_t address);
    and read (or matched with data NULL), 0 if no mod has it, -1 on read error. */
 int recomp_mod_xpr_data(uint32_t file, const uint8_t *header, uint32_t header_size, uint32_t total_size,
     uint8_t *data, int *index);
-/* Reads registered entry `index`'s data section again, for a rewind that put
-   back a model this slot no longer holds: 1 read, 0 no such file or sizes
-   differ, -1 on read error. */
-int recomp_mod_xpr_read(int index, uint32_t header_size, uint32_t total_size, uint8_t *data);
 /* Rewind state for the read notes, carried in big_xpr's snapshot. */
 size_t recomp_mod_xpr_notes_state_size(void);
 void recomp_mod_xpr_notes_state_save(void *state);

@@ -31,8 +31,9 @@ static int failures;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
-static uint8_t stack[0x40], slots[2][HEADER], blocks[RECOMP_BIG_XPR_MAX_LOADED][16];
-static unsigned opened, reads, lookups, rereads;
+static uint8_t stack[0x40], slots[2][HEADER], blocks[RECOMP_BIG_XPR_MAX_LOADED][TOTAL];
+static uint8_t model_bytes[] = {0x5a, 0xa5};
+static unsigned opened, reads, lookups, block_accesses;
 static bool mod_has_file = true;
 /* Which registered model the next load names, as the read that filled the
    slot would: two mod files can carry one header. */
@@ -50,7 +51,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     }
     for (unsigned i = 0u; i < RECOMP_BIG_XPR_MAX_LOADED; ++i) {
         const uint32_t base = BLOCK_AT + i * RECOMP_BIG_XPR_MAX_DATA;
-        if (address >= base && address < base + sizeof blocks[i]) return &blocks[i][address - base];
+        if (address >= base && address + width <= base + sizeof blocks[i]) {
+            ++block_accesses;
+            return &blocks[i][address - base];
+        }
     }
     fprintf(stderr, "unexpected guest access %08x\n", address);
     ++failures;
@@ -77,16 +81,8 @@ int recomp_mod_xpr_data(uint32_t file, const uint8_t *header, uint32_t header_si
     if (!mod_has_file) return 0;
     if (data == NULL) return 1;
     if (header_size == HEADER) CHECK(get32(header + TEXTURE + 4u) == 0x40u); /* still the file's own bytes */
-    memset(data, next_model == 0 ? 0x5a : 0xa5, sizeof blocks[0]);
+    memset(data, model_bytes[next_model], total_size - header_size);
     ++reads;
-    return 1;
-}
-int recomp_mod_xpr_read(int index, uint32_t header_size, uint32_t total_size, uint8_t *data)
-{
-    CHECK(index == 0 || index == 1);
-    CHECK(header_size == HEADER && total_size == TOTAL);
-    memset(data, index == 0 ? 0x5a : 0xa5, sizeof blocks[0]);
-    ++rereads;
     return 1;
 }
 /* The read into each slot names its file (kernel_file.c); -1 when none did. */
@@ -191,8 +187,7 @@ int main(void)
     CHECK(reads == 6u && get32(slots[1] + TEXTURE + 4u) == 0x40u + BLOCK_AT - (FILE2_AT + HEADER) + REGISTERED);
 
     /* A rewind puts back which model each block holds, so a rollback across a
-       model load replays onto the same bytes, and re-reads only the blocks a
-       later load took over. */
+       model load restores the saved bytes only to displaced blocks. */
     recomp_big_xpr_reset();
     noted_model[0] = noted_model[1] = -1;
     fill_slot(1u, TOTAL);
@@ -201,24 +196,45 @@ int main(void)
     fill_slot(0u, TOTAL);
     next_model = 1;
     open_slot(0u);                    /* block 1 keeps model 1, untouched below */
-    static uint8_t saved[4096], other[4096];
     const size_t state = recomp_big_xpr_state_size();
-    CHECK(state <= sizeof saved);
+    void *saved = malloc(state), *other = malloc(state);
+    if (saved == NULL || other == NULL) return 1;
     recomp_big_xpr_state_save(saved);
     CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
+    model_bytes[0] = 0x33;           /* same file and header, edited payload */
     fill_slot(1u, TOTAL);             /* a later load of model 1 takes block 0 over */
     open_slot(1u);
     CHECK(blocks[0][0] == 0xa5);
     recomp_big_xpr_state_save(other);
     CHECK(!recomp_big_xpr_state_equal(saved, other, state));
-    const unsigned reread_before = rereads;
+    recomp_big_xpr_state_release(other);
+    const unsigned before = block_accesses;
     recomp_big_xpr_state_restore(saved);
-    CHECK(rereads == reread_before + 1u); /* block 1 still holds its model */
+    CHECK(block_accesses == before + 1u);
+    CHECK(blocks[0][TOTAL - HEADER - 1u] == 0x5a);
     CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
     recomp_big_xpr_state_save(other);
     CHECK(recomp_big_xpr_state_equal(saved, other, state));
+    recomp_big_xpr_state_release(other);
     recomp_big_xpr_state_restore(saved); /* nothing changed: no I/O */
-    CHECK(rereads == reread_before + 1u);
+    CHECK(block_accesses == before + 1u);
+    /* A new load at the same path and size may have different bytes. */
+    next_model = 0;
+    fill_slot(1u, TOTAL);
+    open_slot(1u);
+    CHECK(blocks[0][0] == 0x33);
+    recomp_big_xpr_state_save(other);
+    CHECK(!recomp_big_xpr_state_equal(saved, other, state));
+    recomp_big_xpr_state_restore(saved);
+    CHECK(blocks[0][0] == 0x5a);
+    recomp_big_xpr_state_release(other);
+    model_bytes[0] = 0x5a;
+    fill_slot(1u, TOTAL);
+    open_slot(1u);
+    recomp_big_xpr_state_save(other);
+    CHECK(recomp_big_xpr_state_equal(saved, other, state));
+    recomp_big_xpr_state_release(other);
+    recomp_big_xpr_state_release(saved);
     /* The read into that slot named model 0, so loading it again re-reads
        nothing; a rewind also restores the read note if a later read replaced it. */
     const unsigned read_before = reads;
@@ -229,6 +245,12 @@ int main(void)
     CHECK(noted_model[1] == 0);
     open_slot(1u);
     CHECK(reads == read_before);
+    recomp_big_xpr_reset();
+    recomp_big_xpr_state_restore(saved);
+    recomp_big_xpr_state_release(saved);
+    recomp_big_xpr_reset();
+    free(saved);
+    free(other);
 
     if (failures == 0) puts("big xpr test passed");
     return failures != 0;
