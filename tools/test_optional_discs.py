@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Synthetic tests for optional DOA3 / DOA4 disc discovery, prompting, and import hooks."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import disc_source
+import optional_discs
+
+
+def make_xdvdfs(path, files):
+    """Build a minimal synthetic XDVDFS image containing {path: bytes}."""
+    sector = disc_source.SECTOR
+    image = bytearray(40 * sector)
+    data_at = 36
+
+    def directory(entries):
+        table = bytearray()
+        for i, (name, start, size, is_dir) in enumerate(entries):
+            raw = name.encode("latin-1")
+            length = 14 + len(raw)
+            length += (-length) % 4
+            right = (len(table) + length) // 4 if i + 1 < len(entries) else 0
+            table += struct.pack("<HHIIBB", 0, right, start, size, 0x10 if is_dir else 0x80, len(raw)) + raw
+            table += b"\xff" * (length - 14 - len(raw))
+        return bytes(table)
+
+    root, sub = [], []
+    for name, content in files.items():
+        start = data_at
+        data_at += max(1, (len(content) + sector - 1) // sector)
+        image[start * sector:start * sector + len(content)] = content
+        if "/" in name:
+            sub.append((name.split("/")[1], start, len(content), False))
+        else:
+            root.append((name, start, len(content), False))
+    if sub:
+        table = directory(sub)
+        image[34 * sector:34 * sector + len(table)] = table
+        root.append(("SOUND", 34, len(table), True))
+    table = directory(root)
+    image[33 * sector:33 * sector + len(table)] = table
+    image[32 * sector:32 * sector + 28] = disc_source.MAGIC + struct.pack("<II", 33, len(table))
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(image)
+
+
+def make_doa3_iso(path):
+    make_xdvdfs(path, {"bgm.afs": b"AFS\0", "voice.afs": b"AFS\0"})
+
+
+def make_doa4_iso(path):
+    make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
+
+
+def make_doa2u_iso(path):
+    make_xdvdfs(path, {"DOA2/bgm.afs": b"AFS\0"})
+
+
+def make_doa3_folder(folder):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "bgm.afs").write_bytes(b"AFS\0")
+    (folder / "voice.afs").write_bytes(b"AFS\0")
+
+
+class DiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "app"
+        self.root.mkdir()
+        self.home = self.base / "home"
+        self.home.mkdir()
+
+    def discover(self, reference_iso=None, needed=None, steam_home=None):
+        with patch("optional_discs._extra_volume_roots", return_value=[]), \
+                patch("optional_discs.on_steamos", return_value=False), \
+                patch("optional_discs.Path.home", return_value=self.home):
+            return optional_discs.discover_discs(
+                self.root, reference_iso=reference_iso, needed=needed, steam_home=steam_home
+            )
+
+    def test_finds_doa3_and_doa4_beside_and_in_sibling_folders_of_disc2(self):
+        xbox = self.base / "roms" / "Xbox"
+        x360 = self.base / "roms" / "Xbox360"
+        disc2 = xbox / "doa2u.iso"
+        doa3 = xbox / "doa3.iso"
+        doa4 = x360 / "doa4.iso"
+        make_doa2u_iso(disc2)
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+
+        found = self.discover(reference_iso=disc2)
+        self.assertEqual(found["doa3"], doa3.resolve())
+        self.assertEqual(found["doa4"], doa4.resolve())
+
+    def test_finds_extracted_disc_folder_and_saved_launcher_paths(self):
+        extracted = self.base / "roms" / "DOA3_Extracted"
+        make_doa3_folder(extracted)
+        saved_doa4 = self.base / "elsewhere" / "my_doa4.xiso"
+        make_doa4_iso(saved_doa4)
+        (self.root / "private").mkdir()
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"doa4_source": str(saved_doa4)}), encoding="utf-8"
+        )
+        disc2 = self.base / "roms" / "disc2.iso"
+        make_doa2u_iso(disc2)
+
+        found = self.discover(reference_iso=disc2)
+        self.assertEqual(found["doa3"], extracted.resolve())
+        self.assertEqual(found["doa4"], saved_doa4.resolve())
+
+    def test_finds_discs_in_private_while_skipping_internal_folders(self):
+        ignored = self.root / "private" / "play-disc"
+        make_doa3_folder(ignored)
+        real_doa3 = self.root / "private" / "doa3.iso"
+        make_doa3_iso(real_doa3)
+
+        found = self.discover(needed=("doa3",))
+        self.assertEqual(found["doa3"], real_doa3.resolve())
+
+    def test_steam_home_restricts_search_and_validation_to_home(self):
+        outside = self.base / "outside" / "doa3.iso"
+        inside = self.home / "Downloads" / "doa4.iso"
+        make_doa3_iso(outside)
+        make_doa4_iso(inside)
+
+        found = self.discover(reference_iso=outside, steam_home=self.home)
+        self.assertNotIn("doa3", found)
+        self.assertEqual(found["doa4"], inside.resolve())
+        with self.assertRaisesRegex(ValueError, "home folder"):
+            optional_discs.validate_disc("doa3", outside, steam_home=self.home)
+
+
+class PlanAndPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "app"
+        self.root.mkdir()
+
+    def test_plan_tracks_already_imported_and_partial_doa4(self):
+        (self.root / "jukebox" / "doa3").mkdir(parents=True)
+        (self.root / "jukebox" / "doa3" / "tracks.txt").write_text("#title\tDOA3\n", encoding="utf-8")
+        (self.root / "jukebox" / "doa4").mkdir(parents=True)
+        (self.root / "jukebox" / "doa4" / "tracks.txt").write_text("#title\tDOA4\n", encoding="utf-8")
+
+        with patch("optional_discs.discover_discs", return_value={}) as discover:
+            plan = optional_discs.plan_optional_discs(self.root)
+        discover.assert_called_once()
+        # DOA3 is complete, DOA4 still needs hit voices.
+        self.assertEqual(discover.call_args.kwargs["needed"], ["doa4"])
+        by_id = {entry["id"]: entry for entry in plan}
+        self.assertTrue(by_id["doa3"]["imported"])
+        self.assertFalse(by_id["doa4"]["imported"])
+        self.assertEqual(by_id["doa4"]["missing"], ["voices"])
+
+        # Once selections exist, DOA4 is complete too.
+        sel = self.root / "private" / "doa4-voice-all" / "kas" / "selections"
+        sel.mkdir(parents=True)
+        (sel / "kas_HIT_LV1_01.wav").write_bytes(b"RIFF")
+        with patch("optional_discs.discover_discs", return_value={}) as discover:
+            plan = optional_discs.plan_optional_discs(self.root)
+        discover.assert_not_called()
+        self.assertTrue(all(entry["imported"] for entry in plan))
+
+    def test_validate_disc_rejects_wrong_game(self):
+        doa3 = self.base / "doa3.iso"
+        make_doa3_iso(doa3)
+        self.assertEqual(optional_discs.validate_disc("doa3", doa3), doa3.resolve())
+        with self.assertRaisesRegex(ValueError, "DOA3, not Dead or Alive 4"):
+            optional_discs.validate_disc("doa4", doa3)
+
+    def test_prompt_missing_discs_supports_continue_add_retry_and_direct_paste(self):
+        doa3 = self.base / "doa3.iso"
+        doa4 = self.base / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+
+        plan = [
+            {"id": "doa3", "title": "Dead or Alive 3", "summary": "DOA3 soundtrack",
+             "imported": False, "missing": ["ost"], "found": None, "source": None},
+            {"id": "doa4", "title": "Dead or Alive 4", "summary": "DOA4 soundtrack and voices",
+             "imported": False, "missing": ["ost", "voices"], "found": None, "source": None},
+        ]
+        # For DOA3: choose Add, first enter DOA4 by mistake, then enter DOA3 with PowerShell & '...' quoting.
+        # For DOA4: press Enter to continue without it.
+        answers = iter(["a", str(doa4), "a", f"& '{doa3}'", ""])
+        out = io.StringIO()
+        selected = optional_discs.prompt_missing_discs(plan, input_fn=lambda _prompt: next(answers), output=out)
+        self.assertEqual(selected, {"doa3": doa3.resolve()})
+        self.assertIn("not Dead or Alive 3", out.getvalue())
+
+        # Direct path pasted at the first prompt works too.
+        answers2 = iter(["c", f'"{doa4}"'])
+        selected2 = optional_discs.prompt_missing_discs(plan, input_fn=lambda _prompt: next(answers2), output=io.StringIO())
+        self.assertEqual(selected2, {"doa4": doa4.resolve()})
+
+
+class ImportAndCliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "app"
+        (self.root / "private").mkdir(parents=True)
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"height": 1080, "hitVoices": False}), encoding="utf-8"
+        )
+
+    def test_import_optional_assets_runs_missing_importers_and_updates_settings(self):
+        doa3 = self.base / "doa3.iso"
+        doa4 = self.base / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+        run = Mock(return_value=0)
+        out = io.StringIO()
+
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3, "doa4": doa4}, run=run, output=out)
+
+        calls = [c.args[0][1:] for c in run.call_args_list]
+        self.assertEqual(calls, [
+            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
+            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
+        ])
+        settings = json.loads((self.root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["height"], 1080)
+        self.assertTrue(settings["hitVoices"])
+        self.assertEqual(settings["doa3_source"], str(doa3))
+        self.assertEqual(settings["doa4_source"], str(doa4))
+
+    def test_import_optional_assets_warns_without_raising_on_failure(self):
+        doa3 = self.base / "doa3.iso"
+        make_doa3_iso(doa3)
+        run = Mock(return_value=2)
+        out = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=out)
+        self.assertIn("Warning", out.getvalue())
+        self.assertIn("exited with 2", out.getvalue())
+
+    def test_cli_plan_json_tsv_and_check(self):
+        doa3 = self.base / "doa3.iso"
+        make_doa3_iso(doa3)
+
+        with patch("optional_discs.ROOT", self.root), \
+                patch("optional_discs.discover_discs", return_value={"doa3": doa3}):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = optional_discs.main(["--plan", "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(buf.getvalue())
+            by_id = {d["id"]: d for d in payload["discs"]}
+            self.assertEqual(by_id["doa3"]["found"], str(doa3))
+            self.assertIsNone(by_id["doa4"]["found"])
+
+            buf_tsv = io.StringIO()
+            with contextlib.redirect_stdout(buf_tsv):
+                code = optional_discs.main(["--plan", "--tsv"])
+            self.assertEqual(code, 0)
+            rows = [line.split("\t") for line in buf_tsv.getvalue().splitlines()]
+            self.assertEqual(rows[0][0], "doa3")
+            self.assertEqual(rows[0][3], "0")
+            self.assertEqual(rows[0][4], str(doa3))
+            self.assertEqual(rows[1][0], "doa4")
+            self.assertEqual(rows[1][4], "")
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(optional_discs.main(["--check", "doa3", str(doa3)]), 0)
+            self.assertEqual(optional_discs.main(["--check", "doa4", str(doa3)]), 1)
+        self.assertIn("not Dead or Alive 4", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

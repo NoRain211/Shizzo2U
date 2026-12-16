@@ -112,28 +112,84 @@ final class Row {
 
 struct Page { let name: String; let info: String; let rows: [Row]; let hasDefaults: Bool }
 
-// Runs tools/update.py (check or install) off the main thread; done gets whether it succeeded and its last output line.
-func runUpdate(_ command: String, done: @escaping (Bool, String) -> Void) {
+struct OptionalDiscPlan {
+    let id: String
+    let title: String
+    let summary: String
+    let imported: Bool
+    var found: String?
+}
+
+func runPythonHelper(_ scriptRel: String, _ args: [String], done: @escaping (Int32, String) -> Void) {
     let process = Process()
     let output = Pipe()
-    let script = root.appendingPathComponent("tools/update.py").path
+    let script = root.appendingPathComponent(scriptRel).path
     let venv = root.appendingPathComponent("private/venv/bin/python3").path
     if FileManager.default.isExecutableFile(atPath: venv) {
         process.executableURL = URL(fileURLWithPath: venv)
-        process.arguments = [script, command]
+        process.arguments = [script] + args
     } else {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", script, command]
+        process.arguments = ["python3", script] + args
     }
     process.standardOutput = output
     process.standardError = output
     process.terminationHandler = { finished in
         let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let status = finished.terminationStatus
-        let last = text.split(separator: "\n").last.map(String.init) ?? (status == 0 ? "" : "Update failed (exit \(status))")
-        DispatchQueue.main.async { done(status == 0, last) }
+        DispatchQueue.main.async { done(status, text) }
     }
-    do { try process.run() } catch { DispatchQueue.main.async { done(false, "Cannot run python3: \(error.localizedDescription)") } }
+    do { try process.run() } catch { DispatchQueue.main.async { done(1, "Cannot run python3: \(error.localizedDescription)") } }
+}
+
+func checkOptionalDiscSync(_ discId: String, _ path: String) -> String? {
+    let process = Process()
+    let output = Pipe()
+    let script = root.appendingPathComponent("tools/optional_discs.py").path
+    let venv = root.appendingPathComponent("private/venv/bin/python3").path
+    if FileManager.default.isExecutableFile(atPath: venv) {
+        process.executableURL = URL(fileURLWithPath: venv)
+        process.arguments = [script, "--check", discId, path]
+    } else {
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", script, "--check", discId, path]
+    }
+    process.standardOutput = output
+    process.standardError = output
+    do {
+        try process.run()
+        process.waitUntilExit()
+    } catch {
+        return "Cannot run python3: \(error.localizedDescription)"
+    }
+    if process.terminationStatus == 0 { return nil }
+    let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    return text.split(whereSeparator: \.isNewline).last.map { String($0).trimmingCharacters(in: .whitespaces) }
+        ?? "Selected disc does not match the expected game."
+}
+
+func parseOptionalPlan(_ text: String) -> [OptionalDiscPlan]? {
+    guard let data = text.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let list = obj["discs"] as? [[String: Any]] else { return nil }
+    return list.compactMap { item in
+        guard let id = item["id"] as? String else { return nil }
+        return OptionalDiscPlan(
+            id: id,
+            title: item["title"] as? String ?? id.uppercased(),
+            summary: item["summary"] as? String ?? "",
+            imported: item["imported"] as? Bool ?? false,
+            found: item["found"] as? String
+        )
+    }
+}
+
+// Runs tools/update.py (check or install) off the main thread; done gets whether it succeeded and its last output line.
+func runUpdate(_ command: String, done: @escaping (Bool, String) -> Void) {
+    runPythonHelper("tools/update.py", [command]) { status, text in
+        let last = text.split(separator: "\n").last.map(String.init) ?? (status == 0 ? "" : "Update failed (exit \(status))")
+        done(status == 0, last)
+    }
 }
 
 final class LauncherView: NSView {
@@ -245,7 +301,7 @@ final class LauncherView: NSView {
     var buildStart = Date()
     var stopDeadline = Date.distantPast
     var pending: String?
-    var updating = false, installing = false
+    var updating = false, installing = false, planningOptional = false
     var tabs: [NSRect] = []
     var built = isBuilt()
     var onPlay: () -> Void = {}
@@ -293,7 +349,7 @@ final class LauncherView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     var rows: [Row] { pages[tab].rows }
-    var hasTaskBar: Bool { buildProcess != nil || installing }
+    var hasTaskBar: Bool { buildProcess != nil || installing || planningOptional }
     var listStartY: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameListTopY : LauncherView.listTopY }
     var listBottom: CGFloat { hasTaskBar ? LauncherView.taskBarY - 6 : LauncherView.footerY - 8 }
     var currentRowH: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameRowH : LauncherView.rowH }
@@ -395,7 +451,7 @@ final class LauncherView: NSView {
     }
 
     func chooseGameDisc() {
-        if buildProcess != nil || installing { notice = "Wait for the current task to finish"; return }
+        if buildProcess != nil || installing || planningOptional { notice = "Wait for the current task to finish"; return }
         if let path = chooseISO("Choose your Dead or Alive Ultimate Disc 2 image (.iso or .xiso)") { useGame(path) }
     }
 
@@ -440,7 +496,7 @@ final class LauncherView: NSView {
     }
 
     func useGame(_ path: String) {
-        guard buildProcess == nil else { notice = "Wait for the current task to finish"; return }
+        guard buildProcess == nil, !planningOptional else { notice = "Wait for the current task to finish"; return }
         guard !installing else { notice = "Wait for the update to finish"; return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
@@ -492,10 +548,79 @@ final class LauncherView: NSView {
     }
 
     func startBuild() {
-        guard buildProcess == nil else { return }
+        guard buildProcess == nil, !planningOptional else { return }
         if installing { notice = "Wait for the update to finish"; return }
         if gameSource.isEmpty { notice = "Choose your Disc 2 ISO first"; return }
-        startTask("/bin/bash", [root.appendingPathComponent("build_game.sh").path, gameSource], christie: false)
+        let disc = gameSource
+        planningOptional = true
+        taskProgress = "Checking for optional DOA3 / DOA4 discs..."
+        notice = nil
+        needsDisplay = true
+        runPythonHelper("tools/optional_discs.py", ["--plan", "--json", "--iso", disc]) { [weak self] status, text in
+            guard let self = self else { return }
+            self.planningOptional = false
+            self.taskProgress = nil
+            if self.buildProcess != nil || self.installing { self.needsDisplay = true; return }
+            var plan = status == 0 ? parseOptionalPlan(text) : nil
+            if var items = plan {
+                if !self.promptMissingOptionalDiscs(&items) {
+                    self.notice = "Build cancelled"
+                    self.needsDisplay = true
+                    return
+                }
+                plan = items
+            }
+            self.launchBuild(disc: disc, plan: plan)
+            self.needsDisplay = true
+        }
+    }
+
+    func promptMissingOptionalDiscs(_ items: inout [OptionalDiscPlan]) -> Bool {
+        for i in items.indices {
+            if items[i].imported || items[i].found != nil { continue }
+            var lastError: String? = nil
+            while true {
+                let alert = NSAlert()
+                alert.messageText = "Optional \(items[i].title) disc not found"
+                var info = "\(items[i].summary).\n\nAdd your \(items[i].title) ISO or extracted disc folder to include it in this build, or continue without it."
+                if let err = lastError { info = "\(err)\n\n" + info }
+                alert.informativeText = info
+                alert.addButton(withTitle: "Add Disc")
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Cancel")
+                let choice = alert.runModal()
+                if choice == .alertThirdButtonReturn { return false }
+                if choice == .alertSecondButtonReturn { break }
+                let panel = NSOpenPanel()
+                panel.message = "Choose your \(items[i].title) ISO or extracted disc folder"
+                panel.canChooseFiles = true
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                if panel.runModal() != .OK { continue }
+                guard let picked = panel.url?.path else { continue }
+                if let err = checkOptionalDiscSync(items[i].id, picked) {
+                    lastError = err
+                    continue
+                }
+                items[i].found = picked
+                break
+            }
+        }
+        return true
+    }
+
+    func launchBuild(disc: String, plan: [OptionalDiscPlan]?) {
+        var args = [root.appendingPathComponent("build_game.sh").path, disc, "--no-optional-discs"]
+        if let items = plan {
+            for item in items where !item.imported {
+                if let path = item.found, !path.isEmpty {
+                    args.append("--\(item.id)")
+                    args.append(path)
+                    settings["\(item.id)_source"] = path
+                }
+            }
+        }
+        startTask("/bin/bash", args, christie: false)
     }
 
     func startTask(_ executable: String, _ arguments: [String], christie: Bool) {
@@ -574,6 +699,15 @@ final class LauncherView: NSView {
         built = isBuilt()
         showGame()
         if exited && status == 0 {
+            if let data = try? Data(contentsOf: settingsURL),
+               let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for key in ["doa3_source", "doa4_source"] {
+                    if let val = latest[key] { settings[key] = val }
+                }
+                if (latest["hitVoices"] as? Bool) == true && hitVoices.index == 0 {
+                    hitVoices.index = hitVoices.defaultIndex
+                }
+            }
             notice = "Build complete. Choose Play (or press F5) to start"
             if tab == LauncherView.gamePage { inPage = true; row = 0; scrollPx = 0 }
         } else {
@@ -678,7 +812,7 @@ final class LauncherView: NSView {
 
     func startGame() {
         if waitForInstall() { return }
-        if buildProcess != nil {
+        if buildProcess != nil || planningOptional {
             tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
             notice = "Wait for the current task to finish"
             return
@@ -693,7 +827,7 @@ final class LauncherView: NSView {
 
     func pressPrimaryCta() {
         if waitForInstall() { return }
-        if buildProcess != nil { notice = "Wait for the current task to finish"; return }
+        if buildProcess != nil || planningOptional { notice = "Wait for the current task to finish"; return }
         if built { startGame(); return }
         if !gameSource.isEmpty { tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0; startBuild(); return }
         tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
