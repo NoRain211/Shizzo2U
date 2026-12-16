@@ -288,6 +288,9 @@ final class LauncherView: NSView {
     var stopDeadline = Date.distantPast
     var pending: String?
     var updating = false, installing = false, planningOptional = false
+    var hadVoiceReceiptBeforeBuild = false
+    var hitVoicesAtBuildStart = 0
+    let voiceReceiptURL = root.appendingPathComponent("private/doa4-voice-all/.import-complete")
     var tabs: [NSRect] = []
     var built = isBuilt()
     var onPlay: () -> Void = {}
@@ -571,6 +574,8 @@ final class LauncherView: NSView {
             DispatchQueue.main.async { self?.buildFinished(status: status, exited: exited) }
         }
         do { try process.run() } catch { notice = "Cannot start the build: \(error.localizedDescription)"; return }
+        hadVoiceReceiptBeforeBuild = FileManager.default.fileExists(atPath: voiceReceiptURL.path)
+        hitVoicesAtBuildStart = hitVoices.index
         buildProcess = process
         stopDeadline = .distantPast
         buildStart = Date()
@@ -612,7 +617,11 @@ final class LauncherView: NSView {
                 for key in ["doa3_source", "doa4_source"] {
                     if let val = latest[key] { settings[key] = val }
                 }
-                if (latest["hitVoices"] as? Bool) == true && hitVoices.index == 0 {
+                if !hadVoiceReceiptBeforeBuild
+                    && FileManager.default.fileExists(atPath: voiceReceiptURL.path)
+                    && hitVoicesAtBuildStart == 0
+                    && hitVoices.index == 0
+                    && (latest["hitVoices"] as? Bool) == true {
                     hitVoices.index = hitVoices.defaultIndex
                 }
             }

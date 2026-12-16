@@ -331,6 +331,8 @@ def main(argv=None):
         if not args.no_selections and os.path.exists(args.mapping):
             with open(args.mapping, encoding="utf-8") as file:
                 apply_selections(afs, entries, args.out, args.ffmpeg, json.load(file), args.replace_selections)
+            with open(os.path.join(args.out, ".import-complete"), "w", encoding="utf-8", newline="\n") as receipt:
+                receipt.write("ok\n")
     kept = "" if args.no_selections or args.replace_selections else " Your existing selections were kept."
     print(f"Voice import complete.{kept} Enable Hit Voices in PC SETTINGS.", flush=True)
     return 0

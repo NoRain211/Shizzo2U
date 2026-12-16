@@ -51,11 +51,39 @@ def _has_doa4_ost(root):
     return (Path(root) / "jukebox" / "doa4" / "tracks.txt").is_file()
 
 
+DOA4_VOICES_RECEIPT = ".import-complete"
+_DEFAULT_DOA4_FIGHTERS = (
+    "aya", "bas", "bay", "ein", "gen", "hel", "jan", "kas",
+    "kor", "lei", "leo", "ryu", "tin", "tng", "zac",
+)
+
+
+def _expected_doa4_fighters(root):
+    manifest = Path(root) / "tools" / "doa4_voice_selections.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        fighters = data.get("fighters") if isinstance(data, dict) else None
+        if isinstance(fighters, dict) and fighters:
+            return tuple(sorted(fighters))
+    except (OSError, ValueError):
+        pass
+    return _DEFAULT_DOA4_FIGHTERS
+
+
 def _has_doa4_voices(root):
     voices = Path(root) / "private" / "doa4-voice-all"
     if not voices.is_dir():
         return False
-    return any(voices.glob("*/selections/*.wav"))
+    if (voices / DOA4_VOICES_RECEIPT).is_file() and any(voices.glob("*/selections/*.wav")):
+        return True
+    # Legacy complete imports made before the receipt existed have index.csv and selections for every fighter.
+    if not (voices / "index.csv").is_file():
+        return False
+    for prefix in _expected_doa4_fighters(root):
+        sel = voices / prefix / "selections"
+        if not sel.is_dir() or not any(sel.glob("*.wav")):
+            return False
+    return True
 
 
 def _import_doa3_ost(root, disc_path, run):
@@ -69,6 +97,9 @@ def _import_doa4_ost(root, disc_path, run):
 def _import_doa4_voices(root, disc_path, run):
     code = run([sys.executable, str(Path(root) / "tools" / "import_doa4_voices.py"), str(disc_path)])
     if code == 0:
+        voices = Path(root) / "private" / "doa4-voice-all"
+        voices.mkdir(parents=True, exist_ok=True)
+        (voices / DOA4_VOICES_RECEIPT).write_text("ok\n", encoding="utf-8", newline="\n")
         enable_hit_voices(root)
     return code
 
@@ -146,7 +177,7 @@ def _update_settings(root, mutator):
             mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
         ) as handle:
             temporary = handle.name
-            json.dump(settings, handle, indent=2)
+            json.dump(settings, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -579,6 +610,12 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
         if not disc_path:
             continue
         disc_path = Path(disc_path)
+        if probe_disc(disc_path) != disc_id:
+            print(
+                f"Warning: {disc_path.name} no longer matches {spec['title']}; skipping its optional import.",
+                file=out, flush=True,
+            )
+            continue
         imported_any[disc_id] = disc_path
         for key, label, present, importer in spec["assets"]:
             if present(root):

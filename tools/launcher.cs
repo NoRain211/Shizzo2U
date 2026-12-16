@@ -197,7 +197,8 @@ static class Game
     }
 
     // Starts a tool with Python in a hidden console and passes each output line to onLine on a worker thread.
-    public static Process StartPython(string script, string arguments, Action<string> onLine)
+    // Redacts private paths by default for logs; machine-readable JSON callers pass redact: false.
+    public static Process StartPython(string script, string arguments, Action<string> onLine, bool redact = true)
     {
         string prefix = Python.Length > 1 ? string.Join(" ", Python.Skip(1)) + " " : "";
         string fullArgs = prefix + "-u " + QuoteArg(Path.Combine(Root, script)) + (string.IsNullOrEmpty(arguments) ? "" : " " + arguments);
@@ -220,8 +221,8 @@ static class Game
             start.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
         }
         var process = new Process { StartInfo = start };
-        process.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(RedactPrivate(e.Data)); };
-        process.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(RedactPrivate(e.Data)); };
+        process.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(redact ? RedactPrivate(e.Data) : e.Data); };
+        process.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(redact ? RedactPrivate(e.Data) : e.Data); };
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -497,6 +498,9 @@ class LauncherForm : Form
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
     bool detecting;
+    bool hadVoiceReceiptBeforeBuild;
+    int hitVoicesAtBuildStart;
+    static readonly string VoiceReceiptPath = Path.Combine(Game.Private("doa4-voice-all"), ".import-complete");
     Row importRow;
     // A DOA4 disc imported for its music then gives its hit voices too, in one go.
     string voicesNext;
@@ -1472,6 +1476,8 @@ class LauncherForm : Form
             }
         }
         TrySaveSettings(false);
+        hadVoiceReceiptBeforeBuild = File.Exists(VoiceReceiptPath);
+        hitVoicesAtBuildStart = voiceSetting.Index;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
         build = Game.StartPython(@"tools\build_game.py", args.ToString(), line => { lock (buildLines) buildLines.Add(line); });
@@ -1485,7 +1491,7 @@ class LauncherForm : Form
     {
         if (Game.Python == null) return null;
         var lines = new List<string>();
-        using (Process proc = Game.StartPython(@"tools\optional_discs.py", "--plan --json --iso " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }))
+        using (Process proc = Game.StartPython(@"tools\optional_discs.py", "--plan --json --iso " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }, redact: false))
         {
             detectProcess = proc;
             try
@@ -1692,7 +1698,7 @@ class LauncherForm : Form
                 foreach (var kv in latest)
                     if (kv.Key == "doa3_source" || kv.Key == "doa4_source")
                         baseSettings[kv.Key] = kv.Value;
-                if (Game.Bool(latest, "hitVoices", false) && voiceSetting.Index == 0)
+                if (!hadVoiceReceiptBeforeBuild && File.Exists(VoiceReceiptPath) && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                     voiceSetting.Index = voiceSetting.Default;
             }
             notice = "Build complete. Choose Start Game (or press F5) to play";
