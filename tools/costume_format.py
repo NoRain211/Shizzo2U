@@ -1,0 +1,584 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Shared container, decryption, pose, physics-pool and slot helpers for costume importers.
+
+Pure Python standard library so tools/ unit tests and discovery run without
+third-party packages; geometry converters import numpy lazily when converting.
+"""
+from array import array
+from pathlib import Path
+import struct
+import sys
+
+# DOA2U fighter code -> (character ID, stock groups when every costume is unlocked).
+FIGHTERS = {
+    "zac": (0, 8),
+    "tin": (1, 16),
+    "jan": (2, 8),
+    "ein": (3, 7),
+    "ryu": (4, 9),
+    "kas": (5, 20),
+    "gen": (6, 8),
+    "hel": (7, 13),
+    "leo": (8, 7),
+    "bas": (9, 8),
+    "lei": (12, 20),
+    "aya": (13, 20),
+    "tng": (17, 3),
+    "kor": (21, 14),
+    "bay": (24, 6),
+}
+
+# DOA3 character prefixes that map onto a DOA2U host fighter.
+DOA3_ALIASES = {
+    "hik": "hel",
+    "sam": "bay",
+    "bay": "leo",
+    "nin": "ein",
+    "kte": "ein",
+    "alp": "kas",
+}
+
+# Runtime container limits enforced by DOA2.xbe and recomp-runtime/big_xpr.h.
+XPR_SLOT_LIMIT = 0x200000
+XPR_DATA_LIMIT = 0x800000
+CAT_LIMIT = 0xC0000
+PHYSICS_POOL_LIMIT = 0xC800
+MAX_EXTRA_SLOTS = 48
+MAX_CHAIN_LINKS = 16
+
+
+def u32(data, offset):
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def u16(data, offset):
+    return struct.unpack_from("<H", data, offset)[0]
+
+
+def f32s(data, offset, count):
+    return struct.unpack_from(f"<{count}f", data, offset)
+
+
+def host_of_doa3(name):
+    """Return the DOA2U host prefix for a DOA3 costume stem, or None if unsupported."""
+    code = name[:3].lower()
+    host = DOA3_ALIASES.get(code, code)
+    return host if host in FIGHTERS else None
+
+
+# ---- AFS archive reader -----------------------------------------------------
+
+class AfsReader:
+    """Read entries by index or name from an AFS file or bounded disc view."""
+
+    def __init__(self, stream, base=0, size=None, owns_stream=False):
+        self._stream = stream
+        self._base = base
+        self._owns = owns_stream
+        if size is None:
+            stream.seek(0, 2)
+            size = stream.tell() - base
+        self.size = size
+        stream.seek(base)
+        head = stream.read(8)
+        if len(head) != 8 or head[:3] != b"AFS":
+            self.close()
+            raise ValueError("not an AFS archive")
+        count = struct.unpack_from("<I", head, 4)[0]
+        if count == 0 or count > 0x100000 or 8 + 8 * (count + 1) > size:
+            self.close()
+            raise ValueError(f"unsupported AFS entry count {count}")
+        table = struct.unpack(f"<{2 * count + 2}I", stream.read(8 * count + 8))
+        self.entries = [(table[2 * i], table[2 * i + 1]) for i in range(count)]
+        names_off, names_len = table[2 * count], table[2 * count + 1]
+        if not names_off and self.entries and self.entries[0][0] >= 8:
+            stream.seek(base + self.entries[0][0] - 8)
+            names_off, names_len = struct.unpack("<II", stream.read(8))
+        self.names = [None] * count
+        if names_off and names_len >= 48 * count and names_off + 48 * count <= size:
+            stream.seek(base + names_off)
+            blob = stream.read(48 * count)
+            if len(blob) == 48 * count:
+                self.names = [
+                    blob[48 * i:48 * i + 32].split(b"\0", 1)[0].decode("latin1")
+                    for i in range(count)
+                ]
+        self._by_name = {}
+        for index, name in enumerate(self.names):
+            if name:
+                self._by_name.setdefault(name.lower(), index)
+
+    @classmethod
+    def open_file(cls, path):
+        stream = open(path, "rb")
+        try:
+            return cls(stream, 0, None, owns_stream=True)
+        except BaseException:
+            stream.close()
+            raise
+
+    @classmethod
+    def open_disc(cls, source, rel_path):
+        """Open an AFS archive inside a disc_source (Xdvdfs or Folder)."""
+        found = source.find(rel_path)
+        if not found:
+            raise FileNotFoundError(f"{rel_path} not found in disc source")
+        sector, size = found
+        if hasattr(source, "file"):
+            return cls(source.file, source.base + sector * 2048, size, owns_stream=False)
+        return cls.open_file(source._resolve(rel_path))
+
+    def close(self):
+        if self._owns and self._stream is not None:
+            self._stream.close()
+            self._stream = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def find(self, name):
+        """Index of `name` (case-insensitive), or None."""
+        return self._by_name.get(name.lower())
+
+    def read(self, index):
+        off, length = self.entries[index]
+        if off + length > self.size:
+            raise ValueError(f"AFS entry {index} extends beyond archive")
+        self._stream.seek(self._base + off)
+        data = self._stream.read(length)
+        if len(data) != length:
+            raise ValueError(f"truncated AFS entry {index}")
+        return data
+
+    def read_named(self, name):
+        index = self.find(name)
+        if index is None:
+            raise KeyError(name)
+        return self.read(index)
+
+
+# ---- DOA2U MT19937 decryption -----------------------------------------------
+
+def _mt_keystream_bytes(seed, word_count, new=True):
+    """DOA2U's MT19937 word stream plus 0x31415926, packed little-endian."""
+    mt = [0] * 624
+    mt[0] = seed & 0xFFFFFFFF
+    if new:
+        for i in range(1, 624):
+            prev = mt[i - 1]
+            mt[i] = (1812433253 * (prev ^ (prev >> 30)) + i) & 0xFFFFFFFF
+    else:
+        for i in range(1, 624):
+            mt[i] = (69069 * mt[i - 1]) & 0xFFFFFFFF
+    out = array("I")
+    produced = 0
+    while produced < word_count:
+        for i in range(624):
+            y = (mt[i] & 0x80000000) | (mt[(i + 1) % 624] & 0x7FFFFFFF)
+            mt[i] = mt[(i + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if (y & 1) else 0)
+        take = min(624, word_count - produced)
+        block = [0] * take
+        for i in range(take):
+            v = mt[i]
+            v ^= v >> 11
+            v ^= (v << 7) & 0x9D2C5680
+            v ^= (v << 15) & 0xEFC60000
+            v ^= v >> 18
+            block[i] = (v + 0x31415926) & 0xFFFFFFFF
+        out.extend(block)
+        produced += take
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def doa2u_xor(buf, key, new=True):
+    """XOR a buffer's leading 32-bit words with DOA2U's MT19937 keystream."""
+    word_count = len(buf) // 4
+    if word_count == 0:
+        return bytes(buf)
+    body_len = 4 * word_count
+    stream = _mt_keystream_bytes(key, word_count, new=new)
+    xored = int.from_bytes(buf[:body_len], "little") ^ int.from_bytes(stream, "little")
+    return xored.to_bytes(body_len, "little") + bytes(buf[body_len:])
+
+
+def decrypt_doa2u_xpr(data):
+    """Return a plain (unscrambled) copy of a DOA2U .xpr file."""
+    magic, total = struct.unpack_from("<II", data, 0)
+    if magic == 0x30525058:
+        return bytes(data)
+    return b"XPR0" + data[4:12] + doa2u_xor(data[12:total], magic ^ 0x30525058) + data[total:]
+
+
+def decrypt_doa2u_cat(data):
+    """Return a plain (unscrambled) copy of a DOA2U .cat file."""
+    h = struct.unpack_from("<5I", data, 0)
+    if h[0] == 0x20:
+        return bytes(data)
+    length = h[4] or h[3] or h[2] or h[1]
+    return struct.pack("<I", 0x20) + data[4:0x14] + doa2u_xor(data[0x14:0x14 + length], h[0] ^ 0x20) + data[0x14 + length:]
+
+
+def decrypt_doa2u(name, data):
+    """Decrypt a DOA2U .xpr or .cat entry by filename extension."""
+    low = name.lower()
+    if low.endswith(".xpr"):
+        return decrypt_doa2u_xpr(data)
+    if low.endswith(".cat"):
+        return decrypt_doa2u_cat(data)
+    raise ValueError(f"unsupported DOA2U costume extension: {name}")
+
+
+# ---- XPR0 container parser --------------------------------------------------
+
+class Mat:
+    pass
+
+
+class Obj:
+    pass
+
+
+def xpr_resources(data):
+    """(kind, offset, size) of each resource record, and the MDL block (offset, size)."""
+    hdr = u32(data, 8)
+    p = 12
+    out = []
+    mdl = None
+    record_sizes = {0: 12, 1: 12, 2: 20, 3: 12, 4: 20, 5: 20}
+    while p + 4 <= hdr:
+        t = u32(data, p)
+        if t == 0xFFFFFFFF:
+            out.append(("end", p, 4))
+            break
+        if t & 0x80000000:
+            size = u32(data, p + 4)
+            if data[p + 8:p + 12] == b"MDL\0":
+                mdl = (p + 8, size)
+            out.append(("user", p, 8 + size))
+            p += 8 + size
+            continue
+        kind = (t >> 16) & 7
+        size = record_sizes[kind]
+        out.append((kind, p, size))
+        p += size
+    return out, mdl
+
+
+def regular_mats(data, q, end):
+    out = []
+    while q + 0x80 <= end:
+        mid, ms = u32(data, q), u32(data, q + 4)
+        if not (mid & 0x80000000) or ms != 0x80 + 16 * u32(data, q + 0x64) or q + ms > end:
+            break
+        m = Mat()
+        m.off, m.size, m.id = q, ms, mid
+        m.w8, m.wc = u32(data, q + 8), u32(data, q + 12)
+        m.bound = f32s(data, q + 16, 4)
+        m.colors = f32s(data, q + 32, 17)
+        m.ntex = u32(data, q + 0x64)
+        m.w68, m.w6c = u32(data, q + 0x68), u32(data, q + 0x6C)
+        m.tex = [struct.unpack_from("<4I", data, q + 0x70 + 16 * t) for t in range(m.ntex)]
+        m.tail = struct.unpack_from("<4I", data, q + ms - 16)
+        out.append(m)
+        q += ms
+    return out
+
+
+def compact_mats(data, q, end):
+    out = []
+    while q + 0x74 <= end:
+        mid, size = u32(data, q), 4 * u32(data, q + 4)
+        ntex = u32(data, q + 0x68)
+        if mid not in (0x80000000, 0x80000001) or ntex > 16 or size < 0x74 or q + size > end:
+            break
+        r = q + 0x6C + 16 * ntex
+        nrec, slot = u32(data, r), u32(data, r + 4)
+        m = Mat()
+        m.off, m.size, m.id = q, size, mid
+        m.w8, m.wc = u32(data, q + 8), u32(data, q + 12)
+        m.bound = f32s(data, q + 0x10, 4)
+        m.w20 = u32(data, q + 0x20)
+        m.colors = f32s(data, q + 0x24, 17)
+        m.ntex = ntex
+        m.tex = [struct.unpack_from("<4I", data, q + 0x6C + 16 * t) for t in range(ntex)]
+        m.slot = slot
+        m.strips = [struct.unpack_from("<4I", data, r + 8 + 16 * k) for k in range(nrec)]
+        out.append(m)
+        q += size
+    return out
+
+
+def parse_xpr(data):
+    """Parse an Xbox XPR0 costume container (DOA3 compact or DOA2U regular MDL)."""
+    res, mdl_info = xpr_resources(data)
+    if mdl_info is None:
+        raise ValueError("XPR0 has no MDL block")
+    mdl, mdlsize = mdl_info
+    nobj = u32(data, mdl + 4)
+    offs = [u32(data, 0x28 + 4 * i) for i in range(nobj)]
+    objs = []
+    for i, o in enumerate(offs):
+        if data[o:o + 4] != b"OBJ\0":
+            raise ValueError(f"expected OBJ header at {o:#x}")
+        end = offs[i + 1] if i + 1 < nobj else mdl + mdlsize
+        ob = Obj()
+        ob.index, ob.off, ob.end = i, o, end
+        ob.compact = u32(data, o + 8) != 4
+        ob.head = struct.unpack_from("<4I", data, o)
+        if ob.compact:
+            ob.nw = 0
+            ob.slots = [struct.unpack_from("<4I", data, o + 0x10 + 16 * s) for s in range(4)]
+            ob.bound = f32s(data, o + 0x50, 4)
+            ob.mats = compact_mats(data, o + 0x60, end)
+        else:
+            ob.nw = u32(data, o + 4)
+            ob.slots = [struct.unpack_from("<4I", data, o + 0x20 + 16 * s) for s in range(4)]
+            ob.bound = f32s(data, o + 0x10, 4)
+            ob.mats = regular_mats(data, o + 0xA0, end)
+        objs.append(ob)
+    return res, mdl, mdlsize, objs
+
+
+# ---- DOA2U pose tables & physics limits -------------------------------------
+
+def pose_tables(cat):
+    """DOA2U pose block ('apa'): per table ([(key, shape)], {shape: [in-betweens]})."""
+    p = 0x14
+    while u32(cat, p) and u32(cat, p + 4) != 6:
+        p += 8
+    b = 0x14 + u32(cat, p)
+    if not u32(cat, p) or cat[b:b + 3] != b"apa":
+        raise ValueError("no pose block")
+    out = []
+    for t in range(u32(cat, b + 4)):
+        n, ptr, n2, ptr2, _last = struct.unpack_from("<5I", cat, 0x14 + u32(cat, b + 8 + 4 * t))
+        keys = [(cat[0x14 + ptr + 2 * i], cat[0x14 + ptr + 2 * i + 1]) for i in range(n)]
+        chains = {}
+        for j in range(n2):
+            count, r = struct.unpack_from("<II", cat, 0x14 + ptr2 + 8 * j)
+            r += 0x14
+            for _ in range(count):
+                if cat[r] == 0xFF:
+                    break
+                chains[cat[r]] = list(cat[r + 2:r + 2 + cat[r + 1]])
+                r += 2 + cat[r + 1]
+        out.append((keys, chains))
+    return out
+
+
+def grid_fits(columns, rows, flags):
+    """Whether a DOA2U kind-2 cloth grid fits FUN_0004cad0's node table."""
+    if rows <= 0 or columns <= 0 or rows > 27 or columns > 23:
+        return False
+    return (rows + 1) * (columns + 1) <= 700 or (flags & 0xFFFF) == 0
+
+
+def physics_pool_bytes(cat):
+    """Per-fighter physics work pool use (bytes) of a DOA2U CAT (limit 0xc800)."""
+    base = u32(cat, 8)
+    total, q = 0, base
+    while u32(cat, q) != 0xFF:
+        kind, off = u32(cat, q), u32(cat, q + 4)
+        q += 8
+        rec = base + off
+        if kind == 1:
+            total += cat[rec] * 0x40
+        elif kind == 2:
+            rows = cat[rec + 5] if cat[rec + 5] <= 0x1C else 0x1B
+            cols = cat[rec + 6] if cat[rec + 6] <= 0x18 else 0x17
+            total += rows * 0x1C + cols * 4 + rows * (cols + 1) * 0x40
+        elif kind in (9, 0xC):
+            total += 0x300
+    return total
+
+
+def check_physics_limits(cat):
+    """Verify per-fighter physics capacities enforced by DOA2.xbe FUN_000587f0."""
+    base = u32(cat, 8)
+    q, kinds, groups, last = base, [], 0, None
+    while u32(cat, q) != 0xFF:
+        kind, off = u32(cat, q), u32(cat, q + 4)
+        rec = base + off
+        if kind == 1 and cat[rec] > MAX_CHAIN_LINKS:
+            raise ValueError(f"physics chain has {cat[rec]} links (limit {MAX_CHAIN_LINKS})")
+        if kind == 2 and not grid_fits(cat[rec + 5], cat[rec + 6], u32(cat, rec + 8)):
+            raise ValueError(f"physics grid {cat[rec + 5]}x{cat[rec + 6]} exceeds table")
+        if kind == 0xFE and last != 0xFE:
+            groups += 1
+        kinds.append(kind)
+        last = kind
+        q += 8
+    checks = (
+        (kinds.count(1), 80, "kind-1 chains"),
+        (kinds.count(2), 8, "kind-2 grids"),
+        (kinds.count(3), 16, "kind-3 accessories"),
+        (kinds.count(0), 3, "kind-0 groups"),
+        (kinds.count(0xFA), 8, "0xFA low-detail copies"),
+        (kinds.count(0xFB), 4, "0xFB records"),
+        (groups, 16, "0xFE groups"),
+    )
+    for got, limit, label in checks:
+        if got > limit:
+            raise ValueError(f"{label} count {got} exceeds limit {limit}")
+    used = physics_pool_bytes(cat)
+    if used > PHYSICS_POOL_LIMIT:
+        raise ValueError(f"physics pool {used} exceeds limit {PHYSICS_POOL_LIMIT}")
+    return used
+
+
+# ---- Obfuscated DOA3 pack .cat header recovery ------------------------------
+
+_VALID_DOA3_PHYS = frozenset(range(12)) | frozenset(range(249, 255))
+
+
+def _doa3_section_b(cat, c):
+    a = 0x14
+    words, p = [], a + 12
+    while p < c and u32(cat, p) != 0:
+        words.append(u32(cat, p))
+        p += 4
+    mat_off = next(
+        (words[i + 1] for i, w in enumerate(words)
+         if w == 3 and i + 1 < len(words) and 0x14 <= words[i + 1] < c - a),
+        None,
+    )
+    tag4_off = next(
+        (words[i + 1] for i, w in enumerate(words)
+         if w == 4 and i + 1 < len(words) and 0x14 <= words[i + 1] < c - a),
+        None,
+    )
+    if tag4_off is not None:
+        start = (a + tag4_off + 15) & ~15
+    else:
+        if mat_off is not None:
+            q = a + mat_off
+        else:
+            q = a + u32(cat, a + 8)
+            while q < c and cat[q] != 0xFF:
+                q += 1
+            q = (q + 4) & ~3
+        while q < c and cat[q] != 0xFF:
+            q += 0x4C
+        start = (q + 0x4C + 15) & ~15
+    for cand in range(start, c, 16):
+        q, n = cand, 0
+        while q + 8 <= c and u32(cat, q) != 0xFF:
+            k, o = u32(cat, q), u32(cat, q + 4)
+            if k not in _VALID_DOA3_PHYS or (o != 0xFFFFFFFF and (o < 8 or o >= c - cand)):
+                break
+            q += 8
+            n += 1
+        else:
+            if q + 4 <= c and u32(cat, q) == 0xFF and (n > 0 or cand == start):
+                return cand
+    return start
+
+
+def _doa3_section_d(cat, after):
+    found = None
+    for p in range(after, len(cat) - 8, 4):
+        v = u32(cat, p)
+        if not 8 <= v <= 0x100 or v % 4 or p + v > len(cat) or u32(cat, p + v - 4) != 0:
+            continue
+        offs = [u32(cat, p + 4 * i) for i in range(v // 4 - 1)]
+        if offs != sorted(offs) or offs[0] != v or p + offs[-1] + 12 > len(cat):
+            continue
+        if all(
+            cat[p + o + 8] < 128 and cat[p + o + 9] < 32 and cat[p + o + 10] < 32
+            and p + u32(cat, p + o + 4) + 96 <= len(cat) and p + u32(cat, p + o) < len(cat)
+            for o in offs
+        ):
+            found = p
+    return found
+
+
+def plain_doa3_cat(cat):
+    """Recover a plain 5-word header on a DOA3 .cat whose header words were scrambled."""
+    if len(cat) < 0x20:
+        raise ValueError("DOA3 .cat file is too short")
+    if u32(cat, 0) == 1:
+        return bytes(cat)
+    # Standard DOA3 XOR-keyed header (loadfile.afs): seed in word 0, key = seed >> 5.
+    seed, *raw_offs = struct.unpack_from("<5I", cat, 0)
+    key = seed >> 5
+    decoded = []
+    for o in raw_offs:
+        decoded.append(o ^ key)
+        key = key * 5 // 7
+    if (decoded[0] == 0x14 and 0x14 < decoded[1] < decoded[2] < decoded[3] < len(cat)
+            and cat[decoded[2]:decoded[2] + 3] == b"LNK"):
+        return struct.pack("<5I", 1, *decoded) + bytes(cat[0x14:])
+    # Fallback for mod-pack files with obfuscated headers over a plain body.
+    c = cat.find(b"LNK\x000100")
+    if c < 0:
+        raise ValueError("cannot find LNK section in DOA3 .cat")
+    b = _doa3_section_b(cat, c)
+    d = _doa3_section_d(cat, c)
+    if d is None or not (0x14 < b < c < d < len(cat)):
+        raise ValueError("cannot rebuild DOA3 .cat header")
+    return struct.pack("<5I", 1, 0x14, b, c, d) + bytes(cat[0x14:])
+
+
+# ---- Mods folder layout helpers ---------------------------------------------
+
+def next_slots_in(mods_dir, ignore_mods=()):
+    """Per fighter character ID -> first unused primary slot under `mods_dir`."""
+    mods_dir = Path(mods_dir)
+    ignored = {m.lower() for m in ignore_mods}
+    used = {}
+    if not mods_dir.is_dir():
+        return {}
+    for mod in sorted(mods_dir.iterdir()):
+        if not mod.is_dir() or mod.name.startswith((".", "_")) or mod.name.lower() in ignored:
+            continue
+        costumes = mod / "costumes"
+        if not costumes.is_dir():
+            continue
+        for p in costumes.rglob("*.xpr"):
+            stem = p.stem.lower()
+            if stem.startswith(("s", "r")):
+                continue
+            try:
+                char_id = int(p.parent.name)
+                slot = int(stem.split("_", 1)[0].split("h", 1)[0])
+            except ValueError:
+                continue
+            used[char_id] = max(used.get(char_id, -1), slot)
+    return {c: s + 1 for c, s in used.items()}
+
+
+def find_mod_primary_slots(mods_dir):
+    """Map active mod folder name (lower) -> (character_id, slot) for single-row mods."""
+    mods_dir = Path(mods_dir)
+    found = {}
+    if not mods_dir.is_dir():
+        return found
+    for mod in sorted(mods_dir.iterdir()):
+        if not mod.is_dir() or mod.name.startswith((".", "_")):
+            continue
+        costumes = mod / "costumes"
+        if not costumes.is_dir():
+            continue
+        for p in sorted(costumes.rglob("*.xpr")):
+            stem = p.stem.lower()
+            if stem.startswith(("s", "r")) or "_" in stem or "h" in stem:
+                continue
+            try:
+                found[mod.name.lower()] = (int(p.parent.name), int(stem))
+                break
+            except ValueError:
+                continue
+    return found
+
+
+def write_if_changed(path, data):
+    """Write `data` to `path` only when missing or different."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or path.read_bytes() != data:
+        path.write_bytes(data)
