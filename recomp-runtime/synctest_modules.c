@@ -254,9 +254,9 @@ void recomp_synctest_install_default_modules(void)
         recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, NULL, NULL, true};
     table[count++] = (RecompSyncTestModule){"hold_feedback", recomp_hold_feedback_state_size(),
         recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
-    /* The oversized models' blocks: a rewind puts back which model each block
-       holds, and re-reads the ones a later load took over. */
+    /* Frames share immutable payloads until the last reference is dropped. */
     table[count++] = (RecompSyncTestModule){"big_xpr", recomp_big_xpr_state_size(),
-        recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, NULL, false};
+        recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, NULL, false,
+        recomp_big_xpr_state_release};
     recomp_synctest_set_modules(table, count);
 }
