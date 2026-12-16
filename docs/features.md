@@ -205,9 +205,12 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   the CPU can play her (including as a random opponent in Story, Time Attack,
   Survival, Tag Battle and as the Sparring dummy). **Bonus > Ranking** includes
   her single and tag Time Attack, Survival and usage records. Character Select
-  shows her three best results. The game saves these records separately in
-  `private/play-disc/.recomp-storage/christie-records-v1` and clears them with
-  the corresponding **Reset ranking** option. Existing imports work as-is.
+  shows her three best results. The game saves these records separately per
+  profile in `private/play-disc/.recomp-storage/christie-records-v1-*` and
+  clears the active profile's entries with the corresponding **Reset ranking**
+  option. Older imports without `dummy.bin` still load, but Christie cannot be
+  used as the Sparring dummy until you reimport; supply the DOA4 source again
+  if you want to keep slope throws, as a DOA3-only reimport removes `edges.bin`.
   **DOA ONLINE > Ranking** supports her Time Attack and Survival uploads.
   Popularity and win rate require an updated matchmaker. Her runs still
   skip Xbox profile statistics, unlocks and replay saving.
