@@ -224,14 +224,14 @@ static LevelView level_view(uint32_t resource, uint32_t level)
             if (stored_height < 4u) stored_height = 4u;
         }
         uint64_t bytes = (uint64_t)stored_width * stored_height * bits / 8u;
-        if (bytes == 0u || bytes > 0x04000000u) recomp_stop(2, "d3d8:resource-size");
+        if (bytes == 0u || bytes > RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:resource-size");
         if (i == level) {
             view.bytes = (uint32_t)bytes;
             view.pitch = format == 0xcu ? stored_width * 2u :
                 (format == 0xeu || format == 0xfu) ? stored_width * 4u : stored_width * bits / 8u;
             break;
         }
-        if (view.desc.data > 0x04000000u - bytes) recomp_stop(2, "d3d8:resource-size");
+        if (view.desc.data > RECOMP_XBOX_RAM_SIZE - bytes) recomp_stop(2, "d3d8:resource-size");
         view.desc.data += (uint32_t)bytes;
         if (width > 1u) width >>= 1u;
         if (height > 1u) height >>= 1u;
@@ -243,7 +243,7 @@ static LevelView level_view(uint32_t resource, uint32_t level)
     if (view.desc.linear) {
         view.pitch = view.desc.pitch;
         uint64_t bytes = (uint64_t)view.pitch * height;
-        if (bytes > 0x04000000u) recomp_stop(2, "d3d8:resource-size");
+        if (bytes > RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:resource-size");
         view.bytes = (uint32_t)bytes;
     } else {
         uint32_t log_width = 0u, log_height = 0u;
@@ -295,7 +295,7 @@ static void resource_register(void)
             height = height > 1u ? height >> 1u : 1u;
             depth = depth > 1u ? depth >> 1u : 1u;
         }
-        if (bytes > 0x04000000u - desc.data) recomp_stop(2, "d3d8:resource-size");
+        if (bytes > RECOMP_XBOX_RAM_SIZE - desc.data) recomp_stop(2, "d3d8:resource-size");
         recomp_d3d8_invalidate_textures(desc.data, (uint32_t)bytes);
     } else if ((value & TYPE_MASK) == 0x40000u || (value & TYPE_MASK) == 0x50000u) {
         /* The game re-registers render-target textures between rendering and
@@ -309,7 +309,7 @@ static void resource_register(void)
 static void create_vertex_buffer(void)
 {
     uint32_t length = arg(0u), header = 0u, allocation = 0u;
-    if (length == 0u || length > 0x04000000u - 255u) goto returned;
+    if (length == 0u || length > RECOMP_XBOX_RAM_SIZE - 255u) goto returned;
     header = recomp_kernel_allocate_pool(12u);
     if (header == 0u) goto returned;
     allocation = recomp_kernel_allocate_pool(length + 255u);
