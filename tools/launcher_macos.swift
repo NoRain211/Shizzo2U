@@ -630,7 +630,8 @@ final class LauncherView: NSView {
                     hitVoicesAtBuildStart == 0,
                     hitVoices.index == 0,
                     (latest["hitVoices"] as? Bool) == true {
-                    hitVoices.index = hitVoices.defaultIndex
+                    let vol = latest["hitVoiceVolume"] as? String ?? "normal"
+                    hitVoices.index = vol == "quiet" ? 1 : vol == "loud" ? 3 : hitVoices.defaultIndex
                 }
             }
             notice = "Build complete. Choose Play (or press F5) to start"
