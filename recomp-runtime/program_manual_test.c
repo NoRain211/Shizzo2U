@@ -218,6 +218,11 @@ RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t address)
 {
     (void)address;

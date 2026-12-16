@@ -529,6 +529,8 @@ if(NOT MSVC)
         target_link_libraries(${_suit_test} PRIVATE m)
     endforeach()
 endif()
+add_executable(recomp_big_xpr_test big_xpr.c big_xpr_test.c)
+add_test(NAME recomp-runtime-big-xpr COMMAND recomp_big_xpr_test)
 add_executable(recomp_combo_hud_test combo_hud.c frame_data.c frame_data_view.c frame_meter.c overlay_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
 add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
@@ -1263,7 +1265,7 @@ if(RECOMP_PROGRAM_DIR)
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
+        synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
         costume_inject.c costume_asset.c costume_menu.c costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c

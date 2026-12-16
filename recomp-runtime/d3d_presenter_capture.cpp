@@ -18,7 +18,7 @@ constexpr const void *Draw::*pointer_fields[] = {
     &Draw::palette_bytes, &Draw::alpha_mask_bytes,
     &Draw::alpha_mask_palette, &Draw::reflection_bytes, &Draw::reflection_stage2_bytes,
 };
-// No readable guest span can exceed the runner's entire 64 MiB RAM region.
+// No readable guest span can exceed the runner's entire RAM region.
 constexpr uint64_t max_span_bytes = RECOMP_XBOX_RAM_SIZE;
 constexpr size_t null_offset = SIZE_MAX;
 
