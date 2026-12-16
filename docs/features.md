@@ -439,7 +439,8 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   your own Dead or Alive 4 ISO or extracted disc folder into offline
   `mods/<costume>/costumes/` additions, Left/Right variants, offline stock
   replacements (`rNN`, toggleable with `--no-stock-replacements`), and native
-  `.mcl` hair/cloth physics sidecars (requires `numpy`).
+  `.mcl` hair/cloth physics sidecars (requires `numpy`, plus `Pillow` if any
+  costume exceeds 8 MiB and needs texture downscaling).
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
   and cached in `mods/.cache`, preserving `smpl` loop points (or looping the

@@ -481,6 +481,14 @@ def _pack_mcl_layer(model, cl, base, is_head, spare):
                 colliders.extend(scols)
                 break
 
+    # Enforce runtime limits from recomp-runtime/multi_cloth_load.c:parse_layer().
+    if n_nodes == 0 or n_nodes > 4096 or len(pins) > n_nodes or len(colliders) > 128:
+        raise ValueError(f"MULTI_CLOTH layer {name} exceeds node/pin/collider caps")
+    if max(len(edges), len(thread_links), len(tris), len(writes)) > 65536:
+        raise ValueError(f"MULTI_CLOTH layer {name} exceeds per-array cap (65536)")
+    if any(obj >= 128 for obj, _ni, _vb_off in writes):
+        raise ValueError(f"MULTI_CLOTH layer {name} references OBJ >= 128")
+
     grav = max(-0.007, min(-0.0015, float(raw_grav) * 0.25))
     substeps = max(1, min(4, int(raw_substeps) if raw_substeps else 1))
 

@@ -160,9 +160,8 @@ def adapt_skeleton(model, host, target_offsets):
     """Stretch each DOA4 limb onto the host fighter's stock DOA2U joint offsets."""
     require_numpy()
     errors = compare_skeleton(model, target_offsets)
-    model.delta_mm = max(np.linalg.norm(d) * 1000 for d in errors.values())
     model.shift = None
-    if model.delta_mm < 0.1:
+    if max(np.linalg.norm(d) * 1000 for d in errors.values()) < 0.1:
         return
     old = model.origins.copy()
     new = {2: old[2]}

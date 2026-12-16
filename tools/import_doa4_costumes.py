@@ -9,7 +9,8 @@ stock templates in private/play-disc/DOA2/datahdd2.afs, and writes offline mod
 additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C,rNN}.{xpr,cat,mcl}.
 
 Requires a built DOA2U disc in --disc (private/play-disc) and numpy
-(`pip install numpy`). Nothing written into mods/ may be committed.
+(`pip install numpy`; plus optional `Pillow` if any costume exceeds 8 MiB
+and requires texture downscaling). Nothing written into mods/ may be committed.
 
     python tools/import_doa4_costumes.py path/to/doa4.iso
     python tools/import_doa4_costumes.py path/to/doa4.iso --only kas06 kor01
@@ -30,8 +31,10 @@ from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    next_slots_in,
     require_numpy,
     run_parallel,
+    safe_mod_dir,
     write_if_changed,
 )
 from disc_source import detect, open_source
@@ -104,7 +107,7 @@ def host_of_doa4(name):
     return prefix if prefix in FIGHTERS else None
 
 
-def plan_doa4_layout(names, *, stock_replacements=True):
+def plan_doa4_layout(names, *, existing_next_slots=None, stock_replacements=True):
     """Assign (name, host, relative_stem) for all playable DOA2U-fighter DOA4 costumes."""
     playable = []
     for raw in sorted(set(n.lower() for n in names)):
@@ -115,7 +118,7 @@ def plan_doa4_layout(names, *, stock_replacements=True):
             continue
         playable.append((raw, host))
 
-    counts = {}
+    counts = dict(existing_next_slots or {})
     base_slots = {}
     planned = []
     # Primary rows first so Left/Right variants can resolve their parent's slot.
@@ -192,10 +195,10 @@ def collect_doa4_sources(source_path):
 def _convert_worker(task):
     name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets = task
     try:
-        xpr, cat, mcl, info = convert_doa4_costume(
+        xpr, cat, mcl, notes = convert_doa4_costume(
             name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets
         )
-        return name, xpr, cat, mcl, info, None
+        return name, xpr, cat, mcl, notes, None
     except Exception:
         return name, None, None, None, None, traceback.format_exc()
 
@@ -210,7 +213,12 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         return 1
 
     all_names = set(bodies.keys())
-    planned = plan_doa4_layout(all_names, stock_replacements=stock_replacements)
+    existing_next = next_slots_in(out_dir, ignore_mods=all_names)
+    planned = plan_doa4_layout(
+        all_names,
+        existing_next_slots=existing_next,
+        stock_replacements=stock_replacements,
+    )
     if only:
         wanted = {n.lower() for n in only}
         planned = [p for p in planned if p[0] in wanted]
@@ -234,30 +242,31 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
 
     by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
 
-    if not only:
-        for name in all_names:
-            old = out_dir / name
-            if old.is_dir():
-                shutil.rmtree(old)
-
     written, failed = 0, 0
+    planned_names = {name for name, _, _ in planned}
     for name, host, rel_stem in planned:
-        xpr, cat, mcl, info, err = by_name[name]
+        xpr, cat, mcl, notes, err = by_name[name]
         if err is not None:
             failed += 1
             print(f"{name}: ERROR\n{err}", file=sys.stderr)
             continue
-        dst = out_dir / name / rel_stem
+        mod_dir = safe_mod_dir(out_dir, name)
+        if mod_dir.is_dir():
+            shutil.rmtree(mod_dir)
+        dst = mod_dir / rel_stem
         write_if_changed(dst.with_suffix(".xpr"), xpr)
         write_if_changed(dst.with_suffix(".cat"), cat)
-        mcl_path = dst.with_suffix(".mcl")
         if mcl:
-            write_if_changed(mcl_path, mcl)
-        elif mcl_path.is_file():
-            mcl_path.unlink()
+            write_if_changed(dst.with_suffix(".mcl"), mcl)
         written += 1
         mcl_note = f", {len(mcl)} mcl" if mcl else ""
-        print(f"{name}: {host} -> {rel_stem.as_posix()} ({info['xpr']} xpr, {info['cat']} cat{mcl_note})")
+        extra_note = f" [{'; '.join(notes)}]" if notes else ""
+        print(f"{name}: {host} -> {rel_stem.as_posix()} ({len(xpr)} xpr, {len(cat)} cat{mcl_note}){extra_note}")
+    if not only and failed == 0:
+        for name in all_names - planned_names:
+            old = safe_mod_dir(out_dir, name)
+            if old.is_dir():
+                shutil.rmtree(old)
     print(f"Imported {written} DOA4 costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 

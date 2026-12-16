@@ -576,7 +576,12 @@ def _halve_texture(tex):
         pixels = np.frombuffer(raw, "u1").reshape(-1, 4, 4)
         raw = np.rint(pixels.mean(axis=1)).astype("u1").tobytes()
     else:
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError:
+            raise ImportError(
+                "Pillow is required to downscale >8 MiB textures; install it with: pip install Pillow"
+            ) from None
 
         img = Image.frombytes("RGBA", (w, h), raw, "bcn", (1 if fmt == 12 else 3,))
         buf = io.BytesIO()
@@ -597,8 +602,14 @@ def fit_textures(model):
             total += (-total % 128) + len(t[3])
         return total
 
-    while total_data() > XPR_DATA_LIMIT:
-        k = max(model.textures, key=lambda key: len(model.textures[key][3]))
+    while (used := total_data()) > XPR_DATA_LIMIT:
+        shrinkable = [
+            key for key, (fmt, w, h, _raw) in model.textures.items()
+            if w >= (2 if fmt == 6 else 8) and h >= (2 if fmt == 6 else 8)
+        ]
+        if not shrinkable:
+            raise ValueError(f"costume data ({used} bytes) exceeds {XPR_DATA_LIMIT} even at minimum texture sizes")
+        k = max(shrinkable, key=lambda key: len(model.textures[key][3]))
         fmt, w, h, raw = model.textures[k]
         model.reduced.append(f"{'BH'[k[0]]}{k[1]} {w}x{h} to {w // 2}x{h // 2}")
         model.textures[k] = _halve_texture((fmt, w, h, raw))
@@ -690,7 +701,7 @@ def verify_converted(model, template, xpr, cat):
 
 
 def convert_doa4_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets):
-    """Convert one DOA4 costume into verified (xpr, cat, mcl, info) outputs."""
+    """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
     require_numpy()
     body = x360.Xpr2.from_bytes(name, body_tpr)
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
@@ -715,15 +726,4 @@ def convert_doa4_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, tem
         model.notes.append("chains " + " ".join(sorted(set(model.shortened))))
     verify_converted(model, template_cat, xpr, cat)
     mcl = make_mcl(model)
-    info = {
-        "name": name,
-        "host": host,
-        "xpr": len(xpr),
-        "cat": len(cat),
-        "header": u32(xpr, 8),
-        "mcl": len(mcl),
-        "delta_mm": round(float(getattr(model, "delta_mm", 0.0)), 2),
-        "reduced": model.reduced,
-        "notes": model.notes,
-    }
-    return xpr, cat, mcl, info
+    return xpr, cat, mcl, [*model.reduced, *model.notes]
