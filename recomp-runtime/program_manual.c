@@ -7,6 +7,7 @@
 #include "combo_hud.h"
 #include "hold_feedback.h"
 #include "story_roster.h"
+#include "christie.h"
 #include "vs_cpu.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
@@ -436,5 +437,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_story_roster_lookup_manual(guest_address);
     /* Versus against the CPU with one controller (vs_cpu.c). */
     if (function == NULL) function = recomp_vs_cpu_lookup_manual(guest_address);
+    /* Christie's own slot on Character Select (christie.c). */
+    if (function == NULL) function = recomp_christie_lookup_manual(guest_address);
     return function;
 }

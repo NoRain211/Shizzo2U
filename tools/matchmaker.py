@@ -219,7 +219,8 @@ RECORD_BOARDS = frozenset({7, 8} | set(range(15, 31)))
 # player's row of 35-38 and 43-46 into them (live_ranking_page_update
 # 0x2b7110), so the server builds that row itself on each read.
 SUMMED_BOARDS = {31: 35, 32: 36, 33: 37, 34: 38, 39: 43, 40: 44, 41: 45, 42: 46}
-SUMMED_STATS = 30  # 0..14 the times each character was picked, 15..29 its wins
+STOCK_COUNTERS = tuple(range(30))  # 0..14 picks, 15..29 wins
+SUMMED_STATS = (*STOCK_COUNTERS, 31, 32)  # Christie picks and wins. 30 is the date.
 # One row's count at most, so one account cannot pin a total at 0x7FFFFFFF. Rows are
 # client-written counters, so an account can still outweigh honest rows up to this cap.
 SUMMED_ROW_CAP = 0xFFFF
@@ -434,6 +435,11 @@ def stat_number(stat):
 def sortable_stat(stat):
     """False for a type-3 value that is not a finite double: it cannot be ranked."""
     return stat[0] != 3 or math.isfinite(DOUBLE_STRUCT.unpack(INT64_STRUCT.pack(stat[1]))[0])
+
+
+def character_counters(source):
+    """DOA2U boards 43–46 have two additional counters for Christie."""
+    return SUMMED_STATS if 43 <= source <= 46 else STOCK_COUNTERS
 
 
 def summed_share(stat):
@@ -1388,7 +1394,7 @@ class Matchmaker:
             totals = self.summed.get(board)
             if totals is not None:
                 for stat_id, stat in stats.items():
-                    if stat_id < SUMMED_STATS:
+                    if stat_id in character_counters(board):
                         totals[stat_id] -= summed_share(stat)
         for key in [key for key in self.live_pairs if xuid in key]:
             del self.live_pairs[key]
@@ -2199,7 +2205,7 @@ class Matchmaker:
         totals = self.summed.get(board)
         if totals is not None:
             for stat_id, stat in incoming.items():
-                if stat_id < SUMMED_STATS:
+                if stat_id in character_counters(board):
                     totals[stat_id] += summed_share(stat) - summed_share(stats.get(stat_id, (1, 0)))
         self.stats.setdefault((board, xuid), {}).update(incoming)
         self.stats_by_board.setdefault(board, set()).add(xuid)
@@ -2310,19 +2316,20 @@ class Matchmaker:
         source = SUMMED_BOARDS[board]
         totals = self.summed.get(source)
         if totals is None:
-            totals = [0] * SUMMED_STATS
+            totals = [0] * (SUMMED_STATS[-1] + 1)
             for xuid in self.stats_by_board.get(source, ()):
                 stats = self.stats.get((source, xuid), {})
                 if xuid not in self.accounts:
                     continue
-                for stat_id in range(SUMMED_STATS):
+                for stat_id in character_counters(source):
                     totals[stat_id] += summed_share(stats.get(stat_id, (1, 0)))
             self.summed[source] = totals
         total = 1 if any(totals) else 0
         if total == 0 or max(first, 1) != 1:
             return STATROW_BODY.pack(req, HRESULT_OK, 0, 0, total, 0, padded(b"", 16), 0, 0)
         when = time.gmtime(self.wall())
-        items = [(stat_id, 1, min(value, 0x7FFFFFFF)) for stat_id, value in enumerate(totals)]  # a LONG each
+        counters = SUMMED_STATS if board >= 39 and (totals[31] or totals[32]) else STOCK_COUNTERS
+        items = [(i, 1, min(totals[i], 0x7FFFFFFF)) for i in counters]
         items.append((STAT_DATE, 2, (when.tm_year << 16 | when.tm_mon << 8 | when.tm_mday) << 32 |
                       when.tm_hour << 16 | when.tm_min))
         items.append((STAT_RATING, 2, ((((when.tm_year * 100 + when.tm_mon) * 100 + when.tm_mday) * 100 +

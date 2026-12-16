@@ -635,6 +635,7 @@ static void live_xonline_cleanup(void)
 /* Drops the guest pool addresses and tasks the glue holds. */
 void recomp_live_xapi_reset(void)
 {
+    live_xapi_stat_reset();
     const RecompLiveBackend *backend = live_xapi_backend();
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i)
         if (live_tasks[i].handle != 0u) live_xapi_task_release(&live_tasks[i]);
