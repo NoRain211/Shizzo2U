@@ -16,7 +16,6 @@ Requires a built DOA2U disc in --disc (private/play-disc) and numpy
     python tools/import_doa4_costumes.py path/to/doa4.iso --no-stock-replacements
 """
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -24,13 +23,15 @@ import shutil
 import sys
 import traceback
 
-from costume_doa3 import require_numpy
-from costume_doa4 import convert_doa4_costume, load_stock_host_data
+from costume_doa4 import convert_doa4_costume
+from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    require_numpy,
+    run_parallel,
     write_if_changed,
 )
 from disc_source import detect, open_source
@@ -176,22 +177,13 @@ def collect_doa4_sources(source_path):
         bodies, heads = {}, {}
         for arc in DOA4_ARCHIVES:
             with AfsReader.open_disc(source, arc) as afs:
-                by_stem = {}
-                for idx, name in enumerate(afs.names):
-                    if not name:
-                        continue
-                    low = name.lower()
-                    if low.endswith((".tpr", ".cat")):
-                        by_stem.setdefault(low[:-4], {})[low[-3:]] = idx
-                for stem, exts in sorted(by_stem.items()):
-                    if "tpr" not in exts or "cat" not in exts:
-                        continue
+                for stem, tpr_i, cat_i in afs.iter_pairs("tpr", "cat"):
                     if host_of_doa4(stem) is None:
                         continue
                     if COSTUME_STEM.fullmatch(stem):
-                        bodies[stem] = (afs.read(exts["tpr"]), afs.read(exts["cat"]))
+                        bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
                     elif HEAD_STEM.fullmatch(stem):
-                        heads[stem] = (afs.read(exts["tpr"]), afs.read(exts["cat"]))
+                        heads[stem] = (afs.read(tpr_i), afs.read(cat_i))
         return bodies, heads
     finally:
         source.close()
@@ -240,12 +232,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
             head_tpr, head_cat = None, None
         tasks.append((name, body_tpr, body_cat, head_tpr, head_cat, host, templates[host], stock_offsets[host]))
 
-    if jobs <= 1 or len(tasks) <= 1:
-        results = [_convert_worker(t) for t in tasks]
-    else:
-        with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
-            results = list(pool.map(_convert_worker, tasks))
-    by_name = {r[0]: r[1:] for r in results}
+    by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
 
     if not only:
         for name in all_names:

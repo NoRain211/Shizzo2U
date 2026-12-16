@@ -9,7 +9,7 @@ try:
 except ImportError:
     np = None
 
-from costume_doa3 import require_numpy
+from costume_format import require_numpy
 
 
 def u32s(data, offset, count):
@@ -25,9 +25,6 @@ class Chunk:
         self.ver, self.hsize, self.size, self.count, self.count2 = u32s(data, offset + 8, 5)
         self.tab = u32s(data, offset + 0x20, 4)
         self.offs = [offset + x for x in u32s(data, offset + self.tab[0], self.count)] if self.tab[0] else []
-
-    def body(self):
-        return self.d[self.o:self.o + self.size]
 
 
 class Xpr2:
@@ -68,7 +65,7 @@ TYPES = {
 
 
 def decls(data, og):
-    """Vertex declarations of one ObjGeo: (ibuf, icount, vcount, vbuf, stride, elements, extra)."""
+    """Vertex declarations of one ObjGeo: (ibuf, icount, vcount, vbuf, stride, elements)."""
     gd = Chunk(data, og.o + og.tab[2])
     out = []
     for o in gd.offs:
@@ -79,7 +76,7 @@ def decls(data, og):
             el.append((stream, off, TYPES.get(typ, hex(typ)), USAGE.get(usage, usage), ui))
             p += 12
         vbuf, stride = u32s(data, o + tail, 2)
-        out.append((ibuf, icount, vcount, vbuf, stride, el, u32s(data, o + 0x18, 6)))
+        out.append((ibuf, icount, vcount, vbuf, stride, el))
     return out
 
 
@@ -186,7 +183,7 @@ def meshes(xpr):
         palette = struct.unpack_from(f">{n}h", d, info + 0x90)
         verts, weights, indices, starts = [], [], [], []
         base = 0
-        for ii, ni, nv, b, stride, elements, _ in decls(d, og):
+        for ii, ni, nv, b, stride, elements in decls(d, og):
             if nv * stride > vb[b][1] or ni * 2 > ib[ii][1]:
                 raise ValueError(f"buffer overflow on OBJ {obj}")
             v = np.zeros((nv, 8), dtype=np.float32)

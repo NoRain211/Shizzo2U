@@ -53,6 +53,8 @@
     "tools/import_doa3_costumes.py",
     "tools/test_import_doa3_costumes.py",
     "tools/costume_doa4_x360.py",
+    "tools/costume_doa4_rig.py",
+    "tools/costume_doa4_cloth.py",
     "tools/costume_doa4.py",
     "tools/import_doa4_costumes.py",
     "tools/test_import_doa4_costumes.py",

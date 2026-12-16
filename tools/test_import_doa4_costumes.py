@@ -3,6 +3,8 @@ import struct
 import unittest
 
 import costume_doa4
+import costume_doa4_cloth
+import costume_doa4_rig
 import costume_doa4_x360 as x360
 from costume_format import FIGHTERS
 import import_doa4_costumes
@@ -58,6 +60,8 @@ class Doa4ReaderTests(unittest.TestCase):
 
     def test_measured_eyes_cover_every_host_fighter(self):
         self.assertEqual(set(costume_doa4.MEASURED_EYES), set(FIGHTERS))
+        self.assertTrue(callable(costume_doa4_rig.adapt_skeleton))
+        self.assertTrue(callable(costume_doa4_cloth.make_mcl))
 
 
 class Doa4LayoutTests(unittest.TestCase):
