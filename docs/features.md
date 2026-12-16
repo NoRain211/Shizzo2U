@@ -156,6 +156,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - Press **T** in a Live session (lobby, fight or spectating) to send a message
   (`Enter` sends, `Esc` cancels).
 - Press **F8** to hide or show the chat overlay.
+- **Text Chat** (**PC Settings > HUD**) places the overlay: `Left` (default,
+  a panel in the bottom-left corner), `Stretch` (a panel across the bottom),
+  `Float` (shadowed text across the bottom, no panel) or `Off` (no overlay,
+  and **T** does nothing). Saved as `textChat` in `private/launcher.json`.
 - Chat lives in host memory only (cannot desync rollback) and runs through a
   word-aware slur filter on both client and matchmaker.
 
@@ -405,6 +409,7 @@ profile).
 | | Frame Data | Off, Sparring, Always | Immediately |
 | | Hold Feedback | Off, Sparring, Always | Immediately |
 | | Input Delay | Auto, 0 F–8 F | Next match |
+| | Text Chat | Left, Stretch, Float, Off | Immediately |
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |

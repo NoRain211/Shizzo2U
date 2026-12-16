@@ -10,6 +10,7 @@
 #include "host_time.h"
 #include "input_keyboard_win32.h"
 #include "live_client.h"
+#include "live_chat.h"
 #include "xvoice_adapter.h"
 #include "live_voice.h"
 #include "voice_capture.h"
@@ -254,6 +255,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_VOICE_CHAT: recomp_voice_capture_set_chat(choice); break;
+    case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -396,6 +398,7 @@ static void installPcSettings(bool online)
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
     recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);
+    recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
         recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName};
