@@ -456,9 +456,21 @@ struct Launcher {
     std::vector<OptionalDisc> optional_discs;
     size_t optional_prompt_index = 0;
     bool waiting_optional_file = false;
-    bool had_voice_receipt_before_build = false;
+    std::string voice_receipt_before_build;
     int hit_voices_at_build_start = 0;
     std::string optional_last_error;
+
+    std::string readVoiceReceiptStamp() const
+    {
+        const std::string path = root + "/private/doa4-voice-all/.import-complete";
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(path, ec);
+        if (ec) return "";
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return "";
+        const std::string content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        return std::to_string(mtime.time_since_epoch().count()) + ":" + content;
+    }
     int build_pid = 0;
     bool stop_armed = false;
     Uint64 build_start = 0, next_log = 0, stop_deadline = 0;
@@ -971,8 +983,7 @@ struct Launcher {
         build = SDL_CreateProcess(args.data(), false);
         optional_discs.clear();
         if (build == nullptr) { notice = std::string("Cannot start the build: ") + SDL_GetError(); return; }
-        const std::string voice_receipt = root + "/private/doa4-voice-all/.import-complete";
-        had_voice_receipt_before_build = SDL_GetPathInfo(voice_receipt.c_str(), nullptr);
+        voice_receipt_before_build = readVoiceReceiptStamp();
         hit_voices_at_build_start = choice[HIT_VOICES];
         build_pid = static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(build), SDL_PROP_PROCESS_PID_NUMBER, 0));
         build_start = SDL_GetTicks();
@@ -1019,8 +1030,8 @@ struct Launcher {
         stop_armed = false;
         built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
         if (code == 0) {
-            const std::string voice_receipt = root + "/private/doa4-voice-all/.import-complete";
-            if (!had_voice_receipt_before_build && SDL_GetPathInfo(voice_receipt.c_str(), nullptr)
+            const std::string voice_receipt_after = readVoiceReceiptStamp();
+            if (!voice_receipt_after.empty() && voice_receipt_after != voice_receipt_before_build
                 && hit_voices_at_build_start == 0 && choice[HIT_VOICES] == 0) {
                 const Settings latest = loadSettings(root + "/private/launcher.json");
                 if (latest.hit_voices) {

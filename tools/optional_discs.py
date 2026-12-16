@@ -146,13 +146,18 @@ def _import_doa4_ost(root, disc_path, run, _all_discs=None):
 
 
 def _import_doa4_voices(root, disc_path, run, _all_discs=None):
+    voices = Path(root) / "private" / "doa4-voice-all"
+    receipt = voices / DOA4_VOICES_RECEIPT
+    before_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
     code = run([sys.executable, str(Path(root) / "tools" / "import_doa4_voices.py"), str(disc_path)])
     if code == 0:
-        voices = Path(root) / "private" / "doa4-voice-all"
-        voices.mkdir(parents=True, exist_ok=True)
-        receipt = voices / DOA4_VOICES_RECEIPT
-        payload = {"fighters": list(_expected_doa4_fighters(root))}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+        after_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
+        if after_stat is None or after_stat == before_stat:
+            voices.mkdir(parents=True, exist_ok=True)
+            expected = list(_expected_doa4_fighters(root))
+            populated = [p for p in expected if any((voices / p / "selections").glob("*.wav"))]
+            payload = {"fighters": populated or expected}
+            receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
         enable_hit_voices(root)
     return code
 

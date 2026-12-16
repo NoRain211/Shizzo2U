@@ -288,9 +288,16 @@ final class LauncherView: NSView {
     var stopDeadline = Date.distantPast
     var pending: String?
     var updating = false, installing = false, planningOptional = false
-    var hadVoiceReceiptBeforeBuild = false
+    var voiceReceiptBeforeBuild: String?
     var hitVoicesAtBuildStart = 0
     let voiceReceiptURL = root.appendingPathComponent("private/doa4-voice-all/.import-complete")
+
+    func readVoiceReceiptStamp() -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: voiceReceiptURL.path),
+              let mtime = attrs[.modificationDate] as? Date,
+              let text = try? String(contentsOf: voiceReceiptURL, encoding: .utf8) else { return nil }
+        return "\(mtime.timeIntervalSince1970):\(text)"
+    }
     var tabs: [NSRect] = []
     var built = isBuilt()
     var onPlay: () -> Void = {}
@@ -574,7 +581,7 @@ final class LauncherView: NSView {
             DispatchQueue.main.async { self?.buildFinished(status: status, exited: exited) }
         }
         do { try process.run() } catch { notice = "Cannot start the build: \(error.localizedDescription)"; return }
-        hadVoiceReceiptBeforeBuild = FileManager.default.fileExists(atPath: voiceReceiptURL.path)
+        voiceReceiptBeforeBuild = readVoiceReceiptStamp()
         hitVoicesAtBuildStart = hitVoices.index
         buildProcess = process
         stopDeadline = .distantPast
@@ -617,11 +624,12 @@ final class LauncherView: NSView {
                 for key in ["doa3_source", "doa4_source"] {
                     if let val = latest[key] { settings[key] = val }
                 }
-                if !hadVoiceReceiptBeforeBuild
-                    && FileManager.default.fileExists(atPath: voiceReceiptURL.path)
-                    && hitVoicesAtBuildStart == 0
-                    && hitVoices.index == 0
-                    && (latest["hitVoices"] as? Bool) == true {
+                let voiceReceiptAfter = readVoiceReceiptStamp()
+                if let after = voiceReceiptAfter,
+                    after != voiceReceiptBeforeBuild,
+                    hitVoicesAtBuildStart == 0,
+                    hitVoices.index == 0,
+                    (latest["hitVoices"] as? Bool) == true {
                     hitVoices.index = hitVoices.defaultIndex
                 }
             }

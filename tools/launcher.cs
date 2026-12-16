@@ -498,9 +498,18 @@ class LauncherForm : Form
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
     bool detecting;
-    bool hadVoiceReceiptBeforeBuild;
+    string voiceReceiptBeforeBuild;
     int hitVoicesAtBuildStart;
     static readonly string VoiceReceiptPath = Path.Combine(Game.Private("doa4-voice-all"), ".import-complete");
+    static string ReadVoiceReceiptStamp()
+    {
+        try
+        {
+            if (!File.Exists(VoiceReceiptPath)) return null;
+            return File.GetLastWriteTimeUtc(VoiceReceiptPath).Ticks + ":" + File.ReadAllText(VoiceReceiptPath, Encoding.UTF8);
+        }
+        catch (Exception) { return null; }
+    }
     Row importRow;
     // A DOA4 disc imported for its music then gives its hit voices too, in one go.
     string voicesNext;
@@ -1476,7 +1485,7 @@ class LauncherForm : Form
             }
         }
         TrySaveSettings(false);
-        hadVoiceReceiptBeforeBuild = File.Exists(VoiceReceiptPath);
+        voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
         hitVoicesAtBuildStart = voiceSetting.Index;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
@@ -1698,7 +1707,8 @@ class LauncherForm : Form
                 foreach (var kv in latest)
                     if (kv.Key == "doa3_source" || kv.Key == "doa4_source")
                         baseSettings[kv.Key] = kv.Value;
-                if (!hadVoiceReceiptBeforeBuild && File.Exists(VoiceReceiptPath) && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
+                string voiceReceiptAfter = ReadVoiceReceiptStamp();
+                if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                     voiceSetting.Index = voiceSetting.Default;
             }
             notice = "Build complete. Choose Start Game (or press F5) to play";
