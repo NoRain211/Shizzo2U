@@ -894,9 +894,12 @@ static void test_versus_rotation(const char *base)
     snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
     write_file(path, doa3_txt, strlen(doa3_txt));
 
-    /* DOA4: 1 fighter theme, 1 remix, 1 menu, 1 movie. */
-    const char *const doa4_files[] = {"01_bgm_kas.adx", "30_rmx_aya.adx", "20_bgm_select.adx", "m_ed.adx"};
-    for (unsigned i = 0u; i < 4u; ++i) {
+    /* DOA4: 1 fighter theme, 1 remix, 1 menu, 1 movie, plus non-.adx / non-delimited decoys. */
+    const char *const doa4_files[] = {
+        "01_bgm_kas.adx", "30_rmx_aya.adx", "20_bgm_select.adx", "m_ed.adx",
+        "01_bgm_kas_alt.wav", "01_bgm_kasumi.adx"
+    };
+    for (unsigned i = 0u; i < 6u; ++i) {
         snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa4/%s", base, doa4_files[i]);
         write_file(adx_path, enc_data, enc_size);
     }
@@ -905,7 +908,9 @@ static void test_versus_rotation(const char *base)
         "01_bgm_kas.adx\t-1\t-1\tKasumi\n"
         "30_rmx_aya.adx\t-1\t-1\tAyane (Remix)\n"
         "20_bgm_select.adx\t-1\t-1\tCharacter Select\n"
-        "m_ed.adx\t-2\t-2\tEnding\n";
+        "m_ed.adx\t-2\t-2\tEnding\n"
+        "01_bgm_kas_alt.wav\t-1\t-1\tKasumi WAV\n"
+        "01_bgm_kasumi.adx\t-1\t-1\tKasumi Extra\n";
     snprintf(path, sizeof path, "%s/jukebox/doa4/tracks.txt", base);
     write_file(path, doa4_txt, strlen(doa4_txt));
 
@@ -949,6 +954,12 @@ static void test_versus_rotation(const char *base)
     char saved[512];
     snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL);
+
+    /* A zero DirectSound buffer handle cannot be muted, so it must not consume a rotation slot. */
+    const unsigned cursor_before_zero = versus_pool.album_cursor;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_music_start(0, 0u);
+    CHECK(!player.playing && versus_pool.album_cursor == cursor_before_zero);
 
     const char *const expected_tabs[] = {"DOA2U", "DOA3", "DOA4", "DOA2U", "DOA3", "DOA4", "DOA2U"};
     for (unsigned i = 0u; i < 7u; ++i) {

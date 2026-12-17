@@ -862,8 +862,9 @@ static bool is_battle_theme(const Album *album, const Track *track)
             tolower((unsigned char)p[2]) == 'x' && p[3] == '_';
         if (!is_bgm && !is_rmx) return false;
         p += 4;
-        if (strlen(p) < 7u) return false;
-        if (p[3] != '_' && !has_adx_ext(p + 3)) return false;
+        const size_t rest = strlen(p);
+        if (rest < 7u || !has_adx_ext(p + rest - 4u)) return false;
+        if (p[3] != '_' && rest != 7u) return false;
         return is_code_in(p, 3u, DOA4_FIGHTERS, sizeof DOA4_FIGHTERS / sizeof DOA4_FIGHTERS[0]);
     }
     return false;
@@ -1887,7 +1888,7 @@ void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
     if (rollback_replaying) return;
     const bool is_versus = versus_pending && bgm_id >= 0 && (uint32_t)bgm_id == versus_pending_bgm;
     versus_pending = false;
-    if (bgm_id < 0 || !is_versus || versus_mode == VERSUS_ORIGINAL) {
+    if (bgm_id < 0 || !is_versus || versus_mode == VERSUS_ORIGINAL || dsb_handle == 0u) {
         if (player.versus) stop();
         return;
     }
