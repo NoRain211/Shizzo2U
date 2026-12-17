@@ -4,7 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The final MiB is reserved for bootstrap state, outside both allocators. */
+/* Above the retail 64 MB: runtime-owned memory for mods. The game's
+   allocators and memory statistics never reach it. */
+#define XBOX_MOD_RAM_BASE 0x04000000u
+/* The final MiB of the retail 64 MB is reserved for bootstrap state, outside both allocators. */
 #define XBOX_GUEST_ALLOC_LIMIT 0x03f00000u
 /* The runner's own guest data (menu text, layouts and sprites), which
    runner_assets.c hands out at each boot; the startup stack follows it. */

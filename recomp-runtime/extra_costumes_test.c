@@ -1,0 +1,460 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "extra_costumes.h"
+#include "big_xpr.h"
+#include "kernel_abi.h"
+#include "mod_loader.h"
+#include "runner_assets.h"
+#include "stop_report.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Synthetic fighter: 20 groups, an alternate in the first group, a gap
+   in the file IDs, two valid additions (one ordinary, one oversized XPR),
+   a half-installed addition, and a corrupt .cat rejected by validation. */
+enum {
+    STACK = 0x100u, IDS = 0x200u, WIDTHS = 0x300u, PAIRS = 0x400u, VALUES = 0x500u,
+    BUFFER = 0x1000u, CHARACTER = 5u, ORDER = 0x6959dcu,
+    COUNT_AT = 0x6e0ee8u + CHARACTER, GROUPS_AT = 0x6e0f08u + CHARACTER,
+    IDS_AT = 0x6e0f28u + CHARACTER * 4u, WIDTHS_AT = 0x6e0fa0u + CHARACTER * 4u,
+    PAIRS_AT = 0x693b54u + CHARACTER * 8u, VALUES_AT = 0x6b2870u + CHARACTER * 4u,
+};
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%d: %s\n", __LINE__, #c); ++failures; } } while (0)
+RecompRuntime recomp_runtime;
+uint8_t *recomp_fast_ram;
+static uint8_t ram[0xe00000];
+static uint32_t cursor = 0x2000u, unlocked = 20u;
+static bool mods = true;
+static const char *test_paths[5];
+static uint8_t pad_held_override;
+static bool stub_left, stub_right, stub_online, stub_confirm, stub_close, stub_up_down;
+static unsigned stub_sfx_calls, stub_resolve_calls, stub_set_calls, stub_load_calls;
+static uint32_t stub_last_resolve_col, stub_last_set_costume, stub_confirmed_col, stub_confirm_preview_col;
+
+uint8_t *recomp_memory(uint32_t at, size_t size)
+{
+    if (at >= sizeof ram || size > sizeof ram - at) abort();
+    return ram + at;
+}
+static const char *last_noted_cat_path;
+void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
+{
+    (void)guest_address; (void)size;
+    last_noted_cat_path = cat_path;
+}
+uint32_t *recomp_memory_u32_checked(uint32_t at) { return (uint32_t *)(void *)recomp_memory(at, 4u); }
+uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
+{
+    uint32_t at = (cursor + alignment - 1u) & ~(alignment - 1u);
+    cursor = at + size;
+    return at;
+}
+void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "%s\n", format); exit(code); }
+void sub_0011E410(void) { kernel_return_caller_cleanup(unlocked); }
+void sub_0011E490(void) { kernel_return_caller_cleanup(42u); }
+void sub_0011E540(void) { kernel_return_caller_cleanup(9u); }
+void sub_0011E570(void) { stub_confirm_preview_col = kernel_arg(3u) & 0xffu; kernel_return_caller_cleanup(80u + stub_confirm_preview_col); }
+static uint8_t select_col_seen_width;
+void sub_001235E0(void)
+{
+    const uint8_t c = (uint8_t)recomp_runtime.registers.ecx;
+    const uint32_t wptr = *recomp_memory_u32(0x6e0fa0u + (uint32_t)c * 4u);
+    uint8_t g = (uint8_t)recomp_runtime.registers.eax;
+    if (g > 0x14u) g = 0x14u;
+    select_col_seen_width = *recomp_memory(wptr + g, 1u);
+    uint32_t col = 0u;
+    if (pad_held_override != 0u && select_col_seen_width > pad_held_override) col = pad_held_override;
+    kernel_return_caller_cleanup(col);
+}
+void sub_00134550(void) { kernel_return_caller_cleanup(stub_online ? 1u : 0u); }
+void sub_0011B4B0(void) { kernel_return_caller_cleanup(stub_left ? 1u : 0u); }
+void sub_0011B510(void) { kernel_return_caller_cleanup(stub_right ? 1u : 0u); }
+void sub_0011EFF0(void) { kernel_return_caller_cleanup(0u); }
+void sub_000FED70(void) { ++stub_sfx_calls; kernel_return_caller_cleanup(0u); }
+void sub_001214B0(void)
+{
+    const uint32_t state = kernel_arg(1u);
+    const uint32_t col = kernel_arg(2u);
+    const uint8_t c = *recomp_memory(state + 0x12u, 1u);
+    const int8_t slot = (int8_t)*recomp_memory(state + 0x14u, 1u);
+    const uint8_t g = *recomp_memory((uint32_t)((int32_t)state + slot), 1u);
+    const uint8_t *widths = recomp_memory(*recomp_memory_u32(0x6e0fa0u + (uint32_t)c * 4u), g + 1u);
+    unsigned base = 0u;
+    for (unsigned i = 0u; i < g; ++i) base += widths[i];
+    const uint8_t id = *recomp_memory(*recomp_memory_u32(0x6e0f28u + (uint32_t)c * 4u) + base + col, 1u);
+    *recomp_memory(state + 0x13u, 1u) = id;
+    stub_last_resolve_col = col;
+    ++stub_resolve_calls;
+    kernel_return_caller_cleanup(0u);
+}
+void sub_0012E890(void)
+{
+    stub_last_set_costume = kernel_arg(3u);
+    ++stub_set_calls;
+    kernel_return_caller_cleanup(0u);
+}
+void sub_0011F1C0(void) { ++stub_load_calls; kernel_return_caller_cleanup(0u); }
+void sub_00123E90(void)
+{
+    const uint32_t state = kernel_arg(2u);
+    if (stub_up_down) {
+        const int8_t slot = (int8_t)*recomp_memory(state + 0x14u, 1u);
+        uint8_t *gp = recomp_memory((uint32_t)((int32_t)state + slot), 1u);
+        *gp = (uint8_t)(*gp + 1u);
+        *recomp_memory(state + 0x13u, 1u) = 0u;
+    }
+    if (stub_close) {
+        *recomp_memory_u32(state + 0x38u) = 0u;
+    }
+    if (stub_confirm) {
+        const int8_t slot = (int8_t)*recomp_memory(state + 0x14u, 1u);
+        const uint8_t g = *recomp_memory((uint32_t)((int32_t)state + slot), 1u);
+        const uint8_t c = *recomp_memory(state + 0x12u, 1u);
+        const uint32_t saved_esp = recomp_runtime.registers.esp;
+        recomp_runtime.registers.esp -= 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.ecx = c;
+        recomp_runtime.registers.eax = g;
+        recomp_extra_costumes_lookup_manual(0x1235e0u)();
+        stub_confirmed_col = recomp_runtime.registers.eax & 0xffu;
+        recomp_runtime.registers.esp = saved_esp;
+        /* Simulate sub_00122FA0's confirm-pose preview call sub_0011E570(char, group, 0, side). */
+        const uint32_t resolve_args[4] = { c, g, 0u, 0u };
+        stub_confirm_preview_col = 0xffu;
+        kernel_call_lifted(recomp_extra_costumes_lookup_manual(0x11e570u), resolve_args, 4u);
+    }
+    kernel_return_caller_cleanup(1u);
+}
+void sub_000D6F60(void) { kernel_return_caller_cleanup(2u); }
+
+const char *recomp_mod_replacement(const char *key)
+{
+    if (!mods) return NULL;
+    if (strcmp(key, "costumes/00/r02.xpr") == 0) return test_paths[2]; /* stock replacement for Zack raw ID 2 */
+    if (strcmp(key, "costumes/00/r02.cat") == 0) return test_paths[3];
+    if (strcmp(key, "costumes/00/s07_0.xpr") == 0) return test_paths[0]; /* stock-attached variant on Zack Cos. 8 */
+    if (strcmp(key, "costumes/00/s07_0.cat") == 0) return test_paths[1];
+    if (strcmp(key, "costumes/00/s07_0h1.xpr") == 0) return test_paths[0]; /* hairstyle 1 of s07_0 */
+    if (strcmp(key, "costumes/00/s07_0h1.cat") == 0) return test_paths[1];
+    if (strncmp(key, "costumes/05/", 12u) != 0) return NULL;
+    if (strcmp(key + 12, "00.xpr") == 0) return test_paths[0];
+    if (strcmp(key + 12, "00.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "00h1.xpr") == 0) return test_paths[0]; /* hairstyle 1 of slot 00 */
+    if (strcmp(key + 12, "00h1.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "00h2.xpr") == 0) return test_paths[0]; /* hairstyle 2 of slot 00 */
+    if (strcmp(key + 12, "00h2.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "01.xpr") == 0) return test_paths[0]; /* incomplete: no .cat */
+    if (strcmp(key + 12, "02.xpr") == 0) return test_paths[0];
+    if (strcmp(key + 12, "02.cat") == 0) return test_paths[4]; /* invalid magic */
+    if (strcmp(key + 12, "03.xpr") == 0) return test_paths[2]; /* oversized XPR, color 0 */
+    if (strcmp(key + 12, "03.cat") == 0) return test_paths[3];
+    if (strcmp(key + 12, "03_1.xpr") == 0) return test_paths[0]; /* color 1 */
+    if (strcmp(key + 12, "03_1.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "03_2.xpr") == 0) return test_paths[0]; /* color 2 */
+    if (strcmp(key + 12, "03_2.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "03_3.xpr") == 0) return test_paths[0]; /* color 3 */
+    if (strcmp(key + 12, "03_3.cat") == 0) return test_paths[1];
+    if (strcmp(key + 12, "03_4.xpr") == 0) return test_paths[0]; /* color 4 (5 colors total) */
+    if (strcmp(key + 12, "03_4.cat") == 0) return test_paths[1];
+    return NULL;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void write_file(const char *path, const uint8_t *head, uint32_t head_len, uint32_t total_len, uint8_t fill)
+{
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) abort();
+    CHECK(fwrite(head, 1u, head_len, f) == head_len);
+    uint8_t pad[1024];
+    memset(pad, fill, sizeof pad);
+    uint32_t left = total_len - head_len;
+    while (left > 0u) {
+        const uint32_t n = left < sizeof pad ? left : (uint32_t)sizeof pad;
+        CHECK(fwrite(pad, 1u, n, f) == n);
+        left -= n;
+    }
+    fclose(f);
+}
+
+#define WORD(at) (*recomp_memory_u32(at))
+static uint32_t call(uint32_t address, uint32_t arg1, uint32_t arg2, uint32_t arg3)
+{
+    recomp_runtime.registers.esp = STACK;
+    WORD(STACK + 4u) = arg1;
+    WORD(STACK + 8u) = arg2;
+    WORD(STACK + 12u) = arg3;
+    RecompFunction fn = recomp_extra_costumes_lookup_manual(address);
+    if (!fn) abort();
+    fn();
+    CHECK(recomp_runtime.registers.esp == STACK + 4u);
+    return recomp_runtime.registers.eax;
+}
+
+int main(void)
+{
+    test_paths[0] = "extra_costumes_test_00.xpr";
+    test_paths[1] = "extra_costumes_test_00.cat";
+    test_paths[2] = "extra_costumes_test_03.xpr";
+    test_paths[3] = "extra_costumes_test_03.cat";
+    test_paths[4] = "extra_costumes_test_bad.cat";
+    uint8_t xpr0[61], cat0[61], xpr3[80], cat3[61], badcat[61];
+    memset(xpr0, 1, sizeof xpr0);
+    memcpy(xpr0, "XPR0", 4u); put32(xpr0 + 4u, sizeof xpr0); put32(xpr0 + 8u, 32u);
+    memset(cat0, 2, sizeof cat0); put32(cat0, 32u);
+    memset(xpr3, 3, sizeof xpr3);
+    const uint32_t big_total = RECOMP_BIG_XPR_SLOT_BYTES + 4096u;
+    memcpy(xpr3, "XPR0", 4u); put32(xpr3 + 4u, big_total); put32(xpr3 + 8u, sizeof xpr3);
+    memset(cat3, 4, sizeof cat3); put32(cat3, 32u);
+    memset(badcat, 5, sizeof badcat); put32(badcat, 99u);
+    write_file(test_paths[0], xpr0, sizeof xpr0, sizeof xpr0, 1u);
+    write_file(test_paths[1], cat0, sizeof cat0, sizeof cat0, 2u);
+    write_file(test_paths[2], xpr3, sizeof xpr3, big_total, 9u);
+    write_file(test_paths[3], cat3, sizeof cat3, sizeof cat3, 4u);
+    write_file(test_paths[4], badcat, sizeof badcat, sizeof badcat, 5u);
+
+    memset(ram + ORDER, 0xff, 15u);
+    ram[ORDER] = CHARACTER;
+    WORD(IDS_AT) = IDS;
+    WORD(WIDTHS_AT) = WIDTHS;
+    WORD(PAIRS_AT) = PAIRS;
+    WORD(VALUES_AT) = VALUES;
+    ram[COUNT_AT] = 21u;
+    ram[GROUPS_AT] = 20u;
+    memset(ram + WIDTHS, 1, 20u);
+    ram[WIDTHS] = 2u;
+    for (unsigned i = 0; i < 21u; ++i) ram[IDS + i] = (uint8_t)(i + 1u);
+    ram[IDS + 1u] = 79u;
+    WORD(PAIRS + 79u * 4u) = 0x8180u;
+    ram[VALUES + 1u] = 42u;
+    recomp_extra_costumes_install();
+    recomp_extra_costumes_set_online(false);
+    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 22u);
+    CHECK(call(0x11ed40u, CHARACTER, 0u, 0u) == 22u);
+    CHECK(ram[COUNT_AT] == 29u && ram[GROUPS_AT] == 20u);
+    CHECK(memcmp(ram + WORD(IDS_AT), ram + IDS, 21u) == 0);
+    CHECK(memcmp(ram + WORD(WIDTHS_AT), ram + WIDTHS, 20u) == 0);
+    /* Group 20 = slot 00 + 00h1 + 00h2 (width 3, 1 color); Group 21 = slot 03..03_4 (width 5, 5 colors). */
+    CHECK(ram[WORD(WIDTHS_AT) + 20u] == 3u && ram[WORD(WIDTHS_AT) + 21u] == 5u);
+    CHECK(ram[WORD(IDS_AT) + 21u] == 80u && ram[WORD(IDS_AT) + 22u] == 81u &&
+          ram[WORD(IDS_AT) + 23u] == 82u && ram[WORD(IDS_AT) + 24u] == 83u &&
+          ram[WORD(IDS_AT) + 28u] == 87u);
+    CHECK(WORD(WORD(PAIRS_AT) + 79u * 4u) == 0x8180u);
+    CHECK(ram[WORD(VALUES_AT) + 83u] == 42u && ram[WORD(VALUES_AT) + 87u] == 42u);
+    CHECK(call(0x11e490u, CHARACTER, 79u, 0x90u) == 0u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, CHARACTER, 81u, 0x90u) == 20u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, CHARACTER, 83u, 0x90u) == 21u && ram[0x90] == 0u);
+    CHECK(call(0x11e490u, CHARACTER, 84u, 0x90u) == 21u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, CHARACTER, 87u, 0x90u) == 21u && ram[0x90] == 4u);
+    /* group_width (0x11e540) reports total width; select_column (0x1235e0) feeds only the active color's hair count. */
+    CHECK((call(0x11e540u, CHARACTER, 20u, 0u) & 0xffu) == 3u);
+    CHECK((call(0x11e540u, CHARACTER, 21u, 0u) & 0xffu) == 5u);
+    pad_held_override = 2u;
+    recomp_runtime.registers.esp = STACK;
+    recomp_runtime.registers.ecx = CHARACTER;
+    recomp_runtime.registers.eax = 20u; /* slot 00 has 3 hairstyles */
+    recomp_extra_costumes_lookup_manual(0x1235e0u)();
+    CHECK(select_col_seen_width == 3u && (recomp_runtime.registers.eax & 0xffu) == 2u);
+    CHECK(ram[WORD(WIDTHS_AT) + 20u] == 3u);
+    pad_held_override = 1u;
+    recomp_runtime.registers.esp = STACK;
+    recomp_runtime.registers.ecx = CHARACTER;
+    recomp_runtime.registers.eax = 21u; /* slot 03 color 0 has 1 hairstyle: held button must not jump to color 1 */
+    recomp_extra_costumes_lookup_manual(0x1235e0u)();
+    CHECK(select_col_seen_width == 1u && (recomp_runtime.registers.eax & 0xffu) == 0u);
+    CHECK(ram[WORD(WIDTHS_AT) + 20u] == 3u); /* slot 20 restored */
+    pad_held_override = 0u;
+
+    /* Left/Right live color cycling in select_state_choose_costume (0x123e90). */
+    const uint32_t STATE = 0x600u;
+    memset(ram + STATE, 0, 0x40u);
+    ram[STATE + 0u] = 21u;      /* group 21 (5 colors: IDs 83..87) */
+    ram[STATE + 0x12u] = CHARACTER;
+    ram[STATE + 0x13u] = 83u;   /* col 0 */
+    ram[STATE + 0x14u] = 0u;    /* slot_idx = 0 */
+    ram[STATE + 0x18u] = 0u;    /* side 0 */
+    WORD(STATE + 0x28u) = 99u;
+    WORD(STATE + 0x38u) = 1u;   /* submenu open */
+    ram[0x008a56dcu] = 0u;
+    ram[0x0087d48eu] = 58u;
+    ram[0x00df5a8du] = 1u;
+    stub_right = true;
+    CHECK(call(0x123e90u, 0u, STATE, 0u) == 1u);
+    CHECK(stub_sfx_calls == 1u && stub_resolve_calls == 1u && stub_set_calls == 1u && stub_load_calls == 1u);
+    CHECK(stub_last_resolve_col == 1u && stub_last_set_costume == 84u && ram[STATE + 0x13u] == 84u);
+    CHECK(ram[0x00df5a8du] == 0u && WORD(STATE + 0x28u) == 0u);
+    /* Step through color 2, 3, 4 and wrap back to 0, then Left wraps to 4. */
+    call(0x123e90u, 0u, STATE, 0u); CHECK(stub_last_resolve_col == 2u && ram[STATE + 0x13u] == 85u);
+    call(0x123e90u, 0u, STATE, 0u); CHECK(stub_last_resolve_col == 3u && ram[STATE + 0x13u] == 86u);
+    call(0x123e90u, 0u, STATE, 0u); CHECK(stub_last_resolve_col == 4u && ram[STATE + 0x13u] == 87u);
+    call(0x123e90u, 0u, STATE, 0u); CHECK(stub_last_resolve_col == 0u && ram[STATE + 0x13u] == 83u);
+    stub_right = false; stub_left = true;
+    call(0x123e90u, 0u, STATE, 0u); CHECK(stub_last_resolve_col == 4u && ram[STATE + 0x13u] == 87u);
+    stub_left = false;
+    /* Confirm with A (no held modifier) must return previewed col 4 and keep confirm pose on col 4. */
+    stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 4u && stub_confirm_preview_col == 4u);
+    stub_confirm = false;
+    /* Stepping Right to color 2 (1 hairstyle) and holding modifier 1 stays on color 2 (no cross-color bleed). */
+    ram[STATE + 0x13u] = 83u;
+    stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_last_resolve_col == 2u);
+    stub_right = false; pad_held_override = 1u; stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 2u);
+    pad_held_override = 0u; stub_confirm = false;
+    /* Hairstyles alone (stock group 0 with width 2, or mod group 20 with 00/00h1/00h2) do NOT cycle on Left/Right. */
+    const unsigned before_hair_lr = stub_resolve_calls;
+    ram[STATE + 0u] = 0u;
+    ram[STATE + 0x13u] = 1u;
+    stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_resolve_calls == before_hair_lr && ram[STATE + 0x13u] == 1u);
+    ram[STATE + 0u] = 20u;
+    ram[STATE + 0x13u] = 80u;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_resolve_calls == before_hair_lr && ram[STATE + 0x13u] == 80u);
+    /* Held modifier 1 on mod group 20 selects 00h1 (col 1), keeping confirm pose on col 0. */
+    stub_right = false; pad_held_override = 1u; stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 1u && stub_confirm_preview_col == 0u);
+    pad_held_override = 0u; stub_confirm = false;
+    /* Up/Down moving to another group resets selected_var to 0; closing submenu resets state. */
+    ram[STATE + 0u] = 21u;
+    ram[STATE + 0x13u] = 83u;
+    stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_last_resolve_col == 1u);
+    stub_up_down = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    stub_up_down = false; stub_right = false; stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 0u);
+    stub_confirm = false;
+    ram[STATE + 0u] = 21u;
+    ram[STATE + 0x13u] = 83u;
+    stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_last_resolve_col == 1u);
+    stub_right = false; stub_close = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    stub_close = false;
+    WORD(STATE + 0x38u) = 1u;
+    ram[STATE + 0x13u] = 83u;
+    stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 0u);
+    stub_confirm = false;
+    /* Online session disables Left/Right cycling. */
+    const unsigned before_online = stub_resolve_calls;
+    stub_online = true; stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_resolve_calls == before_online);
+    stub_online = false; stub_right = false;
+
+    CHECK(recomp_extra_costume_group(CHARACTER, 83u, 20u) == 21u);
+    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 20u) == 21u);
+    CHECK(recomp_extra_costume_group(CHARACTER, 88u, 20u) == 0u);
+    CHECK(call(0xd6f60u, 1u, BUFFER, 0x80u) == 2u);
+    const uint32_t pair = WORD(WORD(PAIRS_AT) + 83u * 4u);
+    memset(ram + BUFFER, 0xee, 2049u);
+    /* Oversized XPR serves only its 80-byte header into the 2048-byte sector. */
+    CHECK(call(0xd6f60u, pair & 0xffffu, BUFFER, 0x80u) == 3u && memcmp(ram + BUFFER, "XPR0", 4u) == 0);
+    CHECK(WORD(0x80u) == 2048u && ram[BUFFER + 79u] == 3u && ram[BUFFER + 80u] == 0u);
+    CHECK(ram[BUFFER + 2047u] == 0u && ram[BUFFER + 2048u] == 0xeeu);
+    CHECK(call(0xd6f60u, pair >> 16, BUFFER, 0u) == 3u && ram[BUFFER + 4u] == 4u);
+
+    /* Remember Picks in Earn mode must sync the guest table to `unlocked`
+       before the caller resolves the returned group to a costume ID. */
+    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 2u) == 3u);
+    CHECK(ram[WORD(IDS_AT) + 3u] == 80u && ram[WORD(IDS_AT) + 6u] == 83u && ram[WORD(IDS_AT) + 10u] == 87u);
+
+    unlocked = 2u;
+    CHECK(call(0x11ed40u, CHARACTER, 0u, 0u) == 4u);
+    CHECK(ram[WORD(IDS_AT) + 2u] == 3u && ram[WORD(IDS_AT) + 3u] == 80u);
+    CHECK(ram[WORD(IDS_AT) + 11u] == 4u && ram[GROUPS_AT] == 20u);
+    CHECK(call(0x11e490u, CHARACTER, 87u, 0x90u) == 3u && ram[0x90] == 4u);
+    CHECK(call(0x11e490u, CHARACTER, 21u, 0x90u) == 21u);
+    recomp_extra_costumes_set_online(true);
+    CHECK(WORD(IDS_AT) == IDS && WORD(WIDTHS_AT) == WIDTHS && ram[COUNT_AT] == 21u);
+    CHECK(WORD(PAIRS_AT) == PAIRS && WORD(VALUES_AT) == VALUES);
+    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 2u && call(0x11e490u, CHARACTER, 87u, 0x90u) == 42u);
+    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 2u) == 0u);
+    recomp_extra_costumes_set_online(false);
+    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 4u);
+    unlocked = 20u;
+    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 22u && memcmp(ram + WORD(IDS_AT), ram + IDS, 21u) == 0);
+    /* Stock recolor folding + stock-attached sGG_C[hH] mod variant on fighter 0 (Zack: 8 stock groups/IDs). */
+    recomp_extra_costumes_set_online(true);
+    enum { ZACK_IDS = 0x700u, ZACK_WIDTHS = 0x720u, ZACK_PAIRS = 0x740u, ZACK_VALUES = 0x7c0u };
+    ram[ORDER + 1u] = 0u;
+    WORD(0x6e0f28u) = ZACK_IDS;
+    WORD(0x6e0fa0u) = ZACK_WIDTHS;
+    WORD(0x693b54u) = ZACK_PAIRS;
+    WORD(0x6b2870u) = ZACK_VALUES;
+    ram[0x6e0ee8u] = 8u;
+    ram[0x6e0f08u] = 8u;
+    memset(ram + ZACK_WIDTHS, 1, 8u);
+    for (unsigned i = 0u; i < 8u; ++i) ram[ZACK_IDS + i] = (uint8_t)i;
+    ram[ZACK_VALUES] = 17u;
+    recomp_extra_costumes_install();
+    recomp_extra_costumes_set_online(false);
+    unlocked = 8u;
+    /* Zack: 8 stock groups fold Cos.6->Cos.2 and Cos.7->Cos.3 => 6 visible stock rows; Cos.8 gains s07_0 + s07_0h1 (ids 80, 81). */
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 6u);
+    CHECK(ram[WORD(0x6e0fa0u) + 1u] == 2u && ram[WORD(0x6e0fa0u) + 2u] == 2u && ram[WORD(0x6e0fa0u) + 5u] == 3u);
+    CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, 0u, 6u, 0x90u) == 2u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, 0u, 80u, 0x90u) == 5u && ram[0x90] == 1u);
+    CHECK(call(0x11e490u, 0u, 81u, 0x90u) == 5u && ram[0x90] == 2u);
+    CHECK(recomp_extra_costume_group(0u, 80u, 8u) == 5u);
+    /* Left/Right on Zack group 5 cycles ONLY between stock (col 0) and s07_0 (col 1), skipping s07_0h1 (col 2). */
+    ram[STATE + 0u] = 5u;
+    ram[STATE + 0x12u] = 0u;
+    ram[STATE + 0x13u] = 7u; /* stock Cos. 8, col 0 */
+    WORD(STATE + 0x38u) = 1u;
+    stub_right = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_last_resolve_col == 1u && ram[STATE + 0x13u] == 80u);
+    /* Second Right wraps back to col 0 (does NOT land on col 2 = s07_0h1). */
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_last_resolve_col == 0u && ram[STATE + 0x13u] == 7u);
+    /* Step back to s07_0 (col 1) and confirm with held modifier 1 => selects s07_0h1 (col 2), confirm pose stays on col 1. */
+    call(0x123e90u, 0u, STATE, 0u);
+    stub_right = false; pad_held_override = 1u; stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 1u);
+    pad_held_override = 0u; stub_confirm = false;
+    /* Stock replacement r02 on Zack raw ID 2: offline reads replacement XPR/CAT and notes .cat; online restores ZACK_PAIRS. */
+    const uint32_t zack_pair2 = WORD(WORD(0x693b54u) + 2u * 4u);
+    CHECK((zack_pair2 & 0xffffu) >= 0x4960u && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
+    last_noted_cat_path = NULL;
+    CHECK(call(0xd6f60u, (zack_pair2 >> 16) & 0xffffu, BUFFER, 0x94u) == 3u);
+    CHECK(ram[BUFFER + 4u] == 4u && last_noted_cat_path == test_paths[3]);
+    recomp_extra_costumes_set_online(true);
+    CHECK(WORD(0x693b54u) == ZACK_PAIRS);
+    recomp_extra_costumes_set_online(false);
+    /* In Earn mode (unlocked=3), Cos.6 & Cos.7 are still locked so Cos.2 stays width 1 and unlocked returns 3. */
+    unlocked = 3u;
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
+    unlocked = 20u;
+    ram[ORDER + 1u] = 0xffu;
+
+    recomp_extra_costumes_set_online(true);
+    mods = false;
+    recomp_extra_costumes_install();
+    recomp_extra_costumes_set_online(false);
+    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL && WORD(IDS_AT) == IDS);
+    for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
+    if (!failures) puts("extra costumes passed");
+    return failures != 0;
+}

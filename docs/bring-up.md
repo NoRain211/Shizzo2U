@@ -1235,9 +1235,10 @@ through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
 comment in `christie.c` has each table and limit. Played with a scripted pad
 in Versus against the CPU: both picks, Stage Select, rounds, a KO replay and
 the next round, with no runtime stop. Not converted or not there: 12 of her
-640 sound cues, pair tag throws and the Sparring dummy's per-stat
-tables (so the dummy cannot be her), four launches DOA2U lacks (below) and
-her hand shapes. Her hit slots also name 12 common reaction records that DOA2U
+640 sound cues, edge throws (below), pair tag throws, the Sparring dummy's
+per-stat tables (so the dummy cannot be her), her Pause Command List (still
+falls back to Zack's; porting DOA3's is a separate follow-up), four launches
+DOA2U lacks (below) and her hand shapes. Her hit slots also name 12 common reaction records that DOA2U
 dropped with their motions. The importer adds the records after her own in
 section 8 (`motion_record_for_fighter`, `0x109910`, has no upper bound) and
 their nine motions to a copy of DOA2U's common motions (`comon.mot`, file id
@@ -1246,6 +1247,16 @@ DOA2U's common move scripts (`anime_cm.bin`, file id 1,
 `christie_bank.common_scripts`) at their DOA3 numbers, which no DOA2U
 record uses (`anime_cm.bin` grows from `0x917e` to `0x94ce` bytes, inside
 `0xd8500`'s `0xa000` buffer, and `christie.c` serves it as file id 1).
+DOA3 common reaction `0x1d5` (`mot 0x2212`) differs from DOA2U `0x1b5` only in
+its byte-2 end-table entry (`0xc9` vs `0x9a`); `reaction_map` matches it to
+`0x1b5` rather than copying `0xc9`, which in DOA2U indexes `(0, 0x16e)` and
+would run the victim's own move `0x16e` after airborne hits.
+`motion_script_start` (`0xe00d0`) starts a 10-frame height blend (`0x8a6d88`)
+for DOA3's airborne slams `0x2257`, `0x227a` and `0x227b` (such as 236KK's
+second kick), and `fighter_motion_pose_sample` (`0xe3df0`) lowers the victim
+from `0x8a6cfc[side]`; DOA2U dropped DOA3's per-frame write (`0x990f0` ->
+`0x5cbc40`) of `pelvis_y - floor_y(x, z)`, so `christie.c` restores it after
+`fighter_timers_update` (`0xe6090`) while she is in the match.
 `motion_common_relocate` (`0xd33a0`) skips a record it has
 moved, so the added ones can follow the disc's. The copy is `0x13a608`
 bytes, but `fighter_bank_memory_alloc` (`0xd8500`) gives
@@ -1302,15 +1313,23 @@ the thrower and +3.0 one behind the victim; the victim is placed the
 placement's distance from it. Nine fighters use one move pair per row: the
 victim's ends in entry `0xba`, and `ledge_fall_motion_check` (`0x10ebe0`) sets
 its danger flag so it falls over the edge. DOA3 has no such table. DOA4 does
-have her edge throws (rows 563 to 574 of its `gokei.bin`, the chain Zack's
-DOA2U ones have, whose motions DOA4 keeps byte for byte, swapped); bringing
-them over would need the player's DOA4 disc and a translation of their
-scripts. Hers instead copy her 4T (`0x151`, thrown behind her, for a drop
-behind her) and her wall 6T (`0x157`, her only standing throw that drives the
-victim forward without switching sides, for one behind the victim) after her
-last move, with her wall throws' placements (2.2 and 0.75) as a start; the
-importer writes their rows to `edges.bin`, and `christie.c` lends them two rows
-of a fighter on neither side while `0x10bec0`, `0x10ba60` or `0x10ebe0` runs. Her fights write no profile
+have her 4-phase ride-down and sheer-drop slope throws (rows `0x233`..`0x23a`
+and `0x23d`..`0x23e` of its big-endian `anm.afs/gokei.bin` and 10 motions
+`0x1e6`..`0x1e7` and `0x1ec`..`0x1f3` of `mot.afs/gokei.mot`, which use the
+same 44-channel Hermite format swapped to little-endian). Passing
+`--doa4 <doa4_iso_or_folder>` to `tools/import_christie.py` appends those 10
+rows, 5 `sec6` damage rows, 10 translated `sec21` scripts (stripping DOA4-only
+ops `0x91`/`0x89` and remapping sound cues), and 10 spliced motions to her
+converted bank and emits `edges.bin` (two 28-byte 4-phase rows with
+`probe=-1.5/+3.0`, `place=1.75/2.80`, `side=1.50`). `christie.c` loads
+`edges.bin` optionally, swaps her two rows into `g_ledge_throw_table` only
+while she is the thrower in `0x10bec0`/`0x10ba60`/`0x10ebe0` (leaving Zack's
+rows at slots 0..1 intact when he throws her), chains `e1/e2 -> fall -> land`
+(and `+1` for the victim) in `0x10eff0`, extends DOA4's -6.03 m `fup` drop by
+-11.82 m across frames 25..51 in `fighter_motion_pose_sample` (`0xe3df0`) to
+match The White Storm's 17.85 m cliff, and folds `edges.bin` into the netplay
+digest. Without `--doa4`, no `edges.bin` is written and she safely performs her
+normal `5T` near drops. Her fights write no profile
 statistics, unlocks, records or replays. Her slot is listed in every
 frontend mode with a Character Select but Story (1 to 6, 8 and DOA ONLINE's
 `0x12`), Tag included. In a tag match `fighter_motion_load_step`
@@ -1358,8 +1377,11 @@ tables without her rows (Japan `0x2cde60`, `0x2ce058`, `0x2ce0d0`,
 `fighter_condition_query` (`0x10c480`) and `fighter_hold_reversal_try`
 (`0x10fe30`) read them through `fighter_condition_table_match` (`0x108cb0`,
 cdecl: table, the record whose byte 1 is the character, the record whose
-`+0x37` is the motion class and `+0x32` the move; 1 on a match). The wrapper
-returns 1 for her renumbered rows when the game's table has no match. Without
+`+0x37` is the motion class and `+0x32` the move; 1 in `al` on a match, leaving
+non-zero upper bytes in `eax` on `xor al, al`). The wrapper checks
+`eax & 0xff == 0` and returns 1 for her renumbered rows (including `0x6a8a48`
+whole-move tracking for 214P `0x11c` and Jakeiho `0xe6`/`0xe7`/`0x136`/`0x137`)
+when the game's table has no match. Without
 `0x6a8ae8`'s rows the victim's own checks keep running during her
 attack-throws `0x120`/`0x121`. The same function turns an attacker whose hit
 left the victim reeling toward it (`0x10f230`, mode 1), but not Bass in his
@@ -1394,7 +1416,13 @@ file is `0x693d50[stat index]` (read by `0xd46f0` and inline by `0xd60a0`)
 and its bank `0x6a1558[character]`; the disc gives her Zack's file under
 Kasumi's bank. `christie.c` sets her bank and, while those two functions run,
 gives her stat index 16, whose entry is the first of the other language's
-list (`0x693d70`), which `0xf7880` never picks.
+list (`0x693d70`), which `0xf7880` never picks. For common SFX (`< 0x1000`),
+`christie_bank.sound_map` only counts DOA2U votes `< 0x1000`, so fighter-bank
+cues cannot pollute common mappings (fixing DOA3 `0x56` erroneously mapping to
+Ayane's `0x1a21` across 16 moves). `christie.c` also patches Christie's private
+shout slots for `op 0x3f` (`0x00697c38`: `{0x1801 x3}`) and `op 0x58`
+(`0x00697d88`: `{0x1806, 0x1819, 0x1819 x2}`) for throw breaks and
+stage-transition jumps/falls.
 
 The post-match panel (`0xbd740`, with CHARACTER, AGAIN and MAIN MENU) shows
 each side's face through `0xbd240`, an 80 x 48 sprite of group `0x2a`
@@ -1450,8 +1478,9 @@ both players a disc line in her cue's place (`0x8002`), so the game
 picks the player, volume and mix as for any line, and turns its
 `ADXT_StartAfs` into her entry of partition `0x40`, whose table
 (`g_adxf_partition_infos` `0xf5df80`) it builds in runner memory at each
-boot. Continue's loser line (`continue_play_loser_line` `0xc6750`) is chosen
-by stat index, so in a mode with Continue her loser line is Zack's.
+boot. `christie.c` hooks `continue_play_loser_line` (`0x000c6750`) to play Christie's
+DOA3 Continue voice (`0x8319`) and localized subtitles (`continue.bin`, 6
+languages converted from DOA3 `cp932`/`cp1252` to UTF-16LE).
 
 Character Select frames a fighter's preview with a camera script per
 character (`g_select_preview_camera_scripts` `0x6e1e58` while the cursor is
@@ -1490,9 +1519,8 @@ entries in `g_character_match_win_moves` (`0x6ad958`) and the win and intro
 tables after it are empty. Her throw-camera list
 (`g_character_move_camera_lists`, `0x637908`, 20-byte rows) is empty on the
 disc (`0x62f734`). The importer converts her 44 DOA3 rows (Japan `0x3e3c48`,
-Europe `0x3e46a0`, 16 bytes each without DOA2U's stage pair `{-1, -1}` at `+8`),
-duplicates the rows for her two edge-throw copies (`0x1aa` and `0x1ac`), and
-translates their 53 camera scripts and 108 channel streams (DOA3 script ops
+Europe `0x3e46a0`, 16 bytes each without DOA2U's stage pair `{-1, -1}` at `+8`)
+and translates their 53 camera scripts and 108 channel streams (DOA3 script ops
 `0x09`/`0x0b`/`0x0c`/`0x0e`/`0x0f` -> DOA2U `0x0a`/`0x0c`/`0x0d`/`0x13`/`0x14`,
 stream ops `0x09`/`0x0a` -> `0x08`/`0x09`) into `throw_cameras.bin`. `christie.c`
 appends those scripts and streams to the same extended camera tables in runner

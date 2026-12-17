@@ -78,6 +78,11 @@ def reaction_map(x2, table3):
         hits = [0x1e + k for k in range(N2) if r2[k] == r3[i]]
         if 0x1e + i not in out and hits:
             out[0x1e + i] = min(hits, key=lambda h: abs(h - 0x1e - i))
+    for i in range(N3):                 # end-table entries past 0xb9 diverged (DOA3 0x1d5's 0xc9 -> DOA2U 0x1b5's 0x9a)
+        if 0x1e + i not in out and len(r3[i]) == 16 and r3[i][2] >= 0xba:
+            hits = [0x1e + k for k in range(N2) if r2[k][:2] == r3[i][:2] and r2[k][3:] == r3[i][3:]]
+            if len(hits) == 1:
+                out[0x1e + i] = hits[0]
     return out, r3
 
 
@@ -191,7 +196,7 @@ def sound_map(shared, lengths):
             x, y = s3[u32(b3, h3[21] + 4 * i)], s2[u32(b2, h2[21] + 4 * i)]
             if [o for _, o, _ in x] == [o for _, o, _ in y]:
                 for (_, o, a), (_, _, c) in zip(x, y):
-                    if o == 3:
+                    if o == 3 and (a[0] >= 0x1000 or c[0] < 0x1000):
                         seen[a[0]][c[0]] += 1
     return {k: v.most_common(1)[0][0] for k, v in seen.items()}
 
@@ -288,17 +293,6 @@ def convert_bin(src, tables):
         sec0[x] = END_ENTRIES.get(sec0[x], sec0[x])
     sec20, frames = remap_rows(20, 12, False)
     need(frames == moves, "move and frame rows differ")
-    # Her edge throws (edge_rows): copies of two throw pairs after her last move.
-    tables.edge_moves, added0, added20 = [], b"", b""
-    for throw, _probe, _place in EDGE_THROWS:
-        need(sec0[8 * throw + 3] == 4 and sec0[8 * throw + 11] == 0xa, "an edge throw is not a throw pair")
-        tables.edge_moves.append(moves + len(added0) // 8)
-        victim = bytearray(sec0[8 * throw + 8:8 * throw + 16])
-        victim[2] = EDGE_VICTIM_END
-        added0 += bytes(sec0[8 * throw:8 * throw + 8]) + bytes(victim)
-        added20 += sec20[12 * throw:12 * throw + 24]
-    sec0[8 * moves:8 * moves] = added0          # before the end row
-    sec20 += added20
 
     # Section 8 (16-byte motion records, ended by a row whose second byte is 0xff) gains the two
     # records DOA2U moved out of the common table, then the dropped ones the hit slots use.
@@ -463,14 +457,15 @@ def convert_bin(src, tables):
 
 
 # ---- MOT ---------------------------------------------------------------------
-def mot_parts(m):
+def mot_parts(m, endian="<"):
     """The index (a record offset per motion) and every block's size."""
+    word = endian + "I"
     index = []
-    while u32(m, 4 * len(index)):
-        index.append(u32(m, 4 * len(index)))
+    while struct.unpack_from(word, m, 4 * len(index))[0]:
+        index.append(struct.unpack_from(word, m, 4 * len(index))[0])
     pointers = set(index)
     for r in set(index):
-        pointers |= {u32(m, r + 4 * k) for k in range(44)} - {0}
+        pointers |= {struct.unpack_from(word, m, r + 4 * k)[0] for k in range(44)} - {0}
     ordered = sorted(pointers) + [len(m)]
     size = {p: ordered[i + 1] - p for i, p in enumerate(ordered[:-1])}
     return index, size
@@ -526,27 +521,26 @@ def throw_links(table3, character):
     return bytes(out)
 
 
-# ---- edge throws (fighter_ledge_throw_try 0x10bec0) ---------------------------
-# Near a drop (a stage wall of type 0x21, such as stairs) a basic throw, move 0x7f,
-# becomes the move a 28-byte row of g_ledge_throw_table (0x4417f0) names for the
-# thrower's character, and the victim that move + 1. DOA3 has no such throws and
-# the table has no room for her (christie.c lends her rows). Hers copy her 4T,
-# which throws the victim behind her, for a drop behind her (a probe of -1.5),
-# and her wall 6T (0x157), her only standing throw that drives the victim forward
-# without switching sides, for one behind the victim (+3.0). Their victim ends in
-# entry 0xba like the other one-move edge throws, and ledge_fall_motion_check
-# (0x10ebe0) sends it over the edge. The placements start from her wall throws'
-# (links.bin), which put the victim that far from the wall.
-EDGE_THROWS = ((0x151, -1.5, 2.2), (0x157, 3.0, 0.75))   # (throw, probe, placement)
-EDGE_TRIGGER, EDGE_VICTIM_END, EDGE_ROW = 0x7f, 0xba, 28
+# ---- Continue screen subtitles (DOA3 0x30b058 / 0x30ba68, entry 0x2f) --------
+# Six language pointers {JP (cp932), EN, FR, DE, IT, ES (cp1252)} packed as
+# 6 u32 byte offsets followed by NUL-terminated UTF-16LE strings for DOA2U's
+# subtitle drawer (0xbaac0, table 0x6903c8).
+CONTINUE_LANGS = 6
 
 
-def edge_rows(moves, character):
-    """Her edges.bin: a g_ledge_throw_table row per edge throw {u16 character,
-    u16 trigger, u16 throw, u16 fall, land and follow-up (none), f32 probe,
-    f32 placement, f32 side offset, u8 0}."""
-    return b"".join(struct.pack("<6H3fB3x", character, EDGE_TRIGGER, m, 0xffff, 0xffff, 0xffff, probe, place, 0.0, 0)
-                    for m, (_throw, probe, place) in zip(moves, EDGE_THROWS))
+def continue_subtitles(image3, row_ptr):
+    """Her continue.bin: 6 u32 byte offsets then NUL-terminated UTF-16LE
+    subtitles for JP, EN, FR, DE, IT and ES."""
+    offsets, payload = [], bytearray()
+    base = 4 * CONTINUE_LANGS
+    for lang in range(CONTINUE_LANGS):
+        p = u32(image3, row_ptr + 4 * lang)
+        end = image3.find(b"\0", p)
+        need(p != 0 and end != -1, f"bad Continue subtitle pointer for language {lang}")
+        text = image3[p:end].decode("cp932" if lang == 0 else "cp1252")
+        offsets.append(base + len(payload))
+        payload += text.encode("utf-16le") + b"\0\0"
+    return struct.pack(f"<{CONTINUE_LANGS}I", *offsets) + bytes(payload)
 
 
 # ---- throw cameras (DOA2U g_character_move_camera_lists 0x637908) ------------
@@ -573,7 +567,7 @@ def _camera_ops(image, addr, end_op):
     raise ValueError(f"unterminated camera script or stream at {addr:#x}")
 
 
-def throw_cameras(image3, rows3, cam_tables, edge_moves=()):
+def throw_cameras(image3, rows3, cam_tables):
     """Her throw_cameras.bin: header {u32 rows, u32 scripts, u32 streams[4]},
     DOA2U 20-byte move-camera rows (script ids 0-based), script and stream byte
     offsets into the payload, then the translated DOA2U scripts and streams."""
@@ -595,7 +589,6 @@ def throw_cameras(image3, rows3, cam_tables, edge_moves=()):
             stream_order[ch].append(sid)
         return stream_ids[ch][sid]
 
-    edge_copy = {src: dst for (src, _probe, _place), dst in zip(EDGE_THROWS, edge_moves)}
     rows_out = []
     for x in range(0, len(rows3), THROW_CAMERA_ROW3):
         st, mv3, dist, mode, scr, frames, flags = struct.unpack_from("<HHfHHHH", rows3, x)
@@ -604,8 +597,6 @@ def throw_cameras(image3, rows3, cam_tables, edge_moves=()):
             continue
         local_scr = add_script(scr) if mode == 3 else scr
         rows_out.append((st, mv2, dist, mode, local_scr, frames, flags))
-        if mv2 in edge_copy:
-            rows_out.append((st, edge_copy[mv2], dist, mode, local_scr, frames, flags))
 
     translated_scripts = []
     i = 0
@@ -755,3 +746,152 @@ def convert(tables, bin3, mot3, mots2):
     default = Counter(index).most_common(1)[0][0]
     drop = {i for i, r in enumerate(index) if r != default and i not in keep}
     return bin2, convert_mot(mot3, drop)
+
+
+# ---- DOA4 slope throws (optional --doa4 backport) ----------------------------
+# DOA3 has no slope throws for Christie, so near a drop she does her normal 5T.
+# DOA4 gives her a 4-phase ride-down and sheer-drop slope throw in gokei.bin
+# (big-endian, 34 sections; move rows 0x233..0x23a and 0x23d..0x23e) and
+# gokei.mot (the same 44-channel Hermite format, big-endian). DOA2U's engine
+# already runs 4-phase rows in g_ledge_throw_table (0x4417f0, 28 bytes each:
+# {ch, trig=0x7f, mv, fall, land, fup, probe, place, side, flag=0}).
+DOA4_SECTIONS = 34
+DOA4_SLOPE_MOVES = (0x233, 0x234, 0x235, 0x236, 0x237, 0x238, 0x239, 0x23a, 0x23d, 0x23e)
+DOA4_KNOCKDOWN_MOVES = {0x23a, 0x23e}  # land_V and fup_V end in DOA2U 0x07 (knocked down)
+DOA4_STRIP_OPS = {0x91: 1, 0x89: 2}
+DOA4_SOUNDS = {
+    0x0004: 0x001f, 0x0008: 0x003f, 0x0034: 0x001e,
+    0x0065: 0x0017, 0x00ad: 0x0007, 0x00b5: 0x001c,
+    0x100d: 0x1801, 0x1010: 0x1807, 0x1011: 0x1800,
+    0x1029: 0x1805, 0x102a: 0x1805, 0x1038: 0x1809,
+}
+EDGE_ROW = 28
+# (probe, place, side) for e1 (drop behind thrower) and e2 (drop behind victim),
+# matched to her 0x1ef / 0x1ed / 0x1f2 root-Z travel against DOA2U's 4-phase rows.
+DOA4_EDGE_GEOMETRY = ((-1.5, 1.75, 1.50), (3.0, 2.80, 1.50))
+
+
+def doa4_slope_throws(bin2, mot2, bin4, mot4, lengths, character=20):
+    """Append Christie's DOA4 4-phase slope throws to her converted BIN and MOT,
+    and return (bin2, mot2, edges.bin). Runs after christie_ai.convert_ai."""
+    h4 = [struct.unpack_from(">I", bin4, 4 * i)[0] for i in range(DOA4_SECTIONS)]
+    need(h4[0] == 4 * DOA4_SECTIONS, "not a DOA4 fighter bank")
+    h2 = header(bin2)
+
+    end0 = section_end(h2, 0, len(bin2))
+    while end0 >= h2[0] + 8 and not any(bin2[end0 - 8:end0]):
+        end0 -= 8
+    base_moves = (end0 - h2[0]) // 8 - 1
+    need(base_moves > 0, "empty section 0")
+    sec0_body = bin2[h2[0]:h2[0] + 8 * base_moves]
+    sec0_term = bin2[h2[0] + 8 * base_moves:h2[0] + 8 * base_moves + 8]
+    sec20_body = bin2[h2[20]:h2[20] + 12 * base_moves]
+
+    p6 = h2[6]
+    while p6 + 24 <= len(bin2) and u32(bin2, p6 + 8) != 0xffffffff:
+        p6 += 24
+    need(p6 + 24 <= len(bin2), "unterminated section 6")
+    s6_base = (p6 - h2[6]) // 24
+    sec6_existing = bin2[h2[6]:p6]
+    sec6_term = bin2[p6:p6 + 24]
+
+    out = bytearray(bin2)
+    s6_map, s6_order = {}, []
+    slope_rows = []
+    for mv4 in DOA4_SLOPE_MOVES:
+        end_byte = 0x07 if mv4 in DOA4_KNOCKDOWN_MOVES else 0x00
+        mot_id, _nxt, cls, s6_4, _pad = struct.unpack_from(">HHBBI", bin4, h4[0] + 10 * mv4)
+        if s6_4 not in s6_map:
+            s6_map[s6_4] = s6_base + len(s6_order)
+            s6_order.append(s6_4)
+        r20 = struct.unpack_from(">6H", bin4, h4[20] + 16 * mv4)
+        slope_rows.append((mot_id, end_byte, cls, s6_map[s6_4], r20))
+
+    # Rebuild section 6 at the end with the 5 new throw damage rows and their 0xff-ended lists.
+    while len(out) % 16:
+        out.append(0)
+    sec6_at = len(out)
+    table_bytes = len(sec6_existing) + 24 * len(s6_order) + 24
+    dmg_blob = bytearray()
+    sec6_added = bytearray()
+    for s6_4 in s6_order:
+        f0, b4, dmg_off, b12, f16, u20 = struct.unpack_from(">f4sI4sfI", bin4, h4[6] + 24 * s6_4)
+        dmg_end = bin4.find(b"\xff", dmg_off)
+        need(dmg_end != -1, f"unterminated DOA4 damage list at {dmg_off:#x}")
+        dmg_at = sec6_at + table_bytes + len(dmg_blob)
+        dmg_blob += bin4[dmg_off:dmg_end + 1]
+        sec6_added += struct.pack("<f4sI4sfI", f0, b4, dmg_at, b12, f16, u20)
+    struct.pack_into("<I", out, 4 * 6, sec6_at)
+    out += sec6_existing + sec6_added + sec6_term + dmg_blob
+
+    # Translate and append the 10 DOA4 motion scripts, updating section 21's table in place.
+    len4 = {**lengths, **DOA4_STRIP_OPS}
+    for mot_id, _end_byte, _cls, _s6, _r20 in slope_rows:
+        need(mot_id < 1024, f"DOA4 motion {mot_id:#x} is out of range")
+        p = struct.unpack_from(">I", bin4, h4[21] + 4 * mot_id)[0]
+        script = bytearray()
+        while True:
+            need(p + 2 <= len(bin4), f"unterminated DOA4 script for motion {mot_id:#x}")
+            op = struct.unpack_from(">H", bin4, p)[0]
+            if op == 0xffff:
+                script += struct.pack("<H", 0xffff)
+                break
+            n = 0 if op in (0x6666, 0x7777) else len4.get(op, 0)
+            args = [struct.unpack_from(">H", bin4, p + 2 + 2 * k)[0] for k in range(n)]
+            p += 2 + 2 * n
+            if op in DOA4_STRIP_OPS:
+                continue
+            if op == 3:
+                need(args[0] in DOA4_SOUNDS, f"unmapped DOA4 sound {args[0]:#x} in motion {mot_id:#x}")
+                args = [DOA4_SOUNDS[args[0]]]
+            script += struct.pack(f"<{1 + len(args)}H", op, *args)
+        if len(out) & 1:
+            out.append(0)
+        struct.pack_into("<I", out, h2[21] + 4 * mot_id, len(out))
+        out += script
+
+    # Rebuild section 0 and section 20 with the 10 appended slope-throw rows.
+    sec0_added = b"".join(struct.pack("<HBBBBBB", mot_id, end_byte, cls, s6, 0, 0, 0)
+                          for mot_id, end_byte, cls, s6, _r20 in slope_rows)
+    sec20_added = b"".join(struct.pack("<6H", *r20) for _mot, _end, _cls, _s6, r20 in slope_rows)
+    for sec, data in ((0, sec0_body + sec0_added + sec0_term), (20, sec20_body + sec20_added)):
+        while len(out) % 16:
+            out.append(0)
+        struct.pack_into("<I", out, 4 * sec, len(out))
+        out += data
+    need(len(out) <= BIN_LIMIT, f"the BIN is {len(out):#x} bytes; the game has room for {BIN_LIMIT:#x}")
+
+    # Splice the 10 byte-swapped DOA4 motions into free slots of her main MOT.
+    idx2, _ = mot_parts(mot2)
+    idx4, sz4 = mot_parts(mot4, ">")
+    default2 = Counter(idx2).most_common(1)[0][0]
+    out_mot = bytearray(mot2)
+    placed = {}
+    for mot_id, _end_byte, _cls, _s6, _r20 in slope_rows:
+        need(mot_id < len(idx2) and idx2[mot_id] == default2, f"motion slot {mot_id:#x} is already used")
+        need(mot_id < len(idx4), f"DOA4 MOT has no motion {mot_id:#x}")
+        r4 = idx4[mot_id]
+        while len(out_mot) % 4:
+            out_mot.append(0)
+        rec_at = len(out_mot)
+        out_mot.extend(bytes(44 * 4))
+        for k in range(44):
+            c4 = struct.unpack_from(">I", mot4, r4 + 4 * k)[0]
+            if not c4:
+                continue
+            if c4 not in placed:
+                while len(out_mot) % 4:
+                    out_mot.append(0)
+                raw = mot4[c4:c4 + sz4[c4]]
+                need(len(raw) % 2 == 0, f"DOA4 motion {mot_id:#x} channel {k} has odd length")
+                placed[c4] = len(out_mot)
+                words = struct.unpack(f">{len(raw) // 2}H", raw)
+                out_mot.extend(struct.pack(f"<{len(words)}H", *words))
+            struct.pack_into("<I", out_mot, rec_at + 4 * k, placed[c4])
+        struct.pack_into("<I", out_mot, 4 * mot_id, rec_at)
+    need(len(out_mot) <= MOT_LIMIT, f"the main MOT is {len(out_mot):,} bytes; the game has room for {MOT_LIMIT:,}")
+
+    e1, e2, fall, land, fup = (base_moves + 2 * i for i in range(5))
+    edges = (struct.pack("<6H3fB3x", character, 0x7f, e1, fall, land, fup, *DOA4_EDGE_GEOMETRY[0], 0) +
+             struct.pack("<6H3fB3x", character, 0x7f, e2, fall, land, fup, *DOA4_EDGE_GEOMETRY[1], 0))
+    return bytes(out), bytes(out_mot), edges

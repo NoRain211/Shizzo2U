@@ -67,7 +67,7 @@ class BankTests(unittest.TestCase):
             return struct.pack("<HHff4B", move, 0, 3.0, 0.3, 1, 0, 0, 0)
         self.assertEqual(bank.collision_rows(row(0x16e) + row(0xcc) + row(0x8e)), row(0x161) + row(0x89))
 
-    def test_throw_cameras_translate_ops_renumber_moves_and_copy_edge_throws(self):
+    def test_throw_cameras_translate_ops_and_renumber_moves(self):
         words = lambda *w: struct.pack(f"<{len(w)}I", *w)
         # Script 0 links alt script 1 (op 0x0b -> 0x0c) and channel 0 stream 0 (op 0x0c -> 0x0d).
         scr0 = words(0x3000b, 4, 1, 0x30009, 1, 0, 0x3000c, 0, 0, 0x2000e, 0x3c, 0x1000f)
@@ -84,20 +84,62 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<I", img, 0x60, 0x240)
         rows3 = (struct.pack("<HHfHHHH", 0, 0x15e, 3.5, 3, 0, 0, 0x10)
                  + struct.pack("<HHfHHHH", 0, 0x15e, -3.5, 5, 0, 0x64, 0))
-        out = bank.throw_cameras(bytes(img), rows3, [0x40 + 0x10 * min(i, 3) for i in range(5)], edge_moves=(0x1aa, 0x1ac))
+        out = bank.throw_cameras(bytes(img), rows3, [0x40 + 0x10 * min(i, 3) for i in range(5)])
         nrows, nscr, n0, n1, n2, n3 = struct.unpack_from("<6I", out, 0)
-        self.assertEqual((nrows, nscr, n0, n1, n2, n3), (4, 2, 1, 1, 0, 0))
-        rows2 = [struct.unpack_from("<HHfhhHHHH", out, 24 + 20 * i) for i in range(4)]
-        self.assertEqual([r[1] for r in rows2], [0x151, 0x1aa, 0x151, 0x1aa])
+        self.assertEqual((nrows, nscr, n0, n1, n2, n3), (2, 2, 1, 1, 0, 0))
+        rows2 = [struct.unpack_from("<HHfhhHHHH", out, 24 + 20 * i) for i in range(2)]
+        self.assertEqual([r[1] for r in rows2], [0x151, 0x151])
         self.assertEqual(rows2[0], (0, 0x151, 3.5, -1, -1, 3, 0, 0, 0x10))
-        self.assertEqual(rows2[2], (0, 0x151, -3.5, -1, -1, 5, 0, 0x64, 0))
-        offs = struct.unpack_from("<4I", out, 24 + 4 * 20)
-        payload = out[24 + 4 * 20 + 16:]
+        self.assertEqual(rows2[1], (0, 0x151, -3.5, -1, -1, 5, 0, 0x64, 0))
+        offs = struct.unpack_from("<4I", out, 24 + 2 * 20)
+        payload = out[24 + 2 * 20 + 16:]
         self.assertEqual(payload[offs[0]:offs[1]],
                          words(0x3000c, 4, 1, 0x3000a, 1, 0, 0x3000d, 0, 0, 0x20013, 0x3c, 0x10014))
         self.assertEqual(payload[offs[1]:offs[2]], words(0x10000, 0x3000d, 1, 0, 0x10014))
         self.assertEqual(payload[offs[2]:offs[3]], words(0x20001, 0, 0x20008, 10, 0x10009))
         self.assertEqual(payload[offs[3]:], words(0x10009))
+
+    def test_sound_map_ignores_fighter_bank_cues_when_voting_common_sfx(self):
+        def fake_bin(cues):
+            hdr = [0] * bank.SECTIONS
+            hdr[21] = 4 * bank.SECTIONS
+            table = bytearray(4 * 1024)
+            body = bytearray(struct.pack("<H", 0xffff))
+            empty_off = hdr[21] + len(table)
+            for i in range(1024):
+                struct.pack_into("<I", table, 4 * i, empty_off)
+            for idx, cue in cues.items():
+                struct.pack_into("<I", table, 4 * idx, empty_off + len(body))
+                body += struct.pack("<3H", 3, cue, 0xffff)
+            return struct.pack(f"<{bank.SECTIONS}I", *hdr) + bytes(table) + bytes(body)
+
+        shared = [
+            (fake_bin({0: 0x56, 1: 0x56, 2: 0x1201}), fake_bin({0: 0x1a21, 1: 0x1a21, 2: 0x1301})),
+            (fake_bin({0: 0x56}), fake_bin({0: 0x17})),
+        ]
+        self.assertEqual(bank.sound_map(shared, {3: 1}), {0x56: 0x17, 0x1201: 0x1301})
+
+    def test_continue_subtitles_decodes_six_languages_to_utf16le(self):
+        texts = ["テスト", "test", "café", "über", "città", "¡sí!"]
+        img = bytearray(0x40)
+        ptrs = []
+        for lang, text in enumerate(texts):
+            ptrs.append(len(img))
+            img += text.encode("cp932" if lang == 0 else "cp1252") + b"\0"
+        struct.pack_into("<6I", img, 0x10, *ptrs)
+        out = bank.continue_subtitles(bytes(img), 0x10)
+        offs = struct.unpack_from("<6I", out, 0)
+        self.assertEqual(offs[0], 24)
+        decoded = []
+        for i, off in enumerate(offs):
+            end = offs[i + 1] if i + 1 < len(offs) else len(out)
+            raw = out[off:end]
+            self.assertEqual(raw[-2:], b"\0\0")
+            decoded.append(raw[:-2].decode("utf-16le"))
+        self.assertEqual(decoded, texts)
+        struct.pack_into("<I", img, 0x10, 0)
+        with self.assertRaises(ValueError):
+            bank.continue_subtitles(bytes(img), 0x10)
 
     def test_common_scripts_adds_only_missing_doa3_scripts(self):
         # Build a tiny fake BIN whose section 8 references common reactions 0x2001 (present) and 0x2002 (dropped).
@@ -125,6 +167,20 @@ class BankTests(unittest.TestCase):
         self.assertEqual(out[p1:p1 + len(s1_2)], s1_2)    # DOA2U's existing script is kept
         self.assertEqual(out[p2:p2 + len(s2_3)], s2_3)    # dropped DOA3 script is appended
 
+    def test_reaction_map_matches_diverged_end_entry(self):
+        rec2 = struct.pack("<HBB8xB3x", 0x2212, 0x9a, 9, 0x19)
+        rec3 = struct.pack("<HBB8xB3x", 0x2212, 0xc9, 9, 0x19)
+        x2 = bytearray(bank.T2 + 16 * bank.N2)
+        for i in range(bank.N2):
+            struct.pack_into("<H14x", x2, bank.T2 + 16 * i, 0x100 + i)
+        x2[bank.T2 + 16 * 5:bank.T2 + 16 * 6] = rec2
+        table3 = bytearray(16 * bank.N3)
+        for i in range(bank.N3):
+            struct.pack_into("<H14x", table3, 16 * i, 0x800 + i)
+        table3[16 * 7:16 * 8] = rec3
+        mapped, _ = bank.reaction_map(bytes(x2), bytes(table3))
+        self.assertEqual(mapped[0x1e + 7], 0x1e + 5)
+
     def test_a_dropped_motion_plays_the_default_and_its_data_goes(self):
         def record(first):
             return struct.pack("<44I", first, *[0] * 43)
@@ -139,6 +195,119 @@ class BankTests(unittest.TestCase):
         out = bank.convert_mot(mot, {1})
         self.assertEqual(played(out), [b"AAAAAAAA"] * 3)
         self.assertNotIn(b"BBBB", out)
+
+    def test_doa4_slope_throws_append_rows_scripts_sec6_motions_and_edges(self):
+        # Minimal DOA2U BIN: 2 base moves + terminator in sec0, 2 rows in sec20, 1 row + sentinel in sec6, 1024 sec21 ptrs.
+        hdr2 = [0] * bank.SECTIONS
+        out2 = bytearray(4 * bank.SECTIONS)
+        hdr2[0] = len(out2)
+        out2 += struct.pack("<HBBBBBB", 1, 0, 0, 0, 0, 0, 0) * 2 + struct.pack("<HBBBBBB", 0x2000, 0, 0xff, 0xff, 0, 0, 0)
+        hdr2[6] = len(out2)
+        out2 += struct.pack("<f4sI4sfI", 0.9, b"\0" * 4, 0x10, b"\0" * 4, 5.0, 0)
+        out2 += struct.pack("<f4sI4sfI", 0.0, b"\0" * 4, 0xffffffff, b"\0" * 4, 0.0, 0)
+        hdr2[20] = len(out2)
+        out2 += struct.pack("<6H", 10, 0, 0, 0, 0, 0) * 2
+        hdr2[21] = len(out2)
+        empty_scr = hdr2[21] + 4 * 1024
+        out2 += struct.pack("<1024I", *([empty_scr] * 1024)) + struct.pack("<H", 0xffff)
+        for i, off in enumerate(hdr2):
+            struct.pack_into("<I", out2, 4 * i, off)
+
+        # Minimal DOA2U MOT with 0x200 slots, all pointing at default record (1 channel).
+        n_mots = 0x200
+        def_rec = 4 * (n_mots + 1)
+        def_ch = def_rec + 44 * 4
+        mot2 = (struct.pack(f"<{n_mots + 1}I", *([def_rec] * n_mots), 0) +
+                struct.pack("<44I", def_ch, *([0] * 43)) + struct.pack("<2H", 0x1111, 0x2222))
+
+        # Minimal big-endian DOA4 BIN holding the 10 DOA4_SLOPE_MOVES rows (up to 0x23e), 5 sec6 rows, and 10 scripts.
+        hdr4 = [0] * bank.DOA4_SECTIONS
+        out4 = bytearray(4 * bank.DOA4_SECTIONS)
+        hdr4[0] = len(out4)
+        n4 = max(bank.DOA4_SLOPE_MOVES) + 1
+        sec0_4 = bytearray(10 * n4)
+        sec20_4 = bytearray(16 * n4)
+        s6_for = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+        mot_ids = [0x1ee, 0x1ef, 0x1ec, 0x1ed, 0x1f0, 0x1f1, 0x1f2, 0x1f3, 0x1e6, 0x1e7]
+        for idx, (mv4, mot_id, s6i) in enumerate(zip(bank.DOA4_SLOPE_MOVES, mot_ids, s6_for)):
+            cls = 4 if idx % 2 == 0 else 10
+            struct.pack_into(">HHBBI", sec0_4, 10 * mv4, mot_id, 0, cls, s6i, 0)
+            struct.pack_into(">8H", sec20_4, 16 * mv4, 30 + idx, 0, 0, 4 if cls == 4 else 0, 0, 0, 30 + idx, 0)
+        out4 += sec0_4
+        hdr4[6] = len(out4)
+        dmg_lists = [b"\x28\xff", b"\x28\xff", b"\x01\x01\xff", b"\x14\xff", b"\x28\xff"]
+        dmg_base = hdr4[6] + 24 * 5
+        at_dmg = dmg_base
+        for dmg in dmg_lists:
+            out4 += struct.pack(">f4sI4sfI", 0.9, b"\0" * 4, at_dmg, b"\0" * 4, 5.0, 0)
+            at_dmg += len(dmg)
+        out4 += b"".join(dmg_lists)
+        hdr4[20] = len(out4)
+        out4 += sec20_4
+        hdr4[21] = len(out4)
+        scr4_table = bytearray(4 * 1024)
+        scr4_body = bytearray()
+        empty4 = hdr4[21] + len(scr4_table)
+        scr4_body += struct.pack(">H", 0xffff)
+        for i in range(1024):
+            struct.pack_into(">I", scr4_table, 4 * i, empty4)
+        # Script for 0x1ee exercises stripping 0x91(7) and mapping 0x1029 -> 0x1805 and 0x0065 -> 0x0017;
+        # script for 0x1e7 exercises stripping 0x89(0, 5) and mapping 0x0008 -> 0x003f.
+        for mot_id in mot_ids:
+            struct.pack_into(">I", scr4_table, 4 * mot_id, empty4 + len(scr4_body))
+            if mot_id == 0x1ee:
+                scr4_body += struct.pack(">8H", 0x91, 7, 3, 0x1029, 3, 0x65, 0x4f, 0xffff)
+            elif mot_id == 0x1e7:
+                scr4_body += struct.pack(">7H", 0x89, 0, 5, 3, 0x8, 0x81, 0xffff)
+            else:
+                scr4_body += struct.pack(">3H", 3, 0x4, 0xffff)
+        out4 += scr4_table + scr4_body
+        for i, off in enumerate(hdr4):
+            struct.pack_into(">I", out4, 4 * i, off)
+
+        # Minimal big-endian DOA4 MOT with distinct 16-bit channel words for each of the 10 motions.
+        mot4_idx = [0] * (n_mots + 1)
+        mot4_body = bytearray()
+        base4 = 4 * (n_mots + 1)
+        def4 = base4
+        mot4_body += struct.pack(">44I", *([0] * 44))
+        for i in range(n_mots):
+            mot4_idx[i] = def4
+        for mot_id in mot_ids:
+            rec_off = base4 + len(mot4_body)
+            ch_off = rec_off + 44 * 4
+            mot4_idx[mot_id] = rec_off
+            mot4_body += struct.pack(">44I", ch_off, *([0] * 43))
+            mot4_body += struct.pack(">2H", 0xaa00 | (mot_id & 0xff), 0x1234)
+        mot4 = struct.pack(f">{n_mots + 1}I", *mot4_idx) + bytes(mot4_body)
+
+        bin_out, mot_out, edges = bank.doa4_slope_throws(bytes(out2), mot2, bytes(out4), mot4, {3: 1}, character=20)
+        h_out = bank.header(bin_out)
+        # 10 appended sec0 rows at indices 2..11 + terminator at 12.
+        self.assertEqual(struct.unpack_from("<HBBBBBB", bin_out, h_out[0] + 8 * 2), (0x1ee, 0, 4, 1, 0, 0, 0))
+        self.assertEqual(struct.unpack_from("<HBBBBBB", bin_out, h_out[0] + 8 * 9), (0x1f3, 7, 10, 4, 0, 0, 0))
+        self.assertEqual(struct.unpack_from("<HBBBBBB", bin_out, h_out[0] + 8 * 11), (0x1e7, 7, 10, 5, 0, 0, 0))
+        self.assertEqual(struct.unpack_from("<H", bin_out, h_out[0] + 8 * 12)[0], 0x2000)
+        # Rebuilt sec6 has 1 original + 5 new rows + 0xffffffff sentinel, with valid damage lists.
+        dmg_off = bank.u32(bin_out, h_out[6] + 24 * 3 + 8)
+        self.assertEqual(bin_out[dmg_off:dmg_off + 3], b"\x01\x01\xff")
+        self.assertEqual(bank.u32(bin_out, h_out[6] + 24 * 6 + 8), 0xffffffff)
+        # Translated scripts stripped 0x91/0x89 and remapped sound cues.
+        scr_1ee = bank.u32(bin_out, h_out[21] + 4 * 0x1ee)
+        self.assertEqual(struct.unpack_from("<6H", bin_out, scr_1ee), (3, 0x1805, 3, 0x17, 0x4f, 0xffff))
+        scr_1e7 = bank.u32(bin_out, h_out[21] + 4 * 0x1e7)
+        self.assertEqual(struct.unpack_from("<4H", bin_out, scr_1e7), (3, 0x3f, 0x81, 0xffff))
+        # Spliced MOT swapped BE channel words to LE at each slot.
+        idx_out, _ = bank.mot_parts(mot_out)
+        ch_1ee = bank.u32(mot_out, idx_out[0x1ee])
+        self.assertEqual(struct.unpack_from("<2H", mot_out, ch_1ee), (0xaaee, 0x1234))
+        # edges.bin has two 28-byte 4-phase rows for e1 (2) and e2 (4) -> fall (6) -> land (8) / fup (10).
+        self.assertEqual(len(edges), 56)
+        r0 = struct.unpack_from("<6H3fB3x", edges, 0)
+        r1 = struct.unpack_from("<6H3fB3x", edges, 28)
+        self.assertEqual(r0[:6], (20, 0x7f, 2, 6, 8, 10))
+        self.assertEqual(r1[:6], (20, 0x7f, 4, 6, 8, 10))
+        self.assertEqual((r0[6], r1[6]), (-1.5, 3.0))
 
 
 class ModelTests(unittest.TestCase):
