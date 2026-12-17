@@ -17,32 +17,38 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t hotkey_pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t swallow[RECOMP_INPUT_KEY_COUNT];
-/* Control characters queued while typing, so the key-down that follows can be
-   swallowed even if the guest ends typing before it arrives. */
-static uint8_t text_control[RECOMP_INPUT_KEY_COUNT];
 static uint32_t generation;
 static uint32_t text_exit_generation;
 static char text[64];
 static size_t text_size;
 static bool text_wanted;
 
-void recomp_input_keyboard_event(uint32_t key, bool down)
+static void event_locked(uint32_t key, bool down)
 {
-    if (key >= RECOMP_INPUT_KEY_COUNT) return;
-    AcquireSRWLockExclusive(&lock);
-    if (!down) {
-        swallow[key] = 0u;
-        text_control[key] = 0u;
-    }
-    if (down && text_control[key]) {
-        text_control[key] = 0u;
-        swallow[key] = 1u;
-    } else if (down && !held[key]) {
+    if (!down) swallow[key] = 0u;
+    else if (!held[key]) {
         pending[key] = 1u;
         hotkey_pending[key] = 1u;
     }
     held[key] = (uint8_t)down;
     ++generation;
+}
+
+void recomp_input_keyboard_event(uint32_t key, bool down)
+{
+    if (key >= RECOMP_INPUT_KEY_COUNT) return;
+    AcquireSRWLockExclusive(&lock);
+    event_locked(key, down);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void recomp_input_keyboard_event_char(uint32_t key, bool down, uint32_t character)
+{
+    const bool queue = character != 0u && character < 0x80u;
+    if (key >= RECOMP_INPUT_KEY_COUNT && !queue) return;
+    AcquireSRWLockExclusive(&lock);
+    if (queue && text_size < sizeof text) text[text_size++] = (char)character;
+    if (key < RECOMP_INPUT_KEY_COUNT) event_locked(key, down);
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -53,7 +59,6 @@ void recomp_input_keyboard_reset(void)
     memset(pending, 0, sizeof pending);
     memset(hotkey_pending, 0, sizeof hotkey_pending);
     memset(swallow, 0, sizeof swallow);
-    memset(text_control, 0, sizeof text_control);
     text_size = 0u;
     ++generation;
     ReleaseSRWLockExclusive(&lock);
@@ -99,14 +104,8 @@ bool recomp_input_keyboard_poll_key(uint32_t key)
 void recomp_input_keyboard_char(uint32_t character)
 {
     if (character >= 0x80u) return;
-    uint32_t key = RECOMP_INPUT_KEY_COUNT;
-    if (character == '\r' || character == '\n') key = 0x0du;
-    else if (character == '\b') key = 0x08u;
-    else if (character == '\t') key = 0x09u;
-    else if (character == 0x1bu) key = 0x1bu;
     AcquireSRWLockExclusive(&lock);
     if (text_size < sizeof text) text[text_size++] = (char)character;
-    if (text_wanted && key < RECOMP_INPUT_KEY_COUNT) text_control[key] = 1u;
     ReleaseSRWLockExclusive(&lock);
 }
 
