@@ -284,14 +284,15 @@ def mpp(model, slot):
 def hand_sets(model, keys):
     right, rg, rposes = mpp(model, 0)
     left, lg, lposes = mpp(model, 1)
-    mirrored = lposes[0] * (-1, 1, 1, -1, 1, 1)
-    dist, match = map(np.concatenate, zip(*(nearest(rposes[0], mirrored[i:i + 128])
+    sign = (-1, 1, 1, -1, 1, 1)[:lposes.shape[-1]]
+    mirrored = lposes[0] * sign
+    dist, match = map(np.concatenate, zip(*(nearest(rposes[0, :, :3], mirrored[i:i + 128, :3])
                                             for i in range(0, len(mirrored), 128))))
     if (dist.max() >= 1e-4 or len(np.unique(match)) != len(rposes[0])
-            or not np.allclose(rposes[:, match, :3], lposes[:, :, :3] * (-1, 1, 1), atol=2e-6)):
+            or rposes.shape[-1] != lposes.shape[-1]
+            or not np.allclose(rposes[:, match], lposes * sign, atol=2e-6)):
         yield model.high[11], right, rposes[keys][:, rg]
         # DOA2U unconditionally X-mirrors APV set 1 (left hand).
-        sign = (-1, 1, 1, -1, 1, 1)[:lposes.shape[-1]]
         yield model.high[5] | 0x80000000, left, lposes[keys][:, lg] * sign + 0.0
         return
     lg = match[lg]
@@ -305,10 +306,15 @@ def hand_sets(model, keys):
 
 def hand_motion(rows, rest):
     """Finger-tip motion from rest in four bands across the hand."""
-    rest = np.asarray(rest)[:, :3]
+    rest = np.asarray(rest, dtype=np.float64)[:, :3]
+    if len(rest) == 0:
+        return np.zeros(12, dtype=np.float64)
     tip = np.abs(rest[:, 0]) >= np.quantile(np.abs(rest[:, 0]), 0.85)
-    move = (np.asarray(rows)[:, :3] - rest)[tip]
-    bands = np.array_split(np.argsort(rest[tip, 2]), 4)
+    move = (np.asarray(rows, dtype=np.float64)[:, :3] - rest)[tip]
+    order = np.argsort(rest[tip, 2])
+    if len(order) < 4:
+        order = order[np.linspace(0, len(order) - 1, 4).round().astype(int)]
+    bands = np.array_split(order, 4)
     return np.concatenate([move[b].mean(0) for b in bands])
 
 
