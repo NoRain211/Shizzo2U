@@ -509,10 +509,30 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
 int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out)
 {
+    if (character >= CHARACTERS) return -1;
     CostumeRow *row = active_row(character);
-    if (row == NULL) return -1;
-    show_groups(character, unlocked);
-    return find_id_in_row(row, row->visible_stock_groups, (uint8_t)stock_id, group_out, col_out) ? 1 : 0;
+    if (row != NULL) {
+        show_groups(character, unlocked);
+        return find_id_in_row(row, row->visible_stock_groups, (uint8_t)stock_id, group_out, col_out) ? 1 : 0;
+    }
+    const unsigned stock_groups = *recomp_memory(GROUP_COUNT + character, 1u);
+    const unsigned stock_count = *recomp_memory(ID_COUNT + character, 1u);
+    const uint32_t widths_addr = *recomp_memory_u32(WIDTHS + character * 4u);
+    const uint32_t ids_addr = *recomp_memory_u32(IDS + character * 4u);
+    if (stock_groups == 0u || stock_count == 0u || widths_addr == 0u || ids_addr == 0u) return -1;
+    const unsigned group_limit = unlocked < stock_groups ? unlocked : stock_groups;
+    const uint8_t *widths = recomp_memory(widths_addr, stock_groups);
+    const uint8_t *ids = recomp_memory(ids_addr, stock_count);
+    unsigned at = 0u;
+    for (unsigned g = 0u; g < group_limit && at < stock_count; ++g) {
+        for (unsigned col = 0u; col < widths[g] && at < stock_count; ++col) {
+            if (ids[at++] != (uint8_t)stock_id) continue;
+            if (group_out != NULL) *group_out = (uint8_t)g;
+            if (col_out != NULL) *col_out = (uint8_t)col;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,

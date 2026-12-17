@@ -468,6 +468,9 @@ int main(void)
     recomp_extra_costumes_set_online(false);
     CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL);
     CHECK(WORD(IDS_AT) == IDS && WORD(0x6e0fa0u) == ZACK_WIDTHS && ram[0x6e0f08u] == 8u);
+    /* Saved stock identity "s:5" still resolves to native stock group 5, col 0 once unmodded. */
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 8u, &g_pos, &c_pos) == 1 && g_pos == 5u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;
