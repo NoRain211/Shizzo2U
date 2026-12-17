@@ -26,6 +26,7 @@ LIFTER = ROOT / "tools/xboxrecomp"
 XBE_SHA256 = "30d5bd3ff363afb72ea4d5058537013e284df0930f1921d345aeaf44af288a0c"
 CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
+NUMPY = "2.2.0"    # minimum; tools/import_doa3_costumes.py and import_doa4_costumes.py use it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
 PROGRAM_SHA256 = "6d0ca72586b794644fbdf865b67f75ccef5801d2ebed6fbdc696a00bea6c3b27"
@@ -538,6 +539,14 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            # NumPy powers the optional DOA3 / DOA4 costume importers; do not abort the build without a wheel.
+            if subprocess.call([sys.executable, "-m", "pip", "install", "--only-binary", "numpy",
+                                f"numpy>={NUMPY}"]):
+                print("Could not install NumPy, so DOA3/DOA4 costume imports will be skipped. Check the pip error"
+                      " above; a new Python version may have no prebuilt NumPy wheel yet.")
     if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
@@ -736,6 +745,30 @@ def resolve_optional_discs(args):
     return selected
 
 
+def update_booster_costumes():
+    """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
+
+    Runs once per install (skipped once any doa3-* manifest is present); failures warn and
+    never stop the game from playing.
+    """
+    script = ROOT / "tools" / "import_doa3_costumes.py"
+    if not script.is_file():
+        return
+    mods = ROOT / "mods"
+    if mods.is_dir() and any(mods.glob("doa3-*/costumes/._doa3_manifest.json")):
+        return
+    disc = extracted_disc(ROOT / "private/imported-disc")
+    if not (disc / "DOA2" / "datadvd.afs").is_file():
+        return
+    print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
+    result = subprocess.call([
+        sys.executable, str(script), "--disc", str(disc), "--out", str(mods),
+    ])
+    if result:
+        print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
+              " the game still plays.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path, nargs="?",
@@ -765,6 +798,8 @@ def main():
         update_soundtrack()
         if optional_selected:
             import_optional_assets(ROOT, optional_selected, run=subprocess.call)
+        # Run after optional discs so DOA4's leo03 deduplicates doa3-baya0 and attaches doa3-baya1.
+        update_booster_costumes()
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))

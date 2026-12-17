@@ -17,6 +17,7 @@ Requires a built DOA2U disc in --disc (private/play-disc) and numpy
     python tools/import_doa4_costumes.py path/to/doa4.iso --no-stock-replacements
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -24,10 +25,11 @@ import shutil
 import sys
 import traceback
 
-from costume_doa4 import convert_doa4_costume
+from costume_doa4 import convert_doa4_costume, tag8_skeleton
 from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
+    ALL_FIGHTERS,
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
@@ -47,6 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
+RECEIPT_NAME = ".doa4-costumes.json"
 
 # DOA4 remakes of outfits already present in stock DOA2U -> offline stock replacements
 # (costumes/<cc>/r<raw_id>.{xpr,cat,mcl}); online play still uses stock DOA2U files.
@@ -103,11 +106,13 @@ STOCK_VARIANT_OF = {
 }
 
 
-def host_of_doa4(name):
-    """Map a DOA4 costume stem (e.g. 'hyt01', 'kas06') to its DOA2U host, or None."""
+def host_of_doa4(name, *, include_christie=False):
+    """Map a DOA4 costume stem (e.g. 'hyt01', 'kas06', or 'cri00') to its DOA2U host, or None."""
     prefix = name[:3].lower()
     if prefix == "hyt":
         return "ein"
+    if include_christie and prefix == "cri":
+        return "cri"
     return prefix if prefix in FIGHTERS else None
 
 
@@ -120,11 +125,12 @@ def plan_doa4_layout(
     existing_mod_slots=None,
     preserve_primary_slots=None,
     stock_replacements=True,
+    include_christie=False,
 ):
     """Assign (name, host, relative_stem) for all playable DOA2U-fighter DOA4 costumes."""
     playable = []
     for raw in sorted(set(n.lower() for n in names)):
-        host = host_of_doa4(raw)
+        host = host_of_doa4(raw, include_christie=include_christie)
         if host is None:
             continue
         if not stock_replacements and raw in STOCK_REPLACEMENT_OF:
@@ -160,7 +166,7 @@ def plan_doa4_layout(
     # Reserve valid preserved primary rows first so new primaries never steal them.
     assigned_slots = {}
     for name, host in primaries:
-        char_id, _ = FIGHTERS[host]
+        char_id, _ = ALL_FIGHTERS[host]
         kept = preserve.get(name)
         if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept not in other_primaries:
             if kept[1] not in assigned_slots.get(char_id, ()):
@@ -171,7 +177,7 @@ def plan_doa4_layout(
     planned = []
     # Primary rows first so Left/Right variants can resolve their parent's slot.
     for name, host in primaries:
-        char_id, _ = FIGHTERS[host]
+        char_id, _ = ALL_FIGHTERS[host]
         reserve_pair(host, char_id)
         if name in base_slots and name not in mod_slots:
             slot = base_slots[name][1]
@@ -183,7 +189,7 @@ def plan_doa4_layout(
         planned.append((name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}")))
 
     for name, host in playable:
-        char_id, _ = FIGHTERS[host]
+        char_id, _ = ALL_FIGHTERS[host]
         if name in STOCK_REPLACEMENT_OF:
             raw_id = STOCK_REPLACEMENT_OF[name]
             planned.append((name, host, Path("costumes", f"{char_id:02d}", f"r{raw_id:02d}")))
@@ -212,7 +218,7 @@ def plan_doa4_layout(
     return planned
 
 
-def collect_doa4_sources(source_path):
+def collect_doa4_sources(source_path, *, include_christie=False):
     """Load playable DOA4 costume bodies and heads as {stem: (tpr_bytes, cat_bytes)}."""
     path = Path(source_path)
     # Plain folder of .tpr/.cat files (e.g. manually extracted costumes).
@@ -223,9 +229,9 @@ def collect_doa4_sources(source_path):
             if not cat.is_file():
                 continue
             stem = tpr.stem.lower()
-            if COSTUME_STEM.fullmatch(stem) and host_of_doa4(stem) is not None:
+            if COSTUME_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
                 bodies[stem] = (tpr.read_bytes(), cat.read_bytes())
-            elif HEAD_STEM.fullmatch(stem) and host_of_doa4(stem) is not None:
+            elif HEAD_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
                 heads[stem] = (tpr.read_bytes(), cat.read_bytes())
         return bodies, heads
 
@@ -237,7 +243,7 @@ def collect_doa4_sources(source_path):
         for arc in DOA4_ARCHIVES:
             with AfsReader.open_disc(source, arc) as afs:
                 for stem, tpr_i, cat_i in afs.iter_pairs("tpr", "cat"):
-                    if host_of_doa4(stem) is None:
+                    if host_of_doa4(stem, include_christie=include_christie) is None:
                         continue
                     if COSTUME_STEM.fullmatch(stem):
                         bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
@@ -275,7 +281,7 @@ def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
 
 
 def _convert_worker(task):
-    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets = task
+    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
         if needs_head:
@@ -285,18 +291,35 @@ def _convert_worker(task):
         else:
             head_tpr, head_cat = None, None
         xpr, cat, mcl, notes = convert_doa4_costume(
-            name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets
+            name,
+            body_tpr,
+            body_cat,
+            head_tpr,
+            head_cat,
+            host,
+            template_cat,
+            stock_offsets,
+            christie_skeleton=christie_skeleton,
         )
         return name, xpr, cat, mcl, notes, None
     except Exception:
         return name, None, None, None, None, traceback.format_exc()
 
 
-def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_replacements=True):
+def _christie_skeleton_path(disc_dir, christie_dir=None):
+    base = Path(christie_dir) if christie_dir is not None else Path(disc_dir).parent / "christie"
+    return base / "cos00.cat"
+
+
+def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_replacements=True, christie_dir=None):
     """Convert DOA4 costumes from `source_path` into offline `out_dir` mods."""
     require_numpy()
     out_dir = Path(out_dir)
-    bodies, heads = collect_doa4_sources(source_path)
+    christie_cat = _christie_skeleton_path(disc_dir, christie_dir)
+    christie_skeleton = tag8_skeleton(christie_cat.read_bytes()) if christie_cat.is_file() else None
+    include_christie = christie_skeleton is not None
+
+    bodies, heads = collect_doa4_sources(source_path, include_christie=include_christie)
     if not bodies:
         print("No playable DOA4 costumes found in source.")
         return 1
@@ -312,8 +335,8 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         for name in list(selected):
             if name in VARIANT_OF:
                 parent, _col = VARIANT_OF[name]
-                host = host_of_doa4(name)
-                expected_char = FIGHTERS[host][0] if host is not None else -1
+                host = host_of_doa4(name, include_christie=include_christie)
+                expected_char = ALL_FIGHTERS[host][0] if host is not None else -1
                 inst = all_primary.get(parent)
                 valid_inst = inst is not None and inst[0] == expected_char and 0 <= inst[1] < MAX_EXTRA_SLOTS
                 if parent not in selected and not valid_inst and parent in all_names:
@@ -337,6 +360,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
         stock_replacements=stock_replacements,
+        include_christie=include_christie,
     )
     plan_by_name = {name: (name, host, rel_stem) for name, host, rel_stem in planned}
     if not planned:
@@ -348,12 +372,23 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         print("No matching DOA4 costumes to import.")
         return 0
 
-    templates, stock_offsets = load_stock_host_data(disc_dir, (host for _, host, _ in planned))
+    stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
+    templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
     tasks = []
     for name, host, _rel_stem in planned:
         body_tpr, body_cat = bodies[name]
         head_pair = heads.get(f"{name[:3]}aa")
-        tasks.append((name, body_tpr, body_cat, head_pair, host, templates[host], stock_offsets[host]))
+        tmpl_host = "kor" if host == "cri" else host
+        tasks.append((
+            name,
+            body_tpr,
+            body_cat,
+            head_pair,
+            host,
+            templates[tmpl_host],
+            None if host == "cri" else stock_offsets[host],
+            christie_skeleton if host == "cri" else None,
+        ))
 
     by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
 
@@ -398,6 +433,10 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
             old = safe_mod_dir(out_dir, name)
             if old.is_dir():
                 shutil.rmtree(old)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / RECEIPT_NAME).write_text(
+            json.dumps({"christie": include_christie}) + "\n", encoding="utf-8", newline="\n"
+        )
     print(f"Imported {written} DOA4 costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
@@ -408,6 +447,7 @@ def main(argv=None):
     parser.add_argument("--disc", default=str(ROOT / "private" / "play-disc"),
                         help="built DOA2U disc folder (default: private/play-disc)")
     parser.add_argument("--out", default=str(ROOT / "mods"), help="mods output directory (default: mods/)")
+    parser.add_argument("--christie-dir", help="imported Christie folder (default: <disc>/../christie)")
     parser.add_argument("--only", nargs="+", help="convert only these DOA4 costume stems (e.g. kas06 kor01)")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel worker count")
     parser.add_argument("--no-stock-replacements", action="store_true",
@@ -422,6 +462,7 @@ def main(argv=None):
             only=args.only,
             jobs=args.jobs,
             stock_replacements=not args.no_stock_replacements,
+            christie_dir=args.christie_dir,
         )
     except (OSError, ValueError, KeyError, ImportError) as error:
         print(f"DOA4 costume import failed: {error}", file=sys.stderr)

@@ -345,17 +345,9 @@ static void file_queue_start_read(void)
 
 static void unlocked_costume_groups(void)
 {
-    /* Christie (character 20) is outside extra_costumes's 15-fighter stock
-       table, so route her unlocked-row query to christie.c and everyone
-       else to extra_costumes.c. */
-    if (*recomp_memory(recomp_runtime.registers.esp + 4u, 1u) == 20u) {
-        RecompFunction christie = recomp_christie_lookup_manual(0x0011e410u);
-        if (christie != NULL) { christie(); return; }
-    }
-    RecompFunction extra = recomp_extra_costumes_lookup_manual(0x0011e410u);
-    if (extra != NULL) { extra(); return; }
-    RecompFunction christie = recomp_christie_lookup_manual(0x0011e410u);
-    if (christie != NULL) christie();
+    /* Chain christie.c (which reports Christie's base DOA3 count) into
+       extra_costumes.c so offline mods/costumes/20/ additions extend her row. */
+    recomp_extra_costumes_unlocked_groups_with_base(recomp_christie_lookup_manual(0x0011e410u));
 }
 
 static void fighter_render_task_dispatch(void)

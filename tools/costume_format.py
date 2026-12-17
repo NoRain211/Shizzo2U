@@ -37,6 +37,12 @@ FIGHTERS = {
     "bay": (24, 6),
 }
 
+# Optional imported fighters outside DOA2U's 15-fighter stock roster.
+OPTIONAL_FIGHTERS = {
+    "cri": (20, 5),
+}
+ALL_FIGHTERS = {**FIGHTERS, **OPTIONAL_FIGHTERS}
+
 # DOA3 character prefixes that map onto a DOA2U host fighter.
 DOA3_ALIASES = {
     "hik": "hel",

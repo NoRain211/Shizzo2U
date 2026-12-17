@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -472,6 +473,54 @@ class Doa4LayoutTests(unittest.TestCase):
             # Trailing -1 (0xFFFF restart) produces an empty tail span that stitch() must skip.
             stitched = costume_doa4.stitch(verts, np.array([0, 1, 2, -1], dtype=np.int32))
             self.assertEqual(len(costume_doa4.triangles(stitched)), 1)
+
+    def test_christie_doa4_layout_tag8_skeleton_and_receipt(self):
+        self.assertIsNone(import_doa4_costumes.host_of_doa4("cri00"))
+        self.assertEqual(import_doa4_costumes.host_of_doa4("cri00", include_christie=True), "cri")
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["cri00", "cri01", "cri04", "cri05", "cri06", "kas06"],
+            include_christie=True,
+        )
+        by_name = {name: (host, stem.as_posix()) for name, host, stem in planned}
+        self.assertEqual(by_name["cri00"], ("cri", "costumes/20/00"))
+        self.assertEqual(by_name["cri01"], ("cri", "costumes/20/01"))
+        self.assertEqual(by_name["cri04"], ("cri", "costumes/20/02"))
+        self.assertEqual(by_name["cri05"], ("cri", "costumes/20/03"))
+        self.assertEqual(by_name["cri06"], ("cri", "costumes/20/04"))
+        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_0"))
+
+        # tag8_skeleton extracts the 0x180-byte tag-8 block from a synthetic 0x20 CAT.
+        skel = bytes((i & 0xFF) for i in range(0x180))
+        cat = bytearray(0x14 + 0x20 + 0x180)
+        struct.pack_into("<5I", cat, 0, 0x20, 0x14, len(cat), len(cat), len(cat))
+        struct.pack_into("<2I", cat, 0x14, 0x20, 8)
+        cat[0x34:0x34 + 0x180] = skel
+        self.assertEqual(costume_doa4.tag8_skeleton(bytes(cat)), skel)
+
+        # End-to-end import_doa4 with private/christie/cos00.cat loads Christie and writes receipt.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            disc = root / "private" / "play-disc"
+            cri_dir = root / "private" / "christie"
+            cri_dir.mkdir(parents=True)
+            (cri_dir / "cos00.cat").write_bytes(bytes(cat))
+            out_dir = root / "mods"
+            fake_sources = ({"cri00": (b"t", b"c"), "kas06": (b"t", b"c")}, {"criaa": (b"t", b"c")})
+            fake_results = [
+                ("cri00", b"XPR0", b"CAT0", b"", [], None),
+                ("kas06", b"XPR0", b"CAT0", b"", [], None),
+            ]
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=fake_sources) as coll, \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"k", "kas": b"k"}, {"kor": {}, "kas": {}})) as load_stock, \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=fake_results):
+                rc = import_doa4_costumes.import_doa4(root / "doa4.iso", disc, out_dir, jobs=1)
+            self.assertEqual(rc, 0)
+            coll.assert_called_once_with(root / "doa4.iso", include_christie=True)
+            self.assertEqual(set(load_stock.call_args.args[1]), {"kor", "kas"})
+            self.assertTrue((out_dir / "cri00" / "costumes" / "20" / "00.xpr").is_file())
+            receipt = json.loads((out_dir / import_doa4_costumes.RECEIPT_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(receipt, {"christie": True})
 
 
 if __name__ == "__main__":

@@ -516,7 +516,7 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   `<fighter>` is the game's fighter number: `00`
   Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
   Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
-  Tengu, `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
+  Tengu, `20` Christie (when imported), `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
   every fighter keeps the game's own list. A costume model, added or
   replaced, may carry up to 8 MB of vertex and texture data beyond the game's
   2 MiB costume slot.
@@ -526,7 +526,8 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into offline
   `mods/<mod>/costumes/` additions (requires `numpy`).
 - **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
-  costumes for the 15 DOA2U fighters (including Hayate on Ein) straight from
+  costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
+  Christie (`20`, when `private/christie/cos00.cat` is present) straight from
   your own Dead or Alive 4 ISO or extracted disc folder into offline
   `mods/<costume>/costumes/` additions, Left/Right variants, offline stock
   replacements (`rNN`, toggleable with `--no-stock-replacements`), and native

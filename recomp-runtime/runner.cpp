@@ -995,8 +995,8 @@ static void bootGuest()
     recomp_runner_assets_reset();
     recomp_big_xpr_reset();
     recomp_multi_cloth_reset();
-    recomp_extra_costumes_install();
     recomp_christie_install_assets();
+    recomp_extra_costumes_install();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
     recomp_hold_feedback_install();

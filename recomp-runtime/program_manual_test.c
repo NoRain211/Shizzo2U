@@ -248,6 +248,11 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
     ++stub_extra_read_calls;
     if (!stub_extra_try_read_handles && fallback != NULL) fallback();
 }
+void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base)
+{
+    if (base != NULL) base();
+    ++stub_extra_unlocked_calls;
+}
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
     if (!stub_chain_hooks) return NULL;
@@ -667,17 +672,17 @@ static int test_extra_costumes_christie_chaining(void)
     read_fn();
     ok &= stub_extra_read_calls == 2u && stub_christie_read_calls == 1u;
 
-    /* 0x11e410 / 0x11ed40: character 20 (Christie) routes to christie, others to extra_costumes. */
+    /* 0x11e410 / 0x11ed40: chains christie (base count) into extra_costumes (offline additions). */
     RecompFunction unlocked_fn = recomp_lookup_manual(0x0011e410u);
     RecompFunction unlocked_tail = recomp_lookup_manual(0x0011ed40u);
     ok &= unlocked_fn != NULL && unlocked_fn == unlocked_tail;
     recomp_runtime.registers.esp = 0x1000u;
     guest_stack[(0x1004u - 0xfc0u) / 4u] = 20u;
     unlocked_fn();
-    ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 0u;
+    ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 1u;
     guest_stack[(0x1004u - 0xfc0u) / 4u] = 5u;
     unlocked_tail();
-    ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 1u;
+    ok &= stub_christie_unlocked_calls == 2u && stub_extra_unlocked_calls == 2u;
 
     /* 0x123e90: select_memory runs ahead of extra_costumes so DOAXBV wraps it. */
     ok &= recomp_lookup_manual(0x00123e90u) == dummy_select_choose_costume;

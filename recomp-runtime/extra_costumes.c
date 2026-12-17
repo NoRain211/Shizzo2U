@@ -15,7 +15,7 @@
    Give it longer rows in runner memory. Keep the profile's group limits
    (also used to award the next unlock) and the disc file IDs unchanged. */
 enum {
-    CHARACTER_ORDER = 0x006959dcu, PLAYABLE = 15u, CHARACTERS = 25u,
+    CHARACTER_ORDER = 0x006959dcu, PLAYABLE = 15u, CHRISTIE = 20u, CHARACTERS = 25u,
     ID_COUNT = 0x006e0ee8u, GROUP_COUNT = 0x006e0f08u,
     IDS = 0x006e0f28u, WIDTHS = 0x006e0fa0u,
     FILE_PAIRS = 0x00693b54u, /* second pointer of each 8-byte fighter row */
@@ -459,7 +459,10 @@ static void install_row(unsigned c)
        first selectable outfit's value for the battle calculation. */
     if (!span || span > FIRST_EXTRA) recomp_stop(2, "extra-costumes:ids");
     memcpy(recomp_memory(row->pairs, span * 4u), recomp_memory(row->stock_pairs, span * 4u), span * 4u);
-    memcpy(recomp_memory(row->values, span), recomp_memory(row->stock_values, span), span);
+    if (row->stock_values != 0u)
+        memcpy(recomp_memory(row->values, span), recomp_memory(row->stock_values, span), span);
+    else
+        memset(recomp_memory(row->values, span), 0, span);
     for (unsigned raw_id = 0u; raw_id < rep_limit; ++raw_id) {
         if (stock_rep_file[raw_id] == 0u) continue;
         const unsigned file = stock_rep_file[raw_id];
@@ -469,7 +472,8 @@ static void install_row(unsigned c)
         const unsigned id = FIRST_EXTRA + i;
         const unsigned file = FIRST_FILE + (c * SLOTS + i) * 2u;
         *recomp_memory_u32(row->pairs + id * 4u) = file | ((file + 1u) << 16);
-        *recomp_memory(row->values + id, 1u) = *recomp_memory(row->stock_values + ids[0], 1u);
+        *recomp_memory(row->values + id, 1u) = row->stock_values != 0u
+            ? *recomp_memory(row->stock_values + ids[0], 1u) : 0u;
     }
     installed = true;
     fprintf(stderr, "recomp mods: fighter %02u: %u stock groups (%u replaced) + %u extra groups (%u extra costumes)\n",
@@ -562,20 +566,34 @@ void recomp_extra_costumes_install(void)
         const unsigned character = *recomp_memory(CHARACTER_ORDER + i, 1u);
         if (character < CHARACTERS) install_row(character);
     }
+    /* Optional playable Christie (character 20, outside CHARACTER_ORDER): extend
+       her installed costume tables with offline mods/costumes/20/ additions. */
+    if (*recomp_memory(ID_COUNT + CHRISTIE, 1u) != 0u &&
+        *recomp_memory(GROUP_COUNT + CHRISTIE, 1u) != 0u &&
+        *recomp_memory_u32(IDS + CHRISTIE * 4u) != 0u &&
+        *recomp_memory_u32(WIDTHS + CHRISTIE * 4u) != 0u &&
+        *recomp_memory_u32(FILE_PAIRS + CHRISTIE * 8u) != 0u) {
+        install_row(CHRISTIE);
+    }
 }
 
 /* Both cdecl (character, side) entries reach the same body. The draw path
    calls a tail jump that bypasses the first entry's manual binding. */
-static void unlocked_groups(void)
+void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base)
 {
     const unsigned c = (uint8_t)kernel_arg(1u);
-    sub_0011E410();
+    (base != NULL ? base : sub_0011E410)();
     CostumeRow *row = active_row(c);
     if (row == NULL) return;
     const unsigned unlocked = (uint8_t)recomp_runtime.registers.eax;
     show_groups(c, unlocked);
     recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu)
         | (uint32_t)(row->visible_stock_groups + row->added_groups);
+}
+
+static void unlocked_groups(void)
+{
+    recomp_extra_costumes_unlocked_groups_with_base(sub_0011E410);
 }
 
 /* select_find_costume_position(character, id, column_out) stops at the
