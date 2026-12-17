@@ -194,7 +194,7 @@ class Doa4LayoutTests(unittest.TestCase):
 
     def test_fe_grid_continuation_uses_grid_layout_not_chain_layout(self):
         # Build a DOA4 Section-B with a primary kind-2 grid (1x1) followed by a
-        # 0xFE continuation that is an oversized 28x24 grid (must be dropped by
+        # 0xFE continuation that is an oversized 29x25 grid (must be dropped by
         # grid_fits, NOT parsed as a chain at off+0x50).
         sec = bytearray(256)
         # Directory: [kind=2, off=32], [kind=0xFE, off=128], [kind=0xFF, 0]
@@ -203,8 +203,8 @@ class Doa4LayoutTests(unittest.TestCase):
         struct.pack_into(">II", sec, 16, 0xFF << 24, 0)
         # Primary grid at 32: obj=0 at +4, pins=1 at +6, height=1 at +7, flags=0 at +12
         struct.pack_into(">HBB", sec, 32 + 4, 0, 1, 1)
-        # Continuation grid at 128: obj=1 at +4, rows=28 at +6, cols=24 at +7 (too large)
-        struct.pack_into(">HBB", sec, 128 + 4, 1, 28, 24)
+        # Continuation grid at 128: obj=1 at +4, rows=29 at +6, cols=25 at +7 (too large)
+        struct.pack_into(">HBB", sec, 128 + 4, 1, 29, 25)
         cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
         recs = list(costume_doa4_cloth.records(cat, 0))
         self.assertEqual([(r[0], r[2], r[4]) for r in recs], [(2, 0, 2), (0xFE, 1, 2)])
@@ -212,7 +212,7 @@ class Doa4LayoutTests(unittest.TestCase):
         kept = costume_doa4_cloth._filter_physics_entries(model)
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0][0], 2)
-        self.assertIn("dropped 28x24 grid", model.notes)
+        self.assertIn("dropped 29x25 grid", model.notes)
 
     def test_layout_enforces_shared_48_pair_limit_across_variants(self):
         # 46 existing pairs for Hitomi (21): kor02 + kor05 fit (48), adding kor06 overflows.
