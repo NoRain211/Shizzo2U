@@ -673,13 +673,12 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        var buildRow = new Row { Label = "Build Game", Info = "Lifts and compiles the game from your Disc 2 ISO (~10 minutes)", Action = "build" };
         importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
-                chooseGame, buildRow } },
+                chooseGame } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
                 Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
@@ -718,7 +717,7 @@ class LauncherForm : Form
         // Buttons already down at start (the press that opened the launcher) wait for a release.
         padHeld = ReadPadButtons();
         padTimer.Start();
-        if (disc != null) UseDisc(disc, true);
+        if (disc != null) UseDisc(disc);
     }
 
     static Size InitialWindowSize()
@@ -931,7 +930,6 @@ class LauncherForm : Form
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
     string Verb(string action)
     {
-        if (action == "build") return build != null && task == "build" ? "Cancel" : built ? "Rebuild" : "Build";
         if (action == "play") return "Launch";
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
@@ -943,7 +941,6 @@ class LauncherForm : Form
     string RowDetail(Row r)
     {
         if (r.Action == "game") return Game.IsIso(gameSource) ? Path.GetFileName(gameSource) : "No ISO selected";
-        if (r.Action == "build") return built ? "Built and ready" : "Not built yet";
         if (r.Action == "update") return pending != null ? "v" + pending + " available" : (Updater.Available ? "Up to date" : "Source checkout");
         return null;
     }
@@ -1145,14 +1142,14 @@ class LauncherForm : Form
             g.DrawLine(hairline, 16, H - 118, RailW - 16, H - 118);
             var newPlayBtn = new RectangleF(14, H - 104, RailW - 28, 42);
             bool canPlay = built && build == null && !detecting && !installing;
-            bool primaryGold = canPlay || (!built && Game.IsIso(gameSource) && build == null);
+            bool primaryGold = canPlay || (!built && build == null && !detecting && !installing);
             using (var pp = RoundedRect(newPlayBtn.X, newPlayBtn.Y, newPlayBtn.Width, newPlayBtn.Height, 8))
             using (var pb = new SolidBrush(primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? Rgb(255, 255, 255, 28) : Rgb(255, 255, 255, 16))))
             {
                 g.FillPath(pb, pp);
                 if (!primaryGold) using (var border = new Pen(Rgb(255, 255, 255, 36))) g.DrawPath(border, pp);
             }
-            string ctaLabel = build != null ? "Working..." : built ? "Play" : (Game.IsIso(gameSource) ? "Build Game" : "Choose ISO");
+            string ctaLabel = build != null ? (task == "build" ? "Building..." : "Working...") : built ? "Play" : "Choose ISO";
             g.DrawString(ctaLabel, ctaFont, primaryGold ? darkBrush : inkBrush, newPlayBtn, center);
             if (canPlay)
             {
@@ -1306,11 +1303,9 @@ class LauncherForm : Form
                     float bw = Math.Max(88f, g.MeasureString(verb, ctrlFont).Width + 26f);
                     var btn = new RectangleF(rr.Right - bw - 8, rr.Y + (rr.Height - 26) / 2f, bw, 26);
                     newSegRects[i] = new[] { btn };
-                    bool cancelStyle = r.Action == "build" && build != null && task == "build";
                     bool hot = hovered;
-                    Color fill = cancelStyle ? (hot ? dangerHover : danger)
-                        : (hot ? Rgb(229, 181, 123, 44) : (selected ? Rgb(255, 255, 255, 26) : Rgb(255, 255, 255, 16)));
-                    Color borderCol = cancelStyle ? danger : (hot ? Rgb(229, 181, 123, 150) : Rgb(255, 255, 255, 34));
+                    Color fill = hot ? Rgb(229, 181, 123, 44) : (selected ? Rgb(255, 255, 255, 26) : Rgb(255, 255, 255, 16));
+                    Color borderCol = hot ? Rgb(229, 181, 123, 150) : Rgb(255, 255, 255, 34);
                     using (var bp = RoundedRect(btn.X, btn.Y, btn.Width, btn.Height, 6))
                     using (var bb = new SolidBrush(fill))
                     using (var bpen = new Pen(borderCol))
@@ -1318,7 +1313,7 @@ class LauncherForm : Form
                         g.FillPath(bb, bp);
                         g.DrawPath(bpen, bp);
                     }
-                    g.DrawString(verb, ctrlFont, cancelStyle ? Brushes.White : inkBrush, btn, center);
+                    g.DrawString(verb, ctrlFont, inkBrush, btn, center);
                     string detail = RowDetail(r);
                     if (detail != null)
                         g.DrawString(detail, metaFont, mutedBrush, new RectangleF(rr.X + 190, rr.Y, Math.Max(20, btn.X - (rr.X + 204)), rr.Height), far);
@@ -1453,7 +1448,7 @@ class LauncherForm : Form
 
     void StartBuild()
     {
-        if (build != null) { CancelBuild(true); return; }
+        if (build != null) return;
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (!Game.IsIso(gameSource)) { notice = "Choose your Disc 2 ISO first"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
@@ -1865,7 +1860,7 @@ class LauncherForm : Form
     {
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
-        else if (!built) { menu = GamePage; inPage = true; row = Game.IsIso(gameSource) ? 2 : 1; scroll = 0; scrollPx = 0; notice = "Build the game first"; }
+        else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
         else { Tag = "play"; Close(); }
     }
 
@@ -1873,7 +1868,6 @@ class LauncherForm : Form
     {
         if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
         if (built) { PlayGame(); return; }
-        if (Game.IsIso(gameSource)) { menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0; StartBuild(); return; }
         menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
         Accept();
     }
@@ -1894,7 +1888,7 @@ class LauncherForm : Form
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName, false);
+                if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName);
         }
         else if (r.Action == "swimsuit-disc")
         {
@@ -1915,7 +1909,6 @@ class LauncherForm : Form
                     }
                 }
         }
-        else if (r.Action == "build") StartBuild();
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
@@ -2057,16 +2050,14 @@ class LauncherForm : Form
         if (e.KeyCode != Keys.Play) Press(e.KeyCode, e.Modifiers, false);
     }
 
-    // Choosing via Disc 2 ISO selects the disc and focuses Build (matching Linux/macOS);
-    // dropping an ISO (or passing one on the command line) starts the build right away.
-    void UseDisc(string path, bool autoStart)
+    // Choosing or dropping a Disc 2 ISO selects it and starts the build right away.
+    void UseDisc(string path)
     {
         if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
         gameSource = path;
         chooseGame.Info = SourceName();
-        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
-        if (autoStart) StartBuild();
-        else notice = "Disc selected: " + Path.GetFileName(path) + ". Choose Build to start";
+        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        StartBuild();
     }
 
     static string Dropped(DragEventArgs e)
@@ -2084,7 +2075,7 @@ class LauncherForm : Form
             if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad") ImportDisc(path, game);
             else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
-            else UseDisc(path, true);
+            else UseDisc(path);
         });
         Activate();
         Invalidate();

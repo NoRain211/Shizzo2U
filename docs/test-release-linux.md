@@ -50,13 +50,13 @@ Build (once, about 2 to 6 minutes):
 Or build from the launcher: ./launcher.sh opens on its GAME page.
 This ZIP ships a prebuilt launcher, so it needs nothing
 installed. Choose your Disc 2 ISO with DISC 2 ISO, or drop it on the window,
-then choose BUILD. It shows the elapsed time and the latest line, keeps the
+and the build starts automatically. The launcher shows progress, keeps the
 full output in private/build.log, and asks twice before it stops a build.
 
 Steam Deck: SteamOS has no compiler, so the build runs in an Ubuntu 24.04
 distrobox that shares your home folder, then you play on SteamOS itself.
 Extract this ZIP under your home folder and, in Desktop Mode, either run
-./launcher.sh and use BUILD on its GAME page, or run in Konsole:
+./launcher.sh and choose your ISO on the GAME page, or run in Konsole:
 
       ./build_steamdeck.sh "/path/to/disc2.iso"
 

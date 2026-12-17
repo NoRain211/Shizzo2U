@@ -443,7 +443,8 @@ update rebuilds from `private/play-disc` automatically). After setup,
 `DOA2U.exe` (or `./run_game.sh`) launches straight into the game with your
 saved `private/launcher.json` settings.
 
-- **All platforms:** **Game** (Start Game, Disc 2 ISO, Build Game), **Video**
+- **All platforms:** **Game** (Start Game, Disc 2 ISO; choosing or dropping the
+  ISO starts the build automatically), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
