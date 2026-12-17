@@ -96,12 +96,12 @@ bool preview(unsigned slot, int offset, bool random)
         static std::mt19937 rng(std::random_device{}());
         pos = (p.position + std::uniform_int_distribution<int>(1, n - 1)(rng)) % n;
     }
-    bool anyFailed = false;
+    unsigned failures = 0;
     while (!p.matches.empty()) {
         const int index = p.items[p.matches[pos]].index;
         if (index == p.index) {
             p.position = pos;
-            if (anyFailed) {
+            if (failures) {
                 p.notice = "Could not load suit";
                 return false;
             }
@@ -113,7 +113,7 @@ bool preview(unsigned slot, int offset, bool random)
             return true;
         }
         // A failed preview must not label the worn suit with another name; skip to the next match.
-        anyFailed = true;
+        ++failures;
         p.matches.erase(p.matches.begin() + pos);
         if (p.position > pos) --p.position;
         n = static_cast<int>(p.matches.size());
@@ -122,10 +122,13 @@ bool preview(unsigned slot, int offset, bool random)
             break;
         }
         if (p.position >= n) p.position = 0;
+        // Entry runs on the game thread. Try one fallback for a broken suit,
+        // then let the next visit continue instead of reading the whole disc.
+        if (p.index < 0 && failures == 2) break;
         if (offset < 0) pos = (pos - 1 + n) % n;
         else if (pos >= n) pos = 0;
     }
-    p.notice = "Could not load suit";
+    p.notice = p.index < 0 ? "Check DOAXBV disc" : "Could not load suit";
     return false;
 }
 
@@ -194,6 +197,8 @@ bool enter(unsigned slot)
     p.index = -1;
     p.notice = nullptr;
     p.selected = preview(slot, 0, false);
+    p.browsing = p.selected;
+    p.beforeBrowse = p.index;
     syncPickerActive(slot % 2);
     return p.selected;
 }
@@ -253,6 +258,8 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         filter(p);
         if (preferred >= 0) p.position = preferred;
     }
+    if (!p.browsing && pad == recomp_input_host_keyboard_port())
+        recomp_input_keyboard_poll_key(0x71u); // discard F2 taps from outside the browser
     if (!p.selected) return false;
     constexpr unsigned up = 0x10001, down = 0x20002, left = 0x40004, right = 0x80008;
     constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800;
@@ -318,7 +325,6 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         p.browsing = true;
         p.beforeBrowse = p.index;
         filter(p);
-        if (pad == recomp_input_host_keyboard_port()) recomp_input_keyboard_poll_key(0x71u);
     } else if (pressed & (left | right | y)) {
         p.notice = nullptr;
         preview(slot, (pressed & left) ? -1 : 1, (pressed & y) != 0);
@@ -337,7 +343,8 @@ void draw(unsigned slot, unsigned group)
     out.active = p.selected;
     out.browsing = p.browsing;
     if (!p.selected) {
-        std::snprintf(out.title, sizeof out.title, "DOAXBV   %s", group == 0 ? "Up from COS. 1" : "After last costume");
+        std::snprintf(out.title, sizeof out.title, "%s", p.notice ? p.notice :
+            (group == 0 ? "DOAXBV   Up from COS. 1" : "DOAXBV   After last costume"));
     } else if (!p.browsing) {
         if (p.matches.empty() || p.position < 0 || p.position >= static_cast<int>(p.matches.size())) {
             std::snprintf(out.title, sizeof out.title, "DOAXBV   No suits available");
@@ -367,8 +374,9 @@ void draw(unsigned slot, unsigned group)
         }
         if (p.typing) std::snprintf(out.hint, sizeof out.hint, "Enter   Finish search     Esc   Clear");
         else if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
-        else std::snprintf(out.hint, sizeof out.hint, "L/R Page   %s %s   %s Star   F2 Find",
-            button(RECOMP_INPUT_BIND_X), p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
+        else std::snprintf(out.hint, sizeof out.hint, "%s Pick   %s Back   %s %s   %s Star   F2 Find",
+            button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B), button(RECOMP_INPUT_BIND_X),
+            p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
     }
     recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
 }

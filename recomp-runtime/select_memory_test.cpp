@@ -38,7 +38,7 @@ uint32_t edges[4][12];
 bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
 bool pickerActive[2];
-int chosen[2], confirmations, groupCount;
+int chosen[2], confirmations, groupCount, loadAttempts;
 unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
@@ -111,6 +111,7 @@ void recomp_costume_menu_reset_selection() { chosen[0] = chosen[1] = RECOMP_COST
 bool recomp_costume_menu_select(unsigned team, int girl, int index)
 {
     check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
+    if (index >= 0) ++loadAttempts;
     if ((failedLoad || (failIndex >= 0 && index == failIndex)) && index >= 0) return false;
     chosen[team] = index;
     return true;
@@ -118,7 +119,12 @@ bool recomp_costume_menu_select(unsigned team, int girl, int index)
 RecompInputPromptMode recomp_input_host_prompt_mode() { return RECOMP_INPUT_PROMPT_XBOX; }
 int recomp_input_host_bound(unsigned, bool) { return -1; }
 const char *recomp_input_host_source_label(bool, int) { return nullptr; }
-const char *recomp_input_host_binding_label(unsigned b) { return b == RECOMP_INPUT_BIND_X ? "X" : "Y"; }
+const char *recomp_input_host_binding_label(unsigned b)
+{
+    if (b == RECOMP_INPUT_BIND_A) return "A";
+    if (b == RECOMP_INPUT_BIND_B) return "B";
+    return b == RECOMP_INPUT_BIND_X ? "X" : "Y";
+}
 uint32_t recomp_input_host_keyboard_port() { return 2; }
 
 void sub_00122B20(void)
@@ -293,13 +299,21 @@ bool test_virtual_row()
     check(!stepList(2).suits[0].visible, "unsupported character keeps stock list");
     record(0)[0x12] = 5;
     check(stepList(0).suits[0].visible, "virtual row independent of Remember Picks");
-    check(stepList(1).suits[0].active && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
-        "Up from first enters virtual row with a real base");
+    check(stepList(1).suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
+        "Up from first opens the list with a real base");
+    check(!stepList(0x200).suits[0].browsing && pickerActive[0], "Back returns to the swimsuit row");
     check(!stepList(1).suits[0].active && record(0)[0] == 19 && chosen[0] == -1 && !pickerActive[0],
         "Up reaches last");
-    check(stepList(2).suits[0].active && record(0)[0] == 0, "Down from last enters virtual row");
+    auto list = stepList(2).suits[0];
+    check(list.active && list.browsing && list.row_count == 3 && list.highlight == 0 && record(0)[0] == 0 &&
+        std::strstr(list.hint, "A Pick") && std::strstr(list.hint, "B Back"),
+        "Down from last opens the swimsuit list over the first stock group");
+    check(stepList(2).suits[0].highlight == 1 && chosen[0] == 2 && record(0)[0] == 0,
+        "another Down moves in the list instead of cycling stock costumes");
+    check(!stepList(0x200).suits[0].browsing && chosen[0] == 0, "Back restores the entry preview");
     check(!stepList(2).suits[0].active && record(0)[0] == 0, "Down returns to first");
     stepList(1);
+    stepList(0x100); // accept the first preview, leaving the compact row active
     stepList(8);
     check(chosen[0] == 2 && chosen[1] == RECOMP_COSTUME_UNSET, "right skips other fighter");
     failedLoad = true;
@@ -396,6 +410,7 @@ bool test_virtual_row()
     record(0)[0] = 0;
     groupCount = 1;
     check(stepList(1).suits[0].active && chosen[0] == 3, "one unlocked group and remembered suit");
+    stepList(0x200); // close the list
     check(!stepList(0x200).suits[0].visible && chosen[0] == RECOMP_COSTUME_UNSET,
         "cancel clears preview");
     stepList(0x400);
@@ -404,6 +419,7 @@ bool test_virtual_row()
     nextPickSlot = 1;
     stepList(1);
     check(chosen[1] == 2 && chosen[0] == -1, "CPU-side pick starts at first favorite independently");
+    stepList(0x100);
     stepList(0x800);
     check(chosen[1] != 2 && chosen[1] >= 0 && confirmations == 2, "random rolls another suit");
     stepList(0x400);
@@ -413,6 +429,14 @@ bool test_virtual_row()
     setupNewMatch();
     check(!recomp_input_keyboard_text_wanted(), "leaving selection stops text capture");
     check(!stepList(0).suits[1].active && chosen[1] == RECOMP_COSTUME_UNSET, "fresh match resets slots");
+    failedLoad = true;
+    loadAttempts = 0;
+    auto unavailable = stepList(2).suits[1];
+    check(!unavailable.active && loadAttempts == 2 && std::strstr(unavailable.title, "disc"),
+        "a bad disc cannot stall entry by trying the whole catalog or silently loop");
+    failedLoad = false;
+    check(stepList(2).suits[1].browsing, "another press can try the remaining suit");
+    setupNewMatch();
     nextPickSlot = 0xffffffffu;
     hasDisc = false;
     return failures == 0;

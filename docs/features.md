@@ -228,9 +228,10 @@ any of her 307 DOAXBV swimsuits, built on the fly from your own DOAXBV Xbox
 disc (an `.iso` or its extracted `datahdd.afs` / `datadvd.afs`). Each keeps
 DOA2U's animated head, face, hair physics and live animated hands.
 
-- **Offline Character Select.** Press **Up** from the first costume for
-  **DOAXBV**. Use **Left / Right** to change suits, **X** to browse,
-  **Y** for a random suit and **A** to confirm.
+- **Offline Character Select.** Press **Down** from the last costume or
+  **Up** from the first to open the swimsuit list. Use **Up / Down** to
+  browse and **A** to pick. On the **DOAXBV** row, press **A** again to
+  confirm, **X** to reopen the list or **Y** for a random suit.
 - **Host overlay, no guest writes.** The suit is drawn from DOA2U's live
   fighter slot state without writing guest RAM, so it is safe for rollback
   netplay and SyncTest, on Direct3D 11 and SDL_GPU.

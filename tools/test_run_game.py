@@ -409,6 +409,26 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 os.environ["RECOMP_DOAXBV_DISC"] = "named"
                 self.assertEqual(doaxbv_disc(), Path("named"))
 
+    def test_doaxbv_disc_skips_ultimate_archives_even_when_remembered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "doa2u"
+            private = root / "private"
+            ultimate = private / "play-disc" / "DOA2"
+            ultimate.mkdir(parents=True)
+            for name in ("datahdd.afs", "datahdd2.afs", "datadvd.afs"):
+                (ultimate / name).touch()
+            remembered = private / "doaxbv-path.txt"
+            with patch("run_game.ROOT", root), patch.dict(os.environ, RECOMP_DOAXBV_DISC=""):
+                self.assertIsNone(doaxbv_disc())
+                self.assertFalse(remembered.exists())
+                remembered.write_text(str(ultimate))
+                beach = root.parent / "doaxbv-re" / "private" / "disc"
+                beach.mkdir(parents=True)
+                for name in ("datahdd.afs", "datadvd.afs"):
+                    (beach / name).touch()
+                self.assertEqual(doaxbv_disc(), beach)
+                self.assertEqual(remembered.read_text(), str(beach))
+
     def test_suit_pack_unpacks_once_and_again_when_the_archive_is_newer(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
