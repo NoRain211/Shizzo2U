@@ -55,22 +55,27 @@ The launcher saves two choices in `private/launcher.json`:
 
 ## On Character Select
 
-**DOAXBV** follows the last unlocked costume. Press **Up** from the first
-available costume or **Down** from the last one. The first visit starts on
+Press **Down** from the last unlocked costume or **Up** from the first
+to open the swimsuit list. The first visit starts on
 the fighter's first favorite, or the first suit if there are no favorites.
 Later visits start on the last suit confirmed for that fighter and side
 during this session.
 
 | Action | Controller | Default keyboard |
 |---|---|---|
-| Previous or next suit | Left / Right | Left / Right |
-| Browse the list | X | A |
+| Previous or next suit on the DOAXBV row | Left / Right | Left / Right |
+| Reopen the list from the DOAXBV row | X | A |
 | Random suit on the DOAXBV row | Y | S |
 | Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
 | Switch between favorites and all suits in the browser | X | A |
 | Mark or unmark a favorite in the browser | Y | S |
 | Accept the highlighted suit, then confirm the costume | A | Z |
 | Cancel browsing or back out of the costume list | B | X |
+
+Picking a suit closes the list and leaves the **DOAXBV** row highlighted.
+Confirm again to lock in your choice, or press **Up** or **Down** on that
+row to return to the regular costumes. If you see **Check DOAXBV disc**,
+check the disc path in the launcher and restart the game.
 
 Press **F2** in the browser to search by name. **Enter** finishes typing
 and **Esc** clears the search. The portrait keeps the game's usual close-up
