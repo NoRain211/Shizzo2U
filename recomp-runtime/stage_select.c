@@ -22,12 +22,15 @@
    trigger picks reach the others only from 64. 27 is left out (and X with it):
    it showed a black void in game. The same pair of presses steps The Aerial
    Gardens (15, day, and 1, night) and The Great Opera (10, on fire, and 11,
-   calm) through their alternate stage ids, and toggles The White Storm's storm
-   flag (0x6fe9d0, the value its own X confirm sets). These three steps are
-   offline only: the other grid gets a stage id only when the cursor changes row, and
-   the storm flag cannot travel at all. The Koku An snowman that
-   sometimes appears on The White Storm is a random stage object, not a game
-   variant, so it stays random. */
+   calm) through their alternate stage ids, and steps The White Storm through its
+   four combinations of storm (0x6fe9d0, the value its own X confirm sets) and
+   the Koku An snowman it sometimes shows. The White Storm keeps one stage id, so
+   its preview never reloads on a step; the step also sets stage 0's live storm
+   flag (0x6fe9d8, which 0x1a3eb0 copies from 0x6fe9d0 at stage init) and its
+   live object mode (0xe28658, which 0x1a9720 sets from 0x6ffa0c at stage init),
+   letting the running preview show the snowing weather and the snowman. These
+   three steps are offline only: the other grid gets a stage id only when the
+   cursor changes row, and neither stage 0 flag can travel at all. */
 enum {
     STAGE_AERIAL_DAY = 15u,
     STAGE_AERIAL_NIGHT = 1u,
@@ -35,6 +38,9 @@ enum {
     STAGE_OPERA_CALM = 11u,
     STAGE_WHITE_STORM = 0u,
     WHITE_STORM_STORM = 0x006fe9d0u, /* u32: 0 clear, 1 snowing */
+    WHITE_STORM_LIVE = 0x006fe9d8u, /* u32: stage 0's active storm flag */
+    WHITE_STORM_SNOWMAN_FORCE = 0x006ffa0cu, /* u32: stage 0 init mode, -1 random */
+    WHITE_STORM_SNOWMAN_MODE = 0x00e28658u, /* u32: stage 0's active object mode */
     STAGE_ENTRIES = 0x006e22b0u,
     STAGE_ENTRY_SIZE = 0x18u,
     STAGE_MODES = 0x006e22a4u, /* per list: first entry, entry count */
@@ -135,19 +141,29 @@ static bool frontend_online_select_enabled(void)
         guest_byte(ONLINE_SELECT_FLAG) != 0u;
 }
 
-/* The storm choice is a flag, not a stage id, so it persists in the kernel page
-   like Miyama's entry. */
+/* The storm and snowman choices are flags, not stage ids, so they persist in
+   the kernel page like Miyama's entry: bit 0 is snowing, bit 1 is the snowman.
+   Stage 0's preview does not reload for the same id, so apply them to its live
+   flags as well as the flags its init reads. Stage 0's init resets 0x6ffa0c to
+   -1 after reading it, so it must be restored for the fight's reload too. */
 static void white_storm_apply(void)
 {
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
-    if (*variant > 1u) *variant = 0u;
-    *recomp_memory_u32(WHITE_STORM_STORM) = *variant != 0u;
+    if (*variant > 3u) *variant = 0u;
+    const uint32_t storm = (*variant & 1u) != 0u;
+    const uint32_t snowman = (*variant & 2u) != 0u ? 1u : 0u;
+    *recomp_memory_u32(WHITE_STORM_STORM) = storm;
+    *recomp_memory_u32(WHITE_STORM_LIVE) = storm;
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = snowman;
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_MODE) = snowman;
 }
 
-static void white_storm_step(void)
+/* steps is 1 forward or 3 back through the four combinations. */
+static void white_storm_step(unsigned steps)
 {
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
-    *variant = *variant == 0u ? 1u : 0u;
+    if (*variant > 3u) *variant = 0u;
+    *variant = (uint8_t)((*variant + steps) & 3u);
     white_storm_apply();
 }
 
@@ -388,12 +404,11 @@ static void stage_preview_request(void)
    variant and Down to its previous one, reloading the preview; that is the
    only way to reach the other three, and X does nothing. The Aerial Gardens and
    Great Opera rows step their stage id the same way, and The White Storm row
-   toggles the storm flag its own X confirm uses (the Koku An snowman is a
-   random object, not a game variant, so it is not a step). The three new rows
-   step offline only: the pad block at 0x87d268 holds local pads, and a peer's
-   grid takes a stage id only when the cursor changes row, so a stepped variant
-   would never reach it. Every other row, press and frame is the game's own
-   handler, whose hidden Y and Left trigger picks below 64 stay.
+   steps its storm flag and the Koku An snowman its init otherwise rolls at 1/16.
+   The three new rows step offline only: the pad block at 0x87d268 holds local
+   pads, and a peer's grid takes a stage id only when the cursor changes row, so
+   a stepped variant would never reach it. Every other row, press and frame is
+   the game's own handler, whose hidden Y and Left trigger picks below 64 stay.
 
    A stage's id reaches the session's other players on a row change (0x1393b0
    calls 0x293f00) and on the online scene's post-confirm countdown; the
@@ -409,6 +424,8 @@ static void stage_select_confirm_input(void)
     const uint8_t shown = guest_byte(entry + 1u);
     const bool white_storm = shown == STAGE_WHITE_STORM;
     const bool online = frontend_online_select_enabled();
+    if (!white_storm && !online) /* do not leave a forced snowman for another stage's init */
+        *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
     const uint8_t pad = guest_byte(STAGE_PAD_SLOTS + pad_slot * 8u);
     const uint32_t pressed = *recomp_memory_u32(STAGE_PAD_PRESSED + pad * STAGE_PAD_STRIDE);
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
@@ -424,7 +441,7 @@ static void stage_select_confirm_input(void)
         bool handled = true;
         if (entry == MIYAMA_ENTRY_ADDRESS) id = miyama_step_stage(shown, up ? 1u : 3u);
         else if (ids != NULL) id = stage_group_step(ids, count, shown, up ? 1u : count - 1u);
-        else if (white_storm) white_storm_step();
+        else if (white_storm) white_storm_step(up ? 1u : 3u);
         else handled = false;
         if (handled) {
             if (ids != NULL) {
@@ -453,8 +470,8 @@ static void stage_select_confirm_input(void)
         return;
     }
     const uint32_t confirmed = kernel_call_lifted(sub_001357F0, &pad_slot, 1u);
-    /* The game's White Storm confirm sets the flag from A/Start or X; keep the
-       row's Up/Down choice for A/Start, and make X's storm pick the choice. */
+    /* The game's White Storm confirm sets the storm flag from A/Start or X; keep
+       the row's Up/Down choice for A/Start, and make X's snowing pick the choice. */
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
     if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
