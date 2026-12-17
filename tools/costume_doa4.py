@@ -489,6 +489,8 @@ def make_cat(model, template):
     add(5, b"\xf0" + bytes(model.shadow[b] for b in range(15)) + b"\xfe")
     add(1, draws_bytes(model.high, 1))
     add(9, draws_bytes(model.low, 9))
+    if getattr(model, "skeleton", None):
+        add(8, model.skeleton)
     for j, pair in enumerate(pairs):
         struct.pack_into("<2I", section, 8 * j, *pair)
     section += bytes(-len(section) % 4)
@@ -727,16 +729,52 @@ def verify_converted(model, template, xpr, cat):
             raise ValueError(f"joint ring coverage mismatch on bone {a}")
 
 
-def convert_doa4_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, template_cat, stock_offsets):
+def tag8_skeleton(cat):
+    """Extract the 0x180-byte tag-8 bone offset block from a plain DOA2U 0x20 CAT."""
+    if len(cat) < 0x1C or u32(cat, 0) != 0x20:
+        raise ValueError("not a plain DOA2U 0x20 CAT")
+    q = 0x14
+    while q + 8 <= len(cat) and (u32(cat, q) or u32(cat, q + 4)):
+        if u32(cat, q + 4) == 8:
+            off = 0x14 + u32(cat, q)
+            if off + 0x180 > len(cat):
+                raise ValueError("truncated tag-8 skeleton block")
+            return bytes(cat[off:off + 0x180])
+        q += 8
+    raise ValueError("no tag-8 skeleton block in CAT")
+
+
+def convert_doa4_costume(
+    name,
+    body_tpr,
+    body_cat,
+    head_tpr,
+    head_cat,
+    host,
+    template_cat,
+    stock_offsets,
+    *,
+    christie_skeleton=None,
+):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
     require_numpy()
     body = x360.Xpr2.from_bytes(name, body_tpr)
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
     model = Costume(body, body_cat, head, head_cat)
-    adapt_skeleton(model, host, stock_offsets)
-    err_after = max(np.linalg.norm(v) for v in compare_skeleton(model, stock_offsets).values())
-    if err_after >= 0.000101:
-        raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
+    if host == "cri":
+        if christie_skeleton is None or len(christie_skeleton) != 0x180:
+            raise ValueError("Christie conversion requires a 0x180-byte tag-8 skeleton from private/christie/cos00.cat")
+        skel = bytearray(christie_skeleton)
+        for eye in (17, 21):
+            if eye in model.origins and 1 in model.origins:
+                off = model.origins[eye] - model.origins[1]
+                struct.pack_into("<3f", skel, eye * 16, *off)
+        model.skeleton = bytes(skel)
+    else:
+        adapt_skeleton(model, host, stock_offsets)
+        err_after = max(np.linalg.norm(v) for v in compare_skeleton(model, stock_offsets).values())
+        if err_after >= 0.000101:
+            raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
     fit_textures(model)
     xpr = make_xpr(model)
     cat = make_cat(model, template_cat)
