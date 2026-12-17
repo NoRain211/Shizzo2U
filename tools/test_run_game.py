@@ -399,6 +399,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(doaxbv_disc(), image)  # a stale path falls through to the search
                 (private / "doaxbv-path.txt").write_text("   \n")
                 self.assertEqual(doaxbv_disc(), image)  # a blank path falls through too
+                (private / "doaxbv-path.txt").write_bytes(b"\xff\xfe")
+                self.assertEqual(doaxbv_disc(), image)  # invalid UTF-8 falls through
+                with patch.object(Path, "read_text", side_effect=OSError("denied")):
+                    self.assertEqual(doaxbv_disc(), image)  # unreadable path file falls through
+                (private / "doaxbv-path.txt").unlink()
+                with patch.object(Path, "write_text", side_effect=OSError("read-only")):
+                    self.assertEqual(doaxbv_disc(), image)  # failure to remember does not fail discovery
                 os.environ["RECOMP_DOAXBV_DISC"] = "named"
                 self.assertEqual(doaxbv_disc(), Path("named"))
 
@@ -422,19 +429,26 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "private").mkdir()
-            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
-                    patch("run_game.suit_pack", return_value=None):
-                self.assertEqual(swimsuit_env(), {})
-            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None), \
-                    patch("run_game.suit_pack") as unpack:
-                self.assertEqual(swimsuit_env(), {})
-                unpack.assert_not_called()
-            with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
-                    patch("run_game.suit_pack", return_value=Path("pack")):
-                expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
-                self.assertEqual(swimsuit_env(), expected)
-                (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
-                self.assertEqual(swimsuit_env(), {**expected, "RECOMP_COSTUME_START_FAVORITE": "1"})
+            with patch.dict(os.environ):
+                os.environ.pop("RECOMP_COSTUME_PACK", None)
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
+                        patch("run_game.suit_pack", return_value=None):
+                    self.assertEqual(swimsuit_env(), {})
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None), \
+                        patch("run_game.suit_pack") as unpack:
+                    self.assertEqual(swimsuit_env(), {})
+                    unpack.assert_not_called()
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
+                        patch("run_game.suit_pack", return_value=Path("pack")):
+                    expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+                    self.assertEqual(swimsuit_env(), expected)
+                    (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
+                    self.assertEqual(swimsuit_env(), {**expected, "RECOMP_COSTUME_START_FAVORITE": "1"})
+                os.environ["RECOMP_COSTUME_PACK"] = "custom.pack"
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
+                        patch("run_game.suit_pack") as unpack:
+                    self.assertEqual(swimsuit_env()["RECOMP_COSTUME_PACK"], "custom.pack")
+                    unpack.assert_not_called()
 
     def test_swimsuits_are_on_unless_the_launcher_turned_them_off(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -472,6 +486,14 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertNotIn("RECOMP_COSTUME_PACK", settings_env(inherited, {}, True, False))
                 self.assertNotIn("RECOMP_COSTUME_START_FAVORITE", settings_env(inherited, {}, True))
                 self.assertEqual(settings_env({"X": "1"}, {}, True, True), {"X": "1", **suits})
+                self.assertEqual(
+                    settings_env({"RECOMP_COSTUME_PACK": "custom.pack"}, {}, True, True),
+                    {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "custom.pack"},
+                )
+                self.assertEqual(
+                    settings_env({"RECOMP_DOAXBV_DISC": "custom.iso"}, {}, True, True),
+                    {"RECOMP_DOAXBV_DISC": "custom.iso", "RECOMP_COSTUME_PACK": "pack"},
+                )
 
     def test_run_forwards_swimsuits_to_every_runner_start(self):
         with tempfile.TemporaryDirectory() as folder:
