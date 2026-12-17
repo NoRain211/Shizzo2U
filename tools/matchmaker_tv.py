@@ -433,9 +433,13 @@ class MatchmakerTv:
                             TV_FRAME_HEAD.pack(session.kid, TV_STREAM_HEADER, 0, len(tv.header)) +
                             tv.header, me.endpoint))
             joined_tag = b""
-            if newly_joined and now - tv.join_toast_at.get(me.xuid, -TV_JOIN_TOAST_COOLDOWN) >= TV_JOIN_TOAST_COOLDOWN:
-                tv.join_toast_at[me.xuid] = now
-                joined_tag = me.gamertag
+            if newly_joined:
+                cutoff = now - TV_JOIN_TOAST_COOLDOWN
+                if tv.join_toast_at:
+                    tv.join_toast_at = {x: t for x, t in tv.join_toast_at.items() if t > cutoff}
+                if me.xuid not in tv.join_toast_at:
+                    tv.join_toast_at[me.xuid] = now
+                    joined_tag = me.gamertag
             out.extend(self.notify_lobby_viewers(session, now, joined_tag=joined_tag))
             return out
         if me.xuid not in tv.spectators:

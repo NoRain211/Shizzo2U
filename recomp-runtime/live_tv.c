@@ -420,7 +420,8 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
             if (notify->extra == RECOMP_LIVE_TV_VIEWERS_JOINED) {
                 if (notify->gamertag[0] != '\0') {
                     char msg[sizeof tv.notice];
-                    snprintf(msg, sizeof msg, "%s has joined DOA TV", notify->gamertag);
+                    snprintf(msg, sizeof msg, "%.*s has joined DOA TV",
+                        (int)sizeof notify->gamertag, notify->gamertag);
                     tv_set_notice_for(msg, TV_VIEWER_JOIN_NOTICE_MS);
                 } else {
                     tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
