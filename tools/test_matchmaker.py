@@ -3326,6 +3326,84 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.server.tv.spectator_count, 0)
         self.assertEqual(self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=19, now=6.6), [])
 
+    def test_tv_watch_drops_on_relogon_or_build_change_but_survives_nat_rebind(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.1)
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=12, now=1.2)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        f1 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F1", now=1.4)
+        self.assertTrue(any(to == C_AT and p[5] == mm.TV_FRAME and p.endswith(b"F1") for p, to in f1))
+
+        # NAT rebind (new port, same socket nonce and build) keeps the watch alive and delivers to the new port.
+        c_rebind = (C_AT[0], 40001)
+        c_nonce = nonce(C_AT)
+        c_cookie = self.server.cookie(c_rebind, int(1.5 // mm.COOKIE_SECONDS))
+        req_rb = self.next_request()
+        ch_ans = self.server.handle(
+            mm.header(mm.CHALLENGE) + c_nonce + c_cookie + challenge_body(req_rb, C), c_rebind, 1.5)
+        _, known, ch = mm.NONCE_BODY.unpack(ch_ans[0][0][mm.ASKED - mm.TOKEN:])
+        self.assertTrue(known)
+        self.server.handle(
+            mm.header(mm.LOGON) + c_nonce + c_cookie +
+            logon_body(req_rb, C, THIRD_PROOF, BUILD, TITLE, 0, NO_KID, b"HAYATE", ch),
+            c_rebind, 1.5)
+        self.assertEqual(self.server.tv.spectator_count, 1)
+        f2 = self.server.handle(
+            mm.header(mm.TV_PUBLISH) + nonce(A_AT) + self.server.cookie(A_AT, int(1.6 // mm.COOKIE_SECONDS)) +
+            mm.TV_PUBLISH_HEAD.pack(kid, mm.TV_STREAM_FRAME, 2) + b"F2", A_AT, 1.6)
+        self.assertTrue(any(to == c_rebind and p[5] == mm.TV_FRAME and p.endswith(b"F2") for p, to in f2))
+
+        # Build change on logon immediately ends the watch, notifies the lobby (viewers=0), and stops fan-out.
+        req_bc = self.next_request()
+        ch_bc = self.server.handle(
+            mm.header(mm.CHALLENGE) + c_nonce + c_cookie + challenge_body(req_bc, C), c_rebind, 1.7)
+        _, known, ch = mm.NONCE_BODY.unpack(ch_bc[0][0][mm.ASKED - mm.TOKEN:])
+        self.assertTrue(known)
+        bc_out = self.server.handle(
+            mm.header(mm.LOGON) + c_nonce + c_cookie +
+            logon_body(req_bc, C, THIRD_PROOF, OTHER_BUILD, TITLE, 0, NO_KID, b"HAYATE", ch),
+            c_rebind, 1.7)
+        self.assertEqual(self.server.tv.spectator_count, 0)
+        self.assertEqual(self.server.accounts[C].spectating_kid, bytes(8))
+        notifies = [mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])
+                    for p, to in bc_out if to == A_AT and p[5] == mm.TV_NOTIFY]
+        self.assertTrue(any(n[1] == mm.TV_EVENT_VIEWERS and n[2] == 0 for n in notifies))
+        self.assertEqual(self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F3", now=1.8), [])
+        self.assertEqual(self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=14, now=1.85), [])
+
+        # Re-logon from another process (new socket nonce, matching build) also ends the watch and advances waitlist.
+        self.logon(C_AT, C, THIRD_PROOF, b"HAYATE", now=1.9)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=15, now=1.95)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WAITLIST_JOIN, req=16, now=2.0)
+        d_proof = proof_for(b"\x09" * 32)
+        d_xuid = xuid_for(d_proof)
+        d_at = ("198.51.100.89", 47009)
+        self.logon(d_at, d_xuid, d_proof, b"RYU", now=2.05)
+        self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=17, now=2.1)
+        self._tv_watch(d_at, kid, mm.TV_ACTION_WAITLIST_JOIN, req=18, now=2.15)
+        self.send(live(mm.SESSION_PUT, put_body(19, kid, (1, 1, 0, 0))), A_AT, 2.2)  # reserves slot for C
+        self.assertEqual(self.server.sessions[kid].tv.reserved_xuid, C)
+        c_other = ("192.0.2.99", 40002)
+        req_rl, _, ch_rl = self.challenge(c_other, C, 2.25)
+        rl_out = self.send(live(mm.LOGON, logon_body(req_rl, C, THIRD_PROOF, BUILD, TITLE, 0, NO_KID, b"HAYATE", ch_rl)),
+                           c_other, 2.25)
+        self.assertEqual(self.server.sessions[kid].tv.reserved_xuid, d_xuid)
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
+        self.assertTrue(any(to == d_at and p[5] == mm.TV_NOTIFY and
+                            mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
+                            for p, to in rl_out))
+        f4 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F4", now=2.3)
+        self.assertFalse(any(to in (C_AT, c_other) and p[5] == mm.TV_FRAME for p, to in f4))
+        self.assertTrue(any(to == d_at and p[5] == mm.TV_FRAME and p.endswith(b"F4") for p, to in f4))
+
+        # Defense-in-depth: mismatched build digest never receives forwarded TV frames or state.
+        self.server.accounts[d_xuid].digest = OTHER_BUILD
+        self.assertEqual(self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F5", now=2.4), [])
+        self.assertEqual(self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=20, now=2.45), [])
+        self.server.sweep(2.5)
+        self.assertEqual(self.server.tv.spectator_count, 0)
+
 
 # The shared byte vectors: one session that sends every Live kind, so the C
 # client in recomp-runtime/live_client.c and this server cannot drift apart.
