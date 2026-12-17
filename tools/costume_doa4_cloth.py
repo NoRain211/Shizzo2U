@@ -303,8 +303,8 @@ def physics_section(model):
                 record[8] |= 0x80
             height = src[off + 7]
             length_table = append(words(src, lengths, height)) if lengths else 0
-            width_table = append(words(src, widths, pins + 1)) if widths else 0
-            angle_table = append(words(src, angles, height)) if angles else 0
+            width_table = append(words(src, widths, pins)) if widths else 0
+            angle_table = append(words(src, angles, pins)) if angles else 0
             record = bytes(record) + struct.pack(
                 "<14I", length_table, width_table, angle_table, points, refs,
                 colliders(src, collision), 0, 0, 0, points + 16 * pins, 0, 0, 0, 0,
