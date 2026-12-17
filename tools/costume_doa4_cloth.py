@@ -82,15 +82,19 @@ def low_maps(model):
                 continue
             high += base
             low += base
-            raw = np.frombuffer(data, ">u4", offset=ix)
-            raw = raw[:np.flatnonzero(raw == 0xFFFFFFFF)[0]]
+            ends = np.flatnonzero(np.frombuffer(data, ">u4", offset=ix) == 0xFFFFFFFF)
+            if not len(ends):
+                raise ValueError("unterminated kind-FA copy list")
+            raw = np.frombuffer(data, ">u4", offset=ix)[:ends[0]]
             source = np.zeros(len(raw), bool)
             pos = 0
             while pos < len(raw):
                 source[pos] = True
                 pos += 1
-                while raw[pos] & 1:
+                while pos < len(raw) and raw[pos] & 1:
                     pos += 1
+                if pos >= len(raw):
+                    raise ValueError("trailing copy entry in kind-FA copy list")
                 pos += 1
             copy = raw & 1
             for obj, keep in ((high, source), (low, ~source)):

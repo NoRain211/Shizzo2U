@@ -682,6 +682,43 @@ class Doa4LayoutTests(unittest.TestCase):
             # Key 3 (R=11, L=210) must merge into key 2 (R=10, L=200), NOT key 1 (R=10, L=100).
             self.assertTrue(np.allclose(sets[1][2][3], left[2]))
 
+            # 5. _halve_texture performs a true 2x2 box downsample for uncompressed ARGB (fmt == 6).
+            row0 = np.array([[0, 0, 0, 0], [0, 0, 0, 0], [100, 100, 100, 100], [100, 100, 100, 100]], dtype="u1")
+            row1 = np.array([[20, 20, 20, 20], [20, 20, 20, 20], [200, 200, 200, 200], [200, 200, 200, 200]], dtype="u1")
+            img4x2 = np.stack([row0, row1], axis=0)  # (h=2, w=4, 4)
+            fmt, w, h, halved = costume_doa4._halve_texture((6, 4, 2, img4x2.tobytes()))
+            self.assertEqual((fmt, w, h), (6, 2, 1))
+            got = np.frombuffer(halved, "u1").reshape(1, 2, 4)
+            self.assertEqual(got[0, 0].tolist(), [10, 10, 10, 10])
+            self.assertEqual(got[0, 1].tolist(), [150, 150, 150, 150])
+
+            # 6. quantize returns 0 (not NaN/garbage) for all-zero weight rows.
+            import costume_doa4_rig
+            q = costume_doa4_rig.quantize(np.array([[0.0, 0.0, 0.0], [0.25, 0.75, 0.0]], dtype=np.float32))
+            self.assertEqual(q.tolist(), [0, 12])
+
+        # 7. _remove_stale_costumes preserves unrelated files in a colliding mod folder.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "mods"
+            mod_dir = out_dir / "kas00"
+            (mod_dir / "costumes" / "00").mkdir(parents=True)
+            (mod_dir / "costumes" / "00" / "r00.xpr").write_bytes(b"OLD")
+            (mod_dir / "README.txt").write_text("user notes", encoding="utf-8")
+            import_doa4_costumes._remove_stale_costumes(out_dir, "kas00")
+            self.assertFalse((mod_dir / "costumes" / "00" / "r00.xpr").exists())
+            self.assertTrue((mod_dir / "README.txt").exists())
+
+        # 8. pose_keys handles Kasumi slot 1 without KeyError.
+        class _DummyKas:
+            name = "kas06"
+            body_cat = b""
+
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(0, 0, 0, 0, 5)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[([(1, 1)], {}), ([], {}), ([], {})]):
+            keys = costume_doa4.pose_keys(_DummyKas(), b"", 1, 3)
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(keys[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

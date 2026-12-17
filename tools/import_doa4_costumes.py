@@ -21,7 +21,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import sys
 import traceback
@@ -373,6 +372,20 @@ def _christie_skeleton_path(disc_dir, christie_dir=None):
     return base / "cos00.cat"
 
 
+def _remove_stale_costumes(out_dir, name):
+    mod_dir = safe_mod_dir(out_dir, name)
+    costumes_dir = mod_dir / "costumes"
+    if not costumes_dir.is_dir():
+        return
+    stale = [
+        p.relative_to(mod_dir)
+        for p in sorted(costumes_dir.rglob("*"))
+        if p.is_file() and p.suffix.lower() in (".xpr", ".cat", ".mcl")
+    ]
+    if stale:
+        publish_mod_files(out_dir, name, {}, remove_paths=stale)
+
+
 def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_replacements=True, christie_dir=None):
     """Convert DOA4 costumes from `source_path` into `out_dir` mods."""
     require_numpy()
@@ -439,9 +452,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
     if not planned:
         if not only:
             for name in all_names:
-                old = safe_mod_dir(out_dir, name)
-                if old.is_dir():
-                    shutil.rmtree(old)
+                _remove_stale_costumes(out_dir, name)
         print("No matching DOA4 costumes to import.")
         return 0
 
@@ -503,9 +514,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         print(f"{name}: {host} -> {rel_stem.as_posix()} ({len(xpr)} xpr, {len(cat)} cat{mcl_note}){extra_note}")
     if not only and failed == 0:
         for name in all_names - planned_names:
-            old = safe_mod_dir(out_dir, name)
-            if old.is_dir():
-                shutil.rmtree(old)
+            _remove_stale_costumes(out_dir, name)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / RECEIPT_NAME).write_text(
             json.dumps({"christie": include_christie}) + "\n", encoding="utf-8", newline="\n"
