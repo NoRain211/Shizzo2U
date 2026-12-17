@@ -40,6 +40,7 @@ static struct {
     uint64_t pending_ms[RECOMP_COSTUME_FIGHTERS];
     uint32_t key_present;
     uint64_t overlay_until;
+    uint64_t favorite_save_failed_until;
     bool fav_only[RECOMP_COSTUME_TEAMS];
     char favorites_path[1024];
     int opacity[RECOMP_COSTUME_TEAMS];
@@ -226,17 +227,25 @@ static void favorites_load(void)
     fclose(f);
 }
 
-bool recomp_costume_menu_star(int index)
+static bool favorites_toggle(int index, bool keep_on_failure)
 {
     if (index < 0 || (uint32_t)index >= menu.count || menu.girl[index] < 0) return false;
     menu.fav[index] = !menu.fav[index];
-    if (!favorites_save()) {
-        menu.fav[index] = !menu.fav[index];
-        fprintf(stderr, "recomp costume inject: failed to save favorites to %s\n",
-            menu.favorites_path[0] ? menu.favorites_path : "(unset)");
-        return false;
-    }
-    return true;
+    if (favorites_save()) return true;
+    fprintf(stderr, "recomp costume inject: failed to save favorites to %s\n",
+        menu.favorites_path[0] ? menu.favorites_path : "(unset)");
+    if (!keep_on_failure) menu.fav[index] = !menu.fav[index];
+    return false;
+}
+
+bool recomp_costume_menu_star(int index)
+{
+    return favorites_toggle(index, false);
+}
+
+bool recomp_costume_menu_star_session(int index)
+{
+    return favorites_toggle(index, true);
 }
 
 static void toggle_favorite(unsigned team, uint64_t now)
@@ -244,9 +253,11 @@ static void toggle_favorite(unsigned team, uint64_t now)
     const int i = menu.choice[active_bank(team)];
     menu.overlay_until = now + 2000u;
     if (i < 0 || menu.girl[i] < 0) return;
-    if (!recomp_costume_menu_star(i)) return;
-    fprintf(stderr, "recomp costume inject: P%u %s %s\n", team + 1u, suit_label(i),
-        menu.fav[i] ? "is a favorite" : "is no longer a favorite");
+    const bool saved = recomp_costume_menu_star_session(i);
+    menu.favorite_save_failed_until = saved ? 0u : now + 2000u;
+    fprintf(stderr, "recomp costume inject: P%u %s %s%s\n", team + 1u, suit_label(i),
+        menu.fav[i] ? "is a favorite" : "is no longer a favorite",
+        saved ? "" : " (not saved)");
 }
 
 static void toggle_favorites_only(uint64_t now)
@@ -514,6 +525,8 @@ void recomp_costume_menu_poll(uint32_t present)
             suit_line_bank(active_bank(t), line, sizeof line);
             recomp_overlay_add_line(&text, "%s", line);
         }
+        if (now < menu.favorite_save_failed_until)
+            recomp_overlay_add_line(&text, "Could not save favorites");
         if (menu.modifier_held)
             recomp_overlay_set_hint(&text,
                 "P1:  LB / LT suit    X favorite\n"

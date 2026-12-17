@@ -343,6 +343,31 @@ bool test_virtual_row()
         "broken filtered favorite advances to remaining playable favorite");
     starred[3] = false;
     stepList(0x400);
+    /* A Favorites view left open while another control changes stars refreshes
+       on draw and before accepting, so a removed favorite cannot be accepted. */
+    starred[3] = true;
+    auto favBoth = stepList(0x400); // switch to Favorites: Bravo, Charlie
+    check(favBoth.suits[0].row_count == 2 && chosen[0] == 2,
+        "favorites view lists both stars");
+    stepList(2); // highlight Charlie
+    check(chosen[0] == 3, "favorites view moves to Charlie");
+    starred[3] = false; // remove the highlighted favorite externally
+    auto favRemoved = stepList(0);
+    check(favRemoved.suits[0].row_count == 1 && chosen[0] == 2 &&
+        std::strstr(favRemoved.suits[0].rows[0], "Bravo") != nullptr,
+        "removed favorite leaves the open Favorites view");
+    starred[3] = true; // add a favorite externally
+    auto favAdded = stepList(0);
+    check(favAdded.suits[0].row_count == 2 && chosen[0] == 2 &&
+        std::strstr(favAdded.suits[0].rows[1], "Charlie") != nullptr,
+        "added favorite appears in the open Favorites view");
+    stepList(2); // highlight Charlie again
+    check(chosen[0] == 3, "favorites view moves to Charlie again");
+    starred[3] = false; // remove the highlighted favorite just before accept
+    auto favAccept = stepList(0x100);
+    check(!favAccept.suits[0].browsing && chosen[0] == 2 && !confirmations,
+        "accept refreshes a removed favorite before closing");
+    stepList(0x400); // reopen the browser for the search checks
     recomp_input_keyboard_event(0x71, true);
     stepList(0);
     recomp_input_keyboard_event(0x71, false);

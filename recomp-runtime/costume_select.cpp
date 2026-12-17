@@ -46,14 +46,19 @@ void syncPickerActive(unsigned team)
     recomp_costume_menu_set_picker_active(team, any);
 }
 
-void syncFavorites(Picker &p)
+bool syncFavorites(Picker &p)
 {
+    bool changed = false;
     for (auto &item : p.items) {
         int owner = -1;
         bool favorite = false;
-        if (recomp_costume_menu_item(static_cast<unsigned>(item.index), &owner, &favorite))
+        if (recomp_costume_menu_item(static_cast<unsigned>(item.index), &owner, &favorite) &&
+            item.favorite != favorite) {
             item.favorite = favorite;
+            changed = true;
+        }
     }
+    return changed;
 }
 
 void stopTyping(Picker &p)
@@ -122,6 +127,16 @@ bool preview(unsigned slot, int offset, bool random)
     }
     p.notice = "Could not load suit";
     return false;
+}
+
+/* Rebuild Favorites membership from the shared state and follow it with the
+   preview, so the highlighted row and the worn suit stay in step. */
+void refreshFavorites(unsigned slot)
+{
+    auto &p = pickers[slot];
+    if (!p.browsing || !p.favorites) return;
+    filter(p);
+    if (!p.matches.empty()) preview(slot, 0, false);
 }
 
 const char *button(unsigned binding)
@@ -238,6 +253,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
     if (!p.selected) return false;
     constexpr unsigned up = 0x10001, down = 0x20002, left = 0x40004, right = 0x80008;
     constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800;
+    if (p.browsing && p.favorites && syncFavorites(p)) refreshFavorites(slot);
     if (p.typing) {
         const auto before = p.search;
         textInput(p);
@@ -307,7 +323,7 @@ void draw(unsigned slot, unsigned group)
 {
     auto &p = pickers[slot];
     if (p.items.empty()) return;
-    syncFavorites(p);
+    if (syncFavorites(p) && p.browsing && p.favorites) refreshFavorites(slot);
     auto &out = overlay.suits[slot % 2];
     out = {};
     out.visible = true;
