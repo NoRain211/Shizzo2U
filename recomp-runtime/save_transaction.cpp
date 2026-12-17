@@ -1,6 +1,7 @@
 #include "save_transaction.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -225,7 +227,10 @@ void remove_file(const fs::path &path)
         Sleep((500u - elapsed < 10u) ? 500u - elapsed : 10u);
     }
 #else
-    if (!fs::remove(path)) require(false, pathText(path) + ": remove failed");
+    std::error_code ec;
+    const bool removed = fs::remove(path, ec);
+    if (ec) require(false, pathText(path) + ": " + posix_error("remove", ec.value()));
+    if (!removed) require(false, pathText(path) + ": remove found no file");
 #endif
 }
 
@@ -683,7 +688,7 @@ extern "C" bool recomp_save_initialize(const char *disc_root)
             const int error = errno;
             if ((error != EWOULDBLOCK && error != EAGAIN) || attempt >= 20u)
                 require(false, pathText(lock_path) + ": " + posix_error("flock journal lock", error));
-            usleep(100000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 #endif
         if (created) {
