@@ -57,6 +57,7 @@ static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
             ? (g_cats[i].start < end && guest_address < g_cats[i].end)
             : (g_cats[i].start == guest_address || (guest_address >= g_cats[i].start && guest_address < g_cats[i].end));
         if (overlaps) {
+            ++g_cat_gen;
             g_cats[i].start = 0u;
             g_cats[i].end = 0u;
             g_cats[i].mcl_path[0] = '\0';
@@ -66,7 +67,6 @@ static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
 
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
 {
-    ++g_cat_gen;
     if (cat_path == NULL || size == 0u || size > UINT32_MAX - guest_address) {
         clear_overlapping_cats(guest_address, size <= UINT32_MAX - guest_address ? size : 0u);
         return;
@@ -93,6 +93,7 @@ void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const ch
         }
     }
     if (idx == (g_cat_next % CAT_HISTORY)) ++g_cat_next;
+    ++g_cat_gen;
     g_cats[idx].start = guest_address;
     g_cats[idx].end = guest_address + size;
     memcpy(g_cats[idx].mcl_path, cat_path, len - 4u);

@@ -214,6 +214,23 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(kept[0][0], 2)
         self.assertIn("dropped 29x25 grid", model.notes)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shadow_fallback_preserves_low_normals_and_supplied_shadows(self):
+        np = costume_format.np
+        meshes = [SimpleNamespace(vertices=np.zeros((1, 8)), materials=[]) for _ in range(3)]
+        meshes[1].vertices[0, 3] = 1
+        with mock.patch.object(x360, "meshes", return_value=meshes), \
+             mock.patch.object(x360, "world_matrices", return_value=[np.eye(4)] * 3), \
+             mock.patch.object(x360, "lists", return_value=({0: 0}, {}, {1: 1}, {2: 2})), \
+             mock.patch.object(x360, "commands", return_value=[]), \
+             mock.patch.object(x360, "hierarchy", return_value=[]), \
+             mock.patch.object(costume_doa4, "records", return_value=[]):
+            model = costume_doa4.Costume(SimpleNamespace(name="test"), b"")
+        self.assertEqual(list(model.shadow.values()), [0, 1, 2] + [0] * 12)
+        self.assertEqual(model.vertices[1][0, 3:6].tolist(), [1, 0, 0])
+        self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.
@@ -247,7 +264,10 @@ class Doa4LayoutTests(unittest.TestCase):
         rec_out = struct.unpack_from("<II", out, 0)[1]
         lt_out, wt_out, at_out = struct.unpack_from("<3I", out, rec_out + 52)
         self.assertGreater(lt_out, 0)
-        self.assertGreater(wt_out, 0)
+        self.assertEqual(at_out - wt_out, rows * 4)
+        self.assertEqual(out[wt_out:at_out], b"".join(
+            struct.pack("<f", 0.03 + 0.001 * i) for i in range(rows)
+        ))
         self.assertEqual(
             list(struct.unpack_from(f"<{rows}I", out, at_out)),
             [0x1000 * (i + 1) for i in range(rows)],
