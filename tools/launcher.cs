@@ -42,6 +42,8 @@ static class Game
         try { if (!Directory.Exists(folder) && Directory.Exists(old)) Directory.Move(old, folder); } catch (Exception) { }
         return folder;
     }
+    // The player's own MP3, WAV and FLAC files for the Jukebox's USER album.
+    public static string UserMusic() { return Path.Combine(Root, "user_music"); }
     // Players paste logs into public issues, so their home folder and user name become ~.
     static readonly Regex PrivatePath = PrivatePattern(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.UserName);
     static readonly string BundledPython = Path.Combine(Root, @"tools\python\python.exe");
@@ -658,6 +660,7 @@ class LauncherForm : Form
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 importRow,
+                new Row { Label = "Music Folder", Info = "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER", Action = "music" },
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
             new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
         };
@@ -1733,6 +1736,13 @@ class LauncherForm : Form
             catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
         }
         else if (r.Action == "update") Update(false);
+        else if (r.Action == "music")
+        {
+            string folder = Game.UserMusic();
+            Directory.CreateDirectory(folder);
+            try { Process.Start("explorer.exe", Game.QuoteArg(folder)); notice = "Put MP3, WAV or FLAC songs in user_music; they appear in the Jukebox as USER"; }
+            catch (Exception) { notice = "Open " + folder + " for your own songs"; }
+        }
         else if (r.Action == "names")
         {
             string folder = Game.Jukebox(), editor = Path.Combine(Game.Root, "JukeboxEditor.exe");

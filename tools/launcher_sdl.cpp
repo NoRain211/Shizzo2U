@@ -9,8 +9,10 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -48,7 +50,7 @@ const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
-    SURROUND, HIT_VOICES,
+    SURROUND, HIT_VOICES, MUSIC_FOLDER,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, BUILD, PLAY,
@@ -68,6 +70,7 @@ const Row kRows[] = {
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights"},
+    {"Music Folder", 1, false, "User Music", "Open user_music for MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
@@ -88,8 +91,8 @@ const Page kPages[] = {
     {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO, BUILD}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
-    {"Audio", "Surround output and imported DOA4 hit voice volume", true,
-        {SURROUND, HIT_VOICES}},
+    {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
+        {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
     {"Gameplay", "Boot behavior, unlocks, costumes, free camera, dumps, and keyboard", true,
         {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, TEXTURE_DUMP, KEYBOARD_PORT}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
@@ -658,7 +661,7 @@ struct Launcher {
 
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == BUILD || item == PLAY;
+        return item == UPDATE || item == CHOOSE_ISO || item == BUILD || item == PLAY || item == MUSIC_FOLDER;
     }
 
     void resetCurrentPage()
@@ -687,6 +690,19 @@ struct Launcher {
             return -1;
         }
         if (item == UPDATE) { startUpdate(false); return -1; }
+        if (item == MUSIC_FOLDER) {
+            std::error_code error;
+            const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
+            if (folder.empty()) return -1;
+            std::filesystem::create_directories(folder, error);
+            std::string url = "file://";
+            for (unsigned char c : folder.string()) {
+                if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
+                else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
+            }
+            SDL_OpenURL(url.c_str());
+            return -1;
+        }
         return -1;
     }
 
