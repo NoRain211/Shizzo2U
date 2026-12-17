@@ -521,31 +521,37 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
                 if (matches_[contested_draws_[g]].kind == DrawKind::UI_2D) {
                     // Pin stationary UI quads before max-cardinality assignment so a
                     // disappearing/appearing sibling cannot steal an unmoving quad.
+                    // Reserve hash-identical matches across the whole bucket first so
+                    // an earlier resized quad sharing a centroid cannot take a later
+                    // unchanged quad's exact previous geometry.
                     constexpr float kStationaryScoreSq = 1e-4f;
-                    for (size_t c = g; c < end; ++c) {
-                        const size_t curr_idx = contested_draws_[c];
-                        const auto &draw = curr_packet.command(curr_idx).data.draw;
-                        const MatchInfo &match = matches_[curr_idx];
-                        size_t best_prev = SIZE_MAX;
-                        uint8_t best_penalty = 4u;
-                        for (size_t pi = 0u; pi < prev_count; ++pi) {
-                            const size_t prev_idx = prev_list[pi];
-                            if (prev_used_[prev_idx] != 0u) continue;
-                            const PrevDraw &cand = prev_draws_[prev_idx];
-                            float score = 0.0f;
-                            if (!matchScore(draw, match, cand, multi, score) || score > kStationaryScoreSq) continue;
-                            const uint8_t penalty = static_cast<uint8_t>(
-                                (cand.index_hash != match.index_hash ? 2u : 0u) |
-                                (cand.vertex_hash != match.vertex_hash ? 1u : 0u));
-                            if (penalty < best_penalty) {
-                                best_penalty = penalty;
-                                best_prev = prev_idx;
-                                if (penalty == 0u) break;
+                    for (uint8_t max_penalty : {uint8_t{0u}, uint8_t{3u}}) {
+                        for (size_t c = g; c < end; ++c) {
+                            const size_t curr_idx = contested_draws_[c];
+                            if (matches_[curr_idx].prev_index != SIZE_MAX) continue;
+                            const auto &draw = curr_packet.command(curr_idx).data.draw;
+                            const MatchInfo &match = matches_[curr_idx];
+                            size_t best_prev = SIZE_MAX;
+                            uint8_t best_penalty = static_cast<uint8_t>(max_penalty + 1u);
+                            for (size_t pi = 0u; pi < prev_count; ++pi) {
+                                const size_t prev_idx = prev_list[pi];
+                                if (prev_used_[prev_idx] != 0u) continue;
+                                const PrevDraw &cand = prev_draws_[prev_idx];
+                                float score = 0.0f;
+                                if (!matchScore(draw, match, cand, multi, score) || score > kStationaryScoreSq) continue;
+                                const uint8_t penalty = static_cast<uint8_t>(
+                                    (cand.index_hash != match.index_hash ? 2u : 0u) |
+                                    (cand.vertex_hash != match.vertex_hash ? 1u : 0u));
+                                if (penalty < best_penalty) {
+                                    best_penalty = penalty;
+                                    best_prev = prev_idx;
+                                    if (penalty == 0u) break;
+                                }
                             }
-                        }
-                        if (best_prev != SIZE_MAX) {
-                            matches_[curr_idx].prev_index = best_prev;
-                            prev_used_[best_prev] = 1u;
+                            if (best_prev != SIZE_MAX) {
+                                matches_[curr_idx].prev_index = best_prev;
+                                prev_used_[best_prev] = 1u;
+                            }
                         }
                     }
                     size_t kept = 0u;

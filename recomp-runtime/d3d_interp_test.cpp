@@ -1095,6 +1095,67 @@ bool uiStationarySpriteNotStolen()
     return true;
 }
 
+// Stationary exact-hash matches must be reserved across the bucket before inexact
+// same-centroid matches so an earlier resized quad cannot steal a later unchanged quad's
+// previous geometry.
+bool uiStationaryExactHashReservedFirst()
+{
+    struct UiVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+    const uint16_t quad_idx[4] = {0u, 1u, 2u, 3u};
+    auto makeCenteredQuad = [](float half_w) {
+        std::array<UiVertex, 4> q{{
+            {100.0f - half_w, 92.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+            {100.0f + half_w, 92.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.0f},
+            {100.0f - half_w, 108.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.25f},
+            {100.0f + half_w, 108.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.25f},
+        }};
+        return q;
+    };
+    auto makeDraw = [&](const std::array<UiVertex, 4> &v) {
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.fvf = 0x144u;
+        d.primitive_type = 6u;
+        d.vertex_count = 4u;
+        d.index_count = 4u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(UiVertex);
+        d.vertex_bytes = v.data();
+        d.index_bytes = quad_idx;
+        d.has_texture = true;
+        d.texture.data = 0x01ace800u;
+        d.texture.format_byte = 0x0bu;
+        return cmd;
+    };
+
+    const auto q8 = makeCenteredQuad(8.0f);
+    const auto q16 = makeCenteredQuad(16.0f);
+    const auto q24 = makeCenteredQuad(24.0f);
+
+    D3dCapturePacket p0, p1;
+    CHECK(p0.add(makeDraw(q8)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(makeDraw(q16)) == RECOMP_D3D_PRESENTER_OK);
+    p0.seal();
+
+    CHECK(p1.add(makeDraw(q24)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(makeDraw(q8)) == RECOMP_D3D_PRESENTER_OK);
+    p1.seal();
+
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+
+    RecompD3dPresenterDrawCommand out{};
+    // First quad resizes from half-width 16 -> 24 (midpoint half-width 20 -> x=80..120).
+    CHECK(interp.tryInterpolateDraw(0u, p1.command(0u).data.draw, 0.5f, out));
+    const auto *resized = static_cast<const UiVertex *>(out.vertex_bytes);
+    CHECK(approx(resized[0].x, 80.0f) && approx(resized[1].x, 120.0f));
+    // Second quad kept exact geometry (half-width 8) and must not change size mid-frame.
+    CHECK(!interp.tryInterpolateDraw(1u, p1.command(1u).data.draw, 0.5f, out));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1121,6 +1182,7 @@ int main(int argc, char **argv)
         {"bucket_uses_minimum_cost_assignment", bucketUsesMinimumCostAssignment},
         {"ui_a8_font_glyphs_snap", uiA8FontGlyphsSnap},
         {"ui_stationary_sprite_not_stolen", uiStationarySpriteNotStolen},
+        {"ui_stationary_exact_hash_reserved_first", uiStationaryExactHashReservedFirst},
     };
     return runTests("d3d frame interpolation", tests, argc, argv);
 }
