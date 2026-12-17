@@ -57,6 +57,7 @@ static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
             ? (g_cats[i].start < end && guest_address < g_cats[i].end)
             : (g_cats[i].start == guest_address || (guest_address >= g_cats[i].start && guest_address < g_cats[i].end));
         if (overlaps) {
+            ++g_cat_gen;
             g_cats[i].start = 0u;
             g_cats[i].end = 0u;
             g_cats[i].mcl_path[0] = '\0';
@@ -66,7 +67,6 @@ static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
 
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
 {
-    ++g_cat_gen;
     if (cat_path == NULL || size == 0u || size > UINT32_MAX - guest_address) {
         clear_overlapping_cats(guest_address, size <= UINT32_MAX - guest_address ? size : 0u);
         return;
@@ -93,6 +93,7 @@ void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const ch
         }
     }
     if (idx == (g_cat_next % CAT_HISTORY)) ++g_cat_next;
+    ++g_cat_gen;
     g_cats[idx].start = guest_address;
     g_cats[idx].end = guest_address + size;
     memcpy(g_cats[idx].mcl_path, cat_path, len - 4u);
@@ -538,6 +539,15 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
     }
 }
 
+static bool guest_span_valid(uint32_t address, size_t width)
+{
+    if (address == 0u || (address & 3u) != 0u) return false;
+    const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
+    const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
+    return (window == 0u || window == RECOMP_XBOX_CACHED_ALIAS ||
+        window == RECOMP_XBOX_PHYSICAL_ALIAS) && width <= RECOMP_XBOX_RAM_SIZE - offset;
+}
+
 static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], uint32_t obj_table,
     bool is_reset, bool active)
 {
@@ -596,10 +606,11 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
             cached_vb = 0u;
             cached_vb_bytes = 0u;
             const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)wr->obj * 4u);
-            if (obj_ptr != 0u) {
+            if (guest_span_valid(obj_ptr, 0x28u)) {
                 const uint32_t vn = *recomp_memory_u32(obj_ptr + 0x20u);
                 const uint32_t vb_handle = *recomp_memory_u32(obj_ptr + 0x24u);
-                if (vb_handle != 0u && vn > 0u && vn <= RECOMP_XBOX_RAM_SIZE / 32u) {
+                if (guest_span_valid(vb_handle, 8u) &&
+                    vn > 0u && vn <= RECOMP_XBOX_RAM_SIZE / 32u) {
                     cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
                     cached_vb_bytes = vn * 32u;
                 }
@@ -769,6 +780,7 @@ size_t recomp_multi_cloth_state_size(void)
 void recomp_multi_cloth_state_save(void *state)
 {
     McSavedState *out = (McSavedState *)state;
+    free(out->blob);
     memset(out, 0, sizeof *out);
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
         out->slot_gen[s] = mc_slots[s].generation;

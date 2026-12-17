@@ -628,9 +628,22 @@ def collect_folder_pairs(folder, only=None):
     wanted = {n.lower() for n in only} if only else None
     pairs = []
     seen_paths = {}
-    for xpr_path in sorted(folder.rglob("*.xpr"), key=lambda p: (p.stem.lower(), p.as_posix().lower())):
-        cat_path = xpr_path.with_suffix(".cat")
-        if not cat_path.is_file():
+    xprs = []
+    cats = {}
+    for path in folder.rglob("*"):
+        suffix = path.suffix.lower()
+        if suffix not in (".cat", ".xpr") or not path.is_file():
+            continue
+        if suffix == ".xpr":
+            xprs.append(path)
+        else:
+            key = (path.parent, path.stem.lower())
+            if key in cats:
+                raise ValueError(f"duplicate costume stem {key[1]!r}: {cats[key]} and {path}")
+            cats[key] = path
+    for xpr_path in sorted(xprs, key=lambda p: (p.stem.lower(), p.as_posix().lower())):
+        cat_path = cats.get((xpr_path.parent, xpr_path.stem.lower()))
+        if cat_path is None:
             continue
         stem = xpr_path.stem.lower()
         if wanted is not None and stem not in wanted:
