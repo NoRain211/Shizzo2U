@@ -968,6 +968,194 @@ bool bucketUsesMinimumCostAssignment()
     return true;
 }
 
+// A8 (0x19) font atlas glyph quads must snap instead of sliding across changing text
+// (e.g. "Borderless" -> "Fullscreen" or help-line changes in PC Settings), while non-A8
+// menu sprites still interpolate smoothly.
+bool uiA8FontGlyphsSnap()
+{
+    struct UiVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+    const uint16_t quad_idx[4] = {0u, 1u, 2u, 3u};
+    auto makeQuad = [](float x, float y, float u0, float v0) {
+        std::array<UiVertex, 4> q{{
+            {x, y, 0.5f, 1.0f, 0xffffffffu, u0, v0},
+            {x + 12.0f, y, 0.5f, 1.0f, 0xffffffffu, u0 + 0.0625f, v0},
+            {x, y + 16.0f, 0.5f, 1.0f, 0xffffffffu, u0, v0 + 0.125f},
+            {x + 12.0f, y + 16.0f, 0.5f, 1.0f, 0xffffffffu, u0 + 0.0625f, v0 + 0.125f},
+        }};
+        return q;
+    };
+    auto makeDraw = [&](const std::array<UiVertex, 4> &v, uint32_t tex_addr, uint8_t fmt) {
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.fvf = 0x144u;
+        d.primitive_type = 6u;
+        d.vertex_count = 4u;
+        d.index_count = 4u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(UiVertex);
+        d.vertex_bytes = v.data();
+        d.index_bytes = quad_idx;
+        d.has_texture = true;
+        d.texture.data = tex_addr;
+        d.texture.format_byte = fmt;
+        return cmd;
+    };
+
+    const auto prev_e = makeQuad(480.0f, 80.0f, 0.25f, 0.125f);
+    const auto curr_e = makeQuad(516.0f, 80.0f, 0.25f, 0.125f);
+    const auto prev_bar = makeQuad(200.0f, 80.0f, 0.0f, 0.0f);
+    const auto curr_bar = makeQuad(200.0f, 110.0f, 0.0f, 0.0f);
+
+    D3dCapturePacket p0, p1;
+    CHECK(p0.add(makeDraw(prev_e, 0x01566800u, RECOMP_D3D_TEXTURE_FORMAT_A8)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(makeDraw(prev_bar, 0x01ace800u, 0x0bu)) == RECOMP_D3D_PRESENTER_OK);
+    p0.seal();
+
+    CHECK(p1.add(makeDraw(curr_e, 0x01566800u, RECOMP_D3D_TEXTURE_FORMAT_A8)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(makeDraw(curr_bar, 0x01ace800u, 0x0bu)) == RECOMP_D3D_PRESENTER_OK);
+    p1.seal();
+
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+
+    RecompD3dPresenterDrawCommand out{};
+    CHECK(!interp.tryInterpolateDraw(0u, p1.command(0u).data.draw, 0.5f, out));
+    CHECK(interp.tryInterpolateDraw(1u, p1.command(1u).data.draw, 0.5f, out));
+    const auto *bar = static_cast<const UiVertex *>(out.vertex_bytes);
+    CHECK(approx(bar[0].y, 95.0f));
+    return true;
+}
+
+// A stationary 2D UI sprite in a multi-instance bucket must stay pinned instead of being
+// stolen by max-cardinality Hungarian assignment when a distant sibling disappears and
+// another appears on the opposite side (dist(A, B) > 160 px, dist(A, S) and dist(S, B) <= 160 px).
+bool uiStationarySpriteNotStolen()
+{
+    struct UiVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+    const uint16_t quad_idx[4] = {0u, 1u, 2u, 3u};
+    auto makeQuad = [](float x, float y) {
+        std::array<UiVertex, 4> q{{
+            {x, y, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+            {x + 16.0f, y, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.0f},
+            {x, y + 16.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.25f},
+            {x + 16.0f, y + 16.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.25f},
+        }};
+        return q;
+    };
+    auto makeDraw = [&](const std::array<UiVertex, 4> &v) {
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.fvf = 0x144u;
+        d.primitive_type = 6u;
+        d.vertex_count = 4u;
+        d.index_count = 4u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(UiVertex);
+        d.vertex_bytes = v.data();
+        d.index_bytes = quad_idx;
+        d.has_texture = true;
+        d.texture.data = 0x01ace800u;
+        d.texture.format_byte = 0x0bu;
+        return cmd;
+    };
+
+    const auto q_a = makeQuad(200.0f, 100.0f);
+    const auto q_s = makeQuad(300.0f, 100.0f);
+    const auto q_b = makeQuad(400.0f, 100.0f);
+    const auto q_m0 = makeQuad(600.0f, 100.0f);
+    const auto q_m1 = makeQuad(620.0f, 100.0f);
+
+    D3dCapturePacket p0, p1;
+    CHECK(p0.add(makeDraw(q_a)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(makeDraw(q_s)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(makeDraw(q_m0)) == RECOMP_D3D_PRESENTER_OK);
+    p0.seal();
+
+    CHECK(p1.add(makeDraw(q_s)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(makeDraw(q_b)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(makeDraw(q_m1)) == RECOMP_D3D_PRESENTER_OK);
+    p1.seal();
+
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+
+    RecompD3dPresenterDrawCommand out{};
+    // Stationary S stays pinned (not dragged from A at 200 -> 300).
+    CHECK(!interp.tryInterpolateDraw(0u, p1.command(0u).data.draw, 0.5f, out));
+    // Newly appeared B snaps (not dragged from S at 300 -> 400).
+    CHECK(!interp.tryInterpolateDraw(1u, p1.command(1u).data.draw, 0.5f, out));
+    // Genuinely moving sibling M still slides smoothly from 600 -> 620.
+    CHECK(interp.tryInterpolateDraw(2u, p1.command(2u).data.draw, 0.5f, out));
+    const auto *m = static_cast<const UiVertex *>(out.vertex_bytes);
+    CHECK(approx(m[0].x, 610.0f));
+    return true;
+}
+
+// Stationary exact-hash matches must be reserved across the bucket before inexact
+// same-centroid matches so an earlier resized quad cannot steal a later unchanged quad's
+// previous geometry.
+bool uiStationaryExactHashReservedFirst()
+{
+    struct UiVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+    const uint16_t quad_idx[4] = {0u, 1u, 2u, 3u};
+    auto makeCenteredQuad = [](float half_w) {
+        std::array<UiVertex, 4> q{{
+            {100.0f - half_w, 92.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+            {100.0f + half_w, 92.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.0f},
+            {100.0f - half_w, 108.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.25f},
+            {100.0f + half_w, 108.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.25f},
+        }};
+        return q;
+    };
+    auto makeDraw = [&](const std::array<UiVertex, 4> &v) {
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.fvf = 0x144u;
+        d.primitive_type = 6u;
+        d.vertex_count = 4u;
+        d.index_count = 4u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(UiVertex);
+        d.vertex_bytes = v.data();
+        d.index_bytes = quad_idx;
+        d.has_texture = true;
+        d.texture.data = 0x01ace800u;
+        d.texture.format_byte = 0x0bu;
+        return cmd;
+    };
+
+    const auto q8 = makeCenteredQuad(8.0f);
+    const auto q16 = makeCenteredQuad(16.0f);
+    const auto q24 = makeCenteredQuad(24.0f);
+
+    D3dCapturePacket p0, p1;
+    CHECK(p0.add(makeDraw(q8)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(makeDraw(q16)) == RECOMP_D3D_PRESENTER_OK);
+    p0.seal();
+
+    CHECK(p1.add(makeDraw(q24)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(makeDraw(q8)) == RECOMP_D3D_PRESENTER_OK);
+    p1.seal();
+
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+
+    RecompD3dPresenterDrawCommand out{};
+    // First quad resizes from half-width 16 -> 24 (midpoint half-width 20 -> x=80..120).
+    CHECK(interp.tryInterpolateDraw(0u, p1.command(0u).data.draw, 0.5f, out));
+    const auto *resized = static_cast<const UiVertex *>(out.vertex_bytes);
+    CHECK(approx(resized[0].x, 80.0f) && approx(resized[1].x, 120.0f));
+    // Second quad kept exact geometry (half-width 8) and must not change size mid-frame.
+    CHECK(!interp.tryInterpolateDraw(1u, p1.command(1u).data.draw, 0.5f, out));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -992,6 +1180,9 @@ int main(int argc, char **argv)
         {"shared_pivot_instances_match_by_rotation", sharedPivotInstancesMatchByRotation},
         {"bucket_exceeds_32_curr_draws_still_matches", bucketExceeds32CurrDrawsStillMatches},
         {"bucket_uses_minimum_cost_assignment", bucketUsesMinimumCostAssignment},
+        {"ui_a8_font_glyphs_snap", uiA8FontGlyphsSnap},
+        {"ui_stationary_sprite_not_stolen", uiStationarySpriteNotStolen},
+        {"ui_stationary_exact_hash_reserved_first", uiStationaryExactHashReservedFirst},
     };
     return runTests("d3d frame interpolation", tests, argc, argv);
 }
