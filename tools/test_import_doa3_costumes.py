@@ -605,6 +605,16 @@ class BoosterLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate costume stem"):
                 import_doa3_costumes.collect_folder_pairs(src)
 
+    def test_folder_pairs_match_mixed_case_within_one_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "KAS05.XPR").write_bytes(b"x")
+            (src / "kas05.CaT").write_bytes(b"c")
+            (src / "KAS06.XPR").write_bytes(b"other")
+            (src / "nested").mkdir()
+            (src / "nested" / "KAS06.CAT").write_bytes(b"unrelated")
+            self.assertEqual(import_doa3_costumes.collect_folder_pairs(src), [("kas05", "kas", b"x", b"c")])
+
     def test_import_booster_filters_before_capacity_and_protects_manifestless_and_full_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
             disc = Path(tmp) / "disc"
