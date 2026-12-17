@@ -110,15 +110,18 @@ class Ctr:
         self.file = open(path, "rb")
         self._lock = threading.Lock()
         try:
+            self.size = os.fstat(self.file.fileno()).st_size
             self.files = self._index()
         except (struct.error, IndexError, UnicodeDecodeError):
             self.file.close()
             raise ValueError(f"{path} is not a readable 3DS card image")
-        except ValueError:
+        except (OSError, ValueError):
             self.file.close()
             raise
 
     def _at(self, offset, length):
+        if offset + length > self.size:
+            raise ValueError(f"{self.file.name} has a truncated RomFS")
         self.file.seek(offset)
         return self.file.read(length)
 
@@ -138,18 +141,24 @@ class Ctr:
         # The file system is the third hash level, after the header and its master hash.
         level = romfs + ((0x60 + struct.unpack_from("<I", head, 8)[0] + 0xFFF) & ~0xFFF)
         _, _, _, dir_at, dir_size, _, _, file_at, file_size, data_at = struct.unpack("<10I", self._at(level, 0x28))
+        if dir_at + dir_size > data_at or file_at + file_size > data_at:
+            raise ValueError(f"{name} has invalid RomFS tables")
         dirs, files = self._at(level + dir_at, dir_size), self._at(level + file_at, file_size)
         found, pending = {}, [(0, "")]
         seen_dirs, seen_files = {0}, set()
         while pending:
             at, path = pending.pop()
             _, _, child, entry, _, length = struct.unpack_from("<6I", dirs, at)
+            if at + 24 + length > len(dirs):
+                raise ValueError(f"{name} has a truncated RomFS directory")
             here = path + dirs[at + 24:at + 24 + length].decode("utf-16-le").lower() + ("/" if at else "")
             while entry != 0xFFFFFFFF:
                 if entry in seen_files:
                     raise ValueError(f"{name} has a cycle in its RomFS")
                 seen_files.add(entry)
                 _, sibling, offset, size, _, length = struct.unpack_from("<IIQQII", files, entry)
+                if entry + 32 + length > len(files) or level + data_at + offset + size > self.size:
+                    raise ValueError(f"{name} has a truncated RomFS file")
                 found[here + files[entry + 32:entry + 32 + length].decode("utf-16-le").lower()] = (
                     level + data_at + offset, size)
                 entry = sibling

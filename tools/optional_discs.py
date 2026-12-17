@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Discover, prompt for, and import optional Dead or Alive 3 & 4 disc assets during a build.
+"""Discover, prompt for, and import optional Dead or Alive disc assets during a build.
 
 Used by tools/build_game.py and the Windows, macOS and Linux/Steam Deck launchers so every
 entry point shares one fast, targeted search and one extensible per-disc asset registry.
@@ -14,11 +14,11 @@ import subprocess
 import sys
 import tempfile
 
-from disc_source import Folder, Xdvdfs, detect, open_source
+from disc_source import detect, open_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
-ISO_EXTENSIONS = (".iso", ".xiso")
+IMAGE_EXTENSIONS = (".iso", ".xiso", ".cci", ".3ds")
 
 # Internal directories under private/ or OS roots that never hold a user's optional discs.
 _PRIVATE_SKIP = {
@@ -35,20 +35,19 @@ _SYSTEM_SKIP = {
 _DRIVE_HINTS = (
     "games", "roms", "isos", "xbox", "xbox360", "xbox 360",
     "doa", "doa3", "doa4", "dead or alive", "emulation", "emulators",
-    "console", "xemu", "xenia", "downloads",
+    "3ds", "nintendo 3ds", "console", "xemu", "xenia", "downloads",
 )
 _USER_FOLDERS = (
     "Downloads", "Desktop", "Documents", "Games", "ROMs", "ISOs",
-    "Xbox", "Xbox360", "Xbox 360",
+    "Xbox", "Xbox360", "Xbox 360", "3DS", "Nintendo 3DS",
 )
 
 
-def _has_doa3_ost(root):
-    return (Path(root) / "jukebox" / "doa3" / "tracks.txt").is_file()
+def _soundtrack(album, label):
+    def present(root):
+        return (Path(root) / "jukebox" / album / "tracks.txt").is_file()
 
-
-def _has_doa4_ost(root):
-    return (Path(root) / "jukebox" / "doa4" / "tracks.txt").is_file()
+    return ("ost", label, present, _import_soundtrack)
 
 
 DOA4_VOICES_RECEIPT = ".import-complete"
@@ -153,7 +152,7 @@ def _has_doa4_voices(root):
     return True
 
 
-def _import_doa3_ost(root, disc_path, run, _all_discs=None):
+def _import_soundtrack(root, disc_path, run, _all_discs=None):
     return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
 
 
@@ -171,10 +170,6 @@ def _import_christie(root, disc_path, run, all_discs=None):
     if doa4:
         cmd.extend(["--doa4", str(doa4)])
     return run(cmd)
-
-
-def _import_doa4_ost(root, disc_path, run, _all_discs=None):
-    return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
 
 
 def _import_doa4_voices(root, disc_path, run, _all_discs=None):
@@ -261,7 +256,7 @@ OPTIONAL_DISCS = (
         "summary": "DOA3 soundtrack for the Jukebox",
         "settings_key": "doa3_source",
         "assets": (
-            ("ost", "DOA3 soundtrack", _has_doa3_ost, _import_doa3_ost),
+            _soundtrack("doa3", "DOA3 soundtrack"),
             ("christie", "playable Christie", _has_christie, _import_christie),
         ),
     },
@@ -271,11 +266,25 @@ OPTIONAL_DISCS = (
         "summary": "DOA4 soundtrack and fighter hit voices",
         "settings_key": "doa4_source",
         "assets": (
-            ("ost", "DOA4 soundtrack", _has_doa4_ost, _import_doa4_ost),
+            _soundtrack("doa4", "DOA4 soundtrack"),
             ("voices", "DOA4 hit voices", _has_doa4_voices, _import_doa4_voices),
             ("christie-slopes", "Christie DOA4 slope throws", _has_christie_slope_throws, _import_christie_slope_throws),
             ("costumes", "DOA4 costumes", _has_doa4_costumes, _import_doa4_costumes),
         ),
+    },
+    {
+        "id": "doaxbv",
+        "title": "Dead or Alive Xtreme Beach Volleyball",
+        "summary": "DOAX soundtrack for the Jukebox",
+        "settings_key": "doaxbv_source",
+        "assets": (_soundtrack("doaxbv", "DOAX soundtrack"),),
+    },
+    {
+        "id": "doad",
+        "title": "Dead or Alive Dimensions",
+        "summary": "DOAD soundtrack from a decrypted .cci, .3ds or RomFS",
+        "settings_key": "doad_source",
+        "assets": (_soundtrack("doad", "DOAD soundtrack"),),
     },
 )
 DISCS_BY_ID = {spec["id"]: spec for spec in OPTIONAL_DISCS}
@@ -344,7 +353,7 @@ def _update_settings(root, mutator):
 
 
 def remember_discs(root, discs):
-    """Save chosen or discovered DOA3/DOA4 disc paths in private/launcher.json."""
+    """Save chosen or discovered optional source paths in private/launcher.json."""
     if not discs:
         return False
 
@@ -375,7 +384,7 @@ def enable_hit_voices(root):
 
 
 def probe_disc(path):
-    """Detect game id ('doa3', 'doa4', 'doa2u', 'doaxbv') for an ISO or extracted folder, else None."""
+    """Detect the game in a disc image, card image or extracted folder, else None."""
     try:
         source = open_source(str(path))
     except (OSError, ValueError):
@@ -403,6 +412,8 @@ def validate_disc(disc_id, path, *, steam_home=None):
     found = probe_disc(candidate)
     if found != disc_id:
         if found is None:
+            if disc_id == "doad":
+                raise ValueError("Choose a decrypted Dead or Alive Dimensions .cci or .3ds image or its extracted RomFS folder")
             raise ValueError(f"{candidate.name} is not a recognized {spec['title']} ISO or disc folder")
         raise ValueError(f"{candidate.name} is {found.upper()}, not {spec['title']}")
     return candidate.resolve()
@@ -468,9 +479,9 @@ def _looks_like_game_dir(name):
     return any(lower.startswith(prefix) for prefix in ("doa", "dead or alive", "xbox", "rom", "iso", "game"))
 
 
-def _is_iso_name(name):
+def _is_image_name(name):
     lower = name.lower()
-    return any(lower.endswith(ext) for ext in ISO_EXTENSIONS)
+    return any(lower.endswith(ext) for ext in IMAGE_EXTENSIONS)
 
 
 def _norm_key(path):
@@ -478,7 +489,7 @@ def _norm_key(path):
 
 
 def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam_home=None):
-    """Fast, targeted search for DOA3 / DOA4 ISOs or extracted disc folders.
+    """Fast, targeted search for optional images or extracted folders.
 
     Checks saved paths, beside the Disc 2 ISO (and its parent/siblings), private/, common user
     folders, and shallow game/ROM folders on mounted drives. Returns {disc_id: Path}.
@@ -513,33 +524,10 @@ def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam
         if key in skip_files or key in visited_files:
             return
         visited_files.add(key)
-        try:
-            source = Xdvdfs(str(path))
-        except (OSError, ValueError):
-            return
-        try:
-            kind = detect(source)
-        except (OSError, ValueError):
-            kind = None
-        finally:
-            source.close()
+        kind = probe_disc(path)
         if kind in remaining:
             found[kind] = Path(path).resolve()
             remaining.remove(kind)
-
-    def try_folder(path):
-        if not remaining or not _within_home(path, steam_home):
-            return False
-        source = Folder(str(path))
-        try:
-            kind = detect(source)
-        except (OSError, ValueError):
-            kind = None
-        if kind in remaining:
-            found[kind] = Path(path).resolve()
-            remaining.remove(kind)
-            return True
-        return kind is not None
 
     # 1. Remembered paths from private/launcher.json.
     settings, _readable = _read_settings(root)
@@ -574,9 +562,9 @@ def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam
         except OSError:
             return
 
-        # Sort deterministically: ISOs first, then subdirectories.
+        # Sort deterministically: images first, then subdirectories.
         file_names_lower = set()
-        iso_entries = []
+        image_entries = []
         sub_entries = []
         for entry in entries:
             lower = entry.name.lower()
@@ -587,20 +575,25 @@ def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam
                 continue
             if is_file:
                 file_names_lower.add(lower)
-                if _is_iso_name(entry.name):
-                    iso_entries.append(entry)
+                if _is_image_name(entry.name):
+                    image_entries.append(entry)
             elif is_dir:
                 if lower in _SYSTEM_SKIP or lower in skip_names or entry.name.startswith("."):
                     continue
                 sub_entries.append(entry)
 
         # Quick check: does this directory itself look like an extracted disc?
-        if "bgm.afs" in file_names_lower or "snd.afs" in file_names_lower:
-            if try_folder(directory):
+        if ("bgm.afs" in file_names_lower or "snd.afs" in file_names_lower
+                or ("doad" in remaining and any(e.name.lower() == "sound" for e in sub_entries))):
+            kind = probe_disc(directory)
+            if kind in remaining:
+                found[kind] = Path(directory).resolve()
+                remaining.remove(kind)
+            if kind is not None:
                 return
 
-        iso_entries.sort(key=lambda e: e.name.lower())
-        for entry in iso_entries:
+        image_entries.sort(key=lambda e: e.name.lower())
+        for entry in image_entries:
             try_file(entry.path)
             if not remaining:
                 return
@@ -729,7 +722,7 @@ def prompt_missing_discs(plan, input_fn=input, output=None):
                 break
             if lower in ("a", "add"):
                 try:
-                    raw_path = input_fn(f"Path to {entry['title']} ISO or folder (blank to continue): ")
+                    raw_path = input_fn(f"Path to {entry['title']} image or folder (blank to continue): ")
                 except (EOFError, KeyboardInterrupt):
                     print(file=out, flush=True)
                     break
@@ -793,10 +786,10 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Inspect or validate optional DOA3 / DOA4 discs.")
+    parser = argparse.ArgumentParser(description="Inspect or validate optional game images and folders.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan", action="store_true", help="Report imported, auto-found, and missing optional discs")
-    group.add_argument("--check", nargs=2, metavar=("DISC_ID", "PATH"), help="Validate PATH as DISC_ID (doa3 or doa4)")
+    group.add_argument("--check", nargs=2, metavar=("DISC_ID", "PATH"), help="Validate PATH as DISC_ID (doa3, doa4, doaxbv or doad)")
     parser.add_argument("--iso", type=Path, help="Reference Disc 2 ISO to search beside")
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="Print plan as JSON")

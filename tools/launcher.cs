@@ -1460,7 +1460,7 @@ class LauncherForm : Form
         TrySaveSettings(false);
         string disc = gameSource;
         detecting = true;
-        taskProgress = "Checking for optional DOA3 / DOA4 discs...";
+        taskProgress = "Checking for optional game images...";
         notice = null;
         Invalidate();
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
@@ -1744,7 +1744,8 @@ class LauncherForm : Form
             if (readable)
             {
                 foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source")
+                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
+                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
                         baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
@@ -2635,6 +2636,10 @@ class OptionalDiscsDialog : Form
     readonly Label[] statusLabels;
     readonly Button[] pickButtons;
     readonly Label hint;
+    readonly Timer padTimer = new Timer { Interval = 16 };
+    Button continueBtn;
+    int padHeld, padDirY;
+    DateTime padRepeat;
 
     public OptionalDiscsDialog(List<OptionalDiscEntry> entries, OptionalDiscChecker checker)
     {
@@ -2660,7 +2665,7 @@ class OptionalDiscsDialog : Form
         var btnFont = new Font("Arial", 9.5f, FontStyle.Bold);
 
         Controls.Add(new Label {
-            Text = "Optional DOA3 / DOA4 discs were not all found automatically. Add a disc to include its assets during the build, or continue without it.",
+            Text = "Add any missing game images to import their music and extras during the build, or continue without them.",
             Font = introFont, ForeColor = Color.FromArgb(228, 218, 208),
             Location = new Point(18, 16), Size = new Size(504, 38)
         });
@@ -2688,7 +2693,7 @@ class OptionalDiscsDialog : Form
             var btn = new Button {
                 Font = btnFont, FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(44, 36, 32), ForeColor = Color.FromArgb(248, 240, 230),
-                Location = new Point(402, y + 12), Size = new Size(120, 30), TabStop = false
+                Location = new Point(402, y + 12), Size = new Size(120, 30), TabStop = true, TabIndex = index
             };
             btn.FlatAppearance.BorderColor = Color.FromArgb(110, 92, 80);
             btn.Click += delegate { PickDisc(index); };
@@ -2697,15 +2702,15 @@ class OptionalDiscsDialog : Form
         }
 
         hint = new Label {
-            Text = "You can also import DOA3 / DOA4 discs later from the Jukebox or Audio pages.",
+            Text = "You can also import soundtracks later from the Jukebox.",
             Font = new Font("Arial", 8.5f, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
             Location = new Point(18, height - 74), Size = new Size(504, 24)
         };
         Controls.Add(hint);
 
-        var cancelBtn = MakeButton("Cancel", 316, height - 42, 96, Color.FromArgb(52, 42, 38));
+        var cancelBtn = MakeButton("Cancel", 316, height - 42, 96, Color.FromArgb(52, 42, 38), entries.Count);
         cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-        var continueBtn = MakeButton("Continue", 420, height - 42, 102, Color.FromArgb(164, 58, 36));
+        continueBtn = MakeButton("Continue", 420, height - 42, 102, Color.FromArgb(164, 58, 36), entries.Count + 1);
         continueBtn.Click += delegate { DialogResult = DialogResult.OK; Close(); };
         Controls.Add(cancelBtn);
         Controls.Add(continueBtn);
@@ -2713,25 +2718,90 @@ class OptionalDiscsDialog : Form
         CancelButton = cancelBtn;
 
         RefreshRows();
+        padTimer.Tick += delegate { PadTick(); };
     }
 
-    static Button MakeButton(string text, int x, int y, int w, Color back)
+    static Button MakeButton(string text, int x, int y, int w, Color back, int tabIndex)
     {
         var btn = new Button {
             Text = text, Font = new Font("Arial", 9.5f, FontStyle.Bold), FlatStyle = FlatStyle.Flat,
             BackColor = back, ForeColor = Color.FromArgb(248, 240, 230),
-            Location = new Point(x, y), Size = new Size(w, 28), TabStop = false
+            Location = new Point(x, y), Size = new Size(w, 28), TabStop = true, TabIndex = tabIndex
         };
         btn.FlatAppearance.BorderColor = Color.FromArgb(120, 98, 84);
         return btn;
+    }
+
+    // A controller-only player can still answer: A/Cross or START clicks the focused button,
+    // B/Circle or BACK cancels, and up/down moves focus with hold-repeat.
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        padHeld = ReadPadButtons(); // the button that opened the dialog is not a press in it
+        padTimer.Start();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        padTimer.Stop();
+        base.OnFormClosed(e);
+    }
+
+    static int ReadPadButtons()
+    {
+        int sdlButtons;
+        bool ps;
+        if (SdlPad.Poll(out sdlButtons, out ps)) return sdlButtons;
+        try { return Pad.Buttons(); }
+        catch (DllNotFoundException) { return 0; }
+    }
+
+    void PadTick()
+    {
+        int buttons = ReadPadButtons();
+        if (ActiveForm != this)
+        {
+            padHeld = buttons;
+            padDirY = 0;
+            return;
+        }
+        int pressed = buttons & ~padHeld;
+        padHeld = buttons;
+        if ((pressed & 0x1000) != 0 || (pressed & 0x10) != 0) { ActivateFocused(); return; }
+        if ((pressed & 0x2000) != 0 || (pressed & 0x20) != 0)
+        {
+            DialogResult = DialogResult.Cancel;
+            Close();
+            return;
+        }
+        int dy = ((buttons & 0x2) != 0 ? 1 : 0) - ((buttons & 0x1) != 0 ? 1 : 0);
+        if (dy == 0) { padDirY = 0; return; }
+        DateTime now = DateTime.UtcNow;
+        if (dy != padDirY) { padDirY = dy; padRepeat = now.AddMilliseconds(350); MoveFocus(dy); }
+        else if (now >= padRepeat) { padRepeat = now.AddMilliseconds(120); MoveFocus(dy); }
+    }
+
+    void MoveFocus(int direction)
+    {
+        Control from = ActiveControl;
+        if (from == null) { continueBtn.Focus(); return; }
+        SelectNextControl(from, direction > 0, true, true, true);
+    }
+
+    void ActivateFocused()
+    {
+        var button = ActiveControl as Button;
+        if (button == null) { continueBtn.Focus(); return; }
+        button.PerformClick();
     }
 
     void PickDisc(int index)
     {
         OptionalDiscEntry entry = entries[index];
         using (var dialog = new OpenFileDialog {
-            Title = "Choose your " + entry.Title + " ISO",
-            Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*"
+            Title = "Choose your " + entry.Title + " image",
+            Filter = entry.Id == "doad" ? "Decrypted Nintendo 3DS image|*.cci;*.3ds|All files|*.*"
+                : "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*"
         })
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;

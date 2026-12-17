@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Synthetic tests for optional DOA3 / DOA4 disc discovery, prompting, and import hooks."""
+"""Synthetic tests for optional game image discovery, prompting, and import hooks."""
 import contextlib
 import io
 import json
@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import disc_source
 import optional_discs
+from test_import_soundtrack import ctr_image
 
 
 def make_xdvdfs(path, files):
@@ -58,6 +59,14 @@ def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
 
+def make_doax_iso(path):
+    make_xdvdfs(path, {"bgm.afs": b"AFS\0", "xtalkamp.bin": b"x", "voice.afs": b"AFS\0"})
+
+
+def make_doad_image(path, **kwargs):
+    ctr_image(path, {"sound/bgm.ssw": b"bank", "sound/bgm.sso": b"cues"}, **kwargs)
+
+
 def make_doa2u_iso(path):
     make_xdvdfs(path, {"DOA2/bgm.afs": b"AFS\0"})
 
@@ -100,6 +109,31 @@ class DiscoveryTests(unittest.TestCase):
         found = self.discover(reference_iso=disc2)
         self.assertEqual(found["doa3"], doa3.resolve())
         self.assertEqual(found["doa4"], doa4.resolve())
+
+    def test_finds_doax_and_decrypted_dimensions_then_reuses_saved_paths(self):
+        disc2 = self.base / "roms" / "Xbox" / "disc2.iso"
+        doax = disc2.with_name("volleyball.xiso")
+        doad = self.base / "roms" / "3DS" / "dimensions.3DS"
+        make_doa2u_iso(disc2)
+        make_doax_iso(doax)
+        doad.parent.mkdir()
+        make_doad_image(doad.with_name("a.cci"), encrypted=True)
+        make_doad_image(doad)
+        expected = {"doaxbv": doax.resolve(), "doad": doad.resolve()}
+        self.assertEqual(self.discover(disc2), expected)
+        optional_discs.remember_discs(self.root, expected)
+        self.assertEqual(self.discover(), expected)
+        with self.assertRaisesRegex(ValueError, "decrypted"):
+            optional_discs.validate_disc("doad", doad.with_name("a.cci"))
+
+    def test_finds_extracted_dimensions_only_with_both_music_files(self):
+        romfs = self.root / "private" / "RomFS"
+        sound = romfs / "Sound"
+        sound.mkdir(parents=True)
+        (sound / "BGM.SSW").write_bytes(b"bank")
+        self.assertEqual(self.discover(), {})
+        (sound / "BGM.SSO").write_bytes(b"cues")
+        self.assertEqual(self.discover(), {"doad": romfs.resolve()})
 
     def test_finds_extracted_disc_folder_and_saved_launcher_paths(self):
         extracted = self.base / "roms" / "DOA3_Extracted"
@@ -148,10 +182,10 @@ class PlanAndPromptTests(unittest.TestCase):
         self.root.mkdir()
 
     def test_plan_tracks_already_imported_and_partial_doa4(self):
-        (self.root / "jukebox" / "doa3").mkdir(parents=True)
-        (self.root / "jukebox" / "doa3" / "tracks.txt").write_text("#title\tDOA3\n", encoding="utf-8")
-        (self.root / "jukebox" / "doa4").mkdir(parents=True)
-        (self.root / "jukebox" / "doa4" / "tracks.txt").write_text("#title\tDOA4\n", encoding="utf-8")
+        for album in ("doa3", "doa4", "doaxbv", "doad"):
+            folder = self.root / "jukebox" / album
+            folder.mkdir(parents=True)
+            (folder / "tracks.txt").write_text(f"#title\t{album}\n", encoding="utf-8")
 
         with patch("optional_discs.discover_discs", return_value={}) as discover:
             plan = optional_discs.plan_optional_discs(self.root)

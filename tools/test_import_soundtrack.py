@@ -193,6 +193,18 @@ class DimensionsTests(unittest.TestCase):
             os.remove(os.path.join(folder, "romfs", "sound", "bgm.sso"))
             self.assertIsNone(soundtrack.detect(soundtrack.open_source(os.path.join(folder, "romfs"))))
 
+    def test_invalid_romfs_sizes_are_rejected_before_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder, "game.3ds")
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(image.read_bytes())
+            file_at = struct.unpack_from("<I", raw, 0x6000 + 7 * 4)[0]
+            for at in (0x6000 + 4 * 4, 0x6000 + file_at + 16, 0x6000 + file_at + 28):
+                damaged = raw.copy()
+                struct.pack_into("<I", damaged, at, 0xFFFFFFFF)
+                image.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, "RomFS"):
+                    soundtrack.open_source(image)
     def test_dsp_adpcm_decodes_to_stereo_pcm(self):
         samples = [1, -2, 3, 7, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         # Scale 4 and no prediction: each sample is its nibble times 16.
@@ -218,9 +230,14 @@ class DimensionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "truncated"):
             soundtrack.cwav_pcm(bytes(huge))
 
+    def test_incomplete_or_empty_bank_is_not_an_album(self):
+        for data in (xws([]), xws([])[:-30], xws([b"x"])[:-5]):
+            with self.assertRaises(ValueError):
+                soundtrack.xws_streams(data)
+
     def test_dimensions_bank_becomes_the_doad_album(self):
-        silence = [(0x00, [0] * 14)]
-        bank = xws([cwav([silence, silence], loop_start=3), cwav([silence, silence])])
+        tones = [(0x04, [1, -2, 3, 7, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0])]
+        bank = xws([cwav([tones, tones], loop_start=3), cwav([tones, tones])])
         source = mock.Mock()
         source.read.return_value = bank
         calls = []
@@ -249,6 +266,30 @@ class DimensionsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             soundtrack.xws_streams(b"AFS\0" + bytes(64))
 
+    def test_silent_dimensions_stream_is_encoded_without_levelling(self):
+        # The encoder refuses to level silence, so a silent stream is written as it is, loop and all.
+        silence = [(0x00, [0] * 14)]
+        bank = xws([cwav([silence, silence], loop_start=2), cwav([silence, silence])])
+        source = mock.Mock()
+        source.read.return_value = bank
+        calls = []
+
+        def fake_run(args, **kwargs):
+            if "--level" in args:
+                raise subprocess.CalledProcessError(1, args, stderr="silent\n")
+            calls.append(args)
+            Path(args[-1]).write_bytes(b"adx")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(soundtrack.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(soundtrack.import_doad(source, folder, "encoder"), 2)
+            lines = Path(folder, "doad", "tracks.txt").read_text(encoding="utf-8").splitlines()
+        by_target = {os.path.basename(args[-1]): args[:-1] for args in calls}
+        self.assertEqual(by_target["01.adx"], ["encoder", "2", "14", "-"])
+        self.assertEqual(by_target["02.adx"], ["encoder", "-"])
+        self.assertEqual(lines[3:], ["01.adx\t-1\t-1\tAlpha-152",
+            "02.adx\t-2\t-2\tTehu Tehu ~Dimensions Remix~"])
 
 class NameTests(unittest.TestCase):
     def test_doa4_names(self):
@@ -975,7 +1016,7 @@ class XbeTests(unittest.TestCase):
                     (0, 4, 2, 48000, 100), (4, 4, 2, 48000, 200), (8, 4, 2, 48000, 50)]), \
                 mock.patch.object(soundtrack, "cue_tracks", return_value=[
                     ("bgm_zac", 2, None, False), ("bgm_aya", 0, 1, True)]), \
-                mock.patch.object(soundtrack, "decode", side_effect=lambda ff, raw, ch, rate, samples: bytes(samples * 4)), \
+                mock.patch.object(soundtrack, "decode", side_effect=lambda ff, raw, ch, rate, samples: b"\x01\x00" * (samples * 2)), \
                 mock.patch.object(soundtrack.subprocess, "run", side_effect=fake_run):
             self.assertEqual(soundtrack.import_doa4(source, folder, "ffmpeg", "encoder"), 2)
             lines = Path(folder, "doa4", "tracks.txt").read_text(encoding="utf-8").splitlines()
