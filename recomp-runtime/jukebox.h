@@ -37,8 +37,8 @@ void recomp_jukebox_request_page(void);
 bool recomp_jukebox_take_request(void);
 
 /* The page's rows: Album, Track, Play Mode, Music Slot, Slot Plays, Import
-   Disc (jukebox_import.h), Versus Music. */
-enum { RECOMP_JUKEBOX_ROWS = 7 };
+   Disc (jukebox_import.h), Versus Music, Stage Music. */
+enum { RECOMP_JUKEBOX_ROWS = 8 };
 void recomp_jukebox_page_opened(void);
 void recomp_jukebox_page_closed(void);
 const char *recomp_jukebox_label(unsigned row);
@@ -52,6 +52,8 @@ const char *recomp_jukebox_help(unsigned row);
 
 /* Once a frame: feeds the output, and takes up an import that ended. */
 void recomp_jukebox_pump(void);
+/* Runner exit: stops playback and shuts down the user_music decoder. */
+void recomp_jukebox_shutdown(void);
 
 /* Read-only guest observers (program_manual.c) and rollback gate
    (netplay_session.cpp) for Versus/Online Versus music rotation. */

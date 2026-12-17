@@ -8,6 +8,28 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# user_music.cpp plays MP3, WAV and FLAC from the user_music folder. Windows
+# decodes with Media Foundation (delay-loaded); macOS and Linux use miniaudio.
+if(NOT WIN32)
+    set(_miniaudio_dir "${CMAKE_BINARY_DIR}/_deps/miniaudio")
+    if(NOT EXISTS "${_miniaudio_dir}/miniaudio.h")
+        file(DOWNLOAD
+            https://raw.githubusercontent.com/mackron/miniaudio/0.11.22/miniaudio.h
+            "${_miniaudio_dir}/miniaudio.h"
+            EXPECTED_HASH SHA256=9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410)
+    endif()
+    set_source_files_properties(user_music.cpp PROPERTIES INCLUDE_DIRECTORIES "${_miniaudio_dir}")
+endif()
+if(WIN32)
+    set(RECOMP_MEDIA_FOUNDATION mfplat mfreadwrite mfuuid ole32 delayimp)
+    if(MSVC)
+        set(RECOMP_MEDIA_FOUNDATION_DELAYLOAD /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+    else()
+        set(RECOMP_MEDIA_FOUNDATION_DELAYLOAD
+            -Wl,-Xlink=-delayload:mfplat.dll -Wl,-Xlink=-delayload:mfreadwrite.dll)
+    endif()
+endif()
+
 if(MINGW)
     # Match the Windows SDK default so Windows 10 media and audio declarations exist.
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -555,12 +577,13 @@ endif()
 # music for tools/import_soundtrack.py, into the game's ADX.
 add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
-add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c
+add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c adx_encoder.c adx_decoder.c
     input_host_win32.c input_bindings.c input_keyboard_win32.c)
 # jukebox.c asks the input host what this pad calls its A button.
 recomp_use_sdl3(recomp_jukebox_test)
 if(WIN32)
-    target_link_libraries(recomp_jukebox_test PRIVATE user32)
+    target_link_libraries(recomp_jukebox_test PRIVATE user32 ${RECOMP_MEDIA_FOUNDATION})
+    target_link_options(recomp_jukebox_test PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
@@ -1219,7 +1242,7 @@ if(RECOMP_PROGRAM_DIR)
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
@@ -1290,7 +1313,7 @@ if(RECOMP_PROGRAM_DIR)
     endif()
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
-        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32)
+        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
     endif()
     # The presenter only lends its headers here; each runner links its own.
     target_link_libraries(recomp_runner_objects PRIVATE ${_runner_libraries} recomp_d3d_presenter)
@@ -1301,6 +1324,9 @@ if(RECOMP_PROGRAM_DIR)
     add_executable(recomp_program_runner
         $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
     target_link_libraries(recomp_program_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
+    if(WIN32)
+        target_link_options(recomp_program_runner PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
+    endif()
     recomp_use_sdl3(recomp_program_runner)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # Linking 62 generated chunks with GNU ld is single-threaded and slow; prefer lld when installed.
@@ -1314,6 +1340,9 @@ if(RECOMP_PROGRAM_DIR)
         add_executable(recomp_program_runner_vulkan
             $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
         target_link_libraries(recomp_program_runner_vulkan PRIVATE ${_runner_libraries} recomp_d3d_presenter_vulkan)
+        if(WIN32)
+            target_link_options(recomp_program_runner_vulkan PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
+        endif()
         recomp_use_sdl3(recomp_program_runner_vulkan)
         recomp_use_shader_compiler(recomp_program_runner_vulkan)
     endif()

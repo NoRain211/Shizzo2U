@@ -294,15 +294,26 @@ Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
 - **Included and importable albums:** Includes DOA2U's 50 tracks,
-  **DOA2U-MOVIES** (extracted from DOA2U's movie files), and **DOA1U** (from
-  DOA2U's disc). Import **DOA3**, **DOA4** and **DOAXBV** soundtracks from your
-  own discs via:
+  **DOA2U-MOVIES** (extracted from DOA2U's movie files), **DOA1U** (from
+  DOA2U's disc), and your own **USER** album. Import **DOA3**, **DOA4** and
+  **DOAXBV** soundtracks from your own discs via:
   - **Import Disc** inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
   - `python tools/import_soundtrack.py <ISO or extracted folder>`.
   *(Build the game first: every album is loudness-levelled to DOA2U using
   `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
   `tools/ffmpeg` when decoding DOA4.)*
+- **User music (`user_music/`):** Drop MP3, WAV or FLAC files in the
+  `user_music` folder beside `jukebox/` (or set `RECOMP_USER_MUSIC` to another
+  folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
+  page on Linux and macOS) opens it. Files are read where they are, without
+  conversion or a cache, and appear as the **USER** album after a restart.
+  Windows decodes with Media Foundation (delay-loaded; Windows N editions
+  without the Media Feature Pack skip user music), and macOS/Linux use
+  miniaudio. Tracks preview like any other album, can be assigned to music
+  slots (played on the host over the muted original BGM, so assignments also
+  work in DOA ONLINE without changing rollback state), and join Stage Music
+  Random.
 - **Playback and slot assignment:** Pick **Album** and **Track**, press **A**
   to preview/stop, and choose **Play Mode** (`Repeat One`, `Play All` or
   `Shuffle`, advancing after two loops with a fade-out). Choose any game
@@ -315,6 +326,12 @@ in-game music.
   imported character battle themes without repeats. Plays on the host voice
   while muting only the game's BGM stream, so it works in both local Versus
   and **DOA ONLINE** without affecting rollback determinism.
+- **Stage Music Random:** Set **Stage Music** to `Random` to give every stage
+  a shuffled stage/battle theme from all imported albums plus your
+  `user_music` tracks (no back-to-back repeats across reshuffles). Plays on
+  the host voice while muting only the stage BGM buffer, works offline and in
+  **DOA ONLINE**, and saves as `@stages\trandom` in
+  `jukebox/assignments.txt`.
 - **Now-playing toast:** When a track starts, a brief corner toast shows the
   album and track name in the game's HUD font (ASCII only; non-ASCII shows as
   `?`). Toggle with **PC Settings > Audio > Jukebox Toast** (always off online).

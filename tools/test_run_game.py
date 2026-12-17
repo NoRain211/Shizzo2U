@@ -217,6 +217,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                  str(root / "private/keyboard.json"))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_CONTROLLER_SETTINGS"],
                                  str(root / "private/controller.json"))
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_USER_MUSIC"],
+                                 str(root / "user_music"))
                 self.assertEqual(run(None, vulkan=True), 0)
                 self.assertEqual(execute.call_args.args[0][0], str(runner_path(root, vulkan=True)))
                 self.assertNotIn("SDL_GPU_DRIVER", execute.call_args.kwargs["env"])
