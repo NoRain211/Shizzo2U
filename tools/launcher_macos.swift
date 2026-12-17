@@ -494,7 +494,7 @@ final class LauncherView: NSView {
         if gameSource.isEmpty { notice = "Choose your Disc 2 ISO first"; return }
         let disc = gameSource
         planningOptional = true
-        taskProgress = "Checking for optional DOA3 / DOA4 discs..."
+        taskProgress = "Checking for optional game images..."
         notice = nil
         needsDisplay = true
         runPythonHelper("tools/optional_discs.py", ["--plan", "--json", "--iso", disc]) { [weak self] status, text in
@@ -523,7 +523,7 @@ final class LauncherView: NSView {
             while true {
                 let alert = NSAlert()
                 alert.messageText = "Optional \(items[i].title) disc not found"
-                var info = "\(items[i].summary).\n\nAdd your \(items[i].title) ISO or extracted disc folder to include it in this build, or continue without it."
+                var info = "\(items[i].summary).\n\nAdd your \(items[i].title) image or extracted folder to include it in this build, or continue without it."
                 if let err = lastError { info = "\(err)\n\n" + info }
                 alert.informativeText = info
                 alert.addButton(withTitle: "Add Disc")
@@ -533,7 +533,7 @@ final class LauncherView: NSView {
                 if choice == .alertThirdButtonReturn { return false }
                 if choice == .alertSecondButtonReturn { break }
                 let panel = NSOpenPanel()
-                panel.message = "Choose your \(items[i].title) ISO or extracted disc folder"
+                panel.message = "Choose your \(items[i].title) image or extracted folder"
                 panel.canChooseFiles = true
                 panel.canChooseDirectories = true
                 panel.allowsMultipleSelection = false
@@ -621,7 +621,7 @@ final class LauncherView: NSView {
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
                let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                for key in ["doa3_source", "doa4_source"] {
+                for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
                     if let val = latest[key] { settings[key] = val }
                 }
                 let voiceReceiptAfter = readVoiceReceiptStamp()

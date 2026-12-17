@@ -707,10 +707,10 @@ def update_soundtrack():
 
 
 def resolve_optional_discs(args):
-    """Find (and in an interactive terminal, prompt for) optional DOA3 / DOA4 discs before building."""
+    """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
     if args.lift_only:
         return {}
-    explicit = {"doa3": args.doa3, "doa4": args.doa4}
+    explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
     has_explicit = any(path is not None for path in explicit.values())
     auto_search = (
         args.iso is not None
@@ -750,8 +750,10 @@ def main():
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
     parser.add_argument("--doa3", type=Path, help="Optional Dead or Alive 3 ISO or extracted disc folder to import")
     parser.add_argument("--doa4", type=Path, help="Optional Dead or Alive 4 ISO or extracted disc folder to import")
+    parser.add_argument("--doaxbv", "--doax", type=Path, help="Optional Xtreme Beach Volleyball ISO or extracted folder")
+    parser.add_argument("--doad", type=Path, help="Optional Dimensions decrypted .cci/.3ds or extracted RomFS folder")
     parser.add_argument("--no-optional-discs", action="store_true",
-                        help="Skip auto-searching and prompting for optional DOA3 / DOA4 discs")
+                        help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
     try:
         optional_selected = resolve_optional_discs(args)

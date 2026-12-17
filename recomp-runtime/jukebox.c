@@ -67,6 +67,7 @@ enum {
 
 typedef struct Track {
     char name[NAME_SIZE];
+    const char *display;        /* stage or fighter replacing a generated name */
     char file[64];              /* its name in tracks.txt, or in bgm.afs for DOA2U's */
     char path[PATH_SIZE];
     uint32_t offset, size;      /* in the file: an AFS entry, or all of it (size 0) */
@@ -74,7 +75,7 @@ typedef struct Track {
 } Track;
 
 typedef struct Album {
-    char tab[16];               /* DOA2U, DOA3, DOA4, DOAX */
+    char tab[16];               /* DOA2U, DOA3, DOA4, DOAX, DOAD */
     char title[NAME_SIZE];
     Track *tracks;
     unsigned count;
@@ -329,14 +330,37 @@ static void lines_close(Lines *lines)
 }
 
 /* names.txt beside an album's tracks: "file = name" lines a player edits to
-   rename tracks, and "album = title". A rewrite keeps every line the player
-   already has and adds the ones for tracks it lacks, so each track is listed. */
+   rename tracks, and "album = title". A rewrite keeps player edits, updates
+   old stage defaults and lists any missing tracks. */
 static char *trim(char *text)
 {
     while (*text == ' ' || *text == '\t') ++text;
     size_t length = strlen(text);
     while (length > 0u && (text[length - 1u] == ' ' || text[length - 1u] == '\t')) text[--length] = '\0';
     return text;
+}
+
+/* The fight music selector (0xc89d0) fixes entries 44 and 45 by stage.
+   On stage 51, 0xc5440 switches to the remix table at 0x692c04. Keep the
+   fighter as a qualifier so those 15 slots remain distinguishable. Other
+   battle themes depend on the fighter or mode, not a particular stage. */
+static const char *doa2u_music_stage(unsigned id)
+{
+    if (id == 44u) return "The Burai Zenin";
+    if (id == 45u) return "The L's Castle";
+    if (id >= 49u && id <= 63u) return "The Ray House";
+    return NULL;
+}
+
+static void use_display_name(Track *track)
+{
+    if (track->display == NULL) return;
+    const char *remix = strstr(track->name, " (Remix)");
+    if (remix != NULL) {
+        char label[NAME_SIZE];
+        snprintf(label, sizeof label, "%s - %.*s", track->display, (int)(remix - track->name), track->name);
+        snprintf(track->name, sizeof track->name, "%s", label);
+    } else snprintf(track->name, sizeof track->name, "%s", track->display);
 }
 
 static void apply_names(Album *album, const char *folder)
@@ -349,10 +373,9 @@ static void apply_names(Album *album, const char *folder)
     snprintf(path, sizeof path, "%s/%s/names.txt", jukebox_root, folder);
     bool *listed = calloc(album->count, sizeof *listed);
     if (listed == NULL) return;
-    /* Every line the player has stays as it is; only the missing ones are added. */
     Lines lines;
     lines_open(&lines, path);
-    bool titled = false;
+    bool titled = false, updated = false;
     while (lines_next(&lines) && lines_keep(&lines)) {
         char *text = lines.text;
         text[strcspn(text, "\r\n")] = '\0';
@@ -368,14 +391,31 @@ static void apply_names(Album *album, const char *folder)
             titled = true;
             continue;
         }
-        for (unsigned t = 0u; t < album->count; ++t)
-            if (strcmp(album->tracks[t].file, key) == 0) {
-                snprintf(album->tracks[t].name, sizeof album->tracks[t].name, "%s", name);
-                listed[t] = true;
-            }
+        for (unsigned t = 0u; t < album->count; ++t) {
+            Track *track = &album->tracks[t];
+            if (strcmp(track->file, key) != 0) continue;
+            if (!listed[t] && track->display != NULL && strcmp(name, track->name) == 0) {
+                /* Upgrade an old default in place. The editor takes its order from this file. */
+                use_display_name(track);
+                lines_drop(&lines);
+                const int n = snprintf(lines.text, lines.room, "%s = %s\n", track->file, track->name);
+                if (n < 0 || (size_t)n >= lines.room) lines.intact = false;
+                else {
+                    lines.size = (size_t)n;
+                    lines_keep(&lines);
+                }
+                updated = true;
+            } else snprintf(track->name, sizeof track->name, "%s", name);
+            listed[t] = true;
+            break;
+        }
     }
-    bool complete = titled;
-    for (unsigned t = 0u; t < album->count; ++t) complete = complete && listed[t];
+    bool complete = titled && !updated;
+    for (unsigned t = 0u; t < album->count; ++t) {
+        if (listed[t]) continue;
+        use_display_name(&album->tracks[t]);
+        complete = false;
+    }
     const bool rewrite = lines.intact && !complete; /* a file not read whole would lose lines */
     FILE *file = rewrite ? recomp_atomic_open(path, temporary, sizeof temporary) : NULL;
     if (rewrite && file == NULL) fprintf(stderr, "recomp jukebox: cannot write %s\n", path);
@@ -480,6 +520,7 @@ static void load_doa2u(Album *album)
             continue;
         }
         Track track = {0};
+        track.display = doa2u_music_stage(n);
         snprintf(track.name, sizeof track.name, "%s", readable);
         snprintf(track.file, sizeof track.file, "%.32s", (const char *)names + 48u * at);
         snprintf(track.path, sizeof track.path, "%s", path);
@@ -584,6 +625,47 @@ static void load_doa1u(Album *album)
     apply_names(album, "doa1u");
 }
 
+/* Match the original Dimensions titles, including albums imported before
+   stage labels were added. A player's own titles still take precedence. */
+static const char *dimensions_label(const char *title)
+{
+    static const struct { const char *title, *label; } themes[] = {
+        {"Tehu Tehu ~Dimensions Remix~", "Ayane"},
+        {"YES or YES ~Dimensions Remix~", "Bass"},
+        {"Knifepoint", "Bayman"},
+        {"Cracker", "Brad Wong"},
+        {"Monster", "Christie"},
+        {"Vigaku", "Ein"},
+        {"Successor", "Eliot"},
+        {"Break the Age ~Dimensions Remix~", "Gen Fu"},
+        {"Karma", "Genra"},
+        {"Reincarnate", "Hayate"},
+        {"Blood Tie ~Dimensions Cut~", "Helena"},
+        {"Turn on the Lights", "Hitomi"},
+        {"Natural High ~Dimensions Remix~", "Jann Lee"},
+        {"Hitohira ~Dimensions Remix~", "Kasumi"},
+        {"Kasumi Alpha Theme", "Kasumi Alpha"},
+        {"Ketsui no Toki", "Shiden / Raidou (Story)"},
+        {"Moonlit Lady", "Kokoro"},
+        {"Grand Style ~Dimensions Remix~", "Leifang"},
+        {"Red Moon", "Leon"},
+        {"Tribal Beats", "La Mariposa"},
+        {"DEAD OR ALIVE", "Raidou"},
+        {"Vs. Ridley (Metroid Other M)", "Geothermal Power Plant"},
+        {"The Shooted ~Dimensions Remix~", "Ryu Hayabusa"},
+        {"Look Ahead", "Ryu Hayabusa (DOA3)"},
+        {"Shiden Theme", "Shiden"},
+        {"D.O.A. ~Dimensions Remix~", "Menu"},
+        {"Jintsuriki", "Tengu"},
+        {"You Are Under My Control ~Dimensions Remix~", "Tina"},
+        {"Dimensions Training", "Training"},
+        {"B-Boy no B ~Dimensions Remix~", "Zack"},
+    };
+    for (size_t i = 0; i < sizeof themes / sizeof themes[0]; ++i)
+        if (strcmp(title, themes[i].title) == 0) return themes[i].label;
+    return NULL;
+}
+
 /* tracks.txt: "#title<TAB>name", then file<TAB>loop start<TAB>loop end<TAB>name. */
 static void load_folder(Album *album, const char *folder, const char *tab)
 {
@@ -614,6 +696,10 @@ static void load_folder(Album *album, const char *folder, const char *tab)
         Track track = {0};
         snprintf(track.name, sizeof track.name, "%s", field[3]);
         snprintf(track.file, sizeof track.file, "%s", field[0]);
+        /* Use cue names for DOA4 so earlier imports keep their track order and assignments. */
+        if (strcmp(tab, "DOA4") == 0 && strstr(track.file, "_rmx_") && strstr(track.name, " (Remix)"))
+            track.display = "Crash Club";
+        if (strcmp(tab, "DOAD") == 0) track.display = dimensions_label(track.name);
         snprintf(track.path, sizeof track.path, "%s/%s/%s", jukebox_root, folder, field[0]);
         track.loop_start = strtoll(field[1], NULL, 10);
         track.loop_end = strtoll(field[2], NULL, 10);
@@ -659,7 +745,7 @@ static void load_library(void)
     load_doa2u(&albums[album_count++]);
     load_doa1u(&albums[album_count++]);
     static const struct { const char *folder, *tab; } KNOWN[] = {
-        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAX"}};
+        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAX"}, {"doad", "DOAD"}};
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
         album->missing = "Import its disc below";
@@ -689,7 +775,8 @@ static void load_library(void)
             snprintf(lower_name, sizeof lower_name, "%s", name);
             for (char *c = lower_name; *c != '\0'; ++c) *c = (char)tolower((unsigned char)*c);
             if (strcmp(lower_name, "doa3") == 0 || strcmp(lower_name, "doa4") == 0 ||
-                strcmp(lower_name, "doaxbv") == 0 || strcmp(lower_name, "doa1u") == 0 || !folder_exists(name))
+                strcmp(lower_name, "doaxbv") == 0 || strcmp(lower_name, "doad") == 0 ||
+                strcmp(lower_name, "doa1u") == 0 || !folder_exists(name))
                 continue;
             if (album_count == MAX_ALBUMS) {
                 if (!warned) {
@@ -1378,7 +1465,7 @@ void recomp_jukebox_confirm(unsigned row)
             snprintf(page.note, sizeof page.note, "Start the game from the launcher to import a disc here.");
         else if (recomp_jukebox_import_start(jukebox_root)) {
             import_result[0] = '\0';
-            snprintf(page.note, sizeof page.note, "Choose your DOA3, DOA4 or DOAX disc image.");
+            snprintf(page.note, sizeof page.note, "Choose your DOA3, DOA4, DOAX or DOA Dimensions disc image.");
         } else
             snprintf(page.note, sizeof page.note, "Wait for the import to finish.");
         break;
@@ -1460,7 +1547,7 @@ const char *recomp_jukebox_help(unsigned row)
     const char *confirm = recomp_input_host_binding_label(RECOMP_INPUT_BIND_A);
     if (confirm == NULL) confirm = "A";
     switch (row) {
-    case ROW_ALBUM: return "Pick DOA2U music, or DOA3/DOA4/DOAX music imported from your discs.";
+    case ROW_ALBUM: return "Pick DOA2U music, or DOA3/DOA4/DOAX/DOAD music imported from your discs.";
     case ROW_TRACK:
         if (album->count == 0u) return "Import this game's disc with IMPORT DISC to add its music.";
         snprintf(help, sizeof help, "Track %u of %u. Press %s to preview or stop; pick a slot below to assign.",
@@ -1482,7 +1569,7 @@ const char *recomp_jukebox_help(unsigned row)
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
             return "Importing in the background; you can leave this page.";
         if (import_result[0] != '\0') return import_result;
-        snprintf(help, sizeof help, "Press %s to choose a DOA3, DOA4 or DOAX disc image and add its soundtrack.",
+        snprintf(help, sizeof help, "Press %s to choose a DOA3, DOA4, DOAX or DOA Dimensions disc image and add its soundtrack.",
             confirm);
         return help;
     default: return "";

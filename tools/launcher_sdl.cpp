@@ -813,7 +813,7 @@ struct Launcher {
             launchBuild();
             return;
         }
-        task_progress = "Checking for optional DOA3 / DOA4 discs...";
+        task_progress = "Checking for optional game images...";
         notice.clear();
     }
 
@@ -926,9 +926,10 @@ struct Launcher {
                 continue;
             }
             waiting_optional_file = true;
-            task_progress = "Choose " + disc.title + " ISO...";
+            task_progress = "Choose " + disc.title + " image...";
             static const SDL_DialogFileFilter iso[] = {{"Xbox / Xbox 360 ISO", "iso;xiso"}, {"All files", "*"}};
-            SDL_ShowOpenFileDialog(optionalDiscChosen, nullptr, window, iso, 2, nullptr, false);
+            static const SDL_DialogFileFilter card[] = {{"Decrypted Nintendo 3DS image", "cci;3ds"}, {"All files", "*"}};
+            SDL_ShowOpenFileDialog(optionalDiscChosen, nullptr, window, disc.id == "doad" ? card : iso, 2, nullptr, false);
             return;
         }
         launchBuild();

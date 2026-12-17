@@ -154,6 +154,12 @@ static class Game
             && (path.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".xiso", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsCardImage(string path)
+    {
+        return !string.IsNullOrEmpty(path) && File.Exists(path)
+            && (path.EndsWith(".cci", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".3ds", StringComparison.OrdinalIgnoreCase));
+    }
+
     // Quotes a single command-line argument safely for Windows CreateProcess / Python argv parsing.
     public static string QuoteArg(string arg)
     {
@@ -654,7 +660,7 @@ class LauncherForm : Form
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
         var buildRow = new Row { Label = "Build Game", Info = "Lifts and compiles the game from your Disc 2 ISO (~10 minutes)", Action = "build" };
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, or DOAXBV ISO to import music; DOA4 also adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
@@ -797,10 +803,10 @@ class LauncherForm : Form
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
     static string JukeboxStatus()
     {
-        var albums = new[] { "doa3", "doa4", "doaxbv" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
+        var albums = new[] { "doa3", "doa4", "doaxbv", "doad" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
             .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
         return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add its soundtrack"
-            : "Import your DOA3, DOA4, or DOAXBV disc to add its soundtrack to the in-game Jukebox";
+            : "Import your DOA3, DOA4, DOAXBV or DOA Dimensions disc to add its soundtrack to the in-game Jukebox";
     }
 
     string UpdateStatus()
@@ -1436,7 +1442,7 @@ class LauncherForm : Form
         TrySaveSettings(false);
         string disc = gameSource;
         detecting = true;
-        taskProgress = "Checking for optional DOA3 / DOA4 discs...";
+        taskProgress = "Checking for optional game images...";
         notice = null;
         Invalidate();
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
@@ -1583,11 +1589,11 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // A DOA3, DOAXBV or DOA4 disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
+    // A DOA3, DOAXBV, DOA4 or Dimensions disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
     void ImportDisc(string iso, string game = null)
     {
         if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
-        if (game != "doa3" && game != "doa4" && game != "doaxbv") { notice = "Choose a Dead or Alive 3, 4 or Xtreme Beach Volleyball disc to import."; return; }
+        if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doad") { notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import."; return; }
         StartImport(iso, false, game == "doa4");
     }
 
@@ -1610,7 +1616,7 @@ class LauncherForm : Form
         timer.Start();
     }
 
-    // doa2u, doa3, doa4, doaxbv or unknown, from the disc's files.
+    // doa2u, doa3, doa4, doaxbv, doad or unknown, from the disc's files.
     string DetectDisc(string iso)
     {
         if (Game.Python == null) return "unknown";
@@ -1705,7 +1711,8 @@ class LauncherForm : Form
             if (readable)
             {
                 foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source")
+                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
+                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
                         baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
@@ -1860,7 +1867,7 @@ class LauncherForm : Form
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc image", Filter = "Disc images|*.iso;*.xiso;*.cci;*.3ds|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(dialog.FileName);
         }
         else if (r.Action == "voices")
@@ -1988,7 +1995,7 @@ class LauncherForm : Form
     static string Dropped(DragEventArgs e)
     {
         var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-        return files != null && files.Length > 0 && Game.IsIso(files[0]) ? files[0] : null;
+        return files != null && files.Length > 0 && (Game.IsIso(files[0]) || Game.IsCardImage(files[0])) ? files[0] : null;
     }
     protected override void OnDragEnter(DragEventArgs e) { if (Dropped(e) != null) e.Effect = DragDropEffects.Copy; }
     protected override void OnDragDrop(DragEventArgs e)
@@ -1997,7 +2004,8 @@ class LauncherForm : Form
         if (path == null) return;
         DetectDiscAsync(path, delegate (string game)
         {
-            if (game == "doa3" || game == "doa4" || game == "doaxbv") ImportDisc(path, game);
+            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad") ImportDisc(path, game);
+            else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
             else UseDisc(path, true);
         });
@@ -2540,7 +2548,7 @@ class OptionalDiscsDialog : Form
         var btnFont = new Font("Arial", 9.5f, FontStyle.Bold);
 
         Controls.Add(new Label {
-            Text = "Optional DOA3 / DOA4 discs were not all found automatically. Add a disc to include its assets during the build, or continue without it.",
+            Text = "Add any missing game images to import their music and extras during the build, or continue without them.",
             Font = introFont, ForeColor = Color.FromArgb(228, 218, 208),
             Location = new Point(18, 16), Size = new Size(504, 38)
         });
@@ -2577,7 +2585,7 @@ class OptionalDiscsDialog : Form
         }
 
         hint = new Label {
-            Text = "You can also import DOA3 / DOA4 discs later from the Jukebox or Audio pages.",
+            Text = "You can also import soundtracks later from the Jukebox.",
             Font = new Font("Arial", 8.5f, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
             Location = new Point(18, height - 74), Size = new Size(504, 24)
         };
@@ -2610,8 +2618,9 @@ class OptionalDiscsDialog : Form
     {
         OptionalDiscEntry entry = entries[index];
         using (var dialog = new OpenFileDialog {
-            Title = "Choose your " + entry.Title + " ISO",
-            Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*"
+            Title = "Choose your " + entry.Title + " image",
+            Filter = entry.Id == "doad" ? "Decrypted Nintendo 3DS image|*.cci;*.3ds|All files|*.*"
+                : "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*"
         })
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;

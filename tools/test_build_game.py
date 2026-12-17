@@ -620,6 +620,24 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
         self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
 
+    def test_dimensions_and_doax_are_soundtrack_only(self):
+        from test_optional_discs import make_doad_image, make_doax_iso
+        doad = self.root / "dimensions.cci"
+        doax = self.root / "beach.iso"
+        make_doad_image(doad)
+        make_doax_iso(doax)
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        call = Mock(return_value=0)
+        args = ["--no-optional-discs", "--doaxbv", str(doax), "--doad", str(doad)]
+        result, _output = self.run_main(args, call)
+        self.assertEqual(result, 0)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        importer = str(self.root / "tools/import_soundtrack.py")
+        self.assertEqual(commands, [[importer, "--level"], [importer, str(doax.resolve())],
+                                    [importer, str(doad.resolve())]])
+
     def test_no_optional_discs_flag_skips_auto_search(self):
         iso = self.root / "disc2.iso"
         iso.write_bytes(b"synthetic")
