@@ -591,6 +591,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     /* With the swimsuit menu open the pad is the menu's, R3 and L3 included.
        Keep the L3 press that closes the menu out of speed stepping until released. */
     const bool menu_open = recomp_costume_inject_menu_open();
+    const bool menu_just_closed = state.menu_was_open && !menu_open;
     if (l3 && (menu_open || state.menu_was_open)) state.l3_from_menu = true;
     else if (!l3) state.l3_from_menu = false;
     state.menu_was_open = menu_open;
@@ -666,10 +667,12 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     state.overlay_held = hide_key;
     const bool dpad_left = (g->buttons & XBOX_DPAD_LEFT) != 0u;
     const bool dpad_right = (g->buttons & XBOX_DPAD_RIGHT) != 0u;
-    const bool dpad_left_press = dpad_left && !state.dpad_left_held;
-    const bool dpad_right_press = dpad_right && !state.dpad_right_held;
-    state.dpad_left_held = dpad_left;
-    state.dpad_right_held = dpad_right;
+    const bool dpad_left_press = !menu_open && !menu_just_closed && dpad_left && !state.dpad_left_held;
+    const bool dpad_right_press = !menu_open && !menu_just_closed && dpad_right && !state.dpad_right_held;
+    if (!menu_open) {
+        state.dpad_left_held = dpad_left;
+        state.dpad_right_held = dpad_right;
+    }
     const bool suit_chord = shoulder && !menu_open && recomp_costume_inject_enabled();
     const bool shoulder_modified = roll_stick != 0.0f || menu_open ||
         (shoulder && (dpad_up || dpad_down)) || (suit_chord && (dpad_left || dpad_right));

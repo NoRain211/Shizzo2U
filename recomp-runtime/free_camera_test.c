@@ -598,10 +598,11 @@ static void suit_tests(void)
     check(recomp_free_camera_photo_active(), "R3 does not toggle the camera while the swimsuit menu is open");
     sample_pad(0u, 0u, 0u);
     /* Closing the menu via L3 (combo hook closes menu before capture runs) must
-       not step speed on that press or while L3 stays held. */
+       not step speed or turn a held D-pad direction into a screenshot. */
     suit_menu_open = false;
-    sample_pad(0u, 0u, 0x0040u);
-    sample_pad(0u, 0u, 0x0040u);
+    sample_pad(0x0008u, 0u, 0x0040u);
+    sample_pad(0x0008u, 0u, 0x0040u);
+    check(shots == shots_before, "D-pad right held while closing the swimsuit menu does not take a screenshot");
     sample_pad(0u, 0u, 0u);
 
     /* Bring the UI back and confirm L3 did not step speed while closing the menu. */

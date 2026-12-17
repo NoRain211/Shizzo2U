@@ -451,6 +451,45 @@ void drawCameraControlsDock(const RecompOverlayCameraHud &hud, float width, floa
     ImGui::End();
 }
 
+/* Match the game's 4:3 or centered 16:9 menu layer. The extra row sits
+   directly below the ten visible stock rows, inside the portrait footer. */
+void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &picture)
+{
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    const float aspect = picture.width() / picture.height() > 4.f / 3.f + 0.001f ? 16.f / 9.f : 4.f / 3.f;
+    const float scale = std::min(picture.height(), picture.width() / aspect) / 480.f;
+    const float sx = scale * aspect * 0.75f;
+    const float cx = (picture.x0 + picture.x1) * 0.5f;
+    const float cy = (picture.y0 + picture.y1) * 0.5f;
+    for (unsigned side = 0; side < 2; ++side) {
+        const auto &slot = text.suits[side];
+        if (!slot.visible) continue;
+        const float x = cx + (side ? 9.f : -279.f) * sx;
+        const float width = 270.f * sx;
+        auto row = [&](float y, float height, const char *label, ImU32 bg, ImU32 fg, float px) {
+            const float top = cy + (y - 240.f) * scale;
+            dl->AddRectFilled(ImVec2(x, top), ImVec2(x + width, top + height * scale), bg, 3.f * scale);
+            const float size = recomp_overlay_hud_fit_font_size(font, px * scale, 0.55f,
+                width - 16.f * scale, label);
+            dl->AddText(font, size, ImVec2(x + 8.f * scale, top + (height * scale - size) * 0.5f),
+                fg, label);
+        };
+        const ImU32 selected = IM_COL32(15, 83, 156, 255);
+        const ImU32 panel = IM_COL32(12, 19, 31, 245);
+        if (slot.browsing) {
+            row(96, 24, slot.title, panel, kGoldCol, 14);
+            for (unsigned i = 0; i < slot.row_count && i < RECOMP_SUIT_ROWS; ++i)
+                row(120.f + i * 24.f, 24, slot.rows[i], i == slot.highlight ? selected : panel,
+                    i == slot.highlight ? kGoldCol : kBrightCol, 14);
+            row(289, 23, slot.hint, panel, kBrightCol, 12);
+        } else {
+            row(289, 23, slot.title, slot.active ? selected : panel, slot.active ? kGoldCol : kBrightCol, 14);
+            if (slot.active) row(449, 22, slot.hint, panel, kBrightCol, 12);
+        }
+    }
+}
+
 /* Generic text overlay (e.g. the quit prompt) or the dedicated camera HUD. */
 void buildTextPanel(const RecompOverlayText &text, float width, float height)
 {
@@ -652,7 +691,10 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         recomp_overlay_hud_draw_netplay(dl, state, hud.netplay, layout);
     }
 
-    if (has_modal_text) {
+    if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {
+        drawSuitSlots(*text, recomp_overlay_hud_compute_layout(io.DisplaySize.x, io.DisplaySize.y,
+            display_aspect, false, false, false, false).picture);
+    } else if (has_modal_text) {
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);
     }
     buildChatPanel(io.DisplaySize.x, io.DisplaySize.y);

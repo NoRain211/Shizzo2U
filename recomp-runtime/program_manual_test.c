@@ -223,9 +223,19 @@ RecompFunction recomp_free_camera_lookup_manual(uint32_t address)
     return NULL;
 }
 void recomp_free_camera_apply_near_plane(void) {}
+static bool stub_extra_try_read_handles;
+static unsigned stub_extra_read_calls, stub_extra_unlocked_calls;
+static unsigned stub_christie_read_calls, stub_christie_unlocked_calls;
+static bool stub_chain_hooks;
+static void dummy_select_choose_costume(void) {}
+static void dummy_extra_choose_costume(void) {}
+static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
+static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
+static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
+static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
 RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
 {
-    (void)address;
+    if (stub_chain_hooks && address == 0x00123e90u) return dummy_select_choose_costume;
     return NULL;
 }
 RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
@@ -233,14 +243,6 @@ RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
-static bool stub_extra_try_read_handles;
-static unsigned stub_extra_read_calls, stub_extra_unlocked_calls;
-static unsigned stub_christie_read_calls, stub_christie_unlocked_calls;
-static bool stub_chain_hooks;
-static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
-static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
-static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
-static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
 void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 {
     ++stub_extra_read_calls;
@@ -251,6 +253,7 @@ RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
     if (!stub_chain_hooks) return NULL;
     if (address == 0x000d6f60u) return dummy_extra_start_read;
     if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_extra_unlocked;
+    if (address == 0x00123e90u) return dummy_extra_choose_costume;
     return NULL;
 }
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
@@ -675,6 +678,9 @@ static int test_extra_costumes_christie_chaining(void)
     guest_stack[(0x1004u - 0xfc0u) / 4u] = 5u;
     unlocked_tail();
     ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 1u;
+
+    /* 0x123e90: select_memory runs ahead of extra_costumes so DOAXBV wraps it. */
+    ok &= recomp_lookup_manual(0x00123e90u) == dummy_select_choose_costume;
 
     stub_chain_hooks = false;
     return ok;

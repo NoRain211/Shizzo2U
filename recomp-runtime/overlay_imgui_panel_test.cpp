@@ -207,6 +207,24 @@ int main()
             dd != nullptr && dd->CmdListsCount > 0 && dd->TotalVtxCount > 200);
     }
 
+    RecompOverlayText suits{};
+    suits.suits[0].visible = suits.suits[0].active = true;
+    std::strcpy(suits.suits[0].title, "DOAXBV   < Alpha >  1/307");
+    suits.suits[1].visible = suits.suits[1].browsing = true;
+    suits.suits[1].row_count = RECOMP_SUIT_ROWS;
+    std::strcpy(suits.suits[1].rows[0], "1   A very long synthetic swimsuit name");
+    for (const auto &sz : sizes) {
+        const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &suits,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("both costume lists draw", dd && dd->TotalVtxCount > 100);
+        if (!dd) continue;
+        for (int i = 0; i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                expect("costume rows stay on screen", v.pos.x >= 0 && v.pos.y >= 0 &&
+                    v.pos.x < sz[0] && v.pos.y < sz[1]);
+    }
+
     /* Photo mode / hide suppresses both HUD panels completely */
     recomp_overlay_hud_set_hidden(true);
     ImDrawData *dd_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,

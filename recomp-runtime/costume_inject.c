@@ -81,21 +81,6 @@ static bool native_hands_enabled(void)
     return on != 0;
 }
 
-static int doa2u_char_to_girl(uint8_t ch)
-{
-    switch (ch) {
-    case 0x01u: return 2; /* Tina */
-    case 0x05u: return 3; /* Kasumi */
-    case 0x07u: return 4; /* Helena */
-    case 0x0cu: return 5; /* Lei Fang */
-    case 0x0du: return 6; /* Ayane */
-    case 0x0eu:           /* Hitomi (costume-install alias) */
-    case 0x15u: return 1; /* Hitomi */
-    case 0x14u: return 0; /* Christie */
-    default: return -1;
-    }
-}
-
 void recomp_costume_inject_install(void)
 {
     if (!inject.initialized) {
@@ -496,7 +481,7 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const unsigned s = (unsigned)slot;
     const uint8_t ch = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 2u, 1u);
     const uint8_t costume = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 3u, 1u);
-    const int girl = doa2u_char_to_girl(ch);
+    const int girl = recomp_costume_menu_girl(ch);
     if (girl < 0) return false;
 
     const uint32_t ctx = ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE;

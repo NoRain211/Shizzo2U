@@ -12,7 +12,18 @@
 
 enum { RECOMP_COSTUME_FIGHTERS = RECOMP_COSTUME_BANKS };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 bool recomp_costume_menu_enabled(void);
+int recomp_costume_menu_girl(uint8_t character);
+const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite);
+bool recomp_costume_menu_star(int index);
+/* -1 selects stock, RECOMP_COSTUME_UNSET returns to the startup policy. */
+bool recomp_costume_menu_select(unsigned team, int girl, int index);
+void recomp_costume_menu_set_picker_active(unsigned team, bool active);
+void recomp_costume_menu_reset_selection(void);
 bool recomp_costume_menu_keep_head(void);
 int recomp_costume_menu_opacity(unsigned team);
 
@@ -24,5 +35,9 @@ void recomp_costume_menu_poll(uint32_t present);
    currently worn by fighter f (NULL for stock). */
 RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned f, unsigned slot,
     uint8_t ch, int girl, bool is_head, uint32_t present);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
