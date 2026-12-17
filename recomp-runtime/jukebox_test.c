@@ -28,6 +28,15 @@ void recomp_jukebox_toast_reset(void)
 static unsigned resets;
 void recomp_audio_output_reset_voice(uint32_t slot) { (void)slot; ++resets; }
 void recomp_dsound_buffer_set_output_muted(bool muted) { (void)muted; }
+static uint32_t music_mute_handle_stub;
+static bool music_mute_playing_stub = true;
+static int32_t music_mute_volume_stub = -1200;
+void recomp_dsound_buffer_set_music_mute(uint32_t handle) { music_mute_handle_stub = handle; }
+bool recomp_dsound_buffer_music_mute_status(int32_t *volume_out)
+{
+    if (volume_out != NULL) *volume_out = music_mute_volume_stub;
+    return music_mute_handle_stub != 0u && music_mute_playing_stub;
+}
 /* The importer, faked: the page only starts it and reads how it ended. */
 static RecompJukeboxImport fake_import;
 static char fake_line[160];
@@ -50,12 +59,14 @@ RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
 }
 static bool allow_submit;
 static uint32_t last_submit_bytes;
+static int32_t last_submit_volume;
 void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t bytes,
     uint32_t rate, uint32_t channels, uint32_t bits, int32_t volume)
 {
-    (void)slot; (void)pcm; (void)rate; (void)channels; (void)bits; (void)volume;
+    (void)slot; (void)pcm; (void)rate; (void)channels; (void)bits;
     if (!allow_submit) abort(); /* Unexpected audio emission. */
     last_submit_bytes = bytes;
+    last_submit_volume = volume;
 }
 
 static void write_file(const char *path, const void *data, size_t size)
@@ -835,6 +846,225 @@ static void test_feed_cap(void)
     remove(path);
 }
 
+/* Versus/Online Versus music rotation: battle theme filtering, game-by-game
+   rotation, shuffle without back-to-back repeats, persistence, online &
+   rollback safety, and host-side music mute/volume following. */
+static void test_versus_rotation(const char *base)
+{
+    char disc[PATH_SIZE], priv[PATH_SIZE], path[PATH_SIZE], adx_path[PATH_SIZE];
+    snprintf(disc, sizeof disc, "%s-disc", base);
+    snprintf(priv, sizeof priv, "%s/private", base);
+    make_folder(base);
+    make_folder(disc);
+    make_folder(priv);
+    snprintf(path, sizeof path, "%s/DOA2", disc); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox", base); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox/doa3", base); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox/doa4", base); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox/doaxbv", base); make_folder(path);
+
+    /* Real encoded short ADX file that load() can decode. */
+    int16_t pcm[2 * 2048];
+    memset(pcm, 0, sizeof pcm);
+    size_t enc_size = 0u;
+    uint8_t *enc_data = recomp_adx_encode(pcm, 2048u, 2u, 44100u, 0, 2048, &enc_size);
+    CHECK(enc_data != NULL && enc_size > 0u);
+
+    /* Synthetic DOA2U bgm.afs with 2 fighter themes (normal + remix) and 1 menu track (fits AFS_NAMES_AT). */
+    const char *const files[] = {"bgm_doa2_ks.adx", "rmx_ks.adx", "bgm_doa2_sel.adx"};
+    const char *const labels[] = {"Kasumi", "Remix_Kasumi", "Select"};
+    const uint32_t samples[] = {SECONDS, SECONDS, SECONDS};
+    snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
+    make_archive(path, files, samples, 3u);
+    snprintf(path, sizeof path, "%s/DOA2.xbe", disc);
+    make_executable(path, DOA2U_MUSIC, true, labels, files, 3u);
+
+    /* DOA3: 2 fighter themes (01, 02) + 1 menu (18) + 1 movie (m_intro). */
+    const char *const doa3_files[] = {"01.adx", "02.adx", "18.adx", "m_intro.adx"};
+    for (unsigned i = 0u; i < 4u; ++i) {
+        snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa3/%s", base, doa3_files[i]);
+        write_file(adx_path, enc_data, enc_size);
+    }
+    const char *doa3_txt =
+        "#title\tDead or Alive 3\n"
+        "01.adx\t-1\t-1\tKasumi\n"
+        "02.adx\t-1\t-1\tLeon\n"
+        "18.adx\t-1\t-1\tCharacter Select\n"
+        "m_intro.adx\t-2\t-2\tIntro\n";
+    snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
+    write_file(path, doa3_txt, strlen(doa3_txt));
+
+    /* DOA4: 1 fighter theme, 1 remix, 1 menu, 1 movie, plus non-.adx / non-delimited decoys. */
+    const char *const doa4_files[] = {
+        "01_bgm_kas.adx", "30_rmx_aya.adx", "20_bgm_select.adx", "m_ed.adx",
+        "01_bgm_kas_alt.wav", "01_bgm_kasumi.adx"
+    };
+    for (unsigned i = 0u; i < 6u; ++i) {
+        snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa4/%s", base, doa4_files[i]);
+        write_file(adx_path, enc_data, enc_size);
+    }
+    const char *doa4_txt =
+        "#title\tDead or Alive 4\n"
+        "01_bgm_kas.adx\t-1\t-1\tKasumi\n"
+        "30_rmx_aya.adx\t-1\t-1\tAyane (Remix)\n"
+        "20_bgm_select.adx\t-1\t-1\tCharacter Select\n"
+        "m_ed.adx\t-2\t-2\tEnding\n"
+        "01_bgm_kas_alt.wav\t-1\t-1\tKasumi WAV\n"
+        "01_bgm_kasumi.adx\t-1\t-1\tKasumi Extra\n";
+    snprintf(path, sizeof path, "%s/jukebox/doa4/tracks.txt", base);
+    write_file(path, doa4_txt, strlen(doa4_txt));
+
+    /* DOAX: excluded from character battle rotation. */
+    snprintf(adx_path, sizeof adx_path, "%s/jukebox/doaxbv/01.adx", base);
+    write_file(adx_path, enc_data, enc_size);
+    const char *doax_txt = "#title\tDOAX\n01.adx\t-1\t-1\tBeach Song\n";
+    snprintf(path, sizeof path, "%s/jukebox/doaxbv/tracks.txt", base);
+    write_file(path, doax_txt, strlen(doax_txt));
+
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    remove(path);
+
+    CHECK(recomp_jukebox_prepare(disc, priv) > 0u);
+    /* Classification: DOA2U (2: ks, rmx_ks), DOA3 (2: 01, 02), DOA4 (2: bgm_kas, rmx_aya) = 6 total. */
+    CHECK(versus_pool.active_albums == 3u && versus_pool.total == 6u);
+
+    /* Point DOA2U's synthetic tracks to a real ADX file so play_versus() can decode them too. */
+    snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa3/01.adx", base);
+    for (unsigned t = 0u; t < albums[0].count; ++t) {
+        snprintf(albums[0].tracks[t].path, sizeof albums[0].tracks[t].path, "%s", adx_path);
+        albums[0].tracks[t].offset = 0u;
+        albums[0].tracks[t].size = 0u;
+    }
+
+    recomp_jukebox_install(false);
+    CHECK(strcmp(recomp_jukebox_label(ROW_VERSUS), "VERSUS MUSIC") == 0);
+    CHECK(recomp_jukebox_choices(ROW_VERSUS) == 3u);
+    CHECK(recomp_jukebox_choice(ROW_VERSUS) == 0u);
+    CHECK(strcmp(recomp_jukebox_value(ROW_VERSUS), "Original") == 0);
+
+    /* Original mode: does not override Versus BGM. */
+    music_mute_handle_stub = 0u;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Switch to All Games (Rotate): persists @versus\trotate and rotates DOA2U -> DOA3 -> DOA4 -> DOA2U. */
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ROTATE);
+    CHECK(strcmp(recomp_jukebox_value(ROW_VERSUS), "All Games") == 0);
+    char saved[512];
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL);
+
+    /* A zero DirectSound buffer handle cannot be muted, so it must not consume a rotation slot. */
+    const unsigned cursor_before_zero = versus_pool.album_cursor;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_music_start(0, 0u);
+    CHECK(!player.playing && versus_pool.album_cursor == cursor_before_zero);
+
+    const char *const expected_tabs[] = {"DOA2U", "DOA3", "DOA4", "DOA2U", "DOA3", "DOA4", "DOA2U"};
+    for (unsigned i = 0u; i < 7u; ++i) {
+        /* Calling select_bgm twice (like FUN_000cb220 then FUN_000cb270) only advances once on music_start. */
+        recomp_jukebox_versus_select_bgm((uint8_t)i);
+        recomp_jukebox_versus_select_bgm((uint8_t)i);
+        recomp_jukebox_music_start((int32_t)i, 0x0010001cu);
+        CHECK(player.playing && player.versus && music_mute_handle_stub == 0x0010001cu);
+        CHECK(strcmp(albums[player.album].tab, expected_tabs[i]) == 0);
+    }
+
+    /* Feeding waits for the muted BGM buffer to start playing, then submits at its live volume. */
+    allow_submit = true;
+    last_submit_bytes = 0u;
+    last_submit_volume = 0;
+    music_mute_playing_stub = false;
+    feed();
+    CHECK(last_submit_bytes == 0u && !player.versus_seen_playing);
+    music_mute_playing_stub = true;
+    music_mute_volume_stub = -950;
+    feed();
+    CHECK(player.versus_seen_playing && last_submit_bytes > 0u && last_submit_volume == -950);
+    /* Pausing the BGM buffer pauses host playback; resuming continues. */
+    const unsigned resets_before = resets;
+    music_mute_playing_stub = false;
+    feed();
+    CHECK(player.versus_paused && resets == resets_before + 1u);
+    music_mute_playing_stub = true;
+    feed();
+    CHECK(!player.versus_paused);
+    allow_submit = false;
+
+    /* Rollback replay frames must not advance rotation, pause, or reset the voice. */
+    const unsigned cur_album = player.album, cur_track = player.track;
+    const unsigned replay_resets = resets;
+    allow_submit = true;
+    recomp_jukebox_set_rollback_replaying(true);
+    music_mute_playing_stub = false;
+    feed();
+    allow_submit = false;
+    CHECK(!player.versus_paused && resets == replay_resets);
+    music_mute_playing_stub = true;
+    recomp_jukebox_versus_select_bgm(5u);
+    recomp_jukebox_music_start(5, 0x0010001cu);
+    recomp_jukebox_music_start(0x10, 0x0010001cu);
+    CHECK(player.playing && player.versus && player.album == cur_album && player.track == cur_track);
+    recomp_jukebox_set_rollback_replaying(false);
+
+    /* Non-looping Versus restart clears ADX predictor history. */
+    player.finished = true;
+    player.sent = 0u;
+    player.start_ms = now_ms() - 1000.0;
+    player.decoder.history[0][0] = 1234;
+    player.decoder.history[0][1] = -5678;
+    feed();
+    CHECK(!player.finished && player.decoder.history[0][0] == 0 && player.decoder.history[0][1] == 0);
+
+    /* Non-Versus BGM start (e.g. Character Select 0x10) stops Versus override and unmutes. */
+    recomp_jukebox_music_start(0x10, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Online boot still loads @versus from assignments.txt and plays Versus rotation! */
+    recomp_jukebox_install(true);
+    CHECK(versus_mode == VERSUS_ROTATE);
+    recomp_jukebox_versus_select_bgm(2u);
+    recomp_jukebox_music_start(2, 0x0010001cu);
+    CHECK(player.playing && player.versus && music_mute_handle_stub == 0x0010001cu);
+    stop();
+
+    /* Shuffle mode: visits all 6 battle themes in one deck, then never repeats back-to-back. */
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_SHUFFLE);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\tshuffle\n") != NULL);
+    unsigned seen[6] = {0};
+    unsigned prev_a = 999u, prev_t = 999u;
+    for (unsigned round = 0u; round < 12u; ++round) {
+        recomp_jukebox_versus_select_bgm(1u);
+        recomp_jukebox_music_start(1, 0x0010001cu);
+        CHECK(player.playing && player.versus);
+        CHECK(player.album != prev_a || player.track != prev_t);
+        prev_a = player.album;
+        prev_t = player.track;
+        if (round < 6u) {
+            for (unsigned k = 0u; k < versus_pool.total; ++k)
+                if (versus_pool.tracks[k].album == player.album && versus_pool.tracks[k].track == player.track)
+                    ++seen[k];
+        }
+    }
+    for (unsigned k = 0u; k < 6u; ++k) CHECK(seen[k] == 1u);
+    stop();
+
+    /* Returning to Original omits @versus from assignments.txt. */
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ORIGINAL);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus") == NULL);
+
+    /* Changing Versus Music while assignments are unloaded (e.g. online boot) preserves saved slot rows. */
+    const char *kept_line = "kasumi.adx\tDOA3\t01.adx\n";
+    write_file(path, kept_line, strlen(kept_line));
+    recomp_jukebox_install(true);
+    CHECK(!assigning && !assignments_loaded);
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ROTATE);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL &&
+        strstr(saved, kept_line) != NULL);
+    free(enc_data);
+}
+
 int main(void)
 {
     const char *root = "jukebox-test";
@@ -884,5 +1114,6 @@ int main(void)
     test_preview_toast();
     test_feed_cap();
     test_assignments(root);
+    test_versus_rotation("jukebox-test-versus");
     return failures != 0u;
 }
