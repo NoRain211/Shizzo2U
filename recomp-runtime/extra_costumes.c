@@ -569,6 +569,18 @@ bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig
     return find_id_in_row(row, row->visible_stock_groups, stock_ids[off], group_out, col_out);
 }
 
+void recomp_extra_costumes_refresh_character(unsigned character)
+{
+    CostumeRow *row = active_row(character);
+    if (row == NULL) return;
+    *recomp_memory_u32(IDS + character * 4u) = row->ids;
+    *recomp_memory_u32(WIDTHS + character * 4u) = row->widths;
+    *recomp_memory_u32(FILE_PAIRS + character * 8u) = row->pairs;
+    *recomp_memory_u32(COSTUME_VALUES + character * 4u) = row->values;
+    row->visible = 0xffu;
+    show_groups(character, row->stock_groups);
+}
+
 void recomp_extra_costumes_install(void)
 {
     memset(rows, 0, sizeof rows);

@@ -578,6 +578,27 @@ int main(void)
     CHECK(recomp_runtime.registers.eax == 7u);
     CHECK(strcmp(recomp_extra_costume_stem(20u, 80u), "00") == 0);
     CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 6u && c_pos == 0u);
+    /* build_grid rewrites her stock tables; refreshing restores the merged ones. */
+    const uint32_t merged_ids = WORD(0x6e0f28u + 20u * 4u);
+    const uint32_t merged_widths = WORD(0x6e0fa0u + 20u * 4u);
+    const uint32_t merged_pairs = WORD(0x693b54u + 20u * 8u);
+    const uint32_t merged_values = WORD(0x6b2870u + 20u * 4u);
+    CHECK(merged_ids != CRI_IDS && merged_widths != CRI_WIDTHS);
+    ram[0x6e0ee8u + 20u] = 5u;
+    ram[0x6e0f08u + 20u] = 5u;
+    WORD(0x6e0f28u + 20u * 4u) = CRI_IDS;
+    WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+    WORD(0x693b54u + 20u * 8u) = CRI_PAIRS;
+    WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+    recomp_extra_costumes_refresh_character(20u);
+    CHECK(WORD(0x6e0f28u + 20u * 4u) == merged_ids && WORD(0x6e0fa0u + 20u * 4u) == merged_widths &&
+        WORD(0x693b54u + 20u * 8u) == merged_pairs && WORD(0x6b2870u + 20u * 4u) == merged_values);
+    CHECK(ram[0x6e0ee8u + 20u] == 7u);
+    recomp_runtime.registers.esp = 0x2000u;
+    WORD(0x2004u) = 20u;
+    WORD(0x2008u) = 0u;
+    recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+    CHECK(recomp_runtime.registers.eax == 7u);
     /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback. */
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 0x7f10u;

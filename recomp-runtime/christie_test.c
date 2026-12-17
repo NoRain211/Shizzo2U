@@ -52,6 +52,7 @@ unsigned pick_slot, changes, disc_reads, awards, random_count;
 uint8_t shown_character, stats_index, preview_first, ai_index;
 static bool one_pad_versus;
 bool recomp_vs_cpu_active(void) { return one_pad_versus; }
+void recomp_extra_costumes_refresh_character(unsigned character) { (void)character; }
 
 void sub_0011E640(void)
 {
@@ -746,7 +747,13 @@ int main(void)
         *b(*u(COSTUME_IDS + CHRISTIE * 4u) + 1u) == 1u);
 
     /* Her life-bar faces: Kasumi's until imported, then runner sprites. */
+    *b(COSTUME_ROWS + CHRISTIE) = 1u;
+    *b(COSTUME_TOTAL + CHRISTIE) = 1u;
+    *u(COSTUME_IDS + CHRISTIE * 4u) = 0u;
+    *u(ROW_SIZES + CHRISTIE * 4u) = 0u;
     recomp_christie_install_assets();
+    expect("boot writes her lists", *b(COSTUME_ROWS + CHRISTIE) == 2u && *b(COSTUME_TOTAL + CHRISTIE) == 2u &&
+        *u(COSTUME_IDS + CHRISTIE * 4u) != 0u && *u(ROW_SIZES + CHRISTIE * 4u) != 0u);
     expect("no faces: Kasumi's", faces_made == 0u && *u(FACE_TABLE + 4u * CHRISTIE) == 0x10077u &&
         *u(FACE_TABLE_ALT + 4u * CHRISTIE) == 0x10086u);
     expect("no collisions: the disc's list", *u(COLLISIONS + 4u * CHRISTIE) == 0x006ab8f8u);

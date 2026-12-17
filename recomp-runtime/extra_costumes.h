@@ -12,6 +12,9 @@ extern "C" {
    CC's unlocked groups (both offline and online, matched via the mod digest).
    Both numbers are decimal. */
 void recomp_extra_costumes_install(void);
+/* Restores an installed character's guest costume tables after another module
+   (christie.c) rewrites that character's stock rows. */
+void recomp_extra_costumes_refresh_character(unsigned character);
 /* Resets transient Character Select variant state across online/offline transitions. */
 void recomp_extra_costumes_set_online(bool online);
 /* Remember Picks persists extra costumes by stem and stock outfits by raw ID,

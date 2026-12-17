@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
+#include "extra_costumes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,7 +475,10 @@ void recomp_christie_install_assets(void)
     install_command_list();
     a->panel_rects = install_panel_rects();
     uint32_t *argb = (uint32_t *)malloc(2u * FACE_SIZE * FACE_SIZE * sizeof(uint32_t));
-    if (argb == NULL) return;
+    if (argb == NULL) {
+        christie_write_lists();
+        return;
+    }
     bool ok = true;
     for (unsigned set = 0u; set < 2u; ++set) {
         char path[1100];
@@ -495,6 +499,7 @@ void recomp_christie_install_assets(void)
         a->faces = true;
     }
     free(argb);
+    christie_write_lists();
 }
 
 /* Her file lists and faces, or the disc's (Kasumi's) again when she is off. */
@@ -584,6 +589,8 @@ void christie_write_lists(void)
     *recomp_memory(COSTUME_ROWS + CHRISTIE, 1u) = *recomp_memory(COSTUME_TOTAL + CHRISTIE, 1u) = (uint8_t)christie.costumes;
     *recomp_memory_u32(COSTUME_IDS + CHRISTIE * 4u) = ID_LIST;
     *recomp_memory_u32(ROW_SIZES + CHRISTIE * 4u) = SIZE_LIST;
+    /* Keep extra_costumes' merged tables when her base lists are rewritten. */
+    recomp_extra_costumes_refresh_character(CHRISTIE);
 }
 
 static void start_read(void)
