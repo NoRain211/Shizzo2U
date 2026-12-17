@@ -4,6 +4,11 @@
 #endif
 /* Exercise the player, the names and assignments' files, and assignment
    failure paths without a game or audio device. */
+#include <stdbool.h>
+static bool use_test_clock;
+static double test_clock_ms;
+static double jukebox_test_now_ms(void) { return test_clock_ms; }
+#define RECOMP_JUKEBOX_NOW_MS() (use_test_clock ? jukebox_test_now_ms() : recomp_host_monotonic_ms())
 #include "adx_encoder.h"
 #include "jukebox.c"
 
@@ -1189,18 +1194,21 @@ static void test_deck(void)
     CHECK(levels[0] == 0.0f && levels[METER_BANDS - 1u] == 0.0f); /* the track is silent */
 
     /* Progress and loop count follow the heard sample even after the decoder
-       wraps ahead of the ear. */
+       wraps ahead of the ear. Use a controlled clock so host pauses cannot race
+       the 2.0 s loop boundary. */
+    use_test_clock = true;
+    test_clock_ms = 10000.0;
     tracks[0].loop_start = RATE;
     tracks[0].loop_end = 2 * RATE;
     play(0u, 0u);
     allow_submit = true;
     for (unsigned step = 0u; step < 3u; ++step) {
-        player.start_ms -= step < 2u ? 800.0 : 320.0; /* 1.92 s heard; +120 ms lead wraps past 2.0 s */
+        test_clock_ms += step < 2u ? 800.0 : 320.0; /* 1.92 s heard; +120 ms lead wraps past 2.0 s */
         feed();
     }
     CHECK(player.passes == 1u && player.sent > 2u * RATE);
     CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 0u);
-    player.start_ms -= 200.0; /* 2.12 s heard: 0.12 s into loop 1 (at loop_start = 1 s) */
+    test_clock_ms += 200.0; /* 2.12 s heard: 0.12 s into loop 1 (at loop_start = 1 s) */
     feed();
     allow_submit = false;
     CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 1u);
@@ -1208,20 +1216,21 @@ static void test_deck(void)
 
     /* Its end moves Play All on, and the page with it; a page on another track stays. */
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.playing && player.track == 1u && page.track == 1u);
     page.track = 0u;
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.playing && player.track == 0u && page.track == 0u);
     page.track = 1u;
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.track == 1u && page.track == 1u);
     stop();
+    use_test_clock = false;
     mode = MODE_REPEAT;
     memset(&albums[0], 0, sizeof albums[0]);
     album_count = 0u;

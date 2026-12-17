@@ -205,6 +205,7 @@ class DimensionsTests(unittest.TestCase):
                 image.write_bytes(damaged)
                 with self.assertRaisesRegex(ValueError, "RomFS"):
                     soundtrack.open_source(image)
+
     def test_dsp_adpcm_decodes_to_stereo_pcm(self):
         samples = [1, -2, 3, 7, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         # Scale 4 and no prediction: each sample is its nibble times 16.
