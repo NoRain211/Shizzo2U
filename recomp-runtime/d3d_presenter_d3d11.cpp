@@ -950,7 +950,6 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     if (presenter->context != nullptr) {
         presenter->context->OMSetRenderTargets(0u, nullptr, nullptr);
         presenter->context->ClearState();
-        presenter->context->Flush();
     }
     invalidateBoundState(presenter);
     presenter->main_dirty = true;
@@ -1051,6 +1050,11 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
        game's mode with the desktop unpainted. */
     leaveExclusive(presenter);
     releaseCom(presenter->swap_chain);
+    // Flush deferred destruction after every back-buffer view and swap chain are released.
+    if (presenter->context != nullptr) {
+        presenter->context->ClearState();
+        presenter->context->Flush();
+    }
     releaseCom(presenter->context);
     if (keep_device) presenter->device = nullptr;
     else releaseCom(presenter->device);
@@ -5109,8 +5113,9 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
    False when the device is fine (unless forced) or no new one could be made. */
 bool recoverLostDevice(RecompD3dPresenter *presenter, bool force = false)
 {
-    if (presenter->device == nullptr) return false;
-    const HRESULT reason = presenter->device->GetDeviceRemovedReason();
+    if (presenter->device == nullptr && !(force && presenter->device_failed)) return false;
+    const HRESULT reason = presenter->device != nullptr
+        ? presenter->device->GetDeviceRemovedReason() : DXGI_ERROR_DEVICE_REMOVED;
     if (SUCCEEDED(reason) && !force) return false;
     std::fprintf(stderr, "recomp d3d presenter: device lost reason=0x%08lX present_count=%u; recreating it\n",
         static_cast<unsigned long>(reason), static_cast<unsigned>(presenter->present_count));
@@ -5365,7 +5370,13 @@ RecompD3dPresenterError d3d_backend_submit(
     if (command == nullptr) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }
-    if (presenter->device_failed) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    if (presenter->device_failed) {
+        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END && presenter->visibility_interrupted) {
+            presenter->visibility_interrupted = false;
+            presenter->visibility_lost.push_back(command->data.visibility_index);
+        }
+        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    }
     const RecompD3dPresenterError result = submitCommand(presenter, command);
     // The command that found the device lost is dropped; a BEGIN is replayed so
     // its END matches, and the next frame draws on the new device.
