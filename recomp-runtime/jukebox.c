@@ -1545,8 +1545,9 @@ static void band_levels(const int16_t *ring, uint64_t end, double rate, float *l
 void recomp_jukebox_levels(float *levels, unsigned bands)
 {
     if (bands > METER_BANDS) bands = METER_BANDS;
-    const uint64_t end = player.playing && player.data != NULL ? heard() : 0u;
-    if (end >= METER_SAMPLES) band_levels(meter_ring, end, player.decoder.sample_rate, levels, bands);
+    const uint32_t rate = player.decoder.sample_rate;
+    const uint64_t end = player.playing && player.data != NULL && rate > 0u ? heard() : 0u;
+    if (end >= METER_SAMPLES) band_levels(meter_ring, end, rate, levels, bands);
     for (unsigned b = 0u; b < bands; ++b) {
         if (end < METER_SAMPLES) levels[b] = 0.0f;
         /* Each bar falls a little a frame, as a meter's does. */

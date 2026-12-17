@@ -496,7 +496,7 @@ static uint32_t put_cut(uint32_t buffer, unsigned max, const char *text)
 {
     unsigned chars = 0u;
     for (const char *at = text; *at != '\0'; ++chars) recomp_utf8_next(&at);
-    if (chars <= max) return put_text(buffer, max + 1u, text);
+    if (chars <= max || max < 4u) return put_text(buffer, max + 1u, text);
     put_text(buffer, max - 2u, text);
     unsigned n = 0u;
     while (u16(buffer + 2u * n) != 0u) ++n;
@@ -1332,7 +1332,9 @@ static uint32_t jukebox_draw(uint32_t context, uint32_t fade, uint32_t leaving)
     for (unsigned s = 0u; s < slots && tracks > 0u; ++s) {
         unsigned a, t;
         recomp_jukebox_slot_song(s, &a, &t);
-        if (a == album && t == track) jukebox_add(line, sizeof line, line[0] == '\0' ? ">> Plays for: %s" : ", %s", recomp_jukebox_slot_name(s));
+        const char *slot_name = recomp_jukebox_slot_name(s);
+        if (a == album && t == track && slot_name != NULL)
+            jukebox_add(line, sizeof line, line[0] == '\0' ? ">> Plays for: %s" : ", %s", slot_name);
     }
     jukebox_text(line, 64u, JB_LEFT + 10, JB_DECK_Y + 56, GREEN & 0xffffffu, 0u, 0.75f, JB_TITLE_W);
     jukebox_rect(JB_BAR_X, JB_BAR_Y, JB_BAR_W, 5, WELL, WELL, LAYER_EDGE);

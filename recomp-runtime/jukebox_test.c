@@ -908,25 +908,25 @@ static void test_deck(void)
     feed();
     allow_submit = false;
     CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 1u);
-    use_test_clock = false;
     tracks[0].loop_start = tracks[0].loop_end = 0;
 
     /* Its end moves Play All on, and the page with it; a page on another track stays. */
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.playing && player.track == 1u && page.track == 1u);
     page.track = 0u;
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.playing && player.track == 0u && page.track == 0u);
     page.track = 1u;
     player.finished = true;
-    player.start_ms -= 5000.0;
+    test_clock_ms += 5000.0;
     recomp_jukebox_pump();
     CHECK(player.track == 1u && page.track == 1u);
     stop();
+    use_test_clock = false;
     mode = MODE_REPEAT;
     memset(&albums[0], 0, sizeof albums[0]);
     album_count = 0u;
