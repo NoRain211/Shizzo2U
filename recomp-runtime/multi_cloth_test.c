@@ -359,12 +359,14 @@ int main(void)
 
     /* 8. note_cat + physics_init_hook (0x587f0) loads companion .mcl, clears overlaps, and respects VB extent. */
     {
-        char cat_path[256], mcl_path[256];
+        char cat_path[1024], mcl_path[1024];
         const char *tmp = getenv("TEMP");
         if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
         const unsigned long pid = test_pid();
-        snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test_%lu.CAT", tmp, pid);
-        snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test_%lu.mcl", tmp, pid);
+        const int n_cat = snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test_%lu.CAT", tmp, pid);
+        const int n_mcl = snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test_%lu.mcl", tmp, pid);
+        ok &= check(n_cat > 0 && (size_t)n_cat < sizeof cat_path && n_mcl > 0 && (size_t)n_mcl < sizeof mcl_path,
+            "temp fixture paths fit without truncation");
         size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
         FILE *f = fopen(mcl_path, "wb");
         ok &= check(f != NULL && fwrite(mcl, 1u, fsz, f) == fsz, "write temp mcl");
@@ -423,14 +425,26 @@ int main(void)
         remove(mcl_path);
     }
 
-    /* 9. Lookup stays cache-stable across online mode changes, while online suppresses stepping. */
-    recomp_multi_cloth_set_online(true);
-    ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "physics hook stays cache-stable online");
-    ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) != NULL, "render hook stays cache-stable online");
-    memset(g_ram + vb_data, 0, 96u);
-    recomp_multi_cloth_step_slot(0u, 0u, true);
-    ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1]) < 1e-6f, "online suppresses stepping");
-    recomp_multi_cloth_set_online(false);
+    /* 9. Lookup stays cache-stable across online mode changes, while online suppresses stepping on a loaded slot. */
+    {
+        size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "load slot for online suppression test");
+        recomp_multi_cloth_set_online(true);
+        ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "physics hook stays cache-stable online");
+        ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) != NULL, "render hook stays cache-stable online");
+        memset(g_ram + vb_data, 0, 96u);
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1]) < 1e-6f, "online suppresses stepping on loaded slot");
+        recomp_multi_cloth_set_online(false);
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1] - 0.5f) < 1e-4f, "offline resumes stepping on loaded slot");
+
+        /* Negative sphere/capsule radii must be rejected on load. */
+        size_t neg_s = build_test_mcl(mcl, 2u, z3, z3, z3, -0.15f);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, neg_s), "reject negative sphere radius");
+        size_t neg_c = build_test_mcl(mcl, 1u, z3, z3, z3, -0.05f);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, neg_c), "reject negative capsule radius");
+    }
 
     /* 10. Order-independent crown guidance on a 35-edge tip-to-root chain (35 mm < 85 mm radius),
            and aggregate collider work cap rejects adversarial node*collider counts. */
@@ -495,10 +509,11 @@ int main(void)
         ok &= check(fabsf(tip_y[0] - tip_y[1]) < 1e-6f, "35-edge crown guidance is edge-order independent");
         ok &= check(tip_y[0] > tip_y[2] + 1e-4f, "35-edge tip-to-root chain receives crown guidance");
 
-        /* Aggregate collider work cap: 3000 free nodes * 100 colliders = 300,000 > 250,000 -> rejected. */
-        const uint32_t big_n = 3000u, big_c = 100u;
-        const size_t cap_sz = 16u + 56u + (size_t)big_n * 16u + (size_t)big_c * 44u;
-        uint8_t *cap_buf = (uint8_t *)calloc(1u, cap_sz);
+        /* Aggregate collider work cap: 1 layer of 1500*100 = 150,000 loads,
+           while 2 layers totaling 300,000 > 250,000 are rejected. */
+        const uint32_t layer_n = 1500u, layer_c = 100u;
+        const size_t one_layer_sz = 56u + (size_t)layer_n * 16u + (size_t)layer_c * 44u;
+        uint8_t *cap_buf = (uint8_t *)calloc(1u, 16u + 2u * one_layer_sz);
         ok &= check(cap_buf != NULL, "alloc collider cap fixture");
         if (cap_buf != NULL) {
             size_t cp = 0u;
@@ -506,13 +521,19 @@ int main(void)
             put_u32(cap_buf + cp, 1u); cp += 4u;
             put_u32(cap_buf + cp, 1u); cp += 4u;
             put_u32(cap_buf + cp, 0u); cp += 4u;
-            cap_buf[cp + 0u] = 1u;
-            put_u32(cap_buf + cp + 4u, big_n);
-            put_u32(cap_buf + cp + 28u, big_c);
-            cp += 56u;
-            for (uint32_t i = 0u; i < big_n; ++i, cp += 16u) put_u32(cap_buf + cp + 12u, 1u);
-            for (uint32_t i = 0u; i < big_c; ++i, cp += 44u) { cap_buf[cp] = 2u; cap_buf[cp + 1u] = 1u; }
-            ok &= check(!recomp_multi_cloth_load_bytes(0u, cap_buf, cp), "reject excessive slot collider work");
+            for (unsigned li = 0u; li < 2u; ++li) {
+                cap_buf[cp + 0u] = 1u;
+                put_u32(cap_buf + cp + 4u, layer_n);
+                put_u32(cap_buf + cp + 28u, layer_c);
+                cp += 56u;
+                for (uint32_t i = 0u; i < layer_n; ++i, cp += 16u) put_u32(cap_buf + cp + 12u, 1u);
+                for (uint32_t i = 0u; i < layer_c; ++i, cp += 44u) { cap_buf[cp] = 2u; cap_buf[cp + 1u] = 1u; }
+            }
+            ok &= check(recomp_multi_cloth_load_bytes(0u, cap_buf, 16u + one_layer_sz),
+                "single 150k collider layer fits aggregate slot budget");
+            put_u32(cap_buf + 8u, 2u);
+            ok &= check(!recomp_multi_cloth_load_bytes(0u, cap_buf, 16u + 2u * one_layer_sz),
+                "two 150k collider layers exceed 250k aggregate slot budget");
             free(cap_buf);
         }
     }

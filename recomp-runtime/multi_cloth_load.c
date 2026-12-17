@@ -34,6 +34,7 @@ static void free_layer(McLayer *layer)
     free(layer->writes);
     free(layer->colliders);
     free(layer->cohesions);
+    free(layer->free_nodes);
     free(layer->pos);
     free(layer->prev);
     free(layer->norm);
@@ -168,7 +169,7 @@ static bool compute_root_distances(McLayer *l, float *root_dist)
         for (uint32_t ai = head[u]; ai < head[u + 1u]; ++ai) {
             const uint16_t v = adj[ai].to;
             const float nd = du + adj[ai].w;
-            if (nd + 1e-6f < root_dist[v] && nd < max_need) {
+            if (nd < root_dist[v] && nd < max_need) {
                 root_dist[v] = nd;
                 if (hpos[v] == 0xffffu) {
                     heap[hsize] = v;
@@ -462,6 +463,19 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         }
         l->nodes[l->pins[i].node].is_free = 0u;
     }
+    uint32_t free_count = 0u;
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
+        if (l->nodes[i].is_free) ++free_count;
+    }
+    if (free_count > 0u) {
+        l->free_nodes = (uint16_t *)malloc((size_t)free_count * sizeof(uint16_t));
+        if (l->free_nodes == NULL) return false;
+        uint32_t fi = 0u;
+        for (uint32_t i = 0u; i < l->node_count; ++i) {
+            if (l->nodes[i].is_free) l->free_nodes[fi++] = (uint16_t)i;
+        }
+        l->free_node_count = free_count;
+    }
     for (uint32_t i = 0u; i < l->edge_count; ++i, pos += 12u) {
         l->edges[i].a = rd_u16(data + pos + 0u);
         l->edges[i].b = rd_u16(data + pos + 2u);
@@ -507,6 +521,10 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
             !finite3(l->colliders[i].p1) || !finite3(l->colliders[i].p2) || !isfinite(l->colliders[i].radius)) {
             return false;
         }
+        if ((l->colliders[i].type == MC_COLLIDER_SPHERE || l->colliders[i].type == MC_COLLIDER_CAPSULE) &&
+            l->colliders[i].radius < 0.0f) {
+            return false;
+        }
         if (l->colliders[i].type == MC_COLLIDER_OBB) init_obb_basis(&l->colliders[i]);
     }
     l->initialized = false;
@@ -534,11 +552,7 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         McLayer *l = &mc_slots[slot].layers[li];
         mc_slots[slot].layer_count = li + 1u;
         if (!parse_layer(l, data, size, &pos)) { ok = false; break; }
-        uint32_t free_nodes = 0u;
-        for (uint32_t i = 0u; i < l->node_count; ++i) {
-            if (l->nodes[i].is_free) ++free_nodes;
-        }
-        total_collider_work += (uint64_t)free_nodes * l->collider_count;
+        total_collider_work += (uint64_t)l->free_node_count * l->collider_count;
         if (total_collider_work > MC_MAX_SLOT_COLLIDER_WORK) { ok = false; break; }
         layer_root_dist[li] = (float *)malloc((size_t)l->node_count * sizeof(float));
         if (layer_root_dist[li] == NULL) { ok = false; break; }
