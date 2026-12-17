@@ -461,7 +461,7 @@ void recomp_costume_menu_poll(uint32_t present)
     static bool star_down[PADS][RECOMP_COSTUME_TEAMS], y_down[PADS];
     menu.modifier_held = menu.tab_open;
     for (unsigned port = 0; port < PADS; ++port) {
-        const bool held = pad_state[port].open, both = held && pad_state[port].r3;
+        const bool held = pad_state[port].open || menu.tab_open, both = held && pad_state[port].r3;
         menu.modifier_held |= held;
         const bool all_held = both && pad_state[port].lt && pad_state[port].rt;
         adjust_opacity(0, held_steps(&opacity_hold[port][0], all_held && pad_state[port].lb, now));

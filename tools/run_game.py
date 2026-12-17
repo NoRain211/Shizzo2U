@@ -142,23 +142,32 @@ def doaxbv_disc():
     if named:
         return Path(named)
     path_file = ROOT / "private" / "doaxbv-path.txt"
+
+    def remember(path):
+        try:
+            path_file.parent.mkdir(parents=True, exist_ok=True)
+            path_file.write_text(str(path), encoding="utf-8")
+        except OSError:
+            pass
+
     if path_file.is_file():
-        lines = path_file.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = path_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            lines = []
         remembered = lines[0].strip() if lines else ""
         if remembered and Path(remembered).exists():
             return Path(remembered)
     for image in sorted((ROOT / "private").glob("*.iso")):
         name = image.name.lower()
         if "xtreme" in name or "doax" in name or "beach" in name:
-            path_file.parent.mkdir(parents=True, exist_ok=True)
-            path_file.write_text(str(image), encoding="utf-8")
+            remember(image)
             return image
     sister = ROOT.parent / "doaxbv-re" / "private" / "disc"
     for afs in [*sorted((ROOT / "private").glob("*/datahdd.afs")), *sorted((ROOT / "private").glob("*/*/datahdd.afs")),
                 sister / "datahdd.afs", *sorted(sister.glob("*/datahdd.afs"))]:
         if afs.is_file() and (afs.parent / "datadvd.afs").is_file():
-            path_file.parent.mkdir(parents=True, exist_ok=True)
-            path_file.write_text(str(afs.parent), encoding="utf-8")
+            remember(afs.parent)
             return afs.parent
     return None
 
@@ -193,7 +202,8 @@ def swimsuit_env():
     disc = doaxbv_disc()
     if disc is None:
         return {}
-    pack = suit_pack()
+    named_pack = os.environ.get("RECOMP_COSTUME_PACK")
+    pack = Path(named_pack) if named_pack else suit_pack()
     if pack is None:
         return {}
     env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
@@ -239,7 +249,10 @@ def settings_env(env, cli, saved, swimsuits=None):
             env.pop(key, None)
     elif use_swimsuits:
         env.pop("RECOMP_COSTUME_START_FAVORITE", None)
-        env.update(swimsuit_env())
+        for key, value in swimsuit_env().items():
+            if key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK") and env.get(key):
+                continue
+            env[key] = value
     return env
 
 
