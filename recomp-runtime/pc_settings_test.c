@@ -963,7 +963,7 @@ int main(void)
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 14u * 28u) == 0u); /* HUD's 7 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 16u * 28u) == 0u); /* HUD's 8 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -1396,7 +1396,7 @@ int main(void)
     expect("options init clears jukebox", options_inits == 3u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 7u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 8u); /* HUD, the category it left on */
     /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
        skips restoring when group 7 is unloaded. */
     recomp_jukebox_request_page();

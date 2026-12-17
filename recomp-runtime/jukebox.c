@@ -1389,7 +1389,6 @@ static bool next_sample(int16_t out[2])
         const uint32_t at = p->user_at++;
         out[0] = p->user_pcm[2u * at];
         out[1] = p->user_pcm[2u * at + 1u];
-        ++p->position;
         return true;
     }
     const uint32_t channels = p->decoder.channels, block = RECOMP_ADX_FRAME_BYTES * channels;
@@ -1492,7 +1491,6 @@ static void feed(void)
                     player.skip = 0u;
                     player.carry_count = player.carry_used = 0u;
                 }
-                player.position = 0u;
                 player.finished = false;
                 player.start_ms = now;
                 player.sent = 0u;
