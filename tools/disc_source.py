@@ -268,6 +268,8 @@ def open_source(path):
 def detect(source):
     """doa3, doa4, doa2u, doaxbv, doad or None, from the files on the disc."""
     # Dead or Alive Dimensions (3DS): its music bank and the bank's cues.
+    if isinstance(source, Ctr):
+        return "doad" if source.find("sound/bgm.ssw") and source.find("sound/bgm.sso") else None
     if source.find("sound/bgm.ssw") and source.find("sound/bgm.sso"):
         return "doad"
     if source.find("SOUND/bgm_stream.xwb") and source.find("snd.afs"):
