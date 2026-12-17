@@ -23,6 +23,22 @@
 #define XBOX_PCR_BASE (XBOX_KERNEL_DATA_BASE + 0x800u)
 #define XBOX_PCR_SIZE 0x400u
 
+/* Loading banks 8/9 and opening Battle Record normally borrow a 6 MiB
+   stage slot. Both slots are live on a two-tier Tag or Team stage. */
+#define XBOX_STAGE_SCRATCH_BASE 0x06000000u
+#define XBOX_STAGE_SCRATCH_SIZE 0x00600000u
+
+static inline bool xbox_stage_scratch(uint32_t address)
+{
+    return address - XBOX_STAGE_SCRATCH_BASE < XBOX_STAGE_SCRATCH_SIZE;
+}
+
+static inline uint32_t xbox_texture_remaining(uint32_t address)
+{
+    if (xbox_stage_scratch(address)) return XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE - address;
+    return address < 0x04000000u ? 0x04000000u - address : 0u;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

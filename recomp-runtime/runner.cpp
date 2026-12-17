@@ -907,9 +907,11 @@ static void bootGuest()
         std::cerr << "recomp runner: save recovery failed; guest not started\n";
         std::exit(2);
     }
-    static RecompMemoryRegion region;
-    region = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
-    recomp_runtime_init(&region, 1u, nullptr, 0u, nullptr, 0u);
+    alignas(4096) static uint8_t stageScratch[XBOX_STAGE_SCRATCH_SIZE];
+    static RecompMemoryRegion regions[2];
+    regions[0] = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
+    regions[1] = {XBOX_STAGE_SCRATCH_BASE, sizeof stageScratch, stageScratch};
+    recomp_runtime_init(regions, 2u, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
     if (!recomp_netplay_session_read_env()) {
         std::cerr << "recomp runner: RECOMP_ROLLBACK must be loopback, with decimal frame counts and "

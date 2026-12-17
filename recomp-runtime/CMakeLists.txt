@@ -459,6 +459,8 @@ add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_executable(recomp_tag_stage_test tag_stage.c tag_stage_test.c)
+add_test(NAME recomp-runtime-tag-stage COMMAND recomp_tag_stage_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
@@ -1213,7 +1215,7 @@ if(RECOMP_PROGRAM_DIR)
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
-        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
+        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c tag_stage.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
         game_hud_text.c
