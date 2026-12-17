@@ -596,11 +596,19 @@ int main(void)
             free(cap_buf);
         }
 
-        /* Misaligned vb_offset (not on 32-byte vertex record boundary) rejected at load. */
+        /* Misaligned vb_offset (not on 32-byte vertex record boundary) rejected at load.
+           build_test_mcl layout: 16 hdr + 56 layer + 3*16 nodes + 16 pin + 3*12 edges + 2*8 links + 8 tri = 196;
+           write 0's vb_offset sits at +4 (byte 200). */
+        const size_t write0_vb_offset = 16u + 56u + 3u * 16u + 16u + 3u * 12u + 2u * 8u + 8u + 4u;
         size_t mis_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
-        put_u32(mcl + 16u + 56u + 32u + 16u + 12u + 4u, 4u);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, mis_sz),
+            "control fixture loads before vb_offset patch");
+        put_u32(mcl + write0_vb_offset, 32u);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, mis_sz),
+            "aligned vb_offset=32 accepted");
+        put_u32(mcl + write0_vb_offset, 4u);
         ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, mis_sz),
-            "misaligned vb_offset rejected");
+            "misaligned vb_offset=4 rejected");
 
         /* Aggregate structural edge budget: 2 layers x 40,000 edges = 80,000 > 65,536 rejected. */
         const uint32_t en = 40000u;
