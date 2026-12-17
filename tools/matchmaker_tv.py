@@ -18,6 +18,7 @@ TV_PUBLISH_PER_SECOND = 25  # msg10 runs at 12 pkt/s; headroom for header + end 
 TV_PUBLISHER_SILENT = 1.5  # seconds before failover to the other fighter
 TV_OFFER_SECONDS = 10.0  # slot reservation hold while #1 waitlisted spectator confirms
 TV_ACCEPT_SECONDS = 10.0  # grace window after accept while real FIND + join completes
+TV_JOIN_TOAST_COOLDOWN = 30.0  # per-viewer cooldown before a leave+rejoin re-emits TV_VIEWERS_JOINED
 TV_MAX_SETTINGS = 64  # DOA2U type-14 settings record is 49 bytes
 TV_MAX_PAYLOAD = 512  # largest DOA2U msg10 record is 413 bytes + 3-byte datagram header
 TV_MAX_PLAYERS = 8  # g_session_players slots
@@ -98,6 +99,7 @@ class TvSession:
 
     def __init__(self, now):
         self.spectators = {}  # viewer XUID -> bool (needs_first_frame)
+        self.join_toast_at = {}  # viewer XUID -> last monotonic time a join toast was broadcast
         self.waitlist = []  # ordered viewer XUIDs waiting for an open public slot
         self.reserved_xuid = None
         self.reserved_until = 0.0
@@ -446,7 +448,15 @@ class MatchmakerTv:
                 out.append((self.header(TV_FRAME) + me.nonce +
                             TV_FRAME_HEAD.pack(session.kid, TV_STREAM_HEADER, 0, len(tv.header)) +
                             tv.header, me.endpoint))
-            out.extend(self.notify_lobby_viewers(session, now, joined_tag=me.gamertag if newly_joined else b""))
+            joined_tag = b""
+            if newly_joined:
+                cutoff = now - TV_JOIN_TOAST_COOLDOWN
+                if tv.join_toast_at:
+                    tv.join_toast_at = {x: t for x, t in tv.join_toast_at.items() if t > cutoff}
+                if me.xuid not in tv.join_toast_at:
+                    tv.join_toast_at[me.xuid] = now
+                    joined_tag = me.gamertag
+            out.extend(self.notify_lobby_viewers(session, now, joined_tag=joined_tag))
             return out
         if me.xuid not in tv.spectators:
             return status(self.E_INVALIDARG, session)
