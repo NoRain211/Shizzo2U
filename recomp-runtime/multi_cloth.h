@@ -38,7 +38,10 @@ void recomp_multi_cloth_render_task_with_base(RecompFunction base);
 /* Returns the manual hooks for 0x587f0 (physics init) and 0x5a740 (render task). */
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address);
 
-/* Rollback / SyncTest snapshot interface for host-side cloth physics buffers. */
+/* Rollback / SyncTest snapshot interface for host-side cloth physics buffers.
+   State blocks must be zero-initialized before their first save; saving into a
+   previously saved block frees the blob it held, and release must precede
+   freeing a saved block. */
 size_t recomp_multi_cloth_state_size(void);
 void recomp_multi_cloth_state_save(void *state);
 void recomp_multi_cloth_state_restore(const void *state);

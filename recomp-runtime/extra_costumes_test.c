@@ -45,9 +45,11 @@ uint8_t *recomp_memory(uint32_t at, size_t size)
     return ram + at;
 }
 static const char *last_noted_cat_path;
+static uint32_t last_noted_cat_size;
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
 {
-    (void)guest_address; (void)size;
+    (void)guest_address;
+    last_noted_cat_size = size;
     last_noted_cat_path = cat_path;
 }
 uint32_t *recomp_memory_u32_checked(uint32_t at) { return (uint32_t *)(void *)recomp_memory(at, 4u); }
@@ -599,13 +601,15 @@ int main(void)
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
     CHECK(recomp_runtime.registers.eax == 7u);
-    /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback. */
+    /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback,
+       and pre-zeroes size_out so a stale value cannot invalidate unrelated multi-cloth records. */
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 0x7f10u;
     WORD(0x2008u) = BUFFER;
     WORD(0x200cu) = 0x94u;
+    WORD(0x94u) = 0x5000u;
     recomp_extra_costumes_start_read_with_fallback(stub_fallback_read);
-    CHECK(recomp_runtime.registers.eax == 7u);
+    CHECK(recomp_runtime.registers.eax == 7u && last_noted_cat_size == 0u);
     recomp_extra_costumes_set_online(true);
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 20u;
