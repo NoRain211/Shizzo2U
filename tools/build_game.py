@@ -19,6 +19,7 @@ import uuid
 
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
+from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -705,6 +706,36 @@ def update_soundtrack():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
+def resolve_optional_discs(args):
+    """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
+    if args.lift_only:
+        return {}
+    explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
+    has_explicit = any(path is not None for path in explicit.values())
+    auto_search = (
+        args.iso is not None
+        and not args.no_optional_discs
+        and not args.build_only
+        and not args.update
+    )
+    if not has_explicit and not auto_search:
+        return {}
+    plan = plan_optional_discs(ROOT, reference_iso=args.iso, explicit=explicit, auto_search=auto_search)
+    if auto_search and sys.stdin.isatty() and sys.stdout.isatty():
+        selected = prompt_missing_discs(plan)
+    else:
+        selected = {}
+        for entry in plan:
+            if entry["imported"] or not entry["found"]:
+                continue
+            selected[entry["id"]] = Path(entry["found"])
+            if entry["source"] == "found":
+                print(f"Found {entry['title']} disc: {entry['found']}", flush=True)
+    if selected:
+        remember_discs(ROOT, selected)
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path, nargs="?",
@@ -717,8 +748,15 @@ def main():
     modes.add_argument("--update", action="store_true",
                        help="Rebuild from private/play-disc after an update, checked like an ISO build")
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
+    parser.add_argument("--doa3", type=Path, help="Optional Dead or Alive 3 ISO or extracted disc folder to import")
+    parser.add_argument("--doa4", type=Path, help="Optional Dead or Alive 4 ISO or extracted disc folder to import")
+    parser.add_argument("--doaxbv", "--doax", type=Path, help="Optional Xtreme Beach Volleyball ISO or extracted folder")
+    parser.add_argument("--doad", type=Path, help="Optional Dimensions decrypted .cci/.3ds or extracted RomFS folder")
+    parser.add_argument("--no-optional-discs", action="store_true",
+                        help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
     try:
+        optional_selected = resolve_optional_discs(args)
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
@@ -727,6 +765,8 @@ def main():
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
         update_soundtrack()
+        if optional_selected:
+            import_optional_assets(ROOT, optional_selected, run=subprocess.call)
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))
