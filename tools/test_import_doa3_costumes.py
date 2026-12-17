@@ -159,6 +159,20 @@ class CostumeFormatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(bad))
 
+        # Grid byte +5 is rows (<= 27) and byte +6 is columns (<= 23), matching DOA2.xbe 0x4cad0.
+        self.assertTrue(costume_format.grid_fits(27, 23, 0))
+        self.assertFalse(costume_format.grid_fits(28, 23, 0))
+        self.assertFalse(costume_format.grid_fits(23, 24, 0))
+        asym = bytearray(cat)
+        asym[0x20 + rec2 + 5] = 27
+        asym[0x20 + rec2 + 6] = 23
+        asym_expected = (10 + 16) * 0x40 + (27 * 0x1C + 23 * 4 + 27 * 24 * 0x40)
+        self.assertEqual(costume_format.check_physics_limits(bytes(asym)), asym_expected)
+        asym[0x20 + rec2 + 5] = 23
+        asym[0x20 + rec2 + 6] = 24
+        with self.assertRaises(ValueError):
+            costume_format.check_physics_limits(bytes(asym))
+
     def test_plain_doa3_cat_recovers_xor_and_obfuscated_headers(self):
         # Build a minimal valid plain DOA3 CAT body:
         # 0x14: section A (list at +0x14 -> 0xFF, mat table empty at +0x18 -> 0xFF)
@@ -810,6 +824,18 @@ class BoosterLayoutTests(unittest.TestCase):
                 )
             self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X6r")
             self.assertFalse((mods / "pack" / "costumes" / "05" / "03.xpr").exists())
+
+    def test_mixed_case_costume_paths_discovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            slot_dir = mods / "MixedPack" / "Costumes" / "05"
+            slot_dir.mkdir(parents=True)
+            (slot_dir / "00.XPR").write_bytes(b"x")
+            (slot_dir / "00.CAT").write_bytes(b"c")
+            self.assertEqual(costume_format.occupied_slots_in(mods), {5: {0}})
+            self.assertEqual(costume_format.active_costume_pairs_in(mods), {5: {"00"}})
+            self.assertEqual(costume_format.active_costume_keys_in(mods), {(5, "00")})
+            self.assertEqual(costume_format.find_mod_primary_slots(mods), {"mixedpack": (5, 0)})
 
 
 if __name__ == "__main__":

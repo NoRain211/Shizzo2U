@@ -588,8 +588,13 @@ def pose_tables(cat):
     return out
 
 
-def grid_fits(columns, rows, flags):
-    """Whether a DOA2U kind-2 cloth grid fits FUN_0004cad0's node table."""
+def grid_fits(rows, columns, flags):
+    """Whether a DOA2U kind-2 cloth grid fits FUN_0004cad0's node table.
+
+    In DOA2.xbe cloth_grid_init (0x4cad0), byte +5 (rows/strands) is capped at
+    <= 0x1c (clamped to 0x1b = 27) and byte +6 (columns/links) at <= 0x18
+    (clamped to 0x17 = 23).
+    """
     if rows <= 0 or columns <= 0 or rows > 27 or columns > 23:
         return False
     return (rows + 1) * (columns + 1) <= 700 or (flags & 0xFFFF) == 0
@@ -763,6 +768,7 @@ def plain_doa3_cat(cat):
 def _iter_active_costume_files(mods_dir, suffix, ignore_mods=(), ignore_rel_by_mod=None):
     """Yield (mod_name_lower, char_id, stem_lower, path) for active `*{suffix}` files under `mods_dir`."""
     mods_dir = Path(mods_dir)
+    suffix_low = suffix.lower()
     ignored = {m.lower() for m in ignore_mods}
     ignored_rels = {
         m.lower(): {Path(r).as_posix().lower() for r in rels}
@@ -774,19 +780,22 @@ def _iter_active_costume_files(mods_dir, suffix, ignore_mods=(), ignore_rel_by_m
         mod_low = mod.name.lower()
         if not mod.is_dir() or mod.name.startswith((".", "_")) or mod_low in ignored:
             continue
-        costumes = mod / "costumes"
-        if not costumes.is_dir():
+        costume_dirs = [d for d in sorted(mod.iterdir()) if d.is_dir() and d.name.lower() == "costumes"]
+        if not costume_dirs:
             continue
         skip_rels = ignored_rels.get(mod_low, ())
-        for p in sorted(costumes.rglob(f"*{suffix}")):
-            rel_no_ext = p.relative_to(mod).with_suffix("").as_posix().lower()
-            if rel_no_ext in skip_rels:
-                continue
-            try:
-                char_id = int(p.parent.name)
-            except ValueError:
-                continue
-            yield mod_low, char_id, p.stem.lower(), p
+        for costumes in costume_dirs:
+            for p in sorted(costumes.rglob("*")):
+                if not p.is_file() or p.suffix.lower() != suffix_low:
+                    continue
+                rel_no_ext = p.relative_to(mod).with_suffix("").as_posix().lower()
+                if rel_no_ext in skip_rels:
+                    continue
+                try:
+                    char_id = int(p.parent.name)
+                except ValueError:
+                    continue
+                yield mod_low, char_id, p.stem.lower(), p
 
 
 def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
@@ -880,27 +889,17 @@ def allocate_primary_slot(next_slots, occupied_slots, char_id):
 
 def find_mod_primary_slots(mods_dir):
     """Map active mod folder name (lower) -> (character_id, slot) for single-row mods."""
-    mods_dir = Path(mods_dir)
+    cats = {
+        (mod_low, char_id, stem)
+        for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat")
+        if is_canonical_primary_stem(stem)
+    }
     found = {}
-    if not mods_dir.is_dir():
-        return found
-    for mod in sorted(mods_dir.iterdir()):
-        if not mod.is_dir() or mod.name.startswith((".", "_")):
+    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr"):
+        if mod_low in found or not is_canonical_primary_stem(stem):
             continue
-        costumes = mod / "costumes"
-        if not costumes.is_dir():
-            continue
-        for p in sorted(costumes.rglob("*.xpr")):
-            stem = p.stem.lower()
-            if not is_canonical_primary_stem(stem):
-                continue
-            if not p.with_suffix(".cat").is_file():
-                continue
-            try:
-                found[mod.name.lower()] = (int(p.parent.name), int(stem))
-                break
-            except ValueError:
-                continue
+        if (mod_low, char_id, stem) in cats:
+            found[mod_low] = (char_id, int(stem))
     return found
 
 
