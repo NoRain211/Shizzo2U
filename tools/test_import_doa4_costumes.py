@@ -522,6 +522,78 @@ class Doa4LayoutTests(unittest.TestCase):
             receipt = json.loads((out_dir / import_doa4_costumes.RECEIPT_NAME).read_text(encoding="utf-8"))
             self.assertEqual(receipt, {"christie": True})
 
+    def test_hand_normal_comparison_sparse_tips_recolor_conflicts_and_early_only_filter(self):
+        # Conflict detection for both variant and stock-variant destinations across active mods.
+        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor05"],
+                existing_mod_slots={"kor02": (21, 3)},
+                existing_active_keys={(21, "03_1")},
+            )
+        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kas06"],
+                existing_active_keys={(5, "s00_0")},
+            )
+
+        # Non-canonical single-digit installed primary (3.xpr) does not satisfy canonical 03 dependency.
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            bad = mods / "kor02" / "costumes" / "21" / "3.xpr"
+            bad.parent.mkdir(parents=True)
+            bad.write_bytes(b"X")
+            bad.with_suffix(".cat").write_bytes(b"C")
+            self.assertNotIn("kor02", costume_format.find_mod_primary_slots(mods))
+
+            # --only filters before reading payloads from a loose folder (corrupt/unreadable sibling untouched).
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "gen02.tpr").write_bytes(b"GOOD_T")
+            (src / "gen02.cat").write_bytes(b"GOOD_C")
+            (src / "genaa.tpr").write_bytes(b"HEAD_T")
+            (src / "genaa.cat").write_bytes(b"HEAD_C")
+            (src / "kas02.tpr").write_bytes(b"BAD_T")
+            (src / "kas02.cat").write_bytes(b"BAD_C")
+            orig_read = Path.read_bytes
+
+            def guarded_read(p):
+                if p.stem.lower().startswith("kas"):
+                    raise OSError("unselected file should not be read")
+                return orig_read(p)
+
+            with mock.patch.object(Path, "read_bytes", guarded_read):
+                bodies, heads = import_doa4_costumes.collect_doa4_sources(src, only={"gen02"})
+            self.assertEqual(set(bodies), {"gen02"})
+            self.assertEqual(set(heads), {"genaa"})
+
+        if costume_format.np is not None:
+            np = costume_format.np
+            # Sparse hand with only 2 vertices still produces a finite 12-float descriptor.
+            rest = np.array([[0.1, 0.0, 0.0], [0.2, 0.0, 0.05]], dtype=np.float32)
+            pose = np.array([[0.1, 0.02, 0.0], [0.2, 0.04, 0.05]], dtype=np.float32)
+            desc = costume_doa4.hand_motion(pose, rest)
+            self.assertEqual(desc.shape, (12,))
+            self.assertTrue(np.isfinite(desc).all())
+
+            # Two 6-channel hand MPPs matching in position but differing in pose-1 normals do NOT share APV values.
+            rposes = np.array([
+                [[1.0, 2.0, 3.0, 0.0, 1.0, 0.0]],
+                [[1.0, 2.5, 3.0, 0.0, 1.0, 0.0]],
+            ], dtype=np.float32)
+            lposes = np.array([
+                [[-1.0, 2.0, 3.0, 0.0, 1.0, 0.0]],
+                [[-1.0, 2.5, 3.0, 0.0, 0.0, 1.0]],  # normal differs at pose 1
+            ], dtype=np.float32)
+            model = SimpleNamespace(high={11: 10, 5: 11})
+
+            def fake_mpp(_m, slot):
+                return (np.array([0]), np.array([0]), rposes if slot == 0 else lposes)
+
+            with mock.patch.object(costume_doa4, "mpp", side_effect=fake_mpp):
+                out = list(costume_doa4.hand_sets(model, [0, 1]))
+            self.assertEqual(len(out), 2)
+            self.assertFalse(np.allclose(out[0][2], out[1][2]))
+
 
 if __name__ == "__main__":
     unittest.main()

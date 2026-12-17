@@ -33,6 +33,7 @@ from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    active_costume_keys_in,
     allocate_primary_slot,
     extra_pair_counts_in,
     find_mod_primary_slots,
@@ -124,6 +125,7 @@ def plan_doa4_layout(
     existing_pair_counts=None,
     existing_mod_slots=None,
     preserve_primary_slots=None,
+    existing_active_keys=None,
     stock_replacements=True,
     include_christie=False,
 ):
@@ -148,6 +150,7 @@ def plan_doa4_layout(
         pair_counts = {c: len(slots) for c, slots in occupied.items()}
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
     preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
+    active_keys = set(existing_active_keys or ())
     other_primaries = set(mod_slots.values())
 
     def reserve_pair(host, char_id):
@@ -194,9 +197,14 @@ def plan_doa4_layout(
             raw_id = STOCK_REPLACEMENT_OF[name]
             planned.append((name, host, Path("costumes", f"{char_id:02d}", f"r{raw_id:02d}")))
         elif name in STOCK_VARIANT_OF:
-            reserve_pair(host, char_id)
             stock_group, col = STOCK_VARIANT_OF[name]
-            planned.append((name, host, Path("costumes", f"{char_id:02d}", f"s{stock_group:02d}_{col}")))
+            target_stem = f"s{stock_group:02d}_{col}"
+            if (char_id, target_stem) in active_keys:
+                raise ValueError(
+                    f"{name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
+                )
+            reserve_pair(host, char_id)
+            planned.append((name, host, Path("costumes", f"{char_id:02d}", target_stem)))
         elif name in VARIANT_OF:
             parent, col = VARIANT_OF[name]
             if parent not in base_slots:
@@ -207,8 +215,13 @@ def plan_doa4_layout(
                     f"variant {name} parent {parent} belongs to fighter {parent_char:02d} slot {slot}, "
                     f"expected fighter {char_id:02d}"
                 )
+            target_stem = f"{slot:02d}_{col}"
+            if (parent_char, target_stem) in active_keys:
+                raise ValueError(
+                    f"{name}: target costumes/{parent_char:02d}/{target_stem} conflicts with another active mod"
+                )
             reserve_pair(host, parent_char)
-            planned.append((name, host, Path("costumes", f"{parent_char:02d}", f"{slot:02d}_{col}")))
+            planned.append((name, host, Path("costumes", f"{parent_char:02d}", target_stem)))
 
     seen = set()
     for name, _host, rel_stem in planned:
@@ -218,8 +231,14 @@ def plan_doa4_layout(
     return planned
 
 
-def collect_doa4_sources(source_path, *, include_christie=False):
-    """Load playable DOA4 costume bodies and heads as {stem: (tpr_bytes, cat_bytes)}."""
+def collect_doa4_sources(source_path, *, include_christie=False, only=None):
+    """Load playable DOA4 costume bodies and heads as {stem: (tpr_bytes, cat_bytes)}.
+
+    When `only` is provided, only the requested body stems and their `<prefix>aa`
+    heads are read so unreadable or truncated unselected entries do not fail the run.
+    """
+    wanted = {n.lower() for n in only} if only is not None else None
+    wanted_heads = {f"{n[:3]}aa" for n in wanted} if wanted is not None else None
     path = Path(source_path)
     # Plain folder of .tpr/.cat files (e.g. manually extracted costumes).
     if path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file():
@@ -230,9 +249,11 @@ def collect_doa4_sources(source_path, *, include_christie=False):
                 continue
             stem = tpr.stem.lower()
             if COSTUME_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
-                bodies[stem] = (tpr.read_bytes(), cat.read_bytes())
+                if wanted is None or stem in wanted:
+                    bodies[stem] = (tpr.read_bytes(), cat.read_bytes())
             elif HEAD_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
-                heads[stem] = (tpr.read_bytes(), cat.read_bytes())
+                if wanted_heads is None or stem in wanted_heads:
+                    heads[stem] = (tpr.read_bytes(), cat.read_bytes())
         return bodies, heads
 
     source = open_source(str(source_path))
@@ -246,9 +267,11 @@ def collect_doa4_sources(source_path, *, include_christie=False):
                     if host_of_doa4(stem, include_christie=include_christie) is None:
                         continue
                     if COSTUME_STEM.fullmatch(stem):
-                        bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
+                        if wanted is None or stem in wanted:
+                            bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
                     elif HEAD_STEM.fullmatch(stem):
-                        heads[stem] = (afs.read(tpr_i), afs.read(cat_i))
+                        if wanted_heads is None or stem in wanted_heads:
+                            heads[stem] = (afs.read(tpr_i), afs.read(cat_i))
         return bodies, heads
     finally:
         source.close()
@@ -319,28 +342,36 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
     christie_skeleton = tag8_skeleton(christie_cat.read_bytes()) if christie_cat.is_file() else None
     include_christie = christie_skeleton is not None
 
-    bodies, heads = collect_doa4_sources(source_path, include_christie=include_christie)
+    all_primary = find_mod_primary_slots(out_dir)
+
+    def _has_valid_installed_primary(parent_name, expected_char):
+        inst = all_primary.get(parent_name)
+        if inst is None or inst[0] != expected_char or not (0 <= inst[1] < MAX_EXTRA_SLOTS):
+            return False
+        return _primary_installed(out_dir, parent_name, Path("costumes", f"{expected_char:02d}", f"{inst[1]:02d}"))
+
+    if only:
+        wanted = {n.lower() for n in only}
+        for name in list(wanted):
+            if name in VARIANT_OF:
+                parent, _col = VARIANT_OF[name]
+                host = host_of_doa4(name, include_christie=include_christie)
+                expected_char = ALL_FIGHTERS[host][0] if host is not None else -1
+                if parent not in wanted and not _has_valid_installed_primary(parent, expected_char):
+                    wanted.add(parent)
+        bodies, heads = collect_doa4_sources(source_path, include_christie=include_christie, only=wanted)
+    else:
+        bodies, heads = collect_doa4_sources(source_path, include_christie=include_christie)
     if not bodies:
         print("No playable DOA4 costumes found in source.")
         return 1
 
     all_names = set(bodies.keys())
-    all_primary = find_mod_primary_slots(out_dir)
 
     # Apply --only (and auto-pull missing required primaries) BEFORE reserving
     # capacity so unselected costumes never fail a filtered run on a full fighter.
     if only:
-        wanted = {n.lower() for n in only}
         selected = {n for n in all_names if n in wanted}
-        for name in list(selected):
-            if name in VARIANT_OF:
-                parent, _col = VARIANT_OF[name]
-                host = host_of_doa4(name, include_christie=include_christie)
-                expected_char = ALL_FIGHTERS[host][0] if host is not None else -1
-                inst = all_primary.get(parent)
-                valid_inst = inst is not None and inst[0] == expected_char and 0 <= inst[1] < MAX_EXTRA_SLOTS
-                if parent not in selected and not valid_inst and parent in all_names:
-                    selected.add(parent)
         ignore_mods = selected
     else:
         selected = all_names
@@ -349,6 +380,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
     existing_next = next_slots_in(out_dir, ignore_mods=ignore_mods)
     existing_occ = occupied_slots_in(out_dir, ignore_mods=ignore_mods)
     existing_pairs = extra_pair_counts_in(out_dir, ignore_mods=ignore_mods)
+    existing_keys = active_costume_keys_in(out_dir, ignore_mods=ignore_mods)
     installed_primaries = {k: v for k, v in all_primary.items() if k not in ignore_mods}
     preserve_primaries = {k: v for k, v in all_primary.items() if k in ignore_mods}
 
@@ -359,6 +391,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         existing_pair_counts=existing_pairs,
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
+        existing_active_keys=existing_keys,
         stock_replacements=stock_replacements,
         include_christie=include_christie,
     )

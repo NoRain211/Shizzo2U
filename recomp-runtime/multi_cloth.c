@@ -533,7 +533,10 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
         }
         if (cached_vb == 0u || cached_vb_bytes < 24u) continue;
         const uint32_t off = wr->vb_offset & 0x7fffffffu;
-        if (off > cached_vb_bytes - 24u || cached_vb > RECOMP_XBOX_RAM_SIZE - 24u - off) continue;
+        if ((off & 31u) != 0u || off > cached_vb_bytes - 24u ||
+            cached_vb > RECOMP_XBOX_RAM_SIZE - 24u - off) {
+            continue;
+        }
         float lp[3], ln[3];
         xform_point(m_target_inv, &l->pos[(size_t)wr->node * 3u], lp);
         xform_dir(m_target_inv, &l->norm[(size_t)wr->node * 3u], ln);

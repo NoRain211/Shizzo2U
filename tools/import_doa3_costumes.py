@@ -32,11 +32,14 @@ from costume_format import (
     AfsReader,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
+    active_costume_keys_in,
+    active_costume_pairs_in,
     allocate_primary_slot,
     decrypt_doa2u,
     extra_pair_counts_in,
     find_mod_primary_slots,
     host_of_doa3,
+    is_canonical_primary_stem,
     next_slots_in,
     occupied_slots_in,
     publish_mod_files,
@@ -158,6 +161,7 @@ def plan_booster_layout(
     existing_occupied_slots=None,
     existing_pair_counts=None,
     preserve_primary_slots=None,
+    existing_active_keys=None,
 ):
     """Assign (mod_name, host, relative_stem, source_stem) for DOA3 Booster Pack costumes.
 
@@ -210,6 +214,7 @@ def plan_booster_layout(
         variant_of["doa3-baya1"] = ("doa3-baya0", 1)
 
     other_primaries = set(mod_slots.values())
+    active_keys = set(existing_active_keys or ())
     base_slots = dict(mod_slots)
     primaries = [
         (mod_name, host, raw) for mod_name, host, raw in items
@@ -220,8 +225,23 @@ def plan_booster_layout(
     for mod_name, host, _raw in primaries:
         char_id, _ = FIGHTERS[host]
         kept = preserve.get(mod_name)
-        if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept not in other_primaries:
-            if kept[1] not in assigned_slots.get(char_id, ()):
+        if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS:
+            contested = (
+                kept in other_primaries
+                or (char_id, f"{kept[1]:02d}") in active_keys
+            )
+            if contested:
+                # Do not silently relocate a primary that has an installed dependent variant.
+                has_dep = any(
+                    (char_id, f"{kept[1]:02d}_{col}") in active_keys
+                    for col in range(1, 8)
+                )
+                if has_dep:
+                    raise ValueError(
+                        f"{mod_name}: preserved slot costumes/{char_id:02d}/{kept[1]:02d} "
+                        f"conflicts with another active mod while a dependent variant is installed"
+                    )
+            elif kept[1] not in assigned_slots.get(char_id, ()):
                 occupied.setdefault(char_id, set()).add(kept[1])
                 assigned_slots.setdefault(char_id, set()).add(kept[1])
                 base_slots[mod_name] = kept
@@ -244,13 +264,23 @@ def plan_booster_layout(
         if mod_name in BOOSTER_STOCK_VARIANTS:
             stock_group, col = BOOSTER_STOCK_VARIANTS[mod_name]
             char_id, _ = FIGHTERS[host]
+            target_stem = f"s{stock_group:02d}_{col}"
+            if (char_id, target_stem) in active_keys:
+                raise ValueError(
+                    f"{mod_name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
+                )
             reserve_pair(host, char_id)
-            planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"s{stock_group:02d}_{col}"), raw))
+            planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", target_stem), raw))
         elif mod_name in variant_of:
             parent, col = variant_of[mod_name]
             char_id, slot = base_slots[parent]
+            target_stem = f"{slot:02d}_{col}"
+            if (char_id, target_stem) in active_keys:
+                raise ValueError(
+                    f"{mod_name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
+                )
             reserve_pair(host, char_id)
-            planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}_{col}"), raw))
+            planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", target_stem), raw))
 
     return planned
 
@@ -345,6 +375,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     existing_next = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_pairs = extra_pair_counts_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    existing_keys = active_costume_keys_in(out_dir, ignore_rel_by_mod=ignore_rel)
 
     planned = plan_booster_layout(
         selected_stems,
@@ -354,6 +385,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         existing_occupied_slots=existing_occ,
         existing_pair_counts=existing_pairs,
         preserve_primary_slots=owned_primary_slots,
+        existing_active_keys=existing_keys,
     )
     plan_by_name = {p[0]: p for p in planned}
     variant_parents = {}
@@ -464,7 +496,8 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
 
     next_slot = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     occupied = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
-    pair_counts = extra_pair_counts_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    merged_pairs = active_costume_pairs_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    pair_counts = {c: len(stems) for c, stems in merged_pairs.items()}
 
     templates = load_stock_templates(disc_dir, (host for _, host, _, _ in pairs))
     tasks = [
@@ -473,23 +506,31 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     ]
     results = run_parallel(_convert_worker, tasks, jobs)
 
-    # Pre-validate reused paths on partial updates so they remain reserved before
-    # allocating slots for any new stems.
+    # Pre-reserve valid manifest-owned slots for retained stems on both full and
+    # filtered refreshes so Remember Picks stays stable and broken pairs repair in place.
     reused_rel = {}
-    if partial:
-        for idx, (stem, host, _, _) in enumerate(pairs):
-            low = stem.lower()
-            char_id, _ = FIGHTERS[host]
-            if low in prev_owned:
-                cand = Path(prev_owned[low])
-                if cand.parent.name == f"{char_id:02d}" and (mod_dir / cand).with_suffix(".xpr").is_file():
-                    reused_rel[idx] = cand
-                    try:
-                        occupied.setdefault(char_id, set()).add(
-                            int(cand.stem.split("_", 1)[0].split("h", 1)[0])
-                        )
-                    except ValueError:
-                        pass
+    claimed_slots = {}
+    for idx, (stem, host, _, _) in enumerate(pairs):
+        low = stem.lower()
+        char_id, _ = FIGHTERS[host]
+        if low not in prev_owned:
+            continue
+        cand = Path(prev_owned[low])
+        stem_str = cand.stem.lower()
+        if cand.parent.name != f"{char_id:02d}" or not is_canonical_primary_stem(stem_str):
+            continue
+        slot = int(stem_str)
+        if slot in claimed_slots.get(char_id, ()):
+            continue
+        if partial:
+            has_local = (mod_dir / cand).with_suffix(".xpr").is_file() or (mod_dir / cand).with_suffix(".cat").is_file()
+            can_reuse = has_local or slot not in occupied.get(char_id, ())
+        else:
+            can_reuse = slot not in occupied.get(char_id, ())
+        if can_reuse:
+            reused_rel[idx] = cand
+            claimed_slots.setdefault(char_id, set()).add(slot)
+            occupied.setdefault(char_id, set()).add(slot)
 
     owned_rel_set = set(prev_owned.values())
     ready, failed = [], 0
@@ -501,8 +542,8 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
         char_id, _ = FIGHTERS[host]
         reused = reused_rel.get(idx)
         if reused is not None:
-            already_complete = (mod_dir / reused).with_suffix(".cat").is_file()
-            if not already_complete:
+            already_counted = partial and (reused.stem.lower() in merged_pairs.get(char_id, ()))
+            if not already_counted:
                 if pair_counts.get(char_id, 0) >= MAX_EXTRA_SLOTS:
                     failed += 1
                     print(
@@ -511,6 +552,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
                     )
                     continue
                 pair_counts[char_id] = pair_counts.get(char_id, 0) + 1
+                merged_pairs.setdefault(char_id, set()).add(reused.stem.lower())
             rel_stem = reused
         else:
             if pair_counts.get(char_id, 0) >= MAX_EXTRA_SLOTS:
@@ -530,6 +572,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
                 continue
             rel_stem = Path("costumes", f"{char_id:02d}", f"{slot:02d}")
             pair_counts[char_id] = pair_counts.get(char_id, 0) + 1
+            merged_pairs.setdefault(char_id, set()).add(f"{slot:02d}")
         rel_posix = rel_stem.as_posix()
         conflict = [
             f for f in _pair_files(rel_stem)
@@ -559,10 +602,15 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     new_files[MANIFEST_REL] = _manifest_bytes(new_stems)
 
     remove = []
+    kept_rels = set(new_stems.values())
     if not partial:
-        kept_rels = set(new_stems.values())
         for old_rel in prev_owned.values():
             if old_rel not in kept_rels:
+                remove.extend(_pair_files(old_rel))
+    else:
+        for stem, _host, rel_stem, _x, _c in ready:
+            old_rel = prev_owned.get(stem)
+            if old_rel and old_rel != rel_stem.as_posix() and old_rel not in kept_rels:
                 remove.extend(_pair_files(old_rel))
 
     publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove)
