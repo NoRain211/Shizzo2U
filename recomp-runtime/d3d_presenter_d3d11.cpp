@@ -3248,8 +3248,13 @@ ID3D11ShaderResourceView *lookupTexture(
                     releaseCom(pack_view);
                 }
             }
-            if (from_pack) recomp_texture_pack_reject(pack_key);
-            else recompD3dReportPlayStationButtonFailure(pack_key);
+            if (from_pack) {
+                // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
+                if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
+                    recomp_texture_pack_reject(pack_key);
+            } else {
+                recompD3dReportPlayStationButtonFailure(pack_key);
+            }
         }
     }
 
@@ -3994,7 +3999,8 @@ bool gammaPassOn(RecompD3dPresenter *presenter)
 {
     if (!presenter->gamma_enabled && !(presenter->sharpen > 0.0f)) return false;
     if (!uploadGammaConstants(presenter, presenter->gamma_enabled, presenter->sharpen)) {
-        presenter->sharpen = 0.0f;
+        // A lost device's recovery rebuilds the pass; only a healthy failure disables sharpening.
+        if (SUCCEEDED(presenter->device->GetDeviceRemovedReason())) presenter->sharpen = 0.0f;
         return false;
     }
     return true;
