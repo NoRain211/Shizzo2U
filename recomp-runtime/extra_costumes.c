@@ -24,6 +24,9 @@ enum {
     SELECT_COLUMN = 0x001235e0u, CHOOSE_COSTUME = 0x00123e90u, START_READ = 0x000d6f60u,
     PAD_FOR_SIDE = 0x008a56dcu, PAD_STATE_BASE = 0x006e2264u,
     FPS_LIMIT = 0x0087d48eu, PREVIEW_READY_BASE = 0x00df5a8du, SFX_CURSOR = 0x23u,
+    ONLINE_PICK_CHAR0 = 0x006e2098u, ONLINE_PICK_CHAR1 = 0x006e2099u,
+    ONLINE_PICK_COSTUME0 = 0x006e209au, ONLINE_PICK_COSTUME1 = 0x006e209bu,
+    ONLINE_PICK_TIMER = 0x00df5cd4u,
     /* Stock IDs end at 79. Stay below the signed byte boundary. */
     FIRST_EXTRA = RECOMP_EXTRA_COSTUME_FIRST, SLOTS = RECOMP_EXTRA_COSTUME_SLOTS, FIRST_FILE = 0x4000u,
     FIRST_STOCK_FILE = FIRST_FILE + 2u * CHARACTERS * SLOTS, MAX_STOCK_REPLACEMENTS = 256u,
@@ -48,8 +51,15 @@ extern void sub_0011B510(void);
 extern void sub_0011EFF0(void);
 extern void sub_000FED70(void);
 extern void sub_001214B0(void);
+extern void sub_00121540(void);
 extern void sub_0012E890(void);
 extern void sub_0011F1C0(void);
+extern void sub_0011F200(void);
+extern void sub_001333E0(void);
+extern void sub_0011EB50(void);
+extern void sub_00293E50(void);
+extern void sub_00298F70(void);
+extern void sub_00299FA0(void);
 extern void sub_000D6F60(void);
 
 typedef struct CostumeFile {
@@ -92,7 +102,8 @@ static CostumeRow rows[CHARACTERS];
 static CostumeFile files[2u * CHARACTERS * SLOTS];
 static CostumeFile stock_files[2u * MAX_STOCK_REPLACEMENTS];
 static unsigned stock_file_count;
-static bool installed, session_online;
+static bool installed;
+static RecompFunction unlocked_base_fn;
 
 static uint8_t selected_var[2];
 static uint8_t last_char[2] = { 0xffu, 0xffu };
@@ -108,7 +119,7 @@ static bool row_active(const CostumeRow *row)
 
 static CostumeRow *active_row(unsigned c)
 {
-    if (session_online || c >= CHARACTERS) return NULL;
+    if (c >= CHARACTERS) return NULL;
     return row_active(&rows[c]) ? &rows[c] : NULL;
 }
 
@@ -152,9 +163,9 @@ static uint8_t variant_of_id(const CostumeRow *row, unsigned group, uint8_t id)
     return 0u;
 }
 
-/* Offline stock DOA2U same-outfit recolor pairs folded onto Left/Right columns
-   of their primary Cos. row. Guarded by exact stock_groups and stock_count so
-   online tables and synthetic tests stay untouched. */
+/* Stock DOA2U same-outfit recolor pairs folded onto Left/Right columns of their
+   primary Cos. row whenever a fighter has active costume mods. Guarded by exact
+   stock_groups and stock_count so unmodded fighters and synthetic tests stay untouched. */
 typedef struct StockMergeRule {
     uint8_t character, expected_groups, expected_count, child, parent;
 } StockMergeRule;
@@ -338,22 +349,21 @@ static void show_groups(unsigned character, unsigned unlocked)
 
 void recomp_extra_costumes_set_online(bool online)
 {
-    session_online = online;
+    (void)online;
     reset_variant_state();
-    for (unsigned c = 0u; c < CHARACTERS; ++c) {
-        CostumeRow *row = &rows[c];
-        if (!row_active(row)) continue;
-        *recomp_memory_u32(IDS + c * 4u) = online ? row->stock_ids : row->ids;
-        *recomp_memory_u32(WIDTHS + c * 4u) = online ? row->stock_widths : row->widths;
-        *recomp_memory_u32(FILE_PAIRS + c * 8u) = online ? row->stock_pairs : row->pairs;
-        *recomp_memory_u32(COSTUME_VALUES + c * 4u) = online ? row->stock_values : row->values;
-        if (online) {
-            *recomp_memory(ID_COUNT + c, 1u) = row->stock_count;
-            row->visible = 0xffu;
-        } else {
-            show_groups(c, row->stock_groups);
-        }
-    }
+}
+
+static CostumeRow *sync_row_for_side(unsigned c, unsigned side)
+{
+    CostumeRow *row = active_row(c);
+    if (row == NULL) return NULL;
+    const RecompRegisters saved = recomp_runtime.registers;
+    const uint32_t args[2] = { c, side };
+    const unsigned unlocked = kernel_call_lifted(
+        unlocked_base_fn != NULL ? unlocked_base_fn : sub_0011E410, args, 2u) & 0xffu;
+    recomp_runtime.registers = saved;
+    show_groups(c, unlocked);
+    return row;
 }
 
 static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uint8_t *id_out)
@@ -423,8 +433,8 @@ static void install_row(unsigned c)
         if (grp.width > 0u) row->extra_groups[row->added_groups++] = grp;
     }
 
-    /* Offline stock costume replacements: costumes/<cc>/r<raw_id>.{xpr,cat}.
-       Overwrites row->pairs[raw_id] offline; online restores row->stock_pairs. */
+    /* Stock costume replacements: costumes/<cc>/r<raw_id>.{xpr,cat}.
+       Overwrites row->pairs[raw_id] (offline and online, matched via mod digest). */
     const uint8_t *ids = recomp_memory(row->stock_ids, row->stock_count);
     unsigned span = 0u;
     for (unsigned i = 0u; i < row->stock_count; ++i)
@@ -474,6 +484,11 @@ static void install_row(unsigned c)
         *recomp_memory(row->values + id, 1u) = row->stock_values != 0u
             ? *recomp_memory(row->stock_values + ids[0], 1u) : 0u;
     }
+    *recomp_memory_u32(IDS + c * 4u) = row->ids;
+    *recomp_memory_u32(WIDTHS + c * 4u) = row->widths;
+    *recomp_memory_u32(FILE_PAIRS + c * 8u) = row->pairs;
+    *recomp_memory_u32(COSTUME_VALUES + c * 4u) = row->values;
+    show_groups(c, row->stock_groups);
     installed = true;
     fprintf(stderr, "recomp mods: fighter %02u: %u stock groups (%u replaced) + %u extra groups (%u extra costumes)\n",
         c, row->stock_groups, row->stock_replaced, row->added_groups, row->added);
@@ -560,13 +575,14 @@ void recomp_extra_costumes_install(void)
     memset(stock_files, 0, sizeof stock_files);
     stock_file_count = 0u;
     installed = false;
+    unlocked_base_fn = NULL;
     reset_variant_state();
     for (unsigned i = 0u; i < PLAYABLE; ++i) {
         const unsigned character = *recomp_memory(CHARACTER_ORDER + i, 1u);
         if (character < CHARACTERS) install_row(character);
     }
     /* Optional playable Christie (character 20, outside CHARACTER_ORDER): extend
-       her installed costume tables with offline mods/costumes/20/ additions. */
+       her installed costume tables with mods/costumes/20/ additions. */
     if (*recomp_memory(ID_COUNT + CHRISTIE, 1u) != 0u &&
         *recomp_memory(GROUP_COUNT + CHRISTIE, 1u) != 0u &&
         *recomp_memory_u32(IDS + CHRISTIE * 4u) != 0u &&
@@ -581,6 +597,7 @@ void recomp_extra_costumes_install(void)
 void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base)
 {
     const unsigned c = (uint8_t)kernel_arg(1u);
+    if (base != NULL) unlocked_base_fn = base;
     (base != NULL ? base : sub_0011E410)();
     CostumeRow *row = active_row(c);
     if (row == NULL) return;
@@ -639,7 +656,7 @@ static void select_column(void)
     const unsigned group = (uint8_t)recomp_runtime.registers.eax;
     const unsigned side = active_side;
     confirmed_this_tick = true;
-    const CostumeRow *row = active_row(c);
+    const CostumeRow *row = side < 2u ? sync_row_for_side(c, side) : active_row(c);
     if (row != NULL && row->total_groups > 0u) {
         const unsigned clamped = group < row->total_groups ? group : row->total_groups - 1u;
         const unsigned vc = row->vis_var_count[clamped];
@@ -666,7 +683,7 @@ static void select_column(void)
    a visible variant with Left/Right, keep the confirm pose on that variant. */
 static void resolve_costume(void)
 {
-    if (confirm_preview_col != 0u && !session_online && (uint8_t)kernel_arg(3u) == 0u) {
+    if (confirm_preview_col != 0u && (uint8_t)kernel_arg(3u) == 0u) {
         uint32_t *col_arg = recomp_memory_u32(recomp_runtime.registers.esp + 12u);
         const uint32_t saved = *col_arg;
         *col_arg = (saved & ~0xffu) | confirm_preview_col;
@@ -680,18 +697,21 @@ static void resolve_costume(void)
 /* select_state_choose_costume(menu, state): the costume list only reads Up,
    Down, A and B. Poll Left and Right while the list stays open so grouped
    color variants cycle live on the 3D preview without moving the fighter
-   cursor; hairstyles stay on held modifier buttons per color variant. */
+   cursor; hairstyles stay on held modifier buttons per color variant.
+   Works both offline and in lockstep online Character Select (0x134550). */
 static void costume_menu_tick(void)
 {
+    const uint32_t menu = kernel_arg(1u);
     const uint32_t state = kernel_arg(2u);
     const unsigned side = *recomp_memory(state + 0x18u, 1u);
     const uint8_t char_before = *recomp_memory(state + 0x12u, 1u);
     const uint8_t group_before = read_group(state);
     const uint32_t open_before = *recomp_memory_u32(state + 0x38u);
-    if (!session_online && side < 2u && (char_before != last_char[side] || group_before != last_group[side])) {
+    if (side < 2u && (char_before != last_char[side] || group_before != last_group[side])) {
         last_char[side] = char_before;
         last_group[side] = group_before;
-        selected_var[side] = variant_of_id(active_row(char_before), group_before, *recomp_memory(state + 0x13u, 1u));
+        selected_var[side] = variant_of_id(sync_row_for_side(char_before, side),
+            group_before, *recomp_memory(state + 0x13u, 1u));
     }
     active_side = side < 2u ? (uint8_t)side : 0xffu;
     confirm_preview_col = 0u;
@@ -700,7 +720,7 @@ static void costume_menu_tick(void)
     active_side = 0xffu;
     confirm_preview_col = 0u;
 
-    if (session_online || side >= 2u) return;
+    if (side >= 2u) return;
     const uint32_t open_after = *recomp_memory_u32(state + 0x38u);
     if (confirmed_this_tick || open_after == 0u || open_after != open_before) {
         selected_var[side] = 0u;
@@ -710,14 +730,9 @@ static void costume_menu_tick(void)
     }
 
     const RecompRegisters saved = recomp_runtime.registers;
-    if (kernel_call_lifted(sub_00134550, NULL, 0u) != 0u) {
-        recomp_runtime.registers = saved;
-        return;
-    }
-
     const uint8_t c = *recomp_memory(state + 0x12u, 1u);
     const uint8_t group = read_group(state);
-    const CostumeRow *row = active_row(c);
+    const CostumeRow *row = sync_row_for_side(c, side);
     if (c != last_char[side] || group != last_group[side] || c != char_before || group != group_before) {
         last_char[side] = c;
         last_group[side] = group;
@@ -733,7 +748,8 @@ static void costume_menu_tick(void)
         return;
     }
 
-    const unsigned pad = *recomp_memory(PAD_FOR_SIDE + side, 1u);
+    const bool online_select = kernel_call_lifted(sub_00134550, NULL, 0u) != 0u;
+    const unsigned pad = online_select ? side : *recomp_memory(PAD_FOR_SIDE + side, 1u);
     const uint32_t pad_struct = PAD_STATE_BASE + pad * 8u;
     unsigned rep = (((unsigned)*recomp_memory(FPS_LIMIT, 1u) + 2u) * 15u) / 60u;
     if (rep == 0u) rep = 1u;
@@ -750,13 +766,36 @@ static void costume_menu_tick(void)
         *recomp_memory(PREVIEW_READY_BASE + (pslot << 5), 1u) = 0u;
         const uint32_t sfx = SFX_CURSOR;
         kernel_call_lifted(sub_000FED70, &sfx, 1u);
+        const uint32_t menu_state_args[2] = { menu, state };
+        const bool use_online_apply = online_select &&
+            kernel_call_lifted(sub_001333E0, menu_state_args, 2u) != 0u;
         const uint32_t resolve_args[2] = { state, next_col };
-        kernel_call_lifted(sub_001214B0, resolve_args, 2u);
+        kernel_call_lifted(use_online_apply ? sub_00121540 : sub_001214B0, resolve_args, 2u);
         const uint32_t costume = (uint32_t)(int32_t)(int8_t)*recomp_memory(state + 0x13u, 1u);
         const uint32_t set_args[3] = { pslot, c, costume };
         kernel_call_lifted(sub_0012E890, set_args, 3u);
         const uint32_t load_args[3] = { pslot, 0u, state };
-        kernel_call_lifted(sub_0011F1C0, load_args, 3u);
+        kernel_call_lifted(use_online_apply ? sub_0011F200 : sub_0011F1C0, load_args, 3u);
+        if (online_select) {
+            const uint32_t p0_side = kernel_call_lifted(sub_00299FA0, NULL, 0u);
+            const uint32_t local_slot = kernel_call_lifted(sub_00298F70, NULL, 0u);
+            if ((p0_side ^ local_slot ^ 1u) == side) {
+                kernel_call_lifted(sub_0011EB50, &state, 1u);
+                if (*recomp_memory(state + 0x17u, 1u) == 0u) {
+                    *recomp_memory(ONLINE_PICK_CHAR0, 1u) = c;
+                    *recomp_memory(ONLINE_PICK_COSTUME0, 1u) = *recomp_memory(state + 0x13u, 1u);
+                } else {
+                    *recomp_memory(ONLINE_PICK_CHAR1, 1u) = c;
+                    *recomp_memory(ONLINE_PICK_COSTUME1, 1u) = *recomp_memory(state + 0x13u, 1u);
+                }
+                const uint32_t bcast_args[4] = {
+                    *recomp_memory(ONLINE_PICK_CHAR0, 1u), *recomp_memory(ONLINE_PICK_COSTUME0, 1u),
+                    *recomp_memory(ONLINE_PICK_CHAR1, 1u), *recomp_memory(ONLINE_PICK_COSTUME1, 1u),
+                };
+                kernel_call_lifted(sub_00293E50, bcast_args, 4u);
+                *recomp_memory_u32(ONLINE_PICK_TIMER) = 0u;
+            }
+        }
         *recomp_memory_u32(state + 0x28u) = 0u;
     }
     recomp_runtime.registers = saved;

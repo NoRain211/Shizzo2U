@@ -344,7 +344,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
-    /* Offline costume additions: list length, reverse lookup and loose files. */
+    /* Extra costume additions: list length, reverse lookup and loose files. */
     if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
     if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
