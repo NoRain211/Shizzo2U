@@ -657,6 +657,57 @@ int main(void)
         }
     }
 
+    /* 11. Pelvis skirt (target_bone == 2) collider margin and outward anti-tunneling. */
+    {
+        set_identity_bones(0u);
+        uint8_t sk_mcl[1024];
+        uint8_t *w = sk_mcl;
+        put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
+        put_u32(w, RECOMP_MULTI_CLOTH_VERSION); w += 4;
+        put_u32(w, 1u); w += 4;
+        put_u32(w, 0u); w += 4;
+        w[0] = 2u; w[1] = 2u; put_u16(w + 2, 0u);
+        put_u32(w + 4, 2u);  /* pin 0 at waist (0, 0.10, 0.09), free 1 at front hem (0, -0.25, 0.115) */
+        put_u32(w + 8, 1u);  /* pin_count */
+        put_u32(w + 12, 1u); /* edge_count */
+        put_u32(w + 16, 1u); /* thread_link_count */
+        put_u32(w + 20, 0u);
+        put_u32(w + 24, 2u); /* write_count */
+        put_u32(w + 28, 1u); /* 1 thigh ellipsoid on bone 6 */
+        put_f32(w + 32, -0.004f); put_f32(w + 36, 0.88f);
+        put_f32(w + 40, 0.95f); put_f32(w + 44, 0.50f); put_f32(w + 48, 0.20f); put_f32(w + 52, 0.0f);
+        w += 56;
+        put_f32(w + 0, 0.0f); put_f32(w + 4, 0.10f); put_f32(w + 8, 0.09f); put_u32(w + 12, 0u); w += 16;
+        put_f32(w + 0, 0.0f); put_f32(w + 4, -0.25f); put_f32(w + 8, 0.115f); put_u32(w + 12, 1u); w += 16;
+        put_u16(w + 0, 0u); put_u16(w + 2, 2u); put_f32(w + 4, 0.0f); put_f32(w + 8, 0.10f); put_f32(w + 12, 0.09f); w += 16;
+        put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.351f); w += 12;
+        put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, 0.351f); w += 8;
+        put_u16(w + 0, 5u); put_u16(w + 2, 0u); put_u32(w + 4, 0u); w += 8;
+        put_u16(w + 0, 5u); put_u16(w + 2, 1u); put_u32(w + 4, 32u); w += 8;
+        /* Bone-6 thigh ellipsoid centered at (0, -0.25, 0.01) with radii (0.09, 0.16, 0.10). */
+        w[0] = 4u; w[1] = 6u; w[2] = 0u; w[3] = 0u;
+        put_f32(w + 4, 0.0f); put_f32(w + 8, -0.25f); put_f32(w + 12, 0.01f);
+        put_f32(w + 16, 0.09f); put_f32(w + 20, 0.16f); put_f32(w + 24, 0.10f);
+        put_f32(w + 28, 0.0f); put_f32(w + 32, 0.0f); put_f32(w + 36, 0.0f);
+        put_f32(w + 40, 0.0f);
+        w += 44;
+
+        ok &= check(recomp_multi_cloth_load_bytes(0u, sk_mcl, (size_t)(w - sk_mcl)), "load pelvis skirt mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        float *sv1 = (float *)recomp_memory(vb_data + 32u, 24u);
+        /* Effective Z surface = 0.01 + 0.10 + 0.012 margin = 0.122. */
+        ok &= check(sv1[2] >= 0.120f, "pelvis skirt applies leg collider thickness margin");
+
+        /* Jump bone 6 forward by +0.16m in one frame so the front skirt node falls behind the thigh center (z_local < 0):
+           outward anti-tunneling must eject it in front of the thigh (+Z) instead of trapping it behind (-Z). */
+        float *b6_fwd = (float *)recomp_memory(0x00875c20u + 6u * 64u, 64u);
+        float *b6_inv = (float *)recomp_memory(0x0087afa0u + 6u * 64u, 64u);
+        b6_fwd[14] = 0.16f;
+        b6_inv[14] = -0.16f;
+        recomp_multi_cloth_step_slot(0u, 0u, false);
+        ok &= check(sv1[2] > 0.25f, "front skirt node pops in front of fast-advancing thigh collider");
+    }
+
     recomp_multi_cloth_reset();
     if (!ok) return 1;
     printf("multi_cloth_test: PASS\n");

@@ -145,6 +145,23 @@ static void vec3_cross(const float a[3], const float b[3], float out[3])
     out[2] = a[0] * b[1] - a[1] * b[0];
 }
 
+static bool is_lower_body_bone(uint8_t bone)
+{
+    return bone == 2u || bone == 3u || bone == 6u || bone == 7u ||
+        bone == 9u || bone == 12u || bone == 13u;
+}
+
+static void bias_unit_outward(float u[3], const float *pref)
+{
+    if (pref == NULL) return;
+    const float dot = u[0] * pref[0] + u[2] * pref[2];
+    if (dot < 0.0f) {
+        const float push = -dot + 0.35f;
+        u[0] += push * pref[0];
+        u[2] += push * pref[2];
+    }
+}
+
 static bool project_out_of_sphere(float p[3], const float center[3], float r, unsigned fallback_axis, float fallback_sign)
 {
     const float dx = p[0] - center[0];
@@ -163,12 +180,33 @@ static bool project_out_of_sphere(float p[3], const float center[3], float r, un
     return true;
 }
 
-static bool collide_point_local(const McCollider *c, float p[3])
+static bool project_out_of_sphere_biased(float p[3], const float center[3], float r, const float *pref,
+    unsigned fallback_axis, float fallback_sign)
+{
+    if (pref == NULL) {
+        return project_out_of_sphere(p, center, r, fallback_axis, fallback_sign);
+    }
+    if (r <= 1e-6f) return false;
+    float u[3] = { (p[0] - center[0]) / r, (p[1] - center[1]) / r, (p[2] - center[2]) / r };
+    if (u[0] * u[0] + u[1] * u[1] + u[2] * u[2] >= 1.0f) return false;
+    bias_unit_outward(u, pref);
+    if (!vec3_normalize(u)) {
+        u[0] = pref[0]; u[1] = 0.0f; u[2] = pref[2];
+    }
+    p[0] = center[0] + u[0] * r;
+    p[1] = center[1] + u[1] * r;
+    p[2] = center[2] + u[2] * r;
+    return true;
+}
+
+static bool collide_point_local(const McCollider *c, float p[3], const float *pref, float margin)
 {
     if (c->type == MC_COLLIDER_SPHERE) {
-        return project_out_of_sphere(p, c->p0, c->radius, 1u, 1.0f);
+        const float r = c->radius + margin;
+        return project_out_of_sphere_biased(p, c->p0, r, pref, 1u, 1.0f);
     }
     if (c->type == MC_COLLIDER_CAPSULE) {
+        const float r = c->radius + margin;
         const float ax = c->p1[0], ay = c->p1[1], az = c->p1[2];
         const float a2 = ax * ax + ay * ay + az * az;
         float t = a2 > 1e-12f
@@ -179,41 +217,48 @@ static bool collide_point_local(const McCollider *c, float p[3])
         const float q[3] = { c->p0[0] + ax * t, c->p0[1] + ay * t, c->p0[2] + az * t };
         const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= c->radius * c->radius) return false;
+        if (d2 >= r * r) return false;
+        if (pref != NULL) {
+            return project_out_of_sphere_biased(p, q, r, pref, 2u, -1.0f);
+        }
         if (d2 > 1e-12f || a2 <= 1e-12f) {
-            return project_out_of_sphere(p, q, c->radius, 2u, -1.0f);
+            return project_out_of_sphere(p, q, r, 2u, -1.0f);
         }
         /* Node lies on the capsule centerline: push perpendicular to the capsule axis. */
         const float ref[3] = { fabsf(az) < 0.9f * sqrtf(a2) ? 0.0f : 1.0f, 0.0f, fabsf(az) < 0.9f * sqrtf(a2) ? 1.0f : 0.0f };
         float perp[3];
         vec3_cross(c->p1, ref, perp);
         if (!vec3_normalize(perp)) { perp[0] = 1.0f; perp[1] = 0.0f; perp[2] = 0.0f; }
-        p[0] = q[0] + perp[0] * c->radius;
-        p[1] = q[1] + perp[1] * c->radius;
-        p[2] = q[2] + perp[2] * c->radius;
+        p[0] = q[0] + perp[0] * r;
+        p[1] = q[1] + perp[1] * r;
+        p[2] = q[2] + perp[2] * r;
         return true;
     }
     if (c->type == MC_COLLIDER_ELLIPSOID) {
-        const float rx = c->p1[0], ry = c->p1[1], rz = c->p1[2];
-        if (rx <= 1e-6f || ry <= 1e-6f || rz <= 1e-6f) return false;
-        const float ux = (p[0] - c->p0[0]) / rx;
-        const float uy = (p[1] - c->p0[1]) / ry;
-        const float uz = (p[2] - c->p0[2]) / rz;
-        const float d2 = ux * ux + uy * uy + uz * uz;
+        if (c->p1[0] <= 1e-6f || c->p1[1] <= 1e-6f || c->p1[2] <= 1e-6f) return false;
+        const float rx = c->p1[0] + margin, ry = c->p1[1] + margin, rz = c->p1[2] + margin;
+        float u[3] = { (p[0] - c->p0[0]) / rx, (p[1] - c->p0[1]) / ry, (p[2] - c->p0[2]) / rz };
+        float d2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
         if (d2 >= 1.0f) return false;
+        bias_unit_outward(u, pref);
+        d2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
         if (d2 > 1e-12f) {
             const float inv = 1.0f / sqrtf(d2);
-            p[0] = c->p0[0] + ux * inv * rx;
-            p[1] = c->p0[1] + uy * inv * ry;
-            p[2] = c->p0[2] + uz * inv * rz;
+            p[0] = c->p0[0] + u[0] * inv * rx;
+            p[1] = c->p0[1] + u[1] * inv * ry;
+            p[2] = c->p0[2] + u[2] * inv * rz;
+        } else if (pref != NULL) {
+            p[0] = c->p0[0] + pref[0] * rx;
+            p[1] = c->p0[1];
+            p[2] = c->p0[2] + pref[2] * rz;
         } else {
             p[2] = c->p0[2] - rz;
         }
         return true;
     }
     if (c->type == MC_COLLIDER_OBB) {
-        const float hx = c->p2[0], hy = c->p2[1], hz = c->p2[2];
-        if (hx <= 1e-6f || hy <= 1e-6f || hz <= 1e-6f) return false;
+        if (c->p2[0] <= 1e-6f || c->p2[1] <= 1e-6f || c->p2[2] <= 1e-6f) return false;
+        const float hx = c->p2[0] + margin, hy = c->p2[1] + margin, hz = c->p2[2] + margin;
         const float *bx = c->obb_x, *by = c->obb_y, *bz = c->obb_z;
 
         const float rel[3] = { p[0] - c->p0[0], p[1] - c->p0[1], p[2] - c->p0[2] };
@@ -222,10 +267,22 @@ static bool collide_point_local(const McCollider *c, float p[3])
         float lz = rel[0] * bz[0] + rel[1] * bz[1] + rel[2] * bz[2];
         if (fabsf(lx) >= hx || fabsf(ly) >= hy || fabsf(lz) >= hz) return false;
 
-        const float px = hx - fabsf(lx), py = hy - fabsf(ly), pz = hz - fabsf(lz);
-        if (px <= py && px <= pz) lx = lx >= 0.0f ? hx : -hx;
-        else if (py <= pz) ly = ly >= 0.0f ? hy : -hy;
-        else lz = lz >= 0.0f ? hz : -hz;
+        bool pushed = false;
+        if (pref != NULL) {
+            const float px_dir = pref[0] * bx[0] + pref[2] * bx[2];
+            const float pz_dir = pref[0] * bz[0] + pref[2] * bz[2];
+            if ((lx / hx) * px_dir + (lz / hz) * pz_dir < 0.0f) {
+                if (fabsf(pz_dir) >= fabsf(px_dir)) lz = pz_dir >= 0.0f ? hz : -hz;
+                else lx = px_dir >= 0.0f ? hx : -hx;
+                pushed = true;
+            }
+        }
+        if (!pushed) {
+            const float px = hx - fabsf(lx), py = hy - fabsf(ly), pz = hz - fabsf(lz);
+            if (px <= py && px <= pz) lx = lx >= 0.0f ? hx : -hx;
+            else if (py <= pz) ly = ly >= 0.0f ? hy : -hy;
+            else lz = lz >= 0.0f ? hz : -hz;
+        }
 
         p[0] = c->p0[0] + lx * bx[0] + ly * by[0] + lz * bz[0];
         p[1] = c->p0[1] + lx * bx[1] + ly * by[1] + lz * bz[1];
@@ -342,11 +399,14 @@ static bool prepare_layer(McLayer *l, const float bone_fwd[MC_BONE_COUNT][16], b
 
     if (paused) return false;
 
-    /* Carry part of root translation directly into free nodes so dashes and throws stay cohesive. */
-    float carry_dx = head_dx * 0.45f, carry_dy = head_dy * 0.45f, carry_dz = head_dz * 0.45f;
+    /* Carry part of root translation directly into free nodes so dashes and throws stay cohesive.
+       Pelvis-mounted skirts follow root motion tightly so forward dashes do not drive legs through the hem. */
+    const bool is_skirt = (l->target_bone == 2u);
+    const float carry_frac = is_skirt ? 0.78f : 0.45f;
+    float carry_dx = head_dx * carry_frac, carry_dy = head_dy * carry_frac, carry_dz = head_dz * carry_frac;
     const float rem_dx = head_dx - carry_dx, rem_dy = head_dy - carry_dy, rem_dz = head_dz - carry_dz;
     const float rem_len = sqrtf(rem_dx * rem_dx + rem_dy * rem_dy + rem_dz * rem_dz);
-    const float max_lag = 0.035f;
+    const float max_lag = is_skirt ? 0.015f : 0.035f;
     if (rem_len > max_lag) {
         const float extra = (rem_len - max_lag) / rem_len;
         carry_dx += rem_dx * extra;
@@ -425,16 +485,32 @@ static void solve_layer_links(McSlot *slot, const bool layer_mask[RECOMP_MULTI_C
 static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT][16],
     const float bone_inv[MC_BONE_COUNT][16], float floor_y, bool is_reset, bool last_iter)
 {
+    const bool is_skirt = (l->target_bone == 2u);
     for (uint32_t c = 0u; c < l->collider_count; ++c) {
         const McCollider *col = &l->colliders[c];
         const float *mf = bone_fwd[col->bone];
         const float *mi = bone_inv[col->bone];
+        const bool use_pref = is_skirt && is_lower_body_bone(col->bone);
+        const float margin = !is_skirt ? 0.0f : (col->bone == 2u ? 0.018f : 0.012f);
         for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
             const uint32_t i = l->free_nodes[fi];
             float *wp = &l->pos[i * 3u];
             float lp[3];
             xform_point(mi, wp, lp);
-            if (!collide_point_local(col, lp)) continue;
+            float pref[3];
+            const float *pref_ptr = NULL;
+            if (use_pref) {
+                const float rx = l->nodes[i].rest[0];
+                const float rz = l->nodes[i].rest[2];
+                const float rlen = hypotf(rx, rz);
+                if (rlen > 1e-4f) {
+                    pref[0] = rx / rlen;
+                    pref[1] = 0.0f;
+                    pref[2] = rz / rlen;
+                    pref_ptr = pref;
+                }
+            }
+            if (!collide_point_local(col, lp, pref_ptr, margin)) continue;
             const float ox = wp[0], oy = wp[1], oz = wp[2];
             xform_point(mf, lp, wp);
             if (!is_reset) {

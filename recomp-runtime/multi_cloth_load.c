@@ -182,8 +182,10 @@ static bool compute_root_distances(McLayer *l, float *root_dist)
     }
     free(adj);
 
-    const float crown_len = (l->target_bone == 1u) ? 0.085f : 0.030f;
-    const float crown_peak = (l->target_bone == 1u) ? 0.20f : 0.08f;
+    const float crown_len = (l->target_bone == 1u) ? 0.085f
+        : (l->target_bone == 2u) ? 0.220f : 0.030f;
+    const float crown_peak = (l->target_bone == 1u) ? 0.20f
+        : (l->target_bone == 2u) ? 0.14f : 0.08f;
     for (uint32_t i = 0u; i < n; ++i) {
         if (!l->nodes[i].is_free || root_dist[i] >= crown_len) {
             l->root_stiff[i] = 0.0f;
