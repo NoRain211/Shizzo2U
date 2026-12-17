@@ -764,6 +764,7 @@ typedef struct Player {
     bool versus;                        /* Versus rotation override over the muted BGM buffer */
     bool versus_seen_playing;           /* muted BGM buffer has begun playing */
     bool versus_paused;                 /* muted BGM buffer paused/stopped */
+    int32_t versus_volume;              /* last live BGM volume, held across rollback replay */
     unsigned album, track;
     uint8_t *data;
     uint32_t size, data_start, at;      /* the file, its first frame, the next frame */
@@ -1053,6 +1054,7 @@ static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
         return;
     player.playing = true;
     player.versus = true;
+    player.versus_volume = -1590;
     player.album = album;
     player.track = track;
     player.start_ms = now_ms();
@@ -1122,22 +1124,28 @@ static void feed(void)
     if (!player.playing || player.data == NULL) return;
     int32_t submit_volume = -1590;
     if (player.versus) {
-        const bool bgm_playing = recomp_dsound_buffer_music_mute_status(&submit_volume);
-        if (submit_volume < -10000) submit_volume = -10000;
-        if (submit_volume > 0) submit_volume = 0;
-        if (!player.versus_seen_playing) {
-            if (!bgm_playing) return;
-            player.versus_seen_playing = true;
-            player.start_ms = now_ms();
-        } else if (!bgm_playing) {
-            if (!player.versus_paused) {
-                player.versus_paused = true;
-                recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT);
+        if (rollback_replaying) {
+            if (!player.versus_seen_playing || player.versus_paused) return;
+            submit_volume = player.versus_volume;
+        } else {
+            const bool bgm_playing = recomp_dsound_buffer_music_mute_status(&submit_volume);
+            if (submit_volume < -10000) submit_volume = -10000;
+            if (submit_volume > 0) submit_volume = 0;
+            player.versus_volume = submit_volume;
+            if (!player.versus_seen_playing) {
+                if (!bgm_playing) return;
+                player.versus_seen_playing = true;
+                player.start_ms = now_ms();
+            } else if (!bgm_playing) {
+                if (!player.versus_paused) {
+                    player.versus_paused = true;
+                    recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT);
+                }
+                return;
+            } else if (player.versus_paused) {
+                player.versus_paused = false;
+                player.start_ms = now_ms() - (double)player.sent * 1000.0 / player.decoder.sample_rate;
             }
-            return;
-        } else if (player.versus_paused) {
-            player.versus_paused = false;
-            player.start_ms = now_ms() - (double)player.sent * 1000.0 / player.decoder.sample_rate;
         }
     }
     const uint32_t rate = player.decoder.sample_rate;
@@ -1156,6 +1164,7 @@ static void feed(void)
                 player.at = player.data_start;
                 player.decoder.decoded = 0u;
                 player.decoder.ended = false;
+                memset(player.decoder.history, 0, sizeof player.decoder.history);
                 player.skip = 0u;
                 player.carry_count = player.carry_used = 0u;
                 player.position = 0u;
@@ -1215,6 +1224,7 @@ typedef struct Target {
 static Target targets[MAX_MUSIC_ENTRIES];
 static unsigned target_count;
 static bool assigning;          /* bgm.afs has slots: assignments work */
+static bool assignments_loaded; /* load_assignments() populated targets[]; otherwise keep file lines */
 static bool installed_online;   /* this boot was online from the start: its slots stay off */
 static bool online_now;         /* no previews over the game */
 
@@ -1368,10 +1378,12 @@ static void save_assignments(void)
         *album++ = '\0';
         *track++ = '\0';
         track[strcspn(track, "\r\n")] = '\0';
-        const int i = find_target(lines.text);
-        int a, t;
-        /* An assignment this build places: the save writes that one again itself. */
-        if (i >= 0 && (targets[i].album >= 0 || find_saved(album, track, &a, &t))) lines_drop(&lines);
+        if (assignments_loaded) {
+            const int i = find_target(lines.text);
+            int a, t;
+            /* An assignment this build places: the save writes that one again itself. */
+            if (i >= 0 && (targets[i].album >= 0 || find_saved(album, track, &a, &t))) lines_drop(&lines);
+        }
     }
     FILE *file = lines.intact ? recomp_atomic_open(path, temporary, sizeof temporary) : NULL;
     if (lines.intact && file == NULL) fprintf(stderr, "recomp jukebox: cannot write %s\n", path);
@@ -1379,7 +1391,7 @@ static void save_assignments(void)
         bool written = fprintf(file, "%s", ASSIGNMENT_HEADER) > 0;
         if (written && versus_mode != VERSUS_ORIGINAL)
             written = fprintf(file, "@versus\t%s\n", versus_mode_token(versus_mode)) > 0;
-        for (unsigned i = 0u; written && i < target_count; ++i) {
+        for (unsigned i = 0u; written && assignments_loaded && i < target_count; ++i) {
             if (targets[i].album < 0) continue;
             written = fprintf(file, "%s\t%s\t%s\n", targets[i].file, albums[targets[i].album].tab,
                 albums[targets[i].album].tracks[targets[i].track].file) > 0;
@@ -1393,6 +1405,7 @@ static void save_assignments(void)
 
 static void load_assignments(void)
 {
+    assignments_loaded = true;
     char path[PATH_SIZE];
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     Lines lines;
@@ -1502,6 +1515,7 @@ void recomp_jukebox_install(bool online)
         fprintf(stderr, "recomp jukebox: only the first %d of %u music can be assigned\n",
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
+    assignments_loaded = false;
     assigning = target_count > 0u && targets[0].entry >= 0;
     /* A toast names the assigned track as the game starts its entry. */
     recomp_mod_entry_start = assigning ? entry_start : NULL;

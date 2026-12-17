@@ -981,14 +981,28 @@ static void test_versus_rotation(const char *base)
     CHECK(!player.versus_paused);
     allow_submit = false;
 
-    /* Rollback replay frames must not advance rotation or stop the track. */
+    /* Rollback replay frames must not advance rotation, pause, or reset the voice. */
     const unsigned cur_album = player.album, cur_track = player.track;
+    const unsigned replay_resets = resets;
     recomp_jukebox_set_rollback_replaying(true);
+    music_mute_playing_stub = false;
+    feed();
+    CHECK(!player.versus_paused && resets == replay_resets);
+    music_mute_playing_stub = true;
     recomp_jukebox_versus_select_bgm(5u);
     recomp_jukebox_music_start(5, 0x0010001cu);
     recomp_jukebox_music_start(0x10, 0x0010001cu);
     CHECK(player.playing && player.versus && player.album == cur_album && player.track == cur_track);
     recomp_jukebox_set_rollback_replaying(false);
+
+    /* Non-looping Versus restart clears ADX predictor history. */
+    player.finished = true;
+    player.sent = 0u;
+    player.start_ms = now_ms() - 1000.0;
+    player.decoder.history[0][0] = 1234;
+    player.decoder.history[0][1] = -5678;
+    feed();
+    CHECK(!player.finished && player.decoder.history[0][0] == 0 && player.decoder.history[0][1] == 0);
 
     /* Non-Versus BGM start (e.g. Character Select 0x10) stops Versus override and unmutes. */
     recomp_jukebox_music_start(0x10, 0x0010001cu);
@@ -1026,6 +1040,15 @@ static void test_versus_rotation(const char *base)
     /* Returning to Original omits @versus from assignments.txt. */
     recomp_jukebox_choose(ROW_VERSUS, VERSUS_ORIGINAL);
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus") == NULL);
+
+    /* Changing Versus Music while assignments are unloaded (e.g. online boot) preserves saved slot rows. */
+    const char *kept_line = "kasumi.adx\tDOA3\t01.adx\n";
+    write_file(path, kept_line, strlen(kept_line));
+    recomp_jukebox_install(true);
+    CHECK(!assigning && !assignments_loaded);
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ROTATE);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL &&
+        strstr(saved, kept_line) != NULL);
     free(enc_data);
 }
 
