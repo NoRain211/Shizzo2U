@@ -31,7 +31,7 @@ enum {
     MAX_STOCK_GROUPS = 24u, MAX_STOCK_EXTRAS = 8u,
     MAX_COLS = 8u, /* Left/Right color variants per standalone extra row */
     MAX_HAIRS = 4u, /* Held-button hairstyles per color variant (h0..h3) */
-    MAX_VARIANTS = 16u, /* Max Left/Right color variants per visible Cos. row */
+    MAX_VARIANTS = 56u, /* Max Left/Right color variants per visible Cos. row (<= 5 merged stock + 48 extra) */
     MAX_GROUPS = MAX_STOCK_GROUPS + SLOTS,
     CAT_MAX_BYTES = 0x000c0000u,
     COMPLETE = 3u, /* outside the three async slots */
@@ -80,13 +80,13 @@ typedef struct CostumeRow {
     uint8_t stock_count, stock_groups, visible, visible_stock_groups, total_groups;
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
+    char extra_stem[SLOTS][20];
     ExtraGroup extra_groups[SLOTS];
     HairGroup stock_extra[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS];
     uint8_t stock_extra_count[MAX_STOCK_GROUPS];
     uint8_t stock_merge_parent[MAX_STOCK_GROUPS];
     uint8_t vis_var_count[MAX_GROUPS];
     VariantSpan vis_vars[MAX_GROUPS][MAX_VARIANTS];
-    bool has_stock_merges;
 } CostumeRow;
 
 static CostumeRow rows[CHARACTERS];
@@ -104,7 +104,7 @@ static bool confirmed_this_tick;
 
 static bool row_active(const CostumeRow *row)
 {
-    return row->added != 0u || row->has_stock_merges || row->stock_replaced != 0u;
+    return row->added != 0u || row->stock_replaced != 0u;
 }
 
 static CostumeRow *active_row(unsigned c)
@@ -192,14 +192,12 @@ static const StockMergeRule stock_merges[] = {
 static void init_stock_merges(unsigned c, CostumeRow *row)
 {
     memset(row->stock_merge_parent, 0xff, sizeof row->stock_merge_parent);
-    row->has_stock_merges = false;
     for (unsigned i = 0u; i < sizeof stock_merges / sizeof stock_merges[0]; ++i) {
         const StockMergeRule *r = &stock_merges[i];
         if (r->character == c && r->expected_groups == row->stock_groups &&
             r->expected_count == row->stock_count &&
             r->child < row->stock_groups && r->parent < r->child) {
             row->stock_merge_parent[r->child] = r->parent;
-            row->has_stock_merges = true;
         }
     }
 }
@@ -364,6 +362,7 @@ static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uin
     const unsigned raw_idx = row->added;
     CostumeFile *pair = &files[(c * SLOTS + raw_idx) * 2u];
     if (!inspect_pair(c, stem, "costume", pair)) return false;
+    snprintf(row->extra_stem[raw_idx], sizeof row->extra_stem[raw_idx], "%s", stem);
     *id_out = (uint8_t)(FIRST_EXTRA + raw_idx);
     ++row->added;
     return true;
@@ -378,7 +377,6 @@ static void install_row(unsigned c)
     row->stock_widths = *recomp_memory_u32(WIDTHS + c * 4u);
     row->stock_pairs = *recomp_memory_u32(FILE_PAIRS + c * 8u);
     row->stock_values = *recomp_memory_u32(COSTUME_VALUES + c * 4u);
-    init_stock_merges(c, row);
 
     /* Mod variants attached to stock rows: costumes/<cc>/s<stock_group>_<col>[h<h>]. */
     const unsigned sg_limit = row->stock_groups < MAX_STOCK_GROUPS ? row->stock_groups : MAX_STOCK_GROUPS;
@@ -446,6 +444,7 @@ static void install_row(unsigned c)
         ++row->stock_replaced;
     }
     if (!row_active(row)) return;
+    init_stock_merges(c, row);
 
     const unsigned width_alloc = row->stock_groups + row->added_groups > 0x15u
         ? (unsigned)(row->stock_groups + row->added_groups) : 0x15u;
@@ -477,14 +476,78 @@ static void install_row(unsigned c)
         c, row->stock_groups, row->stock_replaced, row->added_groups, row->added);
 }
 
-uint8_t recomp_extra_costume_group(unsigned character, unsigned id, unsigned unlocked)
+const char *recomp_extra_costume_stem(unsigned character, unsigned id)
+{
+    const CostumeRow *row = active_row(character);
+    if (row == NULL || id < FIRST_EXTRA) return NULL;
+    const unsigned idx = id - FIRST_EXTRA;
+    return idx < row->added && row->extra_stem[idx][0] != '\0' ? row->extra_stem[idx] : NULL;
+}
+
+bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
 {
     CostumeRow *row = active_row(character);
-    if (row == NULL) return 0u;
+    if (row == NULL) return false;
     show_groups(character, unlocked);
-    uint8_t group = 0u;
     const unsigned active_groups = (unsigned)row->visible_stock_groups + row->added_groups;
-    return find_id_in_row(row, active_groups, (uint8_t)id, &group, NULL) ? group : 0u;
+    return find_id_in_row(row, active_groups, (uint8_t)id, group_out, col_out);
+}
+
+bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    CostumeRow *row = active_row(character);
+    if (row == NULL || stem == NULL || stem[0] == '\0') return false;
+    for (unsigned i = 0u; i < row->added; ++i) {
+        if (strcmp(row->extra_stem[i], stem) == 0) {
+            return recomp_extra_costume_position(character, FIRST_EXTRA + i, unlocked, group_out, col_out);
+        }
+    }
+    return false;
+}
+
+int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (character >= CHARACTERS) return -1;
+    CostumeRow *row = active_row(character);
+    if (row != NULL) {
+        show_groups(character, unlocked);
+        return find_id_in_row(row, row->visible_stock_groups, (uint8_t)stock_id, group_out, col_out) ? 1 : 0;
+    }
+    const unsigned stock_groups = *recomp_memory(GROUP_COUNT + character, 1u);
+    const unsigned stock_count = *recomp_memory(ID_COUNT + character, 1u);
+    const uint32_t widths_addr = *recomp_memory_u32(WIDTHS + character * 4u);
+    const uint32_t ids_addr = *recomp_memory_u32(IDS + character * 4u);
+    if (stock_groups == 0u || stock_count == 0u || widths_addr == 0u || ids_addr == 0u) return -1;
+    const unsigned group_limit = unlocked < stock_groups ? unlocked : stock_groups;
+    const uint8_t *widths = recomp_memory(widths_addr, stock_groups);
+    const uint8_t *ids = recomp_memory(ids_addr, stock_count);
+    unsigned at = 0u;
+    for (unsigned g = 0u; g < group_limit && at < stock_count; ++g) {
+        for (unsigned col = 0u; col < widths[g] && at < stock_count; ++col) {
+            if (ids[at++] != (uint8_t)stock_id) continue;
+            if (group_out != NULL) *group_out = (uint8_t)g;
+            if (col_out != NULL) *col_out = (uint8_t)col;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
+    unsigned unlocked, uint8_t *group_out, uint8_t *col_out)
+{
+    CostumeRow *row = active_row(character);
+    if (row == NULL || orig_stock_group >= unlocked || orig_stock_group >= row->stock_groups) return false;
+    const uint8_t *stock_widths = recomp_memory(row->stock_widths, row->stock_groups);
+    const uint8_t *stock_ids = recomp_memory(row->stock_ids, row->stock_count);
+    unsigned off = 0u;
+    for (unsigned g = 0u; g < orig_stock_group; ++g) off += stock_widths[g];
+    if (off >= row->stock_count) return false;
+    show_groups(character, unlocked);
+    return find_id_in_row(row, row->visible_stock_groups, stock_ids[off], group_out, col_out);
 }
 
 void recomp_extra_costumes_install(void)
@@ -686,9 +749,13 @@ static void costume_menu_tick(void)
    queue pump and the blocking reader poll the returned slot. A loose file
    is already complete: poll and cancel both ignore indices outside 0..2.
    Keep sector rounding and the game's own file cache bookkeeping. */
-bool recomp_extra_costumes_try_start_read(void)
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 {
-    if (!installed) return false;
+    RecompFunction next = fallback != NULL ? fallback : sub_000D6F60;
+    if (!installed) {
+        next();
+        return;
+    }
     const uint16_t file_id = (uint16_t)kernel_arg(1u);
     const CostumeFile *file = NULL;
     if (file_id >= FIRST_FILE && file_id < FIRST_FILE + (unsigned)(sizeof files / sizeof files[0])) {
@@ -697,8 +764,15 @@ bool recomp_extra_costumes_try_start_read(void)
         file = &stock_files[file_id - FIRST_STOCK_FILE];
     }
     if (file == NULL) {
-        recomp_multi_cloth_note_cat(kernel_arg(2u), 0u, NULL);
-        return false;
+        const uint32_t fallback_dest = kernel_arg(2u);
+        const uint32_t size_out_ptr = kernel_arg(3u);
+        recomp_multi_cloth_note_cat(fallback_dest, 0u, NULL);
+        next();
+        if (size_out_ptr != 0u) {
+            const uint32_t stock_size = *recomp_memory_u32(size_out_ptr);
+            if (stock_size > 0u) recomp_multi_cloth_note_cat(fallback_dest, stock_size, NULL);
+        }
+        return;
     }
     const uint32_t dest = kernel_arg(2u);
     const uint32_t size = (file->size + 2047u) & ~2047u;
@@ -712,12 +786,11 @@ bool recomp_extra_costumes_try_start_read(void)
     recomp_mod_note_xpr_read(dest, file->path);
     if (kernel_arg(3u) != 0u) *recomp_memory_u32(kernel_arg(3u)) = size;
     kernel_return_caller_cleanup(COMPLETE);
-    return true;
 }
 
 static void start_read(void)
 {
-    if (!recomp_extra_costumes_try_start_read()) sub_000D6F60();
+    recomp_extra_costumes_start_read_with_fallback(sub_000D6F60);
 }
 
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)

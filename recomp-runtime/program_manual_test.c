@@ -123,8 +123,9 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
 static RecompFunction stub_live_fight_render_task;
 static RecompFunction stub_multi_cloth_render_task;
 static bool stub_skip_hidden_draw;
-static void dummy_live_fight_render_task(void) {}
-static void dummy_multi_cloth_render_task(void) {}
+static int dummy_live_fight_calls, dummy_multi_cloth_calls;
+static void dummy_live_fight_render_task(void) { ++dummy_live_fight_calls; }
+static void dummy_multi_cloth_render_task(void) { ++dummy_multi_cloth_calls; }
 
 RecompFunction recomp_live_fight_lookup(uint32_t address)
 {
@@ -240,10 +241,10 @@ static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
 static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
 static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
 static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
-bool recomp_extra_costumes_try_start_read(void)
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 {
     ++stub_extra_read_calls;
-    return stub_extra_try_read_handles;
+    if (!stub_extra_try_read_handles && fallback != NULL) fallback();
 }
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
@@ -617,15 +618,31 @@ static int test_fighter_render_task_multi_cloth(void)
     stub_live_fight_render_task = dummy_live_fight_render_task;
     stub_multi_cloth_render_task = dummy_multi_cloth_render_task;
     stub_skip_hidden_draw = false;
-    /* Offline with Live enabled: multi_cloth must not be shadowed by live_fight. */
-    ok &= recomp_lookup_manual(0x0005a740u) == dummy_multi_cloth_render_task;
-    /* Hidden rollback frame: live_fight takes 0x5a740 to set skip-draw bit 15. */
+    /* One cache-stable dispatcher must be returned regardless of online/hidden state. */
+    RecompFunction fn_offline = recomp_lookup_manual(0x0005a740u);
     stub_skip_hidden_draw = true;
-    ok &= recomp_lookup_manual(0x0005a740u) == dummy_live_fight_render_task;
-    /* Online: multi_cloth returns NULL so live_fight keeps 0x5a740. */
+    RecompFunction fn_hidden = recomp_lookup_manual(0x0005a740u);
     stub_skip_hidden_draw = false;
     stub_multi_cloth_render_task = NULL;
-    ok &= recomp_lookup_manual(0x0005a740u) == dummy_live_fight_render_task;
+    RecompFunction fn_online = recomp_lookup_manual(0x0005a740u);
+    ok &= fn_offline != NULL && fn_offline == fn_hidden && fn_offline == fn_online;
+
+    /* Calling the single cached function routes dynamically per live state. */
+    dummy_live_fight_calls = dummy_multi_cloth_calls = 0;
+    stub_multi_cloth_render_task = dummy_multi_cloth_render_task;
+    stub_skip_hidden_draw = false;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 1 && dummy_live_fight_calls == 0;
+
+    stub_skip_hidden_draw = true;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 1 && dummy_live_fight_calls == 1;
+
+    stub_skip_hidden_draw = false;
+    stub_multi_cloth_render_task = NULL;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 1 && dummy_live_fight_calls == 2;
+
     stub_live_fight_render_task = NULL;
     return ok;
 }

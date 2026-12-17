@@ -368,9 +368,14 @@ int main(void)
     CHECK(stub_resolve_calls == before_online);
     stub_online = false; stub_right = false;
 
-    CHECK(recomp_extra_costume_group(CHARACTER, 83u, 20u) == 21u);
-    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 20u) == 21u);
-    CHECK(recomp_extra_costume_group(CHARACTER, 88u, 20u) == 0u);
+    uint8_t g_pos = 0u, c_pos = 0u;
+    CHECK(recomp_extra_costume_position(CHARACTER, 83u, 20u, &g_pos, &c_pos) && g_pos == 21u && c_pos == 0u);
+    CHECK(recomp_extra_costume_position(CHARACTER, 87u, 20u, &g_pos, &c_pos) && g_pos == 21u && c_pos == 4u);
+    CHECK(!recomp_extra_costume_position(CHARACTER, 88u, 20u, &g_pos, &c_pos));
+    CHECK(recomp_extra_costume_stem(CHARACTER, 87u) != NULL &&
+        strcmp(recomp_extra_costume_stem(CHARACTER, 87u), "03_4") == 0);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "03_4", 20u, &g_pos, &c_pos) && g_pos == 21u && c_pos == 4u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "99", 20u, &g_pos, &c_pos));
     CHECK(call(0xd6f60u, 1u, BUFFER, 0x80u) == 2u);
     const uint32_t pair = WORD(WORD(PAIRS_AT) + 83u * 4u);
     memset(ram + BUFFER, 0xee, 2049u);
@@ -383,8 +388,8 @@ int main(void)
     CHECK(stub_noted_addr == BUFFER && stub_noted_path == test_paths[3]);
 
     /* Remember Picks in Earn mode must sync the guest table to `unlocked`
-       before the caller resolves the returned group to a costume ID. */
-    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 2u) == 3u);
+       before the caller resolves the returned group and column to a costume ID. */
+    CHECK(recomp_extra_costume_position(CHARACTER, 87u, 2u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 4u);
     CHECK(ram[WORD(IDS_AT) + 3u] == 80u && ram[WORD(IDS_AT) + 6u] == 83u && ram[WORD(IDS_AT) + 10u] == 87u);
 
     unlocked = 2u;
@@ -397,7 +402,7 @@ int main(void)
     CHECK(WORD(IDS_AT) == IDS && WORD(WIDTHS_AT) == WIDTHS && ram[COUNT_AT] == 21u);
     CHECK(WORD(PAIRS_AT) == PAIRS && WORD(VALUES_AT) == VALUES);
     CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 2u && call(0x11e490u, CHARACTER, 87u, 0x90u) == 42u);
-    CHECK(recomp_extra_costume_group(CHARACTER, 87u, 2u) == 0u);
+    CHECK(!recomp_extra_costume_position(CHARACTER, 87u, 2u, &g_pos, &c_pos));
     recomp_extra_costumes_set_online(false);
     CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 4u);
     unlocked = 20u;
@@ -425,7 +430,11 @@ int main(void)
     CHECK(call(0x11e490u, 0u, 6u, 0x90u) == 2u && ram[0x90] == 1u);
     CHECK(call(0x11e490u, 0u, 80u, 0x90u) == 5u && ram[0x90] == 1u);
     CHECK(call(0x11e490u, 0u, 81u, 0x90u) == 5u && ram[0x90] == 2u);
-    CHECK(recomp_extra_costume_group(0u, 80u, 8u) == 5u);
+    CHECK(recomp_extra_costume_position(0u, 80u, 8u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0h1", 8u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 2u);
+    /* Legacy stock group 5 on Zack folds into visible row 1, col 1; stock ID 5 resolves the same. */
+    CHECK(recomp_extra_costume_resolve_legacy_stock(0u, 5u, 8u, &g_pos, &c_pos) && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 8u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
     /* Left/Right on Zack group 5 cycles ONLY between stock (col 0) and s07_0 (col 1), skipping s07_0h1 (col 2). */
     ram[STATE + 0u] = 5u;
     ram[STATE + 0x12u] = 0u;
@@ -455,14 +464,20 @@ int main(void)
     /* In Earn mode (unlocked=3), Cos.6 & Cos.7 are still locked so Cos.2 stays width 1 and unlocked returns 3. */
     unlocked = 3u;
     CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
     unlocked = 20u;
-    ram[ORDER + 1u] = 0xffu;
 
+    /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
+       stay untouched on the stock tables rather than folding down to 6 rows. */
     recomp_extra_costumes_set_online(true);
     mods = false;
     recomp_extra_costumes_install();
     recomp_extra_costumes_set_online(false);
-    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL && WORD(IDS_AT) == IDS);
+    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL);
+    CHECK(WORD(IDS_AT) == IDS && WORD(0x6e0fa0u) == ZACK_WIDTHS && ram[0x6e0f08u] == 8u);
+    /* Saved stock identity "s:5" still resolves to native stock group 5, col 0 once unmodded. */
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 8u, &g_pos, &c_pos) == 1 && g_pos == 5u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;

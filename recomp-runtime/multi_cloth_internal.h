@@ -13,6 +13,7 @@ enum {
     MC_COLLIDER_OBB = 8u,
     MC_MAX_NODES_PER_LAYER = 4096u,
     MC_MAX_ITEMS_PER_ARRAY = 65536u,
+    MC_MAX_SLOT_COLLIDER_WORK = 250000u, /* sum(free_nodes * colliders) across layers */
 };
 
 typedef struct McNode {
@@ -90,6 +91,7 @@ typedef struct McLayer {
     uint32_t write_count;
     uint32_t collider_count;
     uint32_t cohesion_count;
+    uint32_t free_node_count;
     float gravity;
     float damping;
     float stiff_struct;
@@ -104,6 +106,7 @@ typedef struct McLayer {
     McWrite *writes;
     McCollider *colliders;
     McCohesion *cohesions;
+    uint16_t *free_nodes;
 
     /* Runtime world-space state (3 floats per node). */
     float *pos;

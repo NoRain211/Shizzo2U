@@ -12,11 +12,21 @@ extern "C" {
    after character CC's unlocked groups. Both numbers are decimal. */
 void recomp_extra_costumes_install(void);
 void recomp_extra_costumes_set_online(bool online);
-/* Remember Picks stores stock groups as before and additions by stable ID.
-   IDs 80..127 stay below the game's signed byte boundary. */
+/* Remember Picks persists extra costumes by stem and stock outfits by raw ID,
+   with legacy fallback for numeric IDs 80..127 and pre-folding stock groups. */
 enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
-uint8_t recomp_extra_costume_group(unsigned character, unsigned id, unsigned unlocked);
-bool recomp_extra_costumes_try_start_read(void);
+const char *recomp_extra_costume_stem(unsigned character, unsigned id);
+bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out);
+bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out);
+/* Returns 1 if resolved in the active visible stock rows, 0 if active but locked/missing,
+   or -1 if extra costumes / folding are inactive for this character. */
+int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out);
+bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
+    unsigned unlocked, uint8_t *group_out, uint8_t *col_out);
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback);
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address);
 
 #ifdef __cplusplus

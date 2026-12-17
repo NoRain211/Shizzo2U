@@ -1,0 +1,478 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+from pathlib import Path
+import struct
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import costume_doa4
+import costume_doa4_cloth
+import costume_doa4_rig
+import costume_doa4_x360 as x360
+import costume_format
+from costume_format import FIGHTERS
+import import_doa4_costumes
+
+
+class Doa4ReaderTests(unittest.TestCase):
+    def test_xpr2_from_bytes_parses_header_and_resources(self):
+        # Minimal big-endian XPR2 header with 2 resources (TX2D + USER).
+        hsize = 16 + 16 * 2 - 12
+        blob = bytearray(12 + hsize + 32)
+        struct.pack_into(">4sIII", blob, 0, b"XPR2", hsize, 32, 2)
+        struct.pack_into(">4sIII", blob, 16, b"TX2D", 0, 16, 0)
+        struct.pack_into(">4sIII", blob, 32, b"USER", 16, 16, 0)
+        xpr = x360.Xpr2.from_bytes("kas06", bytes(blob))
+        self.assertEqual(xpr.name, "kas06")
+        self.assertEqual(xpr.of(b"TX2D"), [(12, 16)])
+        self.assertEqual(xpr.of(b"USER"), [(28, 16)])
+        with self.assertRaises(ValueError):
+            x360.Xpr2.from_bytes("bad", b"XPR0" + bytes(32))
+
+    def test_doa4_cat_commands_and_lists(self):
+        # Bytecode starts at offset 24:
+        #   0x90 (high, bone 0, obj 1), 0x90 (high, bone 1, obj 2),
+        #   0x91 (joint, bone 1, obj 3), 0x02 (low), 0x90 (bone 0, obj 4),
+        #   0x04 (shadow), 0x90 (bone 0, obj 5), 0x00, 0x00 terminator.
+        stream = bytes([
+            0x90, 0, 1,
+            0x90, 1, 2,
+            0x91, 1, 3,
+            2,
+            0x90, 0, 4,
+            4,
+            0x90, 0, 5,
+            0, 0,
+        ])
+        cat = b"CAT\0" + bytes(20) + stream
+        high, joints, low, shadow = x360.lists(cat)
+        self.assertEqual(high, {0: 1, 1: 2})
+        self.assertEqual(joints, {1: 3})
+        self.assertEqual(low, {0: 4})
+        self.assertEqual(shadow, {0: 5})
+
+    def test_triangles_and_texture_bytes(self):
+        # Strip [0, 1, 2, 3, -1, 4, 5, 6]:
+        #   j=2 (even): (0, 1, 2); j=3 (odd): (2, 1, 3); restart; j=7 (even): (4, 5, 6).
+        self.assertEqual(
+            costume_doa4.triangles([0, 1, 2, 3, -1, 4, 5, 6]),
+            [(0, 1, 2), (2, 1, 3), (4, 5, 6)],
+        )
+        self.assertEqual(costume_doa4.texture_bytes(6, 16, 16), 1024)
+        self.assertEqual(costume_doa4.texture_bytes(12, 16, 16), 128)
+        self.assertEqual(costume_doa4.texture_bytes(15, 16, 16), 256)
+
+    def test_measured_eyes_cover_every_host_fighter(self):
+        self.assertEqual(set(costume_doa4.MEASURED_EYES), set(FIGHTERS))
+        self.assertTrue(callable(costume_doa4_rig.adapt_skeleton))
+        self.assertTrue(callable(costume_doa4_cloth.make_mcl))
+
+
+class Doa4LayoutTests(unittest.TestCase):
+    def test_host_mapping(self):
+        self.assertEqual(import_doa4_costumes.host_of_doa4("hyt01"), "ein")
+        self.assertEqual(import_doa4_costumes.host_of_doa4("kas06"), "kas")
+        self.assertIsNone(import_doa4_costumes.host_of_doa4("cri00"))
+        self.assertIsNone(import_doa4_costumes.host_of_doa4("spa00"))
+        self.assertIsNone(import_doa4_costumes.host_of_doa4("rtm04"))
+
+    def test_layout_assigns_rows_variants_stock_variants_and_replacements(self):
+        names = [
+            "ein00", "ein03", "hyt00", "hyt01", "hyt03",
+            "kas00", "kas02", "kas06",
+            "kor00", "kor02", "kor05", "kor06", "kor07", "kor09",
+            "tng00", "tng02",
+            "cri00", "boy00",
+        ]
+        planned = import_doa4_costumes.plan_doa4_layout(names, stock_replacements=True)
+        by_name = {name: (host, stem.as_posix()) for name, host, stem in planned}
+
+        # DOA4-only characters excluded.
+        self.assertNotIn("cri00", by_name)
+        self.assertNotIn("boy00", by_name)
+        # Ein primary rows (ein03, hyt00, hyt01) + Hayate variant hyt03 -> hyt01_1 + stock replacement ein00 -> r02.
+        self.assertEqual(by_name["ein03"], ("ein", "costumes/03/00"))
+        self.assertEqual(by_name["hyt00"], ("ein", "costumes/03/01"))
+        self.assertEqual(by_name["hyt01"], ("ein", "costumes/03/02"))
+        self.assertEqual(by_name["hyt03"], ("ein", "costumes/03/02_1"))
+        self.assertEqual(by_name["ein00"], ("ein", "costumes/03/r02"))
+        # Kasumi: kas02 primary row, kas06 stock variant s00_0, kas00 stock replacement r00.
+        self.assertEqual(by_name["kas02"], ("kas", "costumes/05/00"))
+        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_0"))
+        self.assertEqual(by_name["kas00"], ("kas", "costumes/05/r00"))
+        # Hitomi: maid variants on kor02 and recolor on kor00.
+        self.assertEqual(by_name["kor00"], ("kor", "costumes/21/00"))
+        self.assertEqual(by_name["kor09"], ("kor", "costumes/21/00_1"))
+        self.assertEqual(by_name["kor02"], ("kor", "costumes/21/01"))
+        self.assertEqual(by_name["kor05"], ("kor", "costumes/21/01_1"))
+        self.assertEqual(by_name["kor06"], ("kor", "costumes/21/01_2"))
+        self.assertEqual(by_name["kor07"], ("kor", "costumes/21/01_3"))
+        # Tengu: tng00 stock replacement r00, tng02 stock variant s00_0.
+        self.assertEqual(by_name["tng00"], ("tng", "costumes/17/r00"))
+        self.assertEqual(by_name["tng02"], ("tng", "costumes/17/s00_0"))
+
+        # Disabling stock replacements omits rNN entries while keeping extra rows and variants.
+        no_rep = import_doa4_costumes.plan_doa4_layout(names, stock_replacements=False)
+        no_rep_names = {name for name, _, _ in no_rep}
+        self.assertNotIn("kas00", no_rep_names)
+        self.assertNotIn("ein00", no_rep_names)
+        self.assertNotIn("tng00", no_rep_names)
+        self.assertIn("kas02", no_rep_names)
+        self.assertIn("kas06", no_rep_names)
+        self.assertIn("tng02", no_rep_names)
+
+    def test_layout_offsets_primary_slots_past_existing_mods(self):
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["gen02", "kor02", "kor05", "kas00", "kas06"],
+            existing_next_slots={6: 2, 21: 3},
+        )
+        by_name = {name: stem.as_posix() for name, _host, stem in planned}
+        # Primary rows start after existing mods; variants follow their shifted parent;
+        # stock replacements (rNN) and stock variants (sGG_C) stay fixed.
+        self.assertEqual(by_name["gen02"], "costumes/06/02")
+        self.assertEqual(by_name["kor02"], "costumes/21/03")
+        self.assertEqual(by_name["kor05"], "costumes/21/03_1")
+        self.assertEqual(by_name["kas00"], "costumes/05/r00")
+        self.assertEqual(by_name["kas06"], "costumes/05/s00_0")
+
+    def test_fit_textures_rejects_unshrinkable_oversized_costume(self):
+        model = SimpleNamespace(
+            vertices=[SimpleNamespace(nbytes=costume_doa4.XPR_DATA_LIMIT + 128)],
+            textures={(0, 0): (12, 4, 4, bytes(8))},
+            reduced=[],
+        )
+        with self.assertRaises(ValueError):
+            costume_doa4.fit_textures(model)
+
+    def test_import_doa4_skips_existing_slots_and_preserves_mod_on_failure(self):
+        # Minimal DOA4 CAT containing bone 1 in high list so no head file is required.
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            existing = mods / "doa3-gena1" / "costumes" / "06" / "00.xpr"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"XPR0")
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"gen02": (b"t", cat)}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"gen": b"tc"}, {"gen": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("gen02", b"X", b"C", b"M", ["note"], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            installed = mods / "gen02" / "costumes" / "06" / "01.xpr"
+            self.assertEqual(installed.read_bytes(), b"X")
+            self.assertEqual((mods / "gen02" / "costumes" / "06" / "01.mcl").read_bytes(), b"M")
+
+            # A failed re-import must keep the previously installed gen02 folder intact.
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"gen02": (b"t", cat)}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"gen": b"tc"}, {"gen": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("gen02", None, None, None, None, "boom")]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual(installed.read_bytes(), b"X")
+
+    def test_texture_rejects_truncated_payload_before_tiled_addresses(self):
+        # Craft an 8192x8192 DXT5 TX2D header on a tiny buffer and confirm it
+        # fails before tiled_addresses() allocates giant index arrays.
+        hsize = 4 + 16 + 32
+        blob = bytearray(12 + hsize + 64)
+        struct.pack_into(">4sIII", blob, 0, b"XPR2", hsize, 64, 1)
+        struct.pack_into(">4sIII", blob, 16, b"TX2D", 20, 32, 0)
+        flags = (1 << 31) | ((8192 // 32) << 22)
+        loc = 20 | 0x40  # DXT5 + tiled
+        dims = 8191 | (8191 << 13)
+        swizzle = 0xD10
+        struct.pack_into(">4I", blob, 12 + 20 + 16, flags, loc, dims, swizzle)
+        xpr = x360.Xpr2.from_bytes("big", bytes(blob))
+        with mock.patch.object(x360, "require_numpy"), \
+             mock.patch.object(x360, "tiled_addresses", side_effect=AssertionError("should not allocate")):
+            with self.assertRaisesRegex(ValueError, "truncated TX2D"):
+                x360.texture(xpr, 0)
+
+    def test_fe_grid_continuation_uses_grid_layout_not_chain_layout(self):
+        # Build a DOA4 Section-B with a primary kind-2 grid (1x1) followed by a
+        # 0xFE continuation that is an oversized 28x24 grid (must be dropped by
+        # grid_fits, NOT parsed as a chain at off+0x50).
+        sec = bytearray(256)
+        # Directory: [kind=2, off=32], [kind=0xFE, off=128], [kind=0xFF, 0]
+        struct.pack_into(">II", sec, 0, 2 << 24, 32)
+        struct.pack_into(">II", sec, 8, 0xFE << 24, 128)
+        struct.pack_into(">II", sec, 16, 0xFF << 24, 0)
+        # Primary grid at 32: obj=0 at +4, pins=1 at +6, height=1 at +7, flags=0 at +12
+        struct.pack_into(">HBB", sec, 32 + 4, 0, 1, 1)
+        # Continuation grid at 128: obj=1 at +4, rows=28 at +6, cols=24 at +7 (too large)
+        struct.pack_into(">HBB", sec, 128 + 4, 1, 28, 24)
+        cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
+        recs = list(costume_doa4_cloth.records(cat, 0))
+        self.assertEqual([(r[0], r[2], r[4]) for r in recs], [(2, 0, 2), (0xFE, 1, 2)])
+        model = SimpleNamespace(entries=recs, notes=[])
+        kept = costume_doa4_cloth._filter_physics_entries(model)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0][0], 2)
+        self.assertIn("dropped 28x24 grid", model.notes)
+
+    def test_layout_enforces_shared_48_pair_limit_across_variants(self):
+        # 46 existing pairs for Hitomi (21): kor02 + kor05 fit (48), adding kor06 overflows.
+        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor02", "kor05", "kor06"],
+                existing_next_slots={21: 46},
+                existing_pair_counts={21: 46},
+            )
+        # Exactly 48 pairs succeeds, and rNN stock replacement does not consume extra pair slots.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kor02", "kor05", "kor03"],
+            existing_next_slots={21: 46},
+            existing_pair_counts={21: 46},
+            stock_replacements=True,
+        )
+        self.assertEqual(
+            {name: stem.as_posix() for name, _, stem in planned},
+            {"kor02": "costumes/21/46", "kor05": "costumes/21/46_1", "kor03": "costumes/21/r00"},
+        )
+
+    def test_import_doa4_no_stock_replacements_cleans_up_when_plan_is_empty(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            old_file = mods / "kas00" / "costumes" / "05" / "r00.xpr"
+            old_file.parent.mkdir(parents=True)
+            old_file.write_bytes(b"OLD")
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"kas00": (b"t", cat)}, {})):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, stock_replacements=False)
+            self.assertEqual(rc, 0)
+            self.assertFalse((mods / "kas00").exists())
+
+    def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        bodies = {"kor02": (b"t", cat), "kor05": (b"t", cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # On clean install, --only kor05 must include primary kor02.
+            seen_tasks = []
+
+            def fake_parallel(_fn, tasks, _jobs):
+                seen_tasks.extend(t[0] for t in tasks)
+                return [(t[0], b"X", b"C", b"", [], None) for t in tasks]
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, only=["kor05"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_tasks, ["kor02", "kor05"])
+            self.assertTrue((mods / "kor02" / "costumes" / "21" / "00.xpr").is_file())
+            self.assertTrue((mods / "kor05" / "costumes" / "21" / "00_1.xpr").is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # If primary kor02 fails conversion, variant kor05 must not be published as an orphan.
+            results = [
+                ("kor02", None, None, None, None, "primary boom"),
+                ("kor05", b"X", b"C", b"", [], None),
+            ]
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=results):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertFalse((mods / "kor05").exists())
+
+    def test_import_doa4_missing_head_fails_only_affected_costume(self):
+        # gen02 includes bone 1 (no head needed); kas02 omits bone 1 (needs kasaa, missing).
+        ok_cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        needs_head_cat = b"CAT\0" + bytes(20) + bytes([0x90, 0, 0, 0, 0])
+        bodies = {"gen02": (b"t", ok_cat), "kas02": (b"t", needs_head_cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"gen": b"tc", "kas": b"tc"}, {"gen": {}, "kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", return_value=(b"X", b"C", b"", [])):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
+            self.assertFalse((mods / "kas02").exists())
+
+    def test_publish_mod_dir_preserves_old_pair_on_write_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            rel = Path("costumes", "06", "00")
+            import_doa4_costumes._publish_mod_dir(mods, "gen02", rel, b"OLD_XPR", b"OLD_CAT", b"")
+            orig_write = costume_format.write_if_changed
+
+            def fail_on_cat(path, data):
+                if Path(path).suffix == ".cat":
+                    raise OSError("disk full")
+                return orig_write(path, data)
+
+            with mock.patch.object(costume_format, "write_if_changed", side_effect=fail_on_cat):
+                with self.assertRaises(OSError):
+                    import_doa4_costumes._publish_mod_dir(mods, "gen02", rel, b"NEW_XPR", b"NEW_CAT", b"")
+            # Old matching pair remains untouched and no staging dir is left behind.
+            self.assertEqual((mods / "gen02" / rel).with_suffix(".xpr").read_bytes(), b"OLD_XPR")
+            self.assertEqual((mods / "gen02" / rel).with_suffix(".cat").read_bytes(), b"OLD_CAT")
+            self.assertEqual([p.name for p in mods.iterdir()], ["gen02"])
+
+    def test_make_cat_shortens_physics_before_morph_room_check(self):
+        # First call (max_links=16) exceeds both physics pool and CAT room;
+        # second call (max_links=15) fits pool and leaves enough room for morphs.
+        def fake_physics(model):
+            if model.max_links >= 16:
+                # 51 chains of 16 links -> 51 * 16 * 0x40 = 52224 > 51200,
+                # plus large dummy body that would blow CAT_LIMIT if not shortened first.
+                head = bytearray(8 * 52 + 52)
+                for i in range(51):
+                    struct.pack_into("<II", head, 8 * i, 1, 8 * 52 + i)
+                    head[8 * 52 + i] = 16
+                struct.pack_into("<I", head, 8 * 51, 0xFF)
+                return bytes(head) + bytes(costume_doa4.CAT_LIMIT)
+            model.shortened.append("16>15")
+            return struct.pack("<I", 0xFF)
+
+        model = SimpleNamespace(
+            high={}, low={}, extra={1: [], 9: []},
+            shadow={b: 0 for b in range(15)}, notes=[], shortened=[],
+        )
+        with mock.patch.object(costume_doa4, "apa_block", return_value=b"\0" * 4), \
+             mock.patch.object(costume_doa4, "physics_section", side_effect=fake_physics), \
+             mock.patch.object(costume_doa4, "joint_section", return_value=b""), \
+             mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
+             mock.patch.object(costume_doa4, "_pack_doa4_apv", return_value=b"\0" * 16):
+            cat = costume_doa4.make_cat(model, struct.pack("<I", 0x20))
+        self.assertLessEqual(len(cat), costume_doa4.CAT_LIMIT)
+        self.assertEqual(model.max_links, 15)
+        self.assertIn("chains 16>15", model.notes)
+
+    def test_halve_texture_mentions_pillow_version_on_compressed_size_mismatch(self):
+        class FakeImg:
+            def resize(self, *_args, **_kwargs):
+                return self
+
+            def save(self, buf, *_args, **_kwargs):
+                # Emulate older Pillow writing uncompressed 4x4 RGBA (64 bytes) instead of DXT5 (16 bytes).
+                buf.write(bytes(128 + 64))
+
+        fake_image_mod = SimpleNamespace(
+            frombytes=lambda *_a, **_kw: FakeImg(),
+            Resampling=SimpleNamespace(LANCZOS=1),
+        )
+        fake_pil = SimpleNamespace(Image=fake_image_mod)
+        with mock.patch.dict("sys.modules", {"PIL": fake_pil, "PIL.Image": fake_image_mod}):
+            with self.assertRaisesRegex(ValueError, r"Pillow>=11\.2\.1"):
+                costume_doa4._halve_texture((15, 8, 8, bytes(64)))
+
+    def test_layout_uses_free_rows_below_47_and_resolves_loose_variant_against_installed_primary(self):
+        # Row 47 occupied alone -> kas02 allocates free row 00 while honoring 48-pair budget.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas02"],
+            existing_next_slots={5: 48},
+            existing_occupied_slots={5: {47}},
+            existing_pair_counts={5: 1},
+        )
+        self.assertEqual(planned[0][2].as_posix(), "costumes/05/00")
+
+        # Loose folder containing only kor05 resolves against installed kor02 primary at 21/03.
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            p = mods / "kor02" / "costumes" / "21" / "03.xpr"
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b"P_X")
+            p.with_suffix(".cat").write_bytes(b"P_C")
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"kor05": (b"t", cat)}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kor05", b"VX", b"VC", b"", [], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kor05" / "costumes" / "21" / "03_1.xpr").read_bytes(), b"VX")
+
+    def test_import_doa4_applies_only_before_capacity_check(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        bodies = {"kor02": (b"t", cat), "kor05": (b"t", cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # 47 existing Hitomi pairs (00..46): 1 pair remains, so --only kor02 must succeed
+            # even though kor05 is also in the source!
+            for s in range(47):
+                p = mods / "full" / "costumes" / "21" / f"{s:02d}.xpr"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"X")
+                p.with_suffix(".cat").write_bytes(b"C")
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"tc"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kor02", b"X2", b"C2", b"", [], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, only=["kor02"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kor02" / "costumes" / "21" / "47.xpr").read_bytes(), b"X2")
+
+    def test_morph_sets_handles_one_sided_hand_mpp_slots(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        # Left-hand-only MPP (slot 0 missing, slot 1 present): slot 0 uses static fallback,
+        # slot 1 gets 0x80000000 mirror bit and negated X coordinates.
+        model = SimpleNamespace(
+            name="gen02",
+            high={11: 10, 5: 11, 1: 12, 0: 13},
+            vertices={
+                10: np.array([[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+                11: np.array([[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+            },
+            notes=[],
+        )
+        fake_apv = [(0, 0, None, [None, None], None, None), (0, 1, None, [None, None], None, None)]
+        src_poses = np.array([[[2.0, 3.0, 4.0, 0.5, 0.0, 0.0]]], dtype=np.float32)
+
+        def fake_info(_m, slot):
+            return (0, 0, 11) if slot == 1 else None
+
+        with mock.patch.object(costume_doa4, "apv_sets", return_value=fake_apv), \
+             mock.patch.object(costume_doa4, "mpp_info", side_effect=fake_info), \
+             mock.patch.object(costume_doa4, "pose_keys", return_value=[0, 0]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.array([0]), np.array([0]), src_poses)):
+            sets = costume_doa4.morph_sets(model, b"")
+        self.assertEqual(len(sets), 2)
+        self.assertEqual(sets[0][0], 10)
+        self.assertEqual(sets[1][0], 11 | 0x80000000)
+        self.assertTrue(np.allclose(sets[1][2][0, 0], [-2.0, 3.0, 4.0, -0.5, 0.0, 0.0]))
+
+    def test_preserved_rows_reserved_first_mismatched_parent_rejected_and_trailing_restart_skipped(self):
+        # kor02 preserved at 21/00 + new kor00 (sorts first): kor02 keeps 00, kor00 gets 01.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kor00", "kor02"],
+            preserve_primary_slots={"kor02": (21, 0)},
+        )
+        self.assertEqual(
+            {name: rel.as_posix() for name, _, rel in planned},
+            {"kor00": "costumes/21/01", "kor02": "costumes/21/00"},
+        )
+
+        # Installed mods/kor02 belonging to Kasumi (05) must NOT be accepted as Hitomi (21) parent.
+        with self.assertRaisesRegex(ValueError, "fighter 05"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor05"],
+                existing_mod_slots={"kor02": (5, 3)},
+            )
+
+        if costume_format.np is not None:
+            np = costume_format.np
+            verts = np.array([
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ], dtype=np.float32)
+            # Trailing -1 (0xFFFF restart) produces an empty tail span that stitch() must skip.
+            stitched = costume_doa4.stitch(verts, np.array([0, 1, 2, -1], dtype=np.int32))
+            self.assertEqual(len(costume_doa4.triangles(stitched)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

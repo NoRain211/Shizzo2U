@@ -507,13 +507,28 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   exists in multiple archives, provide it in each.
 - **Extra costumes:** `mods/<mod>/costumes/<fighter>/<slot>.xpr` with its
   `<slot>.cat` adds one costume after the fighter's own instead of replacing
-  one. `<slot>` is `00`–`47`; `<fighter>` is the game's fighter number: `00`
+  one. `<slot>` is `00`–`47`; standalone costumes, Left/Right color variants,
+  held-button hairstyles, and stock-attached (`s<group>_<col>`) variants share
+  a 48-pair limit per fighter, with stock-attached variants loaded first.
+  `<fighter>` is the game's fighter number: `00`
   Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
   Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
   Tengu, `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
   every fighter keeps the game's own list. A costume model, added or
   replaced, may carry up to 8 MB of vertex and texture data beyond the game's
   2 MiB costume slot.
+- **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
+  DOA3 Booster Pack costumes shipped on your built DOA2U disc
+  (`private/play-disc/DOA2/datadvd.afs`), a DOA3 ISO/extracted disc (`--doa3`),
+  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into offline
+  `mods/<mod>/costumes/` additions (requires `numpy`).
+- **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
+  costumes for the 15 DOA2U fighters (including Hayate on Ein) straight from
+  your own Dead or Alive 4 ISO or extracted disc folder into offline
+  `mods/<costume>/costumes/` additions, Left/Right variants, offline stock
+  replacements (`rNN`, toggleable with `--no-stock-replacements`), and native
+  `.mcl` hair/cloth physics sidecars (requires `numpy`, plus `Pillow>=11.2.1`
+  if any costume exceeds 8 MiB and needs compressed texture downscaling).
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
   and cached in `mods/.cache`, preserving `smpl` loop points (or looping the

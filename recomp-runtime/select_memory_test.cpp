@@ -33,7 +33,10 @@ uint8_t sideInUse[4];
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor, nextCostume;
 uint32_t nextPickSlot = 0xffffffffu; /* override for select_get_pick_slot_index; 0xffffffff uses the record's side */
-uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu; /* the side each costume routine was given */
+uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu, lastIdCol = 0xffffffffu;
+bool stubExtraInstalled = true;
+bool stubExtraShifted = false;
+bool stubStockFolded = false;
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
 uint8_t cursorOf(uint8_t character) { return character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
@@ -73,9 +76,54 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 /* The game's own select_player_reset: the pad's default (character 5, cursor
    0, costume group 0). */
 extern "C" {
-uint8_t recomp_extra_costume_group(unsigned character, unsigned id, unsigned unlocked)
+const char *recomp_extra_costume_stem(unsigned character, unsigned id)
 {
-    return character == 7u && id == 82u ? static_cast<uint8_t>(unlocked + 1u) : 0u;
+    if (!stubExtraInstalled || character != 7u) return nullptr;
+    if (!stubExtraShifted && id == 82u) return "03_2";
+    if (stubExtraShifted && id == 83u) return "03_2";
+    return nullptr;
+}
+
+bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (character == 7u && id == 82u && !stubExtraShifted) {
+        if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked + 1u);
+        if (col_out != nullptr) *col_out = 2u;
+        return true;
+    }
+    return false;
+}
+
+bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubExtraInstalled || character != 7u || stem == nullptr || std::strcmp(stem, "03_2") != 0)
+        return false;
+    if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked + (stubExtraShifted ? 2u : 1u));
+    if (col_out != nullptr) *col_out = 2u;
+    return true;
+}
+
+int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubStockFolded || character != 7u) return -1;
+    if (stock_id == 2u && unlocked >= 3u) {
+        if (group_out != nullptr) *group_out = 1u;
+        if (col_out != nullptr) *col_out = 1u;
+        return 1;
+    }
+    return 0;
+}
+
+bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
+    unsigned unlocked, uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubStockFolded || character != 7u || orig_stock_group != 2u || unlocked < 3u) return false;
+    if (group_out != nullptr) *group_out = 1u;
+    if (col_out != nullptr) *col_out = 1u;
+    return true;
 }
 
 void sub_0011EE20(void)
@@ -107,8 +155,9 @@ void sub_0011E410(void)
 }
 void sub_0011E570(void)
 {
+    lastIdCol = arg(3u);
     lastIdSide = arg(4u);
-    recomp_runtime.registers.eax = arg(2u) & 0xffu; /* group -> costume id */
+    recomp_runtime.registers.eax = (arg(2u) & 0xffu) + ((arg(3u) & 0xffu) << 4);
 }
 void sub_0011EFF0(void)
 {
@@ -274,7 +323,31 @@ bool test_extra_costume()
     freshRecords();
     resetPad(0u, 0xffu);
     setupNewMatch();
-    check(record(0u)[3] == 4u, "added outfit follows the current three unlocked groups and one other addition");
+    check(record(0u)[3] == 4u && lastIdCol == 2u, "added outfit restores both its group and variant column");
+    /* Installing a new slot shifts ID 82 -> 83 and row 4 -> 5, yet stem "03_2" still finds it. */
+    stubExtraShifted = true;
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 5u && lastIdCol == 2u, "added outfit resolves by stem after slot shift");
+    /* Removing the extra costume falls back to group 0, col 0 instead of another outfit. */
+    stubExtraInstalled = false;
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 0u && lastIdCol == 0u, "removed extra stem falls back to group 0");
+    stubExtraInstalled = true;
+    stubExtraShifted = false;
+    /* Legacy folded stock group 2 resolves through original stock table to folded (1, 1). */
+    writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":2}");
+    stubStockFolded = true;
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 1u && lastIdCol == 1u, "legacy stock group resolves into folded row and column");
+    stubStockFolded = false;
     std::filesystem::remove(path);
     return failures == 0;
 }
