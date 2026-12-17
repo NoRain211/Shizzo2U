@@ -215,6 +215,7 @@ bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
 uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
 
 /* DOA TV (live_tv.c) is not linked: nothing spectates and there is nothing to reset. */
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
 void recomp_live_tv_on_logoff(void) {}

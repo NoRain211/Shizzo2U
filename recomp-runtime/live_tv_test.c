@@ -1233,6 +1233,23 @@ static void test_viewer_join_toast_timeout(void)
     recomp_live_tv_tick(7100u);
     recomp_live_tv_format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
+
+    /* After a >3 s stall, refreshing the clock before dispatch keeps the join toast alive. */
+    recomp_live_tv_set_now_ms(15000u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 4u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "AYANE");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(15000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "AYANE has joined DOA TV") == 0);
+    recomp_live_tv_tick(18000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
 }
 
 int main(void)

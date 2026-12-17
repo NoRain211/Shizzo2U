@@ -163,6 +163,7 @@ void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
 bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
 void recomp_live_tv_on_logoff(void) {}
