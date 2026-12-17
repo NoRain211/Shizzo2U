@@ -295,20 +295,26 @@ in-game music.
 
 - **Included and importable albums:** Includes DOA2U's 50 tracks,
   **DOA2U-MOVIES** (extracted from DOA2U's movie files), and **DOA1U** (from
-  DOA2U's disc). Import **DOA3**, **DOA4** and **DOAXBV** soundtracks from your
-  own discs via:
-  - **Import Disc** inside the in-game Jukebox (imports in the background),
+  DOA2U's disc). Import **DOA3**, **DOA4**, **DOAXBV** and **Dead or Alive
+  Dimensions** (3DS; a decrypted `.cci`/`.3ds` card image) soundtracks from
+  your own discs via:
+  - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
   - `python tools/import_soundtrack.py <ISO or extracted folder>`.
   *(Build the game first: every album is loudness-levelled to DOA2U using
   `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
   `tools/ffmpeg` when decoding DOA4.)*
-- **Playback and slot assignment:** Pick **Album** and **Track**, press **A**
-  to preview/stop, and choose **Play Mode** (`Repeat One`, `Play All` or
-  `Shuffle`, advancing after two loops with a fade-out). Choose any game
-  **Music Slot** (stage/fighter themes, remixes, Character Select, endings,
-  etc.) and press **A** to assign the track; press **A** on **Slot Plays** to
-  restore the original music. Assignments save to `jukebox/assignments.txt`.
+- **Playback and slot assignment:** The deck at the top shows one track of
+  the album: its name, the slots that play it and, while it plays, its time,
+  loop count and a level meter. The cards below are the game's music slots
+  (stage/fighter themes, remixes, Character Select, endings, etc.); a slot
+  with its own track shows it in green. **Up**/**Down** go between the deck
+  and the cards, and **Left**/**Right** step the track or the slot. **A**
+  gives the slot the deck's track, **Y** plays or stops it (music that plays
+  follows the deck), and **X** restores the slot's original music.
+  **LB**/**RB** change the album and **LT**/**RT** the play mode (`Repeat
+  One`, `Play All` or `Shuffle`, advancing after two loops with a fade-out).
+  Assignments save to `jukebox/assignments.txt`.
 - **Now-playing toast:** When a track starts, a brief corner toast shows the
   album and track name in the game's HUD font (ASCII only; non-ASCII shows as
   `?`). Toggle with **PC Settings > Audio > Jukebox Toast** (always off online).
