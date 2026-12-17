@@ -594,6 +594,131 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(len(out), 2)
             self.assertFalse(np.allclose(out[0][2], out[1][2]))
 
+    def test_pr571_both_hands_merge_exact_conflicts_lazy_head_and_christie_skip(self):
+        # 1. Exact destination key checks on preserved primary, new primary, and rNN replacement.
+        # Variant 03_1 alone does NOT block preserving primary 03.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kor02"],
+            preserve_primary_slots={"kor02": (21, 3)},
+            existing_occupied_slots={21: {3}},
+            existing_active_keys={(21, "03_1")},
+        )
+        self.assertEqual(planned[0][2].as_posix(), "costumes/21/03")
+        # Exact primary key 03 in another mod blocks preserving primary 03 instead of silently moving it.
+        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor02"],
+                preserve_primary_slots={"kor02": (21, 3)},
+                existing_active_keys={(21, "03")},
+            )
+        # Stray active key 00 (e.g. .cat only, not in occupied) is skipped when allocating a new primary.
+        planned_new = import_doa4_costumes.plan_doa4_layout(
+            ["kor02"],
+            existing_active_keys={(21, "00")},
+        )
+        self.assertEqual(planned_new[0][2].as_posix(), "costumes/21/01")
+        # Stock replacement rNN conflicts against active_keys.
+        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kas00"],
+                existing_active_keys={(5, "r00")},
+            )
+
+        # 2. Separate head is not read when selected body already has bone 1 in its high list.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            (src / "gen02.tpr").write_bytes(b"BODY_T")
+            (src / "gen02.cat").write_bytes(b"BODY_C")
+            (src / "genaa.tpr").write_bytes(b"HEAD_T")
+            (src / "genaa.cat").write_bytes(b"HEAD_C")
+            orig_read = Path.read_bytes
+
+            def fail_head(p):
+                if p.stem.lower() == "genaa":
+                    raise OSError("unneeded head should not be read")
+                return orig_read(p)
+
+            with mock.patch.object(import_doa4_costumes.x360, "lists", return_value=({1: 0}, {}, {})), \
+                 mock.patch.object(Path, "read_bytes", fail_head):
+                bodies, heads = import_doa4_costumes.collect_doa4_sources(src, only={"gen02"})
+            self.assertEqual(set(bodies), {"gen02"})
+            self.assertEqual(heads, {})
+
+            # 3. Non-Christie --only skips truncated private/christie/cos00.cat; Christie --only still validates it.
+            disc = root / "private" / "play-disc"
+            cri_dir = root / "private" / "christie"
+            cri_dir.mkdir(parents=True)
+            (cri_dir / "cos00.cat").write_bytes(b"BAD")
+            out_dir = root / "mods"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"gen02": (b"t", b"c")}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"gen": b"g"}, {"gen": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("gen02", b"X", b"C", b"", [], None)]):
+                rc = import_doa4_costumes.import_doa4(root / "doa4.iso", disc, out_dir, only=["gen02"], jobs=1)
+            self.assertEqual(rc, 0)
+            with mock.patch.object(import_doa4_costumes, "require_numpy"):
+                with self.assertRaises(ValueError):
+                    import_doa4_costumes.import_doa4(root / "doa4.iso", disc, out_dir, only=["cri00"], jobs=1)
+
+        # 4. drop_hand_pose groups and ranks poses using both hands.
+        if costume_format.np is not None:
+            np = costume_format.np
+            right = np.array([
+                [[1.0, 0.0, 0.0]],
+                [[1.0, 10.0, 0.0]],
+                [[1.0, 10.0, 0.0]],
+                [[1.0, 11.0, 0.0]],
+            ], dtype=np.float32)
+            left = np.array([
+                [[1.0, 0.0, 0.0]],
+                [[1.0, 100.0, 0.0]],
+                [[1.0, 200.0, 0.0]],
+                [[1.0, 210.0, 0.0]],
+            ], dtype=np.float32)
+            sets = [(0, np.array([0]), right.copy()), (1, np.array([0]), left.copy())]
+            self.assertTrue(costume_doa4.drop_hand_pose(sets))
+            # Key 3 (R=11, L=210) must merge into key 2 (R=10, L=200), NOT key 1 (R=10, L=100).
+            self.assertTrue(np.allclose(sets[1][2][3], left[2]))
+
+            # 5. _halve_texture performs a true 2x2 box downsample for uncompressed ARGB (fmt == 6).
+            row0 = np.array([[0, 0, 0, 0], [0, 0, 0, 0], [100, 100, 100, 100], [100, 100, 100, 100]], dtype="u1")
+            row1 = np.array([[20, 20, 20, 20], [20, 20, 20, 20], [200, 200, 200, 200], [200, 200, 200, 200]], dtype="u1")
+            img4x2 = np.stack([row0, row1], axis=0)  # (h=2, w=4, 4)
+            fmt, w, h, halved = costume_doa4._halve_texture((6, 4, 2, img4x2.tobytes()))
+            self.assertEqual((fmt, w, h), (6, 2, 1))
+            got = np.frombuffer(halved, "u1").reshape(1, 2, 4)
+            self.assertEqual(got[0, 0].tolist(), [10, 10, 10, 10])
+            self.assertEqual(got[0, 1].tolist(), [150, 150, 150, 150])
+
+            # 6. quantize returns 0 (not NaN/garbage) for all-zero weight rows.
+            import costume_doa4_rig
+            q = costume_doa4_rig.quantize(np.array([[0.0, 0.0, 0.0], [0.25, 0.75, 0.0]], dtype=np.float32))
+            self.assertEqual(q.tolist(), [0, 12])
+
+        # 7. _remove_stale_costumes preserves unrelated files in a colliding mod folder.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "mods"
+            mod_dir = out_dir / "kas00"
+            (mod_dir / "costumes" / "00").mkdir(parents=True)
+            (mod_dir / "costumes" / "00" / "r00.xpr").write_bytes(b"OLD")
+            (mod_dir / "README.txt").write_text("user notes", encoding="utf-8")
+            import_doa4_costumes._remove_stale_costumes(out_dir, "kas00")
+            self.assertFalse((mod_dir / "costumes" / "00" / "r00.xpr").exists())
+            self.assertTrue((mod_dir / "README.txt").exists())
+
+        # 8. pose_keys handles Kasumi slot 1 without KeyError.
+        class _DummyKas:
+            name = "kas06"
+            body_cat = b""
+
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(0, 0, 0, 0, 5)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[([(1, 1)], {}), ([], {}), ([], {})]):
+            keys = costume_doa4.pose_keys(_DummyKas(), b"", 1, 3)
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(keys[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

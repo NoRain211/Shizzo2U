@@ -52,7 +52,8 @@ def quantize(weights):
     require_numpy()
     # Palette 0 = joint's own limb, 1 = parent. Extra elbow/waist channels act as midpoint weights.
     w = np.maximum(weights, 0.0)
-    parent = (w[:, 1] + 0.5 * w[:, 2:].sum(1)) / w.sum(1)
+    total = w.sum(1)
+    parent = np.divide(w[:, 1] + 0.5 * w[:, 2:].sum(1), total, out=np.zeros(len(w)), where=total > 0)
     return np.floor(16 * parent + 0.5).astype(int)
 
 

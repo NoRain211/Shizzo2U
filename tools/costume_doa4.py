@@ -102,11 +102,16 @@ class Costume:
                     m[3, :3] += neck - root
                 self.world.append(m)
         if not self.low:
-            self.low = {i: 34 + i for i in range(15)}
-            self.shadow = {i: 49 + i for i in range(15)}
+            self.low = {b: self.high[b] for b in range(15) if b in self.high}
+        if not self.shadow:
+            fallback = self.high.get(0, 0)
+            self.shadow = {b: self.low.get(b, fallback) for b in range(15)}
         self.origins = {b: self.world[i][3, :3] for b, i in self.high.items()}
-        self.bone = {i: b for group in (self.high, self.joint, self.low, self.shadow)
-                     for b, i in group.items()}
+        self.bone = {}
+        for group in (self.high, self.joint, self.low, self.shadow):
+            for b, i in group.items():
+                if b in self.origins:
+                    self.bone.setdefault(i, b)
         self.local = set()
         self.entries = []
         for cat, base in self.cats:
@@ -140,7 +145,11 @@ class Costume:
             v = m.vertices.copy()
             origin = matrix[3, :3] if i in self.local else self.origins[self.bone[i]]
             v[:, :3] = v[:, :3] @ matrix[:3, :3] + matrix[3, :3] - origin
-            source = shadow_normals(m) if i in self.shadow.values() else v[:, 3:6]
+            source = (
+                shadow_normals(m)
+                if i in self.shadow.values() and i not in self.high.values()
+                else v[:, 3:6]
+            )
             normal = source @ np.linalg.inv(matrix[:3, :3]).T
             lengths = np.linalg.norm(normal, axis=1, keepdims=True)
             normal[lengths[:, 0] == 0] = (0, 1, 0)
@@ -329,14 +338,17 @@ def nearest_hand_keys(model, template):
 
 def drop_hand_pose(sets):
     """Merge the two most alike hand poses on both hands to fit CAT size budget."""
-    values = sets[0][2]
+    right, left = sets[0][2], sets[1][2]
     groups = {}
-    for s, rows in enumerate(values):
-        groups.setdefault(rows.tobytes(), []).append(s)
+    for s in range(len(right)):
+        groups.setdefault((right[s].tobytes(), left[s].tobytes()), []).append(s)
     groups = sorted(groups.values(), key=lambda g: (0 not in g, -len(g)))
     if len(groups) < 3:
         return False
-    motion = [hand_motion(values[g[0]], values[0]) for g in groups]
+    motion = [
+        np.concatenate([hand_motion(right[g[0]], right[0]), hand_motion(left[g[0]], left[0])])
+        for g in groups
+    ]
     gone, to = min(((j, i) for j in range(1, len(groups)) for i in range(j)),
                    key=lambda p: np.linalg.norm(motion[p[0]] - motion[p[1]]))
     gone, to = groups[gone], groups[to][0]
@@ -351,7 +363,7 @@ def pose_keys(model, template, slot, size):
     count = mpp_info(model, slot)[4]
     if slot == 4:
         return [0, 2, 1]
-    if model.name.startswith("kas"):
+    if model.name.startswith("kas") and slot in (0, 2, 3):
         return {0: [0, 1, 2, 3, 7, 15, 16, 17, 4, 5, 6, 10, 11, 12, 13],
                 2: [0, 1, 1, 1, 3, 2, 1], 3: [0, 1, 4, 6, 2, 6, 7, 5, 3, 1]}[slot]
     if slot == 0:
@@ -605,8 +617,8 @@ def draws(cat):
 def _halve_texture(tex):
     fmt, w, h, raw = tex
     if fmt == 6:
-        pixels = np.frombuffer(raw, "u1").reshape(-1, 4, 4)
-        raw = np.rint(pixels.mean(axis=1)).astype("u1").tobytes()
+        pixels = np.frombuffer(raw, "u1").reshape(h, w, 4)
+        raw = np.rint(pixels.reshape(h // 2, 2, w // 2, 2, 4).mean(axis=(1, 3))).astype("u1").tobytes()
     else:
         try:
             from PIL import Image
