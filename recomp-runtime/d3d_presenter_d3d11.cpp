@@ -3960,9 +3960,16 @@ RecompD3dPresenterError submitGamma(
             enabled |= ramp[channel][i] != i;
         }
     }
+    if (enabled && !ensureGammaPass(presenter)) {
+        // Keep the ramp across a device loss for recovery, not an unrecovered failure.
+        if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        std::memcpy(presenter->gamma_ramp, values, sizeof values);
+        presenter->gamma_enabled = enabled;
+        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    }
     std::memcpy(presenter->gamma_ramp, values, sizeof values);
     presenter->gamma_enabled = enabled;
-    if (enabled && !ensureGammaPass(presenter)) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -4161,7 +4168,8 @@ bool runAo(RecompD3dPresenter *presenter)
         return false;
     }
     if (!ensureAo(presenter)) {
-        presenter->ao = false;
+        // A lost device's recovery rebuilds it; only a healthy failure disables AO.
+        if (SUCCEEDED(presenter->device->GetDeviceRemovedReason())) presenter->ao = false;
         return false;
     }
     auto *context = presenter->context;
@@ -4443,6 +4451,8 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     if (output == nullptr) return false;
     auto *context = presenter->context;
     if (presenter->smaa && presenter->smaa_vs[0] == nullptr && !createSmaa(presenter)) {
+        // A lost device's recovery rebuilds it; only a healthy failure disables SMAA.
+        if (FAILED(presenter->device->GetDeviceRemovedReason())) return false;
         std::fprintf(stderr, "recomp d3d presenter: smaa unavailable\n");
         presenter->smaa = false;
     }
@@ -4457,6 +4467,7 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
         return true;
     }
     if (presenter->smaa && !ensureGammaPass(presenter)) {
+        if (FAILED(presenter->device->GetDeviceRemovedReason())) return false;
         presenter->smaa = false;
         if (!gammaPassOn(presenter)) {
             ID3D11Resource *target = nullptr;
