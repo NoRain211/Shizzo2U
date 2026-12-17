@@ -591,13 +591,15 @@ def pose_tables(cat):
 def grid_fits(rows, columns, flags):
     """Whether a DOA2U kind-2 cloth grid fits FUN_0004cad0's node table.
 
-    In DOA2.xbe cloth_grid_init (0x4cad0), byte +5 (rows/strands) is capped at
-    <= 0x1c (clamped to 0x1b = 27) and byte +6 (columns/links) at <= 0x18
-    (clamped to 0x17 = 23).
+    In DOA2.xbe cloth_grid_init (0x4cad0), byte +5 (rows/strands) passes
+    unclamped for <= 0x1c (28) and byte +6 (columns/links) for <= 0x18 (24);
+    the scratch arrays in FUN_00051110 and cloth_grid_skin_nodes (0x50a50)
+    are sized for 28x24 (0x1c0 / 0x2a00 bytes), and each row allocates
+    (columns + 1) nodes (28 * 25 = 700 max).
     """
-    if rows <= 0 or columns <= 0 or rows > 27 or columns > 23:
+    if rows <= 0 or columns <= 0 or rows > 28 or columns > 24:
         return False
-    return (rows + 1) * (columns + 1) <= 700 or (flags & 0xFFFF) == 0
+    return rows * (columns + 1) <= 700 or (flags & 0xFFFF) == 0
 
 
 def physics_pool_bytes(cat):

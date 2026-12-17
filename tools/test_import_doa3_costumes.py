@@ -159,17 +159,18 @@ class CostumeFormatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(bad))
 
-        # Grid byte +5 is rows (<= 27) and byte +6 is columns (<= 23), matching DOA2.xbe 0x4cad0.
-        self.assertTrue(costume_format.grid_fits(27, 23, 0))
-        self.assertFalse(costume_format.grid_fits(28, 23, 0))
-        self.assertFalse(costume_format.grid_fits(23, 24, 0))
+        # Grid byte +5 is rows (<= 28 = 0x1c) and byte +6 is columns (<= 24 = 0x18), matching DOA2.xbe 0x4cad0.
+        self.assertTrue(costume_format.grid_fits(28, 24, 0))
+        self.assertTrue(costume_format.grid_fits(28, 12, 128))
+        self.assertFalse(costume_format.grid_fits(29, 24, 0))
+        self.assertFalse(costume_format.grid_fits(24, 25, 0))
         asym = bytearray(cat)
-        asym[0x20 + rec2 + 5] = 27
-        asym[0x20 + rec2 + 6] = 23
-        asym_expected = (10 + 16) * 0x40 + (27 * 0x1C + 23 * 4 + 27 * 24 * 0x40)
-        self.assertEqual(costume_format.check_physics_limits(bytes(asym)), asym_expected)
-        asym[0x20 + rec2 + 5] = 23
+        asym[0x20 + rec2 + 5] = 28
         asym[0x20 + rec2 + 6] = 24
+        asym_expected = (10 + 16) * 0x40 + (28 * 0x1C + 24 * 4 + 28 * 25 * 0x40)
+        self.assertEqual(costume_format.check_physics_limits(bytes(asym)), asym_expected)
+        asym[0x20 + rec2 + 5] = 24
+        asym[0x20 + rec2 + 6] = 25
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(asym))
 
