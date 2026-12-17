@@ -365,8 +365,11 @@ bool test_virtual_row()
     check(chosen[0] == 3, "favorites view moves to Charlie again");
     starred[3] = false; // remove the highlighted favorite just before accept
     auto favAccept = stepList(0x100);
-    check(!favAccept.suits[0].browsing && chosen[0] == 2 && !confirmations,
-        "accept refreshes a removed favorite before closing");
+    check(favAccept.suits[0].browsing && chosen[0] == 2 && !confirmations,
+        "accept keeps browser open when refresh changes the selected suit");
+    auto favClose = stepList(0x100);
+    check(!favClose.suits[0].browsing && chosen[0] == 2 && !confirmations,
+        "replacement receives its own accept before closing");
     stepList(0x400); // reopen the browser for the search checks
     recomp_input_keyboard_event(0x71, true);
     stepList(0);

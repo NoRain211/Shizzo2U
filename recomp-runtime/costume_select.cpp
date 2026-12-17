@@ -130,13 +130,16 @@ bool preview(unsigned slot, int offset, bool random)
 }
 
 /* Rebuild Favorites membership from the shared state and follow it with the
-   preview, so the highlighted row and the worn suit stay in step. */
-void refreshFavorites(unsigned slot)
+   preview, so the highlighted row and the worn suit stay in step. Returns
+   whether the selected suit changed. */
+bool refreshFavorites(unsigned slot)
 {
     auto &p = pickers[slot];
-    if (!p.browsing || !p.favorites) return;
+    if (!p.browsing || !p.favorites) return false;
+    const int before = p.index;
     filter(p);
     if (!p.matches.empty()) preview(slot, 0, false);
+    return p.index != before;
 }
 
 const char *button(unsigned binding)
@@ -253,7 +256,8 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
     if (!p.selected) return false;
     constexpr unsigned up = 0x10001, down = 0x20002, left = 0x40004, right = 0x80008;
     constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800;
-    if (p.browsing && p.favorites && syncFavorites(p)) refreshFavorites(slot);
+    bool refreshed = false;
+    if (p.browsing && p.favorites && syncFavorites(p)) refreshed = refreshFavorites(slot);
     if (p.typing) {
         const auto before = p.search;
         textInput(p);
@@ -265,6 +269,9 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         return true;
     }
     if (p.browsing) {
+        // Keep the browser open when refresh changes the highlighted suit,
+        // so the replacement needs its own Accept.
+        if (refreshed && (pressed & accept)) pressed &= ~accept;
         if (pressed) p.notice = nullptr;
         if ((pressed & back) || ((pressed & accept) && !p.matches.empty())) {
             if ((pressed & back) && p.beforeBrowse != p.index) {
