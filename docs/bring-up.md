@@ -1214,6 +1214,24 @@ the synthetic `vs_cpu` test and have not been played in a live build; two-pad
 Versus, Tag, MAIN MENU from the post-match menu and a human win were not
 played.
 
+PC SETTINGS' **Sparring Dummy** row (`CPU` / `2P`, off by default, saved as
+`sparringDummy2P` in `private/launcher.json`; issue #556) lets a second
+controller control the Sparring opponent. `sparring_dummy.c` wraps
+`frontend_selection_copy_to_side_setup` (`0x136370`): after the game copies the
+selection and sets the human flags and player flag, offline Sparring (frontend
+mode 6, game modes 9 and 10) with the row on and exactly one human side looks
+for another connected gamepad in the game's connected-pad mask (`0xa94a68`)
+that has no side (`0x8a56f4`), and writes the same side and pad fields
+`battle_assign_pad_to_side` (`0xd8e80`) and `battle_set_side_human` (`0xd8f60`)
+set, with the player flag (`0x8783a8`) at 1. The human input path in
+`cpu_ai_task` (`0x120e0`) then reads that pad for the dummy side instead of the
+Sparring dummy AI (`0x28ad20`); Character Select still has the first pad pick
+both fighters. It does nothing with one controller, outside Sparring, while
+logged on to DOA ONLINE, or while versus-as-Sparring (`vs_cpu.c`) owns the
+match, and changes apply on the next Sparring match. The `recomp_sparring_dummy`
+test covers the assignment and every stand-down case; it has not yet been
+played with a second physical controller.
+
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
 (`frontend_options_menu_update`, `0x11cfc0`) keeps a cursor per depth at

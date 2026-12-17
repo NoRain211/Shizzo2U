@@ -120,6 +120,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // A missing or unknown voiceChat is Muted, so no microphone goes live unasked.
     const std::string voice = text(entries, "voiceChat", "muted");
     choices[RECOMP_PC_VOICE_CHAT] = voice == "on" ? 1u : voice == "off" ? 2u : 0u;
+    choices[RECOMP_PC_SPARRING_DUMMY] = boolean(entries, "sparringDummy2P", false) ? 1u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -224,6 +225,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "fps", std::to_string(recomp_pc_fps_value(choices[RECOMP_PC_FPS])));
     static const char *const VOICE_CHATS[3] = {"muted", "on", "off"};
     put(&entries, "voiceChat", std::string("\"") + VOICE_CHATS[choices[RECOMP_PC_VOICE_CHAT] % 3u] + "\"");
+    put(&entries, "sparringDummy2P", flag(choices[RECOMP_PC_SPARRING_DUMMY] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;
