@@ -431,8 +431,8 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
         const McCollider *col = &l->colliders[c];
         const float *mf = bone_fwd[col->bone];
         const float *mi = bone_inv[col->bone];
-        for (uint32_t i = 0u; i < l->node_count; ++i) {
-            if (!l->nodes[i].is_free) continue;
+        for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
+            const uint32_t i = l->free_nodes[fi];
             float *wp = &l->pos[i * 3u];
             float lp[3];
             xform_point(mi, wp, lp);
@@ -453,8 +453,9 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
         }
     }
     if (!is_reset) {
-        for (uint32_t i = 0u; i < l->node_count; ++i) {
-            if (l->nodes[i].is_free && l->pos[i * 3u + 1u] < floor_y) {
+        for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
+            const uint32_t i = l->free_nodes[fi];
+            if (l->pos[i * 3u + 1u] < floor_y) {
                 const float dy = floor_y - l->pos[i * 3u + 1u];
                 l->pos[i * 3u + 1u] = floor_y;
                 l->prev[i * 3u + 1u] += dy;
