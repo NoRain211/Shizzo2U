@@ -490,7 +490,14 @@ int main(void)
             recomp_multi_cloth_state_save(st0);
             ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "fresh snapshot restorable after reload");
             recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, NULL);
-            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "note_cat invalidates old snapshot");
+            recomp_multi_cloth_note_cat(0x00210000u, 0u, NULL);
+            recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, "stock.xpr");
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "unrelated reads preserve snapshot");
+            recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, "extra.cat");
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "adding cat invalidates snapshot");
+            recomp_multi_cloth_state_save(st0);
+            recomp_multi_cloth_note_cat(0x00210800u, 0u, NULL);
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "clearing cat invalidates snapshot");
 
             recomp_multi_cloth_state_release(st0);
             recomp_multi_cloth_state_release(st1);
