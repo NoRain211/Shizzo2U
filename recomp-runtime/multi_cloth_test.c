@@ -361,7 +361,12 @@ int main(void)
     {
         char cat_path[1024], mcl_path[1024];
         const char *tmp = getenv("TEMP");
+        if (tmp == NULL || tmp[0] == '\0') tmp = getenv("TMP");
+#ifdef _WIN32
+        if (tmp == NULL || tmp[0] == '\0') tmp = ".";
+#else
         if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+#endif
         const unsigned long pid = test_pid();
         const int n_cat = snprintf(cat_path, sizeof cat_path, "%s/recomp_mc_hook_test_%lu.CAT", tmp, pid);
         const int n_mcl = snprintf(mcl_path, sizeof mcl_path, "%s/recomp_mc_hook_test_%lu.mcl", tmp, pid);
@@ -535,6 +540,58 @@ int main(void)
             ok &= check(!recomp_multi_cloth_load_bytes(0u, cap_buf, 16u + 2u * one_layer_sz),
                 "two 150k collider layers exceed 250k aggregate slot budget");
             free(cap_buf);
+        }
+
+        /* Misaligned vb_offset (not on 32-byte vertex record boundary) rejected at load. */
+        size_t mis_sz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        put_u32(mcl + 16u + 56u + 32u + 16u + 12u + 4u, 4u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, mcl, mis_sz),
+            "misaligned vb_offset rejected");
+
+        /* Aggregate structural edge budget: 2 layers x 40,000 edges = 80,000 > 65,536 rejected. */
+        const uint32_t en = 40000u;
+        const size_t el_sz = 56u + 2u * 16u + (size_t)en * 12u;
+        uint8_t *edge_buf = (uint8_t *)calloc(1u, 16u + 2u * el_sz);
+        ok &= check(edge_buf != NULL, "alloc edge cap fixture");
+        if (edge_buf != NULL) {
+            size_t ep = 0u;
+            put_u32(edge_buf + ep, 0x304c434du); ep += 4u;
+            put_u32(edge_buf + ep, 1u); ep += 4u;
+            put_u32(edge_buf + ep, 2u); ep += 4u;
+            put_u32(edge_buf + ep, 0u); ep += 4u;
+            for (unsigned li = 0u; li < 2u; ++li) {
+                edge_buf[ep + 0u] = 2u;
+                put_u32(edge_buf + ep + 4u, 2u);
+                put_u32(edge_buf + ep + 12u, en);
+                ep += 56u;
+                put_u32(edge_buf + ep + 12u, 0u); ep += 16u;
+                put_u32(edge_buf + ep + 12u, 1u); ep += 16u;
+                for (uint32_t e = 0u; e < en; ++e, ep += 12u) {
+                    put_u16(edge_buf + ep + 0u, 0u);
+                    put_u16(edge_buf + ep + 2u, 1u);
+                    put_f32(edge_buf + ep + 8u, 0.1f);
+                }
+            }
+            ok &= check(!recomp_multi_cloth_load_bytes(0u, edge_buf, 16u + 2u * el_sz),
+                "80k aggregate edges exceed 65536 slot budget");
+            free(edge_buf);
+        }
+
+        /* Strip-cohesion search exceeding 4M pair checks fails load instead of silently dropping links. */
+        const uint32_t cn = 2048u;
+        const size_t coh_sz = 16u + 56u + (size_t)cn * 16u;
+        uint8_t *coh_buf = (uint8_t *)calloc(1u, coh_sz);
+        ok &= check(coh_buf != NULL, "alloc cohesion cap fixture");
+        if (coh_buf != NULL) {
+            put_u32(coh_buf + 0u, 0x304c434du);
+            put_u32(coh_buf + 4u, 1u);
+            put_u32(coh_buf + 8u, 1u);
+            coh_buf[16u + 0u] = 1u; /* bone 1 hair layer with 2048 free disconnected components */
+            put_u32(coh_buf + 16u + 4u, cn);
+            for (uint32_t i = 0u; i < cn; ++i) put_u32(coh_buf + 72u + (size_t)i * 16u + 12u, 1u);
+            ok &= check(!recomp_multi_cloth_load_bytes(0u, coh_buf, coh_sz),
+                "cohesion search budget exhaustion fails load cleanly");
+            free(coh_buf);
         }
     }
 
