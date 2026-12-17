@@ -153,22 +153,33 @@ def plan_doa4_layout(
         pair_counts[char_id] = used + 1
 
     base_slots = dict(mod_slots)
-    planned = []
-    # Primary rows first so Left/Right variants can resolve their parent's slot.
-    for name, host in playable:
-        if name in VARIANT_OF or name in STOCK_VARIANT_OF or name in STOCK_REPLACEMENT_OF:
-            continue
+    primaries = [
+        (name, host) for name, host in playable
+        if name not in VARIANT_OF and name not in STOCK_VARIANT_OF and name not in STOCK_REPLACEMENT_OF
+    ]
+    # Reserve valid preserved primary rows first so new primaries never steal them.
+    assigned_slots = {}
+    for name, host in primaries:
         char_id, _ = FIGHTERS[host]
-        reserve_pair(host, char_id)
         kept = preserve.get(name)
         if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept not in other_primaries:
-            slot = kept[1]
-            occupied.setdefault(char_id, set()).add(slot)
+            if kept[1] not in assigned_slots.get(char_id, ()):
+                occupied.setdefault(char_id, set()).add(kept[1])
+                assigned_slots.setdefault(char_id, set()).add(kept[1])
+                base_slots[name] = kept
+
+    planned = []
+    # Primary rows first so Left/Right variants can resolve their parent's slot.
+    for name, host in primaries:
+        char_id, _ = FIGHTERS[host]
+        reserve_pair(host, char_id)
+        if name in base_slots and name not in mod_slots:
+            slot = base_slots[name][1]
         else:
             slot = allocate_primary_slot(counts, occupied, char_id)
             if slot is None:
                 raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
-        base_slots[name] = (char_id, slot)
+            base_slots[name] = (char_id, slot)
         planned.append((name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}")))
 
     for name, host in playable:
@@ -185,6 +196,11 @@ def plan_doa4_layout(
             if parent not in base_slots:
                 raise ValueError(f"variant {name} references missing parent {parent}")
             parent_char, slot = base_slots[parent]
+            if parent_char != char_id or not (0 <= slot < MAX_EXTRA_SLOTS):
+                raise ValueError(
+                    f"variant {name} parent {parent} belongs to fighter {parent_char:02d} slot {slot}, "
+                    f"expected fighter {char_id:02d}"
+                )
             reserve_pair(host, parent_char)
             planned.append((name, host, Path("costumes", f"{parent_char:02d}", f"{slot:02d}_{col}")))
 
@@ -296,7 +312,11 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         for name in list(selected):
             if name in VARIANT_OF:
                 parent, _col = VARIANT_OF[name]
-                if parent not in selected and parent not in all_primary and parent in all_names:
+                host = host_of_doa4(name)
+                expected_char = FIGHTERS[host][0] if host is not None else -1
+                inst = all_primary.get(parent)
+                valid_inst = inst is not None and inst[0] == expected_char and 0 <= inst[1] < MAX_EXTRA_SLOTS
+                if parent not in selected and not valid_inst and parent in all_names:
                     selected.add(parent)
         ignore_mods = selected
     else:

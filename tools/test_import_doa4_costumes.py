@@ -444,6 +444,35 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(sets[1][0], 11 | 0x80000000)
         self.assertTrue(np.allclose(sets[1][2][0, 0], [-2.0, 3.0, 4.0, -0.5, 0.0, 0.0]))
 
+    def test_preserved_rows_reserved_first_mismatched_parent_rejected_and_trailing_restart_skipped(self):
+        # kor02 preserved at 21/00 + new kor00 (sorts first): kor02 keeps 00, kor00 gets 01.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kor00", "kor02"],
+            preserve_primary_slots={"kor02": (21, 0)},
+        )
+        self.assertEqual(
+            {name: rel.as_posix() for name, _, rel in planned},
+            {"kor00": "costumes/21/01", "kor02": "costumes/21/00"},
+        )
+
+        # Installed mods/kor02 belonging to Kasumi (05) must NOT be accepted as Hitomi (21) parent.
+        with self.assertRaisesRegex(ValueError, "fighter 05"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor05"],
+                existing_mod_slots={"kor02": (5, 3)},
+            )
+
+        if costume_format.np is not None:
+            np = costume_format.np
+            verts = np.array([
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ], dtype=np.float32)
+            # Trailing -1 (0xFFFF restart) produces an empty tail span that stitch() must skip.
+            stitched = costume_doa4.stitch(verts, np.array([0, 1, 2, -1], dtype=np.int32))
+            self.assertEqual(len(costume_doa4.triangles(stitched)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

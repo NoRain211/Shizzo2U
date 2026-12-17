@@ -165,6 +165,8 @@ def stitch(vertices, indices):
     for stop in [*np.flatnonzero(indices == -1), len(indices)]:
         seq = indices[start:stop].tolist()
         start = stop + 1
+        if not seq:
+            continue
         if len(seq) < 3:
             raise ValueError(f"degenerate strip length {len(seq)}")
         if out:
