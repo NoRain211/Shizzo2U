@@ -895,7 +895,8 @@ static void jukebox_input(void)
         jukebox_step(RECOMP_JUKEBOX_ALBUM, (pressed & BTN_BLACK) != 0u);
         moved = true;
     }
-    if ((pressed & (BTN_LT | BTN_RT)) != 0u) jukebox_step(RECOMP_JUKEBOX_MODE, (pressed & BTN_RT) != 0u);
+    if ((pressed & BTN_LT) != 0u) jukebox_step(RECOMP_JUKEBOX_MODE, true);
+    if ((pressed & BTN_RT) != 0u) jukebox_step(RECOMP_JUKEBOX_STAGE_MUSIC, true);
     if ((pressed & BTN_BACK) != 0u) jukebox_step(RECOMP_JUKEBOX_VERSUS, true);
     const uint32_t acts[4][2] = {{BTN_START, RECOMP_JUKEBOX_IMPORT}, {BTN_X, RECOMP_JUKEBOX_DEFAULT},
         {BTN_Y, RECOMP_JUKEBOX_TRACK}, {BTN_A, RECOMP_JUKEBOX_SLOT}};
@@ -1273,10 +1274,11 @@ static void jukebox_tabs(unsigned album)
     }
     jukebox_add(line, sizeof line, "%s", rb != NULL ? rb : "RB");
     jukebox_text(line, JB_LINE - 1u, JB_LEFT + 2, JB_TABS_Y, SHADED, 0u, 0.75f, JB_RIGHT - JB_LEFT - 4);
-    snprintf(line, sizeof line, "%s/%s  %s    %s  Versus: %s    %s  %s", lt != NULL ? lt : "LT", rt != NULL ? rt : "RT",
-        recomp_jukebox_value(RECOMP_JUKEBOX_MODE), back != NULL ? back : "Back",
-        recomp_jukebox_value(RECOMP_JUKEBOX_VERSUS), start != NULL ? start : "Start",
-        recomp_jukebox_value(RECOMP_JUKEBOX_IMPORT));
+    snprintf(line, sizeof line, "%s  %s    %s  Stages: %s    %s  Versus: %s    %s  %s",
+        lt != NULL ? lt : "LT", recomp_jukebox_value(RECOMP_JUKEBOX_MODE),
+        rt != NULL ? rt : "RT", recomp_jukebox_value(RECOMP_JUKEBOX_STAGE_MUSIC),
+        back != NULL ? back : "Back", recomp_jukebox_value(RECOMP_JUKEBOX_VERSUS),
+        start != NULL ? start : "Start", recomp_jukebox_value(RECOMP_JUKEBOX_IMPORT));
     jukebox_text(line, JB_LINE - 1u, JB_LEFT + 2, JB_FOOT_Y, SHADED, 0u, 0.75f, 500u); /* the game's run time is right of it */
 }
 

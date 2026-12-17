@@ -1042,6 +1042,7 @@ static void bootGuest()
     std::atexit(recomp_xvoice_reset);
     std::atexit(recomp_live_voice_reset);
     std::atexit(recomp_dsound_api_shutdown);
+    std::atexit(recomp_jukebox_shutdown);
     recomp_watchdog_start();
     recomp_runtime.registers.esp = XBOX_STARTUP_STACK_TOP;
     std::fprintf(stderr, "recomp runner: entry=0x%08x image_end=0x%08x native-d3d8-dsound\n",

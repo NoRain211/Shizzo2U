@@ -40,10 +40,12 @@ bool recomp_jukebox_take_request(void);
 /* The page's state, as rows the page chooses and confirms: the shown album,
    its highlighted track (confirm previews or stops it), the play mode, the
    music slot (confirm gives it the track), the slot's default (confirm puts
-   its own music back), Import Disc (jukebox_import.h) and Versus Music. */
+   its own music back), Import Disc (jukebox_import.h), Versus Music, and
+   Stage Music. */
 enum {
     RECOMP_JUKEBOX_ALBUM, RECOMP_JUKEBOX_TRACK, RECOMP_JUKEBOX_MODE, RECOMP_JUKEBOX_SLOT,
-    RECOMP_JUKEBOX_DEFAULT, RECOMP_JUKEBOX_IMPORT, RECOMP_JUKEBOX_VERSUS, RECOMP_JUKEBOX_ROWS
+    RECOMP_JUKEBOX_DEFAULT, RECOMP_JUKEBOX_IMPORT, RECOMP_JUKEBOX_VERSUS, RECOMP_JUKEBOX_STAGE_MUSIC,
+    RECOMP_JUKEBOX_ROWS
 };
 void recomp_jukebox_page_opened(void);
 void recomp_jukebox_page_closed(void);
@@ -79,6 +81,8 @@ const char *recomp_jukebox_status(void);
 
 /* Once a frame: feeds the output, and takes up an import that ended. */
 void recomp_jukebox_pump(void);
+/* Runner exit: stops playback and shuts down the user_music decoder. */
+void recomp_jukebox_shutdown(void);
 
 /* Read-only guest observers (program_manual.c) and rollback gate
    (netplay_session.cpp) for Versus/Online Versus music rotation. */

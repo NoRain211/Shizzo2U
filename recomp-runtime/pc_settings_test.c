@@ -341,7 +341,9 @@ static unsigned jb_playing = 99u, jb_confirms;
 static const char *jb_status = "Status";
 unsigned recomp_jukebox_choices(unsigned row)
 {
-    return row == RECOMP_JUKEBOX_TRACK ? (jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u ? 2u : 1u) : 3u;
+    if (row == RECOMP_JUKEBOX_TRACK) return jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u ? 2u : 1u;
+    if (row == RECOMP_JUKEBOX_STAGE_MUSIC) return 2u;
+    return 3u;
 }
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }
@@ -349,6 +351,7 @@ void recomp_jukebox_confirm(unsigned row) { jb_confirmed = row; ++jb_confirms; }
 const char *recomp_jukebox_value(unsigned row)
 {
     return row == RECOMP_JUKEBOX_ALBUM ? "DOA2U" : row == RECOMP_JUKEBOX_MODE ? "Shuffle"
+        : row == RECOMP_JUKEBOX_STAGE_MUSIC ? "Original"
         : row == RECOMP_JUKEBOX_VERSUS ? "Original" : "Import Disc";
 }
 const char *recomp_jukebox_album_name(unsigned album, unsigned *tracks)
@@ -1245,7 +1248,7 @@ int main(void)
     text_count = 0u; cursor_marks = 0u; rects = 0u;
     hook(draw, &context, 1u);
     static const char *const stopped[18] = {"LB   @cY DOA2U]   @cR DOA3]   @cR DOA4]",
-        "LT/RT  Shuffle    Back  Versus: Origina", "Stopped   DOA2U", "Ayane", ">> Plays for: Kasumi, Leon", "1 / 2", "<",
+        "LT  Shuffle    RT  Stages: Original    ", "Stopped   DOA2U", "Ayane", ">> Plays for: Kasumi, Leon", "1 / 2", "<",
         "Bass", "Bass", ">", "Music slots", "1 / 3", "Genfu", "Default", "Kasumi", "Default", "Leon", "DOA2U - Ayane"};
     bool as_listed = text_count == 18u;
     for (unsigned i = 0u; i < 18u && as_listed; ++i) as_listed = strncmp(texts[i].s, stopped[i], strlen(stopped[i])) == 0;
@@ -1324,7 +1327,7 @@ int main(void)
     /* RB and LB step the album, RT and LT the mode, Back the Versus rotation. */
     const unsigned jb_sounds = game_sounds;
     static const struct { uint32_t button, row, choice; } steps[5] = {{0x1000u, RECOMP_JUKEBOX_ALBUM, 1u},
-        {0x2000u, RECOMP_JUKEBOX_ALBUM, 0u}, {0x4000u, RECOMP_JUKEBOX_MODE, 2u}, {0x8000u, RECOMP_JUKEBOX_MODE, 0u},
+        {0x2000u, RECOMP_JUKEBOX_ALBUM, 0u}, {0x4000u, RECOMP_JUKEBOX_MODE, 1u}, {0x8000u, RECOMP_JUKEBOX_STAGE_MUSIC, 1u},
         {0x20u, RECOMP_JUKEBOX_VERSUS, 1u}};
     for (unsigned i = 0u; i < 5u; ++i) {
         wr32(PRESSED, steps[i].button);

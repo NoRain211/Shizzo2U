@@ -371,10 +371,10 @@ Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
 - **Albums** include DOA2U's 50 tracks, **DOA2U-MOVIES** and **DOA1U** from
-  Disc 2. The build searches for **DOA3**, **DOA4**, **DOAX** (Xtreme Beach
-  Volleyball) and **DOAD** (Dimensions). Choose **Add Disc** for a missing
-  image or **Continue** to skip it. Dimensions needs a decrypted `.cci` or
-  `.3ds` image or an extracted RomFS folder.
+  Disc 2, and your own **USER** album. The build searches for **DOA3**, **DOA4**,
+  **DOAX** (Xtreme Beach Volleyball) and **DOAD** (Dimensions). Choose **Add Disc**
+  for a missing image or **Continue** to skip it. Dimensions needs a decrypted
+  `.cci` or `.3ds` image or an extracted RomFS folder.
 - **Import later** using any of these options:
   - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
@@ -382,6 +382,17 @@ in-game music.
   Build the game first so the importer can use `recomp_adx_encode` for
   Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
   automatically when decoding DOA4.
+- **User music (`user_music/`):** Drop MP3, WAV or FLAC files in the
+  `user_music` folder beside `jukebox/` (or set `RECOMP_USER_MUSIC` to another
+  folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
+  page on Linux and macOS) opens it. Files are read where they are, without
+  conversion or a cache, and appear as the **USER** album after a restart.
+  Windows loads Media Foundation at runtime. Windows N editions without the
+  Media Feature Pack skip user music. macOS and Linux use miniaudio.
+  Tracks preview like any other album, can be assigned to music
+  slots (played on the host over the muted original BGM, so assignments also
+  work in DOA ONLINE without changing rollback state), and join Stage Music
+  Random.
 - **Track and slot names** show the stage for fixed themes and the fighter
   for shared themes. The Ray House and Crash Club each have multiple remixes,
   so their labels include the fighter. Custom names take precedence.
@@ -393,9 +404,15 @@ in-game music.
   and the cards, and **Left**/**Right** step the track or the slot. **A**
   gives the slot the deck's track, **Y** plays or stops it (music that plays
   follows the deck), and **X** restores the slot's original music.
-  **LB**/**RB** change the album and **LT**/**RT** the play mode (`Repeat
+  **LB**/**RB** change the album and **LT** cycles the play mode (`Repeat
   One`, `Play All` or `Shuffle`, advancing after two loops with a fade-out).
   Assignments save to `jukebox/assignments.txt`.
+- **Stage Music Random:** Press **RT** in the Jukebox to switch **Stages**
+  between `Original` and `Random`, giving every stage a shuffled stage/battle
+  theme from all imported albums plus your `user_music` tracks (no back-to-back
+  repeats across reshuffles). Plays on the host voice while muting only the
+  stage BGM buffer, works offline and in **DOA ONLINE**, and saves as
+  `@stages\trandom` in `jukebox/assignments.txt`.
 - **Versus / Online Versus music rotation:** Press **Back** in the Jukebox to
   cycle **Versus** between `Original`, `All Games` (rotates character battle
   themes across all imported games in order, e.g. `DOA2U -> DOA1U -> DOA3 ->
