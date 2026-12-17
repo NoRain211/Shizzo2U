@@ -45,6 +45,7 @@ static struct {
     int opacity[RECOMP_COSTUME_TEAMS];
     bool modifier_held;
     bool tab_open;
+    bool picker_active[RECOMP_COSTUME_TEAMS];
 } menu;
 
 static RecompCostumeTeams teams;
@@ -131,7 +132,8 @@ static void choose_bank(unsigned bank, int index)
     menu.choice[bank] = menu.pending[bank] = index;
     if (g >= 0) {
         teams.choice[team][g] = index;
-        if (menu.selected[team][g] != RECOMP_COSTUME_UNSET) menu.selected[team][g] = index;
+        if (!menu.picker_active[team] && menu.selected[team][g] != RECOMP_COSTUME_UNSET)
+            menu.selected[team][g] = index;
     }
     for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS)
         if (f == bank || (g >= 0 && teams.bank_girl[f] == g)) {
@@ -170,13 +172,13 @@ static void scroll_bank(unsigned bank, int steps, uint64_t now)
     menu.overlay_until = now + 2000u;
 }
 
-static void favorites_save(void)
+static bool favorites_save(void)
 {
-    if (!menu.favorites_path[0]) return;
+    if (!menu.favorites_path[0]) return false;
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", menu.favorites_path);
     FILE *f = fopen(tmp, "w");
-    if (!f) return;
+    if (!f) return false;
     bool ok = true;
     for (uint32_t i = 0; i < menu.count && ok; ++i)
         if (menu.fav[i] && menu.girl[i] >= 0)
@@ -185,13 +187,20 @@ static void favorites_save(void)
     if (fclose(f) != 0) ok = false;
     if (!ok) {
         remove(tmp);
-        return;
+        return false;
     }
 #ifdef _WIN32
-    if (!MoveFileExA(tmp, menu.favorites_path, MOVEFILE_REPLACE_EXISTING)) remove(tmp);
+    if (!MoveFileExA(tmp, menu.favorites_path, MOVEFILE_REPLACE_EXISTING)) {
+        remove(tmp);
+        return false;
+    }
 #else
-    if (rename(tmp, menu.favorites_path) != 0) remove(tmp);
+    if (rename(tmp, menu.favorites_path) != 0) {
+        remove(tmp);
+        return false;
+    }
 #endif
+    return true;
 }
 
 static void favorites_load(void)
@@ -217,11 +226,17 @@ static void favorites_load(void)
     fclose(f);
 }
 
-void recomp_costume_menu_star(int index)
+bool recomp_costume_menu_star(int index)
 {
-    if (index < 0 || (uint32_t)index >= menu.count || menu.girl[index] < 0) return;
+    if (index < 0 || (uint32_t)index >= menu.count || menu.girl[index] < 0) return false;
     menu.fav[index] = !menu.fav[index];
-    favorites_save();
+    if (!favorites_save()) {
+        menu.fav[index] = !menu.fav[index];
+        fprintf(stderr, "recomp costume inject: failed to save favorites to %s\n",
+            menu.favorites_path[0] ? menu.favorites_path : "(unset)");
+        return false;
+    }
+    return true;
 }
 
 static void toggle_favorite(unsigned team, uint64_t now)
@@ -229,7 +244,7 @@ static void toggle_favorite(unsigned team, uint64_t now)
     const int i = menu.choice[active_bank(team)];
     menu.overlay_until = now + 2000u;
     if (i < 0 || menu.girl[i] < 0) return;
-    recomp_costume_menu_star(i);
+    if (!recomp_costume_menu_star(i)) return;
     fprintf(stderr, "recomp costume inject: P%u %s %s\n", team + 1u, suit_label(i),
         menu.fav[i] ? "is a favorite" : "is no longer a favorite");
 }
@@ -449,8 +464,10 @@ void recomp_costume_menu_poll(uint32_t present)
     tab_down = tab_key;
     const bool shift = KEY(SHIFT);
     const bool cycle[RECOMP_COSTUME_TEAMS] = {KEY(1) || KEY(F5), KEY(2) || KEY(F6)};
-    for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
-        scroll_bank(active_bank(t), (shift ? -1 : 1) * held_steps(&keys_hold[t], cycle[t], now), now);
+    for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
+        const int steps = (shift ? -1 : 1) * held_steps(&keys_hold[t], cycle[t], now);
+        if (!menu.picker_active[t]) scroll_bank(active_bank(t), steps, now);
+    }
     const bool f_key = KEY(F), g_key = KEY(G);
     if (f_key && !f_down) toggle_favorite(shift ? 1u : 0u, now);
     if (g_key && !g_down) toggle_favorites_only(now);
@@ -467,10 +484,12 @@ void recomp_costume_menu_poll(uint32_t present)
         adjust_opacity(0, held_steps(&opacity_hold[port][0], all_held && pad_state[port].lb, now));
         adjust_opacity(1, held_steps(&opacity_hold[port][1], all_held && pad_state[port].rb, now));
         const bool on = held && !both;
-        scroll_bank(active_bank(0), held_steps(&suit_hold[port][0], on && pad_state[port].lb, now) -
-            held_steps(&suit_hold[port][1], on && pad_state[port].lt, now), now);
-        scroll_bank(active_bank(1), held_steps(&suit_hold[port][2], on && pad_state[port].rb, now) -
-            held_steps(&suit_hold[port][3], on && pad_state[port].rt, now), now);
+        const int p0 = held_steps(&suit_hold[port][0], on && pad_state[port].lb, now) -
+            held_steps(&suit_hold[port][1], on && pad_state[port].lt, now);
+        const int p1 = held_steps(&suit_hold[port][2], on && pad_state[port].rb, now) -
+            held_steps(&suit_hold[port][3], on && pad_state[port].rt, now);
+        if (!menu.picker_active[0]) scroll_bank(active_bank(0), p0, now);
+        if (!menu.picker_active[1]) scroll_bank(active_bank(1), p1, now);
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             const bool press = on && (t == 0u ? pad_state[port].x : pad_state[port].b);
             if (press && !star_down[port][t]) toggle_favorite(t, now);
@@ -481,7 +500,9 @@ void recomp_costume_menu_poll(uint32_t present)
         y_down[port] = y;
     }
     for (unsigned b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b)
-        if (menu.pending[b] != menu.choice[b] && now - menu.pending_ms[b] >= 150u) choose_bank(b, menu.pending[b]);
+        if (!menu.picker_active[b % RECOMP_COSTUME_TEAMS] &&
+            menu.pending[b] != menu.choice[b] && now - menu.pending_ms[b] >= 150u)
+            choose_bank(b, menu.pending[b]);
     static bool shown;
     if (recomp_free_camera_active() && !menu.modifier_held) { shown = false; return; }
     RecompOverlayText text;
@@ -523,6 +544,11 @@ bool recomp_costume_menu_select(unsigned team, int girl, int index)
         menu.choice[f] = menu.pending[f] = -1;
     }
     return true;
+}
+
+void recomp_costume_menu_set_picker_active(unsigned team, bool active)
+{
+    if (team < RECOMP_COSTUME_TEAMS) menu.picker_active[team] = active;
 }
 
 void recomp_costume_menu_reset_selection(void)

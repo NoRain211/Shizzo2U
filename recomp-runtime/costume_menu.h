@@ -19,9 +19,10 @@ extern "C" {
 bool recomp_costume_menu_enabled(void);
 int recomp_costume_menu_girl(uint8_t character);
 const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite);
-void recomp_costume_menu_star(int index);
+bool recomp_costume_menu_star(int index);
 /* -1 selects stock, RECOMP_COSTUME_UNSET returns to the startup policy. */
 bool recomp_costume_menu_select(unsigned team, int girl, int index);
+void recomp_costume_menu_set_picker_active(unsigned team, bool active);
 void recomp_costume_menu_reset_selection(void);
 bool recomp_costume_menu_keep_head(void);
 int recomp_costume_menu_opacity(unsigned team);

@@ -31,11 +31,30 @@ struct Picker {
     std::vector<Item> items;
     std::vector<unsigned> matches;
     int position = 0;
+    const char *notice = nullptr;
 };
 
 Picker pickers[RECOMP_COSTUME_BANKS];
 int last[RECOMP_COSTUME_TEAMS][RECOMP_COSTUME_GIRLS]; // pack index + 1, zero before first choice
 RecompOverlayText overlay;
+
+void syncPickerActive(unsigned team)
+{
+    bool any = false;
+    for (unsigned s = team; s < RECOMP_COSTUME_BANKS; s += RECOMP_COSTUME_TEAMS)
+        any |= pickers[s].selected;
+    recomp_costume_menu_set_picker_active(team, any);
+}
+
+void syncFavorites(Picker &p)
+{
+    for (auto &item : p.items) {
+        int owner = -1;
+        bool favorite = false;
+        if (recomp_costume_menu_item(static_cast<unsigned>(item.index), &owner, &favorite))
+            item.favorite = favorite;
+    }
+}
 
 void stopTyping(Picker &p)
 {
@@ -45,6 +64,7 @@ void stopTyping(Picker &p)
 
 void filter(Picker &p)
 {
+    syncFavorites(p);
     p.matches.clear();
     p.position = 0;
     for (unsigned i = 0; i < p.items.size(); ++i) {
@@ -64,26 +84,44 @@ void filter(Picker &p)
 bool preview(unsigned slot, int offset, bool random)
 {
     auto &p = pickers[slot];
-    const int n = static_cast<int>(p.matches.size());
+    int n = static_cast<int>(p.matches.size());
     if (!n) return false;
     int pos = (p.position + offset % n + n) % n;
     if (random && n > 1) {
         static std::mt19937 rng(std::random_device{}());
         pos = (p.position + std::uniform_int_distribution<int>(1, n - 1)(rng)) % n;
     }
-    const int index = p.items[p.matches[pos]].index;
-    if (index != p.index && !recomp_costume_menu_select(slot % 2, p.girl, index)) {
-        // A failed preview must not label the worn suit with another name.
+    bool anyFailed = false;
+    while (!p.matches.empty()) {
+        const int index = p.items[p.matches[pos]].index;
+        if (index == p.index) {
+            p.position = pos;
+            if (anyFailed) {
+                p.notice = "Could not load suit";
+                return false;
+            }
+            return true;
+        }
+        if (recomp_costume_menu_select(slot % 2, p.girl, index)) {
+            p.index = index;
+            p.position = pos;
+            return true;
+        }
+        // A failed preview must not label the worn suit with another name; skip to the next match.
+        anyFailed = true;
         p.matches.erase(p.matches.begin() + pos);
         if (p.position > pos) --p.position;
-        if (p.position >= static_cast<int>(p.matches.size())) p.position = 0;
-        if (p.browsing && !p.matches.empty() && p.items[p.matches[p.position]].index != p.index)
-            p.matches.clear();
-        return false;
+        n = static_cast<int>(p.matches.size());
+        if (!n) {
+            p.position = 0;
+            break;
+        }
+        if (p.position >= n) p.position = 0;
+        if (offset < 0) pos = (pos - 1 + n) % n;
+        else if (pos >= n) pos = 0;
     }
-    p.index = index;
-    p.position = pos;
-    return true;
+    p.notice = "Could not load suit";
+    return false;
 }
 
 const char *button(unsigned binding)
@@ -118,6 +156,7 @@ void reset()
         stopTyping(p);
         p = {};
     }
+    for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) syncPickerActive(t);
     overlay = {};
     recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
     recomp_costume_menu_reset_selection();
@@ -135,7 +174,9 @@ bool enter(unsigned slot)
     auto &p = pickers[slot];
     if (p.matches.empty()) return false;
     p.index = -1;
+    p.notice = nullptr;
     p.selected = preview(slot, 0, false);
+    syncPickerActive(slot % 2);
     return p.selected;
 }
 
@@ -145,8 +186,10 @@ void leave(unsigned slot)
     recomp_costume_menu_select(slot % 2, p.girl, -1);
     p.selected = false;
     p.favorites = false;
+    p.notice = nullptr;
     p.search.clear();
     filter(p);
+    syncPickerActive(slot % 2);
 }
 
 void finish(unsigned slot, bool confirmed)
@@ -154,10 +197,15 @@ void finish(unsigned slot, bool confirmed)
     auto &p = pickers[slot];
     const unsigned team = slot % 2;
     if (p.girl < 0) return;
-    if (confirmed && p.selected) last[team][p.girl] = p.index + 1;
-    else recomp_costume_menu_select(team, p.girl, confirmed ? -1 : RECOMP_COSTUME_UNSET);
+    if (confirmed && p.selected) {
+        recomp_costume_menu_select(team, p.girl, p.index);
+        last[team][p.girl] = p.index + 1;
+    } else {
+        recomp_costume_menu_select(team, p.girl, confirmed ? -1 : RECOMP_COSTUME_UNSET);
+    }
     stopTyping(p);
     p = {};
+    syncPickerActive(team);
     overlay.suits[team] = {};
     recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
 }
@@ -193,6 +241,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
     if (p.typing) {
         const auto before = p.search;
         textInput(p);
+        if (p.search != before || !p.typing) p.notice = nullptr;
         if (p.search != before) {
             filter(p);
             preview(slot, 0, false);
@@ -200,10 +249,15 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         return true;
     }
     if (p.browsing) {
+        if (pressed) p.notice = nullptr;
         if ((pressed & back) || ((pressed & accept) && !p.matches.empty())) {
-            if ((pressed & back) && p.beforeBrowse != p.index &&
-                recomp_costume_menu_select(slot % 2, p.girl, p.beforeBrowse))
+            if ((pressed & back) && p.beforeBrowse != p.index) {
+                if (!recomp_costume_menu_select(slot % 2, p.girl, p.beforeBrowse)) {
+                    p.notice = "Could not restore previous suit";
+                    return true;
+                }
                 p.index = p.beforeBrowse;
+            }
             p.browsing = p.favorites = false;
             p.search.clear();
             filter(p);
@@ -213,6 +267,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
             !recomp_input_keyboard_text_wanted()) { // F2
             char discard[64];
             recomp_input_keyboard_take_text(discard, sizeof discard);
+            p.notice = nullptr;
             p.typing = true;
             recomp_input_keyboard_want_text(true);
         } else if (pressed & x) {
@@ -220,11 +275,14 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
             filter(p);
             preview(slot, 0, false);
         } else if ((pressed & y) && !p.matches.empty()) {
-            auto &item = p.items[p.matches[p.position]];
-            recomp_costume_menu_star(item.index);
-            item.favorite = !item.favorite;
-            filter(p);
-            preview(slot, 0, false);
+            syncFavorites(p);
+            const auto &item = p.items[p.matches[p.position]];
+            if (!recomp_costume_menu_star(item.index)) {
+                p.notice = "Could not save favorite";
+            } else {
+                filter(p);
+                preview(slot, 0, false);
+            }
         } else {
             const int delta = (pressed & up) ? -1 : (pressed & down) ? 1 :
                 (pressed & left) ? -RECOMP_SUIT_ROWS : (pressed & right) ? RECOMP_SUIT_ROWS : 0;
@@ -233,10 +291,13 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         return true;
     }
     if (pressed & x) {
+        p.notice = nullptr;
         p.browsing = true;
         p.beforeBrowse = p.index;
+        filter(p);
         if (pad == recomp_input_host_keyboard_port()) recomp_input_keyboard_poll_key(0x71u);
     } else if (pressed & (left | right | y)) {
+        p.notice = nullptr;
         preview(slot, (pressed & left) ? -1 : 1, (pressed & y) != 0);
     } else return false;
     return true;
@@ -244,8 +305,9 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
 
 void draw(unsigned slot, unsigned group)
 {
-    const auto &p = pickers[slot];
+    auto &p = pickers[slot];
     if (p.items.empty()) return;
+    syncFavorites(p);
     auto &out = overlay.suits[slot % 2];
     out = {};
     out.visible = true;
@@ -256,11 +318,13 @@ void draw(unsigned slot, unsigned group)
     } else if (!p.browsing) {
         if (p.matches.empty() || p.position < 0 || p.position >= static_cast<int>(p.matches.size())) {
             std::snprintf(out.title, sizeof out.title, "DOAXBV   No suits available");
+            if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
         } else {
             const auto &item = p.items[p.matches[p.position]];
             std::snprintf(out.title, sizeof out.title, "DOAXBV   < %s%s >   %d/%zu", item.name,
                 item.favorite ? " *" : "", p.position + 1, p.matches.size());
-            std::snprintf(out.hint, sizeof out.hint, "%s Browse     %s Random     COS. %u base",
+            if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
+            else std::snprintf(out.hint, sizeof out.hint, "%s Browse     %s Random     COS. %u base",
                 button(RECOMP_INPUT_BIND_X), button(RECOMP_INPUT_BIND_Y), group + 1);
         }
     } else {
@@ -279,6 +343,7 @@ void draw(unsigned slot, unsigned group)
             std::snprintf(out.rows[out.row_count++], sizeof out.rows[0], "No matches");
         }
         if (p.typing) std::snprintf(out.hint, sizeof out.hint, "Enter   Finish search     Esc   Clear");
+        else if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
         else std::snprintf(out.hint, sizeof out.hint, "L/R Page   %s %s   %s Star   F2 Find",
             button(RECOMP_INPUT_BIND_X), p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
     }
