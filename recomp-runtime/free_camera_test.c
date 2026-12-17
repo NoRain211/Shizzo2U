@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "costume_inject.h"
 #include "free_camera.h"
 #include "free_camera_adapter.h"
 #include "d3d8_adapter.h"
@@ -111,6 +112,21 @@ void sub_000399D0(void) { ++builds; }
 void sub_0014B4D0(void) { ++blocks_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 0u; }
 void sub_0014B5E0(void) { ++near_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 1u; }
 void sub_0014B690(void) { ++cyl_calls; recomp_runtime.registers.esp += 4u; }
+
+/* The swimsuit side, faked: the menu, the browse calls and the panel's line. */
+static bool suit_menu_open, suit_on;
+static unsigned browse_calls, browse_team;
+static int browse_steps;
+bool recomp_costume_inject_enabled(void) { return suit_on; }
+bool recomp_costume_inject_menu_open(void) { return suit_menu_open; }
+bool recomp_costume_inject_pending(unsigned fighter) { (void)fighter; return false; }
+void recomp_costume_inject_browse(unsigned team, int steps) { ++browse_calls; browse_team = team; browse_steps = steps; }
+bool recomp_costume_inject_describe(unsigned team, char *line, size_t size)
+{
+    if (!suit_on) { if (size != 0u) line[0] = '\0'; return false; }
+    snprintf(line, size, "Team %u suit", team);
+    return true;
+}
 
 static int failures;
 
@@ -498,6 +514,111 @@ static bool has_control_pair(const RecompOverlayText *shown, const char *key, co
     return false;
 }
 
+static RecompInputGamepad sample_pad(uint16_t buttons, uint8_t lb, uint16_t clicks)
+{
+    RecompInputGamepad pad;
+    memset(&pad, 0, sizeof pad);
+    pad.buttons = buttons;
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] = lb;
+    capture_hook(0u, &pad, clicks);
+    return pad;
+}
+
+static void tap_key(RecompInputHostKey key)
+{
+    keys[key] = true;
+    sample_pad(0u, 0u, 0u);
+    keys[key] = false;
+    sample_pad(0u, 0u, 0u);
+}
+
+/* Swimsuits: LB + D-pad left / right browse the aimed fighter's suit without
+   aiming or taking a screenshot, and the swimsuit menu keeps the overlay, R3
+   and L3. */
+static void suit_tests(void)
+{
+    RecompOverlayText shown, marker;
+
+    suit_on = true;
+    check(recomp_free_camera_enter_photo(true, 0u), "enter photo mode for the swimsuit test");
+    recomp_overlay_take(&shown);
+    check(strcmp(shown.camera.suit, "Team 0 suit") == 0, "the camera HUD shows the swimsuit line");
+
+    /* Plain D-pad left aims, advancing the chosen fighter's team without browsing. */
+    sample_pad(0x0004u, 0u, 0u);
+    sample_pad(0u, 0u, 0u);
+    recomp_overlay_take(&shown);
+    char team_line[RECOMP_OVERLAY_LINE_SIZE];
+    snprintf(team_line, sizeof team_line, "%s", shown.camera.suit);
+    check(browse_calls == 0u, "a plain D-pad left does not browse");
+
+    /* LB + D-pad right browses forward with no screenshot and a still pad for the game. */
+    const unsigned shots_before = shots;
+    const RecompInputGamepad pad = sample_pad(0x0008u, 0xffu, 0u);
+    const RecompInputGamepad still = {0};
+    check(browse_calls == 1u && browse_steps == 1 && shots == shots_before,
+        "LB + D-pad right browses one suit forward without a screenshot");
+    check(memcmp(&pad, &still, sizeof pad) == 0, "the game sees a still pad while LB + D-pad right browses");
+    /* Releasing LB while D-pad right stays held must not trigger a screenshot. */
+    sample_pad(0x0008u, 0u, 0u);
+    check(shots == shots_before, "releasing LB with D-pad right held does not take a screenshot");
+    sample_pad(0u, 0u, 0u);
+    recomp_overlay_take(&shown);
+    check(shown.camera.active, "releasing LB after browsing does not hide the UI");
+    check(has_control_pair(&shown, "LB", "D-Pad L/R", "Suit"), "the pad's controls list the swimsuit browse");
+
+    /* LB + D-pad left browses back without aiming, even if LB is released first. */
+    sample_pad(0x0004u, 0xffu, 0u);
+    sample_pad(0x0004u, 0u, 0u);
+    sample_pad(0u, 0u, 0u);
+    recomp_overlay_take(&shown);
+    check(browse_calls == 2u && browse_steps == -1 && strcmp(shown.camera.suit, team_line) == 0,
+        "LB + D-pad left browses one suit back without aiming");
+
+    /* With the swimsuit menu open, the camera yields the overlay, browse, L3 and R3. */
+    recomp_overlay_clear(&marker);
+    recomp_overlay_set_title(&marker, "Swimsuits");
+    recomp_overlay_publish(RECOMP_OVERLAY_FREE_CAMERA, &marker);
+    suit_menu_open = true;
+    tap_key(RECOMP_INPUT_HOST_KEY_H);
+    recomp_overlay_take(&shown);
+    check(strcmp(shown.title, "Swimsuits") == 0, "the camera panel leaves the overlay to the open swimsuit menu");
+    sample_pad(0x0008u, 0xffu, 0u);
+    check(browse_calls == 2u, "LB + D-pad right does not browse while the swimsuit menu is open");
+    sample_pad(0u, 0u, 0u);
+    sample_pad(0u, 0u, 0x0040u); /* L3 while open */
+    sample_pad(0u, 0u, 0u);
+    sample_pad(0u, 0u, 0x0080u); /* R3 while open */
+    build();
+    check(recomp_free_camera_photo_active(), "R3 does not toggle the camera while the swimsuit menu is open");
+    sample_pad(0u, 0u, 0u);
+    /* Closing the menu via L3 (combo hook closes menu before capture runs) must
+       not step speed or turn a held D-pad direction into a screenshot. */
+    suit_menu_open = false;
+    sample_pad(0x0008u, 0u, 0x0040u);
+    sample_pad(0x0008u, 0u, 0x0040u);
+    check(shots == shots_before, "D-pad right held while closing the swimsuit menu does not take a screenshot");
+    sample_pad(0u, 0u, 0u);
+
+    /* Bring the UI back and confirm L3 did not step speed while closing the menu. */
+    tap_key(RECOMP_INPUT_HOST_KEY_H);
+    recomp_overlay_take(&shown);
+    check(shown.camera.active && near(shown.camera.speed_multiplier, 1.0f),
+        "L3 closing the swimsuit menu does not step the camera speed");
+
+    /* With swimsuits unavailable, LB + D-pad right keeps taking a screenshot. */
+    suit_on = false;
+    sample_pad(0x0008u, 0xffu, 0u);
+    check(shots == shots_before + 1u, "LB + D-pad right still takes a screenshot when swimsuits are off");
+    sample_pad(0u, 0u, 0u);
+
+    /* With the menu closed R3 leaves again. */
+    sample_pad(0u, 0u, 0x0080u);
+    build();
+    check(!recomp_free_camera_photo_active(), "R3 leaves the camera once the swimsuit menu is closed");
+    sample_pad(0u, 0u, 0u);
+}
+
 /* Regression and feature tests: LB hide UI in photo mode, per-controller
    button badges & custom rebindings, speed stepping, near plane & occlusion. */
 static void hud_speed_clip_tests(void)
@@ -764,6 +885,7 @@ int main(void)
 {
     photo_tests();
     hud_speed_clip_tests();
+    suit_tests();
     RecompFreeCamera camera;
     RecompFreeCameraControls controls;
     float target[3];

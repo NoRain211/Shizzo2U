@@ -26,6 +26,7 @@
 #include "mod_loader.h"
 #include "ko_replay.h"
 #include "cpu_costume.h"
+#include "costume_inject.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "select_memory.h"
@@ -955,6 +956,7 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    recomp_costume_inject_install();
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     installHitVoices();
     recomp_ko_replay_install(online);
