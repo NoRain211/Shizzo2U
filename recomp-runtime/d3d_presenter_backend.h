@@ -53,6 +53,8 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter);
 /* Direct3D 11 only, for tests: rebuilds the device and every GPU cache as a
    lost device does. False when no new device could be made. */
 bool d3d_backend_recover_device(RecompD3dPresenter *presenter);
+/* Direct3D 11 only, for tests: true when creation fell back to WARP. */
+bool d3d_backend_uses_warp(RecompD3dPresenter *presenter);
 #endif
 #ifdef RECOMP_PRESENTER_SDL_GPU
 /* D3dInterpReplayHost::replay_draw, SDL_GPU only: names the next DRAW submit
