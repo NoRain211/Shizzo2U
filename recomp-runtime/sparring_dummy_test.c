@@ -46,6 +46,36 @@ static bool vs_cpu;
 
 bool recomp_vs_cpu_active(void) { return vs_cpu; }
 
+/* As battle_assign_pad_to_side: side, pad and controller slot (0xff: the pad). */
+void sub_000D8E80(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint8_t side = *recomp_memory(esp + 4u, 1u);
+    const uint8_t pad = *recomp_memory(esp + 8u, 1u);
+    const uint8_t slot_arg = *recomp_memory(esp + 12u, 1u);
+    if (side < 4u && pad < 7u && *b(SIDE_IN_USE + side) == 0u) {
+        const uint8_t slot = slot_arg == 0xffu ? pad : slot_arg;
+        *b(SIDE_IN_USE + side) = 1u;
+        *b(PAD_SIDE + pad) = side;
+        *b(PLAYER_PAD_INDEX + side) = pad;
+        if (slot < 4u) {
+            *b(PLAYER_CONTROLLER_SLOT + side) = slot;
+            *b(CONTROLLER_SIDE + slot) = side;
+        }
+    }
+    recomp_runtime.registers.esp += 4u;
+}
+
+/* As battle_set_side_human: side and human byte. */
+void sub_000D8F60(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint8_t side = *recomp_memory(esp + 4u, 1u);
+    const uint8_t human = *recomp_memory(esp + 8u, 1u);
+    if (side < 2u) *b(MATCH_SIDE_SETUP + side * SIDE_STRIDE) = human == 1u ? 1u : 0u;
+    recomp_runtime.registers.esp += 4u;
+}
+
 /* As 0x136370's side loop: each pad with a side marks that side human and
    frontend_selection_copy_to_side_setup sets the player flag from the flags. */
 void sub_00136370(void)
@@ -83,10 +113,10 @@ static void call(void)
 static void reset_sparring(void)
 {
     memset(recomp_fast_ram, 0, RECOMP_XBOX_RAM_SIZE);
-    for (unsigned i = 0u; i < PAD_COUNT; ++i) *b(PAD_SIDE + i) = 0xffu;
-    for (unsigned i = 0u; i < PAD_COUNT; ++i) *b(PLAYER_PAD_INDEX + i) = 0xffu;
-    for (unsigned i = 0u; i < PAD_COUNT; ++i) *b(PLAYER_CONTROLLER_SLOT + i) = 0xffu;
-    for (unsigned i = 0u; i < PAD_COUNT; ++i) *b(CONTROLLER_SIDE + i) = 0xffu;
+    memset(b(PAD_SIDE), 0xff, PAD_COUNT);
+    memset(b(PLAYER_PAD_INDEX), 0xff, PAD_COUNT);
+    memset(b(PLAYER_CONTROLLER_SLOT), 0xff, PAD_COUNT);
+    memset(b(CONTROLLER_SIDE), 0xff, PAD_COUNT);
     *b(SIDE_IN_USE) = 1u;
     *b(PAD_SIDE) = 0u;
     *b(PLAYER_PAD_INDEX) = 0u;
@@ -186,8 +216,6 @@ int main(void)
     /* The player may be on side 1; the second pad then takes side 0. */
     reset_sparring();
     *u32(CONNECTED_PADS) = 0x3u;
-    *b(MATCH_SIDE_SETUP) = 0u;
-    *b(MATCH_SIDE_SETUP + SIDE_STRIDE) = 1u;
     *b(SIDE_IN_USE) = 0u;
     *b(PAD_SIDE) = 0xffu;
     *b(PLAYER_PAD_INDEX) = 0xffu;
@@ -213,8 +241,6 @@ int main(void)
     *b(PLAYER_PAD_INDEX + 1u) = 1u;
     *b(PLAYER_CONTROLLER_SLOT + 1u) = 1u;
     *b(CONTROLLER_SIDE + 1u) = 1u;
-    *b(MATCH_SIDE_SETUP) = 1u;
-    *b(MATCH_SIDE_SETUP + SIDE_STRIDE) = 1u;
     recomp_sparring_dummy_set_enabled(true);
     call();
     expect("both sides human", original_calls == 11u && *b(SIDE_IN_USE + 2u) == 0u &&
