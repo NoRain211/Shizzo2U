@@ -49,7 +49,7 @@ def _iter_collider_offsets(phys, lists):
     """Yield each unique 28-byte collider record offset across `lists`."""
     seen = set()
     for at in lists:
-        while at + 2 <= len(phys) and phys[at + 1] != 0xFF:
+        while at + 28 <= len(phys) and phys[at + 1] != 0xFF:
             if at not in seen:
                 seen.add(at)
                 yield at
@@ -238,8 +238,10 @@ def convert_physics(cat, W, *, no_physics=False):
             _rotate_cloth_grid(physics, off, physics[off + 2], W[physics[off + 2]], seen_buf)
         elif ek == 3 and off + 4 <= len(physics) and physics[off + 3] in FOREARM2_LIST:
             physics[off + 3] = FOREARM2_LIST[physics[off + 3]]
-        elif ek == 5 and physics[off] in turned:
+        elif ek == 5 and off + 0x28 <= len(physics) and physics[off] in turned:
             first, last = u32(physics, off + 0x1C), u32(physics, off + 0x24)
+            if not first < last <= len(physics) or (last - first) % 16:
+                continue
             nodes = np.frombuffer(physics, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
             real = np.abs(nodes[:, 0]) < 900  # (999, 999, 999) sentinel rows stay untouched
             nodes[real, :3] = nodes[real, :3] @ W[physics[off]].T.astype(np.float32)
