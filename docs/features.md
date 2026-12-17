@@ -9,6 +9,7 @@ Everything the native PC port adds or changes, in detail. See the
 - [Graphics and performance](#graphics-and-performance)
 - [Online play (DOA ONLINE)](#online-play-doa-online)
 - [Gameplay and menus](#gameplay-and-menus)
+- [DOAXBV swimsuits](#doaxbv-swimsuits)
 - [Training and fight HUD](#training-and-fight-hud)
 - [Free camera and photo mode](#free-camera-and-photo-mode)
 - [Audio, Jukebox and hit voices](#audio-jukebox-and-hit-voices)
@@ -212,6 +213,35 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   Stage-hazard and fall KOs skip the replay. Disabled online.
 - **Intro Movies & Dedication Card.** Optionally skip startup intro movies and
   show or hide the Tomonobu Itagaki memorial card before Story Mode credits.
+- **Swimsuits.** Kasumi, Tina, Helena, Lei Fang, Ayane and Hitomi can wear
+  their DOAXBV swimsuits live in a fight, built from your own DOAXBV disc: click
+  **L3** (or **Tab**) in a fight, then **LB / LT** (P1) or **RB / RT** (P2). See
+  [DOAXBV swimsuits](doaxbv-swimsuits.md).
+
+---
+
+## DOAXBV swimsuits
+
+Every woman DOA2U shares with _Dead or Alive Xtreme Beach Volleyball_ (Kasumi,
+Tina, Helena, Lei Fang, Ayane and Hitomi, plus Christie when present) can wear
+any of her 307 DOAXBV swimsuits, built on the fly from your own DOAXBV Xbox
+disc (an `.iso` or its extracted `datahdd.afs` / `datadvd.afs`). Each keeps
+DOA2U's animated head, face, hair physics and live animated hands.
+
+- **Host overlay, no guest writes.** The suit is drawn from DOA2U's live
+  fighter slot state without writing guest RAM, so it is safe for rollback
+  netplay and SyncTest, on Direct3D 11 and SDL_GPU.
+- **Controls.** In a fight, **L3** (pad) or **Tab** opens and closes the menu;
+  **LB / LT** P1 suit, **RB / RT** P2 suit, **X / B** favorite, **Y**
+  favorites-only. Keyboard: **1** / **2** (or **F5** / **F6**, **Shift** goes
+  back), **F** favorite (**Shift+F** for P2), **G** favorites-only. In Free
+  Camera, **D-Pad Left** selects the next fighter and **LB + D-Pad Left/Right**
+  browses that selected fighter's suit.
+- **Setup.** **Gameplay > DOAXBV Disc** in the Windows and macOS launchers; on
+  Linux and Steam Deck, put the ISO in `private/` or its path in
+  `private/doaxbv-path.txt`. `--swimsuits` / `--no-swimsuits` on
+  `tools/run_game.py`; `swimsuits` and `swimsuit_start_favorite` in
+  `private/launcher.json`.
 
 ---
 
@@ -356,8 +386,10 @@ saved `private/launcher.json` settings.
 - **All platforms:** **Game** (Start Game, Disc 2 ISO, Build Game), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
-  (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera, Texture
-  Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
+  (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
+  Swimsuits, Start In Favorite, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
+- **Windows and macOS:** **Gameplay > DOAXBV Disc** picker (Linux and Steam Deck
+  read a DOAXBV `.iso` in `private/` or `private/doaxbv-path.txt`).
 - **Windows extras:** **Video > Advanced** (Renderer and VRR), **Audio**
   (Import DOA4 Voices, Voice Editor), **Gameplay** (Key Bindings editor), and
   the **Jukebox** page (Import Disc, Track Editor).
@@ -547,6 +579,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and per-plate action labels verified in tests/disassembly (not yet tried on a real PlayStation pad) |
+| DOAXBV swimsuits | Six shared fighters (and Christie when present) draw all 307 suits each as a host overlay on Direct3D 11 and SDL_GPU; see [swimsuits](doaxbv-swimsuits.md) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate, tightened near clip and occlusion suppression verified in tests/disassembly |
 | Frame Data, Frame Meter, Hold Feedback, Remember Picks, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |
