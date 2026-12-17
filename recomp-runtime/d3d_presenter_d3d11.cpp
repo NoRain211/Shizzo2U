@@ -323,6 +323,7 @@ struct RecompD3dPresenter {
     ID3D11Query *visibility_active = nullptr;
     std::vector<VisibilityQuery> visibility_pending;
     std::vector<ID3D11Query *> visibility_free;
+    std::vector<uint32_t> visibility_lost; // ended on a lost device; they resolve first, as 0 pixels
     bool smaa = false;          // RECOMP_D3D_SMAA: post-process the output
     ID3D11VertexShader *smaa_vs[3]{};   // edges, weights, blend
     ID3D11PixelShader *smaa_ps[3]{};
@@ -1556,7 +1557,7 @@ void blitPicture(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *source
     invalidateBoundState(presenter);
 }
 
-HRESULT createGraphics(RecompD3dPresenter *presenter)
+HRESULT createGraphics(RecompD3dPresenter *presenter, bool allow_warp = true)
 {
     IDXGIAdapter1 *adapter = highPerformanceAdapter();
     HRESULT hardware_result = createDeviceWithDriver(
@@ -1571,6 +1572,8 @@ HRESULT createGraphics(RecompD3dPresenter *presenter)
     if (SUCCEEDED(hardware_result)) {
         presenter->driver_name = "hardware";
         presenter->create_result = hardware_result;
+    } else if (!allow_warp) {
+        return hardware_result;
     } else {
         std::fprintf(
             stderr,
@@ -5072,6 +5075,74 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
     return RECOMP_D3D_PRESENTER_OK;
 }
 
+/* A driver reset after a GPU hang (DXGI_ERROR_DEVICE_HUNG), a driver update or
+   a removed GPU fails every later call on the device. Makes a new device and
+   swap chain for the same window and drops every GPU cache: textures upload
+   again from guest memory at their next draw, targets hold nothing until the
+   game draws them again, and exclusive fullscreen returns at the next present.
+   False when the device is fine (unless forced) or no new one could be made. */
+bool recoverLostDevice(RecompD3dPresenter *presenter, bool force = false)
+{
+    if (presenter->device == nullptr) return false;
+    const HRESULT reason = presenter->device->GetDeviceRemovedReason();
+    if (SUCCEEDED(reason) && !force) return false;
+    std::fprintf(stderr, "recomp d3d presenter: device lost reason=0x%08lX present_count=%u; recreating it\n",
+        static_cast<unsigned long>(reason), static_cast<unsigned>(presenter->present_count));
+    // The guest may wait on these counts, so they still resolve.
+    for (const auto &pending : presenter->visibility_pending) presenter->visibility_lost.push_back(pending.index);
+    const bool counting = presenter->visibility_active != nullptr;
+    /* shortcut: the lost device leaks, since releasing a device never returned on
+       AMD's driver at exit (d3d_backend_destroy); release it if that proves exit-only. */
+    releaseGraphics(presenter, true);
+    // WARP would be too slow to play; the driver may still be resetting the GPU.
+    HRESULT result = createGraphics(presenter, false);
+    for (unsigned attempt = 1u; FAILED(result) && attempt < 5u; ++attempt) {
+        Sleep(1000u);
+        releaseGraphics(presenter);
+        result = createGraphics(presenter, false);
+    }
+    if (FAILED(result)) {
+        std::fprintf(stderr, "recomp d3d presenter: device recreate failed hr=0x%08lX\n",
+            static_cast<unsigned long>(result));
+        return false;
+    }
+    if (counting && beginVisibility(presenter) != RECOMP_D3D_PRESENTER_OK) return false;
+    std::fprintf(stderr, "recomp d3d presenter: device recreated\n");
+    return true;
+}
+
+RecompD3dPresenterError submitCommand(RecompD3dPresenter *presenter, const RecompD3dPresenterCommand *command)
+{
+    switch (command->type) {
+    case RECOMP_D3D_PRESENTER_COMMAND_GAMMA:
+        return submitGamma(presenter, command->data.gamma);
+    case RECOMP_D3D_PRESENTER_COMMAND_CLEAR:
+        return submitClear(presenter, command->data.clear);
+    case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
+        return submitPresent(presenter, command->data.present);
+    case RECOMP_D3D_PRESENTER_COMMAND_DRAW:
+        if (presenter->draw_log_active) {
+            LARGE_INTEGER frequency{}, start{}, end{};
+            QueryPerformanceFrequency(&frequency);
+            QueryPerformanceCounter(&start);
+            const RecompD3dPresenterError result = submitDraw(presenter, command->data.draw);
+            QueryPerformanceCounter(&end);
+            recompD3dLogDraw(presenter->present_count, presenter->draw_log_index, command->data.draw, result,
+                1e6 * static_cast<double>(end.QuadPart - start.QuadPart) / frequency.QuadPart);
+            return result;
+        }
+        return submitDraw(presenter, command->data.draw);
+    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN:
+        return beginVisibility(presenter);
+    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END:
+        return endVisibility(presenter, command->data.visibility_index);
+    case RECOMP_D3D_PRESENTER_COMMAND_COPY_MAIN_COLOR:
+        return submitCopyMainColor(presenter, command->data.copy_destination);
+    default:
+        return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
+    }
+}
+
 } // namespace
 
 /* The build's precompile pass (tools/build_game.py): every boot shader any
@@ -5267,35 +5338,11 @@ RecompD3dPresenterError d3d_backend_submit(
     if (command == nullptr) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }
-
-    switch (command->type) {
-    case RECOMP_D3D_PRESENTER_COMMAND_GAMMA:
-        return submitGamma(presenter, command->data.gamma);
-    case RECOMP_D3D_PRESENTER_COMMAND_CLEAR:
-        return submitClear(presenter, command->data.clear);
-    case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
-        return submitPresent(presenter, command->data.present);
-    case RECOMP_D3D_PRESENTER_COMMAND_DRAW:
-        if (presenter->draw_log_active) {
-            LARGE_INTEGER frequency{}, start{}, end{};
-            QueryPerformanceFrequency(&frequency);
-            QueryPerformanceCounter(&start);
-            const RecompD3dPresenterError result = submitDraw(presenter, command->data.draw);
-            QueryPerformanceCounter(&end);
-            recompD3dLogDraw(presenter->present_count, presenter->draw_log_index, command->data.draw, result,
-                1e6 * static_cast<double>(end.QuadPart - start.QuadPart) / frequency.QuadPart);
-            return result;
-        }
-        return submitDraw(presenter, command->data.draw);
-    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN:
-        return beginVisibility(presenter);
-    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END:
-        return endVisibility(presenter, command->data.visibility_index);
-    case RECOMP_D3D_PRESENTER_COMMAND_COPY_MAIN_COLOR:
-        return submitCopyMainColor(presenter, command->data.copy_destination);
-    default:
-        return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    }
+    const RecompD3dPresenterError result = submitCommand(presenter, command);
+    // The command that found the device lost is dropped; the next frame draws on the new one.
+    if (result != RECOMP_D3D_PRESENTER_OK && result != RECOMP_D3D_PRESENTER_CLOSED &&
+        recoverLostDevice(presenter)) return RECOMP_D3D_PRESENTER_OK;
+    return result;
 }
 
 RecompD3dPresenterError d3d_backend_draw_coverage(
@@ -5371,6 +5418,8 @@ RecompD3dPresenterError d3d_backend_draw_coverage(
         }
     }
     releaseCom(query);
+    // Covered, as on any error.
+    if (error != RECOMP_D3D_PRESENTER_OK && recoverLostDevice(presenter)) error = RECOMP_D3D_PRESENTER_OK;
     return error;
 }
 
@@ -5439,6 +5488,11 @@ RecompD3dPresenterError d3d_backend_release_memory(
             presenter->render_targets.size(), presenter->depth_targets.size());
     }
     return RECOMP_D3D_PRESENTER_OK;
+}
+
+bool d3d_backend_recover_device(RecompD3dPresenter *presenter)
+{
+    return recoverLostDevice(presenter, true);
 }
 
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
@@ -5564,12 +5618,21 @@ D3dBackendVisibilityPoll d3d_backend_poll_visibility(
 {
     if (presenter == nullptr || presenter != active_presenter ||
         GetCurrentThreadId() != presenter->owner_thread) return D3D_BACKEND_VISIBILITY_FAILED;
+    if (!presenter->visibility_lost.empty()) {
+        *index = presenter->visibility_lost.front();
+        *pixels = 0u;
+        presenter->visibility_lost.erase(presenter->visibility_lost.begin());
+        return D3D_BACKEND_VISIBILITY_READY;
+    }
     if (presenter->visibility_pending.empty()) return D3D_BACKEND_VISIBILITY_IDLE;
     const auto front = presenter->visibility_pending.front();
     UINT64 samples = 0u;
     const HRESULT result = presenter->context->GetData(front.query, &samples, sizeof samples, 0u);
     if (result == S_FALSE) return D3D_BACKEND_VISIBILITY_PENDING;
-    if (FAILED(result)) return D3D_BACKEND_VISIBILITY_FAILED;
+    if (FAILED(result)) {
+        return recoverLostDevice(presenter)
+            ? d3d_backend_poll_visibility(presenter, index, pixels) : D3D_BACKEND_VISIBILITY_FAILED;
+    }
     presenter->visibility_pending.erase(presenter->visibility_pending.begin());
     presenter->visibility_free.push_back(front.query);
     *index = front.index;

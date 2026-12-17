@@ -404,6 +404,17 @@ supersample type `0x2021`) and two caller-provided color headers plus depth. It
 validates their storage before creating the host device and publishes the
 static guest device only after host creation succeeds.
 
+When the driver removes the Direct3D 11 device (a reset after a GPU hang,
+`DXGI_ERROR_DEVICE_HUNG`, or a driver update), the presenter makes a new
+device and swap chain for the same window and drops its GPU caches. Textures
+upload again from guest memory, render targets hold nothing until the game
+draws them again, and occlusion counts the guest waits for resolve as 0
+pixels. It never falls back to WARP and stops after five tries a second apart.
+`testDeviceRecovery` forces the rebuild. Presenter test runs on an RTX 4070
+SUPER also hit real `DXGI_ERROR_DEVICE_HUNG` resets and kept running; a
+reset during a game session is untested. The SDL_GPU presenter still stops on
+a lost device.
+
 On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
 through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
 other drivers, and Vulkan on an SDR window, keep the `SDR` one. The gate is
