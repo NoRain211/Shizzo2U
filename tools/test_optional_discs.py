@@ -354,6 +354,47 @@ class ImportAndCliTests(unittest.TestCase):
               "--doa4", str(doa4), "--disc", str(self.root / "private" / "play-disc")]],
         )
 
+    def test_import_doa4_costumes_when_script_exists_and_upgrades_after_christie(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_doa4_costumes.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "private" / "play-disc").mkdir(parents=True, exist_ok=True)
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        (self.root / "jukebox" / "doa4").mkdir(parents=True, exist_ok=True)
+        (self.root / "jukebox" / "doa4" / "tracks.txt").write_text("#title\tDOA4\n", encoding="utf-8")
+        voices = self.root / "private" / "doa4-voice-all"
+        (voices / "kas" / "selections").mkdir(parents=True, exist_ok=True)
+        (voices / "kas" / "selections" / "kas_HIT_LV1_01.wav").write_bytes(b"RIFF")
+        (voices / optional_discs.DOA4_VOICES_RECEIPT).write_text(
+            json.dumps({"fighters": list(optional_discs._DEFAULT_DOA4_FIGHTERS)}) + "\n", encoding="utf-8"
+        )
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+
+        with patch("optional_discs.discover_discs", return_value={}):
+            plan = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertEqual(plan["doa4"]["missing"], ["costumes"])
+        self.assertIn("DOA4 costumes", plan["doa4"]["summary"])
+
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run, output=io.StringIO())
+        self.assertEqual(
+            [c.args[0][1:] for c in run.call_args_list],
+            [[str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
+              "--disc", str(self.root / "private" / "play-disc"),
+              "--out", str(self.root / "mods")]],
+        )
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+
+        # Installing Christie later marks DOA4 costumes missing until her DOA4 outfits are imported.
+        (self.root / "private" / "christie").mkdir(parents=True, exist_ok=True)
+        (self.root / "private" / "christie" / "cos00.cat").write_bytes(b"cat")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+        run2 = Mock(return_value=0)
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
+        self.assertEqual(len(run2.call_args_list), 1)
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
         make_doa3_iso(doa3)

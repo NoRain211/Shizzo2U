@@ -96,6 +96,38 @@ def _has_christie_slope_throws(root):
     return (Path(root) / "private" / "christie" / "edges.bin").is_file()
 
 
+DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
+
+
+def _doa4_costumes_available(root):
+    return (Path(root) / "tools" / "import_doa4_costumes.py").is_file()
+
+
+def _christie_base_costume_present(root):
+    return (Path(root) / "private" / "christie" / "cos00.cat").is_file()
+
+
+def _has_doa4_costumes(root):
+    if not _doa4_costumes_available(root):
+        return True
+    mods = Path(root) / "mods"
+    need_christie = _christie_base_costume_present(root)
+    receipt = mods / DOA4_COSTUMES_RECEIPT
+    if receipt.is_file():
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and (not need_christie or data.get("christie") is True):
+                return True
+        except (OSError, ValueError):
+            pass
+    # Legacy complete imports before the receipt existed.
+    if not any(mods.glob("*/costumes/*/*.mcl")):
+        return False
+    if need_christie and not any(mods.glob("cri*/costumes/20/*.xpr")):
+        return False
+    return True
+
+
 def _has_doa4_voices(root):
     voices = Path(root) / "private" / "doa4-voice-all"
     if not voices.is_dir():
@@ -184,12 +216,40 @@ def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
     ])
 
 
+def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
+    if not _doa4_costumes_available(root):
+        return 0
+    mods = Path(root) / "mods"
+    code = run([
+        sys.executable,
+        str(Path(root) / "tools" / "import_doa4_costumes.py"),
+        str(disc_path),
+        "--disc",
+        str(_christie_disc_dir(root)),
+        "--out",
+        str(mods),
+    ])
+    if code == 0:
+        mods.mkdir(parents=True, exist_ok=True)
+        receipt = mods / DOA4_COSTUMES_RECEIPT
+        payload = {"christie": _christie_base_costume_present(root)}
+        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+    return code
+
+
 def _disc_summary(root, spec):
-    if _christie_available(root):
-        if spec["id"] == "doa3":
-            return "DOA3 soundtrack and playable Christie"
-        if spec["id"] == "doa4":
-            return "DOA4 soundtrack, fighter hit voices, and Christie slope throws"
+    christie = _christie_available(root)
+    doa4_costumes = _doa4_costumes_available(root)
+    if spec["id"] == "doa3" and christie:
+        return "DOA3 soundtrack and playable Christie"
+    if spec["id"] == "doa4":
+        parts = ["DOA4 soundtrack", "fighter hit voices"]
+        if doa4_costumes:
+            parts.append("DOA4 costumes")
+        if christie:
+            parts.append("Christie slope throws")
+        if len(parts) > 2:
+            return ", ".join(parts[:-1]) + ", and " + parts[-1]
     return spec["summary"]
 
 
@@ -214,6 +274,7 @@ OPTIONAL_DISCS = (
             ("ost", "DOA4 soundtrack", _has_doa4_ost, _import_doa4_ost),
             ("voices", "DOA4 hit voices", _has_doa4_voices, _import_doa4_voices),
             ("christie-slopes", "Christie DOA4 slope throws", _has_christie_slope_throws, _import_christie_slope_throws),
+            ("costumes", "DOA4 costumes", _has_doa4_costumes, _import_doa4_costumes),
         ),
     },
 )
