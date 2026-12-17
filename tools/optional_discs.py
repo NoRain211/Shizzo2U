@@ -51,30 +51,149 @@ def _has_doa4_ost(root):
     return (Path(root) / "jukebox" / "doa4" / "tracks.txt").is_file()
 
 
+DOA4_VOICES_RECEIPT = ".import-complete"
+_DEFAULT_DOA4_FIGHTERS = (
+    "aya", "bas", "bay", "ein", "gen", "hel", "jan", "kas",
+    "kor", "lei", "leo", "ryu", "tin", "tng", "zac",
+)
+
+
+def _expected_doa4_fighters(root):
+    manifest = Path(root) / "tools" / "doa4_voice_selections.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        fighters = data.get("fighters") if isinstance(data, dict) else None
+        if isinstance(fighters, dict) and fighters:
+            return tuple(sorted(fighters))
+    except (OSError, ValueError):
+        pass
+    return _DEFAULT_DOA4_FIGHTERS
+
+
+def _christie_available(root):
+    return (Path(root) / "tools" / "import_christie.py").is_file()
+
+
+def _christie_disc_dir(root):
+    root = Path(root)
+    for rel in ("private/play-disc", "private/imported-disc/disc"):
+        candidate = root / rel
+        if (candidate / "DOA2.xbe").is_file():
+            return candidate
+    return root / "private" / "play-disc"
+
+
+def _has_christie(root):
+    if not _christie_available(root):
+        return True
+    out = Path(root) / "private" / "christie"
+    return (out / "christie.bin").is_file() and (out / "voice.afs").is_file() and (out / "cos00.xpr").is_file()
+
+
+def _has_christie_slope_throws(root):
+    if not _christie_available(root) or not _has_christie(root):
+        return True
+    return (Path(root) / "private" / "christie" / "edges.bin").is_file()
+
+
 def _has_doa4_voices(root):
     voices = Path(root) / "private" / "doa4-voice-all"
     if not voices.is_dir():
         return False
-    return any(voices.glob("*/selections/*.wav"))
+    expected = _expected_doa4_fighters(root)
+    receipt = voices / DOA4_VOICES_RECEIPT
+    if receipt.is_file() and any(voices.glob("*/selections/*.wav")):
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            recorded = data.get("fighters") if isinstance(data, dict) else None
+            if isinstance(recorded, list) and set(expected).issubset(recorded):
+                return True
+        except (OSError, ValueError):
+            pass
+    # Legacy complete imports (or an older receipt before a new fighter like Christie was added)
+    # require index.csv and selections for every fighter in the manifest.
+    if not (voices / "index.csv").is_file():
+        return False
+    for prefix in expected:
+        sel = voices / prefix / "selections"
+        if not sel.is_dir() or not any(sel.glob("*.wav")):
+            return False
+    return True
 
 
-def _import_doa3_ost(root, disc_path, run):
+def _import_doa3_ost(root, disc_path, run, _all_discs=None):
     return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
 
 
-def _import_doa4_ost(root, disc_path, run):
+def _import_christie(root, disc_path, run, all_discs=None):
+    if not _christie_available(root):
+        return 0
+    cmd = [
+        sys.executable,
+        str(Path(root) / "tools" / "import_christie.py"),
+        str(disc_path),
+        "--disc",
+        str(_christie_disc_dir(root)),
+    ]
+    doa4 = (all_discs or {}).get("doa4")
+    if doa4:
+        cmd.extend(["--doa4", str(doa4)])
+    return run(cmd)
+
+
+def _import_doa4_ost(root, disc_path, run, _all_discs=None):
     return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
 
 
-def _import_doa4_voices(root, disc_path, run):
+def _import_doa4_voices(root, disc_path, run, _all_discs=None):
+    voices = Path(root) / "private" / "doa4-voice-all"
+    receipt = voices / DOA4_VOICES_RECEIPT
+    before_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
     code = run([sys.executable, str(Path(root) / "tools" / "import_doa4_voices.py"), str(disc_path)])
     if code == 0:
+        after_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
+        if after_stat is None or after_stat == before_stat:
+            voices.mkdir(parents=True, exist_ok=True)
+            expected = list(_expected_doa4_fighters(root))
+            populated = [p for p in expected if any((voices / p / "selections").glob("*.wav"))]
+            payload = {"fighters": populated or expected}
+            receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
         enable_hit_voices(root)
     return code
 
 
-# Extensible per-disc registry. Future assets (e.g. Christie from DOA3/DOA4) register an extra
-# (key, label, is_present_fn, import_fn) tuple under their source disc here.
+def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
+    if not _christie_available(root) or _has_christie_slope_throws(root):
+        return 0
+    doa3 = (all_discs or {}).get("doa3")
+    if not doa3:
+        settings, _readable = _read_settings(root)
+        saved = settings.get("doa3_source")
+        if isinstance(saved, str) and saved.strip() and probe_disc(saved) == "doa3":
+            doa3 = Path(saved).resolve()
+    if not doa3:
+        return 0
+    return run([
+        sys.executable,
+        str(Path(root) / "tools" / "import_christie.py"),
+        str(doa3),
+        "--doa4",
+        str(disc_path),
+        "--disc",
+        str(_christie_disc_dir(root)),
+    ])
+
+
+def _disc_summary(root, spec):
+    if _christie_available(root):
+        if spec["id"] == "doa3":
+            return "DOA3 soundtrack and playable Christie"
+        if spec["id"] == "doa4":
+            return "DOA4 soundtrack, fighter hit voices, and Christie slope throws"
+    return spec["summary"]
+
+
+# Extensible per-disc registry. Each asset is (key, label, is_present_fn, import_fn).
 OPTIONAL_DISCS = (
     {
         "id": "doa3",
@@ -83,6 +202,7 @@ OPTIONAL_DISCS = (
         "settings_key": "doa3_source",
         "assets": (
             ("ost", "DOA3 soundtrack", _has_doa3_ost, _import_doa3_ost),
+            ("christie", "playable Christie", _has_christie, _import_christie),
         ),
     },
     {
@@ -93,6 +213,7 @@ OPTIONAL_DISCS = (
         "assets": (
             ("ost", "DOA4 soundtrack", _has_doa4_ost, _import_doa4_ost),
             ("voices", "DOA4 hit voices", _has_doa4_voices, _import_doa4_voices),
+            ("christie-slopes", "Christie DOA4 slope throws", _has_christie_slope_throws, _import_christie_slope_throws),
         ),
     },
 )
@@ -146,7 +267,7 @@ def _update_settings(root, mutator):
             mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
         ) as handle:
             temporary = handle.name
-            json.dump(settings, handle, indent=2)
+            json.dump(settings, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -501,7 +622,7 @@ def plan_optional_discs(root, reference_iso=None, explicit=None, *, auto_search=
         plan.append({
             "id": disc_id,
             "title": spec["title"],
-            "summary": spec["summary"],
+            "summary": _disc_summary(root, spec),
             "imported": imported,
             "missing": missing,
             "found": str(chosen) if chosen is not None else None,
@@ -572,20 +693,32 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
     """Import missing assets for each selected optional disc. Failures warn and never abort the build."""
     root = Path(root)
     out = sys.stdout if output is None else output
-    imported_any = {}
+    valid_discs = {}
     for spec in OPTIONAL_DISCS:
         disc_id = spec["id"]
         disc_path = discs.get(disc_id)
         if not disc_path:
             continue
         disc_path = Path(disc_path)
-        imported_any[disc_id] = disc_path
+        if probe_disc(disc_path) != disc_id:
+            print(
+                f"Warning: {disc_path.name} no longer matches {spec['title']}; skipping its optional import.",
+                file=out, flush=True,
+            )
+            continue
+        valid_discs[disc_id] = disc_path
+
+    for spec in OPTIONAL_DISCS:
+        disc_id = spec["id"]
+        disc_path = valid_discs.get(disc_id)
+        if not disc_path:
+            continue
         for key, label, present, importer in spec["assets"]:
             if present(root):
                 continue
             print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
             try:
-                code = importer(root, disc_path, run)
+                code = importer(root, disc_path, run, valid_discs)
             except OSError as error:
                 print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
                 continue
@@ -594,8 +727,8 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
                     f"Warning: {label} import exited with {code}; the game still plays.",
                     file=out, flush=True,
                 )
-    if imported_any:
-        remember_discs(root, imported_any)
+    if valid_discs:
+        remember_discs(root, valid_discs)
 
 
 def main(argv=None):
