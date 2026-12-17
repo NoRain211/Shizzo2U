@@ -298,7 +298,8 @@ class MatchmakerTv:
         while tv.waitlist:
             candidate = tv.waitlist.pop(0)
             viewer = self.mm.accounts.get(candidate)
-            if candidate in tv.spectators and viewer is not None and self.online(viewer, now):
+            if (candidate in tv.spectators and viewer is not None and self.online(viewer, now) and
+                    viewer.digest == session.digest):
                 tv.reserved_xuid = candidate
                 tv.reserved_until = now + TV_OFFER_SECONDS
                 tv.reserved_accepted = False
@@ -308,9 +309,10 @@ class MatchmakerTv:
 
     def sweep(self, now):
         pushes = []
-        for xuid in list(self.watching):
+        for xuid, (kid, _ip) in list(self.watching.items()):
             viewer = self.mm.accounts.get(xuid)
-            if viewer is None or not self.online(viewer, now):
+            session = self.mm.sessions.get(kid)
+            if viewer is None or not self.online(viewer, now) or (session is not None and viewer.digest != session.digest):
                 pushes.extend(self.unwatch(xuid, now))
         for session in self.mm.sessions.values():
             tv = session.tv
@@ -470,7 +472,7 @@ class MatchmakerTv:
         out = []
         for xuid in list(tv.spectators):
             viewer = self.mm.accounts.get(xuid)
-            if viewer is not None and self.online(viewer, now):
+            if viewer is not None and self.online(viewer, now) and viewer.digest == session.digest:
                 out.append(self.state_packet(session, viewer, now))
         if was_fighting != now_fighting and tv.spectators:
             out.extend(self.notify_lobby_viewers(session, now))
@@ -511,7 +513,7 @@ class MatchmakerTv:
         out = []
         for xuid, needs_first in list(tv.spectators.items()):
             viewer = self.mm.accounts.get(xuid)
-            if viewer is None or not self.online(viewer, now):
+            if viewer is None or not self.online(viewer, now) or viewer.digest != session.digest:
                 continue
             fflags = 0
             if stream_kind == TV_STREAM_FRAME and needs_first:
