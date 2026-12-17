@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "costume_menu.h"
+#include "input_host_win32.h"
+#include "input_keyboard_win32.h"
+#include "kernel_abi.h"
+#include "overlay_text.h"
 #include "settings_file.h"
 #include "stage_select.h"
 
@@ -28,7 +33,11 @@ uint8_t stack[0x200]; /* at 0x0f00; the arguments start at 0x1000 */
 uint8_t records[RECORD_COUNT * RECORD_STRIDE];
 uint32_t selectedMode;
 uint8_t onlineFlag;
-uint8_t sideInUse[4];
+uint8_t sideInUse[4], sideSlots[4], padSlots[32];
+uint32_t edges[4][12];
+bool hasDisc, starred, failedLoad;
+int chosen[2], confirmations, groupCount;
+unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor;
@@ -62,6 +71,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == SELECTED_MODE && width == 4u) return reinterpret_cast<uint8_t *>(&selectedMode);
     if (address == ONLINE_FLAG && width == 1u) return &onlineFlag;
     if (address >= SIDE_IN_USE && address + width <= SIDE_IN_USE + sizeof sideInUse) return &sideInUse[address - SIDE_IN_USE];
+    if (address >= 0x8a56dc && address < 0x8a56e0) return &sideSlots[address - 0x8a56dc];
+    if (address >= 0x6e2264 && address < 0x6e2264 + sizeof padSlots) return &padSlots[address - 0x6e2264];
+    if (address >= 0x87d268 && address < 0x87d268 + sizeof edges)
+        return reinterpret_cast<uint8_t *>(edges) + address - 0x87d268;
     std::abort();
 }
 
@@ -70,9 +83,58 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
     return reinterpret_cast<uint32_t *>(recomp_memory(address, 4u));
 }
 
+/* The synthetic pack interleaves a second fighter to check filtering. */
+extern "C" {
+bool recomp_costume_menu_enabled() { return hasDisc; }
+int recomp_costume_menu_girl(uint8_t ch) { return ch == 5 ? 3 : -1; }
+const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
+{
+    static const char *names[] = {"Alpha", "Other", "Bravo", "Charlie"};
+    if (index >= 4) return nullptr;
+    *girl = index == 1 ? 1 : 3;
+    *favorite = index == 2 && starred;
+    return names[index];
+}
+void recomp_costume_menu_star(int index) { if (index == 2) starred = !starred; }
+void recomp_costume_menu_reset_selection() { chosen[0] = chosen[1] = RECOMP_COSTUME_UNSET; }
+bool recomp_costume_menu_select(unsigned team, int girl, int index)
+{
+    check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
+    if (failedLoad && index >= 0) return false;
+    chosen[team] = index;
+    return true;
+}
+RecompInputPromptMode recomp_input_host_prompt_mode() { return RECOMP_INPUT_PROMPT_XBOX; }
+int recomp_input_host_bound(unsigned, bool) { return -1; }
+const char *recomp_input_host_source_label(bool, int) { return nullptr; }
+const char *recomp_input_host_binding_label(unsigned b) { return b == RECOMP_INPUT_BIND_X ? "X" : "Y"; }
+uint32_t recomp_input_host_keyboard_port() { return 2; }
+
+void sub_00122B20(void)
+{
+    uint8_t *fields = recomp_memory(arg(2), RECORD_STRIDE);
+    auto &group = fields[fields[0x14]];
+    group = static_cast<uint8_t>((group + static_cast<int32_t>(arg(3)) + groupCount) % groupCount);
+    kernel_return(0, groupCount > 1);
+}
+
+void sub_00123E90(void)
+{
+    const uint32_t pressed = edges[simulatedPad][0];
+    if (pressed & 3) {
+        const uint32_t args[] = {arg(1), arg(2), (pressed & 1) ? 0xffffffffu : 1u};
+        kernel_call_lifted(recomp_select_memory_lookup_manual(0x122b20), args, 3);
+    }
+    if (pressed & 0xd10) {
+        ++confirmations;
+        const uint32_t args[] = {arg(1), (arg(2) - RECORDS) / RECORD_STRIDE, 0};
+        kernel_call_lifted(recomp_select_memory_lookup_manual(0x122fa0), args, 3);
+    }
+    kernel_return(0, 1);
+}
+
 /* The game's own select_player_reset: the pad's default (character 5, cursor
    0, costume group 0). */
-extern "C" {
 void sub_0011EE20(void)
 {
     uint8_t *fields = reinterpret_cast<uint8_t *>(recomp_memory(recomp_runtime.registers.ecx, RECORD_STRIDE));
@@ -181,6 +243,103 @@ void freshRecords()
 void writePicks(const std::filesystem::path &path, const std::string &text)
 {
     recomp_settings_write(path, text);
+}
+
+RecompOverlayText stepList(uint32_t pressed)
+{
+    resetStack(RECORDS - 0x18);
+    *recomp_memory_u32(STACK + 8) = RECORDS;
+    edges[simulatedPad][0] = pressed;
+    recomp_select_memory_lookup_manual(0x123e90)();
+    check(recomp_runtime.registers.esp == STACK + 4, "choose_costume returns cdecl");
+    RecompOverlayText text{};
+    recomp_overlay_take(&text);
+    return text;
+}
+
+bool test_virtual_row()
+{
+    selectedMode = onlineFlag = 0;
+    recomp_select_memory_install(nullptr, false);
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5;
+    nextCursor = 0;
+    nextPickSlot = 2; // partner on the left, driven by pad 2 via slot 0
+    sideSlots[3] = 0;
+    padSlots[0] = simulatedPad = 2;
+    groupCount = 20;
+    check(!stepList(1).suits[0].visible && record(0)[0] == 19,
+        "missing disc keeps normal wrap");
+    hasDisc = true;
+    recomp_select_memory_set_online(true);
+    check(!stepList(2).suits[0].visible && record(0)[0] == 0, "online keeps normal wrap");
+    recomp_select_memory_set_online(false);
+    selectedMode = 0x12;
+    onlineFlag = 1;
+    check(!stepList(1).suits[0].visible && record(0)[0] == 19, "Live selection stays native");
+    selectedMode = onlineFlag = 0;
+    record(0)[0x12] = 6;
+    check(!stepList(2).suits[0].visible, "unsupported character keeps stock list");
+    record(0)[0x12] = 5;
+    check(stepList(0).suits[0].visible, "virtual row independent of Remember Picks");
+    check(stepList(1).suits[0].active && record(0)[0] == 0 && chosen[0] == 0,
+        "Up from first enters virtual row with a real base");
+    check(!stepList(1).suits[0].active && record(0)[0] == 19 && chosen[0] == -1, "Up reaches last");
+    check(stepList(2).suits[0].active && record(0)[0] == 0, "Down from last enters virtual row");
+    check(!stepList(2).suits[0].active && record(0)[0] == 0, "Down returns to first");
+    stepList(1);
+    stepList(8);
+    check(chosen[0] == 2 && chosen[1] == RECOMP_COSTUME_UNSET, "right skips other fighter");
+    failedLoad = true;
+    stepList(8);
+    failedLoad = false;
+    check(chosen[0] == 2, "failed load keeps current suit");
+    check(stepList(0x400).suits[0].browsing && !confirmations, "X opens browser without confirming");
+    stepList(2);
+    check(chosen[0] != 2 && !stepList(0x200).suits[0].browsing && chosen[0] == 2,
+        "browser Back restores the previous suit");
+    stepList(0x400);
+    stepList(0x400);
+    check(stepList(0x100).suits[0].browsing && !confirmations, "empty favorites cannot confirm");
+    stepList(0x400);
+    stepList(0x800);
+    check(starred && stepList(0x400).suits[0].row_count == 1, "star and filter");
+    stepList(0x400);
+    recomp_input_keyboard_event(0x71, true);
+    stepList(0);
+    recomp_input_keyboard_event(0x71, false);
+    check(recomp_input_keyboard_text_wanted(), "F2 owns keyboard while searching");
+    recomp_input_keyboard_char('c');
+    recomp_input_keyboard_char('H');
+    recomp_input_keyboard_char(13);
+    check(stepList(0).suits[0].row_count == 1 && chosen[0] == 3 && !recomp_input_keyboard_text_wanted(),
+        "case-insensitive search releases keyboard");
+    check(!stepList(0x100).suits[0].browsing && !confirmations, "first A accepts browser result");
+    check(!stepList(0x100).suits[0].visible && confirmations == 1 && chosen[0] == 3,
+        "second A confirms and closes");
+    record(0)[0] = 0;
+    groupCount = 1;
+    check(stepList(1).suits[0].active && chosen[0] == 3, "one unlocked group and remembered suit");
+    check(!stepList(0x200).suits[0].visible && chosen[0] == RECOMP_COSTUME_UNSET,
+        "cancel clears preview");
+    stepList(0x400);
+    check(confirmations == 2 && chosen[0] == -1, "stock X still confirms its costume column");
+    record(0)[0] = 0;
+    nextPickSlot = 1;
+    stepList(1);
+    check(chosen[1] == 2 && chosen[0] == -1, "CPU-side pick starts at first favorite independently");
+    stepList(0x800);
+    check(chosen[1] != 2 && chosen[1] >= 0 && confirmations == 2, "random rolls another suit");
+    stepList(0x400);
+    recomp_input_keyboard_event(0x71, true);
+    stepList(0);
+    recomp_input_keyboard_event(0x71, false);
+    setupNewMatch();
+    check(!recomp_input_keyboard_text_wanted(), "leaving selection stops text capture");
+    check(!stepList(0).suits[1].active && chosen[1] == RECOMP_COSTUME_UNSET, "fresh match resets slots");
+    nextPickSlot = 0xffffffffu;
+    hasDisc = false;
+    return failures == 0;
 }
 
 bool test_opt_in_default_off()
@@ -405,5 +564,6 @@ int main()
     if (!test_remembers_confirmation()) return 1;
     if (!test_online_stands_down()) return 1;
     if (!test_stage()) return 1;
+    if (!test_virtual_row()) return 1;
     return failures == 0 ? 0 : 1;
 }

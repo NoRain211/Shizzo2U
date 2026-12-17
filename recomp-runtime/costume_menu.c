@@ -35,6 +35,7 @@ static struct {
     RecompCostumeCache cache;
     RecompCostumeAsset *worn[RECOMP_COSTUME_FIGHTERS];
     int choice[RECOMP_COSTUME_FIGHTERS];
+    int selected[RECOMP_COSTUME_TEAMS][GIRLS];
     int pending[RECOMP_COSTUME_FIGHTERS];
     uint64_t pending_ms[RECOMP_COSTUME_FIGHTERS];
     uint32_t key_present;
@@ -67,6 +68,29 @@ static const char *suit_label(int index)
 {
     if (index < 0 || !menu.pack || (uint32_t)index >= menu.count) return "stock";
     return recomp_suit_pack_suit(menu.pack, (uint32_t)index)->name;
+}
+
+int recomp_costume_menu_girl(uint8_t ch)
+{
+    switch (ch) {
+    case 0x01u: return 2; /* Tina */
+    case 0x05u: return 3; /* Kasumi */
+    case 0x07u: return 4; /* Helena */
+    case 0x0cu: return 5; /* Lei Fang */
+    case 0x0du: return 6; /* Ayane */
+    case 0x0eu:           /* Hitomi (costume-install alias) */
+    case 0x15u: return 1; /* Hitomi */
+    case 0x14u: return 0; /* Christie */
+    default: return -1;
+    }
+}
+
+const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
+{
+    if (index >= menu.count) return NULL;
+    *girl = menu.girl[index];
+    *favorite = menu.fav[index];
+    return suit_label((int)index);
 }
 
 static RecompCostumeAsset *pool_get(int index)
@@ -105,7 +129,10 @@ static void choose_bank(unsigned bank, int index)
         return;
     }
     menu.choice[bank] = menu.pending[bank] = index;
-    if (g >= 0) teams.choice[team][g] = index;
+    if (g >= 0) {
+        teams.choice[team][g] = index;
+        if (menu.selected[team][g] != RECOMP_COSTUME_UNSET) menu.selected[team][g] = index;
+    }
     for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS)
         if (f == bank || (g >= 0 && teams.bank_girl[f] == g)) {
             menu.worn[f] = a;
@@ -190,13 +217,19 @@ static void favorites_load(void)
     fclose(f);
 }
 
+void recomp_costume_menu_star(int index)
+{
+    if (index < 0 || (uint32_t)index >= menu.count || menu.girl[index] < 0) return;
+    menu.fav[index] = !menu.fav[index];
+    favorites_save();
+}
+
 static void toggle_favorite(unsigned team, uint64_t now)
 {
     const int i = menu.choice[active_bank(team)];
     menu.overlay_until = now + 2000u;
     if (i < 0 || menu.girl[i] < 0) return;
-    menu.fav[i] = !menu.fav[i];
-    favorites_save();
+    recomp_costume_menu_star(i);
     fprintf(stderr, "recomp costume inject: P%u %s %s\n", team + 1u, suit_label(i),
         menu.fav[i] ? "is a favorite" : "is no longer a favorite");
 }
@@ -322,6 +355,8 @@ bool recomp_costume_menu_enabled(void)
             }
         }
         recomp_costume_teams_init(&teams);
+        for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
+            for (unsigned g = 0; g < GIRLS; ++g) menu.selected[t][g] = RECOMP_COSTUME_UNSET;
         for (unsigned b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b) menu.choice[b] = menu.pending[b] = -1;
         favorites_load();
         const char *opacity = getenv("RECOMP_COSTUME_OPACITY");
@@ -472,11 +507,40 @@ void recomp_costume_menu_poll(uint32_t present)
     }
 }
 
+/* A selection can precede the model load by many frames. Keep it across
+   bank changes and invalidate an already drawn preview, even for stock. */
+bool recomp_costume_menu_select(unsigned team, int girl, int index)
+{
+    if (team >= RECOMP_COSTUME_TEAMS || girl < 0 || girl >= GIRLS || index < RECOMP_COSTUME_UNSET)
+        return false;
+    if (index >= 0 && ((uint32_t)index >= menu.count || menu.girl[index] != girl || !pool_get(index)))
+        return false;
+    menu.selected[team][girl] = teams.choice[team][girl] = index;
+    for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS) {
+        if (teams.bank_girl[f] != girl) continue;
+        teams.bank_girl[f] = -1;
+        menu.worn[f] = NULL;
+        menu.choice[f] = menu.pending[f] = -1;
+    }
+    return true;
+}
+
+void recomp_costume_menu_reset_selection(void)
+{
+    if (!menu.enabled) return;
+    for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
+        for (int g = 0; g < GIRLS; ++g)
+            if (menu.selected[t][g] != RECOMP_COSTUME_UNSET)
+                recomp_costume_menu_select(t, g, RECOMP_COSTUME_UNSET);
+}
+
 RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned f, unsigned slot,
     uint8_t ch, int girl, bool is_head, uint32_t present)
 {
     const unsigned team = f % RECOMP_COSTUME_TEAMS;
     if (recomp_costume_teams_note(&teams, f, girl, -1, is_head, present)) {
+        if (menu.selected[team][girl] != RECOMP_COSTUME_UNSET)
+            teams.choice[team][girl] = menu.selected[team][girl];
         if (teams.choice[team][girl] == RECOMP_COSTUME_UNSET) {
             static int start_fav = -1;
             if (start_fav < 0) {

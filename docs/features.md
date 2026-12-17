@@ -214,8 +214,8 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - **Intro Movies & Dedication Card.** Optionally skip startup intro movies and
   show or hide the Tomonobu Itagaki memorial card before Story Mode credits.
 - **Swimsuits.** Kasumi, Tina, Helena, Lei Fang, Ayane and Hitomi can wear
-  their DOAXBV swimsuits live in a fight, built from your own DOAXBV disc: click
-  **L3** (or **Tab**) in a fight, then **LB / LT** (P1) or **RB / RT** (P2). See
+  their DOAXBV swimsuits from your own disc. Press **Up** from **COS. 1** on
+  offline Character Select or open **L3** (or **Tab**) during a fight. See
   [DOAXBV swimsuits](doaxbv-swimsuits.md).
 
 ---
@@ -228,6 +228,9 @@ any of her 307 DOAXBV swimsuits, built on the fly from your own DOAXBV Xbox
 disc (an `.iso` or its extracted `datahdd.afs` / `datadvd.afs`). Each keeps
 DOA2U's animated head, face, hair physics and live animated hands.
 
+- **Offline Character Select.** Press **Up** from the first costume for
+  **DOAXBV**. Use **Left / Right** to change suits, **X** to browse,
+  **Y** for a random suit and **A** to confirm.
 - **Host overlay, no guest writes.** The suit is drawn from DOA2U's live
   fighter slot state without writing guest RAM, so it is safe for rollback
   netplay and SyncTest, on Direct3D 11 and SDL_GPU.

@@ -2,7 +2,7 @@
 
 Every woman DOA2U shares with _Dead or Alive Xtreme Beach Volleyball_
 (Kasumi, Tina, Helena, Lei Fang, Ayane and Hitomi) can wear any of her DOAXBV
-swimsuits, switched live during a fight. Christie (fighter `0x14`) is mapped
+swimsuits, selected before a match or switched during a fight. Christie (fighter `0x14`) is mapped
 too when she is present in a fight. Each fighter keeps DOA2U's own animated
 head, eyeballs, face morphs and hair physics, **and her live animated DOA2U
 hands**; from the neck down she wears her DOAXBV body in the chosen suit.
@@ -36,9 +36,9 @@ Volleyball_ (Xbox) disc.
 3. **Leave Swimsuits on** in the launcher (**Gameplay** page; it is on by
    default) and start the game. `tools/run_game.py` takes `--swimsuits` and
    `--no-swimsuits` to override the saved choice for one run.
-4. **In a fight with one of the women, click L3** (or press Tab) and press
-   **LB** (see [In a fight](#in-a-fight)). The first time a suit is chosen it
-   is built from the disc, in a few milliseconds.
+4. **On offline Character Select**, pick a supported fighter, then press
+   **Up** from **COS. 1** to reach **DOAXBV**. You can also
+   [switch during a fight](#in-a-fight).
 
 The suit recipes ship with the port (`recipes/doaxbv-suits.pack.gz`) and are
 unpacked to `private/doaxbv-suits.pack` on first start. Without them or a
@@ -53,11 +53,39 @@ The launcher saves two choices in `private/launcher.json`:
 | `swimsuits` | `true` | Turns the swimsuit switch on or off (the **Swimsuits** row). |
 | `swimsuit_start_favorite` | `false` | Each fighter starts in her first favorite (**Start In Favorite**). |
 
+## On Character Select
+
+**DOAXBV** follows the last unlocked costume. Press **Up** from the first
+available costume or **Down** from the last one. The first visit starts on
+the fighter's first favorite, or the first suit if there are no favorites.
+Later visits start on the last suit confirmed for that fighter and side
+during this session.
+
+| Action | Controller | Default keyboard |
+|---|---|---|
+| Previous or next suit | Left / Right | Left / Right |
+| Browse the list | X | A |
+| Random suit on the DOAXBV row | Y | S |
+| Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
+| Switch between favorites and all suits in the browser | X | A |
+| Mark or unmark a favorite in the browser | Y | S |
+| Accept the highlighted suit, then confirm the costume | A | Z |
+| Cancel browsing or back out of the costume list | B | X |
+
+Press **F2** in the browser to search by name. **Enter** finishes typing
+and **Esc** clears the search. The portrait keeps the game's usual close-up
+until you confirm the costume.
+
+The row uses the first available stock costume for hair and hands, including
+any gloves. DOA2U and Remember Picks receive that stock costume. Confirming
+a normal costume clears the swimsuit. Online selection keeps the game's own
+list.
+
 ## In a fight
 
-By default, everyone starts in her DOA2U costume and nothing changes until a
-switch is used. With **Start In Favorite** enabled and a favorite saved for a
-fighter, she starts in her first favorite swimsuit instead.
+A confirmed costume takes priority over **Start In Favorite**. Fighters
+without an explicit pick start in their DOA2U costume by default, or their
+first saved favorite when that option is on.
 
 Click **L3** (press in the left stick) on any controller, or press **Tab** on
 the keyboard, to open the Swimsuits menu, and again to close it. While the
@@ -94,6 +122,11 @@ bar. Turning the camera manually does not change the selected fighter. **L3**
 cycles the camera speed there and does not open the Swimsuits menu.
 
 ## How it works
+
+Offline, `select_memory.cpp` wraps the game's costume list and its cycle
+routine. `costume_select.cpp` handles browsing and sends a suit to the
+renderer for the selected fighter and side. No new costume ID is stored in
+the game or the save file.
 
 The swimsuits are an engine-assisted host overlay. The runtime reads DOA2U's
 live fighter slot state (`g_render_model`, each slot's XPR banks, its draw
