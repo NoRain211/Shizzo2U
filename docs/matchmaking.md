@@ -213,7 +213,7 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 50 TV_WATCH | anyone online | request, session id, action (0 leave, 1 watch, 2 waitlist join, 3 waitlist leave/decline, 4 waitlist accept) | 51 TV_STATUS, plus cached TV_STATE / TV_FRAME header and TV_NOTIFY pushes |
 | 52 TV_LOBBY_STATE | session host | request, session id, flags, fighter XUIDs, settings length and bytes, player count and entries | 53 TV_STATE fanned out to that session's spectators |
 | 54 TV_PUBLISH | session host or member (active fighter) while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload (no request id) | 55 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
-| 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra, XUID | — |
+| 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra (for event 1: 1 viewer joined, 2 count/publisher sync), XUID, optional 16-byte zero-padded joining viewer gamertag | — |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

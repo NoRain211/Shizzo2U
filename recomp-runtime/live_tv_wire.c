@@ -16,6 +16,7 @@ enum {
     TV_WIRE_STATE_HEAD = 8u + 5u + 8u + 8u + 2u + 1u,
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
+    TV_WIRE_NOTIFY_TAG_BYTES = 16u,
 };
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
@@ -188,5 +189,7 @@ bool recomp_live_tv_decode_notify(const uint8_t *body, size_t size, RecompLiveTv
     out->value = body[9];
     out->extra = body[10];
     out->xuid = get64be(body + 11u);
+    if (size >= TV_WIRE_NOTIFY_BYTES + TV_WIRE_NOTIFY_TAG_BYTES)
+        copy_tag(out->gamertag, body + TV_WIRE_NOTIFY_BYTES);
     return true;
 }

@@ -140,17 +140,14 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
     } else if (recomp_live_tv_real_kid_active()) {
         const bool is_host = recomp_game_live_is_host();
         const bool can_step_back = recomp_live_tv_can_step_back_now();
-        const unsigned viewers = (unsigned)recomp_live_tv_viewer_count();
         char hint[RECOMP_OVERLAY_HINT_SIZE];
         hint[0] = '\0';
         if (snap.show_notice) {
             snprintf(hint, sizeof hint, "%s", snap.notice);
         } else if (!is_host && recomp_live_tv_step_back_queued()) {
-            snprintf(hint, sizeof hint, "Viewers: %u   Spectate after match: ON", viewers);
+            snprintf(hint, sizeof hint, "Spectate after match: ON");
         } else if (!is_host && can_step_back) {
-            snprintf(hint, sizeof hint, "Viewers: %u   RB / Black: Step back to Spectate", viewers);
-        } else if (viewers > 0u) {
-            snprintf(hint, sizeof hint, "DOA TV Viewers: %u", viewers);
+            snprintf(hint, sizeof hint, "RB / Black: Step back to Spectate");
         }
         if (hint[0] != '\0') recomp_overlay_set_hint(text, hint);
     }
