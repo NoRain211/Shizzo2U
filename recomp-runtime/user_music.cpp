@@ -108,6 +108,10 @@ const Error kFailed = E_FAIL, kInvalid = E_INVALIDARG, kNoMemory = E_OUTOFMEMORY
     kTooMany = HRESULT_FROM_WIN32(ERROR_TOO_MANY_NAMES);
 DWORD com_thread;
 bool com_initialized;
+decltype(&MFStartup) mf_startup;
+decltype(&MFShutdown) mf_shutdown;
+decltype(&MFCreateMediaType) mf_create_type;
+decltype(&MFCreateSourceReaderFromURL) mf_create_reader;
 
 Error from_system(const std::error_code &error) { return HRESULT_FROM_WIN32(error.value()); }
 bool failed(Error error) { return FAILED(error); }
@@ -122,14 +126,14 @@ void report(const char *what, const fs::path &path, Error error)
 std::unique_ptr<RecompUserMusicDecoder> open_file(const fs::path &path, Error &error, bool)
 {
     auto decoder = std::make_unique<RecompUserMusicDecoder>();
-    error = MFCreateSourceReaderFromURL(path.c_str(), nullptr, &decoder->reader);
+    error = mf_create_reader(path.c_str(), nullptr, &decoder->reader);
     if (FAILED(error)) return nullptr;
     auto *reader = decoder->reader.Get();
     error = reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
     if (SUCCEEDED(error))
         error = reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
     ComPtr<IMFMediaType> type;
-    if (SUCCEEDED(error)) error = MFCreateMediaType(&type);
+    if (SUCCEEDED(error)) error = mf_create_type(&type);
     if (SUCCEEDED(error)) error = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
     if (SUCCEEDED(error)) error = type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
     if (SUCCEEDED(error)) error = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
@@ -162,16 +166,24 @@ std::wstring folded(const std::wstring &name)
     return result;
 }
 
-// Delay-loaded so Windows N editions without Media Foundation still run.
+// Keep Media Foundation optional on Windows N with any linker. Load once
+// from System32 only, since the working directory is the imported disc.
+DWORD load_media_foundation()
+{
+    HMODULE platform = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!platform) return GetLastError();
+    HMODULE reader = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!reader) return GetLastError();
+    mf_startup = reinterpret_cast<decltype(mf_startup)>(GetProcAddress(platform, "MFStartup"));
+    mf_shutdown = reinterpret_cast<decltype(mf_shutdown)>(GetProcAddress(platform, "MFShutdown"));
+    mf_create_type = reinterpret_cast<decltype(mf_create_type)>(GetProcAddress(platform, "MFCreateMediaType"));
+    mf_create_reader = reinterpret_cast<decltype(mf_create_reader)>(GetProcAddress(reader, "MFCreateSourceReaderFromURL"));
+    return mf_startup && mf_shutdown && mf_create_type && mf_create_reader ? ERROR_SUCCESS : ERROR_PROC_NOT_FOUND;
+}
+
 bool start_backend(const fs::path &folder)
 {
-    // Loaded once; delay-loaded imports keep them for the process anyway. Search
-    // System32 only: the working directory is the imported disc, so a missing
-    // system DLL must not fall back to a same-named file shipped on the disc.
-    static const DWORD load_error =
-        LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) &&
-        LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)
-            ? ERROR_SUCCESS : GetLastError();
+    static const DWORD load_error = load_media_foundation();
     if (load_error != ERROR_SUCCESS) {
         report("disabled", folder, HRESULT_FROM_WIN32(load_error));
         return false;
@@ -180,14 +192,14 @@ bool start_backend(const fs::path &folder)
     if (FAILED(error)) { report("disabled", folder, error); return false; }
     com_initialized = true;
     com_thread = GetCurrentThreadId();
-    error = MFStartup(MF_VERSION);
+    error = mf_startup(MF_VERSION, MFSTARTUP_FULL);
     if (FAILED(error)) { report("disabled", folder, error); return false; }
     return true;
 }
 
 void stop_backend()
 {
-    if (backend_ready) MFShutdown();
+    if (backend_ready) mf_shutdown();
     // COM initialization is per thread; only the initializing thread may undo it.
     if (com_initialized && com_thread == GetCurrentThreadId()) CoUninitialize();
     com_initialized = false;

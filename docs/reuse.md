@@ -100,7 +100,7 @@ buffer or game-state hook is enabled. Capture and real presenter lifecycle
 tests cover the reused host; synthetic API tests cover the new guest layout.
 The `user_music/` Jukebox decoder (`recomp-runtime/user_music.cpp`) follows the
 committed DOAXBV `custom_music.cpp` at `cccfd8d`: Media Foundation on Windows
-with delay-loaded libraries, and pinned miniaudio 0.11.22 on macOS and Linux,
+with libraries loaded at runtime, and pinned miniaudio 0.11.22 on macOS and Linux,
 plus DOA2U's UTF-8 catalog accessors and host Jukebox playback integration.
 The audio pass brings over the committed DOA3 XAudio2 PCM/capture host and
 the independent buffer clock. It excludes the sister manager/APU layouts,

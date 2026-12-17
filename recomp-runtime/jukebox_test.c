@@ -1095,6 +1095,16 @@ static void write_wav(const char *path, uint32_t frames, uint32_t rate, uint16_t
 /* user_music/ MP3, WAV and FLAC files become the USER album, preview on the
    host, assign to slots over the muted original BGM, and join Stage Music
    Random alongside imported stage/battle themes. */
+static void use_test_adx(const char *adx_path)
+{
+    /* Point the synthetic DOA2U tracks at real ADX frames for playback tests. */
+    for (unsigned t = 0u; t < albums[0].count; ++t) {
+        snprintf(albums[0].tracks[t].path, sizeof albums[0].tracks[t].path, "%s", adx_path);
+        albums[0].tracks[t].offset = 0u;
+        albums[0].tracks[t].size = 0u;
+    }
+}
+
 static void test_user_music_and_stage_random(const char *base)
 {
     char disc[512], priv[512], mods[512], path[512], music_dir[512], saved[2048];
@@ -1149,15 +1159,20 @@ static void test_user_music_and_stage_random(const char *base)
     CHECK(strcmp(albums[user].tracks[0].name, "My Song") == 0);
     CHECK(strcmp(albums[user].tracks[0].file, "My Song.wav") == 0);
     CHECK(albums[user].tracks[0].user_id != 0u);
-    /* Point the synthetic DOA2U tracks at real ADX frames for playback tests. */
-    for (unsigned t = 0u; t < albums[0].count; ++t) {
-        snprintf(albums[0].tracks[t].path, sizeof albums[0].tracks[t].path, "%s", adx_path);
-        albums[0].tracks[t].offset = 0u;
-        albums[0].tracks[t].size = 0u;
-    }
+    use_test_adx(adx_path);
     recomp_jukebox_install(false);
     CHECK(target_count == 2u);
     CHECK(stage_pool.total == 2u); /* DOA2U Kasumi stage theme + user song */
+
+    /* Stage Music Random does not replace a Versus start while Versus Music is Original. */
+    recomp_jukebox_choose(ROW_STAGES, STAGE_RANDOM);
+    const unsigned stage_deck_before = stage_pool.deck_at;
+    music_mute_handle_stub = 0u;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+    CHECK(stage_pool.deck_at == stage_deck_before);
+    recomp_jukebox_choose(ROW_STAGES, STAGE_ORIGINAL);
 
     /* Preview plays the host decoder, not an ADX file. */
     page.album = (unsigned)user;
@@ -1207,6 +1222,19 @@ static void test_user_music_and_stage_random(const char *base)
         else CHECK(player.album != first_a || player.track != first_t);
     }
     stop();
+
+    /* Opening the page keeps the stage deck, its cursor and no-repeat memory. */
+    const TrackRef stage_last = stage_pool.last;
+    CHECK(stage_pool.deck_count == 2u && stage_pool.deck_at == 2u && stage_pool.has_last);
+    recomp_jukebox_page_opened();
+    use_test_adx(adx_path); /* The library reload restored the synthetic archive paths. */
+    CHECK(stage_pool.total == 2u && stage_pool.deck_count == 2u && stage_pool.deck_at == 2u);
+    CHECK(stage_pool.has_last && stage_pool.last.album == stage_last.album &&
+        stage_pool.last.track == stage_last.track);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && (player.album != stage_last.album || player.track != stage_last.track));
+    stop();
+
     /* Rollback replay does not change the stage choice. */
     recomp_jukebox_music_start(0, 0x0010001cu);
     const unsigned held_a = player.album, held_t = player.track;
@@ -1229,6 +1257,31 @@ static void test_user_music_and_stage_random(const char *base)
     recomp_jukebox_music_start(0, 0x0010001cu);
     CHECK(player.playing && player.versus);
     stop();
+
+    /* A decoder read error stops host playback instead of rewinding its prefix. */
+    const int user_now = find_album("USER");
+    CHECK(user_now >= 0 && albums[user_now].count == 1u);
+    if (user_now >= 0 && albums[user_now].count == 1u) {
+        memset(&player, 0, sizeof player);
+        player.playing = true;
+        player.versus = true;
+        player.user = true;
+        player.user_decoder = recomp_user_music_open(albums[user_now].tracks[0].user_id);
+        CHECK(player.user_decoder != NULL);
+        player.decoder.sample_rate = RECOMP_USER_MUSIC_RATE;
+        player.decoder.channels = 2u;
+        player.user_failed = true;
+        player.finished = true;
+        player.versus_seen_playing = true;
+        player.start_ms = now_ms() - 1000.0;
+        music_mute_handle_stub = 0x0010001cu;
+        music_mute_playing_stub = true;
+        allow_submit = false;
+        feed();
+        CHECK(!player.playing && music_mute_handle_stub == 0u);
+        stop(); /* Clean up if the above failed. */
+    }
+
     recomp_jukebox_shutdown();
 #ifdef _WIN32
     _putenv_s("RECOMP_USER_MUSIC", "");
@@ -1238,6 +1291,18 @@ static void test_user_music_and_stage_random(const char *base)
     recomp_mod_loader_shutdown();
     recomp_mod_loader_reserve(NULL, 0u);
     free(enc_data);
+}
+
+/* A user_music read error is not end of song: next_sample flags it so feed stops. */
+static void test_user_decode_error(void)
+{
+    int16_t frame[2];
+    memset(&player, 0, sizeof player);
+    player.user = true;
+    player.user_decoder = NULL; /* recomp_user_music_read() returns -1 */
+    CHECK(!next_sample(frame));
+    CHECK(player.user_failed);
+    stop();
 }
 
 int main(void)
@@ -1290,6 +1355,7 @@ int main(void)
     test_feed_cap();
     test_assignments(root);
     test_versus_rotation("jukebox-test-versus");
+    test_user_decode_error();
     test_user_music_and_stage_random("jukebox-test-user");
     recomp_jukebox_shutdown();
     return failures != 0u;

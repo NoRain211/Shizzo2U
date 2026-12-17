@@ -308,9 +308,9 @@ in-game music.
   folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
   page on Linux and macOS) opens it. Files are read where they are, without
   conversion or a cache, and appear as the **USER** album after a restart.
-  Windows decodes with Media Foundation (delay-loaded; Windows N editions
-  without the Media Feature Pack skip user music), and macOS/Linux use
-  miniaudio. Tracks preview like any other album, can be assigned to music
+  Windows loads Media Foundation at runtime. Windows N editions without the
+  Media Feature Pack skip user music. macOS and Linux use miniaudio.
+  Tracks preview like any other album, can be assigned to music
   slots (played on the host over the muted original BGM, so assignments also
   work in DOA ONLINE without changing rollback state), and join Stage Music
   Random.

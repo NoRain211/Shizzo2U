@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # user_music.cpp plays MP3, WAV and FLAC from the user_music folder. Windows
-# decodes with Media Foundation (delay-loaded); macOS and Linux use miniaudio.
+# decodes with Media Foundation (loaded at runtime); macOS and Linux use miniaudio.
 if(NOT WIN32)
     set(_miniaudio_dir "${CMAKE_BINARY_DIR}/_deps/miniaudio")
     if(NOT EXISTS "${_miniaudio_dir}/miniaudio.h")
@@ -21,13 +21,7 @@ if(NOT WIN32)
     set_source_files_properties(user_music.cpp PROPERTIES INCLUDE_DIRECTORIES "${_miniaudio_dir}")
 endif()
 if(WIN32)
-    set(RECOMP_MEDIA_FOUNDATION mfplat mfreadwrite mfuuid ole32 delayimp)
-    if(MSVC)
-        set(RECOMP_MEDIA_FOUNDATION_DELAYLOAD /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
-    else()
-        set(RECOMP_MEDIA_FOUNDATION_DELAYLOAD
-            -Wl,-Xlink=-delayload:mfplat.dll -Wl,-Xlink=-delayload:mfreadwrite.dll)
-    endif()
+    set(RECOMP_MEDIA_FOUNDATION mfuuid ole32)
 endif()
 
 if(MINGW)
@@ -583,7 +577,6 @@ add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c ad
 recomp_use_sdl3(recomp_jukebox_test)
 if(WIN32)
     target_link_libraries(recomp_jukebox_test PRIVATE user32 ${RECOMP_MEDIA_FOUNDATION})
-    target_link_options(recomp_jukebox_test PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
@@ -1324,9 +1317,6 @@ if(RECOMP_PROGRAM_DIR)
     add_executable(recomp_program_runner
         $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
     target_link_libraries(recomp_program_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
-    if(WIN32)
-        target_link_options(recomp_program_runner PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
-    endif()
     recomp_use_sdl3(recomp_program_runner)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # Linking 62 generated chunks with GNU ld is single-threaded and slow; prefer lld when installed.
@@ -1340,9 +1330,6 @@ if(RECOMP_PROGRAM_DIR)
         add_executable(recomp_program_runner_vulkan
             $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
         target_link_libraries(recomp_program_runner_vulkan PRIVATE ${_runner_libraries} recomp_d3d_presenter_vulkan)
-        if(WIN32)
-            target_link_options(recomp_program_runner_vulkan PRIVATE ${RECOMP_MEDIA_FOUNDATION_DELAYLOAD})
-        endif()
         recomp_use_sdl3(recomp_program_runner_vulkan)
         recomp_use_shader_compiler(recomp_program_runner_vulkan)
     endif()

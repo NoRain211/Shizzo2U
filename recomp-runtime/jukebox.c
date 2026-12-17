@@ -819,6 +819,7 @@ typedef struct Player {
     bool versus_paused;                 /* muted BGM buffer paused/stopped */
     int32_t versus_volume;              /* last live BGM volume, held across rollback replay */
     bool user;                          /* user_music decoder instead of an ADX stream */
+    bool user_failed;                   /* a decoder read error rather than end of song */
     RecompUserMusicDecoder *user_decoder;
     int16_t user_pcm[2 * USER_CHUNK_FRAMES];
     uint32_t user_frames, user_at;
@@ -969,15 +970,24 @@ static uint32_t stage_rand(void)
 
 static void rebuild_stage_pool(void)
 {
+    /* Opening the page reloads the library. Keep the current shuffle when
+       the eligible tracks still occupy the same slots. */
+    unsigned total = 0u;
+    bool unchanged = true;
+    for (unsigned a = 0u; a < album_count; ++a) {
+        for (unsigned t = 0u; t < albums[a].count; ++t) {
+            if (!is_stage_music(&albums[a], &albums[a].tracks[t])) continue;
+            if (total >= stage_pool.total || stage_pool.tracks[total].album != a ||
+                stage_pool.tracks[total].track != t) unchanged = false;
+            ++total;
+        }
+    }
+    if (unchanged && total == stage_pool.total) return;
     free(stage_pool.tracks);
     free(stage_pool.deck);
     const bool seeded = stage_pool.seeded;
     memset(&stage_pool, 0, sizeof stage_pool);
     stage_pool.seeded = seeded;
-    unsigned total = 0u;
-    for (unsigned a = 0u; a < album_count; ++a)
-        for (unsigned t = 0u; t < albums[a].count; ++t)
-            if (is_stage_music(&albums[a], &albums[a].tracks[t])) ++total;
     if (total == 0u) return;
     stage_pool.tracks = malloc(total * sizeof *stage_pool.tracks);
     stage_pool.deck = malloc(total * sizeof *stage_pool.deck);
@@ -1135,6 +1145,7 @@ static bool load(const Track *track)
         player.decoder.channels = 2u;
         player.loop_start = player.loop_end = 0;
         player.user_frames = player.user_at = 0u;
+        player.user_failed = false;
         return true;
     }
     FILE *file = fopen(track->path, "rb");
@@ -1236,7 +1247,10 @@ static bool next_sample(int16_t out[2])
     if (p->user) {
         if (p->user_at >= p->user_frames) {
             const int got = recomp_user_music_read(p->user_decoder, p->user_pcm, sizeof p->user_pcm);
-            if (got <= 0 || got % RECOMP_USER_MUSIC_FRAME_BYTES != 0) return false;
+            if (got <= 0 || got % RECOMP_USER_MUSIC_FRAME_BYTES != 0) {
+                p->user_failed = got != 0;
+                return false;
+            }
             p->user_frames = (uint32_t)got / RECOMP_USER_MUSIC_FRAME_BYTES;
             p->user_at = 0u;
         }
@@ -1334,6 +1348,7 @@ static void feed(void)
     }
     if (player.finished) {
         if (played > (double)player.sent + rate / 4.0) {
+            if (player.user_failed) { stop(); return; }
             if (player.versus) {
                 /* Looping host track over a stage/Versus BGM: restart from sample 0. */
                 if (player.user) {
@@ -2154,7 +2169,7 @@ void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
         if (player.versus) stop();
         return;
     }
-    if (target_index >= 0 && stage_mode != STAGE_ORIGINAL &&
+    if (!is_versus && target_index >= 0 && stage_mode != STAGE_ORIGINAL &&
         is_doa2u_stage_file(targets[target_index].file)) {
         unsigned album = 0u, track = 0u;
         if (pick_stage_track(&album, &track)) {
