@@ -103,9 +103,9 @@ class Costume:
                 self.world.append(m)
         if not self.low:
             self.low = {b: self.high[b] for b in range(15) if b in self.high}
-        if not self.shadow:
-            fallback = self.high.get(0, 0)
-            self.shadow = {b: self.low.get(b, fallback) for b in range(15)}
+        # The target draw list needs all 15 slots, even for a partial shadow list.
+        fallback = self.high.get(0, 0)
+        self.shadow = {b: self.shadow.get(b, self.low.get(b, fallback)) for b in range(15)}
         self.origins = {b: self.world[i][3, :3] for b, i in self.high.items()}
         self.bone = {}
         for group in (self.high, self.joint, self.low, self.shadow):
@@ -147,7 +147,7 @@ class Costume:
             v[:, :3] = v[:, :3] @ matrix[:3, :3] + matrix[3, :3] - origin
             source = (
                 shadow_normals(m)
-                if i in self.shadow.values() and i not in self.high.values()
+                if i in self.shadow.values() and not v[:, 3:6].any()
                 else v[:, 3:6]
             )
             normal = source @ np.linalg.inv(matrix[:3, :3]).T
