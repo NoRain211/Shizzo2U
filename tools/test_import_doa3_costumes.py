@@ -605,6 +605,21 @@ class BoosterLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate costume stem"):
                 import_doa3_costumes.collect_folder_pairs(src)
 
+    def test_collider_list_ignores_partial_tail(self):
+        self.assertEqual(list(costume_doa3_physics._iter_collider_offsets(bytes(28 + 27), [0])), [0])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_short_or_invalid_kind5_records_are_skipped(self):
+        header = struct.pack("<5I", 0, 0, 20, 0, 0)
+        for size, first, last in [(1, 0, 0), (64, 56, 48), (64, 64, 96), (64, 56, 75)]:
+            with self.subTest(size=size, first=first, last=last):
+                section = bytearray(struct.pack("<4I", 5, 16, 0xff, 0) + bytes(size))
+                section[16] = 1
+                if size >= 0x28:
+                    struct.pack_into("<I4xI", section, 16 + 0x1c, first, last)
+                turned = {1: -costume_format.np.eye(3)}
+                self.assertEqual(costume_doa3_physics.convert_physics(header + section, turned), section)
+
     def test_folder_pairs_match_mixed_case_within_one_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)

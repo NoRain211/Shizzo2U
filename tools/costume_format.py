@@ -38,7 +38,7 @@ FIGHTERS = {
     "bay": (24, 6),
 }
 
-# Optional imported fighters outside DOA2U's 15-fighter stock roster.
+# The DOA4 importer also targets optional fighters. DOA3 uses the stock roster.
 OPTIONAL_FIGHTERS = {
     "cri": (20, 5),
 }
@@ -868,7 +868,7 @@ def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
 
 
 def next_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Per fighter character ID -> first unused primary slot under `mods_dir`."""
+    """Map fighters with occupied slots to one past their highest primary slot."""
     occupied = occupied_slots_in(mods_dir, ignore_mods, ignore_rel_by_mod)
     return {c: max(slots) + 1 for c, slots in occupied.items() if slots}
 
