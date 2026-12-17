@@ -121,6 +121,7 @@ static void load_settings_file(const char *variable, const char *path, const cha
 static int keymap(void)
 {
     RecompInputGamepad pad, keys;
+    char typed[4];
     load_settings_file("RECOMP_KEYBOARD_SETTINGS", "input-host-test-keyboard.json",
         "{\"a\": \"space\", \"bogus\": \"Q\", \"start\": \"F5\", \"x\": \"S\", \"up\": \"F10\", \"down\": \"F11\"}");
     load_settings_file("RECOMP_CONTROLLER_SETTINGS", "input-host-test-controller.json",
@@ -241,6 +242,21 @@ static int keymap(void)
     recomp_input_keyboard_event(0x0du, true);
     CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) != 0u);
     CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_RETURN));
+    recomp_input_keyboard_reset();
+    /* SDL queues the Enter character before its key-down. If the guest ends
+       text capture in between, that Enter must still be swallowed instead of
+       reading as Start on the next sample. */
+    recomp_input_keyboard_want_text(true);
+    recomp_input_keyboard_char('\r');
+    CHECK(recomp_input_keyboard_take_text(typed, sizeof typed) == 1u && typed[0] == '\r');
+    recomp_input_keyboard_want_text(false);
+    recomp_input_keyboard_event(0x0du, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.buttons == 0u);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.buttons == 0u);
+    recomp_input_keyboard_event(0x0du, false);
+    recomp_input_keyboard_event(0x0du, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) != 0u);
+    recomp_input_keyboard_event(0x0du, false);
     recomp_input_keyboard_reset();
     /* Enabling text capture between port 0 and a nonzero kb_port must drop stale keys. */
     recomp_input_host_set_keyboard_port(1u);
