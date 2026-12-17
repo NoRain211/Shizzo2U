@@ -2039,6 +2039,7 @@ void recomp_live_pump(uint64_t now_ms)
     if (backend == NULL) return;
     live_rollback_reap();
     live_pump_detached();
+    recomp_live_tv_set_now_ms(now_ms);
     if (backend->tick != NULL) backend->tick(backend->self, now_ms);
     live_qos_pump();
     recomp_live_tv_tick(now_ms);
