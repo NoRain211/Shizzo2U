@@ -2,7 +2,7 @@
 // Linux launcher: pick resolution, display mode, anti-aliasing, widescreen, 5.1 surround,
 // hit voices, the free camera, the intro skip, the staff-roll dedication card and texture
 // dumping, remember them in private/launcher.json, then exit 0 so run_game.py starts the
-// game. Mirrors tools/launcher.cs, its GAME page's build included, with MSAA up to SDL_GPU's 8x.
+// game. Mirrors tools/launcher.cs, including the GAME page, with MSAA up to SDL_GPU's 8x.
 // Adapted from committed DOA3 tools/launcher_sdl.cpp at ce393e4.
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
 // Exits 1 when closed without Play.
@@ -51,7 +51,7 @@ enum Item {
     SURROUND, HIT_VOICES,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, BUILD, PLAY,
+    CHOOSE_ISO, PLAY,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
@@ -78,14 +78,13 @@ const Row kRows[] = {
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
-    {"Build Game", 1, false, nullptr, "Builds the game from your Disc 2 ISO (~10 minutes)"},
     {"Start Game", 1, false, nullptr, "Saves settings and launches the game (F5 or Start)"},
 };
 static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
-    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO, BUILD}},
+    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output and imported DOA4 hit voice volume", true,
@@ -96,7 +95,7 @@ const Page kPages[] = {
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
 // The GAME page's rows.
-constexpr int kPlayRow = 0, kDiscRow = 1, kBuildRow = 2;
+constexpr int kPlayRow = 0, kDiscRow = 1;
 
 struct Settings {
     int height = 0;
@@ -546,7 +545,6 @@ struct Launcher {
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
         if (item == CHOOSE_ISO) return "Choose ISO";
-        if (item == BUILD) return build != nullptr ? "Cancel" : built ? "Rebuild" : "Build";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
     }
@@ -558,7 +556,6 @@ struct Launcher {
             const size_t slash = game_source.find_last_of('/');
             return slash == std::string::npos ? game_source : game_source.substr(slash + 1);
         }
-        if (item == BUILD) return built ? "Built and ready" : "Not built yet";
         if (item == UPDATE) {
             if (!pending.empty()) return "v" + pending + " available";
             return updater_available ? "Up to date" : "Source checkout";
@@ -658,7 +655,7 @@ struct Launcher {
 
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == BUILD || item == PLAY;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY;
     }
 
     void resetCurrentPage()
@@ -681,11 +678,6 @@ struct Launcher {
         if (!isButton(item)) { change(item, 1); return -1; }
         if (item == PLAY) return play();
         if (item == CHOOSE_ISO) { chooseDisc(); return -1; }
-        if (item == BUILD) {
-            if (build != nullptr) { stopBuild(); notice = "Build cancelled"; }
-            else startBuild();
-            return -1;
-        }
         if (item == UPDATE) { startUpdate(false); return -1; }
         return -1;
     }
@@ -695,7 +687,6 @@ struct Launcher {
         if (waitForInstall()) return -1;
         if (build != nullptr) { notice = "Wait for the build to finish"; return -1; }
         if (built) return play();
-        if (!game_source.empty()) { menu = kGamePage; in_page = true; row = kBuildRow; scroll_px = 0; startBuild(); return -1; }
         menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
         chooseDisc();
         return -1;
@@ -705,7 +696,7 @@ struct Launcher {
     {
         const size_t slash = game_source.find_last_of('/');
         return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + game_source.substr(slash == std::string::npos ? 0 : slash + 1) + ". ")
-            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose your Disc 2 ISO, then Build");
+            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
     }
 
     void useDisc(const std::string &path)
@@ -724,9 +715,9 @@ struct Launcher {
         game_source = path;
         menu = kGamePage;
         in_page = true;
-        row = kBuildRow;
+        row = kDiscRow;
         scroll_px = 0;
-        notice = buildStatus();
+        startBuild();
     }
 
     static void SDLCALL discChosen(void *, const char *const *files, int)
@@ -818,7 +809,7 @@ struct Launcher {
             const std::string tail = logTail();
             const std::string head = tail.rfind("Build failed", 0) == 0 ? tail : "Build failed: " + tail;
             notice = utf8Truncate(head, 48) + " (see private/build.log)";
-            if (menu == kGamePage) { in_page = true; row = kBuildRow; scroll_px = 0; }
+            if (menu == kGamePage) { in_page = true; row = kDiscRow; scroll_px = 0; }
         }
     }
 
@@ -861,9 +852,9 @@ struct Launcher {
         if (build != nullptr || !built) {
             menu = kGamePage;
             in_page = true;
-            row = build != nullptr || !game_source.empty() ? kBuildRow : kDiscRow;
+            row = kDiscRow;
             scroll_px = 0;
-            notice = build != nullptr ? "Wait for the build to finish" : "Build the game first";
+            notice = build != nullptr ? "Wait for the build to finish" : "Choose or drop your Disc 2 ISO to build the game";
             return -1;
         }
         return 0;
@@ -982,10 +973,10 @@ struct Launcher {
         fill({10, kHeight - 76, kRailW - 20, 1}, kWhite, 20);
         play_rect = {8, kHeight - 68, kRailW - 16, 30};
         const bool can_play = built && build == nullptr && !installing;
-        const bool primary_gold = can_play || (!built && !game_source.empty() && build == nullptr);
+        const bool primary_gold = can_play || (!built && build == nullptr && !installing);
         fill(play_rect, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite, primary_gold ? 255 : (hover_play ? 28 : 16));
         if (!primary_gold) outline(play_rect, kWhite, 42);
-        const std::string cta = build != nullptr ? "Working..." : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : (game_source.empty() ? "Choose ISO" : "Build Game");
+        const std::string cta = build != nullptr ? "Building..." : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
         text(play_rect.x + (play_rect.w - cta.size() * 8.0f) / 2.0f, play_rect.y + 11, cta, primary_gold ? kDark : kWhite);
 
         discord_rect = {8, kHeight - 32, kRailW - 16, 22};
@@ -1089,10 +1080,8 @@ struct Launcher {
                 const float bw = std::max(72.0f, static_cast<float>(verb.size() * 8 + 16));
                 const SDL_FRect btn{rr.x + rr.w - bw - 6, rr.y + (rr.h - 18) / 2.0f, bw, 18};
                 seg_rects[i] = {btn};
-                const bool cancel_style = item == BUILD && build != nullptr;
-                fill(btn, cancel_style ? (hovered ? kDangerHover : kDanger) : (hovered ? kGold : kWhite),
-                    cancel_style ? 255 : (hovered ? 44 : (selected ? 28 : 16)));
-                outline(btn, cancel_style ? kDanger : (hovered ? kGold : kWhite), cancel_style ? 255 : (hovered ? 160 : 38));
+                fill(btn, hovered ? kGold : kWhite, hovered ? 44 : (selected ? 28 : 16));
+                outline(btn, hovered ? kGold : kWhite, hovered ? 160 : 38);
                 text(btn.x + (btn.w - verb.size() * 8.0f) / 2.0f, btn.y + 5, verb, kWhite);
                 const std::string detail = rowDetail(item);
                 if (!detail.empty()) {
