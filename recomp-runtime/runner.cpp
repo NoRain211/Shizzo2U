@@ -36,6 +36,7 @@
 #include "pc_settings.h"
 #include "language_settings.h"
 #include "select_memory.h"
+#include "sparring_dummy.h"
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_categories.h"
@@ -262,6 +263,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_VOICE_CHAT: recomp_voice_capture_set_chat(choice); break;
     case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
+    case RECOMP_PC_SPARRING_DUMMY: recomp_sparring_dummy_set_enabled(choice == 1u); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -405,6 +407,8 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     recomp_jukebox_toast_set_enabled(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u);
     recomp_select_memory_set_enabled(choices[RECOMP_PC_REMEMBER_PICKS] == 1u);
+    recomp_sparring_dummy_set_online(online);
+    recomp_sparring_dummy_set_enabled(choices[RECOMP_PC_SPARRING_DUMMY] == 1u);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
     recomp_combo_hud_set_frame_data(hudScopeEnabled(choices[RECOMP_PC_FRAME_DATA], online));
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
@@ -642,6 +646,7 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_extra_costumes_set_online(online);
     recomp_select_memory_set_online(online);
+    recomp_sparring_dummy_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
     recomp_hold_feedback_set_online(online);

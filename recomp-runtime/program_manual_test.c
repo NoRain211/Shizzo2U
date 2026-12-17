@@ -353,6 +353,11 @@ RecompFunction recomp_christie_lookup_manual(uint32_t address)
     if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_christie_unlocked;
     return NULL;
 }
+RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_runner_assets_lookup_manual(uint32_t address)
 {
     (void)address;
