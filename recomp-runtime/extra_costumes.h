@@ -27,6 +27,10 @@ int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, un
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
     unsigned unlocked, uint8_t *group_out, uint8_t *col_out);
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address);
+/* Chained entry points used when another module (such as christie.c) also
+   hooks file_queue_start_read (0xd6f60) or unlocked_costume_groups (0x11e410). */
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback);
+void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base);
 
 #ifdef __cplusplus
 }

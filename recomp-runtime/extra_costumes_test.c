@@ -137,9 +137,23 @@ void recomp_mod_note_xpr_read(uint32_t address, const char *path)
     stub_noted_path = path;
 }
 
+static bool christie_mods = false;
+static void stub_christie_unlocked(void)
+{
+    if ((uint8_t)kernel_arg(1u) == 20u) kernel_return_caller_cleanup(5u);
+    else sub_0011E410();
+}
+static void stub_fallback_read(void) { kernel_return_caller_cleanup(7u); }
+
 const char *recomp_mod_replacement(const char *key)
 {
     if (!mods) return NULL;
+    if (christie_mods) {
+        if (strcmp(key, "costumes/20/00.xpr") == 0) return test_paths[2];
+        if (strcmp(key, "costumes/20/00.cat") == 0) return test_paths[3];
+        if (strcmp(key, "costumes/20/01.xpr") == 0) return test_paths[0];
+        if (strcmp(key, "costumes/20/01.cat") == 0) return test_paths[1];
+    }
     if (strcmp(key, "costumes/00/r02.xpr") == 0) return test_paths[2]; /* stock replacement for Zack raw ID 2 */
     if (strcmp(key, "costumes/00/r02.cat") == 0) return test_paths[3];
     if (strcmp(key, "costumes/00/s07_0.xpr") == 0) return test_paths[0]; /* stock-attached variant on Zack Cos. 8 */
@@ -478,6 +492,49 @@ int main(void)
     /* Saved stock identity "s:5" still resolves to native stock group 5, col 0 once unmodded. */
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 8u, &g_pos, &c_pos) == 1 && g_pos == 5u && c_pos == 0u);
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
+
+    /* Christie (character 20, outside CHARACTER_ORDER): offline extra costumes extend her 5 base outfits
+       and chain through recomp_extra_costumes_unlocked_groups_with_base / start_read_with_fallback. */
+    enum {
+        CRI_IDS = 0x16000u, CRI_WIDTHS = 0x16100u, CRI_PAIRS = 0x16200u, CRI_VALUES = 0x16300u
+    };
+    ram[0x6e0ee8u + 20u] = 5u;
+    ram[0x6e0f08u + 20u] = 5u;
+    WORD(0x6e0f28u + 20u * 4u) = CRI_IDS;
+    WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+    WORD(0x693b54u + 20u * 8u) = CRI_PAIRS;
+    WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+    for (unsigned i = 0u; i < 5u; ++i) {
+        ram[CRI_IDS + i] = (uint8_t)i;
+        ram[CRI_WIDTHS + i] = 1u;
+        WORD(CRI_PAIRS + i * 4u) = (0x7f10u + 2u * i) | ((0x7f11u + 2u * i) << 16);
+        ram[CRI_VALUES + i] = 11u;
+    }
+    mods = true;
+    christie_mods = true;
+    recomp_extra_costumes_install();
+    recomp_extra_costumes_set_online(false);
+    /* Chained unlocked_groups_with_base: 5 Christie base + 2 extra = 7 offline, 5 online. */
+    recomp_runtime.registers.esp = 0x2000u;
+    WORD(0x2004u) = 20u;
+    WORD(0x2008u) = 0u;
+    recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+    CHECK(recomp_runtime.registers.eax == 7u);
+    CHECK(strcmp(recomp_extra_costume_stem(20u, 80u), "00") == 0);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 6u && c_pos == 0u);
+    /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback. */
+    recomp_runtime.registers.esp = 0x2000u;
+    WORD(0x2004u) = 0x7f10u;
+    WORD(0x2008u) = BUFFER;
+    WORD(0x200cu) = 0x94u;
+    recomp_extra_costumes_start_read_with_fallback(stub_fallback_read);
+    CHECK(recomp_runtime.registers.eax == 7u);
+    recomp_extra_costumes_set_online(true);
+    recomp_runtime.registers.esp = 0x2000u;
+    WORD(0x2004u) = 20u;
+    WORD(0x2008u) = 0u;
+    recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+    CHECK(recomp_runtime.registers.eax == 5u && WORD(0x693b54u + 20u * 8u) == CRI_PAIRS);
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;

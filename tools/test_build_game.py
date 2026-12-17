@@ -594,6 +594,43 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn("exited with 1", output)
         self.assertIn("movies' music is missing", output)
 
+    def test_booster_costumes_import_once_and_warn_on_failure(self):
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private/play-disc/DOA2/datadvd.afs").write_bytes(b"AFS\0")
+
+        call = Mock(return_value=0)
+        result, output = self.run_main([], call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+
+        # Failure warns without aborting the build.
+        fail_call = Mock(return_value=2)
+        result, output = self.run_main([], fail_call)
+        self.assertEqual(result, 0)
+        self.assertIn("DOA3 Booster Pack costumes", output)
+        self.assertIn("exited with 2", output)
+
+        # Once a Booster Pack manifest exists, rebuilds skip re-importing.
+        manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"stems": {}}\n')
+        skip_call = Mock(return_value=0)
+        result, output = self.run_main([], skip_call)
+        self.assertEqual(result, 0)
+        self.assertNotIn("Booster Pack", output)
+        self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
+                         [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
+
 
 class ParallelLiftTests(unittest.TestCase):
     def test_chunks_of_interleaves_every_item_across_workers(self):
