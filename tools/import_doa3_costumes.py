@@ -101,6 +101,28 @@ def _pair_files(rel_stem):
     return (p.with_suffix(".xpr"), p.with_suffix(".cat"))
 
 
+def _manifest_primary_slot(mod_dir, raw_stem, expected_char_id):
+    """Return validated (char_id, slot) for a manifest-owned primary pair, or None."""
+    rel = _load_manifest(mod_dir).get(raw_stem.lower())
+    if not rel:
+        return None
+    p = Path(rel)
+    stem = p.stem.lower()
+    if stem.startswith(("s", "r")) or "_" in stem or "h" in stem:
+        return None
+    try:
+        char_id = int(p.parent.name)
+        slot = int(stem)
+    except ValueError:
+        return None
+    if char_id != expected_char_id or not (0 <= slot < MAX_EXTRA_SLOTS):
+        return None
+    dst = Path(mod_dir) / p
+    if not (dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()):
+        return None
+    return (char_id, slot)
+
+
 def _primary_installed(out_dir, mod_name, rel_stem):
     dst = safe_mod_dir(out_dir, mod_name) / rel_stem
     return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
@@ -155,7 +177,8 @@ def plan_booster_layout(
         pair_counts = {c: len(slots) for c, slots in occupied.items()}
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
     preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
-    has_doa4_leo03 = "leo03" in mod_slots
+    leo_id = FIGHTERS["leo"][0]
+    has_doa4_leo03 = "leo03" in mod_slots and mod_slots["leo03"][0] == leo_id
 
     def reserve_pair(host, char_id):
         used = pair_counts.get(char_id, 0)
@@ -181,27 +204,40 @@ def plan_booster_layout(
     variant_of = {}
     if has_doa4_leo03:
         variant_of["doa3-baya1"] = ("leo03", 1)
-    elif any(m == "doa3-baya0" for m, _, _ in items) or "doa3-baya0" in mod_slots:
+    elif any(m == "doa3-baya0" for m, _, _ in items) or (
+        "doa3-baya0" in mod_slots and mod_slots["doa3-baya0"][0] == leo_id
+    ):
         variant_of["doa3-baya1"] = ("doa3-baya0", 1)
 
     other_primaries = set(mod_slots.values())
     base_slots = dict(mod_slots)
-    planned = []
-    # Primary rows first so variants can resolve their parent's slot.
-    for mod_name, host, raw in items:
-        if mod_name in BOOSTER_STOCK_VARIANTS or mod_name in variant_of:
-            continue
+    primaries = [
+        (mod_name, host, raw) for mod_name, host, raw in items
+        if mod_name not in BOOSTER_STOCK_VARIANTS and mod_name not in variant_of
+    ]
+    # Reserve valid preserved primary rows first so new primaries never steal them.
+    assigned_slots = {}
+    for mod_name, host, _raw in primaries:
         char_id, _ = FIGHTERS[host]
-        reserve_pair(host, char_id)
         kept = preserve.get(mod_name)
         if kept is not None and kept[0] == char_id and 0 <= kept[1] < MAX_EXTRA_SLOTS and kept not in other_primaries:
-            slot = kept[1]
-            occupied.setdefault(char_id, set()).add(slot)
+            if kept[1] not in assigned_slots.get(char_id, ()):
+                occupied.setdefault(char_id, set()).add(kept[1])
+                assigned_slots.setdefault(char_id, set()).add(kept[1])
+                base_slots[mod_name] = kept
+
+    planned = []
+    # Primary rows first so variants can resolve their parent's slot.
+    for mod_name, host, raw in primaries:
+        char_id, _ = FIGHTERS[host]
+        reserve_pair(host, char_id)
+        if mod_name in base_slots:
+            slot = base_slots[mod_name][1]
         else:
             slot = allocate_primary_slot(next_slot, occupied, char_id)
             if slot is None:
                 raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
-        base_slots[mod_name] = (char_id, slot)
+            base_slots[mod_name] = (char_id, slot)
         planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", f"{slot:02d}"), raw))
 
     for mod_name, host, raw in items:
@@ -266,14 +302,20 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     booster_mod_names = {f"doa3-{s}" for s in raw_pairs}
     all_primary = find_mod_primary_slots(out_dir)
     existing_mods = {k: v for k, v in all_primary.items() if k not in booster_mod_names}
+    leo_id = FIGHTERS["leo"][0]
+    has_leo03 = "leo03" in existing_mods and existing_mods["leo03"][0] == leo_id
     owned_by_booster = {}
     owned_primary_slots = {}
-    for m in booster_mod_names:
+    for raw in raw_pairs:
+        m = f"doa3-{raw}"
         owned = _load_manifest(out_dir / m)
         if owned:
             owned_by_booster[m] = list(owned.values())
-            if m in all_primary:
-                owned_primary_slots[m] = all_primary[m]
+            host = host_of_doa3(raw)
+            if host is not None:
+                ps = _manifest_primary_slot(out_dir / m, raw, FIGHTERS[host][0])
+                if ps is not None:
+                    owned_primary_slots[m] = ps
 
     # Narrow requested stems BEFORE reserving capacity so unrelated full fighters
     # do not fail a filtered --only run.
@@ -284,10 +326,10 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
             if s in wanted or f"doa3-{s}" in wanted
         }
         # If --only selects baya1 without leo03 installed, either bind to an already-installed
-        # doa3-baya0 primary or auto-include baya0 so baya1 is never published as an orphan.
-        if "baya1" in selected_stems and "leo03" not in existing_mods and "baya0" not in selected_stems:
-            if "doa3-baya0" in all_primary:
-                existing_mods["doa3-baya0"] = all_primary["doa3-baya0"]
+        # manifest-owned doa3-baya0 primary or auto-include baya0 so baya1 is never orphaned.
+        if "baya1" in selected_stems and not has_leo03 and "baya0" not in selected_stems:
+            if "doa3-baya0" in owned_primary_slots:
+                existing_mods["doa3-baya0"] = owned_primary_slots["doa3-baya0"]
             elif "baya0" in raw_pairs:
                 selected_stems.add("baya0")
     else:
@@ -315,7 +357,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     )
     plan_by_name = {p[0]: p for p in planned}
     variant_parents = {}
-    if "doa3-baya1" in plan_by_name and "leo03" not in existing_mods:
+    if "doa3-baya1" in plan_by_name and not has_leo03:
         if "doa3-baya0" in plan_by_name:
             variant_parents["doa3-baya1"] = ("doa3-baya0", plan_by_name["doa3-baya0"][2])
         elif "doa3-baya0" in existing_mods:

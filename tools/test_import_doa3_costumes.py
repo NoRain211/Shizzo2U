@@ -92,7 +92,7 @@ class CostumeFormatTests(unittest.TestCase):
 
     def test_safe_mod_dir_rejects_traversal_and_special_names(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for bad in ("", ".", "..", "../private", "a/b", "a\\b", "C:foo"):
+            for bad in ("", ".", "..", ".hidden", "_disabled", "../private", "a/b", "a\\b", "C:foo"):
                 with self.assertRaises(ValueError):
                     costume_format.safe_mod_dir(tmp, bad)
             self.assertEqual(costume_format.safe_mod_dir(tmp, "doa3-pack"), Path(tmp) / "doa3-pack")
@@ -641,6 +641,74 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual((mods3 / "doa3-baya0" / "costumes" / "08" / "00.xpr").read_bytes(), b"V2X")
             self.assertEqual((mods3 / "doa3-baya1" / "costumes" / "08" / "00_1.xpr").read_bytes(), b"V1X")
+
+    def test_split_mod_pair_count_non_leon_leo03_manifest_primary_and_interrupt_during_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            # Split-mod complete pair (XPR in mod_a, CAT in mod_b) counts toward extra_pair_counts_in.
+            ax = mods / "mod_a" / "costumes" / "05" / "00.xpr"
+            ax.parent.mkdir(parents=True)
+            ax.write_bytes(b"X")
+            bc = mods / "mod_b" / "costumes" / "05" / "00.cat"
+            bc.parent.mkdir(parents=True)
+            bc.write_bytes(b"C")
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 1})
+
+            # KeyboardInterrupt DURING restore must keep backup_dir with unrestored originals.
+            rel_x = Path("costumes/05/00.xpr")
+            rel_c = Path("costumes/05/00.cat")
+            costume_format.publish_mod_files(mods, "pack", {rel_x: b"OLD_X", rel_c: b"OLD_C"})
+            real_replace = costume_format.os.replace
+            calls = [0]
+
+            def fail_then_interrupt_restore(src, dst):
+                calls[0] += 1
+                if calls[0] == 3:
+                    raise OSError("swap failed")
+                if calls[0] == 4:
+                    raise KeyboardInterrupt("ctrl-c during restore")
+                return real_replace(src, dst)
+
+            with mock.patch.object(costume_format.os, "replace", side_effect=fail_then_interrupt_restore):
+                with self.assertRaises(KeyboardInterrupt):
+                    costume_format.publish_mod_files(mods, "pack", {rel_x: b"NEW_X", rel_c: b"NEW_C"})
+            backups = [p for p in mods.iterdir() if p.name.startswith(".backup-pack-")]
+            self.assertEqual(len(backups), 1)
+            self.assertTrue((backups[0] / rel_x).is_file() or (backups[0] / rel_c).is_file())
+
+            # Non-Leon mod named leo03 (Kasumi char 05) must NOT trigger DOA4 leo03 rule.
+            planned = import_doa3_costumes.plan_booster_layout(
+                ["baya0", "baya1"],
+                existing_mod_slots={"leo03": (5, 0)},
+            )
+            by_name = {mod: (host, rel.as_posix()) for mod, host, rel, _raw in planned}
+            self.assertEqual(by_name["doa3-baya0"], ("leo", "costumes/08/00"))
+            self.assertEqual(by_name["doa3-baya1"], ("leo", "costumes/08/00_1"))
+
+            # When doa3-baya0 has a manual 08/00 AND manifest-owned 08/01, --only baya1 binds to 08/01_1.
+            disc = Path(tmp) / "disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datadvd.afs").write_bytes(
+                _make_afs([
+                    ("baya0.xpr", b"X0"), ("baya0.cat", b"C0"),
+                    ("baya1.xpr", b"X1"), ("baya1.cat", b"C1"),
+                ])
+            )
+            mods2 = Path(tmp) / "mods2"
+            manual = mods2 / "doa3-baya0" / "costumes" / "08" / "00.xpr"
+            manual.parent.mkdir(parents=True)
+            manual.write_bytes(b"MAN_X")
+            manual.with_suffix(".cat").write_bytes(b"MAN_C")
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("doa3-baya0", b"B0X", b"B0C", None)]):
+                self.assertEqual(import_doa3_costumes.import_booster(disc, mods2, only=["baya0"], jobs=1), 0)
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"leo": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("doa3-baya1", b"B1X", b"B1C", None)]):
+                self.assertEqual(import_doa3_costumes.import_booster(disc, mods2, only=["baya1"], jobs=1), 0)
+            self.assertEqual(manual.read_bytes(), b"MAN_X")
+            self.assertEqual((mods2 / "doa3-baya1" / "costumes" / "08" / "01_1.xpr").read_bytes(), b"B1X")
 
 
 if __name__ == "__main__":
