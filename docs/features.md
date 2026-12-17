@@ -436,7 +436,7 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
   DOA3 Booster Pack costumes shipped on your built DOA2U disc
   (`private/play-disc/DOA2/datadvd.afs`), a DOA3 ISO/extracted disc (`--doa3`),
-  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into offline
+  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
   `mods/<mod>/costumes/` additions (requires `numpy`).
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
