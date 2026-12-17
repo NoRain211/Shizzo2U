@@ -422,6 +422,16 @@ bool test_virtual_row()
         "added favorite appears in the open Favorites view");
     stepList(2); // highlight Charlie again
     check(chosen[0] == 3, "favorites view moves to Charlie again");
+    starred[3] = false; // remove the highlighted favorite just before Star
+    auto favStar = stepList(0x800);
+    check(favStar.suits[0].browsing && chosen[0] == 2 && starred[2] && !starred[3] &&
+        favStar.suits[0].row_count == 1 &&
+        std::strstr(favStar.suits[0].rows[0], "Bravo") != nullptr,
+        "star needs a fresh press when refresh replaces its target");
+    starred[3] = true; // re-add Charlie and highlight it for the Accept guard
+    stepList(0);
+    stepList(2);
+    check(chosen[0] == 3, "favorites view moves to Charlie after re-adding");
     starred[3] = false; // remove the highlighted favorite just before accept
     auto favAccept = stepList(0x100);
     check(favAccept.suits[0].browsing && chosen[0] == 2 && !confirmations,
