@@ -767,6 +767,18 @@ def find_doa4_sound_bank(source):
     return None
 
 
+def encode_command(encoder, pcm, loop, target):
+    """The encoder's arguments for one track. An audible stream is levelled in the same pass; a silent
+    one is written as it is, since the encoder refuses to level silence. `pcm` holds the stream's chunks
+    and `loop` its (start, end) samples, or None."""
+    if any(any(chunk) for chunk in pcm):
+        points = [str(loop[0]), str(loop[1])] if loop is not None else ["-2", "-2"]
+        return [encoder, "--level", str(LEVEL_DB), *points, "-", target]
+    if loop is None:
+        return [encoder, "-", target]
+    return [encoder, str(loop[0]), str(loop[1]), "-", target]
+
+
 def import_doa4(source, out, ffmpeg, encoder=None):
     sounds = find_doa4_sound_bank(source)
     if sounds is None:
@@ -798,8 +810,7 @@ def import_doa4(source, out, ffmpeg, encoder=None):
         target = os.path.join(folder, name)
         if encoder:
             # Single pass: level and encode with the loop in the ADX header, avoiding a second ADX pass.
-            loop_args = [str(start), str(end)] if loop is not None else ["-2", "-2"]
-            run_tool([encoder, "--level", str(LEVEL_DB), *loop_args, "-", target],
+            run_tool(encode_command(encoder, pcm, (start, end) if loop is not None else None, target),
                      input=wav_bytes(pcm, rate), stdout=subprocess.PIPE, check=True)
             if loop is not None:
                 start = end = -1
@@ -935,11 +946,11 @@ def import_doad(source, out, encoder=None):
         pcm, rate, loop_start, frames, looped = cwav_pcm(bank[offset:offset + size])
         name = f"{slot + 1:02d}.adx"
         # Levelled and encoded in one pass, with the loop in the ADX header.
-        loop_args = [str(loop_start), str(frames)] if looped else ["-2", "-2"]
-        run_tool([encoder, "--level", str(LEVEL_DB), *loop_args, "-", os.path.join(folder, name)],
+        loop = (loop_start, frames) if looped else None
+        run_tool(encode_command(encoder, [pcm], loop, os.path.join(folder, name)),
                  input=wav_bytes([pcm], rate), stdout=subprocess.PIPE, check=True)
-        loop = -1 if looped else -2
-        return name, loop, loop, kept.get(name, DOAD_TRACKS[slot] if slot < len(DOAD_TRACKS) else f"Track {slot + 1:02d}")
+        loop_field = -1 if looped else -2
+        return name, loop_field, loop_field, kept.get(name, DOAD_TRACKS[slot] if slot < len(DOAD_TRACKS) else f"Track {slot + 1:02d}")
 
     tracks = [None] * len(streams)
     for slot, track in iter_parallel(encode_track, range(len(streams)), worker_count(8)):

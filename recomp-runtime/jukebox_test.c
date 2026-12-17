@@ -274,13 +274,26 @@ static void test_stage_names(const char *base)
     snprintf(path, sizeof path, "%s/doa4", jukebox_root);
     make_folder(path);
     snprintf(path, sizeof path, "%s/doa4/tracks.txt", jukebox_root);
-    static const char imported[] = "01_rmx_ky.adx\t-1\t-1\tKy (Remix)\n02_bgm_ky.adx\t-1\t-1\tKy\n";
+    static const char imported[] = "01_rmx_kas.adx\t-1\t-1\tKasumi / Alpha-152 (Remix)\n"
+        "02_rmx_alp.adx\t-1\t-1\tMy Mix (Remix)\n03_bgm_ky.adx\t-1\t-1\tKy\n";
     write_file(path, imported, sizeof imported - 1u);
     Album doa4 = {0};
     load_folder(&doa4, "doa4", "DOA4");
-    CHECK(doa4.count == 2u && strcmp(doa4.tracks[0].name, "Crash Club - Ky") == 0);
-    CHECK(doa4.count == 2u && strcmp(doa4.tracks[1].name, "Ky") == 0);
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[0].name, "Crash Club - Kasumi / Alpha-152") == 0);
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[1].name, "My Mix (Remix)") == 0);
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[2].name, "Ky") == 0);
     free(doa4.tracks);
+    /* A custom title matches tracks.txt, so the name file must keep it rather than convert it. */
+    snprintf(path, sizeof path, "%s/doa4/names.txt", jukebox_root);
+    static const char custom_names[] = "album = My DOA4\n02_rmx_alp.adx = My Mix (Remix)\n";
+    write_file(path, custom_names, sizeof custom_names - 1u);
+    Album named = {0};
+    load_folder(&named, "doa4", "DOA4");
+    CHECK(named.count == 3u && strcmp(named.tracks[0].name, "Crash Club - Kasumi / Alpha-152") == 0);
+    CHECK(named.count == 3u && strcmp(named.tracks[1].name, "My Mix (Remix)") == 0);
+    free(named.tracks);
+    CHECK(read_text(path, text, sizeof text) > 0u);
+    CHECK(strstr(text, "02_rmx_alp.adx = My Mix (Remix)") != NULL && strstr(text, "Crash Club - My") == NULL);
 
     snprintf(path, sizeof path, "%s/doad", jukebox_root);
     make_folder(path);

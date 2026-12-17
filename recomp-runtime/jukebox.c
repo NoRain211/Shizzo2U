@@ -352,6 +352,38 @@ static const char *doa2u_music_stage(unsigned id)
     return NULL;
 }
 
+/* The importer names a DOA4 remix cue after its fighters, joined for a shared remix:
+   "Kasumi / Alpha-152 (Remix)". Only such a generated name is the stage label to upgrade;
+   a player's own title that happens to end in " (Remix)" is left alone. */
+static bool doa4_remix_name(const char *name)
+{
+    static const char *const fighters[] = {
+        "Alpha-152", "Ayane", "Bass", "Bayman", "Brad Wong", "Christie", "Ein", "Eliot", "Gen Fu",
+        "Hayate", "Helena", "Hitomi", "Jann Lee", "Kasumi", "Kokoro", "La Mariposa", "Leifang",
+        "Leon", "Ryu Hayabusa", "Spartan-458", "Tengu", "Tina", "Zack",
+    };
+    static const char remix[] = " (Remix)";
+    const size_t length = strlen(name), tail = sizeof remix - 1u;
+    if (length <= tail || strcmp(name + length - tail, remix) != 0) return false;
+    size_t at = 0u;
+    while (at < length - tail) {
+        bool known = false;
+        for (size_t i = 0u; i < sizeof fighters / sizeof fighters[0]; ++i) {
+            const size_t size = strlen(fighters[i]);
+            if (at + size <= length - tail && strncmp(name + at, fighters[i], size) == 0) {
+                at += size;
+                known = true;
+                break;
+            }
+        }
+        if (!known) return false;
+        if (at == length - tail) return true;
+        if (strncmp(name + at, " / ", 3u) != 0) return false;
+        at += 3u;
+    }
+    return false;
+}
+
 static void use_display_name(Track *track)
 {
     if (track->display == NULL) return;
@@ -697,7 +729,7 @@ static void load_folder(Album *album, const char *folder, const char *tab)
         snprintf(track.name, sizeof track.name, "%s", field[3]);
         snprintf(track.file, sizeof track.file, "%s", field[0]);
         /* Use cue names for DOA4 so earlier imports keep their track order and assignments. */
-        if (strcmp(tab, "DOA4") == 0 && strstr(track.file, "_rmx_") && strstr(track.name, " (Remix)"))
+        if (strcmp(tab, "DOA4") == 0 && strstr(track.file, "_rmx_") && doa4_remix_name(track.name))
             track.display = "Crash Club";
         if (strcmp(tab, "DOAD") == 0) track.display = dimensions_label(track.name);
         snprintf(track.path, sizeof track.path, "%s/%s/%s", jukebox_root, folder, field[0]);
