@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import io
 from pathlib import Path
 import struct
 import tempfile
@@ -317,10 +318,20 @@ class BoosterLayoutTests(unittest.TestCase):
         body[0x14 + 0x18] = 0xFF
         for off in range(0x80, c - 8, 8):
             struct.pack_into("<II", body, off, 1, 16)
-        # Must complete immediately and fall back to start without O(N^2) rescanning.
-        res = costume_format._doa3_section_b(bytes(body), c)
-        self.assertGreaterEqual(res, 0x14)
-        self.assertLess(res, c)
+        # Must complete linearly (counting u32 reads) and fall back to exact start 0x80.
+        orig_u32 = costume_format.u32
+        reads = 0
+
+        def counted_u32(data, offset):
+            nonlocal reads
+            reads += 1
+            return orig_u32(data, offset)
+
+        with mock.patch.object(costume_format, "u32", side_effect=counted_u32):
+            res = costume_format._doa3_section_b(bytes(body), c)
+        self.assertEqual(res, 0x80)
+        records = (c - 0x80) // 8
+        self.assertLessEqual(reads, 6 * records + 64)
 
     def test_allocate_primary_slot_reuses_gaps_when_max_slot_is_47(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -709,6 +720,96 @@ class BoosterLayoutTests(unittest.TestCase):
                 self.assertEqual(import_doa3_costumes.import_booster(disc, mods2, only=["baya1"], jobs=1), 0)
             self.assertEqual(manual.read_bytes(), b"MAN_X")
             self.assertEqual((mods2 / "doa3-baya1" / "costumes" / "08" / "01_1.xpr").read_bytes(), b"B1X")
+
+    def test_afs_corrupt_names_truncated_headers_compact_bounds_and_discoverable_budget(self):
+        # Corrupt AFS name-table offset beyond EOF raises ValueError instead of empty import.
+        bad_afs = bytearray(struct.pack("<4sI", b"AFS\0", 1))
+        bad_afs += struct.pack("<II", 0x20, 4)
+        bad_afs += struct.pack("<II", 0x9999, 48)
+        bad_afs += b"\0" * 16
+        with self.assertRaisesRegex(ValueError, "name table"):
+            costume_format.AfsReader(io.BytesIO(bad_afs), 0, len(bad_afs))
+
+        # Truncated DOA2U XPR/CAT raise ValueError rather than struct.error.
+        with self.assertRaisesRegex(ValueError, "truncated DOA2U XPR"):
+            costume_format.decrypt_doa2u_xpr(b"XPR0")
+        with self.assertRaisesRegex(ValueError, "truncated DOA2U CAT"):
+            costume_format.decrypt_doa2u_cat(b"\x20\0\0\0")
+
+        # Compact material with size 0x74 and ntex=1 overflows before strip count -> ValueError.
+        mat = bytearray(0xA0)
+        struct.pack_into("<I", mat, 0, 0x80000000)
+        struct.pack_into("<I", mat, 4, 0x74 // 4)
+        struct.pack_into("<I", mat, 0x68, 1)
+        with self.assertRaisesRegex(ValueError, "overflows declared size"):
+            costume_format.compact_mats(bytes(mat), 0, len(mat))
+
+        # Undiscoverable filenames (junk.xpr/cat) do not consume the 48-pair runtime budget.
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            for stem in ("00", "junk", "s03_0", "99"):
+                p = mods / "m1" / "costumes" / "05" / f"{stem}.xpr"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"X")
+                p.with_suffix(".cat").write_bytes(b"C")
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 2})
+
+        # Booster variant conflict and contested preserved primary with installed dependent variant rejected.
+        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
+            import_doa3_costumes.plan_booster_layout(
+                ["ayaa0"],
+                existing_active_keys={(13, "s03_0")},
+            )
+        with self.assertRaisesRegex(ValueError, "dependent variant"):
+            import_doa3_costumes.plan_booster_layout(
+                ["baya0"],
+                existing_occupied_slots={8: {0, 2}},
+                preserve_primary_slots={"doa3-baya0": (8, 2)},
+                existing_active_keys={(8, "02"), (8, "02_1")},
+            )
+
+    def test_import_pairs_full_refresh_preserves_keys_and_partial_repairs_cat_only_or_merged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel",
+                                   return_value=[("kas06", b"X6", b"C6", None), ("kas07", b"X7", b"C7", None)]):
+                self.assertEqual(
+                    import_doa3_costumes.import_pairs(
+                        [("kas06", "kas", b"x", b"c"), ("kas07", "kas", b"x", b"c")], "pack", tmp, mods, jobs=1
+                    ),
+                    0,
+                )
+            # Full refresh adding kas05 keeps kas06 at 00 and kas07 at 01, giving kas05 slot 02.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel",
+                                   return_value=[("kas05", b"X5", b"C5", None), ("kas06", b"X6b", b"C6b", None), ("kas07", b"X7b", b"C7b", None)]):
+                self.assertEqual(
+                    import_doa3_costumes.import_pairs(
+                        [("kas05", "kas", b"x", b"c"), ("kas06", "kas", b"x", b"c"), ("kas07", "kas", b"x", b"c")],
+                        "pack", tmp, mods, jobs=1,
+                    ),
+                    0,
+                )
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X6b")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "01.xpr").read_bytes(), b"X7b")
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "02.xpr").read_bytes(), b"X5")
+
+            # Deleting 00.xpr (leaving only 00.cat) and repairing kas06 via partial update reuses slot 00 in place.
+            (mods / "pack" / "costumes" / "05" / "00.xpr").unlink()
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas06", b"X6r", b"C6r", None)]):
+                self.assertEqual(
+                    import_doa3_costumes.import_pairs(
+                        [("kas06", "kas", b"x", b"c")], "pack", tmp, mods, jobs=1, partial=True
+                    ),
+                    0,
+                )
+            self.assertEqual((mods / "pack" / "costumes" / "05" / "00.xpr").read_bytes(), b"X6r")
+            self.assertFalse((mods / "pack" / "costumes" / "05" / "03.xpr").exists())
 
 
 if __name__ == "__main__":

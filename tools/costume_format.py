@@ -8,6 +8,7 @@ from array import array
 from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -139,14 +140,19 @@ class AfsReader:
                 raise ValueError("truncated AFS name-table pointer")
             names_off, names_len = struct.unpack("<II", raw_ptr)
         self.names = [None] * count
-        if names_off and names_len >= 48 * count and names_off + 48 * count <= size:
+        if names_off:
+            if names_len < 48 * count or names_off + 48 * count > size:
+                self.close()
+                raise ValueError("invalid or truncated AFS name table")
             stream.seek(base + names_off)
             blob = stream.read(48 * count)
-            if len(blob) == 48 * count:
-                self.names = [
-                    blob[48 * i:48 * i + 32].split(b"\0", 1)[0].decode("latin1")
-                    for i in range(count)
-                ]
+            if len(blob) != 48 * count:
+                self.close()
+                raise ValueError("truncated AFS name table")
+            self.names = [
+                blob[48 * i:48 * i + 32].split(b"\0", 1)[0].decode("latin1")
+                for i in range(count)
+            ]
         self._by_name = {}
         for index, name in enumerate(self.names):
             if name:
@@ -269,6 +275,8 @@ def doa2u_xor(buf, key, new=True):
 
 def decrypt_doa2u_xpr(data):
     """Return a plain (unscrambled) copy of a DOA2U .xpr file."""
+    if len(data) < 12:
+        raise ValueError(f"truncated DOA2U XPR header ({len(data)} bytes)")
     magic, total = struct.unpack_from("<II", data, 0)
     if magic == 0x30525058:
         return bytes(data)
@@ -277,6 +285,8 @@ def decrypt_doa2u_xpr(data):
 
 def decrypt_doa2u_cat(data):
     """Return a plain (unscrambled) copy of a DOA2U .cat file."""
+    if len(data) < 20:
+        raise ValueError(f"truncated DOA2U CAT header ({len(data)} bytes)")
     h = struct.unpack_from("<5I", data, 0)
     if h[0] == 0x20:
         return bytes(data)
@@ -358,7 +368,11 @@ def compact_mats(data, q, end):
         if mid not in (0x80000000, 0x80000001) or ntex > 16 or size < 0x74 or q + size > end:
             break
         r = q + 0x6C + 16 * ntex
+        if r + 8 > q + size:
+            raise ValueError(f"compact material at {q:#x} overflows declared size {size:#x}")
         nrec, slot = u32(data, r), u32(data, r + 4)
+        if r + 8 + 16 * nrec > q + size:
+            raise ValueError(f"compact material strips at {q:#x} overflow declared size {size:#x}")
         m = Mat()
         m.off, m.size, m.id = q, size, mid
         m.w8, m.wc = u32(data, q + 8), u32(data, q + 12)
@@ -431,10 +445,23 @@ def joint_rotation(cat, fb):
 
 
 def nearest(ref, pts):
-    """Distance to, and index of, the closest ref point for each of pts."""
+    """Distance to, and index of, the closest ref point for each of pts (row-blocked)."""
     require_numpy()
-    d = np.linalg.norm(pts[:, None, :] - ref[None, :, :], axis=2)
-    return d.min(axis=1), d.argmin(axis=1)
+    ref = np.asarray(ref, dtype=np.float64)
+    pts = np.asarray(pts, dtype=np.float64)
+    n = len(pts)
+    if n == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.intp)
+    dists = np.empty(n, dtype=np.float64)
+    indices = np.empty(n, dtype=np.intp)
+    block = 256
+    for start in range(0, n, block):
+        chunk = pts[start:start + block]
+        d = np.linalg.norm(chunk[:, None, :] - ref[None, :, :], axis=2)
+        idx = d.argmin(axis=1)
+        indices[start:start + len(chunk)] = idx
+        dists[start:start + len(chunk)] = d[np.arange(len(chunk)), idx]
+    return dists, indices
 
 
 def strip_sign(v, idx):
@@ -777,22 +804,56 @@ def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
     return occupied
 
 
-def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Per fighter character ID -> count of complete non-rNN extra pairs across active mods."""
+_STANDALONE_EXTRA_RE = re.compile(r"^([0-9]{2})(?:_([1-7]))?(?:h([1-3]))?$")
+_STOCK_EXTRA_RE = re.compile(r"^s([0-9]{2})_([0-7])(?:h([1-3]))?$")
+
+
+def is_canonical_primary_stem(stem):
+    """True when `stem` is a canonical 2-digit runtime primary slot (`00`..`47`)."""
+    return len(stem) == 2 and stem.isdigit() and 0 <= int(stem) < MAX_EXTRA_SLOTS
+
+
+def is_discoverable_extra_stem(stem):
+    """True when `stem` matches a non-rNN extra costume key extra_costumes.c can load."""
+    m = _STANDALONE_EXTRA_RE.fullmatch(stem)
+    if m is not None:
+        return int(m.group(1)) < MAX_EXTRA_SLOTS
+    m = _STOCK_EXTRA_RE.fullmatch(stem)
+    if m is not None:
+        return int(m.group(1)) < 24
+    return False
+
+
+def active_costume_pairs_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Per fighter character ID -> set of complete runtime-discoverable extra stems across active mods."""
     xprs_by_char = {}
     cats_by_char = {}
     for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr", ignore_mods, ignore_rel_by_mod):
-        if not stem.startswith("r"):
+        if is_discoverable_extra_stem(stem):
             xprs_by_char.setdefault(char_id, set()).add(stem)
     for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat", ignore_mods, ignore_rel_by_mod):
-        if not stem.startswith("r"):
+        if is_discoverable_extra_stem(stem):
             cats_by_char.setdefault(char_id, set()).add(stem)
     out = {}
     for c, xprs in xprs_by_char.items():
-        n = len(xprs & cats_by_char.get(c, set()))
-        if n:
-            out[c] = n
+        both = xprs & cats_by_char.get(c, set())
+        if both:
+            out[c] = both
     return out
+
+
+def active_costume_keys_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Set of `(char_id, stem)` keys present (.xpr or .cat) across active mods."""
+    keys = set()
+    for suffix in (".xpr", ".cat"):
+        for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, suffix, ignore_mods, ignore_rel_by_mod):
+            keys.add((char_id, stem))
+    return keys
+
+
+def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
+    """Per fighter character ID -> count of complete runtime-discoverable extra pairs across active mods."""
+    return {c: len(stems) for c, stems in active_costume_pairs_in(mods_dir, ignore_mods, ignore_rel_by_mod).items()}
 
 
 def next_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
@@ -831,7 +892,7 @@ def find_mod_primary_slots(mods_dir):
             continue
         for p in sorted(costumes.rglob("*.xpr")):
             stem = p.stem.lower()
-            if stem.startswith(("s", "r")) or "_" in stem or "h" in stem:
+            if not is_canonical_primary_stem(stem):
                 continue
             if not p.with_suffix(".cat").is_file():
                 continue
@@ -895,21 +956,30 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
     committed = False
     keep_backup = False
     created_mod_dir = not mod_dir.exists()
+    mod_root = mod_dir.resolve()
+
+    def _validate_live_rel(rel_path):
+        rel_path = Path(rel_path)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise ValueError(f"invalid relative path {rel_path}")
+        parent_resolved = (mod_dir / rel_path).parent.resolve()
+        try:
+            parent_resolved.relative_to(mod_root)
+        except ValueError as err:
+            raise ValueError(f"path {rel_path} resolves outside {mod_dir}") from err
+        return rel_path
+
     try:
+        to_backup = list(dict.fromkeys([_validate_live_rel(r) for r in files] + [_validate_live_rel(r) for r in remove_paths]))
         for rel, data in files.items():
-            rel = Path(rel)
-            if rel.is_absolute() or ".." in rel.parts:
-                raise ValueError(f"invalid relative path {rel}")
+            rel = _validate_live_rel(rel)
             src = stage_dir / rel
             write_if_changed(src, data)
             staged.append((rel, src))
 
-        to_backup = list(dict.fromkeys([Path(r) for r in files] + [Path(r) for r in remove_paths]))
         for rel in to_backup:
-            if rel.is_absolute() or ".." in rel.parts:
-                raise ValueError(f"invalid relative path {rel}")
             live = mod_dir / rel
-            if live.is_file():
+            if os.path.lexists(live) and (live.is_symlink() or not live.is_dir()):
                 bak = backup_dir / rel
                 bak.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(live, bak)
@@ -925,26 +995,37 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
     except BaseException:
         if not committed:
             keep_backup = True
+            unlink_failed = {}
             for rel, src in reversed(staged):
                 live = mod_dir / rel
-                if not src.exists() and live.is_file():
+                if not os.path.lexists(src) and os.path.lexists(live):
                     try:
                         live.unlink()
-                    except OSError:
-                        pass
+                    except OSError as unlink_err:
+                        unlink_failed[rel] = (live, unlink_err)
             restore_failed = False
-            for bak in sorted(backup_dir.rglob("*"), reverse=True):
-                if not bak.is_file():
-                    continue
-                rel = bak.relative_to(backup_dir)
-                live = mod_dir / rel
-                try:
-                    live.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(bak, live)
-                except OSError as restore_err:
-                    restore_failed = True
+            restored_rels = set()
+            for root_p, _dirs, filenames in os.walk(backup_dir, topdown=False):
+                for fname in filenames:
+                    bak = Path(root_p) / fname
+                    if not (bak.is_symlink() or bak.is_file()):
+                        continue
+                    rel = bak.relative_to(backup_dir)
+                    live = mod_dir / rel
+                    try:
+                        live.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(bak, live)
+                        restored_rels.add(rel)
+                    except OSError as restore_err:
+                        restore_failed = True
+                        print(
+                            f"Warning: could not restore {live} ({restore_err}); backup kept at {backup_dir}",
+                            file=sys.stderr,
+                        )
+            for rel, (live, unlink_err) in unlink_failed.items():
+                if rel not in restored_rels:
                     print(
-                        f"Warning: could not restore {live} ({restore_err}); backup kept at {backup_dir}",
+                        f"Warning: rollback could not remove newly installed {live} ({unlink_err})",
                         file=sys.stderr,
                     )
             keep_backup = restore_failed

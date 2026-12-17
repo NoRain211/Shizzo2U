@@ -198,7 +198,7 @@ static bool compute_root_distances(McLayer *l, float *root_dist)
    so multi-strip hair moves as one sheet instead of splitting apart. */
 static bool build_strip_cohesion(McLayer *l, const float *root_dist, uint32_t *checks_left)
 {
-    if (l->target_bone != 1u || l->node_count <= 2u || *checks_left == 0u) return true;
+    if (l->target_bone != 1u || l->node_count <= 2u) return true;
 
     uint16_t comp[MC_MAX_NODES_PER_LAYER];
     for (uint32_t i = 0u; i < l->node_count; ++i) comp[i] = (uint16_t)i;
@@ -226,14 +226,15 @@ static bool build_strip_cohesion(McLayer *l, const float *root_dist, uint32_t *c
 
     const float max_d2 = 0.030f * 0.030f;
     const float max_dy = 0.015f;
-    for (uint32_t i = 0u; i < l->node_count && *checks_left > 0u; ++i) {
+    for (uint32_t i = 0u; i < l->node_count; ++i) {
         if (!l->nodes[i].is_free) continue;
         const float *ri = l->nodes[i].rest;
         uint16_t best_c[2] = { 0xffffu, 0xffffu };
         uint16_t best_j[2] = { 0xffffu, 0xffffu };
         float best_d2[2] = { max_d2, max_d2 };
         for (uint32_t j = 0u; j < l->node_count; ++j) {
-            if (--(*checks_left) == 0u) break;
+            if (*checks_left == 0u) return false;
+            --(*checks_left);
             if (!l->nodes[j].is_free || comp[j] == comp[i]) continue;
             const float *rj = l->nodes[j].rest;
             const float dy = rj[1] - ri[1];
@@ -294,20 +295,24 @@ static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
     if (links == NULL) return false;
 
     uint32_t lcnt = 0u;
-    uint32_t checks_left = 4000000u; /* bound worst-case O(n^2) scan on adversarial layers */
-    for (uint32_t a = 0u; a < slot->layer_count && checks_left > 0u; ++a) {
+    uint32_t checks_left = 4000000u; /* fail cleanly if worst-case O(n^2) scan exceeds budget */
+    for (uint32_t a = 0u; a < slot->layer_count; ++a) {
         const McLayer *la = &slot->layers[a];
         if (la->target_bone != 1u) continue;
-        for (uint32_t b = a + 1u; b < slot->layer_count && checks_left > 0u; ++b) {
+        for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
             const McLayer *lb = &slot->layers[b];
             if (lb->target_bone != 1u) continue;
-            for (uint32_t ia = 0u; ia < la->node_count && checks_left > 0u; ++ia) {
+            for (uint32_t ia = 0u; ia < la->node_count; ++ia) {
                 if (!la->nodes[ia].is_free || layer_root_dist[a][ia] > 0.16f) continue;
                 const float *ra = la->nodes[ia].rest;
                 uint32_t best_ib = UINT32_MAX;
                 float best_d2 = 0.012f * 0.012f;
                 for (uint32_t ib = 0u; ib < lb->node_count; ++ib) {
-                    if (--checks_left == 0u) break;
+                    if (checks_left == 0u) {
+                        free(links);
+                        return false;
+                    }
+                    --checks_left;
                     if (!lb->nodes[ib].is_free || layer_root_dist[b][ib] > 0.16f) continue;
                     const float *rb = lb->nodes[ib].rest;
                     if (ra[0] * rb[0] > 0.0004f) continue;
@@ -505,8 +510,9 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         l->writes[i].obj = rd_u16(data + pos + 0u);
         l->writes[i].node = rd_u16(data + pos + 2u);
         l->writes[i].vb_offset = rd_u32(data + pos + 4u);
+        const uint32_t vb_off = l->writes[i].vb_offset & 0x7fffffffu;
         if (l->writes[i].obj >= MC_MAX_OBJ_INDEX || l->writes[i].node >= l->node_count ||
-            (l->writes[i].vb_offset & 0x7fffffffu) > RECOMP_XBOX_RAM_SIZE - 24u) {
+            (vb_off & 31u) != 0u || vb_off > RECOMP_XBOX_RAM_SIZE - 24u) {
             return false;
         }
     }
@@ -546,6 +552,7 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
     size_t pos = 16u;
     bool ok = true;
     uint64_t total_collider_work = 0u;
+    uint64_t total_edges = 0u;
     uint32_t cohesion_checks_left = 4000000u;
 
     for (uint32_t li = 0u; li < layer_count; ++li) {
@@ -553,13 +560,20 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         mc_slots[slot].layer_count = li + 1u;
         if (!parse_layer(l, data, size, &pos)) { ok = false; break; }
         total_collider_work += (uint64_t)l->free_node_count * l->collider_count;
-        if (total_collider_work > MC_MAX_SLOT_COLLIDER_WORK) { ok = false; break; }
+        total_edges += (uint64_t)l->edge_count + l->thread_link_count;
+        if (total_collider_work > MC_MAX_SLOT_COLLIDER_WORK || total_edges > MC_MAX_SLOT_EDGES) {
+            ok = false;
+            break;
+        }
         layer_root_dist[li] = (float *)malloc((size_t)l->node_count * sizeof(float));
         if (layer_root_dist[li] == NULL) { ok = false; break; }
         if (!compute_root_distances(l, layer_root_dist[li])) { ok = false; break; }
         if (!build_strip_cohesion(l, layer_root_dist[li], &cohesion_checks_left)) { ok = false; break; }
+        total_edges += l->cohesion_count;
+        if (total_edges > MC_MAX_SLOT_EDGES) { ok = false; break; }
     }
     if (ok) ok = build_centerline_links(&mc_slots[slot], layer_root_dist);
+    if (ok && total_edges + mc_slots[slot].layer_link_count > MC_MAX_SLOT_EDGES) ok = false;
 
     for (uint32_t li = 0u; li < layer_count; ++li) free(layer_root_dist[li]);
     if (!ok) {

@@ -14,6 +14,7 @@ enum {
     MC_MAX_NODES_PER_LAYER = 4096u,
     MC_MAX_ITEMS_PER_ARRAY = 65536u,
     MC_MAX_SLOT_COLLIDER_WORK = 250000u, /* sum(free_nodes * colliders) across layers */
+    MC_MAX_SLOT_EDGES = 65536u, /* sum(edges + thread_links + cohesions + layer_links) across layers */
 };
 
 typedef struct McNode {
