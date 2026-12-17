@@ -968,9 +968,12 @@ static void test_versus_rotation(const char *base)
     snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
     write_file(path, doa3_txt, strlen(doa3_txt));
 
-    /* DOA4: 1 fighter theme, 1 remix, 1 menu, 1 movie. */
-    const char *const doa4_files[] = {"01_bgm_kas.adx", "30_rmx_aya.adx", "20_bgm_select.adx", "m_ed.adx"};
-    for (unsigned i = 0u; i < 4u; ++i) {
+    /* DOA4: 1 fighter theme, 1 remix, 1 menu, 1 movie, plus non-.adx / non-delimited decoys. */
+    const char *const doa4_files[] = {
+        "01_bgm_kas.adx", "30_rmx_aya.adx", "20_bgm_select.adx", "m_ed.adx",
+        "01_bgm_kas_alt.wav", "01_bgm_kasumi.adx"
+    };
+    for (unsigned i = 0u; i < 6u; ++i) {
         snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa4/%s", base, doa4_files[i]);
         write_file(adx_path, enc_data, enc_size);
     }
@@ -979,7 +982,9 @@ static void test_versus_rotation(const char *base)
         "01_bgm_kas.adx\t-1\t-1\tKasumi\n"
         "30_rmx_aya.adx\t-1\t-1\tAyane (Remix)\n"
         "20_bgm_select.adx\t-1\t-1\tCharacter Select\n"
-        "m_ed.adx\t-2\t-2\tEnding\n";
+        "m_ed.adx\t-2\t-2\tEnding\n"
+        "01_bgm_kas_alt.wav\t-1\t-1\tKasumi WAV\n"
+        "01_bgm_kasumi.adx\t-1\t-1\tKasumi Extra\n";
     snprintf(path, sizeof path, "%s/jukebox/doa4/tracks.txt", base);
     write_file(path, doa4_txt, strlen(doa4_txt));
 
@@ -1023,6 +1028,12 @@ static void test_versus_rotation(const char *base)
     snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL);
 
+    /* A zero DirectSound buffer handle cannot be muted, so it must not consume a rotation slot. */
+    const unsigned cursor_before_zero = versus_pool.album_cursor;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_music_start(0, 0u);
+    CHECK(!player.playing && versus_pool.album_cursor == cursor_before_zero);
+
     const char *const expected_tabs[] = {"DOA2U", "DOA3", "DOA4", "DOA2U", "DOA3", "DOA4", "DOA2U"};
     for (unsigned i = 0u; i < 7u; ++i) {
         /* Calling select_bgm twice (like FUN_000cb220 then FUN_000cb270) only advances once on music_start. */
@@ -1054,14 +1065,30 @@ static void test_versus_rotation(const char *base)
     CHECK(!player.versus_paused);
     allow_submit = false;
 
-    /* Rollback replay frames must not advance rotation or stop the track. */
+    /* Rollback replay frames must not advance rotation, pause, or reset the voice. */
     const unsigned cur_album = player.album, cur_track = player.track;
+    const unsigned replay_resets = resets;
+    allow_submit = true;
     recomp_jukebox_set_rollback_replaying(true);
+    music_mute_playing_stub = false;
+    feed();
+    allow_submit = false;
+    CHECK(!player.versus_paused && resets == replay_resets);
+    music_mute_playing_stub = true;
     recomp_jukebox_versus_select_bgm(5u);
     recomp_jukebox_music_start(5, 0x0010001cu);
     recomp_jukebox_music_start(0x10, 0x0010001cu);
     CHECK(player.playing && player.versus && player.album == cur_album && player.track == cur_track);
     recomp_jukebox_set_rollback_replaying(false);
+
+    /* Non-looping Versus restart clears ADX predictor history. */
+    player.finished = true;
+    player.sent = 0u;
+    player.start_ms = now_ms() - 1000.0;
+    player.decoder.history[0][0] = 1234;
+    player.decoder.history[0][1] = -5678;
+    feed();
+    CHECK(!player.finished && player.decoder.history[0][0] == 0 && player.decoder.history[0][1] == 0);
 
     /* Non-Versus BGM start (e.g. Character Select 0x10) stops Versus override and unmutes. */
     recomp_jukebox_music_start(0x10, 0x0010001cu);
@@ -1099,6 +1126,15 @@ static void test_versus_rotation(const char *base)
     /* Returning to Original omits @versus from assignments.txt. */
     recomp_jukebox_choose(ROW_VERSUS, VERSUS_ORIGINAL);
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus") == NULL);
+
+    /* Changing Versus Music while assignments are unloaded (e.g. online boot) preserves saved slot rows. */
+    const char *kept_line = "kasumi.adx\tDOA3\t01.adx\n";
+    write_file(path, kept_line, strlen(kept_line));
+    recomp_jukebox_install(true);
+    CHECK(!assigning && !assignments_loaded);
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ROTATE);
+    CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL &&
+        strstr(saved, kept_line) != NULL);
     free(enc_data);
 }
 
