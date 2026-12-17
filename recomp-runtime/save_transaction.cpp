@@ -1,6 +1,7 @@
 #include "save_transaction.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -69,7 +71,8 @@ struct Node {
    failure is diagnosable from the log without guessing. */
 std::string pathText(const fs::path &path)
 {
-    return path.u8string();
+    const auto u8 = path.u8string();
+    return std::string(u8.begin(), u8.end());
 }
 
 #ifdef _WIN32
@@ -94,8 +97,9 @@ std::string reparse_tag(const fs::path &path)
 {
     WIN32_FIND_DATAW data{};
     const HANDLE found = FindFirstFileW(path.c_str(), &data);
-    const DWORD tag = found != INVALID_HANDLE_VALUE ? data.dwReserved0 : 0u;
-    if (found != INVALID_HANDLE_VALUE) FindClose(found);
+    if (found == INVALID_HANDLE_VALUE) return "reparse point tag=unknown";
+    const DWORD tag = data.dwReserved0;
+    FindClose(found);
     char buffer[96];
     std::snprintf(buffer, sizeof buffer, "reparse point tag=0x%lx",
         static_cast<unsigned long>(tag));
@@ -223,7 +227,10 @@ void remove_file(const fs::path &path)
         Sleep((500u - elapsed < 10u) ? 500u - elapsed : 10u);
     }
 #else
-    if (!fs::remove(path)) require(false, pathText(path) + ": remove failed");
+    std::error_code ec;
+    const bool removed = fs::remove(path, ec);
+    if (ec) require(false, pathText(path) + ": " + posix_error("remove", ec.value()));
+    if (!removed) require(false, pathText(path) + ": remove found no file");
 #endif
 }
 
@@ -311,7 +318,10 @@ std::string read_file(const fs::path &path)
     if (!closed) require(false, pathText(path) + ": " + win32_error("CloseHandle", close_error));
     return data;
 #else
-    std::string data(static_cast<size_t>(fs::file_size(path)), '\0');
+    std::error_code ec;
+    const auto size = fs::file_size(path, ec);
+    if (ec) require(false, pathText(path) + ": " + ec.message());
+    std::string data(static_cast<size_t>(size), '\0');
     std::ifstream stream(path, std::ios::binary);
     stream.read(data.data(), static_cast<std::streamsize>(data.size()));
     if (stream.fail()) require(false, pathText(path) + ": read failed");
@@ -403,7 +413,7 @@ struct Reader {
 
     std::string_view take(uint64_t size)
     {
-        require(size <= data.size() - at, "undo image: record past its end");
+        require(size <= data.size() - at, pathText(undo) + ": undo image: record past its end");
         const auto bytes = data.substr(at, static_cast<size_t>(size));
         at += static_cast<size_t>(size);
         return bytes;
@@ -476,7 +486,7 @@ void restore(std::string_view image)
     while (in.at != image.size()) {
         Node node{};
         const char kind = in.take(1)[0];
-        require(kind == 'D' || kind == 'F', "undo image: node kind");
+        require(kind == 'D' || kind == 'F', pathText(undo) + ": undo image: node kind");
         node.directory = kind == 'D';
         node.times.creation = in.number();
         node.times.access = in.number();
@@ -485,30 +495,30 @@ void restore(std::string_view image)
         if (has_attributes) {
             const uint64_t attributes = in.number();
             require(attributes <= (std::numeric_limits<uint32_t>::max)(),
-                "undo image: node attributes overflow");
+                pathText(undo) + ": undo image: node attributes overflow");
             node.attributes = static_cast<uint32_t>(attributes);
 #ifdef _WIN32
             if ((node.attributes & unsupported_attributes) != 0u)
-                require(false, "undo image: unsupported attributes " +
+                require(false, pathText(undo) + ": undo image: unsupported attributes " +
                     hex_format(node.attributes & unsupported_attributes));
 #endif
         }
         const auto name = in.take(in.number());
         require(name.size() % sizeof(fs::path::value_type) == 0,
-            "undo image: node name length");
+            pathText(undo) + ": undo image: node name length");
         fs::path::string_type native(name.size() / sizeof(fs::path::value_type), 0);
         std::memcpy(native.data(), name.data(), name.size());
         const fs::path relative(native);
         require(nodes.empty() ? relative.empty() && node.directory
                               : !relative.empty() && !relative.has_root_path(),
-            "undo image: root record");
+            pathText(undo) + ": undo image: root record");
         for (const auto &part : relative)
-            require(part != ".." && part != ".", "undo image: name escapes the root");
+            require(part != ".." && part != ".", pathText(undo) + ": undo image: name escapes the root");
         /* Each name once, after its parent directory, so rebuilding cannot fail midway. */
         const auto key = name_key(relative);
         require(nodes.empty() || directories.count(name_key(relative.parent_path())) != 0,
-            "undo image: node before its directory");
-        require(seen.insert(key).second, "undo image: duplicate node name");
+            pathText(undo) + ": undo image: node before its directory");
+        require(seen.insert(key).second, pathText(undo) + ": undo image: duplicate node name");
         if (node.directory) directories.insert(key);
         node.path = nodes.empty() ? root : root / relative;
         if (!node.directory) node.data = in.take(in.number());
@@ -672,9 +682,13 @@ extern "C" bool recomp_save_initialize(const char *disc_root)
             const int error = errno;
             require(false, pathText(lock_path) + ": " + posix_error("open journal lock", error));
         }
-        if (flock(journal_lock, LOCK_EX | LOCK_NB) != 0) {
+        /* Mirror the Windows retry window for a peer process still releasing the lock. */
+        for (unsigned attempt = 0u;; ++attempt) {
+            if (flock(journal_lock, LOCK_EX | LOCK_NB) == 0) break;
             const int error = errno;
-            require(false, pathText(lock_path) + ": " + posix_error("flock journal lock", error));
+            if ((error != EWOULDBLOCK && error != EAGAIN) || attempt >= 20u)
+                require(false, pathText(lock_path) + ": " + posix_error("flock journal lock", error));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 #endif
         if (created) {

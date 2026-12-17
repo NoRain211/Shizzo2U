@@ -411,8 +411,29 @@ int main()
     assert(outside_after == outside_before);
     assert(!recomp_save_initialize(nullptr));
 
-    fs::remove(joined);
-    fs::remove(cloud_storage);
+    /* A briefly held journal lock is retried and succeeds once released. */
+    assert(!recomp_save_initialize(nullptr));
+    HANDLE transient_lock = CreateFileW((journal / "lock").c_str(),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(transient_lock != INVALID_HANDLE_VALUE);
+    HANDLE lock_releaser = CreateThread(nullptr, 0, release_delete_blocker,
+        transient_lock, 0, nullptr);
+    assert(lock_releaser != nullptr);
+    assert(recomp_save_initialize(root_name.c_str()));
+    assert(WaitForSingleObject(lock_releaser, 1000) == WAIT_OBJECT_0);
+    assert(CloseHandle(lock_releaser));
+
+    /* A nonzero lock file fails closed and releases its handle so a later init succeeds immediately. */
+    assert(!recomp_save_initialize(nullptr));
+    put(journal / "lock", "stale");
+    assert(!recomp_save_initialize(root_name.c_str()));
+    put(journal / "lock", "");
+    assert(recomp_save_initialize(root_name.c_str()));
+    assert(!recomp_save_initialize(nullptr));
+
+    assert(fs::remove(joined));
+    assert(fs::remove(cloud_storage));
     fs::remove_all(real);
     fs::remove_all(cloud_game);
 #endif
