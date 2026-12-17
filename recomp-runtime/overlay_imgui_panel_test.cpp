@@ -208,7 +208,25 @@ int main()
     }
 
     RecompOverlayText suits{};
-    suits.suits[0].visible = suits.suits[0].active = true;
+    suits.suits[0].visible = true;
+    // An empty title isolates the badge from the row's text. Look for filled
+    // geometry inside the swimsuit, away from the rim and the SWIM lettering.
+    for (int mode = 0; mode < 3; ++mode) {
+        suits.suits[0].active = mode != 0;
+        suits.suits[0].browsing = mode == 2;
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        const float center = suits.suits[0].browsing ? 108.f : 300.5f;
+        bool icon = false;
+        for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                if (v.pos.x > 43.f && v.pos.x < 57.f && v.pos.y > center - 8.f &&
+                    v.pos.y < center + 8.f && (v.col >> IM_COL32_A_SHIFT) == 255 &&
+                    ((v.col >> IM_COL32_R_SHIFT) & 255) > 200)
+                    icon = true;
+        expect("swimsuit icon on idle row, selected row and browser header", icon);
+    }
+    suits.suits[0].browsing = false;
     std::strcpy(suits.suits[0].title, "DOAXBV   < Alpha >  1/307");
     suits.suits[1].visible = suits.suits[1].browsing = true;
     suits.suits[1].row_count = RECOMP_SUIT_ROWS;
