@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "costume_menu.h"
+#include "input_host_win32.h"
+#include "input_keyboard_win32.h"
+#include "kernel_abi.h"
+#include "overlay_text.h"
 #include "settings_file.h"
 #include "stage_select.h"
 
@@ -28,7 +33,13 @@ uint8_t stack[0x200]; /* at 0x0f00; the arguments start at 0x1000 */
 uint8_t records[RECORD_COUNT * RECORD_STRIDE];
 uint32_t selectedMode;
 uint8_t onlineFlag;
-uint8_t sideInUse[4];
+uint8_t sideInUse[4], sideSlots[4], padSlots[32];
+uint32_t edges[4][12];
+bool hasDisc, starred[4], failedLoad, failStarSave;
+int failIndex = -1;
+bool pickerActive[2];
+int chosen[2], confirmations, groupCount, loadAttempts;
+unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor;
@@ -62,6 +73,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == SELECTED_MODE && width == 4u) return reinterpret_cast<uint8_t *>(&selectedMode);
     if (address == ONLINE_FLAG && width == 1u) return &onlineFlag;
     if (address >= SIDE_IN_USE && address + width <= SIDE_IN_USE + sizeof sideInUse) return &sideInUse[address - SIDE_IN_USE];
+    if (address >= 0x8a56dc && address < 0x8a56e0) return &sideSlots[address - 0x8a56dc];
+    if (address >= 0x6e2264 && address < 0x6e2264 + sizeof padSlots) return &padSlots[address - 0x6e2264];
+    if (address >= 0x87d268 && address < 0x87d268 + sizeof edges)
+        return reinterpret_cast<uint8_t *>(edges) + address - 0x87d268;
     std::abort();
 }
 
@@ -70,9 +85,73 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
     return reinterpret_cast<uint32_t *>(recomp_memory(address, 4u));
 }
 
+/* The synthetic pack interleaves a second fighter to check filtering. */
+extern "C" {
+bool recomp_costume_menu_enabled() { return hasDisc; }
+int recomp_costume_menu_girl(uint8_t ch) { return ch == 5 ? 3 : -1; }
+const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
+{
+    static const char *names[] = {"Alpha", "Other", "Bravo", "Charlie"};
+    if (index >= 4) return nullptr;
+    *girl = index == 1 ? 1 : 3;
+    *favorite = starred[index];
+    return names[index];
+}
+bool recomp_costume_menu_star(int index)
+{
+    if (failStarSave || index < 0 || index >= 4) return false;
+    starred[index] = !starred[index];
+    return true;
+}
+void recomp_costume_menu_set_picker_active(unsigned team, bool active)
+{
+    if (team < 2) pickerActive[team] = active;
+}
+void recomp_costume_menu_reset_selection() { chosen[0] = chosen[1] = RECOMP_COSTUME_UNSET; }
+bool recomp_costume_menu_select(unsigned team, int girl, int index)
+{
+    check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
+    if (index >= 0) ++loadAttempts;
+    if ((failedLoad || (failIndex >= 0 && index == failIndex)) && index >= 0) return false;
+    chosen[team] = index;
+    return true;
+}
+RecompInputPromptMode recomp_input_host_prompt_mode() { return RECOMP_INPUT_PROMPT_XBOX; }
+int recomp_input_host_bound(unsigned, bool) { return -1; }
+const char *recomp_input_host_source_label(bool, int) { return nullptr; }
+const char *recomp_input_host_binding_label(unsigned b)
+{
+    if (b == RECOMP_INPUT_BIND_A) return "A";
+    if (b == RECOMP_INPUT_BIND_B) return "B";
+    return b == RECOMP_INPUT_BIND_X ? "X" : "Y";
+}
+uint32_t recomp_input_host_keyboard_port() { return 2; }
+
+void sub_00122B20(void)
+{
+    uint8_t *fields = recomp_memory(arg(2), RECORD_STRIDE);
+    auto &group = fields[fields[0x14]];
+    group = static_cast<uint8_t>((group + static_cast<int32_t>(arg(3)) + groupCount) % groupCount);
+    kernel_return(0, groupCount > 1);
+}
+
+void sub_00123E90(void)
+{
+    const uint32_t pressed = edges[simulatedPad][0];
+    if (pressed & 3) {
+        const uint32_t args[] = {arg(1), arg(2), (pressed & 1) ? 0xffffffffu : 1u};
+        kernel_call_lifted(recomp_select_memory_lookup_manual(0x122b20), args, 3);
+    }
+    if (pressed & 0xd10) {
+        ++confirmations;
+        const uint32_t args[] = {arg(1), (arg(2) - RECORDS) / RECORD_STRIDE, 0};
+        kernel_call_lifted(recomp_select_memory_lookup_manual(0x122fa0), args, 3);
+    }
+    kernel_return(0, 1);
+}
+
 /* The game's own select_player_reset: the pad's default (character 5, cursor
    0, costume group 0). */
-extern "C" {
 void sub_0011EE20(void)
 {
     uint8_t *fields = reinterpret_cast<uint8_t *>(recomp_memory(recomp_runtime.registers.ecx, RECORD_STRIDE));
@@ -181,6 +260,186 @@ void freshRecords()
 void writePicks(const std::filesystem::path &path, const std::string &text)
 {
     recomp_settings_write(path, text);
+}
+
+RecompOverlayText stepList(uint32_t pressed)
+{
+    resetStack(RECORDS - 0x18);
+    *recomp_memory_u32(STACK + 8) = RECORDS;
+    edges[simulatedPad][0] = pressed;
+    recomp_select_memory_lookup_manual(0x123e90)();
+    check(recomp_runtime.registers.esp == STACK + 4, "choose_costume returns cdecl");
+    RecompOverlayText text{};
+    recomp_overlay_take(&text);
+    return text;
+}
+
+bool test_virtual_row()
+{
+    selectedMode = onlineFlag = 0;
+    recomp_select_memory_install(nullptr, false);
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5;
+    nextCursor = 0;
+    nextPickSlot = 2; // partner on the left, driven by pad 2 via slot 0
+    sideSlots[3] = 0;
+    padSlots[0] = simulatedPad = 2;
+    groupCount = 20;
+    check(!stepList(1).suits[0].visible && record(0)[0] == 19,
+        "missing disc keeps normal wrap");
+    hasDisc = true;
+    recomp_select_memory_set_online(true);
+    check(!stepList(2).suits[0].visible && record(0)[0] == 0, "online keeps normal wrap");
+    recomp_select_memory_set_online(false);
+    selectedMode = 0x12;
+    onlineFlag = 1;
+    check(!stepList(1).suits[0].visible && record(0)[0] == 19, "Live selection stays native");
+    selectedMode = onlineFlag = 0;
+    record(0)[0x12] = 6;
+    check(!stepList(2).suits[0].visible, "unsupported character keeps stock list");
+    record(0)[0x12] = 5;
+    check(stepList(0).suits[0].visible, "virtual row independent of Remember Picks");
+    check(stepList(1).suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
+        "Up from first opens the list with a real base");
+    check(!stepList(0x200).suits[0].browsing && pickerActive[0], "Back returns to the swimsuit row");
+    check(!stepList(1).suits[0].active && record(0)[0] == 19 && chosen[0] == -1 && !pickerActive[0],
+        "Up reaches last");
+    auto list = stepList(2).suits[0];
+    check(list.active && list.browsing && list.row_count == 3 && list.highlight == 0 && record(0)[0] == 0 &&
+        std::strstr(list.hint, "A Pick") && std::strstr(list.hint, "B Back"),
+        "Down from last opens the swimsuit list over the first stock group");
+    check(stepList(2).suits[0].highlight == 1 && chosen[0] == 2 && record(0)[0] == 0,
+        "another Down moves in the list instead of cycling stock costumes");
+    check(!stepList(0x200).suits[0].browsing && chosen[0] == 0, "Back restores the entry preview");
+    check(!stepList(2).suits[0].active && record(0)[0] == 0, "Down returns to first");
+    stepList(1);
+    stepList(0x100); // accept the first preview, leaving the compact row active
+    stepList(8);
+    check(chosen[0] == 2 && chosen[1] == RECOMP_COSTUME_UNSET, "right skips other fighter");
+    failedLoad = true;
+    stepList(8);
+    failedLoad = false;
+    check(chosen[0] == 2, "failed load keeps current suit");
+    check(stepList(0x400).suits[0].browsing && !confirmations, "X opens browser without confirming");
+    stepList(2);
+    check(chosen[0] != 2, "down in browser moves to another suit");
+    /* If restoring the pre-browse suit fails on Back, stay in browser with a notice. */
+    failIndex = 2;
+    auto cancelFail = stepList(0x200);
+    failIndex = -1;
+    check(cancelFail.suits[0].browsing && chosen[0] != 2 &&
+        std::strstr(cancelFail.suits[0].hint, "restore") != nullptr,
+        "failed browser Back stays open with notice");
+    check(!stepList(0x200).suits[0].browsing && chosen[0] == 2,
+        "browser Back restores the previous suit");
+    stepList(0x400);
+    stepList(0x400);
+    check(stepList(0x100).suits[0].browsing && !confirmations, "empty favorites cannot confirm");
+    stepList(0x400);
+    /* Failed favorite save does not flip the star and surfaces a notice. */
+    failStarSave = true;
+    auto starFail = stepList(0x800);
+    failStarSave = false;
+    check(!starred[2] && std::strstr(starFail.suits[0].hint, "save favorite") != nullptr,
+        "failed favorite save keeps star unchanged");
+    stepList(0x800);
+    check(starred[2] && stepList(0x400).suits[0].row_count == 1, "star and filter");
+    /* External favorite changes refresh immediately; a broken favorite advances to the next playable one. */
+    stepList(0x400); // back to All
+    stepList(1);     // move to Alpha (index 0, not favorite)
+    check(chosen[0] == 0, "up moves to Alpha");
+    starred[3] = true; // externally star Charlie while picker is open
+    failIndex = 2;     // Bravo fails to load, Charlie succeeds
+    auto favSkip = stepList(0x400); // filter to Favorites -> skips broken Bravo and lands on Charlie
+    failIndex = -1;
+    check(favSkip.suits[0].row_count == 1 && chosen[0] == 3 &&
+        std::strstr(favSkip.suits[0].rows[0], "Charlie") != nullptr,
+        "broken filtered favorite advances to remaining playable favorite");
+    starred[3] = false;
+    stepList(0x400);
+    /* A Favorites view left open while another control changes stars refreshes
+       on draw and before accepting, so a removed favorite cannot be accepted. */
+    starred[3] = true;
+    auto favBoth = stepList(0x400); // switch to Favorites: Bravo, Charlie
+    check(favBoth.suits[0].row_count == 2 && chosen[0] == 2,
+        "favorites view lists both stars");
+    stepList(2); // highlight Charlie
+    check(chosen[0] == 3, "favorites view moves to Charlie");
+    starred[3] = false; // remove the highlighted favorite externally
+    auto favRemoved = stepList(0);
+    check(favRemoved.suits[0].row_count == 1 && chosen[0] == 2 &&
+        std::strstr(favRemoved.suits[0].rows[0], "Bravo") != nullptr,
+        "removed favorite leaves the open Favorites view");
+    starred[3] = true; // add a favorite externally
+    auto favAdded = stepList(0);
+    check(favAdded.suits[0].row_count == 2 && chosen[0] == 2 &&
+        std::strstr(favAdded.suits[0].rows[1], "Charlie") != nullptr,
+        "added favorite appears in the open Favorites view");
+    stepList(2); // highlight Charlie again
+    check(chosen[0] == 3, "favorites view moves to Charlie again");
+    starred[3] = false; // remove the highlighted favorite just before Star
+    auto favStar = stepList(0x800);
+    check(favStar.suits[0].browsing && chosen[0] == 2 && starred[2] && !starred[3] &&
+        favStar.suits[0].row_count == 1 &&
+        std::strstr(favStar.suits[0].rows[0], "Bravo") != nullptr,
+        "star needs a fresh press when refresh replaces its target");
+    starred[3] = true; // re-add Charlie and highlight it for the Accept guard
+    stepList(0);
+    stepList(2);
+    check(chosen[0] == 3, "favorites view moves to Charlie after re-adding");
+    starred[3] = false; // remove the highlighted favorite just before accept
+    auto favAccept = stepList(0x100);
+    check(favAccept.suits[0].browsing && chosen[0] == 2 && !confirmations,
+        "accept keeps browser open when refresh changes the selected suit");
+    auto favClose = stepList(0x100);
+    check(!favClose.suits[0].browsing && chosen[0] == 2 && !confirmations,
+        "replacement receives its own accept before closing");
+    stepList(0x400); // reopen the browser for the search checks
+    recomp_input_keyboard_event(0x71, true);
+    stepList(0);
+    recomp_input_keyboard_event(0x71, false);
+    check(recomp_input_keyboard_text_wanted(), "F2 owns keyboard while searching");
+    recomp_input_keyboard_char('c');
+    recomp_input_keyboard_char('H');
+    recomp_input_keyboard_char(13);
+    check(stepList(0).suits[0].row_count == 1 && chosen[0] == 3 && !recomp_input_keyboard_text_wanted(),
+        "case-insensitive search releases keyboard");
+    check(!stepList(0x100).suits[0].browsing && !confirmations, "first A accepts browser result");
+    check(!stepList(0x100).suits[0].visible && confirmations == 1 && chosen[0] == 3 && !pickerActive[0],
+        "second A confirms and closes");
+    record(0)[0] = 0;
+    groupCount = 1;
+    check(stepList(1).suits[0].active && chosen[0] == 3, "one unlocked group and remembered suit");
+    stepList(0x200); // close the list
+    check(!stepList(0x200).suits[0].visible && chosen[0] == RECOMP_COSTUME_UNSET,
+        "cancel clears preview");
+    stepList(0x400);
+    check(confirmations == 2 && chosen[0] == -1, "stock X still confirms its costume column");
+    record(0)[0] = 0;
+    nextPickSlot = 1;
+    stepList(1);
+    check(chosen[1] == 2 && chosen[0] == -1, "CPU-side pick starts at first favorite independently");
+    stepList(0x100);
+    stepList(0x800);
+    check(chosen[1] != 2 && chosen[1] >= 0 && confirmations == 2, "random rolls another suit");
+    stepList(0x400);
+    recomp_input_keyboard_event(0x71, true);
+    stepList(0);
+    recomp_input_keyboard_event(0x71, false);
+    setupNewMatch();
+    check(!recomp_input_keyboard_text_wanted(), "leaving selection stops text capture");
+    check(!stepList(0).suits[1].active && chosen[1] == RECOMP_COSTUME_UNSET, "fresh match resets slots");
+    failedLoad = true;
+    loadAttempts = 0;
+    auto unavailable = stepList(2).suits[1];
+    check(!unavailable.active && loadAttempts == 2 && std::strstr(unavailable.title, "disc"),
+        "a bad disc cannot stall entry by trying the whole catalog or silently loop");
+    failedLoad = false;
+    check(stepList(2).suits[1].browsing, "another press can try the remaining suit");
+    setupNewMatch();
+    nextPickSlot = 0xffffffffu;
+    hasDisc = false;
+    return failures == 0;
 }
 
 bool test_opt_in_default_off()
@@ -405,5 +664,6 @@ int main()
     if (!test_remembers_confirmation()) return 1;
     if (!test_online_stands_down()) return 1;
     if (!test_stage()) return 1;
+    if (!test_virtual_row()) return 1;
     return failures == 0 ? 0 : 1;
 }

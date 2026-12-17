@@ -58,7 +58,8 @@ bool recomp_overlay_add_control(RecompOverlayText *text, unsigned row,
 bool recomp_overlay_empty(const RecompOverlayText *text)
 {
     return text == NULL ||
-        (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0' && !text->camera.active);
+        (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0' && !text->camera.active &&
+            !text->suits[0].visible && !text->suits[1].visible);
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
