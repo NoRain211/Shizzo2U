@@ -223,8 +223,8 @@ class Doa4LayoutTests(unittest.TestCase):
         wid_off = len_off + cols * 4
         ang_off = wid_off + rows * 4
         pts_off = ang_off + rows * 4 + 16
-        # 6 pins + (6*2 = 12) separator rows = 18 vec4s
-        ref_off = pts_off + (rows + rows * cols) * 16
+        # 6 pins + (6*2 = 12) cells of (1 vertex node + 1 separator) = 30 vec4s
+        ref_off = pts_off + (rows + 2 * rows * cols) * 16
         sec = bytearray(ref_off + rows * cols * 4 + 16)
         struct.pack_into(">II", sec, 0, 2 << 24, rec_off)
         struct.pack_into(">II", sec, 8, 0xFF << 24, 0)
@@ -237,12 +237,13 @@ class Doa4LayoutTests(unittest.TestCase):
             struct.pack_into(">f", sec, wid_off + i * 4, 0.03 + 0.001 * i)
             struct.pack_into(">I", sec, ang_off + i * 4, 0x1000 * (i + 1))
         for k in range(rows * cols):
-            struct.pack_into(">f", sec, pts_off + (rows + k) * 16, 999.0)
-            struct.pack_into(">I", sec, ref_off + k * 4, 0xFFFFFFFF)
+            struct.pack_into(">f", sec, pts_off + (rows + 2 * k + 1) * 16, 999.0)
+            struct.pack_into(">I", sec, ref_off + k * 4, 0)
         cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
         recs = list(costume_doa4_cloth.records(cat, 0))
-        model = SimpleNamespace(entries=recs, notes=[], cats=[(cat, 0)], shortened=[], shift=None)
-        out = costume_doa4_cloth.physics_section(model)
+        model = SimpleNamespace(entries=recs, notes=[], cats=[(cat, 0)], shortened=[], shift=None, local=set())
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=lambda _m, _o, arr: arr):
+            out = costume_doa4_cloth.physics_section(model)
         rec_out = struct.unpack_from("<II", out, 0)[1]
         lt_out, wt_out, at_out = struct.unpack_from("<3I", out, rec_out + 52)
         self.assertGreater(lt_out, 0)
