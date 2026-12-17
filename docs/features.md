@@ -441,8 +441,8 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
 - **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
   costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
   Christie (`20`, when `private/christie/cos00.cat` is present) straight from
-  your own Dead or Alive 4 ISO or extracted disc folder into offline
-  `mods/<costume>/costumes/` additions, Left/Right variants, offline stock
+  your own Dead or Alive 4 ISO or extracted disc folder into
+  `mods/<costume>/costumes/` additions, Left/Right variants, stock
   replacements (`rNN`, toggleable with `--no-stock-replacements`), and native
   `.mcl` hair/cloth physics sidecars (requires `numpy`, plus `Pillow>=11.2.1`
   if any costume exceeds 8 MiB and needs compressed texture downscaling).
