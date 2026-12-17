@@ -819,6 +819,7 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
         const uint32_t fallback_dest = kernel_arg(2u);
         const uint32_t size_out_ptr = kernel_arg(3u);
         recomp_multi_cloth_note_cat(fallback_dest, 0u, NULL);
+        if (size_out_ptr != 0u) *recomp_memory_u32(size_out_ptr) = 0u;
         (fallback != NULL ? fallback : sub_000D6F60)();
         if (size_out_ptr != 0u) {
             const uint32_t stock_size = *recomp_memory_u32(size_out_ptr);
