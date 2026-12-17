@@ -727,8 +727,8 @@ def plain_doa3_cat(cat):
 
 # ---- Mods folder layout helpers ---------------------------------------------
 
-def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Yield (mod_name_lower, char_id, stem_lower, xpr_path) for active `.xpr` files under `mods_dir`."""
+def _iter_active_costume_files(mods_dir, suffix, ignore_mods=(), ignore_rel_by_mod=None):
+    """Yield (mod_name_lower, char_id, stem_lower, path) for active `*{suffix}` files under `mods_dir`."""
     mods_dir = Path(mods_dir)
     ignored = {m.lower() for m in ignore_mods}
     ignored_rels = {
@@ -745,7 +745,7 @@ def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
         if not costumes.is_dir():
             continue
         skip_rels = ignored_rels.get(mod_low, ())
-        for p in sorted(costumes.rglob("*.xpr")):
+        for p in sorted(costumes.rglob(f"*{suffix}")):
             rel_no_ext = p.relative_to(mod).with_suffix("").as_posix().lower()
             if rel_no_ext in skip_rels:
                 continue
@@ -759,7 +759,7 @@ def _iter_active_costume_xprs(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
 def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
     """Per fighter character ID -> set of occupied primary slot numbers under `mods_dir`."""
     occupied = {}
-    for _mod, char_id, stem, _p in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
+    for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr", ignore_mods, ignore_rel_by_mod):
         if stem.startswith(("s", "r")):
             continue
         try:
@@ -772,13 +772,21 @@ def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
 
 
 def extra_pair_counts_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Per fighter character ID -> count of existing complete non-rNN extra costume pairs."""
-    stems_by_char = {}
-    for _mod, char_id, stem, p in _iter_active_costume_xprs(mods_dir, ignore_mods, ignore_rel_by_mod):
-        if stem.startswith("r") or not p.with_suffix(".cat").is_file():
-            continue
-        stems_by_char.setdefault(char_id, set()).add(stem)
-    return {c: len(stems) for c, stems in stems_by_char.items()}
+    """Per fighter character ID -> count of complete non-rNN extra pairs across active mods."""
+    xprs_by_char = {}
+    cats_by_char = {}
+    for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr", ignore_mods, ignore_rel_by_mod):
+        if not stem.startswith("r"):
+            xprs_by_char.setdefault(char_id, set()).add(stem)
+    for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat", ignore_mods, ignore_rel_by_mod):
+        if not stem.startswith("r"):
+            cats_by_char.setdefault(char_id, set()).add(stem)
+    out = {}
+    for c, xprs in xprs_by_char.items():
+        n = len(xprs & cats_by_char.get(c, set()))
+        if n:
+            out[c] = n
+    return out
 
 
 def next_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
@@ -830,9 +838,11 @@ def find_mod_primary_slots(mods_dir):
 
 
 def safe_mod_dir(out_dir, mod_name):
-    """Return `out_dir / mod_name`, rejecting empty names, dot segments, or path traversal."""
-    if not mod_name or mod_name in (".", "..") or any(ch in mod_name for ch in ("/", "\\", ":", "\0")):
-        raise ValueError(f"invalid mod folder name: {mod_name!r}")
+    """Return `out_dir / mod_name`, rejecting empty, hidden/disabled ('.'/'_'), or traversal names."""
+    if not mod_name or mod_name.startswith((".", "_")) or any(ch in mod_name for ch in ("/", "\\", ":", "\0")):
+        raise ValueError(
+            f"invalid mod folder name {mod_name!r} (choose a discoverable name not starting with '.' or '_')"
+        )
     root = Path(out_dir).resolve()
     target = (root / mod_name).resolve()
     if target.parent != root or target.name != mod_name:
@@ -908,6 +918,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
             _prune_empty_parents((mod_dir / rel).parent, stop_at=out_dir)
     except BaseException:
         if not committed:
+            keep_backup = True
             for rel, src in reversed(staged):
                 live = mod_dir / rel
                 if not src.exists() and live.is_file():
@@ -915,6 +926,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
                         live.unlink()
                     except OSError:
                         pass
+            restore_failed = False
             for bak in sorted(backup_dir.rglob("*"), reverse=True):
                 if not bak.is_file():
                     continue
@@ -924,11 +936,12 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
                     live.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(bak, live)
                 except OSError as restore_err:
-                    keep_backup = True
+                    restore_failed = True
                     print(
                         f"Warning: could not restore {live} ({restore_err}); backup kept at {backup_dir}",
                         file=sys.stderr,
                     )
+            keep_backup = restore_failed
             if created_mod_dir and not keep_backup and mod_dir.is_dir():
                 shutil.rmtree(mod_dir, ignore_errors=True)
         raise
