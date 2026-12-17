@@ -223,9 +223,13 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   intro/win poses with subtitles, but no pair tag throws. Her life-bar face is
   made from her Character Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**
-  - **Tengu's stage (The Miyama)** is selectable before **Random** (outside
-    offline Tag, and in Live Tag / Team Battle). Press **Up / Down** on it to
-    cycle its four working stage variants.
+  - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
+    plus **The Miyama**) is selectable in offline and online Tag and Team
+    Battle, and included in Tag / Team Battle rematch rotations, Random draws,
+    Tag Time Attack, and Team Battle five-bout courses (Survival keeps its
+    fixed arena).
+  - **Tengu's stage (The Miyama)** is selectable before **Random** in every
+    mode. Press **Up / Down** on it to cycle its four working stage variants.
   - **Offline stage variant cycling:** Press **Up / Down** on **The Aerial
     Gardens** (day / night), **The Great Opera** (fire / calm) or **The White
     Storm** (clear / snowing).
@@ -639,7 +643,8 @@ the runner with a diagnostic line in `private/play-logs`.
 | --- | --- |
 | Boot, menus, attract demo, character select | Working |
 | Stages and endings | Every stage, Story ending, credits and epilogue played |
-| Tengu's stage (The Miyama) | Selectable before Random (outside offline Tag, and in Live Tag / Team Battle); played in Sparring and Live single battle |
+| Tengu's stage (The Miyama) | Selectable before Random in all modes (including offline/online Tag and Team Battle); played in Sparring and Live single battle |
+| All stages in Tag & Team Battle | Verified in unit tests and lifted-code probes (Stage Select, rotations, courses, tier transitions, KO replay, spectator stream); not yet played through in a full live Tag or Team match |
 | Christie (DOA3 import) | Playable with all 5 DOA3 costumes, DOA3 voice/subtitles, Command List / Exercise, DOA4 hit voices, and optional DOA4 slope throws; no Story mode or pair tag throws |
 | Story, Watch, Sparring | Played in development runs (including 4K / 60 fps Watch fights on The Burai Zenin); other characters, Versus, Tag, Survival and Time Attack not fully played through |
 | Native 16:9, 16:10, 21:9, 32:9, up to 4K, MSAA (up to 8x), SMAA Ultra | Working; `32:9` tried in attract demo and Story character select on D3D11 and Vulkan |

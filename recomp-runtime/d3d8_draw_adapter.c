@@ -10,6 +10,7 @@
 #include "kernel_abi.h"
 #include "scene_freeze_adapter.h"
 #include "stop_report.h"
+#include "xbox_memory_layout.h"
 
 #include <float.h>
 #include <math.h>
@@ -243,9 +244,9 @@ static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTex
     if (!recomp_d3d_texture_resolve_cpu_address(desc->data, &address))
         recomp_stop(2, "d3d8:draw-texture-address");
     /* A chain that runs past RAM keeps level 0, as it did before. */
-    if (address >= RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:draw-texture-address");
-    if (bytes > RECOMP_XBOX_RAM_SIZE - address) bytes = level0;
-    if (bytes > RECOMP_XBOX_RAM_SIZE - address) recomp_stop(2, "d3d8:draw-texture-span");
+    const uint32_t remaining = xbox_texture_remaining(address);
+    if (bytes > remaining) bytes = level0;
+    if (bytes > remaining) recomp_stop(2, "d3d8:draw-texture-span");
     out->bytes = recomp_memory(address, (size_t)bytes);
     out->byte_count = (uint32_t)bytes;
     out->bound = true;
