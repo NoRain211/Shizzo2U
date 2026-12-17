@@ -193,6 +193,19 @@ class DimensionsTests(unittest.TestCase):
             os.remove(os.path.join(folder, "romfs", "sound", "bgm.sso"))
             self.assertIsNone(soundtrack.detect(soundtrack.open_source(os.path.join(folder, "romfs"))))
 
+    def test_invalid_romfs_sizes_are_rejected_before_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder, "game.3ds")
+            ctr_image(image, {"sound/bgm.ssw": b"bank"})
+            raw = bytearray(image.read_bytes())
+            file_at = struct.unpack_from("<I", raw, 0x6000 + 7 * 4)[0]
+            for at in (0x6000 + 4 * 4, 0x6000 + file_at + 16, 0x6000 + file_at + 28):
+                damaged = raw.copy()
+                struct.pack_into("<I", damaged, at, 0xFFFFFFFF)
+                image.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, "RomFS"):
+                    soundtrack.open_source(image)
+
     def test_dsp_adpcm_decodes_to_stereo_pcm(self):
         samples = [1, -2, 3, 7, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         # Scale 4 and no prediction: each sample is its nibble times 16.
@@ -217,6 +230,11 @@ class DimensionsTests(unittest.TestCase):
         struct.pack_into("<I", huge, info + 8 + 12, 0x40000000)
         with self.assertRaisesRegex(ValueError, "truncated"):
             soundtrack.cwav_pcm(bytes(huge))
+
+    def test_incomplete_or_empty_bank_is_not_an_album(self):
+        for data in (xws([]), xws([])[:-30], xws([b"x"])[:-5]):
+            with self.assertRaises(ValueError):
+                soundtrack.xws_streams(data)
 
     def test_dimensions_bank_becomes_the_doad_album(self):
         silence = [(0x00, [0] * 14)]

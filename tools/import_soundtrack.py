@@ -849,7 +849,11 @@ def xws_streams(data):
     bank = data.find(b"MSFBANK\0")
     if bank < 0:
         raise ValueError("bgm.ssw has no wave bank")
+    if bank + 0x30 > len(data):
+        raise ValueError("bgm.ssw has a truncated wave bank")
     count = struct.unpack_from("<I", data, bank + 0x14)[0]
+    if not count or count > (len(data) - bank - 0x30) // 8:
+        raise ValueError("bgm.ssw has an invalid stream count")
     offsets = struct.unpack_from(f"<{count}I", data, bank + 0x30)
     sizes = struct.unpack_from(f"<{count}I", data, bank + 0x30 + 4 * count)
     streams = [(bank + offset, size) for offset, size in zip(offsets, sizes)]

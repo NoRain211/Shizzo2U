@@ -758,7 +758,11 @@ static int16_t meter_ring[METER_RING];
 static float meter_held[METER_BANDS];
 static uint32_t random_state = 0x9e3779b9u;
 
+#ifdef RECOMP_JUKEBOX_NOW_MS
+static double now_ms(void) { return RECOMP_JUKEBOX_NOW_MS(); }
+#else
 static double now_ms(void) { return recomp_host_monotonic_ms(); }
+#endif
 
 /* Ends the track but leaves the game's sound as it is. */
 static void release(void)
