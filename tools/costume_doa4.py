@@ -102,13 +102,16 @@ class Costume:
                     m[3, :3] += neck - root
                 self.world.append(m)
         if not self.low:
-            fallback = self.high.get(0, 0)
-            self.low = {b: self.high.get(b, fallback) for b in range(15)}
+            self.low = {b: self.high[b] for b in range(15) if b in self.high}
         if not self.shadow:
-            self.shadow = dict(self.low)
+            fallback = self.high.get(0, 0)
+            self.shadow = {b: self.low.get(b, fallback) for b in range(15)}
         self.origins = {b: self.world[i][3, :3] for b, i in self.high.items()}
-        self.bone = {i: b for group in (self.high, self.joint, self.low, self.shadow)
-                     for b, i in group.items()}
+        self.bone = {}
+        for group in (self.high, self.joint, self.low, self.shadow):
+            for b, i in group.items():
+                if b in self.origins:
+                    self.bone.setdefault(i, b)
         self.local = set()
         self.entries = []
         for cat, base in self.cats:
@@ -142,7 +145,11 @@ class Costume:
             v = m.vertices.copy()
             origin = matrix[3, :3] if i in self.local else self.origins[self.bone[i]]
             v[:, :3] = v[:, :3] @ matrix[:3, :3] + matrix[3, :3] - origin
-            source = shadow_normals(m) if i in self.shadow.values() else v[:, 3:6]
+            source = (
+                shadow_normals(m)
+                if i in self.shadow.values() and i not in self.high.values()
+                else v[:, 3:6]
+            )
             normal = source @ np.linalg.inv(matrix[:3, :3]).T
             lengths = np.linalg.norm(normal, axis=1, keepdims=True)
             normal[lengths[:, 0] == 0] = (0, 1, 0)
