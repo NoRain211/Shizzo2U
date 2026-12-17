@@ -111,6 +111,8 @@ bool runMotion(RecompD3dPresenter *presenter)
 {
     presenter->motion_done = true;
     if (presenter->depth_sample == nullptr || !ensureMotion(presenter)) {
+        // A lost device's recovery rebuilds it; only a healthy failure disables motion.
+        if (presenter->device != nullptr && FAILED(presenter->device->GetDeviceRemovedReason())) return false;
         std::fprintf(stderr, "recomp d3d presenter: motion vectors cannot read this depth buffer;"
             " they and the jitter stay off\n");
         presenter->motion = {};
