@@ -329,14 +329,17 @@ def nearest_hand_keys(model, template):
 
 def drop_hand_pose(sets):
     """Merge the two most alike hand poses on both hands to fit CAT size budget."""
-    values = sets[0][2]
+    right, left = sets[0][2], sets[1][2]
     groups = {}
-    for s, rows in enumerate(values):
-        groups.setdefault(rows.tobytes(), []).append(s)
+    for s in range(len(right)):
+        groups.setdefault((right[s].tobytes(), left[s].tobytes()), []).append(s)
     groups = sorted(groups.values(), key=lambda g: (0 not in g, -len(g)))
     if len(groups) < 3:
         return False
-    motion = [hand_motion(values[g[0]], values[0]) for g in groups]
+    motion = [
+        np.concatenate([hand_motion(right[g[0]], right[0]), hand_motion(left[g[0]], left[0])])
+        for g in groups
+    ]
     gone, to = min(((j, i) for j in range(1, len(groups)) for i in range(j)),
                    key=lambda p: np.linalg.norm(motion[p[0]] - motion[p[1]]))
     gone, to = groups[gone], groups[to][0]
