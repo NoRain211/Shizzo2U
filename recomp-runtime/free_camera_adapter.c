@@ -85,18 +85,10 @@ enum {
     FIGHTERS = 4u,
     /* The task that updates and builds the cameras; it draws nothing. */
     CAMERA_TASK_FUNCTION = 0x0003E490u,
-    /* Stage camera-occlusion fade tests (cdecl): walls/pillars fade to zero
-       when close to the camera or between the camera and a fighter. */
-    STAGE_MESH_BLOCKS_SEGMENT = 0x0014B4D0u,
-    STAGE_MESH_NEAR_POINT = 0x0014B5E0u,
-    STAGE_CYLINDER_OCCLUSION = 0x0014B690u,
 };
 
-/* The lifted bodies of the camera build and stage occlusion fade helpers. */
+/* The lifted body of the camera build. */
 extern void sub_000399D0(void);
-extern void sub_0014B4D0(void);
-extern void sub_0014B5E0(void);
-extern void sub_0014B690(void);
 
 static const float STICK_DEADZONE = 0.15f;
 /* At a field of view of one radian. */
@@ -960,51 +952,11 @@ static void camera_build(void)
     sub_000399D0();
 }
 
-/* 0x0014B4D0 / 0x0014B5E0 / 0x0014B690 (cdecl): stage camera-occlusion fade
-   tests. While flying, report clear so walls and pillars do not fade out. */
-static void stage_mesh_blocks_segment(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 1u;
-        return;
-    }
-    sub_0014B4D0();
-}
-
-static void stage_mesh_near_point(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B5E0();
-}
-
-static void stage_cylinder_occlusion(void)
-{
-    if (flying_hooks_active()) {
-        uint32_t entries = 0u;
-        int32_t count = 0;
-        recomp_guest_load(&entries, recomp_runtime.registers.esp + 4u, sizeof entries);
-        recomp_guest_load(&count, recomp_runtime.registers.esp + 8u, sizeof count);
-        recomp_free_camera_clear_cylinders(entries, count);
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B690();
-}
-
 RecompFunction recomp_free_camera_lookup_manual(uint32_t guest_address)
 {
     /* Routed for every boot, so a cached lookup sees a later online switch;
-       each wrapper checks the state itself. */
+       the wrapper checks the state itself. */
     if (!state.installed) return NULL;
     if (guest_address == CAMERA_BUILD) return camera_build;
-    if (guest_address == STAGE_MESH_BLOCKS_SEGMENT) return stage_mesh_blocks_segment;
-    if (guest_address == STAGE_MESH_NEAR_POINT) return stage_mesh_near_point;
-    if (guest_address == STAGE_CYLINDER_OCCLUSION) return stage_cylinder_occlusion;
     return NULL;
 }

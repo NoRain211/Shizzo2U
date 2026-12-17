@@ -13,11 +13,6 @@ enum {
        Replay). Menus, the title screen and the attract loop are outside 5. */
     GAME_MODE_STATE = 0x008A56D0u,
     GAME_MODE_STATE_MATCH = 5u,
-    /* Stage cylinder occlusion entry layout (0x0014B690). */
-    CYLINDER_STRIDE = 0x20u,
-    CYLINDER_ALPHA = 0x18u,
-    CYLINDER_OCCLUDED = 0x1Cu,
-    CYLINDER_MAX_COUNT = 1024,
 };
 
 static const float FREE_CAMERA_NEAR_PLANE = 0.03f;
@@ -90,16 +85,4 @@ bool recomp_free_camera_in_fight_mode(void)
     uint8_t mode_state = 0u;
     recomp_guest_load(&mode_state, GAME_MODE_STATE, sizeof mode_state);
     return mode_state == GAME_MODE_STATE_MATCH;
-}
-
-void recomp_free_camera_clear_cylinders(uint32_t entries, int32_t count)
-{
-    if (entries == 0u || count <= 0 || count > CYLINDER_MAX_COUNT) return;
-    const float opaque = 1.0f;
-    const uint32_t clear = 0u;
-    for (int32_t i = 0; i < count; ++i) {
-        const uint32_t base = entries + (uint32_t)i * CYLINDER_STRIDE;
-        recomp_guest_store(base + CYLINDER_ALPHA, &opaque, sizeof opaque);
-        recomp_guest_store(base + CYLINDER_OCCLUDED, &clear, sizeof clear);
-    }
 }
