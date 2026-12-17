@@ -2,7 +2,7 @@
 // macOS launcher: pick resolution, display mode, anti-aliasing, sharpening, ambient occlusion,
 // lighting, widescreen, 5.1 surround, hit voices, the free camera, the intro skip, the staff-roll
 // dedication card and texture dumping, remember them in private/launcher.json, then exit 0 so
-// launcher.sh starts the game. Mirrors tools/launcher.cs, its GAME page's build included,
+// launcher.sh starts the game. Mirrors tools/launcher.cs, including the GAME page,
 // with MSAA up to SDL_GPU's 8x. Adapted from committed DOA3 tools/launcher_macos.swift at ce393e4.
 // Keyboard, mouse and GameController pads all work. Exits 1 if the window is closed.
 import AppKit
@@ -177,7 +177,6 @@ final class LauncherView: NSView {
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
-    let buildRow = Row("Build Game", "Builds the game from your Disc 2 ISO (~10 minutes)", ["Build"], 0)
     let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
                         : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
     let checkAtStart = Row("Check at Startup", "Looks for a newer release automatically when the launcher opens", ["Off", "On"],
@@ -198,7 +197,7 @@ final class LauncherView: NSView {
 
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
-             rows: [playRow, chooseGame, buildRow], hasDefaults: false),
+             rows: [playRow, chooseGame], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
@@ -267,7 +266,6 @@ final class LauncherView: NSView {
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
-        buildRow.action = { [weak self] in self?.toggleBuild() }
         showGame()
         registerForDraggedTypes([.fileURL])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
@@ -389,9 +387,9 @@ final class LauncherView: NSView {
         showGame()
         tab = LauncherView.gamePage
         inPage = true
-        row = 2
+        row = 1
         scrollPx = 0
-        notice = "Disc: " + (path as NSString).lastPathComponent + ". Choose Build to start"
+        startBuild()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
@@ -404,18 +402,12 @@ final class LauncherView: NSView {
         return true
     }
 
-    func toggleBuild() {
-        if buildProcess != nil { cancelBuild(); return }
-        startBuild()
-    }
-
     func cancelBuild() {
         guard buildProcess != nil else { return }
         stopBuild()
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
-        buildRow.names = ["Build"]
         taskProgress = nil
         stopDeadline = .distantPast
         notice = "Build cancelled"
@@ -449,7 +441,6 @@ final class LauncherView: NSView {
         buildProcess = process
         stopDeadline = .distantPast
         buildStart = Date()
-        buildRow.names = ["Cancel"]
         taskProgress = "Building 00:00  \u{00B7}  Starting..."
         notice = nil
         buildTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -477,7 +468,6 @@ final class LauncherView: NSView {
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
-        buildRow.names = ["Build"]
         taskProgress = nil
         built = isBuilt()
         showGame()
@@ -488,7 +478,7 @@ final class LauncherView: NSView {
             let tail = logTail()
             let base = tail.hasPrefix("Build failed") ? tail : "Build failed: " + tail
             notice = base + " (see private/build.log)"
-            if tab == LauncherView.gamePage { inPage = true; row = 2; scrollPx = 0 }
+            if tab == LauncherView.gamePage { inPage = true; row = 1; scrollPx = 0 }
         }
         needsDisplay = true
     }
@@ -587,13 +577,13 @@ final class LauncherView: NSView {
     func startGame() {
         if waitForInstall() { return }
         if buildProcess != nil {
-            tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
+            tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
             notice = "Wait for the build to finish"
             return
         }
         if !built {
-            tab = LauncherView.gamePage; inPage = true; row = gameSource.isEmpty ? 1 : 2; scrollPx = 0
-            notice = "Build the game first"
+            tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+            notice = "Choose or drop your Disc 2 ISO to build the game"
             return
         }
         onPlay()
@@ -603,7 +593,6 @@ final class LauncherView: NSView {
         if waitForInstall() { return }
         if buildProcess != nil { notice = "Wait for the build to finish"; return }
         if built { startGame(); return }
-        if !gameSource.isEmpty { tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0; startBuild(); return }
         tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
         chooseGameDisc()
     }
@@ -843,7 +832,6 @@ final class LauncherView: NSView {
 
     func rowDetail(_ r: Row) -> String? {
         if r === chooseGame { return gameSource.isEmpty ? "No ISO selected" : (gameSource as NSString).lastPathComponent }
-        if r === buildRow { return built ? "Built and ready" : "Not built yet" }
         if r === updateRow {
             if let p = pending { return "v\(p) available" }
             return updaterAvailable ? "Up to date" : "Source checkout"
@@ -852,7 +840,6 @@ final class LauncherView: NSView {
     }
 
     func rowVerb(_ r: Row) -> String {
-        if r === buildRow { return buildProcess != nil ? "Cancel" : (built ? "Rebuild" : "Build") }
         return r.names.first ?? "Open"
     }
 
@@ -924,12 +911,12 @@ final class LauncherView: NSView {
         NSRect(x: 16, y: h - 118, width: railW - 32, height: 1).fill(using: .sourceOver)
         playRect = NSRect(x: 14, y: h - 104, width: railW - 28, height: 42)
         let canPlay = built && buildProcess == nil && !installing
-        let primaryGold = canPlay || (!built && !gameSource.isEmpty && buildProcess == nil)
+        let primaryGold = canPlay || (!built && buildProcess == nil && !installing)
         let playPath = NSBezierPath(roundedRect: playRect, xRadius: 8, yRadius: 8)
         (primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? rgb(255, 255, 255, 28) : rgb(255, 255, 255, 16))).setFill()
         playPath.fill()
         if !primaryGold { rgb(255, 255, 255, 36).setStroke(); playPath.lineWidth = 1; playPath.stroke() }
-        let ctaLabel = buildProcess != nil ? "Working..." : (built ? "Play" : (gameSource.isEmpty ? "Choose ISO" : "Build Game"))
+        let ctaLabel = buildProcess != nil ? "Building..." : (built ? "Play" : "Choose ISO")
         text(ctaLabel, ctaFont, primaryGold ? darkInk : ink, playRect, .center)
         if canPlay {
             text(gamepadMode ? "START" : "F5", smallFont, rgb(26, 19, 13, 150),
@@ -1034,14 +1021,12 @@ final class LauncherView: NSView {
                 let bw = max(88, width(verb, ctrlFont) + 26)
                 let btn = NSRect(x: rr.maxX - bw - 8, y: rr.minY + (rr.height - 26) / 2, width: bw, height: 26)
                 segRects[i] = [btn]
-                let cancelStyle = r === buildRow && buildProcess != nil
-                let fill = cancelStyle ? (hovered ? dangerHover : danger)
-                    : (hovered ? rgb(229, 181, 123, 44) : (selected ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 16)))
-                let borderCol = cancelStyle ? danger : (hovered ? rgb(229, 181, 123, 150) : rgb(255, 255, 255, 34))
+                let fill = hovered ? rgb(229, 181, 123, 44) : (selected ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 16))
+                let borderCol = hovered ? rgb(229, 181, 123, 150) : rgb(255, 255, 255, 34)
                 let bp = NSBezierPath(roundedRect: btn, xRadius: 6, yRadius: 6)
                 fill.setFill(); bp.fill()
                 borderCol.setStroke(); bp.lineWidth = 1; bp.stroke()
-                text(verb, ctrlFont, cancelStyle ? .white : ink, btn, .center)
+                text(verb, ctrlFont, ink, btn, .center)
                 if let detail = rowDetail(r) {
                     text(detail, metaFont, muted, NSRect(x: rr.minX + 190, y: rr.minY, width: max(20, btn.minX - (rr.minX + 204)), height: rr.height), .right)
                 }
