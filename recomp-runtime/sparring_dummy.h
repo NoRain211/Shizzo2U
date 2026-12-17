@@ -11,9 +11,9 @@
 extern "C" {
 #endif
 
-/* PC SETTINGS' Sparring Dummy row (CPU/2P): with a second controller
-   connected, offline Sparring gives the dummy side to that pad. The choice
-   takes effect on the next Sparring match (sparring_dummy.c). */
+/* PC SETTINGS' Sparring Dummy row (CPU/2P): offline Sparring gives the dummy
+   to the first connected pad without a side (normally controller 2) when
+   leaving character select. AGAIN keeps the current assignment. */
 void recomp_sparring_dummy_set_enabled(bool on);
 void recomp_sparring_dummy_set_online(bool online);
 RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t guest_address);

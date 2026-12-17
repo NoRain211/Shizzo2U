@@ -48,7 +48,7 @@ enum RecompPcSetting {
     RECOMP_PC_KEYBOARD_PORT, /* P1, P2, P3, P4: which player port the keyboard drives */
     RECOMP_PC_FPS,           /* 60, 120, 180, 240: native frame interpolation (d3d_interp.h) */
     RECOMP_PC_VOICE_CHAT,    /* Muted, On, Off: Live voice chat and the microphone (voice_capture.h) */
-    RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: controller 2 moves the Sparring dummy (sparring_dummy.h) */
+    RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: first free pad controls the Sparring dummy (sparring_dummy.h) */
     RECOMP_PC_SETTING_COUNT
 };
 

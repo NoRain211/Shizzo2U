@@ -821,7 +821,7 @@ int main(void)
     const uint32_t dummy_help[3] = {19u, 6u, 0u};
     hook(0x00091560u, dummy_help, 3u);
     expect("sparring dummy help", strcmp(help_line(help_text),
-        "Controller 2 moves the Sparring dummy in the next match.") == 0);
+        "The first free pad controls the dummy after character select.") == 0);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
