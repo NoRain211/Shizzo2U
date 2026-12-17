@@ -296,20 +296,10 @@ static void launch_new_image(void)
 
 static void fighter_render_task_dispatch(void)
 {
-    if (recomp_live_skip_hidden_draw()) {
-        RecompFunction live_fight = recomp_live_fight_lookup(0x0005a740u);
-        if (live_fight != NULL) {
-            live_fight();
-            return;
-        }
-    }
-    RecompFunction multi_cloth = recomp_multi_cloth_lookup_manual(0x0005a740u);
-    if (multi_cloth != NULL) {
-        multi_cloth();
-        return;
-    }
-    RecompFunction live_fight = recomp_live_fight_lookup(0x0005a740u);
-    if (live_fight != NULL) live_fight();
+    /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
+       multi_cloth so hidden rollback reruns skip GPU draw while still stepping
+       deterministic cloth physics identically to visible frames. */
+    recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
 }
 
 RecompFunction recomp_lookup_manual(uint32_t guest_address)

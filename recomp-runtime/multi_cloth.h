@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Native DOA4 MULTI_CLOTH solver for offline add-on costumes.
+/* Native DOA4 MULTI_CLOTH solver for add-on costumes (offline and online).
    Loads a companion <costume>.mcl file beside a converted .cat when the game
    initialises a fighter's physics (0x587f0), then steps Verlet/PBD cloth
    sheets with DOA4 capsule/sphere/ellipsoid/OBB bone colliders and smooth
@@ -28,15 +28,23 @@ enum {
    resolve its sibling .mcl file. */
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path);
 
-/* Disables native multi-cloth during online sessions (rollback does not
-   snapshot host-side multi-cloth buffers). */
-void recomp_multi_cloth_set_online(bool online);
-
 /* Releases all loaded multi-cloth state. */
 void recomp_multi_cloth_reset(void);
 
+/* Runs the fighter render task (0x5a740) through an optional base hook (such as
+   live_fight's hidden-frame skip-draw wrapper) and then steps loaded multi-cloth. */
+void recomp_multi_cloth_render_task_with_base(RecompFunction base);
+
 /* Returns the manual hooks for 0x587f0 (physics init) and 0x5a740 (render task). */
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address);
+
+/* Rollback / SyncTest snapshot interface for host-side cloth physics buffers. */
+size_t recomp_multi_cloth_state_size(void);
+void recomp_multi_cloth_state_save(void *state);
+void recomp_multi_cloth_state_restore(const void *state);
+bool recomp_multi_cloth_state_equal(const void *left, const void *right, size_t size);
+bool recomp_multi_cloth_state_restorable(const void *state, size_t size);
+void recomp_multi_cloth_state_release(void *state);
 
 /* Direct helpers for unit tests. */
 bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t size);

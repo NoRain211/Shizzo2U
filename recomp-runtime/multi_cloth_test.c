@@ -18,8 +18,10 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 
 /* Stubs for the lifted functions referenced by multi_cloth.c. */
+static unsigned stub_base_render_calls;
 void sub_000587F0(void) { recomp_runtime.registers.esp += 4u; }
 void sub_0005A740(void) { recomp_runtime.registers.esp += 4u; }
+static void stub_base_render_task(void) { ++stub_base_render_calls; recomp_runtime.registers.esp += 4u; }
 
 uint8_t *recomp_memory(uint32_t guest_address, size_t size)
 {
@@ -430,19 +432,71 @@ int main(void)
         remove(mcl_path);
     }
 
-    /* 9. Lookup stays cache-stable across online mode changes, while online suppresses stepping on a loaded slot. */
+    /* 9. Online render chaining + rollback snapshot save/restore/equal/restorable determinism. */
     {
-        size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
-        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "load slot for online suppression test");
-        recomp_multi_cloth_set_online(true);
-        ok &= check(recomp_multi_cloth_lookup_manual(0x000587f0u) != NULL, "physics hook stays cache-stable online");
-        ok &= check(recomp_multi_cloth_lookup_manual(0x0005a740u) != NULL, "render hook stays cache-stable online");
-        memset(g_ram + vb_data, 0, 96u);
-        recomp_multi_cloth_step_slot(0u, 0u, true);
-        ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1]) < 1e-6f, "online suppresses stepping on loaded slot");
-        recomp_multi_cloth_set_online(false);
-        recomp_multi_cloth_step_slot(0u, 0u, true);
-        ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1] - 0.5f) < 1e-4f, "offline resumes stepping on loaded slot");
+        recomp_multi_cloth_reset();
+        const size_t st_size = recomp_multi_cloth_state_size();
+        void *st0 = calloc(1u, st_size);
+        void *st1 = calloc(1u, st_size);
+        void *st2 = calloc(1u, st_size);
+        ok &= check(st0 != NULL && st1 != NULL && st2 != NULL, "alloc rollback snapshot buffers");
+        if (st0 != NULL && st1 != NULL && st2 != NULL) {
+            /* Empty-slot snapshot allocates nothing and restores cleanly. */
+            recomp_multi_cloth_state_save(st0);
+            recomp_multi_cloth_state_save(st1);
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "empty state restorable");
+            ok &= check(recomp_multi_cloth_state_equal(st0, st1, st_size), "empty states equal");
+            recomp_multi_cloth_state_restore(st0);
+            recomp_multi_cloth_state_release(st0);
+            recomp_multi_cloth_state_release(st1);
+
+            /* Load a slot, chain render_task_with_base, snapshot, advance 5 frames, rewind, and replay. */
+            size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+            ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "load slot for rollback test");
+            set_identity_bones(0u);
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+
+            /* Chained render_task_with_base runs base hook AND steps multi-cloth. */
+            stub_base_render_calls = 0u;
+            memset(g_ram + vb_data, 0, 96u);
+            const uint32_t stack = 0x00020000u;
+            recomp_runtime.registers.esp = stack;
+            put_u32(g_ram + stack + 4u, 0u);
+            put_u32(g_ram + stack + 8u, 0u);
+            recomp_multi_cloth_render_task_with_base(stub_base_render_task);
+            ok &= check(stub_base_render_calls == 1u && fabsf(((float *)recomp_memory(vb_data, 24u))[1] - 0.5f) < 1e-4f,
+                "render_task_with_base chains base hook and steps cloth");
+
+            recomp_multi_cloth_state_save(st0);
+            for (int f = 0; f < 5; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
+            recomp_multi_cloth_state_save(st1);
+            uint8_t vb_ref[64];
+            memcpy(vb_ref, recomp_memory(vb_data, 64u), sizeof vb_ref);
+            ok &= check(!recomp_multi_cloth_state_equal(st0, st1, st_size), "advancing cloth changes snapshot state");
+
+            /* Rewind to st0 and replay the same 5 frames: must match st1 and vb_ref bit-for-bit. */
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "active state restorable before reload");
+            recomp_multi_cloth_state_restore(st0);
+            for (int f = 0; f < 5; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
+            recomp_multi_cloth_state_save(st2);
+            ok &= check(recomp_multi_cloth_state_equal(st1, st2, st_size), "replayed cloth state equals original bit-for-bit");
+            ok &= check(memcmp(vb_ref, recomp_memory(vb_data, 64u), sizeof vb_ref) == 0,
+                "replayed cloth VB output equals original bit-for-bit");
+
+            /* Reloading a slot or noting a new .cat invalidates earlier snapshots' restorable check. */
+            ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "reload slot bumps generation");
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "slot reload invalidates old snapshot");
+            recomp_multi_cloth_state_release(st0);
+            recomp_multi_cloth_state_save(st0);
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "fresh snapshot restorable after reload");
+            recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, NULL);
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "note_cat invalidates old snapshot");
+
+            recomp_multi_cloth_state_release(st0);
+            recomp_multi_cloth_state_release(st1);
+            recomp_multi_cloth_state_release(st2);
+        }
+        free(st0); free(st1); free(st2);
 
         /* Negative sphere/capsule radii must be rejected on load. */
         size_t neg_s = build_test_mcl(mcl, 2u, z3, z3, z3, -0.15f);

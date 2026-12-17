@@ -35,7 +35,7 @@ typedef enum RecompSyncTestResult {
     RECOMP_SYNCTEST_SKIP,
 } RecompSyncTestResult;
 
-/* More than 19 modules is fatal. */
+/* More than 20 modules is fatal. */
 void recomp_synctest_set_modules(const RecompSyncTestModule *modules, size_t count);
 /* The runtime's real state table; defined beside the runtime, not the core. */
 void recomp_synctest_install_default_modules(void);

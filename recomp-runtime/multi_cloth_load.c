@@ -45,6 +45,7 @@ static void free_layer(McLayer *layer)
 void mc_clear_slot(unsigned slot)
 {
     if (slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
+    if (mc_slots[slot].layer_count > 0u) ++mc_slots[slot].generation;
     for (uint32_t i = 0u; i < mc_slots[slot].layer_count; ++i) {
         free_layer(&mc_slots[slot].layers[i]);
     }
@@ -580,6 +581,7 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         mc_clear_slot(slot);
         return false;
     }
+    ++mc_slots[slot].generation;
     mc_any_loaded = true;
     return true;
 }
