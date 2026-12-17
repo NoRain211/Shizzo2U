@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-enum { MAX_MODULES = 19u };
+enum { MAX_MODULES = 20u };
 
 struct RecompSyncTestState {
     void *block[MAX_MODULES];
