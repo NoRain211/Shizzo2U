@@ -490,7 +490,17 @@ int main(void)
             recomp_multi_cloth_state_save(st0);
             ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "fresh snapshot restorable after reload");
             recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, NULL);
-            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "note_cat invalidates old snapshot");
+            recomp_multi_cloth_note_cat(0x00210000u, 0u, NULL);
+            recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, "stock.xpr");
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "unrelated reads preserve snapshot");
+            recomp_multi_cloth_note_cat(0x00210000u, 0x1000u, "extra.cat");
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "adding cat invalidates snapshot");
+            recomp_multi_cloth_state_save(st0);
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "repeated save replaces snapshot");
+            recomp_multi_cloth_state_save(st0);
+            ok &= check(recomp_multi_cloth_state_restorable(st0, st_size), "repeated save into same block stays restorable");
+            recomp_multi_cloth_note_cat(0x00210800u, 0u, NULL);
+            ok &= check(!recomp_multi_cloth_state_restorable(st0, st_size), "clearing cat invalidates snapshot");
 
             recomp_multi_cloth_state_release(st0);
             recomp_multi_cloth_state_release(st1);
@@ -706,6 +716,65 @@ int main(void)
         b6_inv[14] = -0.16f;
         recomp_multi_cloth_step_slot(0u, 0u, false);
         ok &= check(sv1[2] > 0.25f, "front skirt node pops in front of fast-advancing thigh collider");
+    }
+
+    /* 12. Invalid guest object/VB pointers are skipped instead of wrapping or aborting. */
+    {
+        recomp_multi_cloth_reset();
+        set_identity_bones(0u);
+        set_bone_translation(0u, 1u, 0.0f, 1.0f, 0.0f);
+        const uint32_t obj_addr = 0x00110000u;
+        const uint32_t vb_handle_addr = 0x00110100u;
+        size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "load fixture for guest pointer checks");
+        uint8_t canary[96];
+        memset(canary, 0xa5, sizeof canary);
+
+        const struct { uint32_t ptr; const char *label; } bad_obj_ptrs[] = {
+            { 0xfffffff0u, "wrapped obj_ptr skipped" },
+            { 0x90000000u, "non-RAM-window obj_ptr skipped" },
+            { 0x00110001u, "misaligned obj_ptr skipped" },
+            { RECOMP_XBOX_PHYSICAL_ALIAS + RECOMP_XBOX_RAM_SIZE - 8u, "overflowing obj_ptr skipped" },
+        };
+        for (unsigned i = 0u; i < sizeof bad_obj_ptrs / sizeof bad_obj_ptrs[0]; ++i) {
+            setup_vb(0u, 5u, obj_addr, vb_handle_addr, vb_data, 4u);
+            /* Readable stale fields the bad pointers would reach through 32-bit wrapping or the test alias mask. */
+            put_u32(recomp_memory(0x10u, 4u), 1u);
+            put_u32(recomp_memory(0x14u, 4u), vb_handle_addr);
+            put_u32(recomp_memory(0x20u, 4u), 1u);
+            put_u32(recomp_memory(0x24u, 4u), vb_handle_addr);
+            put_u32(recomp_memory(obj_addr + 0x21u, 4u), 1u);
+            put_u32(recomp_memory(obj_addr + 0x25u, 4u), vb_handle_addr);
+            *recomp_memory_u32(0x00eb34a0u + 5u * 4u) = bad_obj_ptrs[i].ptr;
+            memcpy(recomp_memory(vb_data, sizeof canary), canary, sizeof canary);
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+            ok &= check(memcmp(canary, recomp_memory(vb_data, sizeof canary), sizeof canary) == 0,
+                bad_obj_ptrs[i].label);
+        }
+
+        const struct { uint32_t handle; const char *label; } bad_vb_handles[] = {
+            { 0xfffffffcU, "wrapped vb_handle skipped" },
+            { 0x90000000U, "non-RAM-window vb_handle skipped" },
+            { 0x00110101u, "misaligned vb_handle skipped" },
+            { RECOMP_XBOX_PHYSICAL_ALIAS + RECOMP_XBOX_RAM_SIZE - 4u, "overflowing vb_handle skipped" },
+        };
+        for (unsigned i = 0u; i < sizeof bad_vb_handles / sizeof bad_vb_handles[0]; ++i) {
+            setup_vb(0u, 5u, obj_addr, vb_handle_addr, vb_data, 4u);
+            *recomp_memory_u32(obj_addr + 0x24u) = bad_vb_handles[i].handle;
+            put_u32(recomp_memory(0x00u, 4u), vb_data);
+            put_u32(recomp_memory(0x04u, 4u), vb_data);
+            put_u32(recomp_memory(vb_handle_addr + 5u, 4u), vb_data);
+            memcpy(recomp_memory(vb_data, sizeof canary), canary, sizeof canary);
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+            ok &= check(memcmp(canary, recomp_memory(vb_data, sizeof canary), sizeof canary) == 0,
+                bad_vb_handles[i].label);
+        }
+
+        setup_vb(0u, 5u, obj_addr, vb_handle_addr, vb_data, 4u);
+        memset(recomp_memory(vb_data, sizeof canary), 0, sizeof canary);
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        const float *valid_out = (const float *)recomp_memory(vb_data, 24u);
+        ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "valid guest pointers still write cloth");
     }
 
     recomp_multi_cloth_reset();
