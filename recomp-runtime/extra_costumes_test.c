@@ -26,13 +26,16 @@ static int failures;
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[0xe00000];
-static uint32_t cursor = 0x2000u, unlocked = 20u;
+static uint32_t cursor = 0x2000u, unlocked = 20u, unlocked_side1 = 0u;
 static bool mods = true;
 static const char *test_paths[5];
 static uint8_t pad_held_override;
-static bool stub_left, stub_right, stub_online, stub_confirm, stub_close, stub_up_down;
-static unsigned stub_sfx_calls, stub_resolve_calls, stub_set_calls, stub_load_calls;
-static uint32_t stub_last_resolve_col, stub_last_set_costume, stub_confirmed_col, stub_confirm_preview_col;
+static bool stub_left, stub_right, stub_online, stub_online_apply, stub_confirm, stub_close, stub_up_down;
+static unsigned stub_sfx_calls, stub_resolve_calls, stub_online_resolve_calls, stub_set_calls;
+static unsigned stub_load_calls, stub_online_load_calls, stub_bcast_calls;
+static uint32_t stub_last_dir_pad, stub_last_resolve_col, stub_last_set_costume, stub_confirmed_col, stub_confirm_preview_col;
+static uint8_t stub_bcast_args[4];
+static uint32_t stub_p0_side, stub_local_slot = 1u;
 static uint32_t stub_noted_addr;
 static const char *stub_noted_path;
 
@@ -55,7 +58,11 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
     return at;
 }
 void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "%s\n", format); exit(code); }
-void sub_0011E410(void) { kernel_return_caller_cleanup(unlocked); }
+void sub_0011E410(void)
+{
+    const uint32_t side = kernel_arg(2u) & 0xffu;
+    kernel_return_caller_cleanup(side == 1u && unlocked_side1 != 0u ? unlocked_side1 : unlocked);
+}
 void sub_0011E490(void) { kernel_return_caller_cleanup(42u); }
 void sub_0011E540(void) { kernel_return_caller_cleanup(9u); }
 void sub_0011E570(void) { stub_confirm_preview_col = kernel_arg(3u) & 0xffu; kernel_return_caller_cleanup(80u + stub_confirm_preview_col); }
@@ -72,11 +79,24 @@ void sub_001235E0(void)
     kernel_return_caller_cleanup(col);
 }
 void sub_00134550(void) { kernel_return_caller_cleanup(stub_online ? 1u : 0u); }
-void sub_0011B4B0(void) { kernel_return_caller_cleanup(stub_left ? 1u : 0u); }
-void sub_0011B510(void) { kernel_return_caller_cleanup(stub_right ? 1u : 0u); }
+void sub_001333E0(void) { kernel_return_caller_cleanup(stub_online_apply ? 1u : 0u); }
+void sub_0011EB50(void) { kernel_return_caller_cleanup(0u); }
+void sub_00299FA0(void) { kernel_return_caller_cleanup(stub_p0_side); }
+void sub_00298F70(void) { kernel_return_caller_cleanup(stub_local_slot); }
+void sub_00293E50(void)
+{
+    stub_bcast_args[0] = (uint8_t)kernel_arg(1u);
+    stub_bcast_args[1] = (uint8_t)kernel_arg(2u);
+    stub_bcast_args[2] = (uint8_t)kernel_arg(3u);
+    stub_bcast_args[3] = (uint8_t)kernel_arg(4u);
+    ++stub_bcast_calls;
+    kernel_return_caller_cleanup(0u);
+}
+void sub_0011B4B0(void) { stub_last_dir_pad = kernel_arg(1u); kernel_return_caller_cleanup(stub_left ? 1u : 0u); }
+void sub_0011B510(void) { stub_last_dir_pad = kernel_arg(1u); kernel_return_caller_cleanup(stub_right ? 1u : 0u); }
 void sub_0011EFF0(void) { kernel_return_caller_cleanup(0u); }
 void sub_000FED70(void) { ++stub_sfx_calls; kernel_return_caller_cleanup(0u); }
-void sub_001214B0(void)
+static void apply_selection_stub(bool online_path)
 {
     const uint32_t state = kernel_arg(1u);
     const uint32_t col = kernel_arg(2u);
@@ -89,9 +109,12 @@ void sub_001214B0(void)
     const uint8_t id = *recomp_memory(*recomp_memory_u32(0x6e0f28u + (uint32_t)c * 4u) + base + col, 1u);
     *recomp_memory(state + 0x13u, 1u) = id;
     stub_last_resolve_col = col;
-    ++stub_resolve_calls;
+    if (online_path) ++stub_online_resolve_calls;
+    else ++stub_resolve_calls;
     kernel_return_caller_cleanup(0u);
 }
+void sub_001214B0(void) { apply_selection_stub(false); }
+void sub_00121540(void) { apply_selection_stub(true); }
 void sub_0012E890(void)
 {
     stub_last_set_costume = kernel_arg(3u);
@@ -99,6 +122,7 @@ void sub_0012E890(void)
     kernel_return_caller_cleanup(0u);
 }
 void sub_0011F1C0(void) { ++stub_load_calls; kernel_return_caller_cleanup(0u); }
+void sub_0011F200(void) { ++stub_online_load_calls; kernel_return_caller_cleanup(0u); }
 void sub_00123E90(void)
 {
     const uint32_t state = kernel_arg(2u);
@@ -375,12 +399,42 @@ int main(void)
     call(0x123e90u, 0u, STATE, 0u);
     CHECK(stub_confirmed_col == 0u);
     stub_confirm = false;
-    /* Online session disables Left/Right cycling. */
-    const unsigned before_online = stub_resolve_calls;
-    stub_online = true; stub_right = true;
-    call(0x123e90u, 0u, STATE, 0u);
-    CHECK(stub_resolve_calls == before_online);
-    stub_online = false; stub_right = false;
+    /* Online Character Select: Left/Right cycling stays active, polls pad=side directly
+       (ignoring PAD_FOR_SIDE), uses online apply/portrait hooks, broadcasts to spectators,
+       keeps confirm pose on chosen variant, and isolates per-side unlocked counts in mirrors. */
+    const uint32_t STATE1 = 0x640u;
+    memset(ram + STATE1, 0, 0x40u);
+    ram[STATE1 + 0u] = 3u;      /* side 1 has unlocked_side1=2 => group 3 is extra 03 (IDs 83..87) */
+    ram[STATE1 + 0x12u] = CHARACTER;
+    ram[STATE1 + 0x13u] = 83u;
+    ram[STATE1 + 0x14u] = 0u;
+    ram[STATE1 + 0x18u] = 1u;   /* side 1 */
+    WORD(STATE1 + 0x38u) = 1u;
+    ram[0x008a56dcu + 1u] = 3u; /* PAD_FOR_SIDE[1] != 1, must be ignored online */
+    unlocked_side1 = 2u;
+    stub_online = true; stub_online_apply = true; stub_right = true;
+    stub_p0_side = 0u; stub_local_slot = 0u; /* local side = 0 ^ 0 ^ 1 = 1 */
+    stub_online_resolve_calls = stub_online_load_calls = stub_bcast_calls = 0u;
+    call(0x123e90u, 0x1234u, STATE1, 0u);
+    CHECK(stub_last_dir_pad == 0x006e2264u + 1u * 8u);
+    CHECK(stub_online_resolve_calls == 1u && stub_online_load_calls == 1u);
+    CHECK(stub_last_resolve_col == 1u && ram[STATE1 + 0x13u] == 84u);
+    CHECK(stub_bcast_calls == 1u && stub_bcast_args[0] == CHARACTER && stub_bcast_args[1] == 84u);
+    /* Confirm online on side 1 returns col 1 and keeps confirm pose on col 1. */
+    stub_right = false; stub_confirm = true;
+    call(0x123e90u, 0x1234u, STATE1, 0u);
+    CHECK(stub_confirmed_col == 1u && stub_confirm_preview_col == 1u);
+    /* Side 0 (unlocked=20) immediately after side 1 (unlocked=2) re-syncs row to unlocked=20. */
+    stub_confirm = false; stub_right = true;
+    ram[STATE + 0u] = 21u;
+    ram[STATE + 0x13u] = 83u;
+    call(0x123e90u, 0x1234u, STATE, 0u);
+    CHECK(stub_last_dir_pad == 0x006e2264u + 0u * 8u);
+    CHECK(stub_last_resolve_col == 1u && ram[STATE + 0x13u] == 84u);
+    /* Remote side (side 0 while local_slot=0 => local side 1) does not broadcast 0x293e50. */
+    CHECK(stub_bcast_calls == 1u);
+    unlocked_side1 = 0u;
+    stub_online = false; stub_online_apply = false; stub_right = false;
 
     uint8_t g_pos = 0u, c_pos = 0u;
     CHECK(recomp_extra_costume_position(CHARACTER, 83u, 20u, &g_pos, &c_pos) && g_pos == 21u && c_pos == 0u);
@@ -412,17 +466,17 @@ int main(void)
     CHECK(ram[WORD(IDS_AT) + 11u] == 4u && ram[GROUPS_AT] == 20u);
     CHECK(call(0x11e490u, CHARACTER, 87u, 0x90u) == 3u && ram[0x90] == 4u);
     CHECK(call(0x11e490u, CHARACTER, 21u, 0x90u) == 21u);
+    /* Transitioning online keeps extended costume tables active while resetting variant state. */
     recomp_extra_costumes_set_online(true);
-    CHECK(WORD(IDS_AT) == IDS && WORD(WIDTHS_AT) == WIDTHS && ram[COUNT_AT] == 21u);
-    CHECK(WORD(PAIRS_AT) == PAIRS && WORD(VALUES_AT) == VALUES);
-    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 2u && call(0x11e490u, CHARACTER, 87u, 0x90u) == 42u);
-    CHECK(!recomp_extra_costume_position(CHARACTER, 87u, 2u, &g_pos, &c_pos));
+    CHECK(WORD(IDS_AT) != IDS && WORD(WIDTHS_AT) != WIDTHS && WORD(PAIRS_AT) != PAIRS && WORD(VALUES_AT) != VALUES);
+    CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 4u && call(0x11e490u, CHARACTER, 87u, 0x90u) == 3u);
+    CHECK(recomp_extra_costume_position(CHARACTER, 87u, 2u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 4u);
     recomp_extra_costumes_set_online(false);
     CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 4u);
     unlocked = 20u;
     CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 22u && memcmp(ram + WORD(IDS_AT), ram + IDS, 21u) == 0);
     /* Stock recolor folding + stock-attached sGG_C[hH] mod variant on fighter 0 (Zack: 8 stock groups/IDs). */
-    recomp_extra_costumes_set_online(true);
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES; ram[COUNT_AT] = 21u;
     enum { ZACK_IDS = 0x700u, ZACK_WIDTHS = 0x720u, ZACK_PAIRS = 0x740u, ZACK_VALUES = 0x7c0u };
     ram[ORDER + 1u] = 0u;
     WORD(0x6e0f28u) = ZACK_IDS;
@@ -466,14 +520,14 @@ int main(void)
     call(0x123e90u, 0u, STATE, 0u);
     CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 1u);
     pad_held_override = 0u; stub_confirm = false;
-    /* Stock replacement r02 on Zack raw ID 2: offline reads replacement XPR/CAT and notes .cat; online restores ZACK_PAIRS. */
+    /* Stock replacement r02 on Zack raw ID 2 notes .cat and stays active both offline and online. */
     const uint32_t zack_pair2 = WORD(WORD(0x693b54u) + 2u * 4u);
     CHECK((zack_pair2 & 0xffffu) >= 0x4960u && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
     last_noted_cat_path = NULL;
     CHECK(call(0xd6f60u, (zack_pair2 >> 16) & 0xffffu, BUFFER, 0x94u) == 3u);
     CHECK(ram[BUFFER + 4u] == 4u && last_noted_cat_path == test_paths[3]);
     recomp_extra_costumes_set_online(true);
-    CHECK(WORD(0x693b54u) == ZACK_PAIRS);
+    CHECK(WORD(0x693b54u) != ZACK_PAIRS && WORD(WORD(0x693b54u) + 2u * 4u) == zack_pair2);
     recomp_extra_costumes_set_online(false);
     /* In Earn mode (unlocked=3), Cos.6 & Cos.7 are still locked so Cos.2 stays width 1 and unlocked returns 3. */
     unlocked = 3u;
@@ -483,7 +537,9 @@ int main(void)
 
     /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
        stay untouched on the stock tables rather than folding down to 6 rows. */
-    recomp_extra_costumes_set_online(true);
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES; ram[COUNT_AT] = 21u;
+    WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+    ram[0x6e0ee8u] = 8u;
     mods = false;
     recomp_extra_costumes_install();
     recomp_extra_costumes_set_online(false);
@@ -534,7 +590,7 @@ int main(void)
     WORD(0x2004u) = 20u;
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-    CHECK(recomp_runtime.registers.eax == 5u && WORD(0x693b54u + 20u * 8u) == CRI_PAIRS);
+    CHECK(recomp_runtime.registers.eax == 7u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;

@@ -428,14 +428,15 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   `<fighter>` is the game's fighter number: `00`
   Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
   Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
-  Tengu, `20` Christie (when imported), `21` Hitomi, `24` Bayman. Extra costumes are offline only: online,
-  every fighter keeps the game's own list. A costume model, added or
+  Tengu, `20` Christie (when imported), `21` Hitomi, `24` Bayman. Extra costumes
+  work both offline and online (netplay hashes `costumes/` into the mod digest
+  so players pair only when their costume sets match). A costume model, added or
   replaced, may carry up to 8 MB of vertex and texture data beyond the game's
   2 MiB costume slot.
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
   DOA3 Booster Pack costumes shipped on your built DOA2U disc
   (`private/play-disc/DOA2/datadvd.afs`), a DOA3 ISO/extracted disc (`--doa3`),
-  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into offline
+  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
   `mods/<mod>/costumes/` additions (requires `numpy`).
 - **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
   costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
