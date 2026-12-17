@@ -3081,6 +3081,13 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(re_bodies), 1)
         self.assertEqual(len(re_bodies[0]), mm.TV_NOTIFY_BODY.size)
         self.assertEqual(mm.TV_NOTIFY_BODY.unpack(re_bodies[0])[3], mm.TV_VIEWERS_SYNC)
+        # Rapid LEAVE + WATCH within cooldown syncs viewer count without re-emitting a join toast.
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=16, now=1.46)
+        out_spam = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=17, now=1.47)
+        spam_bodies = [p[mm.ASKED - mm.TOKEN:] for p, to in out_spam if to == A_AT and p[5] == mm.TV_NOTIFY]
+        self.assertEqual(len(spam_bodies), 1)
+        self.assertEqual(len(spam_bodies[0]), mm.TV_NOTIFY_BODY.size)
+        self.assertEqual(mm.TV_NOTIFY_BODY.unpack(spam_bodies[0])[3], mm.TV_VIEWERS_SYNC)
         # Fighter publishes header + two frames: first frame carries TV_FRAME_FIRST, second does not.
         self._tv_publish(A_AT, kid, mm.TV_STREAM_HEADER, b"HDR", now=1.5)
         f1 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F1", now=1.6)

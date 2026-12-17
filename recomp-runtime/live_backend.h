@@ -193,7 +193,7 @@ typedef struct RecompLiveTvNotify {
     uint8_t value;
     uint8_t extra;
     uint64_t xuid;
-    char gamertag[RECOMP_LIVE_GAMERTAG_BYTES]; /* optional: joining viewer tag on VIEWERS */
+    char gamertag[RECOMP_LIVE_GAMERTAG_BYTES]; /* optional: joining viewer tag on VIEWERS (real-lobby join toast) */
 } RecompLiveTvNotify;
 
 /* Callback payloads are borrowed stack structs valid only until the callback

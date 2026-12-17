@@ -1207,19 +1207,20 @@ static void test_viewer_join_toast_timeout(void)
     CHECK(recomp_overlay_empty(&ov));
     CHECK(recomp_live_tv_viewer_count() == 1u); /* still watched, no constant toast */
 
-    /* Viewer leave / sync must NOT pop up a toast (even if count > prev). */
+    /* Viewer leave / sync must NOT pop up a toast (even if count > prev or gamertag is populated). */
     memset(&vn, 0, sizeof vn);
     memcpy(vn.kid, kid, 8u);
     vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
     vn.value = 2u;
     vn.extra = RECOMP_LIVE_TV_VIEWERS_SYNC;
     vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "SPOOF");
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(4100u);
     recomp_live_tv_format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
-    /* Legacy server without gamertag (extra == 0, count increases) falls back cleanly for 3 s. */
+    /* Legacy server without gamertag (extra == 0, count increases after baseline) falls back cleanly for 3 s. */
     memset(&vn, 0, sizeof vn);
     memcpy(vn.kid, kid, 8u);
     vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
@@ -1233,6 +1234,24 @@ static void test_viewer_join_toast_timeout(void)
     recomp_live_tv_tick(7100u);
     recomp_live_tv_format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
+
+    /* First legacy notify on a fresh lobby sets baseline without firing a false join toast. */
+    uint8_t kid2[8];
+    memset(kid2, 0x22, sizeof kid2);
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid2, 8u);
+    recomp_live_tv_tick(7200u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid2, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 2u;
+    vn.extra = 0u;
+    vn.xuid = mock.me.xuid;
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(7200u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    recomp_live_tv_tick(7300u);
 
     /* After a >3 s stall, refreshing the clock before dispatch keeps the join toast alive. */
     recomp_live_tv_set_now_ms(15000u);

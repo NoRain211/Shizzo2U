@@ -69,6 +69,7 @@ static struct {
     /* Publisher state (when playing in a real lobby). */
     uint8_t real_kid[8];
     uint8_t lobby_viewers;
+    bool lobby_viewers_seen;
     uint64_t lobby_publisher_xuid;
     uint64_t last_lobby_state_ms;
     uint32_t last_lobby_hash;
@@ -410,16 +411,21 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
             tv.watch_viewers = notify->value;
         } else if (!kid_zero(tv.real_kid) && memcmp(notify->kid, tv.real_kid, 8u) == 0) {
             const uint8_t prev_viewers = tv.lobby_viewers;
+            const bool had_viewers_sync = tv.lobby_viewers_seen;
             const bool became_watched = prev_viewers == 0u && notify->value > 0u;
             tv.lobby_viewers = notify->value;
+            tv.lobby_viewers_seen = true;
             tv.lobby_publisher_xuid = notify->xuid;
             if (became_watched) tv.header_published = false;
-            if (notify->gamertag[0] != '\0') {
-                char msg[sizeof tv.notice];
-                snprintf(msg, sizeof msg, "%s has joined DOA TV", notify->gamertag);
-                tv_set_notice_for(msg, TV_VIEWER_JOIN_NOTICE_MS);
-            } else if (notify->extra == RECOMP_LIVE_TV_VIEWERS_JOINED ||
-                       (notify->extra == 0u && notify->value > prev_viewers)) {
+            if (notify->extra == RECOMP_LIVE_TV_VIEWERS_JOINED) {
+                if (notify->gamertag[0] != '\0') {
+                    char msg[sizeof tv.notice];
+                    snprintf(msg, sizeof msg, "%s has joined DOA TV", notify->gamertag);
+                    tv_set_notice_for(msg, TV_VIEWER_JOIN_NOTICE_MS);
+                } else {
+                    tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+                }
+            } else if (notify->extra == 0u && had_viewers_sync && notify->value > prev_viewers) {
                 tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
             }
         }
@@ -927,6 +933,7 @@ static void tick_real_lobby_host(uint64_t now_ms)
     if (memcmp(tv.real_kid, cur_kid, 8u) != 0) {
         memcpy(tv.real_kid, cur_kid, 8u);
         tv.lobby_viewers = 0u;
+        tv.lobby_viewers_seen = false;
         tv.lobby_publisher_xuid = 0u;
         tv.header_published = false;
         tv.step_back_after_match = false;

@@ -63,7 +63,7 @@ void recomp_live_tv_attach_backend(const RecompLiveBackend *backend);
 /* True while slotless spectating is active (shadow host owns guest datagrams). */
 bool recomp_live_tv_spectating(void);
 RecompLiveTvMode recomp_live_tv_mode(void);
-/* Live viewer count of the lobby this runner is currently playing in (or watching). */
+/* Test-facing oracle: live viewer count of the lobby this runner is playing in or watching. */
 uint8_t recomp_live_tv_viewer_count(void);
 /* True when this runner is a fighter in a real lobby and should upload msg10 to the matchmaker. */
 bool recomp_live_tv_should_publish(void);
