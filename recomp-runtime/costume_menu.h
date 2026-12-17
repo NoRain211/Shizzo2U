@@ -19,7 +19,12 @@ extern "C" {
 bool recomp_costume_menu_enabled(void);
 int recomp_costume_menu_girl(uint8_t character);
 const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite);
+/* Toggles a suit's favorite and saves it. Reverts and returns false when the
+   favorites file cannot be written. */
 bool recomp_costume_menu_star(int index);
+/* Toggles a suit's favorite for the in-fight shortcuts, keeping the change
+   for this session if saving fails. Returns whether it was saved. */
+bool recomp_costume_menu_star_session(int index);
 /* -1 selects stock, RECOMP_COSTUME_UNSET returns to the startup policy. */
 bool recomp_costume_menu_select(unsigned team, int girl, int index);
 void recomp_costume_menu_set_picker_active(unsigned team, bool active);

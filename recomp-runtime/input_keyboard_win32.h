@@ -13,6 +13,9 @@ extern "C" {
 enum { RECOMP_INPUT_KEY_COUNT = 256u };
 
 void recomp_input_keyboard_event(uint32_t key, bool down);
+/* Apply one key event and queue the character it produced (0 if none) in the
+   same step, so text capture cannot end between the character and its key-down. */
+void recomp_input_keyboard_event_char(uint32_t key, bool down, uint32_t character);
 void recomp_input_keyboard_reset(void);
 /* Consume press edges while preserving keys still held by the window. Keys
    pressed while text capture is active, or still held when it ends, read as
