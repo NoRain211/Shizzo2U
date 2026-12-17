@@ -5371,7 +5371,10 @@ RecompD3dPresenterError d3d_backend_submit(
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }
     if (presenter->device_failed) {
-        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END && presenter->visibility_interrupted) {
+        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN) {
+            presenter->visibility_interrupted = true;
+        } else if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END &&
+            presenter->visibility_interrupted) {
             presenter->visibility_interrupted = false;
             presenter->visibility_lost.push_back(command->data.visibility_index);
         }
@@ -5380,11 +5383,14 @@ RecompD3dPresenterError d3d_backend_submit(
     const RecompD3dPresenterError result = submitCommand(presenter, command);
     // The command that found the device lost is dropped; a BEGIN is replayed so
     // its END matches, and the next frame draws on the new device.
-    if (result != RECOMP_D3D_PRESENTER_OK && result != RECOMP_D3D_PRESENTER_CLOSED &&
-        recoverLostDevice(presenter)) {
-        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN)
-            return beginVisibility(presenter);
-        return RECOMP_D3D_PRESENTER_OK;
+    if (result != RECOMP_D3D_PRESENTER_OK && result != RECOMP_D3D_PRESENTER_CLOSED) {
+        if (recoverLostDevice(presenter)) {
+            if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN)
+                return beginVisibility(presenter);
+            return RECOMP_D3D_PRESENTER_OK;
+        }
+        if (presenter->device_failed && command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN)
+            presenter->visibility_interrupted = true;
     }
     return result;
 }
