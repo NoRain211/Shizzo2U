@@ -270,8 +270,8 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
     }
     if (p.browsing) {
         // Keep the browser open when refresh changes the highlighted suit,
-        // so the replacement needs its own Accept.
-        if (refreshed && (pressed & accept)) pressed &= ~accept;
+        // so the replacement needs its own Accept or Star press.
+        if (refreshed) pressed &= ~(accept | y);
         if (pressed) p.notice = nullptr;
         if ((pressed & back) || ((pressed & accept) && !p.matches.empty())) {
             if ((pressed & back) && p.beforeBrowse != p.index) {
