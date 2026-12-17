@@ -995,9 +995,11 @@ static void test_versus_rotation(const char *base)
     /* Rollback replay frames must not advance rotation, pause, or reset the voice. */
     const unsigned cur_album = player.album, cur_track = player.track;
     const unsigned replay_resets = resets;
+    allow_submit = true;
     recomp_jukebox_set_rollback_replaying(true);
     music_mute_playing_stub = false;
     feed();
+    allow_submit = false;
     CHECK(!player.versus_paused && resets == replay_resets);
     music_mute_playing_stub = true;
     recomp_jukebox_versus_select_bgm(5u);

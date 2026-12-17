@@ -1406,7 +1406,6 @@ static void save_assignments(void)
 
 static void load_assignments(void)
 {
-    assignments_loaded = true;
     char path[PATH_SIZE];
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     Lines lines;
@@ -1434,6 +1433,7 @@ static void load_assignments(void)
         else
             targets[i].album = targets[i].track = -1;
     }
+    assignments_loaded = lines.intact;
     lines_close(&lines);
 }
 
