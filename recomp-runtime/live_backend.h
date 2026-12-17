@@ -135,6 +135,8 @@ enum {
     RECOMP_LIVE_TV_EVENT_CLOSED = 2u,
     RECOMP_LIVE_TV_EVENT_SLOT_OFFER = 3u,
     RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED = 4u,
+    RECOMP_LIVE_TV_VIEWERS_JOINED = 1u,
+    RECOMP_LIVE_TV_VIEWERS_SYNC = 2u,
 };
 
 /* A lobby's fight as its host's game shows it, for the browser's match boxes. */
@@ -202,6 +204,7 @@ typedef struct RecompLiveTvNotify {
     uint8_t value;
     uint8_t extra;
     uint64_t xuid;
+    char gamertag[RECOMP_LIVE_GAMERTAG_BYTES]; /* optional: joining viewer tag on VIEWERS */
 } RecompLiveTvNotify;
 
 /* Callback payloads are borrowed stack structs valid only until the callback

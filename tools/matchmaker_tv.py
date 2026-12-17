@@ -43,6 +43,9 @@ TV_EVENT_CLOSED = 2
 TV_EVENT_SLOT_OFFER = 3
 TV_EVENT_OFFER_EXPIRED = 4
 
+TV_VIEWERS_JOINED = 1
+TV_VIEWERS_SYNC = 2
+
 # Wire structs.
 TV_LIST_BODY = struct.Struct(">I")  # request
 TV_ROW_HEAD = struct.Struct(">IIBB")  # request, hresult, index, total
@@ -181,13 +184,15 @@ class MatchmakerTv:
                 del self.by_address[ip]
         return kid
 
-    def notify_one(self, xuid, kid, event, value, extra, ref_xuid, now):
+    def notify_one(self, xuid, kid, event, value, extra, ref_xuid, now, tag=b""):
         target = self.mm.accounts.get(xuid)
         if target is None or not self.online(target, now):
             return []
         self.mm.pushes += 1
-        return [(self.header(TV_NOTIFY) + target.nonce +
-                 TV_NOTIFY_BODY.pack(kid, event, value & 0xff, extra & 0xff, ref_xuid), target.endpoint)]
+        body = TV_NOTIFY_BODY.pack(kid, event, value & 0xff, extra & 0xff, ref_xuid)
+        if tag:
+            body += self.padded(tag, 16)
+        return [(self.header(TV_NOTIFY) + target.nonce + body, target.endpoint)]
 
     def pick_publisher(self, session, now, exclude=None):
         tv = session.tv
@@ -219,11 +224,13 @@ class MatchmakerTv:
         tv.publisher_xuid = None
         return 0
 
-    def notify_lobby_viewers(self, session, now, exclude_publisher=None):
+    def notify_lobby_viewers(self, session, now, exclude_publisher=None, joined_tag=b""):
         tv = session.tv
         publisher = self.pick_publisher(session, now, exclude=exclude_publisher)
         count = len(tv.spectators)
+        extra = TV_VIEWERS_JOINED if joined_tag else TV_VIEWERS_SYNC
         recipients = {session.host.xuid}
+        recipients.update(session.members)
         for xuid in (tv.fighter0_xuid, tv.fighter1_xuid, publisher):
             if xuid:
                 recipients.add(xuid)
@@ -231,7 +238,8 @@ class MatchmakerTv:
             recipients.add(exclude_publisher)
         out = []
         for xuid in sorted(recipients):
-            out.extend(self.notify_one(xuid, session.kid, TV_EVENT_VIEWERS, count, 0, publisher, now))
+            out.extend(self.notify_one(xuid, session.kid, TV_EVENT_VIEWERS, count, extra, publisher, now,
+                                       tag=joined_tag))
         return out
 
     def state_packet(self, session, viewer, now):
@@ -418,7 +426,8 @@ class MatchmakerTv:
         if action == TV_ACTION_WATCH:
             if me.xuid in session.members or session.host is me:
                 return status(self.E_INVALIDARG)
-            if me.xuid not in tv.spectators:
+            newly_joined = me.xuid not in tv.spectators
+            if newly_joined:
                 pushes = self.unwatch(me.xuid, now)
                 if (len(tv.spectators) >= TV_MAX_SPECTATORS or
                         len(self.watching) >= TV_MAX_SPECTATORS_GLOBAL or
@@ -437,7 +446,7 @@ class MatchmakerTv:
                 out.append((self.header(TV_FRAME) + me.nonce +
                             TV_FRAME_HEAD.pack(session.kid, TV_STREAM_HEADER, 0, len(tv.header)) +
                             tv.header, me.endpoint))
-            out.extend(self.notify_lobby_viewers(session, now))
+            out.extend(self.notify_lobby_viewers(session, now, joined_tag=me.gamertag if newly_joined else b""))
             return out
         if me.xuid not in tv.spectators:
             return status(self.E_INVALIDARG, session)
