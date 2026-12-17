@@ -8,9 +8,11 @@
 extern "C" {
 #endif
 
-/* Offline, each complete costumes/CC/NN.xpr + .cat pair adds one group
-   after character CC's unlocked groups. Both numbers are decimal. */
+/* Each complete costumes/CC/NN.xpr + .cat pair adds one group after character
+   CC's unlocked groups (both offline and online, matched via the mod digest).
+   Both numbers are decimal. */
 void recomp_extra_costumes_install(void);
+/* Resets transient Character Select variant state across online/offline transitions. */
 void recomp_extra_costumes_set_online(bool online);
 /* Remember Picks persists extra costumes by stem and stock outfits by raw ID,
    with legacy fallback for numeric IDs 80..127 and pre-folding stock groups. */

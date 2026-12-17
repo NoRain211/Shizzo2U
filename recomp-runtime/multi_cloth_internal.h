@@ -119,6 +119,7 @@ typedef struct McLayer {
 } McLayer;
 
 typedef struct McSlot {
+    uint32_t generation;
     uint32_t layer_count;
     uint32_t layer_link_count;
     McLayerLink *layer_links;

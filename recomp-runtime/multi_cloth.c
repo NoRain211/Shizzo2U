@@ -3,6 +3,7 @@
 #include "kernel_abi.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -33,7 +34,7 @@ bool mc_any_loaded;
 
 static CatRecord g_cats[CAT_HISTORY];
 static unsigned g_cat_next;
-static bool g_online;
+static uint32_t g_cat_gen;
 
 void recomp_multi_cloth_reset(void)
 {
@@ -42,12 +43,8 @@ void recomp_multi_cloth_reset(void)
     }
     memset(g_cats, 0, sizeof g_cats);
     g_cat_next = 0u;
+    ++g_cat_gen;
     mc_any_loaded = false;
-}
-
-void recomp_multi_cloth_set_online(bool online)
-{
-    g_online = online;
 }
 
 static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
@@ -69,6 +66,7 @@ static void clear_overlapping_cats(uint32_t guest_address, uint32_t size)
 
 void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
 {
+    ++g_cat_gen;
     if (cat_path == NULL || size == 0u || size > UINT32_MAX - guest_address) {
         clear_overlapping_cats(guest_address, size <= UINT32_MAX - guest_address ? size : 0u);
         return;
@@ -556,7 +554,7 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
 
 void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool force_reset)
 {
-    if (g_online || phys_slot >= RECOMP_MULTI_CLOTH_SLOTS || bone_slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
+    if (phys_slot >= RECOMP_MULTI_CLOTH_SLOTS || bone_slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
     McSlot *slot = &mc_slots[phys_slot];
     if (slot->layer_count == 0u) return;
 
@@ -627,38 +625,152 @@ static void physics_init_hook(void)
     const uint32_t slot = kernel_arg(1u);
     const uint32_t phys_table = kernel_arg(2u);
     sub_000587F0();
-    if (g_online || slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
+    if (slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
     const char *mcl = find_mcl_for_phys(phys_table);
     if (mcl == NULL || !mc_load_mcl_file(slot, mcl)) {
         mc_clear_slot(slot);
     }
 }
 
-static void render_task_hook(void)
+void recomp_multi_cloth_render_task_with_base(RecompFunction base)
 {
-    if (g_online) {
-        sub_0005A740();
-        return;
-    }
     const unsigned bone_slot = (uint8_t)kernel_arg(1u);
     const unsigned phys_slot = (uint8_t)kernel_arg(2u);
     bool force_reset = false;
     if (phys_slot < RECOMP_MULTI_CLOTH_SLOTS && mc_slots[phys_slot].layer_count > 0u) {
         force_reset = *recomp_memory(GUEST_PHYSICS_BASE + phys_slot * GUEST_PHYSICS_STRIDE, 1u) == 0xffu;
     }
-    sub_0005A740();
+    (base != NULL ? base : sub_0005A740)();
     if (mc_any_loaded) {
         recomp_multi_cloth_step_slot(bone_slot, phys_slot, force_reset);
     }
 }
 
+static void render_task_hook(void)
+{
+    recomp_multi_cloth_render_task_with_base(sub_0005A740);
+}
+
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address)
 {
-    /* Return cache-stable wrappers; online suppression is checked at call time so
-       recomp_program_lookup's permanent cache remains valid across offline/online changes. */
     switch (guest_address) {
     case FN_PHYSICS_INIT: return physics_init_hook;
     case FN_RENDER_TASK: return render_task_hook;
     default: return NULL;
     }
+}
+
+typedef struct McSavedState {
+    uint32_t slot_gen[RECOMP_MULTI_CLOTH_SLOTS];
+    uint32_t cat_gen;
+    size_t blob_bytes;
+    uint8_t *blob;
+    bool failed;
+} McSavedState;
+
+static size_t layer_state_bytes(const McLayer *l)
+{
+    return 16u + (size_t)l->node_count * 9u * sizeof(float);
+}
+
+static size_t current_blob_bytes(void)
+{
+    if (!mc_any_loaded) return 0u;
+    size_t total = 0u;
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        for (uint32_t i = 0u; i < mc_slots[s].layer_count; ++i) {
+            total += layer_state_bytes(&mc_slots[s].layers[i]);
+        }
+    }
+    return total;
+}
+
+size_t recomp_multi_cloth_state_size(void)
+{
+    return sizeof(McSavedState);
+}
+
+void recomp_multi_cloth_state_save(void *state)
+{
+    McSavedState *out = (McSavedState *)state;
+    memset(out, 0, sizeof *out);
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        out->slot_gen[s] = mc_slots[s].generation;
+    }
+    out->cat_gen = g_cat_gen;
+    const size_t total = current_blob_bytes();
+    if (total == 0u) return;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (buf == NULL) {
+        out->failed = true;
+        return;
+    }
+    uint8_t *p = buf;
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        for (uint32_t i = 0u; i < mc_slots[s].layer_count; ++i) {
+            const McLayer *l = &mc_slots[s].layers[i];
+            const uint32_t init_flag = l->initialized ? 1u : 0u;
+            const size_t vec_bytes = (size_t)l->node_count * 3u * sizeof(float);
+            memcpy(p, &init_flag, 4u); p += 4u;
+            memcpy(p, l->last_anchor, 12u); p += 12u;
+            memcpy(p, l->pos, vec_bytes); p += vec_bytes;
+            memcpy(p, l->prev, vec_bytes); p += vec_bytes;
+            memcpy(p, l->norm, vec_bytes); p += vec_bytes;
+        }
+    }
+    out->blob = buf;
+    out->blob_bytes = total;
+}
+
+void recomp_multi_cloth_state_release(void *state)
+{
+    McSavedState *saved = (McSavedState *)state;
+    free(saved->blob);
+    saved->blob = NULL;
+    saved->blob_bytes = 0u;
+    saved->failed = false;
+}
+
+bool recomp_multi_cloth_state_restorable(const void *state, size_t size)
+{
+    if (size != sizeof(McSavedState)) return false;
+    const McSavedState *saved = (const McSavedState *)state;
+    if (saved->failed || saved->cat_gen != g_cat_gen) return false;
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        if (saved->slot_gen[s] != mc_slots[s].generation) return false;
+    }
+    if (saved->blob_bytes != current_blob_bytes()) return false;
+    return saved->blob_bytes == 0u || saved->blob != NULL;
+}
+
+void recomp_multi_cloth_state_restore(const void *state)
+{
+    if (!recomp_multi_cloth_state_restorable(state, sizeof(McSavedState))) return;
+    const McSavedState *saved = (const McSavedState *)state;
+    if (saved->blob_bytes == 0u) return;
+    const uint8_t *p = saved->blob;
+    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
+        for (uint32_t i = 0u; i < mc_slots[s].layer_count; ++i) {
+            McLayer *l = &mc_slots[s].layers[i];
+            uint32_t init_flag = 0u;
+            const size_t vec_bytes = (size_t)l->node_count * 3u * sizeof(float);
+            memcpy(&init_flag, p, 4u); p += 4u;
+            l->initialized = init_flag != 0u;
+            memcpy(l->last_anchor, p, 12u); p += 12u;
+            memcpy(l->pos, p, vec_bytes); p += vec_bytes;
+            memcpy(l->prev, p, vec_bytes); p += vec_bytes;
+            memcpy(l->norm, p, vec_bytes); p += vec_bytes;
+        }
+    }
+}
+
+bool recomp_multi_cloth_state_equal(const void *left, const void *right, size_t size)
+{
+    if (size != sizeof(McSavedState)) return false;
+    const McSavedState *a = (const McSavedState *)left;
+    const McSavedState *b = (const McSavedState *)right;
+    if (a->failed || b->failed || a->cat_gen != b->cat_gen || a->blob_bytes != b->blob_bytes) return false;
+    if (memcmp(a->slot_gen, b->slot_gen, sizeof a->slot_gen) != 0) return false;
+    if (a->blob_bytes == 0u) return true;
+    return a->blob != NULL && b->blob != NULL && memcmp(a->blob, b->blob, a->blob_bytes) == 0;
 }
