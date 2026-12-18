@@ -12,6 +12,7 @@
 #include "ko_replay.h"
 #include "big_xpr.h"
 #include "cpu_costume.h"
+#include "extra_costumes.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
@@ -343,6 +344,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Extra costume additions: list length, reverse lookup and loose files. */
+    if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
     if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
     /* Character Select starts on each pad's last pick; Stage Select on its last stage. */

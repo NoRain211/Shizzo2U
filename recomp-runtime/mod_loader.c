@@ -967,10 +967,16 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
             --replacement_count;
             continue;
         }
+        /* Extra costumes play online too, so hash them into the netplay digest
+           and mod count; extra_costumes.c logs a per-fighter summary instead of
+           one line per costume file. */
+        const bool costume_file = strncmp(replacements[r].key, "costumes/", 9u) == 0;
         digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
-        fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        if (!costume_file) fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        else if (getenv("RECOMP_MOD_VERBOSE") != NULL)
+            fprintf(stderr, "recomp mods: %s hashed\n", replacements[r].key);
         ++r;
     }
     /* Archives, each once. */
