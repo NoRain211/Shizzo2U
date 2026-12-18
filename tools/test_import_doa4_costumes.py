@@ -78,30 +78,31 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertIsNone(import_doa4_costumes.host_of_doa4("spa00"))
         self.assertIsNone(import_doa4_costumes.host_of_doa4("rtm04"))
 
-    def test_layout_assigns_rows_variants_stock_variants_and_replacements(self):
+    def test_layout_assigns_rows_variants_and_stock_variants(self):
         names = [
             "ein00", "ein03", "hyt00", "hyt01", "hyt03",
             "kas00", "kas02", "kas06",
             "kor00", "kor02", "kor05", "kor06", "kor07", "kor09",
             "tng00", "tng02",
+            "aya04", "gen00",
             "cri00", "boy00",
         ]
-        planned = import_doa4_costumes.plan_doa4_layout(names, stock_replacements=True)
+        planned = import_doa4_costumes.plan_doa4_layout(names)
         by_name = {name: (host, stem.as_posix()) for name, host, stem in planned}
 
         # DOA4-only characters excluded.
         self.assertNotIn("cri00", by_name)
         self.assertNotIn("boy00", by_name)
-        # Ein primary rows (ein03, hyt00, hyt01) + Hayate variant hyt03 -> hyt01_1 + stock replacement ein00 -> r02.
+        # Ein primary rows (ein03, hyt00, hyt01) + Hayate variant hyt03 -> hyt01_1 + stock variant ein00 -> s02_0.
         self.assertEqual(by_name["ein03"], ("ein", "costumes/03/00"))
         self.assertEqual(by_name["hyt00"], ("ein", "costumes/03/01"))
         self.assertEqual(by_name["hyt01"], ("ein", "costumes/03/02"))
         self.assertEqual(by_name["hyt03"], ("ein", "costumes/03/02_1"))
-        self.assertEqual(by_name["ein00"], ("ein", "costumes/03/r02"))
-        # Kasumi: kas02 primary row, kas06 stock variant s00_0, kas00 stock replacement r00.
+        self.assertEqual(by_name["ein00"], ("ein", "costumes/03/s02_0"))
+        # Kasumi: kas02 primary row; kas00 (blue) and kas06 (black/gold) attach to stock group 0 without overwriting stock.
         self.assertEqual(by_name["kas02"], ("kas", "costumes/05/00"))
-        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_0"))
-        self.assertEqual(by_name["kas00"], ("kas", "costumes/05/r00"))
+        self.assertEqual(by_name["kas00"], ("kas", "costumes/05/s00_0"))
+        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_1"))
         # Hitomi: maid variants on kor02 and recolor on kor00.
         self.assertEqual(by_name["kor00"], ("kor", "costumes/21/00"))
         self.assertEqual(by_name["kor09"], ("kor", "costumes/21/00_1"))
@@ -109,19 +110,32 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(by_name["kor05"], ("kor", "costumes/21/01_1"))
         self.assertEqual(by_name["kor06"], ("kor", "costumes/21/01_2"))
         self.assertEqual(by_name["kor07"], ("kor", "costumes/21/01_3"))
-        # Tengu: tng00 stock replacement r00, tng02 stock variant s00_0.
-        self.assertEqual(by_name["tng00"], ("tng", "costumes/17/r00"))
-        self.assertEqual(by_name["tng02"], ("tng", "costumes/17/s00_0"))
+        # Tengu: tng00 and tng02 attach to stock group 0 alongside DOA2U stock Tengu.
+        self.assertEqual(by_name["tng00"], ("tng", "costumes/17/s00_0"))
+        self.assertEqual(by_name["tng02"], ("tng", "costumes/17/s00_1"))
+        # Columns clear DOA3 Booster Pack stock variants (doa3-ayaa0/1 on 13/s03_0..1, doa3-gena0 on 06/s00_0).
+        self.assertEqual(by_name["aya04"], ("aya", "costumes/13/s03_2"))
+        self.assertEqual(by_name["gen00"], ("gen", "costumes/06/s00_1"))
 
-        # Disabling stock replacements omits rNN entries while keeping extra rows and variants.
-        no_rep = import_doa4_costumes.plan_doa4_layout(names, stock_replacements=False)
-        no_rep_names = {name for name, _, _ in no_rep}
-        self.assertNotIn("kas00", no_rep_names)
-        self.assertNotIn("ein00", no_rep_names)
-        self.assertNotIn("tng00", no_rep_names)
-        self.assertIn("kas02", no_rep_names)
-        self.assertIn("kas06", no_rep_names)
-        self.assertIn("tng02", no_rep_names)
+    def test_stock_variants_are_valid_unique_and_disjoint_from_doa3_booster(self):
+        import import_doa3_costumes
+
+        seen = {}
+        for name, (sg, col) in import_doa3_costumes.BOOSTER_STOCK_VARIANTS.items():
+            host = costume_format.host_of_doa3(name.removeprefix("doa3-"))
+            cid, stock_groups = FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, name)
+            self.assertTrue(0 <= col < 8, name)
+            seen[(cid, sg, col)] = name
+        for name, (sg, col) in import_doa4_costumes.STOCK_VARIANT_OF.items():
+            host = import_doa4_costumes.host_of_doa4(name)
+            self.assertIsNotNone(host, name)
+            cid, stock_groups = FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, name)
+            self.assertTrue(0 <= col < 8, name)
+            key = (cid, sg, col)
+            self.assertNotIn(key, seen, f"{name} collides with {seen.get(key)} at {key}")
+            seen[key] = name
 
     def test_layout_offsets_primary_slots_past_existing_mods(self):
         planned = import_doa4_costumes.plan_doa4_layout(
@@ -130,12 +144,12 @@ class Doa4LayoutTests(unittest.TestCase):
         )
         by_name = {name: stem.as_posix() for name, _host, stem in planned}
         # Primary rows start after existing mods; variants follow their shifted parent;
-        # stock replacements (rNN) and stock variants (sGG_C) stay fixed.
+        # stock variants (sGG_C) stay fixed on their stock group.
         self.assertEqual(by_name["gen02"], "costumes/06/02")
         self.assertEqual(by_name["kor02"], "costumes/21/03")
         self.assertEqual(by_name["kor05"], "costumes/21/03_1")
-        self.assertEqual(by_name["kas00"], "costumes/05/r00")
-        self.assertEqual(by_name["kas06"], "costumes/05/s00_0")
+        self.assertEqual(by_name["kas00"], "costumes/05/s00_0")
+        self.assertEqual(by_name["kas06"], "costumes/05/s00_1")
 
     def test_fit_textures_rejects_unshrinkable_oversized_costume(self):
         model = SimpleNamespace(
@@ -274,37 +288,51 @@ class Doa4LayoutTests(unittest.TestCase):
         )
 
     def test_layout_enforces_shared_48_pair_limit_across_variants(self):
-        # 46 existing pairs for Hitomi (21): kor02 + kor05 fit (48), adding kor06 overflows.
+        # 46 existing pairs for Hitomi (21): kor02 + kor05 fit (48), adding kor06 or stock variant kor03 overflows.
         with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kor02", "kor05", "kor06"],
                 existing_next_slots={21: 46},
                 existing_pair_counts={21: 46},
             )
-        # Exactly 48 pairs succeeds, and rNN stock replacement does not consume extra pair slots.
+        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+            import_doa4_costumes.plan_doa4_layout(
+                ["kor02", "kor05", "kor03"],
+                existing_next_slots={21: 46},
+                existing_pair_counts={21: 46},
+            )
+        # 45 existing pairs: primary kor02 + variant kor05 + stock variant kor03 reach 48 exactly.
         planned = import_doa4_costumes.plan_doa4_layout(
             ["kor02", "kor05", "kor03"],
-            existing_next_slots={21: 46},
-            existing_pair_counts={21: 46},
-            stock_replacements=True,
+            existing_next_slots={21: 45},
+            existing_pair_counts={21: 45},
         )
         self.assertEqual(
             {name: stem.as_posix() for name, _, stem in planned},
-            {"kor02": "costumes/21/46", "kor05": "costumes/21/46_1", "kor03": "costumes/21/r00"},
+            {"kor02": "costumes/21/45", "kor05": "costumes/21/45_1", "kor03": "costumes/21/s00_0"},
         )
 
-    def test_import_doa4_no_stock_replacements_cleans_up_when_plan_is_empty(self):
+    def test_import_doa4_replaces_legacy_rNN_with_stock_variant_on_reimport(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp) / "mods"
-            old_file = mods / "kas00" / "costumes" / "05" / "r00.xpr"
-            old_file.parent.mkdir(parents=True)
-            old_file.write_bytes(b"OLD")
+            old_dir = mods / "kas00" / "costumes" / "05"
+            old_dir.mkdir(parents=True)
+            (old_dir / "r00.xpr").write_bytes(b"OLD_X")
+            (old_dir / "r00.cat").write_bytes(b"OLD_C")
+            (old_dir / "r00.mcl").write_bytes(b"OLD_M")
             with mock.patch.object(import_doa4_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"kas00": (b"t", cat)}, {})):
-                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, stock_replacements=False)
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"kas00": (b"t", cat)}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kas00", b"NEW_X", b"NEW_C", b"NEW_M", [], None)]):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
             self.assertEqual(rc, 0)
-            self.assertFalse((mods / "kas00").exists())
+            self.assertFalse((old_dir / "r00.xpr").exists())
+            self.assertFalse((old_dir / "r00.cat").exists())
+            self.assertFalse((old_dir / "r00.mcl").exists())
+            self.assertEqual((old_dir / "s00_0.xpr").read_bytes(), b"NEW_X")
+            self.assertEqual((old_dir / "s00_0.cat").read_bytes(), b"NEW_C")
+            self.assertEqual((old_dir / "s00_0.mcl").read_bytes(), b"NEW_M")
 
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
@@ -546,7 +574,7 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(by_name["cri04"], ("cri", "costumes/20/02"))
         self.assertEqual(by_name["cri05"], ("cri", "costumes/20/03"))
         self.assertEqual(by_name["cri06"], ("cri", "costumes/20/04"))
-        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_0"))
+        self.assertEqual(by_name["kas06"], ("kas", "costumes/05/s00_1"))
 
         # tag8_skeleton extracts the 0x180-byte tag-8 block from a synthetic 0x20 CAT.
         skel = bytes((i & 0xFF) for i in range(0x180))
@@ -579,7 +607,7 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(set(load_stock.call_args.args[1]), {"kor", "kas"})
             self.assertTrue((out_dir / "cri00" / "costumes" / "20" / "00.xpr").is_file())
             receipt = json.loads((out_dir / import_doa4_costumes.RECEIPT_NAME).read_text(encoding="utf-8"))
-            self.assertEqual(receipt, {"christie": True})
+            self.assertEqual(receipt, {"christie": True, "layout": import_doa4_costumes.RECEIPT_LAYOUT})
 
     def test_hand_normal_comparison_sparse_tips_recolor_conflicts_and_early_only_filter(self):
         # Conflict detection for both variant and stock-variant destinations across active mods.
@@ -592,7 +620,7 @@ class Doa4LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kas06"],
-                existing_active_keys={(5, "s00_0")},
+                existing_active_keys={(5, "s00_1")},
             )
 
         # Non-canonical single-digit installed primary (3.xpr) does not satisfy canonical 03 dependency.
@@ -676,11 +704,11 @@ class Doa4LayoutTests(unittest.TestCase):
             existing_active_keys={(21, "00")},
         )
         self.assertEqual(planned_new[0][2].as_posix(), "costumes/21/01")
-        # Stock replacement rNN conflicts against active_keys.
+        # Stock variant sGG_C conflicts against active_keys.
         with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kas00"],
-                existing_active_keys={(5, "r00")},
+                existing_active_keys={(5, "s00_0")},
             )
 
         # 2. Separate head is not read when selected body already has bone 1 in its high list.
