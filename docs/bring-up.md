@@ -1138,9 +1138,14 @@ The pending step, draw result, Tag/Team cursors and pool copy sit in the
 reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
 Survival always uses stage 9 and Story keeps its ladder.
 
-Running non-tag stages in Tag and Team Battle also hits four engine limits
+Running non-tag stages in Tag and Team Battle also hits five engine limits
 that `tag_stage.c` handles:
 
+- **Reserve fighter banks (`0xc5650`)**. Stages 24, 52 and 57 have entries
+  in the optional stage actor table at `0x693350`. The loader can replace
+  the inactive partner's model and motions with a background actor's.
+  Tag and Team Battle skip that load, leaving the bank available to the
+  selected fighter. Singles still load the stage actors.
 - **Two-tier partner slot preservation (`0xc5d40`):** Online fight setup
   (`0xce2d2`) and Battle Record (`0x13cc20`) call `0xc5d40` to borrow a 6 MiB
   scratch buffer. Because four-bank modes use all four fighter slots, retail

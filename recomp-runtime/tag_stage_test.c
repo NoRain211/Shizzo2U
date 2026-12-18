@@ -13,7 +13,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t memory[0xf00000];
 static uint32_t reloads, interpolation, received, tag_calls, wall_found;
-static uint8_t tag_data[12], applied[12];
+static uint8_t tag_data[12], applied[12], reserve_character;
 static const uint32_t packed = 0x82fe29u;
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
@@ -37,6 +37,11 @@ static uint32_t call(uint32_t address, uint32_t a, uint32_t b)
     return recomp_runtime.registers.eax;
 }
 
+void sub_000C5650(void)
+{
+    reserve_character = 27u; /* The lab's background fighter takes the reserve bank. */
+    kernel_return(0u, 1u);
+}
 void sub_000C5D40(void) { kernel_return(0u, 0x1234u); }
 void sub_0010BC40(void)
 {
@@ -98,6 +103,16 @@ void sub_00100310(void)
 
 static int test_loading(void)
 {
+    CHECK(recomp_tag_stage_lookup_manual(0xc5650u) != NULL);
+    reserve_character = 7u;
+    memory[0x87d49d] = 1u;
+    CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
+    memory[0x87d49d] = 0u;
+    memory[0x87cfa0] = 8u;
+    CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
+    memory[0x87cfa0] = 5u;
+    CHECK(call(0xc5650u, 24u, 0u) == 1u && reserve_character == 27u);
+
     memory[0x87cfa4] = 15u;
     memory[0x695978 + 15] = 16u;
     memory[0x695978 + 16] = 0xfeu;
