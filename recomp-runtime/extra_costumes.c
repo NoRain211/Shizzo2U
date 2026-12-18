@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "extra_costumes.h"
 #include "big_xpr.h"
+#include "multi_cloth.h"
 #include "kernel_abi.h"
 #include "mod_loader.h"
 #include "runner_assets.h"
@@ -1075,7 +1076,15 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
         file = &stock_files[file_id - FIRST_STOCK_FILE];
     }
     if (file == NULL) {
+        const uint32_t fallback_dest = kernel_arg(2u);
+        const uint32_t size_out_ptr = kernel_arg(3u);
+        recomp_multi_cloth_note_cat(fallback_dest, 0u, NULL);
+        if (size_out_ptr != 0u) *recomp_memory_u32(size_out_ptr) = 0u;
         (fallback != NULL ? fallback : sub_000D6F60)();
+        if (size_out_ptr != 0u) {
+            const uint32_t stock_size = *recomp_memory_u32(size_out_ptr);
+            if (stock_size > 0u) recomp_multi_cloth_note_cat(fallback_dest, stock_size, NULL);
+        }
         return;
     }
     const uint32_t dest = kernel_arg(2u);
@@ -1086,6 +1095,7 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
     if (f != NULL) fclose(f);
     if (!ok) recomp_stop(2, "extra-costumes:read:%u", file_id);
     memset(out + file->size, 0, size - file->size);
+    recomp_multi_cloth_note_cat(dest, file->size, file->path);
     recomp_mod_note_xpr_read(dest, file->path);
     if (kernel_arg(3u) != 0u) *recomp_memory_u32(kernel_arg(3u)) = size;
     kernel_return_caller_cleanup(COMPLETE);
