@@ -19,6 +19,7 @@ import uuid
 
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
+from game_process import refuse_if_running
 from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -788,6 +789,8 @@ def main():
     parser.add_argument("--no-optional-discs", action="store_true",
                         help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
+    if not args.lift_only and refuse_if_running(ROOT):
+        return 1
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
