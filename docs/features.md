@@ -222,10 +222,10 @@ and never alter match outcomes.
 
 - **Sparring Dummy (`CPU` / `2P`).** Offline Sparring uses the CPU for the
   opponent by default. Set **Sparring Dummy** to **2P** in **PC Settings > HUD**
-  (or Quick Settings). The player still picks both fighters. When you leave
-  character select, the first connected controller without a side (usually
-  controller 2) takes the opponent. With no free controller the CPU keeps
-  control. **AGAIN** keeps the previous assignment.
+  or **Quick Settings > HUD**. The first connected controller without a side
+  (usually controller 2) takes over as soon as play resumes. Switch back to
+  **CPU** at any time. With no free controller, the CPU takes over. The first
+  player still picks both fighters, including on return to character select.
 - **Fight HUD (`Original` / `Damage` / `Stun Meter` / `Both`).** Outside
   Sparring (and online), displays combo damage under the hit counter and/or
   darkens remaining critical-stun threshold on the life bar, matching
@@ -409,7 +409,7 @@ profile).
 | | Frame Data | Off, Sparring, Always | Immediately |
 | | Hold Feedback | Off, Sparring, Always | Immediately |
 | | Input Delay | Auto, 0 F–8 F | Next match |
-| | Sparring Dummy | CPU, 2P | Leaving Sparring character select |
+| | Sparring Dummy | CPU, 2P | Immediately |
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |

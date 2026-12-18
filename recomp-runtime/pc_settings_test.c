@@ -821,7 +821,7 @@ int main(void)
     const uint32_t dummy_help[3] = {19u, 6u, 0u};
     hook(0x00091560u, dummy_help, 3u);
     expect("sparring dummy help", strcmp(help_line(help_text),
-        "The first free pad controls the dummy after character select.") == 0);
+        "2P gives the first free pad control of the dummy immediately.") == 0);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
@@ -1202,6 +1202,19 @@ int main(void)
     closed = 0u;
     quick_press(0x20u);
     expect("an untouched page saves nothing", !recomp_pc_settings_quick_active() && closed == 0u);
+
+    recomp_pc_settings_quick_open();
+    quick_press(0x1u), quick_press(0x1u); /* HUD */
+    quick_press(0x8u), quick_press(0x1u); /* last row: Sparring Dummy */
+    changed_setting = 99u;
+    quick_press(0x8u);
+    expect("quick dummy switches to 2P before closing", changed_setting == RECOMP_PC_SPARRING_DUMMY &&
+        changed_choice == 1u && recomp_pc_settings_quick_active());
+    quick_press(0x4u);
+    expect("quick dummy switches back to CPU", changed_setting == RECOMP_PC_SPARRING_DUMMY &&
+        changed_choice == 0u);
+    recomp_pc_settings_quick_close();
+
     /* Audio's volumes show their numbers, stop at 0 and 100, and go to the
        game's profile byte and setter, as PC SETTINGS' do. */
     *recomp_memory(PROFILE + 0x1au, 1u) = 81u;

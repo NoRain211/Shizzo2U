@@ -1216,22 +1216,23 @@ played.
 
 PC SETTINGS' **Sparring Dummy** row (`CPU` / `2P`, off by default, saved as
 `sparringDummy2P` in `private/launcher.json`; issue #556) lets a second
-controller control the Sparring opponent. `sparring_dummy.c` wraps
-`frontend_selection_copy_to_side_setup` (`0x136370`): before the original
-copies the selection and sets the human flags and player flag, offline Sparring
-(frontend mode 6, game modes 9 and 10) with the row on and one occupied side
-looks for another connected gamepad in the game's connected-pad mask
-(`0xa94a68`) that has no side (`0x8a56f4`), and calls
-`battle_assign_pad_to_side` (`0xd8e80`) and `battle_set_side_human` (`0xd8f60`)
-for the empty side; the original then sets the player flag (`0x8783a8`) to 1.
-The human input path in `cpu_ai_task` (`0x120e0`) then reads that pad for the
-dummy side instead of the Sparring dummy AI (`0x28ad20`); Character Select
-still has the first pad pick both fighters. It does nothing with one
-controller, outside Sparring, while logged on to DOA ONLINE, or while
-versus-as-Sparring (`vs_cpu.c`) owns the match, and changes apply on the next
-Sparring match. The `recomp_sparring_dummy` test covers the assignment and
-every stand-down case; it has not yet been played with a second physical
-controller.
+controller control the Sparring opponent. Joining a pad at character select
+handoff leaves the game with two players when it reopens the single-player
+select screen. Instead, `sparring_dummy.c` reads the setting each frame in
+`cpu_ai_task` (`0x120e0`). Before the first stick update (`0x1f4c0`), it
+copies the first connected, unassigned pad's input to the dummy's player
+record, just as `fight_copy_player_pads` (`0xda080`) does for occupied sides.
+The temporary pad index and human flag select the pad's button mapping and
+the human input path. After both sides are processed, the popup update
+(`0x11710`) restores the record, index and flag before the task yields.
+The joined pads and player count stay unchanged.
+
+This applies only to offline Sparring (frontend mode 6, battle modes 9 and
+10) with a free pad, outside Versus against the CPU. Quick Settings changes
+take effect on the next fight input frame. The synthetic tests cover live
+switching, controller changes and returning to character select. The input
+path has also been checked with simulated pads in the lifted task. A full
+playthrough with two physical controllers remains unverified.
 
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
