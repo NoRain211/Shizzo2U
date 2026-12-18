@@ -1,47 +1,42 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sparring_dummy.h"
+#include "game_state.h"
 #include "kernel_abi.h"
 #include "vs_cpu.h"
 
-#include <stdbool.h>
-#include <stdio.h>
+#include <string.h>
 
-/* Sparring Dummy control (issue #556). Retail Sparring (frontend mode 6, game
-   modes 9 and 10) confirms the Normal/Tag screen with
-   frontend_assign_confirming_pad_side's third argument 0, so only the active
-   pad gets a side; its partner side has no human flag and the fight runs it on
-   the Sparring dummy AI (0x28ad20). With PC SETTINGS' row set to 2P and a
-   second controller connected, frontend_selection_copy_to_side_setup
-   (0x136370) gives that pad the other side before the original runs: the same
-   battle_assign_pad_to_side (0xd8e80) and battle_set_side_human (0xd8f60)
-   calls the game makes for a joined pad. The original then copies the
-   selection and computes the human and player flags with both sides human.
-   The human input path (cpu_ai_task, 0x120e0) reads the second pad for the
-   dummy side; Character Select still lets the first pad pick both fighters.
-
-   The row stands down in online runs (Sparring is offline only) and while
-   versus-as-Sparring (vs_cpu.c) owns the match. It applies at the next
-   Sparring match. */
-
+/* Joining a second player at 0x136370 leaves Sparring's character select
+   with two joined pads when it expects one. Instead, lend the dummy a pad
+   only during cpu_ai_task's input pass (0x120e0). It calls 0x1f4c0 for
+   slots 0..3, processes both sides, then calls 0x11710 before yielding.
+   No other task sees the temporary input or human flag. */
 enum {
-    COPY_TO_SIDE_SETUP = 0x00136370u,
-    GAME_MODE = 0x00878392u,          /* 9/10: Sparring Normal/Tag */
+    STICK_BITS = 0x0001f4c0u,
+    POPUP_UPDATE = 0x00011710u,
+    BATTLE_MODE = 0x0087cfa0u,       /* 9/10: Sparring Normal/Tag */
     FRONTEND_SELECTED_MODE = 0x00df57b4u,
-    SIDE_IN_USE = 0x008a56d4u,        /* u8 per side 0..3 */
-    PAD_SIDE = 0x008a56f4u,           /* u8 per pad: side, 0xff unassigned */
-    CONNECTED_PADS = 0x00a94a68u,     /* u32 bitmask of connected gamepads */
+    HUMAN = 0x0087ae30u,
+    SIDE_STRIDE = 0x94u,
+    SIDE_IN_USE = 0x008a56d4u,
+    PAD_SIDE = 0x008a56f4u,          /* 0xff unassigned */
+    PLAYER_PAD_INDEX = 0x008a56dcu,  /* selects the pad's button mapping */
+    PLAYER_PADS = 0x0087d260u,
+    CONNECTED_PADS = 0x00a94a68u,
+    PADS = 0x00a94a70u,
+    PAD_SIZE = 0x30u,
     PAD_COUNT = 4u,
-    FRONTEND_SPARRING = 6u,
-    GAME_SPARRING = 9u,
-    GAME_TRAINING = 10u,
-    NO_SIDE = 0xffu,
 };
 
-extern void sub_00136370(void);
-extern void sub_000D8E80(void); /* battle_assign_pad_to_side(side, pad, slot) */
-extern void sub_000D8F60(void); /* battle_set_side_human(side, human) */
+extern void sub_0001F4C0(void);
+extern void sub_00011710(void);
 
 static bool enabled, online_session;
+static struct {
+    bool active;
+    unsigned side;
+    uint8_t index, input[PAD_SIZE];
+} saved;
 
 static uint8_t *byte_at(uint32_t address) { return recomp_memory(address, 1u); }
 
@@ -55,49 +50,58 @@ void recomp_sparring_dummy_set_online(bool online)
     online_session = online;
 }
 
-/* Give the empty side a connected pad that has no side yet. */
-static void assign_dummy_side(void)
+static void begin_input(void)
 {
-    const bool used0 = *byte_at(SIDE_IN_USE) != 0u;
-    const bool used1 = *byte_at(SIDE_IN_USE + 1u) != 0u;
-    if (used0 == used1) return; /* need one occupied human side */
-    const uint8_t dummy = used0 ? 1u : 0u;
-    const uint32_t connected = *recomp_memory_u32(CONNECTED_PADS) & ((1u << PAD_COUNT) - 1u);
-    unsigned pad = PAD_COUNT;
-    for (unsigned candidate = 0u; candidate < PAD_COUNT; ++candidate) {
-        if ((connected & (1u << candidate)) != 0u && *byte_at(PAD_SIDE + candidate) == NO_SIDE) {
-            pad = candidate;
-            break;
-        }
+    const uint8_t mode = *byte_at(BATTLE_MODE);
+    if ((mode != 9u && mode != 10u) || *recomp_memory_u32(FRONTEND_SELECTED_MODE) != 6u ||
+        !recomp_game_in_fight() || recomp_vs_cpu_active()) return;
+
+    const uint8_t left = *byte_at(HUMAN), right = *byte_at(HUMAN + SIDE_STRIDE);
+    if (left + right != 1u) return;
+    const unsigned side = left == 1u ? 1u : 0u;
+    if (*byte_at(SIDE_IN_USE + side) != 0u) return;
+
+    const uint32_t connected = *recomp_memory_u32(CONNECTED_PADS);
+    for (unsigned pad = 0u; pad < PAD_COUNT; ++pad) {
+        if (!(connected & (1u << pad)) || *byte_at(PAD_SIDE + pad) != 0xffu) continue;
+
+        /* Same pad copy as fight_copy_player_pads (0xda080), which skips
+           unoccupied sides. The stick and button readers need the full record. */
+        uint8_t *input = recomp_memory(PLAYER_PADS + side * PAD_SIZE, PAD_SIZE);
+        uint8_t *index = byte_at(PLAYER_PAD_INDEX + side);
+        saved.active = true;
+        saved.side = side;
+        saved.index = *index;
+        memcpy(saved.input, input, PAD_SIZE);
+        memcpy(input, recomp_memory(PADS + pad * PAD_SIZE, PAD_SIZE), PAD_SIZE);
+        *index = (uint8_t)pad;
+        *byte_at(HUMAN + side * SIDE_STRIDE) = 1u;
+        return;
     }
-    if (pad == PAD_COUNT) return;
-
-    const uint32_t assign[3] = {dummy, pad, 0xffu};
-    kernel_call_lifted(sub_000D8E80, assign, 3u);
-    const uint32_t human[2] = {dummy, 1u};
-    kernel_call_lifted(sub_000D8F60, human, 2u);
-    fprintf(stderr, "recomp sparring dummy: controller %u controls side %u\n",
-        pad + 1u, dummy + 1u);
 }
 
-static bool is_sparring(void)
+static void stick_bits(void)
 {
-    const uint8_t mode = *byte_at(GAME_MODE);
-    return (mode == GAME_SPARRING || mode == GAME_TRAINING) &&
-        *recomp_memory_u32(FRONTEND_SELECTED_MODE) == FRONTEND_SPARRING;
+    if (enabled && !online_session && kernel_arg(1u) == 0u) begin_input();
+    sub_0001F4C0();
 }
 
-/* frontend_selection_copy_to_side_setup: give Sparring's dummy side a second
-   pad first, then let the game copy the selection and set its human and player
-   flags from the pads that joined. */
-static void copy_to_side_setup(void)
+static void popup_update(void)
 {
-    if (enabled && !online_session && !recomp_vs_cpu_active() && is_sparring())
-        assign_dummy_side();
-    sub_00136370();
+    if (saved.active) {
+        *byte_at(HUMAN + saved.side * SIDE_STRIDE) = 0u;
+        *byte_at(PLAYER_PAD_INDEX + saved.side) = saved.index;
+        memcpy(recomp_memory(PLAYER_PADS + saved.side * PAD_SIZE, PAD_SIZE), saved.input, PAD_SIZE);
+        saved.active = false;
+    }
+    sub_00011710();
 }
 
 RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t guest_address)
 {
-    return guest_address == COPY_TO_SIDE_SETUP ? copy_to_side_setup : NULL;
+    switch (guest_address) {
+    case STICK_BITS: return stick_bits;
+    case POPUP_UPDATE: return popup_update;
+    default: return NULL;
+    }
 }
