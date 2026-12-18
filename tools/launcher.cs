@@ -490,7 +490,6 @@ class LauncherForm : Form
     // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
     string notice, taskProgress;
     string gameSource;
-    readonly Dictionary<string, object> baseSettings;
     readonly bool settingsReadable;
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
@@ -583,8 +582,7 @@ class LauncherForm : Form
 
     public LauncherForm(string disc)
     {
-        baseSettings = Game.LoadSettings(out settingsReadable);
-        var settings = baseSettings;
+        var settings = Game.LoadSettings(out settingsReadable);
         int screenHeight = Screen.PrimaryScreen.Bounds.Height;
         resolution = new Row { Label = "Resolution", Section = "Display", Info = "Sets the render height; width follows the chosen aspect ratio",
             Names = Heights.Select(h => h + "p").ToArray(), Index = Nearest(Game.Int(settings, "height", screenHeight)), Default = Nearest(screenHeight) };
@@ -844,8 +842,7 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // Merges owned keys into the original loaded dictionary so keys owned by in-game PC SETTINGS
-    // or other tools (lifeBarColour, fightHud, window, etc.) are never lost on save.
+    // The game can update shared settings while this window is open.
     public Dictionary<string, object> Settings()
     {
         return BuildSettings(true);
@@ -853,7 +850,9 @@ class LauncherForm : Form
 
     Dictionary<string, object> BuildSettings(bool forPlay)
     {
-        var merged = new Dictionary<string, object>(baseSettings);
+        bool readable;
+        var merged = Game.LoadSettings(out readable);
+        if (!readable) throw new IOException("Cannot read launcher.json.");
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];

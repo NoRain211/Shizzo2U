@@ -22,26 +22,16 @@ let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
 
-var settings: [String: Any] = [:]
-var settingsReadable = true
-if FileManager.default.fileExists(atPath: settingsURL.path) {
-    if let data = try? Data(contentsOf: settingsURL) {
-        if let text = String(data: data, encoding: .utf8) {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    settings = json
-                } else {
-                    settingsReadable = false
-                }
-            }
-        } else {
-            settingsReadable = false
-        }
-    } else {
-        settingsReadable = false
-    }
+// Merge into the current file on save. The game can update it while the launcher is open.
+func readSettings() -> [String: Any]? {
+    guard FileManager.default.fileExists(atPath: settingsURL.path) else { return [:] }
+    guard let data = try? Data(contentsOf: settingsURL),
+          let text = String(data: data, encoding: .utf8) else { return nil }
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
+
+var settings = readSettings() ?? [:]
 // The GAME page builds from the player's own Disc 2 ISO, remembered in the shared game_source setting.
 var gameSource: String = settings["game_source"] as? String ?? ""
 let buildLogURL = root.appendingPathComponent("private/build.log")
@@ -1178,7 +1168,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func play() {
-        guard settingsReadable else {
+        guard var latest = readSettings() else {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Cannot save settings"
@@ -1189,9 +1179,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try FileManager.default.createDirectory(
                 at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            settings.merge(view.chosen) { $1 }
+            latest.merge(view.chosen) { $1 }
             let data = try JSONSerialization.data(
-                withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+                withJSONObject: latest, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: settingsURL, options: .atomic)
         } catch {
             NSAlert(error: error).runModal()
@@ -1203,14 +1193,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
-        guard !launched, settingsReadable else { return }
+        guard !launched, var latest = readSettings() else { return }
         var kept = view.chosen
         if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3, let saved = settings["screen"] {
             kept["screen"] = saved
         }
-        settings.merge(kept) { $1 }
+        latest.merge(kept) { $1 }
         try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
+        try? JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { !view.exitBlocked() }
