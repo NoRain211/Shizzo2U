@@ -264,6 +264,13 @@ def physics_section(model):
             raise ValueError(f"unconsumed physics vertex group on OBJ {obj}")
         header = bytearray(src[off:off + 4] + words(src, off + 4, 17))
         if tag != 2:
+            # DOA2U 0x58DA0 reads the root from the anchor OBJ's flat vertex buffer.
+            anchor, = struct.unpack_from("<I", header, 0x44)
+            if anchor:
+                if obj >= model.base:
+                    header[2] += model.base
+                index, = vertex_indices(model, header[2], np.array([anchor], dtype=np.uint32))
+                struct.pack_into("<I", header, 0x44, int(index) * 32)
             struct.pack_into("<3f", header, 0x14, *moved_points(model, header[1], struct.unpack_from("<3f", header, 0x14)))
             # DOA4 criAA hair chains ship with damp=0.35, |rest|~0.09, rdec=0.7-0.9,
             # maxd=0.008, which snaps her bob rigid in DOA2U's kind-1 solver.
