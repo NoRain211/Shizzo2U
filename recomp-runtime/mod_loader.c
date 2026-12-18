@@ -975,6 +975,8 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
         if (!costume_file) fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
+        else if (getenv("RECOMP_MOD_VERBOSE") != NULL)
+            fprintf(stderr, "recomp mods: %s hashed\n", replacements[r].key);
         ++r;
     }
     /* Archives, each once. */
