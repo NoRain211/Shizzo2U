@@ -21,12 +21,14 @@ void recomp_extra_costumes_set_online(bool online);
    with legacy fallback for numeric IDs 80..127 and pre-folding stock groups. */
 enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
 const char *recomp_extra_costume_stem(unsigned character, unsigned id);
+/* All position and resolution calls take the original unlocked stock group
+   count, before the menu folds rows or adds extra costumes. */
 bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out);
 bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out);
-/* Returns 1 if resolved in the active visible stock rows, 0 if active but locked/missing,
-   or -1 if extra costumes / folding are inactive for this character. */
+/* Searches folded or native rows by raw ID. Returns 1 for a match, 0 for a
+   locked or missing ID, and -1 only when no usable stock table exists. */
 int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out);
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,

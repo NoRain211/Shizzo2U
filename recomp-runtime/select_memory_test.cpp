@@ -611,6 +611,14 @@ bool test_extra_costume()
     resetPad(0u, 0xffu);
     setupNewMatch();
     check(record(0u)[3] == 1u && lastIdCol == 1u, "legacy stock group resolves into folded row and column");
+    for (const char *key : {"s:", "s:abc", "s:1abc", "s:80", "s:258", "s:9999999999999999999999"}) {
+        writePicks(path, std::string("{\"pick0Character\":7,\"pick0Costume\":2,\"pick0CostumeKey\":\"") + key + "\"}");
+        recomp_select_memory_install(path.string().c_str(), false);
+        recomp_select_memory_set_enabled(true);
+        freshRecords();
+        resetPad(0u, 0xffu);
+        check(record(0u)[3] == 1u && lastIdCol == 1u, "invalid stock key uses legacy group");
+    }
     stubStockFolded = false;
     std::filesystem::remove(path);
     return failures == 0;

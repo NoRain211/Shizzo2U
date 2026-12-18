@@ -7,6 +7,7 @@
 #include "stage_select.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -146,6 +147,12 @@ std::string text(const RecompSettingsEntries &entries, const char *key)
 bool valid_costume_key(const std::string &key)
 {
     if (key.size() < 3u || key.size() > 32u || key[1] != ':' || (key[0] != 'm' && key[0] != 's')) return false;
+    if (key[0] == 's') {
+        unsigned id = 0u;
+        const char *end = key.data() + key.size();
+        const auto parsed = std::from_chars(key.data() + 2, end, id);
+        return parsed.ec == std::errc{} && parsed.ptr == end && id < RECOMP_EXTRA_COSTUME_FIRST;
+    }
     for (size_t i = 2u; i < key.size(); ++i) {
         const char ch = key[i];
         const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
@@ -184,7 +191,7 @@ bool save()
         if (picks[i].character < 0) continue;
         put(&out, &first, "pick" + std::to_string(i) + "Character", picks[i].character);
         if (picks[i].costume >= 0) put(&out, &first, "pick" + std::to_string(i) + "Costume", picks[i].costume);
-        if (!picks[i].costumeKey.empty())
+        if (valid_costume_key(picks[i].costumeKey))
             putString(&out, &first, "pick" + std::to_string(i) + "CostumeKey", picks[i].costumeKey);
     }
     if (stage >= 0) put(&out, &first, "stage", stage);
