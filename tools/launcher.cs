@@ -499,8 +499,8 @@ class LauncherForm : Form
     // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
     string notice, taskProgress;
     string gameSource;
-    readonly Dictionary<string, object> baseSettings;
     readonly bool settingsReadable;
+    readonly Dictionary<string, string> pendingSources = new Dictionary<string, string>();
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
     Process build, detectProcess;
@@ -615,8 +615,7 @@ class LauncherForm : Form
 
     public LauncherForm(string disc)
     {
-        baseSettings = Game.LoadSettings(out settingsReadable);
-        var settings = baseSettings;
+        var settings = Game.LoadSettings(out settingsReadable);
         int screenHeight = Screen.PrimaryScreen.Bounds.Height;
         resolution = new Row { Label = "Resolution", Section = "Display", Info = "Sets the render height; width follows the chosen aspect ratio",
             Names = Heights.Select(h => h + "p").ToArray(), Index = Nearest(Game.Int(settings, "height", screenHeight)), Default = Nearest(screenHeight) };
@@ -880,8 +879,7 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // Merges owned keys into the original loaded dictionary so keys owned by in-game PC SETTINGS
-    // or other tools (lifeBarColour, fightHud, window, etc.) are never lost on save.
+    // The game can update shared settings while this window is open.
     public Dictionary<string, object> Settings()
     {
         return BuildSettings(true);
@@ -889,7 +887,10 @@ class LauncherForm : Form
 
     Dictionary<string, object> BuildSettings(bool forPlay)
     {
-        var merged = new Dictionary<string, object>(baseSettings);
+        bool readable;
+        var merged = Game.LoadSettings(out readable);
+        if (!readable) throw new IOException("Cannot read launcher.json.");
+        foreach (var source in pendingSources) merged[source.Key] = source.Value;
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
@@ -925,7 +926,7 @@ class LauncherForm : Form
     void TrySaveSettings(bool forPlay)
     {
         if (!settingsReadable) return;
-        try { Game.SaveSettings(BuildSettings(forPlay)); }
+        try { Game.SaveSettings(BuildSettings(forPlay)); pendingSources.Clear(); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
@@ -1502,7 +1503,7 @@ class LauncherForm : Form
                 if (!entry.Imported && !string.IsNullOrEmpty(entry.Path))
                 {
                     args.Append(" --").Append(entry.Id).Append(' ').Append(Game.QuoteArg(entry.Path));
-                    baseSettings[entry.Id + "_source"] = entry.Path;
+                    pendingSources[entry.Id + "_source"] = entry.Path;
                 }
             }
         }
@@ -1741,10 +1742,6 @@ class LauncherForm : Form
             var latest = Game.LoadSettings(out readable);
             if (readable)
             {
-                foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
-                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
-                        baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                 {

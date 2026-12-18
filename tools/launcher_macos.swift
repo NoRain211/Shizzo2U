@@ -28,26 +28,16 @@ let doaxbvPathURL = root.appendingPathComponent("private/doaxbv-path.txt")
 var doaxbvPath: String = (try? String(contentsOf: doaxbvPathURL, encoding: .utf8))?
     .components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
 
-var settings: [String: Any] = [:]
-var settingsReadable = true
-if FileManager.default.fileExists(atPath: settingsURL.path) {
-    if let data = try? Data(contentsOf: settingsURL) {
-        if let text = String(data: data, encoding: .utf8) {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    settings = json
-                } else {
-                    settingsReadable = false
-                }
-            }
-        } else {
-            settingsReadable = false
-        }
-    } else {
-        settingsReadable = false
-    }
+// Merge into the current file on save. The game can update it while the launcher is open.
+func readSettings() -> [String: Any]? {
+    guard FileManager.default.fileExists(atPath: settingsURL.path) else { return [:] }
+    guard let data = try? Data(contentsOf: settingsURL),
+          let text = String(data: data, encoding: .utf8) else { return nil }
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
+
+var settings = readSettings() ?? [:]
 // The GAME page builds from the player's own Disc 2 ISO, remembered in the shared game_source setting.
 var gameSource: String = settings["game_source"] as? String ?? ""
 let buildLogURL = root.appendingPathComponent("private/build.log")
@@ -400,6 +390,7 @@ final class LauncherView: NSView {
         scrollPx = min(max(scrollPx, 0), maxScrollPx)
     }
 
+    var pendingSources: [String: String] = [:]
     var chosen: [String: Any] {
         var chosen: [String: Any] = [
             "height": heights[resolution.index],
@@ -429,6 +420,7 @@ final class LauncherView: NSView {
         if hitVoices.index != 0 {
             chosen["hitVoiceVolume"] = hitVoices.index == 1 ? "quiet" : hitVoices.index == 3 ? "loud" : "normal"
         }
+        for (key, value) in pendingSources { chosen[key] = value }
         if !gameSource.isEmpty { chosen["game_source"] = gameSource }
         return chosen
     }
@@ -626,7 +618,7 @@ final class LauncherView: NSView {
                 if let path = item.found, !path.isEmpty {
                     args.append("--\(item.id)")
                     args.append(path)
-                    settings["\(item.id)_source"] = path
+                    pendingSources["\(item.id)_source"] = path
                 }
             }
         }
@@ -711,11 +703,8 @@ final class LauncherView: NSView {
         built = isBuilt()
         showGame()
         if exited && status == 0 {
-            if let data = try? Data(contentsOf: settingsURL),
-               let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
-                    if let val = latest[key] { settings[key] = val }
-                }
+            if let latest = readSettings() {
+                pendingSources.removeAll()
                 let voiceReceiptAfter = readVoiceReceiptStamp()
                 if let after = voiceReceiptAfter,
                     after != voiceReceiptBeforeBuild,
@@ -1417,7 +1406,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func play() {
-        guard settingsReadable else {
+        guard var latest = readSettings() else {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Cannot save settings"
@@ -1428,9 +1417,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try FileManager.default.createDirectory(
                 at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            settings.merge(view.chosen) { $1 }
+            latest.merge(view.chosen) { $1 }
             let data = try JSONSerialization.data(
-                withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+                withJSONObject: latest, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: settingsURL, options: .atomic)
         } catch {
             NSAlert(error: error).runModal()
@@ -1442,14 +1431,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
-        guard !launched, settingsReadable else { return }
+        guard !launched, var latest = readSettings() else { return }
         var kept = view.chosen
         if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3, let saved = settings["screen"] {
             kept["screen"] = saved
         }
-        settings.merge(kept) { $1 }
+        latest.merge(kept) { $1 }
         try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
+        try? JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { !view.exitBlocked() }
