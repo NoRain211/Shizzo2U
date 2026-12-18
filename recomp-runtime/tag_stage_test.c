@@ -12,7 +12,7 @@
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t memory[0xf00000];
-static uint32_t reloads, interpolation, received, tag_calls;
+static uint32_t reloads, interpolation, received, tag_calls, wall_found;
 static uint8_t tag_data[12], applied[12];
 static const uint32_t packed = 0x82fe29u;
 
@@ -38,7 +38,12 @@ static uint32_t call(uint32_t address, uint32_t a, uint32_t b)
 }
 
 void sub_000C5D40(void) { kernel_return(0u, 0x1234u); }
-void sub_0010BC40(void) { kernel_return(0u, 1u); }
+void sub_0010BC40(void)
+{
+    /* The wall query overwrites argument 3 with the wall angle. */
+    *recomp_memory_u32(recomp_runtime.registers.esp + 12u) = 0x8000u;
+    kernel_return(0u, wall_found);
+}
 void sub_00144F70(void) { ++reloads; kernel_return(0u, 0u); }
 void sub_000E6AF0(void)
 {
@@ -98,6 +103,8 @@ static int test_loading(void)
     memory[0x695978 + 16] = 0xfeu;
     memory[0x695978 + 51] = 0xffu;
     CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
+    memory[0x87cfa0] = 7u;
+    CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
     memory[0x87cfa0] = 8u;
     CHECK(call(0xc5d40u, 1u, 0x2000u) == XBOX_STAGE_SCRATCH_BASE);
     CHECK(*recomp_memory_u32(0x2000u) == XBOX_STAGE_SCRATCH_SIZE);
@@ -106,10 +113,48 @@ static int test_loading(void)
     memory[0x8783a9] = 1u;
     memory[0x87cfa5] = 16u;
     CHECK(call(0xc5d40u, 1u, 0u) == XBOX_STAGE_SCRATCH_BASE);
-    CHECK(call(0x10bc40u, 0u, 0u) == 0u);
     memory[0x87cfa5] = 51u;
     CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
-    CHECK(call(0x10bc40u, 0u, 0u) == 1u);
+    return 0;
+}
+
+static uint32_t tag_entry(uint32_t side)
+{
+    *recomp_memory_u32(0x400cu) = 0x2010u;
+    return call(0x10bc40u, 0x2000u, side);
+}
+
+static int test_tag_entry(void)
+{
+    const uint32_t entry = 0x2000u, landing = 0x2010u;
+    memory[0x8783a9] = 1u;
+    memory[0x87cfa5] = 16u;
+    memory[0x87d49d] = 1u;
+    set_position(landing, 10, -8, 3);
+    set_position(0x87ae34u, 10, -8, 5);
+    set_position(0x87aec8u, 8, -8, 3);
+    wall_found = 1u;
+    set_position(entry, 13, -4, 2);
+    CHECK(tag_entry(0u) == 1u && at(entry, 13, -4, 2));
+    /* Outside the floor grid, the height can be a sentinel. */
+    set_position(entry, 13, 10003, 2);
+    CHECK(tag_entry(0u) == 1u && at(entry, 12, -5, 3));
+    set_position(entry, 9, -10, 4);
+    CHECK(tag_entry(1u) == 1u && at(entry, 10, -5, 1));
+    wall_found = 0u;
+    CHECK(tag_entry(0u) == 1u && at(entry, 12, -5, 3));
+    CHECK(tag_entry(1u) == 1u && at(entry, 10, -5, 1));
+    CHECK(at(landing, 10, -8, 3));
+    set_position(0x87aec8u, 10, -8, 3);
+    CHECK(tag_entry(0u) == 1u && at(entry, 8, -5, 3));
+    memory[0x87d49d] = 0u;
+    memory[0x87cfa0] = 5u;
+    CHECK(tag_entry(0u) == 0u);
+    memory[0x87cfa0] = 8u;
+    CHECK(tag_entry(1u) == 1u);
+    memory[0x87d49d] = 1u;
+    memory[0x87cfa5] = 51u;
+    CHECK(tag_entry(0u) == 0u);
     return 0;
 }
 
@@ -180,5 +225,5 @@ static int test_stream(void)
 
 int main(void)
 {
-    return test_loading() || test_shift() || test_replay() || test_stream();
+    return test_loading() || test_tag_entry() || test_shift() || test_replay() || test_stream();
 }

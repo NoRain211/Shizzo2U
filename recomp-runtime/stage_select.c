@@ -494,6 +494,7 @@ static uint8_t miyama_current(void)
 
 static uint32_t fill_course(uint32_t source, uint32_t count, uint32_t opponents)
 {
+    if (count > MODE_POOL_SIZE - 2u) count = MODE_POOL_SIZE - 2u;
     uint8_t *pool = recomp_memory(MODE_POOL_ADDRESS, MODE_POOL_SIZE);
     memcpy(pool, recomp_memory(source, count), count);
     pool[count] = MIYAMA_STAGE;
