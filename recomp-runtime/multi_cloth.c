@@ -528,6 +528,12 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
         }
     }
     if (!is_reset) {
+        /* Both feet can be airborne during a knockdown. Keep the hair collision
+           plane below the lowest head, chest or pelvis joint in that pose. */
+        if (l->target_bone == 1u) {
+            const float body_y = fminf(bone_fwd[0][13], fminf(bone_fwd[1][13], bone_fwd[2][13]));
+            floor_y = fminf(floor_y, body_y - 0.10f);
+        }
         for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
             const uint32_t i = l->free_nodes[fi];
             if (l->pos[i * 3u + 1u] < floor_y) {
@@ -539,9 +545,9 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
     }
 }
 
-static bool guest_span_valid(uint32_t address, size_t width)
+static bool guest_span_valid(uint32_t address, size_t width, uint32_t alignment)
 {
-    if (address == 0u || (address & 3u) != 0u) return false;
+    if (address == 0u || address % alignment != 0u) return false;
     const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
     const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
     return (window == 0u || window == RECOMP_XBOX_CACHED_ALIAS ||
@@ -606,10 +612,13 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
             cached_vb = 0u;
             cached_vb_bytes = 0u;
             const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)wr->obj * 4u);
-            if (guest_span_valid(obj_ptr, 0x28u)) {
-                const uint32_t vn = *recomp_memory_u32(obj_ptr + 0x20u);
-                const uint32_t vb_handle = *recomp_memory_u32(obj_ptr + 0x24u);
-                if (guest_span_valid(vb_handle, 8u) &&
+            /* XPR objects follow packed 16-bit index lists, so their fields
+               may straddle a word boundary. The resource handles stay aligned. */
+            if (guest_span_valid(obj_ptr, 0x28u, 2u)) {
+                uint32_t vn, vb_handle;
+                memcpy(&vn, recomp_memory(obj_ptr + 0x20u, 4u), sizeof vn);
+                memcpy(&vb_handle, recomp_memory(obj_ptr + 0x24u, 4u), sizeof vb_handle);
+                if (guest_span_valid(vb_handle, 8u, 4u) &&
                     vn > 0u && vn <= RECOMP_XBOX_RAM_SIZE / 32u) {
                     cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
                     cached_vb_bytes = vn * 32u;
