@@ -1079,10 +1079,10 @@ so `stage_preview_load` never reloads it for the new weather or snowman; the
 step also writes stage 0's live storm flag at `0x6fe9d8` (the value its init,
 `0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode at `0xe28658`
 (the value `0x1a9720` derives from `0x6ffa0c`) so the running preview's fog,
-snowfall and snowman follow the choice. `0x6ffa0c` is reset to `-1` once
-`0x1a9720` reads it, so the row restores it while on The White Storm and clears
-it to `-1` on other offline rows to keep a forced snowman from leaking into
-another stage's init. The alt ids, the White Storm flags and the offline-only
+snowfall and snowman follow the choice. Only an offline confirmation sets
+`0x6ffa0c` for the fight. Opening the grid, previewing a row or selecting
+online restores the random value (`-1`), so backing out of a preview cannot
+affect the next load. The alt ids, the White Storm flags and the offline-only
 block were exercised by the stage-select unit test and played through in game
 for the weather; the snowman step was exercised by the unit test.
 

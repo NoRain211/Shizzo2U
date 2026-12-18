@@ -341,7 +341,7 @@ static int test_stage_alts(void)
     kernel_page[0x40] = 0u; /* White Storm variant: clear, no snowman */
     white_storm_storm = 9u;
     white_storm_live = 9u;
-    white_storm_snowman_force = 9u;
+    white_storm_snowman_force = 1u;
     white_storm_snowman_mode = 9u;
     call_cdecl(0x001354a0u, 2u, 0u);
     pad_slots[3u * 8u] = 1u;
@@ -375,25 +375,25 @@ static int test_stage_alts(void)
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         entries[8u * 0x18u + 1u] != 0u || kernel_page[0x40] != 1u ||
         white_storm_storm != 1u || white_storm_live != 1u ||
-        white_storm_snowman_force != 0u || white_storm_snowman_mode != 0u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 0u ||
         commit_id != 0u)) failed = "Storm flag up";
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
-        white_storm_snowman_force != 1u || white_storm_snowman_mode != 1u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
         failed = "Snowman up";
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         kernel_page[0x40] != 3u || white_storm_storm != 1u || white_storm_live != 1u ||
-        white_storm_snowman_force != 1u || white_storm_snowman_mode != 1u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
         failed = "Snowman storm up";
     *recomp_memory_u32(0x87d298u) = 0x2u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
-        white_storm_snowman_force != 1u || white_storm_snowman_mode != 1u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
         failed = "Snowman down";
     *recomp_memory_u32(0x87d298u) = 0x1u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         kernel_page[0x40] != 3u || white_storm_storm != 1u || white_storm_live != 1u ||
-        white_storm_snowman_force != 1u || white_storm_snowman_mode != 1u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
         failed = "Snowman storm up again";
     *recomp_memory_u32(0x87d298u) = 0x2u;
     call_cdecl(0x001357f0u, 3u, 0xdeadu); /* 3 -> 2: snowman, clear */
@@ -498,25 +498,25 @@ static int test_stage_alts_offline_only(void)
     kernel_page[0x40] = 0u;
     white_storm_storm = 0u;
     white_storm_live = 9u; /* an online press does not write stage 0's live flag */
-    white_storm_snowman_force = 9u;
+    white_storm_snowman_force = 1u;
     white_storm_snowman_mode = 9u;
     *recomp_memory_u32(0x87d298u) = 0x1u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
         kernel_page[0x40] != 0u || white_storm_storm != 0u || white_storm_live != 9u ||
-        white_storm_snowman_force != 9u || white_storm_snowman_mode != 9u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 9u))
         failed = "online storm";
     kernel_page[0x40] = 1u; /* a storm saved offline does not override the game's online pick */
     white_storm_storm = 1u;
     *recomp_memory_u32(0x87d298u) = 0x2u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
         kernel_page[0x40] != 1u || white_storm_storm != 0u || white_storm_live != 9u ||
-        white_storm_snowman_force != 9u || white_storm_snowman_mode != 9u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 9u))
         failed = "online storm down";
     kernel_page[0x40] = 0u;
     *recomp_memory_u32(0x87d298u) = 0x400u; /* X stays the game's storm pick online */
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
         kernel_page[0x40] != 0u || white_storm_storm != 1u ||
-        white_storm_snowman_force != 9u || white_storm_snowman_mode != 9u))
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 9u))
         failed = "online storm X";
     stage_cursor = 21u; /* Miyama's row still steps online, as before */
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
@@ -663,10 +663,11 @@ static int test_default_random(void)
         selected_mode = cases[i].online ? 0x12u : 0u;
         online_select_flag = cases[i].online;
         stage_selection_random = 1u;
+        white_storm_snowman_force = 1u;
         open_calls = 0u;
         opened_row = 99u;
         if (call_cdecl(0x001357a0u, 2u, 0u) != 0u || open_calls != 1u ||
-            opened_row != cases[i].want || stage_selection_random != 0u) {
+            opened_row != cases[i].want || stage_selection_random != 0u || white_storm_snowman_force != 0xffffffffu) {
             failed = cases[i].name;
             break;
         }

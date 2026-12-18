@@ -144,9 +144,9 @@ static bool frontend_online_select_enabled(void)
 /* The storm and snowman choices are flags, not stage ids, so they persist in
    the kernel page like Miyama's entry: bit 0 is snowing, bit 1 is the snowman.
    Stage 0's preview does not reload for the same id, so apply them to its live
-   flags as well as the flags its init reads. Stage 0's init resets 0x6ffa0c to
-   -1 after reading it, so it must be restored for the fight's reload too. */
-static void white_storm_apply(void)
+   flags directly. Only a confirmed offline pick may force the next stage
+   load, since backing out of a preview need not visit another row. */
+static void white_storm_apply(bool confirmed)
 {
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
     if (*variant > 3u) *variant = 0u;
@@ -154,7 +154,7 @@ static void white_storm_apply(void)
     const uint32_t snowman = (*variant & 2u) != 0u ? 1u : 0u;
     *recomp_memory_u32(WHITE_STORM_STORM) = storm;
     *recomp_memory_u32(WHITE_STORM_LIVE) = storm;
-    *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = snowman;
+    if (confirmed) *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = snowman;
     *recomp_memory_u32(WHITE_STORM_SNOWMAN_MODE) = snowman;
 }
 
@@ -164,7 +164,6 @@ static void white_storm_step(unsigned steps)
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
     if (*variant > 3u) *variant = 0u;
     *variant = (uint8_t)((*variant + steps) & 3u);
-    white_storm_apply();
 }
 
 /* Keep the alt rows' ids in the kernel page, which rollback restores, instead
@@ -373,6 +372,7 @@ static void stage_select_find_stage(void)
 static void stage_select_open_grid(void)
 {
     *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 0u;
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
     uint32_t row = stage_random_row();
     if (open_hook != NULL) row = open_hook((uint8_t)row);
     kernel_return(0u, kernel_call_lifted(sub_001357A0, &row, 1u));
@@ -424,14 +424,14 @@ static void stage_select_confirm_input(void)
     const uint8_t shown = guest_byte(entry + 1u);
     const bool white_storm = shown == STAGE_WHITE_STORM;
     const bool online = frontend_online_select_enabled();
-    if (!white_storm && !online) /* do not leave a forced snowman for another stage's init */
-        *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
     const uint8_t pad = guest_byte(STAGE_PAD_SLOTS + pad_slot * 8u);
     const uint32_t pressed = *recomp_memory_u32(STAGE_PAD_PRESSED + pad * STAGE_PAD_STRIDE);
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
     const bool white_storm_x = !online && white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
     const bool confirming = stage_confirming();
+    if (online || !white_storm || !confirming)
+        *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
     if ((!online || entry == MIYAMA_ENTRY_ADDRESS) && !confirming && (up || down)) {
@@ -455,7 +455,7 @@ static void stage_select_confirm_input(void)
             const uint32_t commit[4] = {1u, id, STAGE_LOAD_SLOT_DATA, 0xffffffffu};
             kernel_call_lifted(sub_000FED70, &sfx, 1u);
             kernel_call_lifted(sub_0012F360, commit, 4u);
-            if (white_storm) white_storm_apply(); /* the preview commit leaves the flag alone */
+            if (white_storm) white_storm_apply(false);
             /* Only Miyama steps online. The row change path's own guard: a local side. */
             if (online && kernel_call_lifted(sub_00298F70, NULL, 0u) != 0xffffffffu) {
                 const uint32_t stage = id;
@@ -474,7 +474,7 @@ static void stage_select_confirm_input(void)
        the row's Up/Down choice for A/Start, and make X's snowing pick the choice. */
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
-    if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
+    if (white_storm && !online) white_storm_apply(confirmed != 0u || confirming);
     const uint8_t committed = guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u);
     if (confirmed != 0u && confirm_hook != NULL && committed != 0xffu) /* Random's row is no pick */
         confirm_hook(committed);
