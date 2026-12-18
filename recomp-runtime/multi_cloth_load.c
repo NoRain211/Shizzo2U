@@ -282,8 +282,8 @@ static bool build_strip_cohesion(McLayer *l, const float *root_dist, uint32_t *c
     return true;
 }
 
-/* Stitch upper-crown centerline pairs between left/right bone-1 hair layers. */
-static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
+/* Keep neighboring hair layers together, tapering the pull toward the tips. */
+static bool build_hair_layer_links(McSlot *slot, float *const *layer_root_dist)
 {
     uint32_t max_ll = 0u;
     for (uint32_t a = 0u; a < slot->layer_count; ++a) {
@@ -306,21 +306,20 @@ static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
             const McLayer *lb = &slot->layers[b];
             if (lb->target_bone != 1u) continue;
             for (uint32_t ia = 0u; ia < la->node_count; ++ia) {
-                if (!la->nodes[ia].is_free || layer_root_dist[a][ia] > 0.16f) continue;
+                if (!la->nodes[ia].is_free) continue;
                 const float *ra = la->nodes[ia].rest;
                 uint32_t best_ib = UINT32_MAX;
-                float best_d2 = 0.012f * 0.012f;
+                float best_d2 = 0.018f * 0.018f;
                 for (uint32_t ib = 0u; ib < lb->node_count; ++ib) {
                     if (checks_left == 0u) {
                         free(links);
                         return false;
                     }
                     --checks_left;
-                    if (!lb->nodes[ib].is_free || layer_root_dist[b][ib] > 0.16f) continue;
+                    if (!lb->nodes[ib].is_free) continue;
                     const float *rb = lb->nodes[ib].rest;
-                    if (ra[0] * rb[0] > 0.0004f) continue;
                     const float dy = rb[1] - ra[1];
-                    if (fabsf(dy) > 0.012f) continue;
+                    if (dy * dy > best_d2) continue;
                     const float dx = rb[0] - ra[0];
                     const float dz = rb[2] - ra[2];
                     const float d2 = dx * dx + dy * dy + dz * dz;
@@ -334,7 +333,7 @@ static bool build_centerline_links(McSlot *slot, float *const *layer_root_dist)
                 const float rd = fmaxf(layer_root_dist[a][ia], layer_root_dist[b][best_ib]);
                 links[lcnt++] = (McLayerLink){
                     (uint8_t)a, (uint8_t)b, (uint16_t)ia, (uint16_t)best_ib,
-                    dist, 0.32f * (1.0f - 0.65f * (rd / 0.16f))
+                    dist, 0.32f * (1.0f - 0.65f * fminf(rd / 0.45f, 1.0f))
                 };
             }
         }
@@ -575,7 +574,7 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         total_edges += l->cohesion_count;
         if (total_edges > MC_MAX_SLOT_EDGES) { ok = false; break; }
     }
-    if (ok) ok = build_centerline_links(&mc_slots[slot], layer_root_dist);
+    if (ok) ok = build_hair_layer_links(&mc_slots[slot], layer_root_dist);
     if (ok && total_edges + mc_slots[slot].layer_link_count > MC_MAX_SLOT_EDGES) ok = false;
 
     for (uint32_t li = 0u; li < layer_count; ++li) free(layer_root_dist[li]);
