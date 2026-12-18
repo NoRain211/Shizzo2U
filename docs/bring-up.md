@@ -1155,10 +1155,10 @@ that `tag_stage.c` handles:
   range so banks 8 and 9 render from it directly.
 - **Tag-in entry fallback (`0x10bc40`).** The five retail Tag stages
   (`9`, `51`, `54`, `55`, `56`) keep their authored jump-in points in `0x6ad790`.
-  Other stages use the game's nearest wall. If its floor height puts the
-  entry at or below the landing or more than six units above it, the entry
-  starts three units above the landing. With no wall, the partner jumps from
-  two units beyond the landing, away from the opponent. Returning a point
+  Other stages use the game's nearest wall. If no wall is found or its
+  height puts the entry at or below the landing or more than six units above
+  it, the partner jumps from three units up and two units beyond the landing,
+  away from the opponent. Returning a point
   lets `0x10e6a0` start move `0x35`. During that move `0x10e910` clears both
   pending actions before `0x115eb0` can process a second tag (`0xc4`).
 - **Third-actor tier shift (`0x102dc0`):** When a fall shifts/rotates both

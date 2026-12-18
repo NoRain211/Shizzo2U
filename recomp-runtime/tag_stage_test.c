@@ -103,6 +103,8 @@ static int test_loading(void)
     memory[0x695978 + 16] = 0xfeu;
     memory[0x695978 + 51] = 0xffu;
     CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
+    memory[0x87cfa0] = 7u;
+    CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
     memory[0x87cfa0] = 8u;
     CHECK(call(0xc5d40u, 1u, 0x2000u) == XBOX_STAGE_SCRATCH_BASE);
     CHECK(*recomp_memory_u32(0x2000u) == XBOX_STAGE_SCRATCH_SIZE);
@@ -136,9 +138,9 @@ static int test_tag_entry(void)
     CHECK(tag_entry(0u) == 1u && at(entry, 13, -4, 2));
     /* Outside the floor grid, the height can be a sentinel. */
     set_position(entry, 13, 10003, 2);
-    CHECK(tag_entry(0u) == 1u && at(entry, 13, -5, 2));
+    CHECK(tag_entry(0u) == 1u && at(entry, 12, -5, 3));
     set_position(entry, 9, -10, 4);
-    CHECK(tag_entry(1u) == 1u && at(entry, 9, -5, 4));
+    CHECK(tag_entry(1u) == 1u && at(entry, 10, -5, 1));
     wall_found = 0u;
     CHECK(tag_entry(0u) == 1u && at(entry, 12, -5, 3));
     CHECK(tag_entry(1u) == 1u && at(entry, 10, -5, 1));
