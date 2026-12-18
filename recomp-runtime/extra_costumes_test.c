@@ -608,8 +608,9 @@ int main(void)
     /* select_costumes_match (0xc5490): different variants in same merged group do NOT match; same variant + diff hair DOES match. */
     recomp_runtime.registers.esp = STACK;
     WORD(STACK + 4u) = 0u; WORD(STACK + 8u) = 1u; WORD(STACK + 12u) = 0u; WORD(STACK + 16u) = 5u;
+    stub_native_match_calls = 0u;
     recomp_extra_costumes_lookup_manual(0xc5490u)();
-    CHECK(recomp_runtime.registers.eax == 0u);
+    CHECK(recomp_runtime.registers.eax == 0u && stub_native_match_calls == 0u);
     recomp_runtime.registers.esp = STACK;
     WORD(STACK + 4u) = 0u; WORD(STACK + 8u) = 80u; WORD(STACK + 12u) = 0u; WORD(STACK + 16u) = 81u;
     recomp_extra_costumes_lookup_manual(0xc5490u)();
