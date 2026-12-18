@@ -3,6 +3,7 @@
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 
+#include <math.h>
 #include <string.h>
 
 enum {
@@ -62,17 +63,6 @@ static void stage_scratch(void)
     sub_000C5D40();
 }
 
-/* 0x10bd70 has already tried the authored entries at 0x6ad790. On a
-   new stage, decline its outside-wall fallback. 0x10e816 then switches
-   partners in place, without jumping from beyond the playable floor. */
-static void tag_wall_entry(void)
-{
-    if ((byte_at(TAG_MATCH) || byte_at(BATTLE_MODE) == 8u) && !original_tag_stage())
-        kernel_return(0u, 0u);
-    else
-        sub_0010BC40();
-}
-
 typedef struct Position { float x, y, z; } Position;
 
 static Position position(uint32_t address)
@@ -80,6 +70,45 @@ static Position position(uint32_t address)
     Position value;
     memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
     return value;
+}
+
+/* 0x10bd70 tries the authored points first. Its wall fallback takes
+   (entry, side, landing) and reuses the landing argument as scratch.
+   Failure puts the new fighter straight into idle, skipping both move
+   0x35 and the pending-command reset in 0x10e910. */
+static void tag_wall_entry(void)
+{
+    if ((!byte_at(TAG_MATCH) && byte_at(BATTLE_MODE) != 8u) || original_tag_stage()) {
+        sub_0010BC40();
+        return;
+    }
+    const uint32_t out = kernel_arg(1u), side = kernel_arg(2u);
+    const Position landing = position(kernel_arg(3u));
+    sub_0010BC40();
+    Position entry;
+    if (recomp_runtime.registers.eax == 1u) {
+        entry = position(out);
+        /* A point beyond a ledge can sample another tier or the height
+           grid's out-of-bounds sentinel. Use the usual three-unit rise. */
+        const float rise = entry.y - landing.y;
+        if (rise > 0.0f && rise <= 6.0f) return;
+    } else {
+        /* On open ground extend the game's two-unit approach away from
+           the opponent. Leave the landing and flight timing to retail. */
+        const Position opponent = position(FIGHTER_POSITION + (side ^ 1u) * 0x94u);
+        const float dx = landing.x - opponent.x, dz = landing.z - opponent.z;
+        const float distance = sqrtf(dx * dx + dz * dz);
+        entry = landing;
+        if (distance > 0.0f) {
+            entry.x += 2.0f * (dx / distance);
+            entry.z += 2.0f * (dz / distance);
+        } else {
+            entry.x += side ? 2.0f : -2.0f;
+        }
+    }
+    entry.y = landing.y + 3.0f;
+    memcpy(recomp_memory(out, sizeof entry), &entry, sizeof entry);
+    recomp_runtime.registers.eax = 1u;
 }
 
 static float sine(uint16_t angle)

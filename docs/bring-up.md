@@ -1153,10 +1153,14 @@ that `tag_stage.c` handles:
   `runtime.c`). `d3d_texture_model.c`, `d3d8_resource_adapter.c` and
   `d3d8_draw_adapter.c` preserve and bounds-check textures/palettes in that
   range so banks 8 and 9 render from it directly.
-- **Tag-in entry fallback (`0x10bc40`):** Only the five retail tag stages
-  (`9`, `51`, `54`, `55`, `56`) have authored jump-in points in `0x6ad790`.
-  On other stages, `0x10bc40` is declined so `0x10e6a0` switches partners in
-  place instead of guessing an entry point outside a wall or cliff.
+- **Tag-in entry fallback (`0x10bc40`).** The five retail Tag stages
+  (`9`, `51`, `54`, `55`, `56`) keep their authored jump-in points in `0x6ad790`.
+  Other stages use the game's nearest wall. If its floor height puts the
+  entry at or below the landing or more than six units above it, the entry
+  starts three units above the landing. With no wall, the partner jumps from
+  two units beyond the landing, away from the opponent. Returning a point
+  lets `0x10e6a0` start move `0x35`. During that move `0x10e910` clears both
+  pending actions before `0x115eb0` can process a second tag (`0xc4`).
 - **Third-actor tier shift (`0x102dc0`):** When a fall shifts/rotates both
   active fighters, the wrapper recovers the common rigid transform from side 0
   and applies it to an active third tag actor (`0x8a8c78`) and its stream
