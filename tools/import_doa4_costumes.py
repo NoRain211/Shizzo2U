@@ -6,7 +6,7 @@ Reads XPR2 (.tpr) and CAT files straight from a Dead or Alive 4 Xbox 360 ISO,
 extracted disc folder (chrone.afs, chrtwo.afs, chrthree.afs), or a local folder
 of .tpr/.cat pairs, adapts each fighter's skeleton and eye-bone pivot to DOA2U's
 stock templates in private/play-disc/DOA2/datahdd2.afs, and writes mod
-additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C,rNN}.{xpr,cat,mcl}.
+additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C}.{xpr,cat,mcl}.
 
 Requires a built DOA2U disc in --disc (private/play-disc) and numpy
 (`pip install numpy`; plus optional `Pillow>=11.2.1` if any costume exceeds
@@ -14,7 +14,6 @@ Requires a built DOA2U disc in --disc (private/play-disc) and numpy
 
     python tools/import_doa4_costumes.py path/to/doa4.iso
     python tools/import_doa4_costumes.py path/to/doa4.iso --only kas06 kor01
-    python tools/import_doa4_costumes.py path/to/doa4.iso --no-stock-replacements
 """
 import argparse
 import json
@@ -51,44 +50,7 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-
-# DOA4 remakes of outfits already present in stock DOA2U -> stock replacements
-# (costumes/<cc>/r<raw_id>.{xpr,cat,mcl}); active files are hashed into the online mod digest.
-STOCK_REPLACEMENT_OF = {
-    "aya00": 2,   # purple ninja (stock aya02)
-    "aya04": 3,   # blue vest + plaid skirt (stock aya03)
-    "aya05": 18,  # black/cyan bodysuit (stock aya18)
-    "bas02": 0,   # classic cowboy (stock bas00)
-    "bay01": 0,   # orange flak vest + urban camo (stock bay00)
-    "bay02": 5,   # dark grey scuba wetsuit (stock bay05)
-    "ein00": 2,   # shirtless + red pants (stock ein02)
-    "ein01": 3,   # white karate gi (stock ein03)
-    "ein02": 4,   # white tank + cream pants (stock ein04)
-    "gen00": 0,   # classic tiger-stripe robe (stock gen00)
-    "gen01": 2,   # navy/red robe (stock gen02)
-    "gen03": 5,   # white kung fu (stock gen05)
-    "hel00": 5,   # black/white lace-up catsuit (stock hel05)
-    "hel02": 2,   # navy ornate-scroll matador bodice (stock hel02)
-    "kas00": 0,   # blue kunoichi (stock kas00)
-    "kas01": 5,   # white sailor (stock kas05)
-    "kas03": 4,   # navy sailor (stock kas04)
-    "kas04": 16,  # crimson gold-chrysanthemum halter + pants (stock kas16)
-    "kas05": 1,   # white/pink cherry-blossom kunoichi (stock kas01)
-    "kor03": 0,   # denim jacket + yellow eagle tee + jeans (stock kor00)
-    "lei06": 0,   # red classic phoenix qipao (stock lei00)
-    "lei10": 17,  # blue classic phoenix qipao (stock lei17)
-    "lei11": 1,   # white classic phoenix qipao (stock lei01)
-    "lei12": 18,  # black classic phoenix qipao (stock lei18)
-    "leo00": 5,   # dark tactical (stock leo05)
-    "leo02": 0,   # desert camo shirt (stock leo00)
-    "ryu00": 6,   # black leather falcon suit (stock ryu06)
-    "ryu01": 0,   # unmasked classic black sleeveless ninja gi (stock ryu00)
-    "ryu02": 8,   # red/black fiend (stock ryu08)
-    "ryu03": 2,   # blue sleeveless (stock ryu02)
-    "tin01": 2,   # black skull/filigree wrestling bikini (stock tin02)
-    "tng00": 0,   # traditional Tengu (stock tng00)
-    "zac02": 2,   # blue atom alien suit (stock zac02)
-}
+RECEIPT_LAYOUT = 2
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
 VARIANT_OF = {
@@ -100,10 +62,47 @@ VARIANT_OF = {
     "lei05": ("lei02", 1),  # green corset gown
 }
 
-# DOA4 recolors of stock DOA2U outfits attached to the stock row as s<stock_group>_<col>.
+# DOA4 remakes and recolors of stock DOA2U outfits attached to the stock Cos.
+# row as s<stock_group>_<col> (cycled via Left/Right alongside the untouched
+# DOA2U stock costume). Column indices leave room for DOA3 Booster Pack stock
+# variants (doa3-ayaa0/1 on Ayane group 3 cols 0..1, doa3-gena0 on Gen Fu
+# group 0 col 0).
 STOCK_VARIANT_OF = {
-    "kas06": (0, 0),  # black/gold kunoichi -> Kasumi stock group 0 (Cos. 1)
-    "tng02": (0, 0),  # grey-skin/grey-vest Tengu -> Tengu stock group 0 (Cos. 1)
+    "aya00": (0, 0),   # purple ninja -> Ayane stock group 0 (stock aya02)
+    "aya04": (3, 2),   # blue vest + plaid skirt -> Ayane stock group 3 (cols 0..1: doa3-ayaa0/1)
+    "aya05": (19, 0),  # black/cyan bodysuit -> Ayane stock group 19 (stock aya18)
+    "bas02": (0, 0),   # classic cowboy -> Bass stock group 0 (stock bas00)
+    "bay01": (0, 0),   # orange flak vest + urban camo -> Bayman stock group 0 (stock bay00)
+    "bay02": (5, 0),   # dark grey scuba wetsuit -> Bayman stock group 5 (stock bay05)
+    "ein00": (2, 0),   # shirtless + red pants -> Ein stock group 2 (stock ein02)
+    "ein01": (3, 0),   # white karate gi -> Ein stock group 3 (stock ein03)
+    "ein02": (4, 0),   # white tank + cream pants -> Ein stock group 4 (stock ein04)
+    "gen00": (0, 1),   # classic tiger-stripe robe -> Gen Fu stock group 0 (col 0: doa3-gena0)
+    "gen01": (2, 0),   # navy/red robe -> Gen Fu stock group 2 (stock gen02)
+    "gen03": (5, 0),   # white kung fu -> Gen Fu stock group 5 (stock gen05)
+    "hel00": (5, 0),   # black/white lace-up catsuit -> Helena stock group 5 (stock hel05)
+    "hel02": (2, 0),   # navy ornate-scroll matador bodice -> Helena stock group 2 (stock hel02)
+    "kas00": (0, 0),   # blue kunoichi -> Kasumi stock group 0 (stock kas00)
+    "kas01": (5, 0),   # white sailor -> Kasumi stock group 5 (stock kas05, merges into group 4)
+    "kas03": (4, 0),   # navy sailor -> Kasumi stock group 4 (stock kas04)
+    "kas04": (11, 0),  # crimson gold-chrysanthemum halter + pants -> Kasumi stock group 11 (stock kas16)
+    "kas05": (1, 0),   # white/pink cherry-blossom kunoichi -> Kasumi stock group 1 (stock kas01, merges into group 0)
+    "kas06": (0, 1),   # black/gold kunoichi -> Kasumi stock group 0 (Cos. 1)
+    "kor03": (0, 0),   # denim jacket + yellow eagle tee + jeans -> Hitomi stock group 0 (stock kor00)
+    "lei06": (0, 0),   # red classic phoenix qipao -> Lei Fang stock group 0 (stock lei00)
+    "lei10": (6, 0),   # blue classic phoenix qipao -> Lei Fang stock group 6 (stock lei17, merges into group 0)
+    "lei11": (1, 0),   # white classic phoenix qipao -> Lei Fang stock group 1 (stock lei01, merges into group 0)
+    "lei12": (10, 0),  # black classic phoenix qipao -> Lei Fang stock group 10 (stock lei18, merges into group 0)
+    "leo00": (5, 0),   # dark tactical -> Leon stock group 5 (stock leo05)
+    "leo02": (0, 0),   # desert camo shirt -> Leon stock group 0 (stock leo00)
+    "ryu00": (0, 0),   # black leather falcon suit -> Ryu stock group 0 (stock ryu06)
+    "ryu01": (1, 0),   # unmasked classic black sleeveless ninja gi -> Ryu stock group 1 (stock ryu00)
+    "ryu02": (8, 0),   # red/black fiend -> Ryu stock group 8 (stock ryu08, merges into group 0)
+    "ryu03": (3, 0),   # blue sleeveless -> Ryu stock group 3 (stock ryu02)
+    "tin01": (2, 0),   # black skull/filigree wrestling bikini -> Tina stock group 2 (stock tin02)
+    "tng00": (0, 0),   # traditional Tengu -> Tengu stock group 0 (stock tng00)
+    "tng02": (0, 1),   # grey-skin/grey-vest Tengu -> Tengu stock group 0 (Cos. 1)
+    "zac02": (2, 0),   # blue atom alien suit -> Zack stock group 2 (stock zac02)
 }
 
 
@@ -126,7 +125,6 @@ def plan_doa4_layout(
     existing_mod_slots=None,
     preserve_primary_slots=None,
     existing_active_keys=None,
-    stock_replacements=True,
     include_christie=False,
 ):
     """Assign (name, host, relative_stem) for all playable DOA2U-fighter DOA4 costumes."""
@@ -134,8 +132,6 @@ def plan_doa4_layout(
     for raw in sorted(set(n.lower() for n in names)):
         host = host_of_doa4(raw, include_christie=include_christie)
         if host is None:
-            continue
-        if not stock_replacements and raw in STOCK_REPLACEMENT_OF:
             continue
         playable.append((raw, host))
 
@@ -164,7 +160,7 @@ def plan_doa4_layout(
     base_slots = dict(mod_slots)
     primaries = [
         (name, host) for name, host in playable
-        if name not in VARIANT_OF and name not in STOCK_VARIANT_OF and name not in STOCK_REPLACEMENT_OF
+        if name not in VARIANT_OF and name not in STOCK_VARIANT_OF
     ]
     # Reserve valid preserved primary rows first so new primaries never steal them.
     assigned_slots = {}
@@ -200,15 +196,7 @@ def plan_doa4_layout(
 
     for name, host in playable:
         char_id, _ = ALL_FIGHTERS[host]
-        if name in STOCK_REPLACEMENT_OF:
-            raw_id = STOCK_REPLACEMENT_OF[name]
-            target_stem = f"r{raw_id:02d}"
-            if (char_id, target_stem) in active_keys:
-                raise ValueError(
-                    f"{name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
-                )
-            planned.append((name, host, Path("costumes", f"{char_id:02d}", target_stem)))
-        elif name in STOCK_VARIANT_OF:
+        if name in STOCK_VARIANT_OF:
             stock_group, col = STOCK_VARIANT_OF[name]
             target_stem = f"s{stock_group:02d}_{col}"
             if (char_id, target_stem) in active_keys:
@@ -386,7 +374,7 @@ def _remove_stale_costumes(out_dir, name):
         publish_mod_files(out_dir, name, {}, remove_paths=stale)
 
 
-def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_replacements=True, christie_dir=None):
+def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_dir=None):
     """Convert DOA4 costumes from `source_path` into `out_dir` mods."""
     require_numpy()
     out_dir = Path(out_dir)
@@ -445,7 +433,6 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
         existing_active_keys=existing_keys,
-        stock_replacements=stock_replacements,
         include_christie=include_christie,
     )
     plan_by_name = {name: (name, host, rel_stem) for name, host, rel_stem in planned}
@@ -517,7 +504,9 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, stock_repl
             _remove_stale_costumes(out_dir, name)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / RECEIPT_NAME).write_text(
-            json.dumps({"christie": include_christie}) + "\n", encoding="utf-8", newline="\n"
+            json.dumps({"christie": include_christie, "layout": RECEIPT_LAYOUT}) + "\n",
+            encoding="utf-8",
+            newline="\n",
         )
     print(f"Imported {written} DOA4 costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
@@ -532,8 +521,6 @@ def main(argv=None):
     parser.add_argument("--christie-dir", help="imported Christie folder (default: <disc>/../christie)")
     parser.add_argument("--only", nargs="+", help="convert only these DOA4 costume stems (e.g. kas06 kor01)")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel worker count")
-    parser.add_argument("--no-stock-replacements", action="store_true",
-                        help="skip DOA4 remakes of stock DOA2U outfits (rNN stock replacements)")
     args = parser.parse_args(argv)
 
     try:
@@ -543,7 +530,6 @@ def main(argv=None):
             args.out,
             only=args.only,
             jobs=args.jobs,
-            stock_replacements=not args.no_stock_replacements,
             christie_dir=args.christie_dir,
         )
     except (OSError, ValueError, KeyError, ImportError) as error:
