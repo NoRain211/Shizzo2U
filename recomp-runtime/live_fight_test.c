@@ -353,6 +353,10 @@ static void test_hash_kept_matches_ignored(void)
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
+    ram[0x0087d342u] ^= 1u; /* fighter_hitbox_test reads these slot flags */
+    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast != slow);
+    ram[0x0087d342u] ^= 1u;
     ram[0x00863a8cu] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast != slow);
