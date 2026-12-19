@@ -44,7 +44,10 @@ unsigned simulatedPad;
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor;
 uint32_t nextPickSlot = 0xffffffffu; /* override for select_get_pick_slot_index; 0xffffffff uses the record's side */
-uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu; /* the side each costume routine was given */
+uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu;
+bool stubConfirmCyclesNext = false;
+bool stubConfirmGroupTaken = false;
+int takenGroup = -1; /* the side each costume routine was given */
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
 uint8_t cursorOf(uint8_t character) { return character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
@@ -131,8 +134,17 @@ void sub_00122B20(void)
 {
     uint8_t *fields = recomp_memory(arg(2), RECORD_STRIDE);
     auto &group = fields[fields[0x14]];
-    group = static_cast<uint8_t>((group + static_cast<int32_t>(arg(3)) + groupCount) % groupCount);
-    kernel_return(0, groupCount > 1);
+    const uint8_t before = group;
+    int32_t step = static_cast<int32_t>(arg(3));
+    if (groupCount > 0) {
+        group = static_cast<uint8_t>((group + step % groupCount + groupCount) % groupCount);
+        if ((takenGroup >= 0 && group == static_cast<uint8_t>(takenGroup)) ||
+            (step == 0 && stubConfirmGroupTaken)) {
+            if (step == 0) step = 1;
+            group = static_cast<uint8_t>((group + step % groupCount + groupCount) % groupCount);
+        }
+    }
+    kernel_return(0, group != before ? 1u : 0u);
 }
 
 void sub_00123E90(void)
@@ -160,15 +172,37 @@ void sub_0011EE20(void)
     fields[0] = 0u;
 }
 
-/* select_confirm_character: commit what the screen is showing. */
+/* select_cancel_confirmation (EAX=menu, ESI=record): undo a confirmed pick. */
+void sub_0011FF70(void)
+{
+    uint8_t *fields = recomp_memory(recomp_runtime.registers.esi, RECORD_STRIDE);
+    if (static_cast<int8_t>(fields[0x17]) < 1) {
+        kernel_return(0u, 0u);
+        return;
+    }
+    --fields[0x17];
+    fields[0x12] = nextCharacter;
+    fields[0x14] = nextCursor;
+    kernel_return(0u, 1u);
+}
+
+/* select_confirm_character: commit what the screen is showing, and optionally
+   simulate Sparring / 1P VS CPU / Tag Battle's post-confirm cycle(..., 0). */
 void sub_00122FA0(void)
 {
+    const uint32_t state = arg(1u);
     const uint32_t slot = arg(2u);
     uint8_t *fields = record(slot);
-    fields[0x12] = nextCharacter;
-    fields[0x13] = 0u;
-    fields[0x14] = nextCursor;
-    fields[nextCursor] = 1u;
+    if (stubConfirmCyclesNext) {
+        ++fields[0x17];
+        const uint32_t cycleArgs[] = {state, RECORDS + slot * RECORD_STRIDE, 0u};
+        kernel_call_lifted(recomp_select_memory_lookup_manual(0x122b20), cycleArgs, 3u);
+    } else {
+        fields[0x12] = nextCharacter;
+        fields[0x13] = 0u;
+        fields[0x14] = nextCursor;
+        fields[nextCursor] = 1u;
+    }
     recomp_runtime.registers.eax = 1u;
 }
 
@@ -428,7 +462,8 @@ bool test_virtual_row()
     recomp_input_keyboard_event(0x71, false);
     setupNewMatch();
     check(!recomp_input_keyboard_text_wanted(), "leaving selection stops text capture");
-    check(!stepList(0).suits[1].active && chosen[1] == RECOMP_COSTUME_UNSET, "fresh match resets slots");
+    check(chosen[1] == RECOMP_COSTUME_UNSET, "fresh match resets chosen suit");
+    check(!stepList(0).suits[1].active && chosen[1] == -1, "opening costume list shows stock");
     failedLoad = true;
     loadAttempts = 0;
     auto unavailable = stepList(2).suits[1];
@@ -436,6 +471,100 @@ bool test_virtual_row()
         "a bad disc cannot stall entry by trying the whole catalog or silently loop");
     failedLoad = false;
     check(stepList(2).suits[1].browsing, "another press can try the remaining suit");
+
+    /* Confirming ordinary costumes in multi-pick modes (Sparring / VS CPU / Tag),
+       where select_confirm_character calls select_cycle_costume(..., 0):
+       - multi-variant COS. 1 leaves *group unchanged (0 == 0)
+       - last costume wraps *group (last -> 0)
+       Neither may falsely enter DOAXBV or pick Sirius (index 0). */
+    setupNewMatch();
+    groupCount = 15;
+    nextPickSlot = 0;
+    record(0)[0x12] = nextCharacter = 5;
+    record(0)[0x14] = nextCursor = 0;
+    record(0)[0] = 0;
+    record(0)[0x17] = 0;
+    stubConfirmCyclesNext = true;
+    stubConfirmGroupTaken = false;
+    stepList(0);
+    check(chosen[0] == -1, "opening COS. 1 previews stock");
+    auto confirmCos1 = stepList(0x100);
+    check(!confirmCos1.suits[0].visible && chosen[0] == -1 && record(0)[0] == 0,
+        "confirming multi-variant COS. 1 does not enter DOAXBV");
+
+    /* Last costume: cycle(..., 0) wraps 14 -> 0 (taken), must stay stock. */
+    record(0)[0] = 14;
+    record(0)[0x17] = 0;
+    stubConfirmGroupTaken = true;
+    stepList(0);
+    check(chosen[0] == -1, "opening last costume previews stock");
+    auto confirmLast = stepList(0x100);
+    check(!confirmLast.suits[0].visible && chosen[0] == -1 && record(0)[0] == 0,
+        "confirming last costume does not enter DOAXBV or pick Sirius");
+
+    /* Confirming a chosen DOAXBV suit in a multi-pick mode must NOT be cancelled
+       by select_confirm_character's cycle(..., 0) call. */
+    record(0)[0] = 0;
+    record(0)[0x17] = 0;
+    stubConfirmGroupTaken = true;
+    stepList(1); // Up from COS. 1 -> opens DOAXBV browser (remembers Charlie = 3)
+    check(chosen[0] == 3, "re-entering DOAXBV starts on session-remembered suit");
+    stepList(1); // Up in browser -> Bravo (index 2)
+    check(chosen[0] == 2, "browser moves to Bravo");
+    stepList(0x100); // accept Bravo in browser -> compact DOAXBV row
+    auto confirmSuit = stepList(0x100); // confirm Bravo!
+    check(!confirmSuit.suits[0].visible && chosen[0] == 2 && !pickerActive[0],
+        "confirming DOAXBV suit in multi-pick mode preserves chosen suit");
+    stubConfirmCyclesNext = false;
+    stubConfirmGroupTaken = false;
+
+    /* Cancelling a confirmed swimsuit (B -> select_cancel_confirmation 0x11ff70)
+       must clear the swimsuit immediately, and reopening the costume list must
+       restore regular costumes across COS. 1..last. */
+    std::memset(stack, 0, sizeof stack);
+    recomp_runtime.registers.esp = STACK;
+    *recomp_memory_u32(STACK) = 0xdeadbeefu;
+    recomp_runtime.registers.eax = RECORDS - 0x18u;
+    recomp_runtime.registers.esi = RECORDS;
+    recomp_runtime.registers.ebx = 0x12345678u;
+    recomp_select_memory_lookup_manual(0x0011ff70u)();
+    check(recomp_runtime.registers.esp == STACK + 4u &&
+        recomp_runtime.registers.eax == 1u &&
+        recomp_runtime.registers.ebx == 0x12345678u &&
+        recomp_runtime.registers.esi == RECORDS &&
+        chosen[0] == RECOMP_COSTUME_UNSET,
+        "cancel_confirmation clears confirmed swimsuit and preserves ABI");
+
+    /* Even if a swimsuit was still active (e.g. Start In Favorite or stale pick),
+       opening the costume list on a regular costume restores stock immediately
+       and keeps stock while scrolling COS. 1 -> COS. 2 -> ... -> COS. last. */
+    chosen[0] = 2;
+    record(0)[0] = 0;
+    stepList(0);
+    check(chosen[0] == -1, "reopening costume list after swimsuit restores stock immediately");
+    stepList(2); // Down -> COS. 2
+    check(record(0)[0] == 1 && chosen[0] == -1 && !stepList(0).suits[0].active,
+        "scrolling regular costumes keeps stock");
+    stepList(0x200); // Back out of list restores RECOMP_COSTUME_UNSET
+    check(chosen[0] == RECOMP_COSTUME_UNSET, "backing out of regular list restores startup policy");
+
+    /* Mirror match where COS. 1 (group 0) is already taken: Up from COS. 2
+       enters DOAXBV on base COS. 2, Down returns to COS. 2, Up reaches last. */
+    takenGroup = 0;
+    record(0)[0] = 1;
+    check(stepList(1).suits[0].browsing && record(0)[0] == 1 && chosen[0] == 2,
+        "mirror match Up from first available enters DOAXBV on that base");
+    stepList(0x200); // close browser -> compact row
+    check(!stepList(2).suits[0].active && record(0)[0] == 1 && chosen[0] == -1,
+        "mirror match Down from DOAXBV returns to first available stock costume");
+    stepList(1);     // re-enter DOAXBV
+    stepList(0x200); // close browser
+    check(!stepList(1).suits[0].active && record(0)[0] == 14 && chosen[0] == -1,
+        "mirror match Up from DOAXBV wraps to last stock costume");
+    check(stepList(2).suits[0].browsing && record(0)[0] == 1 && chosen[0] == 2,
+        "mirror match Down from last enters DOAXBV on first available base");
+    takenGroup = -1;
+
     setupNewMatch();
     nextPickSlot = 0xffffffffu;
     hasDisc = false;

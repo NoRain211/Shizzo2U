@@ -208,6 +208,7 @@ void leave(unsigned slot)
     auto &p = pickers[slot];
     recomp_costume_menu_select(slot % 2, p.girl, -1);
     p.selected = false;
+    p.browsing = false;
     p.favorites = false;
     p.notice = nullptr;
     p.search.clear();
@@ -231,6 +232,16 @@ void finish(unsigned slot, bool confirmed)
     syncPickerActive(team);
     overlay.suits[team] = {};
     recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
+}
+
+void cancelConfirmed(unsigned slot, uint8_t character)
+{
+    if (slot >= RECOMP_COSTUME_BANKS) return;
+    const int girl = recomp_costume_menu_girl(character);
+    if (girl < 0) return;
+    const unsigned team = slot % 2;
+    recomp_costume_menu_select(team, girl, RECOMP_COSTUME_UNSET);
+    if (pickers[slot].girl == girl) finish(slot, false);
 }
 
 /* X/Y are alternate costume columns on stock rows. Consume them only
@@ -257,6 +268,10 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         }
         filter(p);
         if (preferred >= 0) p.position = preferred;
+        /* Opening the costume list starts on a stock row; clear any worn
+           swimsuit (from a cancelled pick or Start In Favorite) so regular
+           costumes preview cleanly until the player enters DOAXBV. */
+        recomp_costume_menu_select(slot % 2, girl, -1);
     }
     if (!p.browsing && pad == recomp_input_host_keyboard_port())
         recomp_input_keyboard_poll_key(0x71u); // discard F2 taps from outside the browser
