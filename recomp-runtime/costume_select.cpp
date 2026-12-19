@@ -25,7 +25,7 @@ struct Item {
 struct Picker {
     int girl = -1;
     int index = -1;
-    bool selected = false, browsing = false, favorites = false, typing = false;
+    bool selected = false, browsing = false, peeking = false, favorites = false, typing = false;
     int beforeBrowse = -1;
     std::string search;
     std::vector<Item> items;
@@ -196,6 +196,7 @@ bool enter(unsigned slot)
     if (p.matches.empty()) return false;
     p.index = -1;
     p.notice = nullptr;
+    p.peeking = false;
     p.selected = preview(slot, 0, false);
     p.browsing = p.selected;
     p.beforeBrowse = p.index;
@@ -209,6 +210,7 @@ void leave(unsigned slot)
     recomp_costume_menu_select(slot % 2, p.girl, -1);
     p.selected = false;
     p.browsing = false;
+    p.peeking = false;
     p.favorites = false;
     p.notice = nullptr;
     p.search.clear();
@@ -277,7 +279,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
         recomp_input_keyboard_poll_key(0x71u); // discard F2 taps from outside the browser
     if (!p.selected) return false;
     constexpr unsigned up = 0x10001, down = 0x20002, left = 0x40004, right = 0x80008;
-    constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800;
+    constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800, peek = 0x1000;
     bool refreshed = false;
     if (p.browsing && p.favorites && syncFavorites(p)) refreshed = refreshFavorites(slot);
     if (p.typing) {
@@ -303,7 +305,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
                 }
                 p.index = p.beforeBrowse;
             }
-            p.browsing = p.favorites = false;
+            p.browsing = p.peeking = p.favorites = false;
             p.search.clear();
             filter(p);
             return true;
@@ -313,8 +315,11 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
             char discard[64];
             recomp_input_keyboard_take_text(discard, sizeof discard);
             p.notice = nullptr;
+            p.peeking = false;
             p.typing = true;
             recomp_input_keyboard_want_text(true);
+        } else if (pressed & peek) {
+            p.peeking = !p.peeking;
         } else if (pressed & x) {
             p.favorites = !p.favorites;
             filter(p);
@@ -338,6 +343,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)
     if (pressed & x) {
         p.notice = nullptr;
         p.browsing = true;
+        p.peeking = false;
         p.beforeBrowse = p.index;
         filter(p);
     } else if (pressed & (left | right | y)) {
@@ -356,7 +362,7 @@ void draw(unsigned slot, unsigned group)
     out = {};
     out.visible = true;
     out.active = p.selected;
-    out.browsing = p.browsing;
+    out.browsing = p.browsing && !p.peeking;
     if (!p.selected) {
         std::snprintf(out.title, sizeof out.title, "%s", p.notice ? p.notice :
             (group == 0 ? "DOAXBV   Up from COS. 1" : "DOAXBV   After last costume"));
@@ -372,6 +378,19 @@ void draw(unsigned slot, unsigned group)
             else std::snprintf(out.hint, sizeof out.hint, "%s Browse     %s Random     COS. %u base",
                 button(RECOMP_INPUT_BIND_X), button(RECOMP_INPUT_BIND_Y), group + 1);
         }
+    } else if (p.peeking) {
+        const char *scope = p.favorites ? "Favorites" : "DOAXBV";
+        if (p.matches.empty() || p.position < 0 || p.position >= static_cast<int>(p.matches.size())) {
+            std::snprintf(out.title, sizeof out.title, "%s   No matches", scope);
+        } else {
+            const auto &item = p.items[p.matches[p.position]];
+            std::snprintf(out.title, sizeof out.title, "%s   < %s%s >   %d/%zu", scope, item.name,
+                item.favorite ? " *" : "", p.position + 1, p.matches.size());
+        }
+        if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
+        else std::snprintf(out.hint, sizeof out.hint, "%s List   %s Pick   %s Back   %s %s   %s Star",
+            button(RECOMP_INPUT_BIND_WHITE), button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B),
+            button(RECOMP_INPUT_BIND_X), p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
     } else {
         std::snprintf(out.title, sizeof out.title, "%s   %s%s   %zu",
             p.favorites ? "Favorites" : "DOAXBV", p.search.c_str(), p.typing ? "_" : "", p.matches.size());
@@ -389,9 +408,9 @@ void draw(unsigned slot, unsigned group)
         }
         if (p.typing) std::snprintf(out.hint, sizeof out.hint, "Enter   Finish search     Esc   Clear");
         else if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
-        else std::snprintf(out.hint, sizeof out.hint, "%s Pick   %s Back   %s %s   %s Star   F2 Find",
-            button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B), button(RECOMP_INPUT_BIND_X),
-            p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
+        else std::snprintf(out.hint, sizeof out.hint, "%s Pick   %s Back   %s Hide   %s %s   %s Star   F2 Find",
+            button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B), button(RECOMP_INPUT_BIND_WHITE),
+            button(RECOMP_INPUT_BIND_X), p.favorites ? "All" : "Favorites", button(RECOMP_INPUT_BIND_Y));
     }
     recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
 }

@@ -27,10 +27,15 @@ enum {
     SELECTED_MODE = 0x00df57b4u,
     ONLINE_FLAG = 0x00f252a4u,
     SIDE_IN_USE = 0x008a56d4u,
+    PREVIEW_BASE = 0x006e1fc8u,
+    PREVIEW_STRIDE = 0x2cu,
+    BANK_LOADED = 0x0087ad74u,
 };
 
 uint8_t stack[0x200]; /* at 0x0f00; the arguments start at 0x1000 */
 uint8_t records[RECORD_COUNT * RECORD_STRIDE];
+uint8_t previews[RECORD_COUNT * PREVIEW_STRIDE];
+uint8_t bankLoaded[RECORD_COUNT];
 uint32_t selectedMode;
 uint8_t onlineFlag;
 uint8_t sideInUse[4], sideSlots[4], padSlots[32];
@@ -39,6 +44,7 @@ bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
+int cameraSetupCalls, lastCameraConfirmed = -1;
 unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
@@ -80,6 +86,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x6e2264 && address < 0x6e2264 + sizeof padSlots) return &padSlots[address - 0x6e2264];
     if (address >= 0x87d268 && address < 0x87d268 + sizeof edges)
         return reinterpret_cast<uint8_t *>(edges) + address - 0x87d268;
+    if (address >= PREVIEW_BASE && address + width <= PREVIEW_BASE + sizeof previews)
+        return &previews[address - PREVIEW_BASE];
+    if (address >= BANK_LOADED && address + width <= BANK_LOADED + sizeof bankLoaded)
+        return &bankLoaded[address - BANK_LOADED];
     std::abort();
 }
 
@@ -126,6 +136,7 @@ const char *recomp_input_host_binding_label(unsigned b)
 {
     if (b == RECOMP_INPUT_BIND_A) return "A";
     if (b == RECOMP_INPUT_BIND_B) return "B";
+    if (b == RECOMP_INPUT_BIND_WHITE) return "LB";
     return b == RECOMP_INPUT_BIND_X ? "X" : "Y";
 }
 uint32_t recomp_input_host_keyboard_port() { return 2; }
@@ -184,6 +195,16 @@ void sub_0011FF70(void)
     fields[0x12] = nextCharacter;
     fields[0x14] = nextCursor;
     kernel_return(0u, 1u);
+}
+
+void sub_0012EA40(void)
+{
+    const uint32_t obj = arg(1u);
+    uint8_t *slot = recomp_memory(obj, PREVIEW_STRIDE);
+    ++cameraSetupCalls;
+    lastCameraConfirmed = slot[0x0bu];
+    *reinterpret_cast<uint16_t *>(slot + 0x08u) = slot[0x0bu] ? 99u : 3u;
+    kernel_return(0u, 0u);
 }
 
 /* select_confirm_character: commit what the screen is showing, and optionally
@@ -286,6 +307,10 @@ uint8_t openStageGrid(uint8_t defaultRow)
 void freshRecords()
 {
     std::memset(records, 0, sizeof records);
+    std::memset(previews, 0, sizeof previews);
+    std::memset(bankLoaded, 0, sizeof bankLoaded);
+    for (unsigned s = 0u; s < RECORD_COUNT; ++s)
+        *reinterpret_cast<uint32_t *>(previews + s * PREVIEW_STRIDE) = 0xffffffffu;
     /* A record's side is not its index: pad 0 plays side 3, and so on. */
     for (unsigned pad = 0u; pad < RECORD_COUNT; ++pad) record(pad)[0x18] = static_cast<uint8_t>(RECORD_COUNT - 1u - pad);
     std::memset(sideInUse, 1, sizeof sideInUse);
@@ -564,6 +589,80 @@ bool test_virtual_row()
     check(stepList(2).suits[0].browsing && record(0)[0] == 1 && chosen[0] == 2,
         "mirror match Down from last enters DOAXBV on first available base");
     takenGroup = -1;
+
+    /* Peek toggle (LB = 0x1000) hides the browser list while keeping browser
+       navigation live, and full-body preview camera (0x12ea40) activates on
+       DOAXBV entry and restores close-up on leave or Back. */
+    setupNewMatch();
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5;
+    record(0)[0x14] = nextCursor = 0;
+    record(0)[0] = 0;
+    nextPickSlot = 0;
+    sideSlots[3] = 0;
+    padSlots[0] = simulatedPad = 2;
+    groupCount = 15;
+    // Mark preview slot 0 loaded and visible in unconfirmed close-up mode.
+    *reinterpret_cast<uint32_t *>(previews) = 0u;
+    previews[0x0bu] = 0u;
+    previews[0x0cu] = 1u;
+    bankLoaded[0] = 1u;
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+
+    auto entered = stepList(1).suits[0]; // Up from COS. 1 -> enters DOAXBV browser
+    check(entered.active && entered.browsing && std::strstr(entered.hint, "LB Hide") != nullptr,
+        "browser advertises LB Hide");
+    check(cameraSetupCalls == 1 && lastCameraConfirmed == 1 && previews[0x0bu] == 0u &&
+        *reinterpret_cast<uint16_t *>(previews + 0x08u) == 3u,
+        "entering DOAXBV switches live camera to full-body while keeping idle stance and unconfirmed state");
+
+    auto peekOn = stepList(0x1000).suits[0]; // LB hides list
+    check(peekOn.active && !peekOn.browsing && std::strstr(peekOn.hint, "LB List") != nullptr,
+        "LB hides browser list for unobscured preview");
+    const int beforePeekMove = chosen[0];
+    auto peekMoved = stepList(2).suits[0]; // Down still scrolls suits while hidden
+    check(peekMoved.active && !peekMoved.browsing && chosen[0] != beforePeekMove,
+        "Down still scrolls suits while browser list is hidden");
+    auto peekOff = stepList(0x1000).suits[0]; // LB restores list
+    check(peekOff.active && peekOff.browsing, "LB restores browser list");
+
+    // Async preview_setup_camera call (e.g. after Down from last reloads COS. 1)
+    // also applies full-body while DOAXBV is active.
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+    resetStack(PREVIEW_BASE);
+    *recomp_memory_u32(STACK + 8u) = 0u;
+    recomp_select_memory_lookup_manual(0x0012ea40u)();
+    check(recomp_runtime.registers.esp == STACK + 4u && cameraSetupCalls == 1 &&
+        lastCameraConfirmed == 1 && previews[0x0bu] == 0u &&
+        *reinterpret_cast<uint16_t *>(previews + 0x08u) == 3u,
+        "select_preview_setup_camera hook applies full-body while DOAXBV is active");
+
+    // Leaving DOAXBV via Down restores close-up camera immediately.
+    stepList(0x100); // accept suit -> compact DOAXBV row
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+    stepList(2); // Down -> leave DOAXBV to COS. 1
+    check(cameraSetupCalls == 1 && lastCameraConfirmed == 0,
+        "leaving DOAXBV restores close-up preview camera");
+
+    // Backing out of costume list from compact DOAXBV row also restores close-up camera.
+    stepList(1);     // re-enter DOAXBV (full-body)
+    stepList(0x200); // close browser -> compact DOAXBV row
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+    stepList(0x200); // Back out of costume list
+    check(cameraSetupCalls == 1 && lastCameraConfirmed == 0,
+        "backing out of DOAXBV restores close-up preview camera");
+
+    // Confirming a DOAXBV swimsuit does not overwrite the confirmed camera.
+    stepList(1);     // enter DOAXBV
+    stepList(0x100); // accept suit -> compact DOAXBV row
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+    stepList(0x100); // confirm suit
+    check(cameraSetupCalls == 0, "confirming DOAXBV suit lets DOA2U own the confirmed camera");
 
     setupNewMatch();
     nextPickSlot = 0xffffffffu;

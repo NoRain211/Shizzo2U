@@ -211,26 +211,48 @@ int main()
     suits.suits[0].visible = true;
     // An empty title isolates the badge from the row's text. Look for filled
     // geometry inside the swimsuit, away from the rim and the SWIM lettering.
+    // Single-side browsing docks the browser on the opposite box (x >= 329 at
+    // 640x480) and keeps the fighter's own portrait (x < 320, y in 96..288)
+    // completely unobstructed, with a highlighted SWIM footer below it.
     for (int mode = 0; mode < 3; ++mode) {
         suits.suits[0].active = mode != 0;
         suits.suits[0].browsing = mode == 2;
         ImDrawData *dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
             stubInvalidateFonts, stubNewFrame, nullptr);
+        const float badgeX = suits.suits[0].browsing ? 329.f : 41.f;
         const float center = suits.suits[0].browsing ? 108.f : 300.5f;
         bool icon = false;
+        bool ownPortraitCovered = false;
         for (int i = 0; dd && i < dd->CmdListsCount; ++i)
-            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
-                if (v.pos.x > 43.f && v.pos.x < 57.f && v.pos.y > center - 8.f &&
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer) {
+                if (v.pos.x > badgeX + 2.f && v.pos.x < badgeX + 16.f && v.pos.y > center - 8.f &&
                     v.pos.y < center + 8.f && (v.col >> IM_COL32_A_SHIFT) == 255 &&
                     ((v.col >> IM_COL32_R_SHIFT) & 255) > 200)
                     icon = true;
-        expect("swimsuit icon on idle row, selected row and browser header", icon);
+                if (suits.suits[0].browsing && v.pos.x < 320.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    ownPortraitCovered = true;
+            }
+        expect("swimsuit icon on idle row, selected row and docked browser header", icon);
+        expect("single-side browser leaves active fighter portrait unobstructed", !ownPortraitCovered);
     }
     suits.suits[0].browsing = false;
     std::strcpy(suits.suits[0].title, "DOAXBV   < Alpha >  1/307");
     suits.suits[1].visible = suits.suits[1].browsing = true;
     suits.suits[1].row_count = RECOMP_SUIT_ROWS;
     std::strcpy(suits.suits[1].rows[0], "1   A very long synthetic swimsuit name");
+    // When both sides have costume lists visible, the browsing side uses a
+    // narrow left-margin drawer (width 132 at 640x480), leaving the right half
+    // of its portrait box (x > 329 + 132 = 461, y in 96..288) unobstructed.
+    {
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        bool rightHalfCovered = false;
+        for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                if (v.pos.x > 462.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    rightHalfCovered = true;
+        expect("dual-side browser narrows to left drawer leaving fighter visible", !rightHalfCovered);
+    }
     for (const auto &sz : sizes) {
         const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
         ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &suits,
