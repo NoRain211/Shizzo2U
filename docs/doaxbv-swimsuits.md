@@ -69,6 +69,7 @@ during this session.
 | Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
 | Switch between favorites and all suits in the browser | X | A |
 | Mark or unmark a favorite in the browser | Y | S |
+| Hide or show the browser list while browsing | LB | Q |
 | Accept the highlighted suit, then confirm the costume | A | Z |
 | Cancel browsing or back out of the costume list | B | X |
 
@@ -78,8 +79,12 @@ row to return to the regular costumes. If you see **Check DOAXBV disc**,
 check the disc path in the launcher and restart the game.
 
 Press **F2** in the browser to search by name. **Enter** finishes typing
-and **Esc** clears the search. The portrait keeps the game's usual close-up
-until you confirm the costume.
+and **Esc** clears the search. While **DOAXBV** is active, the preview pulls
+back to a full-body view so you can see the whole swimsuit. When only one
+player has a costume list open, the browser docks in the opposite portrait box
+so your fighter stays unobstructed; when both players browse at once, each
+browser narrows to a side drawer over the `COS.` tabs, and **LB** (**Q** on
+keyboard) hides or restores the list while you keep scrolling.
 
 The row uses the first available stock costume for hair and hands, including
 any gloves. DOA2U and Remember Picks receive that stock costume. Confirming
