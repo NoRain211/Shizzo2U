@@ -301,7 +301,7 @@ final class LauncherView: NSView {
         scrollPx = min(max(scrollPx, 0), maxScrollPx)
     }
 
-    var chosen: [String: Any] {
+    func chosen(over latest: [String: Any], forPlay: Bool) -> [String: Any] {
         var chosen: [String: Any] = [
             "height": heights[resolution.index],
             "displayMode": displayModes[displayMode.index],
@@ -310,8 +310,6 @@ final class LauncherView: NSView {
             "sharpen": sharpens[sharpen.index],
             "ambientOcclusion": ao.index == 1,
             "lighting": lighting.index == 1 ? "per-pixel" : "original",
-            "widescreen": screen.index != 0,
-            "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
             "fps": fpsValues[fps.index],
             "skipIntro": intro.index == 1,
             "surround": surround.index == 1,
@@ -324,6 +322,13 @@ final class LauncherView: NSView {
             "textureDump": dumps[textureDump.index],
             "keyboardPort": keyboardPort.index,
         ]
+        // Keep both aspect keys from the game unless the launcher row changed.
+        let resize = forPlay && screen.index == 3 && (latest["screen"] as? String) == screenSetting()
+        let firstSave = latest["screen"] == nil && latest["widescreen"] == nil
+        if firstSave || screen.index != (screens.firstIndex(of: screenSetting()) ?? 3) || resize {
+            chosen["widescreen"] = screen.index != 0
+            chosen["screen"] = screen.index == 3 ? ultrawideShape() : screens[screen.index]
+        }
         // Turning Hit Voices off preserves the previously chosen volume (matching pc_settings_store.cpp).
         if hitVoices.index != 0 {
             chosen["hitVoiceVolume"] = hitVoices.index == 1 ? "quiet" : hitVoices.index == 3 ? "loud" : "normal"
@@ -1179,7 +1184,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try FileManager.default.createDirectory(
                 at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            latest.merge(view.chosen) { $1 }
+            latest.merge(view.chosen(over: latest, forPlay: true)) { $1 }
             let data = try JSONSerialization.data(
                 withJSONObject: latest, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: settingsURL, options: .atomic)
@@ -1194,11 +1199,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
         guard !launched, var latest = readSettings() else { return }
-        var kept = view.chosen
-        if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3, let saved = settings["screen"] {
-            kept["screen"] = saved
-        }
-        latest.merge(kept) { $1 }
+        latest.merge(view.chosen(over: latest, forPlay: false)) { $1 }
         try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
     }

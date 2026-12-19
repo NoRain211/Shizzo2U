@@ -32,6 +32,24 @@ Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
 $type = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE).GetType('LauncherForm')
 $type.Assembly.GetType('Game').GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') {
+    $initial = $type.GetMethod('Settings').Invoke($form, $null)
+    if ($initial['screen'] -ne '16:9' -or $initial['widescreen'] -ne $true) { throw 'Missing first-launch aspect ratio' }
+}
+# Both exit and Play should keep a newer aspect ratio unless the row was changed.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"screen":"4:3","widescreen":false}')
+$build = $type.GetMethod('BuildSettings', [Reflection.BindingFlags]'NonPublic, Instance')
+foreach ($play in $false, $true) {
+    $kept = $build.Invoke($form, @($play))
+    if ($kept['screen'] -ne '4:3' -or $kept['widescreen'] -ne $false) { throw 'Overwrote the in-game aspect ratio' }
+}
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{')
+try {
+    $null = $build.Invoke($form, @($true))
+    throw 'Accepted malformed launcher.json'
+} catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+}
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
 foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'dedication') {
