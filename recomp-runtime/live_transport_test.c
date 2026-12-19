@@ -1229,6 +1229,24 @@ int main(void)
     check("the relay state follows the route", recomp_live_transport_relay(ina_c) &&
         !recomp_live_transport_relay(ina_b));
 
+    /* A new pairing for the same virtual address must not inherit a retry. */
+    {
+        uint8_t batch[0xfu + 20u] = {0x20u, 0x00u, 9u};
+        recomp_live_transport_guest_send(ina_c, port_1000, batch, sizeof batch);
+        size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
+        check("the old pairing gets the original batch", size > (int)MATCH_ASKED &&
+            parse_live_relay(packet, (size_t)size, &destination, &from_ina, &from_port, &payload, &payload_size) &&
+            destination == ina_c && payload_size == sizeof batch && memcmp(payload, batch, sizeof batch) == 0);
+        intro.token[0] ^= 1u;
+        recomp_live_transport_peer(&intro);
+        memset(batch + 3u + 8u, 0xff, 4u); /* a start flushes any pending retry */
+        recomp_live_transport_guest_send(ina_c, port_1000, batch, sizeof batch);
+        size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
+        check("the replacement pairing gets only the new start", size > (int)MATCH_ASKED &&
+            parse_live_relay(packet, (size_t)size, &destination, &from_ina, &from_port, &payload, &payload_size) &&
+            destination == ina_c && payload_size == sizeof batch && memcmp(payload, batch, sizeof batch) == 0);
+    }
+
     /* QoS probes ride the relay too, so a relayed fight's figure is the
        relay's round trip rather than the shipped constant. */
     {
