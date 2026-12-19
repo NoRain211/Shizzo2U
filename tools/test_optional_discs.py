@@ -450,6 +450,36 @@ class ImportAndCliTests(unittest.TestCase):
         cri_xpr.with_suffix(".cat").write_bytes(b"CAT")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
+    def test_import_doa3_costumes_when_script_exists_and_tracks_receipt_layout(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "private" / "play-disc").mkdir(parents=True, exist_ok=True)
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        (self.root / "jukebox" / "doa3").mkdir(parents=True, exist_ok=True)
+        (self.root / "jukebox" / "doa3" / "tracks.txt").write_text("#title\tDOA3\n", encoding="utf-8")
+        doa3 = self.base / "doa3.iso"
+        make_doa3_iso(doa3)
+
+        with patch("optional_discs.discover_discs", return_value={}):
+            plan = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertEqual(plan["doa3"]["missing"], ["costumes"])
+        self.assertIn("DOA3 costumes", plan["doa3"]["summary"])
+
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=io.StringIO())
+        self.assertEqual(
+            [c.args[0][1:] for c in run.call_args_list],
+            [[str(self.root / "tools" / "import_doa3_costumes.py"), "--doa3", str(doa3),
+              "--disc", str(self.root / "private" / "play-disc"),
+              "--out", str(self.root / "mods")]],
+        )
+        self.assertTrue(optional_discs._has_doa3_costumes(self.root))
+
+        # An older or invalid receipt triggers a re-import.
+        receipt = self.root / "mods" / optional_discs.DOA3_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
         make_doa3_iso(doa3)

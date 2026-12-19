@@ -553,9 +553,14 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   2 MiB costume slot.
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
   DOA3 Booster Pack costumes shipped on your built DOA2U disc
-  (`private/play-disc/DOA2/datadvd.afs`), a DOA3 ISO/extracted disc (`--doa3`),
-  or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
-  `mods/<mod>/costumes/` additions (requires `numpy`).
+  (`private/play-disc/DOA2/datadvd.afs`), the missing DOA3-exclusive costumes
+  and distinct variants from your own DOA3 ISO/extracted disc (`--doa3`, run
+  automatically when a DOA3 disc is supplied during build/setup: Kasumi C3 with
+  all three held-button hairstyles, Tina C1 and its Left/Right alt, Ayane C1
+  plus both DOA3 C2 butterfly variants, and Ein C1; pass
+  `--include-duplicates` for optional stock-duplicate variants such as Kasumi
+  C1/C2 and Japan/PAL C4/C5), or a local folder of DOA3 `.xpr`/`.cat` pairs
+  (`--folder`) into `mods/<mod>/costumes/` additions (requires `numpy`).
 - **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
   costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
   Christie (`20`, when `private/christie/cos00.cat` is present) straight from

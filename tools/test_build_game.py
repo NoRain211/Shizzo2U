@@ -676,6 +676,15 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn("DOA3 Booster Pack costumes", output)
         self.assertIn("exited with 2", output)
 
+        # A DOA3 disc costume manifest (mods/doa3-disc) must NOT suppress the Booster Pack import.
+        disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"
+        disc_manifest.parent.mkdir(parents=True)
+        disc_manifest.write_text('{"stems": {}}\n')
+        disc_call = Mock(return_value=0)
+        result, output = self.run_main([], disc_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
         # Once a Booster Pack manifest exists, rebuilds skip re-importing.
         manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
         manifest.parent.mkdir(parents=True)
