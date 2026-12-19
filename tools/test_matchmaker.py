@@ -1000,6 +1000,47 @@ class LiveTest(unittest.TestCase):
         _, flood = send_chat(A_AT, b"too fast", 1.6)
         self.assertEqual(mm.DONE_BODY.unpack(flood[0][0][14:])[1], mm.E_FAIL)
 
+    def test_tv_chat_follows_the_watched_lobby_without_taking_a_slot(self):
+        self.online()
+        full = self.put(slots=(2, 0, 0, 0))[2]
+        other = self.put()[2]
+        self.join(B_AT, B, full, 0.1)
+        self.members(full, [A, B], 0.2)
+
+        def chat(sender, kid, now, recipients):
+            req = self.next_request()
+            body = mm.CHAT_BODY.pack(req, kid, 2) + b"gg"
+            replies = self.send(live(mm.CHAT, body), sender, now)
+            expected = mm.HRESULT_OK if recipients else mm.E_INVALIDARG
+            self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, expected))
+            self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], recipients)
+
+        self._tv_watch(C_AT, full, mm.TV_ACTION_WATCH, self.next_request(), 0.3)
+        chat(C_AT, full, 0.4, [A_AT, B_AT, C_AT])
+        chat(B_AT, full, 0.5, [A_AT, B_AT, C_AT])
+        self.assertNotIn(C, self.server.sessions[full].members)
+        self.assertFalse(self.server.accounts[C].state & mm.PRESENCE_SESSION)
+        self.server.mutes.setdefault(B, set()).add(C)
+        self.server.mutes.setdefault(C, set()).add(B)
+        chat(C_AT, full, 0.6, [A_AT, C_AT])
+        chat(B_AT, full, 0.7, [A_AT, B_AT])
+
+        self._tv_watch(C_AT, other, mm.TV_ACTION_WATCH, self.next_request(), 0.8)
+        chat(C_AT, full, 0.9, [])
+        chat(A_AT, full, 1.0, [A_AT, B_AT])
+        d_proof = proof_for(bytes((3,)) * 32)
+        d_at = ("198.51.100.77", 45000)
+        self.logon(d_at, xuid_for(d_proof), d_proof, b"RYU", now=1.05)
+        self._tv_watch(d_at, other, mm.TV_ACTION_WATCH, self.next_request(), 1.06)
+        chat(C_AT, other, 1.1, [A_AT, C_AT, d_at])
+        self._tv_watch(C_AT, other, mm.TV_ACTION_LEAVE, self.next_request(), 1.2)
+        chat(C_AT, other, 1.3, [])
+        chat(A_AT, other, 1.4, [A_AT, d_at])
+
+        self.send(live(mm.SESSION_PUT, put_body(self.next_request(), other, (0, 0, 1, 7))), A_AT, 1.5)
+        chat(d_at, other, 1.6, [])
+        chat(A_AT, other, 1.7, [A_AT])
+
     def test_members_behind_one_router_pair_past_the_address_cap(self):
         router = "198.51.100.20"
         fourth = proof_for(bytes((3,)) * 32)

@@ -480,6 +480,8 @@ static void draw_watching_hud(const RecompLiveTvUiSnapshot *snap)
     } else if (snap->show_notice) {
         snprintf(badge, sizeof badge, "%.36s", snap->notice);
         badge_col = 0xff9ee0ffu;
+    } else if (recomp_live_tv_chat_kid(NULL)) {
+        snprintf(badge, sizeof badge, "T Chat");
     } else {
         badge[0] = '\0';
     }
