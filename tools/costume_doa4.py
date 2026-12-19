@@ -14,7 +14,7 @@ try:
 except ImportError:
     np = None
 
-from costume_doa4_cloth import make_mcl, physics_section, records, vertex_indices
+from costume_doa4_cloth import low_maps, make_mcl, physics_section, records, vertex_indices
 from costume_doa4_rig import (
     MEASURED_EYES,
     PARENT,
@@ -449,6 +449,38 @@ def _prune_morphs(sets, indices, thresholds, room, label, notes):
     return poses
 
 
+def _weld_morph_vertices(model, sets):
+    """Share identical animated vertices only where draw indices and one APV own them."""
+    # MULTI_CLOTH writes and low-detail copies reference the original vertex offsets.
+    if any(x360.u32s(cat, 20, 1)[0] for cat, _ in model.cats) or any(low_maps(model)):
+        return 0
+    protected = set(model.joint.values()) | {entry[2] for entry in model.entries}
+    objects = [mesh & 0x7FFFFFFF for mesh, _, _ in sets]
+    removed = 0
+    for k, (mesh, vi, poses) in enumerate(sets):
+        obj = objects[k]
+        if obj in protected or objects.count(obj) != 1 or len(vi) < 2 or len(np.unique(vi)) != len(vi):
+            continue
+        # Include normals, UVs and every pose so seams and moving parts stay distinct.
+        vertices = model.vertices[obj]
+        keys = np.column_stack((vertices[vi], poses.transpose(1, 0, 2).reshape(len(vi), -1)))
+        _, first, inverse = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        if len(first) == len(vi):
+            continue
+        keep = np.ones(len(vertices), dtype=bool)
+        keep[vi] = False
+        keep[vi[first]] = True
+        remap = keep.cumsum() - 1
+        remap[vi] = remap[vi[first]][inverse.reshape(-1)]
+        for mat in model.mesh[obj].materials:
+            drawn = mat.indices >= 0  # Preserve primitive restarts.
+            mat.indices[drawn] = remap[mat.indices[drawn]]
+        model.vertices[obj] = vertices[keep]
+        sets[k] = (mesh, remap[vi[first]], poses[:, first])
+        removed += len(vi) - len(first)
+    return removed
+
+
 # ---- DOA4 joints & CAT assembly ---------------------------------------------
 
 def joint_section(model, template):
@@ -534,6 +566,23 @@ def make_cat(model, template):
     rings = joint_section(model, template)
     sets = morph_sets(model, template)
     room = CAT_LIMIT - morph - len(rings)
+    notes = []
+    poses = _fit_morphs(sets.copy(), template, room, notes)
+    if len(poses) > room:
+        # Retry from the original poses, keeping already-fitting conversions unchanged.
+        removed = _weld_morph_vertices(model, sets)
+        if removed:
+            notes = [f"{removed} duplicate morph vertices welded"]
+            poses = _fit_morphs(sets, template, room, notes)
+    if len(poses) > room:
+        raise ValueError(f"APV morph section {len(poses)} exceeds room {room}")
+    model.notes.extend(notes)
+    section += poses
+    joints = 20 + len(section)
+    return struct.pack("<5I", 0x20, 20, phy, morph, joints) + section + rings
+
+
+def _fit_morphs(sets, template, room, notes):
     poses = _pack_doa4_apv(sets)
     if len(poses) > room:
         for k, (mesh, vi, values) in enumerate(sets):
@@ -542,33 +591,28 @@ def make_cat(model, template):
                 sets[k] = (mesh, vi[use], values[:, use])
         poses = _pack_doa4_apv(sets)
     if len(poses) > room:
-        model.notes.append("static hand normals")
+        notes.append("static hand normals")
         sets = [(mesh, vi, values[:, :, :3]) for mesh, vi, values in sets]
         poses = _pack_doa4_apv(sets)
     if len(poses) > room:
-        model.notes.append("shared hand in-betweens")
+        notes.append("shared hand in-betweens")
         for k in (0, 1):
             values = sets[k][2].copy()
             for dst, chain in pose_tables(template)[0][1].items():
                 values[chain] = values[dst]
             sets[k] = (*sets[k][:2], values)
         poses = _pack_doa4_apv(sets)
-    poses = _prune_morphs(sets, (0, 1, 2, 3), (0.0001, 0.0005, 0.001, 0.002), room, "hand and face motion", model.notes)
+    poses = _prune_morphs(sets, (0, 1, 2, 3), (0.0001, 0.0005, 0.001, 0.002), room, "hand and face motion", notes)
     dropped = 0
     while len(poses) > room and drop_hand_pose(sets):
         dropped += 1
         poses = _pack_doa4_apv(sets)
     if dropped:
-        model.notes.append(f"{dropped} hand poses merged")
-    poses = _prune_morphs(
+        notes.append(f"{dropped} hand poses merged")
+    return _prune_morphs(
         sets, (2, 3), (0.0001, 0.0005, 0.001, 0.002, 0.003, 0.005, 0.008, 0.012),
-        room, "face motion", model.notes,
+        room, "face motion", notes,
     )
-    if len(poses) > room:
-        raise ValueError(f"APV morph section {len(poses)} exceeds room {room}")
-    section += poses
-    joints = 20 + len(section)
-    return struct.pack("<5I", 0x20, 20, phy, morph, joints) + section + rings
 
 
 # ---- Texture budget & structural verification -------------------------------
@@ -794,8 +838,9 @@ def convert_doa4_costume(
         if err_after >= 0.000101:
             raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
     fit_textures(model)
-    xpr = make_xpr(model)
+    # CAT fitting can weld duplicate vertices and remap the XPR draw indices.
     cat = make_cat(model, template_cat)
+    xpr = make_xpr(model)
     verify_converted(model, template_cat, xpr, cat)
     mcl = make_mcl(model)
     return xpr, cat, mcl, [*model.reduced, *model.notes]

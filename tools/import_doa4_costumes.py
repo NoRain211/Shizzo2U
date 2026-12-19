@@ -52,6 +52,7 @@ COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
 RECEIPT_LAYOUT = 2
+MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
 VARIANT_OF = {
@@ -148,6 +149,13 @@ def plan_doa4_layout(
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
     preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
     active_keys = set(existing_active_keys or ())
+    # A hairstyle in another pack would attach to our variant even if its base is missing.
+    stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
+    # Keep preferred columns free for other DOA4 variants even during --only imports.
+    reserved = {
+        (FIGHTERS[name[:3]][0], f"s{group:02d}_{col}")
+        for name, (group, col) in STOCK_VARIANT_OF.items()
+    }
     other_primaries = set(mod_slots.values())
 
     def reserve_pair(host, char_id):
@@ -199,11 +207,15 @@ def plan_doa4_layout(
         char_id, _ = ALL_FIGHTERS[host]
         if name in STOCK_VARIANT_OF:
             stock_group, col = STOCK_VARIANT_OF[name]
-            target_stem = f"s{stock_group:02d}_{col}"
-            if (char_id, target_stem) in active_keys:
-                raise ValueError(
-                    f"{name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
-                )
+            # Lower columns are reserved for DOA3 Booster Pack or earlier DOA4 variants.
+            for candidate in range(col, MAX_STOCK_EXTRAS):
+                target_stem = f"s{stock_group:02d}_{candidate}"
+                key = (char_id, target_stem)
+                if key not in stock_keys and (candidate == col or key not in reserved):
+                    stock_keys.add(key)
+                    break
+            else:
+                raise ValueError(f"{name}: no free variant column on {host} stock group {stock_group}")
             reserve_pair(host, char_id)
             planned.append((name, host, Path("costumes", f"{char_id:02d}", target_stem)))
         elif name in VARIANT_OF:
