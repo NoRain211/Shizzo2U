@@ -25,6 +25,7 @@ enum {
     REPLAY_NEXT = 0x008a7c98u,
 };
 
+extern void sub_000C5650(void);
 extern void sub_000C5D40(void);
 extern void sub_000E6AF0(void);
 extern void sub_000FF5E0(void);
@@ -48,14 +49,27 @@ static bool original_tag_stage(void)
     return id == 9u || id == 51u || id == 54u || id == 55u || id == 56u;
 }
 
+static bool four_fighters(void)
+{
+    return byte_at(TAG_MATCH) || byte_at(BATTLE_MODE) == 8u;
+}
+
+/* 0xc5650 loads optional stage actors from 0x693350 into the inactive
+   fighter bank (0xd4fe0 / 0xd53f0). Tag and Team need that bank for the
+   selected partner. Report no extra actor just as on the retail Tag stages. */
+static void stage_actor(void)
+{
+    if (four_fighters()) kernel_return(0u, 0u);
+    else sub_000C5650();
+}
+
 /* 0xc5d40(evict, size_out) borrows the other stage slot in four-bank
    matches. Keep the partner loaded for 0xc91e0, including when Battle
    Record opens from the lower tier (partner marker 0xfe). The first flag
    evicts a resident bank, which the dedicated scratch region never holds. */
 static void stage_scratch(void)
 {
-    if ((byte_at(TAG_MATCH) || byte_at(BATTLE_MODE) == 8u) &&
-        byte_at(STAGE_PARTNERS + current_stage()) != 0xffu) {
+    if (four_fighters() && byte_at(STAGE_PARTNERS + current_stage()) != 0xffu) {
         const uint32_t size = kernel_arg(2u);
         if (size) *recomp_memory_u32(size) = XBOX_STAGE_SCRATCH_SIZE;
         kernel_return(0u, XBOX_STAGE_SCRATCH_BASE);
@@ -79,7 +93,7 @@ static Position position(uint32_t address)
    0x35 and the pending-command reset in 0x10e910. */
 static void tag_wall_entry(void)
 {
-    if ((!byte_at(TAG_MATCH) && byte_at(BATTLE_MODE) != 8u) || original_tag_stage()) {
+    if (!four_fighters() || original_tag_stage()) {
         sub_0010BC40();
         return;
     }
@@ -242,6 +256,7 @@ static void apply_tag(void)
 RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
 {
     switch (address) {
+    case 0x000c5650u: return stage_actor;
     case 0x000c5d40u: return stage_scratch;
     case 0x000e6af0u: return replay_frame;
     case 0x000ff5e0u: return pack_tag;
