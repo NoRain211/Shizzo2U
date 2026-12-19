@@ -445,6 +445,11 @@ class ImportAndCliTests(unittest.TestCase):
         cri_xpr.write_bytes(b"XPR0")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
+        # A failed Christie conversion may have already replaced every legacy rNN.
+        old_rep.unlink()
+        cri_xpr.with_suffix(".cat").write_bytes(b"CAT")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
         make_doa3_iso(doa3)
