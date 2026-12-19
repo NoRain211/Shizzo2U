@@ -304,8 +304,9 @@ current 60 Hz packets. Matched draws then:
 
 - TRS/quaternion-slerp cameras and rigid or skinned bone transforms, snapping on
   cuts and teleports, and recompute lighting normals and reflection matrices;
-- lerp CPU-deformed fixed-topology 3D vertex buffers (positions and
-  renormalized normals, guarded against particle wraps);
+- lerp CPU-deformed fixed-topology 3D vertex buffers with a particle wrap guard.
+  Normal length interpolates separately from direction so snow imprints retain
+  their shading between game frames;
 - interpolate the six boot programmable vertex shaders' transform, eye and
   projection constants (water, floor mirror, stage bump and effects);
 - slide 2D UI and menu quads, hashing texcoords so changing sprites never
