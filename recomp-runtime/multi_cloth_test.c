@@ -663,6 +663,36 @@ int main(void)
             free(edge_buf);
         }
 
+        /* Two connected hair layers fit on their own. Optional links must not
+           reject them when either the pair scan or the edge budget runs out. */
+        for (unsigned trial = 0u; trial < 2u; ++trial) {
+            const uint32_t nodes = trial == 0u ? 2048u : 2u;
+            const uint32_t edges = trial == 0u ? nodes - 1u : 32768u;
+            const size_t layer_size = 56u + nodes * 16u + edges * 12u;
+            const size_t size = 16u + 2u * layer_size;
+            uint8_t *hair = (uint8_t *)calloc(1u, size);
+            ok &= check(hair != NULL, "alloc hair link fixture");
+            if (hair == NULL) continue;
+            put_u32(hair, RECOMP_MULTI_CLOTH_MAGIC);
+            put_u32(hair + 4u, RECOMP_MULTI_CLOTH_VERSION);
+            put_u32(hair + 8u, 2u);
+            for (unsigned li = 0u; li < 2u; ++li) {
+                uint8_t *layer = hair + 16u + li * layer_size;
+                layer[0] = 1u;
+                put_u32(layer + 4u, nodes);
+                put_u32(layer + 12u, edges);
+                for (uint32_t i = 1u; i < nodes; ++i) put_u32(layer + 56u + i * 16u + 12u, 1u);
+                uint8_t *edge = layer + 56u + nodes * 16u;
+                for (uint32_t i = 0u; i < edges; ++i, edge += 12u) {
+                    put_u16(edge + 2u, (uint16_t)(1u + i % (nodes - 1u)));
+                    put_f32(edge + 8u, 0.2f);
+                }
+            }
+            ok &= check(recomp_multi_cloth_load_bytes(0u, hair, size),
+                trial == 0u ? "hair survives link scan limit" : "hair survives link edge limit");
+            free(hair);
+        }
+
         /* Strip-cohesion search exceeding 4M pair checks fails load instead of silently dropping links. */
         const uint32_t cn = 2048u;
         const size_t coh_sz = 16u + 56u + (size_t)cn * 16u;

@@ -283,40 +283,40 @@ static bool build_strip_cohesion(McLayer *l, const float *root_dist, uint32_t *c
 }
 
 /* Keep neighboring hair layers together, tapering the pull toward the tips. */
-static bool build_hair_layer_links(McSlot *slot, float *const *layer_root_dist)
+static bool build_hair_layer_links(McSlot *slot, float *const *layer_root_dist, uint32_t room)
 {
     uint32_t max_ll = 0u;
     for (uint32_t a = 0u; a < slot->layer_count; ++a) {
         if (slot->layers[a].target_bone != 1u) continue;
         for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
-            if (slot->layers[b].target_bone == 1u) max_ll += slot->layers[a].node_count;
+            if (slot->layers[b].target_bone == 1u) max_ll += slot->layers[a].free_node_count;
         }
     }
+    if (max_ll > room) max_ll = room;
     if (max_ll == 0u) return true;
 
     McLayerLink *links = (McLayerLink *)calloc(max_ll, sizeof *links);
     if (links == NULL) return false;
 
     uint32_t lcnt = 0u;
-    uint32_t checks_left = 4000000u; /* fail cleanly if worst-case O(n^2) scan exceeds budget */
+    uint32_t checks_left = 4000000u;
     for (uint32_t a = 0u; a < slot->layer_count; ++a) {
         const McLayer *la = &slot->layers[a];
         if (la->target_bone != 1u) continue;
         for (uint32_t b = a + 1u; b < slot->layer_count; ++b) {
             const McLayer *lb = &slot->layers[b];
             if (lb->target_bone != 1u) continue;
-            for (uint32_t ia = 0u; ia < la->node_count; ++ia) {
-                if (!la->nodes[ia].is_free) continue;
+            for (uint32_t i = 0u; i < la->free_node_count; ++i) {
+                /* These links are optional. Only start a complete nearest-node search
+                   if it fits, so a large hair mesh keeps its structural cloth. */
+                if (lcnt == max_ll || lb->free_node_count > checks_left) goto finish;
+                checks_left -= lb->free_node_count;
+                const uint32_t ia = la->free_nodes[i];
                 const float *ra = la->nodes[ia].rest;
                 uint32_t best_ib = UINT32_MAX;
                 float best_d2 = 0.018f * 0.018f;
-                for (uint32_t ib = 0u; ib < lb->node_count; ++ib) {
-                    if (checks_left == 0u) {
-                        free(links);
-                        return false;
-                    }
-                    --checks_left;
-                    if (!lb->nodes[ib].is_free) continue;
+                for (uint32_t j = 0u; j < lb->free_node_count; ++j) {
+                    const uint32_t ib = lb->free_nodes[j];
                     const float *rb = lb->nodes[ib].rest;
                     const float dy = rb[1] - ra[1];
                     if (dy * dy > best_d2) continue;
@@ -338,6 +338,7 @@ static bool build_hair_layer_links(McSlot *slot, float *const *layer_root_dist)
             }
         }
     }
+finish:
     if (lcnt > 0u) {
         McLayerLink *shrunk = (McLayerLink *)realloc(links, (size_t)lcnt * sizeof *links);
         slot->layer_links = shrunk != NULL ? shrunk : links;
@@ -574,8 +575,7 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         total_edges += l->cohesion_count;
         if (total_edges > MC_MAX_SLOT_EDGES) { ok = false; break; }
     }
-    if (ok) ok = build_hair_layer_links(&mc_slots[slot], layer_root_dist);
-    if (ok && total_edges + mc_slots[slot].layer_link_count > MC_MAX_SLOT_EDGES) ok = false;
+    if (ok) ok = build_hair_layer_links(&mc_slots[slot], layer_root_dist, MC_MAX_SLOT_EDGES - (uint32_t)total_edges);
 
     for (uint32_t li = 0u; li < layer_count; ++li) free(layer_root_dist[li]);
     if (!ok) {
