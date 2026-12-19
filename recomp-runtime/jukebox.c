@@ -815,6 +815,7 @@ static bool rollback_replaying;
 typedef struct Player {
     bool playing;
     bool versus;                        /* Host music override over the muted game BGM buffer */
+    bool online_theme;                  /* continues across Live logon */
     bool versus_seen_playing;           /* muted BGM buffer has begun playing */
     bool versus_paused;                 /* muted BGM buffer paused/stopped */
     int32_t versus_volume;              /* last live BGM volume, held across rollback replay */
@@ -1216,7 +1217,7 @@ static void play(unsigned album, unsigned track)
     unlock_library();
 }
 
-/* Starts a Versus rotation battle theme on the host voice while muting only
+/* Starts a music override on the host voice while muting only
    the game's active BGM DirectSound buffer (leaving SFX, voices and guest RAM
    untouched, so it works identically offline and in online rollback). */
 static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
@@ -1455,6 +1456,18 @@ static int target_for_bgm(int32_t bgm_id)
     return -1;
 }
 
+/* The Online theme (music table and archive entry 64) can start before
+   logon disables slots. Keep its original ADX in the game from the first
+   read so the decoder never switches files partway through the stream. */
+enum { ONLINE_THEME = 64 };
+
+static bool host_assignment(const Target *target, unsigned album, unsigned track)
+{
+    const Track *song = &albums[album].tracks[track];
+    return song->user_id != 0u ||
+        (target->entry == ONLINE_THEME && (album != 0u || !same_name(song->file, target->file)));
+}
+
 /* The target's slot and its twin's take source (NULL: their own tracks). */
 static bool assign_target(const Target *target, const RecompModSource *source)
 {
@@ -1471,8 +1484,7 @@ static bool apply(Target *target)
     const RecompModSource *source = NULL;
     if (target->album >= 0) {
         const Track *track = &albums[target->album].tracks[target->track];
-        /* user_music tracks play on the host over the muted original BGM. */
-        if (track->user_id != 0u) {
+        if (host_assignment(target, (unsigned)target->album, (unsigned)target->track)) {
             assign_target(target, NULL);
             return true;
         }
@@ -1515,7 +1527,7 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
         const bool playing = target->entry >= 0 && ((unsigned)target->entry == index ||
             (target->twin >= 0 && (unsigned)target->twin == index));
         if (playing && a >= 0 && (unsigned)a < album_count &&
-            t >= 0 && (unsigned)t < albums[a].count && albums[a].tracks[t].user_id == 0u) {
+            t >= 0 && (unsigned)t < albums[a].count && !host_assignment(target, (unsigned)a, (unsigned)t)) {
             named = target;
             album = a;
             track = t;
@@ -1659,8 +1671,7 @@ static void load_assignments(bool include_slots)
             fprintf(stderr, "recomp jukebox: %s's track %s/%s is gone\n", targets[i].name, album, track);
             continue;
         }
-        const bool user = albums[a].tracks[t].user_id != 0u;
-        if (!user && !include_slots) continue;
+        if (!include_slots && !host_assignment(&targets[i], (unsigned)a, (unsigned)t)) continue;
         targets[i].album = a;
         targets[i].track = t;
         if (apply(&targets[i]))
@@ -1766,9 +1777,8 @@ void recomp_jukebox_install(bool online)
         load_versus_setting();
         return;
     }
-    /* Online both games must sound alike in guest memory: mod slots stay off,
-       while host-side Versus/stage rotation and user_music assignments still
-       honour the saved settings. */
+    /* Online both games read the same music in guest memory. Host overrides
+       still honour their saved settings with the slots off. */
     if (!online) load_assignments(true);
     else {
         for (unsigned i = 0u; i < target_count; ++i) assign_target(&targets[i], NULL);
@@ -1779,19 +1789,13 @@ void recomp_jukebox_install(bool online)
 
 void recomp_jukebox_set_online(bool online)
 {
-    /* Slots off play every entry's own track and keep the assignments, so
-       logoff brings them back as they were. shortcut: an assigned track
-       playing at logon jumps to the game's own at its next read, mid-track;
-       both games then read the same bytes at once. Finish the track first if
-       that jump is heard and the menus can tolerate the difference.
-       A boot installed online never loaded its assignments, and the archive
-       it opened is the disc's own, so its slots stay off whatever comes
-       after; previews read their own files and come back at logoff. */
+    /* Logoff restores the slots unless the game opened the original archive
+       at boot. The Online theme already plays over the original stream. */
     online_now = online;
     lock_library();
     last_start.entry = -1; /* the tracks change with it: the next start is a new one */
     unlock_library();
-    if (online) stop();
+    if (online && !player.online_theme) stop();
     const bool slots_off = online || installed_online;
     recomp_mod_loader_enable_slots(!slots_off);
     assigning = !slots_off && target_count > 0u && targets[0].entry >= 0;
@@ -2180,8 +2184,9 @@ void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
     if (target_index >= 0 && targets[target_index].album >= 0 && targets[target_index].track >= 0) {
         const unsigned a = (unsigned)targets[target_index].album;
         const unsigned t = (unsigned)targets[target_index].track;
-        if (a < album_count && t < albums[a].count && albums[a].tracks[t].user_id != 0u) {
+        if (a < album_count && t < albums[a].count && host_assignment(&targets[target_index], a, t)) {
             play_versus(a, t, dsb_handle);
+            player.online_theme = player.playing && bgm_id == ONLINE_THEME;
             return;
         }
     }

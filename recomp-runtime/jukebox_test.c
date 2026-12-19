@@ -247,7 +247,8 @@ static void test_target_names(void)
 
 /* Synthetic discs below write their own tables; nothing here is a retail name. */
 enum {
-    AFS_ENTRY = 0x800, AFS_ENTRY_SIZE = 0x800, AFS_NAMES_AT = 0x2000, ARCHIVE_SIZE = AFS_NAMES_AT + 48 * 8,
+    AFS_ENTRY = 0x800, AFS_ENTRY_SIZE = 0x800, AFS_ENTRIES = 65,
+    AFS_NAMES_AT = AFS_ENTRY + AFS_ENTRY_SIZE * AFS_ENTRIES, ARCHIVE_SIZE = AFS_NAMES_AT + 48 * AFS_ENTRIES,
     XBE_SIZE = 0x3000, XBE_HEADERS_AT = 0x200, XBE_DATA = 0x400,
     XBE_TABLE_AT = 0x1000, XBE_LABELS_AT = 0x2000, XBE_NAMES_AT = 0x2800,
     NAME_BYTES = 64, RATE = 22050, SECONDS = 22050,
@@ -275,7 +276,7 @@ static void put_adx(uint8_t *entry, uint32_t samples)
 /* A synthetic bgm.afs: an entry per name, an ADX of the given samples long. */
 static void make_archive(const char *path, const char *const names[], const uint32_t samples[], unsigned count)
 {
-    uint8_t afs[AFS_NAMES_AT + 48u * 8u];
+    static uint8_t afs[ARCHIVE_SIZE];
     memset(afs, 0, sizeof afs);
     memcpy(afs, "AFS\0", 4u);
     put32(afs + 4, count);
@@ -846,6 +847,75 @@ static void test_feed_cap(void)
     remove(path);
 }
 
+/* The Online theme starts before logon and keeps playing into match setup.
+   Use the imported stereo ADX from the rotation fixture over a mono original. */
+static void test_online_theme(const char *base, const char *disc, const char *priv)
+{
+    enum { ONLINE = 64 };
+    char path[PATH_SIZE], mods[PATH_SIZE];
+    const char *files[ONLINE + 1];
+    uint32_t samples[ONLINE + 1];
+    for (unsigned i = 0u; i < ONLINE; ++i) {
+        files[i] = "unused.adx";
+        samples[i] = 1u;
+    }
+    files[ONLINE] = "lobby.adx";
+    samples[ONLINE] = SECONDS;
+    snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
+    make_archive(path, files, samples, ONLINE + 1u);
+    snprintf(path, sizeof path, "%s/DOA2.xbe", disc);
+    const char *labels[] = {"Lobby"};
+    make_executable(path, DOA2U_MUSIC, true, labels, &files[ONLINE], 1u);
+    snprintf(mods, sizeof mods, "%s/mods", base);
+    make_folder(mods);
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    static const char assignment[] = "lobby.adx\tDOA3\t01.adx\n";
+    write_file(path, assignment, sizeof assignment - 1u);
+    recomp_mod_loader_reserve(BGM, recomp_jukebox_prepare(disc, priv));
+    CHECK(recomp_mod_loader_install(mods, disc));
+    recomp_jukebox_install(false);
+    CHECK(target_count == 1u && targets[0].entry == ONLINE && targets[0].album == find_album("DOA3"));
+    const RecompModOverlay *overlay = recomp_mod_overlay(BGM, ARCHIVE_SIZE);
+    uint64_t at = 0u;
+    snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
+    base_file = fopen(path, "rb");
+    CHECK(base_file != NULL && overlay != NULL && recomp_mod_entry_offset(BGM, ARCHIVE_SIZE, ONLINE, &at));
+    if (base_file != NULL && overlay != NULL) {
+        allow_submit = true;
+        recomp_jukebox_music_start(ONLINE, 0x0010001cu);
+        CHECK(entry_byte(overlay, at) == 0x80u && entry_byte(overlay, at + 7u) == 1u);
+        CHECK(entry_byte(overlay, at + 512u) == 'a');
+        CHECK(player.playing && player.versus && !player.user && music_mute_handle_stub == 0x0010001cu);
+        CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0);
+        feed();
+        const uint64_t sent = player.sent;
+        const unsigned before = resets;
+        recomp_jukebox_set_online(true);
+        CHECK(!assigning && entry_byte(overlay, at + 512u) == 'a');
+        CHECK(sent > 0u && player.sent == sent && resets == before);
+        player.start_ms -= 50.0;
+        feed();
+        CHECK(player.sent > sent && resets == before);
+        CHECK(music_mute_handle_stub == 0x0010001cu);
+        allow_submit = false;
+        recomp_jukebox_music_start(1, 0x0010001cu);
+        CHECK(!player.playing && music_mute_handle_stub == 0u);
+    }
+    if (base_file != NULL) fclose(base_file);
+    base_file = NULL;
+
+    recomp_jukebox_install(true);
+    recomp_jukebox_music_start(ONLINE, 0x0010001cu);
+    CHECK(player.playing && player.versus && !assigning && music_mute_handle_stub == 0x0010001cu);
+    recomp_jukebox_install(false);
+    page.target = page.album = page.track = 0u; /* assigning the original to itself */
+    recomp_jukebox_confirm(ROW_TARGET);
+    recomp_jukebox_music_start(ONLINE, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+    recomp_mod_loader_shutdown();
+    recomp_mod_loader_reserve(NULL, 0u);
+}
+
 /* Versus/Online Versus music rotation: battle theme filtering, game-by-game
    rotation, shuffle without back-to-back repeats, persistence, online &
    rollback safety, and host-side music mute/volume following. */
@@ -1063,6 +1133,7 @@ static void test_versus_rotation(const char *base)
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@versus\trotate\n") != NULL &&
         strstr(saved, kept_line) != NULL);
     free(enc_data);
+    test_online_theme(base, disc, priv);
 }
 
 static void write_wav(const char *path, uint32_t frames, uint32_t rate, uint16_t channels)
