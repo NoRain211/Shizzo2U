@@ -148,6 +148,11 @@ static void rematch_picks(void)
     if (rematch) *sides = saved;
 }
 
+bool recomp_vs_cpu_active(void)
+{
+    return active;
+}
+
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {

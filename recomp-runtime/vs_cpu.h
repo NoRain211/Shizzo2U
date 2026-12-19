@@ -10,6 +10,9 @@ extern "C" {
 
 /* Versus against the CPU with one controller (issue #116; vs_cpu.c). */
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address);
+/* True while Versus is running Sparring's character select as Versus against
+   the CPU, so Sparring-only hooks leave the match alone. */
+bool recomp_vs_cpu_active(void);
 
 #ifdef __cplusplus
 }
