@@ -18,6 +18,7 @@ static pthread_mutex_t chat_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static struct {
     bool active;
+    bool watching_tv;
     bool hidden;
     bool typing;
     uint8_t kid[8];
@@ -96,14 +97,15 @@ void recomp_live_chat_set_sender(RecompLiveChatSender sender)
     unlock();
 }
 
-void recomp_live_chat_set_session(bool active, const uint8_t kid[8])
+void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv)
 {
     bool close_text = false;
     lock();
-    const bool same = active && chat.active && kid != NULL && memcmp(chat.kid, kid, 8u) == 0;
+    chat.watching_tv = watching_tv;
+    const bool same = chat.active && kid != NULL && memcmp(chat.kid, kid, 8u) == 0;
     if (!same) {
         if (chat.typing) close_text = true;
-        chat.active = active && kid != NULL;
+        chat.active = kid != NULL;
         chat.typing = false;
         chat.draft_len = 0u;
         chat.draft[0] = '\0';
@@ -281,6 +283,7 @@ bool recomp_live_chat_snapshot(RecompLiveChatSnapshot *out, uint64_t now_ms)
     memset(out, 0, sizeof *out);
     lock();
     out->active = chat.active;
+    out->watching_tv = chat.watching_tv;
     out->hidden = chat.hidden;
     out->typing = chat.typing;
     out->now_ms = now_ms;

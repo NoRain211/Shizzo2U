@@ -47,7 +47,7 @@ int main(void)
     recomp_live_chat_set_sender(fake_sender);
 
     check("inactive draws nothing", !recomp_live_chat_should_draw(1000u));
-    recomp_live_chat_set_session(true, kid_a);
+    recomp_live_chat_set_session(kid_a, false);
 
     /* Open chat with T; opening 't' char must be flushed and not appear in draft. */
     recomp_input_keyboard_char('t');
@@ -94,9 +94,21 @@ int main(void)
     recomp_live_chat_tick(20080u, false, true);
     check("shown after second F8", recomp_live_chat_should_draw(20080u));
 
-    /* Switching session clears history. */
-    recomp_live_chat_set_session(true, kid_b);
+    /* Switch to a TV channel, then tune away while typing. */
+    recomp_live_chat_set_session(kid_b, true);
     check("session change clears history", !recomp_live_chat_should_draw(20100u));
+    recomp_live_chat_tick(20101u, true, false);
+    recomp_input_keyboard_char('g');
+    recomp_live_chat_tick(20102u, false, false);
+    check("TV chat draft", recomp_live_chat_snapshot(&snap, 20102u) && snap.watching_tv &&
+        strcmp(snap.draft, "g") == 0);
+    recomp_live_chat_set_session(NULL, false);
+    check("leaving TV stops typing", !recomp_input_keyboard_text_wanted() && !chat_typing());
+    recomp_live_chat_set_session(kid_a, true);
+    recomp_live_chat_receive(kid_b, 42u, "Stranger", "late message", 20103u);
+    check("old channel dropped", !recomp_live_chat_snapshot(&snap, 20103u) && snap.draft[0] == '\0');
+    check("chat uses the watched session", recomp_live_chat_submit("gg", 20104u) &&
+        sent_count == 2u && memcmp(sent_kid, kid_a, 8u) == 0);
 
     /* Posting with Enter or cancelling with Esc/F8 must swallow held keys from
        gamepad sampling until released, while preserving F8 hotkey polling. */

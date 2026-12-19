@@ -63,6 +63,8 @@ void recomp_live_tv_attach_backend(const RecompLiveBackend *backend);
 /* True while slotless spectating is active (shadow host owns guest datagrams). */
 bool recomp_live_tv_spectating(void);
 RecompLiveTvMode recomp_live_tv_mode(void);
+/* The confirmed DOA TV subscription supplies chat's session id without player presence. */
+bool recomp_live_tv_chat_kid(uint8_t kid[8]);
 /* Live viewer count of the lobby this runner is currently playing in (or watching). */
 uint8_t recomp_live_tv_viewer_count(void);
 /* True when this runner is a fighter in a real lobby and should upload msg10 to the matchmaker. */

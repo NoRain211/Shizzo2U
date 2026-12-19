@@ -552,6 +552,8 @@ static void test_browser_watch_waitlist_and_close(void)
 
     recomp_live_tv_open_browser();
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    uint8_t chat_kid[8];
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_tick(100u);
     RecompOverlayText ov;
     recomp_live_tv_format_overlay(&ov);
@@ -561,8 +563,10 @@ static void test_browser_watch_waitlist_and_close(void)
     press_pad(0u, 0u, 120u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING && recomp_live_tv_spectating());
     CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WATCH && memcmp(mock.last_watch_kid, kid_a, 8u) == 0);
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_tick(150u);
     CHECK(guest_join_calls == 1u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid_a, 8u) == 0);
 
     /* Shadow interceptor swallows outgoing type-0 join and injects synthetic type-2. */
     uint8_t join_pkt[0x3c];
@@ -580,6 +584,7 @@ static void test_browser_watch_waitlist_and_close(void)
     /* Press A on full lobby -> joins waitlist. */
     press_pad(0u, 0u, 250u);
     CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid_a, 8u) == 0);
 
     /* Matchmaker sends 10 s slot offer -> unhides prompt; A accepts and transitions to JOINING. */
     RecompLiveTvNotify offer;
@@ -593,16 +598,25 @@ static void test_browser_watch_waitlist_and_close(void)
     press_pad(0u, 0u, 300u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_JOINING &&
         mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT && mock.find_calls == 1u);
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
 
-    /* Watch lobby B, then simulate host closing lobby -> returns to browser with notice. */
+    /* Watch B, switch back to A, then simulate A closing the lobby. */
+    memcpy(mock.next_status.kid, kid_b, 8u);
     recomp_live_tv_watch_kid(kid_b);
     recomp_live_tv_tick(400u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid_b, 8u) == 0);
+    recomp_live_tv_channel_step(-1);
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
+    memcpy(mock.next_status.kid, kid_a, 8u);
+    recomp_live_tv_tick(450u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid_a, 8u) == 0);
     RecompLiveTvNotify closed;
     memset(&closed, 0, sizeof closed);
-    memcpy(closed.kid, kid_b, 8u);
+    memcpy(closed.kid, kid_a, 8u);
     closed.event = RECOMP_LIVE_TV_EVENT_CLOSED;
     mock.cbs.on_notify(&closed, mock.cbs.user);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_format_overlay(&ov);
     CHECK(ov.count >= 1u && strstr(ov.line[0], "Host closed lobby") != NULL);
 }
