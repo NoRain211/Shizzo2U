@@ -176,8 +176,8 @@
       "reason": "A made-up Live session id (\"D2INV\" and three counters) the in-memory Live backend seeds and its test reads back; not retail data."
     },
     {
-      "sha256": "3678064993b9a107c5cd38e2cd987029c88ad69b623c1d0e77efb39613a22e4a",
-      "reason": "The default matchmaker's host:port XORed with 0x5a in live_bridge.cpp; the runner's own server setting, not retail data."
+      "sha256": "a8348416cfbb329cdff76379188e628cc013d0a4ab8cf6b5e6671728a05dfa46",
+      "reason": "The private test matchmaker address and port in live_bridge.cpp, XORed with 0x5a. This is the runner's own server setting."
     },
     {
       "sha256": "de346b217c24b4ae309bf87684207ac728a6e7e9527122403bf34ec9e7595d03",
