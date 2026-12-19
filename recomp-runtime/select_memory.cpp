@@ -46,6 +46,7 @@ enum {
     SELECT_RECORD_GROUPS = SELECT_RECORD_CHARACTER, /* a costume group per cursor, before the fields */
     SELECT_RECORD_COSTUME = 0x13u,
     SELECT_RECORD_CURSOR = 0x14u,
+    SELECT_RECORD_PICKS = 0x17u,
     SELECT_RECORD_SIDE = 0x18u,
     SIDE_SLOT = 0x008a56dcu,      /* side -> controller slot */
     PAD_SLOTS = 0x006e2264u,      /* slot -> physical pad, stride 8 */
@@ -62,6 +63,7 @@ enum {
 extern "C" {
 void sub_0011EE20(void); /* select_player_reset(record, cursor) */
 void sub_0011EFF0(void); /* select_get_pick_slot_index(record) */
+void sub_0011FF70(void); /* select_cancel_confirmation(EAX=menu, ESI=record) */
 void sub_00121650(void); /* select_setup_new_match() */
 void sub_00123E90(void); /* select_state_choose_costume(state, record) */
 void sub_00122B20(void); /* select_cycle_costume(state, record, direction) */
@@ -265,14 +267,21 @@ CostumeList *currentList;
 
 void cycle_costume()
 {
-    if (!currentList || kernel_arg(2) != currentList->record) {
+    /* Only user Up/Down (-1/+1) steps inside choose_costume belong to the
+       virtual DOAXBV row. select_confirm_character calls select_cycle_costume
+       with direction 0 after confirming a pick to advance past taken costumes
+       for the next pick (e.g. Sparring / VS CPU / Tag); intercepting that
+       would falsely enter DOAXBV on unchanged multi-variant rows or wrapped
+       last costumes, or leave DOAXBV while confirming a chosen swimsuit. */
+    const int32_t direction = static_cast<int32_t>(kernel_arg(3));
+    if (!currentList || currentList->confirmed || kernel_arg(2) != currentList->record || direction == 0) {
         sub_00122B20();
         return;
     }
     const unsigned slot = currentList->slot;
     const uint32_t record = currentList->record;
     const uint32_t args[] = {kernel_arg(1), record, kernel_arg(3)};
-    const bool up = static_cast<int32_t>(args[2]) < 0;
+    const bool up = direction < 0;
     const bool selected = costume_select::active(slot);
     if (selected) {
         costume_select::leave(slot);
@@ -294,6 +303,25 @@ void cycle_costume()
         note("slot %u entered DOAXBV on base %u", slot, *group);
     }
     kernel_return(0, changed);
+}
+
+/* select_cancel_confirmation (0x11ff70, EAX=menu, ESI=record, 0 stack args):
+   when a confirmed pick is undone, clear its confirmed DOAXBV selection so the
+   fighter returns to stock on the grid and when reopening the costume list. */
+void cancel_confirmation()
+{
+    const uint32_t record = recomp_runtime.registers.esi;
+    const bool track = offline() && pad_of(record) >= 0;
+    const int8_t picksBefore = track ? static_cast<int8_t>(guest_byte(record + SELECT_RECORD_PICKS)) : 0;
+    sub_0011FF70();
+    if (!track) return;
+    const int8_t picksAfter = static_cast<int8_t>(guest_byte(record + SELECT_RECORD_PICKS));
+    if (picksAfter >= picksBefore) return;
+    const RecompRegisters saved = recomp_runtime.registers;
+    const unsigned slot = call_byte(sub_0011EFF0, &record, 1u);
+    const uint8_t character = guest_byte(record + SELECT_RECORD_CHARACTER);
+    recomp_runtime.registers = saved;
+    if (slot < SELECT_RECORD_COUNT) costume_select::cancelConfirmed(slot, character);
 }
 
 void choose_costume()
@@ -446,6 +474,7 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
     case 0x0011ee20u: return player_reset;
+    case 0x0011ff70u: return cancel_confirmation;
     case 0x00121650u: return setup_new_match;
     case 0x00122b20u: return cycle_costume;
     case 0x00122fa0u: return confirm_character;

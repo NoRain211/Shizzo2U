@@ -569,7 +569,7 @@ void recomp_costume_menu_reset_selection(void)
     if (!menu.enabled) return;
     for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t)
         for (int g = 0; g < GIRLS; ++g)
-            if (menu.selected[t][g] != RECOMP_COSTUME_UNSET)
+            if (menu.selected[t][g] != RECOMP_COSTUME_UNSET || teams.choice[t][g] != RECOMP_COSTUME_UNSET)
                 recomp_costume_menu_select(t, g, RECOMP_COSTUME_UNSET);
 }
 
