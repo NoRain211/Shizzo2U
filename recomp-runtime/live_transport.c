@@ -1628,6 +1628,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
     if (moved) {
         /* Another pairing, or other endpoints: the old route is dead, so forget
            it and let punching or the relay start over. */
+        peer->again.size = 0u; /* The previous pairing already got its first send. */
         peer->heard = false;
         peer->connected = false;
         peer->relay = false;
