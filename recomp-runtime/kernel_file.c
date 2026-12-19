@@ -29,6 +29,7 @@ static const uint32_t RECOMP_STATUS_DELETE_PENDING = 0xc0000056u;
 
 enum {
     MAX_FILE_HANDLES = 256,
+    MAX_CLOSED_DISC_FILES = 64,
     MAX_PATH_LEN = 512,
     MAX_SEGMENT_LEN = 128,
 };
@@ -297,6 +298,87 @@ static bool saved_handle(const FilePositionState *in, uint32_t guest_handle)
 
 static bool file_restore_lost;
 static FileHandleEntry *find_file_handle(uint32_t guest_handle);
+static bool is_profile_path(const char *path);
+
+/* A predicted frame can finish a stream and close it. Keep recent disc
+   opens outside the per-frame snapshot. Eviction makes an older snapshot
+   unrestorable, just like a close on writable storage. */
+typedef struct ClosedDiscFile {
+    uint32_t guest_handle;
+    size_t slot;
+    uint32_t sharing_access, share_mode;
+    const RecompModOverlay *overlay;
+    RecompReadFilter read_filter;
+    char host_path[MAX_PATH_LEN];
+    HANDLE prepared;
+} ClosedDiscFile;
+
+static ClosedDiscFile closed_disc[MAX_CLOSED_DISC_FILES];
+static size_t next_closed_disc;
+
+static void release_prepared_file(ClosedDiscFile *file)
+{
+    if (file->prepared != NULL) CloseHandle(file->prepared);
+    file->prepared = NULL;
+}
+
+static void remember_disc_file(size_t slot, const FileHandleEntry *entry)
+{
+    if (entry->kind != FILE_HANDLE_HOST_FILE || entry->is_writable ||
+        entry->write_attributes || entry->delete_access || entry->delete_on_close ||
+        (entry->sharing_access & FILE_SHARE_WRITE) != 0u ||
+        entry->host_path[0] == '\0' || is_profile_path(entry->host_path)) return;
+
+    ClosedDiscFile *file = &closed_disc[next_closed_disc++ % MAX_CLOSED_DISC_FILES];
+    release_prepared_file(file);
+    file->guest_handle = entry->guest_handle;
+    file->slot = slot;
+    file->sharing_access = entry->sharing_access;
+    file->share_mode = entry->share_mode;
+    file->overlay = entry->overlay;
+    file->read_filter = entry->read_filter;
+    strcpy(file->host_path, entry->host_path);
+}
+
+/* Open during the rewind check, before guest RAM changes. Hold that same
+   handle for restore so a second open cannot fail after the check. */
+static ClosedDiscFile *prepare_disc_file(uint32_t guest_handle)
+{
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        ClosedDiscFile *file = &closed_disc[i];
+        if (file->guest_handle != guest_handle) continue;
+        if (file->prepared == NULL) {
+            HANDLE host = CreateFileA(file->host_path, GENERIC_READ, FILE_SHARE_READ,
+                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (host == INVALID_HANDLE_VALUE) return NULL;
+            file->prepared = host;
+        }
+        return file;
+    }
+    return NULL;
+}
+
+static FileHandleEntry *restore_disc_file(uint32_t guest_handle)
+{
+    ClosedDiscFile *file = prepare_disc_file(guest_handle);
+    if (file == NULL) return NULL;
+    /* Save walks the slots in order. The abandoned opens have been dropped. */
+    FileHandleEntry *entry = &file_handles[file->slot];
+    if (entry->active) return NULL;
+    memset(entry, 0, sizeof *entry);
+    entry->active = 1;
+    entry->kind = FILE_HANDLE_HOST_FILE;
+    entry->guest_handle = guest_handle;
+    entry->host_handle = file->prepared;
+    entry->sharing_access = file->sharing_access;
+    entry->share_mode = file->share_mode;
+    entry->overlay = file->overlay;
+    entry->read_filter = file->read_filter;
+    strcpy(entry->host_path, file->host_path);
+    file->prepared = NULL;
+    file->guest_handle = 0u;
+    return entry;
+}
 
 bool recomp_kernel_file_state_lost(void)
 {
@@ -323,7 +405,7 @@ void recomp_kernel_file_state_restore(const void *state)
         FilePosition record;
         const uint8_t *pattern = read_position(&at, &record);
         FileHandleEntry *entry = find_file_handle(record.guest_handle);
-        /* The game closed this handle after the save; guest RAM still holds it. */
+        if (entry == NULL) entry = restore_disc_file(record.guest_handle);
         if (entry == NULL) {
             file_restore_lost = true;
             continue;
@@ -335,6 +417,11 @@ void recomp_kernel_file_state_restore(const void *state)
         memcpy(entry->directory_pattern, pattern, record.pattern_size);
     }
     next_guest_handle = in->next_guest_handle;
+    /* A replay can reuse the abandoned timeline's handle numbers. */
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        release_prepared_file(&closed_disc[i]);
+        if (closed_disc[i].guest_handle >= next_guest_handle) closed_disc[i].guest_handle = 0u;
+    }
 }
 
 bool recomp_kernel_file_state_restorable(const void *state)
@@ -344,14 +431,17 @@ bool recomp_kernel_file_state_restorable(const void *state)
     for (uint32_t i = 0u; i < in->count; ++i) {
         FilePosition record;
         read_position(&at, &record);
-        if (find_file_handle(record.guest_handle) == NULL) return false;
+        if (find_file_handle(record.guest_handle) == NULL &&
+            prepare_disc_file(record.guest_handle) == NULL) {
+            for (size_t j = 0; j < MAX_CLOSED_DISC_FILES; ++j) release_prepared_file(&closed_disc[j]);
+            return false;
+        }
     }
     return true;
 }
 
 static RecompSymbolicLinkModel symbolic_links;
 static int symbolic_links_initialized;
-static bool is_profile_path(const char *path);
 static void copy_root(char *host_path, size_t host_path_size);
 
 static void ensure_symbolic_links_initialized(void)
@@ -386,6 +476,9 @@ void recomp_kernel_file_reset(void)
         if (file_handles[i].active && host != NULL && host != INVALID_HANDLE_VALUE) CloseHandle(host);
     }
     memset(file_handles, 0, sizeof file_handles);
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) release_prepared_file(&closed_disc[i]);
+    memset(closed_disc, 0, sizeof closed_disc);
+    next_closed_disc = 0u;
     next_guest_handle = 1u;
     symbolic_links_initialized = 0;
     save_write_number = 0u;
@@ -2855,6 +2948,7 @@ uint32_t recomp_kernel_close_file(uint32_t guest_handle, uint32_t owner)
             if (!CloseHandle(entry->host_handle)) {
                 status = RECOMP_STATUS_UNSUCCESSFUL;
             } else {
+                remember_disc_file(i, entry);
                 entry->active = 0;
             }
         } else {

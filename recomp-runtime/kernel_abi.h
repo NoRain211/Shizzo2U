@@ -149,12 +149,12 @@ size_t recomp_kernel_file_state_size(void);
 void recomp_kernel_file_state_save(void *state);
 void recomp_kernel_file_state_restore(const void *state);
 bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size);
-/* True once after a restore found a saved handle the host had closed since. */
+/* True once after a restore failed to recover a saved handle. */
 bool recomp_kernel_file_state_lost(void);
 /* True while a UDATA or TDATA handle is open: a rewind that closes it, or a
    write on a frame the other player's pads prove wrong, cannot be undone. */
 bool recomp_kernel_profile_files_open(void);
-/* False when a saved handle has been closed since, so a restore would lose it. */
+/* Prepare recently closed disc files and reject any handle we cannot recover. */
 bool recomp_kernel_file_state_restorable(const void *state);
 /* Reads finish inside the guest call instead of on a host worker, so no read
    is in flight at a frame boundary that a rewind may return to. */
