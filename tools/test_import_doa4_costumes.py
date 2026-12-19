@@ -267,6 +267,13 @@ class Doa4LayoutTests(unittest.TestCase):
         record, = struct.unpack_from("<I", out, 4)
         self.assertEqual(struct.unpack_from("<I", out, record + 0x44)[0], 7 * 32)
 
+        # A nonzero reference following an empty declaration can flatten to
+        # vertex zero, which the game treats as no vertex attachment.
+        struct.pack_into(">I", src, 0x44, 1 << 24)
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", return_value=costume_format.np.array([0])):
+            with self.assertRaisesRegex(ValueError, "reserved offset zero"):
+                costume_doa4_cloth.physics_section(model)
+
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
