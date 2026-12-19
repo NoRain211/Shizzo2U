@@ -224,6 +224,18 @@ int main(void)
     ok &= check(fabsf(edge_len - want) < 0.01f, "structural edge length preserved");
     ok &= check(fabsf(v0[0]) < 1e-5f && fabsf(v0[1] - 0.5f) < 1e-5f, "pin tracks moving bone");
 
+    /* Lifting both feet during a knockdown must not push hair above its pin. */
+    set_bone_translation(0u, 1u, 0.0f, 0.12f, 0.0f);
+    set_bone_translation(0u, 0u, 0.0f, 0.14f, 0.0f);
+    set_bone_translation(0u, 2u, 0.0f, 0.14f, 0.0f);
+    set_bone_translation(0u, 3u, 0.0f, 0.8f, 0.0f);
+    set_bone_translation(0u, 9u, 0.0f, 0.8f, 0.0f);
+    recomp_multi_cloth_step_slot(0u, 0u, true);
+    recomp_multi_cloth_step_slot(0u, 0u, false);
+    ok &= check(v1[1] < v0[1], "raised feet do not lift the hair collision plane");
+    set_identity_bones(0u);
+    set_bone_translation(0u, 1u, 0.05f, 1.0f, 0.0f);
+
     /* 3. Sphere collider pushes node 1 & 2 out in Z without launching them away. */
     const float sp_c[3] = {0.0f, 0.4f, -0.05f};
     sz = build_test_mcl(mcl, 2u, sp_c, z3, z3, 0.15f);
@@ -315,8 +327,10 @@ int main(void)
         ok &= check(gap < 0.03f, "cross-strip cohesion keeps adjacent hair strips together");
     }
 
-    /* 7. Cross-layer centerline stitching keeps left/right hair layers together. */
-    {
+    /* 7. Test both the center seam and longer layers on the same side of the head. */
+    for (unsigned side = 0; side < 2; ++side) {
+        const float offset = side ? 0.06f : 0.0f;
+        const float length = side ? 0.25f : 0.1f;
         uint8_t cl_mcl[1024];
         uint8_t *w = cl_mcl;
         put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
@@ -324,9 +338,9 @@ int main(void)
         put_u32(w, 2u); w += 4; /* 2 bone-1 hair layers */
         put_u32(w, 0u); w += 4;
         for (unsigned li = 0u; li < 2u; ++li) {
-            const float x = li == 0u ? -0.004f : 0.004f;
+            const float x = offset + (li == 0u ? -0.004f : 0.004f);
             w[0] = 1u; w[1] = 1u; put_u16(w + 2, 0u);
-            put_u32(w + 4, 2u);  /* pin 0 at y=0.5, free 1 at y=0.4 (rd=0.10 <= 0.16) */
+            put_u32(w + 4, 2u);
             put_u32(w + 8, 1u);
             put_u32(w + 12, 1u);
             put_u32(w + 16, 1u);
@@ -336,27 +350,27 @@ int main(void)
             put_f32(w + 32, -0.003f); put_f32(w + 36, 0.88f);
             put_f32(w + 40, 0.95f); put_f32(w + 44, 0.50f); put_f32(w + 48, 0.20f); put_f32(w + 52, 0.0f);
             w += 56;
-            put_f32(w + 0, x); put_f32(w + 4, 0.5f); put_f32(w + 8, 0.0f); put_u32(w + 12, 0u); w += 16;
+            put_f32(w + 0, x); put_f32(w + 4, 0.4f + length); put_f32(w + 8, 0.0f); put_u32(w + 12, 0u); w += 16;
             put_f32(w + 0, x); put_f32(w + 4, 0.4f); put_f32(w + 8, 0.0f); put_u32(w + 12, 1u); w += 16;
-            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, x); put_f32(w + 8, 0.5f); put_f32(w + 12, 0.0f); w += 16;
-            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, 0.1f); w += 12;
-            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, 0.1f); w += 8;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, x); put_f32(w + 8, 0.4f + length); put_f32(w + 12, 0.0f); w += 16;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_u16(w + 4, 1u); put_u16(w + 6, 0u); put_f32(w + 8, length); w += 12;
+            put_u16(w + 0, 0u); put_u16(w + 2, 1u); put_f32(w + 4, length); w += 8;
             put_u16(w + 0, 5u); put_u16(w + 2, 0u); put_u32(w + 4, (li * 2u + 0u) * 32u); w += 8;
             put_u16(w + 0, 5u); put_u16(w + 2, 1u); put_u32(w + 4, (li * 2u + 1u) * 32u); w += 8;
             if (li == 0u) {
                 w[0] = 2u; w[1] = 1u; w[2] = 0u; w[3] = 0u;
-                put_f32(w + 4, 0.03f); put_f32(w + 8, 0.4f); put_f32(w + 12, 0.0f);
+                put_f32(w + 4, offset + 0.03f); put_f32(w + 8, 0.4f); put_f32(w + 12, 0.0f);
                 for (unsigned k = 0u; k < 6u; ++k) put_f32(w + 16 + k * 4, 0.0f);
-                put_f32(w + 40, 0.06f); /* pushes layer 0 free node to x=-0.03 */
+                put_f32(w + 40, 0.06f); /* pushes layer 0 free node to x=offset-0.03 */
                 w += 44;
             }
         }
-        ok &= check(recomp_multi_cloth_load_bytes(0u, cl_mcl, (size_t)(w - cl_mcl)), "load 2-layer centerline mcl");
+        ok &= check(recomp_multi_cloth_load_bytes(0u, cl_mcl, (size_t)(w - cl_mcl)), "load 2-layer hair mcl");
         recomp_multi_cloth_step_slot(0u, 0u, true);
         for (int f = 0; f < 10; ++f) recomp_multi_cloth_step_slot(0u, 0u, false);
         float *l0 = (float *)recomp_memory(vb_data + 32u, 24u);
         float *l1 = (float *)recomp_memory(vb_data + 96u, 24u);
-        ok &= check(l1[0] < -0.002f && fabsf(l1[0] - l0[0]) < 0.025f, "centerline stitching pulls partner hair layer");
+        ok &= check(l1[0] < offset - 0.002f && fabsf(l1[0] - l0[0]) < 0.025f, "cross-layer stitching pulls partner hair layer");
     }
 
     /* 8. note_cat + physics_init_hook (0x587f0) loads companion .mcl, clears overlaps, and respects VB extent. */
@@ -649,6 +663,36 @@ int main(void)
             free(edge_buf);
         }
 
+        /* Two connected hair layers fit on their own. Optional links must not
+           reject them when either the pair scan or the edge budget runs out. */
+        for (unsigned trial = 0u; trial < 2u; ++trial) {
+            const uint32_t nodes = trial == 0u ? 2048u : 2u;
+            const uint32_t edges = trial == 0u ? nodes - 1u : 32768u;
+            const size_t layer_size = 56u + nodes * 16u + edges * 12u;
+            const size_t size = 16u + 2u * layer_size;
+            uint8_t *hair = (uint8_t *)calloc(1u, size);
+            ok &= check(hair != NULL, "alloc hair link fixture");
+            if (hair == NULL) continue;
+            put_u32(hair, RECOMP_MULTI_CLOTH_MAGIC);
+            put_u32(hair + 4u, RECOMP_MULTI_CLOTH_VERSION);
+            put_u32(hair + 8u, 2u);
+            for (unsigned li = 0u; li < 2u; ++li) {
+                uint8_t *layer = hair + 16u + li * layer_size;
+                layer[0] = 1u;
+                put_u32(layer + 4u, nodes);
+                put_u32(layer + 12u, edges);
+                for (uint32_t i = 1u; i < nodes; ++i) put_u32(layer + 56u + i * 16u + 12u, 1u);
+                uint8_t *edge = layer + 56u + nodes * 16u;
+                for (uint32_t i = 0u; i < edges; ++i, edge += 12u) {
+                    put_u16(edge + 2u, (uint16_t)(1u + i % (nodes - 1u)));
+                    put_f32(edge + 8u, 0.2f);
+                }
+            }
+            ok &= check(recomp_multi_cloth_load_bytes(0u, hair, size),
+                trial == 0u ? "hair survives link scan limit" : "hair survives link edge limit");
+            free(hair);
+        }
+
         /* Strip-cohesion search exceeding 4M pair checks fails load instead of silently dropping links. */
         const uint32_t cn = 2048u;
         const size_t coh_sz = 16u + 56u + (size_t)cn * 16u;
@@ -775,6 +819,15 @@ int main(void)
         recomp_multi_cloth_step_slot(0u, 0u, true);
         const float *valid_out = (const float *)recomp_memory(vb_data, 24u);
         ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "valid guest pointers still write cloth");
+
+        /* An odd number of 16-bit indices leaves the next OBJ halfword-aligned. */
+        const uint32_t packed_obj = RECOMP_XBOX_CACHED_ALIAS + obj_addr + 2u;
+        *recomp_memory_u32(0x00eb34a0u + 5u * 4u) = packed_obj;
+        put_u32(recomp_memory(packed_obj + 0x20u, 4u), 4u);
+        put_u32(recomp_memory(packed_obj + 0x24u, 4u), vb_handle_addr);
+        memset(recomp_memory(vb_data, sizeof canary), 0, sizeof canary);
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "packed OBJ still receives cloth writes");
     }
 
     recomp_multi_cloth_reset();
