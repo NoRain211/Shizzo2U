@@ -1058,9 +1058,11 @@ class Doa4LayoutTests(unittest.TestCase):
             colors=[1.0] * 12 + [0.0],
         )
         model = SimpleNamespace(
+            name="tng00",
             base=1,
             mesh=[SimpleNamespace(materials=[mat])],
             vertices=[verts],
+            world=[np.eye(4)],
             bone={0: 0},
             textures={(0, 0): (15, 4, 4, bytes(16))},
             high={0: 0},

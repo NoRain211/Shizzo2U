@@ -193,8 +193,7 @@ def stitch(vertices, indices, *, flip=False):
 
 def object_data(model, i, at, vo, tex_ids):
     v = model.vertices[i]
-    world = getattr(model, "world", None)
-    flip = bool(world is not None and np.linalg.det(world[i][:3, :3]) < 0)
+    flip = bool(np.linalg.det(model.world[i][:3, :3]) < 0)
     mats, indices = bytearray(), []
     for mat in model.mesh[i].materials:
         seq = stitch(v, mat.indices, flip=flip)
