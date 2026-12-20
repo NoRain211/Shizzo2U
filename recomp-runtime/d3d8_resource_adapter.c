@@ -4,12 +4,16 @@
 #include "kernel_abi.h"
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
+#include "xdk5849_config.h"
 
 #include <string.h>
 
+#define FORMAT_TABLE (recomp_xdk5849_config()->d3d8.format_table)
+#define DIRTY (recomp_xdk5849_config()->d3d8.dirty)
+#define STREAMS (recomp_xdk5849_config()->d3d8.streams)
+
 enum {
-    FORMAT_TABLE = 0x003530b8u, DIRTY = 0x00355058u,
-    STREAMS = 0x003579a8u, BIND_REF = 0x80000u,
+    BIND_REF = 0x80000u,
     TYPE_MASK = 0x70000u, RETAIN_MASK = 0x780000u,
     OWNED_SLOTS = 4096u,
 };
@@ -506,7 +510,7 @@ static void set_indices(void)
     if (buffer != 0u && (common(buffer) & TYPE_MASK) != 0x10000u) recomp_stop(2, "d3d8:index-buffer-type");
     bind(buffer);
     unbind(word(device + 0x7a0u), device, false);
-    put(0x00355054u, buffer == 0u ? 0u : word(buffer + 4u));
+    put(DIRTY - 4u, buffer == 0u ? 0u : word(buffer + 4u));
     put(device + 0x7a0u, buffer);
     put(device + 0x1cu, base);
     recomp_runtime.registers.esp += 12u;
@@ -514,23 +518,23 @@ static void set_indices(void)
 
 RecompFunction recomp_d3d8_resource_lookup_manual(uint32_t address)
 {
-    switch (address) {
-    case 0x003443f0u: return inline_texture_pair;
-    case 0x00347e80u: return add_ref;
-    case 0x00347ec0u: return release;
-    case 0x00347f10u: return get_type;
-    case 0x00347fa0u: return resource_register;
-    case 0x00346140u: return create_vertex_buffer;
-    case 0x00346190u: return vertex_buffer_lock;
-    case 0x00348060u: return get_surface_level;
-    case 0x003480b0u: return texture_lock_rect;
-    case 0x00348170u: return surface_get_desc;
-    case 0x00348190u: return surface_lock_rect;
-    case 0x00345460u: return get_texture;
-    case 0x00345490u: return set_texture;
-    case 0x00345670u: return set_palette;
-    case 0x00345700u: return set_indices;
-    case 0x00348f20u: return set_stream_source;
-    default: return NULL;
-    }
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == cfg->d3d8.inline_texture_pair) return inline_texture_pair;
+    if (address == cfg->d3d8.add_ref) return add_ref;
+    if (address == cfg->d3d8.release) return release;
+    if (address == cfg->d3d8.get_type) return get_type;
+    if (address == cfg->d3d8.resource_register) return resource_register;
+    if (address == cfg->d3d8.create_vertex_buffer) return create_vertex_buffer;
+    if (address == cfg->d3d8.vertex_buffer_lock) return vertex_buffer_lock;
+    if (address == cfg->d3d8.get_surface_level) return get_surface_level;
+    if (address == cfg->d3d8.texture_lock_rect) return texture_lock_rect;
+    if (address == cfg->d3d8.surface_get_desc) return surface_get_desc;
+    if (address == cfg->d3d8.surface_lock_rect) return surface_lock_rect;
+    if (address == cfg->d3d8.get_texture) return get_texture;
+    if (address == cfg->d3d8.set_texture) return set_texture;
+    if (address == cfg->d3d8.set_palette) return set_palette;
+    if (address == cfg->d3d8.set_indices) return set_indices;
+    if (address == cfg->d3d8.set_stream_source) return set_stream_source;
+    return NULL;
 }

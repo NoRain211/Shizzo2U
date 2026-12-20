@@ -9,11 +9,13 @@
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
+#include "xdk5849_config.h"
 #include <stdio.h>
 #include <string.h>
 
 /* XDK 5849 layout and ABIs verified against the selected executable. */
-enum { DS_SINGLETON = 0x00380cc8u, DS_ROOT_SIZE = 0x2cu, DS_SETTINGS_SIZE = 0xb4u };
+#define DS_SINGLETON (recomp_xdk5849_config()->dsound.singleton)
+enum { DS_ROOT_SIZE = 0x2cu, DS_SETTINGS_SIZE = 0xb4u };
 static RecompDsoundDeviceModel device;
 static uint32_t root, settings;
 
@@ -101,19 +103,20 @@ static void create_device(void)
         result = recomp_dsound_device_create(&device, object + 8u, true);
         if (result == RECOMP_DSOUND_OK) {
             root = object; settings = config;
+            const RecompXdk5849Config *cfg = recomp_xdk5849_config();
             recomp_guest_memset(root, 0, DS_ROOT_SIZE);
             recomp_guest_memset(settings, 0, DS_SETTINGS_SIZE);
-            *recomp_memory_u32(root) = 0x0046c1a8u;
+            *recomp_memory_u32(root) = cfg->dsound.root_vtable;
             *recomp_memory_u32(root + 4u) = 6u;
             *recomp_memory_u32(root + 8u) = settings;
             *recomp_memory_u32(root + 0x10u) = root + 0x10u;
             *recomp_memory_u32(root + 0x14u) = root + 0x10u;
-            *recomp_memory_u32(settings) = 0x0046c234u;
+            *recomp_memory_u32(settings) = cfg->dsound.settings_vtable;
             *recomp_memory_u32(settings + 4u) = 1u;
             *recomp_memory_u32(settings + 8u) = UINT32_MAX;
             *recomp_memory_u32(settings + 12u) = UINT32_MAX;
             memset(recomp_memory(settings + 0x10u, 31u), 1, 31u);
-            memcpy(recomp_memory(settings + 0x84u, 48u), recomp_memory(0x00380318u, 48u), 48u);
+            memcpy(recomp_memory(settings + 0x84u, 48u), recomp_memory(cfg->dsound.settings_init_data, 48u), 48u);
             *recomp_memory_u32(settings + 0x80u) = 0xfffu;
             *recomp_memory_u32(DS_SINGLETON) = root;
         } else xbox_HeapRestore(checkpoint);
@@ -157,7 +160,7 @@ static void use_full_hrtf(void)
 {
     device.hrtf_mode = 3u;
     /* Full HRTF is rendered natively in dsound_buffer_adapter.c / dsound_hrtf.c. */
-    *recomp_memory_u32(0x00380d1cu) = 3u;
+    *recomp_memory_u32(recomp_xdk5849_config()->dsound.hrtf_mode_global) = 3u;
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -195,23 +198,22 @@ static void unsupported_device(void)
 
 RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
 {
-    switch (address) {
-    case 0x00366210u: return create_device;
-    case 0x00363626u: return public_release;
-    case 0x003636ffu: return private_add_ref;
-    case 0x00365258u: return private_release;
-    case 0x00363657u: return use_full_hrtf;
-    case 0x00363621u: return cooperative_level;
-    case 0x00364721u: return speaker_config;
-    case 0x0036492cu: return do_work;
-    case 0x00364955u: case 0x00363419u: return unsupported_device;
-    default: {
-        RecompFunction function = recomp_dsound_stream_lookup_manual(address);
-        if (function != NULL) return function;
-        function = recomp_dsound_effects_lookup_manual(address);
-        return function != NULL ? function : recomp_dsound_buffer_lookup_manual(address);
-    }
-    }
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == cfg->dsound.create_device) return create_device;
+    if (address == cfg->dsound.public_release) return public_release;
+    if (address == cfg->dsound.private_add_ref) return private_add_ref;
+    if (address == cfg->dsound.private_release) return private_release;
+    if (address == cfg->dsound.use_full_hrtf) return use_full_hrtf;
+    if (address == cfg->dsound.cooperative_level) return cooperative_level;
+    if (address == cfg->dsound.speaker_config) return speaker_config;
+    if (address == cfg->dsound.do_work) return do_work;
+    if (address == cfg->dsound.unsupported_device[0] ||
+        address == cfg->dsound.unsupported_device[1]) return unsupported_device;
+    RecompFunction function = recomp_dsound_stream_lookup_manual(address);
+    if (function != NULL) return function;
+    function = recomp_dsound_effects_lookup_manual(address);
+    return function != NULL ? function : recomp_dsound_buffer_lookup_manual(address);
 }
 
 void recomp_dsound_api_reset(void)

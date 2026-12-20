@@ -6,6 +6,7 @@
 #include "d3d_tile_model.h"
 #include "d3d_vblank.h"
 #include "stop_report.h"
+#include "xdk5849_config.h"
 
 #include <math.h>
 #include <setjmp.h>
@@ -38,6 +39,7 @@ enum {
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram = NULL;
+bool recomp_dispatch(uint32_t guest_address) { (void)guest_address; return false; }
 
 struct RecompD3dPresenter {
     bool active;
@@ -764,7 +766,7 @@ int main(void)
         recomp_runtime.registers.esp == ENTRY_ESP + 28u &&
         *recomp_memory_u32(OUTPUT) == 0u);
     arguments[4] = PARAMETERS;
-    *recomp_memory_u32(PARAMETERS) = 640u;
+    *recomp_memory_u32(PARAMETERS) = 800u;
     passed &= call(0x34a470u, arguments, 6u, "d3d8:create-device-request");
     passed &= expect("unsupported request does not publish or mutate device",
         *recomp_memory_u32(OUTPUT) == 0u &&
@@ -1409,5 +1411,17 @@ int main(void)
         destroy_count == 1u && recomp_d3d8_content_aspect() == 0.0f);
     recomp_d3d8_shutdown();
     passed &= expect("repeated shutdown is safe", destroy_count == 1u);
+    RecompXdk5849Config alt = recomp_xdk5849_doa2u;
+    alt.d3d8.swap = 0x170000u;
+    alt.d3d8.vblank_tail_entry = 0x170010u;
+    recomp_xdk5849_set_config(&alt);
+    passed &= expect("xdk5849 config rebinds lookup addresses",
+        recomp_d3d8_lookup_manual(0x170000u) != NULL &&
+        recomp_d3d8_lookup_manual(0x34af80u) == NULL &&
+        recomp_d3d8_lookup_manual(0x170010u) != NULL);
+    recomp_xdk5849_set_config(NULL);
+    passed &= expect("xdk5849 config null restores doa2u defaults",
+        recomp_d3d8_lookup_manual(0x34af80u) != NULL &&
+        recomp_d3d8_lookup_manual(0x170000u) == NULL);
     return passed ? 0 : 1;
 }

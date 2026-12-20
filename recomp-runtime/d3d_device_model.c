@@ -19,25 +19,7 @@ bool recomp_d3d_create_request_supported(
         return false;
     }
     presentation = &request->presentation;
-    /* shortcut: only the verified startup mode and its 2x horizontal
-       supersample Reset (0x2021), expand after API validation. */
-    return request->adapter == 0u && request->device_type == 1u &&
-        request->focus_window == 0u && request->behavior_flags == 0x40u &&
-        presentation->back_buffer_width == 720u &&
-        presentation->back_buffer_height == 480u &&
-        presentation->back_buffer_format == 0x12u &&
-        presentation->back_buffer_count == 1u &&
-        (presentation->multi_sample_type == 0x11u ||
-         presentation->multi_sample_type == 0x2021u) &&
-        presentation->swap_effect == 1u &&
-        presentation->device_window == 0u && presentation->windowed == 0u &&
-        presentation->enable_auto_depth_stencil == 1u &&
-        presentation->auto_depth_stencil_format == 0x2eu &&
-        /* graphics_create_d3d_device (0x282570) sets D3DPRESENTFLAG_WIDESCREEN for XC_VIDEO bit 0. */
-        (presentation->flags == 0u || presentation->flags == 0x10u) &&
-        presentation->full_screen_refresh_rate == 0u &&
-        (presentation->full_screen_presentation_interval == 0x80000001u ||
-         presentation->full_screen_presentation_interval == 1u) &&
+    const bool caller_buffers =
         presentation->buffer_surfaces[0] != 0u &&
         (presentation->buffer_surfaces[0] & 3u) == 0u &&
         presentation->buffer_surfaces[0] <=
@@ -51,6 +33,37 @@ bool recomp_d3d_create_request_supported(
         (presentation->depth_stencil_surface & 3u) == 0u &&
         presentation->depth_stencil_surface <=
             UINT32_MAX - (sizeof(RecompD3dSurfaceHeader) - 1u);
+    const bool auto_buffers =
+        presentation->buffer_surfaces[0] == 0u &&
+        presentation->buffer_surfaces[1] == 0u &&
+        presentation->buffer_surfaces[2] == 0u &&
+        presentation->depth_stencil_surface == 0u;
+    return request->adapter == 0u && request->device_type == 1u &&
+        request->focus_window == 0u &&
+        (request->behavior_flags == 0x40u || request->behavior_flags == 0x20u ||
+         request->behavior_flags == 0x60u || request->behavior_flags == 0x80u) &&
+        (presentation->back_buffer_width == 720u ||
+         presentation->back_buffer_width == 640u) &&
+        presentation->back_buffer_height == 480u &&
+        (presentation->back_buffer_format == 0x12u ||
+         presentation->back_buffer_format == 0x06u ||
+         presentation->back_buffer_format == 0x07u ||
+         presentation->back_buffer_format == 0x1eu) &&
+        presentation->back_buffer_count == 1u &&
+        (presentation->multi_sample_type == 0x11u ||
+         presentation->multi_sample_type == 0x2021u) &&
+        presentation->swap_effect == 1u &&
+        presentation->device_window == 0u && presentation->windowed == 0u &&
+        presentation->enable_auto_depth_stencil == 1u &&
+        (presentation->auto_depth_stencil_format == 0x2eu ||
+         presentation->auto_depth_stencil_format == 0x2au) &&
+        (presentation->flags == 0u || presentation->flags == 0x10u) &&
+        (presentation->full_screen_refresh_rate == 0u ||
+         presentation->full_screen_refresh_rate == 60u) &&
+        (presentation->full_screen_presentation_interval == 0x80000001u ||
+         presentation->full_screen_presentation_interval == 1u ||
+         presentation->full_screen_presentation_interval == 0x80000000u) &&
+        (caller_buffers || auto_buffers);
 }
 
 static RecompD3dDeviceError validate_resource(

@@ -120,7 +120,7 @@ int recomp_d3d_device_model_test(void)
 
         changed_request = request;
         memcpy(&word, (const unsigned char *)&changed_request + i * 4u, 4u);
-        word ^= 1u;
+        word ^= 2u;
         memcpy((unsigned char *)&changed_request + i * 4u, &word, 4u);
         passed &= expect("unsupported request field",
             !recomp_d3d_create_request_supported(&changed_request) &&
@@ -131,8 +131,17 @@ int recomp_d3d_device_model_test(void)
     }
     changed_request = request;
     changed_request.presentation.buffer_surfaces[0] = 0u;
-    passed &= expect("allocation path unsupported",
+    passed &= expect("partial auto-allocation rejected",
         !recomp_d3d_create_request_supported(&changed_request));
+    changed_request = request;
+    changed_request.presentation.back_buffer_format = 0x06u;
+    changed_request.presentation.auto_depth_stencil_format = 0x2au;
+    changed_request.presentation.full_screen_refresh_rate = 60u;
+    changed_request.presentation.buffer_surfaces[0] = 0u;
+    changed_request.presentation.buffer_surfaces[1] = 0u;
+    changed_request.presentation.depth_stencil_surface = 0u;
+    passed &= expect("DOA1U auto-allocated request supported",
+        recomp_d3d_create_request_supported(&changed_request));
     changed_request = request;
     changed_request.presentation.depth_stencil_surface = 0xfffffffcu;
     passed &= expect("header address overflow",

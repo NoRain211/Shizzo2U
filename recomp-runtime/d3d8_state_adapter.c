@@ -5,24 +5,26 @@
 #include "d3d_vertex_shader_model.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
+#include "xdk5849_config.h"
 
 #include <math.h>
 #include <string.h>
 
+#define D3D_DIRTY (recomp_xdk5849_config()->d3d8.dirty)
+#define D3D_RENDER_STATE (D3D_DIRTY + 0x0208u)
+#define D3D_STATE_DEFAULTS (recomp_xdk5849_config()->d3d8.state_defaults)
+#define D3D_SIMPLE_ENCODING (recomp_xdk5849_config()->d3d8.simple_encoding)
+#define D3D_DEFERRED_DIRTY (recomp_xdk5849_config()->d3d8.deferred_dirty)
+#define D3D_FOG_COLOR (D3D_DIRTY + 0x0430u)
+#define G_FILL_MODE (D3D_DIRTY + 0x0434u)
+#define G_NORMALIZE (D3D_DIRTY + 0x0440u)
+#define G_ZENABLE (D3D_DIRTY + 0x0444u)
+#define G_STENCIL (D3D_DIRTY + 0x0448u)
+#define G_CULL (D3D_DIRTY + 0x0454u)
+#define G_EDGE_AA (D3D_DIRTY + 0x0464u)
+#define G_MSAA (D3D_DIRTY + 0x0468u)
+
 enum {
-    D3D_DIRTY = 0x00355058u,
-    D3D_RENDER_STATE = 0x00355260u,
-    D3D_STATE_DEFAULTS = 0x003536e0u,
-    D3D_SIMPLE_ENCODING = 0x003c18d0u,
-    D3D_DEFERRED_DIRTY = 0x003c16b0u,
-    D3D_FOG_COLOR = 0x00355488u,
-    G_FILL_MODE = 0x0035548cu,
-    G_NORMALIZE = 0x00355498u,
-    G_ZENABLE = 0x0035549cu,
-    G_STENCIL = 0x003554a0u,
-    G_CULL = 0x003554acu,
-    G_EDGE_AA = 0x003554bcu,
-    G_MSAA = 0x003554c0u,
     DEV_DECLARATION = 0x794u,
     DEV_SHADER_HANDLE = 0x798u,
     DEV_PROGRAM_SLOT = 0x79cu,
@@ -162,7 +164,7 @@ static void shadow_func(void)
     const uint32_t value = kernel_arg(1u);
     /* shortcut: only the observed default is bound, extend with depth-texture sampling. */
     if (value != 0x200u) recomp_stop(2, "d3d8:unsupported-shadow-func:%08x", value);
-    *recomp_memory_u32(0x3554d0u) = value;
+    *recomp_memory_u32(D3D_DIRTY + 0x0478u) = value;
     recomp_runtime.registers.esp += 8u;
 }
 
@@ -401,7 +403,7 @@ static void vertex_constants(uint32_t count)
 {
     const uint32_t index = recomp_runtime.registers.ecx;
     if (index > 192u - count) recomp_stop(2, "d3d8:vertex-constant-range:%u", index);
-    recomp_guest_memcpy(0x354440u + index * 16u, recomp_runtime.registers.edx, count * 16u);
+    recomp_guest_memcpy((D3D_DIRTY - 0x0c18u) + index * 16u, recomp_runtime.registers.edx, count * 16u);
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -448,8 +450,8 @@ static void multi_sample_mode(uint32_t address)
     *recomp_memory_u32(address) = value;
     kernel_return(1u, 0u);
 }
-static void back_buffer_sample_mode(void) { multi_sample_mode(0x3554c8u); }
-static void target_sample_mode(void) { multi_sample_mode(0x3554ccu); }
+static void back_buffer_sample_mode(void) { multi_sample_mode(D3D_DIRTY + 0x0470u); }
+static void target_sample_mode(void) { multi_sample_mode(D3D_DIRTY + 0x0474u); }
 static void stencil_enable(void) { set_state_global(G_STENCIL, recomp_d3d_set_stencil_enable); }
 static void edge_anti_alias(void) { set_state_global(G_EDGE_AA, recomp_d3d_set_edge_antialias); }
 static void cull_mode(void) { set_state_global(G_CULL, recomp_d3d_set_cull_mode); }
@@ -491,7 +493,7 @@ static void set_material(void)
 
 static void texture_factor(void)
 {
-    set_state_global(0x3554b0u, recomp_d3d_set_texture_factor);
+    set_state_global(D3D_DIRTY + 0x0458u, recomp_d3d_set_texture_factor);
 }
 
 static void line_width(void)
@@ -502,7 +504,7 @@ static void line_width(void)
     memcpy(&width, &value, sizeof width);
     /* The draw adapter widens pretransformed lines; the SDK clamps the width. */
     if (!isfinite(width) || width < 0.0f) recomp_stop(2, "d3d8:unsupported-line-width:%08x", value);
-    *recomp_memory_u32(0x3554d4u) = value;
+    *recomp_memory_u32(D3D_DIRTY + 0x047cu) = value;
     kernel_return(1u, 0u);
 }
 
@@ -514,7 +516,7 @@ static void stencil_fail(void)
     if (!recomp_d3d_stencil_op_from_nv(value, &op))
         recomp_stop(2, "d3d8:invalid-stencil-fail:%08x", value);
     recomp_d3d_set_simple_render_state(&render_state, 0x40370u, value);
-    *recomp_memory_u32(0x3554a4u) = value;
+    *recomp_memory_u32(D3D_DIRTY + 0x044cu) = value;
     kernel_return(1u, 0u);
 }
 
@@ -525,7 +527,7 @@ static void vertex_blend(void)
     /* Xbox implicit-remainder modes encode one, two, three weights as 1, 3, 5. */
     if (value > 5u || (value != 0u && (value & 1u) == 0u))
         recomp_stop(2, "d3d8:unsupported-vertex-blend:%08x", value);
-    *recomp_memory_u32(0x355484u) = value;
+    *recomp_memory_u32(D3D_DIRTY + 0x042cu) = value;
     *recomp_memory_u32(D3D_DIRTY) |= 0x200u;
     kernel_return(1u, 0u);
 }
@@ -536,8 +538,8 @@ static void texcoord_index(void)
     uint32_t stage = kernel_arg(1u), value = kernel_arg(2u);
     if (stage >= 4u || (value & 0xffffu) >= 8u || (value >> 16u) > 3u)
         recomp_stop(2, "d3d8:unsupported-texcoord:%u:%08x", stage, value);
-    *recomp_memory_u32(0x3550d0u + stage * 128u) = value;
-    *recomp_memory(0x7c0a79u + stage, 1u) = (uint8_t)(9u + value);
+    *recomp_memory_u32((D3D_DIRTY + 0x0078u) + stage * 128u) = value;
+    *recomp_memory(recomp_xdk5849_config()->d3d8.texcoord_shadow + stage, 1u) = (uint8_t)(9u + value);
     const uint32_t previous = *recomp_memory_u32(device + 0x950u);
     uint32_t generated = (previous & ~(1u << stage)) |
         ((value >> 16u == 1u || value >> 16u == 3u) ? 1u << stage : 0u);
@@ -555,7 +557,7 @@ static void bump_env(void)
     uint32_t stage = kernel_arg(1u), state = kernel_arg(2u);
     if (stage >= 4u || state < 22u || state > 27u)
         recomp_stop(2, "d3d8:unsupported-bump-env:%u:%u", stage, state);
-    *recomp_memory_u32(0x355060u + (stage * 32u + state) * 4u) = kernel_arg(3u);
+    *recomp_memory_u32((D3D_DIRTY + 0x0008u) + (stage * 32u + state) * 4u) = kernel_arg(3u);
     kernel_return(3u, 0u);
 }
 
@@ -567,44 +569,44 @@ static void border_color(void)
     (void)recomp_d3d8_require_device();
     const uint32_t stage = kernel_arg(1u);
     if (stage >= 4u) recomp_stop(2, "d3d8:texture-stage:%u", stage);
-    *recomp_memory_u32(0x355060u + (stage * 32u + 29u) * 4u) = kernel_arg(2u);
+    *recomp_memory_u32((D3D_DIRTY + 0x0008u) + (stage * 32u + 29u) * 4u) = kernel_arg(2u);
     kernel_return(2u, 0u);
 }
 
 RecompFunction recomp_d3d8_state_lookup_manual(uint32_t address)
 {
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
     /* Verified 5849 API entries; unsupported state values stop explicitly. */
-    switch (address) {
-    case 0x00344180u: return set_gamma;
-    case 0x00344210u: return set_transform;
-    case 0x00344330u: return get_transform;
-    case 0x003443a0u: return set_material;
-    case 0x003465c0u: return set_fog_color;
-    case 0x00345040u: return set_light;
-    case 0x00345300u: return light_enable;
-    case 0x003459f0u: return set_scissors;
-    case 0x00345ea0u: return set_screen_space_offset;
-    case 0x00346240u: return set_render_state_simple;
-    case 0x00346540u: return edge_anti_alias;
-    case 0x00346580u: return shadow_func;
-    case 0x00346610u: return cull_mode;
-    case 0x003466c0u: return normalize_normals;
-    case 0x00346700u: return texture_factor;
-    case 0x00346760u: return line_width;
-    case 0x00346a60u: return vertex_blend;
-    case 0x00346ab0u: return texcoord_index;
-    case 0x00346bc0u: return bump_env;
-    case 0x00346c30u: return border_color;
-    case 0x003475c0u: return stencil_fail;
-    case 0x00346930u: return fill_mode;
-    case 0x00347490u: return z_enable;
-    case 0x00347520u: return stencil_enable;
-    case 0x00347800u: return multi_sample_anti_alias;
-    case 0x003477a0u: return back_buffer_sample_mode;
-    case 0x003477d0u: return target_sample_mode;
-    case 0x00348de0u: return vertex_constant1;
-    case 0x00348e40u: return vertex_constant4;
-    case 0x00349320u: return set_vertex_shader;
-    default: return NULL;
-    }
+    if (address == cfg->d3d8.set_gamma) return set_gamma;
+    if (address == cfg->d3d8.set_transform) return set_transform;
+    if (address == cfg->d3d8.get_transform) return get_transform;
+    if (address == cfg->d3d8.set_material) return set_material;
+    if (address == cfg->d3d8.set_fog_color) return set_fog_color;
+    if (address == cfg->d3d8.set_light) return set_light;
+    if (address == cfg->d3d8.light_enable) return light_enable;
+    if (address == cfg->d3d8.set_scissors) return set_scissors;
+    if (address == cfg->d3d8.set_screen_space_offset) return set_screen_space_offset;
+    if (address == cfg->d3d8.set_render_state_simple) return set_render_state_simple;
+    if (address == cfg->d3d8.edge_anti_alias) return edge_anti_alias;
+    if (address == cfg->d3d8.shadow_func) return shadow_func;
+    if (address == cfg->d3d8.cull_mode) return cull_mode;
+    if (address == cfg->d3d8.normalize_normals) return normalize_normals;
+    if (address == cfg->d3d8.texture_factor) return texture_factor;
+    if (address == cfg->d3d8.line_width) return line_width;
+    if (address == cfg->d3d8.vertex_blend) return vertex_blend;
+    if (address == cfg->d3d8.texcoord_index) return texcoord_index;
+    if (address == cfg->d3d8.bump_env) return bump_env;
+    if (address == cfg->d3d8.border_color) return border_color;
+    if (address == cfg->d3d8.stencil_fail) return stencil_fail;
+    if (address == cfg->d3d8.fill_mode) return fill_mode;
+    if (address == cfg->d3d8.z_enable) return z_enable;
+    if (address == cfg->d3d8.stencil_enable) return stencil_enable;
+    if (address == cfg->d3d8.multi_sample_anti_alias) return multi_sample_anti_alias;
+    if (address == cfg->d3d8.back_buffer_sample_mode) return back_buffer_sample_mode;
+    if (address == cfg->d3d8.target_sample_mode) return target_sample_mode;
+    if (address == cfg->d3d8.vertex_constant1) return vertex_constant1;
+    if (address == cfg->d3d8.vertex_constant4) return vertex_constant4;
+    if (address == cfg->d3d8.set_vertex_shader) return set_vertex_shader;
+    return NULL;
 }

@@ -542,7 +542,7 @@ endif()
 # transport, rollback and TV seams live in program_manual_test.c.
 target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c)
 
-add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp
+add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp xdk5849_config.c
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
@@ -635,13 +635,13 @@ add_test(NAME recomp-runtime-spectator-stage COMMAND recomp_spectator_stage_test
 add_executable(recomp_pc_settings_store_test pc_settings_store.cpp settings_file.cpp pc_settings_store_test.cpp)
 add_test(NAME recomp-runtime-pc-settings-store COMMAND recomp_pc_settings_store_test)
 
-add_executable(recomp_d3d8_state_test d3d8_state_adapter.c d3d8_state_adapter_test.c
+add_executable(recomp_d3d8_state_test d3d8_state_adapter.c d3d8_state_adapter_test.c xdk5849_config.c
     d3d_light_model.c d3d_vertex_shader_model.c d3d_render_state_model.c)
 add_test(NAME recomp-runtime-d3d8-state COMMAND recomp_d3d8_state_test)
-add_executable(recomp_d3d8_resource_test d3d8_resource_adapter.c d3d_texture_model.c
+add_executable(recomp_d3d8_resource_test d3d8_resource_adapter.c d3d_texture_model.c xdk5849_config.c
     d3d8_resource_adapter_test.c)
 add_test(NAME recomp-runtime-d3d8-resource COMMAND recomp_d3d8_resource_test)
-add_executable(recomp_d3d8_draw_test d3d8_draw_adapter.c d3d8_draw_adapter_test.c
+add_executable(recomp_d3d8_draw_test d3d8_draw_adapter.c d3d8_draw_adapter_test.c xdk5849_config.c
     d3d_draw_model.c d3d_texture_model.c d3d_render_state_model.c d3d_vertex_shader_model.c)
 add_test(NAME recomp-runtime-d3d8-draw COMMAND recomp_d3d8_draw_test)
 add_executable(recomp_d3d_light_test d3d_light_model.c d3d_light_model_test.c)
@@ -716,15 +716,15 @@ add_executable(recomp_dsound_buffer_test dsound_buffer_model.c dsound_buffer_mod
 add_test(NAME recomp-runtime-dsound-buffer COMMAND recomp_dsound_buffer_test)
 add_executable(recomp_dsound_device_test dsound_device_model.c dsound_device_model_test.c)
 add_test(NAME recomp-runtime-dsound-device COMMAND recomp_dsound_device_test)
-add_executable(recomp_dsound_api_test dsound_api_adapter.c dsound_device_model.c dsound_api_adapter_test.c)
+add_executable(recomp_dsound_api_test dsound_api_adapter.c dsound_device_model.c dsound_api_adapter_test.c xdk5849_config.c)
 add_test(NAME recomp-runtime-dsound-api COMMAND recomp_dsound_api_test)
-add_executable(recomp_dsound_buffer_api_test dsound_buffer_adapter.c dsound_buffer_adapter_test.c
+add_executable(recomp_dsound_buffer_api_test dsound_buffer_adapter.c dsound_buffer_adapter_test.c xdk5849_config.c
     dsound_buffer_model.c dsound_hrtf.c xbox_adpcm.c)
 target_compile_definitions(recomp_dsound_buffer_api_test PRIVATE RECOMP_DSOUND_TEST_CLOCK)
 add_test(NAME recomp-runtime-dsound-buffer-api COMMAND recomp_dsound_buffer_api_test)
 add_executable(recomp_effects_image_test dsound_effects_image.c dsound_effects_image_test.c)
 add_test(NAME recomp-runtime-effects-image COMMAND recomp_effects_image_test)
-add_executable(recomp_effects_api_test dsound_effects_adapter.c dsound_effects_image.c dsound_effects_adapter_test.c)
+add_executable(recomp_effects_api_test dsound_effects_adapter.c dsound_effects_image.c dsound_effects_adapter_test.c xdk5849_config.c)
 add_test(NAME recomp-runtime-effects-api COMMAND recomp_effects_api_test)
 add_executable(recomp_dsound_mix_test dsound_mix_model.c dsound_mix_model_test.c)
 add_test(NAME recomp-runtime-dsound-mix COMMAND recomp_dsound_mix_test)
@@ -740,11 +740,11 @@ add_test(NAME recomp-runtime-save-transaction COMMAND recomp_save_transaction_te
 add_executable(recomp_controller_settings_test controller_settings.cpp settings_file.cpp controller_settings_test.cpp)
 add_test(NAME recomp-runtime-controller-settings COMMAND recomp_controller_settings_test)
 
-add_executable(recomp_input_adapter_test input_adapter.c input_model.c input_adapter_test.c
+add_executable(recomp_input_adapter_test input_adapter.c input_model.c input_adapter_test.c xdk5849_config.c
     runtime.c stop_report.c kernel_ordinals.c apu_model.c ohci_model.c)
 add_test(NAME recomp-runtime-input-adapter COMMAND recomp_input_adapter_test)
 
-add_executable(recomp_voice_adapter_test input_adapter.c input_model.c
+add_executable(recomp_voice_adapter_test input_adapter.c input_model.c xdk5849_config.c
     xmo_queue.c xvoice_adapter.c dsound_stream_adapter.c voice_adapter_test.c)
 add_test(NAME recomp-runtime-voice-adapter COMMAND recomp_voice_adapter_test)
 
@@ -1147,7 +1147,7 @@ endif()
 
     add_library(recomp_kernel STATIC
         runtime.c stop_report.c guest_heap.c guest_snapshot.c xapi_clock.cpp native_fiber.c
-        fiber_model.c fiber_adapter.c
+        fiber_model.c fiber_adapter.c xdk5849_config.c
         kernel_config.c kernel_crypto.c kernel_debug.c kernel_device.c
         kernel_dispatch.c kernel_file.c kernel_interrupt.c kernel_memory.c mod_loader.c adx_encoder.c adx_decoder.c
         kernel_ordinals.c kernel_rtl.c kernel_startup.c kernel_thread.c kernel_video.c

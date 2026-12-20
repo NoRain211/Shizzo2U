@@ -9,14 +9,15 @@
 #include "native_fiber.h"
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
+#include "xdk5849_config.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define TLS_INDEX_ADDRESS (recomp_xdk5849_config()->fiber.tls_index)
 enum {
-    TLS_INDEX_ADDRESS = 0x00f2a4c0u,
     TLS_CURRENT_FIBER = 0x0cu,
     TLS_MAIN_FIBER = 0x10u,
     XBE_DEFAULT_STACK_SIZE = 0x00010130u,
@@ -460,11 +461,11 @@ static void delete_fiber(void)
 
 RecompFunction recomp_fiber_lookup_manual(uint32_t guest_address)
 {
-    switch (guest_address) {
-    case RECOMP_XAPI_CREATE_FIBER: return create_fiber;
-    case RECOMP_XAPI_DELETE_FIBER: return delete_fiber;
-    case RECOMP_XAPI_SWITCH_TO_FIBER: return switch_to_fiber;
-    case RECOMP_XAPI_CONVERT_THREAD_TO_FIBER: return convert_thread_to_fiber;
-    default: return NULL;
-    }
+    if (guest_address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (guest_address == cfg->fiber.create_fiber) return create_fiber;
+    if (guest_address == cfg->fiber.delete_fiber) return delete_fiber;
+    if (guest_address == cfg->fiber.switch_to_fiber) return switch_to_fiber;
+    if (guest_address == cfg->fiber.convert_thread_to_fiber) return convert_thread_to_fiber;
+    return NULL;
 }

@@ -52,6 +52,11 @@ typedef RecompFunction recomp_func_t;
 recomp_func_t recomp_lookup(uint32_t guest_address);
 recomp_func_t recomp_lookup_manual(uint32_t guest_address);
 recomp_func_t recomp_lookup_kernel(uint32_t guest_address);
+#include <setjmp.h>
+
+jmp_buf *recomp_setjmp_slot(uint32_t buf_va);
+int recomp_guest_longjmp(uint32_t buf_va, uint32_t value);
+
 void recomp_debug_service(uint32_t service, uint32_t arg_va);
 
 
@@ -77,6 +82,9 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va);
 #define g_eflags recomp_runtime.arithmetic_flags
 /* FS state stays outside guest physical allocations, including page zero. */
 #define XBOX_FS_BASE XBOX_PCR_BASE
+/* Privileged CR4 writes in unstripped XAPI/CRT SSE-enable routines (never called on host). */
+static uint32_t recomp_cr4_stub;
+#define cr4 recomp_cr4_stub
 
 /* A direct call takes a manual hook over the generated body. Hooks change only
    with boot settings, so each call site keeps its target for the life of the
@@ -1156,8 +1164,12 @@ RECOMP_MMX_BINOP(MMX_PUNPCKLWD, _mm_unpacklo_epi16)
 RECOMP_MMX_BINOP(MMX_PADDD, _mm_add_epi32)
 RECOMP_MMX_BINOP(MMX_PSUBD, _mm_sub_epi32)
 RECOMP_MMX_BINOP(MMX_PADDUSW, _mm_adds_epu16)
+RECOMP_MMX_BINOP(MMX_PADDUSB, _mm_adds_epu8)
+RECOMP_MMX_BINOP(MMX_PSUBSW, _mm_subs_epi16)
 RECOMP_MMX_BINOP(MMX_PAVGW, _mm_avg_epu16)
 RECOMP_MMX_BINOP(MMX_PMINSW, _mm_min_epi16)
+RECOMP_MMX_BINOP(MMX_PMAXSW, _mm_max_epi16)
+RECOMP_MMX_BINOP(MMX_PCMPEQW, _mm_cmpeq_epi16)
 RECOMP_MMX_BINOP(MMX_PCMPEQD, _mm_cmpeq_epi32)
 RECOMP_MMX_BINOP(MMX_PMADDWD, _mm_madd_epi16)
 RECOMP_MMX_BINOP(MMX_PAND, _mm_and_si128)
@@ -1255,8 +1267,15 @@ RECOMP_MMX_LANES(MMX_PADDD, ud, 2, a.ud[i] + b.ud[i])
 RECOMP_MMX_LANES(MMX_PSUBD, ud, 2, a.ud[i] - b.ud[i])
 RECOMP_MMX_LANES(MMX_PADDUSW, uw, 4,
     (uint16_t)((uint32_t)a.uw[i] + b.uw[i] > 0xffffu ? 0xffffu : a.uw[i] + b.uw[i]))
+RECOMP_MMX_LANES(MMX_PADDUSB, ub, 8,
+    (uint8_t)((unsigned)a.ub[i] + b.ub[i] > 0xffu ? 0xffu : a.ub[i] + b.ub[i]))
+RECOMP_MMX_LANES(MMX_PSUBSW, w, 4,
+    (int16_t)((int32_t)a.w[i] - b.w[i] > 32767 ? 32767
+        : ((int32_t)a.w[i] - b.w[i] < -32768 ? -32768 : (int32_t)a.w[i] - b.w[i])))
 RECOMP_MMX_LANES(MMX_PAVGW, uw, 4, (uint16_t)(((uint32_t)a.uw[i] + b.uw[i] + 1u) >> 1))
 RECOMP_MMX_LANES(MMX_PMINSW, w, 4, a.w[i] < b.w[i] ? a.w[i] : b.w[i])
+RECOMP_MMX_LANES(MMX_PMAXSW, w, 4, a.w[i] > b.w[i] ? a.w[i] : b.w[i])
+RECOMP_MMX_LANES(MMX_PCMPEQW, uw, 4, a.uw[i] == b.uw[i] ? 0xffffu : 0u)
 RECOMP_MMX_LANES(MMX_PCMPEQD, ud, 2, a.ud[i] == b.ud[i] ? 0xffffffffu : 0u)
 /* 0x8000 * 0x8000 twice wraps to 0x80000000, as on hardware. */
 RECOMP_MMX_LANES(MMX_PMADDWD, ud, 2,

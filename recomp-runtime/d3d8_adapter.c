@@ -12,16 +12,18 @@
 #include "stop_report.h"
 #include "widescreen.h"
 #include "xapi_time_adapter.h"
+#include "xdk5849_config.h"
 
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Verified against the selected D3D8 5849 library. No sister-title bindings. */
+/* Verified against the selected D3D8 5849 library. */
+#define D3D_DIRTY (recomp_xdk5849_config()->d3d8.dirty)
+#define DEVICE_GLOBAL (D3D_DIRTY + 0x04a0u)
+#define DEVICE (D3D_DIRTY + 0x04a8u)
 enum {
-    DEVICE_GLOBAL = 0x003554f8u,
-    DEVICE = 0x00355500u,
     DEVICE_SIZE = 0x24a0u,
     TARGET = 0x1a04u,
     DEPTH = 0x1a08u,
@@ -670,7 +672,7 @@ static void write_initial_device(const RecompD3dPresentationParameters *presenta
     *recomp_memory_u32(DEVICE + 0x794u) = RECOMP_D3D_DEFAULT_DECLARATION;
     *recomp_memory_u32(DEVICE + 0x798u) = 2u;
     *recomp_memory_u32(DEVICE + 0x79cu) = 0u;
-    *recomp_memory_u32(0x00355058u) |= 0x70u;
+    *recomp_memory_u32(D3D_DIRTY) |= 0x70u;
     recomp_d3d8_state_write_defaults(*recomp_memory_u32(DEVICE + DEFAULT_DEPTH) != 0u);
 }
 
@@ -681,39 +683,29 @@ static void validate_storage(const RecompD3dSurfaceHeader *surface)
     (void)recomp_memory(surface->data, (size_t)pitch * height);
 }
 
-/* The six vertex programs the game creates, as constant token blocks in the
-   verified executable: a header word (count << 16 | 0x2078), then count NV2A
-   instructions. The FVFs are the ones attach_program derives from each
-   declaration; the 26, 28 and 14 instruction programs draw with the scaled
-   receiver depth bias on a scaled target. */
-static const struct {
-    uint32_t address, count, fvf;
-    bool depth_bias;
-} boot_programs[] = {
-    {0x73df80u, 17u, 0x112u, false},
-    {0x7add80u, 26u, 0x142u, true},
-    {0x7ae238u, 8u, 0x142u, false},
-    {0x7af0f0u, 30u, 0x112u, false},
-    {0x7af4e0u, 14u, 0x012u, true},
-    {0x7afb48u, 28u, 0x442u, true},
-};
-_Static_assert(sizeof boot_programs / sizeof boot_programs[0] <= RECOMP_D3D_BOOT_PROGRAMS,
-    "the boot program table outgrows the presenter's config");
-
 static RecompD3dBootProgram boot_program_copies[RECOMP_D3D_BOOT_PROGRAMS];
 
-/* Reads those blocks for the presenter's boot precompile. A block whose header
-   or instruction end bits do not match is skipped: its shader compiles on
-   first use, as before. The copy keeps guest memory out of that thread. */
+/* Reads the title's boot vertex program blocks for the presenter's boot
+   precompile. A block whose header or instruction end bits do not match is
+   skipped: its shader compiles on first use, as before. The copy keeps guest
+   memory out of that thread. */
 void recomp_d3d8_load_boot_programs(RecompD3dPresenterConfig *config)
 {
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
     config->programs = boot_program_copies;
     config->program_count = 0u;
-    for (size_t i = 0u; i < sizeof boot_programs / sizeof boot_programs[0]; ++i) {
-        const uint32_t count = boot_programs[i].count;
-        const uint32_t header = *recomp_memory_u32(boot_programs[i].address);
+    if (cfg->d3d8.boot_programs == NULL || cfg->d3d8.boot_program_count == 0u) {
+        config->programs = NULL;
+        return;
+    }
+    size_t limit = cfg->d3d8.boot_program_count;
+    if (limit > RECOMP_D3D_BOOT_PROGRAMS) limit = RECOMP_D3D_BOOT_PROGRAMS;
+    for (size_t i = 0u; i < limit; ++i) {
+        const RecompXdk5849BootProgram *bp = &cfg->d3d8.boot_programs[i];
+        const uint32_t count = bp->count;
+        const uint32_t header = *recomp_memory_u32(bp->address);
         const uint32_t *tokens = (const uint32_t *)(const void *)recomp_memory(
-            boot_programs[i].address + 4u, count * 16u);
+            bp->address + 4u, count * 16u);
         bool valid = (header & 0xffffu) == 0x2078u && (header >> 16u) == count;
         /* recomp_d3d_vertex_program_source rejects any other end bits. */
         for (uint32_t instruction = 0u; valid && instruction < count; ++instruction)
@@ -721,9 +713,9 @@ void recomp_d3d8_load_boot_programs(RecompD3dPresenterConfig *config)
                 (instruction + 1u == count ? 1u : 0u);
         if (!valid) continue;
         RecompD3dBootProgram *program = &boot_program_copies[config->program_count++];
-        program->fvf = boot_programs[i].fvf;
+        program->fvf = bp->fvf;
         program->count = count;
-        program->depth_bias = boot_programs[i].depth_bias;
+        program->depth_bias = bp->depth_bias;
         memcpy(program->tokens, tokens, count * 16u);
     }
 }
@@ -751,10 +743,44 @@ static void create_device(void)
         }
         recomp_stop(2, "d3d8:create-device-request");
     }
-    for (uint32_t i = 0; i < 2u; ++i) {
-        load(&colors[i], request.presentation.buffer_surfaces[i], sizeof colors[i]);
+    if (request.presentation.buffer_surfaces[0] != 0u) {
+        for (uint32_t i = 0; i < 2u; ++i) {
+            load(&colors[i], request.presentation.buffer_surfaces[i], sizeof colors[i]);
+        }
+        load(&depth, request.presentation.depth_stencil_surface, sizeof depth);
+    } else {
+        const uint32_t w = request.presentation.back_buffer_width;
+        const uint32_t h = request.presentation.back_buffer_height;
+        const uint32_t sx = (request.presentation.multi_sample_type >> 4u) & 15u;
+        const uint32_t sy = request.presentation.multi_sample_type & 15u;
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            const uint32_t sw = w * (i == 0u ? sx : 1u);
+            const uint32_t sh = h * (i == 0u ? sy : 1u);
+            const uint32_t pitch = ((sw * 4u) + 63u) & ~63u;
+            const uint32_t data = recomp_kernel_allocate_contiguous(pitch * sh, 0xffffffffu, 4096u, 0x04u);
+            if (data == 0u) recomp_stop(2, "d3d8:auto-color-alloc");
+            colors[i] = (RecompD3dSurfaceHeader){
+                .common = RECOMP_D3D_SURFACE_TYPE | 1u,
+                .data = data,
+                .lock = 0u,
+                .format = 0x00010029u | (0x12u << 8u),
+                .size = (sw - 1u) | ((sh - 1u) << 12u) | (((pitch / 64u) - 1u) << 24u),
+                .parent = 0u,
+            };
+        }
+        const uint32_t dw = w * sx, dh = h * sy;
+        const uint32_t dpitch = ((dw * 4u) + 63u) & ~63u;
+        const uint32_t ddata = recomp_kernel_allocate_contiguous(dpitch * dh, 0xffffffffu, 4096u, 0x04u);
+        if (ddata == 0u) recomp_stop(2, "d3d8:auto-depth-alloc");
+        depth = (RecompD3dSurfaceHeader){
+            .common = RECOMP_D3D_SURFACE_TYPE | 1u,
+            .data = ddata,
+            .lock = 0u,
+            .format = 0x00010029u | (0x2eu << 8u),
+            .size = (dw - 1u) | ((dh - 1u) << 12u) | (((dpitch / 64u) - 1u) << 24u),
+            .parent = 0u,
+        };
     }
-    load(&depth, request.presentation.depth_stencil_surface, sizeof depth);
     const RecompD3dDeviceError error = recomp_d3d_device_create(&candidate, &request, colors, &depth);
     if (error != RECOMP_D3D_DEVICE_OK) recomp_stop(2, "d3d8:create-device-model:%u", (unsigned)error);
     for (uint32_t i = 0; i < 2u; ++i) validate_storage(&colors[i]);
@@ -1061,6 +1087,19 @@ static void block_until_vertical_blank(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+static void game_vblank_tail_bridge(void)
+{
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    recomp_runtime.registers.esp -= 4u;
+    *recomp_memory_u32(recomp_runtime.registers.esp) = cfg->d3d8.vblank_tail_return;
+    recomp_dispatch(cfg->d3d8.vblank_tail_callee);
+    if (*recomp_memory_u32(cfg->d3d8.vblank_tail_flag) != 0u) {
+        block_until_vertical_blank();
+        return;
+    }
+    recomp_runtime.registers.esp += 4u;
+}
+
 void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
 {
     recomp_d3d8_require_device();
@@ -1304,7 +1343,7 @@ static void reset_device(void)
     *recomp_memory_u32(DEVICE + DEFAULT_DEPTH) = DEVICE + DEPTH_HEADER;
     store(DEVICE + VIEWPORT, &candidate.viewport, sizeof candidate.viewport);
     *recomp_memory_u32(DEVICE + 0x1c00u) = *recomp_memory_u32(DEVICE + 0x1c04u) = 0u;
-    *recomp_memory_u32(0x35545cu) = request.presentation.full_screen_presentation_interval;
+    *recomp_memory_u32(D3D_DIRTY + 0x0404u) = request.presentation.full_screen_presentation_interval;
     write_frame_buffer_mode(&request.presentation);
     /* Reset rebinds the default depth buffer, whose pitch follows the mode. */
     uint32_t depth_pitch;
@@ -1312,8 +1351,8 @@ static void reset_device(void)
     *recomp_memory_u32(DEVICE + 0x94cu) = depth_pitch;
     /* InitializeFrameBuffers also selects D3DRS_MULTISAMPLEMODE (0 without the
        0x1000 multisample bit) and the linear swap filter (2). */
-    *recomp_memory_u32(0x3554c8u) = 0u;
-    *recomp_memory_u32(0x355458u) = 2u;
+    *recomp_memory_u32(D3D_DIRTY + 0x0470u) = 0u;
+    *recomp_memory_u32(D3D_DIRTY + 0x0400u) = 2u;
     RecompD3dFrameResult clear = recomp_d3d_frame_clear(&frame_state, 0u, 0u,
         RECOMP_D3D_CLEAR_DEPTH | RECOMP_D3D_CLEAR_STENCIL, 0u, 0x3f800000u, 0u);
     if (clear.error != RECOMP_D3D_FRAME_OK) recomp_stop(2, "d3d8:reset-clear");
@@ -1337,33 +1376,35 @@ static void push_buffer_unbound(void)
 
 RecompFunction recomp_d3d8_lookup_manual(uint32_t address)
 {
-    switch (address) {
-    case 0x0034a470u: return create_device;
-    case 0x00347e80u: return add_ref;
-    case 0x00347ec0u: return release;
-    case 0x00344a50u: return get_back_buffer;
-    case 0x00344df0u: return get_depth_surface;
-    case 0x00344dd0u: return get_render_target;
-    case 0x00344360u: return get_viewport;
-    case 0x00344e10u: return set_viewport;
-    case 0x003447d0u: return set_render_target;
-    case 0x003459e0u: return set_tile;
-    case 0x00347920u: return clear;
-    case 0x0034af80u: return swap;
-    case 0x0034a310u: return push_buffer_unbound;
-    case 0x00344440u: return kick;
-    case 0x00344420u: case 0x0034a370u: return wait_idle;
-    case 0x003445f0u: return insert_fence;
-    case 0x00344430u: return block_on_fence;
-    case 0x00349e10u: return insert_callback;
-    case 0x003457c0u: return begin_visibility_test;
-    case 0x00345860u: return end_visibility_test;
-    case 0x00344450u: return get_visibility_test_result;
-    case 0x00345d70u: return persist_display;
-    case 0x00344aa0u: return copy_rects;
-    case 0x00344720u: return reset_device;
-    /* CRI's no-argument tail aliases bypass generated callee lookup. */
-    case 0x002fc300u: case 0x002fc5a0u: case 0x003444c0u: return block_until_vertical_blank;
-    default: return NULL;
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == cfg->d3d8.create_device) return create_device;
+    if (address == cfg->d3d8.add_ref) return add_ref;
+    if (address == cfg->d3d8.release) return release;
+    if (address == cfg->d3d8.get_back_buffer) return get_back_buffer;
+    if (address == cfg->d3d8.get_depth_surface) return get_depth_surface;
+    if (address == cfg->d3d8.get_render_target) return get_render_target;
+    if (address == cfg->d3d8.get_viewport) return get_viewport;
+    if (address == cfg->d3d8.set_viewport) return set_viewport;
+    if (address == cfg->d3d8.set_render_target) return set_render_target;
+    if (address == cfg->d3d8.set_tile) return set_tile;
+    if (address == cfg->d3d8.clear) return clear;
+    if (address == cfg->d3d8.swap) return swap;
+    if (address == cfg->d3d8.push_buffer_unbound) return push_buffer_unbound;
+    if (address == cfg->d3d8.kick) return kick;
+    if (address == cfg->d3d8.wait_idle || address == cfg->d3d8.wait_idle_alt) return wait_idle;
+    if (address == cfg->d3d8.insert_fence) return insert_fence;
+    if (address == cfg->d3d8.block_on_fence) return block_on_fence;
+    if (address == cfg->d3d8.insert_callback) return insert_callback;
+    if (address == cfg->d3d8.begin_visibility_test) return begin_visibility_test;
+    if (address == cfg->d3d8.end_visibility_test) return end_visibility_test;
+    if (address == cfg->d3d8.get_visibility_test_result) return get_visibility_test_result;
+    if (address == cfg->d3d8.persist_display) return persist_display;
+    if (address == cfg->d3d8.copy_rects) return copy_rects;
+    if (address == cfg->d3d8.reset_device) return reset_device;
+    if (address == cfg->d3d8.vblank_tail_entry) return game_vblank_tail_bridge;
+    for (size_t i = 0u; i < 4u; ++i) {
+        if (address == cfg->d3d8.block_until_vblank[i]) return block_until_vertical_blank;
     }
+    return NULL;
 }

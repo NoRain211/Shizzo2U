@@ -4,6 +4,7 @@
 #include "stop_report.h"
 
 #include <inttypes.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1011,4 +1012,38 @@ bool recomp_runtime_state_equal(const void *left, const void *right, size_t size
     const RuntimeState *a = left, *b = right;
     return a->registers.eax == b->registers.eax &&
         a->registers.esp == b->registers.esp;
+}
+
+/* Native setjmp/longjmp pairing for lifted CRT setjmp/longjmp (e.g. D3DX8 codecs). */
+enum { RECOMP_JMPBUF_SLOTS = 32 };
+typedef struct RecompJmpSlot {
+    uint32_t buf_va;
+    jmp_buf native;
+} RecompJmpSlot;
+static RecompJmpSlot jmp_slots[RECOMP_JMPBUF_SLOTS];
+static int jmp_slot_used;
+
+jmp_buf *recomp_setjmp_slot(uint32_t buf_va)
+{
+    for (int i = 0; i < jmp_slot_used; ++i) {
+        if (jmp_slots[i].buf_va == buf_va) return &jmp_slots[i].native;
+    }
+    if (jmp_slot_used >= RECOMP_JMPBUF_SLOTS) jmp_slot_used = RECOMP_JMPBUF_SLOTS - 1;
+    jmp_slots[jmp_slot_used].buf_va = buf_va;
+    return &jmp_slots[jmp_slot_used++].native;
+}
+
+int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
+{
+    for (int i = jmp_slot_used - 1; i >= 0; --i) {
+        if (jmp_slots[i].buf_va != buf_va) continue;
+        recomp_runtime.registers.ebp = *recomp_memory_u32(buf_va + 0x00u);
+        recomp_runtime.registers.ebx = *recomp_memory_u32(buf_va + 0x04u);
+        recomp_runtime.registers.edi = *recomp_memory_u32(buf_va + 0x08u);
+        recomp_runtime.registers.esi = *recomp_memory_u32(buf_va + 0x0cu);
+        recomp_runtime.registers.esp = *recomp_memory_u32(buf_va + 0x10u) + 4u;
+        jmp_slot_used = i + 1;
+        longjmp(jmp_slots[i].native, value != 0u ? (int)value : 1);
+    }
+    return 0;
 }

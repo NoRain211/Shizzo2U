@@ -9,25 +9,14 @@
 #include "live_voice.h"
 #include "xmo_queue.h"
 #include "xvoice_adapter.h"
+#include "xdk5849_config.h"
 
 #include <stdbool.h>
 #include <string.h>
 
-/* Verified retail DOA2.xbe addresses (SHA-256 30d5bd3f...8a0c, base 0x10000). */
+#define DSSTREAM_VTABLE_ADDR (recomp_xdk5849_config()->dsound.stream_vtable)
+
 enum {
-    DSSTREAM_CREATE_ADDR = 0x00366257u,        /* RET 0x8 */
-    DSSTREAM_VTABLE_ADDR = 0x0046c1f8u,
-    DSSTREAM_ADDREF_ADDR = 0x00363f70u,        /* RET 0x4 */
-    DSSTREAM_RELEASE_ADDR = 0x00363fb7u,       /* RET 0x4 */
-    DSSTREAM_GETINFO_ADDR = 0x00364005u,       /* RET 0x8 */
-    DSSTREAM_GETSTATUS_ADDR = 0x00364104u,     /* RET 0x8 */
-    DSSTREAM_PROCESS_ADDR = 0x00364155u,       /* RET 0xc */
-    DSSTREAM_DISCONTINUITY_ADDR = 0x0036406cu, /* RET 0x4 */
-    DSSTREAM_FLUSH_ADDR = 0x003640b9u,         /* RET 0x4 */
-    DSSTREAM_SETHEADROOM_ADDR = 0x0036490au,   /* RET 0x8 */
-    DSSTREAM_SETMIXVOL_ADDR = 0x0036490fu,     /* RET 0x8 */
-    DSSTREAM_FLUSHEX_ADDR = 0x00364914u,       /* RET 0x10 */
-    DSSTREAM_SETMIXBINS_ADDR = 0x00365253u,    /* RET 0x8 */
 
     DSSTREAM_OBJECT_BYTES = 0x28u,
     DSSTREAM_MAX_STREAMS = RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS,
@@ -381,19 +370,19 @@ void recomp_dsound_streams_reset(void)
 
 RecompFunction recomp_dsound_stream_lookup_manual(uint32_t guest_address)
 {
-    switch (guest_address) {
-    case DSSTREAM_CREATE_ADDR: return create_stream;
-    case DSSTREAM_ADDREF_ADDR: return stream_addref;
-    case DSSTREAM_RELEASE_ADDR: return stream_release;
-    case DSSTREAM_GETINFO_ADDR: return stream_getinfo;
-    case DSSTREAM_GETSTATUS_ADDR: return stream_getstatus;
-    case DSSTREAM_PROCESS_ADDR: return stream_process;
-    case DSSTREAM_DISCONTINUITY_ADDR: return stream_discontinuity;
-    case DSSTREAM_FLUSH_ADDR: return stream_flush;
-    case DSSTREAM_SETHEADROOM_ADDR: return stream_set_headroom;
-    case DSSTREAM_SETMIXVOL_ADDR: return stream_set_mixbin_volumes;
-    case DSSTREAM_FLUSHEX_ADDR: return stream_flush_ex;
-    case DSSTREAM_SETMIXBINS_ADDR: return stream_set_mixbins;
-    default: return NULL;
-    }
+    if (guest_address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (guest_address == cfg->dsound.stream_create) return create_stream;
+    if (guest_address == cfg->dsound.stream_add_ref) return stream_addref;
+    if (guest_address == cfg->dsound.stream_release) return stream_release;
+    if (guest_address == cfg->dsound.stream_get_info) return stream_getinfo;
+    if (guest_address == cfg->dsound.stream_get_status) return stream_getstatus;
+    if (guest_address == cfg->dsound.stream_process) return stream_process;
+    if (guest_address == cfg->dsound.stream_discontinuity) return stream_discontinuity;
+    if (guest_address == cfg->dsound.stream_flush) return stream_flush;
+    if (guest_address == cfg->dsound.stream_set_headroom) return stream_set_headroom;
+    if (guest_address == cfg->dsound.stream_set_mix_volumes) return stream_set_mixbin_volumes;
+    if (guest_address == cfg->dsound.stream_flush_ex) return stream_flush_ex;
+    if (guest_address == cfg->dsound.stream_set_mix_bins) return stream_set_mixbins;
+    return NULL;
 }
