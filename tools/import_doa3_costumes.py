@@ -28,6 +28,7 @@ import sys
 import traceback
 
 from costume_doa3 import convert_doa3_pair
+from costume_doa4_rig import load_stock_host_data
 from costume_format import (
     AfsReader,
     FIGHTERS,
@@ -303,11 +304,24 @@ def load_stock_templates(disc_dir, hosts):
     return templates
 
 
+def _load_stock_offsets(disc_dir, hosts):
+    """Load full 14-joint stock offsets when datahdd2.afs is available, else {}."""
+    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
+    if not hdd2.is_file():
+        return {}
+    return load_stock_host_data(disc_dir, hosts)[1]
+
+
 def _convert_worker(task):
-    label, src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr = task
+    label, src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr, stock_offsets = task
     try:
         out_xpr, out_cat = convert_doa3_pair(
-            src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr=allow_big_xpr
+            src_xpr,
+            src_cat,
+            stock_xpr,
+            stock_cat,
+            allow_big_xpr=allow_big_xpr,
+            stock_offsets=stock_offsets,
         )
         return label, out_xpr, out_cat, None
     except Exception:
@@ -404,9 +418,11 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         print("No matching DOA3 Booster Pack costumes to import.")
         return 0
 
-    templates = load_stock_templates(disc_dir, (host for _, host, _, _ in planned))
+    hosts = [host for _, host, _, _ in planned]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (mod_name, raw_pairs[raw][0], raw_pairs[raw][1], templates[host][0], templates[host][1], False)
+        (mod_name, raw_pairs[raw][0], raw_pairs[raw][1], templates[host][0], templates[host][1], False, stock_offsets.get(host))
         for mod_name, host, _, raw in planned
     ]
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
@@ -500,9 +516,11 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     merged_pairs = active_costume_pairs_in(out_dir, ignore_rel_by_mod=ignore_rel)
     pair_counts = {c: len(stems) for c, stems in merged_pairs.items()}
 
-    templates = load_stock_templates(disc_dir, (host for _, host, _, _ in pairs))
+    hosts = [host for _, host, _, _ in pairs]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (stem, xpr, cat, templates[host][0], templates[host][1], True)
+        (stem, xpr, cat, templates[host][0], templates[host][1], True, stock_offsets.get(host))
         for stem, host, xpr, cat in pairs
     ]
     results = run_parallel(_convert_worker, tasks, jobs)
