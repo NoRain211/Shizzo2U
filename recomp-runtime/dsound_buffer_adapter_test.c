@@ -472,7 +472,30 @@ static void test_3d(void)
     CHECK(CALL(0x3651d6, handle, 0, 0, fbits(-171), 0) == 0);
     now = 120; CHECK(CALL(0x36489e, handle, OUTPUT, 0) == 0 && read32(OUTPUT) == (before + 60) % 4000);
     CHECK(CALL(0x36520b, handle, fbits(2), 0) == 0 && CALL(0x36522f, handle, fbits(0), 0) == 0);
+    /* Mix hint tracks active 3D volume, ignores silent (-10000) writes, tracks wet send, and resets cleanly. */
+    int32_t hint_vol = -1; float hint_wet = 0.0f; bool hint_muted = true;
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == 0 && hint_wet > 0.05f && hint_wet <= 1.0f && !hint_muted);
+    RecompDsoundSpatialHint spatial = {0};
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(spatial.valid && spatial.speakers == 2u && spatial.hrtf.left != NULL && spatial.hrtf.right != NULL &&
+        (spatial.dry[0] > 0.01f || spatial.dry[4] > 0.01f));
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-1600) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == -1600);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-10000) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == -1600);
+    recomp_dsound_buffer_set_output_muted(true);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_muted);
+    recomp_dsound_buffer_set_output_muted(false);
     CHECK(CALL(0x365159, handle, fbits(5), 0) == 0 && CALL(0x363641, handle) == 0 && allocated == freed);
+    recomp_dsound_buffers_reset();
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == -1000 && near(hint_wet, 0.45f) && !hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(!spatial.valid);
     fixture(1, 2, 0); write32(DESC + 4, 0x40010);
     stop_armed = 1;
     if (setjmp(stop_environment) == 0) { CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0); CHECK(0); }

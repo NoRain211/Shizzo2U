@@ -2,6 +2,7 @@
 #ifndef DOA2U_RECOMP_DSOUND_BUFFER_ADAPTER_H
 #define DOA2U_RECOMP_DSOUND_BUFFER_ADAPTER_H
 
+#include "dsound_hrtf.h"
 #include "runtime.h"
 
 #ifdef __cplusplus
@@ -30,6 +31,19 @@ void recomp_dsound_buffer_set_output_muted(bool muted);
    the frame-locked guest clock; host output then keeps its own place on the
    real clock, and the pump thread moves only that. */
 void recomp_dsound_buffer_set_frame_clock(bool locked);
+/* Live mix context from active 3D game voices for host-injected hit voices:
+   in-game volume (1/100 dB), stage reverb wet send (0..1), and mute state. */
+void recomp_dsound_buffer_mix_hint(int32_t *volume_db, float *wet_send, bool *muted);
+/* Live 3D HRTF + routing snapshot from the most recent audible 3D game voice,
+   so host-injected hit voices share DOA2U's exact 3D HRTF and spatial mix. */
+typedef struct RecompDsoundSpatialHint {
+    RecompHrtfFilter hrtf;
+    float dry[18];
+    float wet[6];
+    uint32_t speakers;
+    bool valid;
+} RecompDsoundSpatialHint;
+void recomp_dsound_buffer_spatial_hint(RecompDsoundSpatialHint *out);
 #ifdef __cplusplus
 }
 #endif
