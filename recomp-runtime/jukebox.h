@@ -9,14 +9,15 @@
 extern "C" {
 #endif
 
-/* The Jukebox plays DOA2U's music from its disc and the albums
-   tools/import_soundtrack.py imports from the player's own DOA3, DOA4, DOAXBV and Dimensions
-   (<private>/jukebox/<album>/tracks.txt), and assigns any of them to the
-   game's own music: each entry of the music table DOA2.xbe holds, which the
-   game plays by file name from DOA2/bgm.afs. The mod loader serves bgm.afs
-   with every entry in a slot big enough for any track (mod_loader.h), so an
-   assignment is a new source for that slot from the track's next start.
-   Assignments are kept in <private>/jukebox/assignments.txt.
+/* The Jukebox plays DOA2U's music from its disc, the albums
+   tools/import_soundtrack.py imports from the player's own DOA3, DOA4, DOAXBV
+   and Dimensions (<root>/jukebox/<album>/tracks.txt), and the player's own
+   user_music/ files (USER album), and assigns any of them to the game's own
+   music: each entry of the music table DOA2.xbe holds, which the game plays by
+   file name from DOA2/bgm.afs. The mod loader serves bgm.afs with every entry
+   in a slot big enough for any track (mod_loader.h), so an assignment is a new
+   source for that slot from the track's next start. Assignments and rotation
+   modes are kept in <root>/jukebox/assignments.txt.
 
    Its screen is a page of the game's own Options menu (pc_settings.c): a
    deck that shows and plays an album's tracks, over the music slots, which
@@ -28,8 +29,8 @@ extern "C" {
 uint64_t recomp_jukebox_prepare(const char *disc_root, const char *private_dir);
 /* Each boot, after the mod loader: applies the saved assignments. */
 void recomp_jukebox_install(bool online);
-/* A run that goes online after install (Xbox Live's logon) and back: online,
-   both games hear the game's own music and nothing plays over it. */
+/* Live logon disables archive replacements and previews. A host-side
+   Online theme can keep playing over the game's unchanged music. */
 void recomp_jukebox_set_online(bool online);
 
 /* The main menu's entry asks for the page; the Options menu opens it at its
@@ -40,10 +41,12 @@ bool recomp_jukebox_take_request(void);
 /* The page's state, as rows the page chooses and confirms: the shown album,
    its highlighted track (confirm previews or stops it), the play mode, the
    music slot (confirm gives it the track), the slot's default (confirm puts
-   its own music back) and Import Disc (jukebox_import.h). */
+   its own music back), Import Disc (jukebox_import.h), Versus Music rotation,
+   and Stage Music Random. */
 enum {
     RECOMP_JUKEBOX_ALBUM, RECOMP_JUKEBOX_TRACK, RECOMP_JUKEBOX_MODE, RECOMP_JUKEBOX_SLOT,
-    RECOMP_JUKEBOX_DEFAULT, RECOMP_JUKEBOX_IMPORT, RECOMP_JUKEBOX_ROWS
+    RECOMP_JUKEBOX_DEFAULT, RECOMP_JUKEBOX_IMPORT, RECOMP_JUKEBOX_VERSUS, RECOMP_JUKEBOX_STAGES,
+    RECOMP_JUKEBOX_ROWS
 };
 void recomp_jukebox_page_opened(void);
 void recomp_jukebox_page_closed(void);
@@ -79,6 +82,14 @@ const char *recomp_jukebox_status(void);
 
 /* Once a frame: feeds the output, and takes up an import that ended. */
 void recomp_jukebox_pump(void);
+/* Runner exit: stops playback and shuts down the user_music decoder. */
+void recomp_jukebox_shutdown(void);
+
+/* Read-only guest observers (program_manual.c) and rollback gate
+   (netplay_session.cpp) for Versus/Online Versus music rotation. */
+void recomp_jukebox_versus_select_bgm(uint8_t bgm_id);
+void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle);
+void recomp_jukebox_set_rollback_replaying(bool replaying);
 
 #ifdef __cplusplus
 }

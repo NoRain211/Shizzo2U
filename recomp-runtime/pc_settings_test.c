@@ -297,14 +297,22 @@ static unsigned jb_playing = 99u, jb_confirms;
 static const char *jb_status = "Status";
 unsigned recomp_jukebox_choices(unsigned row)
 {
-    return row == RECOMP_JUKEBOX_TRACK ? (jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u ? 2u : 1u) : 3u;
+    if (row == RECOMP_JUKEBOX_TRACK) return jb_choice[RECOMP_JUKEBOX_ALBUM] == 0u ? 2u : 1u;
+    if (row == RECOMP_JUKEBOX_STAGES) return 2u;
+    return 3u;
 }
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }
 void recomp_jukebox_confirm(unsigned row) { jb_confirmed = row; ++jb_confirms; }
 const char *recomp_jukebox_value(unsigned row)
 {
-    return row == RECOMP_JUKEBOX_ALBUM ? "DOA2U" : row == RECOMP_JUKEBOX_MODE ? "Shuffle" : "Import Disc";
+    static const char *const versus[3] = {"Original", "All Games", "Shuffle"};
+    static const char *const stages[2] = {"Original", "Random"};
+    if (row == RECOMP_JUKEBOX_ALBUM) return "DOA2U";
+    if (row == RECOMP_JUKEBOX_MODE) return "Shuffle";
+    if (row == RECOMP_JUKEBOX_VERSUS) return versus[jb_choice[RECOMP_JUKEBOX_VERSUS] % 3u];
+    if (row == RECOMP_JUKEBOX_STAGES) return stages[jb_choice[RECOMP_JUKEBOX_STAGES] % 2u];
+    return "Import Disc";
 }
 const char *recomp_jukebox_album_name(unsigned album, unsigned *tracks)
 {
@@ -1123,23 +1131,25 @@ int main(void)
         memcmp(recomp_memory(LARGE + 0x14u, 4u), recomp_memory(LARGE + 0x18u, 4u), 4u) == 0 &&
         rd32(LARGE + 0x1cu) == 0xffffffffu);
     const uint32_t page19 = 19u;
-    expect("jukebox rows", hook(0x0011ac90u, &page19, 1u) == 2u); /* the deck and the cards */
-    /* The albums, and the play mode and the import; the deck, stopped on
+    expect("jukebox rows", hook(0x0011ac90u, &page19, 1u) == 4u); /* deck, cards, Versus and Stages */
+    /* The albums, Versus/Stages, play mode and import; the deck, stopped on
        DOA2U's first track, which two slots play; the tracks beside it; the
        cards around the first slot, the last one's song its own. */
     text_count = 0u; cursor_marks = 0u; rects = 0u;
     hook(draw, &context, 1u);
-    static const char *const stopped[18] = {"LB   @cY DOA2U]   @cR DOA3]   @cR DOA4]",
+    static const char *const stopped[19] = {"LB   @cY DOA2U]   @cR DOA3]   @cR DOA4]",
+        "Versus: Original      Stages: Original",
         "LT/RT  Shuffle        Start  Import Di", "Stopped   DOA2U", "Ayane", ">> Plays for: Kasumi, Leon", "1 / 2", "<",
         "Bass", "Bass", ">", "Music slots", "1 / 3", "Genfu", "Default", "Kasumi", "Default", "Leon", "DOA2U - Ayane"};
-    bool as_listed = text_count == 18u;
-    for (unsigned i = 0u; i < 18u && as_listed; ++i) as_listed = strncmp(texts[i].s, stopped[i], strlen(stopped[i])) == 0;
+    bool as_listed = text_count == 19u;
+    for (unsigned i = 0u; i < 19u && as_listed; ++i) as_listed = strncmp(texts[i].s, stopped[i], strlen(stopped[i])) == 0;
     expect("jukebox page", as_listed);
-    expect("jukebox layout", texts[3].y > texts[2].y && texts[5].x == 360u && texts[8].x > texts[7].x &&
-        texts[14].x > texts[12].x && texts[16].x > texts[14].x && texts[14].y < texts[12].y && texts[1].y > texts[17].y);
+    expect("jukebox layout", texts[4].y > texts[3].y && texts[6].x == 360u && texts[9].x > texts[8].x &&
+        texts[15].x > texts[13].x && texts[17].x > texts[15].x && texts[15].y < texts[13].y &&
+        texts[1].y > texts[18].y && texts[2].y > texts[1].y);
     expect("jukebox track plate", cursor_marks == 1u && mark_cursors[0] == 0u && layout_walked == 1u);
-    /* Three lines' shades, the deck's frame and bar, the meter's 120 lights and the three cards. */
-    expect("jukebox rectangles", rects == 3u + 5u + 1u + 121u + 15u);
+    /* Four lines' shades, the deck's frame and bar, the meter's 120 lights and the three cards. */
+    expect("jukebox rectangles", rects == 4u + 5u + 1u + 121u + 15u);
     /* Options' lines, bands and the line beside its list stay off the page. */
     rects = 0u;
     hook(0x00095a70u, &context, 1u);
@@ -1148,12 +1158,12 @@ int main(void)
     jb_playing = 0u;
     text_count = 0u; rects = 0u;
     hook(draw, &context, 1u);
-    expect("now playing", text_count == 20u && strcmp(texts[2].s, "@cY > Now Playing]   DOA2U") == 0 &&
-        strcmp(texts[5].s, "00:20") == 0 && strcmp(texts[6].s, "01:20   Loop 2") == 0 && rects == 3u + 5u + 2u + 121u + 15u);
+    expect("now playing", text_count == 21u && strcmp(texts[3].s, "@cY > Now Playing]   DOA2U") == 0 &&
+        strcmp(texts[6].s, "00:20") == 0 && strcmp(texts[7].s, "01:20   Loop 2") == 0 && rects == 4u + 5u + 2u + 121u + 15u);
     jb_playing = 1u;
     text_count = 0u;
     hook(draw, &context, 1u);
-    expect("playing another track", strcmp(texts[2].s, "@cY > Playing DOA2U - Bass]") == 0 && strcmp(texts[5].s, "00:20") == 0);
+    expect("playing another track", strcmp(texts[3].s, "@cY > Playing DOA2U - Bass]") == 0 && strcmp(texts[6].s, "00:20") == 0);
     jb_playing = 99u;
     /* The status line and the buttons go to the game's help bar, in UTF-16. */
     const uint32_t help_args[3] = {19u, 0u, 0u};
@@ -1194,8 +1204,41 @@ int main(void)
     expect("slot stepped", jb_choice[RECOMP_JUKEBOX_SLOT] == 1u && jb_choice[RECOMP_JUKEBOX_TRACK] == 1u);
     cursor_marks = 0u; text_count = 0u;
     hook(draw, &context, 1u);
-    expect("cards chosen", cursor_marks == 1u && mark_cursors[0] == 0xffffu && strcmp(texts[13].s, "Leon") == 0 &&
-        strcmp(texts[10].s, "2 / 3") == 0);
+    expect("cards chosen", cursor_marks == 1u && mark_cursors[0] == 0xffffu && strcmp(texts[14].s, "Leon") == 0 &&
+        strcmp(texts[11].s, "2 / 3") == 0);
+    /* Down twice more steps Versus Music and Stage Music, highlighting each and leaving track/slot intact. */
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    text_count = 0u;
+    hook(draw, &context, 1u);
+    expect("versus music stepped", jb_choice[RECOMP_JUKEBOX_VERSUS] == 1u &&
+        jb_choice[RECOMP_JUKEBOX_SLOT] == 1u && jb_choice[RECOMP_JUKEBOX_TRACK] == 1u &&
+        strncmp(texts[1].s, "@cY < Versus: All Games >]", 26u) == 0);
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    text_count = 0u;
+    hook(draw, &context, 1u);
+    expect("stage music stepped", jb_choice[RECOMP_JUKEBOX_STAGES] == 1u &&
+        strcmp(texts[1].s, "Versus: @cG All Games]      @cY < Stage") == 0);
+    jb_choice[RECOMP_JUKEBOX_VERSUS] = 0u;
+    text_count = 0u;
+    hook(draw, &context, 1u);
+    expect("stage music shows Random",
+        strcmp(texts[1].s, "Versus: Original      @cY < Stages: Ran") == 0);
+    jb_choice[RECOMP_JUKEBOX_STAGES] = 0u;
+    /* Up twice returns to the cards so the following deck/button checks start where they did. */
+    nav_delta = -1;
+    hook(0x0011cfc0u, none, 2u);
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
     /* A gives the slot the deck's track, Y plays or stops it, X restores the slot and Start imports. */
     enum { PRESSED = 0x0087d268u };
     static const struct { uint32_t button, confirmed; } acts[4] = {{0x100u, RECOMP_JUKEBOX_SLOT},
@@ -1222,8 +1265,8 @@ int main(void)
     jb_choice[RECOMP_JUKEBOX_TRACK] = 0u;
     text_count = 0u;
     hook(draw, &context, 1u);
-    expect("empty album", text_count == 13u && strncmp(texts[0].s, "LB   DOA2U   @cY DOA3]", 22u) == 0 &&
-        strcmp(texts[3].s, "Not imported yet") == 0 && strcmp(texts[4].s, "0 / 0") == 0);
+    expect("empty album", text_count == 14u && strncmp(texts[0].s, "LB   DOA2U   @cY DOA3]", 22u) == 0 &&
+        strcmp(texts[4].s, "Not imported yet") == 0 && strcmp(texts[5].s, "0 / 0") == 0);
     jb_choice[RECOMP_JUKEBOX_ALBUM] = 0u;
     /* While music plays it follows the deck: not as the track steps, but once it rests there. */
     nav_delta = -1;

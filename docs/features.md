@@ -294,27 +294,50 @@ Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
 - **Included and importable albums:** Includes DOA2U's 50 tracks,
-  **DOA2U-MOVIES** (extracted from DOA2U's movie files), and **DOA1U** (from
-  DOA2U's disc). Import **DOA3**, **DOA4**, **DOAXBV** and **Dead or Alive
-  Dimensions** (3DS; a decrypted `.cci`/`.3ds` card image) soundtracks from
-  your own discs via:
+  **DOA2U-MOVIES** (extracted from DOA2U's movie files), **DOA1U** (from
+  DOA2U's disc), and your own **USER** album. Import **DOA3**, **DOA4**,
+  **DOAXBV** and **Dead or Alive Dimensions** (3DS; a decrypted `.cci`/`.3ds`
+  card image) soundtracks from your own discs via:
   - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
   - `python tools/import_soundtrack.py <ISO or extracted folder>`.
   *(Build the game first: every album is loudness-levelled to DOA2U using
   `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
   `tools/ffmpeg` when decoding DOA4.)*
+- **User music (`user_music/`):** Drop MP3, WAV or FLAC files in the
+  `user_music` folder beside `jukebox/` (or set `RECOMP_USER_MUSIC` to another
+  folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
+  page on Linux and macOS) opens it. Files are read where they are, without
+  conversion or a cache, and appear as the **USER** album after a restart.
+  Windows loads Media Foundation at runtime. Windows N editions without the
+  Media Feature Pack skip user music. macOS and Linux use miniaudio.
+  Tracks preview like any other album, can be assigned to music
+  slots (played on the host over the muted original BGM, so assignments also
+  work in DOA ONLINE without changing rollback state), and join Stage Music
+  Random.
 - **Playback and slot assignment:** The deck at the top shows one track of
   the album: its name, the slots that play it and, while it plays, its time,
   loop count and a level meter. The cards below are the game's music slots
   (stage/fighter themes, remixes, Character Select, endings, etc.); a slot
-  with its own track shows it in green. **Up**/**Down** go between the deck
-  and the cards, and **Left**/**Right** step the track or the slot. **A**
-  gives the slot the deck's track, **Y** plays or stops it (music that plays
-  follows the deck), and **X** restores the slot's original music.
-  **LB**/**RB** change the album and **LT**/**RT** the play mode (`Repeat
-  One`, `Play All` or `Shuffle`, advancing after two loops with a fade-out).
-  Assignments save to `jukebox/assignments.txt`.
+  with its own track shows it in green. **Up**/**Down** move between the deck,
+  the cards, **Versus** and **Stages**, and **Left**/**Right** step the
+  highlighted track, slot or mode. **A** gives the slot the deck's track, **Y**
+  plays or stops it (music that plays follows the deck), and **X** restores
+  the slot's original music. **LB**/**RB** change the album and **LT**/**RT**
+  the play mode (`Repeat One`, `Play All` or `Shuffle`, advancing after two
+  loops with a fade-out). Assignments save to `jukebox/assignments.txt`.
+- **Versus / Online Versus music rotation:** Set **Versus** to `All Games`
+  to rotate character battle themes across all imported games in order (e.g.
+  `DOA2U -> DOA1U -> DOA3 -> DOA4 -> DOA2U`), or `Shuffle` to shuffle all
+  imported character battle themes without repeats. Plays on the host voice
+  while muting only the game's BGM stream, so it works in both local Versus
+  and **DOA ONLINE** without affecting rollback determinism.
+- **Stage Music Random:** Set **Stages** to `Random` to give every stage
+  a shuffled stage/battle theme from all imported albums plus your
+  `user_music` tracks (no back-to-back repeats across reshuffles). Plays on
+  the host voice while muting only the stage BGM buffer, works offline and in
+  **DOA ONLINE**, and saves as `@stages\trandom` in
+  `jukebox/assignments.txt`.
 - **Now-playing toast:** When a track starts, a brief corner toast shows the
   album and track name in the game's HUD font (ASCII only; non-ASCII shows as
   `?`). Toggle with **PC Settings > Audio > Jukebox Toast** (always off online).
