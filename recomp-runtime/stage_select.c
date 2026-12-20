@@ -272,6 +272,7 @@ void recomp_stage_select_show_stage(uint8_t stage)
 
 static RecompStageOpenHook open_hook;
 static RecompStageConfirmHook confirm_hook;
+static RecompStageVariantHook variant_hook;
 
 void recomp_stage_select_set_open_hook(RecompStageOpenHook hook)
 {
@@ -281,6 +282,100 @@ void recomp_stage_select_set_open_hook(RecompStageOpenHook hook)
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)
 {
     confirm_hook = hook;
+}
+
+void recomp_stage_select_set_variant_hook(RecompStageVariantHook hook)
+{
+    variant_hook = hook;
+}
+
+static uint8_t stage_row_entry(uint32_t row);
+
+static uint8_t read_alt_stage_readonly(uint8_t entry, uint32_t address)
+{
+    if (stage_alt_entry_seeded(entry, address)) return guest_byte(address + 1u);
+    return guest_byte(STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE + 1u);
+}
+
+bool recomp_stage_select_current_variant(RecompStageVariantState *out)
+{
+    RecompStageVariantState state;
+    memset(&state, 0, sizeof state);
+    if (out != NULL) *out = state;
+    if (guest_byte(STAGE_ROW_COUNT) == 0u) return false;
+    const uint8_t row_entry = stage_row_entry(guest_byte(STAGE_CURSOR));
+    if (row_entry == STAGE_RANDOM_ENTRY) return false;
+    const bool online = frontend_online_select_enabled();
+    const bool confirming = stage_confirming();
+    if (row_entry == MIYAMA_ENTRY) {
+        const uint8_t id = guest_byte(MIYAMA_ENTRY_ADDRESS + 1u);
+        uint8_t idx = 0u;
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            if (id == MIYAMA_STAGES[i]) {
+                idx = i;
+                break;
+            }
+        }
+        state.kind = RECOMP_STAGE_VARIANT_MIYAMA;
+        state.index = idx;
+        state.count = 4u;
+        state.stage_id = MIYAMA_STAGES[idx];
+        state.online = online;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    if (online) return false;
+    if (row_entry == AERIAL_ENTRY) {
+        const uint8_t id = read_alt_stage_readonly(AERIAL_ENTRY, AERIAL_ENTRY_ADDRESS);
+        const uint8_t idx = id == STAGE_AERIAL_NIGHT ? 1u : 0u;
+        state.kind = RECOMP_STAGE_VARIANT_AERIAL_GARDENS;
+        state.index = idx;
+        state.count = 2u;
+        state.stage_id = AERIAL_STAGES[idx];
+        state.online = false;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    if (row_entry == OPERA_ENTRY) {
+        const uint8_t id = read_alt_stage_readonly(OPERA_ENTRY, OPERA_ENTRY_ADDRESS);
+        const uint8_t idx = id == STAGE_OPERA_CALM ? 1u : 0u;
+        state.kind = RECOMP_STAGE_VARIANT_GREAT_OPERA;
+        state.index = idx;
+        state.count = 2u;
+        state.stage_id = OPERA_STAGES[idx];
+        state.online = false;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    const uint8_t retail_id = guest_byte(STAGE_ENTRIES + row_entry * STAGE_ENTRY_SIZE + 1u);
+    if (retail_id == STAGE_WHITE_STORM) {
+        uint8_t variant = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+        if (variant > 3u) variant = 0u;
+        state.kind = RECOMP_STAGE_VARIANT_WHITE_STORM;
+        state.index = variant;
+        state.count = 4u;
+        state.stage_id = STAGE_WHITE_STORM;
+        state.online = false;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    return false;
+}
+
+static void notify_variant(bool force_confirming)
+{
+    if (variant_hook == NULL) return;
+    RecompStageVariantState state;
+    if (recomp_stage_select_current_variant(&state)) {
+        if (force_confirming) state.confirming = true;
+        variant_hook(&state);
+    } else {
+        variant_hook(NULL);
+    }
 }
 
 static uint8_t stage_row_entry(uint32_t row)
@@ -373,6 +468,7 @@ static void stage_select_open_grid(void)
 {
     *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 0u;
     *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
+    if (variant_hook != NULL) variant_hook(NULL);
     uint32_t row = stage_random_row();
     if (open_hook != NULL) row = open_hook((uint8_t)row);
     kernel_return(0u, kernel_call_lifted(sub_001357A0, &row, 1u));
@@ -461,11 +557,13 @@ static void stage_select_confirm_input(void)
                 const uint32_t stage = id;
                 kernel_call_lifted(sub_00293F00, &stage, 1u);
             }
+            notify_variant(false);
             kernel_return(0u, 0u);
             return;
         }
     }
     if (entry == MIYAMA_ENTRY_ADDRESS && (pressed & STAGE_PAD_X) != 0u) {
+        notify_variant(false);
         kernel_return(0u, 0u);
         return;
     }
@@ -475,6 +573,7 @@ static void stage_select_confirm_input(void)
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
     if (white_storm && !online) white_storm_apply(confirmed != 0u || confirming);
+    notify_variant(confirmed != 0u);
     const uint8_t committed = guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u);
     if (confirmed != 0u && confirm_hook != NULL && committed != 0xffu) /* Random's row is no pick */
         confirm_hook(committed);

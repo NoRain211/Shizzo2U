@@ -703,10 +703,155 @@ static int test_default_random(void)
     return failed == NULL;
 }
 
+static unsigned variant_hook_calls;
+static bool variant_hook_present;
+static RecompStageVariantState variant_hook_state;
+
+static void test_variant_hook(const RecompStageVariantState *state)
+{
+    ++variant_hook_calls;
+    variant_hook_present = state != NULL;
+    if (state != NULL) variant_hook_state = *state;
+    else memset(&variant_hook_state, 0, sizeof variant_hook_state);
+}
+
+/* Current-variant inspection and hook reporting across offline/online modes,
+   Random, single-variant rows, White Storm X confirm and confirming state. */
+static int test_variant_state_and_hook(void)
+{
+    const char *failed = NULL;
+    uint8_t *modes = &stage_table[4], *entries = &stage_table[0x10];
+    build_stage_entries(entries);
+    modes[4] = 0u;
+    modes[5] = 0x15u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stage_confirming[0] = stage_confirming[1] = 0u;
+    memset(&kernel_page[0x40], 0, 0x40); /* unseeded alt copies + variant 0 */
+
+    /* Read-only check before alt copies are seeded must not mutate guest RAM. */
+    stage_table[0xa] = 23u;
+    for (unsigned r = 0u; r < 21u; ++r) stage_rows[r] = (uint8_t)r;
+    stage_rows[21] = 0x16u;
+    stage_rows[22] = 0x15u;
+    stage_cursor = 4u; /* Aerial Gardens */
+    RecompStageVariantState st;
+    if (!recomp_stage_select_current_variant(&st) || st.kind != RECOMP_STAGE_VARIANT_AERIAL_GARDENS ||
+        st.index != 0u || st.count != 2u || st.stage_id != 15u || kernel_page[0x51] != 0u)
+        failed = "readonly unseeded aerial";
+
+    /* Out-of-range White Storm byte clamps to 0 without writing guest RAM. */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 9u;
+    if (failed == NULL && (!recomp_stage_select_current_variant(&st) ||
+        st.kind != RECOMP_STAGE_VARIANT_WHITE_STORM || st.index != 0u || st.count != 4u ||
+        st.stage_id != 0u || kernel_page[0x40] != 9u))
+        failed = "readonly white storm clamp";
+    kernel_page[0x40] = 0u;
+
+    call_cdecl(0x001354a0u, 2u, 0u);
+    pad_slots[3u * 8u] = 1u;
+    *recomp_memory_u32(0x87d298u) = 0u;
+
+    recomp_stage_select_set_variant_hook(test_variant_hook);
+    variant_hook_calls = 0u;
+    variant_hook_present = true;
+    call_cdecl(0x001357a0u, 2u, 0u); /* open_grid clears stale variant state */
+    if (failed == NULL && (variant_hook_calls != 1u || variant_hook_present))
+        failed = "open grid clears hook";
+
+    /* Random and single-variant rows hide the cue. */
+    stage_cursor = 22u; /* Random */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (recomp_stage_select_current_variant(&st) || variant_hook_present))
+        failed = "random hides cue";
+    stage_cursor = 3u; /* single-variant retail row */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (recomp_stage_select_current_variant(&st) || variant_hook_present))
+        failed = "single variant hides cue";
+
+    /* White Storm offline: Up steps 0->1->2->3, X confirms Snowing (index 1, confirming). */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* D-pad Up */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_WHITE_STORM ||
+        variant_hook_state.index != 1u || variant_hook_state.count != 4u || variant_hook_state.confirming))
+        failed = "white storm up 1";
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.index != 2u))
+        failed = "white storm up 2";
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.index != 3u))
+        failed = "white storm up 3";
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* X confirms Snowing */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_WHITE_STORM ||
+        variant_hook_state.index != 1u || !variant_hook_state.confirming))
+        failed = "white storm X confirm";
+
+    /* Aerial Gardens and Great Opera offline. */
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    stage_cursor = 4u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_AERIAL_GARDENS ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 1u))
+        failed = "aerial offline step";
+    stage_cursor = 9u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_GREAT_OPERA ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 11u))
+        failed = "opera offline step";
+
+    /* Miyama offline + suppressed X keeps notifying active variant. */
+    stage_cursor = 21u;
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 64u))
+        failed = "miyama offline step";
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* suppressed X on Miyama */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        variant_hook_state.index != 1u || variant_hook_state.confirming))
+        failed = "miyama suppressed X";
+
+    /* Online: Miyama stays visible; White Storm, Aerial Gardens, Great Opera hide. */
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    *recomp_memory_u32(0x87d298u) = 0u;
+    stage_cursor = 21u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        !variant_hook_state.online))
+        failed = "miyama online visible";
+    const uint8_t offline_only_rows[3] = {8u, 4u, 9u};
+    for (unsigned i = 0u; i < 3u && failed == NULL; ++i) {
+        stage_cursor = offline_only_rows[i];
+        call_cdecl(0x001357f0u, 3u, 0u);
+        if (recomp_stage_select_current_variant(&st) || variant_hook_present)
+            failed = "offline-only row hidden online";
+    }
+
+    /* Confirming state marks active cue read-only. */
+    stage_cursor = 21u;
+    stage_confirming[0] = 1u;
+    if (failed == NULL && (!recomp_stage_select_current_variant(&st) || !st.confirming))
+        failed = "confirming flag";
+
+    stage_confirming[0] = 0u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    recomp_stage_select_set_variant_hook(NULL);
+    if (failed != NULL) fprintf(stderr, "FAIL stage select variant hook: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
         test_stage_alts() && test_stage_alts_offline_only() && test_mode_rotations() &&
-        test_default_random() ? 0 : 1;
+        test_default_random() && test_variant_state_and_hook() ? 0 : 1;
 }
