@@ -24,7 +24,7 @@ import struct
 import sys
 import traceback
 
-from costume_doa4 import convert_doa4_costume, tag8_skeleton
+from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, tag8_skeleton
 from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
@@ -51,7 +51,7 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-RECEIPT_LAYOUT = 2
+RECEIPT_LAYOUT = 3
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
@@ -343,7 +343,7 @@ def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
 
 
 def _convert_worker(task):
-    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, joint_template = task
+    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, effect_pack, joint_template = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
         if needs_head:
@@ -362,6 +362,7 @@ def _convert_worker(task):
             template_cat,
             stock_offsets,
             christie_skeleton=christie_skeleton,
+            effect_pack=effect_pack,
             joint_template=joint_template,
         )
         return name, xpr, cat, mcl, notes, None
@@ -460,6 +461,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
+    effect_packs = load_stock_effect_packs(disc_dir, templates)
     tasks = []
     for name, host, _rel_stem in planned:
         body_tpr, body_cat = bodies[name]
@@ -474,6 +476,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             templates[tmpl_host],
             None if host == "cri" else stock_offsets[host],
             christie_skeleton if host == "cri" else None,
+            effect_packs.get(tmpl_host),
             christie_cat_bytes if host == "cri" else None,
         ))
 

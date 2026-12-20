@@ -70,6 +70,118 @@ class Doa4ReaderTests(unittest.TestCase):
         self.assertTrue(callable(costume_doa4_cloth.make_mcl))
 
 
+class Doa4MeshPhysicsTests(unittest.TestCase):
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_stitch_preserves_authored_winding_with_inverted_seam_normals(self):
+        np = costume_format.np
+        # Outward CCW triangle in XY (+Z geometric normal), but 2 of 3 vertices carry
+        # inverted (-Z) shading normals like leo03 OBJ 32's tucked waist ring.
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2, -1, 0, 1, 2], dtype=np.int32)
+        stitched = costume_doa4.stitch(verts, indices)
+        self.assertEqual(costume_doa4.triangles(stitched), [(0, 1, 2), (0, 1, 2)])
+        flipped = costume_doa4.stitch(verts, indices, flip=True)
+        self.assertEqual(costume_doa4.triangles(flipped), [(1, 0, 2), (1, 0, 2)])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_pack_collider_uses_cap_uv_and_adapts_capsule_endpoints_and_radius(self):
+        np = costume_format.np
+        # Simulate chest compression (bone 0): Y compresses by 15% and shifts down near shoulders.
+        def shift(bone, xyz):
+            out = np.zeros_like(xyz)
+            if bone == 0:
+                out[:, 1] = -0.15 * np.maximum(xyz[:, 1], 0.0)
+            return out
+
+        model = SimpleNamespace(shift=shift, origins={0: np.zeros(3)})
+        # shape=2, axis=0 (X-span): DOA2U pairs axis 0 with (Z, Y) = (v[1], v[2]).
+        raw = bytes([0, 2, 0, 0]) + struct.pack(">6f", 0.0, -0.024, 0.26, 0.14, -0.15, 0.15)
+        packed = costume_doa4_cloth._pack_collider(model, raw, 0)
+        ax, cz, cy, rad, lo, hi = struct.unpack_from("<6f", packed, 4)
+        self.assertEqual(ax, 0.0)
+        self.assertAlmostEqual(cz, -0.024, places=5)
+        self.assertAlmostEqual(cy, 0.26 * 0.85, places=5)
+        self.assertAlmostEqual(rad, 0.14 * 0.85, places=5)
+        self.assertAlmostEqual(lo, -0.15, places=5)
+        self.assertAlmostEqual(hi, 0.15, places=5)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_kind2_yaw_limit_record_converted_to_p54(self):
+        rows, cols = 2, 1
+        rec_off = 32
+        len_off = 160
+        wid_off = len_off + cols * 4
+        pts_off = wid_off + rows * 4 + 16
+        ref_off = pts_off + (rows + 2 * rows * cols) * 16
+        p54_off = ref_off + rows * cols * 4 + 8
+        sec = bytearray(p54_off + 0x34 + 16)
+        struct.pack_into(">II", sec, 0, 2 << 24, rec_off)
+        struct.pack_into(">II", sec, 8, 0xFF << 24, 0)
+        struct.pack_into(">4BHBB", sec, rec_off, 0, 1, 7, 0, 12, rows, cols)
+        struct.pack_into(">I", sec, rec_off + 12, 0x180)
+        struct.pack_into(">6I", sec, rec_off + 56, len_off, wid_off, 0, pts_off, ref_off, 0)
+        struct.pack_into(">I", sec, rec_off + 0x58, p54_off)
+        struct.pack_into(">f", sec, len_off, 0.04)
+        for i in range(rows):
+            struct.pack_into(">f", sec, wid_off + i * 4, 0.03)
+        for k in range(rows * cols):
+            struct.pack_into(">f", sec, pts_off + (rows + 2 * k + 1) * 16, 999.0)
+            struct.pack_into(">I", sec, ref_off + k * 4, 0)
+        # Big-endian DOA4 p54 record (jan00 shin tube limit): ax=1, min/max rad, raw b18, floats.
+        struct.pack_into(">I5f", sec, p54_off, 1, 0.0, 0.0, 0.0, 0.04, 0.125)
+        sec[p54_off + 0x18:p54_off + 0x1C] = bytes([3, 18, 0, 0])
+        struct.pack_into(">6f", sec, p54_off + 0x1C, 0.5, 1.0, 1.0, -0.029, 0.0, 0.0)
+        cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
+        recs = list(costume_doa4_cloth.records(cat, 0))
+        model = SimpleNamespace(entries=recs, notes=[], cats=[(cat, 0)], shortened=[], shift=None, local=set())
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=lambda _m, _o, arr: arr):
+            out = costume_doa4_cloth.physics_section(model)
+        rec_out = struct.unpack_from("<II", out, 0)[1]
+        p54_out = struct.unpack_from("<I", out, rec_out + 0x54)[0]
+        self.assertGreater(p54_out, 0)
+        self.assertEqual(struct.unpack_from("<I", out, p54_out)[0], 1)
+        f04 = struct.unpack_from("<5f", out, p54_out + 4)
+        self.assertAlmostEqual(f04[3], 0.04, places=5)
+        self.assertAlmostEqual(f04[4], 0.125, places=5)
+        self.assertEqual(list(out[p54_out + 0x18:p54_out + 0x1C]), [3, 18, 0, 0])
+        f1c = struct.unpack_from("<6f", out, p54_out + 0x1C)
+        self.assertAlmostEqual(f1c[0], 0.5, places=5)
+        self.assertAlmostEqual(f1c[3], -0.029, places=5)
+
+    def test_christie_passes_cos00_cat_as_joint_template(self):
+        skel = bytes((i & 0xFF) for i in range(0x180))
+        cat = bytearray(0x14 + 0x20 + 0x180)
+        struct.pack_into("<5I", cat, 0, 0x20, 0x14, len(cat), len(cat), len(cat))
+        struct.pack_into("<2I", cat, 0x14, 0x20, 8)
+        cat[0x34:0x34 + 0x180] = skel
+        seen_tasks = []
+
+        def fake_parallel(_fn, tasks, _jobs):
+            seen_tasks.extend(tasks)
+            return [(t[0], b"XPR0", b"CAT0", b"", [], None) for t in tasks]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            disc = root / "private" / "play-disc"
+            cri_dir = root / "private" / "christie"
+            cri_dir.mkdir(parents=True)
+            (cri_dir / "cos00.cat").write_bytes(bytes(cat))
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"cri01": (b"t", b"c")}, {"criaa": (b"t", b"c")})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"kor_cat"}, {"kor": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(root / "doa4.iso", disc, root / "mods", only=["cri01"], jobs=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(seen_tasks), 1)
+        self.assertEqual(seen_tasks[0][5], b"kor_cat")
+        self.assertIsNone(seen_tasks[0][8])
+        self.assertEqual(seen_tasks[0][9], bytes(cat))
+
+
 class Doa4LayoutTests(unittest.TestCase):
     def test_host_mapping(self):
         self.assertEqual(import_doa4_costumes.host_of_doa4("hyt01"), "ein")
@@ -852,114 +964,148 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(len(keys), 3)
         self.assertEqual(keys[0], 0)
 
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_stitch_preserves_authored_winding_with_inverted_seam_normals(self):
+    def test_tengu_tag10_effect_pack_roundtrip_and_limits(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
         np = costume_format.np
-        # Outward CCW triangle in XY (+Z geometric normal), but 2 of 3 vertices carry
-        # inverted (-Z) shading normals like leo03 OBJ 32's tucked waist ring.
+
+        # Build a synthetic stock template CAT (with tag 0x10) and XPR0 carrying
+        # a slot-1 24B/vtx wind cone (with 0x888 sentinel stage) and a slot-0 32B/vtx quad.
+        tag10_ids = [0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0]
+        cat_section = bytearray(0x40)
+        struct.pack_into("<2I", cat_section, 0, 2, 0xFFFFFFFF)
+        struct.pack_into("<2I", cat_section, 8, 0x40, 0x10)
+        cat_section.extend(bytes(tag10_ids))
+        cat_section += bytes(-len(cat_section) % 4)
+        sec_end = 20 + len(cat_section)
+        tmpl_cat = struct.pack("<5I", 0x20, 20, sec_end, sec_end, sec_end) + cat_section
+
+        self.assertEqual(costume_doa4.tag10_objects(tmpl_cat), tag10_ids)
+        self.assertIsNone(costume_doa4.tag10_objects(struct.pack("<5I", 0x20, 20, 28, 28, 28) + bytes(8)))
+        self.assertEqual(costume_doa4.load_stock_effect_packs(Path("unused"), {"kas": b"not-tag10"}), {})
+
+        vb0 = b"".join(struct.pack("<3fI2f", float(k), 1.0, 0.0, 0x20202020, 0.25 * k, 0.5) for k in range(3))
+        vb1 = b"".join(struct.pack("<8f", float(k), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0) for k in range(4))
+        tex0 = bytes(range(16))  # 4x4 DXT5 (fmt=15, 16 bytes)
+        tex1 = bytes(range(16, 32))
+
+        def build_stock_obj(slot_idx, nv, idx_seq, tex_stages, tail_word0):
+            mats = bytearray()
+            mats += struct.pack("<4I", 0x80000001, 0x80 + 16 * len(tex_stages), 0, 0)
+            mats += struct.pack("<4f", 0.0, 0.0, 0.0, 1.0)
+            mats += struct.pack("<17f3I", *([1.0] * 12 + [0.0] * 5), len(tex_stages), 0, 0xFF000000)
+            for st in tex_stages:
+                mats += struct.pack("<4I", *st)
+            mats += struct.pack("<4I", tail_word0, 0, len(idx_seq) - 2, 2)
+            head = bytearray(0xA0)
+            struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, len(idx_seq))
+            struct.pack_into("<4f", head, 16, 0.0, 0.0, 0.0, 2.5)
+            idx_rel = len(head) + len(mats) + 8
+            struct.pack_into("<4I", head, 0x20 + 16 * slot_idx, nv, 0, len(idx_seq), idx_rel)
+            return head + mats + struct.pack("<II", 0, 0x12345678) + np.asarray(idx_seq, "<u2").tobytes()
+
+        raw_o0 = build_stock_obj(1, 3, [0, 1, 2], [(0, 0, 1, 0x400), (0x888, 0, 0xA, 0)], (1 << 16) | 24)
+        raw_o1 = build_stock_obj(0, 4, [0, 1, 2, 3], [(1, 0, 1, 0x400)], 32)
+        blob = bytearray(0x28 + 2 * 4)
+        struct.pack_into("<4s3I", blob, 0, b"XPR0", 0, 0, 0x80000000)
+        struct.pack_into("<4s4I", blob, 20, b"MDL\0", 2, 2, 0, 2)
+        data = bytearray()
+        directory = bytearray()
+        fix = []
+        for idx, (raw_o, slot_idx, vb) in enumerate(((raw_o0, 1, vb0), (raw_o1, 0, vb1))):
+            at = len(blob)
+            struct.pack_into("<I", blob, 0x28 + 4 * idx, at)
+            o_buf = bytearray(raw_o)
+            slot_pos = 0x20 + 16 * slot_idx
+            struct.pack_into("<I", o_buf, slot_pos + 4, len(data))
+            struct.pack_into("<I", o_buf, slot_pos + 12, at + costume_format.u32(o_buf, slot_pos + 12))
+            fix.append(at + slot_pos + 4)
+            directory += struct.pack("<3I", 0x800001, len(data), 0)
+            data += vb
+            blob += o_buf
+        blob += bytes(-len(blob) % 4)
+        struct.pack_into("<I", blob, 16, len(blob) - 20)
+        fmt_4x4_dxt5 = 0x10029 | (15 << 8) | (2 << 20) | (2 << 24)
+        for raw_t in (tex0, tex1):
+            data += bytes(-len(data) % 128)
+            directory += struct.pack("<5I", 0x40001, len(data), 0, fmt_4x4_dxt5, 0)
+            data += raw_t
+        blob += directory + b"\xff" * 4
+        blob += bytes(-len(blob) % 2048)
+        data += bytes(-len(data) % 2048)
+        for p in fix:
+            struct.pack_into("<I", blob, p, costume_format.u32(blob, p) + len(blob))
+        struct.pack_into("<II", blob, 4, len(blob) + len(data), len(blob))
+        tmpl_xpr = bytes(blob + data)
+
+        pack = costume_doa4.stock_effect_pack(tmpl_cat, tmpl_xpr)
+        self.assertIsNotNone(pack)
+        self.assertEqual(len(pack.objects), 2)
+        self.assertEqual(len(pack.textures), 2)
+        self.assertEqual(pack.tag10_local, tuple(tag10_ids))
+
+        # Attach to a minimal converted DOA4 model and verify XPR + CAT outputs.
         verts = np.array([
-            [0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        ], dtype=np.float32)
-        indices = np.array([0, 1, 2, -1, 0, 1, 2], dtype=np.int32)
-        stitched = costume_doa4.stitch(verts, indices)
-        self.assertEqual(costume_doa4.triangles(stitched), [(0, 1, 2), (0, 1, 2)])
-        flipped = costume_doa4.stitch(verts, indices, flip=True)
-        self.assertEqual(costume_doa4.triangles(flipped), [(1, 0, 2), (1, 0, 2)])
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        ], dtype="<f4")
+        mat = SimpleNamespace(
+            indices=np.array([0, 1, 2], dtype=np.int32),
+            texture=0,
+            blend=False,
+            cull=0,
+            colors=[1.0] * 12 + [0.0],
+        )
+        model = SimpleNamespace(
+            base=1,
+            mesh=[SimpleNamespace(materials=[mat])],
+            vertices=[verts],
+            bone={0: 0},
+            textures={(0, 0): (15, 4, 4, bytes(16))},
+            high={0: 0},
+            low={0: 0},
+            shadow={b: 0 for b in range(15)},
+            extra={1: [], 9: []},
+            notes=[],
+            shortened=[],
+            reduced=[],
+            effect_pack=pack,
+        )
+        out_xpr = costume_doa4.make_xpr(model)
+        res, _mdl, _mdlsize, objs = costume_format.parse_xpr(out_xpr)
+        hdr = costume_format.u32(out_xpr, 8)
+        vbs = [costume_format.u32(out_xpr, p + 4) for k, p, _ in res if k == 0]
+        texs = [p for k, p, _ in res if k == 4]
+        self.assertEqual(len(objs), 3)
+        self.assertEqual(len(vbs), 3)
+        self.assertEqual(len(texs), 3)
+        # Effect OBJ 1 (slot 1, 24B/vtx) preserves VB bytes, remaps tex 0 -> 1, keeps 0x888 sentinel.
+        n1, at1, c1, p1 = objs[1].slots[1]
+        self.assertEqual((n1, c1), (3, 3))
+        self.assertEqual(at1, hdr + vbs[1])
+        self.assertEqual(out_xpr[at1:at1 + len(vb0)], vb0)
+        self.assertEqual([t[0] for t in objs[1].mats[0].tex], [1, 0x888])
+        self.assertEqual(np.frombuffer(out_xpr, "<u2", c1, p1).tolist(), [0, 1, 2])
+        # Effect OBJ 2 (slot 0, 32B/vtx) preserves VB bytes and remaps tex 1 -> 2.
+        n2, at2, c2, p2 = objs[2].slots[0]
+        self.assertEqual((n2, c2), (4, 4))
+        self.assertEqual(at2, hdr + vbs[2])
+        self.assertEqual(out_xpr[at2:at2 + len(vb1)], vb1)
+        self.assertEqual([t[0] for t in objs[2].mats[0].tex], [2])
 
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_pack_collider_uses_cap_uv_and_adapts_capsule_endpoints_and_radius(self):
-        np = costume_format.np
-        # Simulate chest compression (bone 0): Y compresses by 15% and shifts down near shoulders.
-        def shift(bone, xyz):
-            out = np.zeros_like(xyz)
-            if bone == 0:
-                out[:, 1] = -0.15 * np.maximum(xyz[:, 1], 0.0)
-            return out
-
-        model = SimpleNamespace(shift=shift, origins={0: np.zeros(3)})
-        # shape=2, axis=0 (X-span): DOA2U pairs axis 0 with (Z, Y) = (v[1], v[2]).
-        raw = bytes([0, 2, 0, 0]) + struct.pack(">6f", 0.0, -0.024, 0.26, 0.14, -0.15, 0.15)
-        packed = costume_doa4_cloth._pack_collider(model, raw, 0)
-        ax, cz, cy, rad, lo, hi = struct.unpack_from("<6f", packed, 4)
-        self.assertEqual(ax, 0.0)
-        self.assertAlmostEqual(cz, -0.024, places=5)
-        self.assertAlmostEqual(cy, 0.26 * 0.85, places=5)
-        self.assertAlmostEqual(rad, 0.14 * 0.85, places=5)
-        self.assertAlmostEqual(lo, -0.15, places=5)
-        self.assertAlmostEqual(hi, 0.15, places=5)
-
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_kind2_yaw_limit_record_converted_to_p54(self):
-        rows, cols = 2, 1
-        rec_off = 32
-        len_off = 160
-        wid_off = len_off + cols * 4
-        pts_off = wid_off + rows * 4 + 16
-        ref_off = pts_off + (rows + 2 * rows * cols) * 16
-        p54_off = ref_off + rows * cols * 4 + 8
-        sec = bytearray(p54_off + 0x34 + 16)
-        struct.pack_into(">II", sec, 0, 2 << 24, rec_off)
-        struct.pack_into(">II", sec, 8, 0xFF << 24, 0)
-        struct.pack_into(">4BHBB", sec, rec_off, 0, 1, 7, 0, 12, rows, cols)
-        struct.pack_into(">I", sec, rec_off + 12, 0x180)
-        struct.pack_into(">6I", sec, rec_off + 56, len_off, wid_off, 0, pts_off, ref_off, 0)
-        struct.pack_into(">I", sec, rec_off + 0x58, p54_off)
-        struct.pack_into(">f", sec, len_off, 0.04)
-        for i in range(rows):
-            struct.pack_into(">f", sec, wid_off + i * 4, 0.03)
-        for k in range(rows * cols):
-            struct.pack_into(">f", sec, pts_off + (rows + 2 * k + 1) * 16, 999.0)
-            struct.pack_into(">I", sec, ref_off + k * 4, 0)
-        # Big-endian DOA4 p54 record (jan00 shin tube limit): ax=1, min/max rad, raw b18, floats.
-        struct.pack_into(">I5f", sec, p54_off, 1, 0.0, 0.0, 0.0, 0.04, 0.125)
-        sec[p54_off + 0x18:p54_off + 0x1C] = bytes([3, 18, 0, 0])
-        struct.pack_into(">6f", sec, p54_off + 0x1C, 0.5, 1.0, 1.0, -0.029, 0.0, 0.0)
-        cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
-        recs = list(costume_doa4_cloth.records(cat, 0))
-        model = SimpleNamespace(entries=recs, notes=[], cats=[(cat, 0)], shortened=[], shift=None, local=set())
-        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=lambda _m, _o, arr: arr):
-            out = costume_doa4_cloth.physics_section(model)
-        rec_out = struct.unpack_from("<II", out, 0)[1]
-        p54_out = struct.unpack_from("<I", out, rec_out + 0x54)[0]
-        self.assertGreater(p54_out, 0)
-        self.assertEqual(struct.unpack_from("<I", out, p54_out)[0], 1)
-        f04 = struct.unpack_from("<5f", out, p54_out + 4)
-        self.assertAlmostEqual(f04[3], 0.04, places=5)
-        self.assertAlmostEqual(f04[4], 0.125, places=5)
-        self.assertEqual(list(out[p54_out + 0x18:p54_out + 0x1C]), [3, 18, 0, 0])
-        f1c = struct.unpack_from("<6f", out, p54_out + 0x1C)
-        self.assertAlmostEqual(f1c[0], 0.5, places=5)
-        self.assertAlmostEqual(f1c[3], -0.029, places=5)
-
-    def test_christie_passes_cos00_cat_as_joint_template(self):
-        skel = bytes((i & 0xFF) for i in range(0x180))
-        cat = bytearray(0x14 + 0x20 + 0x180)
-        struct.pack_into("<5I", cat, 0, 0x20, 0x14, len(cat), len(cat), len(cat))
-        struct.pack_into("<2I", cat, 0x14, 0x20, 8)
-        cat[0x34:0x34 + 0x180] = skel
-        seen_tasks = []
-
-        def fake_parallel(_fn, tasks, _jobs):
-            seen_tasks.extend(tasks)
-            return [(t[0], b"XPR0", b"CAT0", b"", [], None) for t in tasks]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            disc = root / "private" / "play-disc"
-            cri_dir = root / "private" / "christie"
-            cri_dir.mkdir(parents=True)
-            (cri_dir / "cos00.cat").write_bytes(bytes(cat))
-            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=({"cri01": (b"t", b"c")}, {"criaa": (b"t", b"c")})), \
-                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kor": b"kor_cat"}, {"kor": {}})), \
-                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
-                rc = import_doa4_costumes.import_doa4(root / "doa4.iso", disc, root / "mods", only=["cri01"], jobs=1)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(seen_tasks), 1)
-        self.assertEqual(seen_tasks[0][5], b"kor_cat")
-        self.assertEqual(seen_tasks[0][8], bytes(cat))
+        # make_cat emits tag 0x10 shifted by len(model.mesh) == 1, and rejects >128 slot indices.
+        with mock.patch.object(costume_doa4, "apa_block", return_value=b"\x00" * 16), \
+             mock.patch.object(costume_doa4, "physics_section", return_value=b"\x00" * 16), \
+             mock.patch.object(costume_doa4, "physics_pool_bytes", return_value=0), \
+             mock.patch.object(costume_doa4, "joint_section", return_value=b"\x00" * 4), \
+             mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
+             mock.patch.object(costume_doa4, "_fit_morphs", return_value=b""):
+            out_cat = costume_doa4.make_cat(model, tmpl_cat)
+            self.assertEqual(costume_doa4.tag10_objects(out_cat), [1 + i for i in tag10_ids])
+            model.mesh = [SimpleNamespace(materials=[mat])] * 127
+            with self.assertRaisesRegex(ValueError, "128-object"):
+                costume_doa4.make_cat(model, tmpl_cat)
 
 
 if __name__ == "__main__":
