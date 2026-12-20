@@ -245,6 +245,81 @@ static void test_target_names(void)
     target_count = 0u;
 }
 
+static void test_stage_names(const char *base)
+{
+    static const char previous[] = "# keep me\nalbum = My Album\n"
+        "shared.adx = Ky\nold.adx = Ky (DOA1)\nmix.adx = Ky (Remix)\ncustom.adx = My Remix\n";
+    char path[512], text[1024];
+    make_folder(base);
+    snprintf(jukebox_root, sizeof jukebox_root, "%s/stages", base);
+    make_folder(jukebox_root);
+    snprintf(path, sizeof path, "%s/doa2u", jukebox_root);
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/doa2u/names.txt", jukebox_root);
+    write_file(path, previous, sizeof previous - 1u);
+
+    Track tracks[] = {
+        {.name = "Ky", .file = "shared.adx"},
+        {.name = "Ky (DOA1)", .file = "old.adx"},
+        {.name = "Other (DOA1)", .file = "new.adx"},
+        {.name = "Ky (Remix)", .file = "mix.adx"},
+        {.name = "Other (Remix)", .file = "custom.adx"},
+        {.name = "Third (Remix)", .file = "third.adx"},
+    };
+    static const unsigned ids[] = {3u, 44u, 45u, 49u, 50u, 63u};
+    Album album = {.tracks = tracks, .count = sizeof tracks / sizeof tracks[0]};
+    for (unsigned i = 0; i < album.count; ++i) tracks[i].display = doa2u_music_stage(ids[i]);
+    apply_names(&album, "doa2u");
+    CHECK(strcmp(tracks[0].name, "Ky") == 0);
+    CHECK(strcmp(tracks[1].name, "The Burai Zenin") == 0);
+    CHECK(strcmp(tracks[2].name, "The L's Castle") == 0);
+    CHECK(strcmp(tracks[3].name, "The Ray House - Ky") == 0);
+    CHECK(strcmp(tracks[4].name, "My Remix") == 0);
+    CHECK(strcmp(tracks[5].name, "The Ray House - Third") == 0);
+    CHECK(read_text(path, text, sizeof text) > 0u);
+    CHECK(strstr(text, "# keep me\nalbum = My Album") != NULL);
+    CHECK(count_text(text, "old.adx") == 1u && strstr(text, "old.adx = The Burai Zenin") != NULL);
+    CHECK(strstr(text, "old.adx = The Burai Zenin\nmix.adx = The Ray House - Ky\ncustom.adx") != NULL);
+    CHECK(strstr(text, "custom.adx = My Remix") != NULL);
+
+    snprintf(path, sizeof path, "%s/doa4", jukebox_root);
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/doa4/tracks.txt", jukebox_root);
+    static const char imported[] = "01_rmx_kas.adx\t-1\t-1\tKasumi / Alpha-152 (Remix)\n"
+        "02_rmx_alp.adx\t-1\t-1\tMy Mix (Remix)\n03_bgm_ky.adx\t-1\t-1\tKy\n";
+    write_file(path, imported, sizeof imported - 1u);
+    Album doa4 = {0};
+    load_folder(&doa4, "doa4", "DOA4");
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[0].name, "Crash Club - Kasumi / Alpha-152") == 0);
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[1].name, "My Mix (Remix)") == 0);
+    CHECK(doa4.count == 3u && strcmp(doa4.tracks[2].name, "Ky") == 0);
+    free(doa4.tracks);
+    /* A custom title matches tracks.txt, so the name file must keep it rather than convert it. */
+    snprintf(path, sizeof path, "%s/doa4/names.txt", jukebox_root);
+    static const char custom_names[] = "album = My DOA4\n02_rmx_alp.adx = My Mix (Remix)\n";
+    write_file(path, custom_names, sizeof custom_names - 1u);
+    Album named = {0};
+    load_folder(&named, "doa4", "DOA4");
+    CHECK(named.count == 3u && strcmp(named.tracks[0].name, "Crash Club - Kasumi / Alpha-152") == 0);
+    CHECK(named.count == 3u && strcmp(named.tracks[1].name, "My Mix (Remix)") == 0);
+    free(named.tracks);
+    CHECK(read_text(path, text, sizeof text) > 0u);
+    CHECK(strstr(text, "02_rmx_alp.adx = My Mix (Remix)") != NULL && strstr(text, "Crash Club - My") == NULL);
+
+    snprintf(path, sizeof path, "%s/doad", jukebox_root);
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/doad/tracks.txt", jukebox_root);
+    static const char dimensions[] = "01.adx\t-1\t-1\tVs. Ridley (Metroid Other M)\n"
+        "02.adx\t-1\t-1\tHitohira ~Dimensions Remix~\n03.adx\t-1\t-1\tMy Song\n";
+    write_file(path, dimensions, sizeof dimensions - 1u);
+    Album doad = {0};
+    load_folder(&doad, "doad", "DOAD");
+    CHECK(doad.count == 3u && strcmp(doad.tracks[0].name, "Geothermal Power Plant") == 0);
+    CHECK(doad.count == 3u && strcmp(doad.tracks[1].name, "Kasumi") == 0);
+    CHECK(doad.count == 3u && strcmp(doad.tracks[2].name, "My Song") == 0);
+    free(doad.tracks);
+}
+
 /* Synthetic discs below write their own tables; nothing here is a retail name. */
 enum {
     AFS_ENTRY = 0x800, AFS_ENTRY_SIZE = 0x800, AFS_NAMES_AT = 0x2000, ARCHIVE_SIZE = AFS_NAMES_AT + 48 * 8,
@@ -429,8 +504,8 @@ static void test_doa1u_table(const char *base)
    The build's doa2u-movies and three of the player's own still fit beside them. */
 static void test_known_albums(const char *base)
 {
-    static const char *const FOLDERS[] = {"doa3", "doa4", "doaxbv", "doa2u-movies", "mine1", "mine2", "mine3"};
-    static const char *const TABS[] = {"DOA3", "DOA4", "DOAX", "DOA2U-MOVIES", "MINE1", "MINE2", "MINE3"};
+    static const char *const FOLDERS[] = {"doa3", "doa4", "doaxbv", "doad", "doa2u-movies", "mine1", "mine2", "mine3"};
+    static const char *const TABS[] = {"DOA3", "DOA4", "DOAX", "DOAD", "DOA2U-MOVIES", "MINE1", "MINE2", "MINE3"};
     static const char tracks[] = "a.adx\t-2\t-2\tA\n";
     enum { FOLDER_COUNT = sizeof FOLDERS / sizeof FOLDERS[0] };
     char path[512];
@@ -1108,6 +1183,7 @@ int main(void)
     test_known_folder_case(root); /* Windows folders match in any case themselves */
 #endif
     test_target_names();
+    test_stage_names(root);
     test_music_table("jukebox-test-table");
     test_doa1u_table("jukebox-test-doa1");
     test_known_albums("jukebox-test-known");

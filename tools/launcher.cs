@@ -154,6 +154,12 @@ static class Game
             && (path.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".xiso", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsCardImage(string path)
+    {
+        return !string.IsNullOrEmpty(path) && File.Exists(path)
+            && (path.EndsWith(".cci", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".3ds", StringComparison.OrdinalIgnoreCase));
+    }
+
     // Quotes a single command-line argument safely for Windows CreateProcess / Python argv parsing.
     public static string QuoteArg(string arg)
     {
@@ -197,7 +203,8 @@ static class Game
     }
 
     // Starts a tool with Python in a hidden console and passes each output line to onLine on a worker thread.
-    public static Process StartPython(string script, string arguments, Action<string> onLine)
+    // Redacts private paths by default for logs; machine-readable JSON callers pass redact: false.
+    public static Process StartPython(string script, string arguments, Action<string> onLine, bool redact = true)
     {
         string prefix = Python.Length > 1 ? string.Join(" ", Python.Skip(1)) + " " : "";
         string fullArgs = prefix + "-u " + QuoteArg(Path.Combine(Root, script)) + (string.IsNullOrEmpty(arguments) ? "" : " " + arguments);
@@ -220,8 +227,8 @@ static class Game
             start.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
         }
         var process = new Process { StartInfo = start };
-        process.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(RedactPrivate(e.Data)); };
-        process.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(RedactPrivate(e.Data)); };
+        process.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(redact ? RedactPrivate(e.Data) : e.Data); };
+        process.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e) { if (e.Data != null) onLine(redact ? RedactPrivate(e.Data) : e.Data); };
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -496,7 +503,21 @@ class LauncherForm : Form
     bool built = File.Exists(Game.Runner);
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
-    bool detecting;
+    bool detecting, planningOptional;
+    int planToken;
+    string startupDisc;
+    string voiceReceiptBeforeBuild;
+    int hitVoicesAtBuildStart;
+    static readonly string VoiceReceiptPath = Path.Combine(Game.Private("doa4-voice-all"), ".import-complete");
+    static string ReadVoiceReceiptStamp()
+    {
+        try
+        {
+            if (!File.Exists(VoiceReceiptPath)) return null;
+            return File.GetLastWriteTimeUtc(VoiceReceiptPath).Ticks + ":" + File.ReadAllText(VoiceReceiptPath, Encoding.UTF8);
+        }
+        catch (Exception) { return null; }
+    }
     Row importRow;
     // A DOA4 disc imported for its music then gives its hit voices too, in one go.
     string voicesNext;
@@ -640,13 +661,12 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        var buildRow = new Row { Label = "Build Game", Info = "Lifts and compiles the game from your Disc 2 ISO (~10 minutes)", Action = "build" };
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, or DOAXBV ISO to import music; DOA4 also adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
-                chooseGame, buildRow } },
+                chooseGame } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
                 Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
@@ -684,7 +704,7 @@ class LauncherForm : Form
         // Buttons already down at start (the press that opened the launcher) wait for a release.
         padHeld = ReadPadButtons();
         padTimer.Start();
-        if (disc != null) UseDisc(disc, true);
+        startupDisc = disc;
     }
 
     static Size InitialWindowSize()
@@ -784,10 +804,10 @@ class LauncherForm : Form
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
     static string JukeboxStatus()
     {
-        var albums = new[] { "doa3", "doa4", "doaxbv" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
+        var albums = new[] { "doa3", "doa4", "doaxbv", "doad" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
             .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
         return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add its soundtrack"
-            : "Import your DOA3, DOA4, or DOAXBV disc to add its soundtrack to the in-game Jukebox";
+            : "Import your DOA3, DOA4, DOAXBV or DOA Dimensions disc to add its soundtrack to the in-game Jukebox";
     }
 
     string UpdateStatus()
@@ -801,6 +821,7 @@ class LauncherForm : Form
     {
         base.OnShown(e);
         if (Updater.Available && checkAtStart.Index == 1) Update(true);
+        if (startupDisc != null) { string disc = startupDisc; startupDisc = null; UseDisc(disc); }
     }
 
     // Checks for a newer release, or installs the one found, on a worker thread. A quiet check shows nothing unless it finds one.
@@ -895,7 +916,6 @@ class LauncherForm : Form
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
     string Verb(string action)
     {
-        if (action == "build") return build != null && task == "build" ? "Cancel" : built ? "Rebuild" : "Build";
         if (action == "play") return "Launch";
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
@@ -906,7 +926,6 @@ class LauncherForm : Form
     string RowDetail(Row r)
     {
         if (r.Action == "game") return Game.IsIso(gameSource) ? Path.GetFileName(gameSource) : "No ISO selected";
-        if (r.Action == "build") return built ? "Built and ready" : "Not built yet";
         if (r.Action == "update") return pending != null ? "v" + pending + " available" : (Updater.Available ? "Up to date" : "Source checkout");
         return null;
     }
@@ -1108,14 +1127,16 @@ class LauncherForm : Form
             g.DrawLine(hairline, 16, H - 118, RailW - 16, H - 118);
             var newPlayBtn = new RectangleF(14, H - 104, RailW - 28, 42);
             bool canPlay = built && build == null && !detecting && !installing;
-            bool primaryGold = canPlay || (!built && Game.IsIso(gameSource) && build == null);
+            bool primaryGold = canPlay || (!built && build == null && !detecting && !installing);
             using (var pp = RoundedRect(newPlayBtn.X, newPlayBtn.Y, newPlayBtn.Width, newPlayBtn.Height, 8))
             using (var pb = new SolidBrush(primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? Rgb(255, 255, 255, 28) : Rgb(255, 255, 255, 16))))
             {
                 g.FillPath(pb, pp);
                 if (!primaryGold) using (var border = new Pen(Rgb(255, 255, 255, 36))) g.DrawPath(border, pp);
             }
-            string ctaLabel = build != null ? "Working..." : built ? "Play" : (Game.IsIso(gameSource) ? "Build Game" : "Choose ISO");
+            string ctaLabel = (build != null && task == "build") || planningOptional ? "Building..."
+                : (build != null || detecting || installing) ? "Working..."
+                : built ? "Play" : "Choose ISO";
             g.DrawString(ctaLabel, ctaFont, primaryGold ? darkBrush : inkBrush, newPlayBtn, center);
             if (canPlay)
             {
@@ -1269,11 +1290,9 @@ class LauncherForm : Form
                     float bw = Math.Max(88f, g.MeasureString(verb, ctrlFont).Width + 26f);
                     var btn = new RectangleF(rr.Right - bw - 8, rr.Y + (rr.Height - 26) / 2f, bw, 26);
                     newSegRects[i] = new[] { btn };
-                    bool cancelStyle = r.Action == "build" && build != null && task == "build";
                     bool hot = hovered;
-                    Color fill = cancelStyle ? (hot ? dangerHover : danger)
-                        : (hot ? Rgb(229, 181, 123, 44) : (selected ? Rgb(255, 255, 255, 26) : Rgb(255, 255, 255, 16)));
-                    Color borderCol = cancelStyle ? danger : (hot ? Rgb(229, 181, 123, 150) : Rgb(255, 255, 255, 34));
+                    Color fill = hot ? Rgb(229, 181, 123, 44) : (selected ? Rgb(255, 255, 255, 26) : Rgb(255, 255, 255, 16));
+                    Color borderCol = hot ? Rgb(229, 181, 123, 150) : Rgb(255, 255, 255, 34);
                     using (var bp = RoundedRect(btn.X, btn.Y, btn.Width, btn.Height, 6))
                     using (var bb = new SolidBrush(fill))
                     using (var bpen = new Pen(borderCol))
@@ -1281,7 +1300,7 @@ class LauncherForm : Form
                         g.FillPath(bb, bp);
                         g.DrawPath(bpen, bp);
                     }
-                    g.DrawString(verb, ctrlFont, cancelStyle ? Brushes.White : inkBrush, btn, center);
+                    g.DrawString(verb, ctrlFont, inkBrush, btn, center);
                     string detail = RowDetail(r);
                     if (detail != null)
                         g.DrawString(detail, metaFont, mutedBrush, new RectangleF(rr.X + 190, rr.Y, Math.Max(20, btn.X - (rr.X + 204)), rr.Height), far);
@@ -1382,7 +1401,7 @@ class LauncherForm : Form
                     g.DrawPath(spen, sp);
                 }
                 float textRight = strip.Right - 10;
-                if (build != null)
+                if (build != null || planningOptional)
                 {
                     float cw = Math.Max(68f, g.MeasureString("Cancel", ctrlFont).Width + 22f);
                     newCancelBtn = new RectangleF(strip.Right - cw - 4, strip.Y + 3, cw, strip.Height - 6);
@@ -1416,23 +1435,166 @@ class LauncherForm : Form
 
     void StartBuild()
     {
-        if (build != null) { CancelBuild(true); return; }
+        if (build != null || planningOptional) return;
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (!Game.IsIso(gameSource)) { notice = "Choose your Disc 2 ISO first"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
         TrySaveSettings(false);
+        string disc = gameSource;
+        int token = ++planToken;
+        detecting = true;
+        planningOptional = true;
+        taskProgress = "Checking for optional game images...";
+        notice = null;
+        Invalidate();
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<OptionalDiscEntry> plan = null;
+            try { plan = PlanOptionalDiscs(disc); }
+            catch (Exception) { }
+            if (IsDisposed || Disposing) return;
+            try { BeginInvoke((Action)delegate
+            {
+                if (token != planToken) return;
+                try
+                {
+                    if (build != null || installing) return;
+                    taskProgress = null;
+                    if (plan != null && plan.Any(entry => !entry.Imported && string.IsNullOrEmpty(entry.Path)))
+                    {
+                        using (var dialog = new OptionalDiscsDialog(plan, CheckOptionalDisc))
+                        {
+                            if (dialog.ShowDialog(this) != DialogResult.OK)
+                            {
+                                notice = "Build cancelled";
+                                return;
+                            }
+                        }
+                    }
+                    if (token != planToken || build != null || installing) return;
+                    LaunchBuild(disc, plan);
+                }
+                finally
+                {
+                    if (token == planToken) { detecting = false; planningOptional = false; }
+                    if (build == null && !detecting && !installing) taskProgress = null;
+                    Invalidate();
+                }
+            }); } catch (InvalidOperationException) { }
+        });
+    }
+
+    void LaunchBuild(string disc, List<OptionalDiscEntry> plan)
+    {
+        var args = new StringBuilder();
+        args.Append(Game.QuoteArg(disc));
+        args.Append(" --no-optional-discs");
+        if (plan != null)
+        {
+            foreach (OptionalDiscEntry entry in plan)
+            {
+                if (!entry.Imported && !string.IsNullOrEmpty(entry.Path))
+                {
+                    args.Append(" --").Append(entry.Id).Append(' ').Append(Game.QuoteArg(entry.Path));
+                    baseSettings[entry.Id + "_source"] = entry.Path;
+                }
+            }
+        }
+        TrySaveSettings(false);
+        voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
+        hitVoicesAtBuildStart = voiceSetting.Index;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
-        build = Game.StartPython(@"tools\build_game.py", Game.QuoteArg(gameSource), line => { lock (buildLines) buildLines.Add(line); });
+        build = Game.StartPython(@"tools\build_game.py", args.ToString(), line => { lock (buildLines) buildLines.Add(line); });
         task = "build";
         taskProgress = "Building 00:00  \u00B7  Starting...";
         notice = null;
         timer.Start();
     }
 
+    List<OptionalDiscEntry> PlanOptionalDiscs(string iso)
+    {
+        if (Game.Python == null) return null;
+        var lines = new List<string>();
+        using (Process proc = Game.StartPython(@"tools\optional_discs.py", "--plan --json --iso " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }, redact: false))
+        {
+            detectProcess = proc;
+            try
+            {
+                if (!proc.WaitForExit(60000))
+                {
+                    try { proc.Kill(); proc.WaitForExit(5000); } catch (Exception) { }
+                    return null;
+                }
+                proc.WaitForExit();
+                if (proc.ExitCode != 0) return null;
+            }
+            finally { System.Threading.Interlocked.CompareExchange(ref detectProcess, null, proc); }
+        }
+        string raw;
+        lock (lines) raw = string.Join("\n", lines);
+        var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(raw);
+        object discsObj;
+        if (parsed == null || !parsed.TryGetValue("discs", out discsObj)) return null;
+        var items = discsObj as System.Collections.IEnumerable;
+        if (items == null) return null;
+        var result = new List<OptionalDiscEntry>();
+        foreach (object item in items)
+        {
+            var dict = item as Dictionary<string, object>;
+            if (dict == null) continue;
+            string id = Game.Str(dict, "id", null);
+            if (string.IsNullOrEmpty(id)) continue;
+            result.Add(new OptionalDiscEntry {
+                Id = id,
+                Title = Game.Str(dict, "title", id.ToUpperInvariant()),
+                Summary = Game.Str(dict, "summary", ""),
+                Imported = Game.Bool(dict, "imported", false),
+                Path = Game.Str(dict, "found", null),
+            });
+        }
+        return result;
+    }
+
+    bool CheckOptionalDisc(string discId, string path, out string error)
+    {
+        error = null;
+        if (Game.Python == null) { error = Game.PythonMessage; return false; }
+        var lines = new List<string>();
+        using (Process proc = Game.StartPython(@"tools\optional_discs.py", "--check " + Game.QuoteArg(discId) + " " + Game.QuoteArg(path), line => { lock (lines) lines.Add(line); }))
+        {
+            if (!proc.WaitForExit(60000))
+            {
+                try { proc.Kill(); proc.WaitForExit(5000); } catch (Exception) { }
+                error = "Timed out while checking the disc.";
+                return false;
+            }
+            proc.WaitForExit();
+            if (proc.ExitCode == 0) return true;
+        }
+        lock (lines) error = lines.LastOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? "That disc does not match the selected game.";
+        return false;
+    }
+
     void CancelBuild(bool ask)
     {
-        if (build == null || build.HasExited) return;
+        if (build == null)
+        {
+            if (!planningOptional) return;
+            ++planToken;
+            detecting = false;
+            planningOptional = false;
+            taskProgress = null;
+            notice = "Build cancelled";
+            Process detect = detectProcess;
+            if (detect != null)
+            {
+                try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
+            }
+            Invalidate();
+            return;
+        }
+        if (build.HasExited) return;
         if (ask && MessageBox.Show(this, task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes)
             return;
         if (build == null || build.HasExited) return;
@@ -1453,11 +1615,11 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // A DOA3, DOAXBV or DOA4 disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
+    // A DOA3, DOAXBV, DOA4 or Dimensions disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
     void ImportDisc(string iso, string game = null)
     {
         if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
-        if (game != "doa3" && game != "doa4" && game != "doaxbv") { notice = "Choose a Dead or Alive 3, 4 or Xtreme Beach Volleyball disc to import."; return; }
+        if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doad") { notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import."; return; }
         StartImport(iso, false, game == "doa4");
     }
 
@@ -1480,7 +1642,7 @@ class LauncherForm : Form
         timer.Start();
     }
 
-    // doa2u, doa3, doa4, doaxbv or unknown, from the disc's files.
+    // doa2u, doa3, doa4, doaxbv, doad or unknown, from the disc's files.
     string DetectDisc(string iso)
     {
         if (Game.Python == null) return "unknown";
@@ -1567,8 +1729,24 @@ class LauncherForm : Form
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
         built = File.Exists(Game.Runner);
         pages[GamePage].Info = BuildStatus();
+        pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
         {
+            bool readable;
+            var latest = Game.LoadSettings(out readable);
+            if (readable)
+            {
+                foreach (var kv in latest)
+                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
+                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
+                        baseSettings[kv.Key] = kv.Value;
+                string voiceReceiptAfter = ReadVoiceReceiptStamp();
+                if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
+                {
+                    string vol = Game.Str(latest, "hitVoiceVolume", "normal");
+                    voiceSetting.Index = vol == "quiet" ? 1 : vol == "loud" ? 3 : voiceSetting.Default;
+                }
+            }
             notice = "Build complete. Choose Start Game (or press F5) to play";
             // Only move the cursor if the player is still on the GAME page; never yank them out of settings.
             if (menu == GamePage) { inPage = true; row = 0; ClampScroll(); }
@@ -1587,6 +1765,8 @@ class LauncherForm : Form
             if (MessageBox.Show(this, task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes) { e.Cancel = true; return; }
             CancelBuild(false);
         }
+        ++planToken;
+        planningOptional = false;
         Process detect = detectProcess;
         if (detect != null)
         {
@@ -1680,7 +1860,7 @@ class LauncherForm : Form
     {
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
-        else if (!built) { menu = GamePage; inPage = true; row = Game.IsIso(gameSource) ? 2 : 1; scroll = 0; scrollPx = 0; notice = "Build the game first"; }
+        else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
         else { Tag = "play"; Close(); }
     }
 
@@ -1688,7 +1868,6 @@ class LauncherForm : Form
     {
         if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
         if (built) { PlayGame(); return; }
-        if (Game.IsIso(gameSource)) { menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0; StartBuild(); return; }
         menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
         Accept();
     }
@@ -1709,13 +1888,12 @@ class LauncherForm : Form
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName, false);
+                if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName);
         }
-        else if (r.Action == "build") StartBuild();
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc image", Filter = "Disc images|*.iso;*.xiso;*.cci;*.3ds|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(dialog.FileName);
         }
         else if (r.Action == "voices")
@@ -1828,22 +2006,20 @@ class LauncherForm : Form
         if (e.KeyCode != Keys.Play) Press(e.KeyCode, e.Modifiers, false);
     }
 
-    // Choosing via Disc 2 ISO selects the disc and focuses Build (matching Linux/macOS);
-    // dropping an ISO (or passing one on the command line) starts the build right away.
-    void UseDisc(string path, bool autoStart)
+    // Choosing or dropping a Disc 2 ISO selects it and starts the build right away.
+    void UseDisc(string path)
     {
         if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
         gameSource = path;
         chooseGame.Info = SourceName();
-        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
-        if (autoStart) StartBuild();
-        else notice = "Disc selected: " + Path.GetFileName(path) + ". Choose Build to start";
+        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        StartBuild();
     }
 
     static string Dropped(DragEventArgs e)
     {
         var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-        return files != null && files.Length > 0 && Game.IsIso(files[0]) ? files[0] : null;
+        return files != null && files.Length > 0 && (Game.IsIso(files[0]) || Game.IsCardImage(files[0])) ? files[0] : null;
     }
     protected override void OnDragEnter(DragEventArgs e) { if (Dropped(e) != null) e.Effect = DragDropEffects.Copy; }
     protected override void OnDragDrop(DragEventArgs e)
@@ -1852,9 +2028,10 @@ class LauncherForm : Form
         if (path == null) return;
         DetectDiscAsync(path, delegate (string game)
         {
-            if (game == "doa3" || game == "doa4" || game == "doaxbv") ImportDisc(path, game);
+            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad") ImportDisc(path, game);
+            else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
-            else UseDisc(path, true);
+            else UseDisc(path);
         });
         Activate();
         Invalidate();
@@ -2349,6 +2526,241 @@ class KeyBindingsDialog : Form
             }
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+}
+
+class OptionalDiscEntry
+{
+    public string Id;
+    public string Title;
+    public string Summary;
+    public bool Imported;
+    public string Path;
+}
+
+delegate bool OptionalDiscChecker(string discId, string path, out string error);
+
+class OptionalDiscsDialog : Form
+{
+    readonly List<OptionalDiscEntry> entries;
+    readonly OptionalDiscChecker checker;
+    readonly Label[] statusLabels;
+    readonly Button[] pickButtons;
+    readonly Label hint;
+    readonly Timer padTimer = new Timer { Interval = 16 };
+    Button continueBtn;
+    int padHeld, padDirY;
+    DateTime padRepeat;
+
+    public OptionalDiscsDialog(List<OptionalDiscEntry> entries, OptionalDiscChecker checker)
+    {
+        this.entries = entries;
+        this.checker = checker;
+        statusLabels = new Label[entries.Count];
+        pickButtons = new Button[entries.Count];
+
+        Text = "Optional Game Discs";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.FromArgb(24, 20, 18);
+        ForeColor = Color.FromArgb(240, 232, 224);
+
+        int height = 148 + entries.Count * 70;
+        ClientSize = new Size(540, height);
+
+        var introFont = new Font("Arial", 9.5f);
+        var titleFont = new Font("Arial", 10.5f, FontStyle.Bold);
+        var metaFont = new Font("Arial", 8.5f);
+        var btnFont = new Font("Arial", 9.5f, FontStyle.Bold);
+
+        Controls.Add(new Label {
+            Text = "Add any missing game images to import their music and extras during the build, or continue without them.",
+            Font = introFont, ForeColor = Color.FromArgb(228, 218, 208),
+            Location = new Point(18, 16), Size = new Size(504, 38)
+        });
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            int index = i;
+            int y = 64 + i * 70;
+            OptionalDiscEntry entry = entries[i];
+
+            Controls.Add(new Label {
+                Text = entry.Title, Font = titleFont, ForeColor = Color.FromArgb(248, 240, 230),
+                Location = new Point(18, y), Size = new Size(370, 20)
+            });
+            Controls.Add(new Label {
+                Text = entry.Summary, Font = metaFont, ForeColor = Color.FromArgb(182, 168, 156),
+                Location = new Point(18, y + 21), Size = new Size(370, 16)
+            });
+            var status = new Label {
+                Font = metaFont, Location = new Point(18, y + 39), Size = new Size(370, 16)
+            };
+            statusLabels[i] = status;
+            Controls.Add(status);
+
+            var btn = new Button {
+                Font = btnFont, FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(44, 36, 32), ForeColor = Color.FromArgb(248, 240, 230),
+                Location = new Point(402, y + 12), Size = new Size(120, 30), TabStop = true, TabIndex = index
+            };
+            btn.FlatAppearance.BorderColor = Color.FromArgb(110, 92, 80);
+            btn.Click += delegate { PickDisc(index); };
+            pickButtons[i] = btn;
+            Controls.Add(btn);
+        }
+
+        hint = new Label {
+            Text = "You can also import soundtracks later from the Jukebox.",
+            Font = new Font("Arial", 8.5f, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
+            Location = new Point(18, height - 74), Size = new Size(504, 24)
+        };
+        Controls.Add(hint);
+
+        var cancelBtn = MakeButton("Cancel", 316, height - 42, 96, Color.FromArgb(52, 42, 38), entries.Count);
+        cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+        continueBtn = MakeButton("Continue", 420, height - 42, 102, Color.FromArgb(164, 58, 36), entries.Count + 1);
+        continueBtn.Click += delegate { DialogResult = DialogResult.OK; Close(); };
+        Controls.Add(cancelBtn);
+        Controls.Add(continueBtn);
+        AcceptButton = continueBtn;
+        CancelButton = cancelBtn;
+
+        RefreshRows();
+        padTimer.Tick += delegate { PadTick(); };
+    }
+
+    static Button MakeButton(string text, int x, int y, int w, Color back, int tabIndex)
+    {
+        var btn = new Button {
+            Text = text, Font = new Font("Arial", 9.5f, FontStyle.Bold), FlatStyle = FlatStyle.Flat,
+            BackColor = back, ForeColor = Color.FromArgb(248, 240, 230),
+            Location = new Point(x, y), Size = new Size(w, 28), TabStop = true, TabIndex = tabIndex
+        };
+        btn.FlatAppearance.BorderColor = Color.FromArgb(120, 98, 84);
+        return btn;
+    }
+
+    // A controller-only player can still answer: A/Cross or START clicks the focused button,
+    // B/Circle or BACK cancels, and up/down moves focus with hold-repeat.
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        padHeld = ReadPadButtons(); // the button that opened the dialog is not a press in it
+        padTimer.Start();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        padTimer.Stop();
+        base.OnFormClosed(e);
+    }
+
+    static int ReadPadButtons()
+    {
+        int sdlButtons;
+        bool ps;
+        if (SdlPad.Poll(out sdlButtons, out ps)) return sdlButtons;
+        try { return Pad.Buttons(); }
+        catch (DllNotFoundException) { return 0; }
+    }
+
+    void PadTick()
+    {
+        int buttons = ReadPadButtons();
+        if (ActiveForm != this)
+        {
+            padHeld = buttons;
+            padDirY = 0;
+            return;
+        }
+        int pressed = buttons & ~padHeld;
+        padHeld = buttons;
+        if ((pressed & 0x1000) != 0 || (pressed & 0x10) != 0) { ActivateFocused(); return; }
+        if ((pressed & 0x2000) != 0 || (pressed & 0x20) != 0)
+        {
+            DialogResult = DialogResult.Cancel;
+            Close();
+            return;
+        }
+        int dy = ((buttons & 0x2) != 0 ? 1 : 0) - ((buttons & 0x1) != 0 ? 1 : 0);
+        if (dy == 0) { padDirY = 0; return; }
+        DateTime now = DateTime.UtcNow;
+        if (dy != padDirY) { padDirY = dy; padRepeat = now.AddMilliseconds(350); MoveFocus(dy); }
+        else if (now >= padRepeat) { padRepeat = now.AddMilliseconds(120); MoveFocus(dy); }
+    }
+
+    void MoveFocus(int direction)
+    {
+        Control from = ActiveControl;
+        if (from == null) { continueBtn.Focus(); return; }
+        SelectNextControl(from, direction > 0, true, true, true);
+    }
+
+    void ActivateFocused()
+    {
+        var button = ActiveControl as Button;
+        if (button == null) { continueBtn.Focus(); return; }
+        button.PerformClick();
+    }
+
+    void PickDisc(int index)
+    {
+        OptionalDiscEntry entry = entries[index];
+        using (var dialog = new OpenFileDialog {
+            Title = "Choose your " + entry.Title + " image",
+            Filter = entry.Id == "doad" ? "Decrypted Nintendo 3DS image|*.cci;*.3ds|All files|*.*"
+                : "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*"
+        })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            string error;
+            Cursor = Cursors.WaitCursor;
+            bool ok;
+            try { ok = checker(entry.Id, dialog.FileName, out error); }
+            finally { Cursor = Cursors.Default; }
+            if (!ok)
+            {
+                hint.ForeColor = Color.FromArgb(244, 132, 114);
+                hint.Text = error ?? ("Selected file is not " + entry.Title + ".");
+                return;
+            }
+            entry.Path = dialog.FileName;
+            hint.ForeColor = Color.FromArgb(196, 180, 166);
+            hint.Text = "Added " + entry.Title + ": " + System.IO.Path.GetFileName(entry.Path);
+            RefreshRows();
+        }
+    }
+
+    void RefreshRows()
+    {
+        for (int i = 0; i < entries.Count; i++)
+        {
+            OptionalDiscEntry entry = entries[i];
+            if (entry.Imported)
+            {
+                statusLabels[i].ForeColor = Color.FromArgb(148, 206, 152);
+                statusLabels[i].Text = "Already imported";
+                pickButtons[i].Text = "Imported";
+                pickButtons[i].Enabled = false;
+            }
+            else if (!string.IsNullOrEmpty(entry.Path))
+            {
+                statusLabels[i].ForeColor = Color.FromArgb(229, 181, 123);
+                statusLabels[i].Text = "Disc: " + System.IO.Path.GetFileName(entry.Path);
+                pickButtons[i].Text = "Change";
+                pickButtons[i].Enabled = true;
+            }
+            else
+            {
+                statusLabels[i].ForeColor = Color.FromArgb(176, 162, 150);
+                statusLabels[i].Text = "Not found";
+                pickButtons[i].Text = "Add Disc";
+                pickButtons[i].Enabled = true;
+            }
+        }
     }
 }
 
