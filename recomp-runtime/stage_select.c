@@ -457,10 +457,14 @@ static void stage_select_confirm_input(void)
    kernel page after the entry, so rollback restores it. */
 enum {
     STAGE_GROUPS = 0x00693370u, /* per group: member list, member count */
+    STAGE_PARTNERS = 0x00695978u,
+    STAGE_PARTNER_COUNT = 70u,
     TIME_ATTACK_POOL = 0x00692ba4u,
+    BATTLE_PLAYERS = 0x008783a8u,
     BATTLE_MODE = 0x0087cfa0u,
     OPPONENT_INDEX = 0x008783ecu,
     NEW_COURSE = 0x008a3924u,
+    INITIAL_STAGE = 0x008a3a16u,
     TAG_INDEX = 0x0087d3ecu,
     TEAM_INDEX = 0x0087d48cu,
     ROTATION = 0x00692bd0u,
@@ -606,6 +610,17 @@ static void stage_pick_next(void)
             stage = miyama_current();
         } else if (before == ROTATION_COUNT - 1u) {
             *pending = 1u;
+        }
+    } else {
+        /* Retail Tag and Team fixed-stage rematches (0xc7c80 at 0xc7dda and
+           0xc7cc0) omit the singles path's return of g_initial_stage
+           (0x8a3a16), leaving a two-tier match on its lower partner stage. */
+        const uint8_t mode = guest_byte(BATTLE_MODE);
+        const uint8_t players = guest_byte(BATTLE_PLAYERS);
+        const uint8_t initial = guest_byte(INITIAL_STAGE);
+        if (mode != 0x0fu && mode != 0x10u && !(mode == 3u && players == 0u) &&
+            initial < STAGE_PARTNER_COUNT && guest_byte(STAGE_PARTNERS + initial) == (uint8_t)stage) {
+            stage = initial;
         }
     }
     kernel_return(0u, stage);
