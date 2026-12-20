@@ -444,17 +444,39 @@ static int test_ko_fall_softlock(void)
     CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 4u);
     CHECK(memory[0xdf3bf1u] == 2u && memory[0xdf3c6du] == 1u);
 
-    /* Partner entry step clears 0xdf3c6c before sub_0010E830 queries floor height. */
+    /* Partner entry step clears 0xdf3c6c and stale edge/danger flags before
+       sub_0010E830 queries floor height, leaving the non-entering side intact. */
     memory[0xdf3c6cu] = 1u;
     memory[0xdf3c6du] = 1u;
+    memory[0xdf3bf0u] = 1u;
+    memory[0xdf3bf1u] = 1u;
+    memory[0x87ae74u] = 3u;
+    memory[0x87af08u] = 3u;
+    memory[0x87ae84u] = 1u;
+    memory[0x87af18u] = 1u;
+    memory[0xdf3c60u] = 1u;
+    memory[0xdf3c61u] = 1u;
+    memory[0xdf3a20u] = 5u;
+    memory[0xdf3a21u] = 5u;
+    memory[0xdf3a90u] = 3u;
+    memory[0xdf3a91u] = 3u;
     memory[0x879bfdu] = 2u; /* only side 1 entering */
     CHECK(call(0x10e830u, 0u, 0u) == 0u && enter_calls == 1u);
     CHECK(enter_seen_hold[0] == 1u && enter_seen_hold[1] == 0u);
+    CHECK(memory[0xdf3bf0u] == 1u && memory[0xdf3bf1u] == 0u);
+    CHECK(memory[0x87ae74u] == 3u && memory[0x87af08u] == 0u);
+    CHECK(memory[0x87ae84u] == 1u && memory[0x87af18u] == 0u);
+    CHECK(memory[0xdf3c60u] == 1u && memory[0xdf3c61u] == 0u);
+    CHECK(memory[0xdf3a20u] == 5u && memory[0xdf3a21u] == 0u);
+    CHECK(memory[0xdf3a90u] == 3u && memory[0xdf3a91u] == 0u);
     memory[0xdf3c6cu] = 1u;
     memory[0xdf3c6du] = 1u;
     memory[0x879bfdu] = 3u; /* double-KO: both sides entering */
     CHECK(call(0x10e830u, 0u, 0u) == 0u && enter_calls == 2u);
     CHECK(enter_seen_hold[0] == 0u && enter_seen_hold[1] == 0u);
+    CHECK(memory[0xdf3bf0u] == 0u && memory[0xdf3bf1u] == 0u);
+    CHECK(memory[0x87ae74u] == 0u && memory[0x87af08u] == 0u);
+    CHECK(memory[0xdf3a90u] == 0u && memory[0xdf3a91u] == 0u);
     return 0;
 }
 

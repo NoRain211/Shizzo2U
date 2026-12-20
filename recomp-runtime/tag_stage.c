@@ -24,11 +24,15 @@ enum {
     FIGHTER_MOVE_ID = 0x0087ae62u,
     FIGHTER_PENDING_MOVE = 0x0087ae64u,
     FIGHTER_MOTION_CLASS = 0x0087ae67u,
+    FIGHTER_WALL_STATE = 0x0087ae74u,
     FIGHTER_FALL_AIR = 0x0087ae84u,
     FIGHTER_HIT_FLAGS = 0x0087ae8eu,
     FIGHTER_MOTION_FRAME = 0x008a6d78u,
+    FIGHTER_NEXT_HIT_KIND = 0x00df3a20u,
+    FIGHTER_HIT_KIND = 0x00df3a90u,
     FIGHTER_DANGER = 0x00df3bf0u,
     TAG_THROW_STATE = 0x00df3c34u,
+    FIGHTER_FALL_BOUNCE = 0x00df3c60u,
     FIGHTER_FALL_HOLD = 0x00df3c6cu,
     TAG_ACTOR_ALT = 0x008a8498u,
     TAG_ACTOR = 0x008a8c78u,
@@ -123,17 +127,30 @@ static void tag_swap_ready(void)
 }
 
 /* 0x10e830(void): executes queued partner entries in 0x879bfd. Clear any
-   upper-tier floor lock (0xdf3c6c) left by a KO'd fighter who stayed above
-   while the winner fell, before 0x10e6a0 -> 0x10bc40 queries floor height. */
+   upper-tier floor lock (0xdf3c6c) and stale edge/danger flags left by a KO'd
+   fighter (0xdf3bf0 danger, 0x87ae74 wall state, 0x87ae84 fall air, 0xdf3c60
+   bounce, 0xdf3a20/0xdf3a90 hit kind) before 0x10e6a0 -> 0x10bc40 queries floor
+   height, so the entering partner cannot inherit an unconsumed ledge fall on
+   landing (e.g. Crimson railing KO). */
 static void tag_partner_enter_step(void)
 {
+    uint8_t entering = 0u;
     if (four_fighters() && !original_tag_stage()) {
-        const uint8_t mask = byte_at(TAG_ENTER_MASK);
+        entering = byte_at(TAG_ENTER_MASK);
         for (uint32_t side = 0u; side < 2u; ++side) {
-            if (mask & (1u << side)) *recomp_memory(FIGHTER_FALL_HOLD + side, 1u) = 0u;
+            if (!(entering & (1u << side))) continue;
+            *recomp_memory(FIGHTER_FALL_HOLD + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_DANGER + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_WALL_STATE + side * 0x94u, 1u) = 0u;
+            *recomp_memory(FIGHTER_FALL_AIR + side * 0x94u, 1u) = 0u;
+            *recomp_memory(FIGHTER_FALL_BOUNCE + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_NEXT_HIT_KIND + side, 1u) = 0u;
         }
     }
     sub_0010E830();
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        if (entering & (1u << side)) *recomp_memory(FIGHTER_HIT_KIND + side, 1u) = 0u;
+    }
 }
 
 /* 0x1027b0(side): makes the upper-tier fighter follow down after a drop.
