@@ -42,7 +42,6 @@ from costume_format import (
     read_joints,
     require_numpy,
     rgba8,
-    strip_sign,
     u32,
 )
 
@@ -167,8 +166,8 @@ def sphere(points):
     return struct.pack("<4f", *center, radius + 1e-6)
 
 
-def stitch(vertices, indices):
-    """Stitch primitive-restart strips into one DOA2U strip wound along vertex normals."""
+def stitch(vertices, indices, *, flip=False):
+    """Stitch primitive-restart strips into one DOA2U strip, preserving DOA4 winding."""
     out = []
     start = 0
     for stop in [*np.flatnonzero(indices == -1), len(indices)]:
@@ -180,9 +179,9 @@ def stitch(vertices, indices):
             raise ValueError(f"degenerate strip length {len(seq)}")
         if out:
             out.extend([out[-1], seq[0]])
-            if len(out) % 2:
+            if (len(out) % 2) != int(flip):
                 out.append(seq[0])
-        if strip_sign(vertices, seq) < 0:
+        elif flip:
             out.append(seq[0])
         out.extend(seq)
     return out
@@ -190,9 +189,10 @@ def stitch(vertices, indices):
 
 def object_data(model, i, at, vo, tex_ids):
     v = model.vertices[i]
+    flip = bool(np.linalg.det(model.world[i][:3, :3]) < 0)
     mats, indices = bytearray(), []
     for mat in model.mesh[i].materials:
-        seq = stitch(v, mat.indices)
+        seq = stitch(v, mat.indices, flip=flip)
         tex = b""
         blend = 0
         if mat.texture is not None:
@@ -521,7 +521,7 @@ def joint_section(model, template):
     return out
 
 
-def make_cat(model, template):
+def make_cat(model, template, *, joint_template=None):
     if u32(template, 0) != 0x20:
         raise ValueError("template is not a plain DOA2U 0x20 CAT")
     section = bytearray(0x40)
@@ -563,7 +563,7 @@ def make_cat(model, template):
         model.notes.append("chains " + " ".join(sorted(set(model.shortened))))
     section += phy_bytes
     morph = 20 + len(section)
-    rings = joint_section(model, template)
+    rings = joint_section(model, joint_template or template)
     sets = morph_sets(model, template)
     room = CAT_LIMIT - morph - len(rings)
     notes = []
@@ -817,6 +817,7 @@ def convert_doa4_costume(
     stock_offsets,
     *,
     christie_skeleton=None,
+    joint_template=None,
 ):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
     require_numpy()
@@ -839,7 +840,7 @@ def convert_doa4_costume(
             raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
     fit_textures(model)
     # CAT fitting can weld duplicate vertices and remap the XPR draw indices.
-    cat = make_cat(model, template_cat)
+    cat = make_cat(model, template_cat, joint_template=joint_template)
     xpr = make_xpr(model)
     verify_converted(model, template_cat, xpr, cat)
     mcl = make_mcl(model)
