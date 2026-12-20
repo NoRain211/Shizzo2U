@@ -27,6 +27,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[0x100];
 static uint8_t stack[0x40];
+static uint8_t mode_state; /* 0x8a56d0 */
 static uint8_t shown[4], ring[0x24]; /* 0x87ae2c; 0x8a7ee0.. (length +0xc, write +0x18, held +0x20) */
 enum { BASE = 0x0087ae30u, STACK = 0x00100000u };
 static uint32_t ram_u32_at_esp(uint32_t offset)
@@ -37,6 +38,7 @@ static uint32_t ram_u32_at_esp(uint32_t offset)
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= STACK && address + width <= STACK + sizeof stack) return stack + (address - STACK);
+    if (address == 0x008a56d0u && width == 1u) return &mode_state;
     if (address >= 0x0087ae2cu && address + width <= 0x0087ae30u) return shown + (address - 0x0087ae2cu);
     if (address >= 0x008a7ee0u && address + width <= 0x008a7f04u) return ring + (address - 0x008a7ee0u);
     if (address < BASE || address + width > BASE + sizeof ram) {
@@ -120,6 +122,10 @@ void recomp_audio_output_reset_voice(uint32_t slot) { ++resets[slot - RECOMP_AUD
 static void put16(uint8_t *at, unsigned value) { at[0] = (uint8_t)value; at[1] = (uint8_t)(value >> 8); }
 static void put32(uint8_t *at, uint32_t value) { put16(at, value & 0xffffu); put16(at + 2, value >> 16); }
 
+/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
+static unsigned stream_life;
+void sub_000FFD90(void) { put16(ram + 0x24u + ram_u32_at_esp(8u) * 0x94u, stream_life); }
+
 /* A mono 48 kHz 16-bit WAV of `frames` silent frames. */
 static void write_wav_sample(const char *path, uint32_t frames, int16_t sample)
 {
@@ -175,6 +181,15 @@ static void hit(unsigned side, unsigned life, unsigned base, unsigned damage)
     stack[0x15] = stack[0x16] = stack[0x17] = 0u;
     recomp_hit_voice_lookup_manual(0x0010ce60u)();
     land(side, life, damage);
+}
+
+static void spectate(unsigned side, unsigned life)
+{
+    stream_life = life;
+    recomp_runtime.registers.esp = STACK + 0x10u;
+    memset(stack + 0x14, 0, 8u);
+    stack[0x18] = (uint8_t)side;
+    recomp_hit_voice_lookup_manual(0x000ffd90u)();
 }
 
 int main(void)
@@ -419,10 +434,54 @@ int main(void)
         expect("3D spatial hint applies live 3D dry/wet routing and 1:1 volume",
             last_dry[1][0] == 0.42f && last_dry[1][4] == 0.38f &&
             last_wet[1][4] == 0.22f && last_wet[1][5] == 0.22f && last_volume[1] == -1400);
+
+        /* Spectated hits share the live 3D HRTF spatial routing and mix level. */
+        recomp_hit_voice_advance_clock(5000.0);
+        recomp_hit_voice_pump();
+        spectate(1u, 200u);
+        const unsigned before_spatial_spectate = submits[1];
+        spectate(1u, 150u);
+        expect("spectator hit uses live 3D HRTF spatial routing",
+            submits[1] > before_spatial_spectate &&
+            last_channels[1] == 3u && last_bits[1] == 32u && last_route_channels[1] == 3u &&
+            last_dry[1][0] == 0.42f && last_dry[1][4] == 0.38f && last_volume[1] == -1400);
+
         recomp_hit_voice_set_spatial_hint(NULL, NULL, NULL, 0u, false);
     }
 
     test_speakers = 2u;
+
+    /* A spectator's life comes from the stream: a fall grunts, and a swap to
+       another fighter with less life does not. */
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    unsigned before_spectate = submits[1];
+    spectate(1u, 200u);
+    spectate(1u, 200u);
+    expect("spectator steady life silent", submits[1] == before_spectate);
+    spectate(1u, 160u);
+    expect("spectator life fall grunts", submits[1] > before_spectate);
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    before_spectate = submits[1];
+    ram[0x01u + 0x94u] = 9u;
+    spectate(1u, 100u);
+    ram[0x01u + 0x94u] = 6u;
+    spectate(1u, 60u);
+    expect("spectator swap silent", submits[1] == before_spectate);
+
+    /* A second stream starts after a frame outside the match: its first
+       frame, though it drops the guest's old life, is no hit. */
+    spectate(1u, 300u);
+    mode_state = 5u;
+    recomp_hit_voice_frame();
+    mode_state = 6u;
+    recomp_hit_voice_frame();
+    mode_state = 5u;
+    recomp_hit_voice_advance_clock(5000.0);
+    before_spectate = submits[1];
+    spectate(1u, 20u);
+    expect("spectator first frame after a new stream silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
 
     /* Load-time clip conditioning: leading silence trim, 10.5 kHz low-pass,

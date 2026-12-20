@@ -828,14 +828,14 @@ void recomp_dsound_buffers_reset(void)
     if (output_lock_held()) { pump_stopping = true; return; }
     recomp_dsound_output_lock();
     pump_stopping = true;
-    last_3d_volume_db = -1000;
-    last_3d_wet = 0.45f;
-    memset(&last_3d_spatial, 0, sizeof last_3d_spatial);
     memset(hidden_reset, 0, sizeof hidden_reset);
     for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root) {
         dispose(&buffers[i]);
         recomp_dsound_device_release_owner();
     }
+    last_3d_volume_db = -1000;
+    last_3d_wet = 0.45f;
+    memset(&last_3d_spatial, 0, sizeof last_3d_spatial);
     recomp_dsound_output_unlock();
 }
 
