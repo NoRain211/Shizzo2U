@@ -30,7 +30,7 @@ Build (once; lifting and compiling take several minutes):
 2. Give the build its own Python packages:
 
       python3.13 -m venv private/venv
-      private/venv/bin/pip install capstone==5.0.7
+      private/venv/bin/pip install capstone==5.0.7 "numpy>=2.2.0"
 
 3. Build from your ISO. The ISO is only read:
 
@@ -44,6 +44,10 @@ Choose your Disc 2 ISO with DISC 2 ISO, or drop it on the window,
 then choose BUILD. It shows the elapsed time and the latest line, keeps the
 full output in private/build.log, and asks twice before it stops a build.
 The launcher compiles on first use with the Xcode command line tools.
+
+Choose IMPORT DISC on the JUKEBOX page or drop a DOA3, DOA4 or DOAXBV
+ISO or decrypted Dimensions .cci onto the launcher to add music. A DOA3
+disc also adds costumes, which need numpy. See private/import.log for details.
 
 Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
 ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
