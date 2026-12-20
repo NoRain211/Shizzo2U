@@ -361,13 +361,25 @@ static void install_command_list(void)
     free(blob);
 }
 
+/* DOA2U measures DOA3's @+3 spacing (0xba670), but its text escape parser
+   (0xacea0) does not draw it correctly. Keep existing imports usable. */
+static void normalize_win_ellipsis(uint8_t *text)
+{
+    static const uint16_t spaced[] = {'.', '@', '+', '3', '.', '@', '+', '3', '.'};
+    static const uint16_t plain[] = {'.', '.', '.', 0};
+    size_t len = 0;
+    while (christie_buf_u16(text, len)) len += 2u;
+    if (len >= sizeof spaced && memcmp(text + len - sizeof spaced, spaced, sizeof spaced) == 0)
+        memcpy(text + len - sizeof spaced, plain, sizeof plain);
+}
+
 /* 20 win/intro pose rows (9 Christie + 1 Helena tag per list) followed by both
    Continue lines (rows 20 and 21). Validate every offset before relocating. */
 static void install_pose_subtitles(void)
 {
     const uint32_t base = install_table("subtitles.bin", SUBTITLE_BYTES);
     if (!base) return;
-    const uint8_t *blob = recomp_memory(base, SUBTITLE_BYTES);
+    uint8_t *blob = recomp_memory(base, SUBTITLE_BYTES);
     for (unsigned i = 0; i < SUBTITLE_ROWS; ++i) {
         const uint32_t row = base + i * SUBTITLE_ROW;
         for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang) {
@@ -377,8 +389,11 @@ static void install_pose_subtitles(void)
     }
     for (unsigned i = 0; i < SUBTITLE_ROWS; ++i) {
         const uint32_t row = base + i * SUBTITLE_ROW;
-        for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang)
-            *recomp_memory_u32(row + 4u * lang) += base;
+        for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang) {
+            uint32_t *off = recomp_memory_u32(row + 4u * lang);
+            if (i < 10u) normalize_win_ellipsis(blob + *off);
+            *off += base;
+        }
     }
     christie.assets.continue_sub[0] = base + (SUBTITLE_ROWS - 2u) * SUBTITLE_ROW;
     christie.assets.continue_sub[1] = base + (SUBTITLE_ROWS - 1u) * SUBTITLE_ROW;

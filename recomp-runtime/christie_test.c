@@ -590,6 +590,13 @@ void write_subtitles(const char *folder, bool malformed)
         const uint32_t action = 0x10000u + i;
         memcpy(blob + 28u * i + 24u, &action, 4u);
     }
+    const uint16_t spaced[] = {'X', '.', '@', '+', '3', '.', '@', '+', '3', '.', 0};
+    const uint32_t offsets[] = {1200u, 1240u, 1280u};
+    const unsigned rows[] = {8u, 9u, 19u};
+    for (unsigned i = 0; i < 3u; ++i) {
+        memcpy(blob + rows[i] * 28u + 4u, &offsets[i], 4u);
+        memcpy(blob + offsets[i], spaced, sizeof spaced);
+    }
     if (malformed) {
         const uint32_t bad = 0xfffffffeu;
         memcpy(blob + 28u * 21u + 20u, &bad, 4u);
