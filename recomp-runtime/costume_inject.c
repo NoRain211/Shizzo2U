@@ -64,21 +64,39 @@ static struct {
     float lit_material[FIGHTERS][17];
     float skin_material[FIGHTERS][17];
     uint32_t skin_indices[FIGHTERS], skin_present[FIGHTERS];
+    uint8_t last_ch[FIGHTERS], last_costume[FIGHTERS];
     SlotMap slot_map[FIGHTERS];
 } inject;
 
 /* Fallback hand-closure measurement used only when RECOMP_COSTUME_NATIVE_HANDS=0. */
 static struct {
-    uint32_t present[FIGHTERS][2], vertices[FIGHTERS][2];
-    float length[FIGHTERS][2];
+    uint32_t present[FIGHTERS][2];
+    bool seen[FIGHTERS][2];
+    float lo[FIGHTERS][2], hi[FIGHTERS][2];
     float fist[FIGHTERS][2], flat[FIGHTERS][2];
 } hands;
 
+static int native_hands_pref = -1;
+
+static void reset_fighter_hands(unsigned fighter)
+{
+    for (unsigned h = 0; h < 2u; ++h) {
+        hands.present[fighter][h] = 0u;
+        hands.seen[fighter][h] = false;
+        hands.lo[fighter][h] = 1e9f;
+        hands.hi[fighter][h] = -1e9f;
+        hands.fist[fighter][h] = 0.0f;
+        hands.flat[fighter][h] = 0.0f;
+    }
+}
+
 static bool native_hands_enabled(void)
 {
-    static int on = -1;
-    if (on < 0) { const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS"); on = !(t && *t == '0'); }
-    return on != 0;
+    if (native_hands_pref < 0) {
+        const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS");
+        native_hands_pref = !(t && *t == '0');
+    }
+    return native_hands_pref != 0;
 }
 
 static int doa2u_char_to_girl(uint8_t ch)
@@ -98,13 +116,19 @@ static int doa2u_char_to_girl(uint8_t ch)
 
 void recomp_costume_inject_install(void)
 {
-    if (!inject.initialized) {
-        inject.initialized = true;
-        for (unsigned f = 0; f < FIGHTERS; ++f) {
-            inject.posed_present[f] = UINT32_MAX;
-            inject.pass_present[f] = UINT32_MAX;
-            inject.slot_map[f].hand_obj[0] = inject.slot_map[f].hand_obj[1] = -1;
-        }
+    if (inject.initialized) {
+        for (unsigned f = 0; f < FIGHTERS; ++f)
+            recomp_costume_pose_free(&inject.pose[f]);
+    }
+    memset(&inject, 0, sizeof inject);
+    memset(&hands, 0, sizeof hands);
+    native_hands_pref = -1;
+    inject.initialized = true;
+    for (unsigned f = 0; f < FIGHTERS; ++f) {
+        inject.posed_present[f] = UINT32_MAX;
+        inject.pass_present[f] = UINT32_MAX;
+        inject.slot_map[f].hand_obj[0] = inject.slot_map[f].hand_obj[1] = -1;
+        reset_fighter_hands(f);
     }
     recomp_d3d8_set_draw_intercept(recomp_costume_menu_enabled() ? recomp_costume_inject_draw : NULL);
 }
@@ -363,7 +387,7 @@ static void mark_head_cloth(uint64_t mask[2], uint32_t base, uint8_t count, unsi
     }
 }
 
-static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
+static bool update_slot_map(unsigned s, uint8_t character, uint8_t costume)
 {
     const uint32_t ctx = ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE;
     const uint32_t dl0 = *recomp_memory_u32(ctx + 0x08u);
@@ -377,7 +401,7 @@ static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
     SlotMap *sm = &inject.slot_map[s];
     if (sm->draw_list0 == dl0 && sm->draw_list3 == dl3 && sm->character == character &&
         sm->costume == costume && memcmp(sm->phys_counts, pc, sizeof pc) == 0)
-        return;
+        return false;
     memset(sm, 0, sizeof *sm);
     sm->draw_list0 = dl0;
     sm->draw_list3 = dl3;
@@ -415,6 +439,7 @@ static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
     sm->head_mask[1] &= ~body_mask[1];
     recomp_guest_load(sm->obj_ptrs, ADDR_SLOT_OBJECTS + s * SLOT_OBJECTS * 4u, sizeof sm->obj_ptrs);
     sm->obj_ptrs_loaded = true;
+    return true;
 }
 
 static int find_slot_object(unsigned s, SlotMap *sm, uint32_t model)
@@ -433,32 +458,40 @@ static int find_slot_object(unsigned s, SlotMap *sm, uint32_t model)
 static void measure_hand_obj(unsigned fighter, unsigned hand_idx, uint32_t present,
     const RecompD3dPresenterDrawCommand *draw)
 {
-    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count <= 100u || draw->vertex_stride < 12u)
+    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count == 0u || draw->vertex_stride < 12u)
         return;
     if (hands.present[fighter][hand_idx] != present) {
-        if (hands.vertices[fighter][hand_idx]) {
-            const float x = hands.length[fighter][hand_idx];
+        if (hands.seen[fighter][hand_idx] && hands.hi[fighter][hand_idx] > hands.lo[fighter][hand_idx]) {
+            const float x = hands.hi[fighter][hand_idx] - hands.lo[fighter][hand_idx];
             const float f = (0.160f - x) / (0.160f - 0.095f);
             const float fl = (x - 0.172f) / (0.180f - 0.172f);
             hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
             hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
         }
         hands.present[fighter][hand_idx] = present;
-        hands.vertices[fighter][hand_idx] = 0u;
+        hands.seen[fighter][hand_idx] = false;
+        hands.lo[fighter][hand_idx] = 1e9f;
+        hands.hi[fighter][hand_idx] = -1e9f;
     }
-    if (hands.vertices[fighter][hand_idx] && draw->vertex_count >= hands.vertices[fighter][hand_idx]) return;
+    /* DOA2U splits palm, fingers and hand armor across multiple material draws
+       sharing one vertex buffer; union every draw's local X bounds this frame
+       so fingers are not dropped after the first material. */
     const uint16_t *index = draw->index_bytes;
-    float lo = 1e9f, hi = -1e9f;
+    float lo = hands.lo[fighter][hand_idx];
+    float hi = hands.hi[fighter][hand_idx];
+    bool any = false;
     for (uint32_t i = 0; i < draw->index_count; ++i) {
         if (index[i] >= draw->vertex_count) continue;
         float x;
         memcpy(&x, (const uint8_t *)draw->vertex_bytes + (size_t)index[i] * draw->vertex_stride, 4);
         if (x < lo) lo = x;
         if (x > hi) hi = x;
+        any = true;
     }
-    if (hi > lo) {
-        hands.vertices[fighter][hand_idx] = draw->vertex_count;
-        hands.length[fighter][hand_idx] = hi - lo;
+    if (any) {
+        hands.lo[fighter][hand_idx] = lo;
+        hands.hi[fighter][hand_idx] = hi;
+        hands.seen[fighter][hand_idx] = true;
     }
 }
 
@@ -511,7 +544,12 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const uint32_t bank_addr = guest_addr_ok(bone_ptr, DOA2U_BONES * 64u) ?
         bone_ptr : (ADDR_BONE_MATRICES + f * BONE_BANK_STRIDE);
 
-    update_slot_map(s, ch, costume);
+    const bool slot_changed = update_slot_map(s, ch, costume);
+    if (slot_changed || inject.last_ch[f] != ch || inject.last_costume[f] != costume) {
+        reset_fighter_hands(f);
+        inject.last_ch[f] = ch;
+        inject.last_costume[f] = costume;
+    }
     SlotMap *sm = &inject.slot_map[s];
     const int obj = find_slot_object(s, sm, model);
     const bool is_head = obj >= 0 && mask_has(sm->head_mask, (uint32_t)obj);
