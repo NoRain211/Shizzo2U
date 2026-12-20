@@ -556,6 +556,50 @@ int main(void)
     call(0x123e90u, 0u, STATE, 0u);
     CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 1u);
     pad_held_override = 0u; stub_confirm = false;
+    /* Both preset paths pass the row's first ID to select_set_slot_pick.
+       Show the restored color immediately, without its held-button hair. */
+    ram[STATE + 0x13u] = 81u;
+    recomp_runtime.registers.edi = STATE;
+    WORD(STACK) = 0x11fb64u;
+    call(0x12e890u, 0u, 0u, 7u);
+    CHECK(stub_last_set_costume == 80u && ram[STATE + 0x13u] == 81u);
+    CHECK(WORD(STACK + 12u) == 7u);
+    stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 1u && stub_confirm_preview_col == 1u);
+    stub_confirm = false;
+    recomp_runtime.registers.edi = 0u;
+    recomp_runtime.registers.esi = STATE;
+    WORD(STACK) = 0x11fe88u;
+    ram[STATE] = 1u;
+    ram[STATE + 0x13u] = 5u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 5u && ram[STATE + 0x13u] == 5u);
+    call(0x12e890u, 0u, 0u, 7u);
+    CHECK(stub_last_set_costume == 7u); /* different row */
+    call(0x12e890u, 4u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* invalid preview slot */
+    call(0x12e890u, 0u, 0u, 5u);
+    CHECK(stub_last_set_costume == 5u); /* non-zero column passthrough */
+    ram[STATE + 0x13u] = 0xffu;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* invalid saved variant ID */
+    ram[STATE + 0x13u] = 5u;
+    ram[STATE + 0x12u] = CHARACTER;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* mismatched character */
+    ram[STATE + 0x12u] = 0u;
+    recomp_runtime.registers.esi = 0u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* null state pointer */
+    recomp_runtime.registers.esi = STATE;
+    recomp_extra_costumes_set_online(true);
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u);
+    recomp_extra_costumes_set_online(false);
+    WORD(STACK) = 0u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* unrelated caller */
     /* Mirror collision in merged/multi-variant groups: Zack group 1 merges stock Cos.2 (id 1) and Cos.6 (id 5). */
     memset(ram + 0x00df5898u, 0xff, 14u);
     memset(ram + 0x00855bf4u, 0xff, 14u);
@@ -664,6 +708,14 @@ int main(void)
     unlocked = 3u;
     CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
+    /* Locked merged variant (id 5) is not substituted on preset return in Earn mode. */
+    ram[STATE + 0x12u] = 0u;
+    ram[STATE + 0x13u] = 5u;
+    recomp_runtime.registers.esi = STATE;
+    WORD(STACK) = 0x11fe88u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u);
+    WORD(STACK) = 0u;
     unlocked = 20u;
 
     /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
