@@ -175,6 +175,134 @@ class CostumeFormatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(asym))
 
+    def test_resolve_material_colors_ordered_kinds_and_unaffected_objects(self):
+        from types import SimpleNamespace
+
+        def make_colors(diff, spec):
+            return (*diff, 1.0, *diff, 1.0, *spec, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
+
+        skin_spec = (0.39, 0.271, 0.249)
+        cloth_spec = (0.2, 0.2, 0.2)
+        metal_spec = (0.8, 0.8, 0.8)
+        white = (1.0, 1.0, 1.0)
+        alt_skin = make_colors((0.92, 0.84, 0.72), (0.5, 0.47, 0.55))
+        face_only = make_colors((0.95, 0.86, 0.75), (0.45, 0.41, 0.44))
+        chained_skin = make_colors((0.88, 0.78, 0.66), (0.52, 0.49, 0.57))
+        alt_cloth = make_colors((0.1, 0.5, 0.1), (0.3, 0.3, 0.3))
+        orig_cloth = make_colors(white, cloth_spec)
+        orig_metal = make_colors(white, metal_spec)
+
+        objs = [
+            SimpleNamespace(index=0, mats=[SimpleNamespace(colors=make_colors(white, skin_spec))]),
+            SimpleNamespace(index=1, mats=[
+                SimpleNamespace(colors=make_colors(white, skin_spec)),
+                SimpleNamespace(colors=orig_cloth),
+                SimpleNamespace(colors=orig_cloth),
+            ]),
+            SimpleNamespace(index=3, mats=[SimpleNamespace(colors=orig_metal)]),
+            SimpleNamespace(index=8, mats=[
+                SimpleNamespace(colors=make_colors(white, skin_spec)),
+                SimpleNamespace(colors=orig_cloth),
+            ]),
+        ]
+        overrides = [
+            (3, 1, 0, 0, alt_skin),       # propagates across objs 0, 1, 8 by skin_spec
+            (1, 0, 0, 0, face_only),      # refines (0,0) only and changes its current specular
+            (3, 1, 0, 0, chained_skin),   # matches current alt_skin specular on (1,0) & (8,0), skips (0,0)
+            (2, 1, 1, 0, alt_cloth),      # patches (1,1) & (1,2) only; leaves (8,1) untouched
+            (3, 1, 99, 0, orig_metal),    # out-of-range mat on valid obj safely skipped
+            (2, 99, 0, 0, orig_metal),    # out-of-range obj safely skipped
+        ]
+        resolved = costume_doa3.resolve_material_colors(objs, overrides)
+        self.assertEqual(resolved[(0, 0)], face_only)
+        self.assertEqual(resolved[(1, 0)], chained_skin)
+        self.assertEqual(resolved[(8, 0)], chained_skin)
+        self.assertEqual(resolved[(1, 1)], alt_cloth)
+        self.assertEqual(resolved[(1, 2)], alt_cloth)
+        self.assertEqual(resolved[(8, 1)], orig_cloth)
+        self.assertEqual(resolved[(3, 0)], orig_metal)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_read_material_overrides_and_convert_xpr_propagation(self):
+        def make_colors(diff, spec):
+            return (*diff, 1.0, *diff, 1.0, *spec, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
+
+        skin_spec = (0.39, 0.271, 0.249)
+        metal_spec = (0.8, 0.7, 0.6)
+        orig_skin = make_colors((1.0, 1.0, 1.0), skin_spec)
+        orig_metal = make_colors((0.9, 0.9, 0.9), metal_spec)
+        alt_skin = make_colors((0.92, 0.84, 0.72), (0.5, 0.47, 0.55))
+        torso_override = make_colors((0.85, 0.75, 0.65), (0.4, 0.35, 0.3))
+
+        # Build a minimal DOA3 section-A .cat with duplicate (0, 0) records (kind 3 then kind 1).
+        sec_a = bytearray(0x28)
+        struct.pack_into("<8I", sec_a, 0, 0, 0, 0x24, 3, 0x28, 4, 0x28 + 2 * 0x4C + 4, 0)
+        sec_a[0x24] = 0xFF
+        sec_a += struct.pack("<4H17f", 3, 0, 0, 0, *alt_skin)
+        sec_a += struct.pack("<4H17f", 1, 0, 0, 0, *torso_override)
+        sec_a += b"\xff\0\0\0"
+        sec_a += b"\x00" * 8
+        cat = struct.pack("<5I", 1, 0x14, 0, 0, 0) + bytes(sec_a)
+        overrides = costume_doa3.read_material_overrides(cat)
+        self.assertEqual([(k, o, m) for k, o, m, _f, _c in overrides], [(3, 0, 0), (1, 0, 0)])
+
+        bad_sec_a = bytearray(sec_a)
+        struct.pack_into("<H", bad_sec_a, 0x28, 4)
+        with self.assertRaisesRegex(ValueError, "invalid material record"):
+            costume_doa3.read_material_overrides(struct.pack("<5I", 1, 0x14, 0, 0, 0) + bytes(bad_sec_a))
+
+        # Build a minimal 3-object compact DOA3 XPR0: obj 0 & 1 share skin_spec, obj 2 is unaffected.
+        header_size = 0x800
+        tri_verts = struct.pack(
+            "<24f",
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0,
+            0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+        )
+        obj_colors = [orig_skin, orig_skin, orig_metal]
+        blob = bytearray(0x34)
+        blob[0:4] = b"XPR0"
+        struct.pack_into("<II", blob, 0x0C, 0x80000000, 0)
+        blob[0x14:0x18] = b"MDL\0"
+        struct.pack_into("<4I", blob, 0x18, len(obj_colors), 0, 1, 0)
+        offs = []
+        for idx, col in enumerate(obj_colors):
+            obj_off = len(blob)
+            offs.append(obj_off)
+            vo = header_size + idx * len(tri_verts)
+            io = obj_off + 0x60 + 0x84
+            head = bytearray(0x60)
+            head[0:4] = b"OBJ\0"
+            struct.pack_into("<4I", head, 0x10, 3, vo, 3, io)
+            struct.pack_into("<4f", head, 0x50, 0.0, 0.0, 0.0, 1.0)
+            mat = bytearray(0x84)
+            struct.pack_into("<4I", mat, 0, 0x80000000, 0x84 // 4, 0, 0)
+            struct.pack_into("<4f", mat, 0x10, 0.0, 0.0, 0.0, 1.0)
+            struct.pack_into("<I17f", mat, 0x20, 0, *col)
+            struct.pack_into("<3I", mat, 0x68, 0, 1, 0)
+            struct.pack_into("<4I", mat, 0x74, 0, 0, 1, 0)
+            blob += head + mat + struct.pack("<3HH", 0, 1, 2, 0)
+        for idx, off in enumerate(offs):
+            struct.pack_into("<I", blob, 0x28 + 4 * idx, off)
+        struct.pack_into("<I", blob, 0x10, len(blob) - 0x14)
+        blob += struct.pack("<I", 0xFFFFFFFF)
+        blob += b"\0" * (header_size - len(blob))
+        data = tri_verts * len(obj_colors)
+        struct.pack_into("<II", blob, 4, header_size + len(data), header_size)
+
+        out_xpr = costume_doa3.convert_xpr(bytes(blob) + data, {}, overrides)
+        out_objs = costume_format.parse_xpr(out_xpr)[3]
+        expected = [torso_override, alt_skin, orig_metal]
+        self.assertEqual(len(out_objs), len(expected))
+        for ob, exp in zip(out_objs, expected):
+            exp_colors = list(exp)
+            exp_colors[11] = 1.0
+            self.assertEqual(len(ob.mats), 1)
+            for got, want in zip(ob.mats[0].colors, exp_colors):
+                self.assertAlmostEqual(got, want, places=6)
+            spec32 = struct.unpack("<3f", struct.pack("<3f", *exp[8:11]))
+            self.assertEqual(ob.mats[0].w6c, costume_format.rgba8(spec32) | 0xFF000000)
+
     def test_plain_doa3_cat_recovers_xor_and_obfuscated_headers(self):
         # Build a minimal valid plain DOA3 CAT body:
         # 0x14: section A (list at +0x14 -> 0xFF, mat table empty at +0x18 -> 0xFF)

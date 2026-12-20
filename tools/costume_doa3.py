@@ -163,29 +163,62 @@ def read_lists(cat):
     return groups
 
 
-def read_material_colors(cat):
-    """(OBJ, material) -> 17 colour floats from a DOA3 .cat section A material table."""
+def read_material_overrides(cat):
+    """Ordered (kind, obj, mat, flag, 17 colour floats) records from a DOA3 .cat section A material table."""
     a = u32(cat, 4)
     end = cat_section_end(cat, a)
     words, mat_off, tag4_off = doa3_section_a_tags(cat, a, end)
     stop = min(end, a + tag4_off) if tag4_off is not None else end
     if mat_off is None:
         if 3 not in words:
-            return {}
+            return []
         q = a + u32(cat, a + 8)
         while q < stop and cat[q] != 0xFF:
             q += 1
         q = (q + 4) & ~3
     else:
         q = a + mat_off
-    out = {}
+    out = []
     while q < stop and cat[q] != 0xFF:
-        kind, obj, mat, _flag = struct.unpack_from("<4H", cat, q)
-        if kind not in (1, 3) or q + 0x4C > stop:
+        if q + 0x4C > stop:
             raise ValueError("invalid material record")
-        out[(obj, mat)] = f32s(cat, q + 8, 17)
+        kind, obj, mat, flag = struct.unpack_from("<4H", cat, q)
+        if kind not in (1, 2, 3):
+            raise ValueError("invalid material record")
+        out.append((kind, obj, mat, flag, f32s(cat, q + 8, 17)))
         q += 0x4C
     return out
+
+
+def resolve_material_colors(objs, overrides):
+    """Resolve DOA3 .cat material overrides against XPR objects by specular RGB.
+
+    Matches DOA3's runtime material patcher (default.xbe 0x495e0): kind 1
+    patches only (obj, mat); kind 2 patches every material on obj sharing
+    (obj, mat)'s current specular RGB; kind 3 patches every material across
+    all objects sharing that specular RGB. Out-of-range (obj, mat) records
+    are skipped.
+    """
+    by_obj = {ob.index: ob for ob in objs}
+    cur = {(ob.index, k): m.colors for ob in objs for k, m in enumerate(ob.mats)}
+    for kind, obj, mat, _flag, colors in overrides:
+        key = (obj, mat)
+        if key not in cur:
+            continue
+        if kind == 1:
+            cur[key] = colors
+        elif kind == 2:
+            ref_spec = cur[key][8:11]
+            for k in range(len(by_obj[obj].mats)):
+                if cur[(obj, k)][8:11] == ref_spec:
+                    cur[(obj, k)] = colors
+        elif kind == 3:
+            ref_spec = cur[key][8:11]
+            for ob in objs:
+                for k in range(len(ob.mats)):
+                    if cur[(ob.index, k)][8:11] == ref_spec:
+                        cur[(ob.index, k)] = colors
+    return cur
 
 
 def bind_rotations(cat):
@@ -278,11 +311,12 @@ def material_strip(v, ind, strips, end):
     return out
 
 
-def convert_xpr(src, frames, colors_of):
+def convert_xpr(src, frames, overrides):
     """Convert a DOA3 compact MDL XPR0 into DOA2U's regular MDL XPR0 layout."""
     _res, mdl, mdlsize, objs = parse_xpr(src)
     if not all(ob.compact for ob in objs):
         raise ValueError("not a compact (DOA3) model")
+    colors_of = resolve_material_colors(objs, overrides)
     out_data = bytearray(src)
     header = u32(src, 8)
     solid = opaque_alpha_textures(src)
@@ -689,7 +723,7 @@ def convert_doa3_pair(
     require_numpy()
     cat_in = plain_doa3_cat(src_cat)
     frames, _W, _groups = object_frames(cat_in)
-    out_xpr = convert_xpr(src_xpr, frames, read_material_colors(cat_in))
+    out_xpr = convert_xpr(src_xpr, frames, read_material_overrides(cat_in))
     out_cat = convert_cat(cat_in, stock_cat, out_xpr, no_physics=no_physics)
     target_offsets = stock_offsets if stock_offsets is not None else dict(measure_stock_offsets(stock_cat, stock_xpr))
     out_xpr, out_cat = adapt_doa3_skeleton(out_xpr, out_cat, target_offsets)
