@@ -51,7 +51,7 @@ int failIndex = -1;
 unsigned failMask = 0u;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
-int cameraSetupCalls, lastCameraConfirmed = -1;
+int cameraSetupCalls, lastCameraConfirmed = -1, lastCameraCharacter = -1;
 unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
@@ -183,7 +183,22 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 /* The synthetic pack interleaves a second fighter to check filtering. */
 extern "C" {
 bool recomp_costume_menu_enabled() { return hasDisc; }
-int recomp_costume_menu_girl(uint8_t ch) { return ch == 5 ? 3 : -1; }
+int recomp_costume_menu_girl(uint8_t ch)
+{
+    switch (ch) {
+    case 0x01u: /* Tina */
+    case 0x05u: /* Kasumi */
+    case 0x07u: /* Helena */
+    case 0x0cu: /* Lei Fang */
+    case 0x0du: /* Ayane */
+    case 0x0eu: /* Hitomi alias */
+    case 0x14u: /* Christie */
+    case 0x15u: /* Hitomi */
+        return 3;
+    default:
+        return -1;
+    }
+}
 const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
 {
     static const char *names[] = {"Alpha", "Other", "Bravo", "Charlie"};
@@ -292,6 +307,7 @@ void sub_0012EA40(void)
     uint8_t *slot = recomp_memory(obj, PREVIEW_STRIDE);
     ++cameraSetupCalls;
     lastCameraConfirmed = slot[0x0bu];
+    lastCameraCharacter = slot[0x0du];
     *reinterpret_cast<uint16_t *>(slot + 0x08u) = slot[0x0bu] ? 99u : 3u;
     kernel_return(0u, 0u);
 }
@@ -1256,6 +1272,166 @@ bool test_browser_filters()
     return failures == 0;
 }
 
+bool test_preview_camera_framing()
+{
+    selectedMode = onlineFlag = 0u;
+    hasDisc = true;
+    std::memset(starred, 0, sizeof starred);
+    confirmations = 0;
+    stubConfirmCyclesNext = false;
+    stubConfirmGroupTaken = false;
+    takenGroup = -1;
+    costume_select::setOutfitProvider(nullptr);
+    recomp_select_memory_install(nullptr, false);
+
+    auto callPreviewCamera = [](unsigned slot) {
+        cameraSetupCalls = 0;
+        lastCameraConfirmed = -1;
+        lastCameraCharacter = -1;
+        resetStack(PREVIEW_BASE + slot * PREVIEW_STRIDE);
+        *recomp_memory_u32(STACK + 8u) = slot;
+        recomp_select_memory_lookup_manual(0x0012ea40u)();
+        check(recomp_runtime.registers.esp == STACK + 4u, "preview_setup_camera preserves cdecl");
+    };
+
+    struct Case {
+        uint8_t character;
+        uint8_t expectedFullBodyCharacter;
+        unsigned slot;
+    };
+    const Case cases[] = {
+        {0x01u, 0x05u, 0u}, /* Tina -> borrows Kasumi front-facing full-body camera */
+        {0x07u, 0x05u, 0u}, /* Helena -> borrows Kasumi front-facing full-body camera */
+        {0x01u, 0x05u, 1u}, /* Tina on P2 slot */
+        {0x07u, 0x05u, 1u}, /* Helena on P2 slot */
+        {0x05u, 0x05u, 0u}, /* Kasumi -> unchanged */
+        {0x0cu, 0x0cu, 0u}, /* Lei Fang -> unchanged */
+        {0x0du, 0x0du, 0u}, /* Ayane -> unchanged */
+        {0x0eu, 0x0eu, 0u}, /* Hitomi alias -> unchanged */
+        {0x14u, 0x14u, 0u}, /* Christie -> unchanged */
+        {0x15u, 0x15u, 0u}, /* Hitomi -> unchanged */
+    };
+
+    for (const Case &c : cases) {
+        setupNewMatch();
+        freshRecords();
+        record(0)[0x12] = nextCharacter = c.character;
+        record(0)[0x14] = nextCursor = 0u;
+        record(0)[0] = 0u;
+        nextPickSlot = c.slot;
+        sideSlots[3] = 0u;
+        padSlots[0] = simulatedPad = 2u;
+        groupCount = 10;
+
+        uint8_t *slotObj = previews + c.slot * PREVIEW_STRIDE;
+        *reinterpret_cast<uint32_t *>(slotObj) = c.slot;
+        slotObj[0x0bu] = 0u; /* unconfirmed */
+        slotObj[0x0cu] = 1u; /* visible */
+        slotObj[0x0du] = c.character;
+        bankLoaded[c.slot] = 1u;
+
+        /* Stock unconfirmed preview uses the fighter's own close-up camera. */
+        callPreviewCamera(c.slot);
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 0 &&
+            lastCameraCharacter == c.character && slotObj[0x0du] == c.character &&
+            slotObj[0x0bu] == 0u && *reinterpret_cast<uint16_t *>(slotObj + 0x08u) == 3u,
+            "stock preview keeps character's own close-up camera");
+
+        /* Entering DOAXBV switches to full-body idle preview, borrowing Kasumi
+           for Tina and Helena while restoring obj+0x0d and keeping others intact. */
+        cameraSetupCalls = 0;
+        lastCameraConfirmed = -1;
+        lastCameraCharacter = -1;
+        auto entered = stepList(1).suits[c.slot];
+        check(entered.active && entered.browsing && cameraSetupCalls == 1 &&
+            lastCameraConfirmed == 1 && lastCameraCharacter == c.expectedFullBodyCharacter &&
+            slotObj[0x0du] == c.character && slotObj[0x0bu] == 0u &&
+            *reinterpret_cast<uint16_t *>(slotObj + 0x08u) == 3u,
+            "DOAXBV entry uses expected full-body preview character and restores obj+0x0d");
+
+        /* Async preview_setup_camera while DOAXBV is active applies the same framing. */
+        callPreviewCamera(c.slot);
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 1 &&
+            lastCameraCharacter == c.expectedFullBodyCharacter &&
+            slotObj[0x0du] == c.character && slotObj[0x0bu] == 0u &&
+            *reinterpret_cast<uint16_t *>(slotObj + 0x08u) == 3u,
+            "async DOAXBV preview_setup_camera uses expected character and restores obj+0x0d");
+
+        /* Leaving DOAXBV via Down restores the fighter's own close-up camera. */
+        stepList(0x100); // accept suit -> compact DOAXBV row
+        cameraSetupCalls = 0;
+        lastCameraConfirmed = -1;
+        lastCameraCharacter = -1;
+        stepList(2); // Down -> leave DOAXBV to COS. 1
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 0 &&
+            lastCameraCharacter == c.character && slotObj[0x0du] == c.character,
+            "leaving DOAXBV via Down restores character's own close-up camera");
+
+        /* Re-entering DOAXBV and backing out of the costume list also restores close-up. */
+        stepList(1);     // enter DOAXBV
+        stepList(0x200); // close browser -> compact DOAXBV row
+        cameraSetupCalls = 0;
+        lastCameraConfirmed = -1;
+        lastCameraCharacter = -1;
+        stepList(0x200); // Back out of costume list
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 0 &&
+            lastCameraCharacter == c.character && slotObj[0x0du] == c.character,
+            "backing out of DOAXBV restores character's own close-up camera");
+
+        /* Normal confirm (obj+0x0b == 1) always uses the fighter's own confirm camera
+           and confirm pose, even if invoked while DOAXBV is still marked active. */
+        stepList(1); // enter DOAXBV
+        slotObj[0x0bu] = 1u;
+        callPreviewCamera(c.slot);
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 1 &&
+            lastCameraCharacter == c.character && slotObj[0x0du] == c.character &&
+            slotObj[0x0bu] == 1u && *reinterpret_cast<uint16_t *>(slotObj + 0x08u) == 99u,
+            "normal confirm keeps character's own confirm camera and confirm motion");
+
+        /* Confirming a DOAXBV swimsuit through the menu does not override confirm camera. */
+        slotObj[0x0bu] = 0u;
+        stepList(0x100); // accept suit -> compact row
+        cameraSetupCalls = 0;
+        lastCameraConfirmed = -1;
+        lastCameraCharacter = -1;
+        stepList(0x100); // confirm suit
+        check(cameraSetupCalls == 0, "confirming DOAXBV suit lets DOA2U own confirm camera");
+        slotObj[0x0bu] = 1u;
+        callPreviewCamera(c.slot);
+        check(cameraSetupCalls == 1 && lastCameraConfirmed == 1 &&
+            lastCameraCharacter == c.character && *reinterpret_cast<uint16_t *>(slotObj + 0x08u) == 99u,
+            "post-confirm camera setup keeps character's own confirm camera");
+    }
+
+    /* Online sessions keep preview_setup_camera completely untouched. */
+    setupNewMatch();
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 0x01u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    nextPickSlot = 0u;
+    sideSlots[3] = 0u;
+    padSlots[0] = simulatedPad = 2u;
+    groupCount = 10;
+    *reinterpret_cast<uint32_t *>(previews) = 0u;
+    previews[0x0bu] = 0u;
+    previews[0x0cu] = 1u;
+    previews[0x0du] = 0x01u;
+    bankLoaded[0] = 1u;
+    stepList(1); // enter DOAXBV offline
+    recomp_select_memory_set_online(true);
+    callPreviewCamera(0u);
+    check(cameraSetupCalls == 1 && lastCameraConfirmed == 0 &&
+        lastCameraCharacter == 0x01u && previews[0x0du] == 0x01u,
+        "online mode does not override Tina's preview camera");
+    recomp_select_memory_set_online(false);
+
+    setupNewMatch();
+    nextPickSlot = 0xffffffffu;
+    hasDisc = false;
+    return failures == 0;
+}
+
 } // namespace
 
 int main()
@@ -1270,5 +1446,6 @@ int main()
     if (!test_stage()) return 1;
     if (!test_virtual_row()) return 1;
     if (!test_browser_filters()) return 1;
+    if (!test_preview_camera_framing()) return 1;
     return failures == 0 ? 0 : 1;
 }

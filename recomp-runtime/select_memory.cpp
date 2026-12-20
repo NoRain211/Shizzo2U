@@ -69,6 +69,10 @@ enum {
     SELECT_PREVIEW_MOTION = 0x08u,     /* u16: 3 = idle standing pose */
     SELECT_PREVIEW_CONFIRMED = 0x0bu,  /* u8: 0 = close-up preview, 1 = full-body confirm */
     SELECT_PREVIEW_VISIBLE = 0x0cu,    /* u8: 1 when active */
+    SELECT_PREVIEW_CHARACTER = 0x0du,  /* u8: character id used by camera/offset/lighting tables */
+    CHAR_TINA = 0x01u,
+    CHAR_KASUMI = 0x05u,
+    CHAR_HELENA = 0x07u,
     FIGHTER_BANK_LOADED = 0x0087ad74u, /* u8[4]: 1 when slot model is loaded */
 };
 
@@ -279,9 +283,14 @@ struct CostumeList {
 CostumeList *currentList;
 
 /* select_preview_setup_camera (0x12ea40, cdecl(obj, slot)): while DOAXBV is
-   active on an unconfirmed offline slot, use the fighter's full-body confirm
+   active on an unconfirmed offline slot, use a front-facing full-body confirm
    camera script while keeping the idle standing pose (motion 3) and unconfirmed
-   state (obj+0x0b == 0) so the entire swimsuit is visible while browsing. */
+   state (obj+0x0b == 0) so the entire swimsuit is visible while browsing.
+   Tina's confirm camera (0x1f4) sits behind her turned confirm pose (-Z, with
+   rear lighting and a +93 px widescreen offset) and Helena's (0x1f1) aims low
+   (Y=0.75) for her crouched confirm pose; borrowing Kasumi's front-facing
+   confirm camera (0x1ec), centered offset and front lighting frames both
+   upright fighters cleanly without altering their real confirm path. */
 void preview_setup_camera()
 {
     const uint32_t obj = kernel_arg(1u);
@@ -295,9 +304,14 @@ void preview_setup_camera()
         return;
     }
     uint8_t *confirmed = recomp_memory(obj + SELECT_PREVIEW_CONFIRMED, 1u);
+    uint8_t *character = recomp_memory(obj + SELECT_PREVIEW_CHARACTER, 1u);
+    const uint8_t savedCharacter = *character;
+    if (savedCharacter == CHAR_TINA || savedCharacter == CHAR_HELENA)
+        *character = CHAR_KASUMI;
     *confirmed = 1u;
     const uint32_t args[2] = {obj, slot};
     kernel_call_lifted(sub_0012EA40, args, 2u);
+    *character = savedCharacter;
     *confirmed = 0u;
     *recomp_memory_u16(obj + SELECT_PREVIEW_MOTION) = 3u;
     kernel_return(0u, 0u);
