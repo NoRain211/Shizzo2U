@@ -130,6 +130,25 @@ OPP_MOVE_OPS = {0x14}                              # the opponent's move at op -
 PREVIOUS_MOVE_OP3, PREVIOUS_MOVE_OP, PREVIOUS_MOVE = 0x16, 0x13, 0x8000
 MID_HOLDS = (0x6f, 0x70)                           # DOA2U's mid punch and mid kick holds
 HELD, BACK, FORWARD = 0x09, 0x80, 0x40             # op 0x09 tests a held direction
+# DOA2U puts 66P+K+H (op 0x26 -> TAG_THROWS[0], 0xfffe) and 4P+K+H (op 0x2a ->
+# TAG_THROWS[2], 0xfffc) in section 1 group 25; DOA3 omits both from fighter BINs.
+# Records are read backwards from their last byte down to ACCEPT2 + u16 move.
+TAG_THROW_GROUP = 25
+TAG_THROW_66PKH = bytes((
+    ACCEPT2,
+    FORWARD, HELD,          # 6
+    0, 4, 12, 0,            # neutral within 12 frames
+    FORWARD, HELD, 25, 0,   # 6 within 25 frames
+    7, 6,                   # P+K+H
+    0x26,                   # TAG_THROWS[0] eligible
+))
+TAG_THROW_4PKH = bytes((
+    ACCEPT2,
+    0, 4, 2, 0,             # neutral within 2 frames
+    BACK, 2, 6, 0,          # 4 within 6 frames
+    7, 6,                   # P+K+H
+    0x2a,                   # TAG_THROWS[2] eligible
+))
 # DOA3 character id -> DOA2U's, by the two games' name tables.
 CHARS = {**{k: k for k in range(10)}, 11: 11, 12: 12, 13: 13, 14: 21, 17: 17, 19: 19, 20: 20, 24: 24}
 
@@ -526,7 +545,40 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False)
             out += struct.pack(f"<{len(members) + 2}I", *members, kick, 0)
             for i, v in enumerate(groups):
                 if v == g:
+                    groups[i] = at
                     struct.pack_into("<I", out, h[1] + 4 * i, at)
+
+    # DOA3 omits 66P+K+H and 4P+K+H from fighter BIN group 25; DOA2U needs both
+    # records there (66P+K+H before the Appeals, 4P+K+H after) targeting the
+    # throw-attempt rows whose section 32 entries dispatch 0xfffe / 0xfffc.
+    if len(groups) > TAG_THROW_GROUP:
+        attempts = {}
+        for mv in range(moves):
+            cls, slot = sec0[8 * mv + 3], sec0[8 * mv + 4]
+            if cls == 0x10 and slot < count:
+                target = u16(out, h[32] + 34 * slot)
+                if target in (0xfffe, 0xfffc):
+                    need(target not in attempts, f"duplicate tag throw attempt for {target:#x}")
+                    attempts[target] = mv
+        need(0xfffe in attempts and 0xfffc in attempts, "missing tag throw attempt rows")
+        g25 = groups[TAG_THROW_GROUP]
+        members = []
+        while u32(out, g25 + 4 * len(members)):
+            members.append(u32(out, g25 + 4 * len(members)))
+        need(len(members) >= 1, "empty tag command group 25")
+        rec66 = struct.pack("<H", attempts[0xfffe]) + TAG_THROW_66PKH
+        p66 = len(out) + len(rec66) - 1
+        out += rec66
+        rec4 = struct.pack("<H", attempts[0xfffc]) + TAG_THROW_4PKH
+        p4 = len(out) + len(rec4) - 1
+        out += rec4
+        while len(out) % 4:
+            out.append(0)
+        at = len(out)
+        updated = [members[0], p66, *members[1:], p4]
+        out += struct.pack(f"<{len(updated) + 1}I", *updated, 0)
+        groups[TAG_THROW_GROUP] = at
+        struct.pack_into("<I", out, h[1] + 4 * TAG_THROW_GROUP, at)
 
     # Motion scripts: op 3 plays a sound (0xdd290); ids DOA2U lacks become skip words.
     for ops in scripts(src, h, tables.lengths).values():

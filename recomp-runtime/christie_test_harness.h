@@ -85,6 +85,9 @@ extern unsigned ranked, captured, boards, dbcc0_calls, single_play_calls, match_
 extern unsigned ta_calls, ta_tag_calls, tag_battle_calls, tag_plays;
 extern uint8_t patch_index;
 extern uint16_t tag_moves[3], link_seen;
+extern uint8_t tag_wall_char;
+extern uint16_t tag_wall_move;
+extern float tag_wall_x;
 extern uint32_t rand_seq, legend_height;
 extern uint16_t ledge_try_seen, ledge_phase_seen, ledge_fall_seen;
 extern uint32_t stage_drop_has_result, stage_drop_cam_result;
@@ -108,6 +111,7 @@ void write_edges(const char *folder);
 void write_subtitles(const char *folder, bool malformed);
 void write_win_cameras(const char *folder, bool malformed);
 void write_gameplay(const char *folder);
+void write_pair_throws(const char *folder);
 
 void test_combat_and_subtitles(const char *folder);
 

@@ -58,6 +58,9 @@ enum {
     LIVE_BOARD = 0x00297870u,        /* ranking_write_character_stats_board(stat index, won), cdecl */
     MOTION_LOAD = 0x000d50d0u,       /* fighter_motion_load_step(slot): then the tag pair's motion patch */
     PATCH_READY = 0x000d3e60u,       /* (slot, character, partner): that patch is in, or there is none */
+    MODEL_SLOTS = 0x008a3facu,       /* 4 x 0x10 bytes: +0 state, +4 partner, +5 loaded char, +7 loaded partner */
+    FIGHTER_MOT_INDEX = 0x0087d07cu, /* u32[4]: per-slot main MOT pointer table */
+    TAG_PATCH_MAX = 0x10000u,        /* 64 KiB cap for pair motion patches (t_go_hi.mot / t_hi_go.mot) */
     NO_PATCH = 12u,                  /* Tengu's stat index: no patch with anyone */
     TAG_PLAYS = 0x000c4900u,         /* (side): +1 to its pair's tag play count, unchecked */
     TEAM_PICKS = 0x0087ae0cu,        /* u8 per member, 7 a side */
@@ -66,10 +69,16 @@ enum {
     AI_FIGHTER = 0x007ca870u,        /* the fighter they run for, its character at +1 */
     AI_TAG_MOVES = 0x003c1ac4u,
     AI_TAG_MOVE = 0x142u,            /* DOA3's 0x14f for her (0x26c930 in the Japan executable), renumbered */
-    TAG_THROWS = 0x006ac2ecu,        /* three tables of a row list per character */
+    TAG_THROWS = 0x006ac2ecu,        /* four tables of a row list per character */
     TAG_ROW = 12u,
     DISC_TAG_THROWS = 0x006ac140u,   /* the empty list the disc gives her */
     TAG_THROW_MOVE = 0x190u,         /* DOA3's 0x19d, her generic tag throw, renumbered */
+    TAG_PAIR_CH_MOVE = 0x187u,       /* DOA3 Christie 0x194 (with Helena), renumbered */
+    TAG_PAIR_CH_PARTNER = 0x189u,    /* DOA3 Christie 0x196 (Helena partner), renumbered */
+    TAG_PAIR_HC_MOVE = 0x1c3u,       /* DOA3 Helena 0x1c1 (with Christie), appended after 0x1c1/0x1c2 poses */
+    TAG_PAIR_HC_PARTNER = 0x1c5u,    /* DOA3 Helena 0x1c3 (Christie partner) */
+    TAG_WALL_OFFSET = 0x0010ace0u,   /* partner wall-clearance offset lookup (out, side, table_kind) */
+    TAG_WALL_TABLE2 = 0x006acd48u,   /* table 2 of 0x10ace0: 12-byte rows {u8 ch, 0, u16 move, f32 x, f32 z} */
     GENERIC_PARTNER = 0xfff0u,       /* the partner plays its TAG_PARTNER move */
     TAG_PARTNER = 0x006ac300u,       /* per character {u16 move, u16, f32 distance} */
     TAG_PARTNER_MOVE = 0x192u,       /* DOA3's 0x19f and 0x1a0 for her (0x2d2900), renumbered */
@@ -138,7 +147,8 @@ enum {
     SOUND_BANK_ID = FIRST_ID + 4u,
     HELENA_BIN_ID = 0x20u,           /* first pair in 0x693b50[7] */
     HELENA_MOT_ID = 0x21u,
-    HELENA_BIN_BYTES = 0x13e54u,
+    HELENA_BIN_BYTES_LEGACY = 0x13e54u,
+    HELENA_BIN_BYTES = 0x1425cu,
     HELENA_MOT_BYTES = 0x11d9c8u,    /* below her pair patch at 0x120000 */
     FIRST_COSTUME_ID = 0x7f10u,      /* XPR, CAT per costume */
     BIN_ROOM = 0x18000u,
@@ -343,8 +353,12 @@ typedef struct ChristieAssets {
     uint32_t collision_list;
     uint32_t tag_pose_lists[2][2];
     bool helena_poses;
+    bool helena_tag_throw;
+    uint32_t tag_patch_ch, tag_patch_hc;
     uint32_t pose_lists, dummy_actions, rumble_list, launch_rows;
-    uint32_t pose_cameras, helena_pose_cameras, win_cameras, move_cameras, tag_throws;
+    uint32_t pose_cameras, helena_pose_cameras, win_cameras, move_cameras;
+    uint32_t helena_move_cameras, disc_helena_move_cameras;
+    uint32_t tag_throws_special, tag_throws_generic, helena_tag_throws, disc_helena_tag_throws;
     uint32_t disc_tables[CAMERA_TABLES][2];
     uint32_t her_tables[CAMERA_TABLES];
     uint32_t her_camera_added[CAMERA_TABLES];

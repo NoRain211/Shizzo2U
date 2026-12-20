@@ -178,8 +178,22 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
 unsigned tag_plays;
 uint8_t patch_index;
 uint16_t tag_moves[3];
+uint8_t tag_wall_char;
+uint16_t tag_wall_move;
+float tag_wall_x;
 void sub_000D50D0(void) { patch_index = *b(STAT_INDEX + CHRISTIE); }
-void sub_000D3E60(void) { patch_index = (uint8_t)(*b(STAT_INDEX + CHRISTIE) + 0x10u); }
+void sub_000D3E60(void)
+{
+    patch_index = (uint8_t)(*b(STAT_INDEX + CHRISTIE) + 0x10u);
+    recomp_runtime.registers.eax = 1u;
+}
+void sub_0010ACE0(void)
+{
+    tag_wall_char = *b(0x006acd48u);
+    memcpy(&tag_wall_move, b(0x006acd48u + 2u), 2u);
+    memcpy(&tag_wall_x, b(0x006acd48u + 4u), 4u);
+    recomp_runtime.registers.eax = 1u;
+}
 void sub_000C4900(void) { ++tag_plays; }
 void sub_00016320(void)
 {
@@ -677,6 +691,68 @@ void write_gameplay(const char *folder)
     }
 }
 
+static void write_tag_patch_file(const char *folder, const char *name, const uint32_t mots[3])
+{
+    /* Header: 3 {mot, rec_off} pairs + {-1, 0} terminator (32 bytes), 4-byte channel data, 3 x 176-byte records. */
+    uint8_t blob[32u + 4u + 3u * 176u];
+    memset(blob, 0, sizeof blob);
+    const uint32_t ch_off = 32u;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        const uint32_t rec_off = 36u + i * 176u;
+        memcpy(blob + i * 8u, &mots[i], 4u);
+        memcpy(blob + i * 8u + 4u, &rec_off, 4u);
+        for (uint32_t ch = 0u; ch < 44u; ++ch)
+            memcpy(blob + rec_off + ch * 4u, &ch_off, 4u);
+    }
+    const uint32_t end_mot = 0xffffffffu;
+    memcpy(blob + 24u, &end_mot, 4u);
+    char path[256];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL || fwrite(blob, 1u, sizeof blob, file) != sizeof blob) abort();
+    fclose(file);
+}
+
+void write_pair_throws(const char *folder)
+{
+    static const uint32_t ch_mots[3] = {0x2bcu, 0x2bdu, 0x2beu};
+    static const uint32_t hc_mots[3] = {0x2cbu, 0x2ccu, 0x2cdu};
+    write_tag_patch_file(folder, "tag_ch.mot", ch_mots);
+    write_tag_patch_file(folder, "tag_hc.mot", hc_mots);
+    /* Upgrade helena.bin to new size 0x1425c (tag poses + Christie pair throw). */
+    char path[256];
+    snprintf(path, sizeof path, "%s/helena.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) abort();
+    fputs("helena.bin", file);
+    if (fseek(file, 0x1425cu - 1u, SEEK_SET) || fputc(0, file) == EOF) abort();
+    fclose(file);
+    /* Synthetic helena_cameras.bin: 1 row (move 0x1c3, mode 3, script 0), 1 script, 4 streams. */
+    uint8_t blob[256];
+    uint32_t at = 0u;
+    const uint32_t hdr[6] = {1u, 1u, 1u, 1u, 1u, 1u};
+    memcpy(blob + at, hdr, sizeof hdr); at += (uint32_t)sizeof hdr;
+    uint8_t row[20] = {0};
+    row[2] = 0xc3u; row[3] = 0x01u;
+    row[8] = 0xffu; row[9] = 0xffu; row[10] = 0xffu; row[11] = 0xffu; row[12] = 3u;
+    memcpy(blob + at, row, sizeof row); at += (uint32_t)sizeof row;
+    const uint32_t scr0[] = {
+        0x3000du, 0u, 0u, 0x3000du, 1u, 0u, 0x3000du, 2u, 0u, 0x3000du, 3u, 0u, 0x10014u,
+    };
+    const uint32_t st[] = {0x10009u, 0x10009u, 0x10009u, 0x10009u};
+    const uint32_t offs[5] = {
+        0u, (uint32_t)sizeof scr0, (uint32_t)sizeof scr0 + 4u,
+        (uint32_t)sizeof scr0 + 8u, (uint32_t)sizeof scr0 + 12u,
+    };
+    memcpy(blob + at, offs, sizeof offs); at += (uint32_t)sizeof offs;
+    memcpy(blob + at, scr0, sizeof scr0); at += (uint32_t)sizeof scr0;
+    memcpy(blob + at, st, sizeof st); at += (uint32_t)sizeof st;
+    snprintf(path, sizeof path, "%s/helena_cameras.bin", folder);
+    file = fopen(path, "wb");
+    if (file == NULL || fwrite(blob, 1u, at, file) != at) abort();
+    fclose(file);
+}
+
 static void remove_files(const char *folder)
 {
     char links[256];
@@ -684,6 +760,12 @@ static void remove_files(const char *folder)
         snprintf(links, sizeof links, "%s/%s", folder, gameplay[i]);
         remove(links);
     }
+    snprintf(links, sizeof links, "%s/tag_ch.mot", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/tag_hc.mot", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/helena_cameras.bin", folder);
+    remove(links);
     snprintf(links, sizeof links, "%s/links.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/edges.bin", folder);

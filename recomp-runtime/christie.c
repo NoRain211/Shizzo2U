@@ -157,7 +157,7 @@ uint64_t recomp_christie_digest(void)
         "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
         "face1.argb", "comon.mot", "anime_cm.bin", "throw_cameras.bin", "command_list.bin",
         "launches.bin", "dummy.bin", "poses.bin", "rumble.bin", "helena.bin", "helena.mot", "subtitles.bin",
-        "win_cameras.bin"};
+        "win_cameras.bin", "tag_ch.mot", "tag_hc.mot", "helena_cameras.bin"};
     if (christie.costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -252,20 +252,114 @@ static uint32_t install_voice_partition(void)
     return table;
 }
 
-/* Her DOA3 generic tag throw (any partner), then the end row. */
-static uint32_t install_tag_throws(void)
+/* Validate and pre-relocate a DOA3 pair motion patch ({mot_id, rec_off} pairs
+   terminated by -1, each record holding 44 channel offsets) in runner memory. */
+static uint32_t install_tag_patch(const char *name, const uint32_t required[3])
 {
-    const float distance = 4.5f;
-    const uint32_t list = recomp_runner_alloc(2u * TAG_ROW, 4u);
-    if (list == 0u) return 0u;
-    memset(recomp_memory(list, 2u * TAG_ROW), 0, 2u * TAG_ROW);
-    for (uint32_t row = 0u; row < 2u; ++row) *recomp_memory(list + row * TAG_ROW, 1u) = 0xffu;
-    christie_put_u16(list + 2u, TAG_THROW_MOVE);
-    christie_put_u16(list + 4u, GENERIC_PARTNER);
-    memcpy(recomp_memory(list + 8u, 4u), &distance, 4u);
-    christie_put_u16(list + TAG_ROW + 2u, 0xffffu);
-    christie_put_u16(list + TAG_ROW + 4u, 0xffffu);
-    return list;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/%s", christie.folder, name);
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return 0u;
+    const long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    if (len < 8 || len > (long)TAG_PATCH_MAX || (len & 3) != 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return 0u;
+    }
+    const uint32_t size = (uint32_t)len;
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (buf == NULL) { fclose(file); return 0u; }
+    const bool read_ok = fread(buf, 1u, size, file) == size;
+    fclose(file);
+    if (!read_ok) { free(buf); return 0u; }
+
+    bool seen[3] = {false, false, false};
+    uint32_t count = 0u;
+    bool ok = false;
+    for (uint32_t p = 0u; p + 8u <= size && count < 16u; p += 8u, ++count) {
+        int32_t mot;
+        uint32_t rec_off;
+        memcpy(&mot, buf + p, 4u);
+        memcpy(&rec_off, buf + p + 4u, 4u);
+        if (mot < 0) {
+            ok = (mot == -1);
+            break;
+        }
+        if ((uint32_t)mot >= 1024u || (rec_off & 3u) != 0u || rec_off > size - 176u) break;
+        bool channels_ok = true;
+        for (uint32_t ch = 0u; ch < 44u; ++ch) {
+            uint32_t off;
+            memcpy(&off, buf + rec_off + 4u * ch, 4u);
+            if (off == 0u || off >= size) { channels_ok = false; break; }
+        }
+        if (!channels_ok) break;
+        for (uint32_t r = 0u; r < 3u; ++r)
+            if ((uint32_t)mot == required[r]) seen[r] = true;
+    }
+    if (!ok || !seen[0] || !seen[1] || !seen[2]) { free(buf); return 0u; }
+
+    const uint32_t base = recomp_runner_alloc(size, 4u);
+    if (base == 0u) { free(buf); return 0u; }
+    memcpy(recomp_memory(base, size), buf, size);
+    free(buf);
+    for (uint32_t p = 0u; ; p += 8u) {
+        const int32_t mot = (int32_t)*recomp_memory_u32(base + p);
+        if (mot < 0) break;
+        const uint32_t rec = base + *recomp_memory_u32(base + p + 4u);
+        for (uint32_t ch = 0u; ch < 44u; ++ch) {
+            uint32_t *slot = recomp_memory_u32(rec + 4u * ch);
+            *slot += base;
+        }
+    }
+    return base;
+}
+
+static void write_tag_throw_row(uint32_t dst, uint8_t partner, uint16_t mv, uint16_t pmv, float dist)
+{
+    memset(recomp_memory(dst, TAG_ROW), 0, TAG_ROW);
+    *recomp_memory(dst, 1u) = partner;
+    christie_put_u16(dst + 2u, mv);
+    christie_put_u16(dst + 4u, pmv);
+    memcpy(recomp_memory(dst + 8u, 4u), &dist, 4u);
+}
+
+/* Christie's generic (4P+K+H) and special+generic (66P+K+H) tag-throw tables,
+   plus Helena's TAG_THROWS[0] prepended with her Christie pair throw. */
+static void install_tag_throws(void)
+{
+    ChristieAssets *const a = &christie.assets;
+    const uint32_t generic = recomp_runner_alloc(2u * TAG_ROW, 4u);
+    if (generic != 0u) {
+        write_tag_throw_row(generic, 0xffu, TAG_THROW_MOVE, GENERIC_PARTNER, 4.5f);
+        write_tag_throw_row(generic + TAG_ROW, 0xffu, 0xffffu, 0xffffu, 0.0f);
+        a->tag_throws_generic = generic;
+    }
+    if (a->tag_patch_ch != 0u) {
+        const uint32_t special = recomp_runner_alloc(3u * TAG_ROW, 4u);
+        if (special != 0u) {
+            write_tag_throw_row(special, HELENA, TAG_PAIR_CH_MOVE, TAG_PAIR_CH_PARTNER, -2.5f);
+            write_tag_throw_row(special + TAG_ROW, 0xffu, TAG_THROW_MOVE, GENERIC_PARTNER, 4.5f);
+            write_tag_throw_row(special + 2u * TAG_ROW, 0xffu, 0xffffu, 0xffffu, 0.0f);
+            a->tag_throws_special = special;
+        }
+    }
+    if (a->helena_tag_throw && a->tag_patch_hc != 0u) {
+        const uint32_t tbl0 = *recomp_memory_u32(TAG_THROWS);
+        const uint32_t disc = tbl0 != 0u ? *recomp_memory_u32(tbl0 + HELENA * 4u) : 0u;
+        if (disc != 0u) {
+            uint32_t rows = 0u;
+            while (rows < 16u && christie_get_u16(disc + rows * TAG_ROW + 2u) != 0xffffu) ++rows;
+            if (rows < 16u) {
+                const uint32_t stock_bytes = (rows + 1u) * TAG_ROW;
+                const uint32_t list = recomp_runner_alloc(TAG_ROW + stock_bytes, 4u);
+                if (list != 0u) {
+                    write_tag_throw_row(list, CHRISTIE, TAG_PAIR_HC_MOVE, TAG_PAIR_HC_PARTNER, 5.1f);
+                    memcpy(recomp_memory(list + TAG_ROW, stock_bytes), recomp_memory(disc, stock_bytes), stock_bytes);
+                    a->disc_helena_tag_throws = disc;
+                    a->helena_tag_throws = list;
+                }
+            }
+        }
+    }
 }
 
 static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off, uint32_t header)
@@ -422,12 +516,15 @@ static void install_tag_poses(void)
         {HELENA, 0x1c1u, 0xe1u}, {CHRISTIE, 0xe1u, 0x1c1u},
         {HELENA, 0x1c2u, 0xe2u}, {CHRISTIE, 0xe2u, 0x1c2u}
     };
-    if (file_size(HELENA_BIN_ID) != HELENA_BIN_BYTES || file_size(HELENA_MOT_ID) != HELENA_MOT_BYTES)
+    const uint32_t hbin_size = file_size(HELENA_BIN_ID);
+    const bool valid_hbin = hbin_size == HELENA_BIN_BYTES || hbin_size == HELENA_BIN_BYTES_LEGACY;
+    if (!valid_hbin || file_size(HELENA_MOT_ID) != HELENA_MOT_BYTES)
         return;
     for (unsigned i = 0; i < 4u; ++i)
         if (memcmp(recomp_memory(christie.assets.pose_lists + TAG_POSE_OFFSET + 16u * i, sizeof pairs[i]),
                    pairs[i], sizeof pairs[i]) != 0) return;
     christie.assets.helena_poses = true;
+    christie.assets.helena_tag_throw = (hbin_size == HELENA_BIN_BYTES && christie.assets.tag_patch_hc != 0u);
     for (unsigned t = 0; t < 2u; ++t) {
         for (unsigned lead = 0; lead < 2u; ++lead) {
             const uint32_t size = (lead ? tag_poses[t].rows + 1u : 1u) * 16u;
@@ -449,7 +546,10 @@ void recomp_christie_install_assets(void)
     ChristieAssets *const a = &christie.assets;
     christie_records_init();
     a->collision_list = install_collisions();
-    a->tag_throws = install_tag_throws();
+    static const uint32_t req_ch[3] = {0x2bcu, 0x2bdu, 0x2beu};
+    static const uint32_t req_hc[3] = {0x2cbu, 0x2ccu, 0x2cdu};
+    a->tag_patch_ch = install_tag_patch("tag_ch.mot", req_ch);
+    a->tag_patch_hc = install_tag_patch("tag_hc.mot", req_hc);
     a->launch_rows = install_table("launches.bin", LAUNCH_BYTES);
     for (unsigned i = 0; a->launch_rows && i < LAUNCH_BYTES; i += 12u)
         if (*recomp_memory(a->launch_rows + i + 8u, 1u) >= 5u) a->launch_rows = 0u;
@@ -463,6 +563,7 @@ void recomp_christie_install_assets(void)
                           *recomp_memory_u32(a->pose_lists + TAG_POSE_OFFSET - POSE_ROW) != 2u))
         a->pose_lists = 0u;
     if (a->pose_lists) install_tag_poses();
+    install_tag_throws();
     a->pose_cameras = a->pose_lists ? a->pose_lists + POSE_LIST_BYTES : christie_install_pose_cameras();
     a->helena_pose_cameras = a->helena_poses ? christie_install_helena_pose_cameras() : 0u;
     a->win_cameras = christie_install_win_cameras();
@@ -470,6 +571,7 @@ void recomp_christie_install_assets(void)
         memset(a->her_tables, 0, sizeof a->her_tables);
         memset(a->her_camera_added, 0, sizeof a->her_camera_added);
         a->move_cameras = 0u;
+        a->helena_move_cameras = 0u;
         a->preview_cameras = false;
     }
     a->voice_partition = install_voice_partition();
@@ -549,9 +651,16 @@ void christie_write_lists(void)
         *recomp_memory_u32(POSE_CAMERAS + HELENA * 4u) = on ? a->helena_pose_cameras : DISC_HELENA_POSE_CAMERAS;
     *recomp_memory_u32(WIN_CAMERAS + CHRISTIE * 4u) = on && a->win_cameras != 0u ? a->win_cameras : DISC_WIN_CAMERAS;
     *recomp_memory_u32(MOVE_CAMERAS + CHRISTIE * 4u) = on && a->move_cameras != 0u ? a->move_cameras : DISC_MOVE_CAMERAS;
-    for (uint32_t kind = 0u; kind < 3u; kind += 2u)
-        *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS + 4u * kind) + CHRISTIE * 4u) =
-            on && a->tag_throws != 0u ? a->tag_throws : DISC_TAG_THROWS;
+    if (a->helena_move_cameras != 0u)
+        *recomp_memory_u32(MOVE_CAMERAS + HELENA * 4u) = on ? a->helena_move_cameras : a->disc_helena_move_cameras;
+    const uint32_t her_special = a->tag_throws_special != 0u ? a->tag_throws_special : a->tag_throws_generic;
+    *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS) + CHRISTIE * 4u) =
+        on && her_special != 0u ? her_special : DISC_TAG_THROWS;
+    *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS + 8u) + CHRISTIE * 4u) =
+        on && a->tag_throws_generic != 0u ? a->tag_throws_generic : DISC_TAG_THROWS;
+    if (a->helena_tag_throws != 0u)
+        *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS) + HELENA * 4u) =
+            on ? a->helena_tag_throws : a->disc_helena_tag_throws;
     const float distance = on ? 2.16f : 0.0f;
     christie_put_u16(TAG_PARTNER + CHRISTIE * 8u, on ? TAG_PARTNER_MOVE : 0xffffu);
     christie_put_u16(TAG_PARTNER + CHRISTIE * 8u + 2u, on ? TAG_PARTNER_MOVE + 1u : 0xffffu);

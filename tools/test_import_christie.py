@@ -149,31 +149,57 @@ class BankTests(unittest.TestCase):
 
     def test_helena_tag_poses_append_moves_scripts_and_only_the_two_motions(self):
         moves = 0x100
-        frames = moves + 450 * 8
+        sec6 = moves + 450 * 8
+        frames = sec6 + 48 + 4
         scripts = frames + 449 * 12
         stock = bytearray(scripts + 4096)
-        for section, offset in ((0, moves), (20, frames), (21, scripts)):
+        for section, offset in ((0, moves), (6, sec6), (20, frames), (21, scripts)):
             struct.pack_into("<I", stock, 4 * section, offset)
-        stock[frames - 8:frames] = b"sentinel"
+        stock[sec6 - 8:sec6] = b"sentinel"
+        dmg_off = sec6 + 48
+        struct.pack_into("<f4sI4sfI", stock, sec6, 0.8, b"\0" * 4, dmg_off, b"\0" * 4, 5.0, 0)
+        struct.pack_into("<f4sI4sfI", stock, sec6 + 24, 0.0, b"\0" * 4, 0xffffffff, b"\0" * 4, 0.0, 0)
+        stock[dmg_off:dmg_off + 2] = b"\x28\xff"
         source = stock.copy()
-        source += struct.pack("<4H", 0xffff, 3, 0x8225, 0xffff)
+        source_s6 = len(source)
+        source += struct.pack("<f4sI4sfI", 0.9, b"\0" * 4, source_s6 + 24, b"\0" * 4, 5.0, 0) + bytes([30, 40, 0xff])
+        struct.pack_into("<I", source, 4 * 6, source_s6)
+        empty_scr = len(source)
+        source += struct.pack("<H", 0xffff)
+        scr_297 = len(source)
+        source += struct.pack("<3H", 3, 0x8225, 0xffff)
+        scr_2cb = len(source)
+        source += struct.pack("<5H", 3, 0x58, 3, 0x1c00, 0xffff)
+        scr_2cd = len(source)
+        source += struct.pack("<3H", 3, 0x1f01, 0xffff)
         for i in range(1024):
-            struct.pack_into("<I", source, scripts + 4 * i, len(stock) + (2 if i == 0x297 else 0))
+            off = {0x297: scr_297, 0x2cb: scr_2cb, 0x2cd: scr_2cd}.get(i, empty_scr)
+            struct.pack_into("<I", source, scripts + 4 * i, off)
         for action, motion in ((0xf2, 0x29a), (0xf5, 0x297)):
             struct.pack_into("<H", source, moves + 8 * action, motion)
             source[frames + 12 * action] = action
+        for idx, (action, motion) in enumerate(tables.HELENA_TAG_THROW):
+            struct.pack_into("<HBBBBBB", source, moves + 8 * action, motion, 0, 4 if idx == 0 else 10 if idx == 1 else 0xd, 0 if idx < 2 else 0, 0, 0, 0)
+            source[frames + 12 * action] = idx + 1
         mot = bytes(4004)
         patch = bytearray(416)
         struct.pack_into("<4I", patch, 0, 0x297, 32, 0x29a, 224)
         struct.pack_into("<I", patch, 32, 24)
         struct.pack_into("<I", patch, 224 + 43 * 4, 208)
-        b, m = tables.helena_poses(stock, mot, source, patch, {3: 1})
+        b, m = tables.helena_poses(stock, mot, source, patch, {3: 1}, {0x58: 0x1821, 0x1c00: 0x1c00})
         h = bank.header(b)
-        self.assertEqual(b[h[0]:h[0] + 449 * 8], stock[moves:frames - 8])
-        self.assertEqual([bank.u16(b, h[0] + i * 8) for i in (449, 450)], [0x29a, 0x297])
-        self.assertEqual(b[h[0] + 451 * 8:h[20]], b"sentinel")
-        self.assertEqual(b[h[20] + 449 * 12::12], bytes([0xf2, 0xf5]))
+        self.assertEqual(b[h[0]:h[0] + 449 * 8], stock[moves:sec6 - 8])
+        self.assertEqual([bank.u16(b, h[0] + i * 8) for i in (449, 450, 451, 452, 453)],
+                         [0x29a, 0x297, 0x2cb, 0x2cc, 0x2cd])
+        self.assertEqual((b[h[0] + 451 * 8 + 4], b[h[0] + 452 * 8 + 4]), (1, 1))
+        self.assertEqual(b[h[0] + 454 * 8:h[20]], b"sentinel")
+        self.assertEqual(b[h[20] + 449 * 12::12], bytes([0xf2, 0xf5, 1, 2, 3]))
+        dmg1 = bank.u32(b, h[6] + 24 + 8)
+        self.assertEqual(b[dmg1:dmg1 + 3], bytes([30, 40, 0xff]))
+        self.assertEqual(bank.u32(b, h[6] + 48 + 8), 0xffffffff)
         self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x297)), (3, 0x831d, 0xffff))
+        self.assertEqual(struct.unpack_from("<5H", b, bank.u32(b, scripts + 4 * 0x2cb)), (3, 0x1821, 3, 0x1c00, 0xffff))
+        self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x2cd)), (3, 0x1801, 0xffff))
         self.assertEqual(len(m), len(mot) + 400)
         for motion, record, k, channel in ((0x297, 32, 0, 24), (0x29a, 224, 43, 208)):
             pos = bank.u32(m, motion * 4)
@@ -181,7 +207,7 @@ class BankTests(unittest.TestCase):
             self.assertEqual(bank.u32(m, pos + k * 4), len(mot) + channel)
             self.assertEqual(bank.u32(m, pos + 4), 0)
         with self.assertRaisesRegex(ValueError, "overlap"):
-            tables.helena_poses(stock, bytes(0x120000), source, patch, {3: 1})
+            tables.helena_poses(stock, bytes(0x120000), source, patch, {3: 1}, {0x58: 0x1821, 0x1c00: 0x1c00})
 
     def test_rumble_matches_strike_damage_and_keeps_effect_pairs(self):
         x = bytearray(0x695a00)
@@ -248,6 +274,12 @@ class BankTests(unittest.TestCase):
         self.assertEqual(payload[offs[1]:offs[2]], words(0x10000, 0x3000d, 1, 0, 0x10014))
         self.assertEqual(payload[offs[2]:offs[3]], words(0x20001, 0, 0x20008, 10, 0x10009))
         self.assertEqual(payload[offs[3]:], words(0x10009))
+        # move_map overrides Christie's move() renumbering for fighter-specific rows (Helena 0x1c1 -> 0x1c3).
+        mapped = tables.throw_cameras(
+            bytes(img), struct.pack("<HHfHHHH", 0, 0x1c1, 0.0, 3, 1, 0, 0),
+            [0x40 + 0x10 * min(i, 3) for i in range(5)], move_map={0x1c1: 0x1c3})
+        self.assertEqual(struct.unpack_from("<6I", mapped, 0), (1, 1, 0, 1, 0, 0))
+        self.assertEqual(struct.unpack_from("<HH", mapped, 24), (0, 0x1c3))
 
     def test_sound_map_ignores_fighter_bank_cues_when_voting_common_sfx(self):
         def fake_bin(cues):
@@ -295,6 +327,17 @@ class BankTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<2I", buf, p1), (recs[2], 0))
         self.assertEqual(p2, g2)
         self.assertEqual(struct.unpack_from("<2I", buf, p2), (recs[2], 0))
+
+    def test_tag_throw_command_records_walk_as_66pkh_and_4pkh(self):
+        rec66 = struct.pack("<H", 0x14f) + bank.TAG_THROW_66PKH
+        ops66, acc66 = bank.walk(rec66, len(rec66) - 1, bank.ACCEPT2, bank.ARGS)
+        self.assertEqual(bank.u16(rec66, acc66 - 2), 0x14f)
+        self.assertEqual((rec66[ops66[0]], rec66[ops66[1]], rec66[ops66[-1]], len(ops66)), (0x26, 6, bank.HELD, 7))
+
+        rec4 = struct.pack("<H", 0x150) + bank.TAG_THROW_4PKH
+        ops4, acc4 = bank.walk(rec4, len(rec4) - 1, bank.ACCEPT2, bank.ARGS)
+        self.assertEqual(bank.u16(rec4, acc4 - 2), 0x150)
+        self.assertEqual((rec4[ops4[0]], rec4[ops4[1]], rec4[ops4[-1]], len(ops4)), (0x2a, 6, 4, 6))
 
     def test_pose_subtitles_decode_six_languages_and_both_continue_rows(self):
         image = bytearray(0x310000)
