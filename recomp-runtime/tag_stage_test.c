@@ -429,6 +429,27 @@ static int test_dual_kick_tag_drop(void)
     *recomp_memory_u16(0x8a6d78u) = 0u;
     CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 3u);
     CHECK(*recomp_memory_u32(0x8a8c78u) == 0u && memory[0x8a8c7cu] == 0u);
+
+    /* Non-fall danger-wall state (FALL_STATE == 0, FALL_PHASE == -1, FALL_AIR == 0)
+       must NOT drop a valid outgoing tag-throw actor. */
+    memory[0x87d225u] = 0u;
+    *recomp_memory_u32(0xdf38c4u) = 0xffffffffu;
+    memory[0x87ae84u] = memory[0x87af18u] = 0u;
+    memory[0xdf3bf0u] = 1u;
+    *recomp_memory_u16(0x8a6d78u) = 15u;
+    *recomp_memory_u32(0x8a8c78u) = 0x20u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 4u);
+    CHECK(swap_seen_flags == 0u && *recomp_memory_u32(0x8a8c78u) == 3u && memory[0x8a8c7cu] == 1u);
+
+    /* Alternate actor slot (TAG_ACTOR_SLOT == 1) clears TAG_ACTOR_ALT using
+       TAG_ACTOR+5 (0x8a8c7d), matching retail 0xf1c00. */
+    *recomp_memory_u32(0x8a9730u) = 1u;
+    memory[0x87d225u] = 1u;
+    memory[0xdf3bf0u] = 1u;
+    *recomp_memory_u32(0x8a8498u) = 0x20u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 5u);
+    CHECK(*recomp_memory_u32(0x8a8498u) == 0u && memory[0x8a849cu] == 0u);
+    CHECK(memory[0xdf3bf0u] == 0u);
     return 0;
 }
 

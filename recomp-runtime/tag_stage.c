@@ -211,10 +211,12 @@ static void tag_actor_root_motion(void)
 }
 
 /* 0xf1c00(void): transfers the outgoing active fighter into TAG_ACTOR at tag
-   throw swap (0x10e0f0). Clear stale TAG_ACTOR flags first so a prior 0x20
-   hold bit cannot survive 0xf12c0's OR, and drop the outgoing actor if it was
-   in a jump-down/fall move, active danger transition, or frame-0 transition
-   (which passes -1 to 0xf17a0 and leaves TAG_ACTOR stuck without a script). */
+   throw swap (0x10e0f0). Retail 0xf1c00 reads side from TAG_ACTOR+5 (0x8a8c7d)
+   and selects TAG_ACTOR_ALT (0x8a8498) when TAG_ACTOR_SLOT (0x8a9730) == 1.
+   Clear stale TAG_ACTOR flags first so a prior 0x20 hold bit cannot survive
+   0xf12c0's OR, and drop the outgoing actor if it was in a jump-down/fall
+   move, an active stage-fall danger state, or a frame-0 transition (which
+   passes -1 to 0xf17a0 and leaves TAG_ACTOR stuck without a script). */
 static void tag_throw_actor_swap(void)
 {
     const uint32_t actor = *recomp_memory_u32(TAG_ACTOR_SLOT) == 1u ? TAG_ACTOR_ALT : TAG_ACTOR;
@@ -222,7 +224,7 @@ static void tag_throw_actor_swap(void)
     const bool drop = byte_at(TAG_MATCH) && side < 2u && (
         fighter_in_fall_motion(side) ||
         *recomp_memory_u16(FIGHTER_MOTION_FRAME + side * 2u) == 0u ||
-        byte_at(FIGHTER_DANGER + side) != 0u);
+        (fall_in_progress() && byte_at(FIGHTER_DANGER + side) != 0u));
     if (byte_at(TAG_MATCH)) *recomp_memory_u32(actor) = 0u;
     sub_000F1C00();
     if (drop) {

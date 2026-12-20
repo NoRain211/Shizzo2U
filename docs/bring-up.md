@@ -1189,7 +1189,7 @@ that `tag_stage.c` handles:
   `0xf0740` preserves `TAG_ACTOR.y` while `FALL_STATE == 1` and its side has
   not landed (`danger != 2`), and `0xf1c00` clears stale `TAG_ACTOR` flags
   (such as `0x20`) before the swap and drops any outgoing fall/jump-down,
-  active-danger, or frame-0 actor (resetting mid-jump flags if the partner was
+  active-fall danger, or frame-0 actor (resetting mid-jump flags if the partner was
   placed back on the upper tier).
 - **Tag KO replay (`0xe6af0`) and spectator stream (`0xff5e0` / `0x1000b0`):**
   KO replay restores `g_stage_slot`, area (`0x87d570`), previous area
