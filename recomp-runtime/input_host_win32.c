@@ -45,6 +45,23 @@ static uint32_t keyboard_text_exit_generation;
 #ifdef _WIN32
 static uint8_t async_swallowed[RECOMP_INPUT_KEY_COUNT];
 
+static void swallow_held_async_keys(void)
+{
+    for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
+        if ((GetAsyncKeyState(k) & 0x8000) != 0) async_swallowed[k] = 1u;
+    }
+}
+
+static void clear_async_swallow(void)
+{
+    memset(async_swallowed, 0, sizeof async_swallowed);
+}
+
+static bool alt_held(void)
+{
+    return keyboard[VK_MENU] != 0u || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+}
+
 static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
 {
     const uint32_t exit_gen = recomp_input_keyboard_text_exit_generation();
@@ -53,11 +70,8 @@ static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
         keyboard_text_exit_generation = exit_gen;
         if (clear_cached_keyboard) memset(keyboard, 0, sizeof keyboard);
     }
-    if (text_wanted || exited) {
-        for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
-            if ((GetAsyncKeyState(k) & 0x8000) != 0) async_swallowed[k] = 1u;
-        }
-    }
+    if (text_wanted || exited) swallow_held_async_keys();
+    if (alt_held() && (GetAsyncKeyState(VK_TAB) & 0x8000) != 0) async_swallowed[VK_TAB] = 1u;
     if (!text_wanted) {
         for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
             if (async_swallowed[k] && (GetAsyncKeyState(k) & 0x8000) == 0) async_swallowed[k] = 0u;
@@ -69,13 +83,19 @@ static bool pressed(int key)
 {
     if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
     if (recomp_input_keyboard_text_wanted()) return false;
+    if (key == VK_TAB && alt_held()) {
+        if ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0) async_swallowed[VK_TAB] = 1u;
+        return false;
+    }
     return keyboard[key] != 0u || (!async_swallowed[key] && (GetAsyncKeyState(key) & 0x8000) != 0);
 }
 
 static bool focused(void)
 {
+    HWND fg = GetForegroundWindow();
+    if (fg == NULL) return false;
     DWORD foreground_process = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &foreground_process);
+    GetWindowThreadProcessId(fg, &foreground_process);
     return foreground_process == GetCurrentProcessId();
 }
 
@@ -93,6 +113,9 @@ enum {
     VK_OEM_PLUS = 0xbb, VK_OEM_MINUS = 0xbd, VK_OEM_PERIOD = 0xbe, VK_OEM_3 = 0xc0, VK_OEM_4 = 0xdb, VK_OEM_5 = 0xdc, VK_OEM_6 = 0xdd, VK_ESCAPE = 0x1b,
 };
 
+static void swallow_held_async_keys(void) {}
+static void clear_async_swallow(void) {}
+
 static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
 {
     (void)text_wanted;
@@ -107,6 +130,7 @@ static bool pressed(int key)
 {
     if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
     if (recomp_input_keyboard_text_wanted()) return false;
+    if (key == VK_TAB && keyboard[VK_MENU] != 0u) return false;
     return keyboard[key] != 0u;
 }
 
@@ -280,15 +304,13 @@ static bool pad_rebind_active(void)
 
 /* recomp_input_host_test has no window; only its target defines RECOMP_INPUT_TEST_FOCUSED,
    so RECOMP_TEST_FOCUSED never takes the focus check away in the game. */
-static bool test_focused(void)
+static bool is_focused(void)
 {
 #ifdef RECOMP_INPUT_TEST_FOCUSED
-    static int set = -1;
-    if (set < 0) set = getenv("RECOMP_TEST_FOCUSED") != NULL;
-    return set != 0;
-#else
-    return false;
+    const char *value = getenv("RECOMP_TEST_FOCUSED");
+    if (value != NULL) return value[0] != '\0' && strcmp(value, "0") != 0;
 #endif
+    return focused();
 }
 
 static RecompInputGamepad keyboard_buttons; /* what the keymap pressed in the last sample */
@@ -553,17 +575,33 @@ static bool pad_has_input(const RecompInputGamepad *gamepad)
         gamepad->thumb_ry > 16000 || gamepad->thumb_ry < -16000;
 }
 
-static bool sample_keyboard(void)
+static bool sync_keyboard_focus(void)
 {
-    memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
-    if (!focused() && !test_focused()) {
+    const bool now_focused = is_focused();
+    if (!now_focused) {
+        if (keyboard_last_focused) {
+            keyboard_last_focused = false;
+            keyboard_snapshot_seen = 0u;
+        }
+        clear_async_swallow();
         recomp_input_keyboard_reset();
         memset(keyboard, 0, sizeof keyboard);
-        keyboard_last_focused = false;
+        memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
         keyboard_snapshot_generation = recomp_input_keyboard_generation();
         return false;
     }
-    keyboard_last_focused = true;
+    if (!keyboard_last_focused) {
+        keyboard_last_focused = true;
+        keyboard_snapshot_seen = 0u;
+        swallow_held_async_keys();
+    }
+    return true;
+}
+
+static bool sample_keyboard(void)
+{
+    memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
+    if (!sync_keyboard_focus()) return false;
     keyboard_snapshot_generation = recomp_input_keyboard_generation();
     recomp_input_keyboard_sample(keyboard);
     const bool text_wanted = recomp_input_keyboard_text_wanted();
@@ -595,7 +633,7 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
            key event starts a fresh snapshot. */
         const uint8_t bit = (uint8_t)(1u << port);
         const uint32_t gen = recomp_input_keyboard_generation();
-        const bool now_focused = focused() || test_focused();
+        const bool now_focused = is_focused();
         if (kb_port == 0u || keyboard_snapshot_port != kb_port ||
             keyboard_snapshot_seen == 0u || (keyboard_snapshot_seen & bit) != 0u ||
             keyboard_snapshot_generation != gen || keyboard_last_focused != now_focused) {
@@ -649,8 +687,9 @@ int recomp_input_host_take_press(bool pad)
     if (!pad_owner(false)) return -1; /* the edge state below is the owner's */
     const int count = pad ? RECOMP_INPUT_PAD_SOURCE_COUNT : RECOMP_INPUT_KEY_COUNT;
     const bool text_wanted = !pad && recomp_input_keyboard_text_wanted();
-    if (!pad) sync_text_swallow(text_wanted, true);
-    const bool keys = !text_wanted && (focused() || test_focused());
+    const bool has_focus = !pad && sync_keyboard_focus();
+    if (has_focus) sync_text_swallow(text_wanted, true);
+    const bool keys = has_focus && !text_wanted;
     for (int source = 0; source < count; ++source) {
         bool down = false;
         if (!pad) down = keys && recomp_input_host_source_name(false, source) != NULL && pressed(source);
@@ -725,7 +764,7 @@ static int host_key_vk(RecompInputHostKey key)
 
 bool recomp_input_host_key(RecompInputHostKey key)
 {
-    if (!focused() && !test_focused()) return false;
+    if (!sync_keyboard_focus()) return false;
     const bool text_wanted = recomp_input_keyboard_text_wanted();
     sync_text_swallow(text_wanted, true);
     if (text_wanted) return false;

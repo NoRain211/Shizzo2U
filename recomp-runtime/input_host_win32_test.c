@@ -54,6 +54,15 @@ static void set_pad_type(const char *type)
 #endif
 }
 
+static void set_test_focused(bool focused)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_TEST_FOCUSED", focused ? "1" : "0");
+#else
+    setenv("RECOMP_TEST_FOCUSED", focused ? "1" : "0", 1);
+#endif
+}
+
 static uint32_t rumbled[2];
 
 static bool SDLCALL record_rumble(void *userdata, Uint16 low, Uint16 high)
@@ -269,6 +278,71 @@ static int keymap(void)
     CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) != 0u);
     recomp_input_keyboard_event(0x0du, false);
     recomp_input_keyboard_reset();
+    /* Alt+Tab must never register as Tab (host key, bound game button, or
+       rebind press), including when Alt releases before Tab or on a sub-frame
+       tap; a fresh bare Tab still reads normally. */
+    recomp_input_host_bind(RECOMP_INPUT_BIND_START, false, 0x09); /* Tab */
+    (void)recomp_input_host_take_press(false);
+    recomp_input_keyboard_event(0x12u, true); /* Alt (VK_MENU) */
+    recomp_input_keyboard_event(0x09u, true); /* Tab (VK_TAB) */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK((pad.buttons & 0x0010u) == 0u);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+    CHECK(recomp_input_host_take_press(false) == -1);
+    /* Lifting Alt while Tab is still held must not emit a spurious Tab edge. */
+    recomp_input_keyboard_event(0x12u, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK((pad.buttons & 0x0010u) == 0u);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+    CHECK(recomp_input_host_take_press(false) == -1);
+    /* Releasing Tab and pressing bare Tab works normally. */
+    recomp_input_keyboard_event(0x09u, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) == 0u);
+    recomp_input_keyboard_event(0x09u, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) != 0u);
+    CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    CHECK(recomp_input_host_take_press(false) == 0x09);
+    recomp_input_keyboard_event(0x09u, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) == 0u);
+    /* Sub-frame Alt+Tab tap after Alt was already sampled must not leak Tab. */
+    recomp_input_keyboard_event(0x12u, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+    recomp_input_keyboard_event(0x09u, true);
+    recomp_input_keyboard_event(0x09u, false);
+    recomp_input_keyboard_event(0x12u, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) == 0u);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    recomp_input_host_bind(RECOMP_INPUT_BIND_START, false, -1); /* restore Enter */
+    recomp_input_keyboard_reset();
+    /* Focus loss via recomp_input_host_key() clears cached keys and buttons,
+       drops events while unfocused, and restores normal presses on regain. */
+    recomp_input_keyboard_event('Z', true);
+    recomp_input_keyboard_event(0x09u, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    set_test_focused(false);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    recomp_input_host_keyboard_buttons(&keys);
+    CHECK(keys.buttons == 0u && keys.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK(recomp_input_host_take_press(false) == -1);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    set_test_focused(true);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    /* Focus loss between port 0 and a nonzero kb_port clears cached state. */
+    recomp_input_host_set_keyboard_port(1u);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    set_test_focused(false);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_Z));
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    set_test_focused(true);
+    recomp_input_keyboard_reset();
+    recomp_input_host_set_keyboard_port(0u);
     /* Enabling text capture between port 0 and a nonzero kb_port must drop stale keys. */
     recomp_input_host_set_keyboard_port(1u);
     recomp_input_keyboard_event('Z', true);

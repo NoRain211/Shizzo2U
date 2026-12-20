@@ -27,8 +27,13 @@ static void event_locked(uint32_t key, bool down)
 {
     if (!down) swallow[key] = 0u;
     else if (!held[key]) {
-        pending[key] = 1u;
-        hotkey_pending[key] = 1u;
+        /* Alt+Tab is an OS window switch: swallow Tab until released, even if
+           Alt lifts first or the tap finishes before the next sample. */
+        if (key == 0x09u && held[0x12u]) swallow[key] = 1u;
+        else {
+            pending[key] = 1u;
+            hotkey_pending[key] = 1u;
+        }
     }
     held[key] = (uint8_t)down;
     ++generation;
