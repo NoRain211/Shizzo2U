@@ -439,6 +439,7 @@ def _shift_bone1_physics(out_cat, lift):
             continue
         struct.pack_into("<6f", phys, at + 4, *vals)
 
+    bound, rigid = set(), set()
     seen_off, seen_buf = set(), set()
     lift32 = lift.astype(np.float32)
     for _kind, ek, off in eff_entries:
@@ -446,9 +447,18 @@ def _shift_bone1_physics(out_cat, lift):
             continue
         seen_off.add(off)
         if ek == 1 and off + 0x30 <= len(phys) and phys[off + 1] == 1:
+            if off + 0x50 <= len(phys):
+                if u32(phys, off + 0x44):
+                    bound.add(phys[off + 2])
+                binding = u32(phys, off + 0x4C)
+                if binding and binding + 4 <= len(phys):
+                    tag, obj = struct.unpack_from("<HH", phys, binding)
+                    if tag in (0xFFFE, 0xFFFF):
+                        bound.add(obj)
             root = np.array(struct.unpack_from("<3f", phys, off + 0x14)) + lift
             struct.pack_into("<3f", phys, off + 0x14, *root)
         elif ek == 2 and off + 0x5C <= len(phys) and phys[off + 7] == 0xFF and phys[off + 2] == 1:
+            bound.add(phys[off + 4])
             cols, rows = phys[off + 5], phys[off + 6]
             flags = u32(phys, off + 8)
             p40 = u32(phys, off + 0x40)
@@ -471,7 +481,10 @@ def _shift_bone1_physics(out_cat, lift):
                 for q in _iter_grid_nodes(phys, p58, cols * rows):
                     vx, vy, vz = struct.unpack_from("<3f", phys, q)
                     struct.pack_into("<3f", phys, q, vx + lx, vy + ly, vz + lz)
-        elif ek == 3 and off + 16 <= len(phys) and phys[off + 3] == 1:
+        elif ek == 3 and off + 16 <= len(phys):
+            rigid.add(struct.unpack_from("<H", phys, off)[0])
+            if phys[off + 3] != 1:
+                continue
             t3 = np.array(struct.unpack_from("<3f", phys, off + 4)) + lift
             struct.pack_into("<3f", phys, off + 4, *t3)
         elif ek == 5 and off + 0x28 <= len(phys) and phys[off] == 1:
@@ -483,12 +496,14 @@ def _shift_bone1_physics(out_cat, lift):
                 nodes[real, :3] += lift32
                 phys[first:last] = nodes.tobytes()
     out_cat[b_start:b_end] = phys
+    # Rigid attachments already move through their translation above.
+    return bound - rigid
 
 
 def _shift_head_bone(out_xpr, out_cat, lift):
     """Shift bone 1 (head) meshes, APV morphs, neck joint (1, 0), and bone-1 physics by lift."""
     objs = parse_xpr(out_xpr)[3]
-    head_objs = set()
+    head_objs, extras = set(), set()
     primary_head = None
     q = 0x14
     while u32(out_cat, q):
@@ -503,7 +518,13 @@ def _shift_head_bone(out_xpr, out_cat, lift):
                 p += 3
         elif tag == 5 and out_cat[p] == 0xF0 and out_cat[p + 1] != 0xFE and out_cat[p + 2] != 0xFE:
             head_objs.add(out_cat[p + 2])
+        elif tag == 7:
+            while p < u32(out_cat, 8) and out_cat[p] != 0xFE:
+                extras.add(out_cat[p])
+                p += 1
         q += 8
+    # Move the pinned vertices of extra meshes with their simulated hair or cloth.
+    head_objs.update(extras & _shift_bone1_physics(out_cat, lift))
     for oi in head_objs:
         if oi < len(objs):
             _transform_xpr_obj(out_xpr, objs[oi], lift)
@@ -570,8 +591,6 @@ def _shift_head_bone(out_xpr, out_cat, lift):
                 if vi not in weighted_verts:
                     v[vi, 0:3] += d32
             out_xpr[vo:vo + vn * 32] = v.tobytes()
-
-    _shift_bone1_physics(out_cat, lift)
 
 
 def fit_doa3_eyes(xpr, cat, stock_xpr, stock_cat):
