@@ -202,6 +202,7 @@ enum {
     FACE_TABLE = 0x0068ee08u,
     FACE_TABLE_ALT = 0x0068ee88u,
     FACE_LOG_SIZE = 6u, FACE_SIZE = 64u, FACE_ROWS = 51u,
+    PANEL_TAG_FACE = 0x000bd120u,
     PANEL_FACE = 0x000bd240u,
     SPRITE_GROUPS = 0x00686698u,
     PANEL_GROUP = 0x2au,
@@ -265,6 +266,8 @@ enum {
     CHARGE_CLASS = 13u,              /* 4P+K charge motion class (0xd) */
     CHARGE_STRIKE = 0x117u,
     CONTINUE_LINE = 0x000c6750u,
+    INTRO_MOVE = 0x00110b70u,
+    FEMALE_TABLE = 0x006ac5d0u,
     SFX_QUEUE_PUSH = 0x000fc800u,
     CONTINUE_SUBTITLE_SHOW = 0x000baac0u,
     MATCH_WINNER = 0x0087d23au,

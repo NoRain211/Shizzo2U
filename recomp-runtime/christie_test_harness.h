@@ -72,6 +72,8 @@ enum {
     MATCH_WINNER = 0x0087d23au,
     CONTINUE_DURATION = 0x008a3814u,
     CONTINUE_SUB_TABLE = 0x006903c8u,
+    FEMALE_TABLE = 0x006ac5d0u,
+    BASS = 9u,
 };
 
 extern int32_t last_esp_delta;

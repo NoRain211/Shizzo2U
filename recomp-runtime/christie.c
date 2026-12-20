@@ -215,21 +215,25 @@ static uint32_t install_collisions(void)
     return list;
 }
 
-/* Group 0x2a's rect table with two more rows, her face in spvs.xpr's textures 11 and 14. */
+/* Group 0x2a's rect table with four more rows: her 80x48 single face in spvs.xpr's
+   textures 11 and 14, and her 60x48 tag face in textures 5 and 8. */
 static uint32_t install_panel_rects(void)
 {
     christie.assets.disc_panel_rects = *recomp_memory_u32(SPRITE_GROUPS + PANEL_GROUP * 4u);
     if (christie.assets.disc_panel_rects == 0u) return 0u;
     const uint32_t size = PANEL_ROWS * SPRITE_ROW;
-    const uint32_t table = recomp_runner_alloc(size + 2u * SPRITE_ROW, 4u);
+    const uint32_t table = recomp_runner_alloc(size + 4u * SPRITE_ROW, 4u);
     if (table == 0u) return 0u;
     memcpy(recomp_memory(table, size), recomp_memory(christie.assets.disc_panel_rects, size), size);
-    for (uint32_t set = 0u; set < 2u; ++set) {
-        const uint32_t row = table + size + set * SPRITE_ROW;
+    static const struct { uint16_t width, texture; } added[4] = {
+        {80u, 11u}, {80u, 14u}, {60u, 5u}, {60u, 8u},
+    };
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const uint32_t row = table + size + i * SPRITE_ROW;
         memset(recomp_memory(row, SPRITE_ROW), 0, SPRITE_ROW);
-        christie_put_u16(row + 4u, 80u);
+        christie_put_u16(row + 4u, added[i].width);
         christie_put_u16(row + 6u, 48u);
-        christie_put_u16(row + 8u, set == 0u ? 11u : 14u);
+        christie_put_u16(row + 8u, added[i].texture);
         christie_put_u16(row + 10u, PANEL_GROUP);
     }
     return table;

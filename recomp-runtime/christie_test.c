@@ -120,7 +120,15 @@ void sub_0011E410(void) { recomp_runtime.registers.eax = 7u; }
 void sub_00137530(void) { random_count = *u(CURSOR_COUNT); }
 void sub_00025220(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_00013DF0(void) { ai_index = *b(STAT_INDEX + CHRISTIE); }
+void sub_000BD120(void) { recomp_runtime.registers.eax = 0x2a0018u; }
 void sub_000BD240(void) { recomp_runtime.registers.eax = 0x2a0036u; }
+void sub_00110B70(void)
+{
+    const uint32_t side = argument(0u);
+    const uint8_t self = *b(SIDE_CHARACTER + side * 0x94u);
+    const uint8_t opp = *b(SIDE_CHARACTER + (side ^ 1u) * 0x94u);
+    recomp_runtime.registers.eax = self == BASS && *b(FEMALE_TABLE + opp) != 0u ? 0xdbu : 0xa7u;
+}
 void sub_000149A0(void) { ai_index = (uint8_t)(*b(STAT_INDEX + CHRISTIE) + 0x10u); }
 void sub_00025450(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_00025710(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
@@ -927,12 +935,39 @@ int main(void)
     expect("her panel rows", panel >= RUNNER_MEMORY && *u(panel + 0x82u * 12u) == 0x12345678u &&
         *(uint16_t *)(void *)b(panel + 0x83u * 12u + 4u) == 80u && *(uint16_t *)(void *)b(panel + 0x83u * 12u + 6u) == 48u &&
         *(uint16_t *)(void *)b(panel + 0x83u * 12u + 8u) == 11u && *(uint16_t *)(void *)b(panel + 0x84u * 12u + 8u) == 14u &&
-        *(uint16_t *)(void *)b(panel + 0x83u * 12u + 10u) == 0x2au && *(uint16_t *)(void *)b(panel + 0x84u * 12u + 10u) == 0x2au);
+        *(uint16_t *)(void *)b(panel + 0x83u * 12u + 10u) == 0x2au && *(uint16_t *)(void *)b(panel + 0x84u * 12u + 10u) == 0x2au &&
+        *(uint16_t *)(void *)b(panel + 0x85u * 12u + 4u) == 60u && *(uint16_t *)(void *)b(panel + 0x85u * 12u + 6u) == 48u &&
+        *(uint16_t *)(void *)b(panel + 0x85u * 12u + 8u) == 5u && *(uint16_t *)(void *)b(panel + 0x86u * 12u + 8u) == 8u &&
+        *(uint16_t *)(void *)b(panel + 0x85u * 12u + 10u) == 0x2au && *(uint16_t *)(void *)b(panel + 0x86u * 12u + 10u) == 0x2au);
     expect("her panel face", call(0x000bd240u, 1u, CHRISTIE, 0u, 0u) == 0x2a0083u &&
+        call(0x000bd240u, 1u, 0u, 0u, 0u) == 0x2a0036u &&
         call(0x000bd240u, 1u, KASUMI, 0u, 0u) == 0x2a0036u);
+    expect("her tag panel face", call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0085u && last_esp_delta == 4 &&
+        call(0x000bd120u, 1u, 0u, 0u, 0u) == 0x2a0018u &&
+        call(0x000bd120u, 1u, KASUMI, 0u, 0u) == 0x2a0018u);
     *b(VIDEO_MODE_FLAGS) = 1u;
-    expect("her other panel face", call(0x000bd240u, 1u, CHRISTIE, 0u, 0u) == 0x2a0084u);
+    expect("her other panel face", call(0x000bd240u, 1u, CHRISTIE, 0u, 0u) == 0x2a0084u &&
+        call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0086u);
     *b(VIDEO_MODE_FLAGS) = 0u;
+
+    /* Bass picks his female-opponent intro (0xdb) against Christie without leaving 0x6ac5d0 set. */
+    *b(FEMALE_TABLE + KASUMI) = 1u;
+    *b(FEMALE_TABLE + CHRISTIE) = 0u;
+    *b(FEMALE_TABLE + 0u) = 0u;
+    *b(SIDE_CHARACTER) = BASS;
+    *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
+    expect("bass female intro vs christie p2", call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xdbu &&
+        *b(FEMALE_TABLE + CHRISTIE) == 0u);
+    *b(SIDE_CHARACTER) = CHRISTIE;
+    *b(SIDE_CHARACTER + 0x94u) = BASS;
+    expect("bass female intro vs christie p1", call(0x00110b70u, 1u, 1u, 0u, 0u) == 0xdbu &&
+        *b(FEMALE_TABLE + CHRISTIE) == 0u);
+    *b(SIDE_CHARACTER) = BASS;
+    *b(SIDE_CHARACTER + 0x94u) = 0u;
+    expect("bass male intro vs zack", call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xa7u &&
+        *b(FEMALE_TABLE + 0u) == 0u);
+    *b(SIDE_CHARACTER + 0x94u) = KASUMI;
+    expect("bass female intro vs kasumi", call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xdbu);
 
     test_combat_and_subtitles(folder);
 
