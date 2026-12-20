@@ -175,6 +175,38 @@ static class EditorChecks
         Check(loaded.Tracks[1].File == "first.adx" && loaded.Tracks[1].Name == "First");
         Check(((List<Track>)Get(editor, "music")).Count == 2);
 
+        // Christie appears as an assignable slot immediately after Hitomi (bgm_doa2_ko.adx)
+        // in the Assignments tab without polluting the DOA2U album tracks.
+        File.WriteAllText("jukebox/doa2u/names.txt",
+            "album = Titles\nbgm_doa2_le.adx = Leifang\nbgm_doa2_ko.adx = Hitomi\nbgm_doa2_sel.adx = Select\n",
+            new UTF8Encoding(false));
+        File.WriteAllBytes("disc/DOA2/bgm.afs",
+            Archive(new[] {"bgm_doa2_le.adx", "bgm_doa2_ko.adx", "bgm_doa2_sel.adx"}, new uint[] {44100, 44100, 44100}));
+        var withHitomi = (Album)Run(editor, "LoadDoa2u");
+        var hitomiMusic = (List<Track>)Get(editor, "music");
+        Check(withHitomi.Tracks.Count == 3);
+        Check(hitomiMusic.Count == 4);
+        Check(hitomiMusic[1].File == "bgm_doa2_ko.adx" && hitomiMusic[2].File == "@christie" &&
+              hitomiMusic[2].Name == "Christie" && hitomiMusic[3].File == "bgm_doa2_sel.adx");
+        Set(picker, "music", hitomiMusic);
+        Set(picker, "assigned", new Dictionary<string, string>());
+        Set(picker, "editedSlots", new HashSet<string>());
+        Run(picker, "BuildSlots");
+        Check(slots.Rows.Count >= 4 && Convert.ToString(slots.Rows[2].Cells[0].Value) == "Christie");
+        object christieChoice = null;
+        foreach (object item in ((DataGridViewComboBoxColumn)slots.Columns[1]).Items)
+        {
+            var track = (Track)choice.GetField("Track").GetValue(item);
+            if (track != null && track.File == "a.adx") christieChoice = item;
+        }
+        Check(christieChoice != null);
+        slots.Rows[2].Cells[1].Value = christieChoice;
+        Run(picker, "SlotEdited", null, new DataGridViewCellEventArgs(1, 2));
+        var christieAssigned = (Dictionary<string, string>)Get(picker, "assigned");
+        Check(christieAssigned["@christie"] == "DOA4\ta.adx");
+        string christieSaved = (string)Call("AssignmentText", assignments, christieAssigned);
+        Check(christieSaved.Contains("@christie\tDOA4\ta.adx\n") && christieSaved.Contains("# mine\n"));
+
         // The known folders keep their tabs, as jukebox.c's KNOWN entries do; doaxbv is DOAX.
         foreach (var pair in new[] { new[] {"doa3", "DOA3"}, new[] {"doa4", "DOA4"}, new[] {"doaxbv", "DOAX"} })
         {

@@ -1503,7 +1503,23 @@ static void test_christie_cpu_theme(const char *base)
     const int user = find_album("USER");
     CHECK(doa3 >= 0 && christie_track >= 0 && user >= 0 && albums[user].count == 1u);
 
-    /* CPU Christie plays DOA3 / 16.adx; double select (cb220 then cb270) is idempotent. */
+    /* Christie appears as an assignable slot immediately after Hitomi, without
+       shifting the DOA2U default track index of later slots (Select). */
+    CHECK(target_count == 4u);
+    CHECK(strcmp(targets[0].file, "bgm_doa2_le.adx") == 0);
+    CHECK(strcmp(targets[1].file, "bgm_doa2_ko.adx") == 0);
+    CHECK(strcmp(targets[2].file, CHRISTIE_SLOT_ID) == 0 && strcmp(targets[2].name, "Christie") == 0);
+    CHECK(strcmp(targets[3].file, "bgm_doa2_sel.adx") == 0);
+    unsigned song_album = 99u, song_track = 99u;
+    CHECK(!recomp_jukebox_slot_song(0u, &song_album, &song_track) && song_album == 0u && song_track == 0u);
+    CHECK(!recomp_jukebox_slot_song(1u, &song_album, &song_track) && song_album == 0u && song_track == 1u);
+    CHECK(!recomp_jukebox_slot_song(2u, &song_album, &song_track) &&
+        song_album == (unsigned)doa3 && song_track == (unsigned)christie_track);
+    CHECK(!recomp_jukebox_slot_song(3u, &song_album, &song_track) && song_album == 0u && song_track == 2u);
+    recomp_jukebox_choose(ROW_TARGET, 2u);
+    CHECK(strcmp(recomp_jukebox_value(ROW_ASSIGNED), "Original") == 0);
+
+    /* CPU Christie plays DOA3 / 16.adx by default; double select (cb220 then cb270) is idempotent. */
     music_mute_handle_stub = 0u;
     toasts = 0u;
     recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
@@ -1556,9 +1572,72 @@ static void test_christie_cpu_theme(const char *base)
     recomp_jukebox_confirm(ROW_ASSIGNED); /* clear Leifang assignment */
     stop();
 
-    /* Explicit Stage Music Random takes precedence over Christie's CPU theme. */
+    /* Explicit ADX assignment on Christie's own slot overrides automatic 16.adx,
+       saves under stable @christie ID, and preserves Stage/Versus random priority. */
+    page.album = (unsigned)doa3;
+    page.track = 0u; /* Kasumi (01.adx) */
+    page.target = 2u; /* Christie */
+    recomp_jukebox_confirm(ROW_TARGET);
+    CHECK(targets[2].album == doa3 && targets[2].track == 0);
+    CHECK(recomp_jukebox_slot_song(2u, &song_album, &song_track) &&
+        song_album == (unsigned)doa3 && song_track == 0u);
+    CHECK(strcmp(recomp_jukebox_value(ROW_ASSIGNED), "DOA3: Kasumi") == 0);
+    char saved_text[1024];
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    (void)read_text(path, saved_text, sizeof saved_text);
+    CHECK(strstr(saved_text, "@christie\tDOA3\t01.adx\n") != NULL);
+    toasts = 0u;
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && !player.user &&
+        player.album == (unsigned)doa3 && player.track == 0u);
+    CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Kasumi") == 0);
+    stop();
+
+    /* Explicit Stage Music Random still takes precedence over Christie's explicit assignment. */
     recomp_jukebox_choose(ROW_STAGES, STAGE_RANDOM);
-    const unsigned stage_at_before = stage_pool.deck_at;
+    unsigned stage_at_before = stage_pool.deck_at;
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && stage_pool.deck_at != stage_at_before);
+    recomp_jukebox_choose(ROW_STAGES, STAGE_ORIGINAL);
+    stop();
+
+    /* Explicit USER assignment on Christie's slot persists across reload and reinstall. */
+    page.album = (unsigned)user;
+    page.track = 0u;
+    page.target = 2u;
+    recomp_jukebox_confirm(ROW_TARGET);
+    CHECK(targets[2].album == user && targets[2].track == 0);
+    (void)read_text(path, saved_text, sizeof saved_text);
+    CHECK(strstr(saved_text, "@christie\tUSER\tMy Song.wav\n") != NULL);
+    recomp_jukebox_page_opened();
+    use_test_adx(adx_path);
+    CHECK(targets[2].album == user && targets[2].track == 0);
+    recomp_jukebox_install(true); /* online boot still loads host assignment */
+    CHECK(targets[2].album == user && targets[2].track == 0);
+    recomp_jukebox_install(false);
+    CHECK(targets[2].album == user && targets[2].track == 0);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && player.user && player.album == (unsigned)user);
+    stop();
+
+    /* Clearing Christie's assignment removes @christie and reverts to automatic DOA3 / 16.adx. */
+    page.target = 2u;
+    recomp_jukebox_confirm(ROW_ASSIGNED);
+    CHECK(targets[2].album == -1 && targets[2].track == -1);
+    (void)read_text(path, saved_text, sizeof saved_text);
+    CHECK(strstr(saved_text, "@christie") == NULL);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && !player.user &&
+        player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+    stop();
+
+    /* Explicit Stage Music Random takes precedence over Christie's automatic CPU theme. */
+    recomp_jukebox_choose(ROW_STAGES, STAGE_RANDOM);
+    stage_at_before = stage_pool.deck_at;
     recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
     recomp_jukebox_music_start(0, 0x0010001cu);
     CHECK(player.playing && player.versus && stage_pool.deck_at != stage_at_before);
@@ -1592,22 +1671,81 @@ static void test_christie_cpu_theme(const char *base)
     recomp_jukebox_set_rollback_replaying(false);
     CHECK(!player.playing && music_mute_handle_stub == 0u);
 
-    /* Missing-music fallback: unreadable 16.adx leaves game BGM unmuted. */
+    /* Unresolvable @christie assignment from a missing album is preserved on save
+       and falls back to automatic DOA3 / 16.adx at runtime. */
+    static const char kept_christie[] = "@christie\tDOA4\tmissing.adx\n";
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    write_file(path, kept_christie, sizeof kept_christie - 1u);
+    recomp_jukebox_page_opened();
+    use_test_adx(adx_path);
+    CHECK(targets[2].album == -1 && targets[2].track == -1);
+    page.album = (unsigned)doa3;
+    page.track = 0u;
+    page.target = 0u; /* Leifang */
+    recomp_jukebox_confirm(ROW_TARGET);
+    (void)read_text(path, saved_text, sizeof saved_text);
+    CHECK(strstr(saved_text, "@christie\tDOA4\tmissing.adx\n") != NULL);
+    recomp_jukebox_confirm(ROW_ASSIGNED); /* clear Leifang */
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+    stop();
+
+    /* Missing-music fallback: unreadable explicit Christie assignment falls back to DOA3 / 16.adx. */
+    page.album = (unsigned)doa3;
+    page.track = 0u; /* 01.adx */
+    page.target = 2u; /* Christie */
+    recomp_jukebox_confirm(ROW_TARGET);
+    remove(adx_path); /* delete 01.adx while 16.adx remains readable */
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus &&
+        player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+    stop();
+
+    /* Missing-music fallback: unreadable explicit assignment AND unreadable 16.adx leave game BGM unmuted. */
     snprintf(path, sizeof path, "%s/jukebox/doa3/16.adx", base);
     remove(path);
     recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
     recomp_jukebox_music_start(0, 0x0010001cu);
     CHECK(!player.playing && music_mute_handle_stub == 0u);
 
-    /* Missing-music fallback: DOA3 album without 16.adx leaves game BGM unmuted. */
+    /* Missing-music fallback: DOA3 album without 16.adx leaves game BGM unmuted and
+       recomp_jukebox_slot_song reports no default album match for Christie. */
+    page.target = 2u;
+    recomp_jukebox_confirm(ROW_ASSIGNED);
     static const char doa3_no_christie[] = "#title\tDead or Alive 3\n01.adx\t-1\t-1\tKasumi\n";
     snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
     write_file(path, doa3_no_christie, sizeof doa3_no_christie - 1u);
     recomp_jukebox_page_opened();
-    use_test_adx(adx_path);
+    CHECK(!recomp_jukebox_slot_song(2u, &song_album, &song_track) && song_album >= album_count);
     recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
     recomp_jukebox_music_start(0, 0x0010001cu);
     CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* A full music table keeps its final entry: Christie's slot is extra room. */
+    Track *full = calloc(MAX_MUSIC_ENTRIES, sizeof *full);
+    CHECK(full != NULL);
+    if (full != NULL) {
+        Track *const own_tracks = albums[0].tracks;
+        const unsigned own_count = albums[0].count;
+        snprintf(full[0].file, sizeof full[0].file, "bgm_doa2_ko.adx");
+        for (unsigned t = 1u; t < MAX_MUSIC_ENTRIES; ++t)
+            snprintf(full[t].file, sizeof full[t].file, "extra_%03u.adx", t);
+        albums[0].tracks = full;
+        albums[0].count = MAX_MUSIC_ENTRIES;
+        recomp_jukebox_install(false);
+        CHECK(target_count == MAX_TARGETS);
+        CHECK(strcmp(targets[1].file, CHRISTIE_SLOT_ID) == 0);
+        CHECK(strcmp(targets[MAX_TARGETS - 1].file, "extra_255.adx") == 0);
+        CHECK(!recomp_jukebox_slot_song(MAX_TARGETS - 1, &song_album, &song_track) &&
+            song_album == 0u && song_track == MAX_MUSIC_ENTRIES - 1);
+        albums[0].tracks = own_tracks;
+        albums[0].count = own_count;
+        free(full);
+        recomp_jukebox_install(false);
+        CHECK(target_count == 4u);
+    }
 
     recomp_jukebox_shutdown();
 #ifdef _WIN32

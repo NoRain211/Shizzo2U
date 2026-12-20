@@ -46,6 +46,10 @@ unsigned recomp_jukebox_choices(unsigned row);   /* left/right steps through the
 unsigned recomp_jukebox_choice(unsigned row);
 void recomp_jukebox_choose(unsigned row, unsigned choice);
 void recomp_jukebox_confirm(unsigned row);
+/* What a slot plays: its assigned album and track (true), or its default
+   track (false; album >= album count when a virtual slot has no default track
+   imported). */
+bool recomp_jukebox_slot_song(unsigned slot, unsigned *album, unsigned *track);
 /* UTF-8, to show beside the row's label; and the help line for a row. */
 const char *recomp_jukebox_value(unsigned row);
 const char *recomp_jukebox_help(unsigned row);

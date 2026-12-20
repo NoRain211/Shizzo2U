@@ -119,6 +119,8 @@ static class Adx
 class JukeboxEditor : Form
 {
     const string Own = "The game's own music";
+    const string HitomiBgmFile = "bgm_doa2_ko.adx";
+    const string ChristieSlotId = "@christie";
 
     readonly string root, jukebox, disc;
     readonly List<Album> albums = new List<Album>();
@@ -343,7 +345,12 @@ class JukeboxEditor : Form
                 album.Tracks.Add(track);
             }
         music.Clear();
-        music.AddRange(album.Tracks);
+        foreach (Track track in album.Tracks)
+        {
+            music.Add(track);
+            if (string.Equals(track.File, HitomiBgmFile, StringComparison.OrdinalIgnoreCase))
+                music.Add(new Track { File = ChristieSlotId, Name = "Christie" });
+        }
         return album;
     }
 
