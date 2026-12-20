@@ -576,14 +576,14 @@ def pose_tables(cat):
         n, ptr, n2, ptr2, _last = struct.unpack_from("<5I", cat, 0x14 + u32(cat, b + 8 + 4 * t))
         keys = [(cat[0x14 + ptr + 2 * i], cat[0x14 + ptr + 2 * i + 1]) for i in range(n)]
         chains = {}
-        for j in range(n2):
-            count, r = struct.unpack_from("<II", cat, 0x14 + ptr2 + 8 * j)
+        entries = [struct.unpack_from("<II", cat, 0x14 + ptr2 + 8 * j) for j in range(n2)]
+        entries.sort(key=lambda e: e[0] != 0)
+        for _src, r in entries:
             r += 0x14
-            for _ in range(count):
-                if cat[r] == 0xFF:
-                    break
-                chains[cat[r]] = list(cat[r + 2:r + 2 + cat[r + 1]])
-                r += 2 + cat[r + 1]
+            while r + 4 <= len(cat) and cat[r] != 0xFF:
+                dst, count = cat[r], cat[r + 1]
+                chains.setdefault(dst, list(cat[r + 2:r + 2 + min(count, 2)]))
+                r += 4
         out.append((keys, chains))
     return out
 

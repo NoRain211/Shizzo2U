@@ -707,11 +707,11 @@ class Doa4LayoutTests(unittest.TestCase):
 
         if costume_format.np is not None:
             np = costume_format.np
-            # Sparse hand with only 2 vertices still produces a finite 12-float descriptor.
+            # Sparse hand with only 2 vertices still produces a finite 15-float descriptor.
             rest = np.array([[0.1, 0.0, 0.0], [0.2, 0.0, 0.05]], dtype=np.float32)
             pose = np.array([[0.1, 0.02, 0.0], [0.2, 0.04, 0.05]], dtype=np.float32)
             desc = costume_doa4.hand_motion(pose, rest)
-            self.assertEqual(desc.shape, (12,))
+            self.assertEqual(desc.shape, (15,))
             self.assertTrue(np.isfinite(desc).all())
 
             # Two 6-channel hand MPPs matching in position but differing in pose-1 normals do NOT share APV values.
@@ -851,6 +851,167 @@ class Doa4LayoutTests(unittest.TestCase):
             keys = costume_doa4.pose_keys(_DummyKas(), b"", 1, 3)
         self.assertEqual(len(keys), 3)
         self.assertEqual(keys[0], 0)
+
+    def test_pose_tables_reads_zero_source_and_fixed_stride_transition_chains(self):
+        # Build a minimal DOA2U 0x20 CAT with an APA block whose table 0 has:
+        # - src_shape = 0 (previously skipped because src_shape was read as count=0)
+        # - a 1-in-between entry (5, 1, 6, 0) followed by five 2-in-between entries
+        #   (previously misaligned by stepping 2+1=3 and truncated at 4).
+        sec_a = bytearray(0x18)
+        apa_off = len(sec_a)
+        struct.pack_into("<2I", sec_a, 0, apa_off, 6)
+        sec_a += b"apa\0" + struct.pack("<II", 1, 0)  # placeholder table ptr
+        pairs_off = len(sec_a)
+        pairs = [(0, 0), (1, 1), (6, 5), (3, 7), (13, 10), (14, 13), (16, 16)]
+        for c, s in pairs:
+            sec_a += bytes((c, s))
+        sec_a += bytes(-len(sec_a) % 4)
+        trans_rows_off = len(sec_a)
+        rows = [
+            (1, 2, 2, 3),
+            (5, 1, 6, 0),
+            (7, 2, 8, 9),
+            (10, 2, 11, 12),
+            (13, 2, 14, 15),
+            (16, 2, 17, 18),
+        ]
+        for row in rows:
+            sec_a += bytes(row)
+        sec_a += b"\xff\x00\x00\x00"
+        trans_hdr_off = len(sec_a)
+        sec_a += struct.pack("<2I", 0, trans_rows_off)  # src_shape=0!
+        tab_off = len(sec_a)
+        sec_a += struct.pack("<5I", len(pairs), pairs_off, 1, trans_hdr_off, 0)
+        struct.pack_into("<I", sec_a, apa_off + 8, tab_off)
+        cat = struct.pack("<5I", 0x20, 0x14, 0x14 + len(sec_a), 0, 0x14 + len(sec_a)) + bytes(sec_a)
+        parsed_pairs, parsed_chains = costume_format.pose_tables(cat)[0]
+        self.assertEqual(parsed_pairs, pairs)
+        self.assertEqual(parsed_chains, {
+            1: [2, 3], 5: [6], 7: [8, 9], 10: [11, 12], 13: [14, 15], 16: [17, 18],
+        })
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_pose_keys_uses_doa4_apa_and_thumb_aware_fallback(self):
+        np = costume_format.np
+        # Build a synthetic DOA4 body_cat with APA[0]:
+        # code 0->0, code 1->1 (fist, chain 2,3), code 6->4 (chop, chain 5,6),
+        # code 10->7 (splayed, chain 8,9), code 14->10 (thumbs up, chain 11,12).
+        # Give the missing code a raised thumb. Fingertips alone would tie and select fist (1).
+        buf = bytearray(b"CAT\0" + bytes(20))
+        apa_start = len(buf)
+        buf += b"\x00apa" + struct.pack(">II", 1, 0)
+        pairs_off = len(buf)
+        doa4_pairs = [(0, 0), (1, 1), (6, 4), (10, 7), (14, 10)]
+        for c, s in doa4_pairs:
+            buf += bytes((c, s))
+        buf += bytes(-len(buf) % 4)
+        rows_off = len(buf)
+        for row in [(1, 2, 2, 3), (4, 2, 5, 6), (7, 2, 8, 9), (10, 2, 11, 12)]:
+            buf += bytes(row)
+        buf += b"\xff\x00\x00\x00"
+        thdr_off = len(buf)
+        buf += struct.pack(">2I", 0, rows_off)
+        tab_off = len(buf)
+        buf += struct.pack(">4I", len(doa4_pairs), pairs_off, 1, thdr_off)
+        struct.pack_into(">I", buf, apa_start + 8, tab_off)
+
+        # Synthetic hand vertices: wrist, 4 fingertips at x=-0.20, thumb at x=-0.10 z=+0.08.
+        rest = np.array([
+            [-0.02, 0.0, 0.0],
+            [-0.10, 0.0, -0.04],
+            [-0.10, 0.0, +0.08],  # thumb
+            [-0.20, 0.0, -0.04],
+            [-0.20, 0.0, -0.01],
+            [-0.20, 0.0, +0.02],
+            [-0.20, 0.0, +0.05],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.09  # curl fingertips
+        fist[2, 2] -= 0.03   # tuck thumb
+        thumbs_up = rest.copy()
+        thumbs_up[3:, 0] += 0.09  # same curled fingertips as fist
+        thumbs_up[2, 2] += 0.06   # thumb sticking straight out!
+        chop = rest.copy()
+        chop[3:, 0] -= 0.01
+        splayed = rest.copy()
+        splayed[2, 2] += 0.04
+
+        doa4_poses = np.stack([rest] * 13)
+        doa4_poses[1] = fist
+        doa4_poses[4] = chop
+        doa4_poses[7] = splayed
+        doa4_poses[10] = thumbs_up
+
+        # Template has codes: 0->0, 1->1 (chain 2,3), 10->4, 6->5 (chain 6), 8->7 (missing)
+        tmpl_table = [(0, 0), (1, 1), (10, 4), (6, 5), (8, 7)]
+        tmpl_chains = {1: [2, 3], 5: [6]}
+        stock_poses = [rest, fist, rest, rest, splayed, chop, rest, thumbs_up]
+
+        model = SimpleNamespace(name="test", body_cat=bytes(buf))
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(None, 0, 0, 0, 13)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses)):
+            keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        self.assertEqual(keys, [0, 1, 2, 3, 7, 4, 5, 10])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_sets_shares_positions_across_normal_seams_and_weld_per_object(self):
+        np = costume_format.np
+        # Two vertices at the exact same 3D position with opposite normals (hard seam),
+        # plus one fallback normal mismatch on pose 1: positions must still align and share.
+        rposes = np.array([
+            [[-0.1, 0.0, 0.0, 0.0, 1.0, 0.0], [-0.1, 0.0, 0.0, 0.0, -1.0, 0.0]],
+            [[-0.2, 0.1, 0.0, 1.0, 0.0, 0.0], [-0.2, 0.1, 0.0, 0.0, -1.0, 0.0]],
+        ], dtype=np.float32)
+        lposes = np.array([
+            [[0.1, 0.0, 0.0, 0.0, -1.0, 0.0], [0.1, 0.0, 0.0, 0.0, 1.0, 0.0]],
+            [[0.2, 0.1, 0.0, 0.0, -1.0, 0.0], [0.2, 0.1, 0.0, 1.0, 0.0, 0.0]],  # fallback +X normal
+        ], dtype=np.float32)
+        model = SimpleNamespace(high={11: 10, 5: 11})
+
+        def fake_mpp(_m, slot):
+            return (np.array([0, 1]), np.array([0, 1]), rposes if slot == 0 else lposes)
+
+        with mock.patch.object(costume_doa4, "mpp", side_effect=fake_mpp):
+            out = list(costume_doa4.hand_sets(model, [0, 1]))
+        # Positions match byte-for-byte after alignment; differing pose-1 normals stay distinct.
+        np.testing.assert_array_equal(out[0][2][:, :, :3], out[1][2][:, :, :3])
+        self.assertFalse(np.allclose(out[0][2][:, :, 3:], out[1][2][:, :, 3:]))
+
+        # Per-object welding: a valid MULTI_CLOTH layer on obj 5 still allows welding unprotected obj 3.
+        mc_off = 32
+        layer_off = 64
+        wr_off = 128
+        cat = bytearray(256)
+        struct.pack_into(">I", cat, 20, mc_off)
+        cat[mc_off:mc_off + 11] = b"MULTI_CLOTH"
+        struct.pack_into(">2I", cat, mc_off + 24, 1, 32)  # cnt=1, tbl=32 -> mc_off+32 = 64
+        struct.pack_into(">I", cat, mc_off + 32, layer_off)  # layer at mc_off+64 = 96
+        struct.pack_into(">I", cat, mc_off + layer_off + 24 + 6 * 4, wr_off - layer_off)
+        struct.pack_into(">6I", cat, mc_off + wr_off + 24, 5, 0, 0, 1, 0, 0)  # targets obj 5
+
+        verts3 = np.zeros((3, 8), dtype=np.float32)
+        verts3[2, 0] = 1.0
+        verts5 = np.zeros((3, 8), dtype=np.float32)
+        mats = {i: SimpleNamespace(indices=np.array([0, 1, 2])) for i in range(6)}
+        wmodel = SimpleNamespace(
+            cats=[(bytes(cat), 0)],
+            entries=[],
+            joint={},
+            base=6,
+            vertices=[np.zeros((1, 8), np.float32)] * 3 + [verts3, np.zeros((1, 8), np.float32), verts5],
+            mesh=[SimpleNamespace(materials=[mats[i]]) for i in range(6)],
+        )
+        poses = np.zeros((2, 2, 3), dtype=np.float32)
+        wsets = [
+            (3, np.array([0, 1]), poses.copy()),
+            (5, np.array([0, 1]), poses.copy()),
+        ]
+        removed = costume_doa4._weld_morph_vertices(wmodel, wsets)
+        self.assertEqual(removed, 1)  # obj 3 welded (2 -> 1), obj 5 protected by MULTI_CLOTH
+        self.assertEqual(len(wsets[0][1]), 1)
+        self.assertEqual(len(wsets[1][1]), 2)
 
 
 if __name__ == "__main__":
