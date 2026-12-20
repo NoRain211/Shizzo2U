@@ -686,7 +686,7 @@ def _adapt_doa3_physics(out_cat, move_pt):
             continue
         struct.pack_into("<6f", phys, at + 4, *v)
 
-    seen_off, seen_buf = set(), set()
+    seen_off, seen_buf, root_means = set(), set(), {}
     for _kind, ek, off in eff_entries:
         if off >= len(phys) or off in seen_off:
             continue
@@ -700,13 +700,13 @@ def _adapt_doa3_physics(out_cat, move_pt):
             cols, rows = phys[off + 5], phys[off + 6]
             flags = u32(phys, off + 8)
             p40 = u32(phys, off + 0x40)
-            raw_root_mean = np.zeros(3)
             if p40 and p40 not in seen_buf:
                 seen_buf.add(p40)
                 roots = np.frombuffer(phys, "<f4", cols * 4, p40).reshape(cols, 4).copy()
-                raw_root_mean = roots[:, :3].mean(0)
+                root_means[p40] = roots[:, :3].mean(0)
                 roots[:, :3] = move_pt(bone, roots[:, :3]).astype(np.float32)
                 phys[p40:p40 + cols * 16] = roots.tobytes()
+            raw_root_mean = root_means.get(p40, np.zeros(3))
             p54 = u32(phys, off + 0x54)
             if p54 and p54 + 0x10 <= len(phys) and p54 not in seen_buf:
                 seen_buf.add(p54)

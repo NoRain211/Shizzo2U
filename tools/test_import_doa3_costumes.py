@@ -994,6 +994,63 @@ class BoosterLayoutTests(unittest.TestCase):
         self.assertLess(cy, 0.26)
         self.assertLess(rad, 0.14)
 
+    def test_adapt_doa3_physics_reuses_root_mean_for_shared_p40_and_isolates_offset_errors(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+
+        # Two kind-2 records sharing p40 (bone 0, root Y=0.15) with distinct p54 records (axis 1).
+        rec0 = 24
+        rec1 = rec0 + 0x60
+        p40 = rec1 + 0x60
+        p54_0 = p40 + 16
+        p54_1 = p54_0 + 0x34
+        sec_b = bytearray(p54_1 + 0x34)
+        struct.pack_into("<II", sec_b, 0, 2, rec0)
+        struct.pack_into("<II", sec_b, 8, 2, rec1)
+        struct.pack_into("<I", sec_b, 16, 0xFF)
+        for rec, p54 in ((rec0, p54_0), (rec1, p54_1)):
+            sec_b[rec + 2] = 0
+            sec_b[rec + 5] = 1
+            sec_b[rec + 6] = 1
+            sec_b[rec + 7] = 0xFF
+            struct.pack_into("<I", sec_b, rec + 0x8, 0x100)
+            struct.pack_into("<I", sec_b, rec + 0x40, p40)
+            struct.pack_into("<I", sec_b, rec + 0x54, p54)
+            struct.pack_into("<I2f", sec_b, p54, 1, 0.0, 0.0)
+        struct.pack_into("<4f", sec_b, p40, 0.0, 0.15, 0.0, 1.0)
+        at_b = 20
+        out_cat = bytearray(struct.pack("<5I", 0x20, 20, at_b, at_b + len(sec_b), at_b + len(sec_b)) + bytes(sec_b))
+
+        def move_pt(bone, xyz):
+            arr = np.asarray(xyz, float).copy()
+            pts = arr.reshape(-1, 3)
+            if bone == 0:
+                pts[:, 2] += (pts[:, 1] / 0.30) * 0.01
+            return pts.reshape(arr.shape)
+
+        costume_doa3_physics._adapt_doa3_physics(out_cat, move_pt)
+        # Shared p40 shifted once (Z += 0.005); both p54 yaw centers shifted by Z = +0.005.
+        self.assertAlmostEqual(struct.unpack_from("<3f", out_cat, at_b + p40)[2], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_0 + 4)[1], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_1 + 4)[1], 0.005, places=6)
+
+        # _load_stock_offsets keeps valid hosts even if one host fails joint measurement.
+        with tempfile.TemporaryDirectory() as tmp:
+            hdd2 = Path(tmp) / "DOA2" / "datahdd2.afs"
+            hdd2.parent.mkdir(parents=True)
+            hdd2.write_bytes(b"AFS\0")
+
+            def fake_load(_disc, hosts):
+                h = hosts[0]
+                if h == "bad":
+                    raise ValueError("missing joints")
+                return {h: b""}, {h: {1: np.zeros(3)}}
+
+            with mock.patch.object(import_doa3_costumes, "load_stock_host_data", side_effect=fake_load):
+                got = import_doa3_costumes._load_stock_offsets(tmp, ["bad", "ein"])
+        self.assertEqual(list(got.keys()), ["ein"])
+
 
 if __name__ == "__main__":
     unittest.main()

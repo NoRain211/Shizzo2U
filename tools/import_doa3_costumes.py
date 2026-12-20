@@ -305,11 +305,17 @@ def load_stock_templates(disc_dir, hosts):
 
 
 def _load_stock_offsets(disc_dir, hosts):
-    """Load full 14-joint stock offsets when datahdd2.afs is available, else {}."""
+    """Load full 14-joint stock offsets per host when datahdd2.afs is available."""
     hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
     if not hdd2.is_file():
         return {}
-    return load_stock_host_data(disc_dir, hosts)[1]
+    offsets = {}
+    for host in sorted(set(hosts)):
+        try:
+            offsets[host] = load_stock_host_data(disc_dir, [host])[1][host]
+        except (KeyError, ValueError):
+            continue
+    return offsets
 
 
 def _convert_worker(task):
