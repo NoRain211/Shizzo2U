@@ -17,9 +17,9 @@ import threading
 import time
 import uuid
 
+from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
-from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -684,28 +684,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             background_pool.shutdown(wait=True)
 
 
-def soundtrack(args, warning):
-    """Run tools/import_soundtrack.py. Its albums are optional for playing, so a failure only warns."""
-    result = subprocess.call([sys.executable, str(ROOT / "tools" / "import_soundtrack.py"), *map(str, args)])
-    if result:
-        print(f"Could not finish the Jukebox soundtrack: import_soundtrack.py exited with {result}, {warning}")
-    return result
-
-
-def update_soundtrack():
-    """The Jukebox's DOA1U and DOA2U Movies albums: the disc's DOA1 music and its movies'
-    (tools/import_soundtrack.py). A full build's drop_owned_extraction deletes the extraction's
-    disc, leaving the play folder; a build-only run still has the extraction to read."""
-    disc = extracted_disc(ROOT / "private/imported-disc")
-    doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
-    movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
-    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
-        soundtrack([disc], "so the movies' music is missing; the game still plays.")
-    # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
-    if (ROOT / "jukebox").is_dir():
-        soundtrack(["--level"], "so imported albums keep their own loudness.")
-
-
 def resolve_optional_discs(args):
     """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
     if args.lift_only:
@@ -736,6 +714,28 @@ def resolve_optional_discs(args):
     return selected
 
 
+def soundtrack(args, warning):
+    """Run tools/import_soundtrack.py. Its albums are optional for playing, so a failure only warns."""
+    result = subprocess.call([sys.executable, str(ROOT / "tools" / "import_soundtrack.py"), *map(str, args)])
+    if result:
+        print(f"Could not finish the Jukebox soundtrack: import_soundtrack.py exited with {result}, {warning}")
+    return result
+
+
+def update_soundtrack():
+    """The Jukebox's DOA1U and DOA2U Movies albums: the disc's DOA1 music and its movies'
+    (tools/import_soundtrack.py). A full build's drop_owned_extraction deletes the extraction's
+    disc, leaving the play folder; a build-only run still has the extraction to read."""
+    disc = extracted_disc(ROOT / "private/imported-disc")
+    doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
+    movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
+    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
+        soundtrack([disc], "so the movies' music is missing; the game still plays.")
+    # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
+    if (ROOT / "jukebox").is_dir():
+        soundtrack(["--level"], "so imported albums keep their own loudness.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path, nargs="?",
@@ -764,9 +764,9 @@ def main():
         return 1
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
-        update_soundtrack()
         if optional_selected:
             import_optional_assets(ROOT, optional_selected, run=subprocess.call)
+        update_soundtrack()
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))
