@@ -99,14 +99,16 @@ lifter or input stops the build before it compiles. The ISO is extracted once
 into `private/imported-disc`, about 4.1 GB, and moved to `private/play-disc`
 once the build succeeds.
 
-`./launcher.sh` opens the same menu as the Windows launcher: resolution, MSAA,
-SMAA, sharpening, ambient occlusion, lighting, widescreen and the intro skip on
-**VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
-`private/launcher.json` and starts the game. A
-`private/launcher-background.png` (or `.jpg` on macOS) replaces its backdrop.
-`./run_game.sh` starts the game with the saved choices, and
-`./run_game.sh --play --resolution 1080 --msaa 4 --widescreen` with explicit
-ones. As on Windows, the game keeps its cache and saves in
+`./launcher.sh` opens the same menu as the Windows launcher: choose **DOA2
+Ultimate** or **DOA1 Ultimate** under **Title** on the **GAME** page, plus
+resolution, MSAA, SMAA, sharpening, ambient occlusion, lighting, widescreen and
+the intro skip on **VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on
+the **GAME** page saves them to `private/launcher.json` and starts the chosen
+game. A `private/launcher-background.png` (or `.jpg` on macOS) replaces its
+backdrop. `./run_game.sh` starts the last chosen game with the saved choices,
+and `./run_game.sh --play --game doa1u` or
+`./run_game.sh --play --resolution 1080 --msaa 4 --widescreen` starts with
+explicit ones. As on Windows, the game keeps its cache and saves in
 `private/play-disc` and each session's log in `private/play-logs`.
 
 ## Linux and SteamOS

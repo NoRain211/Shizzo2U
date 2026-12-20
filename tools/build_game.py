@@ -152,7 +152,7 @@ def selected_xbe(game="doa2u"):
             return _validated_private_xbe(target["doa1u_xbe_path"], target["doa1u_xbe_sha256"])
         # An older receipt names only DOA2.xbe. Only the importer writes it: a launch holds no build lock.
         disc = _validated_private_xbe(target["xbe_path"], target["xbe_sha256"]).parent
-        for candidate in sorted(disc.glob("*.xbe")):
+        for candidate in sorted(p for p in disc.iterdir() if p.is_file() and p.suffix.lower() == ".xbe"):
             if sha256(candidate) in DOA1U_XBE_SHA256S:
                 return candidate.resolve()
         raise ValueError("No supported Dead or Alive 1 Ultimate (Xbox, USA) executable found")
@@ -441,7 +441,7 @@ def drop_owned_extraction():
 def select_xbe(disc):
     doa2u_match = None
     doa1u_match = None
-    for xbe in sorted(disc.glob("*.xbe")):
+    for xbe in sorted(p for p in disc.iterdir() if p.is_file() and p.suffix.lower() == ".xbe"):
         digest = sha256(xbe)
         if digest == XBE_SHA256 and doa2u_match is None:
             doa2u_match = (xbe, digest)
@@ -662,52 +662,68 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
 
             reuse = recipe = None
             if not (build_only or lift_only or disassemble):
-                merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
-                recipe = make_recipe()
-                reuse = reusable_program(receipt_path, generated, recipe, validate_pin)
+                try:
+                    merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
+                    recipe = make_recipe()
+                    reuse = reusable_program(receipt_path, generated, recipe, validate_pin)
+                except (OSError, ValueError, KeyError) as error:
+                    if not (game_id == "doa1u" and doa2u):
+                        raise
+                    print(f"Warning: {title} skipped ({error}); continuing with Dead or Alive 2 Ultimate.",
+                          flush=True)
+                    continue
                 if reuse:
                     print(f"The generated {title} program already matches this executable and lifter; skipping the lift.",
                           flush=True)
             lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
             plan_steps.extend(lift)
             planned.append((game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
-                            generated, disasm, functions, receipt_path, make_recipe, reuse, recipe))
+                            generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, len(lift)))
 
         progress = Progress(plan_steps + ([] if lift_only else ["configure", "build"]))
         built = {}
         for (game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
-             generated, disasm, functions, receipt_path, make_recipe, reuse, recipe) in planned:
+             generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, lift_count) in planned:
             log_suffix = "" if game_id == "doa2u" else f"-{game_id}"
-            if disassemble:
-                analysis = work / "analysis.json"
-                progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
-                             logs / f"xbe-parser{log_suffix}.log", LIFTER)
-                progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
-                              "--analysis-json", analysis, "--seed-functions", seed_path],
-                             logs / f"disasm{log_suffix}.log", LIFTER)
-                write_functions(disasm, funcs_dir if game_id == "doa1u" else None)
-            if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
-                merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
-                recipe = make_recipe()
-            if reuse:
-                receipt = reuse
-            elif build_only:
-                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-                if receipt["recipe"] != recipe:
-                    raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
-                if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
-                    raise ValueError("Generated program differs from its authenticated receipt")
-            else:
-                progress.run([sys.executable, "-u", str(ROOT / "tools/lift_parallel.py"), xbe,
-                              "--split", str(PROGRAM_SPLIT), "--game-name", title,
-                              "--functions", functions, "--gen-dir", generated,
-                              "--output-dir", work / "metadata"], logs / f"lift{log_suffix}.log", ROOT)
-                use_windows_newlines(generated)
-                manifest, ebp = program_manifest(generated)
-                if validate_pin and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
-                    raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
-                receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
-                write_receipt(receipt_path, receipt)
+            steps_before = progress.finished
+            try:
+                if disassemble:
+                    analysis = work / "analysis.json"
+                    progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
+                                 logs / f"xbe-parser{log_suffix}.log", LIFTER)
+                    progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
+                                  "--analysis-json", analysis, "--seed-functions", seed_path],
+                                 logs / f"disasm{log_suffix}.log", LIFTER)
+                    write_functions(disasm, funcs_dir if game_id == "doa1u" else None)
+                if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
+                    merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
+                    recipe = make_recipe()
+                if reuse:
+                    receipt = reuse
+                elif build_only:
+                    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                    if receipt["recipe"] != recipe:
+                        raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
+                    if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
+                        raise ValueError("Generated program differs from its authenticated receipt")
+                else:
+                    progress.run([sys.executable, "-u", str(ROOT / "tools/lift_parallel.py"), xbe,
+                                  "--split", str(PROGRAM_SPLIT), "--game-name", title,
+                                  "--functions", functions, "--gen-dir", generated,
+                                  "--output-dir", work / "metadata"], logs / f"lift{log_suffix}.log", ROOT)
+                    use_windows_newlines(generated)
+                    manifest, ebp = program_manifest(generated)
+                    if validate_pin and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
+                        raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
+                    receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
+                    write_receipt(receipt_path, receipt)
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+                if not (game_id == "doa1u" and doa2u):
+                    raise
+                print(f"Warning: {title} lift failed ({error}); continuing with Dead or Alive 2 Ultimate.",
+                      flush=True)
+                progress.finished = steps_before + lift_count
+                continue
             built[game_id] = (generated, receipt_path, recipe, receipt)
         if lift_only:
             return

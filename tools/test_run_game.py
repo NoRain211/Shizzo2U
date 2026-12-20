@@ -56,7 +56,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
+foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -69,10 +69,10 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
+            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True)),
-                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
+                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
@@ -220,13 +220,13 @@ $source = $type.GetField('gameSource', $instance).GetValue($form)
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             rows, deferred, after_use, after_second, after_cancel, build_lines, row, source = result.stdout.strip().splitlines()
-            self.assertEqual(rows, "Start Game=play;Disc 2 ISO=game")
+            self.assertEqual(rows, "Start Game=play;Title=;Disc 2 ISO=game")
             self.assertEqual(deferred, f"{iso}|False")
             self.assertEqual(after_use, "True/True/1/Checking for optional game images...")
             self.assertEqual(after_second, f"{iso}|1|Wait for the current task to finish")
             self.assertEqual(after_cancel, "False/False/2/Build cancelled")
             self.assertEqual(build_lines, "0")
-            self.assertEqual(row, "1")
+            self.assertEqual(row, "2")
             self.assertEqual(source, str(iso))
             saved = json.loads((root / "private/launcher.json").read_text())
             self.assertEqual(saved["game_source"], str(iso))
@@ -930,6 +930,186 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
                 with self.assertRaisesRegex(ValueError, "only Start and A"):
                     run(None, analog_polls=[(100, 1)], isolated=True, game="doa1u")
+
+    def test_saved_settings_reads_game_choice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root):
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="doa1u")), encoding="utf-8")
+                self.assertEqual(saved_settings().get("game"), "doa1u")
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="doa2u")), encoding="utf-8")
+                self.assertEqual(saved_settings().get("game"), "doa2u")
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="invalid")), encoding="utf-8")
+                self.assertNotIn("game", saved_settings())
+
+    def test_doa1u_missing_build_or_xbe_and_incomplete_update_fail_plainly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            disc = root / "private/play-disc"
+            disc.mkdir(parents=True)
+            (disc / "DOA2.xbe").write_bytes(b"doa2-only")
+            (root / "private/target.json").write_text(json.dumps(dict(
+                xbe_path="private/play-disc/DOA2.xbe",
+                xbe_sha256="doa2-hash",
+            )), encoding="utf-8")
+            with patch("run_game.ROOT", root), patch("build_game.ROOT", root), \
+                    patch("build_game.sha256", return_value="doa2-hash"):
+                with self.assertRaisesRegex(ValueError, "Doa1.xbe"):
+                    run(None, game="doa1u")
+            # When Doa1.xbe exists but DOA1U is not built yet, report DOA1U not built.
+            (disc / "Doa1.xbe").write_bytes(b"doa1-game")
+            with patch("run_game.ROOT", root), patch("build_game.ROOT", root), \
+                    patch("run_game.selected_xbe", return_value=disc / "Doa1.xbe"):
+                with self.assertRaisesRegex(ValueError, "Dead or Alive 1 Ultimate is not built yet"):
+                    run(None, game="doa1u")
+            # If --update exits 0 without updating this game's receipt (e.g. DOA1U failed while DOA2U succeeded),
+            # rebuild_after_update must refuse to run the stale binary.
+            receipt_path = root / "private/program-doa1u/receipt.json"
+            receipt_path.parent.mkdir(parents=True)
+            receipt_path.write_text(json.dumps(dict(version="0.8.0")), encoding="utf-8")
+            (root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+            with patch("run_game.ROOT", root), patch("run_game.on_steamos", return_value=False), \
+                    patch("run_game.subprocess.call", return_value=0):
+                with self.assertRaisesRegex(ValueError, "did not finish for this game"):
+                    rebuild_after_update(receipt_path)
+
+    @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
+    def test_launcher_doa1u_picker_hides_doa2u_only_and_guards_missing_build_or_xbe(self):
+        script = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
+$asm = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
+$game = $asm.GetType('Game')
+$game.GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
+$type = $asm.GetType('LauncherForm')
+$inst = [Reflection.BindingFlags]'NonPublic, Instance'
+
+# Existing launcher.json without "game" defaults to DOA2U and preserves all DOA2U-only choices.
+$saved = @{
+    displayMode = 'windowed'
+    hitVoices = $false
+    hitVoiceVolume = 'loud'
+    skipIntro = $true
+    unlockAll = $false
+    randomCpuCostumes = $true
+    dedicationCard = $false
+    freeCamera = $true
+    swimsuits = $false
+    swimsuit_start_favorite = $true
+    textureDump = 'png'
+    keyboardPort = 2
+}
+$ser = New-Object Web.Script.Serialization.JavaScriptSerializer
+[IO.File]::WriteAllText((Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'private\launcher.json'), $ser.Serialize($saved))
+
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+$gameRow = $type.GetField('gameRow', $inst).GetValue($form)
+if ($gameRow.Index -ne 0) { throw "Expected missing game key to default to DOA2U (0), got $($gameRow.Index)" }
+
+# Switch to DOA1U via ChangeValue on Game -> Title.
+$type.GetField('menu', $inst).SetValue($form, 0)
+$type.GetField('row', $inst).SetValue($form, 1)
+$type.GetField('inPage', $inst).SetValue($form, $true)
+$null = $type.GetMethod('ChangeValue', $inst).Invoke($form, @(1))
+if ($gameRow.Index -ne 1) { throw 'Failed to select DOA1U' }
+
+# Jukebox page (4) is hidden while DOA1U is selected.
+$isPageVisible = $type.GetMethod('IsPageVisible', $inst)
+if ($isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should be hidden for DOA1U' }
+if (-not $isPageVisible.Invoke($form, @(3))) { throw 'Gameplay page should stay visible on Windows for Key Bindings' }
+
+# Video hides Display Mode; Audio hides DOA4 voice rows; Gameplay shows only Key Bindings.
+$rowsProp = $type.GetProperty('Rows', $inst)
+$type.GetField('menu', $inst).SetValue($form, 1)
+$videoLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if ($videoLabels -contains 'Display Mode') { throw 'Display Mode should be hidden for DOA1U' }
+if (-not ($videoLabels -contains 'Resolution') -or -not ($videoLabels -contains 'Aspect Ratio')) { throw 'Missing Video rows for DOA1U' }
+
+$type.GetField('menu', $inst).SetValue($form, 2)
+$audioLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if (($audioLabels -join ',') -ne 'Output') { throw "Unexpected DOA1U Audio rows: $($audioLabels -join ',')" }
+
+$type.GetField('menu', $inst).SetValue($form, 3)
+$gameplayLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if (($gameplayLabels -join ',') -ne 'Key Bindings') { throw "Unexpected DOA1U Gameplay rows: $($gameplayLabels -join ',')" }
+if ($type.GetMethod('PageHasVisibleDefaults', $inst).Invoke($form, @(3))) { throw 'Reset Defaults should hide on DOA1U Gameplay' }
+
+# Reset Defaults on Video (1) and Audio (2) while DOA1U is selected must NOT alter hidden DOA2U settings.
+$resetMethod = $type.GetMethod('ResetCurrentPageDefaults', $inst)
+foreach ($p in 1, 2) {
+    $type.GetField('menu', $inst).SetValue($form, $p)
+    $null = $resetMethod.Invoke($form, $null)
+    $null = $resetMethod.Invoke($form, $null)
+}
+
+# Saving while DOA1U is selected keeps every DOA2U-only choice intact.
+$out = $type.GetMethod('Settings').Invoke($form, $null)
+if ($out['game'] -ne 'doa1u') { throw 'Expected game=doa1u' }
+if ($out['displayMode'] -ne 'windowed' -or $out['hitVoices'] -ne $false -or $out['hitVoiceVolume'] -ne 'loud' -or
+    $out['skipIntro'] -ne $true -or $out['unlockAll'] -ne $false -or $out['randomCpuCostumes'] -ne $true -or
+    $out['dedicationCard'] -ne $false -or $out['freeCamera'] -ne $true -or $out['swimsuits'] -ne $false -or
+    $out['swimsuit_start_favorite'] -ne $true -or $out['textureDump'] -ne 'png' -or $out['keyboardPort'] -ne 2) {
+    throw 'DOA2U-only setting was overwritten while DOA1U was selected'
+}
+
+# Disc without Doa1.xbe: built must be false even if a stale runner exists, and Play refuses plainly.
+$playDisc = Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'private\play-disc'
+New-Item -ItemType Directory -Force -Path $playDisc | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $playDisc 'DOA2.xbe'), [byte[]]@(1,2,3))
+$binDir = Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'build\recomp-program-mingw'
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $binDir 'recomp_doa1u_runner.exe'), [byte[]]@(1))
+$type.GetMethod('RefreshGameState', $inst).Invoke($form, $null) | Out-Null
+if ($type.GetField('built', $inst).GetValue($form)) { throw 'Expected built=false when Doa1.xbe is missing' }
+if (-not $type.GetField('discMissingDoa1u', $inst).GetValue($form)) { throw 'Expected discMissingDoa1u=true' }
+$type.GetMethod('PlayGame', $inst).Invoke($form, $null) | Out-Null
+if ($form.Tag -eq 'play') { throw 'PlayGame must not launch when Doa1.xbe is missing' }
+$missingXbeNotice = $type.GetField('notice', $inst).GetValue($form)
+if ($missingXbeNotice -notmatch 'Doa1\.xbe') { throw "Unexpected missing-xbe notice: $missingXbeNotice" }
+
+# Disc WITH Doa1.xbe, but DOA1U runner missing: built=false, discMissingDoa1u=false, plain not-built notice.
+[IO.File]::WriteAllBytes((Join-Path $playDisc 'Doa1.xbe'), [byte[]]@(4,5,6))
+Remove-Item (Join-Path $binDir 'recomp_doa1u_runner.exe')
+$type.GetMethod('RefreshGameState', $inst).Invoke($form, $null) | Out-Null
+if ($type.GetField('built', $inst).GetValue($form)) { throw 'Expected built=false when runner is missing' }
+if ($type.GetField('discMissingDoa1u', $inst).GetValue($form)) { throw 'Expected discMissingDoa1u=false when Doa1.xbe exists' }
+$type.GetMethod('PlayGame', $inst).Invoke($form, $null) | Out-Null
+if ($form.Tag -eq 'play') { throw 'PlayGame must not launch when DOA1U runner is missing' }
+$notBuiltNotice = $type.GetField('notice', $inst).GetValue($form)
+if ($notBuiltNotice -notmatch 'not built') { throw "Unexpected not-built notice: $notBuiltNotice" }
+
+# Switching back to DOA2U restores Jukebox and all DOA2U rows unchanged.
+$type.GetField('menu', $inst).SetValue($form, 0)
+$type.GetField('row', $inst).SetValue($form, 1)
+$null = $type.GetMethod('ChangeValue', $inst).Invoke($form, @(-1))
+if (-not $isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should return for DOA2U' }
+$type.GetField('menu', $inst).SetValue($form, 1)
+if (-not ((@($rowsProp.GetValue($form) | ForEach-Object { $_.Label })) -contains 'Display Mode')) { throw 'Display Mode should return for DOA2U' }
+if ($type.GetField('displayModeRow', $inst).GetValue($form).Index -ne 0) { throw 'displayModeRow changed after DOA1U roundtrip' }
+
+# Verify RunnerFor picks both backends for both games.
+$runnerFor = $game.GetMethod('RunnerFor', [Reflection.BindingFlags]'Public, Static')
+$r1 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa2u', $false)))
+$r2 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa2u', $true)))
+$r3 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa1u', $false)))
+$r4 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa1u', $true)))
+"$r1,$r2,$r3,$r4"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build_launchers(root)
+            (root / "private").mkdir()
+            env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                       RECOMP_LAUNCHER_TEST_ROOT=str(root))
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                                     "-ExecutionPolicy", "Bypass", "-Command", script],
+                                    env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.strip(),
+                "recomp_program_runner.exe,recomp_program_runner_vulkan.exe,recomp_doa1u_runner.exe,recomp_doa1u_runner_vulkan.exe",
+            )
 
 
 if __name__ == "__main__":

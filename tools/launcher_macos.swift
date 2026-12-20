@@ -23,6 +23,7 @@ let sharpens = ["off", "low", "medium", "high"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
+let games = ["doa2u", "doa1u"]
 // The swimsuit switch builds DOAXBV swimsuits from the player's own DOAXBV
 // disc: an .iso image or the extracted folder, remembered in
 // private/doaxbv-path.txt.
@@ -43,8 +44,39 @@ var settings = readSettings() ?? [:]
 // The GAME page builds from the player's own Disc 2 ISO, remembered in the shared game_source setting.
 var gameSource: String = settings["game_source"] as? String ?? ""
 let buildLogURL = root.appendingPathComponent("private/build.log")
-func isBuilt() -> Bool {
-    FileManager.default.fileExists(atPath: root.appendingPathComponent("build/recomp-program/recomp_program_runner").path)
+func isDoa1uMissingOnDisc() -> Bool {
+    let fm = FileManager.default
+    let targetURL = root.appendingPathComponent("private/target.json")
+    var dirs: [URL] = []
+    var hasDisc = false
+    if fm.fileExists(atPath: targetURL.path) {
+        hasDisc = true
+        if let data = try? Data(contentsOf: targetURL),
+           let target = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let doa1uPath = target["doa1u_xbe_path"] as? String, !doa1uPath.isEmpty,
+               fm.fileExists(atPath: root.appendingPathComponent(doa1uPath).path) {
+                return false
+            }
+            if let xbePath = target["xbe_path"] as? String, !xbePath.isEmpty {
+                dirs.append(root.appendingPathComponent(xbePath).deletingLastPathComponent())
+            }
+        }
+    }
+    dirs.append(root.appendingPathComponent("private/play-disc"))
+    dirs.append(root.appendingPathComponent("private/imported-disc/disc"))
+    for dir in dirs {
+        guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+        for name in entries where name.lowercased().hasSuffix(".xbe") {
+            hasDisc = true
+            if name.lowercased() == "doa1.xbe" { return false }
+        }
+    }
+    return hasDisc
+}
+func isBuilt(for game: String = "doa2u") -> Bool {
+    if game == "doa1u" && isDoa1uMissingOnDisc() { return false }
+    let runner = game == "doa1u" ? "build/recomp-program/recomp_doa1u_runner" : "build/recomp-program/recomp_program_runner"
+    return FileManager.default.fileExists(atPath: root.appendingPathComponent(runner).path)
 }
 func installedVersion() -> String? {
     let url = root.appendingPathComponent("VERSION")
@@ -53,10 +85,10 @@ func installedVersion() -> String? {
     return trimmed.isEmpty ? nil : trimmed
 }
 // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
-// differs from private/program/receipt.json's version.
-func needsUpdateRebuild() -> Bool {
+// differs from the selected game's receipt.json version.
+func needsUpdateRebuild(for game: String = "doa2u") -> Bool {
     guard let version = installedVersion() else { return false }
-    let receiptURL = root.appendingPathComponent("private/program/receipt.json")
+    let receiptURL = root.appendingPathComponent(game == "doa1u" ? "private/program-doa1u/receipt.json" : "private/program/receipt.json")
     guard FileManager.default.fileExists(atPath: receiptURL.path) else { return false }
     guard let data = try? Data(contentsOf: receiptURL),
           let receipt = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return true }
@@ -216,7 +248,7 @@ final class LauncherView: NSView {
     static let footerY: CGFloat = h - 52, footerH: CGFloat = 52
     static let taskBarH: CGFloat = 30, taskBarY: CGFloat = footerY - taskBarH - 8
     static let rowH: CGFloat = 32, rowGap: CGFloat = 2, gameRowH: CGFloat = 42, sectionH: CGFloat = 22, sectionGap: CGFloat = 8
-    static let gamePage = 0, videoPage = 1, jukeboxPage = 4, updatePage = 5
+    static let gamePage = 0, videoPage = 1, audioPage = 2, gameplayPage = 3, jukeboxPage = 4, updatePage = 5
     static let discordUrl = "https://discord.gg/56TGGxZnE3"
 
     static let defaultHeightIdx = heights.lastIndex(where: { $0 <= screenHeight }) ?? 0
@@ -256,6 +288,8 @@ final class LauncherView: NSView {
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
+    let gameRow = Row("Title", "Choose which Dead or Alive Ultimate game to launch", ["DOA2 Ultimate", "DOA1 Ultimate"],
+                      stringSetting("game", "doa2u") == "doa1u" ? 1 : 0, defaultIndex: 0)
     let christieRow = Row("Import DOA3 Christie", "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws",
                           ["Choose ISO"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
@@ -287,7 +321,7 @@ final class LauncherView: NSView {
 
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
-             rows: [playRow, chooseGame], hasDefaults: false),
+             rows: [playRow, gameRow, chooseGame], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
@@ -302,7 +336,7 @@ final class LauncherView: NSView {
              rows: [updateRow, checkAtStart], hasDefaults: true),
     ]
 
-    var tab = LauncherView.gamePage, row = isBuilt() ? 0 : 1, inPage = true
+    var tab = LauncherView.gamePage, row = isBuilt(for: stringSetting("game", "doa2u") == "doa1u" ? "doa1u" : "doa2u") ? 0 : 2, inPage = true
     var scrollPx: CGFloat = 0, maxScrollPx: CGFloat = 0
     var hoverTab = -1, hoverRow = -1, hoverSeg = -1
     var hoverCancel = false, hoverPlay = false, hoverReset = false, hoverDiscord = false
@@ -339,8 +373,10 @@ final class LauncherView: NSView {
         return "\(mtime.timeIntervalSince1970):\(text)"
     }
     var tabs: [NSRect] = []
-    var built = isBuilt()
-    var needsRebuild = isBuilt() && needsUpdateRebuild()
+    var discMissingDoa1u = stringSetting("game", "doa2u") == "doa1u" && isDoa1uMissingOnDisc()
+    var built = isBuilt(for: stringSetting("game", "doa2u") == "doa1u" ? "doa1u" : "doa2u")
+    var needsRebuild = isBuilt(for: stringSetting("game", "doa2u") == "doa1u" ? "doa1u" : "doa2u")
+        && needsUpdateRebuild(for: stringSetting("game", "doa2u") == "doa1u" ? "doa1u" : "doa2u")
     var updateBuild = false
     var onPlay: () -> Void = {}
 
@@ -392,7 +428,29 @@ final class LauncherView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    var rows: [Row] { pages[tab].rows }
+    var doa1uSelected: Bool { gameRow.index == 1 }
+    var selectedGame: String { games[gameRow.index] }
+    func isPageVisible(_ m: Int) -> Bool {
+        !(doa1uSelected && (m == LauncherView.gameplayPage || m == LauncherView.jukeboxPage))
+    }
+    func isRowVisible(_ r: Row) -> Bool {
+        !doa1uSelected || (r !== displayMode && r !== hitVoices && r !== musicFolder)
+    }
+    func pageSubtitle(_ m: Int) -> String {
+        if doa1uSelected && m == LauncherView.audioPage { return "Surround output" }
+        return pages[m].info
+    }
+    func refreshGameState() {
+        let game = selectedGame
+        discMissingDoa1u = game == "doa1u" && isDoa1uMissingOnDisc()
+        built = isBuilt(for: game)
+        needsRebuild = built && needsUpdateRebuild(for: game)
+        window?.title = doa1uSelected ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate"
+        if !isPageVisible(tab) { tab = LauncherView.gamePage; row = 0; scrollPx = 0 }
+        showGame()
+        clampScroll()
+    }
+    var rows: [Row] { pages[tab].rows.filter { isRowVisible($0) } }
     var hasTaskBar: Bool { buildProcess != nil || installing || planningOptional }
     var canCancelTask: Bool { buildProcess != nil || planningOptional }
     var listStartY: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameListTopY : LauncherView.listTopY }
@@ -431,6 +489,7 @@ final class LauncherView: NSView {
 
     func chosen(over latest: [String: Any], forPlay: Bool) -> [String: Any] {
         var chosen: [String: Any] = [
+            "game": selectedGame,
             "height": heights[resolution.index],
             "displayMode": displayModes[displayMode.index],
             "msaa": samples[msaa.index],
@@ -497,6 +556,10 @@ final class LauncherView: NSView {
             pages[LauncherView.gamePage].info = "Rebuilding after update to \(installedVersion() ?? "the new version")..."
         } else if needsRebuild {
             pages[LauncherView.gamePage].info = "Updated to \(installedVersion() ?? "a new version"). Choose Start Game to rebuild"
+        } else if discMissingDoa1u {
+            pages[LauncherView.gamePage].info = "No Doa1.xbe found on the imported disc"
+        } else if !built && doa1uSelected {
+            pages[LauncherView.gamePage].info = "DOA1 Ultimate is not built yet: choose or drop your Disc 2 ISO"
         } else {
             pages[LauncherView.gamePage].info = "Starts the game, or builds it from your own Disc 2 ISO"
         }
@@ -599,7 +662,11 @@ final class LauncherView: NSView {
             }
             switch lastLine {
             case "doa3", "doa4", "doaxbv", "doad":
-                self.startDiscImport(path)
+                if self.doa1uSelected {
+                    self.notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first"
+                } else {
+                    self.startDiscImport(path)
+                }
             case "doa2u" where fallbackToBuild:
                 self.useGame(path)
             default:
@@ -634,7 +701,7 @@ final class LauncherView: NSView {
             notice = "Choose your Disc 2 .iso or .xiso image"
             tab = LauncherView.gamePage
             inPage = true
-            row = 1
+            row = 2
             scrollPx = 0
             return
         }
@@ -643,7 +710,7 @@ final class LauncherView: NSView {
         showGame()
         tab = LauncherView.gamePage
         inPage = true
-        row = 1
+        row = 2
         scrollPx = 0
         startBuild()
     }
@@ -905,8 +972,11 @@ final class LauncherView: NSView {
             return
         }
         updateBuild = false
-        built = isBuilt()
-        needsRebuild = built && ((exited && status == 0) ? needsUpdateRebuild() : (needsRebuild || needsUpdateRebuild()))
+        let hadNeedsRebuild = needsRebuild
+        refreshGameState()
+        if !(exited && status == 0) {
+            needsRebuild = built && (hadNeedsRebuild || needsUpdateRebuild(for: selectedGame))
+        }
         showGame()
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
@@ -930,7 +1000,7 @@ final class LauncherView: NSView {
             let tail = logTail()
             let base = tail.hasPrefix("Build failed") ? tail : "Build failed: " + tail
             notice = base + " (see private/build.log)"
-            if tab == LauncherView.gamePage { inPage = true; row = 1; scrollPx = 0 }
+            if tab == LauncherView.gamePage { inPage = true; row = 2; scrollPx = 0 }
         }
         needsDisplay = true
     }
@@ -982,7 +1052,7 @@ final class LauncherView: NSView {
             if self.buildProcess == nil && !self.planningOptional { self.taskProgress = nil }
             if ok && installed {
                 self.pending = nil
-                self.needsRebuild = self.built && (self.needsRebuild || needsUpdateRebuild())
+                self.needsRebuild = self.built && (self.needsRebuild || needsUpdateRebuild(for: self.selectedGame))
                 self.showGame()
                 let msg = output.isEmpty ? "You have the latest version"
                     : "Updated to \(output). Reopen the launcher to rebuild the game"
@@ -1020,6 +1090,7 @@ final class LauncherView: NSView {
         let r = rows[row]
         guard r.action == nil else { return false }
         r.index = wrapIndex(r.index + delta, r.names.count)
+        if r === gameRow { refreshGameState() }
         return true
     }
 
@@ -1037,16 +1108,22 @@ final class LauncherView: NSView {
     func startGame() {
         if waitForInstall() { return }
         if buildProcess != nil || planningOptional {
-            tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+            tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
             notice = "Wait for the current task to finish"
             return
         }
-        if !built {
+        if discMissingDoa1u {
             tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
-            notice = "Choose or drop your Disc 2 ISO to build the game"
+            notice = "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe found on the imported disc"
             return
         }
-        if needsRebuild || needsUpdateRebuild() {
+        if !built {
+            tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
+            notice = doa1uSelected ? "Dead or Alive 1 Ultimate is not built yet. Choose or drop your Disc 2 ISO to build it"
+                : "Choose or drop your Disc 2 ISO to build the game"
+            return
+        }
+        if needsRebuild || needsUpdateRebuild(for: selectedGame) {
             needsRebuild = true
             startUpdateBuild()
             return
@@ -1058,12 +1135,17 @@ final class LauncherView: NSView {
         if waitForInstall() { return }
         if buildProcess != nil || planningOptional { notice = "Wait for the current task to finish"; return }
         if built { startGame(); return }
-        tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+        tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
         chooseGameDisc()
     }
 
     func switchPage(_ delta: Int) {
-        tab = wrapIndex(tab + delta, pages.count)
+        var next = tab
+        for _ in 0..<pages.count {
+            next = wrapIndex(next + delta, pages.count)
+            if isPageVisible(next) { break }
+        }
+        tab = next
         row = 0
         scrollPx = 0
         hoverRow = -1
@@ -1194,7 +1276,7 @@ final class LauncherView: NSView {
         needsDisplay = true
     }
 
-    func hitTab(_ p: NSPoint) -> Int { tabs.firstIndex { $0.contains(p) } ?? -1 }
+    func hitTab(_ p: NSPoint) -> Int { tabs.firstIndex { !$0.isEmpty && $0.contains(p) } ?? -1 }
     func hitRow(_ p: NSPoint) -> Int {
         guard p.y >= listStartY, p.y < listBottom else { return -1 }
         for (i, rect) in rowRects.enumerated() where !rect.isEmpty && rect.contains(p) { return i }
@@ -1276,7 +1358,10 @@ final class LauncherView: NSView {
         else if r.isToggle { change(1) }
         else {
             let seg = hitSeg(i, p)
-            if seg >= 0 && seg < r.names.count { r.index = seg }
+            if seg >= 0 && seg < r.names.count {
+                r.index = seg
+                if r === gameRow { refreshGameState() }
+            }
             else { change(1) }
         }
     }
@@ -1344,18 +1429,19 @@ final class LauncherView: NSView {
         hairline.setFill()
         NSRect(x: 0, y: topH, width: w, height: 1).fill(using: .sourceOver)
 
-        let brand = "DEAD OR ALIVE 2 ULTIMATE"
+        let brand = doa1uSelected ? "DEAD OR ALIVE 1 ULTIMATE" : "DEAD OR ALIVE 2 ULTIMATE"
         let brandW = width(brand, smallFont)
         text(brand, smallFont, inkSoft, NSRect(x: 18, y: 0, width: brandW + 4, height: topH))
         let dotX = 18 + brandW + 14
-        (pending != nil || needsRebuild || updateBuild || !built ? gold : readyDot).setFill()
+        (pending != nil || needsRebuild || updateBuild || !built || discMissingDoa1u ? gold : readyDot).setFill()
         NSBezierPath(ovalIn: NSRect(x: dotX, y: topH / 2 - 3.5, width: 7, height: 7)).fill()
-        let statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : pending != nil ? "Update available" : (built ? "Ready to play" : "Not built yet")
+        let statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : discMissingDoa1u ? "Doa1.xbe missing on disc" : pending != nil ? "Update available" : (built ? "Ready to play" : "Not built yet")
         text(statusLabel, metaFont, muted, NSRect(x: dotX + 12, y: 0, width: 220, height: topH))
 
         // Left navigation items.
         var ny = topH + 16
         tabs = pages.enumerated().map { m, p in
+            if !isPageVisible(m) { return .zero }
             let nr = NSRect(x: 12, y: ny, width: railW - 24, height: 38)
             let active = m == tab, hovered = m == hoverTab
             let path = NSBezierPath(roundedRect: nr, xRadius: 7, yRadius: 7)
@@ -1422,14 +1508,21 @@ final class LauncherView: NSView {
             }
             NSGradient(colors: [rgb(14, 11, 10, 20), rgb(14, 11, 10, 90), rgb(14, 11, 10, 238)],
                        atLocations: [0, 0.55, 1], colorSpace: .sRGB)?.draw(in: hero, angle: 90)
-            let logoRight = hero.maxX - 22, two = width("2", bigFont)
-            text("2", bigFont, chrome, NSRect(x: hero.minX, y: hero.minY + 14, width: logoRight - hero.minX, height: 58), .right, shadow: true, oblique: 0.2)
+            let numeral = doa1uSelected ? "1" : "2"
+            let logoRight = hero.maxX - 22, two = width(numeral, bigFont)
+            text(numeral, bigFont, chrome, NSRect(x: hero.minX, y: hero.minY + 14, width: logoRight - hero.minX, height: 58), .right, shadow: true, oblique: 0.2)
             text("DEAD OR ALIVE", logoFont, chrome, NSRect(x: hero.minX, y: hero.minY + 28, width: logoRight - hero.minX - two - 6, height: 36), .right, shadow: true, oblique: 0.2)
             text("ULTIMATE", ultimateFont, chrome, NSRect(x: hero.minX, y: hero.minY + 66, width: logoRight - hero.minX - 4, height: 24), .right, shadow: true)
-            let heroTitle = built ? "Ready to Fight" : "Build Required"
-            let summary = "\(resolution.names[resolution.index])  \u{00B7}  \(displayMode.names[displayMode.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
+            let heroTitle = discMissingDoa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required")
+            let summary = doa1uSelected
+                ? "\(resolution.names[resolution.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
+                : "\(resolution.names[resolution.index])  \u{00B7}  \(displayMode.names[displayMode.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
+            let heroSub = built ? summary
+                : discMissingDoa1u ? "No Doa1.xbe found on the imported disc"
+                : doa1uSelected ? "DOA1 Ultimate is not built yet. Choose or drop your Disc 2 ISO"
+                : chooseGame.info
             text(heroTitle, titleFont, ink, NSRect(x: hero.minX + 20, y: hero.maxY - 56, width: hero.width - 40, height: 26))
-            text(built ? summary : chooseGame.info, metaFont, inkSoft, NSRect(x: hero.minX + 20, y: hero.maxY - 28, width: hero.width - 40, height: 20))
+            text(heroSub, metaFont, inkSoft, NSRect(x: hero.minX + 20, y: hero.maxY - 28, width: hero.width - 40, height: 20))
             NSGraphicsContext.restoreGraphicsState()
             rgb(255, 255, 255, 28).setStroke()
             heroPath.lineWidth = 1
@@ -1437,7 +1530,7 @@ final class LauncherView: NSView {
         } else {
             let headTextW = page.hasDefaults ? contentW - 140 : contentW
             text(page.name, titleFont, ink, NSRect(x: contentX, y: headerY - 2, width: headTextW, height: 26))
-            text(page.info, metaFont, muted, NSRect(x: contentX, y: headerY + 25, width: headTextW, height: 18))
+            text(pageSubtitle(tab), metaFont, muted, NSRect(x: contentX, y: headerY + 25, width: headTextW, height: 18))
             if page.hasDefaults {
                 let armed = resetArmedPage == tab && Date() < resetArmedUntil
                 let resetLabel = armed ? "Confirm Reset?" : "Reset Defaults"
@@ -1583,7 +1676,7 @@ final class LauncherView: NSView {
         NSRect(x: railW + 1, y: footerY, width: w - railW - 1, height: 1).fill(using: .sourceOver)
 
         let infoRow = hoverRow >= 0 && hoverRow < rows.count ? hoverRow : row
-        let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count ? rows[infoRow].info : page.info)
+        let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count ? rows[infoRow].info : pageSubtitle(tab))
         let hint = canCancelTask
             ? (gamepadMode
                 ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Square Cancel" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  X Cancel")
@@ -1627,7 +1720,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.onPlay = { [unowned self] in self.play() }
         if updaterAvailable && view.checkAtStart.index == 1 { view.update(quiet: true) }
         if view.needsRebuild { view.startUpdateBuild() }
-        window.title = "Dead or Alive 2 Ultimate"
+        window.title = view.doa1uSelected ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate"
         if let icon = NSImage(contentsOf: root.appendingPathComponent("private/launcher-icon.png")) {
             NSApp.applicationIconImage = icon
         }

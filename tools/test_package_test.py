@@ -65,6 +65,20 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertTrue(shipped("recomp-runtime/kernel_file.c", "linux"))
         # build_game.py --disassemble reads it.
         self.assertTrue(shipped("tools/doa2u/seed_functions.json", "windows"))
+        doa1u_files = sorted(git("ls-files", "tools/doa1u").decode().splitlines())
+        self.assertIn("tools/doa1u/seed_functions.json", doa1u_files)
+        self.assertTrue(any(p.startswith("tools/doa1u/functions/") for p in doa1u_files))
+        runtime_doa1u = (
+            "recomp-runtime/doa1u_manual.c",
+            "recomp-runtime/doa1u_runner.cpp",
+            "recomp-runtime/doa1u_sdk_config.c",
+            "recomp-runtime/doa1u_sdk_config.h",
+            "recomp-runtime/xdk5849_config.c",
+            "recomp-runtime/xdk5849_config.h",
+        )
+        for platform in PLATFORM_FILES:
+            for path in (*doa1u_files, *runtime_doa1u):
+                self.assertTrue(shipped(path, platform), (path, platform))
 
     def test_prebuilt_launcher_entry_is_executable(self):
         info = package_test.executable("DOA2U-1/tools/artifacts/launcher-linux-x86_64")

@@ -928,6 +928,94 @@ class Doa1uBuildTests(unittest.TestCase):
             self.assertNotIn("doa1u_xbe_path", target)
             self.assertNotIn("doa1u_xbe_sha256", target)
 
+    def test_update_build_reaches_doa1u_and_survives_doa1u_lift_failure(self):
+        import subprocess
+        for doa1u_fails in (False, True):
+            with self.subTest(doa1u_fails=doa1u_fails), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                disc = root / "private/play-disc"
+                disc.mkdir(parents=True)
+                (disc / "DOA2.xbe").write_bytes(b"doa2-game")
+                (disc / "Doa1.xbe").write_bytes(b"doa1-game")
+                doa2_hash = sha256(disc / "DOA2.xbe")
+                doa1_hash = sha256(disc / "Doa1.xbe")
+                # Simulate an existing DOA2U-only install before DOA1U existed.
+                (root / "private/target.json").write_text(json.dumps(dict(
+                    xbe_path="private/play-disc/DOA2.xbe",
+                    xbe_sha256=doa2_hash,
+                )), encoding="utf-8")
+                (root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+                (root / "private/program").mkdir(parents=True)
+                (root / "private/program/receipt.json").write_text(json.dumps(dict(version="0.8.0")), encoding="utf-8")
+                for sub in ("tools/doa2u/functions", "tools/doa1u/functions"):
+                    (root / sub).mkdir(parents=True)
+                    (root / sub / "00.json").write_text("[]", encoding="utf-8")
+
+                build_dir = root / "build/recomp-program"
+                build_dir.mkdir(parents=True)
+                for name in ("recomp_program_runner", "recomp_doa1u_runner"):
+                    (build_dir / name).write_bytes(name.encode())
+
+                cmake_calls = []
+
+                class FakeProgress:
+                    def __init__(self, plan):
+                        self.plan = plan
+                        self.finished = 0
+
+                    def run(self, args, log_path, cwd=None):
+                        if any("lift_parallel.py" in str(a) for a in args):
+                            xbe_arg = Path(args[3])
+                            if doa1u_fails and xbe_arg.name == "Doa1.xbe":
+                                raise subprocess.CalledProcessError(1, args)
+                            gen_dir = Path(args[args.index("--gen-dir") + 1])
+                            gen_dir.mkdir(parents=True, exist_ok=True)
+                            (gen_dir / "recomp_0000.c").write_text("void f(void) {}\n", encoding="utf-8")
+                            (gen_dir / "recomp_dispatch.c").write_text("/* d */\n", encoding="utf-8")
+                            (gen_dir / "recomp_funcs.h").write_text("void f(void);\n", encoding="utf-8")
+                        elif args and args[0] == "cmake":
+                            cmake_calls.append([str(a) for a in args])
+                        self.finished += 1
+
+                capstone = types.SimpleNamespace(__version__=CAPSTONE)
+                pil = types.SimpleNamespace()
+                with patch("build_game.ROOT", root), patch("build_game.sys.platform", "darwin"), \
+                        patch("build_game.runner_path",
+                              side_effect=lambda r=None, vulkan=False, game="doa2u": runner_path(root, vulkan=vulkan, game=game)), \
+                        patch("build_game.installed_version",
+                              side_effect=lambda r=None: root.joinpath("VERSION").read_text(encoding="utf-8").strip()), \
+                        patch("build_game.FUNCTIONS", root / "tools/doa2u/functions"), \
+                        patch("build_game.DOA1U_FUNCTIONS", root / "tools/doa1u/functions"), \
+                        patch("build_game.XBE_SHA256", doa2_hash), \
+                        patch("build_game.DOA1U_XBE_SHA256S", frozenset({doa1_hash})), \
+                        patch("build_game.shutil.which", return_value="/usr/bin/tool"), \
+                        patch("build_game.Progress", FakeProgress), \
+                        patch("build_game.lifter_revision", return_value="a" * 40), \
+                        patch("build_game.program_manifest", return_value=("0" * 64, 0)), \
+                        patch("build_game.PROGRAM_SHA256", "0" * 64), \
+                        patch("build_game.precompile_shaders"), \
+                        patch("build_game.prefetch_cmake_downloads"), \
+                        patch.dict("sys.modules", {"capstone": capstone, "PIL": pil}):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        build(update=True)
+                    doa2_receipt = json.loads((root / "private/program/receipt.json").read_text(encoding="utf-8"))
+                    self.assertEqual(doa2_receipt["version"], "0.9.0")
+                    configure_cmd, build_cmd = cmake_calls[0], cmake_calls[1]
+                    self.assertIn("recomp_program_runner", build_cmd)
+                    if doa1u_fails:
+                        self.assertIn("continuing with Dead or Alive 2 Ultimate", output.getvalue())
+                        self.assertIn("-URECOMP_DOA1U_*", configure_cmd)
+                        self.assertNotIn("recomp_doa1u_runner", build_cmd)
+                        self.assertFalse((root / "private/program-doa1u/receipt.json").exists())
+                        # Explicit --doa1u-only still fails when DOA1U cannot lift.
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            build(doa2u=False, doa1u=True)
+                    else:
+                        self.assertIn("recomp_doa1u_runner", build_cmd)
+                        doa1_receipt = json.loads((root / "private/program-doa1u/receipt.json").read_text(encoding="utf-8"))
+                        self.assertEqual(doa1_receipt["version"], "0.9.0")
+
 
 if __name__ == "__main__":
     unittest.main()
