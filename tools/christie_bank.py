@@ -588,7 +588,7 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False)
                     put16(out, q + 2, OWN_BANK << 8 | a[0] & 0xff)
                 elif VOICE3 <= a[0] < VOICE3 + VOICES:
                     put16(out, q + 2, VOICE + a[0] - VOICE3)
-                elif a[0] in tables.sounds:
+                elif tables.sounds.get(a[0]) is not None:
                     put16(out, q + 2, tables.sounds[a[0]])
                 else:
                     put16(out, q, 0x6666)

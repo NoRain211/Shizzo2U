@@ -422,6 +422,8 @@ def helena_poses(bin2, mot2, bin3, patch, lengths, sounds=None):
                         args = [OWN_BANK << 8 | (cue & 0xff)]
                     else:
                         need(cue in sounds, f"unmapped Helena tag throw sound {cue:#x}")
+                        if sounds[cue] is None:
+                            continue
                         args = [sounds[cue]]
                 bank += struct.pack(f"<H{len(args)}H", op, *args)
             bank += b"\xff\xff"

@@ -1479,9 +1479,11 @@ its `loadfile.afs`, in the same format as DOA2U's banks (`{count, offsets}`,
 then per sound a size, a WAVEFORMATEX for Xbox ADPCM, a loop and the data).
 DOA2U gave `0x1f` to Hitomi and no fighter `0x18`, which
 `game_sfx_id_category` (`0xfbaf0`) still counts as a fighter's voice. The
-importer copies her bank (appending the 7 DOA3 recordings used by her 12
-previously unmapped script cues so zero cues are dropped) and renumbers her cues
-to `0x18`. A fighter's bank
+importer copies her bank (appending only the 5 missing partner voice cues
+`>= 0x1000`, keeping `0x4e` on DOA2U's native `game_se.wva` SFX, and dropping
+DOA3-only `0x58` like every shared DOA2U fighter so common SFX never enter
+`0x1800..0x18ff` and choke active voices such as 7K's `0x180c`) and renumbers
+her cues to `0x18`. A fighter's bank
 file is `0x693d50[stat index]` (read by `0xd46f0` and inline by `0xd60a0`)
 and its bank `0x6a1558[character]`; the disc gives her Zack's file under
 Kasumi's bank. `christie.c` sets her bank and, while those two functions run,

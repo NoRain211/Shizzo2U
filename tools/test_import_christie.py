@@ -186,7 +186,7 @@ class BankTests(unittest.TestCase):
         struct.pack_into("<4I", patch, 0, 0x297, 32, 0x29a, 224)
         struct.pack_into("<I", patch, 32, 24)
         struct.pack_into("<I", patch, 224 + 43 * 4, 208)
-        b, m = tables.helena_poses(stock, mot, source, patch, {3: 1}, {0x58: 0x1821, 0x1c00: 0x1c00})
+        b, m = tables.helena_poses(stock, mot, source, patch, {3: 1}, {0x58: None, 0x1c00: 0x1c00})
         h = bank.header(b)
         self.assertEqual(b[h[0]:h[0] + 449 * 8], stock[moves:sec6 - 8])
         self.assertEqual([bank.u16(b, h[0] + i * 8) for i in (449, 450, 451, 452, 453)],
@@ -198,7 +198,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual(b[dmg1:dmg1 + 3], bytes([30, 40, 0xff]))
         self.assertEqual(bank.u32(b, h[6] + 48 + 8), 0xffffffff)
         self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x297)), (3, 0x831d, 0xffff))
-        self.assertEqual(struct.unpack_from("<5H", b, bank.u32(b, scripts + 4 * 0x2cb)), (3, 0x1821, 3, 0x1c00, 0xffff))
+        self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x2cb)), (3, 0x1c00, 0xffff))
         self.assertEqual(struct.unpack_from("<3H", b, bank.u32(b, scripts + 4 * 0x2cd)), (3, 0x1801, 0xffff))
         self.assertEqual(len(m), len(mot) + 400)
         for motion, record, k, channel in ((0x297, 32, 0, 24), (0x29a, 224, 43, 208)):
@@ -206,8 +206,10 @@ class BankTests(unittest.TestCase):
             self.assertEqual(pos, len(mot) + record)
             self.assertEqual(bank.u32(m, pos + k * 4), len(mot) + channel)
             self.assertEqual(bank.u32(m, pos + 4), 0)
+        with self.assertRaisesRegex(ValueError, "unmapped Helena tag throw sound"):
+            tables.helena_poses(stock, mot, source, patch, {3: 1}, {0x1c00: 0x1c00})
         with self.assertRaisesRegex(ValueError, "overlap"):
-            tables.helena_poses(stock, bytes(0x120000), source, patch, {3: 1}, {0x58: 0x1821, 0x1c00: 0x1c00})
+            tables.helena_poses(stock, bytes(0x120000), source, patch, {3: 1}, {0x58: None, 0x1c00: 0x1c00})
 
     def test_rumble_matches_strike_damage_and_keeps_effect_pairs(self):
         x = bytearray(0x695a00)
@@ -850,6 +852,68 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(bank.u16(out, hdr[2]), 0x40)
         self.assertEqual(bank.u16(out, hdr[2] + 6), 0x40)
         self.assertEqual(bank.u16(out, hdr[2] + 2), 0x64)
+
+    def test_extra_voice_cues_exclude_common_sfx_and_drop_0x58(self):
+        self.assertTrue(all(cue >= 0x1000 for cue in importer.EXTRA_VOICE_CUES))
+        self.assertEqual(importer.COMMON_SOUND_OVERRIDES, {0x4e: 0x4e, 0x58: None})
+
+    def test_convert_bin_drops_none_mapped_sfx_without_touching_7k_voice(self):
+        # Minimal DOA3 fighter BIN with a 4F hold record (required by convert_bin)
+        # and a 7K-style script playing 0x1e, 0x1f0c, 0x18, 0x58, 0x4e.
+        n_moves = 0x76
+        hdr = [0] * bank.SECTIONS
+        out = bytearray(4 * bank.SECTIONS)
+        hdr[0] = len(out)
+        out += bytes(8 * (n_moves + 1))
+        hdr[1] = len(out)
+        out += bytes(8)                             # 1 group pointer + 0 terminator
+        rec_at = len(out)
+        out += struct.pack("<HBBBB", 0x74, bank.ACCEPT3, bank.BACK, bank.HELD, bank.NOP2)
+        grp_at = len(out)
+        out += struct.pack("<2I", rec_at + 4, 0)
+        struct.pack_into("<I", out, hdr[1], grp_at)
+        for sec in (2, 3, 4, 5, 30, 32):
+            hdr[sec] = len(out)
+        out += bytes(4)
+        hdr[8] = len(out)
+        out += bytes(12) + b"\xff\0\0\0"
+        hdr[20] = len(out)
+        out += bytes(12 * n_moves)
+        hdr[21] = len(out)
+        empty_scr = hdr[21] + 4 * 1024
+        scr_off = empty_scr + 2
+        ptrs = [empty_scr] * 1024
+        ptrs[0x50] = scr_off
+        out += struct.pack("<1024I", *ptrs)
+        out += struct.pack("<H", 0xffff)
+        out += struct.pack("<11H", 3, 0x1e, 3, 0x1f0c, 3, 0x18, 3, 0x58, 3, 0x4e, 0xffff)
+        for i, off in enumerate(hdr):
+            struct.pack_into("<I", out, 4 * i, off)
+        donor3 = bytearray(4 * 34)
+        for i in range(34):
+            struct.pack_into("<I", donor3, 4 * i, len(donor3))
+        donor3_0 = len(donor3)
+        struct.pack_into("<I", donor3, 0, donor3_0)
+        donor3 += bytes(8 * (n_moves + 1))
+        struct.pack_into("<I", donor3, 4 * 20, len(donor3))
+        donor3 += bytes(12 * n_moves)
+        donor2 = bytearray(donor3)
+        tbl = bank.Tables.__new__(bank.Tables)
+        tbl.donor3, tbl.donor2 = bytes(donor3), bytes(donor2)
+        tbl.reactions = {}
+        tbl.records3 = [bytes(12) + b"\xff\0\0\0"] * bank.N3
+        tbl.launch_rows = {}
+        tbl.launches3 = b""
+        tbl.extra_launches = bytearray()
+        tbl.lengths = {3: 1}
+        tbl.sounds = {0x1e: 0x1e, 0x18: 0x18, **importer.COMMON_SOUND_OVERRIDES}
+        tbl.notes = bank.Counter()
+
+        converted = bank.convert_bin(bytes(out), tbl)
+        h = bank.header(converted)
+        ops = [(op, a) for _, op, a in bank.scripts(converted, h, tbl.lengths)[bank.u32(converted, h[21] + 4 * 0x50)]]
+        self.assertEqual(ops, [(3, [0x1e]), (3, [0x180c]), (3, [0x18]), (0x6666, []), (0x6666, []), (3, [0x4e])])
+        self.assertEqual(tbl.notes["sound cues removed"], 1)
 
 
 if __name__ == "__main__":

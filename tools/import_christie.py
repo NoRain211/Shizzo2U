@@ -93,9 +93,16 @@ HOLD_DAMAGE = {
     10: (28, 30),
     11: (28, 30),
 }
+# Common SFX (< 0x1000) that sound_map() misses because shared DOA3/DOA2U scripts
+# differ in surrounding ops: 0x4e exists natively in DOA2U game_se.wva (cat 0x25);
+# 0x58 is DOA3-only and dropped by all shared fighters in DOA2U (placing either in
+# voice bank 0x18 triggers DOA2U's 0x1000..0x1fff voice choke, truncating 7K's 0x180c).
+COMMON_SOUND_OVERRIDES = {0x4e: 0x4e, 0x58: None}
+# Partner voice cues (>= 0x1000) not present in DOA2U's voice banks, appended to voice_go.wva.
+EXTRA_VOICE_CUES = (0x1c03, 0x1c05, 0x2002, 0x200e, 0x1008)
 # Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "88ee26ac2c38ff63a48ef0f7f025310621ee61facb183ecaeedcd268ae6fe429",
+    "christie.bin": "88b55d73e6e22f684d85031ae1250e3bcc1a21db237ffb910021f45c3ac03bef",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -114,8 +121,8 @@ RESULTS = {
     "face1.argb": "631358e7b07fd81bcdf77f8a01bdf051eaa6c3d15dfe6ccf996329bfb02ef0fa",
     # Her rows of the throw-link table (christie_bank.throw_links), 20 bytes each.
     "links.bin": "126f43be1a9728906d7f797cca9ade5a6d38660c0186bc3eacd6added1697515",
-    # Her sound bank with the seven missing script sounds appended.
-    "voice_go.wva": "d055b4cee5e5ac620e86f544ed57af2ed84ae658389dd529369440ecab817368",
+    # Her sound bank with the five missing partner voice cues appended.
+    "voice_go.wva": "77ff1136c50eae886c8ad5855126693a4384075b6fd4d68db1eca99ab153a9d8",
     # Her knock-back rows (christie_bank.collision_rows), 16 bytes each.
     "collisions.bin": "6bf603f920828fd0099447cf0efbabfb2628db3951499eb2cb712838d9e4b790",
     # Her intro, win and loss lines, followed by Helena's tag win line.
@@ -133,7 +140,7 @@ RESULTS = {
     "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
     "poses.bin": "4a9d5138be64ccd674d15b172f1f8830268df96aa921a683b20307b266cfa3d6",
     "rumble.bin": "7815e8dd85b76b34eb2e009acfde8db05b9f30019073cdc386a0a057b1d6c67b",
-    "helena.bin": "222f64ffd956faf2f14541c84698605291e7413cd5b4d08b5cd1f3b79dffdf37",
+    "helena.bin": "7d2c3e29c3099dc0b1e81215e5f46d6d880d4143b844bc1f7ff0736183d5b7c0",
     "helena.mot": "2f3198cf782cd6e1803fb24f4c24a14404d476560b543626ce82337f4ed0b585",
     # Her pose subtitles (20 rows) plus both Continue lines (2 rows) in 6 languages.
     "subtitles.bin": "461ca2a96b6f820b0ec3223c32d4303de928fb78e43bccd909a0c6b7e62d16ee",
@@ -150,7 +157,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "3bcb54922e5136c8aaa6b18a08d52a54e97ef1cc9c062c1029fca0c77b9f521e",
+    "christie.bin": "98ee0fd8e859d23d509f8f6aaf3b20cf5f89f1c834e33338b4efbd7a75e10776",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -344,18 +351,20 @@ def convert(doa3, doa2u, doa4=None):
     bin3, mot3, m_mot, c_mot = (loadfile.matching(size, digest) for size, digest in DOA3_FILES)
     tables = christie_bank.Tables(x2, table3, shared, HITOMI, launches3)
     # DOA3 bank ids by stat (0x302c2c) and file indices (0x2d3e30).
-    # These seven sounds occur twelve times. Keep the original recordings,
-    # including the partner voices, even when that partner has no DOA2U bank.
-    cues = (0x4e, 0x58, 0x1c03, 0x1c05, 0x2002, 0x200e, 0x1008)
+    # Append only partner voice cues (>= 0x1000) to voice_go.wva so common SFX
+    # never land in 0x1800..0x18ff and choke active fighter voices.
     banks = {christie_bank.u16(x3, 0x302c2c + delta + 2 * i) >> 8:
              christie_bank.u16(x3, 0x2d3e30 + delta + 4 * i) for i in range(19)}
-    banks[0] = 0
     sounds = loadfile.named("voice_go.wva")
     first_sound = christie_bank.u32(sounds, 0)
     base = loadfile.names.index("voice_go.wva") - banks[christie_bank.OWN_BANK3]
+    for cue in EXTRA_VOICE_CUES:
+        christie_bank.need(cue >= 0x1000, f"non-voice cue {cue:#x} cannot be placed in voice bank")
     sounds = christie_tables.extra_sounds(sounds, [(loadfile.read(base + banks[cue >> 8]), cue & 255)
-                                                   for cue in cues])
-    tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i) for i, cue in enumerate(cues)})
+                                                   for cue in EXTRA_VOICE_CUES])
+    tables.sounds.update(COMMON_SOUND_OVERRIDES)
+    tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i)
+                          for i, cue in enumerate(EXTRA_VOICE_CUES)})
     bin2, mot2 = christie_bank.convert(
         tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE, tune_6fk=True)
     files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
