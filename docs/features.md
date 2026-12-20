@@ -192,9 +192,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   - **Tengu's stage (The Miyama)** is selectable before **Random** (outside
     offline Tag, and in Live Tag / Team Battle). Press **Up / Down** on it to
     cycle its four working stage variants.
-  - **Offline stage variant cycling:** Press **Up / Down** on **The Aerial
+  - **Stage variant and weather cycling:** Press **Up / Down** on **The Aerial
     Gardens** (day / night), **The Great Opera** (fire / calm) or **The White
-    Storm** (clear / snowing, with or without the snowman).
+    Storm** (clear / snowing, with or without the snowman) offline or online.
   - **Default to Random:** Stage Select starts on **Random** in all modes
     unless **Remember Picks** restores a previous offline pick.
 - **Unlocks without touching your save.** **Unlocks: Everything** (default)
