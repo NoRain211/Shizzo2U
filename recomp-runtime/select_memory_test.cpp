@@ -48,6 +48,7 @@ uint8_t sideInUse[4], sideSlots[4], padSlots[32];
 uint32_t edges[4][12];
 bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
+unsigned failMask = 0u;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
 int cameraSetupCalls, lastCameraConfirmed = -1;
@@ -67,6 +68,7 @@ uint8_t stubSelectedVariant[4];
 int stubPreviewEntryCalls = 0;
 int stubLastPreviewGroup = -1, stubLastPreviewVariant = -1;
 int stubTakenOutfitGroup = -1;
+bool stubFailRestore = false;
 
 unsigned stubListOutfits(unsigned character, unsigned side, costume_select::OutfitEntry *out, unsigned cap)
 {
@@ -89,6 +91,7 @@ bool stubPreviewOutfit(uint32_t menu, uint32_t state, unsigned group, unsigned v
 {
     (void)menu;
     (void)playSfx;
+    if (!checkTaken && stubFailRestore) return false;
     if (checkTaken && stubTakenOutfitGroup >= 0 && static_cast<int>(group) == stubTakenOutfitGroup)
         return false;
     uint8_t *fields = recomp_memory(state, RECORD_STRIDE);
@@ -208,7 +211,8 @@ bool recomp_costume_menu_select(unsigned team, int girl, int index)
 {
     check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
     if (index >= 0) ++loadAttempts;
-    if ((failedLoad || (failIndex >= 0 && index == failIndex)) && index >= 0) return false;
+    if ((failedLoad || (failIndex >= 0 && index == failIndex) ||
+        (index >= 0 && index < 32 && (failMask & (1u << index)) != 0u)) && index >= 0) return false;
     chosen[team] = index;
     return true;
 }
@@ -1134,7 +1138,8 @@ bool test_browser_filters()
         std::strstr(compactAya.title, "1/1") != nullptr && chosen[1] == 2,
         "accepting a DOAXBV Ayane suit keeps that filter active on compact row");
 
-    /* Reopen with X, switch to DOA3, preview COS. 3, then press B -> restores base COS. 1 & Bravo. */
+    /* Reopen with X, switch to DOA3, preview COS. 3, then press B when restore fails:
+       browser must stay open and keep restore state until retry succeeds. */
     stepList(0x400);  // reopen in DOAXBV Ayane
     stepList(0x4000); // DOAXBV Kasumi
     stepList(0x4000); // DOAXBV
@@ -1142,10 +1147,17 @@ bool test_browser_filters()
     auto doa3Again = stepList(0x4000).suits[1]; // DOA3
     check(std::strstr(doa3Again.title, "< DOA3 >") != nullptr && chosen[1] == -1 && record(0)[0] == 2u,
         "LT navigates back to DOA3 and previews COS. 3");
-    auto cancelled = stepList(0x200).suits[1]; // Back
+    stubFailRestore = true;
+    auto restoreFailed = stepList(0x200).suits[1]; // Back while base costume restore fails
+    check(restoreFailed.active && restoreFailed.browsing &&
+        std::strstr(restoreFailed.hint, "Could not restore previous costume") != nullptr &&
+        chosen[1] == -1 && record(0)[0] == 2u,
+        "failed base costume restore keeps browser open and preserves restore state");
+    stubFailRestore = false;
+    auto cancelled = stepList(0x200).suits[1]; // Retry Back once restore succeeds
     check(cancelled.active && !cancelled.browsing && chosen[1] == 2 && record(0)[0] == 0u &&
         std::strstr(cancelled.title, "DOAXBV Ayane") != nullptr,
-        "Back after previewing DOA3 restores pre-browse DOAXBV suit, base group, and filter");
+        "retrying Back after base restore succeeds restores pre-browse DOAXBV suit, base group, and filter");
 
     /* Reopen, switch to DOA3, and Accept -> exits virtual row onto COS. 3 with close-up camera restored. */
     stepList(0x400);
@@ -1176,6 +1188,44 @@ bool test_browser_filters()
     auto wrapAll = stepList(0x8000).suits[1];
     check(wrapAll.browsing && std::strstr(wrapAll.title, "< ALL >") != nullptr,
         "RT from DOAXBV Lisa wraps around to ALL");
+
+    /* Suit-only fallback on enter() with provider costumes before suits:
+       when the preferred last suit (Charlie, index 3) fails, wrapping past
+       costumes at positions 0..3 must find earlier playable suits (Alpha)
+       and retry must respect the 2-failure budget then find Bravo. */
+    setupNewMatch();
+    std::memset(starred, 0, sizeof starred);
+    starred[3] = true; // prefer Charlie (last suit in items, right before wrap to pos 0 costumes)
+    failMask = 1u << 3;
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto wrappedFallback = stepList(1).suits[1];
+    check(wrappedFallback.active && wrappedFallback.browsing && chosen[1] == 0 && loadAttempts == 2,
+        "suit-only fallback wraps past provider costumes to earlier playable suit Alpha");
+
+    /* When both preferred Charlie (3) and wrapped Alpha (0) fail, the 2-failure
+       budget stops cleanly and the next entry skips provider costumes to Bravo (2). */
+    setupNewMatch();
+    failMask = (1u << 3) | (1u << 0);
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto firstFail = stepList(1).suits[1];
+    check(!firstFail.active && std::strstr(firstFail.title, "Check DOAXBV disc") != nullptr &&
+        loadAttempts == 2,
+        "suit-only fallback keeps 2-failure budget when preferred and first wrapped suit both fail");
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto retryFallback = stepList(1).suits[1];
+    check(retryFallback.active && retryFallback.browsing && chosen[1] == 2 && loadAttempts == 1,
+        "retrying after 2-failure budget skips provider costumes and loads Bravo");
+    failMask = 0u;
+    std::memset(starred, 0, sizeof starred);
 
     /* Online / Live still disables the browser completely. */
     setupNewMatch();

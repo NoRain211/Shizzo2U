@@ -163,12 +163,14 @@ int findSuitItem(const Picker &p, int packIndex)
     return -1;
 }
 
-void restoreBaseCostume(Picker &p)
+bool restoreBaseCostume(Picker &p)
 {
-    if (!p.previewingCostume) return;
-    if (outfitProvider.preview != nullptr)
-        outfitProvider.preview(p.menu, p.record, p.baseGroup, p.baseVariant, false, false);
+    if (!p.previewingCostume) return true;
+    if (outfitProvider.preview != nullptr &&
+        !outfitProvider.preview(p.menu, p.record, p.baseGroup, p.baseVariant, false, false))
+        return false;
     p.previewingCostume = false;
+    return true;
 }
 
 bool matchesItem(const Picker &p, const Item &item)
@@ -234,10 +236,16 @@ bool preview(unsigned slot, int offset, bool random, bool suitsOnly = false)
         pos = (p.position + std::uniform_int_distribution<int>(1, n - 1)(rng)) % n;
     }
     unsigned failures = 0;
+    unsigned skipped = 0;
     while (!p.matches.empty()) {
         const unsigned itemIndex = p.matches[pos];
         const auto &item = p.items[itemIndex];
-        if (suitsOnly && item.kind != ItemKind::Suit) break;
+        if (suitsOnly && item.kind != ItemKind::Suit) {
+            if (++skipped >= p.matches.size()) break;
+            pos = offset < 0 ? (pos - 1 + n) % n : (pos + 1) % n;
+            continue;
+        }
+        skipped = 0;
         if (item.kind == ItemKind::Suit) {
             if (p.suitIndex == item.packIndex && !p.previewingCostume) {
                 p.position = pos;
@@ -431,7 +439,8 @@ bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
 void leave(unsigned slot)
 {
     auto &p = pickers[slot];
-    restoreBaseCostume(p);
+    (void)restoreBaseCostume(p);
+    p.previewingCostume = false;
     recomp_costume_menu_select(slot % 2, p.girl, -1);
     p.selected = false;
     p.browsing = false;
@@ -567,12 +576,15 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed,
         if (pressed) p.notice = nullptr;
         if (pressed & back) {
             if (p.previewingCostume || p.beforeBrowseSuit != p.suitIndex) {
+                if (!restoreBaseCostume(p)) {
+                    p.notice = "Could not restore previous costume";
+                    return true;
+                }
                 if (p.beforeBrowseSuit >= 0 &&
                     !recomp_costume_menu_select(slot % 2, p.girl, p.beforeBrowseSuit)) {
                     p.notice = "Could not restore previous suit";
                     return true;
                 }
-                restoreBaseCostume(p);
                 p.suitIndex = p.beforeBrowseSuit;
                 p.activeItem = findSuitItem(p, p.suitIndex);
             }
@@ -604,6 +616,10 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed,
                 p.filter = Filter::All;
                 filter(p);
                 syncPickerActive(slot % 2);
+                return true;
+            }
+            if (!restoreBaseCostume(p)) {
+                p.notice = "Could not restore previous costume";
                 return true;
             }
             p.browsing = p.peeking = p.favorites = false;
