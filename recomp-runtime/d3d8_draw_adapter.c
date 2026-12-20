@@ -706,7 +706,7 @@ static bool stage0_select(const uint32_t *stage, float select[4], bool *alpha_tf
 }
 
 static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    RecompD3dPresenterDrawCommand *draw, RecompD3d8SceneLights *scene_lights)
 {
     if (layout->pretransformed || *recomp_memory_u32(0x3553f8u) == 0u) return;
     /* Missing FVF colors resolve to material even when COLORVERTEX is enabled. */
@@ -750,9 +750,15 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         if (used && !isfinite(material[i])) recomp_stop(2, "d3d8:lighting-material:%u:%08x", i, bits);
     }
     const uint32_t ambient = *recomp_memory_u32(0x35542cu);
-    for (uint32_t c = 0u; c < 3u; ++c)
-        result->ambient_emissive[c] = material[12u + c] + material[4u + c] *
-            ((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+    if (scene_lights != NULL) {
+        scene_lights->valid = true;
+        scene_lights->specular_enabled = specular;
+    }
+    for (uint32_t c = 0u; c < 3u; ++c) {
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        if (scene_lights != NULL) scene_lights->scene_ambient[c] = scene_c;
+        result->ambient_emissive[c] = material[12u + c] + material[4u + c] * scene_c;
+    }
     memcpy(result->material_diffuse, material, sizeof result->material_diffuse);
     const uint32_t array = *recomp_memory_u32(device + 0x7a4u);
     const uint32_t capacity = *recomp_memory_u32(device + 0x7a8u);
@@ -787,6 +793,10 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         }
         const uint32_t i = result->count++;
         for (uint32_t c = 0u; c < 3u; ++c) {
+            if (scene_lights != NULL) {
+                scene_lights->light_ambient[i][c] = light->ambient[c];
+                scene_lights->light_specular[i][c] = specular ? light->specular[c] : 0.0f;
+            }
             result->colors[i][c] = light->diffuse[c];
             result->specular[i][c] = specular ? light->specular[c] * material[8u + c] : 0.0f;
             result->ambient[i][c] = light->ambient[c] * material[4u + c];
@@ -2085,7 +2095,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
          draw->address_w < 1u || draw->address_w > 3u))
         recomp_stop(2, "d3d8:volume-draw-layout:fvf=%x:w=%u", draw->fvf, draw->address_w);
     const bool unlit_projected = !program && !points && draw->has_texture && projected_add_stages(device);
-    if (!program && !points && !unlit_projected) attach_lighting(device, &layout, draw);
+    RecompD3d8SceneLights scene_lights = {0};
+    if (!program && !points && !unlit_projected) attach_lighting(device, &layout, draw, &scene_lights);
     if (points && (program || *recomp_memory_u32(device + PIXEL_HANDLE) != 0u)) {
         recomp_stop(2, "d3d8:draw-points-shader:program=%u", program);
     } else if (points) {
@@ -2116,7 +2127,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         recomp_guest_load(view_m, device + 0xc60u, sizeof view_m);
         recomp_guest_load(material, device + 0xf00u, sizeof material);
         if (draw_intercept(vertices,
-                world0, view_m, draw->projection, draw, material)) {
+                world0, view_m, draw->projection, draw, material,
+                scene_lights.valid ? &scene_lights : NULL)) {
             ++draw_submitted;
             return;
         }

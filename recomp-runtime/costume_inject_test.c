@@ -29,13 +29,24 @@ enum {
     ADDR_SLOT_INFO = 0x00850848u,
     ADDR_SLOT_PHYSICS = 0x0080b7a8u,
     ADDR_BONE_MATRICES = 0x00875c20u,
+    ADDR_BATTLE_GAME_MODE = 0x0087cfa0u,
+    ADDR_BATTLE_DEMO_SCENE = 0x0087d5a8u,
+    ADDR_STORY_PLAYER_CHAR = 0x008a3829u,
+    ADDR_STORY_PLAYER_COS = 0x008a382au,
+    ADDR_MATCH_SIDE_HUMAN = 0x0087ae30u,
+    MATCH_SIDE_STRIDE = 0x94u,
     SLOT0_XPR_ADDR = 0x00400000u,
+    SLOT_XPR_SPACING = 0x00200000u,
     SLOT0_DL0_ADDR = 0x00410000u,
 };
 
 static uint8_t *guest_ram;
 static uint32_t stub_swap_counter;
 static RecompCostumeAsset *stub_asset;
+static RecompCostumeAsset *stub_team_assets[2];
+static bool use_team_assets;
+static unsigned last_menu_bank = 99u;
+static unsigned last_opacity_team = 99u;
 static RecompD3d8DrawIntercept installed_intercept;
 
 static struct {
@@ -96,13 +107,15 @@ void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
 
 bool recomp_costume_menu_enabled(void) { return true; }
 bool recomp_costume_menu_keep_head(void) { return true; }
-int recomp_costume_menu_opacity(unsigned team) { (void)team; return 100; }
+int recomp_costume_menu_opacity(unsigned team) { last_opacity_team = team; return 100; }
 void recomp_costume_menu_poll(uint32_t present) { (void)present; }
 
 RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned fighter, unsigned slot,
     uint8_t ch, int girl, bool is_head, uint32_t present)
 {
-    (void)fighter; (void)slot; (void)ch; (void)girl; (void)is_head; (void)present;
+    (void)slot; (void)ch; (void)girl; (void)is_head; (void)present;
+    last_menu_bank = fighter;
+    if (use_team_assets) return stub_team_assets[fighter % 2u];
     return stub_asset;
 }
 
@@ -120,7 +133,7 @@ void recomp_costume_mat_mul(const float a[16], const float b[16], float out[16])
 }
 
 bool recomp_costume_part_is_head(const RecompCostumePart *p) { return p->world_count == 1u && p->bones[0] == 1u; }
-bool recomp_costume_part_is_skin(const RecompCostumePart *p) { (void)p; return false; }
+bool recomp_costume_part_is_skin(const RecompCostumePart *p) { return (p->flags & 16u) == 0u && !recomp_costume_part_is_head(p); }
 void recomp_costume_pose_reset(RecompCostumeFighterPose *pose) { memset(pose, 0, sizeof *pose); }
 void recomp_costume_pose_free(RecompCostumeFighterPose *pose) { memset(pose, 0, sizeof *pose); }
 
@@ -147,20 +160,27 @@ static const float kIdentity[16] = {
     0, 0, 0, 1,
 };
 
-static uint32_t obj_addr(unsigned obj) { return SLOT0_XPR_ADDR + 0x20000u + obj * 0x100u; }
-
-static void setup_slot0(uint8_t ch, uint8_t costume, uint8_t head_obj, uint8_t body_obj,
-    uint8_t rhand_obj, uint8_t lhand_obj)
+static uint32_t slot_obj_addr(unsigned slot, unsigned obj)
 {
-    memset(guest_ram, 0, TEST_RAM_SIZE);
-    *recomp_memory_u32_checked(ADDR_SLOT_XPR_BASE) = SLOT0_XPR_ADDR;
-    *recomp_memory(ADDR_SLOT_INFO + 2u, 1u) = ch;
-    *recomp_memory(ADDR_SLOT_INFO + 3u, 1u) = costume;
-    *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + 0x08u) = SLOT0_DL0_ADDR;
-    *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + 0x28u) = ADDR_BONE_MATRICES;
+    return SLOT0_XPR_ADDR + slot * SLOT_XPR_SPACING + 0x20000u + obj * 0x100u;
+}
+
+static uint32_t obj_addr(unsigned obj) { return slot_obj_addr(0u, obj); }
+
+static void setup_slot(unsigned slot, unsigned bone_bank, uint8_t ch, uint8_t costume,
+    uint8_t head_obj, uint8_t body_obj, uint8_t rhand_obj, uint8_t lhand_obj)
+{
+    const uint32_t xpr = SLOT0_XPR_ADDR + slot * SLOT_XPR_SPACING;
+    const uint32_t dl_addr = xpr + 0x10000u;
+    const uint32_t bone_addr = ADDR_BONE_MATRICES + bone_bank * 0x800u;
+    *recomp_memory_u32_checked(ADDR_SLOT_XPR_BASE + slot * 0x2cu) = xpr;
+    *recomp_memory(ADDR_SLOT_INFO + slot * 0x10u + 2u, 1u) = ch;
+    *recomp_memory(ADDR_SLOT_INFO + slot * 0x10u + 3u, 1u) = costume;
+    *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + slot * 0x44u + 0x08u) = dl_addr;
+    *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + slot * 0x44u + 0x28u) = bone_addr;
 
     /* Draw list 0: head (bone 1), torso (bone 0), right hand (bone 5), left hand (bone 11). */
-    uint8_t *dl = recomp_memory(SLOT0_DL0_ADDR, 16u);
+    uint8_t *dl = recomp_memory(dl_addr, 16u);
     dl[0] = 1u; dl[1] = 1u;  dl[2] = head_obj;
     dl[3] = 1u; dl[4] = 0u;  dl[5] = body_obj;
     dl[6] = 1u; dl[7] = 5u;  dl[8] = rhand_obj;
@@ -168,10 +188,17 @@ static void setup_slot0(uint8_t ch, uint8_t costume, uint8_t head_obj, uint8_t b
     dl[12] = 0u;
 
     for (unsigned i = 0; i < 64u; ++i)
-        *recomp_memory_u32_checked(ADDR_SLOT_OBJECTS + i * 4u) = obj_addr(i);
+        *recomp_memory_u32_checked(ADDR_SLOT_OBJECTS + (slot * 128u + i) * 4u) = slot_obj_addr(slot, i);
 
     for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b)
-        memcpy(recomp_memory(ADDR_BONE_MATRICES + b * 64u, 64u), kIdentity, sizeof kIdentity);
+        memcpy(recomp_memory(bone_addr + b * 64u, 64u), kIdentity, sizeof kIdentity);
+}
+
+static void setup_slot0(uint8_t ch, uint8_t costume, uint8_t head_obj, uint8_t body_obj,
+    uint8_t rhand_obj, uint8_t lhand_obj)
+{
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 0u, ch, costume, head_obj, body_obj, rhand_obj, lhand_obj);
 }
 
 static RecompD3dPresenterDrawCommand make_draw(const float *verts, uint32_t vcount,
@@ -264,9 +291,9 @@ static int test_bare_hands_multi_material_and_reset(void)
     submitted.count = 0u;
     memset(&pose_log, 0, sizeof pose_log);
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL, NULL));
     /* DOAXBV bare hands (both part 0 body and part 1 fist hand) submitted; no native hand. */
     CHECK(submitted.count == 2u);
     CHECK(submitted.draws[0].interp_source.vertex_address == 0xd0000000u);
@@ -278,9 +305,9 @@ static int test_bare_hands_multi_material_and_reset(void)
     hand_verts[4 * 3] = 0.0995f; /* fist fingertips: 0.0995 - 0.0085 = 0.0910m */
     stub_swap_counter = 1u;
     submitted.count = 0u;
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL, NULL));
     CHECK(pose_log.calls == 2u);
     CHECK(!pose_log.keep_native_hands);
     CHECK(pose_log.fist[0] < 0.02f && approx(pose_log.flat[0], 0.0f));
@@ -289,14 +316,14 @@ static int test_bare_hands_multi_material_and_reset(void)
     hand_verts[2 * 3] = 0.0016f;
     hand_verts[4 * 3] = 0.1776f; /* flat span = 0.1760m -> flat = (0.176 - 0.172) / 0.008 = 0.5 */
     stub_swap_counter = 2u;
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL));
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m1_draw, NULL, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL, NULL));
     CHECK(approx(pose_log.fist[0], 1.0f) && approx(pose_log.flat[0], 0.0f));
 
     /* Present 4: flat measurement (0.1760m) drives fist=0.0, flat=0.5. */
     stub_swap_counter = 3u;
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
     CHECK(approx(pose_log.fist[0], 0.0f) && approx(pose_log.flat[0], 0.5f));
 
     /* Switch slot to Hitomi COS. 2 (costume 1, different hand object indices 10 and 24):
@@ -304,7 +331,7 @@ static int test_bare_hands_multi_material_and_reset(void)
     setup_slot0(0x15u, 1u, 1u, 2u, 10u, 24u);
     stub_swap_counter = 4u;
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(2u);
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
     CHECK(approx(pose_log.fist[0], 0.0f) && approx(pose_log.flat[0], 0.0f));
 
     /* Switching back to a normal outfit (asset == NULL) restores every draw untouched:
@@ -317,11 +344,11 @@ static int test_bare_hands_multi_material_and_reset(void)
     const RecompD3dPresenterDrawCommand neck_draw = make_draw(neck_verts, 3u, dummy_idx, 3u);
 
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(2u);
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(10u);
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(1u);
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL, NULL));
     CHECK(submitted.count == 0u);
     return 0;
 }
@@ -358,12 +385,12 @@ static int test_native_hands_and_stock_restore(void)
 
     /* Neckwear on head bone is hidden while swimsuit is worn; face passes through. */
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(1u);
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL));
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &head_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &head_draw, NULL, NULL));
 
     /* Native hand draw triggers DOAXBV body (skipping p->fist part 1) + seated native hand. */
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(24u);
-    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL));
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL, NULL));
     CHECK(pose_log.keep_native_hands);
     CHECK(submitted.count == 2u);
     CHECK(submitted.draws[0].interp_source.vertex_address == 0xd0000000u);
@@ -376,10 +403,259 @@ static int test_native_hands_and_stock_restore(void)
     submitted.count = 0u;
     stub_swap_counter = 11u;
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(1u);
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL, NULL));
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(24u);
-    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL));
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL, NULL));
     CHECK(submitted.count == 0u);
+    return 0;
+}
+
+static int test_story_cutscene_slot_mapping(void)
+{
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "");
+    recomp_costume_inject_install();
+
+    RecompCostumePart parts[2];
+    float dummy_fist[9] = {0};
+    float dummy_skinned[24] = {0};
+    uint16_t dummy_idx[3] = {0, 1, 2};
+    RecompCostumeAsset suit = make_suit_asset(parts, dummy_fist, dummy_skinned, dummy_idx);
+    const float verts[9] = {0};
+    const RecompD3dPresenterDrawCommand body_draw = make_draw(verts, 3u, dummy_idx, 3u);
+
+    /* Story Bout 4 pre-scene 61 (Leifang vs Helena): script puts opponent
+       Helena in slot 0 and story player Leifang in slot 1. P1 (team 0) owns
+       the swimsuit; team 1 is stock. */
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 0u, 0x07u, 0u, 1u, 2u, 8u, 9u);  /* Helena (opponent) */
+    setup_slot(1u, 1u, 0x0cu, 20u, 1u, 2u, 8u, 9u); /* Leifang (story player, straight hair) */
+    *recomp_memory(ADDR_BATTLE_GAME_MODE, 1u) = 3u;
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 1u;
+    *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x0cu;
+    *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 20u;
+    *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 1u;
+
+    use_team_assets = true;
+    stub_team_assets[0] = &suit;
+    stub_team_assets[1] = NULL;
+    stub_swap_counter = 20u;
+    submitted.count = 0u;
+
+    /* Opponent Helena in slot 0 must route to CPU team 1 (stock), not P1 team 0. */
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(0u, 2u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 1u);
+    CHECK(submitted.count == 0u);
+
+    /* Story player Leifang in slot 1 must route to P1 team 0 and wear her suit. */
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 0u);
+    CHECK(last_opacity_team == 0u);
+    CHECK(submitted.count == 1u);
+
+    /* P2-human Story mode (side 0 CPU, side 1 human): player in slot 0 maps to team 1. */
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 0u, 0x0cu, 0u, 1u, 2u, 8u, 9u);
+    setup_slot(1u, 1u, 0x07u, 0u, 1u, 2u, 8u, 9u);
+    *recomp_memory(ADDR_BATTLE_GAME_MODE, 1u) = 3u;
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 1u;
+    *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x0cu;
+    *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 0u;
+    *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 0u;
+    *recomp_memory(ADDR_MATCH_SIDE_HUMAN + MATCH_SIDE_STRIDE, 1u) = 1u;
+    stub_team_assets[0] = NULL;
+    stub_team_assets[1] = &suit;
+    stub_swap_counter = 21u;
+    submitted.count = 0u;
+
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(0u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 1u);
+    CHECK(last_opacity_team == 1u);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 0u);
+
+    /* Mirror cutscene (Kasumi vs Kasumi Alpha): slot 0 matches (char, cos) and
+       maps to team 0; slot 1 clone (even if same costume) maps to team 1. */
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 0u, 0x05u, 2u, 1u, 2u, 8u, 9u);
+    setup_slot(1u, 1u, 0x05u, 2u, 1u, 2u, 8u, 9u);
+    *recomp_memory(ADDR_BATTLE_GAME_MODE, 1u) = 3u;
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 1u;
+    *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x05u;
+    *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 2u;
+    *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 1u;
+    stub_team_assets[0] = &suit;
+    stub_team_assets[1] = NULL;
+    stub_swap_counter = 22u;
+    submitted.count = 0u;
+
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(0u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 0u);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 1u);
+
+    /* Outside Story demo scenes (gameplay demo=0 or Versus mode=5), bank f stays untouched. */
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 0u;
+    stub_swap_counter = 23u;
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(last_menu_bank == 1u);
+
+    use_team_assets = false;
+    stub_team_assets[0] = stub_team_assets[1] = NULL;
+    return 0;
+}
+
+static int test_relight_consistent_across_trigger_materials(void)
+{
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "");
+    recomp_costume_inject_install();
+
+    /* Two parts: part 0 is skin (flags=0), part 1 is cloth (flags=16, Bloody Mary material). */
+    RecompCostumePart parts[2];
+    float dummy_skinned[24] = {0};
+    uint16_t dummy_idx[3] = {0, 1, 2};
+    memset(parts, 0, sizeof parts);
+    const float skin_default_mat[17] = {
+        1.0f, 1.0f, 1.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.2f, 0.2f, 0.2f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        10.0f
+    };
+    const float cloth_mat[17] = {
+        1.0f, 1.0f, 1.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 1.0f,
+        1.791f, 1.689f, 1.825f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        20.0f
+    };
+    for (unsigned i = 0; i < 2u; ++i) {
+        parts[i].primitive = 4u;
+        parts[i].vertex_count = 3u;
+        parts[i].index_count = 3u;
+        parts[i].texture = -1;
+        parts[i].world_count = 1u;
+        parts[i].bones[0] = 0u;
+        parts[i].skinned = dummy_skinned;
+        parts[i].indices = dummy_idx;
+        parts[i].has_material = true;
+    }
+    memcpy(parts[0].material, skin_default_mat, sizeof skin_default_mat);
+    parts[1].flags = 16u; /* cloth */
+    memcpy(parts[1].material, cloth_mat, sizeof cloth_mat);
+
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.part_count = 2u;
+    asset.parts = parts;
+    stub_asset = &asset;
+
+    /* Identical stage lighting (e.g. White Storm) for both fighters. */
+    RecompD3d8SceneLights raw;
+    memset(&raw, 0, sizeof raw);
+    raw.valid = true;
+    raw.specular_enabled = true;
+    raw.scene_ambient[0] = 0.25f; raw.scene_ambient[1] = 0.30f; raw.scene_ambient[2] = 0.35f;
+    raw.light_ambient[0][0] = 0.10f; raw.light_ambient[0][1] = 0.12f; raw.light_ambient[0][2] = 0.14f;
+    raw.light_specular[0][0] = 0.20f; raw.light_specular[0][1] = 0.22f; raw.light_specular[0][2] = 0.30f;
+
+    /* Helena COS. 1 triggering sub-mesh (pow=15) vs Leifang COS. 1 matte/high-pow sub-mesh
+       (zero ambient & specular, pow=30). */
+    const float helena_trigger[17] = {
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.8f, 0.8f, 0.8f, 1.0f,
+        0.5f, 0.5f, 0.5f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        15.0f
+    };
+    const float leifang_matte_trigger[17] = {
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        30.0f
+    };
+    const float leifang_head_skin[17] = {
+        1.05f, 0.98f, 0.92f, 1.0f,
+        0.95f, 0.90f, 0.85f, 1.0f,
+        0.30f, 0.28f, 0.25f, 1.0f,
+        0.05f, 0.04f, 0.03f, 1.0f,
+        12.0f
+    };
+
+    const float verts[9] = {0};
+    RecompD3dPresenterDrawCommand d_hel = make_draw(verts, 3u, dummy_idx, 3u);
+    d_hel.directional.enabled = true;
+    d_hel.directional.count = 1u;
+    d_hel.directional.view[2] = 1.0f;
+    d_hel.directional.view[3] = 15.0f;
+    for (unsigned c = 0; c < 3u; ++c) {
+        d_hel.directional.ambient_emissive[c] = helena_trigger[12 + c] + helena_trigger[4 + c] * raw.scene_ambient[c];
+        d_hel.directional.ambient[0][c] = raw.light_ambient[0][c] * helena_trigger[4 + c];
+        d_hel.directional.specular[0][c] = raw.light_specular[0][c] * helena_trigger[8 + c];
+    }
+
+    RecompD3dPresenterDrawCommand d_lei = make_draw(verts, 3u, dummy_idx, 3u);
+    d_lei.directional.enabled = true;
+    d_lei.directional.count = 1u;
+    d_lei.directional.view[2] = 1.0f;
+    d_lei.directional.view[3] = 30.0f; /* and ambient/specular are 0 because trigger is matte! */
+
+    /* Head draw for Leifang so skin_material captures her head skin tone. */
+    const float head_verts[9] = {0.0f, 0.12f, 0.0f, 0.05f, 0.15f, 0.0f, -0.05f, 0.15f, 0.0f};
+    RecompD3dPresenterDrawCommand d_lei_head = make_draw(head_verts, 3u, dummy_idx, 3u);
+    d_lei_head.has_texture = true;
+    d_lei_head.directional.enabled = true;
+
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 0u, 0x07u, 0u, 1u, 2u, 8u, 9u); /* Helena */
+    setup_slot(1u, 1u, 0x0cu, 0u, 1u, 2u, 8u, 9u); /* Leifang */
+    stub_swap_counter = 30u;
+    submitted.count = 0u;
+
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 1u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &d_lei_head, leifang_head_skin, &raw));
+
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(0u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &d_hel, helena_trigger, &raw));
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &d_lei, leifang_matte_trigger, &raw));
+
+    CHECK(submitted.count == 4u);
+    const RecompD3dDirectionalLighting *hel_cloth = &submitted.draws[1].directional;
+    const RecompD3dDirectionalLighting *lei_skin = &submitted.draws[2].directional;
+    const RecompD3dDirectionalLighting *lei_cloth = &submitted.draws[3].directional;
+
+    /* Cloth lighting (including specular power 20.0) must be identical on Helena and Leifang
+       even though Helena's trigger had pow=15 and Leifang's was matte pow=30. */
+    CHECK(approx(hel_cloth->view[3], 20.0f) && approx(lei_cloth->view[3], 20.0f));
+    for (unsigned c = 0; c < 3u; ++c) {
+        CHECK(approx(hel_cloth->ambient_emissive[c], raw.scene_ambient[c]));
+        CHECK(approx(lei_cloth->ambient_emissive[c], raw.scene_ambient[c]));
+        CHECK(approx(hel_cloth->ambient[0][c], raw.light_ambient[0][c]));
+        CHECK(approx(lei_cloth->ambient[0][c], raw.light_ambient[0][c]));
+        CHECK(approx(hel_cloth->specular[0][c], raw.light_specular[0][c] * cloth_mat[8 + c]));
+        CHECK(approx(lei_cloth->specular[0][c], raw.light_specular[0][c] * cloth_mat[8 + c]));
+    }
+    /* Skin part preserves Leifang's captured head skin material (including pow=12.0). */
+    CHECK(approx(lei_skin->view[3], 12.0f));
+    CHECK(approx(lei_skin->material_diffuse[0], 1.05f) && approx(lei_skin->material_diffuse[2], 0.92f));
+
+    /* Fallback path without scene_lights (NULL) still updates view[3] from suit material. */
+    stub_swap_counter = 31u;
+    submitted.count = 0u;
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(0u, 2u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &d_hel, helena_trigger, NULL));
+    CHECK(submitted.count == 2u);
+    CHECK(approx(submitted.draws[1].directional.view[3], 20.0f));
+
+    stub_asset = NULL;
     return 0;
 }
 
@@ -389,6 +665,8 @@ int main(void)
     CHECK(guest_ram != NULL);
     if (test_bare_hands_multi_material_and_reset() != 0) { free(guest_ram); return 1; }
     if (test_native_hands_and_stock_restore() != 0) { free(guest_ram); return 1; }
+    if (test_story_cutscene_slot_mapping() != 0) { free(guest_ram); return 1; }
+    if (test_relight_consistent_across_trigger_materials() != 0) { free(guest_ram); return 1; }
     free(guest_ram);
     return 0;
 }
