@@ -178,6 +178,12 @@ enum {
     CONFIRM_CAMERA = 0x1fau,
     POSE_CAMERAS = 0x00637a08u,
     DISC_POSE_CAMERAS = 0x0062e870u,
+    DISC_HELENA_POSE_CAMERAS = 0x0062ef38u,
+    HELENA_POSE_CAMERA_ROWS = 14u,   /* 13 stock rows + state-2 terminator */
+    WIN_CAMERAS = 0x0063f5e8u,       /* g_character_win_camera_tables: per character {pose_ptrs, count} */
+    DISC_WIN_CAMERAS = 0x0063c1f8u,  /* the dummy 5-entry table the disc gives her */
+    WIN_CAMERA_POSES = 9u,           /* 0xa8..0xac (0..4) and 0xd4..0xd7 (5..8) */
+    WIN_CAMERA_RECORD = 80u,         /* 18 start/end fields + i32 duration + i32 orbit_limit */
     MOVE_CAMERAS = 0x00637908u,
     DISC_MOVE_CAMERAS = 0x0062f734u,
     POSE_ROW = 20u,
@@ -338,7 +344,7 @@ typedef struct ChristieAssets {
     uint32_t tag_pose_lists[2][2];
     bool helena_poses;
     uint32_t pose_lists, dummy_actions, rumble_list, launch_rows;
-    uint32_t pose_cameras, move_cameras, tag_throws;
+    uint32_t pose_cameras, helena_pose_cameras, win_cameras, move_cameras, tag_throws;
     uint32_t disc_tables[CAMERA_TABLES][2];
     uint32_t her_tables[CAMERA_TABLES];
     uint32_t her_camera_added[CAMERA_TABLES];
@@ -392,6 +398,8 @@ static inline uint16_t christie_buf_u16(const uint8_t *buf, size_t offset)
 }
 
 uint32_t christie_install_pose_cameras(void);
+uint32_t christie_install_helena_pose_cameras(void);
+uint32_t christie_install_win_cameras(void);
 bool christie_install_cameras(void);
 void christie_write_lists(void);
 void christie_records_init(void);

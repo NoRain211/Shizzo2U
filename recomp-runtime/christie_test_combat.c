@@ -596,6 +596,7 @@ void test_combat_and_subtitles(const char *folder)
         *u(PREVIEW_CAMERA + 4u * CHRISTIE) == 0x1dcu && *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x1dcu &&
         *u(CAMERA_SCRIPTS + 8u) == STREAM_TABLES && *u(CAMERA_SCRIPT_COUNT + 32u) == 0x40u &&
         *u(POSE_CAMERAS + 4u * CHRISTIE) == 0x0062e870u &&
+        *u(WIN_CAMERAS + 4u * CHRISTIE) == 0x0063c1f8u &&
         *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u &&
         *u(CAMERA_SCRIPTS) == SCRIPT_TABLE && *u(CAMERA_SCRIPT_COUNT) == 0x200u &&
         *u(SPRITE_GROUPS + 0x2au * 4u) == PANEL_TABLE && *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
@@ -621,16 +622,69 @@ void test_combat_and_subtitles(const char *folder)
     recomp_christie_set_enabled(true);
     expect("older import uses Helena's disc bank", call(0xd6f60u, 3u, 0x20u, BUFFER, 0u) == 0u);
     write_gameplay(folder);
+    write_win_cameras(folder, true);
     const uint64_t before_subs = recomp_christie_digest();
     write_subtitles(folder, true);
     recomp_christie_install_assets();
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     expect("bad subtitle offset rejects the whole file", *u(0x690348u + CHRISTIE * 4u) == 0x69032cu);
+    expect("bad win camera duration rejects the whole file", *u(WIN_CAMERAS + CHRISTIE * 4u) == 0x0063c1f8u);
     write_subtitles(folder, false);
     expect("digest includes subtitles", before_subs != recomp_christie_digest());
+    const uint64_t before_win_cams = recomp_christie_digest();
+    write_win_cameras(folder, false);
+    expect("digest includes win_cameras", before_win_cams != recomp_christie_digest());
     *u(0x68fa10u) = 123u;
     *u(0x690b18u) = 456u;
+    *(uint16_t *)(void *)b(0x0062ef38u + 2u) = 0x00e5u;
+    *(uint16_t *)(void *)b(0x0062ef38u + 13u * 20u) = 2u;
     recomp_christie_install_assets();
+    call(0x11e640u, 1u, SPARRING, 0u, 0u);
+    {
+        const uint32_t h_poses = *u(POSE_CAMERAS + HELENA * 4u);
+        expect("Helena tag win camera row prepended ahead of stock rows",
+            h_poses >= RUNNER_MEMORY &&
+            *(uint16_t *)(void *)b(h_poses) == 0u &&
+            *(uint16_t *)(void *)b(h_poses + 2u) == 0x1c2u &&
+            *u(h_poses + 8u) == 0xffffffffu &&
+            *(uint16_t *)(void *)b(h_poses + 12u) == 0x0cu &&
+            *(uint16_t *)(void *)b(h_poses + 14u) == 0xffffu &&
+            *(uint16_t *)(void *)b(h_poses + 16u) == 0x78u &&
+            *(uint16_t *)(void *)b(h_poses + 20u + 2u) == 0x00e5u &&
+            *(uint16_t *)(void *)b(h_poses + 14u * 20u) == 2u);
+        const uint32_t desc = *u(WIN_CAMERAS + CHRISTIE * 4u);
+        const uint32_t arr = desc >= RUNNER_MEMORY ? *u(desc) : 0u;
+        const uint16_t cnt = desc >= RUNNER_MEMORY ? *(uint16_t *)(void *)b(desc + 4u) : 0u;
+        bool ok = desc >= RUNNER_MEMORY && arr >= RUNNER_MEMORY && cnt == 9u;
+        for (uint32_t i = 0u; ok && i < 9u; ++i) {
+            const uint32_t sub = *u(arr + i * 4u);
+            const uint32_t var_arr = sub >= RUNNER_MEMORY ? *u(sub) : 0u;
+            const uint16_t var_cnt = sub >= RUNNER_MEMORY ? *(uint16_t *)(void *)b(sub + 4u) : 0u;
+            const uint32_t rec = var_arr >= RUNNER_MEMORY ? *u(var_arr) : 0u;
+            float fov1 = 0.0f, d1 = 0.0f;
+            if (rec >= RUNNER_MEMORY) {
+                memcpy(&fov1, b(rec + 48u), 4u);
+                memcpy(&d1, b(rec + 52u), 4u);
+            }
+            ok = rec >= RUNNER_MEMORY && var_cnt == 1u &&
+                *(int32_t *)(void *)b(rec) == 1820 &&
+                *(int32_t *)(void *)b(rec + 4u) == -(int32_t)(1000u * i) &&
+                fov1 == 25.0f && d1 == 1.5f &&
+                *u(rec + 72u) == 150u + 10u * i &&
+                *u(rec + 76u) == 0u;
+        }
+        expect("her win camera table wires all 9 poses", ok);
+        recomp_christie_set_enabled(false);
+        call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+        expect("off restores disc win and Helena pose camera tables",
+            *u(WIN_CAMERAS + CHRISTIE * 4u) == 0x0063c1f8u &&
+            *u(POSE_CAMERAS + HELENA * 4u) == 0x0062ef38u);
+        recomp_christie_set_enabled(true);
+        call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+        expect("on restores her win and Helena pose camera tables",
+            *u(WIN_CAMERAS + CHRISTIE * 4u) == desc &&
+            *u(POSE_CAMERAS + HELENA * 4u) == h_poses);
+    }
     *b(GRID + 15u * 20u) = 0xffu;
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     *cursor = 7u;

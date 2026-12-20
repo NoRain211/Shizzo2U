@@ -601,6 +601,33 @@ void write_subtitles(const char *folder, bool malformed)
     fclose(file);
 }
 
+void write_win_cameras(const char *folder, bool malformed)
+{
+    uint8_t blob[9u * 80u];
+    memset(blob, 0, sizeof blob);
+    for (uint32_t i = 0u; i < 9u; ++i) {
+        uint8_t *rec = blob + i * 80u;
+        const int32_t p0 = 1820, y0 = -(int32_t)(1000u * i);
+        const int32_t p1 = -2366, y1 = (int32_t)(500u * i);
+        const float fov0 = 45.0f, d0 = 4.5f, fov1 = 25.0f, d1 = 1.5f;
+        const int32_t dur = (malformed && i == 3u) ? 0 : (int32_t)(150u + 10u * i);
+        memcpy(rec + 0u, &p0, 4u);
+        memcpy(rec + 4u, &y0, 4u);
+        memcpy(rec + 12u, &fov0, 4u);
+        memcpy(rec + 16u, &d0, 4u);
+        memcpy(rec + 36u, &p1, 4u);
+        memcpy(rec + 40u, &y1, 4u);
+        memcpy(rec + 48u, &fov1, 4u);
+        memcpy(rec + 52u, &d1, 4u);
+        memcpy(rec + 72u, &dur, 4u);
+    }
+    char path[256];
+    snprintf(path, sizeof path, "%s/win_cameras.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (!file || fwrite(blob, 1u, sizeof blob, file) != sizeof blob) abort();
+    fclose(file);
+}
+
 static const char *const gameplay[] = {"dummy.bin", "launches.bin", "poses.bin", "rumble.bin",
     "helena.bin", "helena.mot"};
 
@@ -662,6 +689,8 @@ static void remove_files(const char *folder)
     snprintf(links, sizeof links, "%s/edges.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/subtitles.bin", folder);
+    remove(links);
+    snprintf(links, sizeof links, "%s/win_cameras.bin", folder);
     remove(links);
     snprintf(links, sizeof links, "%s/command_list.bin", folder);
     remove(links);
@@ -815,7 +844,8 @@ int main(void)
     const uint32_t poses = *u(POSE_CAMERAS + 4u * CHRISTIE);
     expect("her win cameras", poses >= RUNNER_MEMORY &&
         *(uint16_t *)(void *)b(poses + 2u) == 0xa8u && *(uint16_t *)(void *)b(poses + 82u) == 0xacu &&
-        *(uint16_t *)(void *)b(poses + 12u) == 0x0bu && *(uint16_t *)(void *)b(poses + 100u) == 2u);
+        *(uint16_t *)(void *)b(poses + 12u) == 0x0bu && *(uint16_t *)(void *)b(poses + 100u) == 2u &&
+        *u(WIN_CAMERAS + 4u * CHRISTIE) == 0x0063c1f8u);
 
     /* Her lines: the player is given the stand-in, ADXT_StartAfs her entry of partition 0x40. */
     recomp_runtime.registers.ecx = PLAYERS;
