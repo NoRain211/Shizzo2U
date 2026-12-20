@@ -17,9 +17,19 @@ import threading
 import time
 import uuid
 
+from optional_discs import (
+    OPTIONAL_DISCS,
+    disc_partially_imported,
+    discover_discs,
+    import_optional_assets,
+    plan_optional_discs,
+    prompt_missing_discs,
+    remember_discs,
+    remembered_discs,
+    saved_game_source,
+)
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
-from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -712,6 +722,39 @@ def resolve_optional_discs(args):
         return {}
     explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
     has_explicit = any(path is not None for path in explicit.values())
+    if args.update and not args.no_optional_discs:
+        plan = plan_optional_discs(ROOT, explicit=explicit, auto_search=False)
+        selected = {}
+        missing_by_id = {}
+        for entry in plan:
+            if entry["imported"]:
+                continue
+            missing_by_id[entry["id"]] = entry["missing"]
+            if entry["found"]:
+                selected[entry["id"]] = Path(entry["found"])
+        needed = [disc_id for disc_id in missing_by_id if disc_id not in selected]
+        if needed:
+            for disc_id, resolved in remembered_discs(ROOT, needed=needed).items():
+                selected[disc_id] = resolved
+            # For upgrades from older installs that already imported part of a disc
+            # (e.g. DOA3 music or Christie before DOA3 disc costumes existed), locate
+            # that disc non-interactively without auto-importing unrelated optional discs.
+            partial_needed = [
+                spec["id"] for spec in OPTIONAL_DISCS
+                if spec["id"] in missing_by_id
+                and spec["id"] not in selected
+                and disc_partially_imported(ROOT, spec["id"])
+            ]
+            if partial_needed:
+                ref_iso = saved_game_source(ROOT)
+                for disc_id, resolved in discover_discs(
+                    ROOT, reference_iso=ref_iso, needed=partial_needed
+                ).items():
+                    selected[disc_id] = resolved
+                    print(f"Found {disc_id.upper()} disc: {resolved}", flush=True)
+        if selected:
+            remember_discs(ROOT, selected)
+        return selected
     auto_search = (
         args.iso is not None
         and not args.no_optional_discs

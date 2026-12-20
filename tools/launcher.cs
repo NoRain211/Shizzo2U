@@ -660,7 +660,7 @@ class LauncherForm : Form
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
         var buildRow = new Row { Label = "Build Game", Info = "Lifts and compiles the game from your Disc 2 ISO (~10 minutes)", Action = "build" };
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
@@ -1695,7 +1695,15 @@ class LauncherForm : Form
                 voiceSetting.Index = voiceSetting.Default;
                 TrySaveSettings(false);
             }
-            if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
+            if (code == 0)
+            {
+                if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
+                else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
+                else notice = "Imported. Open JUKEBOX in the game's main menu";
+                return;
+            }
             notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
             MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;

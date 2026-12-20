@@ -465,7 +465,24 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa3"]["missing"], ["costumes"])
         self.assertIn("DOA3 costumes", plan["doa3"]["summary"])
 
-        run = Mock(return_value=0)
+        # A zero-file exit must not poison the cached receipt.
+        empty_run = Mock(return_value=0)
+        output = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=empty_run, output=output)
+        self.assertIn("DOA3 costumes import exited with 1", output.getvalue())
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+        def write_doa3_files(_cmd):
+            mod_costumes = self.root / "mods" / "doa3-disc" / "costumes"
+            (mod_costumes / "05").mkdir(parents=True, exist_ok=True)
+            (mod_costumes / "05" / "00.xpr").write_bytes(b"XPR0")
+            (mod_costumes / "05" / "00.cat").write_bytes(b"CAT0")
+            (mod_costumes / "._doa3_manifest.json").write_text(
+                json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+            )
+            return 0
+
+        run = Mock(side_effect=write_doa3_files)
         optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
@@ -475,8 +492,16 @@ class ImportAndCliTests(unittest.TestCase):
         )
         self.assertTrue(optional_discs._has_doa3_costumes(self.root))
 
+        # Deleting a claimed costume file invalidates the cached receipt.
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").unlink()
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").write_bytes(b"XPR0")
+        self.assertTrue(optional_discs._has_doa3_costumes(self.root))
+
         # An older or invalid receipt triggers a re-import.
         receipt = self.root / "mods" / optional_discs.DOA3_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"layout": 1}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
         receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 

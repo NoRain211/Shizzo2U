@@ -1088,6 +1088,77 @@ class XbeTests(unittest.TestCase):
                 self.assertEqual(soundtrack.level_album(str(album), "encoder"), 0)
             rerun.assert_not_called()
 
+    def test_doa3_jukebox_import_remembers_disc_and_syncs_costumes(self):
+        import contextlib
+        import io
+        import json
+
+        adx = b"\x80\x00\x00\x20" + bytes(100)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "install"
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+            (root / "private" / "play-disc" / "DOA2").mkdir(parents=True)
+            (root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+            (root / "private" / "play-disc" / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+            disc = Path(folder) / "doa3_disc"
+            disc.mkdir()
+            (disc / "bgm.afs").write_bytes(afs([adx + b"1"]))
+            (disc / "voice.afs").write_bytes(b"AFS\0")
+            (disc / "loadfile.afs").write_bytes(b"AFS\0")
+
+            # 1. Writing to a non-install --out leaves private/launcher.json and mods/ untouched.
+            other_out = Path(folder) / "other_jukebox"
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.object(soundtrack.subprocess, "call") as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(other_out)]):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_not_called()
+            self.assertFalse((root / "private" / "launcher.json").exists())
+
+            # 2. In-game Jukebox import (game running): remembers doa3_source and defers costume write until restart.
+            buf = io.StringIO()
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: True)}), \
+                    mock.patch.object(soundtrack.subprocess, "call") as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_not_called()
+            saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["doa3_source"], str(disc.resolve()))
+            self.assertIn("restart the game to load DOA3 costumes.", buf.getvalue())
+
+            # 3. Offline Jukebox import (Launcher / CLI): runs DOA3 costume import immediately.
+            def fake_costumes(cmd):
+                mod_dir = root / "mods" / "doa3-disc" / "costumes" / "05"
+                mod_dir.mkdir(parents=True, exist_ok=True)
+                (mod_dir / "00.xpr").write_bytes(b"XPR0")
+                (mod_dir / "00.cat").write_bytes(b"CAT0")
+                (root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json").write_text(
+                    json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+                )
+                return 0
+
+            buf = io.StringIO()
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: False)}), \
+                    mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_costumes) as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[0][1:], [
+                str(root / "tools" / "import_doa3_costumes.py"),
+                "--doa3", str(disc.resolve()),
+                "--disc", str(root / "private" / "play-disc"),
+                "--out", str(root / "mods"),
+            ])
+            self.assertIn("DOA3 soundtrack and costumes imported.", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
