@@ -371,7 +371,7 @@ static void apply_routing(Buffer *buffer)
     if (!recomp_dsound_mix_matrices(&mix, channels, speakers, headroom, dry, wet)) {
         recomp_stop(2, "dsound:signal-route-unbound");
     }
-    if (buffer->is3d && buffer->model.playing) {
+    if (buffer->is3d && buffer->model.playing && buffer->volume > -10000) {
         if (wet[2] > 0.0f) {
             const float clamped = wet[2] > 1.0f ? 1.0f : wet[2];
             last_3d_wet += (clamped - last_3d_wet) * 0.25f;

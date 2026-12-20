@@ -483,9 +483,19 @@ static void test_3d(void)
     CHECK(CALL(0x3647ae, handle, (uint32_t)-1600) == 0);
     recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
     CHECK(hint_vol == -1600);
+    RecompDsoundSpatialHint prev_spatial = {0};
+    recomp_dsound_buffer_spatial_hint(&prev_spatial);
+    const float prev_wet = hint_wet;
     CHECK(CALL(0x3647ae, handle, (uint32_t)-10000) == 0);
+    CHECK(CALL(0x3651a1, handle, fbits(50), 0, 0, 0) == 0);
     recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
-    CHECK(hint_vol == -1600);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -1600 && hint_wet == prev_wet &&
+        memcmp(&spatial, &prev_spatial, sizeof spatial) == 0);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-1600) == 0);
+    CHECK(CALL(0x3651a1, handle, fbits(50), 0, 0, 0) == 0);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(spatial.valid && memcmp(spatial.dry, prev_spatial.dry, sizeof spatial.dry) != 0);
     recomp_dsound_buffer_set_output_muted(true);
     recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
     CHECK(hint_muted);
