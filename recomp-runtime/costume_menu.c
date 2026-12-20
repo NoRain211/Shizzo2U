@@ -139,8 +139,7 @@ static void choose_bank(unsigned bank, int index)
     menu.choice[bank] = menu.pending[bank] = index;
     if (g >= 0) {
         teams.choice[team][g] = index;
-        if (!menu.picker_active[team] && menu.selected[team][g] != RECOMP_COSTUME_UNSET)
-            menu.selected[team][g] = index;
+        if (!menu.picker_active[team]) menu.selected[team][g] = index;
     }
     for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS)
         if (f == bank || (g >= 0 && teams.bank_girl[f] == g)) {
