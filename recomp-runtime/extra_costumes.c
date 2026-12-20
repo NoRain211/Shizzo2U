@@ -501,7 +501,22 @@ static bool json_read_string(const char *buf, size_t len, size_t *pos, char *out
         if (ch == '\\') {
             if (*pos >= len) return false;
             ch = buf[(*pos)++];
-            if (ch != '"' && ch != '\\' && ch != '/') return false;
+            switch (ch) {
+            case '"': case '\\': case '/': break;
+            case 'b': ch = '\b'; break;
+            case 'f': ch = '\f'; break;
+            case 'n': ch = '\n'; break;
+            case 'r': ch = '\r'; break;
+            case 't': ch = '\t'; break;
+            case 'u':
+                if (len - *pos < 4u) return false;
+                for (unsigned i = 0u; i < 4u; ++i) {
+                    if (!isxdigit((unsigned char)buf[*pos + i])) return false;
+                }
+                *pos += 4u;
+                continue;
+            default: return false;
+            }
         } else if ((unsigned char)ch < 0x20u) {
             return false;
         }
@@ -533,10 +548,47 @@ static bool json_skip_value(const char *buf, size_t len, size_t *pos, unsigned d
             ++(*pos);
         }
     }
-    while (*pos < len && buf[*pos] != ',' && buf[*pos] != '}' && buf[*pos] != ']' &&
-        buf[*pos] != ' ' && buf[*pos] != '\t' && buf[*pos] != '\r' && buf[*pos] != '\n')
-        ++(*pos);
-    return true;
+    if (ch == 't') {
+        if (len - *pos < 4u || memcmp(buf + *pos, "true", 4u) != 0) return false;
+        *pos += 4u;
+        return true;
+    }
+    if (ch == 'f') {
+        if (len - *pos < 5u || memcmp(buf + *pos, "false", 5u) != 0) return false;
+        *pos += 5u;
+        return true;
+    }
+    if (ch == 'n') {
+        if (len - *pos < 4u || memcmp(buf + *pos, "null", 4u) != 0) return false;
+        *pos += 4u;
+        return true;
+    }
+    if (ch == '-' || (ch >= '0' && ch <= '9')) {
+        if (buf[*pos] == '-') {
+            ++(*pos);
+            if (*pos >= len) return false;
+        }
+        if (buf[*pos] == '0') {
+            ++(*pos);
+        } else if (buf[*pos] >= '1' && buf[*pos] <= '9') {
+            while (*pos < len && buf[*pos] >= '0' && buf[*pos] <= '9') ++(*pos);
+        } else {
+            return false;
+        }
+        if (*pos < len && buf[*pos] == '.') {
+            ++(*pos);
+            if (*pos >= len || buf[*pos] < '0' || buf[*pos] > '9') return false;
+            while (*pos < len && buf[*pos] >= '0' && buf[*pos] <= '9') ++(*pos);
+        }
+        if (*pos < len && (buf[*pos] == 'e' || buf[*pos] == 'E')) {
+            ++(*pos);
+            if (*pos < len && (buf[*pos] == '+' || buf[*pos] == '-')) ++(*pos);
+            if (*pos >= len || buf[*pos] < '0' || buf[*pos] > '9') return false;
+            while (*pos < len && buf[*pos] >= '0' && buf[*pos] <= '9') ++(*pos);
+        }
+        return true;
+    }
+    return false;
 }
 
 static bool rel_path_equals_ci(const char *a, const char *b)
@@ -552,7 +604,8 @@ static bool rel_path_equals_ci(const char *a, const char *b)
 }
 
 /* Reads `<costumes_dir>/<manifest_name>` and checks whether its `"stems"` map
-   explicitly claims `target_rel` (e.g. `"costumes/05/s00_1"`). */
+   explicitly claims `target_rel` (e.g. `"costumes/05/s00_1"`). Validates the
+   complete JSON document before accepting any claim. */
 static bool manifest_claims_rel(const char *manifest_path, const char *target_rel,
     char *orig_out, size_t orig_size)
 {
@@ -570,43 +623,71 @@ static bool manifest_claims_rel(const char *manifest_path, const char *target_re
     buf[n] = '\0';
 
     size_t pos = 0u;
+    bool valid = false;
     bool found = false;
-    if (!json_skip_ws(buf, n, &pos) || buf[pos] != '{') { free(buf); return false; }
-    ++pos;
-    if (json_skip_ws(buf, n, &pos) && buf[pos] != '}') {
-        for (;;) {
-            char key[64];
-            if (!json_read_string(buf, n, &pos, key, sizeof key)) break;
-            if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
-            ++pos;
-            if (strcmp(key, "stems") == 0) {
-                if (!json_skip_ws(buf, n, &pos) || buf[pos] != '{') break;
+    char matched_stem[32];
+    matched_stem[0] = '\0';
+    if (json_skip_ws(buf, n, &pos) && buf[pos] == '{') {
+        ++pos;
+        if (json_skip_ws(buf, n, &pos)) {
+            if (buf[pos] == '}') {
                 ++pos;
-                if (json_skip_ws(buf, n, &pos) && buf[pos] != '}') {
-                    for (;;) {
-                        char stem[32], rel[96];
-                        if (!json_read_string(buf, n, &pos, stem, sizeof stem)) break;
-                        if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
+                valid = true;
+            } else {
+                for (;;) {
+                    char key[64];
+                    if (!json_read_string(buf, n, &pos, key, sizeof key)) break;
+                    if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
+                    ++pos;
+                    if (strcmp(key, "stems") == 0) {
+                        if (!json_skip_ws(buf, n, &pos) || buf[pos] != '{') break;
                         ++pos;
-                        if (!json_read_string(buf, n, &pos, rel, sizeof rel)) break;
-                        if (stem[0] != '\0' && rel_path_equals_ci(rel, target_rel)) {
-                            if (orig_out != NULL && orig_size > 0u) snprintf(orig_out, orig_size, "%s", stem);
-                            found = true;
-                            break;
+                        if (!json_skip_ws(buf, n, &pos)) break;
+                        if (buf[pos] == '}') {
+                            ++pos;
+                        } else {
+                            bool stems_ok = false;
+                            for (;;) {
+                                char stem[32], rel[96];
+                                if (!json_read_string(buf, n, &pos, stem, sizeof stem)) break;
+                                if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
+                                ++pos;
+                                if (!json_read_string(buf, n, &pos, rel, sizeof rel)) break;
+                                if (!found && stem[0] != '\0' && rel_path_equals_ci(rel, target_rel)) {
+                                    snprintf(matched_stem, sizeof matched_stem, "%s", stem);
+                                    found = true;
+                                }
+                                if (!json_skip_ws(buf, n, &pos)) break;
+                                if (buf[pos] == '}') {
+                                    ++pos;
+                                    stems_ok = true;
+                                    break;
+                                }
+                                if (buf[pos] != ',') break;
+                                ++pos;
+                            }
+                            if (!stems_ok) break;
                         }
-                        if (!json_skip_ws(buf, n, &pos) || buf[pos] != ',') break;
-                        ++pos;
+                    } else if (!json_skip_value(buf, n, &pos, 0u)) {
+                        break;
                     }
+                    if (!json_skip_ws(buf, n, &pos)) break;
+                    if (buf[pos] == '}') {
+                        ++pos;
+                        valid = true;
+                        break;
+                    }
+                    if (buf[pos] != ',') break;
+                    ++pos;
                 }
-                break;
             }
-            if (!json_skip_value(buf, n, &pos, 0u)) break;
-            if (!json_skip_ws(buf, n, &pos) || buf[pos] != ',') break;
-            ++pos;
         }
     }
+    if (valid && json_skip_ws(buf, n, &pos)) valid = false;
     free(buf);
-    return found;
+    if (!valid || !found) return false;
+    if (orig_out != NULL && orig_size > 0u) snprintf(orig_out, orig_size, "%s", matched_stem);
+    return true;
 }
 
 /* Authoritative mod-source lookup from importer manifests only: never guesses
@@ -1423,6 +1504,9 @@ bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
         }
     }
     *recomp_memory(state + cursor, 1u) = (uint8_t)group;
+    last_char[side] = c;
+    last_group[side] = (uint8_t)group;
+    selected_var[side] = 0u;
     const uint32_t pslot = kernel_call_lifted(sub_0011EFF0, &state, 1u) & 0xffu;
     *recomp_memory(PREVIEW_READY_BASE + (pslot << 5), 1u) = 0u;
     if (play_sfx) {

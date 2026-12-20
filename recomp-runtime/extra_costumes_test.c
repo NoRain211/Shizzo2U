@@ -777,7 +777,11 @@ int main(void)
             if (mf) { fputs("{\"stems\": {\"kasa2\": \"costumes/05/00\"}}\n", mf); fclose(mf); }
             mf = fopen("ec_src_test/m_doa4/costumes/._doa4_manifest.json", "wb");
             CHECK(mf != NULL);
-            if (mf) { fputs("{\"stems\": {\"kas06\": \"costumes/05/01\"}}\n", mf); fclose(mf); }
+            if (mf) {
+                fputs("{\"version\": 1, \"ok\": true, \"nil\": null, \"arr\": [false, -3.5e+1], "
+                      "\"stems\": {\"kas06\": \"costumes/05/01\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
+                fclose(mf);
+            }
             mf = fopen("ec_src_test/m_both/costumes/._doa3_manifest.json", "wb");
             CHECK(mf != NULL);
             if (mf) { fputs("{\"stems\": {\"x3\": \"costumes/05/03\"}}\n", mf); fclose(mf); }
@@ -818,7 +822,51 @@ int main(void)
         /* Rejects out-of-range group. */
         CHECK(!recomp_extra_costumes_preview_entry(0x1234u, st, 99u, 0u, true, false));
 
+        /* Malformed manifests (truncated, trailing garbage, invalid skipped values) must be rejected as UNKNOWN. */
+        static const char *bad_manifests[] = {
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"}} trailing",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"}, \"extra\": nope}",
+            "{\"extra\": 01, \"stems\":{\"kas06\":\"costumes/05/01\"}}",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\", \"bad\": 123}}",
+        };
+        for (unsigned b = 0u; b < sizeof bad_manifests / sizeof bad_manifests[0]; ++b) {
+            FILE *mf = fopen("ec_src_test/m_doa4/costumes/._doa4_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs(bad_manifests[b], mf); fclose(mf); }
+            WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+            ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+            recomp_extra_costumes_install();
+            recomp_extra_costumes_set_online(false);
+            CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+            CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
+        }
+
+        /* Stock-only preview must reset selected_var[side] after a nonzero modded variant on the same side. */
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+        ram[0x6e0ee8u] = 8u; ram[0x6e0f08u] = 8u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS; WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS; WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        ram[0x6e0ee8u + 20u] = 5u; ram[0x6e0f08u + 20u] = 5u;
+        unlocked = 8u;
         manifest_mods = false;
+        christie_mods = false;
+        mods = true;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        ram[st + 0x12u] = 0u; /* Zack (modded: merged group 1 has variant 1) */
+        ram[st + 0x14u] = 0u;
+        ram[st + 0x18u] = 0u;
+        CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 1u, 1u, true, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 1u);
+        ram[st + 0x12u] = 20u; /* Christie (stock-only with christie_mods=false) */
+        CHECK(!recomp_extra_costumes_preview_entry(0x1234u, st, 0u, 0u, true, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 1u);
+        CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 0u, 0u, false, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 0u);
+
         for (unsigned k = 0u; k < 8u; ++k) remove(manifest_paths[k]);
         remove("ec_src_test/m_doa3/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_doa4/costumes/._doa4_manifest.json");
