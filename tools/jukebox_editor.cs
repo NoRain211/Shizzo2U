@@ -262,7 +262,7 @@ class JukeboxEditor : Form
             albums.Add(LoadDoa2u());
             albums.Add(LoadDoa1u());
         }
-        var known = new[] { "doa2u-movies", "doa3", "doa4", "doaxbv" };
+        var known = new[] { "doa2u-movies", "doa3", "doa4", "doaxbv", "doad" };
         var folders = Directory.Exists(jukebox) ? Directory.GetDirectories(jukebox).Select(Path.GetFileName).ToList() : new List<string>();
         foreach (string k in known) if (!folders.Contains(k, StringComparer.OrdinalIgnoreCase)) folders.Insert(0, k);
         var order = known.Concat(folders.Where(f => !known.Contains(f.ToLowerInvariant())).OrderBy(f => f, StringComparer.OrdinalIgnoreCase));

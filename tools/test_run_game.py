@@ -137,7 +137,7 @@ $afterRailWrap = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.Ge
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_game_page_has_no_build_row_and_disc_starts_build(self):
         # The Game page only offers Start Game and Disc 2 ISO; choosing or dropping a disc
-        # starts the build itself. An empty Python list stops StartBuild before any process.
+        # starts optional-disc planning and blocks duplicate builds until cancelled or finished.
         script = r'''
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -147,40 +147,56 @@ $static = [Reflection.BindingFlags]'NonPublic, Static'
 $game = $assembly.GetType('Game')
 $game.GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
 $type = $assembly.GetType('LauncherForm')
-$form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($env:RECOMP_LAUNCHER_TEST_ISO))
+$startupDeferred = "$($type.GetField('startupDisc', $instance).GetValue($form))|$($type.GetField('planningOptional', $instance).GetValue($form))"
+$type.GetField('startupDisc', $instance).SetValue($form, $null)
 $pages = $type.GetField('pages', $instance).GetValue($form)
 $rows = (@($pages[0].Rows) | ForEach-Object { "$($_.Label)=$($_.Action)" }) -join ';'
-# Seed the build output list so StartBuild clearing it is visible after UseDisc returns.
-$buildLines = $type.GetField('buildLines', $instance).GetValue($form)
-$buildLines.Add('stale')
 # The empty program list passes the null check, then StartPython fails before Process.Start.
 $game.GetField('python', $static).SetValue($null, [string[]]@())
 $game.GetField('pythonFound', $static).SetValue($null, $true)
+$type.GetMethod('UseDisc', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO)) | Out-Null
+$afterUse = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('taskProgress', $instance).GetValue($form))"
+# A second disc pick while planning must not start a second build or overwrite gameSource.
+$type.GetMethod('UseDisc', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO2)) | Out-Null
+$afterSecond = "$($type.GetField('gameSource', $instance).GetValue($form))|$($type.GetField('planToken', $instance).GetValue($form))|$($type.GetField('notice', $instance).GetValue($form))"
+# Cancelling while planning clears both guards and bumps planToken so late callbacks are ignored.
+$type.GetMethod('CancelBuild', $instance).Invoke($form, @($false)) | Out-Null
+$afterCancel = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('notice', $instance).GetValue($form))"
+# LaunchBuild clears buildLines and reaches StartPython.
+$buildLines = $type.GetField('buildLines', $instance).GetValue($form)
+$buildLines.Add('stale')
 try {
-    $type.GetMethod('UseDisc', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO)) | Out-Null
+    $type.GetMethod('LaunchBuild', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO, $null)) | Out-Null
     throw 'Expected StartPython to index the empty command'
 } catch {
     if ($_.Exception.GetBaseException() -isnot [IndexOutOfRangeException]) { throw }
 }
 $row = $type.GetField('row', $instance).GetValue($form)
 $source = $type.GetField('gameSource', $instance).GetValue($form)
-"$rows`n$($buildLines.Count)`n$row`n$source"
+"$rows`n$startupDeferred`n$afterUse`n$afterSecond`n$afterCancel`n$($buildLines.Count)`n$row`n$source"
 '''
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             build_launchers(root)
             (root / "private").mkdir()
             iso = root / "private/synthetic.iso"
+            iso2 = root / "private/other.iso"
             iso.write_bytes(b"synthetic disc")
+            iso2.write_bytes(b"other disc")
             env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
-                       RECOMP_LAUNCHER_TEST_ROOT=str(root), RECOMP_LAUNCHER_TEST_ISO=str(iso))
+                       RECOMP_LAUNCHER_TEST_ROOT=str(root), RECOMP_LAUNCHER_TEST_ISO=str(iso),
+                       RECOMP_LAUNCHER_TEST_ISO2=str(iso2))
             result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
                                      "-ExecutionPolicy", "Bypass", "-Command", script],
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
-            rows, build_lines, row, source = result.stdout.strip().splitlines()
+            rows, deferred, after_use, after_second, after_cancel, build_lines, row, source = result.stdout.strip().splitlines()
             self.assertEqual(rows, "Start Game=play;Disc 2 ISO=game")
-            # UseDisc calls StartBuild, which clears buildLines and saves the chosen disc.
+            self.assertEqual(deferred, f"{iso}|False")
+            self.assertEqual(after_use, "True/True/1/Checking for optional game images...")
+            self.assertEqual(after_second, f"{iso}|1|Wait for the current task to finish")
+            self.assertEqual(after_cancel, "False/False/2/Build cancelled")
             self.assertEqual(build_lines, "0")
             self.assertEqual(row, "1")
             self.assertEqual(source, str(iso))
