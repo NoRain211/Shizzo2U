@@ -37,6 +37,24 @@ static uint32_t call(uint32_t address, uint32_t a, uint32_t b)
     return recomp_runtime.registers.eax;
 }
 
+static uint32_t stage24_actor_calls, stage57_actor_calls;
+
+void sub_001747F0(void)
+{
+    ++stage24_actor_calls;
+    *recomp_memory_u32(0x8a8c78u) = 0u;
+    memory[0x8a8c7cu] = 0u;
+    kernel_return(0u, 0u);
+}
+
+void sub_0021F220(void)
+{
+    ++stage57_actor_calls;
+    *recomp_memory_u32(0x8a8c78u) = 0u;
+    memory[0x8a8c7cu] = 0u;
+    kernel_return(0u, 0u);
+}
+
 void sub_000C5650(void)
 {
     reserve_character = 27u; /* The lab's background fighter takes the reserve bank. */
@@ -104,14 +122,29 @@ void sub_00100310(void)
 static int test_loading(void)
 {
     CHECK(recomp_tag_stage_lookup_manual(0xc5650u) != NULL);
+    CHECK(recomp_tag_stage_lookup_manual(0x1747f0u) != NULL);
+    CHECK(recomp_tag_stage_lookup_manual(0x21f220u) != NULL);
     reserve_character = 7u;
+    *recomp_memory_u32(0x8a8c78u) = 0x21u;
+    memory[0x8a8c7cu] = 1u;
     memory[0x87d49d] = 1u;
     CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
+    CHECK(call(0x1747f0u, 0u, 0u) == 0u && stage24_actor_calls == 0u);
+    CHECK(call(0x21f220u, 0u, 0u) == 0u && stage57_actor_calls == 0u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0x21u && memory[0x8a8c7cu] == 1u);
     memory[0x87d49d] = 0u;
     memory[0x87cfa0] = 8u;
     CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
+    CHECK(call(0x1747f0u, 0u, 0u) == 0u && stage24_actor_calls == 0u);
+    CHECK(call(0x21f220u, 0u, 0u) == 0u && stage57_actor_calls == 0u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0x21u && memory[0x8a8c7cu] == 1u);
     memory[0x87cfa0] = 5u;
     CHECK(call(0xc5650u, 24u, 0u) == 1u && reserve_character == 27u);
+    CHECK(call(0x1747f0u, 0u, 0u) == 0u && stage24_actor_calls == 1u);
+    *recomp_memory_u32(0x8a8c78u) = 0x21u;
+    memory[0x8a8c7cu] = 1u;
+    CHECK(call(0x21f220u, 0u, 0u) == 0u && stage57_actor_calls == 1u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0u && memory[0x8a8c7cu] == 0u);
 
     memory[0x87cfa4] = 15u;
     memory[0x695978 + 15] = 16u;

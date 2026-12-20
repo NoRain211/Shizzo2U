@@ -25,6 +25,8 @@ enum {
     REPLAY_NEXT = 0x008a7c98u,
 };
 
+extern void sub_001747F0(void);
+extern void sub_0021F220(void);
 extern void sub_000C5650(void);
 extern void sub_000C5D40(void);
 extern void sub_000E6AF0(void);
@@ -61,6 +63,23 @@ static void stage_actor(void)
 {
     if (four_fighters()) kernel_return(0u, 0u);
     else sub_000C5650();
+}
+
+/* Stages 24 (0x1747f0) and 57 (0x21f220) drive their optional stage actor
+   through g_tag_actor (0x8a8c78) and clear it via 0xee020 on phase resets
+   (g_stage_context+0x87), view-cone culls, and failed 0xc5710 lookups.
+   When four_fighters() skips loading that actor in 0xc5650, those updates
+   otherwise wipe the tag partner during intros, victories, and tags. */
+static void stage24_actor_update(void)
+{
+    if (four_fighters()) kernel_return(0u, 0u);
+    else sub_001747F0();
+}
+
+static void stage57_actor_update(void)
+{
+    if (four_fighters()) kernel_return(0u, 0u);
+    else sub_0021F220();
 }
 
 /* 0xc5d40(evict, size_out) borrows the other stage slot in four-bank
@@ -256,6 +275,8 @@ static void apply_tag(void)
 RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
 {
     switch (address) {
+    case 0x001747f0u: return stage24_actor_update;
+    case 0x0021f220u: return stage57_actor_update;
     case 0x000c5650u: return stage_actor;
     case 0x000c5d40u: return stage_scratch;
     case 0x000e6af0u: return replay_frame;

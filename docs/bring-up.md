@@ -1141,11 +1141,16 @@ Survival always uses stage 9 and Story keeps its ladder.
 Running non-tag stages in Tag and Team Battle also hits five engine limits
 that `tag_stage.c` handles:
 
-- **Reserve fighter banks (`0xc5650`)**. Stages 24, 52 and 57 have entries
-  in the optional stage actor table at `0x693350`. The loader can replace
-  the inactive partner's model and motions with a background actor's.
-  Tag and Team Battle skip that load, leaving the bank available to the
-  selected fighter. Singles still load the stage actors.
+- **Reserve fighter banks and optional stage actors (`0xc5650`, `0x1747f0`,
+  `0x21f220`)**. Stages 24, 52 and 57 have entries in the optional stage actor
+  table at `0x693350`. The loader can replace the inactive partner's model and
+  motions with a background actor's, and stage 24's (`0x1747f0`) and stage
+  57's (`0x21f220`) stage-actor updates share the third actor slot
+  (`g_tag_actor`, `0x8a8c78`) and clear it through `0xee020` on phase cuts
+  (`g_stage_context+0x87`, e.g. intro and victory starts), view-cone culls,
+  and missing `0xc5710` lookups. Tag and Team Battle skip both the load and
+  those two updates, leaving the bank and `g_tag_actor` to the selected
+  partner. Singles still load and update the stage actors.
 - **Two-tier partner slot preservation (`0xc5d40`):** Online fight setup
   (`0xce2d2`) and Battle Record (`0x13cc20`) call `0xc5d40` to borrow a 6 MiB
   scratch buffer. Because four-bank modes use all four fighter slots, retail
