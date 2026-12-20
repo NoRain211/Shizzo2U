@@ -348,8 +348,10 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None):
+        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None, game="doa2u"):
     """saved: settings left as None take launcher.json's choices (settings_env)."""
+    if game not in ("doa2u", "doa1u"):
+        raise ValueError(f"Game must be doa2u or doa1u, not {game!r}")
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
     if msaa is not None and msaa not in (1, 2, 4, 8):
@@ -393,20 +395,21 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if len(analog_polls) > 1024 or any(poll <= 0 or poll > 2**64 - 1 or index < 0 or index > 7
                                       for poll, index in analog_polls):
         raise ValueError("Analog polls require positive uint64 polls and indices 0..7, at most 1024")
-    receipt_path = ROOT / "private/program/receipt.json"
+    program_dir = ROOT / ("private/program-doa1u" if game == "doa1u" else "private/program")
+    receipt_path = program_dir / "receipt.json"
     if not receipt_path.is_file():
         raise ValueError('The game is not built yet. Build it from your Disc 2 ISO and wait for '
                          '"Build complete"; if it says "Build failed", report that line')
     rebuild_after_update(receipt_path)
-    selected = selected_xbe()
-    generated = ROOT / "private/program/generated"
+    selected = selected_xbe() if game == "doa2u" else selected_xbe("doa1u")
+    generated = program_dir / "generated"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     if receipt["recipe"]["xbe_sha256"] != sha256(selected) or program_manifest(generated) != (
             receipt["manifest_sha256"], receipt["ebp_count"]):
         raise ValueError("Game or generated sources differ from the build receipt")
     # Direct3D 12 runs SDL_GPU too, so it needs the same runner as Vulkan.
     sdl_gpu = vulkan or d3d12
-    runner = runner_path(ROOT, sdl_gpu)
+    runner = runner_path(ROOT, sdl_gpu) if game == "doa2u" else runner_path(ROOT, sdl_gpu, game="doa1u")
     use_sdl_gpu = sdl_gpu and sys.platform == "win32"
     expected = receipt.get("vulkan_runner_sha256" if use_sdl_gpu else "runner_sha256")
     if expected is None:
@@ -417,23 +420,25 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     # A finale run clears Story, so it keeps its unlocks out of the player's saves.
     disc = ROOT / ("private/probe-disc" if isolated or story_finale else "private/play-disc")
     prepare_disc(selected.parent, disc)
-    seed_hdd_cache(disc)
+    if game == "doa2u":
+        seed_hdd_cache(disc)
     xbe = disc / selected.name
     if sha256(xbe) != sha256(selected):
         raise ValueError("Play disc belongs to a different game import")
-    card = ROOT / "private/dedication.bmp"
-    photo = ROOT / "private/dedication-photo.jpg"
-    # The launcher's Hide choice is in launcher.json, which the runner reads;
-    # build the card anyway so PC SETTINGS can turn it back on in this run.
-    if not hide_dedication and not card.is_file() and photo.is_file():
-        try:
-            card_builder.build(selected.parent, photo, card)
-        except (ImportError, OSError, ValueError) as error:
-            print(f"Dedication card skipped: {error}", file=sys.stderr)
-    if hide_dedication:
-        env.pop("RECOMP_DEDICATION_CARD", None)
-    elif card.is_file():
-        env["RECOMP_DEDICATION_CARD"] = str(card)
+    if game == "doa2u":
+        card = ROOT / "private/dedication.bmp"
+        photo = ROOT / "private/dedication-photo.jpg"
+        # The launcher's Hide choice is in launcher.json, which the runner reads;
+        # build the card anyway so PC SETTINGS can turn it back on in this run.
+        if not hide_dedication and not card.is_file() and photo.is_file():
+            try:
+                card_builder.build(selected.parent, photo, card)
+            except (ImportError, OSError, ValueError) as error:
+                print(f"Dedication card skipped: {error}", file=sys.stderr)
+        if hide_dedication:
+            env.pop("RECOMP_DEDICATION_CARD", None)
+        elif card.is_file():
+            env["RECOMP_DEDICATION_CARD"] = str(card)
     logs = ROOT / ("private/play-logs" if seconds is None else "private/boot-logs")
     logs.mkdir(exist_ok=True)
     log_path = logs / (uuid.uuid4().hex[:8] + ".log")
@@ -446,27 +451,30 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             command = [str(runner), "--xbe", str(xbe), "--disc-root", str(disc)]
             if isolated:
                 command.append("--input-script-only")
-            if story_finale:
-                command.append("--story-finale")
-            if skip_intro:
-                command.append("--skip-intro")
-            if not unlock_all:
-                command.append("--no-unlock-all")
+            if game == "doa2u":
+                if story_finale:
+                    command.append("--story-finale")
+                if skip_intro:
+                    command.append("--skip-intro")
+                if not unlock_all:
+                    command.append("--no-unlock-all")
             for poll in start_polls:
                 command.extend(["--input-start-pulse-at", str(poll)])
             for poll in a_polls:
                 command.extend(["--input-a-pulse-at", str(poll)])
-            for poll, mask in buttons_polls:
-                command.extend(["--input-buttons-pulse-at", str(poll), str(mask)])
-            for poll, index in analog_polls:
-                command.extend(["--input-analog-pulse-at", str(poll), str(index)])
+            if game == "doa2u":
+                for poll, mask in buttons_polls:
+                    command.extend(["--input-buttons-pulse-at", str(poll), str(mask)])
+                for poll, index in analog_polls:
+                    command.extend(["--input-analog-pulse-at", str(poll), str(index)])
             code = RELAUNCH
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
-                if not isolated:
+                if game == "doa2u" and not isolated:
                     sync_pending_doa3_costumes(disc)
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
+                                      env=settings_env(env, cli, saved, False if game == "doa1u" else swimsuits),
+                                      encoding="utf-8", errors="surrogateescape") as child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))
                     copy.start()
                     try:
@@ -539,6 +547,8 @@ if __name__ == "__main__":
                         help="Hide the staff roll's dedication card for this run")
     parser.add_argument("--dump-textures", choices=("png", "dds"), metavar="{png,dds}",
                         help="Write each game texture once to textures/dumps as PNG or DDS")
+    parser.add_argument("--game", choices=("doa2u", "doa1u"), default="doa2u",
+                        help="Game title to launch (default: doa2u)")
     parser.add_argument("--saved", action="store_true",
                         help="Use the choices saved by the launcher in private/launcher.json")
     parser.add_argument("--launcher", action="store_true",
@@ -564,7 +574,7 @@ if __name__ == "__main__":
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
                              args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
-                             swimsuits=args.swimsuits))
+                             swimsuits=args.swimsuits, game=args.game))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)
