@@ -39,10 +39,14 @@ void recomp_hit_voice_frame(void);
    UINT32_MAX ends the session. */
 void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying);
 /* Live mix context from DOA2U's 3D DirectSound voices: in-game volume
-   (1/100 dB), stage reverb wet send (0..1), and mute state (Jukebox). */
+   (1/100 dB), stage reverb wet send (0..1), and mute state (Jukebox).
+   Sampled once per presented frame. Turning mute on immediately flushes any
+   queued hit-voice audio; non-mute volume/wet updates apply to subsequent
+   chunk submissions (~83 ms LEAD already queued plays at its prior gain). */
 void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool muted);
 /* Live 3D HRTF + 3-channel routing matrix from DOA2U's active 3D voices, so
-   hit voices render through DOA2U's exact HRTF + crosstalk canceller. */
+   hit voices render through DOA2U's exact HRTF + crosstalk canceller.
+   Sampled once per presented frame and latched on each clip's first chunk. */
 void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
     const float *dry, const float *wet, uint32_t speakers, bool valid);
 /* Load-time clip conditioning: trims leading silence, applies a 10.5 kHz

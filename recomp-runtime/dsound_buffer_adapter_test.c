@@ -496,6 +496,24 @@ static void test_3d(void)
     CHECK(CALL(0x3651a1, handle, fbits(50), 0, 0, 0) == 0);
     recomp_dsound_buffer_spatial_hint(&spatial);
     CHECK(spatial.valid && memcmp(spatial.dry, prev_spatial.dry, sizeof spatial.dry) != 0);
+    /* Hidden rollback frames (output_suppressed) must not overwrite mix or spatial hints. */
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    prev_spatial = spatial;
+    const float sup_wet = hint_wet;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-500) == 0);
+    CHECK(CALL(0x3651a1, handle, 0, 0, fbits(10), 0) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -1600 && hint_wet == sup_wet &&
+        memcmp(&spatial, &prev_spatial, sizeof spatial) == 0);
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-500) == 0);
+    CHECK(CALL(0x3651a1, handle, 0, 0, fbits(10), 0) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -500 && spatial.valid &&
+        memcmp(spatial.dry, prev_spatial.dry, sizeof spatial.dry) != 0);
     recomp_dsound_buffer_set_output_muted(true);
     recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
     CHECK(hint_muted);

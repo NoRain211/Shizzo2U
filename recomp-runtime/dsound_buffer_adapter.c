@@ -371,7 +371,7 @@ static void apply_routing(Buffer *buffer)
     if (!recomp_dsound_mix_matrices(&mix, channels, speakers, headroom, dry, wet)) {
         recomp_stop(2, "dsound:signal-route-unbound");
     }
-    if (buffer->is3d && buffer->model.playing && buffer->volume > -10000) {
+    if (!output_suppressed && buffer->is3d && buffer->model.playing && buffer->volume > -10000) {
         if (wet[2] > 0.0f) {
             const float clamped = wet[2] > 1.0f ? 1.0f : wet[2];
             last_3d_wet += (clamped - last_3d_wet) * 0.25f;
@@ -1067,7 +1067,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         pump_one(buffer, now);
         uint32_t continuing = buffer->model.playing && !(flags & RECOMP_DSOUND_PLAY_FROMSTART);
         result = recomp_dsound_buffer_play(&buffer->model, flags, now);
-        if (!result && buffer->is3d && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
+        if (!result && !output_suppressed && buffer->is3d && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
         if (!result && !continuing) reset_output(buffer);
         break;
     }
@@ -1120,7 +1120,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
             result = RECOMP_DSOUND_INVALID_PARAM; break;
         }
         pump_one(buffer, now); buffer->volume = (int32_t)volume;
-        if (buffer->is3d && buffer->model.playing && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
+        if (!output_suppressed && buffer->is3d && buffer->model.playing && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
         if (operation == HEADROOM) { buffer->headroom = value; write32(buffer->settings + 0x20u, value); }
         write32(buffer->settings + 0x1cu, (uint32_t)buffer->volume); break;
     }

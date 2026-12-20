@@ -485,9 +485,14 @@ void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool 
     if (game_volume_db > 0) game_volume_db = 0;
     if (!(wet_send >= 0.0f)) wet_send = 0.0f;
     if (wet_send > 1.0f) wet_send = 1.0f;
+    const bool was_muted = mix_muted;
     mix_game_volume_db = game_volume_db;
     mix_wet_send = wet_send;
     mix_muted = muted;
+    if (muted && !was_muted) {
+        stop(0u);
+        stop(1u);
+    }
 }
 
 void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,

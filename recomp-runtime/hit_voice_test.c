@@ -405,7 +405,9 @@ int main(void)
     expect("5.1 routes frontal center and stage wet send",
         last_dry[1][2] > 0.20f && last_dry[1][2] < 0.30f && last_dry[1][3] == 0.0f && last_wet[1][1] > 0.1f && last_wet[1][1] < 0.3f);
     test_allow_wet = 0;
+    const unsigned before_mute_reset = resets[1];
     recomp_hit_voice_set_mix_hint(-1000, 0.45f, true);
+    expect("muting mix hint flushes queued hit audio immediately", resets[1] == before_mute_reset + 1u);
     recomp_hit_voice_advance_clock(1000.0);
     hit(1u, 200u, 40u, 40u);
     expect("muted mix hint silences hit voice", last_volume[1] == -10000);
