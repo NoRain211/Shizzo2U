@@ -465,6 +465,12 @@ def write_outputs(out_dir, files, remove_stale=()):
         raise
 
 
+def _is_install_christie_out(out_path):
+    target = os.path.normcase(os.path.realpath(out_path))
+    install = os.path.normcase(os.path.realpath(os.path.join(ROOT, "private", "christie")))
+    return target == install
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", help="your DOA3 ISO or extracted disc folder (Japan or Europe release)")
@@ -503,6 +509,14 @@ def main(argv=None):
         write_outputs(args.out, files, remove_stale=stale)
     except OSError as error:
         sys.exit(f"Cannot write {args.out} (close the game if it is running): {error}")
+    # Remember the DOA3 disc so launch and --update can backfill its music and costumes.
+    if _is_install_christie_out(args.out) and os.path.isfile(os.path.join(ROOT, "tools", "optional_discs.py")):
+        import optional_discs
+
+        try:
+            optional_discs.remember_discs(ROOT, {"doa3": os.path.realpath(args.source)})
+        except OSError as error:
+            print(f"Warning: could not remember the DOA3 disc in private/launcher.json: {error}")
     print(f"Wrote Christie's {len(files)} files to {os.path.abspath(args.out)}: "
           f"{sum(name.endswith('.xpr') for name in files)} costumes; " +
           ", ".join(f"{count} {what}" for what, count in sorted(notes.items())))
