@@ -954,4 +954,68 @@ void test_combat_and_subtitles(const char *folder)
         *u(MOVE_CAMERAS + 4u * HELENA) == disc_h_cams &&
         *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
         *u(0x006ac220u + 4u * CHRISTIE) == 0x006ac140u);
+
+    /* Malformed pair-throw patches (short buffer or overlapping records) fall back safely. */
+    char path[256];
+    snprintf(path, sizeof path, "%s/tag_ch.mot", folder);
+    {
+        const uint32_t short_patch[2] = {0x2bcu, 0x1000u};
+        FILE *f = fopen(path, "wb");
+        if (f == NULL || fwrite(short_patch, 1u, sizeof short_patch, f) != sizeof short_patch) abort();
+        fclose(f);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t t0 = *u(0x006ac150u + 4u * CHRISTIE);
+        expect("short tag_ch.mot rejected without special row",
+            t0 >= RUNNER_MEMORY && *b(t0) == 0xffu && *(uint16_t *)(void *)b(t0 + 2u) == 0x190u);
+    }
+    {
+        uint8_t overlap[32u + 4u + 2u * 176u];
+        memset(overlap, 0, sizeof overlap);
+        const uint32_t mots[3] = {0x2bcu, 0x2bdu, 0x2beu};
+        const uint32_t offs[3] = {36u, 36u, 36u + 176u};
+        const uint32_t ch_off = 32u, end_mot = 0xffffffffu;
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            memcpy(overlap + i * 8u, &mots[i], 4u);
+            memcpy(overlap + i * 8u + 4u, &offs[i], 4u);
+            for (uint32_t ch = 0u; ch < 44u; ++ch)
+                memcpy(overlap + offs[i] + ch * 4u, &ch_off, 4u);
+        }
+        memcpy(overlap + 24u, &end_mot, 4u);
+        FILE *f = fopen(path, "wb");
+        if (f == NULL || fwrite(overlap, 1u, sizeof overlap, f) != sizeof overlap) abort();
+        fclose(f);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t t0 = *u(0x006ac150u + 4u * CHRISTIE);
+        expect("overlapping tag_ch.mot records rejected",
+            t0 >= RUNNER_MEMORY && *b(t0) == 0xffu && *(uint16_t *)(void *)b(t0 + 2u) == 0x190u);
+    }
+
+    /* Invalid Christie throw-camera row still publishes script counts covering retained Helena cameras. */
+    {
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        snprintf(path, sizeof path, "%s/throw_cameras.bin", folder);
+        FILE *f = fopen(path, "r+b");
+        if (f == NULL) abort();
+        const uint16_t bad_rel = 2u;
+        if (fseek(f, 24 + 14, SEEK_SET) != 0 || fwrite(&bad_rel, 1u, sizeof bad_rel, f) != sizeof bad_rel) abort();
+        fclose(f);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t hc_kept = *u(MOVE_CAMERAS + 4u * HELENA);
+        const uint16_t hc_kept_scr = *(uint16_t *)(void *)b(hc_kept + 14u);
+        expect("retained Helena camera script stays within published table count",
+            hc_kept >= RUNNER_MEMORY && *(uint16_t *)(void *)b(hc_kept + 2u) == 0x1c3u &&
+            hc_kept_scr >= 0x200u && hc_kept_scr < *u(CAMERA_SCRIPT_COUNT) &&
+            *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+    }
 }

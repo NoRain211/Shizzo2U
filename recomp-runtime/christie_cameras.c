@@ -442,6 +442,7 @@ bool christie_install_cameras(void)
             ok_result = a->preview_cameras;
             goto done;
         }
+        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) a->her_camera_added[t] += throw_blob.hdr[1u + t];
     }
 
     uint32_t h_base_scr = 0u;
@@ -572,8 +573,6 @@ bool christie_install_cameras(void)
         christie_put_u16(list + total_rows * POSE_ROW, 2u);
         *recomp_memory_u32(list + total_rows * POSE_ROW + 4u) = 0x3f800000u;
         a->move_cameras = list;
-        if (has_throw)
-            for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) a->her_camera_added[t] += throw_blob.hdr[1u + t];
         for (uint32_t t = 0u; t < 3u; ++t) a->her_camera_added[t] += slope_cloned;
     }
     ok_result = a->preview_cameras || a->move_cameras != 0u || helena_cam_ok;
