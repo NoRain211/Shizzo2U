@@ -6,7 +6,9 @@ sidecar consumed by recomp-runtime/multi_cloth.c. Adapts DOA4 skeletons onto
 each host fighter's stock DOA2U joint offsets and eye-bone pivots measured from
 DOA2U's datahdd2.afs.
 """
+from dataclasses import dataclass
 import io
+from pathlib import Path
 import struct
 
 try:
@@ -26,6 +28,7 @@ from costume_doa4_rig import (
 )
 import costume_doa4_x360 as x360
 from costume_format import (
+    AfsReader,
     CAT_LIMIT,
     MAX_CHAIN_LINKS,
     PHYSICS_POOL_LIMIT,
@@ -34,6 +37,7 @@ from costume_format import (
     apa_block,
     apv_sets,
     check_physics_limits,
+    decrypt_doa2u,
     nearest,
     pack_apv_section,
     parse_xpr,
@@ -222,11 +226,15 @@ def object_data(model, i, at, vo, tex_ids):
 
 
 def make_xpr(model):
-    n = len(model.mesh)
+    effect_pack = getattr(model, "effect_pack", None)
+    effect_objects = effect_pack.objects if effect_pack is not None else ()
+    effect_textures = effect_pack.textures if effect_pack is not None else ()
+    n = len(model.mesh) + len(effect_objects)
     tex_ids = {key: k for k, key in enumerate(model.textures)}
+    total_tex = len(tex_ids) + len(effect_textures)
     blob = bytearray(0x28 + n * 4)
     struct.pack_into("<4s3I", blob, 0, b"XPR0", 0, 0, 0x80000000)
-    struct.pack_into("<4s4I", blob, 20, b"MDL\0", n, len(tex_ids), 0, n)
+    struct.pack_into("<4s4I", blob, 20, b"MDL\0", n, total_tex, 0, n)
     directory, data = bytearray(), bytearray()
     fix = []
     for i, v in enumerate(model.vertices):
@@ -235,12 +243,33 @@ def make_xpr(model):
         blob += object_data(model, i, len(blob), len(data), tex_ids)
         directory += struct.pack("<3I", 0x800001, len(data), 0)
         data += v.astype("<f4").tobytes()
+    base_tex = len(tex_ids)
+    for k, eobj in enumerate(effect_objects):
+        obj_at = len(blob)
+        struct.pack_into("<I", blob, 0x28 + 4 * (len(model.mesh) + k), obj_at)
+        raw_obj = bytearray(eobj.raw)
+        for s, nv, ni, orig_io, vb_bytes in eobj.slots:
+            slot_pos = 0x20 + 16 * s
+            if nv > 0:
+                struct.pack_into("<I", raw_obj, slot_pos + 4, len(data))
+                fix.append(obj_at + slot_pos + 4)
+                directory += struct.pack("<3I", 0x800001, len(data), 0)
+                data += vb_bytes
+            if ni > 0:
+                struct.pack_into("<I", raw_obj, slot_pos + 12, obj_at + (orig_io - eobj.orig_off))
+        for stage_off, local_tex in eobj.tex_patches:
+            struct.pack_into("<I", raw_obj, stage_off, base_tex + local_tex)
+        blob += raw_obj
     blob += bytes(-len(blob) % 4)
     struct.pack_into("<I", blob, 16, len(blob) - 20)
     for fmt, w, h, raw in model.textures.values():
         data += bytes(-len(data) % 128)
         flags = 0x10029 | fmt << 8 | (w.bit_length() - 1) << 20 | (h.bit_length() - 1) << 24
         directory += struct.pack("<5I", 0x40001, len(data), 0, flags, 0)
+        data += raw
+    for fmt_word, size_word, raw in effect_textures:
+        data += bytes(-len(data) % 128)
+        directory += struct.pack("<5I", 0x40001, len(data), 0, fmt_word, size_word)
         data += raw
     blob += directory + b"\xff" * 4
     blob += bytes(-len(blob) % 2048)
@@ -524,7 +553,10 @@ def joint_section(model, template):
 def make_cat(model, template):
     if u32(template, 0) != 0x20:
         raise ValueError("template is not a plain DOA2U 0x20 CAT")
-    section = bytearray(0x40)
+    effect_pack = getattr(model, "effect_pack", None)
+    has_skeleton = bool(getattr(model, "skeleton", None))
+    pair_slots = 6 + int(has_skeleton) + int(effect_pack is not None)
+    section = bytearray(max(0x40, 8 * (pair_slots + 1)))
     pairs = [(2, 0xFFFFFFFF)]
 
     def add(kind, data):
@@ -539,8 +571,16 @@ def make_cat(model, template):
     add(5, b"\xf0" + bytes(model.shadow[b] for b in range(15)) + b"\xfe")
     add(1, draws_bytes(model.high, 1))
     add(9, draws_bytes(model.low, 9))
-    if getattr(model, "skeleton", None):
+    if has_skeleton:
         add(8, model.skeleton)
+    if effect_pack is not None:
+        base_obj = len(model.mesh)
+        if base_obj + len(effect_pack.objects) > 128:
+            raise ValueError(
+                f"tag 0x10 effect objects ({base_obj}..{base_obj + len(effect_pack.objects) - 1}) "
+                "exceed 128-object fighter slot table"
+            )
+        add(0x10, bytes(base_obj + i for i in effect_pack.tag10_local))
     for j, pair in enumerate(pairs):
         struct.pack_into("<2I", section, 8 * j, *pair)
     section += bytes(-len(section) % 4)
@@ -687,10 +727,20 @@ def _halve_texture(tex):
 
 def fit_textures(model):
     """Downscale the largest textures only when a costume exceeds the 8 MiB data block."""
+    effect_pack = getattr(model, "effect_pack", None)
+
     def total_data():
         total = sum(v.nbytes for v in model.vertices)
+        if effect_pack is not None:
+            for eobj in effect_pack.objects:
+                for _s, nv, _ni, _io, vb_bytes in eobj.slots:
+                    if nv > 0:
+                        total += len(vb_bytes)
         for t in model.textures.values():
             total += (-total % 128) + len(t[3])
+        if effect_pack is not None:
+            for _fmt_word, _size_word, raw in effect_pack.textures:
+                total += (-total % 128) + len(raw)
         return total
 
     while (used := total_data()) > XPR_DATA_LIMIT:
@@ -709,22 +759,31 @@ def fit_textures(model):
 def verify_converted(model, template, xpr, cat):
     """Run full container, vertex, texture, triangle, APV, joint, and physics checks."""
     require_numpy()
+    effect_pack = getattr(model, "effect_pack", None)
+    effect_objects = effect_pack.objects if effect_pack is not None else ()
+    effect_textures = effect_pack.textures if effect_pack is not None else ()
     header = u32(xpr, 8)
     if header > XPR_SLOT_LIMIT or len(xpr) - header > XPR_DATA_LIMIT or len(cat) > CAT_LIMIT:
         raise ValueError(f"size out of limits (header={header}, data={len(xpr) - header}, cat={len(cat)})")
     if u32(xpr, 4) != len(xpr):
         raise ValueError("XPR total size header mismatch")
     res, _mdl, _mdlsize, objects = parse_xpr(xpr)
-    if len(objects) != len(model.mesh):
+    if len(objects) != len(model.mesh) + len(effect_objects):
         raise ValueError("object count mismatch")
     tex = [p for k, p, _ in res if k == 4]
-    if len(tex) != len(model.textures):
+    if len(tex) != len(model.textures) + len(effect_textures):
         raise ValueError("texture count mismatch")
-    for p, (fmt, w, h, raw) in zip(tex, model.textures.values()):
+    for p, (fmt, w, h, raw) in zip(tex[:len(model.textures)], model.textures.values()):
         start = header + u32(xpr, p + 4)
         if start % 128 != 0 or xpr[start:start + len(raw)] != raw or len(raw) != texture_bytes(fmt, w, h):
             raise ValueError("texture payload alignment or readback mismatch")
-    for i, obj in enumerate(objects):
+    for p, (fmt_word, size_word, raw) in zip(tex[len(model.textures):], effect_textures):
+        start = header + u32(xpr, p + 4)
+        if (start % 128 != 0 or u32(xpr, p + 12) != fmt_word or u32(xpr, p + 16) != size_word
+                or xpr[start:start + len(raw)] != raw):
+            raise ValueError("effect texture payload alignment or readback mismatch")
+    for i in range(len(model.mesh)):
+        obj = objects[i]
         n, at, count, p = obj.slots[0]
         if n != len(model.vertices[i]) or at < header or p + count * 2 > header:
             raise ValueError(f"invalid slot bounds on OBJ {i}")
@@ -744,10 +803,34 @@ def verify_converted(model, template, xpr, cat):
             expected = triangles(src.indices.tolist())
             if len(got) != len(expected) or not all(u == v or u == (v[1], v[0], v[2]) for u, v in zip(got, expected)):
                 raise ValueError(f"triangle mismatch on OBJ {i}")
+    for k, eobj in enumerate(effect_objects):
+        obj_idx = len(model.mesh) + k
+        obj = objects[obj_idx]
+        for s, nv, ni, _orig_io, vb_bytes in eobj.slots:
+            n, at, count, p = obj.slots[s]
+            if n != nv or count != ni or at < header or p + count * 2 > header:
+                raise ValueError(f"invalid effect slot bounds on OBJ {obj_idx}")
+            if xpr[at:at + len(vb_bytes)] != vb_bytes:
+                raise ValueError(f"effect vertex readback mismatch on OBJ {obj_idx}")
+            ix = np.frombuffer(xpr, "<u2", count, p)
+            if ix.size and ix.max() >= n:
+                raise ValueError(f"effect index out of range on OBJ {obj_idx}")
+        for m in obj.mats:
+            for t in m.tex:
+                if t[0] != 0x888 and t[0] >= len(tex):
+                    raise ValueError(f"effect texture index out of range on OBJ {obj_idx}")
     check_physics_limits(cat)
     dlists = draws(cat)
     if max(dlists[5]) >= len(objects) or not all(i < len(objects) for k in (1, 9) for _, _b, i in dlists[k]):
         raise ValueError("draw list references invalid OBJ index")
+    got_tag10 = tag10_objects(cat)
+    if effect_pack is None:
+        if got_tag10 is not None:
+            raise ValueError("unexpected tag 0x10 without effect pack")
+    else:
+        expected_tag10 = [len(model.mesh) + i for i in effect_pack.tag10_local]
+        if got_tag10 != expected_tag10 or max(got_tag10) >= min(len(objects), 128):
+            raise ValueError("tag 0x10 effect table mismatch")
     if pose_tables(cat) != pose_tables(template):
         raise ValueError("pose tables do not match template")
     for k, ((mesh, flip, vi, ps, ni, ns), ref) in enumerate(zip(apv_sets(cat), apv_sets(template), strict=True)):
@@ -806,6 +889,164 @@ def tag8_skeleton(cat):
     raise ValueError("no tag-8 skeleton block in CAT")
 
 
+@dataclass(frozen=True)
+class EffectObject:
+    raw: bytes
+    orig_off: int
+    slots: tuple  # ((slot_idx, nv, ni, orig_io, vb_bytes), ...)
+    tex_patches: tuple  # ((rel_offset_in_raw, local_tex_idx), ...)
+
+
+@dataclass(frozen=True)
+class EffectPack:
+    tag10_local: tuple  # 14 local indices into `objects`
+    objects: tuple  # (EffectObject, ...)
+    textures: tuple  # ((fmt_word, size_word, raw_bytes), ...)
+
+
+def tag10_objects(cat):
+    """Extract the 14-byte tag-0x10 effect object table (Tengu wind) from a DOA2U 0x20 CAT, or None."""
+    if len(cat) < 0x1C or u32(cat, 0) != 0x20:
+        return None
+    q = 0x14
+    while q + 8 <= len(cat):
+        val, kind = struct.unpack_from("<2I", cat, q)
+        if kind == 0:
+            break
+        if kind == 0x10:
+            off = 0x14 + val
+            if off + 14 > len(cat):
+                raise ValueError("truncated tag-0x10 effect table in CAT")
+            return list(cat[off:off + 14])
+        q += 8
+    return None
+
+
+def stock_effect_pack(template_cat, template_xpr):
+    """Extract stock tag-0x10 effect meshes and textures (e.g. Tengu's 14 wind objects), or None."""
+    tag10 = tag10_objects(template_cat)
+    if tag10 is None:
+        return None
+    res, _mdl, _mdlsize, objects = parse_xpr(template_xpr)
+    hsize = u32(template_xpr, 8)
+    vbs = [u32(template_xpr, p + 4) for k, p, _ in res if k == 0]
+    texs = [
+        (u32(template_xpr, p + 4), u32(template_xpr, p + 12), u32(template_xpr, p + 16))
+        for k, p, _ in res if k == 4
+    ]
+    all_offsets = sorted(set(vbs + [t[0] for t in texs] + [len(template_xpr) - hsize]))
+    next_offset = {a: b for a, b in zip(all_offsets, all_offsets[1:])}
+
+    # Map every object's active VB slots in model_fixup_buffers_and_textures (0x289c80) order.
+    slot_vb = {}
+    vb_cursor = 0
+    for ob in objects:
+        slot_count = 4 if ob.compact else ob.head[2] * 2
+        slot_base = 0x10 if ob.compact else 0x20
+        for s in range(slot_count):
+            nv = u32(template_xpr, ob.off + slot_base + 16 * s)
+            if nv > 0:
+                if vb_cursor >= len(vbs):
+                    raise ValueError(f"template XPR VB directory exhausted at OBJ {ob.index}")
+                slot_vb[(ob.index, s)] = vbs[vb_cursor]
+                vb_cursor += 1
+
+    unique_objs = []
+    obj_remap = {}
+    for oi in tag10:
+        if oi >= len(objects):
+            raise ValueError(f"tag 0x10 references out-of-range OBJ {oi}")
+        if oi not in obj_remap:
+            obj_remap[oi] = len(unique_objs)
+            unique_objs.append(oi)
+
+    tex_remap = {}
+    tex_order = []
+    effect_objs = []
+    for oi in unique_objs:
+        ob = objects[oi]
+        if ob.compact or ob.head[2] != 4:
+            raise ValueError(f"unsupported compact tag-0x10 OBJ {oi}")
+        active_slots = []
+        stride = (ob.mats[0].tail[0] & 0xFFFF) if ob.mats else 32
+        for s in range(8):
+            nv, vo, ni, io = struct.unpack_from("<4I", template_xpr, ob.off + 0x20 + 16 * s)
+            if nv == 0 and ni == 0:
+                continue
+            if s >= 4:
+                raise ValueError(f"tag-0x10 OBJ {oi} uses unsupported slot {s}")
+            vb_bytes = b""
+            if nv > 0:
+                vb_off = slot_vb[(oi, s)]
+                if vo != hsize + vb_off:
+                    raise ValueError(f"tag-0x10 OBJ {oi} slot {s} VB offset mismatch")
+                span = next_offset.get(vb_off, len(template_xpr) - hsize - vb_off) - vb_off
+                need = nv * stride
+                if need <= 0 or need > span or hsize + vb_off + need > len(template_xpr):
+                    raise ValueError(f"tag-0x10 OBJ {oi} slot {s} VB size mismatch")
+                vb_bytes = bytes(template_xpr[hsize + vb_off:hsize + vb_off + need])
+            active_slots.append((s, nv, ni, io, vb_bytes))
+        tex_patches = []
+        for m in ob.mats:
+            for t_idx, t in enumerate(m.tex):
+                tid = t[0]
+                if tid == 0x888 or tid >= 0x80000000:
+                    continue
+                if tid >= len(texs):
+                    raise ValueError(f"tag-0x10 OBJ {oi} references out-of-range texture {tid}")
+                if tid not in tex_remap:
+                    tex_remap[tid] = len(tex_order)
+                    tex_order.append(tid)
+                tex_patches.append((m.off - ob.off + 0x70 + 16 * t_idx, tex_remap[tid]))
+        effect_objs.append(EffectObject(
+            raw=bytes(template_xpr[ob.off:ob.end]),
+            orig_off=ob.off,
+            slots=tuple(active_slots),
+            tex_patches=tuple(tex_patches),
+        ))
+
+    effect_texs = []
+    for tid in tex_order:
+        doff, fmt_word, size_word = texs[tid]
+        fmt = (fmt_word >> 8) & 0xFF
+        mips = max(1, (fmt_word >> 16) & 0xF)
+        w = 1 << ((fmt_word >> 20) & 0xF)
+        h = 1 << ((fmt_word >> 24) & 0xF)
+        nbytes = 0
+        mw, mh = w, h
+        for _ in range(mips):
+            nbytes += texture_bytes(fmt, mw, mh)
+            mw, mh = max(1, mw // 2), max(1, mh // 2)
+        if hsize + doff + nbytes > len(template_xpr):
+            raise ValueError(f"tag-0x10 texture {tid} truncated in template XPR")
+        effect_texs.append((fmt_word, size_word, bytes(template_xpr[hsize + doff:hsize + doff + nbytes])))
+
+    return EffectPack(
+        tag10_local=tuple(obj_remap[oi] for oi in tag10),
+        objects=tuple(effect_objs),
+        textures=tuple(effect_texs),
+    )
+
+
+def load_stock_effect_packs(disc_dir, templates):
+    """Load stock tag-0x10 effect packs for any host template CAT carrying tag 0x10 (Tengu)."""
+    wanted = {host: cat for host, cat in templates.items() if tag10_objects(cat) is not None}
+    if not wanted:
+        return {}
+    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
+    if not hdd2.is_file():
+        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    packs = {}
+    with AfsReader.open_file(hdd2) as afs:
+        for host, cat_bytes in sorted(wanted.items()):
+            xpr_name = f"{host}00.xpr"
+            if afs.find(xpr_name) is None:
+                raise KeyError(f"{xpr_name} not found in {hdd2}")
+            xpr_bytes = decrypt_doa2u(xpr_name, afs.read_named(xpr_name))
+            packs[host] = stock_effect_pack(cat_bytes, xpr_bytes)
+    return packs
+
+
 def convert_doa4_costume(
     name,
     body_tpr,
@@ -817,12 +1058,14 @@ def convert_doa4_costume(
     stock_offsets,
     *,
     christie_skeleton=None,
+    effect_pack=None,
 ):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
     require_numpy()
     body = x360.Xpr2.from_bytes(name, body_tpr)
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
     model = Costume(body, body_cat, head, head_cat)
+    model.effect_pack = effect_pack
     if host == "cri":
         if christie_skeleton is None or len(christie_skeleton) != 0x180:
             raise ValueError("Christie conversion requires a 0x180-byte tag-8 skeleton from private/christie/cos00.cat")
