@@ -245,6 +245,56 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_jann_lee_hair_material_tag_specular_and_back_to_back_cull(self):
+        np = costume_format.np
+        # Three front-sheet verts (+Z normal) and three coincident back-sheet verts (-Z normal),
+        # plus three non-paired verts for single-sided hair and skin materials.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.5, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.6, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.5, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        skin_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        mats = [
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 0, skin_colors, False, True),
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 1, hair_colors, True, False),
+            x360.Material(np.array([0, 1, 2, -1, 3, 4, 5], dtype=np.int32), 2, hair_colors, True, False),
+        ]
+        tex_ids = {(0, 0): 0, (0, 1): 1, (0, 2): 2}
+
+        def build(name, bone_id):
+            model = SimpleNamespace(
+                name=name,
+                base=10,
+                bone={0: bone_id},
+                vertices=[verts],
+                mesh=[SimpleNamespace(materials=mats)],
+            )
+            blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
+            return costume_format.regular_mats(blob, 0xA0, len(blob))
+
+        # Jann Lee head (bone 1): skin stays 0xff33334d; single-sided hair keeps cull=0 with
+        # 0xff00004c + specular (w68=3); back-to-back hair cards also enable cull=1.
+        jan_mats = build("jan00", 1)
+        self.assertEqual((jan_mats[0].wc, jan_mats[0].w68, jan_mats[0].w6c), (1, 3, 0xFF33334D))
+        self.assertEqual((jan_mats[1].wc, jan_mats[1].w68, jan_mats[1].w6c), (0, 3, 0xFF00004C))
+        self.assertEqual((jan_mats[2].wc, jan_mats[2].w68, jan_mats[2].w6c), (1, 3, 0xFF00004C))
+
+        # Non-head bones on Jann Lee and other fighters keep default conversion unchanged.
+        for other_name, other_bone in (("jan00", 0), ("leo00", 1)):
+            other_mats = build(other_name, other_bone)
+            self.assertEqual((other_mats[0].wc, other_mats[0].w68, other_mats[0].w6c), (1, 3, 0xFF33334D))
+            self.assertEqual((other_mats[1].wc, other_mats[1].w68, other_mats[1].w6c), (0, 1, 0xFF00004D))
+            self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.
@@ -805,56 +855,6 @@ class Doa4LayoutTests(unittest.TestCase):
             keys = costume_doa4.pose_keys(_DummyKas(), b"", 1, 3)
         self.assertEqual(len(keys), 3)
         self.assertEqual(keys[0], 0)
-
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_jann_lee_hair_material_tag_specular_and_back_to_back_cull(self):
-        np = costume_format.np
-        # Three front-sheet verts (+Z normal) and three coincident back-sheet verts (-Z normal),
-        # plus three non-paired verts for single-sided hair and skin materials.
-        verts = np.array([
-            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
-            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
-            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
-            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
-            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
-            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
-            [0.5, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
-            [0.6, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
-            [0.5, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
-        ], dtype=np.float32)
-        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
-        skin_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
-        mats = [
-            x360.Material(np.array([6, 7, 8], dtype=np.int32), 0, skin_colors, False, True),
-            x360.Material(np.array([6, 7, 8], dtype=np.int32), 1, hair_colors, True, False),
-            x360.Material(np.array([0, 1, 2, -1, 3, 4, 5], dtype=np.int32), 2, hair_colors, True, False),
-        ]
-        tex_ids = {(0, 0): 0, (0, 1): 1, (0, 2): 2}
-
-        def build(name, bone_id):
-            model = SimpleNamespace(
-                name=name,
-                base=10,
-                bone={0: bone_id},
-                vertices=[verts],
-                mesh=[SimpleNamespace(materials=mats)],
-            )
-            blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
-            return costume_format.regular_mats(blob, 0xA0, len(blob))
-
-        # Jann Lee head (bone 1): skin stays 0xff33334d; single-sided hair keeps cull=0 with
-        # 0xff00004c + specular (w68=3); back-to-back hair cards also enable cull=1.
-        jan_mats = build("jan00", 1)
-        self.assertEqual((jan_mats[0].wc, jan_mats[0].w68, jan_mats[0].w6c), (1, 3, 0xFF33334D))
-        self.assertEqual((jan_mats[1].wc, jan_mats[1].w68, jan_mats[1].w6c), (0, 3, 0xFF00004C))
-        self.assertEqual((jan_mats[2].wc, jan_mats[2].w68, jan_mats[2].w6c), (1, 3, 0xFF00004C))
-
-        # Non-head bones on Jann Lee and other fighters keep default conversion unchanged.
-        for other_name, other_bone in (("jan00", 0), ("leo00", 1)):
-            other_mats = build(other_name, other_bone)
-            self.assertEqual((other_mats[0].wc, other_mats[0].w68, other_mats[0].w6c), (1, 3, 0xFF33334D))
-            self.assertEqual((other_mats[1].wc, other_mats[1].w68, other_mats[1].w6c), (0, 1, 0xFF00004D))
-            self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
 
 
 if __name__ == "__main__":
