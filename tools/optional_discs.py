@@ -86,7 +86,8 @@ def _has_christie(root):
     if not _christie_available(root):
         return True
     out = Path(root) / "private" / "christie"
-    return (out / "christie.bin").is_file() and (out / "voice.afs").is_file() and (out / "cos00.xpr").is_file()
+    return all((out / name).is_file() for name in (
+        "christie.bin", "voice.afs", "cos00.xpr", "tag_ch.mot", "tag_hc.mot", "helena_cameras.bin"))
 
 
 def _has_christie_slope_throws(root):

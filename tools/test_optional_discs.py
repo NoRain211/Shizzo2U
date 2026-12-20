@@ -362,10 +362,16 @@ class ImportAndCliTests(unittest.TestCase):
             [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
         ])
 
-        # Existing DOA3-only Christie install (without edges.bin) upgrades when DOA4 is later supplied.
+        # Existing DOA3-only Christie install (without edges.bin) upgrades when DOA4 is later supplied;
+        # an older install missing pair-throw files still requests a Christie re-import.
         christie_dir = self.root / "private" / "christie"
         christie_dir.mkdir(parents=True)
         for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+            (christie_dir / name).write_bytes(b"data")
+        with patch("optional_discs.discover_discs", return_value={}):
+            legacy_plan = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertIn("christie", legacy_plan["doa3"]["missing"])
+        for name in ("tag_ch.mot", "tag_hc.mot", "helena_cameras.bin"):
             (christie_dir / name).write_bytes(b"data")
         (self.root / "jukebox" / "doa4").mkdir(parents=True, exist_ok=True)
         (self.root / "jukebox" / "doa4" / "tracks.txt").write_text("#title\tDOA4\n", encoding="utf-8")
