@@ -67,6 +67,8 @@ static bool active;
 
 static uint8_t *byte_at(uint32_t address) { return recomp_memory(address, 1u); }
 
+bool recomp_vs_cpu_active(void) { return active; }
+
 static void menu_slots(void)
 {
     sub_00134570();

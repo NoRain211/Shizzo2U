@@ -1568,7 +1568,7 @@ class LiveTest(unittest.TestCase):
         # Picks of characters 0 and 1 (stats 0 and 1) and their wins (15 and 16),
         # with the inverted date the game writes in -2; board 43 is every region.
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, A,
-                                                 ((0, 1, 3), (15, 1, 2), (0xFFFE, 2, 7)))), A_AT, 0.0)
+                                                 ((0, 1, 3), (15, 1, 2), (14, 1, 7), (29, 1, 4), (0xFFFE, 2, 7)))), A_AT, 0.0)
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, B,
                                                  ((0, 1, 1), (1, 1, 4), (16, 1, 1), (0xFFFE, 2, 9)))), B_AT, 0.0)
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 44, B, ((1, 1, 6),))), B_AT, 0.0)
@@ -1591,6 +1591,19 @@ class LiveTest(unittest.TestCase):
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, C, ((2, 1, 1 << 40),))), C_AT, 2.0)
         self.assertEqual(read(39)[1][2], (1, mm.SUMMED_ROW_CAP))
 
+        # A Christie match sends two extra ids in place of Hitomi's unchanged counters.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, A,
+                                                 ((31, 1, 3), (32, 1, 2), (30, 2, 99)))), A_AT, 3.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, B,
+                                                 ((31, 1, 2), (32, 1, 1)))), B_AT, 4.0)
+        _, extended = read(39)
+        self.assertEqual([extended[i] for i in (0, 15, 31, 32)], [(1, 4), (1, 2), (1, 5), (1, 3)])
+        self.assertEqual((extended[14], extended[29]), ((1, 7), (1, 4)))
+        self.assertEqual(extended[30], stats[30])
+        self.assertNotIn(31, read(40)[1])
+        self.server.summed.clear()
+        self.assertEqual(read(39)[1], extended)
+
     def test_summed_totals_kept_up_to_date_match_a_recount(self):
         self.online()
         def write(xuid, stats, sender):
@@ -1600,7 +1613,7 @@ class LiveTest(unittest.TestCase):
             self.server.summed.clear()
             self.server.summed_row(0, 39, 1)
             self.assertEqual(kept, self.server.summed[43])
-        write(A, ((0, 1, 3), (15, 1, 2), (0xFFFE, 2, 7)), A_AT)
+        write(A, ((0, 1, 3), (15, 1, 2), (14, 1, 7), (29, 1, 4), (0xFFFE, 2, 7)), A_AT)
         self.server.summed_row(0, 39, 1)  # the totals are kept from here
         write(B, ((0, 1, 1), (1, 1, 1 << 40), (2, 1, -5), (3, 1, 0)), B_AT)  # a new row, over the cap and below 1
         check()

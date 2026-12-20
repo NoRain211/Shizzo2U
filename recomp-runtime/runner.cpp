@@ -26,6 +26,7 @@
 #include "mod_loader.h"
 #include "ko_replay.h"
 #include "cpu_costume.h"
+#include "christie.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "select_memory.h"
@@ -326,6 +327,13 @@ static std::string installMods(const std::string &discRoot)
         /* A lobby carries the digest, so hash both identities into it: dropping
            either half would pair builds or mod sets that differ. */
         const std::string combined = digest + '\n' + hex;
+        digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
+    }
+    /* Christie plays online too, so only games with the same import of her pair. */
+    if (recomp_christie_install((privateFolder() + "/christie").c_str())) {
+        char hex[17];
+        std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_christie_digest()));
+        const std::string combined = digest + "\nchristie " + hex;
         digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
     }
     /* Games pair only when these match, so a play log shows a mismatch at once. */
@@ -955,11 +963,14 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    /* Christie plays once tools/import_christie.py has put her files in private/christie (installMods). */
+    recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
+    recomp_christie_install_assets();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
     recomp_hold_feedback_install();
