@@ -18,6 +18,33 @@ void recomp_extra_costumes_set_online(bool online);
    with legacy fallback for numeric IDs 80..127 and pre-folding stock groups. */
 enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
 const char *recomp_extra_costume_stem(unsigned character, unsigned id);
+
+typedef enum RecompCostumeSource {
+    RECOMP_COSTUME_SOURCE_UNKNOWN = 0,
+    RECOMP_COSTUME_SOURCE_DOA2U = 1,
+    RECOMP_COSTUME_SOURCE_DOA3 = 2,
+    RECOMP_COSTUME_SOURCE_DOA4 = 3,
+} RecompCostumeSource;
+
+typedef struct RecompCostumeEntry {
+    uint8_t group;
+    uint8_t variant;
+    uint8_t raw_id;
+    RecompCostumeSource source;
+    char label[32];
+} RecompCostumeEntry;
+
+/* Enumerates unlocked stock and add-on outfits for (character, side) in menu
+   order, with verified source metadata (never guessed for unlabelled mods).
+   Returns the total entry count (may exceed cap). */
+unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
+    RecompCostumeEntry *out, unsigned cap);
+/* Returns the active color variant index tracked for side (0 when none). */
+uint8_t recomp_extra_costumes_selected_variant(unsigned side);
+/* Switches offline Character Select preview on state to (group, variant).
+   When check_taken is true, rejects outfits already taken by the opposite side. */
+bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
+    unsigned group, unsigned variant, bool check_taken, bool play_sfx);
 /* All position and resolution calls take the original unlocked stock group
    count, before the menu folds rows or adds extra costumes. */
 bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,

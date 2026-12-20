@@ -7,7 +7,9 @@
 #include "runner_assets.h"
 #include "stop_report.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* A group is one menu line, possibly with several hairstyles. The game
@@ -100,6 +102,11 @@ typedef struct CostumeRow {
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
     char extra_stem[SLOTS][20];
+    uint8_t extra_source[SLOTS];
+    char extra_orig_stem[SLOTS][20];
+    bool stock_rep_replaced[FIRST_EXTRA];
+    uint8_t stock_rep_source[FIRST_EXTRA];
+    char stock_rep_orig_stem[FIRST_EXTRA][20];
     ExtraGroup extra_groups[SLOTS];
     HairGroup stock_extra[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS];
     uint8_t stock_extra_count[MAX_STOCK_GROUPS];
@@ -473,12 +480,176 @@ static CostumeRow *sync_row_for_side(unsigned c, unsigned side)
     return row;
 }
 
+static bool json_skip_ws(const char *buf, size_t len, size_t *pos)
+{
+    while (*pos < len && (buf[*pos] == ' ' || buf[*pos] == '\t' || buf[*pos] == '\r' || buf[*pos] == '\n'))
+        ++(*pos);
+    return *pos < len;
+}
+
+static bool json_read_string(const char *buf, size_t len, size_t *pos, char *out, size_t out_size)
+{
+    if (!json_skip_ws(buf, len, pos) || buf[*pos] != '"') return false;
+    ++(*pos);
+    size_t n = 0u;
+    while (*pos < len) {
+        char ch = buf[(*pos)++];
+        if (ch == '"') {
+            if (out != NULL && out_size > 0u) out[n] = '\0';
+            return true;
+        }
+        if (ch == '\\') {
+            if (*pos >= len) return false;
+            ch = buf[(*pos)++];
+            if (ch != '"' && ch != '\\' && ch != '/') return false;
+        } else if ((unsigned char)ch < 0x20u) {
+            return false;
+        }
+        if (out != NULL && n + 1u < out_size) out[n++] = ch;
+    }
+    return false;
+}
+
+static bool json_skip_value(const char *buf, size_t len, size_t *pos, unsigned depth)
+{
+    if (depth > 8u || !json_skip_ws(buf, len, pos)) return false;
+    const char ch = buf[*pos];
+    if (ch == '"') return json_read_string(buf, len, pos, NULL, 0u);
+    if (ch == '{' || ch == '[') {
+        const char close = ch == '{' ? '}' : ']';
+        ++(*pos);
+        if (!json_skip_ws(buf, len, pos)) return false;
+        if (buf[*pos] == close) { ++(*pos); return true; }
+        for (;;) {
+            if (ch == '{') {
+                if (!json_read_string(buf, len, pos, NULL, 0u)) return false;
+                if (!json_skip_ws(buf, len, pos) || buf[*pos] != ':') return false;
+                ++(*pos);
+            }
+            if (!json_skip_value(buf, len, pos, depth + 1u)) return false;
+            if (!json_skip_ws(buf, len, pos)) return false;
+            if (buf[*pos] == close) { ++(*pos); return true; }
+            if (buf[*pos] != ',') return false;
+            ++(*pos);
+        }
+    }
+    while (*pos < len && buf[*pos] != ',' && buf[*pos] != '}' && buf[*pos] != ']' &&
+        buf[*pos] != ' ' && buf[*pos] != '\t' && buf[*pos] != '\r' && buf[*pos] != '\n')
+        ++(*pos);
+    return true;
+}
+
+static bool rel_path_equals_ci(const char *a, const char *b)
+{
+    while (*a != '\0' && *b != '\0') {
+        char ca = *a == '\\' ? '/' : (char)tolower((unsigned char)*a);
+        char cb = *b == '\\' ? '/' : (char)tolower((unsigned char)*b);
+        if (ca != cb) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* Reads `<costumes_dir>/<manifest_name>` and checks whether its `"stems"` map
+   explicitly claims `target_rel` (e.g. `"costumes/05/s00_1"`). */
+static bool manifest_claims_rel(const char *manifest_path, const char *target_rel,
+    char *orig_out, size_t orig_size)
+{
+    enum { MAX_MANIFEST_BYTES = 65536 };
+    FILE *f = fopen(manifest_path, "rb");
+    if (f == NULL) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    const long end = ftell(f);
+    if (end <= 0 || end > MAX_MANIFEST_BYTES || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return false; }
+    char *buf = malloc((size_t)end + 1u);
+    if (buf == NULL) { fclose(f); return false; }
+    const size_t n = fread(buf, 1u, (size_t)end, f);
+    fclose(f);
+    if (n != (size_t)end) { free(buf); return false; }
+    buf[n] = '\0';
+
+    size_t pos = 0u;
+    bool found = false;
+    if (!json_skip_ws(buf, n, &pos) || buf[pos] != '{') { free(buf); return false; }
+    ++pos;
+    if (json_skip_ws(buf, n, &pos) && buf[pos] != '}') {
+        for (;;) {
+            char key[64];
+            if (!json_read_string(buf, n, &pos, key, sizeof key)) break;
+            if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
+            ++pos;
+            if (strcmp(key, "stems") == 0) {
+                if (!json_skip_ws(buf, n, &pos) || buf[pos] != '{') break;
+                ++pos;
+                if (json_skip_ws(buf, n, &pos) && buf[pos] != '}') {
+                    for (;;) {
+                        char stem[32], rel[96];
+                        if (!json_read_string(buf, n, &pos, stem, sizeof stem)) break;
+                        if (!json_skip_ws(buf, n, &pos) || buf[pos] != ':') break;
+                        ++pos;
+                        if (!json_read_string(buf, n, &pos, rel, sizeof rel)) break;
+                        if (stem[0] != '\0' && rel_path_equals_ci(rel, target_rel)) {
+                            if (orig_out != NULL && orig_size > 0u) snprintf(orig_out, orig_size, "%s", stem);
+                            found = true;
+                            break;
+                        }
+                        if (!json_skip_ws(buf, n, &pos) || buf[pos] != ',') break;
+                        ++pos;
+                    }
+                }
+                break;
+            }
+            if (!json_skip_value(buf, n, &pos, 0u)) break;
+            if (!json_skip_ws(buf, n, &pos) || buf[pos] != ',') break;
+            ++pos;
+        }
+    }
+    free(buf);
+    return found;
+}
+
+/* Authoritative mod-source lookup from importer manifests only: never guesses
+   from mod folder names or sidecars. */
+static RecompCostumeSource detect_manifest_source(const char *xpr_path, unsigned character,
+    const char *stem, char *orig_out, size_t orig_size)
+{
+    if (orig_out != NULL && orig_size > 0u) orig_out[0] = '\0';
+    if (xpr_path == NULL || stem == NULL || stem[0] == '\0') return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    const char *sep1 = NULL, *sep2 = NULL;
+    for (const char *p = xpr_path; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') {
+            sep2 = sep1;
+            sep1 = p;
+        }
+    }
+    if (sep2 == NULL) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    const size_t dir_len = (size_t)(sep2 - xpr_path);
+    char target_rel[64];
+    snprintf(target_rel, sizeof target_rel, "costumes/%02u/%s", character, stem);
+
+    char doa3_path[1024], doa4_path[1024];
+    if (dir_len + 32u >= sizeof doa3_path) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    snprintf(doa3_path, sizeof doa3_path, "%.*s/._doa3_manifest.json", (int)dir_len, xpr_path);
+    snprintf(doa4_path, sizeof doa4_path, "%.*s/._doa4_manifest.json", (int)dir_len, xpr_path);
+
+    char orig3[20] = {0}, orig4[20] = {0};
+    const bool is_doa3 = manifest_claims_rel(doa3_path, target_rel, orig3, sizeof orig3);
+    const bool is_doa4 = manifest_claims_rel(doa4_path, target_rel, orig4, sizeof orig4);
+    if (is_doa3 == is_doa4) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    if (orig_out != NULL && orig_size > 0u)
+        snprintf(orig_out, orig_size, "%s", is_doa3 ? orig3 : orig4);
+    return is_doa3 ? RECOMP_COSTUME_SOURCE_DOA3 : RECOMP_COSTUME_SOURCE_DOA4;
+}
+
 static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uint8_t *id_out)
 {
     const unsigned raw_idx = row->added;
     CostumeFile *pair = &files[(c * SLOTS + raw_idx) * 2u];
     if (!inspect_pair(c, stem, "costume", pair)) return false;
     snprintf(row->extra_stem[raw_idx], sizeof row->extra_stem[raw_idx], "%s", stem);
+    row->extra_source[raw_idx] = (uint8_t)detect_manifest_source(pair[0].path, c, stem,
+        row->extra_orig_stem[raw_idx], sizeof row->extra_orig_stem[raw_idx]);
     *id_out = (uint8_t)(FIRST_EXTRA + raw_idx);
     ++row->added;
     return true;
@@ -557,6 +728,9 @@ static void install_row(unsigned c)
         stock_files[stock_file_count++] = pair[0];
         stock_files[stock_file_count++] = pair[1];
         stock_rep_file[raw_id] = (uint16_t)file;
+        row->stock_rep_replaced[raw_id] = true;
+        row->stock_rep_source[raw_id] = (uint8_t)detect_manifest_source(pair[0].path, c, stem,
+            row->stock_rep_orig_stem[raw_id], sizeof row->stock_rep_orig_stem[raw_id]);
         ++row->stock_replaced;
     }
     if (!row_active(row)) return;
@@ -1104,6 +1278,167 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 static void start_read(void)
 {
     recomp_extra_costumes_start_read_with_fallback(sub_000D6F60);
+}
+
+static void format_costume_entry_label(char *out, size_t size, unsigned group,
+    unsigned variant, unsigned var_count, const char *orig_stem)
+{
+    if (orig_stem != NULL && orig_stem[0] != '\0')
+        snprintf(out, size, "COS. %u  %s", group + 1u, orig_stem);
+    else if (var_count > 1u)
+        snprintf(out, size, "COS. %u (%u/%u)", group + 1u, variant + 1u, var_count);
+    else
+        snprintf(out, size, "COS. %u", group + 1u);
+}
+
+unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
+    RecompCostumeEntry *out, unsigned cap)
+{
+    if (character >= CHARACTERS) return 0u;
+    const RecompRegisters saved = recomp_runtime.registers;
+    const uint32_t args[2] = { character, side };
+    const unsigned unlocked = kernel_call_lifted(
+        unlocked_base_fn != NULL ? unlocked_base_fn : sub_0011E410, args, 2u) & 0xffu;
+    recomp_runtime.registers = saved;
+
+    const RecompCostumeSource stock_source = character == CHRISTIE
+        ? RECOMP_COSTUME_SOURCE_DOA3 : RECOMP_COSTUME_SOURCE_DOA2U;
+    unsigned count = 0u;
+    CostumeRow *row = active_row(character);
+    if (row != NULL) {
+        show_groups(character, unlocked);
+        const unsigned groups = (unsigned)row->visible_stock_groups + row->added_groups;
+        for (unsigned g = 0u; g < groups; ++g) {
+            const unsigned vc = row->vis_var_count[g];
+            for (unsigned v = 0u; v < vc; ++v) {
+                uint8_t raw_id = 0u;
+                if (!id_at_group_col(row, g, row->vis_vars[g][v].base, &raw_id)) continue;
+                RecompCostumeSource src = stock_source;
+                const char *orig = NULL;
+                if (raw_id >= FIRST_EXTRA) {
+                    const unsigned idx = raw_id - FIRST_EXTRA;
+                    src = idx < row->added
+                        ? (RecompCostumeSource)row->extra_source[idx]
+                        : RECOMP_COSTUME_SOURCE_UNKNOWN;
+                    orig = idx < row->added ? row->extra_orig_stem[idx] : NULL;
+                } else if (row->stock_rep_replaced[raw_id]) {
+                    src = (RecompCostumeSource)row->stock_rep_source[raw_id];
+                    orig = row->stock_rep_orig_stem[raw_id];
+                }
+                if (out != NULL && count < cap) {
+                    RecompCostumeEntry *e = &out[count];
+                    e->group = (uint8_t)g;
+                    e->variant = (uint8_t)v;
+                    e->raw_id = raw_id;
+                    e->source = src;
+                    format_costume_entry_label(e->label, sizeof e->label, g, v, vc, orig);
+                }
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    const unsigned stock_groups = *recomp_memory(GROUP_COUNT + character, 1u);
+    const unsigned stock_count = *recomp_memory(ID_COUNT + character, 1u);
+    const uint32_t widths_addr = *recomp_memory_u32(WIDTHS + character * 4u);
+    const uint32_t ids_addr = *recomp_memory_u32(IDS + character * 4u);
+    if (stock_groups == 0u || stock_count == 0u || widths_addr == 0u || ids_addr == 0u) return 0u;
+    const unsigned group_limit = unlocked < stock_groups ? unlocked : stock_groups;
+    const uint8_t *widths = recomp_memory(widths_addr, stock_groups);
+    const uint8_t *ids = recomp_memory(ids_addr, stock_count);
+    unsigned at = 0u;
+    for (unsigned g = 0u; g < group_limit && at < stock_count; ++g) {
+        if (out != NULL && count < cap) {
+            RecompCostumeEntry *e = &out[count];
+            e->group = (uint8_t)g;
+            e->variant = 0u;
+            e->raw_id = ids[at];
+            e->source = stock_source;
+            format_costume_entry_label(e->label, sizeof e->label, g, 0u, 1u, NULL);
+        }
+        ++count;
+        at += widths[g];
+    }
+    return count;
+}
+
+uint8_t recomp_extra_costumes_selected_variant(unsigned side)
+{
+    return side < MAX_SIDES ? selected_var[side] : 0u;
+}
+
+bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
+    unsigned group, unsigned variant, bool check_taken, bool play_sfx)
+{
+    if (state == 0u) return false;
+    const uint8_t c = *recomp_memory(state + 0x12u, 1u);
+    const uint8_t cursor = *recomp_memory(state + 0x14u, 1u);
+    const unsigned side = *recomp_memory(state + 0x18u, 1u);
+    if (c >= CHARACTERS || cursor >= 0x12u || side >= MAX_SIDES) return false;
+
+    const RecompRegisters saved = recomp_runtime.registers;
+    const CostumeRow *row = sync_row_for_side(c, side);
+    if (row != NULL) {
+        const unsigned active_groups = (unsigned)row->visible_stock_groups + row->added_groups;
+        if (group >= active_groups || variant >= row->vis_var_count[group]) {
+            recomp_runtime.registers = saved;
+            return false;
+        }
+        if (check_taken) {
+            const uint64_t taken = taken_variants_mask(state, c, group, row);
+            if (variant < 64u && (taken & (1ULL << variant)) != 0u) {
+                recomp_runtime.registers = saved;
+                return false;
+            }
+        }
+        *recomp_memory(state + cursor, 1u) = (uint8_t)group;
+        last_char[side] = c;
+        last_group[side] = (uint8_t)group;
+        apply_variant_preview(menu, state, side, c, (uint8_t)group, row, (uint8_t)variant, play_sfx);
+        recomp_runtime.registers = saved;
+        return true;
+    }
+
+    if (variant != 0u) {
+        recomp_runtime.registers = saved;
+        return false;
+    }
+    const uint32_t uargs[2] = { c, side };
+    const unsigned unlocked = kernel_call_lifted(
+        unlocked_base_fn != NULL ? unlocked_base_fn : sub_0011E410, uargs, 2u) & 0xffu;
+    const unsigned stock_groups = *recomp_memory(GROUP_COUNT + c, 1u);
+    const unsigned limit = unlocked < stock_groups ? unlocked : stock_groups;
+    if (group >= limit) {
+        recomp_runtime.registers = saved;
+        return false;
+    }
+    if (check_taken) {
+        const uint32_t targ = group;
+        recomp_runtime.registers.edi = state;
+        const uint32_t taken = kernel_call_lifted(sub_00121300, &targ, 1u) & 0xffu;
+        if (taken != 0u) {
+            recomp_runtime.registers = saved;
+            return false;
+        }
+    }
+    *recomp_memory(state + cursor, 1u) = (uint8_t)group;
+    const uint32_t pslot = kernel_call_lifted(sub_0011EFF0, &state, 1u) & 0xffu;
+    *recomp_memory(PREVIEW_READY_BASE + (pslot << 5), 1u) = 0u;
+    if (play_sfx) {
+        const uint32_t sfx = SFX_CURSOR;
+        kernel_call_lifted(sub_000FED70, &sfx, 1u);
+    }
+    const uint32_t resolve_args[2] = { state, 0u };
+    kernel_call_lifted(sub_001214B0, resolve_args, 2u);
+    const uint32_t costume = (uint32_t)(int32_t)(int8_t)*recomp_memory(state + 0x13u, 1u);
+    const uint32_t set_args[3] = { pslot, c, costume };
+    kernel_call_lifted(sub_0012E890, set_args, 3u);
+    const uint32_t load_args[3] = { pslot, 0u, state };
+    kernel_call_lifted(sub_0011F1C0, load_args, 3u);
+    *recomp_memory_u32(state + 0x28u) = 0u;
+    recomp_runtime.registers = saved;
+    return true;
 }
 
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)

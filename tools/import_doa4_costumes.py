@@ -52,6 +52,8 @@ COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
 RECEIPT_LAYOUT = 2
+# Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
+MANIFEST_REL = Path("costumes", "._doa4_manifest.json")
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
@@ -321,12 +323,17 @@ def _primary_installed(out_dir, parent_name, parent_rel_stem):
     return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
 
 
+def _manifest_bytes(stems_map):
+    return (json.dumps({"stems": dict(sorted(stems_map.items()))}, indent=2) + "\n").encode("utf-8")
+
+
 def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
     """Stage and swap one DOA4 costume mod's files into `out_dir/name`."""
     mod_dir = safe_mod_dir(out_dir, name)
     new_files = {
         rel_stem.with_suffix(".xpr"): xpr,
         rel_stem.with_suffix(".cat"): cat,
+        MANIFEST_REL: _manifest_bytes({name.lower(): rel_stem.as_posix()}),
     }
     if mcl:
         new_files[rel_stem.with_suffix(".mcl")] = mcl
@@ -383,6 +390,8 @@ def _remove_stale_costumes(out_dir, name):
         for p in sorted(costumes_dir.rglob("*"))
         if p.is_file() and p.suffix.lower() in (".xpr", ".cat", ".mcl")
     ]
+    if (mod_dir / MANIFEST_REL).is_file():
+        stale.append(MANIFEST_REL)
     if stale:
         publish_mod_files(out_dir, name, {}, remove_paths=stale)
 
