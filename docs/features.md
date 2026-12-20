@@ -293,17 +293,19 @@ control list.
 Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
-- **Included and importable albums:** Includes DOA2U's 50 tracks,
-  **DOA2U-MOVIES** (extracted from DOA2U's movie files), **DOA1U** (from
-  DOA2U's disc), and your own **USER** album. Import **DOA3**, **DOA4**,
-  **DOAXBV** and **Dead or Alive Dimensions** (3DS; a decrypted `.cci`/`.3ds`
-  card image) soundtracks from your own discs via:
+- **Albums** include DOA2U's 50 tracks, **DOA2U-MOVIES** and **DOA1U** from
+  Disc 2, plus your own **USER** album. The build searches for **DOA3**,
+  **DOA4**, **DOAX** (Xtreme Beach Volleyball) and **DOAD** (Dimensions).
+  Choose **Add Disc** for a missing image or **Continue** to skip it.
+  Dimensions needs a decrypted `.cci` or `.3ds` image or an extracted RomFS
+  folder.
+- **Import later** using any of these options:
   - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
-  - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
-  - `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  *(Build the game first: every album is loudness-levelled to DOA2U using
-  `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
-  `tools/ffmpeg` when decoding DOA4.)*
+  - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
+  - `python tools/import_soundtrack.py <image or extracted folder>`.
+  Build the game first so the importer can use `recomp_adx_encode` for
+  Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
+  automatically when decoding DOA4.
 - **User music (`user_music/`):** Drop MP3, WAV or FLAC files in the
   `user_music` folder beside `jukebox/` (or set `RECOMP_USER_MUSIC` to another
   folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
@@ -315,6 +317,9 @@ in-game music.
   slots (played on the host over the muted original BGM, so assignments also
   work in DOA ONLINE without changing rollback state), and join Stage Music
   Random.
+- **Track and slot names** show the stage for fixed themes and the fighter
+  for shared themes. The Ray House and Crash Club each have multiple remixes,
+  so their labels include the fighter. Custom names take precedence.
 - **Playback and slot assignment:** The deck at the top shows one track of
   the album: its name, the slots that play it and, while it plays, its time,
   loop count and a level meter. The cards below are the game's music slots
@@ -382,7 +387,8 @@ update rebuilds from `private/play-disc` automatically). After setup,
 `DOA2U.exe` (or `./run_game.sh`) launches straight into the game with your
 saved `private/launcher.json` settings.
 
-- **All platforms:** **Game** (Start Game, Disc 2 ISO, Build Game), **Video**
+- **All platforms:** **Game** (Start Game, Disc 2 ISO; choosing or dropping the
+  ISO starts the build automatically), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera, Texture

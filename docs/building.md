@@ -39,10 +39,18 @@ only warns; the game then compiles those shaders at boot as before.
 ## Build from the launcher
 
 `./launcher.sh` opens on its GAME page. Choose
-your Disc 2 ISO with DISC 2 ISO, or drop it on the window, and choose BUILD. The
-page shows the elapsed time and the build's latest line, and keeps the full
-output in `private/build.log`; leaving while it runs asks twice, then stops it.
+your Disc 2 ISO with DISC 2 ISO, or drop it on the window, and the build starts
+automatically. The page shows the elapsed time and the build's latest line, and
+keeps the full output in `private/build.log`; leaving while it runs asks twice,
+then stops it.
 When it finishes, choose START GAME on the same page.
+
+The build looks for optional soundtracks near Disc 2 and in common game
+folders. Choose **Add Disc** to supply a missing image or **Continue** to
+skip it. On the command line, use `--doa3`, `--doa4` or `--doax` with an
+Xbox or Xbox 360 image or extracted folder. Use `--doad` with a decrypted
+Dimensions `.cci`, `.3ds` or extracted RomFS. Pass `--no-optional-discs` to
+skip automatic discovery and prompts. Explicit paths still work.
 
 The Linux package ships a prebuilt launcher, so this page needs nothing
 installed. The build it starts still needs the tools below; on SteamOS it runs

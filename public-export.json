@@ -71,6 +71,8 @@
     "tools/test_build_game.py",
     "tools/build_prerequisites.py",
     "tools/test_build_prerequisites.py",
+    "tools/optional_discs.py",
+    "tools/test_optional_discs.py",
     "tools/package_test.py",
     "tools/update.py",
     "tools/test_update.py",
