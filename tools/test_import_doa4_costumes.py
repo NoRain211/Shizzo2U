@@ -276,6 +276,7 @@ class Doa4LayoutTests(unittest.TestCase):
                 bone={0: bone_id},
                 vertices=[verts],
                 mesh=[SimpleNamespace(materials=mats)],
+                world=[np.eye(4)],
             )
             blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
             return costume_format.regular_mats(blob, 0xA0, len(blob))
@@ -319,6 +320,7 @@ class Doa4LayoutTests(unittest.TestCase):
             bone={0: 1},
             vertices=[verts],
             mesh=[SimpleNamespace(materials=[mat])],
+            world=[np.eye(4)],
         )
         blob = costume_doa4.object_data(model, 0, 0, 0, {(0, 0): 0})
         out_mats = costume_format.regular_mats(blob, 0xA0, len(blob))
