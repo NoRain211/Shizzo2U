@@ -294,6 +294,21 @@ int recomp_kernel_rtl_test(void)
     passed &= test_conversion_model();
     passed &= test_unicode_to_ansi();
     passed &= test_ansi_to_unicode();
+    passed &= expect_u32(
+        "STATUS_NO_SUCH_FILE -> ERROR_FILE_NOT_FOUND",
+        recomp_kernel_ntstatus_to_dos_error(0xc000000fu), 2u);
+    passed &= expect_u32(
+        "STATUS_OBJECT_NAME_NOT_FOUND -> ERROR_FILE_NOT_FOUND",
+        recomp_kernel_ntstatus_to_dos_error(0xc0000034u), 2u);
+    passed &= expect_u32(
+        "STATUS_OBJECT_PATH_NOT_FOUND -> ERROR_PATH_NOT_FOUND",
+        recomp_kernel_ntstatus_to_dos_error(0xc000003au), 3u);
+    passed &= expect_u32(
+        "STATUS_OBJECT_NAME_COLLISION -> ERROR_ALREADY_EXISTS",
+        recomp_kernel_ntstatus_to_dos_error(0xc0000035u), 183u);
+    passed &= expect_u32(
+        "STATUS_NO_MORE_FILES -> ERROR_NO_MORE_FILES",
+        recomp_kernel_ntstatus_to_dos_error(0x80000006u), 18u);
 
     to_time = recomp_kernel_rtl(304u);
     to_fields = recomp_kernel_rtl(305u);

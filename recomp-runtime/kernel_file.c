@@ -1260,6 +1260,7 @@ static uint32_t host_error_status(DWORD error)
     switch (error) {
     case ERROR_FILE_EXISTS:
     case ERROR_ALREADY_EXISTS: return 0xc0000035u; /* STATUS_OBJECT_NAME_COLLISION */
+    case ERROR_PATH_NOT_FOUND: return 0xc000003au; /* STATUS_OBJECT_PATH_NOT_FOUND */
     case ERROR_SHARING_VIOLATION: return 0xc0000043u;
     case ERROR_ACCESS_DENIED: return 0xc0000022u;
     default: return RECOMP_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1908,26 +1909,33 @@ static void bridge_nt_create_file(void)
             CloseHandle(host_handle);
         }
         DWORD attributes = GetFileAttributesA(host_path);
-        if (create_disposition != FILE_OPEN_DISPOSITION &&
-            attributes == INVALID_FILE_ATTRIBUTES &&
-            create_directory_tree(host_path)) {
-            attributes = GetFileAttributesA(host_path);
-        }
-        if (attributes != INVALID_FILE_ATTRIBUTES &&
-            (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            status = RECOMP_STATUS_SUCCESS;
-            guest_handle = register_file_handle(
-                INVALID_HANDLE_VALUE, FILE_HANDLE_DIRECTORY, host_path,
-                desired_access, share_access, is_writable, &status);
-            policy = "host-save-directory-open";
-        } else if (attributes != INVALID_FILE_ATTRIBUTES) {
-            status = 0xc0000103u; /* STATUS_NOT_A_DIRECTORY */
+        if (create_disposition == 2u /* FILE_CREATE */ &&
+            attributes != INVALID_FILE_ATTRIBUTES) {
+            status = 0xc0000035u; /* STATUS_OBJECT_NAME_COLLISION */
             guest_handle = 0u;
-            policy = "host-save-path-not-directory";
+            policy = "host-save-directory-exists";
         } else {
-            status = RECOMP_STATUS_OBJECT_NAME_NOT_FOUND;
-            guest_handle = 0u;
-            policy = "host-save-directory-open-failed";
+            if (create_disposition != FILE_OPEN_DISPOSITION &&
+                attributes == INVALID_FILE_ATTRIBUTES &&
+                create_directory_tree(host_path)) {
+                attributes = GetFileAttributesA(host_path);
+            }
+            if (attributes != INVALID_FILE_ATTRIBUTES &&
+                (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                status = RECOMP_STATUS_SUCCESS;
+                guest_handle = register_file_handle(
+                    INVALID_HANDLE_VALUE, FILE_HANDLE_DIRECTORY, host_path,
+                    desired_access, share_access, is_writable, &status);
+                policy = "host-save-directory-open";
+            } else if (attributes != INVALID_FILE_ATTRIBUTES) {
+                status = 0xc0000103u; /* STATUS_NOT_A_DIRECTORY */
+                guest_handle = 0u;
+                policy = "host-save-path-not-directory";
+            } else {
+                status = RECOMP_STATUS_OBJECT_NAME_NOT_FOUND;
+                guest_handle = 0u;
+                policy = "host-save-directory-open-failed";
+            }
         }
     } else if (is_writable && ((desired_access & GENERIC_WRITE_ACCESS) != 0u ||
                (create_disposition != FILE_OPEN_DISPOSITION &&
@@ -1944,10 +1952,13 @@ static void bridge_nt_create_file(void)
         /* Creating or replacing a file is a mutation even for a read handle. */
         const bool replaces = GetFileAttributesA(host_path) == INVALID_FILE_ATTRIBUTES ||
             create_disposition == 0u || create_disposition == 4u || create_disposition == 5u;
-        /* Check guest sharing before a create can truncate or replace the file. */
+        /* Check guest sharing before a create can truncate or replace the file.
+           Profile/save paths require their parent directory to already exist
+           (XCreateSaveGame probes SaveMeta.xbx with OPEN_ALWAYS and relies on
+           STATUS_OBJECT_PATH_NOT_FOUND when the save folder has not been created). */
         if (profile_path && profile_sharing_conflict(host_path, desired_access, share_access)) {
             create_error = ERROR_SHARING_VIOLATION;
-        } else if (create_parent_directories(host_path)) {
+        } else if (profile_path || create_parent_directories(host_path)) {
             host_handle = create_host_file(
                 host_path, desired_access, share_access, create_disposition);
             if (host_handle == INVALID_HANDLE_VALUE) create_error = GetLastError();

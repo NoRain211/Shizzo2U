@@ -387,6 +387,128 @@ int recomp_kernel_file_test(void)
         }
     }
 
+    /* Profile save paths must not auto-create missing parent directories on
+       NtCreateFile(FILE_OPEN_IF), and FILE_CREATE on an existing directory
+       must report STATUS_OBJECT_NAME_COLLISION (XCreateSaveGame contract). */
+    {
+        char disc_dir[MAX_PATH + 32];
+        char p_storage[MAX_PATH + 64];
+        char p_part1[MAX_PATH + 80];
+        char p_udata[MAX_PATH + 96];
+        char p_title[MAX_PATH + 112];
+        char p_save[MAX_PATH + 128];
+        char p_meta[MAX_PATH + 144];
+        if (GetTempPathA(MAX_PATH, disc_dir) != 0u) {
+            strcat(disc_dir, "recomp_kernel_save_meta_test");
+            snprintf(p_storage, sizeof p_storage, "%s\\.recomp-storage", disc_dir);
+            snprintf(p_part1, sizeof p_part1, "%s\\partition1", p_storage);
+            snprintf(p_udata, sizeof p_udata, "%s\\UDATA", p_part1);
+            snprintf(p_title, sizeof p_title, "%s\\54430006", p_udata);
+            snprintf(p_save, sizeof p_save, "%s\\408E2287C4E5", p_title);
+            snprintf(p_meta, sizeof p_meta, "%s\\SaveMeta.xbx", p_save);
+            remove(p_meta);
+            RemoveDirectoryA(p_save);
+            CreateDirectoryA(disc_dir, NULL);
+            CreateDirectoryA(p_storage, NULL);
+            CreateDirectoryA(p_part1, NULL);
+            CreateDirectoryA(p_udata, NULL);
+            CreateDirectoryA(p_title, NULL);
+
+            const char *saved_root = recomp_disc_root_path;
+            recomp_disc_root_path = disc_dir;
+
+            static uint8_t create_guest[0x300];
+            const RecompMemoryRegion create_region = {0x2b200000u, sizeof create_guest, create_guest};
+            recomp_runtime_init(&create_region, 1u, NULL, 0u, NULL, 0u);
+            RecompFunction create_fn = recomp_kernel_file(190u);
+            passed &= check("NtCreateFile lookup", create_fn != NULL);
+            if (create_fn != NULL) {
+                const char *meta_guest =
+                    "\\Device\\Harddisk0\\partition1\\UDATA\\54430006\\408E2287C4E5\\SaveMeta.xbx";
+                const char *dir_guest =
+                    "\\Device\\Harddisk0\\partition1\\UDATA\\54430006\\408E2287C4E5";
+
+                /* 1. Probe missing save folder with FILE_OPEN_IF (3). */
+                uint16_t len = (uint16_t)strlen(meta_guest);
+                memcpy(recomp_memory(0x2b200140u, len + 1u), meta_guest, len + 1u);
+                *recomp_memory_u16(0x2b200120u) = len;
+                *recomp_memory_u16(0x2b200122u) = len + 1u;
+                *recomp_memory_u32(0x2b200124u) = 0x2b200140u;
+                *recomp_memory_u32(0x2b200100u) = 0u;
+                *recomp_memory_u32(0x2b200104u) = 0x2b200120u;
+                *recomp_memory_u32(0x2b200108u) = 0x40u;
+
+                *recomp_memory_u32(0x2b2000e0u) = 0u; /* FileHandle out */
+                *recomp_memory_u32(0x2b200080u) = 0u; /* ret */
+                *recomp_memory_u32(0x2b200084u) = 0x2b2000e0u; /* FileHandle */
+                *recomp_memory_u32(0x2b200088u) = 0x80100000u; /* GENERIC_READ | SYNCHRONIZE */
+                *recomp_memory_u32(0x2b20008cu) = 0x2b200100u; /* ObjectAttributes */
+                *recomp_memory_u32(0x2b200090u) = 0x2b2000f0u; /* IoStatusBlock */
+                *recomp_memory_u32(0x2b200094u) = 0u;          /* AllocationSize */
+                *recomp_memory_u32(0x2b200098u) = 4u;          /* FileAttributes */
+                *recomp_memory_u32(0x2b20009cu) = 0u;          /* ShareAccess */
+                *recomp_memory_u32(0x2b2000a0u) = 3u;          /* FILE_OPEN_IF */
+                *recomp_memory_u32(0x2b2000a4u) = 0x20u;       /* CreateOptions */
+                recomp_runtime.registers.esp = 0x2b200080u;
+                create_fn();
+                passed &= check("missing save parent returns STATUS_OBJECT_PATH_NOT_FOUND",
+                    recomp_runtime.registers.eax == 0xc000003au);
+                passed &= check("missing save parent not auto-created",
+                    GetFileAttributesA(p_save) == INVALID_FILE_ATTRIBUTES);
+
+                /* 2. Create save folder with FILE_CREATE (2) | FILE_DIRECTORY_FILE (1). */
+                len = (uint16_t)strlen(dir_guest);
+                memcpy(recomp_memory(0x2b200140u, len + 1u), dir_guest, len + 1u);
+                *recomp_memory_u16(0x2b200120u) = len;
+                *recomp_memory_u16(0x2b200122u) = len + 1u;
+                *recomp_memory_u32(0x2b2000e0u) = 0u;
+                *recomp_memory_u32(0x2b200088u) = 0x00100001u;
+                *recomp_memory_u32(0x2b2000a0u) = 2u; /* FILE_CREATE */
+                *recomp_memory_u32(0x2b2000a4u) = 1u; /* FILE_DIRECTORY_FILE */
+                recomp_runtime.registers.esp = 0x2b200080u;
+                create_fn();
+                passed &= check("save dir FILE_CREATE succeeds", recomp_runtime.registers.eax == 0u);
+                {
+                    uint32_t dh = *recomp_memory_u32(0x2b2000e0u);
+                    if (dh != 0u) (void)recomp_kernel_close_file(dh, 0u);
+                }
+
+                /* 3. Second FILE_CREATE on existing save folder collides. */
+                *recomp_memory_u32(0x2b2000e0u) = 0u;
+                recomp_runtime.registers.esp = 0x2b200080u;
+                create_fn();
+                passed &= check("existing save dir FILE_CREATE collides",
+                    recomp_runtime.registers.eax == 0xc0000035u);
+
+                /* 4. Now SaveMeta.xbx creation inside existing folder succeeds. */
+                len = (uint16_t)strlen(meta_guest);
+                memcpy(recomp_memory(0x2b200140u, len + 1u), meta_guest, len + 1u);
+                *recomp_memory_u16(0x2b200120u) = len;
+                *recomp_memory_u16(0x2b200122u) = len + 1u;
+                *recomp_memory_u32(0x2b2000e0u) = 0u;
+                *recomp_memory_u32(0x2b200088u) = 0xc0100000u; /* GENERIC_READ | GENERIC_WRITE */
+                *recomp_memory_u32(0x2b2000a0u) = 3u;          /* FILE_OPEN_IF */
+                *recomp_memory_u32(0x2b2000a4u) = 0x20u;
+                recomp_runtime.registers.esp = 0x2b200080u;
+                create_fn();
+                passed &= check("SaveMeta.xbx create succeeds once parent exists",
+                    recomp_runtime.registers.eax == 0u);
+                {
+                    uint32_t fh = *recomp_memory_u32(0x2b2000e0u);
+                    if (fh != 0u) (void)recomp_kernel_close_file(fh, 0u);
+                }
+            }
+            recomp_disc_root_path = saved_root;
+            remove(p_meta);
+            RemoveDirectoryA(p_save);
+            RemoveDirectoryA(p_title);
+            RemoveDirectoryA(p_udata);
+            RemoveDirectoryA(p_part1);
+            RemoveDirectoryA(p_storage);
+            RemoveDirectoryA(disc_dir);
+        }
+    }
+
 done:
     free(empty);
     free(open);
