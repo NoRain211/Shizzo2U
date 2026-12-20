@@ -6,6 +6,7 @@
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
 
+#include <stdio.h>
 #include <string.h>
 
 extern void sub_0006A3E0(void);
@@ -45,7 +46,10 @@ void recomp_runner_assets_reset(void)
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
 {
     const uint32_t start = (cursor + alignment - 1u) & ~(alignment - 1u);
-    if (start > XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE - size) {
+    if (size > XBOX_RUNNER_ASSET_SIZE || start > XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE - size) {
+        fprintf(stderr,
+            "recomp runner-assets: full (used=%u/%u request=%u align=%u)\n",
+            cursor - XBOX_RUNNER_ASSET_BASE, XBOX_RUNNER_ASSET_SIZE, size, alignment);
         recomp_stop(2, "runner-assets:full");
         return 0u;
     }
