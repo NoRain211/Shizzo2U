@@ -604,5 +604,80 @@ class ParallelLiftTests(unittest.TestCase):
         self.assertEqual(_chunks_of([1, 2], 8), [[1], [2]])
 
 
+class OptionalDiscBuildTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "private/play-disc/DOA2").mkdir(parents=True)
+        (self.root / "private/play-disc/DOA2/bgm.afs").write_bytes(b"synthetic music")
+        (self.root / "jukebox").mkdir()
+
+    def run_main(self, argv, call):
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.sys.argv", ["build_game.py", *argv]), \
+                patch("build_game.subprocess.call", call):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = main()
+        return result, output.getvalue()
+
+    def test_optional_discs_explicit_flags_validate_before_build_and_import_after(self):
+        from test_optional_discs import make_doa3_iso, make_doa4_iso
+        doa3 = self.root / "doa3.iso"
+        doa4 = self.root / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+
+        # Wrong disc passed to --doa4 stops before build() runs.
+        with patch("build_game.ROOT", self.root), patch("build_game.build") as build_fn, \
+                patch("build_game.sys.argv", ["build_game.py", "--doa4", str(doa3)]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(), 1)
+        build_fn.assert_not_called()
+
+        # Valid --doa3 and --doa4 import after build() succeeds.
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--doa3", str(doa3), "--doa4", str(doa4)], call)
+        self.assertEqual(result, 0)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
+
+    def test_dimensions_and_doax_are_soundtrack_only(self):
+        from test_optional_discs import make_doad_image, make_doax_iso
+        doad = self.root / "dimensions.cci"
+        doax = self.root / "beach.iso"
+        make_doad_image(doad)
+        make_doax_iso(doax)
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        call = Mock(return_value=0)
+        args = ["--no-optional-discs", "--doaxbv", str(doax), "--doad", str(doad)]
+        result, _output = self.run_main(args, call)
+        self.assertEqual(result, 0)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        importer = str(self.root / "tools/import_soundtrack.py")
+        self.assertEqual(commands, [[importer, str(doax.resolve())], [importer, str(doad.resolve())],
+                                    [importer, "--level"]])
+
+    def test_no_optional_discs_flag_skips_auto_search(self):
+        iso = self.root / "disc2.iso"
+        iso.write_bytes(b"synthetic")
+        call = Mock(return_value=0)
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.plan_optional_discs") as plan_fn, \
+                patch("build_game.sys.argv", ["build_game.py", str(iso), "--no-optional-discs"]), \
+                patch("build_game.subprocess.call", call), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 0)
+        plan_fn.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
