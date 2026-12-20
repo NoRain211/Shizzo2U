@@ -1103,6 +1103,20 @@ bool test_browser_filters()
         "peek in empty category shows No matches cleanly");
     stepList(0x1000); // restore list
 
+    /* RT -> DOAXBV while base restoration fails: must roll back the suit selection,
+       preserve temporary DOA3 preview state, keep all matches, and show a notice. */
+    stubFailRestore = true;
+    auto doaxRestoreFail = stepList(0x8000).suits[1];
+    check(doaxRestoreFail.browsing && std::strstr(doaxRestoreFail.title, "< DOAXBV >") != nullptr &&
+        doaxRestoreFail.row_count == 3 && chosen[1] == -1 && record(0)[0] == 2u &&
+        std::strstr(doaxRestoreFail.hint, "Could not restore previous costume") != nullptr,
+        "failed base restore on switch to DOAXBV rolls back suit and keeps temporary costume");
+    auto acceptRestoreFail = stepList(0x100).suits[1];
+    check(acceptRestoreFail.browsing && chosen[1] == -1 && record(0)[0] == 2u &&
+        std::strstr(acceptRestoreFail.hint, "Could not restore previous costume") != nullptr,
+        "Accept while base restore still fails keeps browser open without selecting suit");
+    stubFailRestore = false;
+    stepList(0x4000); // back to DOA4
     /* RT -> DOAXBV (all 3 DOAXBV suits, restoring base COS. 1 underneath). */
     auto doaxAll = stepList(0x8000).suits[1];
     check(doaxAll.browsing && std::strstr(doaxAll.title, "< DOAXBV >") != nullptr &&

@@ -257,7 +257,11 @@ bool preview(unsigned slot, int offset, bool random, bool suitsOnly = false)
                 return true;
             }
             if (recomp_costume_menu_select(slot % 2, p.girl, item.packIndex)) {
-                restoreBaseCostume(p);
+                if (!restoreBaseCostume(p)) {
+                    recomp_costume_menu_select(slot % 2, p.girl, p.suitIndex);
+                    p.notice = "Could not restore previous costume";
+                    return false;
+                }
                 p.suitIndex = item.packIndex;
                 p.activeItem = static_cast<int>(itemIndex);
                 p.position = pos;
@@ -618,8 +622,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed,
                 syncPickerActive(slot % 2);
                 return true;
             }
-            if (!restoreBaseCostume(p)) {
-                p.notice = "Could not restore previous costume";
+            if ((p.previewingCostume || p.suitIndex != item.packIndex) && !preview(slot, 0, false)) {
                 return true;
             }
             p.browsing = p.peeking = p.favorites = false;
