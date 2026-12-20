@@ -1028,6 +1028,18 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     *recomp_memory_u32(0x00f25208u) = 21u;
     *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(100u);
+    /* Overlay hint only on the idle session lobby page, and never for the host or mid-match. */
+    RecompOverlayText ov_lobby;
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(strstr(ov_lobby.hint, "Step back to Spectate") != NULL);
+    *recomp_memory_u32(0x00f1c93cu) = 1u; /* host */
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(recomp_overlay_empty(&ov_lobby));
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(recomp_overlay_empty(&ov_lobby));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
     /* Active rollback blocks both RB step-back and opening the browser directly. */
     rollback_active = true;
     memset(&pad, 0, sizeof pad);
@@ -1266,9 +1278,38 @@ static void test_viewer_join_toast_timeout(void)
     recomp_live_tv_tick(15000u);
     recomp_live_tv_format_overlay(&ov);
     CHECK(strcmp(ov.hint, "AYANE has joined DOA TV") == 0);
+    /* Mid-match (not idle on lobby page), the join toast is suppressed so the netplay HUD stays visible. */
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(18000u);
     recomp_live_tv_format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
+
+    /* Non-host idle on session_lobby: shows join toast for 3 s, then returns to step-back hint without viewer count. */
+    *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
+    recomp_live_tv_set_now_ms(19000u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 5u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "KASUMI");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(19000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "KASUMI has joined DOA TV") == 0);
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* mid-match suppresses non-host toast too */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(22000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
 }
 
 int main(void)

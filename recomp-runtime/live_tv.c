@@ -794,13 +794,17 @@ bool recomp_live_tv_menu_shortcuts_allowed(void)
     return live_tv_frontend_idle_screen(&screen) && screen.session_players == 0u;
 }
 
-bool recomp_live_tv_can_step_back_now(void)
+bool recomp_live_tv_in_session_lobby_idle(void)
 {
-    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active() || recomp_game_live_is_host())
-        return false;
+    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active()) return false;
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
     return live_tv_frontend_idle_screen(&screen) && screen.live_page == TV_PAGE_SESSION_LOBBY;
+}
+
+bool recomp_live_tv_can_step_back_now(void)
+{
+    return !recomp_game_live_is_host() && recomp_live_tv_in_session_lobby_idle();
 }
 
 bool recomp_live_tv_request_step_back(void)
@@ -1052,7 +1056,6 @@ bool recomp_live_tv_has_backend(void) { return tv.backend != NULL; }
 void recomp_live_tv_set_now_ms(uint64_t now_ms) { tv.now_ms = now_ms; }
 bool recomp_live_tv_native_ui_enabled(void) { return tv.native_ui; }
 bool recomp_live_tv_real_kid_active(void) { return !kid_zero(tv.real_kid); }
-bool recomp_live_tv_step_back_queued(void) { return tv.step_back_after_match; }
 
 void recomp_live_tv_play_ui_sfx(uint32_t sfx_id)
 {
