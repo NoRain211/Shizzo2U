@@ -1138,7 +1138,7 @@ The pending step, draw result, Tag/Team cursors and pool copy sit in the
 reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
 Survival always uses stage 9 and Story keeps its ladder.
 
-Running non-tag stages in Tag and Team Battle also hits five engine limits
+Running non-tag stages in Tag and Team Battle also hits six engine limits
 that `tag_stage.c` handles:
 
 - **Reserve fighter banks (`0xc5650`)**. Stages 24, 52 and 57 have entries
@@ -1170,6 +1170,17 @@ that `tag_stage.c` handles:
   active fighters, the wrapper recovers the common rigid transform from side 0
   and applies it to an active third tag actor (`0x8a8c78`) and its stream
   pose (`0x8a9454`).
+- **KO fall-before-partner-entry gate (`0x10a9c0`, `0x1027b0`, `0x10e830`):**
+  On non-retail tag stages, `tag_swap_fighters_ready` (`0x10a9c0`) waits while
+  a stage fall is active (`0x87d225 != 0`, `0xdf38c4 != -1`, or either side's
+  fall-airborne byte `0x87ae84`/`0x87af18 != 0`), without blocking on
+  `0xdf3bf0` alone (which stays set on non-fall danger-wall KOs). Otherwise a
+  KO'd fighter thrown off a slope or cliff swaps mid-fall, stranding
+  `FALL_STATE == 1` and `FALL_PHASE == 3` so attacks stay wiped to `0xffff`
+  and Time Up locks round end and the Start menu. In phase 3, `0x1027b0` also
+  settles a KO'd fighter left on the upper tier once the fallen side reaches
+  danger state `2`, and `0x10e830` clears `0xdf3c6c[side]` before `0x10e6a0`
+  queries floor height.
 - **Tag KO replay (`0xe6af0`) and spectator stream (`0xff5e0` / `0x1000b0`):**
   KO replay restores `g_stage_slot`, area (`0x87d570`), previous area
   (`0x87d571`) and fall state (`0x87d225`) in Tag as singles does, disabling
