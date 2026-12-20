@@ -1729,7 +1729,19 @@ move is listed for its character in `g_character_pose_camera_lists`
 (`0x637a08`, 20-byte rows ended by a state above 1). Every fighter's list
 starts with the default wins `0xa8` to `0xac` in mode `0xb`; the disc gives
 her the empty list (`0x62e870`), so her wins kept the fight camera.
-`christie.c` loads `poses.bin` (`christie_bank.pose_lists`) to restore her
+Mode `0xb` (`camera_mode_win_pose_update`, `0x45c40`) and its variant selector
+(`win_camera_select_variant`, `0x358d0`), fallback (`0x41110`) and right-stick
+orbit clamp (`win_camera_get_active_record`, `0x35860`) read each character's
+per-pose camera trajectories from `g_character_win_camera_tables` (`0x63f5e8`),
+where the disc points her slot at the 5-entry dummy table (`0x63c1f8`, fixed
+6.0 to 3.0 m at 35.5 deg FOV over 120 frames, leaving `0xd4..0xd7` out of range
+for mode `0xc` fallback). The importer extracts her 9 DOA3 victory-pose camera
+records (Japan `0x3ec608`, Europe `0x3ed060`, 76 bytes each) and appends
+DOA2U's trailing zero orbit limit at `+0x4c` (`win_cameras.bin`, 80 bytes per
+record, matching Hitomi's conversion); `christie_cameras.c` installs the
+pointer hierarchy in runner memory and writes her entry in `0x63f5e8` while she
+is enabled, keeping `0x63c1f8` on older imports without `win_cameras.bin`.
+`christie.c` loads `poses.bin` (`christie_tables.pose_lists`) to restore her
 special win and intro move lists (`g_character_match_win_moves` `0x6ad958` and
 sibling tables), her pose camera rows in `g_character_pose_camera_lists`
 (`0x637a08`), and her Christie/Helena tag poses in both lead orders (falling
@@ -1738,7 +1750,9 @@ The tag intro and win selectors (`0x110d20`, `0x110a10`) read the partner move
 at `+2` and the lead move at `+4`. Christie uses `0xe1/0xe2`. Helena's DOA3
 pair moves `0xf2/0xf5` have no stock equivalents, so the importer appends
 them at `0x1c1/0x1c2` in a copy of her DOA2U bank and adds motions
-`0x29a/0x297` from her DOA3 pair patch to her main MOT. The MOT ends below
+`0x29a/0x297` from her DOA3 pair patch to her main MOT, and `christie_cameras.c`
+prepends a mode `0xc` (120-frame) pose camera row for `0x1c2` ahead of Helena's
+stock `g_character_pose_camera_lists` (`0x62ef38`). The MOT ends below
 the other pairs' patch area at `0x120000`. Without both extended files the
 runner keeps Helena's disc files and the ordinary tag poses.
 

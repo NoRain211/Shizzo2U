@@ -46,6 +46,7 @@ enum {
     PLAYER = 0x00a00000u,
     HELENA = 7u,
     POSE_CAMERAS = 0x00637a08u,
+    WIN_CAMERAS = 0x0063f5e8u,
     MOVE_CAMERAS = 0x00637908u,
     CAMERA_SCRIPT_COUNT = 0x0062e46cu,
     CAMERA_SCRIPTS = 0x0062e470u,
@@ -105,6 +106,7 @@ uint32_t call(uint32_t address, unsigned count, uint32_t a, uint32_t c, uint32_t
 void expect(const char *name, bool ok);
 void write_edges(const char *folder);
 void write_subtitles(const char *folder, bool malformed);
+void write_win_cameras(const char *folder, bool malformed);
 void write_gameplay(const char *folder);
 
 void test_combat_and_subtitles(const char *folder);

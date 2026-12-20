@@ -156,7 +156,8 @@ uint64_t recomp_christie_digest(void)
     static const char *const names[] = {"christie.bin", "christie.mot", "m_christie.mot", "c_christie.mot",
         "voice_go.wva", "voice.afs", "links.bin", "edges.bin", "collisions.bin", "cameras.bin", "face0.argb",
         "face1.argb", "comon.mot", "anime_cm.bin", "throw_cameras.bin", "command_list.bin",
-        "launches.bin", "dummy.bin", "poses.bin", "rumble.bin", "helena.bin", "helena.mot", "subtitles.bin"};
+        "launches.bin", "dummy.bin", "poses.bin", "rumble.bin", "helena.bin", "helena.mot", "subtitles.bin",
+        "win_cameras.bin"};
     if (christie.costumes == 0u) return 0u;
     uint64_t hash = 0xcbf29ce484222325ull;
     char path[1100], name[32];
@@ -463,6 +464,8 @@ void recomp_christie_install_assets(void)
         a->pose_lists = 0u;
     if (a->pose_lists) install_tag_poses();
     a->pose_cameras = a->pose_lists ? a->pose_lists + POSE_LIST_BYTES : christie_install_pose_cameras();
+    a->helena_pose_cameras = a->helena_poses ? christie_install_helena_pose_cameras() : 0u;
+    a->win_cameras = christie_install_win_cameras();
     if (!christie_install_cameras()) {
         memset(a->her_tables, 0, sizeof a->her_tables);
         memset(a->her_camera_added, 0, sizeof a->her_camera_added);
@@ -542,6 +545,9 @@ void christie_write_lists(void)
                 *recomp_memory_u32(tag_poses[t].table + 4u * (lead ? HELENA : CHRISTIE)) =
                     on ? a->tag_pose_lists[t][lead] : (lead ? tag_poses[t].helena : tag_poses[t].empty);
     *recomp_memory_u32(POSE_CAMERAS + CHRISTIE * 4u) = on && a->pose_cameras != 0u ? a->pose_cameras : DISC_POSE_CAMERAS;
+    if (a->helena_pose_cameras != 0u)
+        *recomp_memory_u32(POSE_CAMERAS + HELENA * 4u) = on ? a->helena_pose_cameras : DISC_HELENA_POSE_CAMERAS;
+    *recomp_memory_u32(WIN_CAMERAS + CHRISTIE * 4u) = on && a->win_cameras != 0u ? a->win_cameras : DISC_WIN_CAMERAS;
     *recomp_memory_u32(MOVE_CAMERAS + CHRISTIE * 4u) = on && a->move_cameras != 0u ? a->move_cameras : DISC_MOVE_CAMERAS;
     for (uint32_t kind = 0u; kind < 3u; kind += 2u)
         *recomp_memory_u32(*recomp_memory_u32(TAG_THROWS + 4u * kind) + CHRISTIE * 4u) =

@@ -101,6 +101,52 @@ class BankTests(unittest.TestCase):
         for i, pair in enumerate(((7, 0x1c1, 0xe1), (0, 0xe1, 0x1c1), (7, 0x1c2, 0xe2), (0, 0xe2, 0x1c2))):
             self.assertEqual(struct.unpack_from("<4Hff", poses, 364 + 16 * i), (*pair, 0, 0.5, -0.5))
 
+    def test_win_cameras_extract_all_poses_and_pad_orbit_limit(self):
+        for delta, table_base in ((0, 0x3ec608), (1, 0x3ed060)):
+            image = bytearray(0x3ed100)
+            rec_base = 0x100
+            var_base = rec_base + 9 * 76
+            sub_base = var_base + 9 * 4
+            arr_base = sub_base + 9 * 8
+            desc_base = arr_base + 9 * 4
+            for i in range(9):
+                rec_ptr = rec_base + i * 76
+                struct.pack_into(
+                    "<iifffffffiifffffffI", image, rec_ptr,
+                    1820, -1000 * i, 0.0, 45.0, 4.5, 0.0, 0.0, 0.0, 0.0,
+                    -2366, 500 * i, 0.0, 25.0, 1.5, 0.0, -0.1, 0.0, 1.0,
+                    150 + 10 * i,
+                )
+                struct.pack_into("<I", image, var_base + i * 4, rec_ptr)
+                struct.pack_into("<IH", image, sub_base + i * 8, var_base + i * 4, 1)
+                struct.pack_into("<I", image, arr_base + i * 4, sub_base + i * 8)
+            struct.pack_into("<IH", image, desc_base, arr_base, 9)
+            struct.pack_into("<I", image, table_base + 4 * 20, desc_base)
+            blob = tables.win_cameras(image, delta, 20)
+            self.assertEqual(len(blob), 9 * 80)
+            for i in range(9):
+                vals = struct.unpack_from("<iifffffffiifffffffII", blob, i * 80)
+                self.assertEqual(vals[0], 1820)
+                self.assertEqual(vals[1], -1000 * i)
+                self.assertAlmostEqual(vals[12], 25.0)
+                self.assertAlmostEqual(vals[13], 1.5)
+                self.assertEqual(vals[18], 150 + 10 * i)
+                self.assertEqual(vals[19], 0)
+            # Non-positive duration is rejected.
+            struct.pack_into("<i", image, rec_base + 72, 0)
+            with self.assertRaisesRegex(ValueError, "duration"):
+                tables.win_cameras(image, delta, 20)
+            struct.pack_into("<i", image, rec_base + 72, 150)
+            # Wrong variant count is rejected.
+            struct.pack_into("<H", image, sub_base + 4, 2)
+            with self.assertRaisesRegex(ValueError, "variants"):
+                tables.win_cameras(image, delta, 20)
+            struct.pack_into("<H", image, sub_base + 4, 1)
+            # Wrong pose count is rejected.
+            struct.pack_into("<H", image, desc_base + 4, 5)
+            with self.assertRaisesRegex(ValueError, "count"):
+                tables.win_cameras(image, delta, 20)
+
     def test_helena_tag_poses_append_moves_scripts_and_only_the_two_motions(self):
         moves = 0x100
         frames = moves + 450 * 8

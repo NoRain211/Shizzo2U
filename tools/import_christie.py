@@ -137,6 +137,8 @@ RESULTS = {
     "helena.mot": "2f3198cf782cd6e1803fb24f4c24a14404d476560b543626ce82337f4ed0b585",
     # Her pose subtitles (20 rows) plus both Continue lines (2 rows) in 6 languages.
     "subtitles.bin": "461ca2a96b6f820b0ec3223c32d4303de928fb78e43bccd909a0c6b7e62d16ee",
+    # Her 9 DOA3 victory-pose camera trajectories (christie_tables.win_cameras), 80 bytes each.
+    "win_cameras.bin": "1693005b72d2d4d0e1b38dc0d65946c660260b91f06bac1cea94f09008e53a69",
 }
 # Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
 DOA4_FILES = (
@@ -385,6 +387,7 @@ def convert(doa3, doa2u, doa4=None):
     patch = loadfile.matching(57356, "e9fdca0546228db1410d75a230688feeb12efc991e5cb2ae47d7b590bd2cb7fa")
     files.extend(christie_tables.helena_poses(helena2, mots2[helena], helena3, patch, tables.lengths))
     files.append(christie_tables.pose_subtitles(x3, cont_subs, CHRISTIE))
+    files.append(christie_tables.win_cameras(x3, delta, CHRISTIE))
     expected = dict(RESULTS)
     if doa4 is not None:
         bin4, mot4 = doa4_files(doa4)
