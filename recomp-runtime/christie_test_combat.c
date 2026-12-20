@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_test_harness.h"
 
+#include <stdlib.h>
+
 static void test_ladders_and_stats(const char *folder)
 {
     /* Her CPU AI reads entry 15 of its per-stat tables, which holds her moves. */
