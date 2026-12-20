@@ -1233,6 +1233,36 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
             self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
 
+    def test_import_doa3_disc_runs_convert_worker_with_stock_offsets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs([
+                ("kas08.xpr", b"X_kas08"),
+                ("kas08.cat", b"C_kas08"),
+            ]))
+            mods = Path(tmp) / "mods"
+            seen_offsets = []
+
+            def fake_convert(src_xpr, src_cat, stock_xpr, stock_cat, *, allow_big_xpr=False, stock_offsets=None):
+                seen_offsets.append((allow_big_xpr, stock_offsets))
+                return b"OUT_X", b"OUT_C"
+
+            sentinel_offsets = {"joint": (1.0, 2.0, 3.0)}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "_load_stock_offsets", return_value={"kas": sentinel_offsets}), \
+                 mock.patch.object(import_doa3_costumes, "convert_doa3_pair", side_effect=fake_convert):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_offsets, [(True, sentinel_offsets)])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OUT_X")
+            import json
+            receipt = json.loads((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["layout"], import_doa3_costumes.DOA3_DISC_LAYOUT)
+
 
 if __name__ == "__main__":
     unittest.main()

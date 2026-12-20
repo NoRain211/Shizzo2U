@@ -56,7 +56,7 @@ BOOSTER_PATTERN = re.compile(r"^[a-z]{3}a[012]$")
 # Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
 MANIFEST_REL = Path("costumes", "._doa3_manifest.json")
 DOA3_DISC_RECEIPT = ".doa3-costumes.json"
-DOA3_DISC_LAYOUT = 1
+DOA3_DISC_LAYOUT = 2
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA3 Booster Pack costumes already present in stock DOA2U.
@@ -1113,9 +1113,11 @@ def import_doa3_disc(
         print(f"No matching DOA3 disc costumes to import for {mod_name}.")
         return 0
 
-    templates = load_stock_templates(disc_dir, (host for _stem, host, _rel in planned))
+    hosts = [host for _stem, host, _rel in planned]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (stem, pair_by_stem[stem][1], pair_by_stem[stem][2], templates[host][0], templates[host][1], True)
+        (stem, pair_by_stem[stem][1], pair_by_stem[stem][2], templates[host][0], templates[host][1], True, stock_offsets.get(host))
         for stem, host, _rel in planned
     ]
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
