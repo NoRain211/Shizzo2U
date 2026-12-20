@@ -7,11 +7,42 @@
 /* Offline select hooks call these with the game's pick slot, before a
    confirmation can advance to the next partner or the opposing CPU. */
 namespace costume_select {
+
+enum class OutfitSource : uint8_t {
+    Unknown = 0,
+    Doa2u = 1,
+    Doa3 = 2,
+    Doa4 = 3,
+};
+
+struct OutfitEntry {
+    uint8_t group = 0u;
+    uint8_t variant = 0u;
+    uint8_t rawId = 0u;
+    OutfitSource source = OutfitSource::Unknown;
+    char label[32] = {};
+};
+
+/* Optional provider supplying verified DOA2U/DOA3/DOA4/mod outfits and live
+   offline preview switching (wired to extra_costumes when that stack is
+   present). Without a provider, DOA2U/DOA3/DOA4 stay empty instead of guessing
+   labels, while ALL, DOAXBV, and DOAXBV <Original Girl> work in full. */
+struct OutfitProvider {
+    unsigned (*list)(unsigned character, unsigned side, OutfitEntry *out, unsigned cap) = nullptr;
+    uint8_t (*selectedVariant)(unsigned side) = nullptr;
+    bool (*preview)(uint32_t menu, uint32_t state, unsigned group, unsigned variant,
+        bool checkTaken, bool playSfx) = nullptr;
+};
+
+void setOutfitProvider(const OutfitProvider *provider);
+uint8_t selectedVariant(unsigned side);
 void reset();
 bool available(uint8_t character);
-bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed);
+bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed,
+    uint32_t menu, uint32_t record, uint8_t side);
 bool active(unsigned slot);
-bool enter(unsigned slot);
+bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
+    uint8_t baseGroup, uint8_t baseVariant);
 void leave(unsigned slot);
 void finish(unsigned slot, bool confirmed);
 void cancelConfirmed(unsigned slot, uint8_t character);

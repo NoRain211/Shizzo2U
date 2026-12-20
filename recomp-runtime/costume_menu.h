@@ -19,6 +19,9 @@ extern "C" {
 bool recomp_costume_menu_enabled(void);
 int recomp_costume_menu_girl(uint8_t character);
 const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite);
+/* Original DOAXBV owner character (recomp_suit_origin) for pack entry `index`,
+   or -1 when unknown. */
+int recomp_costume_menu_item_origin(unsigned index);
 /* Toggles a suit's favorite and saves it. Reverts and returns false when the
    favorites file cannot be written. */
 bool recomp_costume_menu_star(int index);

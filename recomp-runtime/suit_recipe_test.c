@@ -245,6 +245,27 @@ int main(void)
         CHECK(!recomp_suit_pack_recipe(pack, 1, &got, &n));
         recomp_suit_pack_close(pack);
     }
+
+    /* DOAXBV suit ID -> original character boundaries (never guessed outside 1..328). */
+    CHECK(recomp_suit_origin(0u) == -1 && recomp_suit_origin(329u) == -1);
+    CHECK(recomp_suit_origin_name(-1) == NULL && recomp_suit_origin_name(RECOMP_SUIT_ORIGIN_COUNT) == NULL);
+    CHECK(recomp_suit_origin(1u) == 3 && strcmp(recomp_suit_origin_name(3), "Tina") == 0);
+    CHECK(recomp_suit_origin(39u) == 3);
+    CHECK(recomp_suit_origin(40u) == 0 && strcmp(recomp_suit_origin_name(0), "Kasumi") == 0);
+    CHECK(recomp_suit_origin(80u) == 0);
+    CHECK(recomp_suit_origin(81u) == 4 && strcmp(recomp_suit_origin_name(4), "Helena") == 0);
+    CHECK(recomp_suit_origin(115u) == 4);
+    CHECK(recomp_suit_origin(116u) == 5 && strcmp(recomp_suit_origin_name(5), "Lei Fang") == 0);
+    CHECK(recomp_suit_origin(157u) == 5);
+    CHECK(recomp_suit_origin(158u) == 1 && strcmp(recomp_suit_origin_name(1), "Ayane") == 0);
+    CHECK(recomp_suit_origin(193u) == 1);
+    CHECK(recomp_suit_origin(194u) == 2 && strcmp(recomp_suit_origin_name(2), "Hitomi") == 0);
+    CHECK(recomp_suit_origin(245u) == 2 && recomp_suit_origin(246u) == 2 && recomp_suit_origin(247u) == 2);
+    CHECK(recomp_suit_origin(248u) == 7 && strcmp(recomp_suit_origin_name(7), "Lisa") == 0);
+    CHECK(recomp_suit_origin(291u) == 7);
+    CHECK(recomp_suit_origin(292u) == 6 && strcmp(recomp_suit_origin_name(6), "Christie") == 0);
+    CHECK(recomp_suit_origin(328u) == 6);
+
     free(hdd.p); free(dvd.p); free(r.p); free(iso.p); free(pk.p);
     if (failures) return 1;
     printf("suit recipe: ok\n");
