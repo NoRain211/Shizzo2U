@@ -732,6 +732,9 @@ int main(void)
        - Unlabelled mod (even in a folder named kas06) and contradictory dual-manifest mod -> UNKNOWN
        - Preview helper updates record group/variant and enforces taken checks. */
     {
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+#error "RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA must be defined"
+#endif
         RecompCostumeEntry list[32];
         /* Christie's 5 base outfits report DOA3; her 2 unlabelled extra mods report UNKNOWN. */
         const unsigned cri_n = recomp_extra_costumes_list_entries(20u, 0u, list, 32u);

@@ -19,6 +19,8 @@ void recomp_extra_costumes_set_online(bool online);
 enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
 const char *recomp_extra_costume_stem(unsigned character, unsigned id);
 
+#define RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA 1
+
 typedef enum RecompCostumeSource {
     RECOMP_COSTUME_SOURCE_UNKNOWN = 0,
     RECOMP_COSTUME_SOURCE_DOA2U = 1,
