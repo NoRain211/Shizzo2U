@@ -56,8 +56,10 @@ void recomp_jukebox_pump(void);
 void recomp_jukebox_shutdown(void);
 
 /* Read-only guest observers (program_manual.c) and rollback gate
-   (netplay_session.cpp) for Versus/Online Versus music rotation. */
+   (netplay_session.cpp) for Versus/Online Versus music rotation and CPU
+   opponent themes without a DOA2U bgm.afs slot. */
 void recomp_jukebox_versus_select_bgm(uint8_t bgm_id);
+void recomp_jukebox_cpu_opponent_select_bgm(uint8_t bgm_id, uint8_t character);
 void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle);
 void recomp_jukebox_set_rollback_replaying(bool replaying);
 

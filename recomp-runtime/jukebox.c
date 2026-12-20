@@ -929,7 +929,13 @@ static StagePool stage_pool;
 static uint32_t stage_random_state = 0x85ebca6bu;
 static bool versus_pending;
 static uint8_t versus_pending_bgm;
+static bool cpu_opponent_pending;
+static uint8_t cpu_opponent_pending_bgm;
+static uint8_t cpu_opponent_char;
+static bool host_bgm_override;
 static bool rollback_replaying;
+
+enum { CHRISTIE_CHARACTER = 0x14u };
 
 typedef struct Player {
     bool playing;
@@ -1236,10 +1242,16 @@ static bool pick_versus_track(unsigned *album_out, unsigned *track_out)
 /* Ends the track but leaves the game's sound as it is. */
 static void release(void)
 {
+    const bool was_versus = player.versus;
     if (player.playing) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT);
     if (player.user_decoder != NULL) recomp_user_music_close(player.user_decoder);
     free(player.data);
     memset(&player, 0, sizeof player);
+    if (was_versus) {
+        lock_library();
+        host_bgm_override = false;
+        unlock_library();
+    }
 }
 
 static void stop(void)
@@ -1339,12 +1351,12 @@ static void play(unsigned album, unsigned track)
 /* Starts a music override on the host voice while muting only
    the game's active BGM DirectSound buffer (leaving SFX, voices and guest RAM
    untouched, so it works identically offline and in online rollback). */
-static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
+static bool play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
 {
     stop();
     if (dsb_handle == 0u || album >= album_count || track >= albums[album].count ||
         !load(&albums[album].tracks[track]))
-        return;
+        return false;
     player.playing = true;
     player.versus = true;
     player.versus_volume = -1590;
@@ -1356,8 +1368,10 @@ static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
     fprintf(stderr, "recomp jukebox: versus playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
     recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
     lock_library();
+    host_bgm_override = true;
     last_start.entry = -1;
     unlock_library();
+    return true;
 }
 
 /* The next sample frame (stereo) into out; false at the end. */
@@ -1638,6 +1652,10 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
 {
     (void)wanted;
     if (strcmp(key, BGM) != 0 || !try_lock_library()) return NULL;
+    if (host_bgm_override) {
+        unlock_library();
+        return NULL;
+    }
     const Target *named = NULL;
     int album = -1, track = -1;
     for (unsigned i = 0u; i < target_count && named == NULL; ++i) {
@@ -1860,6 +1878,7 @@ void recomp_jukebox_install(bool online)
 {
     stop();
     versus_pending = false;
+    cpu_opponent_pending = false;
     recomp_jukebox_toast_reset();
     installed_online = online_now = online;
     const unsigned album = page.album, track = page.track, target = page.target;
@@ -2266,18 +2285,49 @@ void recomp_jukebox_shutdown(void)
     recomp_user_music_shutdown();
 }
 
+/* Christie has no bgm.afs slot in DOA2U; match Hitomi and Bayman's CPU
+   opponent behavior by using her imported DOA3 theme (jukebox/doa3/16.adx)
+   when the player has imported DOA3's soundtrack. */
+static bool find_christie_theme(unsigned *album_out, unsigned *track_out)
+{
+    const int doa3 = find_album("DOA3");
+    if (doa3 < 0) return false;
+    const int track = find_track((unsigned)doa3, "16.adx");
+    if (track < 0) return false;
+    *album_out = (unsigned)doa3;
+    *track_out = (unsigned)track;
+    return true;
+}
+
 void recomp_jukebox_versus_select_bgm(uint8_t bgm_id)
 {
     if (rollback_replaying) return;
     versus_pending = true;
     versus_pending_bgm = bgm_id;
+    cpu_opponent_pending = false;
+}
+
+void recomp_jukebox_cpu_opponent_select_bgm(uint8_t bgm_id, uint8_t character)
+{
+    if (rollback_replaying) return;
+    if (character == 0xffu) {
+        cpu_opponent_pending = false;
+        return;
+    }
+    versus_pending = false;
+    cpu_opponent_pending = character == CHRISTIE_CHARACTER;
+    cpu_opponent_pending_bgm = bgm_id;
+    cpu_opponent_char = character;
 }
 
 void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
 {
     if (rollback_replaying) return;
     const bool is_versus = versus_pending && bgm_id >= 0 && (uint32_t)bgm_id == versus_pending_bgm;
+    const bool is_cpu_christie = !is_versus && cpu_opponent_pending &&
+        cpu_opponent_char == CHRISTIE_CHARACTER && bgm_id >= 0 && (uint32_t)bgm_id == cpu_opponent_pending_bgm;
     versus_pending = false;
+    cpu_opponent_pending = false;
     const int target_index = target_for_bgm(bgm_id);
     if (is_versus && versus_mode != VERSUS_ORIGINAL) {
         unsigned album = 0u, track = 0u;
@@ -2299,6 +2349,11 @@ void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
             play_versus(album, track, dsb_handle);
             return;
         }
+    }
+    if (is_cpu_christie) {
+        unsigned album = 0u, track = 0u;
+        if (find_christie_theme(&album, &track) && play_versus(album, track, dsb_handle))
+            return;
     }
     if (target_index >= 0 && targets[target_index].album >= 0 && targets[target_index].track >= 0) {
         const unsigned a = (unsigned)targets[target_index].album;

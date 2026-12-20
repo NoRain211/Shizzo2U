@@ -1439,6 +1439,187 @@ static void test_user_music_and_stage_random(const char *base)
     free(enc_data);
 }
 
+/* Christie as a CPU opponent plays her imported DOA3 theme (16.adx) over the
+   muted fallback BGM while preserving explicit Jukebox choices, other
+   opponents, and missing-music fallback. */
+static void test_christie_cpu_theme(const char *base)
+{
+    char disc[512], priv[512], mods[512], music_dir[512], path[512], adx_path[512];
+    make_folder(base);
+    snprintf(disc, sizeof disc, "%s/disc", base);
+    snprintf(priv, sizeof priv, "%s/private", base);
+    snprintf(mods, sizeof mods, "%s/mods", base);
+    snprintf(music_dir, sizeof music_dir, "%s/user_music", base);
+    make_folder(disc); make_folder(priv); make_folder(mods); make_folder(music_dir);
+    snprintf(path, sizeof path, "%s/DOA2", disc); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox", base); make_folder(path);
+    snprintf(path, sizeof path, "%s/jukebox/doa3", base); make_folder(path);
+
+    int16_t pcm[2 * 2048];
+    memset(pcm, 0, sizeof pcm);
+    size_t enc_size = 0u;
+    uint8_t *enc_data = recomp_adx_encode(pcm, 2048u, 2u, 44100u, 0, 2048, &enc_size);
+    CHECK(enc_data != NULL && enc_size > 0u);
+    if (enc_data == NULL) return;
+
+    /* bgm.afs with Leifang (0), Hitomi (1), Select (2). */
+    static const char *const files[] = {"bgm_doa2_le.adx", "bgm_doa2_ko.adx", "bgm_doa2_sel.adx"};
+    static const char *const labels[] = {"Leifang", "Hitomi", "Select"};
+    static const uint32_t samples[] = {SECONDS, SECONDS, SECONDS};
+    snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
+    make_archive(path, files, samples, 3u);
+    snprintf(path, sizeof path, "%s/DOA2.xbe", disc);
+    make_executable(path, DOA2U_MUSIC, true, labels, files, 3u);
+
+    snprintf(adx_path, sizeof adx_path, "%s/jukebox/doa3/01.adx", base);
+    write_file(adx_path, enc_data, enc_size);
+    snprintf(path, sizeof path, "%s/jukebox/doa3/16.adx", base);
+    write_file(path, enc_data, enc_size);
+    static const char doa3_txt[] =
+        "#title\tDead or Alive 3\n"
+        "01.adx\t-1\t-1\tKasumi\n"
+        "16.adx\t-1\t-1\tChristie\n";
+    snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
+    write_file(path, doa3_txt, sizeof doa3_txt - 1u);
+
+    snprintf(path, sizeof path, "%s/My Song.wav", music_dir);
+    write_wav(path, 11025u, 44100u, 2u);
+    snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
+    remove(path);
+#ifdef _WIN32
+    _putenv_s("RECOMP_USER_MUSIC", music_dir);
+#else
+    setenv("RECOMP_USER_MUSIC", music_dir, 1);
+#endif
+    recomp_mod_loader_shutdown();
+    recomp_mod_loader_reserve(BGM, 5000u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_jukebox_prepare(disc, priv) > 0u);
+    use_test_adx(adx_path);
+    recomp_jukebox_install(false);
+
+    const int doa3 = find_album("DOA3");
+    const int christie_track = doa3 >= 0 ? find_track((unsigned)doa3, "16.adx") : -1;
+    const int user = find_album("USER");
+    CHECK(doa3 >= 0 && christie_track >= 0 && user >= 0 && albums[user].count == 1u);
+
+    /* CPU Christie plays DOA3 / 16.adx; double select (cb220 then cb270) is idempotent. */
+    music_mute_handle_stub = 0u;
+    toasts = 0u;
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && !player.user && music_mute_handle_stub == 0x0010001cu);
+    CHECK(player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+    CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Christie") == 0);
+
+    /* Other opponents (e.g. Hitomi 0x15) stop Christie's host override and play normal DOA2U music. */
+    recomp_jukebox_cpu_opponent_select_bgm(1u, 0x15u);
+    recomp_jukebox_music_start(1, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Explicit Jukebox assignment on Leifang's slot (ADX mod-loader slot):
+       - Fighting Christie plays DOA3 / 16.adx and suppresses Leifang's muted-slot toast.
+       - Fighting Leifang keeps her explicit Jukebox assignment. */
+    page.album = (unsigned)doa3;
+    page.track = 0u; /* Kasumi */
+    page.target = 0u; /* Leifang */
+    recomp_jukebox_confirm(ROW_TARGET);
+    CHECK(targets[0].album == doa3 && targets[0].track == 0);
+    toasts = 0u;
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+    CHECK(toasts == 1u && strcmp(toast_track, "Christie") == 0);
+    (void)entry_start(BGM, 0u, NULL);
+    CHECK(toasts == 1u && strcmp(toast_track, "Christie") == 0);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, 0x0cu); /* Leifang */
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+    (void)entry_start(BGM, 0u, NULL);
+    CHECK(toasts == 2u && strcmp(toast_track, "Kasumi") == 0);
+
+    /* Explicit USER host assignment on Leifang's slot:
+       - Fighting Christie still plays Christie's DOA3 theme when available.
+       - Fighting Leifang plays her USER assignment. */
+    page.album = (unsigned)user;
+    page.track = 0u;
+    page.target = 0u;
+    recomp_jukebox_confirm(ROW_TARGET);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && !player.user && player.album == (unsigned)doa3 &&
+        player.track == (unsigned)christie_track);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, 0x0cu);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.user && player.album == (unsigned)user);
+    recomp_jukebox_confirm(ROW_ASSIGNED); /* clear Leifang assignment */
+    stop();
+
+    /* Explicit Stage Music Random takes precedence over Christie's CPU theme. */
+    recomp_jukebox_choose(ROW_STAGES, STAGE_RANDOM);
+    const unsigned stage_at_before = stage_pool.deck_at;
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && stage_pool.deck_at != stage_at_before);
+    recomp_jukebox_choose(ROW_STAGES, STAGE_ORIGINAL);
+    stop();
+
+    /* Explicit Versus Music rotation stays unaffected when 0xc89d0 finishes with 0xff after 0xc8240. */
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ROTATE);
+    const unsigned vs_before = versus_pool.album_cursor;
+    recomp_jukebox_versus_select_bgm(0u);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, 0xffu);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(player.playing && player.versus && versus_pool.album_cursor == vs_before + 1u);
+    recomp_jukebox_choose(ROW_VERSUS, VERSUS_ORIGINAL);
+    stop();
+
+    /* Non-matching BGM start (e.g. Character Select 2) does not fire pending Christie theme. */
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(2, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Zero DirectSound buffer handle cannot be muted: does not start override. */
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0u);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Rollback replay ignores CPU opponent select and music start. */
+    recomp_jukebox_set_rollback_replaying(true);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    recomp_jukebox_set_rollback_replaying(false);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Missing-music fallback: unreadable 16.adx leaves game BGM unmuted. */
+    snprintf(path, sizeof path, "%s/jukebox/doa3/16.adx", base);
+    remove(path);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    /* Missing-music fallback: DOA3 album without 16.adx leaves game BGM unmuted. */
+    static const char doa3_no_christie[] = "#title\tDead or Alive 3\n01.adx\t-1\t-1\tKasumi\n";
+    snprintf(path, sizeof path, "%s/jukebox/doa3/tracks.txt", base);
+    write_file(path, doa3_no_christie, sizeof doa3_no_christie - 1u);
+    recomp_jukebox_page_opened();
+    use_test_adx(adx_path);
+    recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+    recomp_jukebox_music_start(0, 0x0010001cu);
+    CHECK(!player.playing && music_mute_handle_stub == 0u);
+
+    recomp_jukebox_shutdown();
+#ifdef _WIN32
+    _putenv_s("RECOMP_USER_MUSIC", "");
+#else
+    unsetenv("RECOMP_USER_MUSIC");
+#endif
+    recomp_mod_loader_shutdown();
+    recomp_mod_loader_reserve(NULL, 0u);
+    free(enc_data);
+}
+
 /* A user_music read error is not end of song: next_sample flags it so feed stops. */
 static void test_user_decode_error(void)
 {
@@ -1504,6 +1685,7 @@ int main(void)
     test_versus_rotation("jukebox-test-versus");
     test_user_decode_error();
     test_user_music_and_stage_random("jukebox-test-user");
+    test_christie_cpu_theme("jukebox-test-christie-cpu");
     recomp_jukebox_shutdown();
     return failures != 0u;
 }
