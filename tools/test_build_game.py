@@ -594,6 +594,34 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn("exited with 1", output)
         self.assertIn("movies' music is missing", output)
 
+
+class ParallelLiftTests(unittest.TestCase):
+    def test_chunks_of_interleaves_every_item_across_workers(self):
+        items = list(range(10))
+        shards = _chunks_of(items, 4)
+        self.assertEqual(shards, [[0, 4, 8], [1, 5, 9], [2, 6], [3, 7]])
+        self.assertEqual(sorted(x for shard in shards for x in shard), items)
+        self.assertEqual(_chunks_of([1, 2], 8), [[1], [2]])
+
+
+class OptionalDiscBuildTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "private/play-disc/DOA2").mkdir(parents=True)
+        (self.root / "private/play-disc/DOA2/bgm.afs").write_bytes(b"synthetic music")
+        (self.root / "jukebox").mkdir()
+
+    def run_main(self, argv, call):
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.sys.argv", ["build_game.py", *argv]), \
+                patch("build_game.subprocess.call", call):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = main()
+        return result, output.getvalue()
+
     def test_optional_discs_explicit_flags_validate_before_build_and_import_after(self):
         from test_optional_discs import make_doa3_iso, make_doa4_iso
         doa3 = self.root / "doa3.iso"
@@ -635,8 +663,8 @@ class SoundtrackTests(unittest.TestCase):
         self.assertEqual(result, 0)
         commands = [called.args[0][1:] for called in call.call_args_list]
         importer = str(self.root / "tools/import_soundtrack.py")
-        self.assertEqual(commands, [[importer, "--level"], [importer, str(doax.resolve())],
-                                    [importer, str(doad.resolve())]])
+        self.assertEqual(commands, [[importer, str(doax.resolve())], [importer, str(doad.resolve())],
+                                    [importer, "--level"]])
 
     def test_no_optional_discs_flag_skips_auto_search(self):
         iso = self.root / "disc2.iso"
@@ -649,15 +677,6 @@ class SoundtrackTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(), 0)
         plan_fn.assert_not_called()
-
-
-class ParallelLiftTests(unittest.TestCase):
-    def test_chunks_of_interleaves_every_item_across_workers(self):
-        items = list(range(10))
-        shards = _chunks_of(items, 4)
-        self.assertEqual(shards, [[0, 4, 8], [1, 5, 9], [2, 6], [3, 7]])
-        self.assertEqual(sorted(x for shard in shards for x in shard), items)
-        self.assertEqual(_chunks_of([1, 2], 8), [[1], [2]])
 
 
 if __name__ == "__main__":
