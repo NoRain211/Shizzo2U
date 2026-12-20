@@ -295,6 +295,36 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_back_to_back_sheets_counts_only_opposing_vertices(self):
+        np = costume_format.np
+        # Three paired +/-Z positions (6 paired verts) plus 2 unpaired +X verts sharing
+        # positions 0 and 1: only 6/8 (75%) have an opposite-normal partner, so cull stays 0.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0,  1.0, 0.0,  0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  1.0, 0.0,  0.0, 1.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 2], dtype=np.int32)
+        self.assertFalse(costume_doa4._is_back_to_back_sheets(verts, [0, 1, 2, 3, 4, 5, 6, 7]))
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        mat = x360.Material(indices, 0, hair_colors, True, False)
+        model = SimpleNamespace(
+            name="jan00",
+            base=10,
+            bone={0: 1},
+            vertices=[verts],
+            mesh=[SimpleNamespace(materials=[mat])],
+        )
+        blob = costume_doa4.object_data(model, 0, 0, 0, {(0, 0): 0})
+        out_mats = costume_format.regular_mats(blob, 0xA0, len(blob))
+        self.assertEqual((out_mats[0].wc, out_mats[0].w68, out_mats[0].w6c), (0, 3, 0xFF00004C))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.

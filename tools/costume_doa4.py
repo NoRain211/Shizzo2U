@@ -206,8 +206,7 @@ def _is_back_to_back_sheets(vertices, indices):
     for group in groups.values():
         if len(group) >= 2:
             gn = nrm[group]
-            if (gn @ gn.T < -0.9).any():
-                paired += len(group)
+            paired += int((gn @ gn.T < -0.9).any(axis=1).sum())
     return paired >= 0.9 * len(uv)
 
 
