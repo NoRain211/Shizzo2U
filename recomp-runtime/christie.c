@@ -261,7 +261,7 @@ static uint32_t install_tag_patch(const char *name, const uint32_t required[3])
     FILE *file = fopen(path, "rb");
     if (file == NULL) return 0u;
     const long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    if (len < 8 || len > (long)TAG_PATCH_MAX || (len & 3) != 0 || fseek(file, 0, SEEK_SET) != 0) {
+    if (len < 176 || len > (long)TAG_PATCH_MAX || (len & 3) != 0 || fseek(file, 0, SEEK_SET) != 0) {
         fclose(file);
         return 0u;
     }
@@ -273,7 +273,9 @@ static uint32_t install_tag_patch(const char *name, const uint32_t required[3])
     if (!read_ok) { free(buf); return 0u; }
 
     bool seen[3] = {false, false, false};
+    uint32_t rec_offs[16];
     uint32_t count = 0u;
+    uint32_t header_end = 0u;
     bool ok = false;
     for (uint32_t p = 0u; p + 8u <= size && count < 16u; p += 8u, ++count) {
         int32_t mot;
@@ -282,9 +284,16 @@ static uint32_t install_tag_patch(const char *name, const uint32_t required[3])
         memcpy(&rec_off, buf + p + 4u, 4u);
         if (mot < 0) {
             ok = (mot == -1);
+            header_end = p + 4u;
             break;
         }
-        if ((uint32_t)mot >= 1024u || (rec_off & 3u) != 0u || rec_off > size - 176u) break;
+        if ((uint32_t)mot >= 1024u || (rec_off & 3u) != 0u || size < 176u || rec_off > size - 176u) break;
+        bool overlap = false;
+        for (uint32_t j = 0u; j < count; ++j) {
+            if (rec_off < rec_offs[j] + 176u && rec_offs[j] < rec_off + 176u) { overlap = true; break; }
+        }
+        if (overlap) break;
+        rec_offs[count] = rec_off;
         bool channels_ok = true;
         for (uint32_t ch = 0u; ch < 44u; ++ch) {
             uint32_t off;
@@ -295,6 +304,8 @@ static uint32_t install_tag_patch(const char *name, const uint32_t required[3])
         for (uint32_t r = 0u; r < 3u; ++r)
             if ((uint32_t)mot == required[r]) seen[r] = true;
     }
+    for (uint32_t j = 0u; ok && j < count; ++j)
+        if (rec_offs[j] < header_end) ok = false;
     if (!ok || !seen[0] || !seen[1] || !seen[2]) { free(buf); return 0u; }
 
     const uint32_t base = recomp_runner_alloc(size, 4u);
