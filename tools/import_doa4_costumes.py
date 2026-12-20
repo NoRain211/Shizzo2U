@@ -52,8 +52,6 @@ COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
 RECEIPT_LAYOUT = 2
-# Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
-MANIFEST_REL = Path("costumes", "._doa4_manifest.json")
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
@@ -321,6 +319,10 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
 def _primary_installed(out_dir, parent_name, parent_rel_stem):
     dst = safe_mod_dir(out_dir, parent_name) / parent_rel_stem
     return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
+
+
+# Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
+MANIFEST_REL = Path("costumes", "._doa4_manifest.json")
 
 
 def _manifest_bytes(stems_map):
