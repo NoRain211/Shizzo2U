@@ -439,6 +439,48 @@ class Doa3SkeletonAdaptationTests(unittest.TestCase):
                 got = import_doa3_costumes._load_stock_offsets(tmp, ["bad", "ein"])
         self.assertEqual(list(got.keys()), ["ein"])
 
+    @staticmethod
+    def _kind5_cat(bone, first, last, payload):
+        if len(payload) != last - first:
+            raise ValueError("payload size must match kind-5 span")
+        rec_off, at_b = 16, 20
+        sec_b = bytearray(last)
+        struct.pack_into("<II", sec_b, 0, 5, rec_off)
+        struct.pack_into("<I", sec_b, 8, 0xFF)
+        sec_b[rec_off] = bone
+        struct.pack_into("<I", sec_b, rec_off + 0x1C, first)
+        struct.pack_into("<I", sec_b, rec_off + 0x24, last)
+        sec_b[first:last] = payload
+        at_c = at_b + len(sec_b)
+        return bytearray(struct.pack("<5I", 0x20, 20, at_b, at_c, at_c) + bytes(sec_b))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_kind5_physics_transforms_skip_misaligned_buffers(self):
+        np = costume_format.np
+        first = 56
+        nodes = struct.pack("<4f4f", 0.0, 0.25, 0.5, 1.0, 999.0, 0.0, 0.0, 0.0)
+        delta = np.array([0.5, -0.5, 1.0])
+
+        moved = self._kind5_cat(2, first, first + 32, nodes)
+        costume_doa3_physics._adapt_doa3_physics(moved, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        misaligned = self._kind5_cat(2, first, first + 19, nodes[:19])
+        before = bytes(misaligned)
+        costume_doa3_physics._adapt_doa3_physics(misaligned, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(bytes(misaligned), before)
+
+        head = self._kind5_cat(1, first, first + 32, nodes)
+        costume_doa3_physics._shift_bone1_physics(head, delta)
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        head_bad = self._kind5_cat(1, first, first + 19, nodes[:19])
+        before = bytes(head_bad)
+        costume_doa3_physics._shift_bone1_physics(head_bad, delta)
+        self.assertEqual(bytes(head_bad), before)
+
 
 class BoosterLayoutTests(unittest.TestCase):
     def test_booster_layout_with_doa4_leo03_present(self):

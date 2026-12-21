@@ -476,12 +476,13 @@ def _shift_bone1_physics(out_cat, lift):
             struct.pack_into("<3f", phys, off + 4, *t3)
         elif ek == 5 and off + 0x28 <= len(phys) and phys[off] == 1:
             first, last = u32(phys, off + 0x1C), u32(phys, off + 0x24)
-            if first < last <= len(phys) and first not in seen_buf:
-                seen_buf.add(first)
-                nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
-                real = np.abs(nodes[:, 0]) < 900
-                nodes[real, :3] += lift32
-                phys[first:last] = nodes.tobytes()
+            if not first < last <= len(phys) or (last - first) % 16 or first in seen_buf:
+                continue
+            seen_buf.add(first)
+            nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+            real = np.abs(nodes[:, 0]) < 900
+            nodes[real, :3] += lift32
+            phys[first:last] = nodes.tobytes()
     out_cat[b_start:b_end] = phys
 
 
@@ -731,13 +732,14 @@ def _adapt_doa3_physics(out_cat, move_pt):
         elif ek == 5 and off + 0x28 <= len(phys):
             bone = phys[off]
             first, last = u32(phys, off + 0x1C), u32(phys, off + 0x24)
-            if first < last <= len(phys) and first not in seen_buf:
-                seen_buf.add(first)
-                nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
-                real = np.abs(nodes[:, 0]) < 900
-                if real.any():
-                    nodes[real, :3] = move_pt(bone, nodes[real, :3]).astype(np.float32)
-                phys[first:last] = nodes.tobytes()
+            if not first < last <= len(phys) or (last - first) % 16 or first in seen_buf:
+                continue
+            seen_buf.add(first)
+            nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+            real = np.abs(nodes[:, 0]) < 900
+            if real.any():
+                nodes[real, :3] = move_pt(bone, nodes[real, :3]).astype(np.float32)
+            phys[first:last] = nodes.tobytes()
     out_cat[b_start:b_end] = phys
 
 
