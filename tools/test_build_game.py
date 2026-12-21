@@ -620,6 +620,19 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
         self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
 
+    def test_failed_build_does_not_remember_discovered_discs(self):
+        with patch("build_game.ROOT", self.root), \
+                patch("build_game.plan_optional_discs", return_value=[
+                    {"id": "doa3", "source": "found", "imported": False, "title": "DOA3",
+                     "found": str(self.root / "doa3.iso")}]), \
+                patch("build_game.sys.stdin.isatty", return_value=False), \
+                patch("build_game.sys.argv", ["build_game.py", "invalid.iso"]), \
+                patch("build_game.build", side_effect=ValueError("invalid disc")), \
+                patch("build_game.remember_discs") as remember, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 1)
+        remember.assert_not_called()
+
     def test_dimensions_and_doax_are_soundtrack_only(self):
         from test_optional_discs import make_doad_image, make_doax_iso
         doad = self.root / "dimensions.cci"

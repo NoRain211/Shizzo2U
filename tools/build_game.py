@@ -752,8 +752,6 @@ def resolve_optional_discs(args):
                 ).items():
                     selected[disc_id] = resolved
                     print(f"Found {disc_id.upper()} disc: {resolved}", flush=True)
-        if selected:
-            remember_discs(ROOT, selected)
         return selected
     auto_search = (
         args.iso is not None
@@ -774,8 +772,6 @@ def resolve_optional_discs(args):
             selected[entry["id"]] = Path(entry["found"])
             if entry["source"] == "found":
                 print(f"Found {entry['title']} disc: {entry['found']}", flush=True)
-    if selected:
-        remember_discs(ROOT, selected)
     return selected
 
 
@@ -802,6 +798,8 @@ def main():
         optional_selected = resolve_optional_discs(args)
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
+            if optional_selected:
+                remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

@@ -13,6 +13,8 @@ let root = URL(fileURLWithPath: CommandLine.arguments.count > 1
     ? CommandLine.arguments[1] : FileManager.default.currentDirectoryPath)
 let settingsURL = root.appendingPathComponent("private/launcher.json")
 let updaterAvailable = FileManager.default.fileExists(atPath: root.appendingPathComponent("VERSION").path)
+let doa3CostumesImporter = root.appendingPathComponent("tools/import_doa3_costumes.py").path
+let doa3CostumesAvailable = FileManager.default.fileExists(atPath: doa3CostumesImporter)
 
 let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
@@ -239,7 +241,8 @@ final class LauncherView: NSView {
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
     let buildRow = Row("Build Game", "Builds the game from your Disc 2 ISO (~10 minutes)", ["Build"], 0)
-    let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes",
+    let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music" +
+                            (doa3CostumesAvailable ? ". DOA3 also adds costumes" : ""),
                             ["Choose ISO"], 0, defaultIndex: 0, section: "Custom Soundtracks")
     let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
                         : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
@@ -268,7 +271,8 @@ final class LauncherView: NSView {
              rows: [surround, hitVoices], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
              rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort], hasDefaults: true),
-        Page(name: "Jukebox", info: "Import soundtracks from other discs and costumes from DOA3",
+        Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
+             : "Import soundtracks from other discs",
              rows: [importDiscRow], hasDefaults: false),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
              : "Updates are for the release ZIP; this is a source checkout",
@@ -469,9 +473,9 @@ final class LauncherView: NSView {
         runPythonHelper("tools/import_soundtrack.py", ["--detect", path]) { [weak self] status, text in
             guard let self = self else { return }
             self.planningOptional = false
-            self.taskProgress = nil
             defer { self.needsDisplay = true }
             guard self.buildProcess == nil, !self.installing else { return }
+            self.taskProgress = nil
             let name = (path as NSString).lastPathComponent
             let lastLine = text.split(whereSeparator: \.isNewline).last
                 .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
@@ -558,9 +562,18 @@ final class LauncherView: NSView {
         buildRow.names = ["Build"]
         taskProgress = nil
         stopDeadline = .distantPast
-        notice = importingDisc ? "Disc import cancelled" : "Build cancelled"
+        let cancelledImport = importingDisc
+        notice = cancelledImport ? "Disc import cancelled" : "Build cancelled"
         importingDisc = false
+        if cancelledImport { syncSavedDoa3Source() }
         needsDisplay = true
+    }
+
+    func syncSavedDoa3Source() {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let source = latest["doa3_source"] else { return }
+        settings["doa3_source"] = source
     }
 
     func startBuild() {
@@ -633,7 +646,6 @@ final class LauncherView: NSView {
                 if let path = item.found, !path.isEmpty {
                     args.append("--\(item.id)")
                     args.append(path)
-                    settings["\(item.id)_source"] = path
                 }
             }
         }
@@ -705,9 +717,7 @@ final class LauncherView: NSView {
         taskProgress = nil
         if importingDisc {
             importingDisc = false
-            if let data = try? Data(contentsOf: settingsURL),
-               let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let source = latest["doa3_source"] { settings["doa3_source"] = source }
+            syncSavedDoa3Source()
             if exited && status == 0 {
                 let logURL = root.appendingPathComponent("private/import.log")
                 let tail = logTail(logURL)
@@ -782,6 +792,10 @@ final class LauncherView: NSView {
             if !quiet { notice = "Updates are for the release ZIP; this is a source checkout" }
             return
         }
+        if planningOptional {
+            if !quiet { notice = "Wait for the current task to finish" }
+            return
+        }
         if pending != nil && buildProcess != nil { notice = "Wait for the build to finish"; return }
         installing = pending != nil
         updating = true
@@ -793,7 +807,7 @@ final class LauncherView: NSView {
             let installed = self.installing
             self.updating = false
             self.installing = false
-            if self.buildProcess == nil { self.taskProgress = nil }
+            if self.buildProcess == nil && !self.planningOptional { self.taskProgress = nil }
             if ok && installed {
                 self.pending = nil
                 let msg = output.isEmpty ? "You have the latest version"
@@ -1451,6 +1465,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try FileManager.default.createDirectory(
                 at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            view.syncSavedDoa3Source()
             settings.merge(view.chosen) { $1 }
             let data = try JSONSerialization.data(
                 withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
@@ -1466,6 +1481,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
         guard !launched, settingsReadable else { return }
+        view.syncSavedDoa3Source()
         var kept = view.chosen
         if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3, let saved = settings["screen"] {
             kept["screen"] = saved

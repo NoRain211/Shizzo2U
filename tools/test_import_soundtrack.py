@@ -693,6 +693,25 @@ class ImportFailureTests(unittest.TestCase):
 
 
 class DiscTests(unittest.TestCase):
+    def test_cancelled_reimport_keeps_names_and_marks_album_incomplete(self):
+        import optional_discs
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp, "disc")
+            disc.mkdir()
+            (disc / "bgm.afs").write_bytes(afs([b"\x80\x00" + bytes(100)]))
+            out = Path(tmp, "jukebox")
+            album = out / "doa3"
+            album.mkdir(parents=True)
+            soundtrack.write_tracks(album, "DOA3", [("01.adx", -1, -1, "My Song")])
+            with mock.patch.object(soundtrack, "import_movies", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    soundtrack.import_doa3(soundtrack.Folder(str(disc)), out)
+            self.assertFalse((album / "tracks.txt").exists())
+            self.assertTrue(optional_discs.disc_partially_imported(tmp, "doa3"))
+            self.assertEqual(soundtrack.import_doa3(soundtrack.Folder(str(disc)), out), 1)
+            self.assertEqual(soundtrack.read_names(album)["01.adx"], "My Song")
+            self.assertFalse((album / ".tracks.importing").exists())
+
     def test_reads_and_detects_discs(self):
         adx = b"\x80\x00\x00\x20" + bytes(100)
         with tempfile.TemporaryDirectory() as folder:

@@ -409,7 +409,8 @@ def disc_partially_imported(root, disc_id):
     root = Path(root)
     if not missing_assets(root, disc_id):
         return False
-    if (root / "jukebox" / disc_id / "tracks.txt").is_file():
+    album = root / "jukebox" / disc_id
+    if (album / "tracks.txt").is_file() or (album / ".tracks.importing").is_file():
         return True
     if disc_id == "doa3":
         return _has_christie_core(root) or _has_doa3_disc_files(root / "mods")
