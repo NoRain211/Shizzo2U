@@ -82,11 +82,13 @@ def _christie_disc_dir(root):
     return root / "private" / "play-disc"
 
 
-def _has_christie(root):
-    if not _christie_available(root):
-        return True
+def _has_christie_core(root):
     out = Path(root) / "private" / "christie"
     return (out / "christie.bin").is_file() and (out / "voice.afs").is_file() and (out / "cos00.xpr").is_file()
+
+
+def _has_christie(root):
+    return not _christie_available(root) or _has_christie_core(root)
 
 
 def _has_christie_slope_throws(root):

@@ -1584,6 +1584,7 @@ class LauncherForm : Form
         build.Dispose();
         build = null;
         taskProgress = null;
+        if (task == "import") RefreshDiscSources();
         notice = task == "build" ? "Build cancelled" : "Import cancelled";
         task = "build";
         Invalidate();
@@ -1670,6 +1671,18 @@ class LauncherForm : Form
         Invalidate();
     }
 
+    Dictionary<string, object> RefreshDiscSources()
+    {
+        bool readable;
+        var latest = Game.LoadSettings(out readable);
+        if (!readable) return null;
+        foreach (var kv in latest)
+            if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
+                kv.Key == "doaxbv_source" || kv.Key == "doad_source")
+                baseSettings[kv.Key] = kv.Value;
+        return latest;
+    }
+
     void FinishBuild()
     {
         // Waits for the redirected output to drain.
@@ -1683,6 +1696,7 @@ class LauncherForm : Form
         if (task != "build")
         {
             bool voices = task == "voices";
+            if (!voices) RefreshDiscSources();
             task = "build";
             string importLog = Game.Private(voices ? "voice-import.log" : "import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
@@ -1714,14 +1728,9 @@ class LauncherForm : Form
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
         {
-            bool readable;
-            var latest = Game.LoadSettings(out readable);
-            if (readable)
+            var latest = RefreshDiscSources();
+            if (latest != null)
             {
-                foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
-                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
-                        baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                 {
@@ -1753,6 +1762,7 @@ class LauncherForm : Form
             try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
         }
         // Save once on exit (plain close preserves a saved 21:9 shape; play sizes it to the current monitor).
+        if (task == "import") RefreshDiscSources();
         TrySaveSettings(Tag as string == "play");
     }
 

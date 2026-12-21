@@ -992,9 +992,18 @@ def _sync_doa3_costumes(source_path):
     optional_discs.remember_discs(root, {"doa3": disc_path})
     if not optional_discs._doa3_costumes_available(root) or optional_discs._has_doa3_costumes(root):
         return
-    import game_process
+    try:
+        import game_process
+    except ImportError as error:
+        print(f"Warning: DOA3 costumes could not check if the game is running ({error}); "
+              "soundtrack was still imported.", flush=True)
+        return
     if game_process.game_running(root):
-        print("DOA3 soundtrack imported; restart the game to load DOA3 costumes.", flush=True)
+        if optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") == disc_path:
+            print("DOA3 soundtrack imported; restart the game to load DOA3 costumes.", flush=True)
+        else:
+            print("Warning: DOA3 costumes cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
         return
     disc_dir = optional_discs._christie_disc_dir(root)
     if not (disc_dir / "DOA2" / "datahdd2.afs").is_file():

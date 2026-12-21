@@ -1131,6 +1131,19 @@ class XbeTests(unittest.TestCase):
             self.assertEqual(saved["doa3_source"], str(disc.resolve()))
             self.assertIn("restart the game to load DOA3 costumes.", buf.getvalue())
 
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": None}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                soundtrack._sync_doa3_costumes(disc)
+            self.assertIn("soundtrack was still imported", output.getvalue())
+
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: True)}), \
+                    mock.patch.object(soundtrack.optional_discs, "remembered_discs", return_value={}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                soundtrack._sync_doa3_costumes(disc)
+            self.assertIn("Import the disc again", output.getvalue())
+
             # 3. Offline Jukebox import (Launcher / CLI): runs DOA3 costume import immediately.
             def fake_costumes(cmd):
                 mod_dir = root / "mods" / "doa3-disc" / "costumes" / "05"
