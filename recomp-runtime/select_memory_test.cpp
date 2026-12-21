@@ -321,10 +321,10 @@ void writePicks(const std::filesystem::path &path, const std::string &text)
     recomp_settings_write(path, text);
 }
 
-RecompOverlayText stepList(uint32_t pressed)
+RecompOverlayText stepListAt(unsigned recordIndex, uint32_t pressed)
 {
     resetStack(RECORDS - 0x18);
-    *recomp_memory_u32(STACK + 8) = RECORDS;
+    *recomp_memory_u32(STACK + 8) = RECORDS + recordIndex * RECORD_STRIDE;
     edges[simulatedPad][0] = pressed;
     recomp_select_memory_lookup_manual(0x123e90)();
     check(recomp_runtime.registers.esp == STACK + 4, "choose_costume returns cdecl");
@@ -332,6 +332,8 @@ RecompOverlayText stepList(uint32_t pressed)
     recomp_overlay_take(&text);
     return text;
 }
+
+RecompOverlayText stepList(uint32_t pressed) { return stepListAt(0u, pressed); }
 
 bool test_virtual_row()
 {
@@ -358,8 +360,24 @@ bool test_virtual_row()
     check(!stepList(2).suits[0].visible, "unsupported character keeps stock list");
     record(0)[0x12] = 5;
     check(stepList(0).suits[0].visible, "virtual row independent of Remember Picks");
-    check(stepList(1).suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
+    auto p1Browser = stepList(1);
+    check(p1Browser.suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
         "Up from first opens the list with a real base");
+    /* An unsupported opponent has no swimsuit overlay, but its native costume
+       list still keeps the supported browser from docking over that side. */
+    record(1)[0x12] = 6;
+    record(1)[0x38] = 1; /* record state 1 = native costume list open */
+    nextPickSlot = 1;
+    auto nativeOpponent = stepListAt(1, 0);
+    check(nativeOpponent.suits[0].visible && nativeOpponent.suits[0].browsing &&
+        nativeOpponent.suits[1].native_list && !nativeOpponent.suits[1].visible,
+        "opposite native costume list is tracked separately from swimsuit overlay");
+    record(1)[0x38] = 0; /* native costume list closed */
+    auto nativeClosed = stepListAt(1, 0);
+    check(nativeClosed.suits[0].browsing && !nativeClosed.suits[1].native_list,
+        "closing the native costume list clears its visibility");
+    nextPickSlot = 2;
+    record(1)[0x12] = 0;
     check(!stepList(0x200).suits[0].browsing && pickerActive[0], "Back returns to the swimsuit row");
     check(!stepList(1).suits[0].active && record(0)[0] == 19 && chosen[0] == -1 && !pickerActive[0],
         "Up reaches last");

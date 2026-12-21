@@ -253,6 +253,55 @@ int main()
                     rightHalfCovered = true;
         expect("dual-side browser narrows to left drawer leaving fighter visible", !rightHalfCovered);
     }
+    {
+        const RecompOverlayText saved = suits;
+        suits.suits[0].visible = suits.suits[0].browsing = true;
+        suits.suits[1].visible = suits.suits[1].browsing = true;
+        suits.suits[0].row_count = suits.suits[1].row_count = 1;
+        std::strcpy(suits.suits[0].title, "DOAXBV   WWWWWWWWWWWWWWWWWWWWWWWW   307");
+        std::strcpy(suits.suits[1].title, "DOAXBV   WWWWWWWWWWWWWWWWWWWWWWWW   307");
+        std::strcpy(suits.suits[0].rows[0], "1   WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+        std::strcpy(suits.suits[1].rows[0], "1   WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        bool overflow = false;
+        bool drawerText = false;
+        for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer) {
+                if (v.pos.x > 176.f && v.pos.x < 326.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    overflow = true;
+                if (v.pos.x > 462.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    overflow = true;
+                if (v.pos.x > 391.f && v.pos.x < 455.f && v.pos.y >= 96.f && v.pos.y < 144.f)
+                    drawerText = true;
+            }
+        expect("dual-side drawer header and rows stay within drawer width", !overflow);
+        expect("dual-side drawer still draws clipped label text", drawerText);
+
+        /* An unsupported opponent's native costume list has no swimsuit
+           overlay, but still keeps the browsing side in its narrow drawer. */
+        suits = saved;
+        suits.suits[0].visible = suits.suits[0].browsing = true;
+        suits.suits[1].visible = false;
+        suits.suits[1].browsing = false;
+        suits.suits[1].native_list = true;
+        dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        bool oppositePortraitCovered = false;
+        bool ownDrawerCovered = false;
+        for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer) {
+                if (v.pos.x > 329.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    oppositePortraitCovered = true;
+                if (v.pos.x >= 41.f && v.pos.x <= 173.f && v.pos.y >= 96.f && v.pos.y < 288.f)
+                    ownDrawerCovered = true;
+            }
+        expect("native opposite costume list keeps browsing side in narrow drawer",
+            !oppositePortraitCovered);
+        expect("native-list opponent still draws browsing side's own drawer",
+            ownDrawerCovered);
+        suits = saved;
+    }
     for (const auto &sz : sizes) {
         const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
         ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &suits,

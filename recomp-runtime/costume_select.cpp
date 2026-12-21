@@ -246,6 +246,16 @@ void cancelConfirmed(unsigned slot, uint8_t character)
     if (pickers[slot].girl == girl) finish(slot, false);
 }
 
+void setNativeList(unsigned slot, bool visible)
+{
+    if (slot >= RECOMP_COSTUME_BANKS) return;
+    auto &out = overlay.suits[slot % 2];
+    if (out.native_list == visible) return;
+    if (visible) out = {};
+    out.native_list = visible;
+    recomp_overlay_publish(RECOMP_OVERLAY_COSTUME_SELECT, &overlay);
+}
+
 /* X/Y are alternate costume columns on stock rows. Consume them only
    while the virtual row owns focus. A and Back otherwise reach DOA2U. */
 bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed)

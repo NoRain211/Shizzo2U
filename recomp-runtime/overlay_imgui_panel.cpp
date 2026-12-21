@@ -504,15 +504,20 @@ void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &pi
             const float badgeWidth = badge ? 54.f * sx : 0.f;
             if (badge) drawSwimBadge(dl, ImVec2(rx, top + (height - 18.f) * scale * 0.5f),
                 badgeWidth, scale, slot.active);
+            const float maxTextWidth = rw - badgeWidth - 16.f * scale;
+            if (maxTextWidth <= 0.f) return;
             const float size = recomp_overlay_hud_fit_font_size(font, px * scale, 0.55f,
-                rw - badgeWidth - 16.f * scale, label);
-            dl->AddText(font, size, ImVec2(rx + badgeWidth + 8.f * scale, top + (height * scale - size) * 0.5f),
-                fg, label);
+                maxTextWidth, label);
+            const float left = rx + badgeWidth + 8.f * scale;
+            const ImVec4 clip(left, top, left + maxTextWidth, top + height * scale);
+            dl->AddText(font, size, ImVec2(left, top + (height * scale - size) * 0.5f),
+                fg, label, nullptr, 0.f, &clip);
         };
         const ImU32 selected = IM_COL32(15, 83, 156, 255);
         const ImU32 panel = IM_COL32(12, 19, 31, 245);
         if (slot.browsing) {
-            const bool dockOpposite = !text.suits[side ^ 1u].visible;
+            const auto &opposite = text.suits[side ^ 1u];
+            const bool dockOpposite = !opposite.visible && !opposite.native_list;
             const float listX = dockOpposite ? oppX : ownX;
             const float listW = dockOpposite ? fullWidth : 132.f * sx;
             const ImU32 listBg = dockOpposite ? panel : IM_COL32(12, 19, 31, 195);

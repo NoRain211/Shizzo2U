@@ -48,6 +48,7 @@ enum {
     SELECT_RECORD_CURSOR = 0x14u,
     SELECT_RECORD_PICKS = 0x17u,
     SELECT_RECORD_SIDE = 0x18u,
+    SELECT_RECORD_STATE = 0x38u, /* 0 choose character, 1 choose costume, 2 confirmed */
     SIDE_SLOT = 0x008a56dcu,      /* side -> controller slot */
     PAD_SLOTS = 0x006e2264u,      /* slot -> physical pad, stride 8 */
     PAD_PRESSED = 0x0087d268u,    /* pressed edges, stride 0x30 */
@@ -379,16 +380,21 @@ void choose_costume()
 {
     const uint32_t args[] = {kernel_arg(1), kernel_arg(2)};
     const uint32_t record = args[1];
-    if (!offline() || pad_of(record) < 0 ||
-        !costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
+    if (!offline() || pad_of(record) < 0) {
         sub_00123E90();
+        return;
+    }
+    const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
+    if (!costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
+        const uint32_t result = kernel_call_lifted(sub_00123E90, args, 2);
+        costume_select::setNativeList(slot, guest_byte(record + SELECT_RECORD_STATE) == 1u);
+        kernel_return(0, result);
         return;
     }
     const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
     const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
     const unsigned padSlot = side < SELECT_RECORD_COUNT ? guest_byte(SIDE_SLOT + side) : SELECT_RECORD_COUNT;
     const unsigned pad = padSlot < SELECT_RECORD_COUNT ? guest_byte(PAD_SLOTS + padSlot * 8) : SELECT_RECORD_COUNT;
-    const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
     if (cursor >= SELECT_RECORD_GROUPS || pad >= SELECT_RECORD_COUNT || slot >= SELECT_RECORD_COUNT) {
         sub_00123E90();
         return;
