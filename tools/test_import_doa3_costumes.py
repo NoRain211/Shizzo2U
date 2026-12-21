@@ -321,7 +321,9 @@ class Doa3SkeletonAdaptationTests(unittest.TestCase):
 
         # Section C: chest APV morph on OBJ 0 vertex 1 (top of chest).
         apv = costume_format.pack_apv_section([
-            (0, np.array([1]), [v0[[1], :3], v0[[1], :3] + np.array([[0.0, 0.0, 0.01]], np.float32)], np.zeros(0, int), []),
+            (0, np.array([1]), [v0[[1], :3], v0[[1], :3] + np.array([[0.0, 0.0, 0.01]], np.float32)],
+             np.array([1]), [v0[[1], 3:6], np.array([[1., 0., 0.]], np.float32)]),
+            (0x80000000, np.array([1]), [v0[[1], :3]], np.array([1]), [v0[[1], 3:6]]),
         ])
         apv += bytes(-len(apv) % 4)
 
@@ -381,6 +383,27 @@ class Doa3SkeletonAdaptationTests(unittest.TestCase):
         self.assertAlmostEqual(cz, -0.02, places=5)
         self.assertLess(cy, 0.26)
         self.assertLess(rad, 0.14)
+        np.testing.assert_array_equal(v0_out[:, 3:6], v0[:, 3:6])
+
+        # An off-axis neck adjustment tilts the chest and the joint triangles.
+        target_offsets[1][2] = 0.03
+        tilted, tilted_cat = costume_doa3_physics.adapt_doa3_skeleton(xpr, cat, target_offsets)
+        for obj in objs:
+            verts = np.frombuffer(tilted, "<f4", 3 * 8, obj.slots[0][1]).reshape(3, 8)
+            a, b, c = verts[:, :3]
+            # The two strips have opposite winding but both start with +Z normals.
+            face = np.cross(c - a, b - a) if obj.index == 0 else np.cross(b - a, c - a)
+            face /= np.linalg.norm(face)
+            np.testing.assert_allclose(verts[:, 3:6], np.tile(face, (3, 1)), atol=1e-6)
+            if obj.index == 0:
+                regular, mirror = costume_format.apv_sets(tilted_cat)
+                np.testing.assert_array_equal(regular[5][0], verts[[1], 3:6])
+                np.testing.assert_array_equal(mirror[5][0], verts[[1], 3:6] * [-1, 1, 1])
+                self.assertAlmostEqual(float(regular[5][1][0] @ face), 0.0, places=6)
+            else:
+                joint_at = costume_format.u32(tilted_cat, 16) + fb
+                joint = np.frombuffer(tilted_cat, "<f4", 14 * 4, joint_at).reshape(14, 4)
+                np.testing.assert_allclose(joint[[11, 13], :3], verts[[1, 2], 3:6], atol=1e-6)
 
     def test_adapt_doa3_physics_reuses_root_mean_for_shared_p40_and_isolates_offset_errors(self):
         if costume_format.np is None:

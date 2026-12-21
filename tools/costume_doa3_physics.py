@@ -618,18 +618,48 @@ def _pack_sphere(points):
     return struct.pack("<4f", float(center[0]), float(center[1]), float(center[2]), radius + 1e-6)
 
 
-def _update_obj_bounds(out_xpr, ob, verts):
-    """Recompute an XPR object's and its materials' bounding spheres from `verts`."""
-    if not len(verts):
-        return
+def _rotate_normals(normals, rotations):
+    """Apply per-vertex unit quaternions, retaining the authored shading and length."""
+    axis = rotations[:, :3]
+    twice = 2 * np.cross(axis, normals)
+    return normals + rotations[:, 3:] * twice + np.cross(axis, twice)
+
+
+def _adapt_mesh(out_xpr, ob, verts, delta):
+    """Move a regular mesh, rotate its normals with the surface and update bounds."""
+    vn, vo, inum, ioff = ob.slots[0]
+    if not vn:
+        return np.empty((0, 4))
+    before = verts[:, :3].copy()
+    verts[:, :3] += delta
+    old = np.zeros((vn, 3))
+    new = np.zeros_like(old)
     out_xpr[ob.off + 0x10:ob.off + 0x20] = _pack_sphere(verts[:, :3])
-    _vn, _vo, inum, ioff = ob.slots[0]
     idx = np.frombuffer(out_xpr, "<u2", inum, ioff)
     for m in ob.mats:
         start, count = m.tail[1], m.tail[2]
         seq = idx[start:start + count + 2]
-        if len(seq):
-            out_xpr[m.off + 0x10:m.off + 0x20] = _pack_sphere(verts[seq, :3])
+        if m.tail[3] != 2 or len(seq) != count + 2 or seq.max() >= vn:
+            raise ValueError(f"invalid regular strip on OBJ {ob.index}")
+        out_xpr[m.off + 0x10:m.off + 0x20] = _pack_sphere(verts[seq, :3])
+        a, b, c = seq[:-2], seq[1:-1], seq[2:]
+        for xyz, total in ((before, old), (verts[:, :3], new)):
+            faces = np.cross(xyz[b] - xyz[a], xyz[c] - xyz[a])
+            faces[1::2] *= -1
+            for corners in (a, b, c):
+                np.add.at(total, corners, faces)
+
+    # Shortest rotation between area-weighted normals. Degenerate or opposing
+    # faces have no unique turn, so leave their authored normals alone.
+    lengths = np.linalg.norm(old, axis=1) * np.linalg.norm(new, axis=1)
+    turns = np.column_stack((np.cross(old, new), lengths + (old * new).sum(axis=1)))
+    norm = np.linalg.norm(turns, axis=1)
+    valid = norm > lengths * 1e-8
+    turns[valid] /= norm[valid, None]
+    turns[~valid] = 0
+    verts[:, 3:6] = _rotate_normals(verts[:, 3:6], turns)
+    out_xpr[vo:vo + vn * 32] = verts.tobytes()
+    return turns
 
 
 def _adapt_doa3_physics(out_cat, move_pt):
@@ -848,10 +878,8 @@ def adapt_doa3_skeleton(xpr, cat, target_offsets):
         dif = shift(bone, v[:, :3]).astype(np.float32)
         if not np.any(dif):
             continue
-        v[:, :3] += dif
-        out_xpr[vo:vo + vn * 32] = v.tobytes()
-        _update_obj_bounds(out_xpr, ob, v)
-        obj_deltas[oi] = (v, dif)
+        turns = _adapt_mesh(out_xpr, ob, v, dif)
+        obj_deltas[oi] = (v, dif, turns)
 
     # Adapt Section-D joint meshes, pivots (rows 6..9), and ring rows (10..).
     for _r, fb, ib, joint_obj, a, b in read_joints(out_cat):
@@ -887,15 +915,19 @@ def adapt_doa3_skeleton(xpr, cat, target_offsets):
         dif_a = shift(a, v[:, :3])
         dif_b = shift(parent, v[:, :3] + (old[a] - old[parent])) - errors[a]
         t = w_of[:, None] / 16.0
-        v[:, :3] += ((1.0 - t) * dif_a + t * dif_b).astype(np.float32)
-        out_xpr[vo:vo + vn * 32] = v.tobytes()
-        _update_obj_bounds(out_xpr, ob, v)
+        dif = ((1.0 - t) * dif_a + t * dif_b).astype(np.float32)
+        turns = _adapt_mesh(out_xpr, ob, v, dif)
+        obj_deltas[joint_obj] = (v, dif, turns)
 
         block[6, :3] += shift(a, block[6, :3])[0]
         block[9, :3] += shift(a, block[9, :3])[0]
         block[7, :3] += shift(parent, block[7, :3])[0]
         block[8, :3] += shift(parent, block[8, :3])[0]
         new_delta = new[parent] - new[a]
+        if rings:
+            rows = [row + 1 for _, row, _ in rings]
+            indices = [idxs[0] for _, _, idxs in rings]
+            block[rows, :3] = _rotate_normals(block[rows, :3], turns[indices])
         for weight, ring_row, idxs in rings:
             v_pos = v[idxs[0], :3].astype(float)
             if weight == 16:
@@ -912,13 +944,17 @@ def adapt_doa3_skeleton(xpr, cat, target_offsets):
         repacked = []
         changed = False
         for mesh, mir, pidx, pos_list, nidx, nrm_list in apv_sets(bytes(out_cat)):
-            if mesh in obj_deltas and len(pidx) > 0:
-                verts_new, delta = obj_deltas[mesh]
+            if mesh in obj_deltas and (len(pidx) or len(nidx)):
+                verts_new, delta, turns = obj_deltas[mesh]
                 mir_vec = np.array([-1.0, 1.0, 1.0], dtype=np.float32) if mir else np.ones(3, dtype=np.float32)
                 d_sel = delta[pidx] * mir_vec
                 new_pos = [verts_new[pidx, :3] * mir_vec]
                 new_pos.extend(p + d_sel for p in pos_list[1:])
                 pos_list = new_pos
+                if len(nidx):
+                    nrm_list = [verts_new[nidx, 3:6] * mir_vec] + [
+                        _rotate_normals(n * mir_vec, turns[nidx]) * mir_vec for n in nrm_list[1:]
+                    ]
                 changed = True
             repacked.append((mesh | (0x80000000 if mir else 0), pidx, pos_list, nidx, nrm_list))
         if changed:
