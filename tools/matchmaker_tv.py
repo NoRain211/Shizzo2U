@@ -394,6 +394,9 @@ class MatchmakerTv:
         if me is None:
             return status(self.E_ACCESSDENIED)
         if action == TV_ACTION_LEAVE:
+            entry = self.watching.get(me.xuid)
+            if entry is not None and entry[0] != kid:
+                return status(self.HRESULT_OK)
             return status(self.HRESULT_OK) + self.unwatch(me.xuid, now)
         session = self.mm.sessions.get(kid)
         if session is None or not session.public_session or session.digest != me.digest:

@@ -420,6 +420,12 @@ static void local_logoff(void *self)
     local.invite_pending = false;
 }
 
+static bool local_account_online(void *self)
+{
+    (void)self;
+    return local.logged_on;
+}
+
 /* --- sessions and search --- */
 
 static RecompLiveRequest local_session_create(void *self, const uint32_t slots[RECOMP_LIVE_SESSION_SLOTS],
@@ -989,6 +995,7 @@ static const RecompLiveBackend local_backend = {
     local_tv_lobby_state,
     local_tv_publish,
     local_tv_set_callbacks,
+    local_account_online,
 };
 
 const RecompLiveBackend *recomp_live_backend_local(void)

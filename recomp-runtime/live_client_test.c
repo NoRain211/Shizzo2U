@@ -1114,6 +1114,8 @@ static void checkHeartbeatRefused(const RecompLiveIdentity *identity)
     const RecompLiveRequest request = backend->logon(backend->self);
     answer_logon(false, 0u, 0x0a010009u);
     check("the refused heartbeat test logs on", done(request) && local_ina == net_ina(0x0a010009u));
+    check("a logged-on account reports online", backend->account_online != NULL &&
+        backend->account_online(backend->self));
     backend->release(backend->self, request);
     const unsigned before = forget_calls;
     captured_count = 0u;
@@ -1121,6 +1123,8 @@ static void checkHeartbeatRefused(const RecompLiveIdentity *identity)
     answer_logon(true, 0x80070005u, 0u); /* E_ACCESSDENIED */
     check("a refused heartbeat signs the account out",
         forget_calls == before + 1u && forget_ina == 0u && local_ina == 0u);
+    check("signing out clears account online", backend->account_online != NULL &&
+        !backend->account_online(backend->self));
     captured_count = 0u;
     recomp_live_client_tick(12000u);
     check("and ends the heartbeats", captured_count == 0u);

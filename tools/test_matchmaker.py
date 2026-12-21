@@ -1041,6 +1041,42 @@ class LiveTest(unittest.TestCase):
         chat(d_at, other, 1.6, [])
         chat(A_AT, other, 1.7, [A_AT])
 
+    def test_tv_chat_leave_does_not_revoke_a_newer_watch(self):
+        self.online()
+        full = self.put(slots=(2, 0, 0, 0))[2]
+        other = self.put()[2]
+        self.join(B_AT, B, full, 0.1)
+        self.members(full, [A, B], 0.2)
+        self._tv_watch(C_AT, full, mm.TV_ACTION_WATCH, self.next_request(), 0.3)
+        self._tv_watch(C_AT, other, mm.TV_ACTION_WATCH, self.next_request(), 0.4)
+        # A delayed LEAVE for the old channel must not remove the newer watch.
+        self._tv_watch(C_AT, full, mm.TV_ACTION_LEAVE, self.next_request(), 0.5)
+        self.assertIn(C, self.server.sessions[other].tv.spectators)
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, other, 2) + b"gg"
+        replies = self.send(live(mm.CHAT, body), C_AT, 0.6)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.HRESULT_OK))
+        self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], [A_AT, C_AT])
+
+    def test_tv_chat_requires_the_current_build_after_account_relogon(self):
+        self.online()
+        kid = self.put(slots=(2, 0, 0, 0))[2]
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, self.next_request(), 0.1)
+        # The same account signs in from another endpoint on a different build: the
+        # inherited spectator entry must not keep its chat eligibility.
+        c2_at = ("192.0.2.45", 40001)
+        self.logon(c2_at, C, digest=OTHER_BUILD, now=0.2)
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, kid, 2) + b"gg"
+        replies = self.send(live(mm.CHAT, body), c2_at, 0.3)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.E_INVALIDARG))
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, kid, 2) + b"hi"
+        replies = self.send(live(mm.CHAT, body), A_AT, 0.4)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.HRESULT_OK))
+        self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], [A_AT])
+
     def test_members_behind_one_router_pair_past_the_address_cap(self):
         router = "198.51.100.20"
         fourth = proof_for(bytes((3,)) * 32)

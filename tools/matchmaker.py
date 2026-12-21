@@ -1202,7 +1202,8 @@ class Matchmaker:
 
     def can_chat(self, session, account):
         return self.session_member(session, account) or (
-            session.public_session and account.xuid in session.tv.spectators)
+            session.public_session and account.digest == session.digest and
+            account.xuid in session.tv.spectators)
 
     def live_chat(self, body, nonce, sender, now):
         """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""

@@ -158,12 +158,14 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
 
 static struct {
     RecompLiveUser me;
+    bool account_online;
     RecompLiveTvCallbacks cbs;
     RecompLiveTvRow rows[4];
     uint32_t row_count;
     uint8_t last_watch_kid[8];
     uint8_t last_watch_action;
     unsigned watch_calls;
+    bool fail_watch;
     unsigned find_calls;
     unsigned publish_calls;
     uint8_t last_publish_kind;
@@ -178,6 +180,7 @@ static struct {
 } mock;
 
 static bool mock_local_user(void *s, RecompLiveUser *u) { (void)s; *u = mock.me; return true; }
+static bool mock_account_online(void *s) { (void)s; return mock.account_online; }
 static RecompLiveRequest mock_find(void *s, const uint8_t kid[8])
 {
     (void)s; (void)kid;
@@ -194,8 +197,9 @@ static uint32_t mock_results(void *s, RecompLiveRequest req, RecompLiveSession *
 }
 static RecompLiveStatus mock_poll(void *s, RecompLiveRequest req, uint32_t *hr)
 {
-    (void)s; (void)req;
+    (void)s;
     if (hr != NULL) *hr = 0u;
+    if (mock.fail_watch && req == mock.last_watch_req) return RECOMP_LIVE_FAILED;
     return RECOMP_LIVE_DONE;
 }
 static void mock_release(void *s, RecompLiveRequest req) { (void)s; (void)req; }
@@ -258,6 +262,7 @@ static void reset_all(void)
     recomp_runtime.memory_region_count = 1u; /* mark guest RAM available */
     *recomp_memory(0x00878392u, 1u) = 21u;   /* default to DOA ONLINE frontend (g_game_mode = 21) */
     memset(&mock, 0, sizeof mock);
+    mock.account_online = true;
     mock.me.xuid = 0x0009000000000099ull;
     snprintf(mock.me.gamertag, sizeof mock.me.gamertag, "SPECTATOR");
     mock.me.address.virtual_ina = 0x0900010au;
@@ -276,6 +281,7 @@ static void reset_all(void)
     mock_backend.tv_lobby_state = mock_tv_lobby_state;
     mock_backend.tv_publish = mock_tv_publish;
     mock_backend.tv_set_callbacks = mock_tv_set_callbacks;
+    mock_backend.account_online = mock_account_online;
 
     recomp_live_tv_set_native_ui(false);
     recomp_live_backend_set(&mock_backend);
@@ -619,6 +625,56 @@ static void test_browser_watch_waitlist_and_close(void)
     CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_format_overlay(&ov);
     CHECK(ov.count >= 1u && strstr(ov.line[0], "Host closed lobby") != NULL);
+}
+
+/* 2b. Losing the account ends TV chat eligibility until a fresh watch confirms it. */
+static void test_tv_chat_requires_logged_on_account(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {1u};
+    uint8_t chat_kid[8];
+    memcpy(mock.next_status.kid, kid, 8u);
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(100u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
+    mock.account_online = false;
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
+    mock.account_online = true;
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(120u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
+}
+
+static void test_leave_retries_until_acknowledged(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {1u};
+    memcpy(mock.next_status.kid, kid, 8u);
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(100u);
+    recomp_live_tv_leave();
+    mock.fail_watch = true;
+    recomp_live_tv_tick(200u);
+    CHECK(mock.watch_calls == 2u && !recomp_live_tv_chat_kid(NULL));
+    mock.fail_watch = false;
+    recomp_live_tv_tick(5200u);
+    CHECK(mock.watch_calls == 3u && mock.last_watch_action == RECOMP_LIVE_TV_ACTION_LEAVE);
+    CHECK(memcmp(mock.last_watch_kid, kid, 8u) == 0);
+    recomp_live_tv_tick(5300u);
+    recomp_live_tv_tick(11000u);
+    CHECK(mock.watch_calls == 3u);
+
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(11100u);
+    recomp_live_tv_leave();
+    mock.fail_watch = true;
+    recomp_live_tv_tick(11200u);
+    mock.fail_watch = false;
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(11300u);
+    recomp_live_tv_tick(17000u);
+    CHECK(mock.watch_calls == 6u && recomp_live_tv_chat_kid(NULL));
 }
 
 /* 3. On-demand publishing (0 viewers -> 0 publishes; hidden rollback skipped) & non-host step-back. */
@@ -1187,6 +1243,8 @@ int main(void)
     test_shadow_roster_skips_stale_local_xuid();
     test_lobby_list_hides_placeholder_and_viewer();
     test_browser_watch_waitlist_and_close();
+    test_tv_chat_requires_logged_on_account();
+    test_leave_retries_until_acknowledged();
     test_on_demand_publish_and_step_back();
     test_teardown_guard_direct_full_watch_and_backend_sync();
     test_join_after_match_and_lobby_exit_freeze();

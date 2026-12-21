@@ -278,6 +278,8 @@ struct RecompLiveBackend {
     void (*tv_lobby_state)(void *self, const RecompLiveTvState *state);
     void (*tv_publish)(void *self, const uint8_t kid[8], uint8_t stream_kind, const uint8_t *payload, uint16_t size);
     void (*tv_set_callbacks)(void *self, const RecompLiveTvCallbacks *callbacks);
+    /* True while the account is logged on; a lost account ends DOA TV chat eligibility. */
+    bool (*account_online)(void *self);
 };
 
 /* The backend live_xapi.c uses; NULL until recomp_live_backend_set. */

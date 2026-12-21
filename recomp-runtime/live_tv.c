@@ -15,6 +15,7 @@
 enum {
     TV_LOBBY_STATE_MS = 2000u,
     TV_LIST_REFRESH_MS = 4000u,
+    TV_LEAVE_RETRY_MS = 5000u,
     TV_NOTICE_MS = 4500u,
     TV_GAME_SFX_PLAY_EX = 0x000fe450u,
 };
@@ -40,6 +41,7 @@ static struct {
     RecompLiveTvState watch_state;
     bool has_watch_state;
     RecompLiveRequest watch_req;
+    uint64_t retry_leave_ms;
     uint8_t watch_action_pending;
     uint8_t watch_viewers;
     uint8_t watch_max;
@@ -182,6 +184,11 @@ static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
     release_req(&tv.watch_req);
     tv.watch_action_pending = action;
     tv.watch_req = tv.backend->tv_watch(tv.backend->self, kid, action);
+    /* Live heartbeats can keep a stale spectator subscribed after packet loss. */
+    if (action == RECOMP_LIVE_TV_ACTION_LEAVE)
+        tv.retry_leave_ms = tv.now_ms + TV_LEAVE_RETRY_MS;
+    else if (tv.watch_req != 0u)
+        tv.retry_leave_ms = 0u;
     return tv.watch_req != 0u;
 }
 
@@ -627,6 +634,11 @@ RecompLiveTvMode recomp_live_tv_mode(void) { return tv.mode; }
 bool recomp_live_tv_chat_kid(uint8_t kid[8])
 {
     if (tv.mode != RECOMP_LIVE_TV_WATCHING || !tv.watch_confirmed) return false;
+    if (tv.backend != NULL && tv.backend->account_online != NULL &&
+        !tv.backend->account_online(tv.backend->self)) {
+        tv.watch_confirmed = false;
+        return false;
+    }
     if (kid != NULL) memcpy(kid, tv.watch_kid, 8u);
     return true;
 }
@@ -851,7 +863,10 @@ static void poll_requests(void)
                 tv.backend->tv_status(tv.backend->self, tv.watch_req, &status);
             const uint8_t action = tv.watch_action_pending;
             release_req(&tv.watch_req);
-            if (got && tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(status.kid, tv.watch_kid, 8u) == 0)
+            if (got && action == RECOMP_LIVE_TV_ACTION_LEAVE && memcmp(status.kid, tv.watch_kid, 8u) == 0)
+                tv.retry_leave_ms = 0u;
+            if (got && action != RECOMP_LIVE_TV_ACTION_LEAVE &&
+                tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(status.kid, tv.watch_kid, 8u) == 0)
                 tv.watch_confirmed = true;
             if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
                 if (got) {
@@ -876,6 +891,9 @@ static void poll_requests(void)
             }
         }
     }
+
+    if (tv.watch_req == 0u && tv.retry_leave_ms != 0u && tv.now_ms >= tv.retry_leave_ms)
+        send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
 
     if (tv.watch_find_req != 0u) {
         const RecompLiveStatus st = tv.backend->poll(tv.backend->self, tv.watch_find_req, &hr);
