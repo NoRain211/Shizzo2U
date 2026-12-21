@@ -40,6 +40,8 @@ const char *recomp_input_host_source_label(bool pad, int source)
     case 0x28: return "Down";
     case 'W': return "W";
     case 'S': return "S";
+    case 'E': return "E";
+    case 'Q': return "Q";
     case 'Z': return "Z";
     case 'X': return "X";
     default: return NULL;
@@ -169,9 +171,65 @@ static void test_keyboard_bindings_and_shadowing(void)
     expect("uninstall removes hook", installed_hook == NULL);
 }
 
+static void test_random_hint_pill(void)
+{
+    RecompOverlayRandomHint out;
+    expect("hidden clears output", !recomp_select_random_hud_format(false, RECOMP_INPUT_PROMPT_XBOX, NULL, &out) &&
+        !out.visible && out.key[0] == '\0');
+    expect("xbox LT", recomp_select_random_hud_format(true, RECOMP_INPUT_PROMPT_XBOX, NULL, &out) &&
+        out.visible && out.input_style == RECOMP_OVERLAY_INPUT_XBOX && strcmp(out.key, "LT") == 0);
+    expect("playstation L2", recomp_select_random_hud_format(true, RECOMP_INPUT_PROMPT_PLAYSTATION, NULL, &out) &&
+        out.visible && out.input_style == RECOMP_OVERLAY_INPUT_PLAYSTATION && strcmp(out.key, "L2") == 0);
+    expect("keyboard E", recomp_select_random_hud_format(true, RECOMP_INPUT_PROMPT_KEYBOARD, "E", &out) &&
+        out.visible && out.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD && strcmp(out.key, "E") == 0);
+    expect("empty keyboard hides", !recomp_select_random_hud_format(true, RECOMP_INPUT_PROMPT_KEYBOARD, "", &out) &&
+        !out.visible);
+
+    for (unsigned i = 0u; i < RECOMP_INPUT_BIND_COUNT; ++i) stub_kb_bound[i] = -1;
+    stub_kb_bound[RECOMP_INPUT_BIND_LTRIG] = 'E';
+    stub_prompt_mode = RECOMP_INPUT_PROMPT_KEYBOARD;
+
+    recomp_stage_variant_hud_install(true);
+
+    RecompOverlayHudSnapshot snap;
+    recomp_stage_variant_hud_on_random_hint(true);
+    expect("keyboard E published",
+        recomp_overlay_hud_take_all(&snap) && snap.random_hint.visible &&
+        snap.random_hint.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD &&
+        strcmp(snap.random_hint.key, "E") == 0);
+
+    stub_kb_bound[RECOMP_INPUT_BIND_LTRIG] = 'Q';
+    recomp_stage_variant_hud_on_random_hint(true);
+    expect("rebound keyboard Q shown",
+        recomp_overlay_hud_take_all(&snap) && snap.random_hint.visible &&
+        strcmp(snap.random_hint.key, "Q") == 0);
+
+    stub_kb_bound[RECOMP_INPUT_BIND_LTRIG] = -1;
+    recomp_stage_variant_hud_on_random_hint(true);
+    expect("unbound keyboard key suppresses random hint",
+        !recomp_overlay_hud_take_all(&snap) && !snap.random_hint.visible);
+
+    stub_kb_bound[RECOMP_INPUT_BIND_LTRIG] = 'E';
+    recomp_stage_variant_hud_on_random_hint(true);
+    recomp_stage_variant_hud_on_frame();
+    expect("survives active frame", recomp_overlay_hud_take_all(&snap) && snap.random_hint.visible);
+    recomp_stage_variant_hud_on_frame();
+    recomp_stage_variant_hud_on_frame();
+    expect("survives 2 missed frames", recomp_overlay_hud_take_all(&snap) && snap.random_hint.visible);
+    recomp_stage_variant_hud_on_frame();
+    expect("clears on 3rd missed frame", !recomp_overlay_hud_take_all(&snap) && !snap.random_hint.visible);
+
+    recomp_stage_variant_hud_on_random_hint(true);
+    recomp_stage_variant_hud_on_random_hint(false);
+    expect("false clears immediately", !recomp_overlay_hud_take_all(&snap) && !snap.random_hint.visible);
+
+    recomp_stage_variant_hud_install(false);
+}
+
 int main(void)
 {
     test_format_all_variants();
     test_keyboard_bindings_and_shadowing();
+    test_random_hint_pill();
     return failures == 0 ? 0 : 1;
 }
