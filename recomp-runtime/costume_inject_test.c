@@ -434,6 +434,8 @@ static int test_story_cutscene_slot_mapping(void)
     *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x0cu;
     *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 20u;
     *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(0u) == 1u); /* Helena: opponent team */
+    CHECK(recomp_costume_inject_menu_bank(1u) == 0u); /* Leifang: human team */
 
     use_team_assets = true;
     stub_team_assets[0] = &suit;
@@ -464,6 +466,8 @@ static int test_story_cutscene_slot_mapping(void)
     *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 0u;
     *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 0u;
     *recomp_memory(ADDR_MATCH_SIDE_HUMAN + MATCH_SIDE_STRIDE, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(0u) == 1u); /* Leifang: P2 human team */
+    CHECK(recomp_costume_inject_menu_bank(1u) == 0u); /* Helena: opposing team */
     stub_team_assets[0] = NULL;
     stub_team_assets[1] = &suit;
     stub_swap_counter = 21u;
@@ -487,6 +491,8 @@ static int test_story_cutscene_slot_mapping(void)
     *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x05u;
     *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 2u;
     *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(0u) == 0u);
+    CHECK(recomp_costume_inject_menu_bank(1u) == 1u);
     stub_team_assets[0] = &suit;
     stub_team_assets[1] = NULL;
     stub_swap_counter = 22u;
@@ -501,6 +507,8 @@ static int test_story_cutscene_slot_mapping(void)
 
     /* Outside Story demo scenes (gameplay demo=0 or Versus mode=5), bank f stays untouched. */
     *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 0u;
+    CHECK(recomp_costume_inject_menu_bank(0u) == 0u);
+    CHECK(recomp_costume_inject_menu_bank(1u) == 1u);
     stub_swap_counter = 23u;
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = slot_obj_addr(1u, 2u);
     CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
@@ -508,6 +516,31 @@ static int test_story_cutscene_slot_mapping(void)
 
     use_team_assets = false;
     stub_team_assets[0] = stub_team_assets[1] = NULL;
+    return 0;
+}
+
+static int test_story_menu_bank_lookup_by_bone_bank(void)
+{
+    recomp_costume_inject_install();
+
+    /* Free camera aims at a fighter bone bank, not a slot index: put Leifang
+       (story player) in slot 0 using bone bank 1 and Helena in slot 1 using
+       bone bank 0. Routing must follow each slot's bone bank. */
+    memset(guest_ram, 0, TEST_RAM_SIZE);
+    setup_slot(0u, 1u, 0x0cu, 20u, 1u, 2u, 8u, 9u);
+    setup_slot(1u, 0u, 0x07u, 0u, 1u, 2u, 8u, 9u);
+    *recomp_memory(ADDR_BATTLE_GAME_MODE, 1u) = 3u;
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 1u;
+    *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u) = 0x0cu;
+    *recomp_memory(ADDR_STORY_PLAYER_COS, 1u) = 20u;
+    *recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(1u) == 0u);
+    CHECK(recomp_costume_inject_menu_bank(0u) == 1u);
+    CHECK(recomp_costume_inject_menu_bank(2u) == 2u);
+
+    *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) = 0u;
+    CHECK(recomp_costume_inject_menu_bank(1u) == 1u);
+    CHECK(recomp_costume_inject_menu_bank(0u) == 0u);
     return 0;
 }
 
@@ -666,6 +699,7 @@ int main(void)
     if (test_bare_hands_multi_material_and_reset() != 0) { free(guest_ram); return 1; }
     if (test_native_hands_and_stock_restore() != 0) { free(guest_ram); return 1; }
     if (test_story_cutscene_slot_mapping() != 0) { free(guest_ram); return 1; }
+    if (test_story_menu_bank_lookup_by_bone_bank() != 0) { free(guest_ram); return 1; }
     if (test_relight_consistent_across_trigger_materials() != 0) { free(guest_ram); return 1; }
     free(guest_ram);
     return 0;

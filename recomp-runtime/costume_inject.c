@@ -531,6 +531,17 @@ static uint64_t pass_key(const RecompD3dPresenterDrawCommand *draw, const float 
     return h;
 }
 
+static unsigned fighter_for_slot(unsigned s, uint32_t bone_ptr)
+{
+    if (bone_ptr >= ADDR_BONE_MATRICES && bone_ptr < ADDR_BONE_MATRICES + FIGHTERS * BONE_BANK_STRIDE &&
+        ((bone_ptr - ADDR_BONE_MATRICES) % BONE_BANK_STRIDE) == 0u) {
+        return (bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE;
+    }
+    if (*recomp_memory(ADDR_CUR_SLOT, 1u) == s && *recomp_memory(ADDR_CUR_FIGHTER, 1u) < FIGHTERS)
+        return *recomp_memory(ADDR_CUR_FIGHTER, 1u);
+    return s;
+}
+
 /* Story cutscenes place actors in script order rather than P1=0/P2=1 (for
    example Lei Fang's Bout 3 vs Gen Fu and Bout 4 vs Helena put Lei Fang in
    slot 1 and the opponent in slot 0). Route the story player to her human team
@@ -557,6 +568,20 @@ static unsigned menu_bank_for_draw(unsigned f, unsigned s, uint8_t ch, uint8_t c
     }
     const unsigned team = is_player ? human_team : (human_team ^ 1u);
     return (f & ~1u) | team;
+}
+
+unsigned recomp_costume_inject_menu_bank(unsigned fighter)
+{
+    if (fighter >= FIGHTERS) return fighter;
+    for (unsigned s = 0; s < FIGHTERS; ++s) {
+        if (*recomp_memory_u32(ADDR_SLOT_XPR_BASE + s * SLOT_XPR_STRIDE) == 0u) continue;
+        const uint32_t bone_ptr = *recomp_memory_u32(ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE + 0x28u);
+        if (fighter_for_slot(s, bone_ptr) != fighter) continue;
+        const uint8_t ch = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 2u, 1u);
+        const uint8_t costume = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 3u, 1u);
+        return menu_bank_for_draw(fighter, s, ch, costume);
+    }
+    return fighter;
 }
 
 bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
@@ -588,13 +613,7 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
 
     const uint32_t ctx = ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE;
     const uint32_t bone_ptr = *recomp_memory_u32(ctx + 0x28u);
-    unsigned f = s;
-    if (bone_ptr >= ADDR_BONE_MATRICES && bone_ptr < ADDR_BONE_MATRICES + FIGHTERS * BONE_BANK_STRIDE &&
-        ((bone_ptr - ADDR_BONE_MATRICES) % BONE_BANK_STRIDE) == 0u) {
-        f = (bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE;
-    } else if (*recomp_memory(ADDR_CUR_SLOT, 1u) == s && *recomp_memory(ADDR_CUR_FIGHTER, 1u) < FIGHTERS) {
-        f = *recomp_memory(ADDR_CUR_FIGHTER, 1u);
-    }
+    const unsigned f = fighter_for_slot(s, bone_ptr);
     const uint32_t bank_addr = guest_addr_ok(bone_ptr, DOA2U_BONES * 64u) ?
         bone_ptr : (ADDR_BONE_MATRICES + f * BONE_BANK_STRIDE);
 

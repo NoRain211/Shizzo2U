@@ -151,7 +151,8 @@ static struct {
     int aim_fighter;          /* next fighter to turn to; -1 none pending */
     unsigned aim_next;
     /* The fighter aimed at last (0-3): whose swimsuit LB + D-pad left / right
-       moves. Committed only when aim succeeds in camera_build. */
+       moves. Committed only when aim succeeds in camera_build; chosen_menu_bank()
+       routes her to the same menu bank costume_inject draws. */
     unsigned chosen;
     struct { int dir; uint64_t since, last; } suit_hold;
     bool menu_was_open, l3_from_menu;
@@ -196,6 +197,11 @@ static bool enabled(void)
         }
     }
     return state.enabled != 0;
+}
+
+static unsigned chosen_menu_bank(void)
+{
+    return recomp_costume_inject_menu_bank(state.chosen);
 }
 
 /* The pause menu takes the menu back once photo mode leaves; the runner wires
@@ -503,7 +509,7 @@ static void hint_panel(void)
         text.camera.speed_step = state.speed.step;
         text.camera.speed_step_count = RECOMP_FREE_CAMERA_SPEED_COUNT;
         text.camera.speed_multiplier = speed_mult;
-        recomp_costume_inject_describe(state.chosen, text.camera.suit, sizeof text.camera.suit);
+        recomp_costume_inject_describe(chosen_menu_bank(), text.camera.suit, sizeof text.camera.suit);
 
         if (state.started) {
             const float fov = state.camera.fov;
@@ -713,7 +719,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
             steps = now - state.suit_hold.since > 3500u ? 10 : now - state.suit_hold.since > 1500u ? 3 : 1;
         }
         if (steps) {
-            recomp_costume_inject_browse(state.chosen, dir * steps);
+            recomp_costume_inject_browse(chosen_menu_bank(), dir * steps);
             hint_panel();
         }
     }
@@ -890,7 +896,7 @@ static void camera_build(void)
             if (state.active) {
                 state.test_suit_stage = 1;
             } else {
-                recomp_costume_inject_browse(state.chosen, 1);
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
                 state.test_suit_stage = 2;
             }
         } else {
@@ -898,11 +904,11 @@ static void camera_build(void)
             fprintf(stderr, "recomp free camera: test screenshot requested\n");
         }
     }
-    if (state.test_suit_stage == 2 && !recomp_costume_inject_pending(state.chosen)) {
+    if (state.test_suit_stage == 2 && !recomp_costume_inject_pending(chosen_menu_bank())) {
         state.test_suit_stage = 0;
         recomp_screenshot_request();
         char line[RECOMP_OVERLAY_LINE_SIZE] = "";
-        recomp_costume_inject_describe(state.chosen, line, sizeof line);
+        recomp_costume_inject_describe(chosen_menu_bank(), line, sizeof line);
         fprintf(stderr, "recomp free camera: test screenshot requested; suit %s\n", line);
     }
     const bool ours = object >= CAMERA_FIRST && object < CAMERA_FIRST + CAMERA_COUNT * CAMERA_STRIDE &&
@@ -943,7 +949,7 @@ static void camera_build(void)
                 state.aim_fighter = -1;
             }
             if (state.test_suit_stage == 1) {
-                recomp_costume_inject_browse(state.chosen, 1);
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
                 state.test_suit_stage = 2;
             }
             const double now = seconds_now();
