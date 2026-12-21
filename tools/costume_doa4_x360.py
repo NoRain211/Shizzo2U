@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Readers for Dead or Alive 4 (Xbox 360) costume files: XPR2 container and CAT."""
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import struct
 
@@ -150,6 +151,44 @@ def lists(cat):
         elif op == 0x91:
             joints[bone] = obj
     return high, joints, low, shadow
+
+
+def material_overrides(cat):
+    """Parse section-A tag-3 (0x00030003) material overrides: {tag24: 13 floats}.
+
+    Each 0x40-byte big-endian record stores diffuse[4], ambient[4], specular[4],
+    and specular power, ending at a 0xffff sentinel. Last matching tag wins.
+    """
+    if not cat or len(cat) < 24 or cat[:4] != b"CAT\0":
+        return {}
+    _, sec_a_end, sec_b_start = u32s(cat, 0, 3)
+    limit = min(sec_a_end, sec_b_start) if sec_b_start else sec_a_end
+    if limit < 24 or limit > len(cat):
+        return {}
+    apa = cat.find(b"\x00apa", 24, limit)
+    search = apa + 4 if apa >= 0 else 24
+    while search < limit:
+        pos = cat.find(b"\x00\x03\x00\x03", search, limit)
+        if pos < 0:
+            return {}
+        if pos & 3:
+            search = pos + 1
+            continue
+        out = {}
+        q = pos
+        valid = True
+        while q + 0x40 <= limit and struct.unpack_from(">HH", cat, q) == (3, 3):
+            tag = u32s(cat, q + 4, 1)[0] & 0x00FFFFFF
+            floats = struct.unpack_from(">13f", cat, q + 12)
+            if not all(math.isfinite(x) for x in floats):
+                valid = False
+                break
+            out[tag] = floats
+            q += 0x40
+        if valid and out and q + 2 <= limit and struct.unpack_from(">H", cat, q)[0] == 0xFFFF:
+            return out
+        search = pos + 4
+    return {}
 
 
 @dataclass

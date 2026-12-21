@@ -51,8 +51,21 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-RECEIPT_LAYOUT = 3
+RECEIPT_LAYOUT = 4
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
+
+# DOA4 pairs five Helena head CATs (helAA..helAE) with one shared helAA.tpr in
+# chrthree.afs; each CAT holds that costume's bow override (tag 0x004d001a).
+# DOA4 has no hel04 costume; hel06 embeds its own head and carries the override
+# inside hel06.cat.
+HELENA_HEAD_CAT = {
+    "hel00": "helaa",
+    "hel01": "helab",
+    "hel02": "helac",
+    "hel03": "helad",
+    "hel05": "helae",
+}
+EXTRA_HEAD_CATS = frozenset(HELENA_HEAD_CAT.values()) - {"helaa"}
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
 VARIANT_OF = {
@@ -255,13 +268,14 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
     """Load playable DOA4 costume bodies and needed heads as {stem: (tpr_bytes, cat_bytes)}.
 
     When `only` is provided, only the requested body stems are read. Separate
-    `<prefix>aa` heads are read only when at least one selected body omits bone 1.
+    `<prefix>aa` heads (plus Helena's variant head CATs `helab..helae` paired
+    with `helaa.tpr`) are read only when at least one selected body omits bone 1.
     """
     wanted = {n.lower() for n in only} if only is not None else None
     path = Path(source_path)
     # Plain folder of .tpr/.cat files (e.g. manually extracted costumes).
     if path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file():
-        bodies, heads, head_paths = {}, {}, {}
+        bodies, heads, head_paths, head_cat_paths = {}, {}, {}, {}
         for tpr in sorted(path.glob("*.tpr"), key=lambda p: p.stem.lower()):
             cat = tpr.with_suffix(".cat")
             if not cat.is_file():
@@ -272,6 +286,10 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                     bodies[stem] = (tpr.read_bytes(), cat.read_bytes())
             elif HEAD_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
                 head_paths[stem] = (tpr, cat)
+        for cat in sorted(path.glob("*.cat"), key=lambda p: p.stem.lower()):
+            stem = cat.stem.lower()
+            if stem in EXTRA_HEAD_CATS:
+                head_cat_paths[stem] = cat
         needed_heads = {f"{stem[:3]}aa" for stem, (_t, cat_bytes) in bodies.items() if _body_needs_head(cat_bytes)}
         for stem in sorted(needed_heads):
             pair = head_paths.get(stem)
@@ -281,13 +299,23 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                 heads[stem] = (pair[0].read_bytes(), pair[1].read_bytes())
             except OSError:
                 pass
+        if "helaa" in heads:
+            base_tpr = heads["helaa"][0]
+            for stem in sorted(EXTRA_HEAD_CATS):
+                cat_path = head_cat_paths.get(stem)
+                if cat_path is None:
+                    continue
+                try:
+                    heads[stem] = (base_tpr, cat_path.read_bytes())
+                except OSError:
+                    pass
         return bodies, heads
 
     source = open_source(str(source_path))
     try:
         if detect(source) != "doa4":
             raise ValueError("Choose a Dead or Alive 4 ISO, extracted disc folder, or .tpr/.cat folder")
-        bodies, heads, head_entries = {}, {}, {}
+        bodies, heads, head_entries, head_cat_entries = {}, {}, {}, {}
         for arc in DOA4_ARCHIVES:
             with AfsReader.open_disc(source, arc) as afs:
                 for stem, tpr_i, cat_i in afs.iter_pairs("tpr", "cat"):
@@ -298,6 +326,12 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                             bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
                     elif HEAD_STEM.fullmatch(stem):
                         head_entries[stem] = (arc, tpr_i, cat_i)
+                for idx, raw_name in enumerate(afs.names):
+                    if not raw_name:
+                        continue
+                    low = raw_name.lower()
+                    if low.endswith(".cat") and low[:-4] in EXTRA_HEAD_CATS:
+                        head_cat_entries[low[:-4]] = (arc, idx)
         needed_heads = {f"{stem[:3]}aa" for stem, (_t, cat_bytes) in bodies.items() if _body_needs_head(cat_bytes)}
         by_arc = {}
         for stem in sorted(needed_heads):
@@ -311,6 +345,20 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                         heads[stem] = (afs.read(tpr_i), afs.read(cat_i))
                     except (OSError, ValueError):
                         pass
+        if "helaa" in heads:
+            base_tpr = heads["helaa"][0]
+            cat_by_arc = {}
+            for stem in sorted(EXTRA_HEAD_CATS):
+                entry = head_cat_entries.get(stem)
+                if entry is not None:
+                    cat_by_arc.setdefault(entry[0], []).append((stem, entry[1]))
+            for arc, items in cat_by_arc.items():
+                with AfsReader.open_disc(source, arc) as afs:
+                    for stem, cat_i in items:
+                        try:
+                            heads[stem] = (base_tpr, afs.read(cat_i))
+                        except (OSError, ValueError):
+                            pass
         return bodies, heads
     finally:
         source.close()
@@ -343,7 +391,19 @@ def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
 
 
 def _convert_worker(task):
-    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, effect_pack, joint_template = task
+    (
+        name,
+        body_tpr,
+        body_cat,
+        head_pair,
+        host,
+        template_cat,
+        stock_offsets,
+        christie_skeleton,
+        effect_pack,
+        joint_template,
+        head_bow_override,
+    ) = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
         if needs_head:
@@ -364,6 +424,7 @@ def _convert_worker(task):
             christie_skeleton=christie_skeleton,
             effect_pack=effect_pack,
             joint_template=joint_template,
+            head_bow_override=head_bow_override,
         )
         return name, xpr, cat, mcl, notes, None
     except Exception:
@@ -465,7 +526,13 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     tasks = []
     for name, host, _rel_stem in planned:
         body_tpr, body_cat = bodies[name]
-        head_pair = heads.get(f"{name[:3]}aa")
+        default_head = f"{name[:3]}aa"
+        head_stem = HELENA_HEAD_CAT.get(name, default_head)
+        head_pair = heads.get(head_stem)
+        head_bow_override = True
+        if head_pair is None:
+            head_pair = heads.get(default_head)
+            head_bow_override = head_stem == default_head
         tmpl_host = "kor" if host == "cri" else host
         tasks.append((
             name,
@@ -478,6 +545,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             christie_skeleton if host == "cri" else None,
             effect_packs.get(tmpl_host),
             christie_cat_bytes if host == "cri" else None,
+            head_bow_override,
         ))
 
     by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
