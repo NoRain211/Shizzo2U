@@ -234,12 +234,20 @@ static void load_snapshot(const Snapshot *snapshot)
     if (extra_restore != NULL) extra_restore(snapshot->extra);
 }
 
+static void abort_snapshots(void)
+{
+    for (size_t i = 0u; i < module_count; ++i) {
+        if (modules[i].abort != NULL) modules[i].abort();
+    }
+}
+
 static bool snapshots_restorable(const Snapshot *snapshot)
 {
     for (size_t i = 0u; i < module_count; ++i) {
         if (modules[i].restorable != NULL &&
             !modules[i].restorable(snapshot->block[i], modules[i].size)) {
             fprintf(stderr, "recomp synctest: %s cannot be rewound\n", modules[i].name);
+            abort_snapshots();
             return false;
         }
     }
@@ -318,7 +326,7 @@ static bool compare_snapshots(const Snapshot *left, const Snapshot *right)
     }
     if (extra_size != 0u &&
         !compare_block(&(RecompSyncTestModule){"runner_input", extra_size, NULL, NULL, NULL, NULL,
-            false},
+            false, NULL},
             left->extra, right->extra))
         match = false;
     return match;
@@ -402,10 +410,12 @@ bool recomp_rollback_ring_load(uint32_t frame)
        fails only before touching RAM, so a refusal leaves both unchanged. */
     if (ram_live != NULL && (ring_ram.ram == NULL || back > ring_ram.depth)) {
         fprintf(stderr, "recomp rollback: guest RAM cannot rewind %zu saves\n", back);
+        abort_snapshots();
         return false;
     }
     if (ram_live != NULL && !recomp_snapshots_load(&ring_ram, back)) {
         fprintf(stderr, "recomp rollback: guest RAM rewind failed\n");
+        abort_snapshots();
         return false;
     }
     load_snapshot(saved);

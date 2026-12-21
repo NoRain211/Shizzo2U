@@ -101,10 +101,51 @@ static int test_disc_rewind(void *open, void *again)
     passed &= check("close restored", recomp_kernel_close_file(first, 0u) == 0u);
     passed &= check("close kept", recomp_kernel_close_file(kept, 0u) == 0u);
     passed &= check("closed writer rejected", !recomp_kernel_file_state_restorable(again));
+    /* A disc-route read of cache backing must not be cached as immutable. */
+    const uint32_t backing = open_guest_file(
+        "d:\\.recomp-storage\\partition5\\write_test.bin", GENERIC_READ, 1u);
+    passed &= check("storage backing opens", backing != 0u);
+    if (backing != 0u) {
+        recomp_kernel_file_state_save(again);
+        passed &= check("storage backing closes", recomp_kernel_close_file(backing, 0u) == 0u);
+        passed &= check("storage backing rejected", !recomp_kernel_file_state_restorable(again));
+        recomp_kernel_file_state_restore(again);
+        passed &= check("storage backing reports lost", recomp_kernel_file_state_lost());
+    }
     passed &= check("remove backing file", remove(path) == 0);
     passed &= check("missing file rejected", !recomp_kernel_file_state_restorable(open));
     recomp_kernel_file_state_restore(open);
     passed &= check("missing file reports lost", recomp_kernel_file_state_lost());
+
+    /* A refused rewind releases the handle prepared during restorable. */
+    char solo_path[MAX_PATH + 64];
+    snprintf(solo_path, sizeof solo_path, "%s/solo.bin", root);
+    FILE *solo = fopen(solo_path, "wb");
+    bool solo_ok = solo != NULL && fputs("WXYZ", solo) >= 0;
+    if (solo != NULL) solo_ok = fclose(solo) == 0 && solo_ok;
+    passed &= check("solo fixture", solo_ok);
+    if (solo_ok) {
+        const uint32_t solo_handle = open_guest_file("d:\\solo.bin", GENERIC_READ, 1u);
+        passed &= check("solo opens", solo_handle != 0u);
+        recomp_kernel_file_state_save(again);
+        passed &= check("solo closes", recomp_kernel_close_file(solo_handle, 0u) == 0u);
+        passed &= check("solo restorable", recomp_kernel_file_state_restorable(again));
+        HANDLE blocked = CreateFileA(solo_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        passed &= check("prepared disc file holds sharing", blocked == INVALID_HANDLE_VALUE);
+        if (blocked != INVALID_HANDLE_VALUE) CloseHandle(blocked);
+        recomp_kernel_file_state_abort();
+        HANDLE released = CreateFileA(solo_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        passed &= check("abort releases prepared disc file", released != INVALID_HANDLE_VALUE);
+        if (released != INVALID_HANDLE_VALUE) CloseHandle(released);
+        passed &= check("solo restorable after abort", recomp_kernel_file_state_restorable(again));
+        recomp_kernel_file_state_restore(again);
+        passed &= check("solo restored", !recomp_kernel_file_state_lost() &&
+            read_pair(solo_handle, "WX"));
+        passed &= check("solo close", recomp_kernel_close_file(solo_handle, 0u) == 0u);
+        remove(solo_path);
+    }
 
     recomp_kernel_file_reset();
     recomp_disc_root_path = saved_root;

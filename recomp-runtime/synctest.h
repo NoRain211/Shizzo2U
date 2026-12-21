@@ -24,6 +24,9 @@ typedef struct RecompSyncTestModule {
     bool (*restorable)(const void *saved, size_t size);
     /* Host-scheduled state that is not part of the simulation. */
     bool ignore;
+    /* Optional: release state prepared by restorable when a rewind is refused
+       before restore consumes it. Safe when nothing is prepared. */
+    void (*abort)(void);
 } RecompSyncTestModule;
 
 typedef enum RecompSyncTestResult {

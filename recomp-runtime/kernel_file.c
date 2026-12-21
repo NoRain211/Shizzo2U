@@ -299,6 +299,7 @@ static bool saved_handle(const FilePositionState *in, uint32_t guest_handle)
 static bool file_restore_lost;
 static FileHandleEntry *find_file_handle(uint32_t guest_handle);
 static bool is_profile_path(const char *path);
+static bool is_storage_backing_path(const char *path);
 
 /* A predicted frame can finish a stream and close it. Keep recent disc
    opens outside the per-frame snapshot. Eviction makes an older snapshot
@@ -322,12 +323,20 @@ static void release_prepared_file(ClosedDiscFile *file)
     file->prepared = NULL;
 }
 
+void recomp_kernel_file_state_abort(void)
+{
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        release_prepared_file(&closed_disc[i]);
+    }
+}
+
 static void remember_disc_file(size_t slot, const FileHandleEntry *entry)
 {
     if (entry->kind != FILE_HANDLE_HOST_FILE || entry->is_writable ||
         entry->write_attributes || entry->delete_access || entry->delete_on_close ||
         (entry->sharing_access & FILE_SHARE_WRITE) != 0u ||
-        entry->host_path[0] == '\0' || is_profile_path(entry->host_path)) return;
+        entry->host_path[0] == '\0' || is_profile_path(entry->host_path) ||
+        is_storage_backing_path(entry->host_path)) return;
 
     ClosedDiscFile *file = &closed_disc[next_closed_disc++ % MAX_CLOSED_DISC_FILES];
     release_prepared_file(file);
@@ -966,6 +975,37 @@ static bool append_partition(char *path, size_t size, const char *partition)
 {
     if (!append_segment(path, size, ".recomp-storage")) return false;
     return append_segment(path, size, partition);
+}
+
+/* True for host storage under the disc root, which a rewind cannot restore. */
+static bool is_storage_backing_path(const char *path)
+{
+    char root[MAX_PATH_LEN];
+    if (recomp_disc_root_path == NULL) {
+        return false;
+    }
+    copy_root(root, sizeof root);
+    size_t length = strlen(root);
+    if (_strnicmp(path, root, length) != 0) {
+        return false;
+    }
+    const char *relative = path + length;
+    if (*relative != '\\' && *relative != '/') {
+        return false;
+    }
+    while (*relative != '\0') {
+        while (*relative == '\\' || *relative == '/') {
+            ++relative;
+        }
+        if (_strnicmp(relative, ".recomp-storage", 15u) == 0 &&
+            (relative[15] == '\0' || relative[15] == '\\' || relative[15] == '/')) {
+            return true;
+        }
+        while (*relative != '\0' && *relative != '\\' && *relative != '/') {
+            ++relative;
+        }
+    }
+    return false;
 }
 
 static bool is_profile_path(const char *path)

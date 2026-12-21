@@ -154,8 +154,12 @@ bool recomp_kernel_file_state_lost(void);
 /* True while a UDATA or TDATA handle is open: a rewind that closes it, or a
    write on a frame the other player's pads prove wrong, cannot be undone. */
 bool recomp_kernel_profile_files_open(void);
-/* Prepare recently closed disc files and reject any handle we cannot recover. */
+/* Prepare recently closed disc files and reject any handle we cannot recover.
+   A later refusal must call recomp_kernel_file_state_abort. */
 bool recomp_kernel_file_state_restorable(const void *state);
+/* Releases files prepared by recomp_kernel_file_state_restorable when a
+   rewind is refused before recomp_kernel_file_state_restore consumes them. */
+void recomp_kernel_file_state_abort(void);
 /* Reads finish inside the guest call instead of on a host worker, so no read
    is in flight at a frame boundary that a rewind may return to. */
 void recomp_kernel_file_set_synchronous_reads(bool enabled);
