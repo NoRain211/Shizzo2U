@@ -82,13 +82,11 @@ def _christie_disc_dir(root):
     return root / "private" / "play-disc"
 
 
-def _has_christie_core(root):
+def _has_christie(root):
+    if not _christie_available(root):
+        return True
     out = Path(root) / "private" / "christie"
     return (out / "christie.bin").is_file() and (out / "voice.afs").is_file() and (out / "cos00.xpr").is_file()
-
-
-def _has_christie(root):
-    return not _christie_available(root) or _has_christie_core(root)
 
 
 def _has_christie_slope_throws(root):
@@ -414,7 +412,8 @@ def disc_partially_imported(root, disc_id):
     if (root / "jukebox" / disc_id / "tracks.txt").is_file():
         return True
     if disc_id == "doa3":
-        return _has_christie_core(root) or _has_doa3_disc_files(root / "mods")
+        # An interrupted Christie import can leave the character without voices or costumes.
+        return (root / "private/christie/christie.bin").is_file() or _has_doa3_disc_files(root / "mods")
     if disc_id == "doa4":
         voices = root / "private" / "doa4-voice-all"
         mods = root / "mods"

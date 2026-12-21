@@ -185,8 +185,7 @@ class PlanAndPromptTests(unittest.TestCase):
         self.assertFalse(optional_discs.disc_partially_imported(self.root, "doa3"))
         folder = self.root / "private" / "christie"
         folder.mkdir(parents=True)
-        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
-            (folder / name).touch()
+        (folder / "christie.bin").touch()
         self.assertTrue(optional_discs.disc_partially_imported(self.root, "doa3"))
 
     def test_plan_tracks_already_imported_and_partial_doa4(self):
