@@ -592,12 +592,26 @@ static int test_stage_alts_online(void)
     recomp_stage_select_lookup_manual(0x001a9720u)();
     if (failed == NULL && white_storm_snowman_mode != 1u) failed = "online 0x1a9720 snowman";
 
-    /* Spectator rewind call (0x1a9f68) must keep retail reset to 0. */
-    recomp_runtime.registers.esp = 0x1000u;
-    *recomp_memory_u32(0x1000u) = 0x001a9f68u;
-    *recomp_memory_u32(0x1004u) = 0u;
-    recomp_stage_select_lookup_manual(0x001a9720u)();
-    if (failed == NULL && white_storm_snowman_mode != 0u) failed = "spectator rewind 0x1a9720";
+    /* Spectator rewind calls (0x1a9f68, 0x1aa02b) keep the accepted snowman. */
+    const uint32_t rewind_calls[2] = {0x001a9f68u, 0x001aa02bu};
+    for (unsigned i = 0u; i < 2u && failed == NULL; ++i) {
+        recomp_runtime.registers.esp = 0x1000u;
+        *recomp_memory_u32(0x1000u) = rewind_calls[i];
+        *recomp_memory_u32(0x1004u) = 0u;
+        recomp_stage_select_lookup_manual(0x001a9720u)();
+        if (white_storm_snowman_mode != 1u || kernel_page[0x40] != 3u || kernel_page[0x41] != 1u)
+            failed = "spectator rewind 0x1a9720";
+    }
+    kernel_page[0x40] = 1u; /* accepted snowing, no snowman */
+    white_storm_snowman_mode = 1u;
+    if (failed == NULL) {
+        recomp_runtime.registers.esp = 0x1000u;
+        *recomp_memory_u32(0x1000u) = 0x001aa02bu;
+        *recomp_memory_u32(0x1004u) = 0u;
+        recomp_stage_select_lookup_manual(0x001a9720u)();
+        if (white_storm_snowman_mode != 0u || kernel_page[0x40] != 1u || kernel_page[0x41] != 1u)
+            failed = "spectator rewind no snowman";
+    }
 
     /* Inactive online flag (e.g. Random rolling White Storm) stays clear / no snowman. */
     kernel_page[0x41] = 0u;

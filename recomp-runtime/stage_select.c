@@ -44,8 +44,6 @@ enum {
     WHITE_STORM_LIVE = 0x006fe9d8u, /* u32: stage 0's active storm flag */
     WHITE_STORM_SNOWMAN_FORCE = 0x006ffa0cu, /* u32: stage 0 init mode, -1 random */
     WHITE_STORM_SNOWMAN_MODE = 0x00e28658u, /* u32: stage 0's active object mode */
-    WHITE_STORM_SPECTATOR_REWIND_A = 0x001a9f68u, /* return addr of 0x1a9720 in 0x1a9f00 */
-    WHITE_STORM_SPECTATOR_REWIND_B = 0x001aa02bu, /* return addr of 0x1a9720 in 0x1a9f00 */
     ONLINE_LOCAL_XUID_LO = 0x00f191f4u,
     ONLINE_LOCAL_XUID_HI = 0x00f191f8u,
     ONLINE_SESSION_PLAYER_COUNT = 0x00f099ecu,
@@ -683,13 +681,11 @@ static void stage_white_storm_weather_init(void)
 
 /* 0x1a9720 (stage 0 snowman init): retail forces DAT_00e28658 = 0 online and
    calls FUN_001a7420 (which does not read DAT_00e28658). Apply the explicitly
-   chosen online snowman state on stage00_init, skipping spectator/replay rewind
-   calls from FUN_001a9f00. */
+   chosen online snowman state after every init, including spectator/replay
+   rewind calls from FUN_001a9f00 whose retail reset would clear it. */
 static void stage_white_storm_snowman_init(void)
 {
-    const uint32_t from = *recomp_memory_u32(recomp_runtime.registers.esp);
     sub_001A9720();
-    if (from == WHITE_STORM_SPECTATOR_REWIND_A || from == WHITE_STORM_SPECTATOR_REWIND_B) return;
     const RecompRegisters saved = recomp_runtime.registers;
     const uint32_t flags = recomp_runtime.arithmetic_flags;
     const bool in_online = kernel_call_lifted(sub_0029F790, NULL, 0u) != 0u;

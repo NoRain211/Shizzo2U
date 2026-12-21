@@ -1083,8 +1083,8 @@ or snowman; the step also writes stage 0's live storm flag at `0x6fe9d8` (the
 value its init, `0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode
 at `0xe28658` (the value `0x1a9720` derives from `0x6ffa0c`) so the running
 preview's fog, snowfall and snowman follow the choice. Online, `0x1a3eb0` and
-`0x1a9720` apply the confirmed choice whenever `0x03ff0c41` is set (skipping
-spectator/replay rewind calls from `0x1a9f00`), while leaving Random online
+`0x1a9720` apply the confirmed choice whenever `0x03ff0c41` is set, including
+after spectator/replay rewind calls from `0x1a9f00`, while leaving Random online
 matches clear with no snowman so `_rand()` is never consulted online. Opening
 the grid or moving to another row clears `0x03ff0c41` and restores `0x6ffa0c`
 to `-1`. The alt ids, White Storm flags, online broadcast/spectator unpacking,
