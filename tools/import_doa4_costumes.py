@@ -459,12 +459,21 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
-    effect_packs = load_stock_effect_packs(disc_dir, templates)
+    effect_packs, effect_errors = {}, {}
+    for tmpl_host in sorted(stock_hosts):
+        try:
+            effect_packs.update(load_stock_effect_packs(disc_dir, {tmpl_host: templates[tmpl_host]}))
+        except Exception:
+            effect_errors[tmpl_host] = traceback.format_exc()
     tasks = []
+    by_name = {}
     for name, host, _rel_stem in planned:
+        tmpl_host = "kor" if host == "cri" else host
+        if tmpl_host in effect_errors:
+            by_name[name] = (None, None, None, None, effect_errors[tmpl_host])
+            continue
         body_tpr, body_cat = bodies[name]
         head_pair = heads.get(f"{name[:3]}aa")
-        tmpl_host = "kor" if host == "cri" else host
         tasks.append((
             name,
             body_tpr,
@@ -477,7 +486,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             effect_packs.get(tmpl_host),
         ))
 
-    by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
+    by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
 
     written, failed = 0, 0
     failed_names = set()

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -410,6 +412,29 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
             self.assertFalse((mods / "kas02").exists())
+
+    def test_import_doa4_invalid_stock_effect_table_fails_only_affected_host(self):
+        ok_cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        # The effect table starts past the end of this synthetic CAT.
+        bad_tng = struct.pack("<5I", 0x20, 20, 28, 28, 28) + struct.pack("<2I", 64, 16)
+        bodies = {"gen02": (b"t", ok_cat), "tng00": (b"t", ok_cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mods = root / "mods"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({"gen": b"tc", "tng": bad_tng}, {"gen": {}, "tng": {}})), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", return_value=(b"X", b"C", b"", [])):
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    rc = import_doa4_costumes.import_doa4(root / "doa4.iso", root, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
+            self.assertFalse((mods / "tng00").exists())
+            self.assertFalse((mods / import_doa4_costumes.RECEIPT_NAME).exists())
+            self.assertIn("tng00: ERROR", errors.getvalue())
+            self.assertIn("truncated tag-0x10 effect table in CAT", errors.getvalue())
 
     def test_publish_mod_dir_preserves_old_pair_on_write_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
