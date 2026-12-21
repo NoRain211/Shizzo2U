@@ -905,6 +905,24 @@ def find_mod_primary_slots(mods_dir):
     return found
 
 
+def find_mod_stock_slots(mods_dir):
+    """Map active mod folder name (lower) -> (character_id, stock_group, col) for stock-variant mods."""
+    cats = set()
+    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat"):
+        match = _STOCK_EXTRA_RE.fullmatch(stem)
+        if match is not None and match.group(3) is None and int(match.group(1)) < 24:
+            cats.add((mod_low, char_id, stem))
+    found = {}
+    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr"):
+        if mod_low in found:
+            continue
+        match = _STOCK_EXTRA_RE.fullmatch(stem)
+        if match is not None and match.group(3) is None and int(match.group(1)) < 24:
+            if (mod_low, char_id, stem) in cats:
+                found[mod_low] = (char_id, int(match.group(1)), int(match.group(2)))
+    return found
+
+
 def safe_mod_dir(out_dir, mod_name):
     """Return `out_dir / mod_name`, rejecting empty, hidden/disabled ('.'/'_'), or traversal names."""
     if not mod_name or mod_name.startswith((".", "_")) or any(ch in mod_name for ch in ("/", "\\", ":", "\0")):

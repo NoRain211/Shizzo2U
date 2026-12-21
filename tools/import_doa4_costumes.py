@@ -36,6 +36,7 @@ from costume_format import (
     allocate_primary_slot,
     extra_pair_counts_in,
     find_mod_primary_slots,
+    find_mod_stock_slots,
     next_slots_in,
     occupied_slots_in,
     publish_mod_files,
@@ -126,6 +127,7 @@ def plan_doa4_layout(
     existing_pair_counts=None,
     existing_mod_slots=None,
     preserve_primary_slots=None,
+    preserve_stock_slots=None,
     existing_active_keys=None,
     include_christie=False,
 ):
@@ -148,6 +150,7 @@ def plan_doa4_layout(
         pair_counts = {c: len(slots) for c, slots in occupied.items()}
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
     preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
+    preserve_stock = {k.lower(): v for k, v in (preserve_stock_slots or {}).items()}
     active_keys = set(existing_active_keys or ())
     # A hairstyle in another pack would attach to our variant even if its base is missing.
     stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
@@ -157,6 +160,26 @@ def plan_doa4_layout(
         for name, (group, col) in STOCK_VARIANT_OF.items()
     }
     other_primaries = set(mod_slots.values())
+    # Reserve installed stock-variant columns for their owners before allocating others.
+    preserved_stock = {}
+    for name, host in playable:
+        if name not in STOCK_VARIANT_OF:
+            continue
+        kept = preserve_stock.get(name)
+        if kept is None:
+            continue
+        char_id, _ = ALL_FIGHTERS[host]
+        stock_group, _col = STOCK_VARIANT_OF[name]
+        kept_char, kept_group, kept_col = kept
+        if (kept_char != char_id or kept_group != stock_group
+                or not (0 <= kept_col < MAX_STOCK_EXTRAS)):
+            continue
+        target_stem = f"s{stock_group:02d}_{kept_col}"
+        key = (char_id, target_stem)
+        if key in stock_keys:
+            continue
+        stock_keys.add(key)
+        preserved_stock[name] = kept_col
 
     def reserve_pair(host, char_id):
         used = pair_counts.get(char_id, 0)
@@ -207,15 +230,18 @@ def plan_doa4_layout(
         char_id, _ = ALL_FIGHTERS[host]
         if name in STOCK_VARIANT_OF:
             stock_group, col = STOCK_VARIANT_OF[name]
-            # Lower columns are reserved for DOA3 Booster Pack or earlier DOA4 variants.
-            for candidate in range(col, MAX_STOCK_EXTRAS):
-                target_stem = f"s{stock_group:02d}_{candidate}"
-                key = (char_id, target_stem)
-                if key not in stock_keys and (candidate == col or key not in reserved):
-                    stock_keys.add(key)
-                    break
+            if name in preserved_stock:
+                target_stem = f"s{stock_group:02d}_{preserved_stock[name]}"
             else:
-                raise ValueError(f"{name}: no free variant column on {host} stock group {stock_group}")
+                # Lower columns are reserved for DOA3 Booster Pack or earlier DOA4 variants.
+                for candidate in range(col, MAX_STOCK_EXTRAS):
+                    target_stem = f"s{stock_group:02d}_{candidate}"
+                    key = (char_id, target_stem)
+                    if key not in stock_keys and (candidate == col or key not in reserved):
+                        stock_keys.add(key)
+                        break
+                else:
+                    raise ValueError(f"{name}: no free variant column on {host} stock group {stock_group}")
             reserve_pair(host, char_id)
             planned.append((name, host, Path("costumes", f"{char_id:02d}", target_stem)))
         elif name in VARIANT_OF:
@@ -397,6 +423,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     include_christie = christie_skeleton is not None
 
     all_primary = find_mod_primary_slots(out_dir)
+    all_stock = find_mod_stock_slots(out_dir)
 
     def _has_valid_installed_primary(parent_name, expected_char):
         inst = all_primary.get(parent_name)
@@ -437,6 +464,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     existing_keys = active_costume_keys_in(out_dir, ignore_mods=ignore_mods)
     installed_primaries = {k: v for k, v in all_primary.items() if k not in ignore_mods}
     preserve_primaries = {k: v for k, v in all_primary.items() if k in ignore_mods}
+    preserve_stock = {k: v for k, v in all_stock.items() if k in ignore_mods}
 
     planned = plan_doa4_layout(
         selected,
@@ -445,6 +473,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
         existing_pair_counts=existing_pairs,
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
+        preserve_stock_slots=preserve_stock,
         existing_active_keys=existing_keys,
         include_christie=include_christie,
     )
