@@ -690,22 +690,46 @@ static bool manifest_claims_rel(const char *manifest_path, const char *target_re
     return true;
 }
 
-/* Authoritative mod-source lookup from importer manifests only: never guesses
-   from mod folder names or sidecars. */
-static RecompCostumeSource detect_manifest_source(const char *xpr_path, unsigned character,
-    const char *stem, char *orig_out, size_t orig_size)
+/* Prefix end of the mod's costumes directory, before <cc> in
+   <mod>/costumes/<cc>/<stem>.<ext>, or NULL when the path has fewer separators. */
+static const char *costumes_dir_end(const char *path)
 {
-    if (orig_out != NULL && orig_size > 0u) orig_out[0] = '\0';
-    if (xpr_path == NULL || stem == NULL || stem[0] == '\0') return RECOMP_COSTUME_SOURCE_UNKNOWN;
     const char *sep1 = NULL, *sep2 = NULL;
-    for (const char *p = xpr_path; *p != '\0'; ++p) {
+    for (const char *p = path; *p != '\0'; ++p) {
         if (*p == '/' || *p == '\\') {
             sep2 = sep1;
             sep1 = p;
         }
     }
-    if (sep2 == NULL) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    return sep2;
+}
+
+static bool path_prefix_equals(const char *a, const char *b, size_t len)
+{
+    for (size_t i = 0u; i < len; ++i) {
+        const char ca = a[i] == '\\' ? '/' : a[i];
+        const char cb = b[i] == '\\' ? '/' : b[i];
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+/* Authoritative mod-source lookup from importer manifests only: never guesses
+   from mod folder names or sidecars. XPR and CAT must resolve from the same
+   mod's costumes directory; mixed ownership is UNKNOWN. */
+static RecompCostumeSource detect_manifest_source(const char *xpr_path, const char *cat_path,
+    unsigned character, const char *stem, char *orig_out, size_t orig_size)
+{
+    if (orig_out != NULL && orig_size > 0u) orig_out[0] = '\0';
+    if (xpr_path == NULL || cat_path == NULL || stem == NULL || stem[0] == '\0')
+        return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    const char *sep2 = costumes_dir_end(xpr_path);
+    const char *cat_sep2 = costumes_dir_end(cat_path);
+    if (sep2 == NULL || cat_sep2 == NULL) return RECOMP_COSTUME_SOURCE_UNKNOWN;
     const size_t dir_len = (size_t)(sep2 - xpr_path);
+    if (dir_len != (size_t)(cat_sep2 - cat_path) ||
+        !path_prefix_equals(xpr_path, cat_path, dir_len))
+        return RECOMP_COSTUME_SOURCE_UNKNOWN;
     char target_rel[64];
     snprintf(target_rel, sizeof target_rel, "costumes/%02u/%s", character, stem);
 
@@ -729,7 +753,7 @@ static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uin
     CostumeFile *pair = &files[(c * SLOTS + raw_idx) * 2u];
     if (!inspect_pair(c, stem, "costume", pair)) return false;
     snprintf(row->extra_stem[raw_idx], sizeof row->extra_stem[raw_idx], "%s", stem);
-    row->extra_source[raw_idx] = (uint8_t)detect_manifest_source(pair[0].path, c, stem,
+    row->extra_source[raw_idx] = (uint8_t)detect_manifest_source(pair[0].path, pair[1].path, c, stem,
         row->extra_orig_stem[raw_idx], sizeof row->extra_orig_stem[raw_idx]);
     *id_out = (uint8_t)(FIRST_EXTRA + raw_idx);
     ++row->added;
@@ -810,7 +834,7 @@ static void install_row(unsigned c)
         stock_files[stock_file_count++] = pair[1];
         stock_rep_file[raw_id] = (uint16_t)file;
         row->stock_rep_replaced[raw_id] = true;
-        row->stock_rep_source[raw_id] = (uint8_t)detect_manifest_source(pair[0].path, c, stem,
+        row->stock_rep_source[raw_id] = (uint8_t)detect_manifest_source(pair[0].path, pair[1].path, c, stem,
             row->stock_rep_orig_stem[raw_id], sizeof row->stock_rep_orig_stem[raw_id]);
         ++row->stock_replaced;
     }

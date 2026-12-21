@@ -808,6 +808,30 @@ int main(void)
         CHECK(list[4].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[4].label, "kas06") == NULL);
         CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN);
 
+        /* Mixed ownership: a later mod overrides only the CAT while the winning
+           XPR stays in the manifest mod's directory. Both resolved files must
+           belong to the same mod, so attribution falls back to UNKNOWN. */
+        test_mkdir("ec_src_test/m_cat_override");
+        test_mkdir("ec_src_test/m_cat_override/costumes");
+        test_mkdir("ec_src_test/m_cat_override/costumes/05");
+        write_file("ec_src_test/m_cat_override/costumes/05/01.cat", cat0, sizeof cat0, sizeof cat0, 2u);
+        const char *doa4_cat = manifest_paths[3];
+        manifest_paths[3] = "ec_src_test/m_cat_override/costumes/05/01.cat";
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
+        /* Restore the same-mod pair before the remaining checks. */
+        manifest_paths[3] = doa4_cat;
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
+
         /* Live preview switch updates record group and calls DOA2U preview loaders. */
         const uint32_t st = 0x00df56b0u;
         memset(ram + st, 0, 0x40u);
@@ -868,10 +892,14 @@ int main(void)
         CHECK(recomp_extra_costumes_selected_variant(0u) == 0u);
 
         for (unsigned k = 0u; k < 8u; ++k) remove(manifest_paths[k]);
+        remove("ec_src_test/m_cat_override/costumes/05/01.cat");
         remove("ec_src_test/m_doa3/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_doa4/costumes/._doa4_manifest.json");
         remove("ec_src_test/m_both/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_both/costumes/._doa4_manifest.json");
+        test_rmdir("ec_src_test/m_cat_override/costumes/05");
+        test_rmdir("ec_src_test/m_cat_override/costumes");
+        test_rmdir("ec_src_test/m_cat_override");
         test_rmdir("ec_src_test/m_doa3/costumes/05");
         test_rmdir("ec_src_test/m_doa3/costumes");
         test_rmdir("ec_src_test/m_doa3");
