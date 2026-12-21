@@ -682,9 +682,11 @@ void test_combat_and_subtitles(const char *folder)
     expect("partner subtitles retain Helena's other pairs", hw >= RUNNER_MEMORY && hi >= RUNNER_MEMORY &&
         *b(*u(hw)) == 'J' && *b(*u(hi)) == 'T' && *u(hw + 28u) == 123u && *u(hi + 28u) == 456u);
     const uint16_t plain[] = {'X', '.', '.', '.', 0};
+    const uint16_t spaced[] = {'X', '.', '@', '+', '3', '.', '@', '+', '3', '.', 0};
     expect("both victory speakers use plain ellipses, intro text stays intact",
         memcmp(b(*u(wins + 8u * 28u + 4u)), plain, sizeof plain) == 0 &&
-        memcmp(b(*u(hw + 4u)), plain, sizeof plain) == 0 && *b(*u(hi + 4u) + 4u) == '@');
+        memcmp(b(*u(hw + 4u)), plain, sizeof plain) == 0 &&
+        memcmp(b(*u(hi + 4u)), spaced, sizeof spaced) == 0);
     {
         const uint32_t op = 0x00530000u;
         *u(0x008a9730u) = 0u;
