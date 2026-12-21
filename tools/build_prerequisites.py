@@ -394,7 +394,7 @@ def ensure_linux_sdl3_cache(build_dir, compilers=None, jobs=None, cache_root=Non
 def prefetch_cmake_downloads(build_dir, platform_name=None):
     """Download missing CMake archives concurrently into build_dir.
 
-    Best-effort: CMake's own file(DOWNLOAD) verifies the same hashes and retries any miss.
+    Best-effort: CMake's own download helper verifies the same hashes and retries any miss.
     """
     build_dir = Path(build_dir)
     target = sys.platform if platform_name is None else platform_name
@@ -406,12 +406,23 @@ def prefetch_cmake_downloads(build_dir, platform_name=None):
     else:
         entries = CMAKE_COMMON_DOWNLOADS
     missing = []
+    mismatches = []
     for rel, url, digest in entries:
         dest = build_dir / rel
-        if not (dest.is_file() and sha256(dest) == digest):
-            missing.append((dest, url, digest))
+        if dest.is_dir():
+            print(f"Warning: {dest} is a directory, expected a file (pinned SHA-256 {digest}).", flush=True)
+            continue
+        if dest.is_file():
+            actual = sha256(dest)
+            if actual == digest:
+                continue
+            mismatches.append((dest, dest.stat().st_size, actual, digest))
+        missing.append((dest, url, digest))
     if not missing:
         return
+    for dest, size, actual, expected in mismatches:
+        print(f"Warning: {dest} does not match pinned SHA-256 "
+              f"(size={size}, sha256={actual}, expected={expected}); re-downloading.", flush=True)
 
     def fetch_one(item):
         dest, url, digest = item
@@ -421,8 +432,12 @@ def prefetch_cmake_downloads(build_dir, platform_name=None):
         try:
             fetch_verified(url, digest, partial, dest.name)
             os.replace(partial, dest)
-        except (OSError, ValueError):
+            return None
+        except (OSError, ValueError) as error:
             partial.unlink(missing_ok=True)
+            return f"Warning: {error}"
 
     with ThreadPoolExecutor(max_workers=min(6, len(missing))) as pool:
-        list(pool.map(fetch_one, missing))
+        for message in pool.map(fetch_one, missing):
+            if message:
+                print(message, flush=True)
