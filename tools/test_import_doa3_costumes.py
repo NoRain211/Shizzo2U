@@ -976,75 +976,6 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertNotIn(key, seen, f"doa3-disc:{stem} collides with {seen.get(key)} at {key}")
             seen[key] = f"doa3-disc:{stem}"
 
-    def test_import_doa3_disc_only_pulls_predecessors_preserves_slots_and_writes_receipt(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            doa3_dir = Path(tmp) / "doa3"
-            doa3_dir.mkdir()
-            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
-            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
-            entries = []
-            for s in ("aya00", "aya01", "aya02", "kas06", "kas07", "kas08", "kte00", "tin01", "tin02"):
-                entries.append((f"{s}.xpr", f"X_{s}".encode()))
-                entries.append((f"{s}.cat", f"C_{s}".encode()))
-            (doa3_dir / "loadfile.afs").write_bytes(_make_afs(entries))
-            mods = Path(tmp) / "mods"
-
-            # --only kas06 on clean mods/ auto-pulls kas08 and kas07 so h2 is never orphaned.
-            seen = []
-
-            def fake_parallel(_fn, tasks, _jobs):
-                seen.clear()
-                seen.extend(t[0] for t in tasks)
-                return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
-
-            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
-                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
-                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
-            self.assertEqual(rc, 0)
-            self.assertEqual(seen, ["kas08", "kas07", "kas06"])
-            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OX_kas08")
-            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h1.xpr").read_bytes(), b"OX_kas07")
-            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h2.xpr").read_bytes(), b"OX_kas06")
-            self.assertFalse((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).exists())
-
-            # Partial refresh of primary kas08 keeps slot 05/00 in place despite 00h1/00h2 existing.
-            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
-                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas08", b"V2_X", b"V2_C", None)]):
-                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas08"], jobs=1)
-            self.assertEqual(rc, 0)
-            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"V2_X")
-            self.assertFalse((mods / "doa3-disc" / "costumes" / "05" / "01.xpr").exists())
-
-            # Full import converts all 9 curated costumes, preserves 05/00, and writes the receipt.
-            tmpls = {h: (b"tx", b"tc") for h in ("aya", "ein", "kas", "tin")}
-            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
-                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
-                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
-            self.assertEqual(rc, 0)
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "00.xpr").is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_0.xpr").is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_1.xpr").is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "03" / "00.xpr").is_file())
-            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
-            self.assertTrue(receipt.is_file())
-            self.assertIn(f'"layout": {import_doa3_costumes.DOA3_DISC_LAYOUT}', receipt.read_text(encoding="utf-8"))
-
-            # Partial refresh of primary tin01 keeps 01/00 in place while 01/00_1 stays intact.
-            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
-                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"tin": (b"tx", b"tc")}), \
-                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("tin01", b"T1_V2", b"T1_C2", None)]):
-                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["tin01"], jobs=1)
-            self.assertEqual(rc, 0)
-            self.assertEqual((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").read_bytes(), b"T1_V2")
-            self.assertTrue(receipt.is_file())
-            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
-            self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
-
     def _make_disc_dir(self, folder, stems):
         folder.mkdir()
         (folder / "bgm.afs").write_bytes(b"AFS\0")
@@ -1210,6 +1141,75 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual(manifest.read_bytes(), previous)
             self.assertEqual((mod / "costumes/05/00.xpr").read_bytes(), b"OLD_X")
             self.assertFalse((mod / "costumes/05/00h2.xpr").exists())
+
+    def test_import_doa3_disc_only_pulls_predecessors_preserves_slots_and_writes_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            entries = []
+            for s in ("aya00", "aya01", "aya02", "kas06", "kas07", "kas08", "kte00", "tin01", "tin02"):
+                entries.append((f"{s}.xpr", f"X_{s}".encode()))
+                entries.append((f"{s}.cat", f"C_{s}".encode()))
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs(entries))
+            mods = Path(tmp) / "mods"
+
+            # --only kas06 on clean mods/ auto-pulls kas08 and kas07 so h2 is never orphaned.
+            seen = []
+
+            def fake_parallel(_fn, tasks, _jobs):
+                seen.clear()
+                seen.extend(t[0] for t in tasks)
+                return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas08", "kas07", "kas06"])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OX_kas08")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h1.xpr").read_bytes(), b"OX_kas07")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h2.xpr").read_bytes(), b"OX_kas06")
+            self.assertFalse((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).exists())
+
+            # Partial refresh of primary kas08 keeps slot 05/00 in place despite 00h1/00h2 existing.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas08", b"V2_X", b"V2_C", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas08"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"V2_X")
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "05" / "01.xpr").exists())
+
+            # Full import converts all 9 curated costumes, preserves 05/00, and writes the receipt.
+            tmpls = {h: (b"tx", b"tc") for h in ("aya", "ein", "kas", "tin")}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_0.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "03" / "00.xpr").is_file())
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            self.assertTrue(receipt.is_file())
+            self.assertIn(f'"layout": {import_doa3_costumes.DOA3_DISC_LAYOUT}', receipt.read_text(encoding="utf-8"))
+
+            # Partial refresh of primary tin01 keeps 01/00 in place while 01/00_1 stays intact.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"tin": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("tin01", b"T1_V2", b"T1_C2", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["tin01"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").read_bytes(), b"T1_V2")
+            self.assertTrue(receipt.is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
 
 
 if __name__ == "__main__":
