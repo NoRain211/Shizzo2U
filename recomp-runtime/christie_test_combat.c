@@ -189,11 +189,11 @@ static void test_ladders_and_stats(const char *folder)
 
     *b(GRID + 15u * 20u) = 0xffu;
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
-    expect("swapped with random", *u(CURSOR_COUNT) == 17u && *b(CURSOR_GRID_ROW + 15u) == 16u &&
-        *b(CURSOR_GRID_ROW + 16u) == 15u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
+    expect("swapped with random", *u(CURSOR_COUNT) == 16u &&
+        *b(CURSOR_GRID_ROW + 15u) == 16u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
     call(0x0011e640u, 1u, SPARRING, 0u, 0u);
-    expect("sparring: after random", *b(CURSOR_GRID_ROW + 15u) == 15u && *b(CURSOR_GRID_ROW + 16u) == 16u &&
-        *b(CHARACTER_CURSOR + CHRISTIE) == 16u);
+    expect("sparring: 2x8 without random tile", *u(CURSOR_COUNT) == 16u &&
+        *b(CURSOR_GRID_ROW + 15u) == 16u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
     *b(GRID + 15u * 20u) = 0x4fu;
 
     *u(0x00e65a84u) = 480u;
@@ -202,7 +202,10 @@ static void test_ladders_and_stats(const char *folder)
     *b(0x00df5dd8u) = 3u;
     *u(0x00442190u + 3u * 0x20u + 4u) = 0x0013c9b0u;
     call(0x000a0b70u, 0u, 0u, 0u, 0u);
-    expect("legend lower", legend_height == 492u && *u(0x00e65a84u) == 480u);
+    expect("2x8 keeps legend height", legend_height == 480u && *u(0x00e65a84u) == 480u);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    call(0x000a0b70u, 0u, 0u, 0u, 0u);
+    expect("fallback 3rd row legend lower", legend_height == 492u && *u(0x00e65a84u) == 480u);
     *u(0x0067b4b0u) = 0u;
     call(0x000a0b70u, 0u, 0u, 0u, 0u);
     expect("other bars unchanged", legend_height == 480u);
@@ -695,7 +698,7 @@ void test_combat_and_subtitles(const char *folder)
     call(0x123760u, 2u, 0u, RECORD, 0u);
     call(0x137530u, 0u, 0u, 0u, 0u);
     expect("dummy and random can pick her", *cursor == 15u && shown_character == CHRISTIE &&
-        *b(CHARACTER_CURSOR + CHRISTIE) == 15u && random_count == 17u);
+        *b(CHARACTER_CURSOR + CHRISTIE) == 15u && random_count == 16u);
     *b(0xeb8680u) = 1u;
     *b(SIDE_CHARACTER) = CHRISTIE;
     *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;

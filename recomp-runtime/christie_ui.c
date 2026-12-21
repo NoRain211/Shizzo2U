@@ -12,8 +12,11 @@ extern void sub_000EE420(void);
 extern void sub_000FBD60(void);
 extern void sub_000FBFF0(void);
 extern void sub_000FC800(void);
+extern void sub_000FED70(void);
 extern void sub_0011B3F0(void);
 extern void sub_0011B450(void);
+extern void sub_0011B4B0(void);
+extern void sub_0011B510(void);
 extern void sub_0011E410(void);
 extern void sub_0011E640(void);
 extern void sub_0011EFF0(void);
@@ -22,7 +25,10 @@ extern void sub_00129F00(void);
 extern void sub_0012A100(void);
 extern void sub_0012EC80(void);
 extern void sub_0012F970(void);
+extern void sub_001304F0(void);
+extern void sub_00134550(void);
 extern void sub_00137530(void);
+extern void sub_00137750(void);
 extern void sub_0028B3A0(void);
 extern void sub_0028B4C0(void);
 extern void sub_0028B590(void);
@@ -48,22 +54,46 @@ static bool lists_her(uint32_t mode)
     }
 }
 
+static RecompSelectRandomHintHook random_hint_hook;
+
+void recomp_christie_set_random_hint_hook(RecompSelectRandomHintHook hook)
+{
+    random_hint_hook = hook;
+}
+
 static void build_grid(void)
 {
     const uint32_t mode = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     christie.grid_mode = mode;
+    christie.extra_slot = false;
+    christie.has_random_row = false;
+    christie.random_row = RANDOM;
+    christie.confirm_active = false;
     sub_0011E640();
     *recomp_memory(CHARACTER_ICON + CHRISTIE, 1u) = christie.enabled ? CHRISTIE_ICON : NO_ICON;
     christie_write_lists();
-    christie.extra_slot = false;
-    if (!christie.enabled || !lists_her(mode)) return;
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    if (*count == 0u || *count >= GRID_ROWS) return;
-    uint8_t *last = recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u), *added = last + 1;
-    const bool swap = *recomp_memory(GRID + *last * 20u, 1u) == RANDOM && (!sparring() || christie.assets.dummy_actions);
-    *added = swap ? *last : (uint8_t)CHRISTIE_ROW;
-    if (swap) *last = CHRISTIE_ROW;
-    *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)(*count - (swap ? 1u : 0u));
+    if (mode == FRONTEND_BOOSTER || *count == 0u) return;
+    for (uint32_t i = 0u; i < *count && i < GRID_ROWS; ++i) {
+        const uint8_t row = *recomp_memory(CURSOR_GRID_ROW + i, 1u);
+        if (*recomp_memory(GRID + row * 20u, 1u) == RANDOM) {
+            christie.has_random_row = true;
+            christie.random_row = row;
+            break;
+        }
+    }
+    if (!christie.enabled || !lists_her(mode) || *count > GRID_ROWS) return;
+    uint8_t *last = recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u);
+    if (*recomp_memory(GRID + *last * 20u, 1u) == RANDOM) {
+        /* Random is triggered by LT/L2/E (choose_character), so Christie replaces
+           its slot directly and keeps the grid at 2x8 without a 3rd row or legend drop. */
+        *last = CHRISTIE_ROW;
+        *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)(*count - 1u);
+        return;
+    }
+    if (*count >= GRID_ROWS) return;
+    last[1] = CHRISTIE_ROW;
+    *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)*count;
     ++*count;
     christie.extra_slot = true;
 }
@@ -78,11 +108,133 @@ static int vertical_move(uint32_t record)
     return kernel_call_lifted(sub_0011B3F0, arguments, 3u) != 0u ? -1 : 0;
 }
 
+/* Left is -1 and Right 1, Right winning, as the handler reads them. */
+static int horizontal_move(uint32_t record)
+{
+    const uint8_t pad = *recomp_memory(PAD_INDEX + *recomp_memory(record + RECORD_SIDE, 1u), 1u);
+    const uint32_t period = (*recomp_memory(REPEAT_RATE, 1u) + 3u) * 10u / 60u;
+    const uint32_t arguments[3] = {PAD_SLOTS + pad * 8u, period, period};
+    if (kernel_call_lifted(sub_0011B510, arguments, 3u) != 0u) return 1;
+    return kernel_call_lifted(sub_0011B4B0, arguments, 3u) != 0u ? -1 : 0;
+}
+
+static uint32_t read_choose_pressed(uint32_t record, uint32_t *out_pad_slot)
+{
+    const uint32_t side = *recomp_memory(record + RECORD_SIDE, 1u);
+    const bool online = kernel_call_lifted(sub_00134550, NULL, 0u) != 0u;
+    const uint32_t pad_slot = online
+        ? (kernel_call_lifted(sub_001304F0, &side, 1u) & 0xffu)
+        : *recomp_memory(PAD_INDEX + side, 1u);
+    const uint32_t pad = online ? pad_slot : *recomp_memory(PAD_SLOTS + pad_slot * 8u, 1u);
+    if (out_pad_slot != NULL) *out_pad_slot = pad_slot;
+    return *recomp_memory_u32(PAD_PRESSED_BASE + pad * PAD_PRESSED_STRIDE);
+}
+
+static bool try_random_shortcut(uint32_t state, uint32_t record)
+{
+    const uint32_t mode = *recomp_memory_u32(FRONTEND_SELECTED_MODE);
+    const bool on_grid = *recomp_memory_u32(record + RECORD_STATE) == 0u &&
+        *(int32_t *)(void *)recomp_memory(record + RECORD_COOLDOWN, 4u) <= 0;
+    const bool allowed = mode != FRONTEND_BOOSTER && christie.has_random_row && on_grid;
+    /* Only publish true while active so a second player in cooldown or costume
+       select does not clear the pill; stage_variant_hud_on_frame auto-clears it. */
+    if (allowed && random_hint_hook != NULL) random_hint_hook(true);
+    if (!allowed) return false;
+    const RecompRegisters saved_regs = recomp_runtime.registers;
+    uint32_t pad_slot = 0u;
+    const uint32_t pressed = read_choose_pressed(record, &pad_slot);
+    if ((pressed & RANDOM_SHORTCUT_BUTTON) == 0u) {
+        recomp_runtime.registers = saved_regs;
+        return false;
+    }
+    uint8_t *cursor_ptr = recomp_memory(record + RECORD_CURSOR, 1u);
+    const uint8_t saved_cursor = *cursor_ptr;
+    const uint32_t count = *recomp_memory_u32(CURSOR_COUNT);
+    if (saved_cursor >= GRID_ROWS || saved_cursor >= count) {
+        recomp_runtime.registers = saved_regs;
+        return false;
+    }
+    uint8_t *row_ptr = recomp_memory(CURSOR_GRID_ROW + saved_cursor, 1u);
+    const uint8_t saved_row = *row_ptr;
+    const uint8_t saved_group = *recomp_memory(record + saved_cursor, 1u);
+    const uint8_t saved_char = *recomp_memory(record + RECORD_CHAR, 1u);
+    const uint8_t saved_costume = *recomp_memory(record + RECORD_COSTUME, 1u);
+
+    *recomp_memory_u32(record + RECORD_COOLDOWN) = 1u;
+    *row_ptr = christie.random_row;
+    christie.confirm_active = true;
+    christie.confirm_saved_cursor = saved_cursor;
+    christie.confirm_saved_row = saved_row;
+    const uint32_t confirm_args[3] = {state, pad_slot, 0u};
+    /* Route through manual lookup (recomp_dispatch_indirect_site) so hooks such as
+       select_memory.cpp's confirm_character wrapper stay in the path. */
+    kernel_call_guest(SELECT_CONFIRM_FN, confirm_args, 3u);
+    const uint32_t ok = recomp_runtime.registers.eax;
+    christie.confirm_active = false;
+    *row_ptr = saved_row;
+    *recomp_memory(record + saved_cursor, 1u) = saved_group;
+    *cursor_ptr = saved_cursor;
+    *recomp_memory(record + RECORD_CHAR, 1u) = saved_char;
+    *recomp_memory(record + RECORD_COSTUME, 1u) = saved_costume;
+
+    const uint32_t sfx = ok != 0u ? SELECT_CONFIRM_SFX : SELECT_FAIL_SFX;
+    kernel_call_lifted(sub_000FED70, &sfx, 1u);
+    recomp_runtime.registers = saved_regs;
+    return true;
+}
+
 static void choose_character(void)
 {
+    const uint32_t state = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    if (try_random_shortcut(state, record)) {
+        kernel_return_caller_cleanup(1u);
+        return;
+    }
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    if (!christie.enabled || !christie.extra_slot || *count < 3u) {
+    if (!christie.enabled || *count < 3u) {
+        sub_00123760();
+        return;
+    }
+    if (!christie.extra_slot) {
+        /* 2x8 layout: exclude Christie from Sparring dummy picks without shrinking *count
+           (15 / 2 = 7 would break sub_00123760's row math). */
+        const uint8_t side = *recomp_memory(record + RECORD_SIDE, 1u);
+        const bool played = christie.assets.dummy_actions || !sparring() ||
+            (*recomp_memory(SIDE_IN_USE + side, 1u) != 0u &&
+             ((kernel_call_lifted(sub_0011EFF0, &record, 1u) ^ side) & 1u) == 0u);
+        const uint8_t mine = *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u);
+        const bool on_grid = *recomp_memory_u32(record + RECORD_STATE) == 0u &&
+            *(int32_t *)(void *)recomp_memory(record + RECORD_COOLDOWN, 4u) <= 0;
+        uint8_t *cursor = recomp_memory(record + RECORD_CURSOR, 1u);
+        if (played || !on_grid || mine >= *count ||
+            *recomp_memory(GRID + *recomp_memory(CURSOR_GRID_ROW + mine, 1u) * 20u, 1u) != CHRISTIE) {
+            sub_00123760();
+            return;
+        }
+        const uint8_t columns = (uint8_t)(*count / 2u);
+        const uint8_t rows = (uint8_t)(*count / columns);
+        const int dx = horizontal_move(record), dy = vertical_move(record);
+        if (*cursor == mine) {
+            if (dx != 0 || dy != 0) {
+                sub_00123760();
+                if (*cursor != mine) return;
+            }
+            *cursor = columns;
+            christie.press_down = true;
+            sub_00123760();
+            christie.press_down = false;
+            return;
+        }
+        if (dx != 0 || dy != 0) {
+            const int cur_row = (int)(*cursor / columns), cur_col = (int)(*cursor % columns);
+            const int next_row = (cur_row + dy + rows) % rows;
+            const int next_col = (cur_col + dx + columns) % columns;
+            if ((uint8_t)(next_row * columns + next_col) == mine) {
+                if (dx != 0) *cursor = (uint8_t)(cur_row * columns + (mine % columns));
+                else *cursor = mine;
+            }
+        }
         sub_00123760();
         return;
     }
@@ -183,15 +335,43 @@ static void repeat_down(void)
     else sub_0011B450();
 }
 
-static void resolve_random(void)
+static void call_with_random_pool(RecompFunction fn)
 {
     uint32_t *count = recomp_memory_u32(CURSOR_COUNT);
-    const bool listed = christie.enabled && !christie.assets.dummy_actions && sparring() &&
-        christie.extra_slot && *count >= 3u;
-    if (listed) --*count;
-    sub_00137530();
-    if (listed) ++*count;
+    bool restored_confirm = false;
+    uint8_t confirm_random_row = 0u;
+    if (christie.confirm_active && christie.confirm_saved_cursor < *count) {
+        uint8_t *slot = recomp_memory(CURSOR_GRID_ROW + christie.confirm_saved_cursor, 1u);
+        confirm_random_row = *slot;
+        *slot = christie.confirm_saved_row;
+        restored_confirm = true;
+    }
+    const bool exclude = christie.enabled && !christie.assets.dummy_actions && sparring() && *count >= 2u;
+    const uint8_t christie_at = *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u);
+    bool excluded = false;
+    uint8_t saved_last = 0u;
+    if (exclude && christie_at < *count &&
+        *recomp_memory(GRID + *recomp_memory(CURSOR_GRID_ROW + christie_at, 1u) * 20u, 1u) == CHRISTIE) {
+        uint8_t *last = recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u);
+        saved_last = *last;
+        *recomp_memory(CURSOR_GRID_ROW + christie_at, 1u) = saved_last;
+        *last = CHRISTIE_ROW;
+        --*count;
+        excluded = true;
+    }
+    fn();
+    if (excluded) {
+        ++*count;
+        *recomp_memory(CURSOR_GRID_ROW + *count - 1u, 1u) = saved_last;
+        *recomp_memory(CURSOR_GRID_ROW + christie_at, 1u) = CHRISTIE_ROW;
+    }
+    if (restored_confirm) {
+        *recomp_memory(CURSOR_GRID_ROW + christie.confirm_saved_cursor, 1u) = confirm_random_row;
+    }
 }
+
+static void resolve_random(void) { call_with_random_pool(sub_00137530); }
+static void resolve_random_online(void) { call_with_random_pool(sub_00137750); }
 
 static void unlocked_rows(void)
 {
@@ -402,6 +582,7 @@ RecompFunction christie_lookup_ui(uint32_t guest_address)
     case 0x0012ec80u: return tag_icon;
     case REPEAT_DOWN: return repeat_down;
     case RESOLVE_RANDOM: return resolve_random;
+    case RESOLVE_RANDOM_ONLINE: return resolve_random_online;
     case UNLOCKED_ROWS:
     case UNLOCKED_ROWS_JUMP: return unlocked_rows;
     case PANEL_FACE: return panel_face;
