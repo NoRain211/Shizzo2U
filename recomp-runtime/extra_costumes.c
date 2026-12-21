@@ -27,6 +27,9 @@ enum {
     COSTUMES_MATCH = 0x000c5490u, COSTUME_TAKEN = 0x00121300u,
     APPLY_CURSOR = 0x001214b0u, APPLY_COSTUME = 0x00121540u, SET_SLOT_PICK = 0x0012e890u,
     SELECT_COLUMN = 0x001235e0u, CHOOSE_COSTUME = 0x00123e90u, START_READ = 0x000d6f60u,
+    STORY_KASUMI = 5u,
+    RET_KASUMI_CLONE = 0x000c6f28u, RET_KASUMI_CLONE_GROUP = 0x000c6f3fu,
+    RET_KASUMI_PLAYER_GROUP = 0x000c6f50u, RET_STORY_FALLBACK_COSTUME = 0x000c7010u,
     SELECT_STATE_BASE = 0x00df56b0u, SELECT_STATE_STRIDE = 0x40u,
     SIDE_IN_USE = 0x008a56d4u, PAD_FOR_SIDE = 0x008a56dcu, PAD_TO_SIDE = 0x008a56f4u,
     PLAYER_PICKS = 0x00855bf4u, CONFIRMED_GROUPS = 0x00df5898u, CONFIRMED_COSTUMES = 0x0087d3b8u,
@@ -917,6 +920,22 @@ int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, un
     return 0;
 }
 
+int recomp_extra_costume_stock_id(unsigned character, unsigned stock_group, unsigned col,
+    uint8_t *id_out)
+{
+    const CostumeRow *row = active_row(character);
+    if (row == NULL) return -1;
+    if (stock_group >= row->stock_groups || row->stock_widths == 0u || row->stock_ids == 0u)
+        return 0;
+    const uint8_t *stock_widths = recomp_memory(row->stock_widths, row->stock_groups);
+    if (col >= stock_widths[stock_group]) return 0;
+    unsigned off = 0u;
+    for (unsigned g = 0u; g < stock_group; ++g) off += stock_widths[g];
+    if (off + col >= row->stock_count) return 0;
+    if (id_out != NULL) *id_out = *recomp_memory(row->stock_ids + off + col, 1u);
+    return 1;
+}
+
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
     unsigned unlocked, uint8_t *group_out, uint8_t *col_out)
 {
@@ -976,15 +995,43 @@ static void unlocked_groups(void)
     recomp_extra_costumes_unlocked_groups_with_base(sub_0011E410);
 }
 
+static bool find_stock_id_in_row(const CostumeRow *row, uint8_t id,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (row->stock_widths == 0u || row->stock_ids == 0u) return false;
+    const uint8_t *stock_widths = recomp_memory(row->stock_widths, row->stock_groups);
+    const uint8_t *stock_ids = recomp_memory(row->stock_ids, row->stock_count);
+    unsigned at = 0u;
+    for (unsigned group = 0u; group < row->stock_groups; ++group) {
+        for (unsigned col = 0u; col < stock_widths[group] && at < row->stock_count; ++col) {
+            if (stock_ids[at++] != id) continue;
+            if (group_out != NULL) *group_out = (uint8_t)group;
+            if (col_out != NULL) *col_out = (uint8_t)col;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* select_find_costume_position(character, id, column_out) stops at the
-   original group count. Give each addition its own identity in mirrors. */
+   original group count. Give each addition its own identity in mirrors.
+   Keep Kasumi Story's clone-vs-player comparison on original stock groups. */
 static void find_position(void)
 {
+    const uint32_t caller = *recomp_memory_u32(recomp_runtime.registers.esp);
     const unsigned c = (uint8_t)kernel_arg(1u);
     const CostumeRow *row = active_row(c);
     if (row != NULL) {
         uint8_t group = 0u, col = 0u;
-        find_id_in_row(row, row->total_groups, (uint8_t)kernel_arg(2u), &group, &col);
+        if ((caller == RET_KASUMI_CLONE_GROUP || caller == RET_KASUMI_PLAYER_GROUP) &&
+            c == STORY_KASUMI) {
+            if (!find_stock_id_in_row(row, (uint8_t)kernel_arg(2u), &group, &col)) {
+                group = row->stock_groups;
+                col = 0u;
+            }
+        } else {
+            find_id_in_row(row, row->total_groups, (uint8_t)kernel_arg(2u), &group, &col);
+        }
         *recomp_memory(kernel_arg(3u), 1u) = col;
         kernel_return_caller_cleanup(group);
         return;
@@ -1156,10 +1203,24 @@ static void select_column(void)
    (one-shot so a following COM/partner default pick is not affected). */
 static void resolve_costume(void)
 {
+    const uint32_t caller = *recomp_memory_u32(recomp_runtime.registers.esp);
+    const unsigned c = (uint8_t)kernel_arg(1u);
+    const unsigned group = (uint8_t)kernel_arg(2u);
+    const unsigned col = (uint8_t)kernel_arg(3u);
+    /* Kasumi Story's clone (0xc6f28: (5,2,0,0)) and mirror fallback (shared
+       return 0xc7010: (5,3,0,0)) expect original unfolded stock groups. */
+    if ((caller == RET_KASUMI_CLONE && c == STORY_KASUMI && group == 2u && col == 0u) ||
+        (caller == RET_STORY_FALLBACK_COSTUME && c == STORY_KASUMI && group == 3u && col == 0u)) {
+        uint8_t id = 0u;
+        if (recomp_extra_costume_stock_id(c, group, col, &id) == 1) {
+            kernel_return_caller_cleanup(id);
+            return;
+        }
+    }
     if (confirm_preview_col != 0u &&
-        (uint8_t)kernel_arg(1u) == confirm_preview_char &&
-        (uint8_t)kernel_arg(2u) == confirm_preview_group &&
-        (uint8_t)kernel_arg(3u) == 0u) {
+        c == confirm_preview_char &&
+        group == confirm_preview_group &&
+        col == 0u) {
         uint32_t *col_arg = recomp_memory_u32(recomp_runtime.registers.esp + 12u);
         const uint32_t saved = *col_arg;
         const uint8_t preview_col = confirm_preview_col;
