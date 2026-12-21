@@ -276,7 +276,9 @@ class CostumeFormatTests(unittest.TestCase):
             struct.pack_into("<4I", head, 0x10, 3, vo, 3, io)
             struct.pack_into("<4f", head, 0x50, 0.0, 0.0, 0.0, 1.0)
             mat = bytearray(0x84)
-            struct.pack_into("<4I", mat, 0, 0x80000000, 0x84 // 4, 0, 0)
+            # Regular hair, its no-depth-write overlay, and a culled opaque overlay.
+            flags, cull = [(1, 0), (0x20001, 0), (0x20000, 1)][idx]
+            struct.pack_into("<4I", mat, 0, 0x80000000, 0x84 // 4, flags, cull)
             struct.pack_into("<4f", mat, 0x10, 0.0, 0.0, 0.0, 1.0)
             struct.pack_into("<I17f", mat, 0x20, 0, *col)
             struct.pack_into("<3I", mat, 0x68, 0, 1, 0)
@@ -292,6 +294,7 @@ class CostumeFormatTests(unittest.TestCase):
 
         out_xpr = costume_doa3.convert_xpr(bytes(blob) + data, {}, overrides)
         out_objs = costume_format.parse_xpr(out_xpr)[3]
+        self.assertEqual([(o.mats[0].id & 1, o.mats[0].wc) for o in out_objs], [(1, 0), (1, 8), (0, 9)])
         expected = [torso_override, alt_skin, orig_metal]
         self.assertEqual(len(out_objs), len(expected))
         for ob, exp in zip(out_objs, expected):

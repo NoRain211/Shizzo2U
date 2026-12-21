@@ -352,7 +352,9 @@ def convert_xpr(src, frames, overrides):
             if len(strip) < 3:
                 continue
             blend = m.w8 & 1 and not (m.tex and m.tex[0][0] in solid)
-            rec = struct.pack("<4I", 0x80000000 | blend, 0x80 + 16 * m.ntex, 0, m.wc & 1)
+            # DOA3 mode 2 disables depth writes for overlays such as Ein's second hair layer.
+            flags = (m.wc & 1) | (8 if m.w8 >> 16 == 2 else 0)
+            rec = struct.pack("<4I", 0x80000000 | blend, 0x80 + 16 * m.ntex, 0, flags)
             rec += turned(m.bound) + struct.pack("<17f", *colors)
             rec += struct.pack("<3I", m.ntex, 3 if m.w20 == 0 else 1, rgba8(colors[8:11]) | 0xFF000000)
             for tex, _unit, kind, tflags in m.tex:
