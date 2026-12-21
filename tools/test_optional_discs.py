@@ -55,6 +55,21 @@ def make_doa3_iso(path):
     make_xdvdfs(path, {"bgm.afs": b"AFS\0", "voice.afs": b"AFS\0"})
 
 
+def fake_doa3_costume_import(cmd):
+    mods = Path(cmd[cmd.index("--out") + 1])
+    costumes = mods / "doa3-disc" / "costumes"
+    (costumes / "05").mkdir(parents=True, exist_ok=True)
+    (costumes / "05" / "00.xpr").write_bytes(b"XPR0")
+    (costumes / "05" / "00.cat").write_bytes(b"CAT0")
+    (costumes / "._doa3_manifest.json").write_text(
+        json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+    )
+    (mods / optional_discs.DOA3_COSTUMES_RECEIPT).write_text(
+        json.dumps({"layout": optional_discs.DOA3_COSTUMES_LAYOUT}) + "\n", encoding="utf-8"
+    )
+    return 0
+
+
 def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
@@ -472,17 +487,7 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertIn("DOA3 costumes import exited with 1", output.getvalue())
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
-        def write_doa3_files(_cmd):
-            mod_costumes = self.root / "mods" / "doa3-disc" / "costumes"
-            (mod_costumes / "05").mkdir(parents=True, exist_ok=True)
-            (mod_costumes / "05" / "00.xpr").write_bytes(b"XPR0")
-            (mod_costumes / "05" / "00.cat").write_bytes(b"CAT0")
-            (mod_costumes / "._doa3_manifest.json").write_text(
-                json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
-            )
-            return 0
-
-        run = Mock(side_effect=write_doa3_files)
+        run = Mock(side_effect=fake_doa3_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
@@ -500,8 +505,11 @@ class ImportAndCliTests(unittest.TestCase):
 
         # An older or invalid receipt triggers a re-import.
         receipt = self.root / "mods" / optional_discs.DOA3_COSTUMES_RECEIPT
-        receipt.write_text(json.dumps({"layout": 1}) + "\n", encoding="utf-8")
+        receipt.write_text(json.dumps({"layout": 2}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+        # An empty import can leave the old manifest and all its files intact.
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, empty_run), 1)
+        self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["layout"], 2)
         receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 

@@ -534,7 +534,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(call.call_args.args[0], [str(root / "build_steamdeck.sh"), "--update"])
 
     def test_sync_pending_doa3_costumes_imports_from_remembered_disc_once(self):
-        from test_optional_discs import make_doa3_iso
+        from test_optional_discs import fake_doa3_costume_import, make_doa3_iso
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "tools").mkdir(parents=True)
@@ -548,18 +548,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
             )
 
-            def fake_import(_cmd):
-                costume_dir = root / "mods" / "doa3-disc" / "costumes" / "05"
-                costume_dir.mkdir(parents=True, exist_ok=True)
-                (costume_dir / "00.xpr").write_bytes(b"XPR0")
-                (costume_dir / "00.cat").write_bytes(b"CAT0")
-                (root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json").write_text(
-                    json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
-                )
-                return 0
-
             with patch("run_game.ROOT", root), \
-                    patch("run_game.subprocess.call", side_effect=fake_import) as call:
+                    patch("run_game.subprocess.call", side_effect=fake_doa3_costume_import) as call:
                 sync_pending_doa3_costumes(disc)
                 self.assertEqual(call.call_count, 1)
                 self.assertEqual(call.call_args.args[0][1:], [

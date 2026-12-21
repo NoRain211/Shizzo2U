@@ -96,7 +96,7 @@ def _has_christie_slope_throws(root):
 
 
 DOA3_COSTUMES_RECEIPT = ".doa3-costumes.json"
-DOA3_COSTUMES_LAYOUT = 2
+DOA3_COSTUMES_LAYOUT = 3
 
 
 def _doa3_costumes_available(root):
@@ -289,12 +289,9 @@ def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
         "--out",
         str(mods),
     ])
-    if code == 0:
-        if not _has_doa3_disc_files(mods):
-            return 1
-        receipt = mods / DOA3_COSTUMES_RECEIPT
-        payload = {"layout": DOA3_COSTUMES_LAYOUT}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+    # Only the importer knows which layout produced the installed files.
+    if code == 0 and not _has_doa3_costumes(root):
+        return 1
     return code
 
 
