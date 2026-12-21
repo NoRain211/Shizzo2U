@@ -384,6 +384,37 @@ def _hair_predecessors(stem):
     return []
 
 
+def _installed_dependency_rel(stem, installed_owned):
+    """Return normalized relative stem when an installed dependency is correctly placed, else None."""
+    rel = installed_owned.get(stem)
+    if rel is None:
+        return None
+    host = host_of_doa3(stem)
+    if host is None:
+        return None
+    char_id, _ = FIGHTERS[host]
+    rel = Path(rel)
+    if rel.parent != Path("costumes", f"{char_id:02d}"):
+        return None
+    stem_str = rel.name.lower()
+    if stem in DISC_STOCK_VARIANTS:
+        stock_group, _ = DISC_STOCK_VARIANTS[stem]
+        m = _STOCK_BASE_RE.fullmatch(stem_str)
+        if m is None or int(m.group(1)) != stock_group:
+            return None
+        return rel.with_name(stem_str)
+    if stem in DISC_HAIR_OF:
+        base, hair_idx = DISC_HAIR_OF[stem]
+        base_rel = _installed_dependency_rel(base, installed_owned)
+        if base_rel is None:
+            return None
+        expected = base_rel.with_name(f"{base_rel.name}h{hair_idx}")
+        return expected if rel == expected else None
+    if stem not in DISC_VARIANT_OF and is_canonical_primary_stem(stem_str):
+        return rel.with_name(stem_str)
+    return None
+
+
 def plan_doa3_disc_layout(
     stems,
     *,
@@ -404,6 +435,8 @@ def plan_doa3_disc_layout(
     (`DISC_DUPLICATE_STEMS`, e.g. Kasumi C1/C2 on all versions and C4/C5 on
     Japan 3.1 / Europe 3.2). When `explicit_stems` is given (`--only`), plans
     those stems while preserving grouped variant/hairstyle/stock placement.
+    `preserve_stems` maps only stems whose files survive publication to their
+    existing relative paths.
     """
     available = {s.lower() for s in stems}
     if explicit_stems is not None:
@@ -445,22 +478,12 @@ def plan_doa3_disc_layout(
 
     # Seed already-installed base paths (for partial --only refreshes of child variants/hairs).
     base_rel = {}
-    for stem, rel in preserve.items():
-        if stem in selected:
+    for stem in preserve:
+        if stem in selected or stem in DISC_HAIR_OF or stem in DISC_VARIANT_OF:
             continue
-        host = host_of_doa3(stem)
-        if host is None:
-            continue
-        char_id, _ = FIGHTERS[host]
-        if rel.parent.name != f"{char_id:02d}":
-            continue
-        stem_str = rel.name.lower()
-        if stem in DISC_STOCK_VARIANTS:
-            m = _STOCK_BASE_RE.fullmatch(stem_str)
-            if m is not None and int(m.group(1)) == DISC_STOCK_VARIANTS[stem][0]:
-                base_rel[stem] = Path("costumes", f"{char_id:02d}", stem_str)
-        elif stem not in DISC_VARIANT_OF and stem not in DISC_HAIR_OF and is_canonical_primary_stem(stem_str):
-            base_rel[stem] = Path("costumes", f"{char_id:02d}", stem_str)
+        rel = _installed_dependency_rel(stem, preserve)
+        if rel is not None:
+            base_rel[stem] = rel
 
     primaries = [
         (stem, host) for stem, host in selected.items()
@@ -1016,11 +1039,11 @@ def collect_doa3_disc_pairs(source_path, only=None):
 
 
 def _expand_disc_only_stems(only, installed_owned):
-    """Expand `--only` stems with any missing required parent or lower-hair predecessor."""
+    """Expand `--only` stems with missing or misplaced required parent/lower-hair predecessors."""
     wanted = {n.lower() for n in only}
     for stem in list(wanted):
         for dep in _hair_predecessors(stem):
-            if dep not in wanted and dep not in installed_owned:
+            if dep not in wanted and _installed_dependency_rel(dep, installed_owned) is None:
                 wanted.add(dep)
     return wanted
 
@@ -1070,9 +1093,10 @@ def import_doa3_disc(
     existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_pairs = extra_pair_counts_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_keys = active_costume_keys_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    # Full refresh deletes every unselected owned file, so only selected stems survive publication.
     preserve_stems = {
         s: rel for s, rel in prev_owned.items()
-        if (s in selected_stems) or (s in installed_owned)
+        if s in selected_stems or (partial and s in installed_owned)
     }
 
     planned = plan_doa3_disc_layout(
@@ -1145,14 +1169,16 @@ def import_doa3_disc(
             if old_rel and old_rel != rel_stem.as_posix() and old_rel not in kept_rels:
                 remove.extend(_pair_files(old_rel))
 
-    publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove)
-    if not partial and mod_name == "doa3-disc":
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / DOA3_DISC_RECEIPT).write_text(
-            json.dumps({"layout": DOA3_DISC_LAYOUT}) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+    receipt = None
+    if mod_name == "doa3-disc":
+        path = out_dir / DOA3_DISC_RECEIPT
+        layout = (json.dumps({"layout": DOA3_DISC_LAYOUT}) + "\n").encode("utf-8")
+        if not partial:
+            receipt = (DOA3_DISC_RECEIPT, layout)
+        elif path.is_symlink() or (path.is_file() and path.read_bytes() != layout):
+            # A filtered import cannot certify a mixed-version installation.
+            receipt = (DOA3_DISC_RECEIPT, None)
+    publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove, receipt=receipt)
     for stem, host, rel_stem, out_xpr, out_cat in ready:
         print(f"{stem}: {host} -> {mod_name}/{rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
     print(f"Imported {len(ready)} DOA3 costume(s) into {mod_dir}")
