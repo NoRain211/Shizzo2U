@@ -521,21 +521,106 @@ static uint32_t install_dummy(void)
     return list;
 }
 
+static bool helena_tag_rows_ok(const uint8_t *buf, uint32_t h0, uint32_t h21,
+    uint32_t first_row, const uint16_t *mots, uint32_t count)
+{
+    const uint32_t hdr_bytes = HELENA_BIN_SECTIONS * 4u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint16_t mot = christie_buf_u16(buf, h0 + (first_row + i) * 8u);
+        const uint32_t scr = christie_buf_u32(buf, h21 + (uint32_t)mots[i] * 4u);
+        if (mot != mots[i] || scr < hdr_bytes || scr > h0 - 2u || (scr & 1u) != 0u)
+            return false;
+    }
+    return true;
+}
+
+/* Validate Helena's extended DOA2U move bank structurally rather than by a
+   single byte length, so SFX-only script changes (e.g. dropping DOA3 0x58)
+   do not silently disable tag poses and her Christie pair throw. */
+static bool inspect_helena_bin(bool *has_tag_throw)
+{
+    *has_tag_throw = false;
+    char path[1100];
+    uint32_t room = 0u;
+    if (!file_of(HELENA_BIN_ID, path, sizeof path, &room)) return false;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    const long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    const uint32_t hdr_bytes = HELENA_BIN_SECTIONS * 4u;
+    if (len < (long)hdr_bytes || len > (long)room || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return false;
+    }
+    const uint32_t size = (uint32_t)len;
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (buf == NULL) { fclose(file); return false; }
+    const bool read_ok = fread(buf, 1u, size, file) == size;
+    fclose(file);
+    if (!read_ok) { free(buf); return false; }
+
+    bool ok = false;
+    bool ext = false;
+    const uint32_t h0 = christie_buf_u32(buf, 0u);
+    const uint32_t h6 = christie_buf_u32(buf, 6u * 4u);
+    const uint32_t h20 = christie_buf_u32(buf, 20u * 4u);
+    const uint32_t h21 = christie_buf_u32(buf, 21u * 4u);
+    const uint32_t legacy_moves = HELENA_TAG_FIRST + HELENA_TAG_MOVES;
+    const uint32_t ext_moves = legacy_moves + HELENA_TAG_THROW_MOVES;
+    uint32_t moves = 0u;
+    if (h0 >= hdr_bytes + 2u && (h0 & 3u) == 0u && h0 < size &&
+        h21 >= hdr_bytes && (h21 & 3u) == 0u) {
+        if (h20 == h0 + (legacy_moves + 1u) * 8u && size == h20 + legacy_moves * 12u) {
+            moves = legacy_moves;
+        } else if (h20 == h0 + (ext_moves + 1u) * 8u && size == h20 + ext_moves * 12u) {
+            moves = ext_moves;
+            ext = true;
+        }
+    }
+    const uint32_t max_mot = ext ? HELENA_TAG_THROW_MOT2 : HELENA_TAG_INTRO_MOT;
+    if (moves != 0u && h21 + (max_mot + 1u) * 4u <= size) {
+        static const uint16_t tag_mots[2] = {HELENA_TAG_INTRO_MOT, HELENA_TAG_WIN_MOT};
+        static const uint16_t throw_mots[3] = {
+            HELENA_TAG_THROW_MOT0, HELENA_TAG_THROW_MOT1, HELENA_TAG_THROW_MOT2
+        };
+        ok = helena_tag_rows_ok(buf, h0, h21, HELENA_TAG_FIRST, tag_mots, HELENA_TAG_MOVES);
+        if (ok && ext) {
+            ok = helena_tag_rows_ok(buf, h0, h21, legacy_moves, throw_mots, HELENA_TAG_THROW_MOVES);
+            if (ok) {
+                const uint32_t s6_slot = buf[h0 + legacy_moves * 8u + 4u];
+                const uint32_t s6_slot_v = buf[h0 + (legacy_moves + 1u) * 8u + 4u];
+                ok = s6_slot == s6_slot_v && h6 >= hdr_bytes && (h6 & 3u) == 0u &&
+                    h6 < h0 && (h0 - h6) / 24u >= s6_slot + 2u;
+                for (uint32_t k = 0u; ok && k < s6_slot; ++k)
+                    ok = christie_buf_u32(buf, h6 + k * 24u + 8u) != 0xffffffffu;
+                if (ok) {
+                    const uint32_t dmg_off = christie_buf_u32(buf, h6 + s6_slot * 24u + 8u);
+                    const uint32_t term = christie_buf_u32(buf, h6 + (s6_slot + 1u) * 24u + 8u);
+                    ok = term == 0xffffffffu &&
+                        dmg_off >= h6 + (s6_slot + 2u) * 24u && dmg_off < h0 &&
+                        memchr(buf + dmg_off, 0xff, h0 - dmg_off) != NULL;
+                }
+            }
+        }
+    }
+    free(buf);
+    if (ok) *has_tag_throw = ext;
+    return ok;
+}
+
 static void install_tag_poses(void)
 {
     static const uint16_t pairs[4][3] = {
         {HELENA, 0x1c1u, 0xe1u}, {CHRISTIE, 0xe1u, 0x1c1u},
         {HELENA, 0x1c2u, 0xe2u}, {CHRISTIE, 0xe2u, 0x1c2u}
     };
-    const uint32_t hbin_size = file_size(HELENA_BIN_ID);
-    const bool valid_hbin = hbin_size == HELENA_BIN_BYTES || hbin_size == HELENA_BIN_BYTES_LEGACY;
-    if (!valid_hbin || file_size(HELENA_MOT_ID) != HELENA_MOT_BYTES)
+    bool has_tag_throw;
+    if (file_size(HELENA_MOT_ID) != HELENA_MOT_BYTES || !inspect_helena_bin(&has_tag_throw))
         return;
     for (unsigned i = 0; i < 4u; ++i)
         if (memcmp(recomp_memory(christie.assets.pose_lists + TAG_POSE_OFFSET + 16u * i, sizeof pairs[i]),
                    pairs[i], sizeof pairs[i]) != 0) return;
     christie.assets.helena_poses = true;
-    christie.assets.helena_tag_throw = (hbin_size == HELENA_BIN_BYTES && christie.assets.tag_patch_hc != 0u);
+    christie.assets.helena_tag_throw = (has_tag_throw && christie.assets.tag_patch_hc != 0u);
     for (unsigned t = 0; t < 2u; ++t) {
         for (unsigned lead = 0; lead < 2u; ++lead) {
             const uint32_t size = (lead ? tag_poses[t].rows + 1u : 1u) * 16u;

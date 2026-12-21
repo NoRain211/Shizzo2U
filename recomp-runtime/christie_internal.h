@@ -147,8 +147,15 @@ enum {
     SOUND_BANK_ID = FIRST_ID + 4u,
     HELENA_BIN_ID = 0x20u,           /* first pair in 0x693b50[7] */
     HELENA_MOT_ID = 0x21u,
-    HELENA_BIN_BYTES_LEGACY = 0x13e54u,
-    HELENA_BIN_BYTES = 0x1425cu,
+    HELENA_BIN_SECTIONS = 33u,       /* 0xd3440 copies 0x21 header offsets */
+    HELENA_TAG_FIRST = 0x1c1u,       /* Helena's DOA2U bank ends at 0x1c0 */
+    HELENA_TAG_MOVES = 2u,           /* 0x1c1 intro (0x29a), 0x1c2 win (0x297) */
+    HELENA_TAG_THROW_MOVES = 3u,     /* 0x1c3..0x1c5 pair throw (0x2cb..0x2cd) */
+    HELENA_TAG_INTRO_MOT = 0x29au,
+    HELENA_TAG_WIN_MOT = 0x297u,
+    HELENA_TAG_THROW_MOT0 = 0x2cbu,
+    HELENA_TAG_THROW_MOT1 = 0x2ccu,
+    HELENA_TAG_THROW_MOT2 = 0x2cdu,
     HELENA_MOT_BYTES = 0x11d9c8u,    /* below her pair patch at 0x120000 */
     FIRST_COSTUME_ID = 0x7f10u,      /* XPR, CAT per costume */
     BIN_ROOM = 0x18000u,
@@ -407,6 +414,13 @@ static inline void christie_put_u16(uint32_t address, uint16_t value)
 static inline uint16_t christie_buf_u16(const uint8_t *buf, size_t offset)
 {
     uint16_t value;
+    memcpy(&value, buf + offset, sizeof value);
+    return value;
+}
+
+static inline uint32_t christie_buf_u32(const uint8_t *buf, size_t offset)
+{
+    uint32_t value;
     memcpy(&value, buf + offset, sizeof value);
     return value;
 }

@@ -816,7 +816,7 @@ void test_combat_and_subtitles(const char *folder)
         sfx_queue_args[1] == 0x831au && continue_sub_calls == 2u &&
         *b(continue_sub_seen[5]) == ('A' + 21 + 5) && *u(CONTINUE_SUB_TABLE) == 0x00500000u);
     expect("Helena's extended bank", call(0xd6f60u, 3u, 0x20u, BUFFER, 0u) == 3u &&
-        memcmp(b(BUFFER), "helena.bin", 10u) == 0);
+        *u(BUFFER + 21u * 4u) == 132u && *u(BUFFER) > *u(BUFFER + 21u * 4u) + (0x2cdu + 1u) * 4u);
     expect("Helena's extended motions", call(0xd6f60u, 3u, 0x21u, 0x2000000u, 0u) == 3u &&
         memcmp(b(0x2000000u), "helena.mot", 10u) == 0);
     *u(0x69e710u) = 88u;
@@ -957,8 +957,133 @@ void test_combat_and_subtitles(const char *folder)
         *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
         *u(0x006ac220u + 4u * CHRISTIE) == 0x006ac140u);
 
-    /* Malformed pair-throw patches (short buffer or overlapping records) fall back safely. */
+    /* Pre-1b439572 (larger script area, e.g. Build 2 keeping 0x58) and non-zero section 6
+       slots both enable tag poses and Helena->Christie pair throws. */
     char path[256];
+    {
+        write_helena_bin(folder, true, 20u, 1u);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t hc_t0_b2 = *u(0x006ac150u + 4u * HELENA);
+        expect("larger Build-2-style extended helena.bin (slot 1) enables tag poses and pair throw",
+            *b(*u(0x006ae360u + CHRISTIE * 4u)) == HELENA &&
+            *b(*u(0x006ae738u + HELENA * 4u)) == CHRISTIE &&
+            hc_t0_b2 >= RUNNER_MEMORY && *b(hc_t0_b2) == CHRISTIE &&
+            *(uint16_t *)(void *)b(hc_t0_b2 + 2u) == 0x1c3u);
+    }
+
+    /* Legacy poses-only helena.bin alongside tag_hc.mot keeps tag poses and stock Helena throws. */
+    {
+        write_helena_bin(folder, false, 16u, 0u);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        expect("legacy poses-only helena.bin keeps tag poses and Helena stock throws",
+            *b(*u(0x006ae360u + CHRISTIE * 4u)) == HELENA &&
+            *b(*u(0x006ae738u + HELENA * 4u)) == CHRISTIE &&
+            *u(0x006ac150u + 4u * HELENA) == disc_h_throws &&
+            *u(MOVE_CAMERAS + 4u * HELENA) == disc_h_cams);
+        write_helena_bin(folder, true, 16u, 0u);
+    }
+
+    /* Missing tag_hc.mot with valid extended helena.bin preserves tag poses while falling back on Helena's throw. */
+    {
+        snprintf(path, sizeof path, "%s/tag_hc.mot", folder);
+        remove(path);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        expect("missing tag_hc.mot keeps tag poses and restores Helena stock throws",
+            *b(*u(0x006ae360u + CHRISTIE * 4u)) == HELENA &&
+            *b(*u(0x006ae738u + HELENA * 4u)) == CHRISTIE &&
+            *u(0x006ac150u + 4u * HELENA) == disc_h_throws &&
+            *u(MOVE_CAMERAS + 4u * HELENA) == disc_h_cams);
+        static const uint32_t hc_mots[3] = {0x2cbu, 0x2ccu, 0x2cdu};
+        write_tag_patch_file(folder, "tag_hc.mot", hc_mots);
+    }
+
+    /* Invalid helena.bin files (zero-filled old size 0x1425c, wrong motion id, bad sec6,
+       mismatched sec6 slots, and 12-byte tail truncation) are rejected. */
+    {
+        const char *const bad_cases[5] = {
+            "zero-filled old-size helena.bin rejected",
+            "wrong motion id in helena.bin rejected",
+            "bad section 6 terminator in helena.bin rejected",
+            "mismatched section 6 slots in helena.bin rejected",
+            "tail-truncated helena.bin rejected"
+        };
+        for (unsigned kind = 0u; kind < 5u; ++kind) {
+            recomp_christie_set_enabled(false);
+            call(0x11e640u, 1u, VERSUS, 0u, 0u);
+            snprintf(path, sizeof path, "%s/helena.bin", folder);
+            if (kind == 0u) {
+                FILE *f = fopen(path, "wb");
+                if (f == NULL || fseek(f, 0x1425cu - 1u, SEEK_SET) != 0 || fputc(0, f) == EOF) abort();
+                fclose(f);
+            } else if (kind == 1u) {
+                write_helena_bin(folder, true, 16u, 0u);
+                FILE *f = fopen(path, "r+b");
+                if (f == NULL) abort();
+                uint32_t s0_off = 0u;
+                if (fread(&s0_off, 4u, 1u, f) != 1u) abort();
+                const uint16_t bad_mot = 0x299u;
+                if (fseek(f, (long)(s0_off + 0x1c3u * 8u), SEEK_SET) != 0 ||
+                    fwrite(&bad_mot, 2u, 1u, f) != 1u) abort();
+                fclose(f);
+            } else if (kind == 2u) {
+                write_helena_bin(folder, true, 16u, 0u);
+                FILE *f = fopen(path, "r+b");
+                if (f == NULL) abort();
+                uint32_t s6_off = 0u;
+                if (fseek(f, 6L * 4L, SEEK_SET) != 0 || fread(&s6_off, 4u, 1u, f) != 1u) abort();
+                const uint32_t bad_term = 0u;
+                if (fseek(f, (long)(s6_off + 24u + 8u), SEEK_SET) != 0 ||
+                    fwrite(&bad_term, 4u, 1u, f) != 1u) abort();
+                fclose(f);
+            } else if (kind == 3u) {
+                write_helena_bin(folder, true, 16u, 1u);
+                FILE *f = fopen(path, "r+b");
+                if (f == NULL) abort();
+                uint32_t s0_off = 0u;
+                if (fread(&s0_off, 4u, 1u, f) != 1u) abort();
+                const uint8_t mismatch = 0u;
+                if (fseek(f, (long)(s0_off + 0x1c4u * 8u + 4u), SEEK_SET) != 0 ||
+                    fwrite(&mismatch, 1u, 1u, f) != 1u) abort();
+                fclose(f);
+            } else {
+                write_helena_bin(folder, true, 16u, 0u);
+                FILE *f = fopen(path, "rb");
+                if (f == NULL || fseek(f, 0, SEEK_END) != 0) abort();
+                const long len = ftell(f);
+                if (len <= 12 || fseek(f, 0, SEEK_SET) != 0) abort();
+                uint8_t *copy = (uint8_t *)malloc((size_t)(len - 12));
+                if (copy == NULL || fread(copy, 1u, (size_t)(len - 12), f) != (size_t)(len - 12)) abort();
+                fclose(f);
+                f = fopen(path, "wb");
+                if (f == NULL || fwrite(copy, 1u, (size_t)(len - 12), f) != (size_t)(len - 12)) abort();
+                fclose(f);
+                free(copy);
+            }
+            recomp_christie_install_assets();
+            recomp_christie_set_enabled(true);
+            call(0x11e640u, 1u, VERSUS, 0u, 0u);
+            const uint32_t ch_t0_keep = *u(0x006ac150u + 4u * CHRISTIE);
+            expect(bad_cases[kind],
+                *u(0x006ae360u + CHRISTIE * 4u) == 0x006ae350u &&
+                *u(0x006ae738u + HELENA * 4u) == 0x006ae588u &&
+                *u(0x006ac150u + 4u * HELENA) == disc_h_throws &&
+                *u(MOVE_CAMERAS + 4u * HELENA) == disc_h_cams &&
+                ch_t0_keep >= RUNNER_MEMORY && *b(ch_t0_keep) == HELENA);
+        }
+        write_helena_bin(folder, true, 16u, 0u);
+    }
+
+    /* Malformed pair-throw patches (short buffer or overlapping records) fall back safely. */
     snprintf(path, sizeof path, "%s/tag_ch.mot", folder);
     {
         const uint32_t short_patch[2] = {0x2bcu, 0x1000u};

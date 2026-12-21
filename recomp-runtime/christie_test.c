@@ -645,12 +645,68 @@ void write_win_cameras(const char *folder, bool malformed)
 static const char *const gameplay[] = {"dummy.bin", "launches.bin", "poses.bin", "rumble.bin",
     "helena.bin", "helena.mot"};
 
+void write_helena_bin(const char *folder, bool extended, uint32_t script_bytes, uint8_t s6_slot)
+{
+    const uint32_t hdr_bytes = 33u * 4u;
+    const uint32_t s21_off = (hdr_bytes + 3u) & ~3u;
+    const uint32_t s6_off = (s21_off + 0x2ceu * 4u + 15u) & ~15u;
+    const uint32_t s6_rows = extended ? ((uint32_t)s6_slot + 2u) : 1u;
+    const uint32_t s6_bytes = extended ? (s6_rows * 24u + 4u) : 24u;
+    const uint32_t scr_off = (s6_off + s6_bytes + 3u) & ~3u;
+    const uint32_t s0_off = (scr_off + script_bytes + 3u) & ~3u;
+    const uint32_t moves = extended ? (0x1c1u + 5u) : (0x1c1u + 2u);
+    const uint32_t s20_off = s0_off + (moves + 1u) * 8u;
+    const uint32_t total = s20_off + moves * 12u;
+    uint8_t *buf = (uint8_t *)calloc(1u, total);
+    if (buf == NULL) abort();
+    memcpy(buf + 0u, &s0_off, 4u);
+    memcpy(buf + 6u * 4u, &s6_off, 4u);
+    memcpy(buf + 20u * 4u, &s20_off, 4u);
+    memcpy(buf + 21u * 4u, &s21_off, 4u);
+    const uint32_t term = 0xffffffffu;
+    if (extended) {
+        const uint32_t dmg_off = s6_off + s6_rows * 24u;
+        for (uint32_t k = 0u; k < s6_slot; ++k) {
+            const uint32_t prior_off = dmg_off;
+            memcpy(buf + s6_off + k * 24u + 8u, &prior_off, 4u);
+        }
+        memcpy(buf + s6_off + (uint32_t)s6_slot * 24u + 8u, &dmg_off, 4u);
+        memcpy(buf + s6_off + ((uint32_t)s6_slot + 1u) * 24u + 8u, &term, 4u);
+        buf[dmg_off] = 30u;
+        buf[dmg_off + 1u] = 0xffu;
+    } else {
+        memcpy(buf + s6_off + 8u, &term, 4u);
+    }
+    const uint16_t end_op = 0xffffu;
+    memcpy(buf + scr_off, &end_op, 2u);
+    const uint16_t tag_mots[5] = {0x29au, 0x297u, 0x2cbu, 0x2ccu, 0x2cdu};
+    for (uint32_t i = 0u; i < (extended ? 5u : 2u); ++i) {
+        memcpy(buf + s0_off + (0x1c1u + i) * 8u, &tag_mots[i], 2u);
+        memcpy(buf + s21_off + (uint32_t)tag_mots[i] * 4u, &scr_off, 4u);
+    }
+    if (extended) {
+        buf[s0_off + 0x1c3u * 8u + 4u] = s6_slot;
+        buf[s0_off + 0x1c4u * 8u + 4u] = s6_slot;
+    }
+    char path[256];
+    snprintf(path, sizeof path, "%s/helena.bin", folder);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL || fwrite(buf, 1u, total, file) != total) abort();
+    fclose(file);
+    free(buf);
+}
+
 void write_gameplay(const char *folder)
 {
     uint8_t data[880] = {0};
-    const unsigned sizes[] = {288u, 48u, 428u, 880u, 0x13e54u, 0x11d9c8u};
+    const unsigned sizes[] = {288u, 48u, 428u, 880u, 0u, 0x11d9c8u};
     for (unsigned i = 0; i < sizeof gameplay / sizeof *gameplay; ++i) {
         const uint64_t before = recomp_christie_digest();
+        if (i == 4u) {
+            write_helena_bin(folder, false, 16u, 0u);
+            expect("digest includes gameplay file", before != recomp_christie_digest());
+            continue;
+        }
         char path[256];
         snprintf(path, sizeof path, "%s/%s", folder, gameplay[i]);
         FILE *file = fopen(path, "wb");
@@ -682,7 +738,7 @@ void write_gameplay(const char *folder)
             data[2] = 42u;
         }
         if (!file) abort();
-        if (i >= 4u) {
+        if (i == 5u) {
             fputs(gameplay[i], file);
             if (fseek(file, sizes[i] - 1u, SEEK_SET) || fputc(0, file) == EOF) abort();
         } else if (fwrite(data, 1u, sizes[i], file) != sizes[i]) abort();
@@ -691,7 +747,7 @@ void write_gameplay(const char *folder)
     }
 }
 
-static void write_tag_patch_file(const char *folder, const char *name, const uint32_t mots[3])
+void write_tag_patch_file(const char *folder, const char *name, const uint32_t mots[3])
 {
     /* Header: 3 {mot, rec_off} pairs + {-1, 0} terminator (32 bytes), 4-byte channel data, 3 x 176-byte records. */
     uint8_t blob[32u + 4u + 3u * 176u];
@@ -719,15 +775,10 @@ void write_pair_throws(const char *folder)
     static const uint32_t hc_mots[3] = {0x2cbu, 0x2ccu, 0x2cdu};
     write_tag_patch_file(folder, "tag_ch.mot", ch_mots);
     write_tag_patch_file(folder, "tag_hc.mot", hc_mots);
-    /* Upgrade helena.bin to new size 0x1425c (tag poses + Christie pair throw). */
-    char path[256];
-    snprintf(path, sizeof path, "%s/helena.bin", folder);
-    FILE *file = fopen(path, "wb");
-    if (file == NULL) abort();
-    fputs("helena.bin", file);
-    if (fseek(file, 0x1425cu - 1u, SEEK_SET) || fputc(0, file) == EOF) abort();
-    fclose(file);
+    /* Upgrade helena.bin to extended layout (tag poses + Christie pair throw). */
+    write_helena_bin(folder, true, 16u, 0u);
     /* Synthetic helena_cameras.bin: 1 row (move 0x1c3, mode 3, script 0), 1 script, 4 streams. */
+    char path[256];
     uint8_t blob[256];
     uint32_t at = 0u;
     const uint32_t hdr[6] = {1u, 1u, 1u, 1u, 1u, 1u};
@@ -748,7 +799,7 @@ void write_pair_throws(const char *folder)
     memcpy(blob + at, scr0, sizeof scr0); at += (uint32_t)sizeof scr0;
     memcpy(blob + at, st, sizeof st); at += (uint32_t)sizeof st;
     snprintf(path, sizeof path, "%s/helena_cameras.bin", folder);
-    file = fopen(path, "wb");
+    FILE *file = fopen(path, "wb");
     if (file == NULL || fwrite(blob, 1u, at, file) != at) abort();
     fclose(file);
 }
