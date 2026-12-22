@@ -1,5 +1,6 @@
 #include "synctest.h"
 
+#include "big_xpr.h"
 #include "combo_hud.h"
 #include "d3d8_adapter.h"
 #include "d3d8_resource_adapter.h"
@@ -11,6 +12,7 @@
 #include "hold_feedback.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
+#include "multi_cloth.h"
 #include "runtime.h"
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
@@ -201,7 +203,7 @@ static bool host_reads_restorable(const void *state, size_t size)
 
 void recomp_synctest_install_default_modules(void)
 {
-    RecompSyncTestModule table[18];
+    RecompSyncTestModule table[20];
     size_t count = 0u;
     recomp_synctest_set_ram_equal(ram_equal);
     table[count++] = (RecompSyncTestModule){"cpu", recomp_runtime_state_size(),
@@ -253,5 +255,14 @@ void recomp_synctest_install_default_modules(void)
         recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, NULL, NULL, true};
     table[count++] = (RecompSyncTestModule){"hold_feedback", recomp_hold_feedback_state_size(),
         recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
+    /* Frames share immutable payloads until the last reference is dropped. */
+    table[count++] = (RecompSyncTestModule){"big_xpr", recomp_big_xpr_state_size(),
+        recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, NULL, false,
+        recomp_big_xpr_state_release};
+    /* Host-side Verlet/PBD cloth buffers for DOA4 multi-cloth add-on costumes. */
+    table[count++] = (RecompSyncTestModule){"multi_cloth", recomp_multi_cloth_state_size(),
+        recomp_multi_cloth_state_save, recomp_multi_cloth_state_restore,
+        recomp_multi_cloth_state_equal, recomp_multi_cloth_state_restorable, false,
+        recomp_multi_cloth_state_release};
     recomp_synctest_set_modules(table, count);
 }

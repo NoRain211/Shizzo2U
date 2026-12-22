@@ -241,6 +241,96 @@ int main()
         dd_net != nullptr && dd_net->CmdListsCount > 0 && dd_net->TotalVtxCount > 80);
 
     recomp_overlay_hud_publish_netplay(nullptr);
+
+    /* Stage Select variant discoverability cue renders inside layout.hud across
+       resolutions and aspect ratios (including pillarboxed 4:3, letterboxed 16:9,
+       ultrawide 21:9/32:9, 4K, and narrow portrait), and suppresses under modal text. */
+    RecompOverlayStageVariant sv{};
+    sv.visible = true;
+    sv.index = 3u;
+    sv.count = 4u;
+    sv.icon = RECOMP_STAGE_ICON_SNOW_SNOWMAN;
+    sv.input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
+    std::strcpy(sv.label, "Snowing + Snowman");
+    std::strcpy(sv.key_up, "Up");
+    std::strcpy(sv.key_down, "Down");
+    recomp_overlay_hud_publish_stage_variant(&sv);
+    expect("stage variant cue reports overlay content",
+        recomp_overlay_imgui_has_content(&empty_text));
+
+    struct StageViewportCase {
+        uint32_t w, h;
+        float aspect;
+    };
+    const StageViewportCase sv_cases[] = {
+        {640u, 480u, 4.0f / 3.0f},
+        {640u, 480u, 16.0f / 9.0f},
+        {1280u, 720u, 4.0f / 3.0f},
+        {1920u, 1080u, 16.0f / 9.0f},
+        {3440u, 1440u, 3440.0f / 1440.0f},
+        {5120u, 1440u, 5120.0f / 1440.0f},
+        {3840u, 2160u, 16.0f / 9.0f},
+        {400u, 600u, 400.0f / 600.0f},
+    };
+    for (const auto &c : sv_cases) {
+        const RecompOverlayHudLayout l = recomp_overlay_hud_compute_layout(
+            static_cast<float>(c.w), static_cast<float>(c.h), c.aspect, false, false, false, false);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, c.w, c.h, c.aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("stage variant pill emits draw commands",
+            dd != nullptr && dd->CmdListsCount > 0 && dd->TotalVtxCount > 40);
+        bool all_inside = true;
+        if (dd != nullptr) {
+            for (int i = 0; i < dd->CmdListsCount; ++i) {
+                for (const auto &v : dd->CmdLists[i]->VtxBuffer) {
+                    if (v.pos.x < l.hud.x0 - 1.5f || v.pos.x > l.hud.x1 + 1.5f ||
+                        v.pos.y < l.hud.y0 - 1.5f || v.pos.y > l.hud.y1 + 1.5f) {
+                        all_inside = false;
+                    }
+                }
+            }
+        }
+        expect("stage variant pill stays inside layout.hud", all_inside);
+    }
+
+    /* Exercise all remaining icons + confirming read-only mode (no prompt chips). */
+    const uint8_t all_icons[] = {
+        RECOMP_STAGE_ICON_VARIANT, RECOMP_STAGE_ICON_CLEAR, RECOMP_STAGE_ICON_SNOW,
+        RECOMP_STAGE_ICON_SNOWMAN, RECOMP_STAGE_ICON_DAY, RECOMP_STAGE_ICON_NIGHT,
+        RECOMP_STAGE_ICON_FIRE, RECOMP_STAGE_ICON_CALM,
+    };
+    for (uint8_t icon : all_icons) {
+        sv.icon = icon;
+        sv.confirming = (icon == RECOMP_STAGE_ICON_CALM);
+        sv.input_style = (icon & 1u) ? RECOMP_OVERLAY_INPUT_PLAYSTATION : RECOMP_OVERLAY_INPUT_XBOX;
+        recomp_overlay_hud_publish_stage_variant(&sv);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("stage variant icon renders cleanly",
+            dd != nullptr && dd->CmdListsCount > 0 && dd->TotalVtxCount > 20);
+    }
+
+    /* Hidden flag suppresses stage variant cue. */
+    recomp_overlay_hud_set_hidden(true);
+    ImDrawData *dd_sv_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
+        stubInvalidateFonts, stubNewFrame, nullptr);
+    expect("hidden flag suppresses stage variant pill", dd_sv_hidden == nullptr);
+    recomp_overlay_hud_set_hidden(false);
+
+    /* Modal text suppresses stage variant cue (identical vertex count with or without it). */
+    RecompOverlayText modal_text{};
+    recomp_overlay_clear(&modal_text);
+    recomp_overlay_set_title(&modal_text, "Quit Game");
+    recomp_overlay_set_hint(&modal_text, "Confirm");
+    ImDrawData *dd_sv_modal = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &modal_text,
+        stubInvalidateFonts, stubNewFrame, nullptr);
+    const int vtx_with_sv = dd_sv_modal != nullptr ? dd_sv_modal->TotalVtxCount : 0;
+    recomp_overlay_hud_publish_stage_variant(nullptr);
+    ImDrawData *dd_no_sv_modal = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &modal_text,
+        stubInvalidateFonts, stubNewFrame, nullptr);
+    const int vtx_without_sv = dd_no_sv_modal != nullptr ? dd_no_sv_modal->TotalVtxCount : 0;
+    expect("modal text suppresses stage variant pill", vtx_with_sv > 0 && vtx_with_sv == vtx_without_sv);
+
     recomp_overlay_imgui_shutdown(state, stubShutdown, nullptr);
     expect("shutdown resets state", !state.ready && state.context == nullptr && state.font_body == nullptr);
 

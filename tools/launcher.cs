@@ -663,7 +663,7 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
@@ -1613,6 +1613,7 @@ class LauncherForm : Form
         build.Dispose();
         build = null;
         taskProgress = null;
+        if (task == "import") RefreshDiscSources();
         notice = task == "build" ? "Build cancelled" : "Import cancelled";
         task = "build";
         Invalidate();
@@ -1699,6 +1700,18 @@ class LauncherForm : Form
         Invalidate();
     }
 
+    Dictionary<string, object> RefreshDiscSources()
+    {
+        bool readable;
+        var latest = Game.LoadSettings(out readable);
+        if (!readable) return null;
+        foreach (var kv in latest)
+            if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
+                kv.Key == "doaxbv_source" || kv.Key == "doad_source")
+                baseSettings[kv.Key] = kv.Value;
+        return latest;
+    }
+
     void FinishBuild()
     {
         // Waits for the redirected output to drain.
@@ -1712,6 +1725,7 @@ class LauncherForm : Form
         if (task != "build")
         {
             bool voices = task == "voices";
+            if (!voices) RefreshDiscSources();
             task = "build";
             string importLog = Game.Private(voices ? "voice-import.log" : "import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
@@ -1724,7 +1738,15 @@ class LauncherForm : Form
                 voiceSetting.Index = voiceSetting.Default;
                 TrySaveSettings(false);
             }
-            if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
+            if (code == 0)
+            {
+                if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
+                else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
+                else notice = "Imported. Open JUKEBOX in the game's main menu";
+                return;
+            }
             notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
             MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;
@@ -1735,14 +1757,9 @@ class LauncherForm : Form
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
         {
-            bool readable;
-            var latest = Game.LoadSettings(out readable);
-            if (readable)
+            var latest = RefreshDiscSources();
+            if (latest != null)
             {
-                foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
-                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
-                        baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                 {
@@ -1776,6 +1793,7 @@ class LauncherForm : Form
             try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
         }
         // Save once on exit (plain close preserves a saved 21:9 shape; play sizes it to the current monitor).
+        if (task == "import") RefreshDiscSources();
         TrySaveSettings(Tag as string == "play");
     }
 
@@ -2329,7 +2347,14 @@ class KeyBindingsDialog : Form
         new BindingSpec("right", "D-Pad Right", "Right"),
         new BindingSpec("start", "Start", "Enter"),
         new BindingSpec("back", "Back", "Backspace"),
+        // The menus' Confirm and Cancel: A and B outside fights, so they may share keys with the buttons.
+        new BindingSpec("confirm", "Confirm", "Z"),
+        new BindingSpec("cancel", "Cancel", "X"),
     };
+    const int FirstMenuKey = 14;
+
+    // Buttons and menu keys are bound apart: a key is taken from another binding of its own kind.
+    static bool SameKind(int i, int j) { return (i >= FirstMenuKey) == (j >= FirstMenuKey); }
 
     readonly string[] bound = new string[Specs.Length];
     readonly Button[] buttons = new Button[Specs.Length];
@@ -2346,7 +2371,7 @@ class KeyBindingsDialog : Form
         KeyPreview = true;
         BackColor = Color.FromArgb(24, 20, 18);
         ForeColor = Color.FromArgb(240, 232, 224);
-        ClientSize = new Size(460, 344);
+        ClientSize = new Size(460, 380);
 
         LoadBindings();
 
@@ -2354,7 +2379,7 @@ class KeyBindingsDialog : Form
         var keyFont = new Font("Arial", 9.5f, FontStyle.Bold);
         for (int i = 0; i < Specs.Length; i++)
         {
-            int col = i / 7, r = i % 7;
+            int col = i / 8, r = i % 8;
             int x = 18 + col * 220, y = 18 + r * 36;
             Controls.Add(new Label {
                 Text = Specs[i].Label, Font = labelFont, ForeColor = Color.FromArgb(228, 218, 208),
@@ -2375,15 +2400,15 @@ class KeyBindingsDialog : Form
         hint = new Label {
             Text = "Click a key to rebind it. Click it again to cancel.",
             Font = new Font("Arial", 9, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
-            Location = new Point(18, 276), Size = new Size(424, 20)
+            Location = new Point(18, 312), Size = new Size(424, 20)
         };
         Controls.Add(hint);
 
-        var resetBtn = MakeActionButton("Defaults", 18, 304, 100);
+        var resetBtn = MakeActionButton("Defaults", 18, 340, 100);
         resetBtn.Click += delegate { ResetDefaults(); };
-        var cancelBtn = MakeActionButton("Cancel", 246, 304, 92);
+        var cancelBtn = MakeActionButton("Cancel", 246, 340, 92);
         cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-        var saveBtn = MakeActionButton("Save", 346, 304, 96);
+        var saveBtn = MakeActionButton("Save", 346, 340, 96);
         saveBtn.BackColor = Color.FromArgb(164, 58, 36);
         saveBtn.Click += delegate { SaveBindings(); DialogResult = DialogResult.OK; Close(); };
         Controls.Add(resetBtn);
@@ -2402,6 +2427,14 @@ class KeyBindingsDialog : Form
         };
         btn.FlatAppearance.BorderColor = Color.FromArgb(120, 98, 84);
         return btn;
+    }
+
+    // As the game's set_menu_key: the other menu key holding key takes this one's old key.
+    static void SetMenuKey(string[] menu, int m, string key)
+    {
+        for (int k = 0; k < menu.Length; k++)
+            if (string.Equals(menu[k], key, StringComparison.OrdinalIgnoreCase)) menu[k] = menu[m];
+        menu[m] = key;
     }
 
     void LoadBindings()
@@ -2427,9 +2460,24 @@ class KeyBindingsDialog : Form
                     }
                 }
             }
+            // Replay the game's menu keys: A's and B's keys from a file before them, then "confirm" and
+            // "cancel" in file order, each swapping with the other menu key that held it.
+            var menu = new string[Specs.Length - FirstMenuKey];
+            for (int m = 0; m < menu.Length; m++) menu[m] = Specs[FirstMenuKey + m].DefaultKey;
+            for (int m = 0; m < menu.Length; m++)
+                if (given[m] && bound[m].Length > 0) SetMenuKey(menu, m, bound[m]);
+            foreach (var entry in data)
+                for (int m = 0; m < menu.Length; m++)
+                    if (entry.Key == Specs[FirstMenuKey + m].JsonKey && given[FirstMenuKey + m] && bound[FirstMenuKey + m].Length > 0)
+                        SetMenuKey(menu, m, bound[FirstMenuKey + m]);
+            for (int m = 0; m < menu.Length; m++)
+            {
+                bound[FirstMenuKey + m] = menu[m];
+                given[FirstMenuKey + m] = true;
+            }
             for (int i = 0; i < Specs.Length; i++)
                 for (int j = 0; j < Specs.Length; j++)
-                    if (!given[i] && given[j] && bound[i].Length > 0 &&
+                    if (!given[i] && given[j] && SameKind(i, j) && bound[i].Length > 0 &&
                         string.Equals(bound[i], bound[j], StringComparison.OrdinalIgnoreCase))
                         bound[i] = "";
         }
@@ -2442,7 +2490,12 @@ class KeyBindingsDialog : Form
         var sb = new StringBuilder();
         sb.Append("{\n");
         for (int i = 0; i < Specs.Length; i++)
-            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, bound[i] ?? "", i + 1 < Specs.Length ? "," : "");
+        {
+            // The game refuses an empty Confirm or Cancel, so write the default instead.
+            string key = bound[i] ?? "";
+            if (key.Length == 0 && i >= FirstMenuKey) key = Specs[i].DefaultKey;
+            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, key, i + 1 < Specs.Length ? "," : "");
+        }
         sb.Append("}\n");
         File.WriteAllText(Game.Private("keyboard.json"), sb.ToString(), new UTF8Encoding(false));
     }
@@ -2526,7 +2579,8 @@ class KeyBindingsDialog : Form
             if (name != null)
             {
                 for (int i = 0; i < Specs.Length; i++)
-                    if (i != listening && string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
+                    if (i != listening && SameKind(i, listening) &&
+                        string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
                         bound[i] = bound[listening];
                 bound[listening] = name;
                 listening = -1;

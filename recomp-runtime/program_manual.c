@@ -10,7 +10,10 @@
 #include "vs_cpu.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
+#include "big_xpr.h"
 #include "cpu_costume.h"
+#include "extra_costumes.h"
+#include "multi_cloth.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
@@ -21,6 +24,7 @@
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
 #include "live_fight.h"
+#include "live_session.h"
 #include "live_tv.h"
 #include "live_tv_ui.h"
 #include "live_xapi.h"
@@ -331,6 +335,14 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+static void fighter_render_task_dispatch(void)
+{
+    /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
+       multi_cloth so hidden rollback reruns skip GPU draw while still stepping
+       deterministic cloth physics identically to visible frames. */
+    recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
+}
+
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
     /* Xbox Live at the XOnline/XNet boundary, first: with a backend installed
@@ -338,7 +350,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction live = recomp_live_lookup(guest_address);
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
-    if (live_fight != NULL) return live_fight;
+    if (live_fight != NULL) {
+        /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's
+           permanent cache never freezes an offline or hidden-frame target across transitions. */
+        if (guest_address == 0x0005a740u) return fighter_render_task_dispatch;
+        return live_fight;
+    }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);
     if (live_tv != NULL) return live_tv;
     if (recomp_live_backend() != NULL) {
@@ -385,6 +402,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Extra costume additions: list length, reverse lookup and loose files. */
+    if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
+    /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
+    if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
+    /* Native DOA4 MULTI_CLOTH solver for offline add-on costumes (multi_cloth.c). */
+    if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
     /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
