@@ -113,6 +113,8 @@ void write_edges(const char *folder);
 void write_subtitles(const char *folder, bool malformed);
 void write_win_cameras(const char *folder, bool malformed);
 void write_gameplay(const char *folder);
+void write_helena_bin(const char *folder, bool extended, uint32_t script_bytes, uint8_t s6_slot);
+void write_tag_patch_file(const char *folder, const char *name, const uint32_t mots[3]);
 void write_pair_throws(const char *folder);
 
 void test_combat_and_subtitles(const char *folder);
