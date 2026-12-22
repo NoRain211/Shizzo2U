@@ -119,6 +119,7 @@ typedef struct Voice {
     float dry[18], wet[6];
     uint32_t speakers;
     bool spatial;
+    bool spatial_routed;
     float applied_wet_send;
     uint32_t applied_speakers;
 } Voice;
@@ -527,13 +528,13 @@ void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
 
 /* Routes a 3-channel HRTF hit voice with DOA2U's live 3D dry/wet matrices,
    falling back to dry-only if the stage reverb submix is inactive. */
-static void apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
+static bool apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
 {
     const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
-    if (!recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, voice->wet)) {
-        static const float no_wet[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        (void)recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, no_wet);
-    }
+    if (recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, voice->wet)) return true;
+    static const float no_wet[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    (void)recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, no_wet);
+    return false;
 }
 
 /* Fallback mono routing before any 3D voice has played: constant-power stereo
@@ -587,8 +588,10 @@ void recomp_hit_voice_pump(void)
                     memcpy(voice->wet, spatial_wet, sizeof voice->wet);
                     voice->speakers = speakers;
                     voice->spatial = true;
+                    voice->spatial_routed = false;
                 } else {
                     voice->spatial = false;
+                    voice->spatial_routed = false;
                 }
             }
             const unsigned idx = choice < 4u ? choice : 2u;
@@ -598,7 +601,8 @@ void recomp_hit_voice_pump(void)
             if (volume > 0) volume = 0;
             if (volume < -10000) volume = -10000;
             if (voice->spatial) {
-                if (starting) apply_hit_voice_spatial_routing(side, voice);
+                if (!voice->spatial_routed)
+                    voice->spatial_routed = apply_hit_voice_spatial_routing(side, voice);
                 const uint32_t total = target - voice->sent;
                 for (uint32_t done = 0u; done < total;) {
                     const uint32_t piece = total - done < 12000u ? total - done : 12000u;
