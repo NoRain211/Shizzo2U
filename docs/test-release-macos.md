@@ -42,7 +42,7 @@ Build (once; lifting and compiling take several minutes):
 
 Or build from the launcher: ./launcher.sh opens on its GAME page.
 Choose your Disc 2 ISO with DISC 2 ISO, or drop it on the window,
-then choose BUILD. It shows the elapsed time and the latest line, keeps the
+and the build starts automatically. The launcher shows progress, keeps the
 full output in private/build.log, and asks twice before it stops a build.
 The launcher compiles on first use with the Xcode command line tools.
 

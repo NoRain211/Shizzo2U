@@ -477,7 +477,7 @@ def on_steamos():
 @contextlib.contextmanager
 def build_lock():
     """Builds take turns: any cmake that starts in a build tree deletes its CMakeFiles/CMakeScratch, so a
-    second build (the launcher's BUILD beside an update's rebuild, two launches) fails the first one's
+    second build (a launcher ISO build beside an update's rebuild, two launches) fails the first one's
     configure with "Cannot find source file ... CheckIncludeFile.c". The OS frees the lock on exit."""
     lock_path = ROOT / "private/build.lock"
     lock_path.parent.mkdir(exist_ok=True)
@@ -515,7 +515,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
     # SteamOS has no compiler or pip; inside build_steamdeck.sh's container os-release names Ubuntu.
     if iso is not None and sys.platform.startswith("linux") and on_steamos():
         raise ValueError("SteamOS cannot build the game itself. Run ./build_steamdeck.sh with the ISO,"
-                         " or choose BUILD in ./launcher.sh; see docs/building.md")
+                         " or choose your Disc 2 ISO in ./launcher.sh; see docs/building.md")
     # Check the tools before extracting, so a missing one stops before the long ISO import.
     if checked:
         if shutil.which("cmake") is None:
