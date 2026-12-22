@@ -95,7 +95,7 @@ HOLD_DAMAGE = {
 }
 # Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "39577ae86ad660233d902c2c2a63ed67f8608db70d87d612baba8528e8214c6c",
+    "christie.bin": "88ee26ac2c38ff63a48ef0f7f025310621ee61facb183ecaeedcd268ae6fe429",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -133,12 +133,16 @@ RESULTS = {
     "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
     "poses.bin": "4a9d5138be64ccd674d15b172f1f8830268df96aa921a683b20307b266cfa3d6",
     "rumble.bin": "7815e8dd85b76b34eb2e009acfde8db05b9f30019073cdc386a0a057b1d6c67b",
-    "helena.bin": "65e424e3bb722b8b61f9617df2e8ccf01b9a619a62041d707abd4ea84168b201",
+    "helena.bin": "222f64ffd956faf2f14541c84698605291e7413cd5b4d08b5cd1f3b79dffdf37",
     "helena.mot": "2f3198cf782cd6e1803fb24f4c24a14404d476560b543626ce82337f4ed0b585",
     # Her pose subtitles (20 rows) plus both Continue lines (2 rows) in 6 languages.
     "subtitles.bin": "461ca2a96b6f820b0ec3223c32d4303de928fb78e43bccd909a0c6b7e62d16ee",
     # Her 9 DOA3 victory-pose camera trajectories (christie_tables.win_cameras), 80 bytes each.
     "win_cameras.bin": "1693005b72d2d4d0e1b38dc0d65946c660260b91f06bac1cea94f09008e53a69",
+    # Pair motion patches (t_go_hi.mot, t_hi_go.mot) and Helena's Christie pair-throw camera.
+    "tag_ch.mot": "58928babb8d9709f4b4f43c24dabefba5833f83f85395b3e8ac3dd582d20cd5a",
+    "tag_hc.mot": "e9fdca0546228db1410d75a230688feeb12efc991e5cb2ae47d7b590bd2cb7fa",
+    "helena_cameras.bin": "46d2b29c55007c33b42fcf62e12768f688a771731a55cbc63ce2db934f8fdd8e",
 }
 # Optional DOA4 files for her 4-phase slope throws (anm.afs/gokei.bin, mot.afs/gokei.mot).
 DOA4_FILES = (
@@ -146,7 +150,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "0412e7236a6903851fb750faed83ce30fbdabafdec6783012e341f5ad97bea57",
+    "christie.bin": "3bcb54922e5136c8aaa6b18a08d52a54e97ef1cc9c062c1029fca0c77b9f521e",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -287,9 +291,22 @@ def doa3_tables(x3):
             cam_tables = [struct.unpack_from("<I", x3, cam_desc + 4 + 8 * t)[0] for t in range(5)]
             cmd_pages_ptr = struct.unpack_from("<I", x3, cmd_pages + 4 * CHRISTIE)[0]
             cmd_counts_ptr = struct.unpack_from("<I", x3, cmd_pages + 0x68 + 4 * CHRISTIE)[0]
+            helena_cam_ptr = struct.unpack_from("<I", x3, throw_cams + 4 * 7)[0]
+            helena_cam_row = b""
+            p = helena_cam_ptr
+            while p + christie_tables.THROW_CAMERA_ROW3 <= len(x3):
+                st, mv = struct.unpack_from("<HH", x3, p)
+                if st >= 2:
+                    break
+                if mv == christie_tables.HELENA_TAG_THROW[0][0]:
+                    helena_cam_row = x3[p:p + christie_tables.THROW_CAMERA_ROW3]
+                    break
+                p += christie_tables.THROW_CAMERA_ROW3
+            christie_bank.need(len(helena_cam_row) == christie_tables.THROW_CAMERA_ROW3,
+                               "missing Helena Christie tag throw camera row")
             return (table, body, link_table, rows, [pointed(cam_tables[0] + 4 * script, 0x100) for script in CAMERAS3],
-                    launch_rows, throw_cam_rows, cam_tables, cont_subs, (cmd_pages_ptr, cmd_counts_ptr),
-                    cmd_pages - DOA3_TABLES[0][-1])
+                    launch_rows, throw_cam_rows, helena_cam_row, cam_tables, cont_subs,
+                    (cmd_pages_ptr, cmd_counts_ptr), cmd_pages - DOA3_TABLES[0][-1])
     raise ValueError("the executable is not Dead or Alive 3's Japan or Europe release")
 
 
@@ -314,7 +331,8 @@ def convert(doa3, doa2u, doa4=None):
         return archives[archive], index
 
     x3 = image(doa3.read("default.xbe"))
-    table3, body, links, collisions, cameras3, launches3, throw_cam_rows, cam_tables, cont_subs, cmd_ptrs, delta = doa3_tables(x3)
+    (table3, body, links, collisions, cameras3, launches3, throw_cam_rows, helena_cam_row,
+     cam_tables, cont_subs, cmd_ptrs, delta) = doa3_tables(x3)
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -384,10 +402,15 @@ def convert(doa3, doa2u, doa4=None):
     files.append(christie_tables.rumble_rows(x2, zip(SHARED, (pair[1] for pair in shared)), bin2))
     helena = SHARED.index(7)
     helena3, helena2 = shared[helena]
-    patch = loadfile.matching(57356, "e9fdca0546228db1410d75a230688feeb12efc991e5cb2ae47d7b590bd2cb7fa")
-    files.extend(christie_tables.helena_poses(helena2, mots2[helena], helena3, patch, tables.lengths))
+    tag_ch = loadfile.matching(56856, RESULTS["tag_ch.mot"])
+    tag_hc = loadfile.matching(57356, RESULTS["tag_hc.mot"])
+    files.extend(christie_tables.helena_poses(helena2, mots2[helena], helena3, tag_hc, tables.lengths, tables.sounds))
     files.append(christie_tables.pose_subtitles(x3, cont_subs, CHRISTIE))
     files.append(christie_tables.win_cameras(x3, delta, CHRISTIE))
+    files.append(tag_ch)
+    files.append(tag_hc)
+    files.append(christie_tables.throw_cameras(
+        x3, helena_cam_row, cam_tables, move_map={christie_tables.HELENA_TAG_THROW[0][0]: christie_tables.HELENA_TAG_THROW_FIRST}))
     expected = dict(RESULTS)
     if doa4 is not None:
         bin4, mot4 = doa4_files(doa4)

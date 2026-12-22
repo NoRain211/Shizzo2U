@@ -41,6 +41,7 @@ extern void sub_000F4BE0(void);
 extern void sub_000F5AD0(void);
 extern void sub_00108CB0(void);
 extern void sub_001091B0(void);
+extern void sub_0010ACE0(void);
 extern void sub_0010BA60(void);
 extern void sub_0010BEC0(void);
 extern void sub_0010EBE0(void);
@@ -167,8 +168,82 @@ static void bank_file(void) { with_index(sub_000D46F0, christie.enabled && chris
 static void bank_preload(void) { with_index(sub_000D60A0, christie.enabled && christie.sound_bank, BANK_INDEX); }
 static void ai_reply(void) { with_index(sub_00013DF0, christie.enabled, NO_RECORD); }
 static void ai_comeback(void) { with_index(sub_000149A0, christie.enabled, NO_RECORD); }
-static void motion_load(void) { with_index(sub_000D50D0, christie.enabled, NO_PATCH); }
-static void patch_ready(void) { with_index(sub_000D3E60, christie.enabled, NO_PATCH); }
+static void apply_tag_patch(uint32_t slot, uint32_t patch)
+{
+    const uint32_t mot_index = *recomp_memory_u32(FIGHTER_MOT_INDEX + slot * 4u);
+    if (mot_index == 0u || patch == 0u) return;
+    for (uint32_t p = patch; ; p += 8u) {
+        const int32_t mot = (int32_t)*recomp_memory_u32(p);
+        if (mot < 0) break;
+        *recomp_memory_u32(mot_index + (uint32_t)mot * 4u) = patch + *recomp_memory_u32(p + 4u);
+    }
+}
+
+static void motion_load(void)
+{
+    const uint8_t slot = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    with_index(sub_000D50D0, christie.enabled, NO_PATCH);
+    if (!christie.enabled || slot >= 4u) return;
+    const uint32_t entry = MODEL_SLOTS + (uint32_t)slot * 0x10u;
+    if (*recomp_memory(entry, 1u) != 0xffu) return;
+    const uint8_t loaded = *recomp_memory(entry + 5u, 1u);
+    uint8_t partner = *recomp_memory(entry + 4u, 1u);
+    if (partner == 0xfeu)
+        partner = *recomp_memory(TEAM_PICKS + (uint32_t)(slot & 1u) * PICK_SIDE + ((uint32_t)(slot ^ 2u) >> 1), 1u);
+    if (*recomp_memory(entry + 7u, 1u) == partner) return;
+    if (loaded == CHRISTIE && partner == HELENA && christie.assets.tag_patch_ch != 0u) {
+        apply_tag_patch(slot, christie.assets.tag_patch_ch);
+        *recomp_memory(entry + 7u, 1u) = HELENA;
+    } else if (loaded == HELENA && partner == CHRISTIE &&
+               christie.assets.helena_tag_throw && christie.assets.tag_patch_hc != 0u) {
+        apply_tag_patch(slot, christie.assets.tag_patch_hc);
+        *recomp_memory(entry + 7u, 1u) = CHRISTIE;
+    }
+}
+
+static void patch_ready(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint8_t slot = *recomp_memory(esp + 4u, 1u);
+    const uint8_t lead = *recomp_memory(esp + 8u, 1u);
+    const uint8_t partner = *recomp_memory(esp + 12u, 1u);
+    with_index(sub_000D3E60, christie.enabled, NO_PATCH);
+    if (!christie.enabled || recomp_runtime.registers.eax == 0u || slot >= 4u) return;
+    const bool need_patch =
+        (lead == CHRISTIE && partner == HELENA && christie.assets.tag_patch_ch != 0u) ||
+        (lead == HELENA && partner == CHRISTIE && christie.assets.helena_tag_throw &&
+         christie.assets.tag_patch_hc != 0u);
+    if (!need_patch) return;
+    const uint32_t entry = MODEL_SLOTS + (uint32_t)slot * 0x10u;
+    if (*recomp_memory(entry, 1u) != 0xffu ||
+        *recomp_memory(entry + 5u, 1u) != lead ||
+        *recomp_memory(entry + 7u, 1u) != partner)
+        recomp_runtime.registers.eax = 0u;
+}
+
+static void tag_wall_offset(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t side = *recomp_memory_u32(esp + 8u);
+    const uint32_t kind = *recomp_memory_u32(esp + 12u);
+    if (christie.enabled && christie.assets.helena_tag_throw && kind == 2u && side < 2u &&
+        *recomp_memory(SIDE_CHARACTER + side * SIDE_SIZE, 1u) == HELENA &&
+        christie_get_u16(SIDE_SETUP + side * SIDE_SIZE + RECORD_MOVE) == TAG_PAIR_HC_MOVE) {
+        uint8_t saved[12], row[12] = {HELENA, 0u};
+        const uint16_t mv = TAG_PAIR_HC_MOVE;
+        const float x_off = 3.4f, z_off = 0.0f;
+        memcpy(row + 2u, &mv, 2u);
+        memcpy(row + 4u, &x_off, 4u);
+        memcpy(row + 8u, &z_off, 4u);
+        uint8_t *table = recomp_memory(TAG_WALL_TABLE2, sizeof saved);
+        memcpy(saved, table, sizeof saved);
+        memcpy(table, row, sizeof row);
+        sub_0010ACE0();
+        memcpy(table, saved, sizeof saved);
+        return;
+    }
+    sub_0010ACE0();
+}
 
 static void with_tag_moves(RecompFunction step)
 {
@@ -692,6 +767,7 @@ RecompFunction christie_lookup_combat(uint32_t guest_address)
     case END_MOVE: return end_move;
     case TIMERS_UPDATE: return timers_update;
     case HOLD_LINK_APPLY: return hold_link_apply;
+    case TAG_WALL_OFFSET: return tag_wall_offset;
     case LEDGE_TRY: return ledge_try;
     case LEDGE_PHASE: return ledge_phase;
     case LEDGE_FALL: return ledge_fall;

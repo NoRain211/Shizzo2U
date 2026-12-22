@@ -12,7 +12,7 @@ import re
 import struct
 
 from christie_bank import (
-    BIN_LIMIT, VOICE, VOICES, header, move, need, put16, rows, scripts, u16, u32,
+    BIN_LIMIT, OWN_BANK, OWN_BANK3, VOICE, VOICES, header, move, need, put16, rows, scripts, u16, u32,
 )
 
 # ---- throw links (DOA3 0xad790; DOA2U fighter_hold_link_apply 0x1091b0) -------
@@ -41,10 +41,13 @@ def throw_links(table3, character):
 # UTF-16LE strings for DOA2U's subtitle drawers (0xba910, 0xbabf0, 0xbaac0).
 CONTINUE_LANGS = 6
 
-# Helena's DOA2U bank ends at move 0x1c0. The two DOA3 pair poses are
-# fighter-specific, so Christie's move() renumbering does not apply to them.
+# Helena's DOA2U bank ends at move 0x1c0. The two DOA3 pair poses and three
+# Christie pair-throw rows are fighter-specific, so Christie's move()
+# renumbering does not apply to them.
 HELENA_TAG = ((0xf2, 0x29a), (0xf5, 0x297))  # intro, win: DOA3 move and motion
+HELENA_TAG_THROW = ((0x1c1, 0x2cb), (0x1c2, 0x2cc), (0x1c3, 0x2cd))  # thrower, victim, partner
 HELENA_FIRST = 0x1c1
+HELENA_TAG_THROW_FIRST = HELENA_FIRST + len(HELENA_TAG)
 HELENA_VOICE = 0x8225
 
 
@@ -111,7 +114,7 @@ def _camera_ops(image, addr, end_op):
     raise ValueError(f"unterminated camera script or stream at {addr:#x}")
 
 
-def throw_cameras(image3, rows3, cam_tables):
+def throw_cameras(image3, rows3, cam_tables, move_map=None):
     """Her throw_cameras.bin: header {u32 rows, u32 scripts, u32 streams[4]},
     DOA2U 20-byte move-camera rows (script ids 0-based), script and stream byte
     offsets into the payload, then the translated DOA2U scripts and streams."""
@@ -136,7 +139,7 @@ def throw_cameras(image3, rows3, cam_tables):
     rows_out = []
     for x in range(0, len(rows3), THROW_CAMERA_ROW3):
         st, mv3, dist, mode, scr, frames, flags = struct.unpack_from("<HHfHHHH", rows3, x)
-        mv2 = move(mv3)
+        mv2 = move(mv3) if move_map is None else move_map.get(mv3)
         if mv2 is None:
             continue
         local_scr = add_script(scr) if mode == 3 else scr
@@ -360,8 +363,9 @@ def dummy_actions(image, delta, character):
     return hdr + combos
 
 
-def helena_poses(bin2, mot2, bin3, patch, lengths):
-    """Extend Helena's stock moves and main MOT with just the two tag poses."""
+def helena_poses(bin2, mot2, bin3, patch, lengths, sounds=None):
+    """Extend Helena's stock moves and main MOT with the two tag poses, plus
+    her Christie special tag throw rows, throw damage row, and motion scripts."""
     h2, h3 = header(bin2), header(bin3)
     moves, frames = rows(bin2, h2, 0, 8), rows(bin2, h2, 20, 12)
     need(len(moves) == HELENA_FIRST + 1 and len(frames) == HELENA_FIRST, "unexpected Helena move count")
@@ -379,6 +383,49 @@ def helena_poses(bin2, mot2, bin3, patch, lengths):
                 args = [VOICE + VOICES]
             bank += struct.pack(f"<H{len(args)}H", op, *args)
         bank += b"\xff\xff"
+
+    if sounds is not None:
+        p6 = h2[6]
+        while p6 + 24 <= len(bin2) and u32(bin2, p6 + 8) != 0xffffffff:
+            p6 += 24
+        need(p6 + 24 <= len(bin2), "unterminated Helena section 6")
+        s6_slot = (p6 - h2[6]) // 24
+        s6_src_slot = bin3[h3[0] + 8 * HELENA_TAG_THROW[0][0] + 4]
+        s6_src = h3[6] + 24 * s6_src_slot
+        f0, b4, dmg_off, b12, f16, u20 = struct.unpack_from("<f4sI4sfI", bin3, s6_src)
+        dmg_end = bin3.find(b"\xff", dmg_off)
+        need(dmg_end != -1, f"unterminated Helena tag throw damage list at {dmg_off:#x}")
+        bank += bytes(-len(bank) % 16)
+        sec6_at = len(bank)
+        sec6_existing = bin2[h2[6]:p6]
+        sec6_term = bin2[p6:p6 + 24]
+        dmg_at = sec6_at + len(sec6_existing) + 48
+        struct.pack_into("<I", bank, 4 * 6, sec6_at)
+        bank += sec6_existing + struct.pack("<f4sI4sfI", f0, b4, dmg_at, b12, f16, u20) + sec6_term
+        bank += bin3[dmg_off:dmg_end + 1]
+        for idx, (action, motion) in enumerate(HELENA_TAG_THROW):
+            p, q = h3[0] + 8 * action, h3[20] + 12 * action
+            need(u16(bin3, p) == motion, "unexpected Helena tag throw row")
+            row = bytearray(bin3[p:p + 8])
+            if idx < 2:
+                need(row[4] == s6_src_slot, "mismatched Helena tag throw section 6 slot")
+                row[4] = s6_slot
+            moves.append(bytes(row))
+            frames.append(bin3[q:q + 12])
+            if len(bank) & 1:
+                bank.append(0)
+            struct.pack_into("<I", bank, h2[21] + 4 * motion, len(bank))
+            for _, op, args in ops[u32(bin3, h3[21] + 4 * motion)]:
+                if op == 3:
+                    cue = args[0]
+                    if cue >> 8 == OWN_BANK3:
+                        args = [OWN_BANK << 8 | (cue & 0xff)]
+                    else:
+                        need(cue in sounds, f"unmapped Helena tag throw sound {cue:#x}")
+                        args = [sounds[cue]]
+                bank += struct.pack(f"<H{len(args)}H", op, *args)
+            bank += b"\xff\xff"
+
     moves.append(end)
     for section, records in ((0, moves), (20, frames)):
         bank += bytes(-len(bank) % 4)
