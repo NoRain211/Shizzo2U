@@ -10,6 +10,7 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,9 +74,13 @@ enum {
     CHARACTERS = 25u,
 };
 
-/* Hundredths of a dB for Off, Quiet, Normal and Loud. The clips peak near
-   full scale, well above the game's own voices. */
-static const int32_t VOLUMES[4] = {0, -1800, -1200, -600};
+/* Hundredths of a dB relative to the game's live 3D voice level (-1000
+   default): Off, Quiet, Normal, Loud. Spatialized 3D voices already apply
+   distance attenuation via dry[], so Normal matches the game 1:1. */
+static const int32_t VOLUME_OFFSETS[4] = {0, -800, -200, 400};
+static const int32_t SPATIAL_OFFSETS[4] = {0, -600, 0, 600};
+static const int32_t DEFAULT_GAME_VOLUME_DB = -1000;
+static const float DEFAULT_WET_SEND = 0.45f;
 
 extern void sub_00119420(void);
 extern void sub_0010CE60(void);
@@ -109,6 +114,10 @@ typedef struct Voice {
     uint32_t meter, threshold;
     bool crying;
     int last_hit[LEVELS + 1u], last_ko;
+    RecompHrtfVoice hrtf;
+    float dry[18], wet[6];
+    uint32_t speakers;
+    bool spatial;
 } Voice;
 
 static Bank banks[CHARACTERS];
@@ -117,6 +126,13 @@ static char root[1024];
 static unsigned choice = 2u;
 static uint32_t seed = 1u;
 static uint32_t base_damage[2];  /* this frame's, from 0x10ce60 */
+static int32_t mix_game_volume_db = -1000;
+static float mix_wet_send = 0.45f;
+static bool mix_muted = false;
+static RecompHrtfFilter spatial_hrtf;
+static float spatial_dry[18], spatial_wet[6];
+static uint32_t spatial_speakers;
+static bool spatial_valid;
 
 void recomp_hit_voice_default_tuning(RecompHitVoiceTuning *tuning)
 {
@@ -234,6 +250,81 @@ static uint32_t draw_threshold(const RecompHitVoiceTuning *tuning)
 
 static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 
+void recomp_hit_voice_process_clip(int16_t *pcm, uint32_t *frames)
+{
+    if (pcm == NULL || frames == NULL || *frames == 0u) return;
+    uint32_t n = *frames;
+    /* 1. Trim leading codec/capture silence (~-42 dBFS), keeping 2 ms lead-in
+       and a 1 ms fade-in so trimmed clips never click. Pure silence is kept
+       intact (e.g. synthetic test clips). */
+    enum { SILENCE_THRESHOLD = 256, LEAD_IN = 96u, FADE_IN = 48u };
+    uint32_t onset = 0u;
+    while (onset < n) {
+        const int v = pcm[onset];
+        if (v >= SILENCE_THRESHOLD || v <= -SILENCE_THRESHOLD) break;
+        ++onset;
+    }
+    if (onset == n) return;
+    if (onset > LEAD_IN) {
+        const uint32_t trim = onset - LEAD_IN;
+        n -= trim;
+        memmove(pcm, pcm + trim, (size_t)n * sizeof *pcm);
+        const uint32_t fade = n < FADE_IN ? n : FADE_IN;
+        for (uint32_t i = 0u; i < fade; ++i)
+            pcm[i] = (int16_t)((int32_t)pcm[i] * (int32_t)i / (int32_t)fade);
+        *frames = n;
+    }
+
+    /* 2. 2nd-order Butterworth low-pass at 10.5 kHz (fs = 48 kHz) to match
+       DOA2U's 22.05 kHz native combat voice bandwidth (11.025 kHz Nyquist). */
+    const double w0 = 2.0 * 3.14159265358979323846 * 10500.0 / (double)RATE;
+    const double cos_w0 = cos(w0), sin_w0 = sin(w0);
+    const double alpha = sin_w0 / 1.4142135623730950488;
+    const double a0 = 1.0 + alpha;
+    const double b0 = ((1.0 - cos_w0) * 0.5) / a0;
+    const double b1 = (1.0 - cos_w0) / a0;
+    const double b2 = b0;
+    const double a1 = (-2.0 * cos_w0) / a0;
+    const double a2 = (1.0 - alpha) / a0;
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    double sum_sq = 0.0, max_abs = 0.0;
+    uint32_t active = 0u;
+    double *filtered = malloc((size_t)n * sizeof *filtered);
+    if (filtered == NULL) return;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double x0 = (double)pcm[i];
+        const double y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+        filtered[i] = y0;
+        const double a = fabs(y0);
+        if (a > max_abs) max_abs = a;
+        if (a >= (double)SILENCE_THRESHOLD) {
+            sum_sq += y0 * y0;
+            ++active;
+        }
+    }
+
+    /* 3. Active-RMS loudness normalization to -12 dBFS (matching DOA2U's
+       native combat voice level with headroom), gain clamped to +/-12 dB and
+       peak-limited to -1 dBFS (29204). */
+    double gain = 1.0;
+    if (active > 0u && max_abs > 0.0) {
+        const double rms = sqrt(sum_sq / (double)active) / 32768.0;
+        if (rms > 1e-6) {
+            gain = 0.251188643150958 / rms;
+            if (gain < 0.25) gain = 0.25;
+            if (gain > 4.0) gain = 4.0;
+        }
+        if (max_abs * gain > 29204.0) gain = 29204.0 / max_abs;
+    }
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double s = filtered[i] * gain;
+        const long rounded = s >= 0.0 ? (long)(s + 0.5) : (long)(s - 0.5);
+        pcm[i] = rounded > 32767 ? 32767 : rounded < -32768 ? -32768 : (int16_t)rounded;
+    }
+    free(filtered);
+}
+
 /* A 16-bit mono 48 kHz WAV, or false. */
 static bool load_clip(const char *path, Clip *clip)
 {
@@ -267,7 +358,9 @@ static bool load_clip(const char *path, Clip *clip)
         }
     }
     fclose(file);
-    if (!ok) {
+    if (ok) {
+        recomp_hit_voice_process_clip(clip->pcm, &clip->frames);
+    } else {
         free(clip->pcm);
         clip->pcm = NULL;
         clip->frames = 0u;
@@ -386,8 +479,75 @@ static void stop(unsigned side)
     voices[side].crying = false;
 }
 
+void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool muted)
+{
+    if (game_volume_db < -10000) game_volume_db = -10000;
+    if (game_volume_db > 0) game_volume_db = 0;
+    if (!(wet_send >= 0.0f)) wet_send = 0.0f;
+    if (wet_send > 1.0f) wet_send = 1.0f;
+    const bool was_muted = mix_muted;
+    mix_game_volume_db = game_volume_db;
+    mix_wet_send = wet_send;
+    mix_muted = muted;
+    if (muted && !was_muted) {
+        stop(0u);
+        stop(1u);
+    }
+}
+
+void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
+    const float *dry, const float *wet, uint32_t speakers, bool valid)
+{
+    if (!valid || hrtf == NULL || hrtf->left == NULL || hrtf->right == NULL ||
+        dry == NULL || wet == NULL || (speakers != 2u && speakers != 6u)) {
+        spatial_valid = false;
+        return;
+    }
+    spatial_hrtf = *hrtf;
+    memcpy(spatial_dry, dry, sizeof spatial_dry);
+    memcpy(spatial_wet, wet, sizeof spatial_wet);
+    spatial_speakers = speakers;
+    spatial_valid = true;
+}
+
+/* Routes a 3-channel HRTF hit voice with DOA2U's live 3D dry/wet matrices,
+   falling back to dry-only if the stage reverb submix is inactive. */
+static void apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
+{
+    const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
+    if (!recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, voice->wet)) {
+        static const float no_wet[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        (void)recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, no_wet);
+    }
+}
+
+/* Fallback mono routing before any 3D voice has played: constant-power stereo
+   separation (or DOA2U-style -12 dB center blend in 5.1) + stage reverb send. */
+static void apply_hit_voice_routing(unsigned side)
+{
+    const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
+    const uint32_t speakers = recomp_audio_output_speakers();
+    const float l = side == 0u ? 0.78f : 0.62f;
+    const float r = side == 0u ? 0.62f : 0.78f;
+    float dry[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    if (speakers == 6u) {
+        dry[0] = l * 0.90f;
+        dry[1] = r * 0.90f;
+        dry[2] = 0.25f;
+    } else {
+        dry[0] = l;
+        dry[1] = r;
+    }
+    const float wet[2] = {mix_wet_send * l, mix_wet_send * r};
+    if (!recomp_audio_output_set_voice_routing(slot, 1u, dry, wet) && mix_wet_send > 0.0f) {
+        const float no_wet[2] = {0.0f, 0.0f};
+        (void)recomp_audio_output_set_voice_routing(slot, 1u, dry, no_wet);
+    }
+}
+
 void recomp_hit_voice_pump(void)
 {
+    static float ears[3u * 12000u];
     const double now = now_ms();
     for (unsigned side = 0u; side < 2u; ++side) {
         Voice *voice = &voices[side];
@@ -397,10 +557,44 @@ void recomp_hit_voice_pump(void)
         if (target > voice->clip->frames) target = voice->clip->frames;
         /* Pumped every frame, and unpaced frames come fast: send whole chunks. */
         if (target > voice->sent && (target - voice->sent >= CHUNK || target == voice->clip->frames)) {
-            int32_t volume = VOLUMES[choice < 4u ? choice : 2u] + (voice->bank != NULL ? voice->bank->tuning.volume : 0);
+            if (voice->sent == 0u) {
+                const uint32_t speakers = recomp_audio_output_speakers();
+                if (spatial_valid && spatial_speakers == speakers &&
+                    spatial_hrtf.left != NULL && spatial_hrtf.right != NULL) {
+                    memset(&voice->hrtf, 0, sizeof voice->hrtf);
+                    voice->hrtf.filter = spatial_hrtf;
+                    memcpy(voice->dry, spatial_dry, sizeof voice->dry);
+                    memcpy(voice->wet, spatial_wet, sizeof voice->wet);
+                    voice->speakers = speakers;
+                    voice->spatial = true;
+                } else {
+                    voice->spatial = false;
+                }
+            }
+            const unsigned idx = choice < 4u ? choice : 2u;
+            int32_t volume = mix_muted ? -10000
+                : mix_game_volume_db + (voice->spatial ? SPATIAL_OFFSETS[idx] : VOLUME_OFFSETS[idx]) +
+                  (voice->bank != NULL ? voice->bank->tuning.volume : 0);
             if (volume > 0) volume = 0;
-            recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
-                (const uint8_t *)(voice->clip->pcm + voice->sent), (target - voice->sent) * 2u, RATE, 1u, 16u, volume);
+            if (volume < -10000) volume = -10000;
+            if (voice->spatial) {
+                apply_hit_voice_spatial_routing(side, voice);
+                const uint32_t total = target - voice->sent;
+                for (uint32_t done = 0u; done < total;) {
+                    const uint32_t piece = total - done < 12000u ? total - done : 12000u;
+                    const uint32_t rendered = recomp_hrtf_render(&voice->hrtf,
+                        voice->clip->pcm + voice->sent + done, piece, RATE, ears, 12000u);
+                    if (rendered > 0u) {
+                        recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
+                            (const uint8_t *)(const void *)ears, rendered * 12u, RATE, 3u, 32u, volume);
+                    }
+                    done += piece;
+                }
+            } else {
+                apply_hit_voice_routing(side);
+                recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
+                    (const uint8_t *)(voice->clip->pcm + voice->sent), (target - voice->sent) * 2u, RATE, 1u, 16u, volume);
+            }
             voice->sent = target;
         }
         /* Let the queued tail play out; the slot is reset by the next clip. */
@@ -420,6 +614,7 @@ static void play(unsigned side, const Bank *bank, const Clip *clip, bool cry)
     voice->sent = 0u;
     voice->start = now_ms();
     voice->crying = cry;
+    voice->spatial = false;
 }
 
 /* The nearest level to `level` with clips, preferring lighter ones. */
@@ -680,6 +875,9 @@ void recomp_hit_voice_install(const char *directory)
     seed = ((uint32_t)t.tv_sec * 2654435761u ^ (uint32_t)t.tv_nsec) | 1u;
     base_damage[0] = base_damage[1] = 0u;
     last_character[0] = last_character[1] = 0xffu;
+    mix_game_volume_db = DEFAULT_GAME_VOLUME_DB;
+    mix_wet_send = DEFAULT_WET_SEND;
+    mix_muted = false;
     for (unsigned side = 0u; side < 2u; ++side) {
         Voice *voice = &voices[side];
         voice->clip = NULL;

@@ -661,6 +661,17 @@ static void onSwap(std::uint32_t frame)
 {
     applyOnlineSwitch();
     recomp_ko_replay_frame(); // steers the replay before hit_voice listens to it
+    {
+        int32_t mixVolumeDb = -1000;
+        float mixWetSend = 0.45f;
+        bool mixMuted = false;
+        recomp_dsound_buffer_mix_hint(&mixVolumeDb, &mixWetSend, &mixMuted);
+        recomp_hit_voice_set_mix_hint(mixVolumeDb, mixWetSend, mixMuted);
+        RecompDsoundSpatialHint spatialHint{};
+        recomp_dsound_buffer_spatial_hint(&spatialHint);
+        recomp_hit_voice_set_spatial_hint(&spatialHint.hrtf, spatialHint.dry, spatialHint.wet,
+            spatialHint.speakers, spatialHint.valid);
+    }
     recomp_hit_voice_frame();
     recomp_jukebox_pump();
     recomp_unlock_profile_frame(unlockAll);
