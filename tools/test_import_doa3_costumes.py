@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import io
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -174,6 +175,137 @@ class CostumeFormatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(asym))
 
+    def test_resolve_material_colors_ordered_kinds_and_unaffected_objects(self):
+        from types import SimpleNamespace
+
+        def make_colors(diff, spec):
+            return (*diff, 1.0, *diff, 1.0, *spec, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
+
+        skin_spec = (0.39, 0.271, 0.249)
+        cloth_spec = (0.2, 0.2, 0.2)
+        metal_spec = (0.8, 0.8, 0.8)
+        white = (1.0, 1.0, 1.0)
+        alt_skin = make_colors((0.92, 0.84, 0.72), (0.5, 0.47, 0.55))
+        face_only = make_colors((0.95, 0.86, 0.75), (0.45, 0.41, 0.44))
+        chained_skin = make_colors((0.88, 0.78, 0.66), (0.52, 0.49, 0.57))
+        alt_cloth = make_colors((0.1, 0.5, 0.1), (0.3, 0.3, 0.3))
+        orig_cloth = make_colors(white, cloth_spec)
+        orig_metal = make_colors(white, metal_spec)
+
+        objs = [
+            SimpleNamespace(index=0, mats=[SimpleNamespace(colors=make_colors(white, skin_spec))]),
+            SimpleNamespace(index=1, mats=[
+                SimpleNamespace(colors=make_colors(white, skin_spec)),
+                SimpleNamespace(colors=orig_cloth),
+                SimpleNamespace(colors=orig_cloth),
+            ]),
+            SimpleNamespace(index=3, mats=[SimpleNamespace(colors=orig_metal)]),
+            SimpleNamespace(index=8, mats=[
+                SimpleNamespace(colors=make_colors(white, skin_spec)),
+                SimpleNamespace(colors=orig_cloth),
+            ]),
+        ]
+        overrides = [
+            (3, 1, 0, 0, alt_skin),       # propagates across objs 0, 1, 8 by skin_spec
+            (1, 0, 0, 0, face_only),      # refines (0,0) only and changes its current specular
+            (3, 1, 0, 0, chained_skin),   # matches current alt_skin specular on (1,0) & (8,0), skips (0,0)
+            (2, 1, 1, 0, alt_cloth),      # patches (1,1) & (1,2) only; leaves (8,1) untouched
+            (3, 1, 99, 0, orig_metal),    # out-of-range mat on valid obj safely skipped
+            (2, 99, 0, 0, orig_metal),    # out-of-range obj safely skipped
+        ]
+        resolved = costume_doa3.resolve_material_colors(objs, overrides)
+        self.assertEqual(resolved[(0, 0)], face_only)
+        self.assertEqual(resolved[(1, 0)], chained_skin)
+        self.assertEqual(resolved[(8, 0)], chained_skin)
+        self.assertEqual(resolved[(1, 1)], alt_cloth)
+        self.assertEqual(resolved[(1, 2)], alt_cloth)
+        self.assertEqual(resolved[(8, 1)], orig_cloth)
+        self.assertEqual(resolved[(3, 0)], orig_metal)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_read_material_overrides_and_convert_xpr_propagation(self):
+        def make_colors(diff, spec):
+            return (*diff, 1.0, *diff, 1.0, *spec, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
+
+        skin_spec = (0.39, 0.271, 0.249)
+        metal_spec = (0.8, 0.7, 0.6)
+        orig_skin = make_colors((1.0, 1.0, 1.0), skin_spec)
+        orig_metal = make_colors((0.9, 0.9, 0.9), metal_spec)
+        alt_skin = make_colors((0.92, 0.84, 0.72), (0.5, 0.47, 0.55))
+        torso_override = make_colors((0.85, 0.75, 0.65), (0.4, 0.35, 0.3))
+
+        # Build a minimal DOA3 section-A .cat with duplicate (0, 0) records (kind 3 then kind 1).
+        sec_a = bytearray(0x28)
+        struct.pack_into("<8I", sec_a, 0, 0, 0, 0x24, 3, 0x28, 4, 0x28 + 2 * 0x4C + 4, 0)
+        sec_a[0x24] = 0xFF
+        sec_a += struct.pack("<4H17f", 3, 0, 0, 0, *alt_skin)
+        sec_a += struct.pack("<4H17f", 1, 0, 0, 0, *torso_override)
+        sec_a += b"\xff\0\0\0"
+        sec_a += b"\x00" * 8
+        cat = struct.pack("<5I", 1, 0x14, 0, 0, 0) + bytes(sec_a)
+        overrides = costume_doa3.read_material_overrides(cat)
+        self.assertEqual([(k, o, m) for k, o, m, _f, _c in overrides], [(3, 0, 0), (1, 0, 0)])
+
+        bad_sec_a = bytearray(sec_a)
+        struct.pack_into("<H", bad_sec_a, 0x28, 4)
+        with self.assertRaisesRegex(ValueError, "invalid material record"):
+            costume_doa3.read_material_overrides(struct.pack("<5I", 1, 0x14, 0, 0, 0) + bytes(bad_sec_a))
+
+        # Build a minimal 3-object compact DOA3 XPR0: obj 0 & 1 share skin_spec, obj 2 is unaffected.
+        header_size = 0x800
+        tri_verts = struct.pack(
+            "<24f",
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0,
+            0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+        )
+        obj_colors = [orig_skin, orig_skin, orig_metal]
+        blob = bytearray(0x34)
+        blob[0:4] = b"XPR0"
+        struct.pack_into("<II", blob, 0x0C, 0x80000000, 0)
+        blob[0x14:0x18] = b"MDL\0"
+        struct.pack_into("<4I", blob, 0x18, len(obj_colors), 0, 1, 0)
+        offs = []
+        for idx, col in enumerate(obj_colors):
+            obj_off = len(blob)
+            offs.append(obj_off)
+            vo = header_size + idx * len(tri_verts)
+            io = obj_off + 0x60 + 0x84
+            head = bytearray(0x60)
+            head[0:4] = b"OBJ\0"
+            struct.pack_into("<4I", head, 0x10, 3, vo, 3, io)
+            struct.pack_into("<4f", head, 0x50, 0.0, 0.0, 0.0, 1.0)
+            mat = bytearray(0x84)
+            # Regular hair, its no-depth-write overlay, and a culled opaque overlay.
+            flags, cull = [(1, 0), (0x20001, 0), (0x20000, 1)][idx]
+            struct.pack_into("<4I", mat, 0, 0x80000000, 0x84 // 4, flags, cull)
+            struct.pack_into("<4f", mat, 0x10, 0.0, 0.0, 0.0, 1.0)
+            struct.pack_into("<I17f", mat, 0x20, 0, *col)
+            struct.pack_into("<3I", mat, 0x68, 0, 1, 0)
+            struct.pack_into("<4I", mat, 0x74, 0, 0, 1, 0)
+            blob += head + mat + struct.pack("<3HH", 0, 1, 2, 0)
+        for idx, off in enumerate(offs):
+            struct.pack_into("<I", blob, 0x28 + 4 * idx, off)
+        struct.pack_into("<I", blob, 0x10, len(blob) - 0x14)
+        blob += struct.pack("<I", 0xFFFFFFFF)
+        blob += b"\0" * (header_size - len(blob))
+        data = tri_verts * len(obj_colors)
+        struct.pack_into("<II", blob, 4, header_size + len(data), header_size)
+
+        out_xpr = costume_doa3.convert_xpr(bytes(blob) + data, {}, overrides)
+        out_objs = costume_format.parse_xpr(out_xpr)[3]
+        self.assertEqual([(o.mats[0].id & 1, o.mats[0].wc) for o in out_objs], [(1, 0), (1, 8), (0, 9)])
+        expected = [torso_override, alt_skin, orig_metal]
+        self.assertEqual(len(out_objs), len(expected))
+        for ob, exp in zip(out_objs, expected):
+            exp_colors = list(exp)
+            exp_colors[11] = 1.0
+            self.assertEqual(len(ob.mats), 1)
+            for got, want in zip(ob.mats[0].colors, exp_colors):
+                self.assertAlmostEqual(got, want, places=6)
+            spec32 = struct.unpack("<3f", struct.pack("<3f", *exp[8:11]))
+            self.assertEqual(ob.mats[0].w6c, costume_format.rgba8(spec32) | 0xFF000000)
+
     def test_plain_doa3_cat_recovers_xor_and_obfuscated_headers(self):
         # Build a minimal valid plain DOA3 CAT body:
         # 0x14: section A (list at +0x14 -> 0xFF, mat table empty at +0x18 -> 0xFF)
@@ -248,6 +380,288 @@ class CostumeFormatTests(unittest.TestCase):
             self.assertEqual(primary["leo03"], (8, 1))
             self.assertNotIn("partial", primary)
             self.assertNotIn("_disabled", primary)
+
+
+class Doa3SkeletonAdaptationTests(unittest.TestCase):
+    def test_adapt_doa3_skeleton_aligns_neck_mesh_morph_and_collider(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        import costume_doa4_rig
+
+        # Build a minimal plain DOA2U XPR0 with 2 objects:
+        #   OBJ 0: bone 0 (chest) with 3 vertices spanning y in [0.0, 0.326]
+        #   OBJ 1: J(1->0) neck joint with w=0 (head) and w=16 (chest) vertices at old neck offset 0.326
+        old_neck_y = 0.326
+        target_neck_y = 0.300
+        v0 = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, old_neck_y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.1, old_neck_y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        v1 = np.array([
+            [0.0, 0.02, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],   # w=0 head side
+            [0.0, -0.02, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],  # w=16 chest side (in bone 0: 0.326 - 0.02 = 0.306)
+            [0.02, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],   # w=8 mid-neck
+        ], dtype=np.float32)
+        objs_v = [v0, v1]
+        blob = bytearray(0x28 + len(objs_v) * 4)
+        struct.pack_into("<4s3I", blob, 0, b"XPR0", 0, 0, 0x80000000)
+        struct.pack_into("<4s4I", blob, 20, b"MDL\0", len(objs_v), 0, 0, len(objs_v))
+        directory, data, fix = bytearray(), bytearray(), []
+        for i, v in enumerate(objs_v):
+            struct.pack_into("<I", blob, 0x28 + 4 * i, len(blob))
+            fix.append(len(blob) + 0x24)
+            head = bytearray(0xA0)
+            struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, 3)
+            mat = struct.pack("<4I4f17f3I4I", 0x80000000, 0x80, 0, 1,
+                              0, 0, 0, 1, *([1.0] * 17), 0, 3, 0xFFFFFFFF, 32, 0, 1, 2)
+            struct.pack_into("<4I", head, 32, len(v), len(data), 3, len(blob) + len(head) + len(mat) + 8)
+            blob += head + mat + struct.pack("<II3H", 0, 0x12345678, 0, 1, 2)
+            blob += bytes(-len(blob) % 4)
+            directory += struct.pack("<3I", 0x800001, len(data), 0)
+            data += v.tobytes()
+        struct.pack_into("<I", blob, 16, len(blob) - 20)
+        blob += directory + b"\xff" * 4
+        blob += bytes(-len(blob) % 2048)
+        data += bytes(-len(data) % 2048)
+        for p in fix:
+            struct.pack_into("<I", blob, p, costume_format.u32(blob, p) + len(blob))
+        struct.pack_into("<II", blob, 4, len(blob) + len(data), len(blob))
+        xpr = bytes(blob) + bytes(data)
+
+        # Build matching 0x20 CAT: Section A (tag 1: bone 0 -> OBJ 0), Section B (bone 0 capsule),
+        # Section C (chest APV morph on OBJ 0), Section D (neck joint J(1->0) on OBJ 1).
+        sec_a = bytearray(0x40)
+        t1 = bytes([1, 0, 0, 0])
+        struct.pack_into("<2I2I", sec_a, 0, 2, 0xFFFFFFFF, 0x40, 1)
+        sec_a += t1 + bytes(-len(t1) % 4)
+
+        # Section B: one kind-1 chain with one bone-0 axis=0 capsule collider.
+        sec_b = bytearray(16)
+        rec_off = 16
+        col_off = rec_off + 0x64
+        struct.pack_into("<II", sec_b, 0, 1, rec_off)
+        struct.pack_into("<I", sec_b, 8, 0xFF)
+        chain_rec = bytearray(0x64)
+        chain_rec[0] = 1
+        chain_rec[1] = 0
+        struct.pack_into("<I", chain_rec, 0x48, col_off)
+        col_rec = bytes([0, 2, 0, 0]) + struct.pack("<6f", 0.0, -0.02, 0.26, 0.14, -0.10, 0.10)
+        col_end = bytes([0, 0xFF, 0, 0]) + bytes(24)
+        sec_b += chain_rec + col_rec + col_end
+
+        # Section C: chest APV morph on OBJ 0 vertex 1 (top of chest).
+        apv = costume_format.pack_apv_section([
+            (0, np.array([1]), [v0[[1], :3], v0[[1], :3] + np.array([[0.0, 0.0, 0.01]], np.float32)],
+             np.array([1]), [v0[[1], 3:6], np.array([[1., 0., 0.]], np.float32)]),
+            (0x80000000, np.array([1]), [v0[[1], :3]], np.array([1]), [v0[[1], 3:6]]),
+        ])
+        apv += bytes(-len(apv) % 4)
+
+        # Section D: neck joint J(1->0) on OBJ 1 with w=16 (vert 1) and w=8 (vert 2).
+        sec_d = bytearray(8)
+        r_off = 8
+        struct.pack_into("<I", sec_d, 0, r_off)
+        sec_d += bytes(12)
+        sec_d += bytes(-len(sec_d) % 16)
+        fb = len(sec_d)
+        r6 = np.array([0.0, 0.01, 0.0, 1.0], np.float32)
+        r7 = np.array([0.0, old_neck_y - 0.01, 0.0, 1.0], np.float32)
+        rows = np.zeros((14, 4), np.float32)
+        rows[:6] = np.eye(3, 4, dtype=np.float32).repeat(2, axis=0)
+        rows[6], rows[7], rows[8], rows[9] = r6, r7, r7, r6
+        delta_old = np.array([0.0, -old_neck_y, 0.0], np.float32)
+        rows[10, :3] = v1[1, :3] - delta_old
+        rows[10, 3] = 1.0
+        rows[11, :3] = v1[1, 3:6]
+        rows[12, :3] = v1[2, :3] - 0.5 * r6[:3] - 0.5 * (r7[:3] + delta_old)
+        rows[12, 3] = 1.0
+        rows[13, :3] = v1[2, 3:6]
+        sec_d += rows.tobytes()
+        ib = len(sec_d)
+        struct.pack_into("<2I4B", sec_d, r_off, ib, fb, 1, 1, 0, 1)
+        sec_d += struct.pack("<8I", 16, 32, 0xFFFFFFFF, 0xFFFFFFFF, 8, 64, 0xFFFFFFFF, 0xFFFFFFFF) + bytes(4)
+
+        at_b = 20 + len(sec_a)
+        at_c = at_b + len(sec_b)
+        at_d = at_c + len(apv)
+        cat = struct.pack("<5I", 0x20, 20, at_b, at_c, at_d) + bytes(sec_a) + bytes(sec_b) + apv + bytes(sec_d)
+
+        target_offsets = {a: np.zeros(3) for a in costume_doa4_rig.PARENT}
+        target_offsets[1] = np.array([0.0, target_neck_y, 0.0])
+        target_offsets[8] = np.array([0.2, 0.25, 0.0])
+        target_offsets[14] = np.array([-0.2, 0.25, 0.0])
+        target_offsets[0] = np.array([0.0, 0.25, 0.0])
+
+        out_xpr, out_cat = costume_doa3_physics.adapt_doa3_skeleton(xpr, cat, target_offsets)
+
+        # Neck joint offset now measures target_neck_y (0.300) instead of old_neck_y (0.326).
+        meas = dict(costume_doa4_rig.measure_stock_offsets(out_cat, out_xpr))
+        self.assertAlmostEqual(float(meas[1][1]), target_neck_y, places=4)
+
+        # Chest top vertex (OBJ 0 vert 1) moved down from 0.326 to 0.300, and APV morph stayed in sync.
+        objs = costume_format.parse_xpr(out_xpr)[3]
+        v0_out = np.frombuffer(out_xpr, "<f4", 3 * 8, objs[0].slots[0][1]).reshape(3, 8)
+        self.assertAlmostEqual(float(v0_out[1, 1]), target_neck_y, places=4)
+        apv_out = costume_format.apv_sets(out_cat)
+        self.assertTrue(np.array_equal(apv_out[0][3][0], v0_out[[1], :3]))
+        self.assertAlmostEqual(float(apv_out[0][3][1][0, 2] - apv_out[0][3][0][0, 2]), 0.01, places=5)
+
+        # Bone-0 capsule collider shifted down along Y (v[2]) without touching Z (v[1]).
+        b_out = costume_format.u32(out_cat, 8)
+        ax, cz, cy, rad, lo, hi = struct.unpack_from("<6f", out_cat, b_out + col_off + 4)
+        self.assertEqual(ax, 0.0)
+        self.assertAlmostEqual(cz, -0.02, places=5)
+        self.assertLess(cy, 0.26)
+        self.assertLess(rad, 0.14)
+        np.testing.assert_array_equal(v0_out[:, 3:6], v0[:, 3:6])
+
+        # An off-axis neck adjustment tilts the chest and the joint triangles.
+        target_offsets[1][2] = 0.03
+        tilted, tilted_cat = costume_doa3_physics.adapt_doa3_skeleton(xpr, cat, target_offsets)
+        for obj in objs:
+            verts = np.frombuffer(tilted, "<f4", 3 * 8, obj.slots[0][1]).reshape(3, 8)
+            a, b, c = verts[:, :3]
+            # The two strips have opposite winding but both start with +Z normals.
+            face = np.cross(c - a, b - a) if obj.index == 0 else np.cross(b - a, c - a)
+            face /= np.linalg.norm(face)
+            np.testing.assert_allclose(verts[:, 3:6], np.tile(face, (3, 1)), atol=1e-6)
+            if obj.index == 0:
+                regular, mirror = costume_format.apv_sets(tilted_cat)
+                np.testing.assert_array_equal(regular[5][0], verts[[1], 3:6])
+                np.testing.assert_array_equal(mirror[5][0], verts[[1], 3:6] * [-1, 1, 1])
+                self.assertAlmostEqual(float(regular[5][1][0] @ face), 0.0, places=6)
+            else:
+                joint_at = costume_format.u32(tilted_cat, 16) + fb
+                joint = np.frombuffer(tilted_cat, "<f4", 14 * 4, joint_at).reshape(14, 4)
+                np.testing.assert_allclose(joint[[11, 13], :3], verts[[1, 2], 3:6], atol=1e-6)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shift_head_bone_moves_bound_extra_meshes_once(self):
+        # Draw the head and list four extra objects, including a rigid accessory.
+        sec_a = bytearray(0x30)
+        struct.pack_into("<4I", sec_a, 0, 0x20, 1, 0x24, 7)
+        sec_a[0x20:0x24] = bytes([1, 1, 1, 0])
+        sec_a[0x24:0x29] = bytes([2, 3, 4, 5, 0xFE])
+        phys = bytearray(0x110)
+        struct.pack_into("<9I", phys, 0, 1, 0x30, 2, 0x90, 3, 0xF0, 0xFF, 0, 0)
+        phys[0x31] = 1
+        phys[0x32] = 4
+        struct.pack_into("<III", phys, 0x30 + 0x44, 1, 0, 0x80)
+        struct.pack_into("<HH", phys, 0x80, 0xFFFF, 2)
+        phys[0x92] = 1
+        phys[0x94:0x98] = bytes([3, 1, 1, 0xFF])
+        struct.pack_into("<HBB", phys, 0xF0, 4, 0, 1)
+        b = 20 + len(sec_a)
+        end = b + len(phys)
+        cat = bytearray(struct.pack("<5I", 0x20, 20, b, end, end) + sec_a + phys + bytes(4))
+        lift = costume_format.np.array([0.0, 0.5, -0.25])
+        with mock.patch.object(costume_doa3_physics, "parse_xpr", return_value=([], None, 0, range(6))), \
+             mock.patch.object(costume_doa3_physics, "read_joints", return_value=[]), \
+             mock.patch.object(costume_doa3_physics, "_transform_xpr_obj") as transform:
+            costume_doa3_physics._shift_head_bone(bytearray(), cat, lift)
+        self.assertCountEqual([call.args[1] for call in transform.call_args_list], [1, 2, 3])
+        self.assertEqual(struct.unpack_from("<3f", cat, b + 0xF4), tuple(lift))
+
+    def test_adapt_doa3_physics_reuses_root_mean_for_shared_p40_and_isolates_offset_errors(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+
+        # Two kind-2 records sharing p40 (bone 0, root Y=0.15) with distinct p54 records (axis 1).
+        rec0 = 24
+        rec1 = rec0 + 0x60
+        p40 = rec1 + 0x60
+        p54_0 = p40 + 16
+        p54_1 = p54_0 + 0x34
+        sec_b = bytearray(p54_1 + 0x34)
+        struct.pack_into("<II", sec_b, 0, 2, rec0)
+        struct.pack_into("<II", sec_b, 8, 2, rec1)
+        struct.pack_into("<I", sec_b, 16, 0xFF)
+        for rec, p54 in ((rec0, p54_0), (rec1, p54_1)):
+            sec_b[rec + 2] = 0
+            sec_b[rec + 5] = 1
+            sec_b[rec + 6] = 1
+            sec_b[rec + 7] = 0xFF
+            struct.pack_into("<I", sec_b, rec + 0x8, 0x100)
+            struct.pack_into("<I", sec_b, rec + 0x40, p40)
+            struct.pack_into("<I", sec_b, rec + 0x54, p54)
+            struct.pack_into("<I2f", sec_b, p54, 1, 0.0, 0.0)
+        struct.pack_into("<4f", sec_b, p40, 0.0, 0.15, 0.0, 1.0)
+        at_b = 20
+        out_cat = bytearray(struct.pack("<5I", 0x20, 20, at_b, at_b + len(sec_b), at_b + len(sec_b)) + bytes(sec_b))
+
+        def move_pt(bone, xyz):
+            arr = np.asarray(xyz, float).copy()
+            pts = arr.reshape(-1, 3)
+            if bone == 0:
+                pts[:, 2] += (pts[:, 1] / 0.30) * 0.01
+            return pts.reshape(arr.shape)
+
+        costume_doa3_physics._adapt_doa3_physics(out_cat, move_pt)
+        # Shared p40 shifted once (Z += 0.005); both p54 yaw centers shifted by Z = +0.005.
+        self.assertAlmostEqual(struct.unpack_from("<3f", out_cat, at_b + p40)[2], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_0 + 4)[1], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_1 + 4)[1], 0.005, places=6)
+
+        # _load_stock_offsets keeps valid hosts even if one host fails joint measurement.
+        with tempfile.TemporaryDirectory() as tmp:
+            hdd2 = Path(tmp) / "DOA2" / "datahdd2.afs"
+            hdd2.parent.mkdir(parents=True)
+            hdd2.write_bytes(b"AFS\0")
+
+            def fake_load(_disc, hosts):
+                h = hosts[0]
+                if h == "bad":
+                    raise ValueError("missing joints")
+                return {h: b""}, {h: {1: np.zeros(3)}}
+
+            with mock.patch.object(import_doa3_costumes, "load_stock_host_data", side_effect=fake_load):
+                got = import_doa3_costumes._load_stock_offsets(tmp, ["bad", "ein"])
+        self.assertEqual(list(got.keys()), ["ein"])
+
+    @staticmethod
+    def _kind5_cat(bone, first, last, payload):
+        if len(payload) != last - first:
+            raise ValueError("payload size must match kind-5 span")
+        rec_off, at_b = 16, 20
+        sec_b = bytearray(last)
+        struct.pack_into("<II", sec_b, 0, 5, rec_off)
+        struct.pack_into("<I", sec_b, 8, 0xFF)
+        sec_b[rec_off] = bone
+        struct.pack_into("<I", sec_b, rec_off + 0x1C, first)
+        struct.pack_into("<I", sec_b, rec_off + 0x24, last)
+        sec_b[first:last] = payload
+        at_c = at_b + len(sec_b)
+        return bytearray(struct.pack("<5I", 0x20, 20, at_b, at_c, at_c) + bytes(sec_b))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_kind5_physics_transforms_skip_misaligned_buffers(self):
+        np = costume_format.np
+        first = 56
+        nodes = struct.pack("<4f4f", 0.0, 0.25, 0.5, 1.0, 999.0, 0.0, 0.0, 0.0)
+        delta = np.array([0.5, -0.5, 1.0])
+
+        moved = self._kind5_cat(2, first, first + 32, nodes)
+        costume_doa3_physics._adapt_doa3_physics(moved, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        misaligned = self._kind5_cat(2, first, first + 19, nodes[:19])
+        before = bytes(misaligned)
+        costume_doa3_physics._adapt_doa3_physics(misaligned, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(bytes(misaligned), before)
+
+        head = self._kind5_cat(1, first, first + 32, nodes)
+        costume_doa3_physics._shift_bone1_physics(head, delta)
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        head_bad = self._kind5_cat(1, first, first + 19, nodes[:19])
+        before = bytes(head_bad)
+        costume_doa3_physics._shift_bone1_physics(head_bad, delta)
+        self.assertEqual(bytes(head_bad), before)
 
 
 class BoosterLayoutTests(unittest.TestCase):
@@ -388,6 +802,94 @@ class BoosterLayoutTests(unittest.TestCase):
                 rc = import_doa3_costumes.import_pairs(pairs, "extra", tmp, mods, jobs=1)
             self.assertEqual(rc, 1)
             self.assertFalse((mods / "extra").exists())
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_face_set_masks_extra_brow_vertices_when_matching_blink(self):
+        np = costume_format.np
+        # 4 eyelid vertices matching template tpos[0], 1 authored outer-lid vertex (> tol away)
+        # that moves with blink, plus 6 distant eyebrow vertices (> tol away) that stay stationary
+        # during blink (deltas[0]) and move during brow furrow (deltas[1]).
+        lid_rest = np.array([
+            [0.010, 0.000, 0.0],
+            [0.020, 0.000, 0.0],
+            [0.030, 0.000, 0.0],
+            [0.040, 0.000, 0.0],
+        ], dtype=np.float32)
+        outer_lid_rest = np.array([
+            [0.045, 0.004, 0.0],
+        ], dtype=np.float32)
+        brow_rest = np.array([
+            [0.010, 0.012, 0.0],
+            [0.016, 0.012, 0.0],
+            [0.022, 0.012, 0.0],
+            [0.028, 0.012, 0.0],
+            [0.034, 0.012, 0.0],
+            [0.040, 0.012, 0.0],
+        ], dtype=np.float32)
+        rest = np.vstack([lid_rest, outer_lid_rest, brow_rest])
+        verts = np.zeros((len(rest), 8), dtype=np.float32)
+        verts[:, 0:3] = rest
+
+        blink_delta = np.zeros_like(rest)
+        blink_delta[:5, 1] = -0.020
+        furrow_delta = np.zeros_like(rest)
+        furrow_delta[5:, 1] = -0.015
+
+        # Template blink has a distinct magnitude (-0.014 vs authored -0.020) so template
+        # fallback cannot accidentally satisfy assertions meant to prove authored deltas[0] won.
+        template_blink = np.zeros_like(lid_rest)
+        template_blink[:, 1] = -0.014
+        tpos = [
+            lid_rest.copy(),
+            lid_rest + template_blink,
+        ]
+        groups = [[i] for i in range(len(rest))]
+        ch = [
+            np.round(rest * 32768.0).astype(np.int32),
+            np.round(blink_delta * 32768.0).astype(np.int32),
+            np.round(furrow_delta * 32768.0).astype(np.int32),
+        ]
+        vi, pos = costume_doa3.face_set(tpos, (groups, ch), verts, np.eye(3))
+        # Blink must select authored deltas[0] (all 5 eyelid vertices move by -0.020, brows stay put).
+        self.assertEqual(vi.tolist(), [0, 1, 2, 3, 4])
+        self.assertTrue(np.allclose(pos[1] - pos[0], blink_delta[:5], atol=1e-4))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_face_set_blink_fallback_transfers_template_only_within_tol(self):
+        np = costume_format.np
+        lid_rest = np.array([
+            [0.010, 0.000, 0.0],
+            [0.020, 0.000, 0.0],
+            [0.030, 0.000, 0.0],
+            [0.040, 0.000, 0.0],
+        ], dtype=np.float32)
+        brow_rest = np.array([
+            [0.010, 0.012, 0.0],
+            [0.020, 0.012, 0.0],
+            [0.030, 0.012, 0.0],
+            [0.040, 0.012, 0.0],
+        ], dtype=np.float32)
+        rest = np.vstack([lid_rest, brow_rest])
+        verts = np.zeros((len(rest), 8), dtype=np.float32)
+        verts[:, 0:3] = rest
+
+        # Only a brow-furrow delta exists; no authored blink matches template_blink (cos == 0 < 0.9).
+        furrow_delta = np.zeros_like(rest)
+        furrow_delta[4:, 1] = -0.015
+        template_blink = np.zeros_like(lid_rest)
+        template_blink[:, 1] = -0.014
+        tpos = [
+            lid_rest.copy(),
+            lid_rest + template_blink,
+        ]
+        groups = [[i] for i in range(len(rest))]
+        ch = [
+            np.round(rest * 32768.0).astype(np.int32),
+            np.round(furrow_delta * 32768.0).astype(np.int32),
+        ]
+        vi, pos = costume_doa3.face_set(tpos, (groups, ch), verts, np.eye(3))
+        self.assertEqual(vi.tolist(), [0, 1, 2, 3])
+        self.assertTrue(np.allclose(pos[1] - pos[0], template_blink, atol=1e-4))
 
     def test_shift_head_bone_translates_shared_apv_payload_only_once(self):
         if costume_format.np is None:
@@ -862,6 +1364,383 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual(costume_format.active_costume_pairs_in(mods), {5: {"00"}})
             self.assertEqual(costume_format.active_costume_keys_in(mods), {(5, "00")})
             self.assertEqual(costume_format.find_mod_primary_slots(mods), {"mixedpack": (5, 0)})
+
+    def test_booster_include_duplicates_maps_kasumi_sailors_to_stock_variants(self):
+        planned = import_doa3_costumes.plan_booster_layout(
+            ["kasa0", "kasa1", "kora0"],
+            include_duplicates=True,
+            existing_active_keys={(5, "s04_0"), (5, "s05_0")},
+        )
+        by_name = {mod: (host, rel.as_posix()) for mod, host, rel, _raw in planned}
+        self.assertEqual(by_name["doa3-kasa0"], ("kas", "costumes/05/s05_1"))
+        self.assertEqual(by_name["doa3-kasa1"], ("kas", "costumes/05/s04_1"))
+        self.assertEqual(by_name["doa3-kora0"], ("kor", "costumes/21/00"))
+
+    def test_disc_layout_default_catalog_groups_variants_hairstyles_and_stock_rows(self):
+        # Full Japan 3.1 / Europe 3.2 loadfile.afs stems (including story-only & booster dupes).
+        jp_stems = [
+            "aya00", "aya01", "aya02", "aya03", "aya04",
+            "bas00", "bas01", "bas02", "bas03", "bas04",
+            "bay01", "bay02", "bay03", "bay04", "bay05",
+            "kas00", "kas01", "kas02", "kas03", "kas04", "kas05",
+            "kas06", "kas07", "kas08", "kas10",
+            "kas11", "kas12", "kas13", "kas14", "kas15", "kas16",
+            "kor00", "kor02", "kor04", "kor05", "kor09",
+            "kte00", "kte01", "kte02",
+            "nin00", "nin01", "nin02", "nin03",
+            "tin00", "tin01", "tin02", "tin03",
+            "gok00", "sui00",
+        ]
+        planned = import_doa3_costumes.plan_doa3_disc_layout(jp_stems)
+        by_stem = {stem: (host, rel.as_posix()) for stem, host, rel in planned}
+        self.assertEqual(by_stem, {
+            "kas08": ("kas", "costumes/05/00"),
+            "kas07": ("kas", "costumes/05/00h1"),
+            "kas06": ("kas", "costumes/05/00h2"),
+            "tin01": ("tin", "costumes/01/00"),
+            "tin02": ("tin", "costumes/01/00_1"),
+            "aya02": ("aya", "costumes/13/00"),
+            "aya00": ("aya", "costumes/13/s01_0"),
+            "aya01": ("aya", "costumes/13/s01_1"),
+            "kte00": ("ein", "costumes/03/00"),
+        })
+        # Dependency order: parents precede variants and hairstyles in ascending hair index.
+        order = [stem for stem, _h, _r in planned]
+        self.assertLess(order.index("tin01"), order.index("tin02"))
+        self.assertLess(order.index("kas08"), order.index("kas07"))
+        self.assertLess(order.index("kas07"), order.index("kas06"))
+
+        # USA 3.0 disc (no kas11..kas16, no Booster dupes) yields the exact same default catalog.
+        usa_stems = [s for s in jp_stems if s not in ("aya03", "aya04", "tin03", "kas11", "kas12", "kas13", "kas14", "kas15", "kas16")]
+        self.assertEqual(import_doa3_costumes.plan_doa3_disc_layout(usa_stems), planned)
+
+    def test_disc_layout_include_duplicates_handles_usa_vs_jp_and_shares_stock_rows(self):
+        usa_stems = [
+            "aya00", "aya01", "aya02", "kte00", "tin01", "tin02",
+            "kas00", "kas01", "kas02", "kas03", "kas04", "kas05", "kas06", "kas07", "kas08", "kas10",
+        ]
+        jp_stems = usa_stems + ["kas11", "kas12", "kas13", "kas14", "kas15", "kas16"]
+
+        # Simulate DOA4 + community pack occupying Ayane s01_0..1 and Kasumi s00_0..4, s01_0, s04_0, s05_0.
+        occupied_keys = {
+            (13, "s01_0"), (13, "s01_1"),
+            (5, "s00_0"), (5, "s00_1"), (5, "s00_1h1"), (5, "s00_2"), (5, "s00_3"), (5, "s00_4"),
+            (5, "s01_0"), (5, "s04_0"), (5, "s05_0"),
+        }
+        planned_usa = import_doa3_costumes.plan_doa3_disc_layout(
+            usa_stems, include_duplicates=True, existing_active_keys=occupied_keys
+        )
+        by_usa = {s: r.as_posix() for s, _h, r in planned_usa}
+        self.assertEqual(by_usa["aya00"], "costumes/13/s01_2")
+        self.assertEqual(by_usa["aya01"], "costumes/13/s01_3")
+        self.assertEqual(by_usa["kas03"], "costumes/05/s00_5")
+        self.assertEqual(by_usa["kas02"], "costumes/05/s00_5h1")
+        self.assertEqual(by_usa["kas00"], "costumes/05/s00_5h2")
+        self.assertEqual(by_usa["kas05"], "costumes/05/s01_1")
+        self.assertEqual(by_usa["kas04"], "costumes/05/s01_1h1")
+        self.assertEqual(by_usa["kas01"], "costumes/05/s01_1h2")
+        self.assertNotIn("kas10", by_usa)
+        self.assertNotIn("kas12", by_usa)
+
+        planned_jp = import_doa3_costumes.plan_doa3_disc_layout(
+            jp_stems, include_duplicates=True, existing_active_keys=occupied_keys
+        )
+        by_jp = {s: r.as_posix() for s, _h, r in planned_jp}
+        self.assertEqual(by_jp["kas12"], "costumes/05/s05_1")
+        self.assertEqual(by_jp["kas13"], "costumes/05/s05_1h1")
+        self.assertEqual(by_jp["kas11"], "costumes/05/s05_1h2")
+        self.assertEqual(by_jp["kas15"], "costumes/05/s04_1")
+        self.assertEqual(by_jp["kas16"], "costumes/05/s04_1h1")
+        self.assertEqual(by_jp["kas14"], "costumes/05/s04_1h2")
+
+    def test_disc_stock_variants_disjoint_from_booster_and_doa4(self):
+        import import_doa4_costumes
+
+        seen = {}
+        for name, (sg, col) in import_doa3_costumes.BOOSTER_STOCK_VARIANTS.items():
+            host = costume_format.host_of_doa3(name.removeprefix("doa3-"))
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, name)
+            self.assertTrue(0 <= col < 8, name)
+            seen[(cid, sg, col)] = name
+        for name, (sg, col) in import_doa4_costumes.STOCK_VARIANT_OF.items():
+            host = import_doa4_costumes.host_of_doa4(name)
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            seen[(cid, sg, col)] = f"doa4:{name}"
+        for stem, (sg, col) in import_doa3_costumes.DISC_STOCK_VARIANTS.items():
+            host = costume_format.host_of_doa3(stem)
+            self.assertIsNotNone(host, stem)
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, stem)
+            self.assertTrue(0 <= col < 8, stem)
+            key = (cid, sg, col)
+            self.assertNotIn(key, seen, f"doa3-disc:{stem} collides with {seen.get(key)} at {key}")
+            seen[key] = f"doa3-disc:{stem}"
+
+    def _make_disc_dir(self, folder, stems):
+        folder.mkdir()
+        (folder / "bgm.afs").write_bytes(b"AFS\0")
+        (folder / "voice.afs").write_bytes(b"AFS\0")
+        entries = []
+        for stem in stems:
+            entries.append((f"{stem}.xpr", f"X_{stem}".encode()))
+            entries.append((f"{stem}.cat", f"C_{stem}".encode()))
+        (folder / "loadfile.afs").write_bytes(_make_afs(entries))
+
+    def _write_legacy_mod(self, mods, stems_map):
+        mod_dir = mods / "doa3-disc"
+        for rel in stems_map.values():
+            p = mod_dir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.with_suffix(".xpr").write_bytes(b"OLD_X")
+            p.with_suffix(".cat").write_bytes(b"OLD_C")
+        (mod_dir / "costumes" / "._doa3_manifest.json").write_text(
+            json.dumps({"stems": stems_map}) + "\n", encoding="utf-8"
+        )
+
+    def _fake_disc_convert(self, seen):
+        def fake_parallel(_fn, tasks, _jobs):
+            seen.clear()
+            seen.extend(t[0] for t in tasks)
+            return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+        return fake_parallel
+
+    def test_disc_only_refresh_migrates_legacy_flat_hair_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            legacy = {
+                "kas08": "costumes/05/00",
+                "kas07": "costumes/05/01",
+                "kas06": "costumes/05/02",
+            }
+            self._write_legacy_mod(mods, legacy)
+            mod_dir = mods / "doa3-disc"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            receipt.write_text(json.dumps({"layout": import_doa3_costumes.DOA3_DISC_LAYOUT + 1}) + "\n")
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            # Valid base kas08 stays in place; misplaced kas07 is pulled to group under it.
+            self.assertEqual(seen, ["kas07", "kas06"])
+            self.assertFalse(receipt.exists())
+            self.assertEqual((mod_dir / "costumes/05/00.xpr").read_bytes(), b"OLD_X")
+            self.assertEqual((mod_dir / "costumes/05/00h1.xpr").read_bytes(), b"OX_kas07")
+            self.assertEqual((mod_dir / "costumes/05/00h2.xpr").read_bytes(), b"OX_kas06")
+            self.assertFalse((mod_dir / "costumes/05/01.xpr").exists())
+            self.assertFalse((mod_dir / "costumes/05/02.xpr").exists())
+            manifest = json.loads((mod_dir / "costumes/._doa3_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["stems"], {
+                "kas08": "costumes/05/00",
+                "kas07": "costumes/05/00h1",
+                "kas06": "costumes/05/00h2",
+            })
+
+            # Correctly grouped predecessors are retained without re-conversion.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas06"])
+
+    def test_disc_only_refresh_migrates_legacy_stock_parent_and_hairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas03", "kas02", "kas00"))
+            mods = Path(tmp) / "mods"
+            legacy = {
+                "kas03": "costumes/05/00",
+                "kas02": "costumes/05/01",
+                "kas00": "costumes/05/02",
+            }
+            self._write_legacy_mod(mods, legacy)
+            mod_dir = mods / "doa3-disc"
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas00"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas03", "kas02", "kas00"])
+            self.assertEqual((mod_dir / "costumes/05/s00_2.xpr").read_bytes(), b"OX_kas03")
+            self.assertEqual((mod_dir / "costumes/05/s00_2h1.xpr").read_bytes(), b"OX_kas02")
+            self.assertEqual((mod_dir / "costumes/05/s00_2h2.xpr").read_bytes(), b"OX_kas00")
+            for old in ("00", "01", "02"):
+                self.assertFalse((mod_dir / f"costumes/05/{old}.xpr").exists())
+            manifest = json.loads((mod_dir / "costumes/._doa3_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["stems"], {
+                "kas03": "costumes/05/s00_2",
+                "kas02": "costumes/05/s00_2h1",
+                "kas00": "costumes/05/s00_2h2",
+            })
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas00"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas00"])
+
+    def test_disc_full_refresh_rejects_dependency_missing_from_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            complete_dir = Path(tmp) / "complete"
+            self._make_disc_dir(complete_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(complete_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            mod_dir = mods / "doa3-disc"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            saved_receipt = receipt.read_text(encoding="utf-8")
+
+            # A full refresh without kas07 must not rely on the installed kas07 that publication removes.
+            incomplete_dir = Path(tmp) / "incomplete"
+            self._make_disc_dir(incomplete_dir, ("kas08", "kas06"))
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                with self.assertRaisesRegex(ValueError, "requires hairstyle kas07"):
+                    import_doa3_costumes.import_doa3_disc(incomplete_dir, tmp, mods, jobs=1)
+            for rel in ("00", "00h1", "00h2"):
+                self.assertTrue((mod_dir / f"costumes/05/{rel}.xpr").is_file())
+                self.assertTrue((mod_dir / f"costumes/05/{rel}.cat").is_file())
+            self.assertEqual(receipt.read_text(encoding="utf-8"), saved_receipt)
+
+    def test_disc_full_refresh_rolls_back_if_receipt_swap_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            self._write_legacy_mod(mods, {"kas08": "costumes/05/00"})
+            receipt.write_bytes(b"old receipt")
+            mod = mods / "doa3-disc"
+            manifest = mod / "costumes/._doa3_manifest.json"
+            previous = manifest.read_bytes()
+            replace = costume_format.os.replace
+
+            def deny_receipt(src, dst):
+                if dst == receipt and src.parent.name.startswith(".staging-"):
+                    raise OSError("receipt denied")
+                return replace(src, dst)
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert([])), \
+                 mock.patch.object(costume_format.os, "replace", side_effect=deny_receipt):
+                with self.assertRaisesRegex(OSError, "receipt denied"):
+                    import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(receipt.read_bytes(), b"old receipt")
+            self.assertEqual(manifest.read_bytes(), previous)
+            self.assertEqual((mod / "costumes/05/00.xpr").read_bytes(), b"OLD_X")
+            self.assertFalse((mod / "costumes/05/00h2.xpr").exists())
+
+    def test_import_doa3_disc_only_pulls_predecessors_preserves_slots_and_writes_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            entries = []
+            for s in ("aya00", "aya01", "aya02", "kas06", "kas07", "kas08", "kte00", "tin01", "tin02"):
+                entries.append((f"{s}.xpr", f"X_{s}".encode()))
+                entries.append((f"{s}.cat", f"C_{s}".encode()))
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs(entries))
+            mods = Path(tmp) / "mods"
+
+            # --only kas06 on clean mods/ auto-pulls kas08 and kas07 so h2 is never orphaned.
+            seen = []
+
+            def fake_parallel(_fn, tasks, _jobs):
+                seen.clear()
+                seen.extend(t[0] for t in tasks)
+                return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas08", "kas07", "kas06"])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OX_kas08")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h1.xpr").read_bytes(), b"OX_kas07")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h2.xpr").read_bytes(), b"OX_kas06")
+            self.assertFalse((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).exists())
+
+            # Partial refresh of primary kas08 keeps slot 05/00 in place despite 00h1/00h2 existing.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas08", b"V2_X", b"V2_C", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas08"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"V2_X")
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "05" / "01.xpr").exists())
+
+            # Full import converts all 9 curated costumes, preserves 05/00, and writes the receipt.
+            tmpls = {h: (b"tx", b"tc") for h in ("aya", "ein", "kas", "tin")}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_0.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "03" / "00.xpr").is_file())
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            self.assertTrue(receipt.is_file())
+            self.assertIn(f'"layout": {import_doa3_costumes.DOA3_DISC_LAYOUT}', receipt.read_text(encoding="utf-8"))
+
+            # Partial refresh of primary tin01 keeps 01/00 in place while 01/00_1 stays intact.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"tin": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("tin01", b"T1_V2", b"T1_C2", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["tin01"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").read_bytes(), b"T1_V2")
+            self.assertTrue(receipt.is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
+
+    def test_import_doa3_disc_runs_convert_worker_with_stock_offsets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs([
+                ("kas08.xpr", b"X_kas08"),
+                ("kas08.cat", b"C_kas08"),
+            ]))
+            mods = Path(tmp) / "mods"
+            seen_offsets = []
+
+            def fake_convert(src_xpr, src_cat, stock_xpr, stock_cat, *, allow_big_xpr=False, stock_offsets=None):
+                seen_offsets.append((allow_big_xpr, stock_offsets))
+                return b"OUT_X", b"OUT_C"
+
+            sentinel_offsets = {"joint": (1.0, 2.0, 3.0)}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "_load_stock_offsets", return_value={"kas": sentinel_offsets}), \
+                 mock.patch.object(import_doa3_costumes, "convert_doa3_pair", side_effect=fake_convert):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_offsets, [(True, sentinel_offsets)])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OUT_X")
+            import json
+            receipt = json.loads((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["layout"], import_doa3_costumes.DOA3_DISC_LAYOUT)
 
 
 if __name__ == "__main__":

@@ -576,14 +576,14 @@ def pose_tables(cat):
         n, ptr, n2, ptr2, _last = struct.unpack_from("<5I", cat, 0x14 + u32(cat, b + 8 + 4 * t))
         keys = [(cat[0x14 + ptr + 2 * i], cat[0x14 + ptr + 2 * i + 1]) for i in range(n)]
         chains = {}
-        for j in range(n2):
-            count, r = struct.unpack_from("<II", cat, 0x14 + ptr2 + 8 * j)
+        entries = [struct.unpack_from("<II", cat, 0x14 + ptr2 + 8 * j) for j in range(n2)]
+        entries.sort(key=lambda e: e[0] != 0)
+        for _src, r in entries:
             r += 0x14
-            for _ in range(count):
-                if cat[r] == 0xFF:
-                    break
-                chains[cat[r]] = list(cat[r + 2:r + 2 + cat[r + 1]])
-                r += 2 + cat[r + 1]
+            while r + 4 <= len(cat) and cat[r] != 0xFF:
+                dst, count = cat[r], cat[r + 1]
+                chains.setdefault(dst, list(cat[r + 2:r + 2 + min(count, 2)]))
+                r += 4
         out.append((keys, chains))
     return out
 
@@ -905,6 +905,24 @@ def find_mod_primary_slots(mods_dir):
     return found
 
 
+def find_mod_stock_slots(mods_dir):
+    """Map active mod folder name (lower) -> (character_id, stock_group, col) for stock-variant mods."""
+    cats = set()
+    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat"):
+        match = _STOCK_EXTRA_RE.fullmatch(stem)
+        if match is not None and match.group(3) is None and int(match.group(1)) < 24:
+            cats.add((mod_low, char_id, stem))
+    found = {}
+    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr"):
+        if mod_low in found:
+            continue
+        match = _STOCK_EXTRA_RE.fullmatch(stem)
+        if match is not None and match.group(3) is None and int(match.group(1)) < 24:
+            if (mod_low, char_id, stem) in cats:
+                found[mod_low] = (char_id, int(match.group(1)), int(match.group(2)))
+    return found
+
+
 def safe_mod_dir(out_dir, mod_name):
     """Return `out_dir / mod_name`, rejecting empty, hidden/disabled ('.'/'_'), or traversal names."""
     if not mod_name or mod_name.startswith((".", "_")) or any(ch in mod_name for ch in ("/", "\\", ":", "\0")):
@@ -940,13 +958,14 @@ def _prune_empty_parents(directory, stop_at):
         cur = cur.parent
 
 
-def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
+def publish_mod_files(out_dir, mod_name, files, *, remove_paths=(), receipt=None):
     """Atomically write `files` ({rel_path: bytes}) into `out_dir/mod_name` and remove `remove_paths`.
 
     Unrelated files inside `out_dir/mod_name` are preserved. New files are staged in a
     sibling temporary directory first; if any write, swap, or KeyboardInterrupt occurs,
     every backed-up file is restored. Any backup that cannot be restored is kept on disk
-    and its path is reported on stderr.
+    and its path is reported on stderr. An optional (name, bytes) receipt in
+    out_dir participates in the same rollback. Use None for its data to remove it.
     """
     out_dir = Path(out_dir)
     mod_dir = safe_mod_dir(out_dir, mod_name)
@@ -971,22 +990,35 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
         return rel_path
 
     try:
-        to_backup = list(dict.fromkeys([_validate_live_rel(r) for r in files] + [_validate_live_rel(r) for r in remove_paths]))
-        for rel, data in files.items():
-            rel = _validate_live_rel(rel)
+        live_root = mod_dir
+        writes = {_validate_live_rel(r): data for r, data in files.items()}
+        removals = [_validate_live_rel(r) for r in remove_paths]
+        if receipt is not None:
+            name, data = receipt
+            if not re.fullmatch(r"\.[a-z0-9_-]+\.json", name):
+                raise ValueError(f"invalid receipt name {name!r}")
+            live_root = out_dir
+            writes = {Path(mod_name) / rel: data for rel, data in writes.items()}
+            removals = [Path(mod_name) / rel for rel in removals]
+            if data is None:
+                removals.append(Path(name))
+            else:
+                writes[Path(name)] = data
+        to_backup = list(dict.fromkeys([*writes, *removals]))
+        for rel, data in writes.items():
             src = stage_dir / rel
             write_if_changed(src, data)
             staged.append((rel, src))
 
         for rel in to_backup:
-            live = mod_dir / rel
+            live = live_root / rel
             if os.path.lexists(live) and (live.is_symlink() or not live.is_dir()):
                 bak = backup_dir / rel
                 bak.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(live, bak)
 
         for rel, src in staged:
-            live = mod_dir / rel
+            live = live_root / rel
             live.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, live)
 
@@ -998,7 +1030,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
             keep_backup = True
             unlink_failed = {}
             for rel, src in reversed(staged):
-                live = mod_dir / rel
+                live = live_root / rel
                 if not os.path.lexists(src) and os.path.lexists(live):
                     try:
                         live.unlink()
@@ -1012,7 +1044,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
                     if not (bak.is_symlink() or bak.is_file()):
                         continue
                     rel = bak.relative_to(backup_dir)
-                    live = mod_dir / rel
+                    live = live_root / rel
                     try:
                         live.parent.mkdir(parents=True, exist_ok=True)
                         os.replace(bak, live)

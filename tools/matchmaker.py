@@ -35,7 +35,8 @@ from matchmaker_tv import (  # noqa: F401  re-exported for callers and test_matc
     TV_FRAME_HEAD, TV_LIST, TV_LIST_BODY, TV_LOBBY_STATE, TV_LOBBY_STATE_HEAD, TV_MAX_PAYLOAD,
     TV_MAX_PLAYERS, TV_MAX_SETTINGS, TV_MAX_SPECTATORS, TV_MAX_SPECTATORS_GLOBAL, TV_NOTIFY,
     TV_NOTIFY_BODY, TV_OFFER_SECONDS, TV_PLAYER_ENTRY, TV_PUBLISH, TV_PUBLISH_HEAD, TV_PUBLISH_PER_SECOND,
-    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
+    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SCORE, TV_SCORE_BODY, TV_SCORE_SECONDS,
+    TV_SCORE_TAIL, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
     TV_STATE_HEAD, TV_STATUS, TV_STATUS_BODY, TV_STATUS_CLOSED, TV_STREAM_END, TV_STREAM_FRAME,
     TV_STREAM_HEADER, TV_WATCH, TV_WATCH_BODY, TvSession)
 
@@ -1193,6 +1194,9 @@ class Matchmaker:
     def live_tv_lobby_state(self, body, nonce, sender, now):
         return self.tv.handle_lobby_state(body, sender, now)
 
+    def live_tv_score(self, body, nonce, sender, now):
+        return self.tv.handle_score(body, sender, now)
+
     def session_member(self, session, account):
         """True when account hosts session or is present in it as a listed member or paired joiner."""
         if session.host is account:
@@ -1651,6 +1655,9 @@ class Matchmaker:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
             pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
+        elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
+            # Another process or build at this account cannot reuse an earlier DOA TV watch.
+            pushes.extend(self.tv.unwatch(account.xuid, now))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
@@ -2417,7 +2424,8 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  ED_CHALLENGE: Matchmaker.live_ed_challenge, ED_LOGON: Matchmaker.live_ed_logon,
                  HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade,
                  CHAT: Matchmaker.live_chat, TV_LIST: Matchmaker.live_tv_list,
-                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state}
+                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state,
+                 TV_SCORE: Matchmaker.live_tv_score}
 # STAT_WRITE at MAX_STAT_WRITE (64) is 721 body bytes (743 on the wire), inside MAX_PACKET.
 LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                LOGON: _bounded_body(LOGON_BODY.size, LOGON_BODY.size - 16, 15),
