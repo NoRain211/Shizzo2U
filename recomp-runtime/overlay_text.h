@@ -53,6 +53,7 @@ typedef struct RecompOverlayCameraHud {
     unsigned speed_step;
     unsigned speed_step_count;
     float speed_multiplier;
+    char suit[RECOMP_OVERLAY_LINE_SIZE]; /* the chosen fighter's swimsuit; empty when none */
     RecompOverlayInputStyle input_style;
     unsigned control_count;
     RecompOverlayControl controls[RECOMP_OVERLAY_CONTROLS];

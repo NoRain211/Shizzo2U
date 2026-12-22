@@ -20,6 +20,7 @@ enum {
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
     TV_WIRE_SCORE_BYTES = 1u + 2u * (1u + 2u + 2u), /* timer, then per side: character, life, max life */
+    TV_WIRE_NOTIFY_TAG_BYTES = 16u,
 };
 
 static void put_score(uint8_t *at, const RecompLiveTvScore *score)
@@ -231,5 +232,7 @@ bool recomp_live_tv_decode_notify(const uint8_t *body, size_t size, RecompLiveTv
     out->value = body[9];
     out->extra = body[10];
     out->xuid = get64be(body + 11u);
+    if (size >= TV_WIRE_NOTIFY_BYTES + TV_WIRE_NOTIFY_TAG_BYTES)
+        copy_tag(out->gamertag, body + TV_WIRE_NOTIFY_BYTES);
     return true;
 }

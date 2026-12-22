@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "free_camera_adapter.h"
+#include "costume_inject.h"
 #include "d3d8_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera.h"
@@ -47,7 +48,9 @@
    drag look, the triggers or Q / E go down / up, A or Shift is fast, B or
    Ctrl slow, Z / X or the d-pad's up / down zoom, and [ / ] or the left
    shoulder with the right stick roll. Y or R returns to the view it started
-   from, and the d-pad's left or \ turns it to the next fighter. The arrow
+   from, and the d-pad's left or \ turns it to the next fighter; the left
+   shoulder with the d-pad's left / right browses that fighter's swimsuit
+   (costume_inject.c; held, it repeats). The arrow
    keys press the d-pad for the game, so the camera leaves those buttons out
    while the keys are down. F12, or the d-pad's right while flying, saves a
    screenshot of the game's frame (screenshot.c). Back is never a control,
@@ -82,18 +85,10 @@ enum {
     FIGHTERS = 4u,
     /* The task that updates and builds the cameras; it draws nothing. */
     CAMERA_TASK_FUNCTION = 0x0003E490u,
-    /* Stage camera-occlusion fade tests (cdecl): walls/pillars fade to zero
-       when close to the camera or between the camera and a fighter. */
-    STAGE_MESH_BLOCKS_SEGMENT = 0x0014B4D0u,
-    STAGE_MESH_NEAR_POINT = 0x0014B5E0u,
-    STAGE_CYLINDER_OCCLUSION = 0x0014B690u,
 };
 
-/* The lifted bodies of the camera build and stage occlusion fade helpers. */
+/* The lifted body of the camera build. */
 extern void sub_000399D0(void);
-extern void sub_0014B4D0(void);
-extern void sub_0014B5E0(void);
-extern void sub_0014B690(void);
 
 static const float STICK_DEADZONE = 0.15f;
 /* At a field of view of one radian. */
@@ -147,6 +142,14 @@ static struct {
     bool cycle_pending, reset_pending;
     int aim_fighter;          /* next fighter to turn to; -1 none pending */
     unsigned aim_next;
+    /* The fighter aimed at last (0-3): whose swimsuit LB + D-pad left / right
+       moves. Committed only when aim succeeds in camera_build; chosen_menu_bank()
+       routes her to the same menu bank costume_inject draws. */
+    unsigned chosen;
+    struct { int dir; uint64_t since, last; } suit_hold;
+    bool menu_was_open, l3_from_menu;
+    bool dpad_left_held, dpad_right_held;
+    int test_suit_stage; /* 0 idle, 1 await aim, 2 await suit commit */
     /* The hint lists pad buttons once a pad was last used, keys once a key was. */
     int controller_hints;
     /* Test hooks: RECOMP_FREE_CAMERA_AT=<build> takes the camera up at that
@@ -186,6 +189,11 @@ static bool enabled(void)
         }
     }
     return state.enabled != 0;
+}
+
+static unsigned chosen_menu_bank(void)
+{
+    return recomp_costume_inject_menu_bank(state.chosen);
 }
 
 /* The pause menu takes the menu back once photo mode leaves; the runner wires
@@ -420,8 +428,11 @@ static void populate_controller_controls(RecompOverlayText *text)
     const char *d_right = PAD(RIGHT, "Right", "Right");
 #undef PAD
     const bool std_ud = strcmp(d_up, "Up") == 0 && strcmp(d_dn, "Down") == 0;
+    const bool std_lr = strcmp(d_left, "Left") == 0 && strcmp(d_right, "Right") == 0;
     const char *d_l_chip = strcmp(d_left, "Left") == 0 ? "D-Left" : d_left;
     const char *d_r_chip = strcmp(d_right, "Right") == 0 ? "D-Right" : d_right;
+    char d_lr_chip[32];
+    if (!std_lr) snprintf(d_lr_chip, sizeof d_lr_chip, "%s/%s", d_l_chip, d_r_chip);
 
     recomp_overlay_add_control(text, 0u, "L-Stick", '\0', NULL, "Move");
     recomp_overlay_add_control(text, 0u, "R-Stick", '\0', NULL, "Look");
@@ -430,6 +441,8 @@ static void populate_controller_controls(RecompOverlayText *text)
     recomp_overlay_add_control(text, 0u, lb, '+', "R-Stick", "Roll");
     recomp_overlay_add_control(text, 0u, is_ps ? "L3" : "LS", '\0', NULL, "Speed");
     recomp_overlay_add_control(text, 0u, a, '\0', NULL, "Boost");
+    if (text->camera.suit[0] != '\0')
+        recomp_overlay_add_control(text, 0u, lb, '+', std_lr ? "D-Pad L/R" : d_lr_chip, "Suit");
 
     recomp_overlay_add_control(text, 1u, x, '\0', NULL, "Camera");
     recomp_overlay_add_control(text, 1u, y, '\0', NULL, "Reset");
@@ -474,6 +487,8 @@ static void populate_keyboard_controls(RecompOverlayText *text)
 
 static void hint_panel(void)
 {
+    /* The swimsuit menu has the overlay while it is open. */
+    if (recomp_costume_inject_menu_open()) return;
     RecompOverlayText text;
     recomp_overlay_clear(&text);
     if (state.active && !state.ui_hidden) {
@@ -486,6 +501,7 @@ static void hint_panel(void)
         text.camera.speed_step = state.speed.step;
         text.camera.speed_step_count = RECOMP_FREE_CAMERA_SPEED_COUNT;
         text.camera.speed_multiplier = speed_mult;
+        recomp_costume_inject_describe(chosen_menu_bank(), text.camera.suit, sizeof text.camera.suit);
 
         if (state.started) {
             const float fov = state.camera.fov;
@@ -578,7 +594,14 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     else if (any_pad) state.controller_hints = 1;
 #define KEY(name) recomp_input_host_key(RECOMP_INPUT_HOST_KEY_##name)
 
-    const bool r3_press = r3 && !state.r3_held;
+    /* With the swimsuit menu open the pad is the menu's, R3 and L3 included.
+       Keep the L3 press that closes the menu out of speed stepping until released. */
+    const bool menu_open = recomp_costume_inject_menu_open();
+    const bool menu_just_closed = state.menu_was_open && !menu_open;
+    if (l3 && (menu_open || state.menu_was_open)) state.l3_from_menu = true;
+    else if (!l3) state.l3_from_menu = false;
+    state.menu_was_open = menu_open;
+    const bool r3_press = r3 && !state.r3_held && !menu_open;
     state.r3_held = r3;
     const bool toggle_keys = KEY(F1) || KEY(GRAVE);
     const bool in_fight = recomp_free_camera_in_fight_mode();
@@ -611,7 +634,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool dpad_down = (g->buttons & XBOX_DPAD_DOWN) != 0u;
 
     /* Speed gears: L3/LS cycles up, LB/L1 + D-pad Up/Down or -/+ step down/up. */
-    if (recomp_free_camera_speed_step(&state.speed, state.active, l3,
+    if (recomp_free_camera_speed_step(&state.speed, state.active, l3 && !menu_open && !state.l3_from_menu,
             KEY(EQUALS) || (shoulder && dpad_up), KEY(MINUS) || (shoulder && dpad_down))) {
         apply_speed();
         hint_panel();
@@ -648,8 +671,18 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool hide_key = (state.active || paused) && KEY(H);
     if (hide_key && !state.overlay_held) toggle_ui_hidden();
     state.overlay_held = hide_key;
-    const bool shoulder_modified = roll_stick != 0.0f || (shoulder && (dpad_up || dpad_down));
-    if (recomp_free_camera_shoulder(&state.shoulder, state.active, shoulder_down, shoulder_modified))
+    const bool dpad_left = (g->buttons & XBOX_DPAD_LEFT) != 0u;
+    const bool dpad_right = (g->buttons & XBOX_DPAD_RIGHT) != 0u;
+    const bool dpad_left_press = !menu_open && !menu_just_closed && dpad_left && !state.dpad_left_held;
+    const bool dpad_right_press = !menu_open && !menu_just_closed && dpad_right && !state.dpad_right_held;
+    if (!menu_open) {
+        state.dpad_left_held = dpad_left;
+        state.dpad_right_held = dpad_right;
+    }
+    const bool suit_chord = shoulder && !menu_open && recomp_costume_inject_enabled();
+    const bool shoulder_modified = roll_stick != 0.0f || menu_open ||
+        (shoulder && (dpad_up || dpad_down)) || (suit_chord && (dpad_left || dpad_right));
+    if (recomp_free_camera_shoulder(&state.shoulder, state.active && !menu_open, shoulder_down && !menu_open, shoulder_modified))
         toggle_ui_hidden();
 
     /* A step press moves one frame; held, it steps every frame after a while. */
@@ -660,10 +693,29 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     state.step_held = step;
 
     /* F12 anywhere, the d-pad's right while flying (the right arrow, which
-       also presses it, is left out above). */
-    const bool shot = KEY(F12) || (state.active && (g->buttons & XBOX_DPAD_RIGHT));
-    if (shot && !state.shot_held) recomp_screenshot_request();
-    state.shot_held = shot;
+       also presses it, is left out above). Track physical D-pad edges so
+       releasing LB while holding D-pad right never fires a screenshot. */
+    const bool shot_key = KEY(F12);
+    if ((shot_key && !state.shot_held) || (state.active && !menu_open && !suit_chord && dpad_right_press))
+        recomp_screenshot_request();
+    state.shot_held = shot_key;
+
+    /* Swimsuits: the left shoulder with the d-pad's left / right. Held, it
+       repeats after 350 ms, faster the longer it is held. */
+    const int dir = suit_chord ? (dpad_right ? 1 : 0) - (dpad_left ? 1 : 0) : 0;
+    if (dir != 0) {
+        int steps = 0;
+        if (dir != state.suit_hold.dir) { state.suit_hold.since = state.suit_hold.last = now; steps = 1; }
+        else if (now - state.suit_hold.since >= 350u && now - state.suit_hold.last >= 60u) {
+            state.suit_hold.last = now;
+            steps = now - state.suit_hold.since > 3500u ? 10 : now - state.suit_hold.since > 1500u ? 3 : 1;
+        }
+        if (steps) {
+            recomp_costume_inject_browse(chosen_menu_bank(), dir * steps);
+            hint_panel();
+        }
+    }
+    state.suit_hold.dir = dir;
 
     /* Sampled while the camera is away too, so a drag never spans it. */
     float dx, dy;
@@ -689,13 +741,13 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if (reset && !state.reset_held) state.reset_pending = true;
     state.reset_held = reset;
     /* \ or the d-pad's left (the left arrow, which also presses it, is left
-       out above). */
-    const bool aim = KEY(BACKSLASH) || (g->buttons & XBOX_DPAD_LEFT);
-    if (aim && !state.aim_held) {
+       out above). Track physical D-pad edge separately from LB. */
+    const bool aim_key = KEY(BACKSLASH);
+    if ((aim_key && !state.aim_held) || (!menu_open && !suit_chord && dpad_left_press)) {
         state.aim_fighter = (int)(state.aim_next++ % FIGHTERS);
         fprintf(stderr, "recomp free camera: turning to fighter %d\n", state.aim_fighter);
     }
-    state.aim_held = aim;
+    state.aim_held = aim_key;
 
     RecompFreeCameraControls c;
     memset(&c, 0, sizeof c);
@@ -825,15 +877,31 @@ static void camera_build(void)
         state.photo_leave = true;
         fprintf(stderr, "recomp free camera: leaving photo mode at frame %u\n", recomp_d3d8_swap_counter());
     }
-    /* Test hook: RECOMP_FREE_CAMERA_TEST_AT=<frame> requests a screenshot and
-       turns the camera to the next fighter. */
+    /* Test hook: RECOMP_FREE_CAMERA_TEST_AT=<frame> requests a screenshot,
+       turns the camera to the next fighter and moves her swimsuit on one. */
     static long test_at = -2;
     if (test_at == -2) { const char *t = getenv("RECOMP_FREE_CAMERA_TEST_AT"); test_at = t ? atol(t) : -1; }
     if (test_at >= 0 && recomp_d3d8_swap_counter() >= (uint32_t)test_at) {
         test_at = -1;
-        recomp_screenshot_request();
         if (state.active) state.aim_fighter = (int)(state.aim_next++ % FIGHTERS);
-        fprintf(stderr, "recomp free camera: test screenshot requested\n");
+        if (recomp_costume_inject_enabled()) {
+            if (state.active) {
+                state.test_suit_stage = 1;
+            } else {
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
+                state.test_suit_stage = 2;
+            }
+        } else {
+            recomp_screenshot_request();
+            fprintf(stderr, "recomp free camera: test screenshot requested\n");
+        }
+    }
+    if (state.test_suit_stage == 2 && !recomp_costume_inject_pending(chosen_menu_bank())) {
+        state.test_suit_stage = 0;
+        recomp_screenshot_request();
+        char line[RECOMP_OVERLAY_LINE_SIZE] = "";
+        recomp_costume_inject_describe(chosen_menu_bank(), line, sizeof line);
+        fprintf(stderr, "recomp free camera: test screenshot requested; suit %s\n", line);
     }
     const bool ours = object >= CAMERA_FIRST && object < CAMERA_FIRST + CAMERA_COUNT * CAMERA_STRIDE &&
         (object - CAMERA_FIRST) % CAMERA_STRIDE == 0u;
@@ -866,9 +934,15 @@ static void camera_build(void)
             if (state.aim_fighter >= 0) {
                 float hips[16];
                 recomp_guest_load(hips, FIGHTER_BONES + (uint32_t)state.aim_fighter * FIGHTER_BONES_STRIDE, sizeof hips);
-                if (isfinite(hips[12]) && hips[15] == 1.0f && (hips[12] != 0.0f || hips[13] != 0.0f || hips[14] != 0.0f))
+                if (isfinite(hips[12]) && hips[15] == 1.0f && (hips[12] != 0.0f || hips[13] != 0.0f || hips[14] != 0.0f)) {
                     recomp_free_camera_look_at(&state.camera, hips + 12);
+                    state.chosen = (unsigned)state.aim_fighter;
+                }
                 state.aim_fighter = -1;
+            }
+            if (state.test_suit_stage == 1) {
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
+                state.test_suit_stage = 2;
             }
             const double now = seconds_now();
             double seconds = now - state.stepped_seconds;
@@ -887,51 +961,11 @@ static void camera_build(void)
     sub_000399D0();
 }
 
-/* 0x0014B4D0 / 0x0014B5E0 / 0x0014B690 (cdecl): stage camera-occlusion fade
-   tests. While flying, report clear so walls and pillars do not fade out. */
-static void stage_mesh_blocks_segment(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 1u;
-        return;
-    }
-    sub_0014B4D0();
-}
-
-static void stage_mesh_near_point(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B5E0();
-}
-
-static void stage_cylinder_occlusion(void)
-{
-    if (flying_hooks_active()) {
-        uint32_t entries = 0u;
-        int32_t count = 0;
-        recomp_guest_load(&entries, recomp_runtime.registers.esp + 4u, sizeof entries);
-        recomp_guest_load(&count, recomp_runtime.registers.esp + 8u, sizeof count);
-        recomp_free_camera_clear_cylinders(entries, count);
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B690();
-}
-
 RecompFunction recomp_free_camera_lookup_manual(uint32_t guest_address)
 {
     /* Routed for every boot, so a cached lookup sees a later online switch;
-       each wrapper checks the state itself. */
+       the wrapper checks the state itself. */
     if (!state.installed) return NULL;
     if (guest_address == CAMERA_BUILD) return camera_build;
-    if (guest_address == STAGE_MESH_BLOCKS_SEGMENT) return stage_mesh_blocks_segment;
-    if (guest_address == STAGE_MESH_NEAR_POINT) return stage_mesh_near_point;
-    if (guest_address == STAGE_CYLINDER_OCCLUSION) return stage_cylinder_occlusion;
     return NULL;
 }

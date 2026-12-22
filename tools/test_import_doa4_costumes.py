@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import math
 from pathlib import Path
 import struct
 import tempfile
@@ -614,6 +615,88 @@ class Doa4LayoutTests(unittest.TestCase):
         with mock.patch.object(costume_doa4_cloth, "vertex_indices", return_value=costume_format.np.array([0])):
             with self.assertRaisesRegex(ValueError, "reserved offset zero"):
                 costume_doa4_cloth.physics_section(model)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_jann_lee_hair_material_tag_specular_and_back_to_back_cull(self):
+        np = costume_format.np
+        # Three front-sheet verts (+Z normal) and three coincident back-sheet verts (-Z normal),
+        # plus three non-paired verts for single-sided hair and skin materials.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.5, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.6, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.5, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        skin_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        mats = [
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 0, skin_colors, False, True),
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 1, hair_colors, True, False),
+            x360.Material(np.array([0, 1, 2, -1, 3, 4, 5], dtype=np.int32), 2, hair_colors, True, False),
+        ]
+        tex_ids = {(0, 0): 0, (0, 1): 1, (0, 2): 2}
+
+        def build(name, bone_id):
+            model = SimpleNamespace(
+                name=name,
+                base=10,
+                bone={0: bone_id},
+                vertices=[verts],
+                mesh=[SimpleNamespace(materials=mats)],
+                world=[np.eye(4)],
+            )
+            blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
+            return costume_format.regular_mats(blob, 0xA0, len(blob))
+
+        # Jann Lee head (bone 1): skin stays 0xff33334d; single-sided hair keeps cull=0 with
+        # 0xff00004c + specular (w68=3); back-to-back hair cards also enable cull=1.
+        jan_mats = build("jan00", 1)
+        self.assertEqual((jan_mats[0].wc, jan_mats[0].w68, jan_mats[0].w6c), (1, 3, 0xFF33334D))
+        self.assertEqual((jan_mats[1].wc, jan_mats[1].w68, jan_mats[1].w6c), (0, 3, 0xFF00004C))
+        self.assertEqual((jan_mats[2].wc, jan_mats[2].w68, jan_mats[2].w6c), (1, 3, 0xFF00004C))
+
+        # Non-head bones on Jann Lee and other fighters keep default conversion unchanged.
+        for other_name, other_bone in (("jan00", 0), ("leo00", 1)):
+            other_mats = build(other_name, other_bone)
+            self.assertEqual((other_mats[0].wc, other_mats[0].w68, other_mats[0].w6c), (1, 3, 0xFF33334D))
+            self.assertEqual((other_mats[1].wc, other_mats[1].w68, other_mats[1].w6c), (0, 1, 0xFF00004D))
+            self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_back_to_back_sheets_counts_only_opposing_vertices(self):
+        np = costume_format.np
+        # Three paired +/-Z positions (6 paired verts) plus 2 unpaired +X verts sharing
+        # positions 0 and 1: only 6/8 (75%) have an opposite-normal partner, so cull stays 0.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0,  1.0, 0.0,  0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  1.0, 0.0,  0.0, 1.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 2], dtype=np.int32)
+        self.assertFalse(costume_doa4._is_back_to_back_sheets(verts, [0, 1, 2, 3, 4, 5, 6, 7]))
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        mat = x360.Material(indices, 0, hair_colors, True, False)
+        model = SimpleNamespace(
+            name="jan00",
+            base=10,
+            bone={0: 1},
+            vertices=[verts],
+            mesh=[SimpleNamespace(materials=[mat])],
+            world=[np.eye(4)],
+        )
+        blob = costume_doa4.object_data(model, 0, 0, 0, {(0, 0): 0})
+        out_mats = costume_format.regular_mats(blob, 0xA0, len(blob))
+        self.assertEqual((out_mats[0].wc, out_mats[0].w68, out_mats[0].w6c), (0, 3, 0xFF00004C))
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
@@ -1638,6 +1721,226 @@ class Doa4LayoutTests(unittest.TestCase):
             model.mesh = [SimpleNamespace(materials=[mat])] * 127
             with self.assertRaisesRegex(ValueError, "128-object"):
                 costume_doa4.make_cat(model, tmpl_cat)
+
+    def _make_mat_override_cat(self, records, *, include_apa=True, terminator=0xFFFF, prefix=b""):
+        sec_a = bytearray(24)
+        if include_apa:
+            sec_a += b"\x00apa\x00\x00\x00\x03" + bytes(12)
+        sec_a += prefix
+        for tag, floats in records:
+            sec_a += struct.pack(">HHIHH13f", 3, 3, tag, 0xFFFF, 15, *floats)
+        sec_a += struct.pack(">H", terminator) + bytes(62)
+        cat = bytearray(sec_a)
+        struct.pack_into(">4sIIIII", cat, 0, b"CAT\0", len(sec_a), len(sec_a), 0, 0, 0)
+        return bytes(cat)
+
+    def test_material_overrides_parses_section_a_and_rejects_malformed(self):
+        first = (0.1, 0.2, 0.3, 0.0, 0.4, 0.5, 0.6, 0.0, 0.7, 0.8, 0.9, 0.0, 2.0)
+        second = (0.8, 0.2, 0.1, 0.0, 1.0, 1.0, 1.0, 0.0, 2.1, 0.0, 0.3, 0.0, 3.0)
+        # Include an aligned false 0x00030003 match before the real table and a high tag byte.
+        cat = self._make_mat_override_cat(
+            [(0xFF4D001A, first), (0x0033334D, first), (0x004D001A, second)],
+            prefix=b"\x00\x03\x00\x03" + bytes(8),
+        )
+        parsed = x360.material_overrides(cat)
+        self.assertEqual(set(parsed), {0x004D001A, 0x0033334D})
+        for got, exp in zip(parsed[0x004D001A], second, strict=True):
+            self.assertAlmostEqual(got, exp, places=6)
+
+        # Missing terminator, non-finite float, or non-DOA4 CAT returns {}.
+        self.assertEqual(x360.material_overrides(self._make_mat_override_cat([(0x004D001A, first)], terminator=0)), {})
+        bad = list(first)
+        bad[0] = float("nan")
+        self.assertEqual(x360.material_overrides(self._make_mat_override_cat([(0x004D001A, tuple(bad))])), {})
+        self.assertEqual(x360.material_overrides(b"NOTC" + bytes(128)), {})
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_helena_bow_material_override_is_isolated_to_bow(self):
+        np = costume_format.np
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        bow_colors = (1.0, 1.0, 1.0, 0.0, 0.35, 0.35, 0.35, 0.0, 0.1, 0.0, 0.3, 0.0, 10.0)
+        skin_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        mats = [
+            x360.Material(np.array([0, 1, 2], dtype=np.int32), 0, skin_colors, False, True),
+            x360.Material(np.array([0, 1, 2], dtype=np.int32), 1, bow_colors, False, True),
+            x360.Material(np.array([0, 1, 2], dtype=np.int32), None, bow_colors, False, True),
+        ]
+        tex_ids = {(0, 0): 0, (0, 1): 1}
+        override = (1.25, 0.65, 0.15, 0.0, 0.9, 0.9, -0.0, 0.0, 0.9, 1.1, 4.8, 0.0, 3.0)
+
+        def build(name, bone_id, bow_ov):
+            model = SimpleNamespace(
+                name=name,
+                base=10,
+                bone={0: bone_id},
+                vertices=[verts],
+                mesh=[SimpleNamespace(materials=mats)],
+                world=[np.eye(4)],
+                helena_bow_override=bow_ov,
+            )
+            blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
+            return costume_format.regular_mats(blob, 0xA0, len(blob))
+
+        # Helena head (bone 1): only textured 0xFF4D001A bow material gets override;
+        # skin and untextured materials keep default conversion, ambient -0.0 becomes +0.0.
+        hel_mats = build("hel06", 1, override)
+        self.assertEqual((hel_mats[0].w68, hel_mats[0].w6c), (3, 0xFF33334D))
+        self.assertEqual(hel_mats[0].colors[4:7], (1.0, 1.0, 1.0))
+        self.assertEqual((hel_mats[1].w68, hel_mats[1].w6c), (3, 0xFF4D001A))
+        self.assertAlmostEqual(hel_mats[1].colors[0], 1.25, places=6)
+        self.assertAlmostEqual(hel_mats[1].colors[4], 0.9, places=6)
+        self.assertEqual(math.copysign(1.0, hel_mats[1].colors[6]), 1.0)
+        self.assertAlmostEqual(hel_mats[1].colors[10], 4.8, places=6)
+        self.assertEqual((hel_mats[1].colors[3], hel_mats[1].colors[7], hel_mats[1].colors[11]), (1.0, 1.0, 1.0))
+        self.assertEqual(hel_mats[1].colors[12:16], (0.0, 0.0, 0.0, 0.0))
+        self.assertAlmostEqual(hel_mats[1].colors[16], 3.0, places=6)
+        self.assertEqual(hel_mats[2].colors[4:7], (1.0, 1.0, 1.0))
+        self.assertAlmostEqual(hel_mats[2].colors[16], 10.0, places=6)
+
+        # Power 0 zeros specular RGB just like the default material path.
+        zero_pow = (*override[:12], 0.0)
+        zp_mats = build("hel06", 1, zero_pow)
+        self.assertEqual(zp_mats[1].colors[8:11], (0.0, 0.0, 0.0))
+        self.assertEqual(zp_mats[1].colors[16], 0.0)
+
+        # Non-head bone or no override stays untouched.
+        for other_name, other_bone, other_ov in (("hel06", 0, override), ("kas00", 1, None)):
+            other_mats = build(other_name, other_bone, other_ov)
+            self.assertEqual(other_mats[1].colors[4:7], (1.0, 1.0, 1.0))
+            self.assertAlmostEqual(other_mats[1].colors[16], 10.0, places=6)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_helena_costume_prefers_head_cat_and_falls_back_to_body_cat(self):
+        head_ov = (0.8, 0.2, 0.1, 0.0, 1.0, 1.0, 1.0, 0.0, 2.1, 0.0, 0.3, 0.0, 3.0)
+        body_ov = (0.3, 0.2, 0.1, 0.0, 1.0, 1.0, 1.0, 0.0, 5.1, 5.0, 5.3, 0.0, 2.0)
+        head_cat = self._make_mat_override_cat([(0x004D001A, head_ov)])
+        body_cat = self._make_mat_override_cat([(0x004D001A, body_ov)])
+        empty_cat = self._make_mat_override_cat([])
+        body = SimpleNamespace(name="hel03")
+        with mock.patch.object(x360, "meshes", return_value=[]), \
+             mock.patch.object(x360, "lists", return_value=({0: 0, 1: 0}, {}, {}, {})), \
+             mock.patch.object(x360, "world_matrices", return_value={0: costume_format.np.eye(4)}), \
+             mock.patch.object(x360, "commands", return_value=[]), \
+             mock.patch.object(x360, "hierarchy", return_value=[]), \
+             mock.patch.object(costume_doa4, "records", return_value=[]):
+            c_head = costume_doa4.Costume(body, body_cat, head=None, head_cat=head_cat)
+            c_body = costume_doa4.Costume(body, body_cat, head=None, head_cat=empty_cat)
+            c_skip_head = costume_doa4.Costume(body, body_cat, head=None, head_cat=head_cat, head_bow_override=False)
+            c_skip_none = costume_doa4.Costume(body, empty_cat, head=None, head_cat=head_cat, head_bow_override=False)
+            c_other = costume_doa4.Costume(SimpleNamespace(name="kas00"), body_cat, head=None, head_cat=head_cat)
+        self.assertAlmostEqual(c_head.helena_bow_override[0], 0.8, places=6)
+        self.assertAlmostEqual(c_body.helena_bow_override[0], 0.3, places=6)
+        self.assertAlmostEqual(c_skip_head.helena_bow_override[0], 0.3, places=6)
+        self.assertIsNone(c_skip_none.helena_bow_override)
+        self.assertIsNone(c_other.helena_bow_override)
+
+    def test_collect_and_import_route_helena_head_cat_variants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            body_cat = b"CAT\x00" + bytes(20) + b"\x02\x90\x00\x00\x00\x00"
+            head_cat_aa = b"CAT-helAA"
+            head_cat_ab = b"CAT-helAB"
+            head_cat_ad = b"CAT-helAD"
+            (src / "hel01.tpr").write_bytes(b"body1")
+            (src / "hel01.cat").write_bytes(body_cat)
+            (src / "helAA.tpr").write_bytes(b"head-tpr")
+            (src / "helAA.cat").write_bytes(head_cat_aa)
+            (src / "helAB.cat").write_bytes(head_cat_ab)
+            (src / "helAD.cat").write_bytes(head_cat_ad)
+            with mock.patch.object(import_doa4_costumes, "_body_needs_head", return_value=True):
+                bodies, heads = import_doa4_costumes.collect_doa4_sources(src, only={"hel01"})
+            self.assertEqual(set(bodies), {"hel01"})
+            self.assertEqual(heads["helaa"], (b"head-tpr", head_cat_aa))
+            self.assertEqual(heads["helab"], (b"head-tpr", head_cat_ab))
+            self.assertEqual(heads["helad"], (b"head-tpr", head_cat_ad))
+
+            seen = []
+            def fake_convert(name, _bt, _bc, head_tpr, head_cat, *_a, head_bow_override=True, **_kw):
+                seen.append((name, head_tpr, head_cat, head_bow_override))
+                return b"xpr", b"cat", b"", []
+
+            out = Path(tmp) / "mods"
+            disc = Path(tmp) / "disc"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, heads)), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"hel": b"tmpl"}, {"hel": {}})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_effect_packs", return_value={}), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", side_effect=fake_convert), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=lambda fn, tasks, _j: [fn(t) for t in tasks]), \
+                 mock.patch.object(x360, "lists", return_value=({}, {}, {}, {})):
+                rc = import_doa4_costumes.import_doa4(src, disc, out, only={"hel01"}, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [("hel01", b"head-tpr", head_cat_ab, True)])
+
+            # When helAB.cat is absent, hel01 uses helAA for geometry only (head_bow_override=False).
+            seen.clear()
+            heads_missing_variant = {"helaa": (b"head-tpr", head_cat_aa)}
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, heads_missing_variant)), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"hel": b"tmpl"}, {"hel": {}})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_effect_packs", return_value={}), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", side_effect=fake_convert), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=lambda fn, tasks, _j: [fn(t) for t in tasks]), \
+                 mock.patch.object(x360, "lists", return_value=({}, {}, {}, {})):
+                rc = import_doa4_costumes.import_doa4(src, disc, out, only={"hel01"}, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [("hel01", b"head-tpr", head_cat_aa, False)])
+
+    def test_collect_doa4_sources_afs_reads_helena_head_cat_variants(self):
+        archives = {
+            "chrone.afs": [],
+            "chrtwo.afs": [("hel01.tpr", b"b1-tpr"), ("hel01.cat", b"b1-cat")],
+            "chrthree.afs": [
+                ("helAA.tpr", b"aa-tpr"),
+                ("helAA.cat", b"aa-cat"),
+                ("helAB.cat", b"ab-cat"),
+                ("helAE.cat", b"ae-cat"),
+            ],
+        }
+
+        class FakeAfs:
+            def __init__(self, entries):
+                self.names = [n for n, _ in entries]
+                self._data = [d for _, d in entries]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def iter_pairs(self, ext1, ext2):
+                by = {}
+                for i, n in enumerate(self.names):
+                    stem, _, ext = n.lower().rpartition(".")
+                    by.setdefault(stem, {})[ext] = i
+                for stem, m in by.items():
+                    if ext1 in m and ext2 in m:
+                        yield stem, m[ext1], m[ext2]
+
+            def read(self, idx):
+                return self._data[idx]
+
+        fake_source = mock.MagicMock()
+        with mock.patch.object(import_doa4_costumes, "open_source", return_value=fake_source), \
+             mock.patch.object(import_doa4_costumes, "detect", return_value="doa4"), \
+             mock.patch.object(import_doa4_costumes, "_body_needs_head", return_value=True), \
+             mock.patch.object(
+                 import_doa4_costumes.AfsReader,
+                 "open_disc",
+                 side_effect=lambda _src, arc: FakeAfs(archives[arc]),
+             ):
+            bodies, heads = import_doa4_costumes.collect_doa4_sources("fake.iso", only={"hel01"})
+        self.assertEqual(bodies, {"hel01": (b"b1-tpr", b"b1-cat")})
+        self.assertEqual(heads["helaa"], (b"aa-tpr", b"aa-cat"))
+        self.assertEqual(heads["helab"], (b"aa-tpr", b"ab-cat"))
+        self.assertEqual(heads["helae"], (b"aa-tpr", b"ae-cat"))
+        self.assertNotIn("helac", heads)
 
 
 if __name__ == "__main__":
