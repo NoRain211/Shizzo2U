@@ -467,9 +467,8 @@ static Bank *bank_for(uint8_t character)
     if (prefix == NULL || root[0] == '\0') return NULL;
     Bank *bank = &banks[character];
     const double now = now_ms();
-    /* Reloaded when the editor changes the folder, a second at most later;
-       skip periodic stat() calls during an active match. */
-    if (!bank->loaded || (*recomp_memory(GAME_MODE_STATE, 1u) != 5u && now - bank->checked >= RECHECK_MS)) {
+    /* Reloaded when the editor changes the folder, a second at most later. */
+    if (!bank->loaded || now - bank->checked >= RECHECK_MS) {
         const long long stamp = bank_stamp(prefix);
         if (!bank->loaded || stamp != bank->stamp) {
             free_bank(bank);
