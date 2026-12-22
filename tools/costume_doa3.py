@@ -51,6 +51,9 @@ LOW = 0xF9
 SHADOW = 0xF8
 EXTRA = 0xF7
 EYE_BONES = (17, 21)
+# DOA2U's runtime fighter material override table (0x5cfa0 -> 0x64c9c0) matches
+# standard female skin on truncated specular tag 0xFF191926 (0.15, 0.10, 0.10).
+_DOA2U_SKIN_SPEC_KEY = 0xFF191926
 # DOA3 numbers the second forearm segments 19/20; DOA2U names their frames 24/25 in wrist joints.
 FOREARM2_JOINT = {19: 24, 20: 25}
 FOREARM_OF = {19: 4, 20: 10}
@@ -311,12 +314,76 @@ def material_strip(v, ind, strips, end):
     return out
 
 
-def convert_xpr(src, frames, overrides):
+def _stock_skin_colors(stock_xpr, stock_cat):
+    """Return the stock DOA2U template's bone-1 opaque skin colors when tagged 0xFF191926."""
+    q = 0x14
+    head_obj = None
+    while q + 8 <= len(stock_cat) and u32(stock_cat, q):
+        if u32(stock_cat, q + 4) == 1:
+            p = 0x14 + u32(stock_cat, q)
+            while p + 3 <= len(stock_cat) and stock_cat[p]:
+                if stock_cat[p] == 1 and stock_cat[p + 1] == 1:
+                    head_obj = stock_cat[p + 2]
+                    break
+                p += 3
+            break
+        q += 8
+    if head_obj is None:
+        return None
+    objs = parse_xpr(stock_xpr)[3]
+    if head_obj >= len(objs):
+        return None
+    for m in objs[head_obj].mats:
+        if not (m.id & 1):
+            return tuple(m.colors) if m.w6c == _DOA2U_SKIN_SPEC_KEY else None
+    return None
+
+
+def _doa3_skin_color_targets(objs, groups, resolved, stock_skin):
+    """Return (obj_idx, mat_idx) opaque DOA3 skin materials to match stock DOA2U skin.
+
+    DOA3's .cat skin overrides (e.g. Kasumi spec (0.66, 0.70, 0.74), power 13,
+    ambient (0.95, 0.90, 0.90)) were tuned for DOA3's stage lights and produce
+    harsh cool highlights under DOA2U's lighting. Only remap untinted skin
+    (resolved diffuse RGB == (1, 1, 1)) against a 0xFF191926 stock template so
+    deliberate skin tints (e.g. Tina) never pick up a face-vs-body seam.
+    """
+    if stock_skin is None:
+        return set()
+    high = groups.get(HIGH, ())
+    if len(high) <= 1 or high[1] >= len(objs):
+        return set()
+    head = objs[high[1]]
+    raw_spec = None
+    head_key = None
+    for k, m in enumerate(head.mats):
+        if not (m.w8 & 1):
+            raw_spec = m.colors[8:11]
+            head_key = (head.index, k)
+            break
+    if raw_spec is None or head_key not in resolved:
+        return set()
+    head_col = resolved[head_key]
+    if any(abs(c - 1.0) > 1e-4 for c in head_col[0:3]):
+        return set()
+    return {
+        (ob.index, k)
+        for ob in objs
+        for k, m in enumerate(ob.mats)
+        if not (m.w8 & 1)
+        and m.colors[8:11] == raw_spec
+        and (ob.index, k) in resolved
+        and all(abs(c - 1.0) <= 1e-4 for c in resolved[(ob.index, k)][0:3])
+    }
+
+
+def convert_xpr(src, frames, overrides, *, skin_colors=None, skin_targets=None):
     """Convert a DOA3 compact MDL XPR0 into DOA2U's regular MDL XPR0 layout."""
     _res, mdl, mdlsize, objs = parse_xpr(src)
     if not all(ob.compact for ob in objs):
         raise ValueError("not a compact (DOA3) model")
     colors_of = resolve_material_colors(objs, overrides)
+    skin_set = skin_targets or ()
     out_data = bytearray(src)
     header = u32(src, 8)
     solid = opaque_alpha_textures(src)
@@ -345,7 +412,8 @@ def convert_xpr(src, frames, overrides):
         for k, m in enumerate(ob.mats):
             if m.slot != 0:
                 raise ValueError(f"OBJ {ob.index} material on slot {m.slot}")
-            colors = list(colors_of.get((ob.index, k), m.colors))
+            is_stock_skin = skin_colors is not None and (ob.index, k) in skin_set
+            colors = list(skin_colors if is_stock_skin else colors_of.get((ob.index, k), m.colors))
             colors[11] = 1.0  # DOA2U's specular carries an alpha DOA3 leaves at 0
             next_start = next((n.strips[0][1] for n in ob.mats[k + 1:] if n.strips), inum)
             strip = material_strip(source, ind, m.strips, next_start)
@@ -354,9 +422,10 @@ def convert_xpr(src, frames, overrides):
             blend = m.w8 & 1 and not (m.tex and m.tex[0][0] in solid)
             # DOA3 mode 2 disables depth writes for overlays such as Ein's second hair layer.
             flags = (m.wc & 1) | (8 if m.w8 >> 16 == 2 else 0)
+            spec_tag = _DOA2U_SKIN_SPEC_KEY if is_stock_skin else (rgba8(colors[8:11]) | 0xFF000000)
             rec = struct.pack("<4I", 0x80000000 | blend, 0x80 + 16 * m.ntex, 0, flags)
             rec += turned(m.bound) + struct.pack("<17f", *colors)
-            rec += struct.pack("<3I", m.ntex, 3 if m.w20 == 0 else 1, rgba8(colors[8:11]) | 0xFF000000)
+            rec += struct.pack("<3I", m.ntex, 3 if m.w20 == 0 else 1, spec_tag)
             for tex, _unit, kind, tflags in m.tex:
                 if kind == 1 and not blend:
                     kind = 0
@@ -731,8 +800,20 @@ def convert_doa3_pair(
     """Convert one DOA3 (xpr, cat) pair into a verified plain DOA2U (xpr, cat) pair."""
     require_numpy()
     cat_in = plain_doa3_cat(src_cat)
-    frames, _W, _groups = object_frames(cat_in)
-    out_xpr = convert_xpr(src_xpr, frames, read_material_overrides(cat_in))
+    frames, _W, groups = object_frames(cat_in)
+    overrides = read_material_overrides(cat_in)
+    stock_skin = _stock_skin_colors(stock_xpr, stock_cat)
+    skin_targets = set()
+    if stock_skin is not None:
+        src_objs = parse_xpr(src_xpr)[3]
+        skin_targets = _doa3_skin_color_targets(
+            src_objs, groups, resolve_material_colors(src_objs, overrides), stock_skin
+        )
+    out_xpr = convert_xpr(
+        src_xpr, frames, overrides,
+        skin_colors=stock_skin if skin_targets else None,
+        skin_targets=skin_targets,
+    )
     out_cat = convert_cat(cat_in, stock_cat, out_xpr, no_physics=no_physics)
     target_offsets = stock_offsets if stock_offsets is not None else dict(measure_stock_offsets(stock_cat, stock_xpr))
     out_xpr, out_cat = adapt_doa3_skeleton(out_xpr, out_cat, target_offsets)

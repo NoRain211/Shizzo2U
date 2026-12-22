@@ -22,7 +22,15 @@ enum {
     RECORD_CURSOR = 0x14u,
     RECORD_SIDE = 0x18u,
     RECORD_COOLDOWN = 0x20u,
+    RECORD_RANDOM_HIDDEN = 0x31u,
     RECORD_STATE = 0x38u,
+    SELECT_PANEL_COUNT = 4u,
+    SELECT_PREVIEW_VISIBLE_BASE = 0x006e1fd4u, /* 0x6e1fc8 + 0x0c, stride 0x2c */
+    SELECT_PREVIEW_STRIDE = 0x2cu,
+    SELECT_PANEL_STATE_BASE = 0x00df5a70u,     /* stride 0x20 */
+    SELECT_PANEL_STATE_STRIDE = 0x20u,
+    SELECT_PANEL_PREVIEW_ACTIVE = 0x04u,       /* 0xdf5a74: cleared by 0x1279c0 */
+    SELECT_PANEL_RANDOM = 0x07u,               /* 0xdf5a77: set to 1 on Random */
     PAD_INDEX = 0x008a56dcu,         /* u8 per side */
     PAD_SLOTS = 0x006e2264u,         /* 8 bytes per pad */
     PAD_PRESSED_BASE = 0x0087d268u,  /* pressed edges, stride 0x30 */
