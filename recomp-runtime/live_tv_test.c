@@ -1194,6 +1194,18 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     *recomp_memory_u32(0x00f25208u) = 21u;
     *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(100u);
+    /* Overlay hint only on the idle session lobby page, and never for the host or mid-match. */
+    RecompOverlayText ov_lobby;
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(strstr(ov_lobby.hint, "Step back to Spectate") != NULL);
+    *recomp_memory_u32(0x00f1c93cu) = 1u; /* host */
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(recomp_overlay_empty(&ov_lobby));
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
+    recomp_live_tv_format_overlay(&ov_lobby);
+    CHECK(recomp_overlay_empty(&ov_lobby));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
     /* Active rollback blocks both RB step-back and opening the browser directly. */
     rollback_active = true;
     memset(&pad, 0, sizeof pad);
