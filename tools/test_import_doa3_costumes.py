@@ -306,6 +306,124 @@ class CostumeFormatTests(unittest.TestCase):
             spec32 = struct.unpack("<3f", struct.pack("<3f", *exp[8:11]))
             self.assertEqual(ob.mats[0].w6c, costume_format.rgba8(spec32) | 0xFF000000)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_doa3_skin_colors_normalize_to_stock_doa2u_skin(self):
+        def make_colors(diff, amb, spec, power):
+            return (*diff, 1.0, *amb, 1.0, *spec, 0.0, 0.0, 0.0, 0.0, 0.0, power)
+
+        def make_compact_xpr(obj_defs):
+            header_size = 0x800
+            tri_verts = struct.pack(
+                "<24f",
+                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0,
+                0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+            )
+            blob = bytearray(0x28 + 4 * len(obj_defs))
+            blob[0:4] = b"XPR0"
+            struct.pack_into("<II", blob, 0x0C, 0x80000000, 0)
+            blob[0x14:0x18] = b"MDL\0"
+            struct.pack_into("<4I", blob, 0x18, len(obj_defs), 0, 1, 0)
+            offs = []
+            for idx, (col, w8) in enumerate(obj_defs):
+                offs.append(len(blob))
+                vo = header_size + idx * len(tri_verts)
+                io = len(blob) + 0x60 + 0x84
+                head = bytearray(0x60)
+                head[0:4] = b"OBJ\0"
+                struct.pack_into("<4I", head, 0x10, 3, vo, 3, io)
+                struct.pack_into("<4f", head, 0x50, 0.0, 0.0, 0.0, 1.0)
+                mat = bytearray(0x84)
+                struct.pack_into("<4I", mat, 0, 0x80000000, 0x84 // 4, w8, 0)
+                struct.pack_into("<4f", mat, 0x10, 0.0, 0.0, 0.0, 1.0)
+                struct.pack_into("<I17f", mat, 0x20, 0, *col)
+                struct.pack_into("<3I", mat, 0x68, 0, 1, 0)
+                struct.pack_into("<4I", mat, 0x74, 0, 0, 1, 0)
+                blob += head + mat + struct.pack("<3HH", 0, 1, 2, 0)
+            for idx, off in enumerate(offs):
+                struct.pack_into("<I", blob, 0x28 + 4 * idx, off)
+            struct.pack_into("<I", blob, 0x10, len(blob) - 0x14)
+            blob += struct.pack("<I", 0xFFFFFFFF)
+            blob += b"\0" * (header_size - len(blob))
+            data = tri_verts * len(obj_defs)
+            struct.pack_into("<II", blob, 4, header_size + len(data), header_size)
+            return bytes(blob) + data
+
+        def make_regular_stock(head_col, w6c):
+            header_size = 0x800
+            blob = bytearray(0x2C)
+            blob[0:4] = b"XPR0"
+            struct.pack_into("<II", blob, 0x0C, 0x80000000, 0)
+            blob[0x14:0x18] = b"MDL\0"
+            struct.pack_into("<4I", blob, 0x18, 1, 0, 1, 0)
+            obj_off = len(blob)
+            struct.pack_into("<I", blob, 0x28, obj_off)
+            head = bytearray(0xA0)
+            head[0:4] = b"OBJ\0"
+            struct.pack_into("<3I", head, 4, 0, 4, 3)
+            struct.pack_into("<4I", head, 0x20, 3, header_size, 3, obj_off + 0xA0 + 0x80 + 8)
+            mat = bytearray(0x80)
+            struct.pack_into("<4I", mat, 0, 0x80000000, 0x80, 0, 0)
+            struct.pack_into("<17f", mat, 0x20, *head_col)
+            struct.pack_into("<3I", mat, 0x64, 0, 3, w6c)
+            struct.pack_into("<4I", mat, 0x70, 0x20, 0, 1, 2)
+            blob += head + mat + struct.pack("<II3H", 0, 0x12345678, 0, 1, 2)
+            struct.pack_into("<I", blob, 0x10, len(blob) - 0x14)
+            blob += struct.pack("<I", 0xFFFFFFFF)
+            blob += b"\0" * (header_size - len(blob))
+            struct.pack_into("<II", blob, 4, header_size + 96, header_size)
+            sec_a = struct.pack("<II", 0x10, 1) + b"\0" * 8 + bytes((1, 1, 0, 0))
+            cat = struct.pack("<5I", 1, 0x14, 0, 0, 0) + sec_a
+            return bytes(blob) + b"\0" * 96, cat
+
+        stock_skin = make_colors((1.0, 1.0, 1.0), (1.0, 1.0, 1.0), (0.15, 0.10, 0.10), 10.0)
+        stock_xpr, stock_cat = make_regular_stock(stock_skin, 0xFF191926)
+        got_stock = costume_doa3._stock_skin_colors(stock_xpr, stock_cat)
+        self.assertIsNotNone(got_stock)
+        for got, want in zip(got_stock, stock_skin):
+            self.assertAlmostEqual(got, want, places=6)
+        # Non-0xFF191926 stock templates (e.g. Ryu mask / Ein) are ignored.
+        other_xpr, other_cat = make_regular_stock(stock_skin, 0xFF7F99B2)
+        self.assertIsNone(costume_doa3._stock_skin_colors(other_xpr, other_cat))
+
+        raw_skin = make_colors((1.0, 1.0, 1.0), (1.0, 1.0, 1.0), (0.30, 0.20, 0.20), 10.0)
+        doa3_skin_ovr = make_colors((1.0, 1.0, 1.0), (0.95, 0.90, 0.90), (0.66, 0.70, 0.74), 13.0)
+        raw_metal = make_colors((1.0, 1.0, 1.0), (1.0, 1.0, 1.0), (0.50, 0.45, 0.45), 10.0)
+        metal_ovr = make_colors((0.70, 0.70, 0.70), (0.70, 0.70, 0.70), (1.50, 1.45, 1.50), 20.0)
+        # obj 0 = head skin, obj 1 = leg skin, obj 2 = blended overlay sharing raw spec, obj 3 = metal.
+        src = make_compact_xpr([(raw_skin, 0), (raw_skin, 0), (raw_skin, 1), (raw_metal, 0)])
+        src_objs = costume_format.parse_xpr(src)[3]
+        groups = {costume_doa3.HIGH: [0, 0, 1]}
+        overrides = [(3, 0, 0, 0, doa3_skin_ovr), (3, 3, 0, 0, metal_ovr)]
+
+        targets = costume_doa3._doa3_skin_color_targets(
+            src_objs, groups, costume_doa3.resolve_material_colors(src_objs, overrides), stock_skin
+        )
+        self.assertEqual(targets, {(0, 0), (1, 0)})
+        out_xpr = costume_doa3.convert_xpr(
+            src, {}, overrides, skin_colors=stock_skin, skin_targets=targets
+        )
+        out_objs = costume_format.parse_xpr(out_xpr)[3]
+        # Head and leg skin use stock DOA2U skin colors AND truncated tag 0xFF191926
+        # (rounded rgba8 would emit 0xFF1A1A26 and miss DOA2.xbe's 0x5cfa0 override).
+        for idx in (0, 1):
+            self.assertEqual(out_objs[idx].mats[0].w6c, 0xFF191926)
+            for got, want in zip(out_objs[idx].mats[0].colors, (*stock_skin[:11], 1.0, *stock_skin[12:])):
+                self.assertAlmostEqual(got, want, places=6)
+        # Blended overlay and metal retain their DOA3 override colors.
+        self.assertAlmostEqual(out_objs[2].mats[0].colors[8], 0.66, places=6)
+        self.assertAlmostEqual(out_objs[3].mats[0].colors[8], 1.50, places=6)
+
+        # Tinted skin diffuse (e.g. Tina) is left untouched to avoid a face-vs-body seam.
+        tinted_skin = make_colors((0.92, 0.84, 0.72), (0.98, 0.90, 0.80), (0.60, 0.60, 0.60), 14.0)
+        tinted_ov = [(3, 0, 0, 0, tinted_skin)]
+        self.assertEqual(
+            costume_doa3._doa3_skin_color_targets(
+                src_objs, groups, costume_doa3.resolve_material_colors(src_objs, tinted_ov), stock_skin
+            ),
+            set(),
+        )
+
     def test_plain_doa3_cat_recovers_xor_and_obfuscated_headers(self):
         # Build a minimal valid plain DOA3 CAT body:
         # 0x14: section A (list at +0x14 -> 0xFF, mat table empty at +0x18 -> 0xFF)
