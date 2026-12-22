@@ -169,6 +169,7 @@ typedef struct RecompLiveTvPlayer {
     uint64_t xuid;
     uint32_t virtual_ina; /* network order */
     char gamertag[RECOMP_LIVE_GAMERTAG_BYTES];
+    uint8_t grade; /* the grade the lobby list shows: 0 is F- */
     uint8_t flags;
 } RecompLiveTvPlayer;
 
