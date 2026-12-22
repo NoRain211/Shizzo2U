@@ -161,6 +161,15 @@ class Doa4LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no free variant column"):
             import_doa4_costumes.plan_doa4_layout(["kas00"], existing_active_keys=occupied)
 
+    def test_installed_sibling_releases_its_preferred_column(self):
+        occupied = {(5, f"s00_{i}") for i in (0, 3, 4, 5, 6, 7)}
+        for names in (["kas00"], ["kas00", "kas06"]):
+            planned = import_doa4_costumes.plan_doa4_layout(
+                names, existing_active_keys=occupied if "kas06" in names else occupied | {(5, "s00_2")},
+                preserve_stock_slots={"kas06": (5, 0, 2)},
+            )
+            self.assertEqual(planned[0][2].name, "s00_1")
+
     def test_installed_stock_variants_keep_columns_against_reuse_and_occupancy(self):
         # Occupied Kasumi s00_0/s00_1 from other packs, with kas06 installed at
         # s00_2: reimporting both keeps kas06 on s00_2 and gives kas00 s00_3.

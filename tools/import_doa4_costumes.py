@@ -154,32 +154,21 @@ def plan_doa4_layout(
     active_keys = set(existing_active_keys or ())
     # A hairstyle in another pack would attach to our variant even if its base is missing.
     stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
-    # Keep preferred columns free for other DOA4 variants even during --only imports.
-    reserved = {
-        (FIGHTERS[name[:3]][0], f"s{group:02d}_{col}")
-        for name, (group, col) in STOCK_VARIANT_OF.items()
-    }
     other_primaries = set(mod_slots.values())
-    # Reserve installed stock-variant columns for their owners before allocating others.
+    # Keep preferred columns free only for variants without a usable installed column.
+    selected = {name for name, _ in playable}
+    reserved = set()
     preserved_stock = {}
-    for name, host in playable:
-        if name not in STOCK_VARIANT_OF:
-            continue
+    for name, (stock_group, col) in sorted(STOCK_VARIANT_OF.items()):
+        char_id = FIGHTERS[name[:3]][0]
         kept = preserve_stock.get(name)
-        if kept is None:
-            continue
-        char_id, _ = ALL_FIGHTERS[host]
-        stock_group, _col = STOCK_VARIANT_OF[name]
-        kept_char, kept_group, kept_col = kept
-        if (kept_char != char_id or kept_group != stock_group
-                or not (0 <= kept_col < MAX_STOCK_EXTRAS)):
-            continue
-        target_stem = f"s{stock_group:02d}_{kept_col}"
-        key = (char_id, target_stem)
-        if key in stock_keys:
-            continue
-        stock_keys.add(key)
-        preserved_stock[name] = kept_col
+        if kept and kept[:2] == (char_id, stock_group) and 0 <= kept[2] < MAX_STOCK_EXTRAS:
+            key = (char_id, f"s{stock_group:02d}_{kept[2]}")
+            if name not in selected or key not in stock_keys:
+                stock_keys.add(key)
+                preserved_stock[name] = kept[2]
+                continue
+        reserved.add((char_id, f"s{stock_group:02d}_{col}"))
 
     def reserve_pair(host, char_id):
         used = pair_counts.get(char_id, 0)
@@ -464,7 +453,6 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     existing_keys = active_costume_keys_in(out_dir, ignore_mods=ignore_mods)
     installed_primaries = {k: v for k, v in all_primary.items() if k not in ignore_mods}
     preserve_primaries = {k: v for k, v in all_primary.items() if k in ignore_mods}
-    preserve_stock = {k: v for k, v in all_stock.items() if k in ignore_mods}
 
     planned = plan_doa4_layout(
         selected,
@@ -473,7 +461,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
         existing_pair_counts=existing_pairs,
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
-        preserve_stock_slots=preserve_stock,
+        preserve_stock_slots=all_stock,
         existing_active_keys=existing_keys,
         include_christie=include_christie,
     )
