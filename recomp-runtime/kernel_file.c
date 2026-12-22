@@ -914,8 +914,10 @@ static void copy_root(char *host_path, size_t host_path_size)
     strncpy(host_path, recomp_disc_root_path, host_path_size - 1u);
     host_path[host_path_size - 1u] = '\0';
     size_t len = strlen(host_path);
-    if (len > 1 && (host_path[len - 1] == '\\' || host_path[len - 1] == '/')) {
-        host_path[len - 1] = '\0';
+    while (len > 1u &&
+           !(len == 3u && isalpha((unsigned char)host_path[0]) && host_path[1] == ':') &&
+           (host_path[len - 1u] == '\\' || host_path[len - 1u] == '/')) {
+        host_path[--len] = '\0';
     }
 }
 
@@ -1010,6 +1012,26 @@ static bool append_partition(char *path, size_t size, const char *partition)
     return append_segment(path, size, partition);
 }
 
+static bool path_prefix_matches(const char *path, const char *root, size_t length)
+{
+    for (size_t i = 0u; i < length; ++i) {
+        const unsigned char a = (unsigned char)path[i];
+        const unsigned char b = (unsigned char)root[i];
+        if (a == '\0') {
+            return false;
+        }
+        if ((a == '\\' || a == '/') && (b == '\\' || b == '/')) {
+            continue;
+        }
+        const unsigned char al = (a >= 'A' && a <= 'Z') ? (unsigned char)(a + ('a' - 'A')) : a;
+        const unsigned char bl = (b >= 'A' && b <= 'Z') ? (unsigned char)(b + ('a' - 'A')) : b;
+        if (al != bl) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* True for host storage under the disc root, which a rewind cannot restore. */
 static bool is_storage_backing_path(const char *path)
 {
@@ -1019,11 +1041,12 @@ static bool is_storage_backing_path(const char *path)
     }
     copy_root(root, sizeof root);
     size_t length = strlen(root);
-    if (_strnicmp(path, root, length) != 0) {
+    if (length == 0u || !path_prefix_matches(path, root, length)) {
         return false;
     }
+    const bool root_has_sep = root[length - 1u] == '\\' || root[length - 1u] == '/';
     const char *relative = path + length;
-    if (*relative != '\\' && *relative != '/') {
+    if (!root_has_sep && *relative != '\\' && *relative != '/') {
         return false;
     }
     while (*relative != '\0') {

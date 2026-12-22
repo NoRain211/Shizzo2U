@@ -112,6 +112,99 @@ static int test_disc_rewind(void *open, void *again)
         recomp_kernel_file_state_restore(again);
         passed &= check("storage backing reports lost", recomp_kernel_file_state_lost());
     }
+    /* Multiple trailing separators on the disc root strip cleanly, and a root
+       that still ends with a separator (C:\ or /) still recognizes storage. */
+    char slashed_root[MAX_PATH + 8], resolved[MAX_PATH + 64], expected[MAX_PATH + 64];
+    snprintf(slashed_root, sizeof slashed_root, "%s\\\\", root);
+    recomp_disc_root_path = slashed_root;
+#ifdef _WIN32
+    snprintf(expected, sizeof expected, "%s\\stream.bin", root);
+#else
+    snprintf(expected, sizeof expected, "%s/stream.bin", root);
+#endif
+    passed &= check("multi-slash root resolves cleanly",
+        recomp_kernel_disc_host_path("d:\\stream.bin", resolved, sizeof resolved) &&
+        strcmp(resolved, expected) == 0);
+    const uint32_t slashed_backing = open_guest_file(
+        "d:\\.recomp-storage\\partition5\\write_test.bin", GENERIC_READ, 1u);
+    passed &= check("slashed storage backing opens", slashed_backing != 0u);
+    if (slashed_backing != 0u) {
+        recomp_kernel_file_state_save(again);
+        passed &= check("slashed storage backing closes",
+            recomp_kernel_close_file(slashed_backing, 0u) == 0u);
+        passed &= check("slashed storage backing rejected",
+            !recomp_kernel_file_state_restorable(again));
+        recomp_kernel_file_state_restore(again);
+        passed &= check("slashed storage backing reports lost", recomp_kernel_file_state_lost());
+    }
+    recomp_disc_root_path = "C:\\\\\\";
+    passed &= check("drive root preserves separator",
+        recomp_kernel_disc_host_path("d:\\stream.bin", resolved, sizeof resolved) &&
+        strcmp(resolved, "C:\\stream.bin") == 0);
+    recomp_disc_root_path = "///";
+    passed &= check("posix root preserves separator",
+        recomp_kernel_disc_host_path("d:\\stream.bin", resolved, sizeof resolved) &&
+        strcmp(resolved, "/stream.bin") == 0);
+    char drive_root[4] = {0};
+    char backing_host[MAX_PATH + 64];
+#ifdef _WIN32
+    if (root[0] != '\0' && root[1] == ':') {
+        drive_root[0] = root[0];
+        drive_root[1] = ':';
+        drive_root[2] = '\\';
+        snprintf(backing_host, sizeof backing_host,
+            "%s\\.recomp-storage\\partition5\\write_test.bin", root);
+    }
+#else
+    if (root[0] == '/') {
+        drive_root[0] = '/';
+        snprintf(backing_host, sizeof backing_host,
+            "%s/.recomp-storage/partition5/write_test.bin", root);
+    }
+#endif
+    if (drive_root[0] != '\0') {
+        recomp_disc_root_path = drive_root;
+        recomp_kernel_file_alias("alias_backing.bin", backing_host);
+        const uint32_t root_sep_backing = open_guest_file(
+            "d:\\alias_backing.bin", GENERIC_READ, 1u);
+        passed &= check("root-sep storage backing opens", root_sep_backing != 0u);
+        if (root_sep_backing != 0u) {
+            recomp_kernel_file_state_save(again);
+            passed &= check("root-sep storage backing closes",
+                recomp_kernel_close_file(root_sep_backing, 0u) == 0u);
+            passed &= check("root-sep storage backing rejected",
+                !recomp_kernel_file_state_restorable(again));
+            recomp_kernel_file_state_restore(again);
+            passed &= check("root-sep storage backing reports lost",
+                recomp_kernel_file_state_lost());
+        }
+        recomp_kernel_file_alias("alias_backing.bin", NULL);
+#ifdef _WIN32
+        char mixed_host[MAX_PATH + 64];
+        snprintf(mixed_host, sizeof mixed_host, "%s", backing_host);
+        for (char *p = mixed_host; *p != '\0'; ++p) {
+            if (*p == '\\') {
+                *p = '/';
+            }
+        }
+        recomp_kernel_file_alias("alias_mixed.bin", mixed_host);
+        const uint32_t mixed_backing = open_guest_file(
+            "d:\\alias_mixed.bin", GENERIC_READ, 1u);
+        passed &= check("mixed-sep storage backing opens", mixed_backing != 0u);
+        if (mixed_backing != 0u) {
+            recomp_kernel_file_state_save(again);
+            passed &= check("mixed-sep storage backing closes",
+                recomp_kernel_close_file(mixed_backing, 0u) == 0u);
+            passed &= check("mixed-sep storage backing rejected",
+                !recomp_kernel_file_state_restorable(again));
+            recomp_kernel_file_state_restore(again);
+            passed &= check("mixed-sep storage backing reports lost",
+                recomp_kernel_file_state_lost());
+        }
+        recomp_kernel_file_alias("alias_mixed.bin", NULL);
+#endif
+    }
+    recomp_disc_root_path = root;
     passed &= check("remove backing file", remove(path) == 0);
     passed &= check("missing file rejected", !recomp_kernel_file_state_restorable(open));
     recomp_kernel_file_state_restore(open);

@@ -457,6 +457,39 @@ int main()
     const int vtx_without_sv = dd_no_sv_modal != nullptr ? dd_no_sv_modal->TotalVtxCount : 0;
     expect("modal text suppresses stage variant pill", vtx_with_sv > 0 && vtx_with_sv == vtx_without_sv);
 
+    /* Random hint pill renders inside layout.hud on normal viewports and skips
+       drawing rather than overflowing a very narrow HUD window. */
+    RecompOverlayRandomHint rh{};
+    rh.visible = true;
+    rh.input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
+    std::strcpy(rh.key, "Space");
+    recomp_overlay_hud_publish_random_hint(&rh);
+    {
+        const RecompOverlayHudLayout normal = recomp_overlay_hud_compute_layout(
+            1920.0f, 1080.0f, 16.0f / 9.0f, false, false, false, false);
+        ImDrawData *dd_rh = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("random hint pill emits draw commands on normal HUD",
+            dd_rh != nullptr && dd_rh->CmdListsCount > 0 && dd_rh->TotalVtxCount > 20);
+        bool rh_inside = true;
+        if (dd_rh != nullptr) {
+            for (int i = 0; i < dd_rh->CmdListsCount; ++i) {
+                for (const auto &v : dd_rh->CmdLists[i]->VtxBuffer) {
+                    if (v.pos.x < normal.hud.x0 - 1.5f || v.pos.x > normal.hud.x1 + 1.5f ||
+                        v.pos.y < normal.hud.y0 - 1.5f || v.pos.y > normal.hud.y1 + 1.5f) {
+                        rh_inside = false;
+                    }
+                }
+            }
+        }
+        expect("random hint pill stays inside layout.hud", rh_inside);
+
+        ImDrawData *dd_rh_narrow = recomp_overlay_imgui_render(state, 64u, 480u, 64.0f / 480.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("random hint pill skipped when wider than narrow HUD", dd_rh_narrow == nullptr);
+    }
+    recomp_overlay_hud_publish_random_hint(nullptr);
+
     recomp_overlay_imgui_shutdown(state, stubShutdown, nullptr);
     expect("shutdown resets state", !state.ready && state.context == nullptr && state.font_body == nullptr);
 

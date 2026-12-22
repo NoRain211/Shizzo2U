@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "d3d8_resource_adapter.h"
 #include "d3d8_adapter.h"
+#include "xbox_memory_layout.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -237,6 +238,21 @@ int main(void)
     CHECK(word(OUTPUT) == 64u && word(OUTPUT + 4u) == DATA + 68u);
     if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 1u, OUTPUT, 0u, 0u); return 1; }
     CHECK(strncmp(reason, "d3d8:resource-level", 19u) == 0);
+    /* A texture whose mip chain or linear span crosses from guest RAM into stage scratch stops. */
+    texture(TEXTURE, 0x40001u, 0x04330620u, 0u); /* 8x16 A8R8G8B8, 3 mips (512 + 128 + 32 bytes). */
+    put(TEXTURE + 4u, XBOX_STAGE_SCRATCH_BASE - 512u);
+    if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 1u, OUTPUT, 0u, 0u); return 1; }
+    CHECK(strcmp(reason, "d3d8:resource-size") == 0);
+    if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 2u, OUTPUT, 0u, 0u); return 1; }
+    CHECK(strcmp(reason, "d3d8:resource-size") == 0);
+    put(TEXTURE + 4u, XBOX_STAGE_SCRATCH_BASE - 256u);
+    if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 0u, OUTPUT, 0u, 0u); return 1; }
+    CHECK(strcmp(reason, "d3d8:resource-size") == 0);
+    texture(TEXTURE, 0x40001u, 0x00011220u, (3u << 12u) | 7u); /* Linear 8x4, pitch 64 (256 bytes). */
+    put(TEXTURE + 4u, XBOX_STAGE_SCRATCH_BASE - 128u);
+    if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 0u, OUTPUT, 0u, 0u); return 1; }
+    CHECK(strcmp(reason, "d3d8:resource-size") == 0);
+    texture(TEXTURE, 0x40001u, 0x04330620u, 0u);
     if (setjmp(stopped) == 0) { invoke(0x345490u, 4u, 0u, 0u, 0u, 0u); return 1; }
     CHECK(strcmp(reason, "d3d8:texture-stage:4") == 0);
     if (setjmp(stopped) == 0) { invoke(0x347ec0u, TEXTURE, 0u, 0u, 0u, 0u); return 1; }

@@ -811,6 +811,7 @@ void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
     const float key_w = std::max(badge_h, font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, rh.key).x + bpad * 2.0f);
     const float lbl_w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random").x;
     const float pill_w = pad_x * 2.0f + key_w + 7.0f * s + lbl_w;
+    if (pill_w > layout.hud.width() - 4.0f) return;
     const float pill_h = std::max(text_sz, badge_h) + pad_y * 2.0f;
     const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
     const float x0 = std::floor(std::clamp(cx - pill_w * 0.5f, layout.hud.x0 + 2.0f,
