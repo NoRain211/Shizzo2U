@@ -225,7 +225,8 @@ void recomp_synctest_install_default_modules(void)
     table[count++] = (RecompSyncTestModule){"file_positions",
         recomp_kernel_file_state_size(),
         recomp_kernel_file_state_save, recomp_kernel_file_state_restore,
-        recomp_kernel_file_state_equal, file_positions_restorable, false};
+        recomp_kernel_file_state_equal, file_positions_restorable, false, NULL,
+        recomp_kernel_file_state_abort};
     table[count++] = (RecompSyncTestModule){"allocations", recomp_kernel_memory_state_size(),
         recomp_kernel_memory_state_save, recomp_kernel_memory_state_restore,
         recomp_kernel_memory_state_equal};
