@@ -65,6 +65,7 @@ enum {
     TIME_ATTACK = 1u,
     SURVIVAL = 2u,
     TAG_BATTLE = 3u,
+    TEAM = 4u,
     VERSUS = 5u,
     SPARRING = 6u,
     RECORD_RANDOM_HIDDEN = 0x31u,

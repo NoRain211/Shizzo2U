@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "christie.h"
 #include "costume_select.h"
 #include "extra_costumes.h"
 #include "kernel_abi.h"
@@ -269,7 +270,8 @@ void apply_costume(uint32_t record, unsigned pad, uint32_t character, uint32_t c
     uint8_t *fields = recomp_memory(record, SELECT_RECORD_STRIDE);
     const uint32_t side = fields[SELECT_RECORD_SIDE];
     uint32_t groupsArguments[2] = {character, side};
-    const uint32_t groups = call_byte(sub_0011E410, groupsArguments, 2u);
+    RecompFunction base = recomp_christie_lookup_manual(0x0011e410u);
+    const uint32_t groups = call_byte(base != nullptr ? base : sub_0011E410, groupsArguments, 2u);
     uint8_t group = 0u, col = 0u;
     const std::string &key = picks[pad].costumeKey;
     if (!key.empty()) {

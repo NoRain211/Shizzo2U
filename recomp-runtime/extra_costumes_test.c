@@ -184,11 +184,13 @@ void recomp_mod_note_xpr_read(uint32_t address, const char *path)
 }
 
 static bool christie_mods = false;
+static bool christie_team_mods = false;
+static unsigned christie_base_count = 5u;
 static bool manifest_mods = false;
 static const char *manifest_paths[8];
 static void stub_christie_unlocked(void)
 {
-    if ((uint8_t)kernel_arg(1u) == 20u) kernel_return_caller_cleanup(5u);
+    if ((uint8_t)kernel_arg(1u) == 20u) kernel_return_caller_cleanup(christie_base_count);
     else sub_0011E410();
 }
 static void stub_fallback_read(void) { kernel_return_caller_cleanup(7u); }
@@ -212,6 +214,16 @@ const char *recomp_mod_replacement(const char *key)
         if (strcmp(key, "costumes/20/00.cat") == 0) return test_paths[3];
         if (strcmp(key, "costumes/20/01.xpr") == 0) return test_paths[0];
         if (strcmp(key, "costumes/20/01.cat") == 0) return test_paths[1];
+    }
+    if (christie_team_mods && strncmp(key, "costumes/20/", 12u) == 0) {
+        const char *name = key + 12u;
+        if (strcmp(name, "00.xpr") == 0 || strcmp(name, "01.xpr") == 0 ||
+            strcmp(name, "02.xpr") == 0 || strcmp(name, "03.xpr") == 0 ||
+            strcmp(name, "04.xpr") == 0 || strcmp(name, "04_1.xpr") == 0) return test_paths[0];
+        if (strcmp(name, "00.cat") == 0 || strcmp(name, "01.cat") == 0 ||
+            strcmp(name, "02.cat") == 0 || strcmp(name, "03.cat") == 0 ||
+            strcmp(name, "04.cat") == 0 || strcmp(name, "04_1.cat") == 0) return test_paths[1];
+        return NULL;
     }
     if (strcmp(key, "costumes/00/r02.xpr") == 0) return test_paths[2]; /* stock replacement for Zack raw ID 2 */
     if (strcmp(key, "costumes/00/r02.cat") == 0) return test_paths[3];
@@ -776,6 +788,30 @@ int main(void)
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
     CHECK(recomp_runtime.registers.eax == 7u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
+    /* Regression: repeated unlocked-group queries for Christie across Random rolls,
+       Versus rematch, Survival, and Earn mode (Kasumi unlocked=2 < 5) must keep her
+       5 base + 2 extra groups without hitting extra-costumes:count. */
+    recomp_extra_costumes_set_online(false);
+    unlocked = 2u;
+    unlocked_side1 = 2u;
+    for (unsigned side = 0u; side < 2u; ++side) {
+        recomp_runtime.registers.esp = 0x2000u;
+        WORD(0x2004u) = 20u;
+        WORD(0x2008u) = side;
+        recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+        CHECK(recomp_runtime.registers.eax == 7u);
+    }
+    CHECK(ram[0x6e0f08u + 20u] == 5u && ram[0x6e0ee8u + 20u] == 7u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 5u, &g_pos, &c_pos) == 1 && g_pos == 4u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "00", 5u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 0u);
+    {
+        RecompCostumeEntry cri_list[16];
+        CHECK(recomp_extra_costumes_list_entries(20u, 0u, cri_list, 16u) == 7u &&
+            cri_list[4].raw_id == 4u && cri_list[4].source == RECOMP_COSTUME_SOURCE_DOA3 &&
+            cri_list[5].raw_id == 80u && cri_list[6].raw_id == 81u);
+    }
+    unlocked = 8u;
+    unlocked_side1 = 0u;
 
     /* Authoritative source metadata & browser enumeration:
        - Unmodified DOA2U stock -> DOA2U
@@ -1059,6 +1095,109 @@ int main(void)
         WORD(STACK) = 0x000c6f50u;
         CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
         WORD(STACK) = 0u;
+    }
+
+    /* Team Battle (g_game_mode = 8, frontend mode 4) regression for Christie (char 20)
+       with 2 base costumes initialized before extra_costumes install and 5 extra costume
+       groups (including a 2-variant group on slot 04 to cover 7-slot team collision checks). */
+    {
+        enum {
+            CRI_IDS = 0x16000u, CRI_WIDTHS = 0x16100u, CRI_PAIRS = 0x16200u, CRI_VALUES = 0x16300u
+        };
+        memset(ram + ORDER, 0xff, 15u);
+        ram[0x00878392u] = 8u; /* g_game_mode = Team Battle */
+        WORD(0x00df57b4u) = 4u; /* g_frontend_selected_mode = TEAM */
+        christie_base_count = 2u;
+        ram[0x6e0ee8u + 20u] = 2u;
+        ram[0x6e0f08u + 20u] = 2u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS;
+        WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS;
+        WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        for (unsigned i = 0u; i < 2u; ++i) {
+            ram[CRI_IDS + i] = (uint8_t)i;
+            ram[CRI_WIDTHS + i] = 1u;
+            WORD(CRI_PAIRS + i * 4u) = (0x7f10u + 2u * i) | ((0x7f11u + 2u * i) << 16);
+            ram[CRI_VALUES + i] = 110u;
+        }
+        mods = true;
+        manifest_mods = false;
+        christie_mods = false;
+        christie_team_mods = true;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        CHECK(ram[0x6e0f08u + 20u] == 2u && ram[0x6e0ee8u + 20u] == 8u);
+        /* Chained unlocked_groups_with_base for both teams must not hit extra-costumes:count. */
+        for (unsigned side = 0u; side < 2u; ++side) {
+            recomp_runtime.registers.esp = 0x2000u;
+            WORD(0x2004u) = 20u;
+            WORD(0x2008u) = side;
+            recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+            CHECK(recomp_runtime.registers.eax == 7u);
+        }
+        /* Every group index 0..6 resolves to valid base/extra IDs, file pairs and battle values. */
+        static const uint8_t expected_ids[8] = { 0u, 1u, 80u, 81u, 82u, 83u, 84u, 85u };
+        static const uint8_t expected_widths[7] = { 1u, 1u, 1u, 1u, 1u, 1u, 2u };
+        CHECK(memcmp(ram + WORD(0x6e0f28u + 20u * 4u), expected_ids, sizeof expected_ids) == 0);
+        CHECK(memcmp(ram + WORD(0x6e0fa0u + 20u * 4u), expected_widths, sizeof expected_widths) == 0);
+        for (unsigned i = 0u; i < sizeof expected_ids; ++i) {
+            const uint8_t id = expected_ids[i];
+            const uint32_t pair = WORD(WORD(0x693b54u + 20u * 8u) + id * 4u);
+            if (id < 2u) CHECK((pair & 0xffffu) == 0x7f10u + 2u * id);
+            else CHECK((pair & 0xffffu) >= 0x4000u);
+            CHECK(ram[WORD(0x6b2870u + 20u * 4u) + id] == 110u);
+        }
+        /* Position lookup and file queue chaining work for base and extra Team Battle IDs. */
+        CHECK(call(0x11e490u, 20u, 84u, 0x90u) == 6u && ram[0x90] == 0u);
+        CHECK(call(0x11e490u, 20u, 85u, 0x90u) == 6u && ram[0x90] == 1u);
+        uint8_t team_g = 0u, team_c = 0u;
+        CHECK(recomp_extra_costume_resolve_stem(20u, "04_1", 2u, &team_g, &team_c) &&
+              team_g == 6u && team_c == 1u);
+        recomp_runtime.registers.esp = 0x2000u;
+        WORD(0x2004u) = 0x7f10u;
+        WORD(0x2008u) = BUFFER;
+        WORD(0x200cu) = 0x94u;
+        recomp_extra_costumes_start_read_with_fallback(stub_fallback_read);
+        CHECK(recomp_runtime.registers.eax == 7u);
+        const uint32_t extra_pair = WORD(WORD(0x693b54u + 20u * 8u) + 84u * 4u);
+        memset(ram + BUFFER, 0xee, 2048u);
+        CHECK(call(0xd6f60u, extra_pair & 0xffffu, BUFFER, 0x94u) == 3u &&
+              memcmp(ram + BUFFER, "XPR0", 4u) == 0);
+        /* 7-slot Team Battle roster collision check: team 0 slot 6 confirms Christie id 84;
+           team 1 still has free variant id 85 in group 6, and matching rejects id 84 vs id 85. */
+        memset(ram + 0x00df5898u, 0xff, 14u);
+        memset(ram + 0x00855bf4u, 0xff, 14u);
+        memset(ram + 0x0087d3b8u, 0, 14u);
+        memset(ram + 0x00df56b0u, 0, 4u * 0x40u);
+        ram[0x00df5898u + 6u] = 6u;
+        ram[0x00855bf4u + 6u] = 20u;
+        ram[0x0087d3b8u + 6u] = 84u;
+        const uint32_t T2_STATE = 0x00df56b0u + 0x40u;
+        ram[T2_STATE + 0u] = 6u;
+        ram[T2_STATE + 0x12u] = 20u;
+        ram[T2_STATE + 0x13u] = 84u;
+        ram[T2_STATE + 0x14u] = 0u;
+        ram[T2_STATE + 0x18u] = 1u;
+        stub_pick_slot = 1u;
+        recomp_runtime.registers.edi = T2_STATE;
+        CHECK(call(0x121300u, 6u, 0u, 0u) == 0u);
+        CHECK(call(0x1214b0u, T2_STATE, 0u, 0u) == 1u && ram[T2_STATE + 0x13u] == 85u);
+        recomp_runtime.registers.esp = STACK;
+        WORD(STACK + 4u) = 20u; WORD(STACK + 8u) = 84u; WORD(STACK + 12u) = 20u; WORD(STACK + 16u) = 85u;
+        recomp_extra_costumes_lookup_manual(0xc5490u)();
+        CHECK(recomp_runtime.registers.eax == 0u);
+        ram[0x00df5898u + 5u] = 6u;
+        ram[0x00855bf4u + 5u] = 20u;
+        ram[0x0087d3b8u + 5u] = 85u;
+        recomp_runtime.registers.edi = T2_STATE;
+        CHECK(call(0x121300u, 6u, 0u, 0u) == 1u);
+        memset(ram + 0x00df5898u, 0xff, 14u);
+        memset(ram + 0x00855bf4u, 0xff, 14u);
+        memset(ram + 0x0087d3b8u, 0, 14u);
+        stub_pick_slot = 0u;
+        christie_team_mods = false;
+        ram[0x00878392u] = 0u;
+        WORD(0x00df57b4u) = 0u;
     }
 
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
