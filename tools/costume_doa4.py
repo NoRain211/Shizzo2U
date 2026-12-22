@@ -14,7 +14,7 @@ try:
 except ImportError:
     np = None
 
-from costume_doa4_cloth import low_maps, make_mcl, physics_section, records, vertex_indices
+from costume_doa4_cloth import low_maps, make_mcl, mcl_objects, physics_section, records, vertex_indices
 from costume_doa4_rig import (
     MEASURED_EYES,
     PARENT,
@@ -290,50 +290,176 @@ def mpp(model, slot):
     return vi, group[first], poses
 
 
+def _share_hand_sets(sets):
+    """Align APV sets 0 (right) and 1 (left) so mirrored hand positions share storage."""
+    if len(sets) < 2:
+        return
+    m0, vi0, p0 = sets[0]
+    m1, vi1, p1 = sets[1]
+    if (m0 & 0x80000000) != 0 or (m1 & 0x80000000) == 0:
+        return
+    if p0.shape[0] != p1.shape[0] or p0.shape[2] != p1.shape[2] or len(vi0) == 0 or len(vi1) == 0:
+        return
+    # Unwind any prior padding so repeated calls stay idempotent.
+    if len(np.unique(vi0)) != len(vi0):
+        vi0, first0 = np.unique(vi0, return_index=True)
+        p0 = p0[:, first0]
+    if len(np.unique(vi1)) != len(vi1):
+        vi1, first1 = np.unique(vi1, return_index=True)
+        p1 = p1[:, first1]
+    scale = np.array([1.0, 1.0, 1.0, 0.01, 0.01, 0.01])[:p0.shape[2]]
+    u0, i0, inv0 = np.unique(np.round(p0[0], 5), axis=0, return_index=True, return_inverse=True)
+    u1, i1, inv1 = np.unique(np.round(p1[0], 5), axis=0, return_index=True, return_inverse=True)
+    if len(u0) == len(u1):
+        r_feat, l_feat = p0[0, i0] * scale, p1[0, i1] * scale
+    else:
+        u0, i0, inv0 = np.unique(np.round(p0[0, :, :3], 5), axis=0, return_index=True, return_inverse=True)
+        u1, i1, inv1 = np.unique(np.round(p1[0, :, :3], 5), axis=0, return_index=True, return_inverse=True)
+        if len(u0) != len(u1):
+            return
+        r_feat, l_feat = p0[0, i0, :3], p1[0, i1, :3]
+    dist, match = map(np.concatenate, zip(*(nearest(r_feat, l_feat[j:j + 128])
+                                            for j in range(0, len(l_feat), 128))))
+    if dist.max() >= 1e-4 or len(np.unique(match)) != len(u0):
+        return
+    inv1_m = match[inv1]
+    sizes = np.maximum(np.bincount(inv0, minlength=len(u0)),
+                       np.bincount(inv1_m, minlength=len(u0)))
+    g0 = np.concatenate([np.resize(np.flatnonzero(inv0 == i), sz) for i, sz in enumerate(sizes)])
+    g1 = np.concatenate([np.resize(np.flatnonzero(inv1_m == i), sz) for i, sz in enumerate(sizes)])
+    if not np.allclose(p0[:, g0, :3], p1[:, g1, :3], atol=2e-6):
+        return
+    p0_aligned = p0[:, g0]
+    p1_aligned = p1[:, g1].copy()
+    p1_aligned[:, :, :3] = p0_aligned[:, :, :3]
+    if p0.shape[2] == 6 and np.allclose(p0_aligned[:, :, 3:], p1_aligned[:, :, 3:], atol=2e-6):
+        p1_aligned[:, :, 3:] = p0_aligned[:, :, 3:]
+    sets[0] = (m0, vi0[g0], p0_aligned)
+    sets[1] = (m1, vi1[g1], p1_aligned)
+
+
 def hand_sets(model, keys):
     right, rg, rposes = mpp(model, 0)
     left, lg, lposes = mpp(model, 1)
     sign = (-1, 1, 1, -1, 1, 1)[:lposes.shape[-1]]
-    mirrored = lposes[0] * sign
-    dist, match = map(np.concatenate, zip(*(nearest(rposes[0, :, :3], mirrored[i:i + 128, :3])
-                                            for i in range(0, len(mirrored), 128))))
-    if (dist.max() >= 1e-4 or len(np.unique(match)) != len(rposes[0])
-            or rposes.shape[-1] != lposes.shape[-1]
-            or not np.allclose(rposes[:, match], lposes * sign, atol=2e-6)):
-        yield model.high[11], right, rposes[keys][:, rg]
+    out = [
+        (model.high[11], right, rposes[keys][:, rg]),
         # DOA2U unconditionally X-mirrors APV set 1 (left hand).
-        yield model.high[5] | 0x80000000, left, lposes[keys][:, lg] * sign + 0.0
-        return
-    lg = match[lg]
-    sizes = np.maximum(np.bincount(rg), np.bincount(lg))
-    groups = np.repeat(np.arange(len(sizes)), sizes)
-    values = rposes[keys][:, groups]
-    for mesh, ids, gi in ((model.high[11], right, rg), (model.high[5] | 0x80000000, left, lg)):
-        vi = np.concatenate([np.resize(ids[gi == i], size) for i, size in enumerate(sizes)])
-        yield mesh, vi, values
+        (model.high[5] | 0x80000000, left, lposes[keys][:, lg] * sign + 0.0),
+    ]
+    _share_hand_sets(out)
+    yield from out
 
 
-def hand_motion(rows, rest):
-    """Finger-tip motion from rest in four bands across the hand."""
+def hand_motion(rows, rest, ref=None):
+    """Finger-tip and thumb motion from ref (default rest) in five bands across the hand."""
     rest = np.asarray(rest, dtype=np.float64)[:, :3]
     if len(rest) == 0:
-        return np.zeros(12, dtype=np.float64)
-    tip = np.abs(rest[:, 0]) >= np.quantile(np.abs(rest[:, 0]), 0.85)
-    move = (np.asarray(rows, dtype=np.float64)[:, :3] - rest)[tip]
-    order = np.argsort(rest[tip, 2])
+        return np.zeros(15, dtype=np.float64)
+    base = rest if ref is None else np.asarray(ref, dtype=np.float64)[:, :3]
+    x_abs = np.abs(rest[:, 0])
+    span = float(x_abs.max() - x_abs.min())
+    scale = span if span > 1e-6 else 1.0
+    move = (np.asarray(rows, dtype=np.float64)[:, :3] - base) / scale
+    tip = x_abs >= np.quantile(x_abs, 0.85)
+    z = rest[:, 2]
+    order = np.argsort(z[tip])
     if len(order) < 4:
         order = order[np.linspace(0, len(order) - 1, 4).round().astype(int)]
-    bands = np.array_split(order, 4)
-    return np.concatenate([move[b].mean(0) for b in bands])
+    bands = [move[tip][b].mean(0) for b in np.array_split(order, 4)]
+    if span > 1e-6:
+        fx = (x_abs - x_abs.min()) / span
+        mid = (fx >= 0.30) & (fx <= 0.78)
+        thumb = mid & (z >= np.quantile(z[mid], 0.80)) if mid.any() else np.zeros(len(rest), bool)
+        bands.append(move[thumb].mean(0) if thumb.any() else np.zeros(3, dtype=np.float64))
+    else:
+        bands.append(np.zeros(3, dtype=np.float64))
+    return np.concatenate(bands)
+
+
+def _doa4_apa_table(cat, k):
+    """Parse DOA4 big-endian 'apa' table `k` -> ([(code, shape)], {dst: [in-betweens]})."""
+    at = cat.find(b"\x00apa") + 4
+    if at < 4 or at + 4 > len(cat):
+        return [], {}
+    ntab, = x360.u32s(cat, at, 1)
+    if k >= ntab or at + 4 + 4 * (k + 1) > len(cat):
+        return [], {}
+    ptr, = x360.u32s(cat, at + 4 + 4 * k, 1)
+    if ptr + 16 > len(cat):
+        return [], {}
+    n, start, n2, ptr2 = x360.u32s(cat, ptr, 4)
+    if start + n * 2 > len(cat):
+        return [], {}
+    pairs = list(struct.iter_unpack("BB", cat[start:start + n * 2]))
+    chains = {}
+    if n2 and ptr2 + 8 * n2 <= len(cat):
+        entries = [x360.u32s(cat, ptr2 + 8 * j, 2) for j in range(n2)]
+        entries.sort(key=lambda e: e[0] != 0)
+        for _src, r in entries:
+            while r + 4 <= len(cat) and cat[r] != 0xFF:
+                dst, cnt = cat[r], cat[r + 1]
+                chains.setdefault(dst, list(cat[r + 2:r + 2 + min(cnt, 2)]))
+                r += 4
+    return pairs, chains
 
 
 def nearest_hand_keys(model, template):
-    """Match each stock DOA2U hand shape to the closest DOA4 hand pose by fingertip motion."""
+    """Match each stock DOA2U hand shape to the closest DOA4 hand pose by fingertip and thumb motion."""
     stock = apv_sets(template)[0][3]
     poses = mpp(model, 0)[2]
     have = [hand_motion(p, poses[0]) for p in poses]
     return [0] + [int(np.argmin([np.linalg.norm(hand_motion(s, stock[0]) - h) for h in have]))
                   for s in stock[1:]]
+
+
+def _hand_pose_keys(model, template, size, count):
+    """Map DOA2U template hand shapes from DOA4's APA[0] pose codes, falling back geometrically."""
+    table, chains = pose_tables(template)[0]
+    doa4_pairs, doa4_chains = _doa4_apa_table(model.body_cat, 0)
+    m2 = {}
+    for code, dst in table:
+        if dst < size:
+            m2.setdefault(code, dst)
+    m4 = {}
+    for code, src in doa4_pairs:
+        if src < count:
+            m4.setdefault(code, src)
+    keys = [None] * size
+    keys[0] = 0
+
+    def assign_chain(dst, src):
+        ch2 = chains.get(dst, [])
+        ch4 = [s for s in doa4_chains.get(src, []) if s < count]
+        for idx, sub in enumerate(ch2):
+            if sub < size and keys[sub] is None:
+                keys[sub] = ch4[min(idx, len(ch4) - 1)] if ch4 else src
+
+    for code, dst in table:
+        if dst < size and code in m4 and keys[dst] is None:
+            keys[dst] = m4[code]
+            assign_chain(dst, m4[code])
+
+    if any(k is None for k in keys):
+        stock = apv_sets(template)[0][3]
+        poses = mpp(model, 0)[2]
+        ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
+        sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
+        dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
+        have = [hand_motion(p, poses[0], dref) for p in poses]
+        endpoints = sorted({s for _, s in doa4_pairs if s < count}) or list(range(count))
+        for _code, dst in table:
+            if dst < size and keys[dst] is None:
+                hs = hand_motion(stock[dst], stock[0], sref)
+                best = min(endpoints, key=lambda i: np.linalg.norm(hs - have[i]))
+                keys[dst] = best
+                assign_chain(dst, best)
+        for dst in range(size):
+            if keys[dst] is None:
+                hs = hand_motion(stock[dst], stock[0], sref)
+                keys[dst] = int(np.argmin([np.linalg.norm(hs - h) for h in have]))
+    keys[0] = 0
+    return keys
 
 
 def drop_hand_pose(sets):
@@ -363,19 +489,15 @@ def pose_keys(model, template, slot, size):
     count = mpp_info(model, slot)[4]
     if slot == 4:
         return [0, 2, 1]
-    if model.name.startswith("kas") and slot in (0, 2, 3):
-        return {0: [0, 1, 2, 3, 7, 15, 16, 17, 4, 5, 6, 10, 11, 12, 13],
-                2: [0, 1, 1, 1, 3, 2, 1], 3: [0, 1, 4, 6, 2, 6, 7, 5, 3, 1]}[slot]
+    if model.name.startswith("kas") and slot in (2, 3):
+        return {2: [0, 1, 1, 1, 3, 2, 1], 3: [0, 1, 4, 6, 2, 6, 7, 5, 3, 1]}[slot]
     if slot == 0:
-        return nearest_hand_keys(model, template)
+        return _hand_pose_keys(model, template, size, count)
     k = slot - 1
-    cat = model.body_cat
-    at = cat.find(b"\x00apa") + 4
+    doa4_pairs, _ = _doa4_apa_table(model.body_cat, k)
     mapping = {}
-    if at >= 4 and k < x360.u32s(cat, at, 1)[0]:
-        ptr = x360.u32s(cat, at + 4 + 4 * k, 1)[0]
-        n, start = x360.u32s(cat, ptr, 2)
-        mapping = dict(struct.iter_unpack("BB", cat[start:start + n * 2]))
+    for code, src in doa4_pairs:
+        mapping.setdefault(code, src)
     keys = [0] * size
     table, chains = pose_tables(template)[k]
     for key, dst in table:
@@ -449,35 +571,61 @@ def _prune_morphs(sets, indices, thresholds, room, label, notes):
     return poses
 
 
+def _protected_morph_objects(model):
+    """Objects whose vertex indices are referenced outside a single APV set."""
+    mcl_objs = mcl_objects(model)
+    if mcl_objs is None:
+        return None
+    protected = set(model.joint.values()) | mcl_objs
+    base = getattr(model, "base", 0)
+    for entry in model.entries:
+        obj = entry[2]
+        protected.add(obj)
+        if len(entry) >= 5 and entry[4] not in (2, 3):
+            anchor, = x360.u32s(entry[3], entry[1] + 0x44, 1)
+            if anchor:
+                protected.add(entry[3][entry[1] + 2] + (base if obj >= base else 0))
+    for hi, lo, _ in low_maps(model):
+        protected.add(hi)
+        protected.add(lo)
+    return protected
+
+
 def _weld_morph_vertices(model, sets):
     """Share identical animated vertices only where draw indices and one APV own them."""
-    # MULTI_CLOTH writes and low-detail copies reference the original vertex offsets.
-    if any(x360.u32s(cat, 20, 1)[0] for cat, _ in model.cats) or any(low_maps(model)):
+    protected = _protected_morph_objects(model)
+    if protected is None:
         return 0
-    protected = set(model.joint.values()) | {entry[2] for entry in model.entries}
     objects = [mesh & 0x7FFFFFFF for mesh, _, _ in sets]
     removed = 0
     for k, (mesh, vi, poses) in enumerate(sets):
         obj = objects[k]
-        if obj in protected or objects.count(obj) != 1 or len(vi) < 2 or len(np.unique(vi)) != len(vi):
+        if obj in protected or objects.count(obj) != 1 or len(vi) < 2:
+            continue
+        # Unwind any duplicate indices added by hand-set padding before welding.
+        u_vi, u_first = np.unique(vi, return_index=True)
+        if len(u_vi) < 2:
             continue
         # Include normals, UVs and every pose so seams and moving parts stay distinct.
         vertices = model.vertices[obj]
-        keys = np.column_stack((vertices[vi], poses.transpose(1, 0, 2).reshape(len(vi), -1)))
+        u_poses = poses[:, u_first]
+        keys = np.column_stack((vertices[u_vi], u_poses.transpose(1, 0, 2).reshape(len(u_vi), -1)))
         _, first, inverse = np.unique(keys, axis=0, return_index=True, return_inverse=True)
-        if len(first) == len(vi):
+        if len(first) == len(u_vi):
             continue
         keep = np.ones(len(vertices), dtype=bool)
-        keep[vi] = False
-        keep[vi[first]] = True
+        keep[u_vi] = False
+        keep[u_vi[first]] = True
         remap = keep.cumsum() - 1
-        remap[vi] = remap[vi[first]][inverse.reshape(-1)]
+        remap[u_vi] = remap[u_vi[first]][inverse.reshape(-1)]
         for mat in model.mesh[obj].materials:
             drawn = mat.indices >= 0  # Preserve primitive restarts.
             mat.indices[drawn] = remap[mat.indices[drawn]]
         model.vertices[obj] = vertices[keep]
-        sets[k] = (mesh, remap[vi[first]], poses[:, first])
-        removed += len(vi) - len(first)
+        sets[k] = (mesh, remap[u_vi[first]], u_poses[:, first])
+        removed += len(u_vi) - len(first)
+    if removed:
+        _share_hand_sets(sets)
     return removed
 
 
@@ -567,13 +715,7 @@ def make_cat(model, template):
     sets = morph_sets(model, template)
     room = CAT_LIMIT - morph - len(rings)
     notes = []
-    poses = _fit_morphs(sets.copy(), template, room, notes)
-    if len(poses) > room:
-        # Retry from the original poses, keeping already-fitting conversions unchanged.
-        removed = _weld_morph_vertices(model, sets)
-        if removed:
-            notes = [f"{removed} duplicate morph vertices welded"]
-            poses = _fit_morphs(sets, template, room, notes)
+    poses = _fit_morphs(sets, template, room, notes, model=model)
     if len(poses) > room:
         raise ValueError(f"APV morph section {len(poses)} exceeds room {room}")
     model.notes.extend(notes)
@@ -582,7 +724,7 @@ def make_cat(model, template):
     return struct.pack("<5I", 0x20, 20, phy, morph, joints) + section + rings
 
 
-def _fit_morphs(sets, template, room, notes):
+def _fit_morphs(sets, template, room, notes, *, model=None):
     poses = _pack_doa4_apv(sets)
     if len(poses) > room:
         for k, (mesh, vi, values) in enumerate(sets):
@@ -590,6 +732,12 @@ def _fit_morphs(sets, template, room, notes):
             if use.any():
                 sets[k] = (mesh, vi[use], values[:, use])
         poses = _pack_doa4_apv(sets)
+    if len(poses) > room and model is not None:
+        # Weld identical morph vertices losslessly before dropping normals or poses.
+        removed = _weld_morph_vertices(model, sets)
+        if removed:
+            notes.append(f"{removed} duplicate morph vertices welded")
+            poses = _pack_doa4_apv(sets)
     if len(poses) > room:
         notes.append("static hand normals")
         sets = [(mesh, vi, values[:, :, :3]) for mesh, vi, values in sets]
