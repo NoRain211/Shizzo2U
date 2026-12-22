@@ -284,6 +284,31 @@ std::string entryStr(const std::vector<std::pair<std::string, std::string>> &ent
     return v != nullptr && jsonDecodeString(*v, decoded) ? decoded : fallback;
 }
 
+std::string installedVersion(const std::string &root)
+{
+    std::ifstream file(root + "/VERSION", std::ios::binary);
+    if (!file) return "";
+    std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return "";
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    return text.substr(start, end - start + 1);
+}
+
+// Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
+// differs from private/program/receipt.json's version.
+bool needsUpdateRebuild(const std::string &root)
+{
+    const std::string version = installedVersion(root);
+    if (version.empty()) return false;
+    std::ifstream file(root + "/private/program/receipt.json", std::ios::binary);
+    if (!file) return false;
+    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    std::vector<std::pair<std::string, std::string>> entries;
+    if (!jsonEntries(text, entries)) return false;
+    return entryStr(entries, "version", "") != version;
+}
+
 Settings loadSettings(const std::string &path)
 {
     Settings settings;
@@ -453,6 +478,8 @@ struct Launcher {
     bool hover_cancel = false, hover_play = false, hover_reset = false, hover_discord = false;
     bool in_page = true;
     bool built = false;
+    bool needs_rebuild = false;
+    bool update_build = false;
     bool updater_available = false;
     bool gamepad_mode = false;
     SDL_Window *window = nullptr;
@@ -681,7 +708,7 @@ struct Launcher {
         if (code == 0 && was_installing) {
             pending.clear();
             status = output.empty() ? "You have the latest version"
-                : "Updated to " + output + "; reopen to rebuild before starting";
+                : "Updated to " + output + "; reopen to rebuild the game";
             notice = status;
         } else if (code == 0) {
             pending = output;
@@ -763,6 +790,14 @@ struct Launcher {
 
     std::string buildStatus() const
     {
+        if (update_build) {
+            const std::string version = installedVersion(root);
+            return "Rebuilding after update to " + (version.empty() ? std::string("the new version") : version) + "...";
+        }
+        if (needs_rebuild) {
+            const std::string version = installedVersion(root);
+            return "Updated to " + (version.empty() ? std::string("a new version") : version) + ". Choose Play to rebuild";
+        }
         const size_t slash = game_source.find_last_of('/');
         return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + game_source.substr(slash == std::string::npos ? 0 : slash + 1) + ". ")
             + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
@@ -1037,7 +1072,24 @@ struct Launcher {
         std::vector<const char *> command{script.c_str(), game_source.c_str(), "--no-optional-discs"};
         for (const std::string &flag : flags) command.push_back(flag.c_str());
         optional_discs.clear();
+        update_build = false;
         startTask(command, false);
+    }
+
+    void startUpdateBuild()
+    {
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) return;
+        if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
+        const std::string script = root + (onSteamOS() ? "/build_steamdeck.sh" : "/build_game.sh");
+        update_build = true;
+        startTask({script.c_str(), "--update"}, false);
+        if (build == nullptr) {
+            update_build = false;
+            return;
+        }
+        task_progress = "REBUILDING 00:00 Starting...";
+        const std::string version = installedVersion(root);
+        notice = "Updated to " + (version.empty() ? std::string("a new version") : version) + ": rebuilding the game...";
     }
 
     void startTask(const std::vector<const char *> &command, bool christie)
@@ -1095,7 +1147,7 @@ struct Launcher {
                 const Uint64 seconds = (now - build_start) / 1000;
                 char clock[16];
                 std::snprintf(clock, sizeof clock, "%02d:%02d ", static_cast<int>(seconds / 60), static_cast<int>(seconds % 60));
-                task_progress = utf8Truncate(std::string("BUILDING ") + clock + logTail(), 60);
+                task_progress = utf8Truncate(std::string(update_build ? "REBUILDING " : "BUILDING ") + clock + logTail(), 60);
             }
             return;
         }
@@ -1109,7 +1161,9 @@ struct Launcher {
                                : "Christie import failed; see private/christie-import.log";
             return;
         }
+        update_build = false;
         built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
+        needs_rebuild = built && needsUpdateRebuild(root);
         if (code == 0) {
             const std::string voice_receipt_after = readVoiceReceiptStamp();
             if (!voice_receipt_after.empty() && voice_receipt_after != voice_receipt_before_build
@@ -1156,6 +1210,7 @@ struct Launcher {
         build = nullptr;
         task_progress.clear();
         stop_armed = false;
+        update_build = false;
         notice = importing ? "Christie import cancelled" : "Build cancelled";
         importing = false;
     }
@@ -1184,6 +1239,11 @@ struct Launcher {
             row = kDiscRow;
             scroll_px = 0;
             notice = busy ? "Wait for the current task to finish" : "Choose or drop your Disc 2 ISO to build the game";
+            return -1;
+        }
+        if (needsUpdateRebuild(root)) {
+            needs_rebuild = true;
+            startUpdateBuild();
             return -1;
         }
         return 0;
@@ -1276,8 +1336,8 @@ struct Launcher {
         fill({0, kTopH, kWidth, 1}, kWhite, 22);
         text(12, (kTopH - 8) / 2, "DEAD OR ALIVE 2 ULTIMATE", kSoft);
         const float dot_x = 12 + 24 * 8 + 12;
-        fill({dot_x, kTopH / 2 - 3, 6, 6}, !pending.empty() ? kGold : (built ? kReady : kGold));
-        const std::string top_status = !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
+        fill({dot_x, kTopH / 2 - 3, 6, 6}, !pending.empty() || needs_rebuild || update_build || !built ? kGold : kReady);
+        const std::string top_status = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed" : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
         text(dot_x + 10, (kTopH - 8) / 2, top_status, kMuted);
 
         // Left navigation items.
@@ -1302,11 +1362,13 @@ struct Launcher {
         fill({10, kHeight - 76, kRailW - 20, 1}, kWhite, 20);
         play_rect = {8, kHeight - 68, kRailW - 16, 30};
         const bool building = build != nullptr || optional_plan != nullptr || waiting_optional_file;
-        const bool can_play = built && !building && !installing;
-        const bool primary_gold = can_play || (!built && !building && !installing);
+        const bool can_play = built && !needs_rebuild && !building && !installing;
+        const bool primary_gold = can_play || ((!built || needs_rebuild) && !building && !installing);
         fill(play_rect, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite, primary_gold ? 255 : (hover_play ? 28 : 16));
         if (!primary_gold) outline(play_rect, kWhite, 42);
-        const std::string cta = building ? "Building..." : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
+        const std::string cta = building ? (update_build ? "Rebuilding..." : "Building...")
+            : needs_rebuild ? "Rebuild"
+            : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
         text(play_rect.x + (play_rect.w - cta.size() * 8.0f) / 2.0f, play_rect.y + 11, cta, primary_gold ? kDark : kWhite);
 
         discord_rect = {8, kHeight - 32, kRailW - 16, 22};
@@ -1563,6 +1625,7 @@ int main(int argc, char **argv)
     Launcher launcher;
     launcher.built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
     launcher.updater_available = SDL_GetPathInfo((root + "/VERSION").c_str(), nullptr);
+    launcher.needs_rebuild = launcher.built && needsUpdateRebuild(root);
     launcher.gamepad_mode = steam_mode;
     launcher.root = root;
     launcher.game_source = settings.game_source;
@@ -1640,6 +1703,7 @@ int main(int argc, char **argv)
     launcher.choice[SKIP_INTRO] = settings.skip_intro ? 1 : 0;
     launcher.choice[CHECK_UPDATES] = settings.check_updates ? 1 : 0;
     if (launcher.updater_available && settings.check_updates) launcher.startUpdate(true);
+    if (launcher.needs_rebuild) launcher.startUpdateBuild();
     launcher.choice[UNLOCKS] = settings.unlock_all ? 0 : 1;
     launcher.choice[CPU_COSTUMES] = settings.random_cpu_costumes ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
