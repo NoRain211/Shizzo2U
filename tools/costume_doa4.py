@@ -69,8 +69,18 @@ def shadow_normals(mesh):
 
 
 class Costume:
-    def __init__(self, body, body_cat, head=None, head_cat=None):
+    def __init__(self, body, body_cat, head=None, head_cat=None, *, head_bow_override=True):
         self.name = body.name
+        self.helena_bow_override = None
+        if self.name.lower().startswith("hel"):
+            cats = (head_cat, body_cat) if head_bow_override else (body_cat,)
+            for cat in cats:
+                if cat is None:
+                    continue
+                ov = x360.material_overrides(cat).get(HELENA_BOW_TAG & 0x00FFFFFF)
+                if ov is not None:
+                    self.helena_bow_override = ov
+                    break
         self.sources = [body] + ([head] if head else [])
         self.mesh = [m for x in self.sources for m in x360.meshes(x)]
         self.body_cat, self.head_cat = body_cat, head_cat
@@ -191,6 +201,9 @@ def stitch(vertices, indices, *, flip=False):
     return out
 
 
+HELENA_BOW_TAG = 0xFF4D001A
+
+
 def _trunc_rgba8(color):
     return sum(int(max(0.0, min(1.0, c)) * 255.0) << (8 * i) for i, c in enumerate(color))
 
@@ -246,9 +259,35 @@ def object_data(model, i, at, vo, tex_ids):
             and model.bone.get(i) == 1
             and spec_key == 0xFF00004C
         )
+        rounded_tag = rgba8(colors[8:11]) | 0xFF000000
+        # DOA4 stores Helena's bow color as a per-costume section-A material
+        # override (tag 0x004d001a) inside helAA..helAE.cat (and hel06.cat for
+        # its embedded head), keeping the shared blue bow texture unchanged.
+        # Keep DOA4's authored ambient here intentionally: hel06 zeroes blue
+        # ambient (0.9, 0.9, 0.0) and hel02/hel05 dim ambient (0.3) so the blue
+        # bow texture does not bleed through in shadow.
+        helena_bow_ov = getattr(model, "helena_bow_override", None)
+        if (
+            tex
+            and helena_bow_ov is not None
+            and model.bone.get(i) == 1
+            and rounded_tag == HELENA_BOW_TAG
+        ):
+            bow_power = 0.0 if helena_bow_ov[12] == 0.0 else float(helena_bow_ov[12])
+            bow_spec = (helena_bow_ov[8], helena_bow_ov[9], helena_bow_ov[10]) if bow_power else (0.0, 0.0, 0.0)
+            colors = [
+                0.0 if c == 0.0 else float(c)
+                for c in (
+                    helena_bow_ov[0], helena_bow_ov[1], helena_bow_ov[2], 1.0,
+                    helena_bow_ov[4], helena_bow_ov[5], helena_bow_ov[6], 1.0,
+                    bow_spec[0], bow_spec[1], bow_spec[2], 1.0,
+                    0.0, 0.0, 0.0, 0.0,
+                    bow_power,
+                )
+            ]
         cull = int(mat.cull or (jann_hair and _is_back_to_back_sheets(v, seq)))
         render_flags = 3 if tex and (not blend or jann_hair) else 1
-        mat_tag = spec_key if jann_hair else rgba8(colors[8:11]) | 0xFF000000
+        mat_tag = spec_key if jann_hair else rounded_tag
         mats += struct.pack("<4I", 0x80000000 | blend, 0x80 + len(tex), 0, cull)
         mats += sphere(v[seq, :3])
         mats += struct.pack("<17f3I", *colors, len(tex) // 16, render_flags, mat_tag)
@@ -1263,12 +1302,13 @@ def convert_doa4_costume(
     christie_skeleton=None,
     joint_template=None,
     effect_pack=None,
+    head_bow_override=True,
 ):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
     require_numpy()
     body = x360.Xpr2.from_bytes(name, body_tpr)
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
-    model = Costume(body, body_cat, head, head_cat)
+    model = Costume(body, body_cat, head, head_cat, head_bow_override=head_bow_override)
     model.effect_pack = effect_pack
     if host == "cri":
         if christie_skeleton is None or len(christie_skeleton) != 0x180:
