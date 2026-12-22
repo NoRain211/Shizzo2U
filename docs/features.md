@@ -204,8 +204,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   and all five DOA3 costumes (C1, C2, C2 alt, C3, C3 alt) with face, chest and
   hand morphs. She takes Random's old slot at the end of the second row on
   Character Select in every mode except **Story** — including Sparring, Tag and
-  **DOA ONLINE** — and Random moves alone to a third row (press **Down** on the
-  bottom-left fighter or **Up** on the top-left one). Online, you meet only
+  **DOA ONLINE** — keeping the roster on a clean 2×8 grid. Press **LT**
+  (**L2** on PlayStation, **E** by default on keyboard; hidden if unbound or
+  bound to menu Confirm/Cancel) on the fighter grid to pick Random immediately
+  in any mode that supports Random. Online, you meet only
   players whose import of her matches yours. She speaks with her DOA3 voice,
   the CPU can play her (including as a random opponent in Story, Time Attack,
   Survival, Tag Battle and as the Sparring dummy). **Bonus > Ranking** includes
@@ -213,9 +215,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   shows her three best results. The game saves these records separately per
   profile in `private/play-disc/.recomp-storage/christie-records-v1-*` and
   clears the active profile's entries with the corresponding **Reset ranking**
-  option. Older imports without `dummy.bin` still load, but Christie cannot be
-  used as the Sparring dummy until you reimport; supply the DOA4 source again
-  if you want to keep slope throws, as a DOA3-only reimport removes `edges.bin`.
+  option. Older imports without `dummy.bin` still load, with Christie skipped
+  in-place for Sparring dummy picks and random rolls until you reimport; supply
+  the DOA4 source again if you want to keep slope throws, as a DOA3-only
+  reimport removes `edges.bin`.
   **DOA ONLINE > Ranking** supports her Time Attack and Survival uploads.
   Popularity and win rate require an updated matchmaker. Her runs still
   skip Xbox profile statistics, unlocks and replay saving.

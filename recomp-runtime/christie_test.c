@@ -58,19 +58,26 @@ void sub_0011E640(void)
     for (unsigned i = 0u; i < 16u; ++i) *b(CURSOR_GRID_ROW + i) = (uint8_t)i;
     *u(CURSOR_COUNT) = 16u;
 }
+static int pad_x;
 void sub_0011B3F0(void) { recomp_runtime.registers.eax = pad == -1; }
 void sub_0011B450(void) { recomp_runtime.registers.eax = pad == 1; }
+void sub_0011B4B0(void) { recomp_runtime.registers.eax = pad_x == -1; }
+void sub_0011B510(void) { recomp_runtime.registers.eax = pad_x == 1; }
 void sub_0011EFF0(void) { recomp_runtime.registers.eax = pick_slot; }
 void sub_00123760(void)
 {
     uint8_t *cursor = b(argument(1u) + 0x14u);
     const int columns = (int)(*u(CURSOR_COUNT) / 2u), rows = (int)*u(CURSOR_COUNT) / columns;
-    const int move = call(0x0011b450u, 0u, 0u, 0u, 0u) != 0u ? 1 : pad == -1 ? -1 : 0;
-    if (move == 0) return;
-    int row = *cursor / columns + move;
+    const int dy = call(0x0011b450u, 0u, 0u, 0u, 0u) != 0u ? 1 : pad == -1 ? -1 : 0;
+    const int dx = pad_x;
+    if (dx == 0 && dy == 0) return;
+    int row = *cursor / columns + dy;
     if (row >= rows) row %= rows;
     else if (row < 0) row += rows;
-    *cursor = (uint8_t)(columns * row + *cursor % columns);
+    int col = *cursor % columns + dx;
+    if (col >= columns) col %= columns;
+    else if (col < 0) col += columns;
+    *cursor = (uint8_t)(columns * row + col);
     shown_character = *b(GRID + *b(CURSOR_GRID_ROW + *cursor) * 20u);
     ++changes;
 }
@@ -118,6 +125,36 @@ void sub_00292970(void) { recomp_runtime.registers.eax = 0x1234u; }
 void sub_000D6F60(void) { ++disc_reads; recomp_runtime.registers.eax = 0u; }
 void sub_0011E410(void) { recomp_runtime.registers.eax = 7u; }
 void sub_00137530(void) { random_count = *u(CURSOR_COUNT); }
+static bool stub_online;
+static uint32_t stub_online_slot, stub_confirm_calls, stub_confirm_slot, stub_confirm_col, stub_confirm_ret = 1u;
+static uint32_t stub_sfx, stub_sfx_calls;
+static uint8_t stub_confirm_char, stub_random_online_seen_char;
+static uint32_t stub_random_online_count;
+static bool stub_confirm_calls_random_online;
+static bool stub_hint_seen, stub_hint_value;
+static void test_hint_hook(bool visible) { stub_hint_seen = true; stub_hint_value = visible; }
+void sub_00134550(void) { recomp_runtime.registers.eax = stub_online ? 1u : 0u; }
+void sub_001304F0(void) { recomp_runtime.registers.eax = stub_online_slot; }
+void sub_000FED70(void) { stub_sfx = argument(0u); ++stub_sfx_calls; }
+void sub_00137750(void)
+{
+    stub_random_online_count = *u(CURSOR_COUNT);
+    stub_random_online_seen_char = *b(GRID + *b(CURSOR_GRID_ROW + 3u) * 20u);
+}
+void sub_00122FA0(void)
+{
+    ++stub_confirm_calls;
+    stub_confirm_slot = argument(1u);
+    stub_confirm_col = argument(2u);
+    const uint8_t cur = *b(RECORD + 0x14u);
+    stub_confirm_char = *b(GRID + *b(CURSOR_GRID_ROW + cur) * 20u);
+    if (stub_confirm_calls_random_online) {
+        const RecompRegisters saved = recomp_runtime.registers;
+        call(0x00137750u, 0u, 0u, 0u, 0u);
+        recomp_runtime.registers = saved;
+    }
+    recomp_runtime.registers.eax = stub_confirm_ret;
+}
 void sub_00025220(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_00013DF0(void) { ai_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000BD120(void) { recomp_runtime.registers.eax = 0x2a0018u; }
@@ -181,6 +218,8 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
     if (guest_address == 0x000c6b00u) {
         uint8_t c = 0xffu;
         recomp_runtime.registers.eax = recomp_christie_tag_costume((uint8_t)argument(0u), &c) ? c : 0x55u;
+    } else if (guest_address == 0x00122fa0u) {
+        sub_00122FA0();
     } else abort();
 }
 unsigned tag_plays;
@@ -863,6 +902,174 @@ static void remove_files(const char *folder)
     remove_folder(folder);
 }
 
+static void test_random_shortcut(void)
+{
+    /* Retail 2x8 grid: row 15 is RANDOM (0xff). */
+    const uint8_t saved_row15 = *b(GRID + 15u * 20u);
+    *b(GRID + 15u * 20u) = 0xffu;
+    *u(0x00df57b4u) = VERSUS;
+    recomp_christie_set_random_hint_hook(test_hint_hook);
+
+    /* Without Christie, RANDOM stays in slot 15 (keeps 2x8) and LT still triggers Random. */
+    recomp_christie_set_enabled(false);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    expect("retail 2x8 keeps random slot", *u(CURSOR_COUNT) == 16u && *b(CURSOR_GRID_ROW + 15u) == 15u);
+
+    uint8_t *cursor = b(RECORD + 0x14u);
+    *cursor = 3u;
+    *b(RECORD + 0x12u) = 0x43u;
+    *b(RECORD + 0x13u) = 2u;
+    *b(RECORD + 3u) = 2u;
+    *b(RECORD + 0x18u) = 0u;
+    *u(RECORD + 0x20u) = 0u;
+    *u(RECORD + 0x38u) = 0u;
+    *b(0x008a56dcu) = 1u; /* side 0 -> pad slot 1 */
+    *b(0x006e2264u + 1u * 8u) = 2u; /* pad slot 1 -> physical pad 2 */
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u; /* LT */
+    stub_confirm_calls = stub_sfx_calls = 0u;
+    stub_confirm_ret = 1u;
+    stub_hint_seen = stub_hint_value = false;
+    stub_online = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("LT confirms random without christie", stub_confirm_calls == 1u && stub_confirm_slot == 1u &&
+        stub_confirm_col == 0u && stub_confirm_char == 0xffu &&
+        stub_sfx_calls == 1u && stub_sfx == 0x24u &&
+        *b(CURSOR_GRID_ROW + 3u) == 3u && *cursor == 3u &&
+        *b(RECORD + 0x12u) == 0x43u && *b(RECORD + 0x13u) == 2u && *b(RECORD + 3u) == 2u &&
+        *u(RECORD + 0x20u) == 1u && stub_hint_seen && stub_hint_value);
+
+    /* Failure plays SFX 0x29; LB (0x2000) and RB (0x1000) do not trigger Random. */
+    *u(RECORD + 0x20u) = 0u;
+    stub_confirm_ret = 0u;
+    stub_confirm_calls = stub_sfx_calls = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("LT fail plays 0x29", stub_confirm_calls == 1u && stub_sfx == 0x29u);
+    stub_confirm_ret = 1u;
+    *u(RECORD + 0x20u) = 0u;
+    *u(0x0087d268u + 2u * 0x30u) = 0x2000u | 0x1000u;
+    stub_confirm_calls = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("LB and RB do not trigger random", stub_confirm_calls == 0u);
+
+    /* Ignored while in costume list (+0x38 != 0) or cooldown (+0x20 > 0);
+       neither emits false so a second active player's pill does not flicker. */
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u;
+    *u(RECORD + 0x38u) = 1u;
+    stub_hint_seen = stub_hint_value = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("costume list suppresses random without clearing hint", stub_confirm_calls == 0u && !stub_hint_seen);
+    *u(RECORD + 0x38u) = 0u;
+    *u(RECORD + 0x20u) = 1u;
+    stub_hint_seen = stub_hint_value = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("cooldown suppresses random without clearing hint", stub_confirm_calls == 0u && !stub_hint_seen);
+    /* Two-record frame: active record publishes true; a following cooldown record leaves it true. */
+    *u(RECORD + 0x20u) = 0u;
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    stub_hint_seen = stub_hint_value = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    *u(RECORD + 0x20u) = 1u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("two-player frame keeps hint visible", stub_hint_seen && stub_hint_value);
+    *u(RECORD + 0x20u) = 0u;
+
+    /* With Christie enabled: she replaces RANDOM directly on row 2 (2x8, no 3rd row, no legend drop). */
+    recomp_christie_set_enabled(true);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    expect("christie replaces random on 2x8", *u(CURSOR_COUNT) == 16u &&
+        *b(CURSOR_GRID_ROW + 15u) == 16u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
+    *u(0x00e65a84u) = 480u;
+    *u(0x0067b4b0u) = 2u;
+    *u(0x00df5e08u) = 0x00442190u;
+    *b(0x00df5dd8u) = 3u;
+    *u(0x00442190u + 3u * 0x20u + 4u) = 0x0013c9b0u;
+    call(0x000a0b70u, 0u, 0u, 0u, 0u);
+    expect("2x8 keeps retail legend height", *u(0x00e65a84u) == 480u);
+
+    /* Online lockstep uses sub_001304F0 pad slot and restores hovered fighter for nested 0x137750. */
+    stub_online = true;
+    stub_online_slot = 1u;
+    *u(0x0087d268u + 1u * 0x30u) = 0x4000u;
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    stub_confirm_calls = 0u;
+    stub_confirm_calls_random_online = true;
+    stub_random_online_seen_char = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("online LT confirms random uniformly", stub_confirm_calls == 1u && stub_confirm_slot == 1u &&
+        stub_confirm_char == 0xffu && stub_random_online_count == 16u &&
+        stub_random_online_seen_char == *b(GRID + 3u * 20u) &&
+        *b(CURSOR_GRID_ROW + 3u) == 3u);
+    stub_confirm_calls_random_online = false;
+    stub_online = false;
+
+    /* Booster mode (0x15) and Story mode (0, no RANDOM row): no Random shortcut and no hint publish. */
+    *u(0x00df57b4u) = 0x15u;
+    call(0x0011e640u, 1u, 0x15u, 0u, 0u);
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u;
+    stub_confirm_calls = 0u;
+    stub_hint_seen = stub_hint_value = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("booster mode disables random shortcut and hint", stub_confirm_calls == 0u && !stub_hint_seen);
+    *u(0x00df57b4u) = 0u;
+    *b(GRID + 15u * 20u) = 0x4fu; /* Story grid omits RANDOM */
+    call(0x0011e640u, 1u, 0u, 0u, 0u);
+    stub_confirm_calls = 0u;
+    stub_hint_seen = stub_hint_value = false;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("story disables random shortcut and hint", stub_confirm_calls == 0u && !stub_hint_seen);
+    *b(GRID + 15u * 20u) = 0xffu;
+
+    /* Sparring without dummy.bin on 2x8: dummy cannot stay on or land on cursor 15,
+       stepping cleanly in the direction of travel in a single move call, and both
+       0x137530 and 0x137750 exclude Christie then restore *count == 16. */
+    *u(0x00df57b4u) = SPARRING;
+    call(0x0011e640u, 1u, SPARRING, 0u, 0u);
+    expect("sparring 2x8 without dummy", *u(CURSOR_COUNT) == 16u &&
+        *b(CURSOR_GRID_ROW + 15u) == 16u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    *u(RECORD + 0x20u) = 0u;
+    *u(RECORD + 0x38u) = 0u;
+    *cursor = 15u;
+    pad = 0; pad_x = 0;
+    pick_slot = 1u;
+    *b(SIDE_IN_USE) = 1u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("sparring 2x8 dummy leaves cursor 15", *cursor == 0u && shown_character == KASUMI);
+    /* Right from 14 wraps past 15 to 8 in one step. */
+    *cursor = 14u; pad = 0; pad_x = 1; changes = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("sparring 2x8 dummy right from 14 wraps to 8", *cursor == 8u && changes == 1u);
+    /* Left from 8 wraps past 15 to 14 in one step. */
+    *cursor = 8u; pad = 0; pad_x = -1; changes = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("sparring 2x8 dummy left from 8 wraps to 14", *cursor == 14u && changes == 1u);
+    /* Down from 7 stays on 7 in one step. */
+    *cursor = 7u; pad = 1; pad_x = 0; changes = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("sparring 2x8 dummy down from 7 stays on 7", *cursor == 7u && changes == 1u);
+    /* Inside costume list (+0x38 != 0) at cursor 14, Right does not pre-step cursor. */
+    *u(RECORD + 0x38u) = 1u;
+    *cursor = 14u; pad = 0; pad_x = 1;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    expect("sparring 2x8 costume list skips cursor pre-step", *cursor == 15u);
+    *u(RECORD + 0x38u) = 0u;
+    pad = 0; pad_x = 0;
+    random_count = 0u;
+    stub_random_online_count = 0u;
+    call(0x00137530u, 0u, 0u, 0u, 0u);
+    call(0x00137750u, 0u, 0u, 0u, 0u);
+    expect("sparring 2x8 random rolls exclude her", random_count == 15u &&
+        stub_random_online_count == 15u && *u(CURSOR_COUNT) == 16u &&
+        *b(CURSOR_GRID_ROW + 15u) == 16u);
+
+    recomp_christie_set_random_hint_hook(NULL);
+    *b(GRID + 15u * 20u) = saved_row15;
+    *u(0x0087d268u + 1u * 0x30u) = 0u;
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    *u(0x00df57b4u) = VERSUS;
+    pick_slot = 0u;
+}
+
 int main(void)
 {
     char folder[64];
@@ -1138,6 +1345,7 @@ int main(void)
         *b(FEMALE_TABLE + 0u) == 0u);
     *b(SIDE_CHARACTER + 0x94u) = KASUMI;
     expect("bass female intro vs kasumi", call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xdbu);
+    test_random_shortcut();
 
     test_combat_and_subtitles(folder);
 

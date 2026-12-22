@@ -27,6 +27,10 @@ uint64_t recomp_christie_digest(void);
 /* Her life-bar faces as runner sprites and her knock-back rows in runner
    memory: at each boot, after recomp_runner_assets_reset. */
 void recomp_christie_install_assets(void);
+/* Fired from select_state_choose_character (0x123760) while a local player is
+   on the fighter grid in a mode whose stock grid includes Random. */
+typedef void (*RecompSelectRandomHintHook)(bool visible);
+void recomp_christie_set_random_hint_hook(RecompSelectRandomHintHook hook);
 RecompFunction recomp_christie_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

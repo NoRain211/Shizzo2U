@@ -17,11 +17,26 @@ enum {
     CURSOR_GRID_ROW = 0x00df503cu,   /* u8 per cursor: its grid row */
     CURSOR_COUNT = 0x006e1008u,      /* u32 */
     CHARACTER_CURSOR = 0x00df4af0u,  /* u8 per character: its cursor */
-    RECORD_CURSOR = 0x14u,           /* a costume group per cursor comes first */
+    RECORD_CHAR = 0x12u,
+    RECORD_COSTUME = 0x13u,
+    RECORD_CURSOR = 0x14u,
     RECORD_SIDE = 0x18u,
+    RECORD_COOLDOWN = 0x20u,
+    RECORD_STATE = 0x38u,
     PAD_INDEX = 0x008a56dcu,         /* u8 per side */
     PAD_SLOTS = 0x006e2264u,         /* 8 bytes per pad */
+    PAD_PRESSED_BASE = 0x0087d268u,  /* pressed edges, stride 0x30 */
+    PAD_PRESSED_STRIDE = 0x30u,
     REPEAT_RATE = 0x0087d48eu,       /* u8: the handler's repeat is (rate + 3) * 10 / 60 */
+    SELECT_CONFIRM_FN = 0x00122fa0u,
+    SELECT_CONFIRM_SFX = 0x24u,
+    SELECT_FAIL_SFX = 0x29u,
+    /* White/LB (0x2000) selects costume col 3 & confirms (0x1235e0/0x122c80/0x123760);
+       Black/RB (0x1000) toggles profile+0xb1f6 in frontend_match_update (0x13cb57->0x11f700).
+       LT (0x4000, default keyboard E, PlayStation L2) is unused on Character Select. */
+    RANDOM_SHORTCUT_BUTTON = 0x4000u,
+    FRONTEND_SELECTED_MODE = 0x00df57b4u,
+    FRONTEND_BOOSTER = 0x15u,        /* Booster rows index 0x6e0c28, not GRID */
     SHOW_PREVIEW = 0x0012f970u,      /* (flag, slot, icon, draw callback), cdecl */
     CHARACTER_ICON = 0x006e1fa8u,    /* u8 per character */
     ICON_CHARACTER = 0x006e1f98u,    /* u8 per icon */
@@ -41,6 +56,7 @@ enum {
     RUMBLE_ROWS = 88u,
     REPEAT_DOWN = 0x0011b450u,
     RESOLVE_RANDOM = 0x00137530u,
+    RESOLVE_RANDOM_ONLINE = 0x00137750u,
     TIME_ATTACK = 1u,                /* frontend modes (g_frontend_selected_mode 0xdf57b4) */
     SURVIVAL = 2u,
     TAG_BATTLE = 3u,
@@ -384,6 +400,11 @@ typedef struct ChristieState {
     bool press_down;
     uint32_t grid_mode;
     bool extra_slot;
+    bool has_random_row;
+    uint8_t random_row;
+    bool confirm_active;
+    uint8_t confirm_saved_cursor;
+    uint8_t confirm_saved_row;
     uint8_t tag_costume;
     char folder[1024];
     unsigned costumes;

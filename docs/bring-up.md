@@ -1362,15 +1362,15 @@ DOA3's `loadfile.afs` indices 763/768/773 as `cos00`..`cos02`, plus C3 and C3
 alt from DOA2U's disc as `cos03`..`cos04`, rewritten into DOA2U's object layout,
 CAT script, turned limb bones, shin cloth grids, and face/chest/hand morphs)
 into `private/christie`,
-and accepts only results that hash to the files that were played. The
-runtime adds a cursor after the game's own, alone on a third row under the
-first column, and gives Random's cursor her grid row and the new one
-Random's (only on older imports without `dummy.bin` does Sparring put her after
-Random). With
-that row the Select/Back legend draws 12 px lower: the message bar's draw
-(`0xa0b70`) puts a legend-only bar (kind 2, `0x67b4b0`) at the back buffer's
-height minus `0x24`, so on Character Select (`frontend_match_update`) it runs
-with that height 12 more. It serves her files under file ids from `0x7f00`
+and accepts only results that hash to the files that were played. Random
+fighter selection is bound to **LT** (`0x4000`, **L2** / keyboard **E**) in
+`select_state_choose_character` (`0x123760`), invoking `0x122fa0` on the
+stock Random row while keeping the grid at 2×8 so Christie replaces Random's
+slot directly without needing a third row or legend drop (on older imports
+without `dummy.bin`, Sparring dummy navigation and `0x137530`/`0x137750`
+random rolls skip her in-place). Only if a non-Random grid ever appends an
+extra 17th slot does the Select/Back legend draw 12 px lower (`0xa0b70`,
+kind 2 `0x67b4b0`, height + 12 in `frontend_match_update`). It serves her files under file ids from `0x7f00`
 through `file_queue_start_read` (`0xd6f60`), with no archive changed; the
 comment in `christie.c` has each table and limit. Tag Select's partner line
 (`0x129f00`, `0x12a100`, `0x12ec80`) resolves her name cleanly despite icon 15.
