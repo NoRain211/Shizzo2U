@@ -92,6 +92,12 @@ enum {
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
+    /* Retry inside the silence window. Two idle peers can each take another
+       four seconds to send their first unanswered or first relayed packet. */
+    LIVE_REPUNCH_MS = LIVE_SILENT_MS - LIVE_PUNCH_GIVE_UP_MS,
+    /* Cover idle lobby keepalives (241 frames, about 4 s) but expire a
+       final send before LIVE_REPUNCH_MS can trigger another punch. */
+    LIVE_SENDING_MS = 5000u,
     /* The matchmaker's cap: a Live request is at most this long, and a relay's
        whole packet at most MATCH_ASKED more, tools/matchmaker.py. */
     LIVE_MATCH_BYTES = 1200,
@@ -237,9 +243,10 @@ typedef struct LivePeer {
     bool relay_forced; /* matchmaker paired us with intro->relay (--relay-only): never probe direct */
     bool connected;   /* a token-checked punch set the direct path */
     RecompNetAddr address_now;
-    uint64_t punch_start;
+    uint64_t punch_start; /* initial connect, relay fast-upgrade window, or active direct repunch (0 when idle) */
     uint64_t next_punch;
-    uint64_t last_direct_ms; /* last verified direct packet, for relay-fallback grace */
+    uint64_t probe_ms; /* next reverse punch request allowed while relayed */
+    uint64_t last_direct_ms; /* last direct traffic or punch answer, for relay-fallback grace */
     uint64_t last_ms; /* its last activity, for evicting the stalest peer */
     bool heard;       /* a checked packet came from it since its introduction */
     bool waiting;     /* the game sent to it since the last checked packet */
@@ -467,6 +474,20 @@ static void peer_heard(LivePeer *peer)
     peer->heard = true;
     peer->heard_ms = peer->last_ms;
     peer->waiting = false;
+    if (!peer->relay) peer->punch_start = 0u;
+}
+
+/* The game, or the bound rollback session, sent to this peer. Uses the wall
+   clock in production (never a stale pump clock after a long stall), while
+   honoring a synthetic future pump clock in tests. */
+static void peer_note_send(LivePeer *peer)
+{
+    const uint64_t wall = netplay_now_ms();
+    peer->sent_ms = live.clock_ms > wall ? live.clock_ms : wall;
+    if (!peer->waiting) {
+        peer->waiting = true;
+        peer->waiting_ms = peer->sent_ms;
+    }
 }
 
 static void peer_ask(LivePeer *peer, uint64_t now)
@@ -617,6 +638,7 @@ static void peer_relay_on(LivePeer *peer, const char *why, uint64_t now)
 {
     if (peer->relay) return;
     peer->relay = true;
+    peer->probe_ms = 0u;
     /* A fallback mid-session gets a fresh fast direct-upgrade window. */
     peer_arm_upgrade(peer, now, false);
     fprintf(stderr, "recomp live: %s; relaying through the matchmaker\n", why);
@@ -803,10 +825,12 @@ static bool on_path(const LivePeer *peer, const RecompNetAddr *from)
 }
 
 /* Whether a peer has no active direct path (never proved one, or no verified
-   direct packet within LIVE_DIRECT_GRACE_MS before peer->last_ms). */
+   direct traffic or two-way punch answer within LIVE_DIRECT_GRACE_MS before
+   peer->last_ms). */
 static bool direct_stale(const LivePeer *peer)
 {
-    return !peer->connected || peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
+    return !peer->connected || peer->last_direct_ms == 0u ||
+        peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
 }
 
 /* One guest datagram, from a direct source when from is set, or unwrapped from
@@ -911,13 +935,28 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
-        peer->last_direct_ms = peer->last_ms;
+        /* One-way probes must not keep the return path in its grace period. */
+        if (answer) peer->last_direct_ms = peer->last_ms;
         /* Answer a punch, not an answer: the other side may have been
            introduced after its own punches arrived here and were dropped. */
         if (!answer && from != NULL) send_punch(from, peer->token, true);
+        /* A request only shows its packets reach this side. With one-way loss
+           (ours to it dead) upgrading on requests would bounce a relayed peer
+           back onto the dead direct path every few seconds; the answer to our
+           own request proves both ways. Probe back at once (rate-limited) so
+           two healthy relayed peers both upgrade within one round trip instead
+           of tripping LIVE_DIRECT_GRACE_MS against each other's timers. */
+        if (peer->relay && !answer) {
+            if (from != NULL && peer->last_ms >= peer->probe_ms) {
+                peer->probe_ms = peer->last_ms + LIVE_DIRECT_GRACE_MS;
+                send_punch(from, peer->token, false);
+            }
+            return;
+        }
         if (from != NULL && (!on_path(peer, from) || (peer->relay && !peer->relay_forced))) {
             if (peer->relay && !peer->relay_forced) {
                 peer->relay = false;
+                peer->punch_start = 0u;
                 fprintf(stderr, "recomp live: upgraded to direct path\n");
             } else if (!peer->connected) {
                 fprintf(stderr, "recomp live: reached the other player directly\n");
@@ -1035,7 +1074,7 @@ static void discard_socket(void)
     }
 }
 
-static void peer_send_upgrade_punches(const LivePeer *peer)
+static void peer_send_punches(const LivePeer *peer)
 {
     if (live.local_ina == 0u) return;
     for (unsigned i = 0u; i < 2u; ++i)
@@ -1077,9 +1116,17 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     }
     if (peer->connected && !peer->relay) {
         peer_flush(peer);
-        return;
-    }
-    if (peer->relay) {
+        /* Leave the direct path in use during the retry so a moved endpoint
+           can take over. Stop retrying if the game stopped sending. */
+        if (!peer->waiting || now <= peer->waiting_ms + LIVE_REPUNCH_MS || now > peer->sent_ms + LIVE_SENDING_MS) {
+            peer->punch_start = 0u;
+            return;
+        }
+        if (peer->punch_start == 0u) {
+            peer->punch_start = now != 0u ? now : 1u;
+            peer->next_punch = 0u;
+        }
+    } else if (peer->relay) {
         peer_flush(peer);
         /* A relay-only peer never probes direct; a relayed one probes fast for
            LIVE_UPGRADE_WINDOW_MS and then slowly while traffic still flows or a
@@ -1090,17 +1137,17 @@ static void peer_tick(LivePeer *peer, uint64_t now)
             const bool in_fast_window = now <= peer->punch_start + LIVE_UPGRADE_WINDOW_MS;
             if (in_fast_window || peer_relay_active(peer, now)) {
                 peer->next_punch = now + (in_fast_window ? LIVE_UPGRADE_PUNCH_MS : LIVE_UPGRADE_SLOW_PUNCH_MS);
-                peer_send_upgrade_punches(peer);
+                peer_send_punches(peer);
             }
         }
         return;
-    }
-    if (peer->address[0].port == 0u && peer->address[1].port == 0u) {
+    } else if (peer->address[0].port == 0u && peer->address[1].port == 0u) {
         peer_relay_on(peer, "matched without endpoints", now);
         return;
     }
     if (now > peer->punch_start + LIVE_PUNCH_GIVE_UP_MS) {
-        peer_relay_on(peer, "no direct path after 1.5 s", now);
+        peer_relay_on(peer, peer->connected ? "no answer on the direct path for 10 s" : "no direct path after 1.5 s",
+            now);
         return;
     }
     if (now < peer->next_punch) return;
@@ -1108,8 +1155,7 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     /* Sending first opens this side's router for the answer. The punch carries
        the pair's token, so the peer takes only a punch from this pairing as its
        path, and the game datagrams that waited go out once it answers. */
-    for (unsigned i = 0u; i < 2u; ++i)
-        if (peer->address[i].port != 0u) send_punch(&peer->address[i], peer->token, false);
+    peer_send_punches(peer);
 }
 
 /* Sends this request's next probe, at most one per pump so a late frame
@@ -1717,11 +1763,7 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     LivePeer *peer = peer_for_send(virtual_ina);
     if (peer == NULL) return -1;
     if (!peer->relay || size <= LIVE_RELAY_BYTES) ++peer->sent_types[log_type(data, size)];
-    peer->sent_ms = netplay_now_ms();
-    if (!peer->waiting) {
-        peer->waiting = true;
-        peer->waiting_ms = peer->sent_ms;
-    }
+    peer_note_send(peer);
     if (peer->relay && size > LIVE_RELAY_BYTES) return -2; /* the relay cannot carry it */
     if (!peer->relay && !peer->connected) {
         /* No path yet: the datagram waits until the peer answers a punch. */
@@ -1809,6 +1851,7 @@ static void rollback_send(const RecompNetplay *net, const uint8_t *packet, size_
     if (!live.rollback_bound || size > RECOMP_NETPLAY_MAX_PACKET) return;
     LivePeer *peer = peer_for_send(live.rollback_ina);
     if (peer == NULL) return;
+    peer_note_send(peer);
     if (!peer->relay && !peer->connected) {
         peer_queue(peer, live.guest_port, packet, size);
         return;
