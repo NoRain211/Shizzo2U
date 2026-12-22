@@ -85,6 +85,7 @@ static bool fight_zero(uint32_t start, uint32_t stop)
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
+static unsigned unloaded_slots; /* one bit per slot fighter_bank_unload was called for */
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
 static unsigned original_crouch_calls;
@@ -194,10 +195,22 @@ void sub_000632E0(void)
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
 {
+    if (address == 0x000d3ac0u) { /* fighter_bank_unload: clears the flag and uses stack and registers */
+        const uint32_t esp = recomp_runtime.registers.esp;
+        const uint32_t slot = *recomp_memory_u32(esp + 4u);
+        unloaded_slots |= 1u << slot;
+        fight_ram[0x0087ad74u + slot - FIGHT_BASE] = 0u;
+        memset(recomp_memory(esp - 0x100u, 0x100u), 0x5a, 0x100u);
+        recomp_runtime.registers.eax = recomp_runtime.registers.ecx = 0xdeadu;
+    }
     (void)saved_esp;
     (void)member;
     (void)line;
-    if (address == 0x002936a0u) ++lockstep_resets; /* online_lockstep_reset */
+    if (address == 0x002936a0u) { /* online_lockstep_reset, which restores the next start's shape */
+        ++lockstep_resets;
+        *recomp_memory_u32(0x00f0a734u) = 3u;
+        *recomp_memory_u32(0x00f09a54u) = 1u;
+    }
 }
 
 /* --- the rules --------------------------------------------------------- */
@@ -303,6 +316,8 @@ static void test_hash_ranges(void)
         {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
         {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
         {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_language bounds */
+        {0x0087ae51u, false}, {0x0087ae52u, true}, {0x0087ae53u, false}, /* side 0's model slot */
+        {0x0087aee5u, false}, {0x0087aee6u, true}, {0x0087aee7u, false}, /* side 1's model slot */
         {0x00879cefu, false}, {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data bounds */
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
@@ -353,6 +368,10 @@ static void test_hash_kept_matches_ignored(void)
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
+    ram[0x0087d342u] ^= 1u; /* fighter_hitbox_test reads these slot flags */
+    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast != slow);
+    ram[0x0087d342u] ^= 1u;
     ram[0x00863a8cu] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast != slow);
@@ -535,6 +554,8 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00298930u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00293a60u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00293a90u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
@@ -847,6 +868,58 @@ static void test_lockstep_frame(void)
     frontend_active_pad = 0u;
 }
 
+/* Up to 7 frames the game's own shape stays; past that the frames per batch
+   grow so the batches stay within what an older peer and the ring accept,
+   and the first pad of a batch still has the frames asked for to arrive. */
+static void test_lockstep_shape(void)
+{
+    static const struct { int32_t asked; uint32_t frames, delay; } cases[] = {
+        {-1, 1u, 2u}, {1, 1u, 2u}, {2, 1u, 2u}, {3, 1u, 3u}, {7, 1u, 7u},
+        {8, 2u, 5u}, {11, 2u, 6u}, {13, 2u, 7u}, {14, 3u, 6u}, {19, 3u, 7u},
+        {20, 4u, 6u}, {25, 4u, 7u}, {40, 4u, 7u},
+    };
+    for (size_t i = 0u; i < sizeof cases / sizeof *cases; ++i) {
+        uint32_t frames = 0u, delay = 0u;
+        recomp_live_lockstep_shape(cases[i].asked, &frames, &delay);
+        CHECK(frames == cases[i].frames);
+        CHECK(delay == cases[i].delay);
+    }
+    for (int32_t asked = 2; asked <= 25; ++asked) {
+        uint32_t frames = 0u, delay = 0u;
+        recomp_live_lockstep_shape(asked, &frames, &delay);
+        CHECK(frames >= 1u && frames <= 4u && delay >= 2u && delay <= 7u);
+        CHECK((int32_t)(delay * frames - (frames - 1u)) >= asked);
+    }
+
+    /* The hooks store the shape for the next lockstep start, in the game's
+       call order: the delay, then 1 frame a batch. 305 ms asks for 11. */
+    reset_guest();
+    live_on = true;
+    const RecompFunction set_delay = recomp_live_fight_lookup(0x00293a60u);
+    const RecompFunction set_frames = recomp_live_fight_lookup(0x00293a90u);
+    CHECK(set_delay != NULL && set_frames != NULL);
+    if (set_delay == NULL || set_frames == NULL) return;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 11u;
+    set_delay();
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    set_frames();
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 6u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 2u);
+    /* 50 ms asks for 3: the game's own shape. */
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 3u;
+    set_delay();
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    set_frames();
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 3u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 1u);
+}
+
 static void test_request_stop(void)
 {
     reset_guest();
@@ -879,8 +952,13 @@ static void test_stop_lockstep(void)
 {
     reset_guest();
     lockstep_resets = 0u;
+    *recomp_memory_u32(0x00f0a734u) = 6u;
+    *recomp_memory_u32(0x00f09a54u) = 2u;
     recomp_live_stop_lockstep();
     CHECK(lockstep_resets == 1u);
+    /* The next start keeps the shape the last setter chose, as after the game's own stop. */
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 6u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 2u);
     CHECK(recomp_runtime.registers.esp == 0x1004u); /* kernel_call_guest restores ESP */
 }
 
@@ -1146,6 +1224,37 @@ static void test_round_start(void)
     size_t untouched = 0u;
     for (size_t i = 0u; i < sizeof fight_ram; ++i) untouched += fight_ram[i] == 0xa5u;
     CHECK(untouched == sizeof fight_ram);
+
+    /* A plain fight unloads a fighter bank left in slot 2 or 3 (here 3, as a
+       former spectator has it) through the game's own unload, and the call
+       leaves the registers and the stack as they were. A Tag match (0x87d49d),
+       mode 6 and Team Battle use those slots and keep them. */
+    static const struct { uint8_t tag, mode; unsigned unloaded; } banks[] = {
+        {0u, 5u, 1u << 3}, {1u, 5u, 0u}, {0u, 6u, 0u}, {0u, 8u, 0u},
+    };
+    for (size_t i = 0u; i < sizeof banks / sizeof *banks; ++i) {
+        memset(fight_ram, 0, sizeof fight_ram);
+        memset(stack_ram, 0x11, sizeof stack_ram);
+        fight_ram[0x0087d49du - FIGHT_BASE] = banks[i].tag;
+        fight_ram[0x0087cfa0u - FIGHT_BASE] = banks[i].mode;
+        fight_ram[0x0087ad74u - FIGHT_BASE] = fight_ram[0x0087ad75u - FIGHT_BASE] = 1u;
+        fight_ram[0x0087ad77u - FIGHT_BASE] = 1u;
+        recomp_runtime.registers.esp = 0x1c00u;
+        recomp_runtime.registers.ecx = 7u;
+        unloaded_slots = 0u;
+        round_start_eax = 0u;
+        round_start();
+        CHECK(unloaded_slots == banks[i].unloaded);
+        CHECK(fight_ram[0x0087ad74u - FIGHT_BASE] == 1u && fight_ram[0x0087ad75u - FIGHT_BASE] == 1u);
+        CHECK(fight_ram[0x0087ad76u - FIGHT_BASE] == 0u);
+        CHECK(fight_ram[0x0087ad77u - FIGHT_BASE] == (banks[i].unloaded != 0u ? 0u : 1u));
+        CHECK(recomp_runtime.registers.esp == 0x1c00u && recomp_runtime.registers.eax == 0u &&
+            recomp_runtime.registers.ecx == 7u);
+        size_t kept = 0u;
+        for (size_t at = 0u; at < sizeof stack_ram; ++at) kept += stack_ram[at] == 0x11u;
+        CHECK(kept == sizeof stack_ram);
+    }
+    recomp_runtime.registers.esp = 0x1004u;
 }
 
 int main(void)
@@ -1162,6 +1271,7 @@ int main(void)
     test_seed_random();
     test_seed_inputs_and_batch_reset();
     test_lockstep_frame();
+    test_lockstep_shape();
     test_request_stop();
     test_stop_lockstep();
     test_fight_pair();

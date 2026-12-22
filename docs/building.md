@@ -17,7 +17,9 @@ Both presenters build their draw shaders from one HLSL source
 platform. Windows builds a second runner, `recomp_program_runner_vulkan.exe`,
 with the SDL_GPU presenter; the launcher's Renderer setting picks it, and the
 build fetches LWJGL's `shaderc.dll` for it, plus SDL_shadercross and
-Microsoft's `dxcompiler.dll` and `dxil.dll` for Direct3D 12. The rendering
+Microsoft's `dxcompiler.dll` and `dxil.dll` for Direct3D 12. It compiles
+SDL3 from source, with a fix for an SDL Direct3D 12 crash
+(`recomp-runtime/sdl3_d3d12_patch.cmake`). The rendering
 differences listed below apply to it too; it keeps XAudio2. The macOS and
 Linux host layer comes from the sister projects
 [doaxbv-re](https://github.com/NoRain211/doaxbv-re) and
@@ -43,6 +45,13 @@ your Disc 2 ISO with DISC 2 ISO, or drop it on the window, and choose BUILD. The
 page shows the elapsed time and the build's latest line, and keeps the full
 output in `private/build.log`; leaving while it runs asks twice, then stops it.
 When it finishes, choose START GAME on the same page.
+
+The build looks for optional soundtracks near Disc 2 and in common game
+folders. Choose **Add Disc** to supply a missing image or **Continue** to
+skip it. On the command line, use `--doa3`, `--doa4` or `--doax` with an
+Xbox or Xbox 360 image or extracted folder. Use `--doad` with a decrypted
+Dimensions `.cci`, `.3ds` or extracted RomFS. Pass `--no-optional-discs` to
+skip automatic discovery and prompts. Explicit paths still work.
 
 The Linux package ships a prebuilt launcher, so this page needs nothing
 installed. The build it starts still needs the tools below; on SteamOS it runs
