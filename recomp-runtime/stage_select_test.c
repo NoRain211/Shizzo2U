@@ -30,6 +30,8 @@ static uint32_t online_session_active_flag;        /* sub_0029F790 return */
 static uint8_t stage_groups[8];                    /* at 0x693370 */
 static uint8_t time_attack_pool[0x16];             /* at 0x692ba4 */
 static uint8_t rotation_index;                     /* at 0x8783b5 */
+static uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
+static uint8_t tag_index, team_index, battle_mode, opponent_index, new_course;
 static uint32_t selected_mode;                     /* at 0xdf57b4 */
 static uint8_t online_select_flag;                 /* at 0xf252a4 */
 
@@ -70,6 +72,13 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x693370u && address + width <= 0x693370u + sizeof stage_groups) return &stage_groups[address - 0x693370u];
     if (address >= 0x692ba4u && address + width <= 0x692ba4u + sizeof time_attack_pool)
         return &time_attack_pool[address - 0x692ba4u];
+    if (address == 0x87d3ecu && width == 1u) return &tag_index;
+    if (address == 0x87d48cu && width == 1u) return &team_index;
+    if (address == 0x87cfa0u && width == 1u) return &battle_mode;
+    if (address == 0x8783ecu && width == 1u) return &opponent_index;
+    if (address == 0x8a3924u && width == 1u) return &new_course;
+    if (address >= 0x692bd0u && address + width <= 0x692bd0u + sizeof ROTATION)
+        return &ROTATION[address - 0x692bd0u];
     if (address == 0x8783b5u && width == 1u) return &rotation_index;
     if (address == 0x6fe9d0u && width == 4u) return (uint8_t *)&white_storm_storm;
     if (address == 0x6fe9d8u && width == 4u) return (uint8_t *)&white_storm_live;
@@ -186,9 +195,7 @@ void sub_001A9720(void)
     ret(0u);
 }
 
-/* Stage select lists the regular stages, then Tengu's boss stage, then Random;
-   the tag list is unchanged. Row lookups go both ways through the new entry,
-   and Up on it steps through the five ids of its stage group. */
+/* Singles, Tag and Team Battle share the same rows and reverse lookups. */
 static int test_stage_select(void)
 {
     const char *failed = NULL;
@@ -215,35 +222,20 @@ static int test_stage_select(void)
     variant_out = 9;
     if (call_cdecl(0x00135580u, 18u, 0x3000u) != 21u || variant_out != 1) failed = "find Miyama";
     else if (call_cdecl(0x00135580u, 0xffu, 0x3000u) != 0u || variant_out != 0) failed = "find missing";
-    else if (call_cdecl(0x001354a0u, 1u, 0u) != 6u || stage_rows[4] != 20u || stage_rows[5] != 0x15u)
-        failed = "short list";
-    stage_tag_match = 1u;
-    if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list";
-    else if (failed == NULL && (recomp_stage_select_row_for_stage(46u) != 0u ||
-        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu))
-        failed = "tag row for stage";
-    selected_mode = 0x12u; /* the online scenes, without a session */
-    if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list without a session";
-    online_select_flag = 1u; /* Live Tag, and Team Battle passes list 1 untagged */
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u || stage_rows[4] != 20u ||
-        stage_rows[5] != 0x16u || stage_rows[6] != 0x15u || call_cdecl(0x00135510u, 5u, 0u) != 18u))
-        failed = "online tag list";
-    else if (failed == NULL && recomp_stage_select_row_for_stage(18u) != 5u) failed = "online tag Miyama row";
-    /* Team Battle opens the grid with list 1 and no tag flag (game mode 8): the
-       lookup must read the rows the builder makes for that list, with and
-       without Miyama. */
-    stage_tag_match = 0u;
-    game_mode = 8u;
-    online_select_flag = 0u;
-    selected_mode = 0u;
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 6u ||
-        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu ||
-        stage_rows[recomp_stage_select_row_for_stage(46u)] != 16u ||
-        stage_rows[recomp_stage_select_row_for_stage(50u)] != 20u)) failed = "mode 8 list";
-    online_select_flag = 1u;
-    selected_mode = 0x12u;
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u ||
-        recomp_stage_select_row_for_stage(18u) != 5u || stage_rows[5] != 0x16u)) failed = "online mode 8 list";
+    for (unsigned online = 0u; online <= 1u; ++online) {
+        selected_mode = online ? 0x12u : 0u;
+        online_select_flag = (uint8_t)online;
+        for (unsigned team = 0u; team <= 1u && !failed; ++team) {
+            stage_tag_match = (uint8_t)!team;
+            game_mode = team ? 8u : 5u;
+            if (call_cdecl(0x001354a0u, 1u, 0u) != 23u || stage_rows[21] != 0x16u ||
+                stage_rows[22] != 0x15u || recomp_stage_select_row_for_stage(18u) != 21u ||
+                call_cdecl(0x00135510u, 21u, 0u) != 18u) failed = "expanded tag or team list";
+            for (unsigned i = 0u; i < 21u && !failed; ++i)
+                if (stage_rows[i] != i || recomp_stage_select_row_for_stage(entries[i * 0x18u + 1u]) != i)
+                    failed = "expanded stage lookup";
+        }
+    }
     game_mode = 5u;
     stage_tag_match = 0u;
     modes[0] = 0u; modes[1] = 3u; /* list 0 stays unchanged online */
@@ -666,7 +658,7 @@ static int test_stage_alts_online(void)
    pick either steps the 21-stage rotation or draws from it through 0xc4410. */
 static uint32_t fill_list, fill_count, fill_group_list, drawn_value, pick_draws;
 static uint8_t fill_pool[0x20], fill_group_count;
-static const uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
+
 
 void sub_000C7FD0(void)
 {
@@ -677,8 +669,20 @@ void sub_000C7FD0(void)
     fill_group_count = stage_groups[4];
     ret(0u);
 }
+static uint32_t draw_bound, draw_from;
+void sub_000C60B0(void)
+{
+    rotation_index = tag_index = team_index = 0u;
+    ret(0u);
+}
+void sub_000CCED0(void)
+{
+    new_course = 0u;
+    ret(123u);
+}
 void sub_000C4410(void)
 {
+    draw_bound = recomp_runtime.registers.eax;
     ret(drawn_value);
 }
 void sub_000C7C80(void)
@@ -686,10 +690,15 @@ void sub_000C7C80(void)
     uint8_t stage;
     if (pick_draws) {
         recomp_runtime.registers.esp -= 4u;
-        *recomp_memory_u32(recomp_runtime.registers.esp) = 0x000c7e8bu;
-        recomp_runtime.registers.eax = 21u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = draw_from ? draw_from : 0x000c7e8bu;
+        recomp_runtime.registers.eax = draw_from ? 5u : 21u;
         recomp_stage_select_lookup_manual(0x000c4410u)();
+        if (draw_from && recomp_runtime.registers.eax >= 5u) abort();
         stage = ROTATION[recomp_runtime.registers.eax];
+    } else if (battle_mode == 8u || stage_tag_match) {
+        uint8_t *index = battle_mode == 8u ? &team_index : &tag_index;
+        stage = 9u;
+        *index = (uint8_t)((*index + 1u) % 5u);
     } else {
         stage = ROTATION[rotation_index];
         if (++rotation_index >= 21u) rotation_index = 0u;
@@ -741,6 +750,42 @@ static int test_mode_rotations(void)
     drawn_value = 21u;
     recomp_stage_select_lookup_manual(0x000c4410u)();
     if (failed == NULL && (recomp_runtime.registers.eax != 21u || kernel_page[0x19] != 0u)) failed = "other draw";
+    const uint32_t sources[] = {0xc7ce7u, 0xc7e01u, 0xc44b0u};
+    pick_draws = 1u;
+    for (unsigned i = 0u; i < 3u && !failed; ++i) {
+        draw_from = sources[i];
+        for (drawn_value = 0u; drawn_value < 22u; ++drawn_value) {
+            const uint8_t want = drawn_value == 21u ? 63u : ROTATION[drawn_value];
+            if (call_cdecl(0xc7c80u, 0u, 0u) != want || draw_bound != 22u) failed = "tag draw";
+        }
+    }
+    pick_draws = draw_from = 0u;
+    stage_tag_match = 1u;
+    for (unsigned i = 0u; i < 23u && !failed; ++i) {
+        const uint8_t want = i == 21u ? 63u : ROTATION[i % 22u];
+        battle_mode = 5u;
+        if (call_cdecl(0xc7c80u, 0u, 0u) != want) failed = "tag rotation";
+        battle_mode = 8u;
+        if (call_cdecl(0xc7c80u, 0u, 0u) != want) failed = "team rotation";
+    }
+    call_cdecl(0xc60b0u, 0u, 0u);
+    if (kernel_page[0x1a] || kernel_page[0x1b]) failed = "rotation reset";
+    for (unsigned team = 0u; team < 2u && !failed; ++team) {
+        battle_mode = team ? 7u : 4u;
+        stage_tag_match = (uint8_t)!team;
+        new_course = 1u;
+        if (call_cdecl(0xcced0u, 0u, 0u) != 123u || fill_count != 5u ||
+            memcmp(fill_pool, ROTATION, 21u) || fill_pool[21] != 18u || fill_pool[22] != 0xffu)
+            failed = "five-bout course";
+        fill_count = 0u;
+        call_cdecl(0xcced0u, 0u, 0u);
+        if (fill_count) failed = "course reshuffled";
+    }
+    battle_mode = 6u;
+    stage_tag_match = new_course = 1u;
+    call_cdecl(0xcced0u, 0u, 0u);
+    if (fill_count) failed = "Survival changed";
+    stage_tag_match = battle_mode = 0u;
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;
 }
@@ -779,11 +824,11 @@ static int test_default_random(void)
     build_stage_entries(&stage_table[0x10]);
     const struct { uint8_t tag, mode, online; uint32_t want; const char *name; } cases[] = {
         {0u, 5u, 0u, 22u, "offline regular"},
-        {1u, 5u, 0u, 5u, "offline tag"},
-        {0u, 8u, 0u, 5u, "offline mode 8"},
+        {1u, 5u, 0u, 22u, "offline tag"},
+        {0u, 8u, 0u, 22u, "offline mode 8"},
         {0u, 5u, 1u, 22u, "online regular"},
-        {1u, 5u, 1u, 6u, "online tag"},
-        {0u, 8u, 1u, 6u, "online mode 8"},
+        {1u, 5u, 1u, 22u, "online tag"},
+        {0u, 8u, 1u, 22u, "online mode 8"},
     };
     recomp_stage_select_set_open_hook(NULL);
     for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {

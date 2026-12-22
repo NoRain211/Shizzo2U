@@ -35,6 +35,7 @@
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
 #include "stage_select.h"
+#include "tag_stage.h"
 #include "spectator_stage.h"
 #include "select_memory.h"
 #include "language_settings.h"
@@ -364,6 +365,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         if (live_tv_ui != NULL) return live_tv_ui;
     }
     RecompFunction stage = recomp_stage_select_lookup_manual(guest_address);
+    if (stage != NULL) return stage;
+    stage = recomp_tag_stage_lookup_manual(guest_address);
     if (stage != NULL) return stage;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;
