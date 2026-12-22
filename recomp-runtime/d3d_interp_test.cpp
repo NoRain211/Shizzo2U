@@ -106,7 +106,7 @@ bool cameraOrbitAndCuts()
     return true;
 }
 
-// CPU-deformed vertex interpolation (positions + renormalized normals + jump guard).
+// CPU-deformed vertex interpolation (positions, normal direction and length, jump guard).
 bool verticesLerpAndWrapGuard()
 {
     Vertex3D prev[3] = {
@@ -126,6 +126,18 @@ bool verticesLerpAndWrapGuard()
     const float nexp = std::sqrt(0.5f);
     CHECK(approx(out[0].nx, nexp) && approx(out[0].ny, nexp) && approx(out[0].nz, 0.0f));
     CHECK(approx(out[0].u, 0.1f) && approx(out[0].v, 0.2f));
+
+    // A new footprint updates only part of the snow mesh. Settled imprints
+    // retain their shorter normals on every intermediate frame.
+    prev[0].ny = 0.8f;
+    curr[0].nx = 0.0f;
+    curr[0].ny = 0.8f;
+    prev[1].nx = 0.75f;
+    for (float alpha : {0.25f, 0.5f, 0.75f}) {
+        CHECK(recomp_interp_vertices(prev, curr, 0x112u, 3u, sizeof(Vertex3D), alpha, 1.0f, out));
+        CHECK(out[0].ny == 0.8f);
+        CHECK(approx(std::hypot(out[1].nx, out[1].ny), 0.75f + alpha * 0.25f));
+    }
 
     // Particle ring wrap (>25% vertices jump past max_jump) rejects vertex interpolation.
     Vertex3D wrapped[3] = {
