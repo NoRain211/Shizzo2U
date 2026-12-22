@@ -29,7 +29,10 @@ if [[ " $* " != *" --lift-only "* ]]; then
         command -v "${tool}" >/dev/null || missing+=("${tool}")
     done
     if [[ -n "${CXX:-}" ]]; then
-        command -v "${CXX}" >/dev/null || missing+=("${CXX}")
+        if ! command -v "${CXX}" >/dev/null; then
+            cxx_bin="$("${PYTHON}" -c 'import os, shlex; parts = shlex.split(os.environ["CXX"]); print(parts[0] if parts else "")' 2>/dev/null || true)"
+            [[ -n "${cxx_bin}" ]] && command -v "${cxx_bin}" >/dev/null || missing+=("${CXX}")
+        fi
     elif ! command -v c++ >/dev/null && ! command -v clang++ >/dev/null; then
         missing+=("c++")
     fi
