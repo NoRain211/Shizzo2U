@@ -1652,6 +1652,17 @@ static void test_heartbeat_relogon_reconfirms_watch(void)
     reset_all();
     const uint8_t kid[8] = {0xc3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u};
     uint8_t chat_kid[8];
+    mock.row_count = 1u;
+    memcpy(mock.rows[0].session.id.kid, kid, 8u);
+    mock.rows[0].session.host.address.virtual_ina = 0x01fefe0au;
+    mock.rows[0].spectator_max = 16u;
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_open_browser();
+    recomp_live_tv_tick(50u);
+
     memcpy(mock.next_status.kid, kid, 8u);
     CHECK(recomp_live_tv_watch_kid(kid));
     recomp_live_tv_tick(100u);
@@ -1670,6 +1681,26 @@ static void test_heartbeat_relogon_reconfirms_watch(void)
     /* Next tick polls the fresh WATCH to completion and restores chat eligibility. */
     recomp_live_tv_tick(250u);
     CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
+
+    /* If reconfirmation fails while a shadow session is active on the lobby page,
+       close the shadow session and defer browser reopen until DOA2U returns to page 2. */
+    uint8_t join_pkt[0x3c];
+    memset(join_pkt, 0, sizeof join_pkt);
+    join_pkt[2] = 0u;
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    const unsigned leaves_before = guest_leave_calls;
+    ++mock.logon_generation;
+    mock.fail_watch = true;
+    recomp_live_tv_tick(300u);
+    recomp_live_tv_tick(350u);
+    CHECK(guest_leave_calls > leaves_before);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    recomp_live_tv_tick(400u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
 }
 
 /* 10. Waitlist action while WATCH is pending defers instead of cancelling WATCH retransmission. */
@@ -1694,23 +1725,36 @@ static void test_waitlist_deferred_while_watch_pending(void)
     const unsigned releases_after_start = mock.release_calls;
     const uint32_t watch_req_id = mock.last_watch_req;
 
-    /* Pressing join on a full lobby while WATCH is still pending must not release or replace WATCH. */
+    /* Pressing join then cancel while WATCH is pending retains deferred WAITLIST_LEAVE
+       even when local waitlist_pos is still 0 (server may already hold an earlier entry). */
     CHECK(recomp_live_tv_request_join());
     CHECK(mock.watch_calls == watch_calls_after_start);
     CHECK(mock.release_calls == releases_after_start);
     CHECK(mock.last_watch_req == watch_req_id);
     CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WATCH);
-
-    /* Toggling twice while still pending cancels the deferred join without cancelling WATCH. */
-    CHECK(recomp_live_tv_request_join());
-    CHECK(recomp_live_tv_request_join());
+    CHECK(recomp_live_tv_request_join()); /* cancel while waitlist_pos == 0 -> deferred LEAVE */
     CHECK(mock.watch_calls == watch_calls_after_start);
 
-    /* Once WATCH completes, the deferred WAITLIST_JOIN fires automatically. */
     mock.pending_watch = false;
     recomp_live_tv_tick(200u);
     CHECK(recomp_live_tv_chat_kid(NULL));
     CHECK(mock.watch_calls == watch_calls_after_start + 1u);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE);
+    CHECK(memcmp(mock.last_watch_kid, kid, 8u) == 0);
+
+    /* Same-lobby WATCH reconfirmation on logon_generation bump preserves deferred WAITLIST_JOIN. */
+    recomp_live_tv_tick(250u); /* finish the deferred LEAVE */
+    mock.pending_watch = true;
+    ++mock.logon_generation;
+    recomp_live_tv_tick(300u); /* sends reconfirm WATCH #1 */
+    CHECK(recomp_live_tv_request_join()); /* queues deferred WAITLIST_JOIN */
+    ++mock.logon_generation;
+    recomp_live_tv_tick(350u); /* sends reconfirm WATCH #2 for same lobby, preserving deferred JOIN */
+    const unsigned calls_before_confirm = mock.watch_calls;
+    mock.pending_watch = false;
+    recomp_live_tv_tick(400u);
+    CHECK(recomp_live_tv_chat_kid(NULL));
+    CHECK(mock.watch_calls == calls_before_confirm + 1u);
     CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN);
     CHECK(memcmp(mock.last_watch_kid, kid, 8u) == 0);
 }

@@ -1662,6 +1662,8 @@ class Matchmaker:
             self.emit(LOG_INFO, f"logon {self.label(account)} reason=build-change build={self.build_short(digest)}")
         elif (old_state, old_kid) != (state, kid):
             self.emit(LOG_DEBUG, f"presence {self.label(account)} state=0x{state:x} kid={kid.hex()}")
+        if not was_online or old_nonce != nonce or old_digest != digest:
+            self.tv.reset_watch_order(account.xuid)
         if state & PRESENCE_SESSION:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
@@ -1762,6 +1764,7 @@ class Matchmaker:
         if kid == bytes(8):
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
             self.online_accounts.discard(me.xuid)
+            self.tv.reset_watch_order(me.xuid)
             pushes = self.tv.unwatch(me.xuid, now)
             _, ended_pushes = self.end_sessions(me, now, reason="logoff")
             pushes.extend(ended_pushes)

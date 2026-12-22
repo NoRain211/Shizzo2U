@@ -3261,6 +3261,7 @@ class LiveTest(unittest.TestCase):
     def test_tv_publisher_failover_and_single_publisher_arbitration(self):
         self.online()
         kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self.join(B_AT, B, kid, 1.05)
         self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.1)
         self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=12, now=1.2)
         self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
@@ -3528,6 +3529,7 @@ class LiveTest(unittest.TestCase):
         out = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
         notified = {to for p, to in out if p[5] == mm.TV_NOTIFY}
         self.assertEqual(notified, {A_AT, B_AT})
+        self.assertIn(self.server.sessions[kid].tv.publisher_xuid, (A, B))
 
         # When B and D leave the host's MEMBERS list, stale fighter XUIDs clear and B stops receiving notifies.
         self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=14, now=1.4)
@@ -3548,11 +3550,20 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(mm.TV_STATUS_BODY.unpack(late[0][0][mm.ASKED - mm.TOKEN:])[1], mm.HRESULT_OK)
         self.assertFalse(any(p[5] == mm.TV_NOTIFY for p, _ in late))
         self.assertIn(C, self.server.sessions[kid].tv.spectators)
-        # Newer LEAVE (req=103) drops the watch and clears last_watch_req.
+        # Newer LEAVE (req=103) drops the watch and advances last_watch_req so a delayed WATCH (101) cannot re-subscribe.
         leave = self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=103, now=1.4)
         self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
-        self.assertNotIn(C, self.server.tv.last_watch_req)
+        self.assertEqual(self.server.tv.last_watch_req.get(C), 103)
         self.assertTrue(any(to == A_AT and p[5] == mm.TV_NOTIFY for p, to in leave))
+        late_watch = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=101, now=1.45)
+        self.assertEqual(mm.TV_STATUS_BODY.unpack(late_watch[0][0][mm.ASKED - mm.TOKEN:])[1], mm.E_INVALIDARG)
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
+
+        # Logoff + fresh logon resets request ordering so a restarted client can begin at low req ids.
+        self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(104, NO_KID)), C_AT, 1.47)
+        self.assertNotIn(C, self.server.tv.last_watch_req)
+        self.logon(C_AT, C, THIRD_PROOF, b"HAYABUSA", now=1.48)
+        self.assertNotIn(C, self.server.tv.last_watch_req)
 
         # 32-bit wraparound: WATCH at req=2 ignores delayed LEAVE at req=0xFFFFFFFE.
         self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=2, now=1.5)
@@ -3561,7 +3572,9 @@ class LiveTest(unittest.TestCase):
         self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=3, now=1.7)
         self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
 
-        # Forward wraparound: WATCH at req=0xFFFFFFFE accepts newer LEAVE at req=2.
+        # Forward wraparound after logoff + fresh logon: WATCH at req=0xFFFFFFFE accepts newer LEAVE at req=2.
+        self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(4, NO_KID)), C_AT, 1.72)
+        self.logon(C_AT, C, THIRD_PROOF, b"HAYABUSA", now=1.75)
         self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=0xFFFFFFFE, now=1.8)
         self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=2, now=1.9)
         self.assertNotIn(C, self.server.sessions[kid].tv.spectators)

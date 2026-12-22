@@ -200,17 +200,16 @@ bool recomp_live_tv_highlighted_friend(int cursor, RecompLiveFriend *out)
     return true;
 }
 
-static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
+static bool send_tv_watch_req(const uint8_t kid[8], uint8_t action, bool keep_pending_waitlist)
 {
     if (tv.backend == NULL || tv.backend->tv_watch == NULL) return false;
     const bool waitlist_action = action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN ||
         action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE;
     if (waitlist_action && tv.watch_req != 0u && tv.watch_action_pending == RECOMP_LIVE_TV_ACTION_WATCH) {
-        tv.pending_waitlist_action = (action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE && tv.waitlist_pos == 0u)
-            ? 0u : action;
+        tv.pending_waitlist_action = action;
         return true;
     }
-    tv.pending_waitlist_action = 0u;
+    if (!keep_pending_waitlist) tv.pending_waitlist_action = 0u;
     release_req(&tv.watch_req);
     tv.watch_action_pending = action;
     tv.watch_req = tv.backend->tv_watch(tv.backend->self, kid, action);
@@ -220,6 +219,11 @@ static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
         tv.retry_leave_ms = tv.now_ms + TV_LEAVE_RETRY_MS;
     }
     return tv.watch_req != 0u;
+}
+
+static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
+{
+    return send_tv_watch_req(kid, action, false);
 }
 
 static const RecompLiveTvRow *find_row_by_kid(const uint8_t kid[8])
@@ -1038,10 +1042,20 @@ static void poll_requests(void)
                 } else {
                     tv.pending_waitlist_action = 0u;
                     if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
-                        tv.mode = RECOMP_LIVE_TV_BROWSER;
+                        const bool had_shadow = tv.shadow_joined;
+                        const bool on_lobby = guest_on_lobby_page();
+                        close_shadow_session();
+                        release_req(&tv.watch_find_req);
                         tv.shadow_join_pending = false;
+                        clear_waitlist_offer();
+                        tv.join_after_match = false;
                         tv_set_notice((status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) != 0u
                             ? "Lobby closed" : "Could not spectate lobby (full or unavailable)");
+                        if (had_shadow || on_lobby) {
+                            return_to_browser_after_watch(on_lobby);
+                        } else {
+                            tv.mode = RECOMP_LIVE_TV_BROWSER;
+                        }
                     }
                 }
             } else if (got && tv.mode == RECOMP_LIVE_TV_WATCHING) {
@@ -1152,7 +1166,7 @@ void recomp_live_tv_tick(uint64_t now_ms)
             tv.watch_confirmed = false;
             if (logon_gen != 0u && (tv.backend == NULL || tv.backend->account_online == NULL ||
                 tv.backend->account_online(tv.backend->self)))
-                send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WATCH);
+                send_tv_watch_req(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WATCH, true);
         }
     }
 
