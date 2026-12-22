@@ -8,6 +8,7 @@
 #include "input_keyboard_win32.h"
 #include "live_chat.h"
 #include "live_transport.h"
+#include "live_tv.h"
 #include "netplay.h"
 #include "netplay_profile.h"
 
@@ -163,8 +164,10 @@ void recomp_live_client_stop(void)
 void recomp_live_chat_frame(void)
 {
     uint8_t kid[8];
-    const bool in_session = recomp_live_client_session_kid(kid);
-    recomp_live_chat_set_session(in_session, in_session ? kid : nullptr);
+    const bool watching_tv = recomp_live_tv_chat_kid(kid);
+    const bool in_session = watching_tv ||
+        (recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && recomp_live_client_session_kid(kid));
+    recomp_live_chat_set_session(in_session ? kid : nullptr, watching_tv);
     /* 'T' = 0x54 opens chat, VK_F8 = 0x77 toggles visibility. */
     recomp_live_chat_tick(recomp_host_monotonic_ms_u64(),
         recomp_input_keyboard_poll_key('T'), recomp_input_keyboard_poll_key(0x77u));

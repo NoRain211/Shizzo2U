@@ -108,6 +108,7 @@ uint32_t live_xapi_task_hresult(uint32_t hresult);
 uint32_t live_xapi_task_poll(LiveTask *task);
 
 /* --- stats and leaderboards (live_xapi_stats.c) --- */
+void live_xapi_stat_reset(void);
 uint32_t live_xapi_task_poll_stat_write(LiveTask *task);
 void live_xapi_stat_write(void);
 void live_xapi_stat_read(void);

@@ -2,6 +2,7 @@
 #ifndef DOA2U_RECOMP_COSTUME_INJECT_H
 #define DOA2U_RECOMP_COSTUME_INJECT_H
 
+#include "d3d8_draw_adapter.h"
 #include "d3d_presenter.h"
 
 #include <stdbool.h>
@@ -31,13 +32,17 @@ bool recomp_costume_inject_enabled(void);
 bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw,
-    const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */);
+    const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */,
+    const RecompD3d8SceneLights *scene_lights /* or NULL */);
 
-/* Free camera / photo mode integration: browse a fighter bank's suit (0-3)
-   and describe or check whether a suit change is still pending. */
-void recomp_costume_inject_browse(unsigned fighter, int steps);
-bool recomp_costume_inject_describe(unsigned fighter, char *line, size_t size);
-bool recomp_costume_inject_pending(unsigned fighter);
+/* Free camera / photo mode integration: resolve a fighter bank to its swimsuit
+   menu bank (identical outside Story cutscenes; Story cutscenes can put the
+   player in the opposing slot's team), browse that bank's suit (0-3), and
+   describe or check whether a suit change is still pending. */
+unsigned recomp_costume_inject_menu_bank(unsigned fighter);
+void recomp_costume_inject_browse(unsigned bank, int steps);
+bool recomp_costume_inject_describe(unsigned bank, char *line, size_t size);
+bool recomp_costume_inject_pending(unsigned bank);
 bool recomp_costume_inject_menu_open(void);
 
 #ifdef __cplusplus

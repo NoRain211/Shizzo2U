@@ -10,6 +10,7 @@
 #include "live_chat.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -540,6 +541,314 @@ void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &pi
     }
 }
 
+void drawStageVariantIcon(ImDrawList *dl, ImVec2 center, float r, uint8_t icon)
+{
+    const float stroke = std::max(1.0f, r * 0.22f);
+    switch (icon) {
+    case RECOMP_STAGE_ICON_CLEAR: {
+        const ImU32 col = IM_COL32(244, 232, 180, 255);
+        dl->AddCircle(center, r * 0.46f, col, 16, stroke);
+        for (int i = 0; i < 4; ++i) {
+            const float ang = static_cast<float>(i) * 1.5707963f;
+            const float c = std::cos(ang), sn = std::sin(ang);
+            dl->AddLine(ImVec2(center.x + c * r * 0.66f, center.y + sn * r * 0.66f),
+                ImVec2(center.x + c * r, center.y + sn * r), col, stroke);
+        }
+        break;
+    }
+    case RECOMP_STAGE_ICON_SNOW: {
+        const ImU32 col = IM_COL32(142, 214, 255, 255);
+        for (int i = 0; i < 3; ++i) {
+            const float ang = static_cast<float>(i) * 1.0471976f;
+            const float c = std::cos(ang) * r, sn = std::sin(ang) * r;
+            dl->AddLine(ImVec2(center.x - c, center.y - sn), ImVec2(center.x + c, center.y + sn), col, stroke);
+        }
+        dl->AddCircleFilled(center, std::max(1.2f, r * 0.24f), kBrightCol, 12);
+        break;
+    }
+    case RECOMP_STAGE_ICON_SNOWMAN:
+    case RECOMP_STAGE_ICON_SNOW_SNOWMAN: {
+        const ImVec2 base(center.x, center.y + r * 0.36f);
+        const ImVec2 head(center.x, center.y - r * 0.34f);
+        dl->AddCircleFilled(base, r * 0.50f, kBrightCol, 16);
+        dl->AddCircleFilled(head, r * 0.34f, kBrightCol, 16);
+        const float eye_r = std::max(0.8f, r * 0.09f);
+        dl->AddCircleFilled(ImVec2(head.x - r * 0.12f, head.y - r * 0.04f), eye_r, IM_COL32(16, 22, 34, 255), 8);
+        dl->AddCircleFilled(ImVec2(head.x + r * 0.12f, head.y - r * 0.04f), eye_r, IM_COL32(16, 22, 34, 255), 8);
+        if (icon == RECOMP_STAGE_ICON_SNOW_SNOWMAN) {
+            const ImU32 flake = IM_COL32(142, 214, 255, 255);
+            const float dot_r = std::max(1.0f, r * 0.17f);
+            dl->AddCircleFilled(ImVec2(center.x - r * 0.80f, center.y - r * 0.62f), dot_r, flake, 10);
+            dl->AddCircleFilled(ImVec2(center.x + r * 0.80f, center.y - r * 0.56f), dot_r, flake, 10);
+            dl->AddCircleFilled(ImVec2(center.x + r * 0.84f, center.y + r * 0.18f), dot_r, flake, 10);
+        }
+        break;
+    }
+    case RECOMP_STAGE_ICON_DAY: {
+        dl->AddCircleFilled(center, r * 0.44f, kGoldCol, 16);
+        for (int i = 0; i < 8; ++i) {
+            const float ang = static_cast<float>(i) * 0.78539816f;
+            const float c = std::cos(ang), sn = std::sin(ang);
+            dl->AddLine(ImVec2(center.x + c * r * 0.64f, center.y + sn * r * 0.64f),
+                ImVec2(center.x + c * r, center.y + sn * r), kGoldCol, stroke);
+        }
+        break;
+    }
+    case RECOMP_STAGE_ICON_NIGHT: {
+        dl->AddCircleFilled(center, r * 0.72f, IM_COL32(174, 212, 255, 255), 18);
+        dl->AddCircleFilled(ImVec2(center.x + r * 0.34f, center.y - r * 0.22f), r * 0.60f, kBgCol, 18);
+        dl->AddCircleFilled(ImVec2(center.x + r * 0.58f, center.y - r * 0.58f),
+            std::max(1.0f, r * 0.15f), kGoldCol, 10);
+        break;
+    }
+    case RECOMP_STAGE_ICON_FIRE: {
+        const ImVec2 outer[4] = {
+            ImVec2(center.x, center.y - r),
+            ImVec2(center.x + r * 0.72f, center.y + r * 0.22f),
+            ImVec2(center.x, center.y + r * 0.92f),
+            ImVec2(center.x - r * 0.72f, center.y + r * 0.22f),
+        };
+        const ImVec2 inner[4] = {
+            ImVec2(center.x, center.y - r * 0.38f),
+            ImVec2(center.x + r * 0.36f, center.y + r * 0.32f),
+            ImVec2(center.x, center.y + r * 0.72f),
+            ImVec2(center.x - r * 0.36f, center.y + r * 0.32f),
+        };
+        dl->AddConvexPolyFilled(outer, 4, IM_COL32(255, 118, 56, 255));
+        dl->AddConvexPolyFilled(inner, 4, kGoldCol);
+        break;
+    }
+    case RECOMP_STAGE_ICON_CALM: {
+        const ImU32 col = IM_COL32(150, 224, 238, 255);
+        dl->AddLine(ImVec2(center.x - r * 0.85f, center.y - r * 0.42f),
+            ImVec2(center.x + r * 0.85f, center.y - r * 0.42f), col, stroke);
+        dl->AddLine(ImVec2(center.x - r * 0.65f, center.y),
+            ImVec2(center.x + r * 0.65f, center.y), col, stroke);
+        dl->AddLine(ImVec2(center.x - r * 0.45f, center.y + r * 0.42f),
+            ImVec2(center.x + r * 0.45f, center.y + r * 0.42f), col, stroke);
+        break;
+    }
+    case RECOMP_STAGE_ICON_VARIANT:
+    default: {
+        const ImVec2 outer[4] = {
+            ImVec2(center.x, center.y - r * 0.88f),
+            ImVec2(center.x + r * 0.88f, center.y),
+            ImVec2(center.x, center.y + r * 0.88f),
+            ImVec2(center.x - r * 0.88f, center.y),
+        };
+        const ImVec2 inner[4] = {
+            ImVec2(center.x, center.y - r * 0.42f),
+            ImVec2(center.x + r * 0.42f, center.y),
+            ImVec2(center.x, center.y + r * 0.42f),
+            ImVec2(center.x - r * 0.42f, center.y),
+        };
+        dl->AddPolyline(outer, 4, IM_COL32(214, 224, 240, 220), ImDrawFlags_Closed, stroke);
+        dl->AddConvexPolyFilled(inner, 4, kGoldCol);
+        break;
+    }
+    }
+}
+
+void drawStageVariantPill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlayStageVariant &sv, const RecompOverlayHudLayout &layout)
+{
+    if (!sv.visible || !layout.hud.valid || sv.count < 2u) return;
+    ImFont *font = state.font_body != nullptr ? state.font_body : ImGui::GetFont();
+    if (font == nullptr) return;
+
+    const unsigned count = std::min<unsigned>(sv.count, RECOMP_OVERLAY_STAGE_MAX_STEPS);
+    const unsigned index = std::min<unsigned>(sv.index, count - 1u);
+    const bool show_prompt = !sv.confirming && sv.key_up[0] != '\0';
+    const bool has_key2 = show_prompt && sv.key_down[0] != '\0';
+    const bool is_keyboard = sv.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD;
+
+    char step_text[16];
+    std::snprintf(step_text, sizeof step_text, "%u/%u", index + 1u, count);
+
+    const float base_s = layout.hud.height() / kReferenceHeight;
+    const float max_pill_w = std::max(40.0f, layout.hud.width() - 16.0f * base_s);
+
+    auto measure = [&](float s, float &text_sz, float &badge_sz, float &badge_h,
+        float &label_w, float &step_w, float &k1_w, float &k2_w, float &slash_w, float &prompt_lbl_w) -> float {
+        text_sz = std::clamp(13.0f * s, 8.5f, 44.0f);
+        badge_sz = std::clamp(11.0f * s, 7.5f, 38.0f);
+        badge_h = badge_sz + 5.0f * s;
+        const float pad_x = 11.0f * s;
+        const float icon_w = 14.0f * s;
+        const float gap = 8.0f * s;
+        const float pip_w = 5.0f * s;
+        const float pip_gap = 3.0f * s;
+        const float pips_w = static_cast<float>(count) * pip_w + static_cast<float>(count - 1u) * pip_gap;
+        label_w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, sv.label).x;
+        step_w = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, step_text).x;
+        float w = pad_x * 2.0f + icon_w + 7.0f * s + label_w + gap + pips_w + 6.0f * s + step_w;
+        k1_w = k2_w = slash_w = prompt_lbl_w = 0.0f;
+        if (show_prompt) {
+            const float bpad = (is_keyboard ? 5.0f : 6.0f) * s;
+            k1_w = std::max(badge_h, font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, sv.key_up).x + bpad * 2.0f);
+            if (has_key2) {
+                slash_w = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, "/").x;
+                k2_w = std::max(badge_h, font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, sv.key_down).x + bpad * 2.0f);
+            }
+            prompt_lbl_w = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, "Variant").x;
+            w += gap * 2.0f + k1_w + (has_key2 ? 5.0f * s + slash_w + k2_w : 0.0f) + 6.0f * s + prompt_lbl_w;
+        }
+        return w;
+    };
+
+    float text_sz = 0.0f, badge_sz = 0.0f, badge_h = 0.0f;
+    float label_w = 0.0f, step_w = 0.0f, k1_w = 0.0f, k2_w = 0.0f, slash_w = 0.0f, prompt_lbl_w = 0.0f;
+    float s = base_s;
+    float pill_w = measure(s, text_sz, badge_sz, badge_h, label_w, step_w, k1_w, k2_w, slash_w, prompt_lbl_w);
+    if (pill_w > max_pill_w) {
+        s = std::max(0.45f, s * (max_pill_w / pill_w));
+        pill_w = measure(s, text_sz, badge_sz, badge_h, label_w, step_w, k1_w, k2_w, slash_w, prompt_lbl_w);
+    }
+
+    const float pad_x = 11.0f * s;
+    const float pad_y = 6.0f * s;
+    const float gap = 8.0f * s;
+    const float pill_h = std::max(text_sz, badge_h) + pad_y * 2.0f;
+    const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
+    const float x0 = std::floor(std::clamp(cx - pill_w * 0.5f, layout.hud.x0 + 2.0f,
+        std::max(layout.hud.x0 + 2.0f, layout.hud.x1 - pill_w - 2.0f)));
+    const float target_y = layout.hud.y0 + layout.hud.height() * (82.0f / kReferenceHeight);
+    const float y0 = std::floor(std::clamp(target_y, layout.hud.y0 + 2.0f,
+        std::max(layout.hud.y0 + 2.0f, layout.hud.y1 - pill_h - 2.0f)));
+    const float x1 = x0 + pill_w;
+    const float y1 = y0 + pill_h;
+    const float cy = (y0 + y1) * 0.5f;
+    const float rounding = 7.0f * s;
+    const float border = std::max(1.0f, 1.0f * s);
+
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), kBgCol, rounding);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), kRimCol, rounding, 0, border);
+    dl->AddLine(ImVec2(x0 + rounding, y0 + 1.0f), ImVec2(x1 - rounding, y0 + 1.0f),
+        IM_COL32(252, 208, 92, 145), std::max(1.2f, 1.4f * s));
+
+    float x = x0 + pad_x;
+    const float icon_w = 14.0f * s;
+    drawStageVariantIcon(dl, ImVec2(x + icon_w * 0.5f, cy), icon_w * 0.44f, sv.icon);
+    x += icon_w + 7.0f * s;
+
+    const ImVec2 label_sz = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, sv.label);
+    recomp_overlay_hud_draw_shadow_text(dl, font, text_sz, ImVec2(x, cy - label_sz.y * 0.5f),
+        kBrightCol, sv.label, s);
+    x += label_w + gap;
+
+    const float pip_w = 5.0f * s;
+    const float pip_h = 5.0f * s;
+    const float pip_gap = 3.0f * s;
+    for (unsigned i = 0u; i < count; ++i) {
+        const ImVec2 p0(x, cy - pip_h * 0.5f);
+        const ImVec2 p1(x + pip_w, cy + pip_h * 0.5f);
+        if (i == index) {
+            dl->AddRectFilled(p0, p1, kGoldCol, 1.5f * s);
+        } else {
+            dl->AddRectFilled(p0, p1, IM_COL32(255, 255, 255, 52), 1.5f * s);
+            dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 110), 1.5f * s, 0, std::max(0.8f, 0.8f * s));
+        }
+        x += pip_w + (i + 1u < count ? pip_gap : 0.0f);
+    }
+    x += 6.0f * s;
+
+    const ImVec2 step_sz = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, step_text);
+    dl->AddText(font, badge_sz, ImVec2(x, cy - step_sz.y * 0.5f), kMutedCol, step_text);
+    x += step_w;
+
+    if (show_prompt) {
+        x += gap;
+        dl->AddLine(ImVec2(x, y0 + 6.0f * s), ImVec2(x, y1 - 6.0f * s), kDivCol, border);
+        x += gap;
+
+        auto drawKeyBadge = [&](float bx, float bw, const char *key) {
+            const ImVec2 b0(bx, cy - badge_h * 0.5f);
+            const ImVec2 b1(bx + bw, cy + badge_h * 0.5f);
+            const float br = is_keyboard ? 3.5f * s : badge_h * 0.42f;
+            if (is_keyboard) {
+                dl->AddRectFilled(ImVec2(b0.x, b0.y + 1.4f * s), ImVec2(b1.x, b1.y + 1.4f * s),
+                    IM_COL32(18, 22, 32, 245), br);
+            }
+            dl->AddRectFilled(b0, b1,
+                is_keyboard ? IM_COL32(48, 56, 72, 242) : IM_COL32(40, 48, 66, 238), br);
+            dl->AddRect(b0, b1,
+                is_keyboard ? IM_COL32(205, 220, 245, 115) : IM_COL32(178, 194, 222, 118), br, 0, border);
+            const ImVec2 ks = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, key);
+            dl->AddText(font, badge_sz, ImVec2(bx + (bw - ks.x) * 0.5f, cy - ks.y * 0.5f), kBrightCol, key);
+        };
+
+        drawKeyBadge(x, k1_w, sv.key_up);
+        x += k1_w;
+        if (has_key2) {
+            x += 2.5f * s;
+            const ImVec2 ss = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, "/");
+            dl->AddText(font, badge_sz, ImVec2(x, cy - ss.y * 0.5f), IM_COL32(150, 166, 192, 220), "/");
+            x += slash_w + 2.5f * s;
+            drawKeyBadge(x, k2_w, sv.key_down);
+            x += k2_w;
+        }
+        x += 6.0f * s;
+        const ImVec2 ps = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, "Variant");
+        dl->AddText(font, badge_sz, ImVec2(x, cy - ps.y * 0.5f), IM_COL32(214, 224, 240, 245), "Variant");
+    }
+}
+
+void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlayRandomHint &rh, const RecompOverlayHudLayout &layout)
+{
+    if (!rh.visible || !layout.hud.valid || rh.key[0] == '\0') return;
+    ImFont *font = state.font_body != nullptr ? state.font_body : ImGui::GetFont();
+    if (font == nullptr) return;
+
+    const bool is_keyboard = rh.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float text_sz = std::clamp(13.0f * s, 8.5f, 44.0f);
+    const float badge_sz = std::clamp(11.0f * s, 7.5f, 38.0f);
+    const float badge_h = badge_sz + 5.0f * s;
+    const float pad_x = 11.0f * s;
+    const float pad_y = 6.0f * s;
+    const float bpad = (is_keyboard ? 5.0f : 6.0f) * s;
+    const float key_w = std::max(badge_h, font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, rh.key).x + bpad * 2.0f);
+    const float lbl_w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random").x;
+    const float pill_w = pad_x * 2.0f + key_w + 7.0f * s + lbl_w;
+    const float pill_h = std::max(text_sz, badge_h) + pad_y * 2.0f;
+    const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
+    const float x0 = std::floor(std::clamp(cx - pill_w * 0.5f, layout.hud.x0 + 2.0f,
+        std::max(layout.hud.x0 + 2.0f, layout.hud.x1 - pill_w - 2.0f)));
+    const float target_y = layout.hud.y0 + layout.hud.height() * (82.0f / kReferenceHeight);
+    const float y0 = std::floor(std::clamp(target_y, layout.hud.y0 + 2.0f,
+        std::max(layout.hud.y0 + 2.0f, layout.hud.y1 - pill_h - 2.0f)));
+    const float x1 = x0 + pill_w;
+    const float y1 = y0 + pill_h;
+    const float cy = (y0 + y1) * 0.5f;
+    const float rounding = 7.0f * s;
+    const float border = std::max(1.0f, 1.0f * s);
+
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), kBgCol, rounding);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), kRimCol, rounding, 0, border);
+    dl->AddLine(ImVec2(x0 + rounding, y0 + 1.0f), ImVec2(x1 - rounding, y0 + 1.0f),
+        IM_COL32(252, 208, 92, 145), std::max(1.2f, 1.4f * s));
+
+    const float bx = x0 + pad_x;
+    const ImVec2 b0(bx, cy - badge_h * 0.5f);
+    const ImVec2 b1(bx + key_w, cy + badge_h * 0.5f);
+    const float br = is_keyboard ? 3.5f * s : badge_h * 0.42f;
+    if (is_keyboard) {
+        dl->AddRectFilled(ImVec2(b0.x, b0.y + 1.4f * s), ImVec2(b1.x, b1.y + 1.4f * s),
+            IM_COL32(18, 22, 32, 245), br);
+    }
+    dl->AddRectFilled(b0, b1,
+        is_keyboard ? IM_COL32(48, 56, 72, 242) : IM_COL32(40, 48, 66, 238), br);
+    dl->AddRect(b0, b1,
+        is_keyboard ? IM_COL32(205, 220, 245, 115) : IM_COL32(178, 194, 222, 118), br, 0, border);
+    const ImVec2 ks = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, rh.key);
+    dl->AddText(font, badge_sz, ImVec2(bx + (key_w - ks.x) * 0.5f, cy - ks.y * 0.5f), kBrightCol, rh.key);
+
+    const ImVec2 ls = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random");
+    recomp_overlay_hud_draw_shadow_text(dl, font, text_sz,
+        ImVec2(bx + key_w + 7.0f * s, cy - ls.y * 0.5f), kBrightCol, "Random", s);
+}
+
 /* Generic text overlay (e.g. the quit prompt) or the dedicated camera HUD. */
 void buildTextPanel(const RecompOverlayText &text, float width, float height)
 {
@@ -572,13 +881,29 @@ void buildTextPanel(const RecompOverlayText &text, float width, float height)
     ImGui::End();
 }
 
-/* Twitch-style translucent chat feed anchored bottom-left, auto-fading after
-   RECOMP_LIVE_CHAT_HOLD_MS..RECOMP_LIVE_CHAT_FADE_MS unless the input box is open. */
-void buildChatPanel(float width, float height)
+/* Chat text; Float has no panel behind it, so it gets a drop shadow laid out
+   with ImGui's own wrap width (wrap_x is window-local, as PushTextWrapPos). */
+void chatText(const ImVec4 &col, const char *text, float wrap_x, bool shadow)
+{
+    if (shadow) {
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const float off = std::max(1.0f, 1.2f * ImGui::GetFontSize() / kFontPixels);
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(pos.x + off, pos.y + off), ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, col.w * 0.8f)),
+            text, nullptr, std::max(ImGui::GetWindowPos().x + wrap_x - pos.x, 1.0f));
+    }
+    ImGui::TextColored(col, "%s", text);
+}
+
+/* Twitch-style chat feed, bottom-left (Left) or across the bottom (Stretch with a
+   panel, Float without), auto-fading after RECOMP_LIVE_CHAT_HOLD_MS..FADE_MS
+   unless the input box is open. */
+void buildChatPanel(float width, float height, float display_aspect)
 {
     RecompLiveChatSnapshot snap;
     const uint64_t now_ms = recomp_host_monotonic_ms_u64();
     if (!recomp_live_chat_snapshot(&snap, now_ms)) return;
+    const bool floating = snap.placement == RECOMP_LIVE_CHAT_FLOAT;
 
     static const ImVec4 kPalette[] = {
         {0.40f, 0.85f, 1.00f, 1.0f}, {1.00f, 0.50f, 0.50f, 1.0f},
@@ -587,12 +912,21 @@ void buildChatPanel(float width, float height)
         {0.55f, 0.78f, 1.00f, 1.0f}, {0.72f, 0.95f, 0.42f, 1.0f},
         {1.00f, 0.58f, 0.84f, 1.0f}, {0.42f, 0.92f, 0.88f, 1.0f},
     };
-    const float panel_w = width * 0.34f < 260.0f ? 260.0f : (width * 0.34f > 540.0f ? 540.0f : width * 0.34f);
+    const float panel_w = snap.placement == RECOMP_LIVE_CHAT_LEFT ? std::clamp(width * 0.34f, 260.0f, 540.0f)
+        : width * 0.96f;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+        (floating ? ImGuiWindowFlags_NoBackground : 0);
 
-    ImGui::SetNextWindowPos(ImVec2(width * 0.02f, height * 0.93f), 0, ImVec2(0.0f, 1.0f));
+    float bottom = height * 0.93f;
+    if (snap.watching_tv) {
+        /* Keep clear of the watching bar at y=412 even when the game is letterboxed. */
+        const auto picture = recomp_overlay_hud_compute_layout(
+            width, height, display_aspect, false, false, false, false).picture;
+        bottom = picture.y0 + picture.height() * (404.0f / kReferenceHeight);
+    }
+    ImGui::SetNextWindowPos(ImVec2(width * 0.02f, bottom), 0, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f), ImVec2(panel_w, height * 0.48f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.04f, 0.07f, snap.typing ? 0.82f : 0.58f));
     ImGui::Begin("recomp-live-chat", nullptr, flags);
@@ -617,13 +951,15 @@ void buildChatPanel(float width, float height)
             }
             if (alpha <= 0.01f) continue;
             if (msg.xuid == 0u) {
-                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, alpha), "%s", msg.text);
+                chatText(ImVec4(1.0f, 0.45f, 0.40f, alpha), msg.text, wrap_w, floating);
             } else {
                 const ImVec4 base = kPalette[static_cast<size_t>((msg.xuid ^ (msg.xuid >> 17)) %
                     (sizeof kPalette / sizeof kPalette[0]))];
-                ImGui::TextColored(ImVec4(base.x, base.y, base.z, alpha), "%s:", msg.gamertag);
+                char tag[RECOMP_LIVE_CHAT_TAG_MAX + 1];
+                std::snprintf(tag, sizeof tag, "%s:", msg.gamertag);
+                chatText(ImVec4(base.x, base.y, base.z, alpha), tag, wrap_w, floating);
                 ImGui::SameLine(0.0f, 5.0f);
-                ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, alpha), "%s", msg.text);
+                chatText(ImVec4(0.95f, 0.96f, 0.98f, alpha), msg.text, wrap_w, floating);
             }
         }
         ImGui::SetScrollHereY(1.0f);
@@ -635,8 +971,10 @@ void buildChatPanel(float width, float height)
     if (snap.typing) {
         if (snap.count > 0u) ImGui::Separator();
         const bool blink = ((now_ms / 500u) & 1u) == 0u;
-        ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), "> %s%s", snap.draft, blink ? "_" : " ");
-        ImGui::TextColored(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide");
+        char line[RECOMP_LIVE_CHAT_TEXT_MAX + 4];
+        std::snprintf(line, sizeof line, "> %s%s", snap.draft, blink ? "_" : " ");
+        chatText(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), line, wrap_w, floating);
+        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide", wrap_w, floating);
     }
 
     ImGui::PopTextWrapPos();
@@ -717,6 +1055,8 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         recomp_overlay_hud_draw_frame_data(dl, state, hud.frame_data, layout);
         recomp_overlay_hud_draw_netplay(dl, state, hud.netplay, layout);
+        drawStageVariantPill(dl, state, hud.stage_variant, layout);
+        drawRandomHintPill(dl, state, hud.random_hint, layout);
     }
 
     if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {
@@ -725,7 +1065,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
     } else if (has_modal_text) {
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);
     }
-    buildChatPanel(io.DisplaySize.x, io.DisplaySize.y);
+    buildChatPanel(io.DisplaySize.x, io.DisplaySize.y, display_aspect);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     return draw_data != nullptr && draw_data->CmdListsCount > 0 ? draw_data : nullptr;
