@@ -47,6 +47,14 @@ uint8_t *recomp_memory(uint32_t at, size_t size)
     if (at >= sizeof ram || size > sizeof ram - at) abort();
     return ram + at;
 }
+static const char *last_noted_cat_path;
+static uint32_t last_noted_cat_size;
+void recomp_multi_cloth_note_cat(uint32_t guest_address, uint32_t size, const char *cat_path)
+{
+    (void)guest_address;
+    last_noted_cat_size = size;
+    last_noted_cat_path = cat_path;
+}
 uint32_t *recomp_memory_u32_checked(uint32_t at) { return (uint32_t *)(void *)recomp_memory(at, 4u); }
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
 {
@@ -620,11 +628,12 @@ int main(void)
     memset(ram + 0x00855bf4u, 0xff, 14u);
     memset(ram + 0x0087d3b8u, 0, 14u);
     stub_pick_slot = 0u;
-    /* Stock replacement r02 on Zack raw ID 2 stays active both offline and online. */
+    /* Stock replacement r02 on Zack raw ID 2 notes .cat and stays active both offline and online. */
     const uint32_t zack_pair2 = WORD(WORD(0x693b54u) + 2u * 4u);
     CHECK((zack_pair2 & 0xffffu) >= 0x4960u && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
+    last_noted_cat_path = NULL;
     CHECK(call(0xd6f60u, (zack_pair2 >> 16) & 0xffffu, BUFFER, 0x94u) == 3u);
-    CHECK(ram[BUFFER + 4u] == 4u);
+    CHECK(ram[BUFFER + 4u] == 4u && last_noted_cat_path == test_paths[3]);
     recomp_extra_costumes_set_online(true);
     CHECK(WORD(0x693b54u) != ZACK_PAIRS && WORD(WORD(0x693b54u) + 2u * 4u) == zack_pair2);
     recomp_extra_costumes_set_online(false);
@@ -677,13 +686,15 @@ int main(void)
     CHECK(recomp_runtime.registers.eax == 7u);
     CHECK(strcmp(recomp_extra_costume_stem(20u, 80u), "00") == 0);
     CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 6u && c_pos == 0u);
-    /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback. */
+    /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback,
+       and pre-zeroes size_out so a stale value cannot invalidate unrelated multi-cloth records. */
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 0x7f10u;
     WORD(0x2008u) = BUFFER;
     WORD(0x200cu) = 0x94u;
+    WORD(0x94u) = 0x5000u;
     recomp_extra_costumes_start_read_with_fallback(stub_fallback_read);
-    CHECK(recomp_runtime.registers.eax == 7u);
+    CHECK(recomp_runtime.registers.eax == 7u && last_noted_cat_size == 0u);
     recomp_extra_costumes_set_online(true);
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 20u;
