@@ -145,6 +145,7 @@ void recomp_hit_voice_set_rollback_frame(std::uint32_t frame, bool replaying)
     voiceFrame = frame;
     voiceReplaying = replaying;
 }
+extern "C" void recomp_jukebox_set_rollback_replaying(bool) {}
 
 static unsigned sleepCalls;
 // Spinning here is the pacing wait; a frame that never becomes ready is a hang, not a 15 s timeout.

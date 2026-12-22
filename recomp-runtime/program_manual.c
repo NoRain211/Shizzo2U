@@ -20,6 +20,7 @@
 #include "game_decomp.h"
 #include "game_hud_text.h"
 #include "input_adapter.h"
+#include "jukebox.h"
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
 #include "live_fight.h"
@@ -209,6 +210,46 @@ static void movie_scene_tick(void)
 }
 
 extern void sub_002A6BD0(void);
+extern void sub_000C8240(void);
+extern void sub_000F8F30(void);
+
+static bool guest_u32(uint32_t address, uint32_t *out)
+{
+    const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
+    const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
+    if (address == 0u ||
+        (window != 0u && window != RECOMP_XBOX_CACHED_ALIAS && window != RECOMP_XBOX_PHYSICAL_ALIAS) ||
+        offset > RECOMP_XBOX_RAM_SIZE - 4u)
+        return false;
+    *out = *recomp_memory_u32(address);
+    return true;
+}
+
+/* Read-only observer for Versus/Online Versus BGM rotation selection (0xc8240)
+   and ADX music player start (0xf8f30). Leaves guest memory and registers
+   untouched so rollback stays identical; host-side Jukebox rotation follows. */
+static void observe_versus_bgm_select(void)
+{
+    sub_000C8240();
+    recomp_jukebox_versus_select_bgm((uint8_t)(recomp_runtime.registers.eax & 0xffu));
+}
+
+static void observe_music_player_start(void)
+{
+    const uint32_t player = recomp_runtime.registers.ecx;
+    uint32_t bgm_id_raw = 0u;
+    const bool has_arg = guest_u32(recomp_runtime.registers.esp + 4u, &bgm_id_raw);
+    sub_000F8F30();
+    if (!has_arg) return;
+    /* adxt_get_dsound_buffer (0x2fc940): *(*(*(adxt + 0xc) + 0x50) + 8), where adxt = *(player + 0xc). */
+    uint32_t adxt = 0u, p1 = 0u, p2 = 0u, dsb = 0u;
+    if (guest_u32(player + 0xcu, &adxt) && guest_u32(adxt + 0xcu, &p1) &&
+        guest_u32(p1 + 0x50u, &p2) && guest_u32(p2 + 8u, &dsb)) {
+        recomp_jukebox_music_start((int32_t)bgm_id_raw, dsb);
+    } else {
+        recomp_jukebox_music_start((int32_t)bgm_id_raw, 0u);
+    }
+}
 
 /* voice_is_talking (0x2a6bd0, cdecl XUID low and high words, ret 0) lights a
    player's talk icon in the lobby and match setup. A remote talker whose
@@ -325,6 +366,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (stage != NULL) return stage;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;
+    if (guest_address == 0x000c8240u) return observe_versus_bgm_select;
+    if (guest_address == 0x000f8f30u) return observe_music_player_start;
     if (guest_address == 0x000d92c0u) return skip_startup_legal;
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;

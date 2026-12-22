@@ -57,6 +57,10 @@ void recomp_stop(int fallback_code, const char *format, ...)
 }
 void recomp_kernel_poll(void) { ++polls; }
 uint64_t recomp_xapi_performance_counter(void) { return UINT64_C(123456789000); }
+void sub_000C8240(void) {}
+void sub_000F8F30(void) {}
+void recomp_jukebox_versus_select_bgm(uint8_t bgm_id) { (void)bgm_id; }
+void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle) { (void)bgm_id; (void)dsb_handle; }
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
 {

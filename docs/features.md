@@ -318,6 +318,12 @@ in-game music.
   **Music Slot** (stage/fighter themes, remixes, Character Select, endings,
   etc.) and press **A** to assign the track; press **A** on **Slot Plays** to
   restore the original music. Assignments save to `jukebox/assignments.txt`.
+- **Versus / Online Versus music rotation:** Set **Versus Music** to `All Games`
+  to rotate character battle themes across all imported games in order (e.g.
+  `DOA2U -> DOA1U -> DOA3 -> DOA4 -> DOA2U`), or `Shuffle` to shuffle all
+  imported character battle themes without repeats. Plays on the host voice
+  while muting only the game's BGM stream, so it works in both local Versus
+  and **DOA ONLINE** without affecting rollback determinism.
 - **Now-playing toast:** When a track starts, a brief corner toast shows the
   album and track name in the game's HUD font (ASCII only; non-ASCII shows as
   `?`). Toggle with **PC Settings > Audio > Jukebox Toast** (always off online).
