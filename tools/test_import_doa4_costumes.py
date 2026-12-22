@@ -526,6 +526,8 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((old_dir / "s00_0.xpr").read_bytes(), b"NEW_X")
             self.assertEqual((old_dir / "s00_0.cat").read_bytes(), b"NEW_C")
             self.assertEqual((old_dir / "s00_0.mcl").read_bytes(), b"NEW_M")
+            manifest = json.loads((mods / "kas00" / "costumes" / "._doa4_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest, {"stems": {"kas00": "costumes/05/s00_0"}})
 
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
