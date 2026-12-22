@@ -292,9 +292,9 @@ struct RecompD3dPresenter {
     float target_scale_x = 1.0f, target_scale_y = 1.0f; // bound target / guest size
     uint32_t target_samples = 1u; // MSAA samples of the bound target
     // Occlusion queries: the open BEGIN, ended ones in submission order, reusable ones.
-    struct VisibilityQuery { ID3D11Query *query; uint32_t index; float samples_per_pixel; UINT64 carry; };
+    struct VisibilityQuery { ID3D11Query *query; uint32_t index; float samples_per_pixel; double carry; };
     ID3D11Query *visibility_active = nullptr;
-    UINT64 visibility_carry = 0u;
+    double visibility_carry = 0.0;
     std::vector<VisibilityQuery> visibility_pending;
     std::vector<ID3D11Query *> visibility_free;
     std::vector<uint32_t> visibility_lost; // ended on a lost device; they resolve first, as 0 pixels
@@ -930,7 +930,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     presenter->visibility_pending.clear();
     presenter->visibility_free.clear();
     presenter->visibility_drew = false;
-    presenter->visibility_carry = 0u;
+    presenter->visibility_carry = 0.0;
     if (presenter->context != nullptr) {
         presenter->context->OMSetRenderTargets(0u, nullptr, nullptr);
         presenter->context->ClearState();
@@ -1770,8 +1770,7 @@ RecompD3dPresenterError bindTarget(
     uint32_t host_width = mainWidth(presenter);
     uint32_t host_height = mainHeight(presenter);
 
-    // Full-frame targets match the main depth's dimensions and samples only
-    // when bound with depth; depthless targets stay 1x to avoid MSAA waste.
+    // Main-sized depthless offscreen targets stay 1x until bound with depth.
     const bool host_main = !target.offscreen ||
         (target.color.width == width && target.color.height == height);
     UINT samples = targetSamples(presenter, host_main, !target.offscreen || !target.no_depth);
@@ -1852,21 +1851,21 @@ RecompD3dPresenterError bindTarget(
                         desc.data, static_cast<unsigned long>(result));
                     return RECOMP_D3D_PRESENTER_HOST_FAILURE;
                 }
-                if (presenter->visibility_active != nullptr) {
-                    presenter->context->End(presenter->visibility_active);
+                ID3D11Query *vis = presenter->visibility_active;
+                if (vis != nullptr) {
+                    presenter->context->End(vis);
                     if (presenter->visibility_drew) {
                         UINT64 prior = 0u;
                         HRESULT hr;
-                        while ((hr = presenter->context->GetData(
-                            presenter->visibility_active, &prior, sizeof prior, 0u)) == S_FALSE) {}
-                        if (hr == S_OK) presenter->visibility_carry += prior;
+                        while ((hr = presenter->context->GetData(vis, &prior, sizeof prior, 0u)) == S_FALSE) {}
+                        if (hr == S_OK) {
+                            const double d = presenter->target_scale_x * presenter->target_scale_y * presenter->target_samples;
+                            presenter->visibility_carry += static_cast<double>(prior) / (d > 0.0 ? d : 1.0);
+                        }
                     }
                 }
-                blitPicture(presenter, entry->sample_view, render,
-                    fullViewport(entry->host_width, entry->host_height));
-                if (presenter->visibility_active != nullptr) {
-                    presenter->context->Begin(presenter->visibility_active);
-                }
+                blitPicture(presenter, entry->sample_view, render, fullViewport(entry->host_width, entry->host_height));
+                if (vis != nullptr) presenter->context->Begin(vis);
                 releaseCom(entry->render_view);
                 releaseCom(entry->sample_view);
                 entry->render_view = render;
@@ -5176,7 +5175,7 @@ RecompD3dPresenterError beginVisibility(RecompD3dPresenter *presenter)
 {
     presenter->visibility_interrupted = false;
     presenter->visibility_drew = false;
-    presenter->visibility_carry = 0u;
+    presenter->visibility_carry = 0.0;
     if (presenter->visibility_active != nullptr) {
         presenter->context->End(presenter->visibility_active);
     } else if (!presenter->visibility_free.empty()) {
@@ -5205,9 +5204,9 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
     presenter->visibility_free.reserve(
         presenter->visibility_free.size() + presenter->visibility_pending.size() + 1u);
     presenter->context->End(presenter->visibility_active);
-    if (!presenter->visibility_drew && presenter->visibility_carry == 0u) {
+    if (!presenter->visibility_drew && presenter->visibility_carry == 0.0) {
         presenter->visibility_free.push_back(presenter->visibility_active);
-        presenter->visibility_pending.push_back({nullptr, index, 1.0f, 0u});
+        presenter->visibility_pending.push_back({nullptr, index, 1.0f, 0.0});
     } else {
         // Host samples per guest pixel of the target bound when counting ends.
         presenter->visibility_pending.push_back({presenter->visibility_active, index,
@@ -5216,7 +5215,7 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
     }
     presenter->visibility_active = nullptr;
     presenter->visibility_drew = false;
-    presenter->visibility_carry = 0u;
+    presenter->visibility_carry = 0.0;
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -5783,7 +5782,7 @@ D3dBackendVisibilityPoll d3d_backend_poll_visibility(
     presenter->visibility_free.push_back(front.query);
     *index = front.index;
     *pixels = static_cast<uint32_t>((std::min)(
-        std::floor(static_cast<double>(samples + front.carry) / front.samples_per_pixel + 0.5), 4294967295.0));
+        std::floor(static_cast<double>(samples) / front.samples_per_pixel + front.carry + 0.5), 4294967295.0));
     return D3D_BACKEND_VISIBILITY_READY;
 }
 

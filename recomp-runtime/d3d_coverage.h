@@ -115,6 +115,7 @@ inline bool recompD3dTriangleCovers(
                     const double *a = screen[i], *b = screen[(i + 1u) % count];
                     const double edx = sign * (b[0] - a[0]);
                     const double edy = sign * (b[1] - a[1]);
+                    if (edx == 0.0 && edy == 0.0) continue;
                     const double edge = edx * (py - a[1]) - edy * (px - a[0]);
                     if (edge < 0.0 || (edge == 0.0 && !(edy < 0.0 || (edy == 0.0 && edx > 0.0)))) {
                         inside = false;
