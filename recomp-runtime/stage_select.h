@@ -28,6 +28,34 @@ void recomp_stage_select_set_open_hook(RecompStageOpenHook hook);
 typedef void (*RecompStageConfirmHook)(uint8_t stage);
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook);
 
+typedef enum RecompStageVariantKind {
+    RECOMP_STAGE_VARIANT_NONE = 0,
+    RECOMP_STAGE_VARIANT_WHITE_STORM = 1,
+    RECOMP_STAGE_VARIANT_AERIAL_GARDENS = 2,
+    RECOMP_STAGE_VARIANT_GREAT_OPERA = 3,
+    RECOMP_STAGE_VARIANT_MIYAMA = 4,
+} RecompStageVariantKind;
+
+typedef struct RecompStageVariantState {
+    RecompStageVariantKind kind;
+    uint8_t index;    /* 0..count-1 */
+    uint8_t count;    /* 2 or 4 when kind != NONE */
+    uint8_t stage_id; /* effective stage id for the focused row */
+    bool online;
+    bool confirming;  /* stage already confirmed; variant stepping locked */
+} RecompStageVariantState;
+
+/* Read-only snapshot of the currently focused Stage Select row's supported
+   variant state. Returns false for Random, single-variant rows, or offline-only
+   variants while online. Never mutates guest memory. */
+bool recomp_stage_select_current_variant(RecompStageVariantState *out);
+
+/* Called from stage_select_confirm_input (0x1357f0) with the focused row's
+   active variant state (or NULL when inapplicable), and with NULL when
+   stage_select_open_grid (0x1357a0) opens a fresh grid. */
+typedef void (*RecompStageVariantHook)(const RecompStageVariantState *state);
+void recomp_stage_select_set_variant_hook(RecompStageVariantHook hook);
+
 #ifdef __cplusplus
 }
 #endif

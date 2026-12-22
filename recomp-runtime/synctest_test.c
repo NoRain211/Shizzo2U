@@ -9,6 +9,8 @@ static int failures;
 
 static void world_save(void *state) { memcpy(state, world, sizeof world); }
 static void world_restore(const void *state) { memcpy(world, state, sizeof world); }
+static unsigned releases;
+static void world_release(void *state) { (void)state; ++releases; }
 static void extra_save(void *state) { memcpy(state, extra, sizeof extra); }
 static void extra_restore(const void *state) { memcpy(extra, state, sizeof extra); }
 
@@ -31,7 +33,7 @@ static bool guarded_restorable(const void *state, size_t size)
 
 static const RecompSyncTestModule skip_modules[] = {
     {"world", sizeof world, world_save, world_restore},
-    {"guarded", sizeof guarded, guarded_save, guarded_restore, NULL, guarded_restorable, false, NULL},
+    {"guarded", sizeof guarded, guarded_save, guarded_restore, NULL, guarded_restorable, false, NULL, NULL},
 };
 
 static unsigned char prepared_byte;
@@ -245,6 +247,18 @@ int main(void)
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
 
+    const RecompSyncTestModule owned = {
+        "owned", sizeof world, world_save, world_restore, NULL, NULL, false, world_release};
+    recomp_synctest_set_modules(&owned, 1u);
+    check("owned ring", recomp_rollback_ring_init(1u));
+    for (uint32_t frame = 0u; frame < 3u; ++frame)
+        check("owned save", recomp_rollback_ring_save(frame));
+    check("release overwritten save", releases == 1u);
+    check("release discarded future", recomp_rollback_ring_load(1u) && releases == 2u);
+    check("release on rematch", recomp_rollback_ring_init(1u) && releases == 3u);
+    check("save after rematch", recomp_rollback_ring_save(4u));
+    recomp_synctest_set_modules(modules, 1u);
+    check("release with original module", recomp_rollback_ring_init(1u) && releases == 4u);
     // A later module rejection and a refused RAM rewind release preparations.
     recomp_synctest_set_modules(reject_prepared_modules, 2u);
     recomp_synctest_configure(true, 1u, false);

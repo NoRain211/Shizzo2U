@@ -2669,6 +2669,19 @@ static void bridge_nt_read_file(void)
         if (recomp_kernel_read_hook != NULL && bytes_read != 0u) {
             recomp_kernel_read_hook(file_handles[i].host_path, read_offset);
         }
+        if (bytes_read != 0u) {
+            /* An oversized model's load names its file only by these header
+               bytes, so the read that put them in the buffer says which file. */
+            const char *xpr = NULL;
+            bool starts = false;
+            if (file_handles[i].overlay != NULL) {
+                xpr = recomp_mod_overlay_big_xpr_at(file_handles[i].overlay, read_offset, &starts);
+            } else if (read_offset == 0u) {
+                starts = true;
+                xpr = recomp_mod_big_xpr_path(file_handles[i].host_path);
+            }
+            if (starts) recomp_mod_note_xpr_read(buffer, xpr);
+        }
         file_handles[i].cursor = read_offset + bytes_read;
         status = bytes_read == 0u && length != 0u
             ? RECOMP_STATUS_END_OF_FILE
