@@ -171,12 +171,13 @@ struct RecompD3dFingerprintMemo {
         uint32_t generation = 0u;
     };
 
-    Slot slots[kSlots]{};
-    uint8_t next_way[kSets]{};
+    std::vector<Slot> slots;
+    std::vector<uint8_t> next_way;
     uint32_t generation = 1u;
 
     void clear()
     {
+        if (slots.empty()) return;
         if (++generation == 0u) {
             for (Slot &slot : slots) slot.generation = 0u;
             generation = 1u;
@@ -187,6 +188,10 @@ struct RecompD3dFingerprintMemo {
     {
         if (bytes == nullptr || size <= kFullHashLimit) {
             return recompD3dTextureFingerprint(bytes, size);
+        }
+        if (slots.empty()) {
+            slots.resize(kSlots);
+            next_way.assign(kSets, 0u);
         }
         const auto *data = static_cast<const uint8_t *>(bytes);
         uint64_t head = 0u, mid = 0u, tail = 0u;

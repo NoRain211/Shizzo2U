@@ -324,6 +324,7 @@ uint64_t D3dFrameInterpolator::cameraKey(const RecompD3dPresenterDrawCommand &dr
 uint64_t D3dFrameInterpolator::HashMemo::hash(const void *ptr, size_t len)
 {
     if (ptr == nullptr || len == 0u) return recompD3dTextureFingerprint(ptr, len);
+    if (slots.empty()) slots.resize(kSlots);
     uint64_t k = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ptr)) * 0x9e3779b97f4a7c15ull) ^
         (static_cast<uint64_t>(len) * 0xbf58476d1ce4e5b9ull);
     k ^= k >> 32u;

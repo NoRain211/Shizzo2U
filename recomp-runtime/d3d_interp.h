@@ -142,11 +142,12 @@ private:
             uint64_t hash = 0u;
             uint32_t gen = 0u;
         };
-        Slot slots[kSlots]{};
+        std::vector<Slot> slots;
         uint32_t gen = 1u;
 
         void clear()
         {
+            if (slots.empty()) return;
             if (++gen == 0u) {
                 for (Slot &slot : slots) slot.gen = 0u;
                 gen = 1u;
