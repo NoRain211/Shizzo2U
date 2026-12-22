@@ -1433,6 +1433,7 @@ if(RECOMP_PROGRAM_DIR)
             -Wno-parentheses-equality
             $<$<CONFIG:Release>:-O2>
             $<$<CONFIG:Release>:-fno-inline-functions>)
+        target_compile_options(recomp_runner_objects PRIVATE -fno-math-errno)
     endif()
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)

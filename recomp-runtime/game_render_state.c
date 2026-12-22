@@ -16,6 +16,11 @@
 
 #include <string.h>
 
+/* program_adapters.c: manual group hook, then generated body, then kernel
+   import, with its own per-address cache. */
+RecompFunction recomp_program_lookup(uint32_t guest_address);
+extern uint32_t recomp_program_lookup_generation;
+
 /* The 5849 D3D8 and CRT entries these functions call. Each one has a host
    adapter bound to its address, so a call must not be inlined away. */
 enum {
@@ -31,6 +36,75 @@ enum {
     SDK_DRAW_INDEXED = 0x00348450u,          /* stdcall (count, first, indices) */
     CRT_FTOL = 0x003354e0u,                  /* x87 ST(0) -> EDX:EAX */
 };
+
+enum {
+    STATE_CALLEE_SET_MATERIAL,
+    STATE_CALLEE_SET_RENDER_STATE_SIMPLE,
+    STATE_CALLEE_SET_CULL_MODE,
+    STATE_CALLEE_SET_TEXTURE_FACTOR,
+    STATE_CALLEE_SET_TEXTURE,
+    STATE_CALLEE_SET_TEXCOORD_INDEX,
+    STATE_CALLEE_SET_INDICES,
+    STATE_CALLEE_SET_STREAM_SOURCE,
+    STATE_CALLEE_SET_VERTEX_SHADER,
+    STATE_CALLEE_DRAW_INDEXED,
+    STATE_CALLEE_CRT_FTOL,
+    STATE_CALLEE_COUNT
+};
+
+static struct {
+    uint32_t address;
+    RecompFunction target;
+} state_callees[STATE_CALLEE_COUNT] = {
+    [STATE_CALLEE_SET_MATERIAL]            = {SDK_SET_MATERIAL, NULL},
+    [STATE_CALLEE_SET_RENDER_STATE_SIMPLE] = {SDK_SET_RENDER_STATE_SIMPLE, NULL},
+    [STATE_CALLEE_SET_CULL_MODE]           = {SDK_SET_CULL_MODE, NULL},
+    [STATE_CALLEE_SET_TEXTURE_FACTOR]      = {SDK_SET_TEXTURE_FACTOR, NULL},
+    [STATE_CALLEE_SET_TEXTURE]             = {SDK_SET_TEXTURE, NULL},
+    [STATE_CALLEE_SET_TEXCOORD_INDEX]      = {SDK_SET_TEXCOORD_INDEX, NULL},
+    [STATE_CALLEE_SET_INDICES]             = {SDK_SET_INDICES, NULL},
+    [STATE_CALLEE_SET_STREAM_SOURCE]       = {SDK_SET_STREAM_SOURCE, NULL},
+    [STATE_CALLEE_SET_VERTEX_SHADER]       = {SDK_SET_VERTEX_SHADER, NULL},
+    [STATE_CALLEE_DRAW_INDEXED]            = {SDK_DRAW_INDEXED, NULL},
+    [STATE_CALLEE_CRT_FTOL]                = {CRT_FTOL, NULL},
+};
+
+static RecompFunction state_callee(unsigned callee)
+{
+    static uint32_t generation;
+
+    if (RECOMP_UNLIKELY(generation != recomp_program_lookup_generation)) {
+        generation = recomp_program_lookup_generation;
+        for (unsigned i = 0u; i < (unsigned)STATE_CALLEE_COUNT; ++i) {
+            state_callees[i].target = recomp_program_lookup(state_callees[i].address);
+        }
+    }
+    return state_callees[callee].target;
+}
+
+static void state_invoke(
+    uint32_t return_address, unsigned callee,
+    const uint32_t *arguments, unsigned count)
+{
+    const RecompFunction target = state_callee(callee);
+
+    if (RECOMP_LIKELY(target != NULL)) {
+        const uint32_t saved_esp = recomp_runtime.registers.esp;
+
+        for (unsigned i = count; i > 0u; --i) {
+            recomp_runtime.registers.esp -= 4u;
+            *recomp_memory_u32(recomp_runtime.registers.esp) = arguments[i - 1u];
+        }
+        recomp_runtime.registers.esp -= 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = return_address;
+        target();
+        recomp_runtime.registers.esp = saved_esp;
+        return;
+    }
+    /* Fall back when a test harness mocks calls through recomp_dispatch_indirect_site
+       instead of recomp_program_lookup. */
+    kernel_call_guest_at(return_address, state_callees[callee].address, arguments, count);
+}
 
 /* The word the presenter watches (g_deferred_state_dirty); a bit marks a state
    that changed. */
@@ -220,7 +294,7 @@ static uint32_t round_to_integer(double value)
 
     recomp_runtime.fpu_stack[top] = value;
     recomp_runtime.fpu_top = top;
-    kernel_call_guest_at(0x00286e38u, CRT_FTOL, NULL, 0u);
+    state_invoke(0x00286e38u, STATE_CALLEE_CRT_FTOL, NULL, 0u);
     return recomp_runtime.registers.eax;
 }
 
@@ -238,14 +312,14 @@ static void set_texture(uint32_t return_address, uint32_t stage, uint32_t textur
 {
     const uint32_t arguments[2] = {stage, texture};
 
-    kernel_call_guest_at(return_address, SDK_SET_TEXTURE, arguments, 2u);
+    state_invoke(return_address, STATE_CALLEE_SET_TEXTURE, arguments, 2u);
 }
 
 static void set_texcoord_index(uint32_t return_address, uint32_t stage, uint32_t value)
 {
     const uint32_t arguments[2] = {stage, value};
 
-    kernel_call_guest_at(return_address, SDK_SET_TEXCOORD_INDEX, arguments, 2u);
+    state_invoke(return_address, STATE_CALLEE_SET_TEXCOORD_INDEX, arguments, 2u);
 }
 
 /* Guest 0x00286790(ECX = bounding sphere {x, y, z, radius}): 1 when the sphere
@@ -384,7 +458,7 @@ void game_render_bind_material_stages(
             if (arg1 == D3DTA_TFACTOR) {
                 const uint32_t arguments[1] = {packed_texture_factor()};
 
-                kernel_call_guest_at(0x00286e46u, SDK_SET_TEXTURE_FACTOR, arguments, 1u);
+                state_invoke(0x00286e46u, STATE_CALLEE_SET_TEXTURE_FACTOR, arguments, 1u);
                 cache->alpha_op = 0xffu;
             }
         }
@@ -495,14 +569,14 @@ void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
 
             recomp_runtime.registers.ecx = RENDER_STATE_DEPTH_MASK;
             recomp_runtime.registers.edx = value;
-            kernel_call_guest_at(0x00286c54u, SDK_SET_RENDER_STATE_SIMPLE, NULL, 0u);
+            state_invoke(0x00286c54u, STATE_CALLEE_SET_RENDER_STATE_SIMPLE, NULL, 0u);
             *recomp_memory_u32(DEFERRED_Z_WRITE_ENABLE) = value;
         }
         if ((changed & 0x80000003u) != 0u) {
             const uint32_t arguments[1] = {
                 *recomp_memory_u32(MATERIAL_CULL_TABLE + (flags & 3u) * 4u)};
 
-            kernel_call_guest_at(0x00286c74u, SDK_SET_CULL_MODE, arguments, 1u);
+            state_invoke(0x00286c74u, STATE_CALLEE_SET_CULL_MODE, arguments, 1u);
         }
         *recomp_memory_u32(MATERIAL_FLAGS_BOUND) = flags;
     }
@@ -527,7 +601,7 @@ void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
         const float opacity = game_guest_read_f32(MATERIAL_OPACITY);
 
         if (opacity == game_guest_read_f32(MATERIAL_OPAQUE)) {
-            kernel_call_guest_at(0x00286d25u, SDK_SET_MATERIAL, arguments, 1u);
+            state_invoke(0x00286d25u, STATE_CALLEE_SET_MATERIAL, arguments, 1u);
         } else {
             const float saved = game_guest_read_f32(material + MATERIAL_SPECULAR_POWER);
 
@@ -535,7 +609,7 @@ void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
                 game_guest_write_f32(spec_spill_slot, saved);
             }
             game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved * opacity);
-            kernel_call_guest_at(0x00286d0au, SDK_SET_MATERIAL, arguments, 1u);
+            state_invoke(0x00286d0au, STATE_CALLEE_SET_MATERIAL, arguments, 1u);
             game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved);
         }
     }
@@ -591,17 +665,17 @@ static void draw_mesh_chunk_impl(
 
         arguments[0] = *recomp_memory_u32(MESH_ID_SHADER + binding * 8u) ^
             *recomp_memory_u32(MESH_SHADER_HANDLE + shader * 8u);
-        kernel_call_guest_at(0x00287045u, SDK_SET_VERTEX_SHADER, arguments, 1u);
+        state_invoke(0x00287045u, STATE_CALLEE_SET_VERTEX_SHADER, arguments, 1u);
 
         arguments[0] = 0u;
         arguments[1] = *recomp_memory_u32(stream + MESH_STREAM_DATA);
         arguments[2] = *recomp_memory_u32(MESH_ID_OFFSET + binding * 8u) +
             *recomp_memory_u32(MESH_SHADER_OFFSET + shader * 8u);
-        kernel_call_guest_at(0x0028705du, SDK_SET_STREAM_SOURCE, arguments, 3u);
+        state_invoke(0x0028705du, STATE_CALLEE_SET_STREAM_SOURCE, arguments, 3u);
 
         arguments[0] = *recomp_memory_u32(stream + MESH_STREAM_INDICES);
         arguments[1] = 0u;
-        kernel_call_guest_at(0x00287068u, SDK_SET_INDICES, arguments, 2u);
+        state_invoke(0x00287068u, STATE_CALLEE_SET_INDICES, arguments, 2u);
         *recomp_memory_u32(MESH_BOUND_ID) = binding;
     }
 
@@ -618,7 +692,7 @@ static void draw_mesh_chunk_impl(
                draw leaves its arguments two words higher. */
             recomp_runtime.registers.esp = entry - 8u;
         }
-        kernel_call_guest_at(0x0028708bu, SDK_DRAW_INDEXED, arguments, 3u);
+        state_invoke(0x0028708bu, STATE_CALLEE_DRAW_INDEXED, arguments, 3u);
     }
 
     if (preserve_stack_frame) {

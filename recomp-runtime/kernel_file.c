@@ -88,6 +88,8 @@ static HostRead *reads_queued;
 static unsigned reads_running; /* taken off the queue, not yet done */
 static int read_worker_state; /* 0 not started, 1 running, -1 failed */
 #ifdef _WIN32
+void recomp_kernel_signal_host_wait(void);
+bool recomp_kernel_wait_host_signaled(bool (*done)(void *context), void *context);
 static SRWLOCK read_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE read_queued = CONDITION_VARIABLE_INIT;
 static CONDITION_VARIABLE read_finished = CONDITION_VARIABLE_INIT;
@@ -162,6 +164,9 @@ static void *read_worker(void *unused)
         read->done = 1;
         --reads_running;
         wake_reads(read_finished);
+#ifdef _WIN32
+        recomp_kernel_signal_host_wait();
+#endif
     }
 }
 
@@ -200,7 +205,11 @@ static void run_host_read(HostRead *read)
     *tail = read;
     wake_reads(read_queued);
     unlock_reads();
+#ifdef _WIN32
+    if (recomp_kernel_wait_host_signaled(host_read_done, read)) return;
+#else
     if (recomp_kernel_wait_host(host_read_done, read)) return;
+#endif
     lock_reads();
     while (!read->done) wait_reads(read_finished);
     unlock_reads();

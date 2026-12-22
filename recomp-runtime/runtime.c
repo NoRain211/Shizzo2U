@@ -425,12 +425,11 @@ static void check_watch_write(void)
    device accesses on the general path, including the preceding OHCI flush. */
 static uint8_t *find_direct_ram(uint32_t guest_address, size_t width)
 {
-    uint32_t window = guest_address & ~(XBOX_RAM_SIZE - 1u);
     uint32_t offset = guest_address & (XBOX_RAM_SIZE - 1u);
 
     if (direct_ram == NULL || watch.active || recomp_runtime.accesses != NULL ||
-        (window != 0u && window != XBOX_CACHED_ALIAS &&
-         window != XBOX_PHYSICAL_ALIAS) || width > XBOX_RAM_SIZE - offset) {
+        ((0x40010001u >> (guest_address >> 27u)) & 1u) == 0u ||
+        width > XBOX_RAM_SIZE || offset > XBOX_RAM_SIZE - width) {
         return NULL;
     }
     return direct_ram + offset;
@@ -438,10 +437,14 @@ static uint8_t *find_direct_ram(uint32_t guest_address, size_t width)
 
 /* Keep device and diagnostic work out of the inlined RAM accessors. */
 #if defined(_MSC_VER)
-__declspec(noinline)
-#elif defined(__GNUC__)
-__attribute__((noinline))
+#define RECOMP_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define RECOMP_NOINLINE __attribute__((noinline))
+#else
+#define RECOMP_NOINLINE
 #endif
+
+RECOMP_NOINLINE
 static uint8_t *recomp_memory_slow(uint32_t guest_address, size_t width)
 {
     uint8_t *memory;
@@ -533,12 +536,16 @@ void recomp_guest_memcpy(
     uint8_t *destination_data;
     const uint8_t *source_data;
 
-    if (size == 0u) {
+    if (RECOMP_UNLIKELY(size == 0u)) {
         return;
     }
 
-    source_data = recomp_memory(source, size);
-    destination_data = recomp_memory(destination, size);
+    source_data = recomp_memory_ram(source, size);
+    destination_data = recomp_memory_ram(destination, size);
+    if (RECOMP_UNLIKELY(source_data == NULL || destination_data == NULL)) {
+        source_data = recomp_memory(source, size);
+        destination_data = recomp_memory(destination, size);
+    }
     memcpy(destination_data, source_data, size);
 }
 
@@ -549,11 +556,14 @@ void recomp_guest_memset(
 {
     uint8_t *destination_data;
 
-    if (size == 0u) {
+    if (RECOMP_UNLIKELY(size == 0u)) {
         return;
     }
 
-    destination_data = recomp_memory(destination, size);
+    destination_data = recomp_memory_ram(destination, size);
+    if (RECOMP_UNLIKELY(destination_data == NULL)) {
+        destination_data = recomp_memory(destination, size);
+    }
     memset(destination_data, value, size);
 }
 
@@ -561,11 +571,14 @@ void recomp_guest_load(void *destination, uint32_t source, size_t size)
 {
     const uint8_t *source_data;
 
-    if (size == 0u) {
+    if (RECOMP_UNLIKELY(size == 0u)) {
         return;
     }
 
-    source_data = recomp_memory(source, size);
+    source_data = recomp_memory_ram(source, size);
+    if (RECOMP_UNLIKELY(source_data == NULL)) {
+        source_data = recomp_memory(source, size);
+    }
     memcpy(destination, source_data, size);
 }
 
@@ -573,11 +586,14 @@ void recomp_guest_store(uint32_t destination, const void *source, size_t size)
 {
     uint8_t *destination_data;
 
-    if (size == 0u) {
+    if (RECOMP_UNLIKELY(size == 0u)) {
         return;
     }
 
-    destination_data = recomp_memory(destination, size);
+    destination_data = recomp_memory_ram(destination, size);
+    if (RECOMP_UNLIKELY(destination_data == NULL)) {
+        destination_data = recomp_memory(destination, size);
+    }
     memcpy(destination_data, source, size);
 }
 
@@ -754,26 +770,13 @@ static void report_dispatch_stack(void)
     }
 }
 
-static void recomp_dispatch_indirect_from(
+RECOMP_NOINLINE
+static void report_unresolved_indirect(
     uint32_t guest_address,
     uint32_t saved_esp,
     const char *member,
     int line)
 {
-    if (dispatch_depth < sizeof dispatch_stack / sizeof dispatch_stack[0]) {
-        dispatch_stack[dispatch_depth] = (RecompDispatchFrame){
-            .guest_address = guest_address,
-            .member = member,
-            .line = line,
-        };
-    }
-    ++dispatch_depth;
-    if (recomp_dispatch(guest_address)) {
-        --dispatch_depth;
-        return;
-    }
-    --dispatch_depth;
-
     /* Encoded kernel thunks read as 0x8000xxxx; name the missing import. */
     if ((guest_address & 0xffff0000u) == 0x80000000u) {
         uint32_t ordinal = guest_address & 0xffffu;
@@ -816,6 +819,29 @@ static void recomp_dispatch_indirect_from(
             line);
     }
     recomp_stop(2, "indirect:0x%08" PRIx32, guest_address);
+}
+
+static void recomp_dispatch_indirect_from(
+    uint32_t guest_address,
+    uint32_t saved_esp,
+    const char *member,
+    int line)
+{
+    if (dispatch_depth < sizeof dispatch_stack / sizeof dispatch_stack[0]) {
+        dispatch_stack[dispatch_depth] = (RecompDispatchFrame){
+            .guest_address = guest_address,
+            .member = member,
+            .line = line,
+        };
+    }
+    ++dispatch_depth;
+    if (RECOMP_LIKELY(recomp_dispatch(guest_address))) {
+        --dispatch_depth;
+        return;
+    }
+    --dispatch_depth;
+
+    report_unresolved_indirect(guest_address, saved_esp, member, line);
 }
 
 void recomp_dispatch_indirect(uint32_t guest_address, uint32_t saved_esp)
@@ -862,7 +888,12 @@ bool recomp_dispatch_frame_at(
 
 void recomp_dispatch_context_save(RecompDispatchContext *context)
 {
-    memcpy(context->frames, dispatch_stack, sizeof dispatch_stack);
+    size_t capacity = sizeof dispatch_stack / sizeof dispatch_stack[0];
+    size_t count = dispatch_depth < capacity ? dispatch_depth : capacity;
+
+    if (count != 0u) {
+        memcpy(context->frames, dispatch_stack, count * sizeof(RecompDispatchFrame));
+    }
     context->depth = dispatch_depth;
     context->last_address = recomp_last_dispatch_address;
 }
@@ -875,7 +906,12 @@ void recomp_dispatch_context_clear(void)
 
 void recomp_dispatch_context_restore(const RecompDispatchContext *context)
 {
-    memcpy(dispatch_stack, context->frames, sizeof dispatch_stack);
+    size_t capacity = sizeof dispatch_stack / sizeof dispatch_stack[0];
+    size_t count = context->depth < capacity ? context->depth : capacity;
+
+    if (count != 0u) {
+        memcpy(dispatch_stack, context->frames, count * sizeof(RecompDispatchFrame));
+    }
     dispatch_depth = context->depth;
     recomp_last_dispatch_address = context->last_address;
 }
