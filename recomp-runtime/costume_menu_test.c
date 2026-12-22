@@ -1,0 +1,305 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Focused SDL3 + input host + overlay tests for costume_menu.c. */
+#include "costume_menu.h"
+
+#include "costume_inject.h"
+#include "free_camera_adapter.h"
+#include "input_host_win32.h"
+#include "input_keyboard_win32.h"
+#include "input_pulse_source.h"
+#include "overlay_text.h"
+
+#include <SDL3/SDL.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #condition); return 1; } } while (0)
+
+/* Minimal stubs for the DOAXBV pack/disc reader and free-camera query so
+   costume_menu.c runs against real SDL3, input_host_win32.c and overlay_text.c. */
+struct RecompSuitDisc { int unused; };
+struct RecompSuitPack { int unused; };
+
+static struct RecompSuitDisc stub_disc;
+static struct RecompSuitPack stub_pack;
+static const RecompSuitPackGirl stub_girls[] = {
+    {"kasumi", 0.0f, 0.0f},
+    {"ayane", 0.0f, 0.0f},
+};
+static const RecompSuitPackSuit stub_suits[] = {
+    {0u, 40u, "Kasumi Suit A"},
+    {0u, 41u, "Kasumi Suit B"},
+    {1u, 158u, "Ayane Suit A"},
+    {1u, 159u, "Ayane Suit B"},
+};
+static RecompCostumeAsset stub_assets[4];
+static bool free_camera_on;
+
+RecompSuitDisc *recomp_suit_disc_open(const char *directory)
+{
+    return (directory != NULL && *directory != '\0') ? &stub_disc : NULL;
+}
+
+RecompSuitPack *recomp_suit_pack_open(const char *path)
+{
+    return (path != NULL && *path != '\0') ? &stub_pack : NULL;
+}
+
+uint32_t recomp_suit_pack_suit_count(const RecompSuitPack *pack)
+{
+    return pack == &stub_pack ? (uint32_t)(sizeof stub_suits / sizeof stub_suits[0]) : 0u;
+}
+
+const RecompSuitPackSuit *recomp_suit_pack_suit(const RecompSuitPack *pack, uint32_t index)
+{
+    return (pack == &stub_pack && index < sizeof stub_suits / sizeof stub_suits[0]) ? &stub_suits[index] : NULL;
+}
+
+const RecompSuitPackGirl *recomp_suit_pack_girl(const RecompSuitPack *pack, uint32_t index)
+{
+    return (pack == &stub_pack && index < sizeof stub_girls / sizeof stub_girls[0]) ? &stub_girls[index] : NULL;
+}
+
+int recomp_suit_origin(uint32_t suit_id)
+{
+    return suit_id < 100u ? 0 : 1;
+}
+
+RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
+    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    (void)cache; (void)pack; (void)disc; (void)failed; (void)worn; (void)worn_count;
+    return (index >= 0 && index < (int)(sizeof stub_assets / sizeof stub_assets[0])) ? &stub_assets[index] : NULL;
+}
+
+bool recomp_free_camera_active(void) { return free_camera_on; }
+
+static void set_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+static void disable_physical_pads(void)
+{
+    const char *drivers[] = {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_RAWINPUT,
+        SDL_HINT_XINPUT_ENABLED, SDL_HINT_JOYSTICK_WGI, SDL_HINT_JOYSTICK_DIRECTINPUT,
+        SDL_HINT_JOYSTICK_GAMEINPUT};
+    for (size_t i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) SDL_SetHint(drivers[i], "0");
+}
+
+static SDL_Joystick *attach_pad(const char *name, uint16_t vid, uint16_t pid, SDL_JoystickID *id)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = name;
+    desc.vendor_id = vid;
+    desc.product_id = pid;
+    *id = SDL_AttachVirtualJoystick(&desc);
+    return *id != 0 ? SDL_OpenJoystick(*id) : NULL;
+}
+
+int main(void)
+{
+    disable_physical_pads();
+    const char *fav_path = "costume-menu-test-favorites.txt";
+    remove(fav_path);
+    set_env("RECOMP_DOAXBV_DISC", "stub-disc");
+    set_env("RECOMP_COSTUME_PACK", "stub-pack");
+    set_env("RECOMP_COSTUME_FAVORITES", fav_path);
+    set_env("RECOMP_TEST_FOCUSED", "1");
+
+    CHECK(SDL_Init(SDL_INIT_GAMEPAD));
+    CHECK(recomp_costume_menu_enabled());
+    CHECK(!recomp_costume_inject_menu_open());
+
+    RecompInputGamepad pad;
+    RecompOverlayText overlay;
+    uint32_t present = 1u;
+
+    /* 1. Bare Tab and Alt+Tab must never open the legacy swimsuit menu or lock
+          keyboard input (both before and after fighters are observed). */
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_event(0x09u, true); /* Tab */
+    recomp_input_keyboard_event('Z', true);   /* A */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    recomp_overlay_take(&overlay);
+    CHECK(recomp_overlay_empty(&overlay));
+
+    recomp_input_keyboard_event(0x09u, false);
+    recomp_input_keyboard_event(0x12u, true); /* Alt */
+    recomp_input_keyboard_event(0x09u, true); /* Alt+Tab */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    recomp_input_keyboard_reset();
+
+    /* Register P1 = Kasumi (girl 3) and P2 = Ayane (girl 6) as active fighters. */
+    CHECK(recomp_costume_menu_fighter_asset(0u, 0u, 0x05u, 3, false, present) == NULL);
+    CHECK(recomp_costume_menu_fighter_asset(1u, 1u, 0x0du, 6, false, present) == NULL);
+
+    /* 2. Real SDL3 virtual pad: L3 opens and closes the legacy swimsuit menu,
+          consumes buttons/sticks while keeping Back free, leaves other ports
+          unlocked, and publishes "Swimsuits (L3 closes)". */
+    SDL_JoystickID pad0_id = 0, pad1_id = 0;
+    SDL_Joystick *pad0 = attach_pad("Pad 0", 0x045e, 0x028e, &pad0_id);
+    SDL_Joystick *pad1 = attach_pad("Pad 1", 0x054c, 0x0ce6, &pad1_id);
+    CHECK(pad0 != NULL && pad1 != NULL);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_pad_connected(0u));
+    CHECK(recomp_input_host_sample(1u, &pad) && recomp_input_host_pad_connected(1u));
+
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_BACK, true);
+    SDL_SetJoystickVirtualButton(pad1, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(recomp_costume_inject_menu_open());
+    CHECK(pad.buttons == 0x0020u && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    /* Port 1 stays unlocked while only port 0 opened the L3 menu. */
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+
+    recomp_costume_menu_poll(present++);
+    recomp_overlay_take(&overlay);
+    CHECK(strcmp(overlay.title, "Swimsuits (L3 closes)") == 0);
+
+    /* Release L3 and press LB to scroll P1 suit while the L3 menu is open. */
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] == 0u);
+    recomp_costume_menu_poll(present++);
+    CHECK(recomp_costume_inject_pending(0u));
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false);
+
+    /* Free camera active does not prevent L3 from closing an already-open menu. */
+    free_camera_on = true;
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+
+    /* While free camera is active, L3 must not open the swimsuit menu. */
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(!recomp_costume_inject_menu_open());
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    free_camera_on = false;
+
+    /* 3. Controller disconnect while L3 menu is open:
+          Port 0 disconnect (sample still returns true for keyboard) must clear
+          open state and restore keyboard input immediately. */
+    SDL_SetJoystickVirtualButton(pad0, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_costume_inject_menu_open());
+    recomp_costume_menu_poll(present++);
+    SDL_CloseJoystick(pad0);
+    CHECK(SDL_DetachVirtualJoystick(pad0_id));
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(!recomp_input_host_pad_connected(0u));
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    recomp_input_keyboard_event('Z', false);
+
+    /* Port 1 disconnect (sample returns false and notifies combo_hook(1, NULL))
+       must also clear open state. */
+    SDL_SetJoystickVirtualButton(pad1, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    CHECK(recomp_input_host_sample(1u, &pad) && recomp_costume_inject_menu_open());
+    recomp_costume_menu_poll(present++);
+    SDL_CloseJoystick(pad1);
+    CHECK(SDL_DetachVirtualJoystick(pad1_id));
+    CHECK(!recomp_input_host_sample(1u, &pad));
+    CHECK(!recomp_costume_inject_menu_open());
+
+    /* 4. Direct keyboard shortcuts (1 / F5, 2 / F6, Shift back, F, G) work
+          without locking input and respect picker_active. */
+    recomp_costume_menu_reset_selection();
+    char line[RECOMP_OVERLAY_LINE_SIZE];
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_event('1', true);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(recomp_costume_inject_describe(0u, line, sizeof line) && strstr(line, "Kasumi Suit A") != NULL);
+    recomp_overlay_take(&overlay);
+    CHECK(strcmp(overlay.title, "Swimsuit") == 0);
+    recomp_input_keyboard_event('1', false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+
+    /* Shift+1 steps back to stock. */
+    recomp_input_keyboard_event(0x10u, true); /* Shift */
+    recomp_input_keyboard_event('1', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(recomp_costume_inject_describe(0u, line, sizeof line) && strstr(line, "stock") != NULL);
+    recomp_input_keyboard_event('1', false);
+    recomp_input_keyboard_event(0x10u, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+
+    /* Picker active blocks direct cycling for that team. */
+    recomp_costume_menu_set_picker_active(0u, true);
+    recomp_input_keyboard_event('1', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(recomp_costume_inject_describe(0u, line, sizeof line) && strstr(line, "stock") != NULL);
+    recomp_costume_menu_set_picker_active(0u, false);
+    recomp_input_keyboard_event('1', false);
+
+    /* G toggles favorites-only mode without locking input. */
+    recomp_input_keyboard_event('G', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(recomp_costume_inject_describe(0u, line, sizeof line) && strstr(line, "fav") != NULL);
+    recomp_input_keyboard_event('G', false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    /* Toggle favorites-only back off and verify P2 (2 / F6) and F favorite shortcut. */
+    recomp_input_keyboard_event('G', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    recomp_input_keyboard_event('G', false);
+    recomp_input_keyboard_event('2', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(recomp_costume_inject_describe(1u, line, sizeof line) && strstr(line, "Ayane Suit A") != NULL);
+    recomp_input_keyboard_event('2', false);
+    /* Wait past the 150 ms pending settle delay so choice commits, then star with Shift+F. */
+    SDL_Delay(170u);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_pending(1u));
+    recomp_input_keyboard_event(0x10u, true); /* Shift */
+    recomp_input_keyboard_event('F', true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_costume_menu_poll(present++);
+    CHECK(!recomp_costume_inject_menu_open());
+    CHECK(recomp_costume_inject_describe(1u, line, sizeof line) && strstr(line, "*") != NULL);
+    recomp_input_keyboard_reset();
+
+    remove(fav_path);
+    puts("costume menu SDL test: ok");
+    return 0;
+}

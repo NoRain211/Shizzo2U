@@ -797,6 +797,16 @@ if(TEST recomp-runtime-input-host-sdl)
     add_test(NAME recomp-runtime-input-host-menu-keys COMMAND recomp_input_host_test menus)
     set_tests_properties(recomp-runtime-input-host-menu-keys PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
+    add_executable(recomp_costume_menu_test costume_menu.c costume_teams.c input_host_win32.c input_bindings.c overlay_text.c costume_menu_test.c)
+    target_compile_definitions(recomp_costume_menu_test PRIVATE RECOMP_INPUT_TEST_FOCUSED)
+    target_link_libraries(recomp_costume_menu_test PRIVATE recomp_keyboard)
+    recomp_use_sdl3(recomp_costume_menu_test)
+    if(WIN32)
+        target_link_libraries(recomp_costume_menu_test PRIVATE user32)
+    endif()
+    add_test(NAME recomp-runtime-costume-menu COMMAND recomp_costume_menu_test)
+    set_tests_properties(recomp-runtime-costume-menu PROPERTIES
+        ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
 endif()
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp

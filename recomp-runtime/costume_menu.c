@@ -45,7 +45,6 @@ static struct {
     char favorites_path[1024];
     int opacity[RECOMP_COSTUME_TEAMS];
     bool modifier_held;
-    bool tab_open;
     bool picker_active[RECOMP_COSTUME_TEAMS];
 } menu;
 
@@ -315,7 +314,7 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
     const bool connected = recomp_input_host_pad_connected(port);
     if (pad_state[port].connected && !connected) {
         memset(&pad_state[port], 0, sizeof pad_state[port]);
-        return menu.tab_open;
+        return false;
     }
     pad_state[port].connected = connected;
     pad_state[port].lb = g->analog_buttons[RECOMP_INPUT_ANALOG_WHITE] != 0u;
@@ -330,7 +329,7 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
         pad_state[port].open = !pad_state[port].open;
     pad_state[port].l3 = l3;
     pad_state[port].r3 = (g->buttons & 0x0080u) != 0;
-    return pad_state[port].open || menu.tab_open;
+    return pad_state[port].open;
 }
 
 static void adjust_opacity(unsigned team, int steps)
@@ -398,7 +397,7 @@ bool recomp_costume_menu_enabled(void)
         menu.enabled = menu.count > 0u && doaxbv_disc() != NULL;
         if (menu.enabled) {
             recomp_input_host_set_combo_hook(pad_hook);
-            fprintf(stderr, "recomp costume inject: %u suits available; 1 / 2 (Shift back), Tab or L3 menu\n",
+            fprintf(stderr, "recomp costume inject: %u suits available; 1 / 2 (Shift back), L3 menu\n",
                 menu.count);
         }
     }
@@ -411,7 +410,6 @@ bool recomp_costume_inject_enabled(void) { return recomp_costume_menu_enabled();
 
 bool recomp_costume_inject_menu_open(void)
 {
-    if (menu.tab_open) return true;
     for (unsigned port = 0; port < PADS; ++port)
         if (pad_state[port].open) return true;
     return false;
@@ -474,10 +472,7 @@ void recomp_costume_menu_poll(uint32_t present)
     }
 #define KEY(name) recomp_input_host_key(RECOMP_INPUT_HOST_KEY_##name)
     static Hold keys_hold[RECOMP_COSTUME_TEAMS];
-    static bool tab_down, f_down, g_down;
-    const bool tab_key = KEY(TAB);
-    if (tab_key && !tab_down) menu.tab_open = !menu.tab_open;
-    tab_down = tab_key;
+    static bool f_down, g_down;
     const bool shift = KEY(SHIFT);
     const bool cycle[RECOMP_COSTUME_TEAMS] = {KEY(1) || KEY(F5), KEY(2) || KEY(F6)};
     for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
@@ -492,9 +487,9 @@ void recomp_costume_menu_poll(uint32_t present)
 #undef KEY
     static Hold suit_hold[PADS][4], opacity_hold[PADS][2];
     static bool star_down[PADS][RECOMP_COSTUME_TEAMS], y_down[PADS];
-    menu.modifier_held = menu.tab_open;
+    menu.modifier_held = false;
     for (unsigned port = 0; port < PADS; ++port) {
-        const bool held = pad_state[port].open || menu.tab_open, both = held && pad_state[port].r3;
+        const bool held = pad_state[port].open, both = held && pad_state[port].r3;
         menu.modifier_held |= held;
         const bool all_held = both && pad_state[port].lt && pad_state[port].rt;
         adjust_opacity(0, held_steps(&opacity_hold[port][0], all_held && pad_state[port].lb, now));
@@ -524,7 +519,7 @@ void recomp_costume_menu_poll(uint32_t present)
     RecompOverlayText text;
     recomp_overlay_clear(&text);
     if (now < menu.overlay_until || menu.modifier_held) {
-        recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 or Tab closes)" : "Swimsuit");
+        recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 closes)" : "Swimsuit");
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             char line[RECOMP_OVERLAY_LINE_SIZE];
             suit_line_bank(active_bank(t), line, sizeof line);

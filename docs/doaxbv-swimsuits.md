@@ -102,12 +102,12 @@ A confirmed costume takes priority over **Start In Favorite**. Fighters
 without an explicit pick start in their DOA2U costume by default, or their
 first saved favorite when that option is on.
 
-Click **L3** (press in the left stick) on any controller, or press **Tab** on
-the keyboard, to open the Swimsuits menu, and again to close it. While the
+Click **L3** (press in the left stick) on any controller to open the Swimsuits
+menu, and again to close it. While the
 menu is open, the controller's left half sets P1 and its right half P2, and a
 panel shows both players' swimsuits.
 
-| Menu open (**L3** or **Tab**) | P1 (left half) | P2 (right half) |
+| Menu open (**L3**) | P1 (left half) | P2 (right half) |
 |---|---|---|
 | Next / previous swimsuit | **LB** / **LT** | **RB** / **RT** |
 | Mark or unmark a favorite | **X** | **B** |
