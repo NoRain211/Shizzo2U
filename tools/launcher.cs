@@ -300,7 +300,7 @@ static class SdlPad
     const uint InitGamepad = 0x2000;
     const int TypePs3 = 4, TypePs4 = 5, TypePs5 = 6;
     // SDL_GamepadButton enum values (SDL_gamepad.h).
-    const int BtnSouth = 0, BtnEast = 1, BtnBack = 4, BtnStart = 6;
+    const int BtnSouth = 0, BtnEast = 1, BtnWest = 2, BtnBack = 4, BtnStart = 6;
     const int BtnLeftShoulder = 9, BtnRightShoulder = 10;
     const int BtnDpadUp = 11, BtnDpadDown = 12, BtnDpadLeft = 13, BtnDpadRight = 14;
     // SDL_GamepadAxis enum values.
@@ -397,6 +397,7 @@ static class SdlPad
                 if (SDL_GetGamepadButton(pad, BtnRightShoulder)) b |= 0x200;
                 if (SDL_GetGamepadButton(pad, BtnSouth)) b |= 0x1000;
                 if (SDL_GetGamepadButton(pad, BtnEast)) b |= 0x2000;
+                if (SDL_GetGamepadButton(pad, BtnWest)) b |= 0x4000;
                 buttons |= b;
             }
             return true;
@@ -505,6 +506,7 @@ class LauncherForm : Form
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", "voices", or "christie"
     bool detecting, planningOptional;
+    readonly object planLock = new object();
     int planToken;
     string startupDisc;
     string voiceReceiptBeforeBuild;
@@ -764,6 +766,7 @@ class LauncherForm : Form
     }
 
     bool HasTaskBar { get { return build != null || detecting || installing; } }
+    bool CanCancelTask { get { return build != null || planningOptional; } }
     int ListStartY { get { return menu == GamePage ? GameListTopY : ListTopY; } }
     int ListBottom { get { return HasTaskBar ? TaskBarY - 6 : FooterY - 8; } }
     int CurrentRowH { get { return menu == GamePage ? GameRowH : RowH; } }
@@ -1439,7 +1442,7 @@ class LauncherForm : Form
                     g.DrawPath(spen, sp);
                 }
                 float textRight = strip.Right - 10;
-                if (build != null || planningOptional)
+                if (CanCancelTask)
                 {
                     float cw = Math.Max(68f, g.MeasureString("Cancel", ctrlFont).Width + 22f);
                     newCancelBtn = new RectangleF(strip.Right - cw - 4, strip.Y + 3, cw, strip.Height - 6);
@@ -1461,9 +1464,13 @@ class LauncherForm : Form
 
             int infoRow = hoverRow >= 0 && hoverRow < rows.Length ? hoverRow : row;
             string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : page.Info);
-            string hint = gamepadMode
-                ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play")
-                : "Q/E Tab  \u00B7  Arrows Adjust  \u00B7  F5 Play";
+            string hint = CanCancelTask
+                ? (gamepadMode
+                    ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Square Cancel" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  X Cancel")
+                    : "Q/E Tab  \u00B7  Arrows Adjust  \u00B7  Ctrl+C Cancel")
+                : (gamepadMode
+                    ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play")
+                    : "Q/E Tab  \u00B7  Arrows Adjust  \u00B7  F5 Play");
             float hintW = g.MeasureString(hint, smallFont).Width + 8;
             g.DrawString(hint, smallFont, mutedBrush, new RectangleF(ContentRight - hintW, FooterY, hintW, FooterH), far);
             g.DrawString(info, metaFont, notice != null ? goldBrush : softBrush,
@@ -1479,7 +1486,8 @@ class LauncherForm : Form
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
         if (!TrySaveSettings(false)) return;
         string disc = gameSource;
-        int token = ++planToken;
+        int token;
+        lock (planLock) token = ++planToken;
         detecting = true;
         planningOptional = true;
         taskProgress = "Checking for optional game images...";
@@ -1488,12 +1496,15 @@ class LauncherForm : Form
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
             List<OptionalDiscEntry> plan = null;
-            try { plan = PlanOptionalDiscs(disc); }
+            try { plan = PlanOptionalDiscs(disc, token); }
             catch (Exception) { }
             if (IsDisposed || Disposing) return;
             try { BeginInvoke((Action)delegate
             {
-                if (token != planToken) return;
+                lock (planLock)
+                {
+                    if (token != planToken) return;
+                }
                 try
                 {
                     if (build != null || installing) return;
@@ -1509,12 +1520,18 @@ class LauncherForm : Form
                             }
                         }
                     }
-                    if (token != planToken || build != null || installing) return;
+                    lock (planLock)
+                    {
+                        if (token != planToken) return;
+                    }
+                    if (build != null || installing) return;
                     LaunchBuild(disc, plan);
                 }
                 finally
                 {
-                    if (token == planToken) { detecting = false; planningOptional = false; }
+                    bool current;
+                    lock (planLock) current = token == planToken;
+                    if (current) { detecting = false; planningOptional = false; }
                     if (build == null && !detecting && !installing) taskProgress = null;
                     Invalidate();
                 }
@@ -1552,13 +1569,27 @@ class LauncherForm : Form
         timer.Start();
     }
 
-    List<OptionalDiscEntry> PlanOptionalDiscs(string iso)
+    List<OptionalDiscEntry> PlanOptionalDiscs(string iso, int token)
     {
         if (Game.Python == null) return null;
+        lock (planLock)
+        {
+            if (token != planToken) return null;
+        }
         var lines = new List<string>();
         using (Process proc = Game.StartPython(@"tools\optional_discs.py", "--plan --json --iso " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }, redact: false))
         {
-            detectProcess = proc;
+            bool cancelled;
+            lock (planLock)
+            {
+                cancelled = token != planToken;
+                if (!cancelled) detectProcess = proc;
+            }
+            if (cancelled)
+            {
+                try { if (!proc.HasExited) proc.Kill(); proc.WaitForExit(5000); } catch (Exception) { }
+                return null;
+            }
             try
             {
                 if (!proc.WaitForExit(60000))
@@ -1569,7 +1600,17 @@ class LauncherForm : Form
                 proc.WaitForExit();
                 if (proc.ExitCode != 0) return null;
             }
-            finally { System.Threading.Interlocked.CompareExchange(ref detectProcess, null, proc); }
+            finally
+            {
+                lock (planLock)
+                {
+                    if (detectProcess == proc) detectProcess = null;
+                }
+            }
+        }
+        lock (planLock)
+        {
+            if (token != planToken) return null;
         }
         string raw;
         lock (lines) raw = string.Join("\n", lines);
@@ -1621,12 +1662,17 @@ class LauncherForm : Form
         if (build == null)
         {
             if (!planningOptional) return;
-            ++planToken;
+            Process detect;
+            lock (planLock)
+            {
+                ++planToken;
+                detect = detectProcess;
+                detectProcess = null;
+            }
             detecting = false;
             planningOptional = false;
             taskProgress = null;
             notice = "Build cancelled";
-            Process detect = detectProcess;
             if (detect != null)
             {
                 try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
@@ -1695,7 +1741,7 @@ class LauncherForm : Form
         var lines = new List<string>();
         using (Process detect = Game.StartPython(@"tools\import_soundtrack.py", "--detect " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }))
         {
-            detectProcess = detect;
+            lock (planLock) detectProcess = detect;
             try
             {
                 if (!detect.WaitForExit(60000))
@@ -1706,7 +1752,13 @@ class LauncherForm : Form
                 detect.WaitForExit(); // Wait for both asynchronous output readers to finish.
                 if (detect.ExitCode != 0) return "unknown";
             }
-            finally { detectProcess = null; }
+            finally
+            {
+                lock (planLock)
+                {
+                    if (detectProcess == detect) detectProcess = null;
+                }
+            }
         }
         lock (lines) return lines.LastOrDefault() ?? "unknown";
     }
@@ -1824,9 +1876,14 @@ class LauncherForm : Form
             if (MessageBox.Show(this, task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes) { e.Cancel = true; return; }
             CancelBuild(false);
         }
-        ++planToken;
+        Process detect;
+        lock (planLock)
+        {
+            ++planToken;
+            detect = detectProcess;
+            detectProcess = null;
+        }
         planningOptional = false;
-        Process detect = detectProcess;
         if (detect != null)
         {
             try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
@@ -2059,6 +2116,12 @@ class LauncherForm : Form
         bool noMod = (modifiers & (Keys.Control | Keys.Alt)) == 0;
         if (key == Keys.Return && (modifiers & Keys.Alt) != 0) { ToggleFullscreen(); Invalidate(); return; }
         if (key == Keys.Return && (modifiers & Keys.Control) != 0) { PlayGame(); Invalidate(); return; }
+        if (key == Keys.Cancel || (key == Keys.C && (modifiers & (Keys.Control | Keys.Alt)) == Keys.Control))
+        {
+            if (CanCancelTask) CancelBuild(true);
+            Invalidate();
+            return;
+        }
         if (key == Keys.Tab && noMod) { SwitchPage((modifiers & Keys.Shift) != 0 ? -1 : 1); Invalidate(); return; }
         if (key == Keys.F11) { ToggleFullscreen(); Invalidate(); return; }
         if (key == Keys.F5) { PlayGame(); Invalidate(); return; }
@@ -2166,7 +2229,7 @@ class LauncherForm : Form
         catch (DllNotFoundException) { return 0; }
     }
 
-    // D-pad or left stick, A/Cross, START plays, B/Circle or BACK, LB/RB or L1/R1 switch pages.
+    // D-pad or left stick, A/Cross, START plays, B/Circle or BACK, X/Square cancels, LB/RB or L1/R1 switch pages.
     void PadTick()
     {
         int buttons = ReadPadButtons();
@@ -2184,6 +2247,7 @@ class LauncherForm : Form
         if ((pressed & 0x1000) != 0) Press(Keys.Return, Keys.None, true);
         if ((pressed & 0x10) != 0) Press(Keys.Play, Keys.None, true);
         if ((pressed & 0x2000) != 0 || (pressed & 0x20) != 0) Press(Keys.Escape, Keys.None, true);
+        if ((pressed & 0x4000) != 0) Press(Keys.Cancel, Keys.None, true);
         if ((pressed & 0x100) != 0) Press(Keys.PageUp, Keys.None, true);
         if ((pressed & 0x200) != 0) Press(Keys.PageDown, Keys.None, true);
 

@@ -500,6 +500,7 @@ struct Launcher {
 
     const std::vector<int> &rows() const { return kPages[menu].rows; }
     bool hasTaskBar() const { return build != nullptr || installing || optional_plan != nullptr || waiting_optional_file; }
+    bool canCancelTask() const { return build != nullptr || optional_plan != nullptr; }
     float listStartY() const { return menu == kGamePage ? kGameListTopY : kListTopY; }
     float listBottom() const { return hasTaskBar() ? kTaskBarY - 4 : kFooterY - 6; }
     float currentRowH() const { return menu == kGamePage ? kGameRowH : kRowH; }
@@ -1474,7 +1475,7 @@ struct Launcher {
             fill(strip, kGold, 30);
             outline(strip, kGold, 90);
             float text_right = strip.x + strip.w - 8;
-            if (build != nullptr || optional_plan != nullptr) {
+            if (canCancelTask()) {
                 cancel_rect = {strip.x + strip.w - 60, strip.y + 3, 56, strip.h - 6};
                 fill(cancel_rect, hover_cancel ? kDangerHover : kDanger);
                 text(cancel_rect.x + 4, cancel_rect.y + 4, "Cancel", kWhite);
@@ -1489,9 +1490,13 @@ struct Launcher {
         fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, kFooterH}, kBar, 244);
         fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, 1}, kWhite, 22);
         const bool ps = gamepad_mode && playstationPad();
-        const std::string hint = gamepad_mode
-            ? (ps ? "L1/R1 Tab - D-Pad - Start Play" : "LB/RB Tab - D-Pad - Start Play")
-            : "Q/E Tab - Arrows - F5 Play";
+        const std::string hint = canCancelTask()
+            ? (gamepad_mode
+                ? (ps ? "L1/R1 Tab - D-Pad - Square Cancel" : "LB/RB Tab - D-Pad - X Cancel")
+                : "Q/E Tab - Arrows - Ctrl+C Cancel")
+            : (gamepad_mode
+                ? (ps ? "L1/R1 Tab - D-Pad - Start Play" : "LB/RB Tab - D-Pad - Start Play")
+                : "Q/E Tab - Arrows - F5 Play");
         const float hint_w = notice.size() > 50 ? 0 : static_cast<float>(hint.size() * 8);
         if (hint_w > 0) text(kContentRight - hint_w, kFooterY + 15, hint, kMuted);
 
@@ -1683,6 +1688,9 @@ int main(int argc, char **argv)
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START) result = launcher.play();
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
                     result = launcher.back(true);
+                else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
+                    if (launcher.canCancelTask()) launcher.stopBuild();
+                }
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) launcher.switchPage(-1);
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) launcher.switchPage(1);
                 break;
@@ -1698,6 +1706,10 @@ int main(int argc, char **argv)
                 }
                 if (event.key.key == SDLK_F5 || (event.key.key == SDLK_RETURN && (mods & SDL_KMOD_CTRL) != 0)) {
                     result = launcher.play();
+                    break;
+                }
+                if (event.key.key == SDLK_C && (mods & SDL_KMOD_CTRL) != 0 && (mods & (SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0) {
+                    if (launcher.canCancelTask()) launcher.stopBuild();
                     break;
                 }
                 if (event.key.key == SDLK_TAB && no_mod) {
