@@ -1655,6 +1655,9 @@ class Matchmaker:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
             pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
+        elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
+            # Another process or build at this account cannot reuse an earlier DOA TV watch.
+            pushes.extend(self.tv.unwatch(account.xuid, now))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
