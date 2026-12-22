@@ -5,6 +5,7 @@
 #include "game_state.h"
 #include "kernel_abi.h"
 #include "live_backend.h"
+#include "live_client.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
@@ -159,13 +160,16 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
 static struct {
     RecompLiveUser me;
     bool account_online;
+    uint32_t logon_generation;
     RecompLiveTvCallbacks cbs;
     RecompLiveTvRow rows[4];
     uint32_t row_count;
     uint8_t last_watch_kid[8];
     uint8_t last_watch_action;
     unsigned watch_calls;
+    unsigned release_calls;
     bool fail_watch;
+    bool pending_watch;
     unsigned find_calls;
     unsigned publish_calls;
     uint8_t last_publish_kind;
@@ -181,6 +185,8 @@ static struct {
     uint32_t last_watch_req;
     uint32_t last_find_req;
 } mock;
+
+uint32_t recomp_live_client_logon_generation(void) { return mock.logon_generation; }
 
 static bool mock_local_user(void *s, RecompLiveUser *u) { (void)s; *u = mock.me; return true; }
 static bool mock_account_online(void *s) { (void)s; return mock.account_online; }
@@ -202,10 +208,11 @@ static RecompLiveStatus mock_poll(void *s, RecompLiveRequest req, uint32_t *hr)
 {
     (void)s;
     if (hr != NULL) *hr = 0u;
+    if (mock.pending_watch && req == mock.last_watch_req) return RECOMP_LIVE_PENDING;
     if (mock.fail_watch && req == mock.last_watch_req) return RECOMP_LIVE_FAILED;
     return RECOMP_LIVE_DONE;
 }
-static void mock_release(void *s, RecompLiveRequest req) { (void)s; (void)req; }
+static void mock_release(void *s, RecompLiveRequest req) { (void)s; (void)req; ++mock.release_calls; }
 static RecompLiveRequest mock_tv_list(void *s)
 {
     (void)s;
@@ -273,6 +280,7 @@ static void reset_all(void)
     *recomp_memory(0x00878392u, 1u) = 21u;   /* default to DOA ONLINE frontend (g_game_mode = 21) */
     memset(&mock, 0, sizeof mock);
     mock.account_online = true;
+    mock.logon_generation = 1u;
     mock.me.xuid = 0x0009000000000099ull;
     snprintf(mock.me.gamertag, sizeof mock.me.gamertag, "SPECTATOR");
     mock.me.address.virtual_ina = 0x0900010au;
@@ -779,6 +787,7 @@ static void test_teardown_guard_direct_full_watch_and_backend_sync(void)
     mock.next_status.spectator_count = 1u;
     mock.next_status.spectator_max = 16u;
     CHECK(recomp_live_tv_watch_kid(kid_c));
+    recomp_live_tv_tick(20u);
 
     RecompLiveTvState st;
     memset(&st, 0, sizeof st);
@@ -1592,6 +1601,175 @@ static void test_viewer_join_toast_timeout(void)
     CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
 }
 
+/* 8. Leave retry remembers the abandoned lobby across a failed switch to another lobby,
+      and clears only once LEAVE succeeds for that lobby or a new WATCH succeeds. */
+static void test_leave_retry_preserves_prior_kid_across_failed_watch(void)
+{
+    reset_all();
+    const uint8_t kid_a[8] = {0xa1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u};
+    const uint8_t kid_b[8] = {0xb2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u};
+    memcpy(mock.next_status.kid, kid_a, 8u);
+    CHECK(recomp_live_tv_watch_kid(kid_a));
+    recomp_live_tv_tick(100u);
+
+    /* Leave A fails; attempt to watch B also fails -> retry must LEAVE A, not B. */
+    recomp_live_tv_leave();
+    mock.fail_watch = true;
+    recomp_live_tv_tick(200u);
+    CHECK(recomp_live_tv_watch_kid(kid_b));
+    recomp_live_tv_tick(300u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+
+    mock.fail_watch = false;
+    memcpy(mock.next_status.kid, kid_a, 8u);
+    const unsigned calls_before_retry = mock.watch_calls;
+    recomp_live_tv_tick(5200u);
+    CHECK(mock.watch_calls == calls_before_retry + 1u);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_LEAVE);
+    CHECK(memcmp(mock.last_watch_kid, kid_a, 8u) == 0);
+    recomp_live_tv_tick(5300u);
+    recomp_live_tv_tick(12000u);
+    CHECK(mock.watch_calls == calls_before_retry + 1u);
+
+    /* When WATCH(B) succeeds after a failed LEAVE(A), server unwatched A so no retry fires. */
+    CHECK(recomp_live_tv_watch_kid(kid_a));
+    recomp_live_tv_tick(12100u);
+    recomp_live_tv_leave();
+    mock.fail_watch = true;
+    recomp_live_tv_tick(12200u);
+    mock.fail_watch = false;
+    memcpy(mock.next_status.kid, kid_b, 8u);
+    CHECK(recomp_live_tv_watch_kid(kid_b));
+    recomp_live_tv_tick(12300u);
+    const unsigned calls_after_b = mock.watch_calls;
+    recomp_live_tv_tick(19000u);
+    CHECK(mock.watch_calls == calls_after_b && recomp_live_tv_chat_kid(NULL));
+}
+
+/* 9. Heartbeat relogon advances logon generation -> clears watch_confirmed and re-sends WATCH. */
+static void test_heartbeat_relogon_reconfirms_watch(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {0xc3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u};
+    uint8_t chat_kid[8];
+    memcpy(mock.next_status.kid, kid, 8u);
+    CHECK(recomp_live_tv_watch_kid(kid));
+    recomp_live_tv_tick(100u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
+    const unsigned calls_before = mock.watch_calls;
+
+    /* Relogon completes while account stays online: chat pauses until fresh WATCH confirms. */
+    ++mock.logon_generation;
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
+    recomp_live_tv_tick(200u);
+    CHECK(mock.watch_calls == calls_before + 1u);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WATCH);
+    CHECK(memcmp(mock.last_watch_kid, kid, 8u) == 0);
+    CHECK(!recomp_live_tv_chat_kid(chat_kid));
+
+    /* Next tick polls the fresh WATCH to completion and restores chat eligibility. */
+    recomp_live_tv_tick(250u);
+    CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
+}
+
+/* 10. Waitlist action while WATCH is pending defers instead of cancelling WATCH retransmission. */
+static void test_waitlist_deferred_while_watch_pending(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {0xd4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u};
+    mock.row_count = 1u;
+    memcpy(mock.rows[0].session.id.kid, kid, 8u);
+    mock.rows[0].session.slots[0] = 2u;
+    mock.rows[0].session.slots[1] = 0u; /* full lobby */
+    mock.rows[0].spectator_max = 16u;
+    recomp_live_tv_open_browser();
+    recomp_live_tv_tick(50u);
+
+    mock.pending_watch = true;
+    memcpy(mock.next_status.kid, kid, 8u);
+    mock.next_status.spectator_count = 1u;
+    mock.next_status.spectator_max = 16u;
+    CHECK(recomp_live_tv_watch_kid(kid));
+    const unsigned watch_calls_after_start = mock.watch_calls;
+    const unsigned releases_after_start = mock.release_calls;
+    const uint32_t watch_req_id = mock.last_watch_req;
+
+    /* Pressing join on a full lobby while WATCH is still pending must not release or replace WATCH. */
+    CHECK(recomp_live_tv_request_join());
+    CHECK(mock.watch_calls == watch_calls_after_start);
+    CHECK(mock.release_calls == releases_after_start);
+    CHECK(mock.last_watch_req == watch_req_id);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WATCH);
+
+    /* Toggling twice while still pending cancels the deferred join without cancelling WATCH. */
+    CHECK(recomp_live_tv_request_join());
+    CHECK(recomp_live_tv_request_join());
+    CHECK(mock.watch_calls == watch_calls_after_start);
+
+    /* Once WATCH completes, the deferred WAITLIST_JOIN fires automatically. */
+    mock.pending_watch = false;
+    recomp_live_tv_tick(200u);
+    CHECK(recomp_live_tv_chat_kid(NULL));
+    CHECK(mock.watch_calls == watch_calls_after_start + 1u);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN);
+    CHECK(memcmp(mock.last_watch_kid, kid, 8u) == 0);
+}
+
+/* 11. Leaving a real lobby clears a viewer-join toast but leaves non-viewer notices intact. */
+static void test_viewer_join_toast_cleared_on_lobby_exit_preserves_step_back(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {0xe5u, 5u, 5u, 5u, 5u, 5u, 5u, 5u};
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    recomp_live_tv_tick(1000u);
+
+    /* Viewer joins -> toast shown; leaving lobby clears it before 3 s elapse. */
+    RecompLiveTvNotify vn;
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 1u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "RYU");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    RecompLiveTvUiSnapshot snap;
+    recomp_live_tv_ui_snapshot(&snap);
+    CHECK(snap.show_notice && strcmp(snap.notice, "RYU has joined DOA TV") == 0);
+
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memset(recomp_memory(0x00f21cdcu, 8u), 0, 8u);
+    recomp_live_tv_tick(1500u);
+    recomp_live_tv_ui_snapshot(&snap);
+    CHECK(!snap.show_notice);
+
+    /* Re-enter lobby, start step-back ("Stepping back to spectate..."), then leave -> notice stays. */
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    recomp_live_tv_tick(2000u);
+    CHECK(recomp_live_tv_request_step_back());
+    recomp_live_tv_ui_snapshot(&snap);
+    CHECK(snap.show_notice && strcmp(snap.notice, "Stepping back to spectate...") == 0);
+    /* Even if real_kid clears while idle with a non-viewer notice (e.g. queued step-back), keep it. */
+    recomp_live_tv_reset();
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f09a44u) = 4u; /* mid-match so step-back queues with a notice */
+    recomp_live_tv_tick(3000u);
+    CHECK(recomp_live_tv_request_step_back());
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memset(recomp_memory(0x00f21cdcu, 8u), 0, 8u);
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(3100u);
+    recomp_live_tv_ui_snapshot(&snap);
+    CHECK(snap.show_notice && strstr(snap.notice, "step back") != NULL);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
@@ -1606,6 +1784,10 @@ int main(void)
     test_fight_pad_guard_and_step_back_safety();
     test_host_sends_scoreboard();
     test_viewer_join_toast_timeout();
+    test_leave_retry_preserves_prior_kid_across_failed_watch();
+    test_heartbeat_relogon_reconfirms_watch();
+    test_waitlist_deferred_while_watch_pending();
+    test_viewer_join_toast_cleared_on_lobby_exit_preserves_step_back();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -166,12 +166,14 @@ class MatchmakerTv:
         self.ASKED = asked
         self.watching = {}  # viewer XUID -> (kid, ip_str) for O(1) cleanup
         self.by_address = {}  # ip_str -> set of watching XUIDs
+        self.last_watch_req = {}  # viewer XUID -> latest accepted TV_ACTION_WATCH request id
 
     @property
     def spectator_count(self):
         return len(self.watching)
 
     def _drop_index(self, xuid):
+        self.last_watch_req.pop(xuid, None)
         entry = self.watching.pop(xuid, None)
         viewer = self.mm.accounts.get(xuid)
         if viewer is not None:
@@ -240,6 +242,10 @@ class MatchmakerTv:
             recipients.add(exclude_publisher)
         out = []
         for xuid in sorted(recipients):
+            target = self.mm.accounts.get(xuid)
+            if (target is None or target.digest != session.digest or
+                    not self.mm.session_member(session, target)):
+                continue
             out.extend(self.notify_one(xuid, session.kid, TV_EVENT_VIEWERS, count, extra, publisher, now,
                                        tag=joined_tag))
         return out
@@ -303,6 +309,10 @@ class MatchmakerTv:
     def on_members_changed(self, session, now):
         tv = session.tv
         pushes = []
+        if tv.fighter0_xuid and tv.fighter0_xuid not in session.members:
+            tv.fighter0_xuid = 0
+        if tv.fighter1_xuid and tv.fighter1_xuid not in session.members:
+            tv.fighter1_xuid = 0
         consumed_reservation = tv.reserved_xuid is not None and tv.reserved_xuid in session.members
         if consumed_reservation:
             tv.pending_join_xuid = tv.reserved_xuid
@@ -423,6 +433,9 @@ class MatchmakerTv:
             entry = self.watching.get(me.xuid)
             if entry is not None and entry[0] != kid:
                 return status(self.HRESULT_OK)
+            last_req = self.last_watch_req.get(me.xuid)
+            if last_req is not None and ((req - last_req) & 0xffffffff) >= 0x80000000:
+                return status(self.HRESULT_OK)
             return status(self.HRESULT_OK) + self.unwatch(me.xuid, now)
         session = self.mm.sessions.get(kid)
         if session is None or not session.public_session or session.digest != me.digest:
@@ -445,6 +458,9 @@ class MatchmakerTv:
             else:
                 pushes = []
                 tv.spectators[me.xuid] = True
+            prev_req = self.last_watch_req.get(me.xuid)
+            if prev_req is None or ((req - prev_req) & 0xffffffff) < 0x80000000:
+                self.last_watch_req[me.xuid] = req
             out = status(self.HRESULT_OK, session) + pushes
             out.append(self.state_packet(session, me, now))
             if (tv.flags & TV_FLAG_IN_FIGHT) and tv.header:

@@ -3179,6 +3179,7 @@ class LiveTest(unittest.TestCase):
     def test_tv_watch_on_demand_publish_cached_header_and_first_frame_flag(self):
         self.online()
         kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self.join(B_AT, B, kid, 1.05)
         self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.1)
         self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, settings=b"S" * 49, req=12, now=1.2)
         # With 0 spectators, publishing fans out to nobody.
@@ -3367,6 +3368,7 @@ class LiveTest(unittest.TestCase):
         d_at = ("198.51.100.77", 47007)
         self.logon(d_at, d_xuid, d_proof, b"HITOMI", now=1.0)
         kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.1)[2]
+        self.join(B_AT, B, kid, 1.15)
         self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.2)
         self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=12, now=1.3)
         self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=13, now=1.4)
@@ -3505,6 +3507,64 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=20, now=2.45), [])
         self.server.sweep(2.5)
         self.assertEqual(self.server.tv.spectator_count, 0)
+
+    def test_tv_notify_lobby_viewers_gates_members_and_clears_stale_fighters(self):
+        self.online()
+        d_proof, e_proof = proof_for(b"\x11" * 32), proof_for(b"\x12" * 32)
+        d_xuid, e_xuid = xuid_for(d_proof), xuid_for(e_proof)
+        d_at, e_at = ("198.51.100.110", 48001), ("198.51.100.111", 48002)
+        self.logon(d_at, d_xuid, d_proof, b"HITOMI", now=0.1)
+        self.logon(e_at, e_xuid, e_proof, b"ZACK", now=0.2, digest=OTHER_BUILD)
+
+        kid = self.put(A_AT, req=10, slots=(2, 6, 0, 0), now=1.0)[2]
+        self.join(B_AT, B, kid, 1.05)
+        # E has a mismatched build digest even if it claims the session kid; D never joined the session.
+        self.logon(e_at, e_xuid, e_proof, b"ZACK", now=1.06, state=mm.PRESENCE_SESSION | 3, kid=kid,
+                   digest=OTHER_BUILD)
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 4) + struct.pack(">4Q", A, B, d_xuid, e_xuid)),
+                  A_AT, 1.1)
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, B, d_xuid, req=12, now=1.2)
+
+        out = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        notified = {to for p, to in out if p[5] == mm.TV_NOTIFY}
+        self.assertEqual(notified, {A_AT, B_AT})
+
+        # When B and D leave the host's MEMBERS list, stale fighter XUIDs clear and B stops receiving notifies.
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=14, now=1.4)
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(15, kid, 1) + struct.pack(">Q", A)), A_AT, 1.5)
+        session = self.server.sessions[kid]
+        self.assertEqual(session.tv.fighter0_xuid, A)
+        self.assertEqual(session.tv.fighter1_xuid, 0)
+        out2 = self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=16, now=1.6)
+        self.assertEqual({to for p, to in out2 if p[5] == mm.TV_NOTIFY}, {A_AT})
+
+    def test_tv_delayed_leave_ignored_for_older_request_with_wraparound(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=100, now=1.1)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=102, now=1.2)
+        # Delayed LEAVE (req=101) from before the re-WATCH (req=102) must not drop the watch.
+        late = self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=101, now=1.3)
+        self.assertEqual(mm.TV_STATUS_BODY.unpack(late[0][0][mm.ASKED - mm.TOKEN:])[1], mm.HRESULT_OK)
+        self.assertFalse(any(p[5] == mm.TV_NOTIFY for p, _ in late))
+        self.assertIn(C, self.server.sessions[kid].tv.spectators)
+        # Newer LEAVE (req=103) drops the watch and clears last_watch_req.
+        leave = self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=103, now=1.4)
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
+        self.assertNotIn(C, self.server.tv.last_watch_req)
+        self.assertTrue(any(to == A_AT and p[5] == mm.TV_NOTIFY for p, to in leave))
+
+        # 32-bit wraparound: WATCH at req=2 ignores delayed LEAVE at req=0xFFFFFFFE.
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=2, now=1.5)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=0xFFFFFFFE, now=1.6)
+        self.assertIn(C, self.server.sessions[kid].tv.spectators)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=3, now=1.7)
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
+
+        # Forward wraparound: WATCH at req=0xFFFFFFFE accepts newer LEAVE at req=2.
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=0xFFFFFFFE, now=1.8)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_LEAVE, req=2, now=1.9)
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
 
 
 # The shared byte vectors: one session that sends every Live kind, so the C

@@ -40,6 +40,8 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
 void recomp_live_client_detach(void);
 /* Once per frame: resends, timeouts and the heartbeat. */
 void recomp_live_client_tick(uint64_t now_ms);
+/* Increments each time logon or heartbeat relogon completes; lets DOA TV re-confirm its watch. */
+uint32_t recomp_live_client_logon_generation(void);
 
 /* Session text chat (LIVE_CHAT / LIVE_CHAT_MSG). */
 typedef void (*RecompLiveChatHandler)(const uint8_t kid[8], uint64_t xuid, const char *gamertag, const char *text);
