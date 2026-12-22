@@ -4,6 +4,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import christie_bank as bank
 import christie_doa4 as doa4
@@ -766,6 +767,20 @@ class ModelTests(unittest.TestCase):
 
 
 class ImporterTests(unittest.TestCase):
+    def test_only_installed_christie_remembers_the_doa3_source(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(importer, "ROOT", root):
+            os.mkdir(os.path.join(root, "tools"))
+            open(os.path.join(root, "tools", "optional_discs.py"), "wb").close()
+            open(os.path.join(root, "DOA2.xbe"), "wb").close()
+            discs = mock.Mock()
+            with mock.patch.dict("sys.modules", optional_discs=discs), \
+                    mock.patch.object(importer, "convert", return_value=({}, {})), \
+                    mock.patch.object(importer, "write_outputs"):
+                importer.main([root, "--disc", root, "--out", os.path.join(root, "custom")])
+                discs.remember_discs.assert_not_called()
+                importer.main([root, "--disc", root])
+                discs.remember_discs.assert_called_once_with(root, {"doa3": os.path.realpath(root)})
+
     def test_archive_entries_are_found_by_name_and_by_content(self):
         with tempfile.TemporaryDirectory() as disc:
             with open(os.path.join(disc, "loadfile.afs"), "wb") as file:
