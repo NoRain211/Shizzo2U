@@ -62,6 +62,8 @@ enum {
     BUFFER = 0x00200000u,
     CHRISTIE = 0x14u,
     KASUMI = 5u,
+    SURVIVAL = 2u,
+    TEAM = 4u,
     VERSUS = 5u,
     SPARRING = 6u,
     AI_REPLY_MOVES = 0x003c1a84u,

@@ -973,11 +973,41 @@ static void test_random_shortcut(void)
     expect("two-player frame keeps hint visible", stub_hint_seen && stub_hint_value);
     *u(RECORD + 0x20u) = 0u;
 
-    /* With Christie enabled: she replaces RANDOM directly on row 2 (2x8, no 3rd row, no legend drop). */
+    /* With Christie enabled: she replaces RANDOM directly on row 2 (2x8, no 3rd row, no legend drop).
+       Extended costume-mod tables stay intact across Versus/Survival grid rebuilds, LT Random, and random rolls. */
+    uint32_t *const mod_files_row = u(FILE_LISTS + CHRISTIE * 8u);
+    const uint32_t saved_mod_lists = mod_files_row[0], saved_mod_pairs = mod_files_row[1];
+    const uint32_t saved_mod_ids = *u(COSTUME_IDS + CHRISTIE * 4u), saved_mod_widths = *u(ROW_SIZES + CHRISTIE * 4u);
+    const uint8_t saved_mod_total = *b(COSTUME_TOTAL + CHRISTIE), saved_mod_rows = *b(COSTUME_ROWS + CHRISTIE);
     recomp_christie_set_enabled(true);
+    *b(COSTUME_TOTAL + CHRISTIE) = 7u;
+    *u(COSTUME_IDS + CHRISTIE * 4u) = BUFFER;
+    *u(ROW_SIZES + CHRISTIE * 4u) = BUFFER + 4u;
+    mod_files_row[1] = BUFFER + 8u;
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
     expect("christie replaces random on 2x8", *u(CURSOR_COUNT) == 16u &&
         *b(CURSOR_GRID_ROW + 15u) == 16u && *b(CHARACTER_CURSOR + CHRISTIE) == 15u);
+    stub_confirm_calls = 0u;
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    call(0x00137530u, 0u, 0u, 0u, 0u);
+    call(0x0011e640u, 1u, SURVIVAL, 0u, 0u);
+    expect("random and survival preserve christie mod tables",
+        stub_confirm_calls == 1u && *b(COSTUME_ROWS + CHRISTIE) == 2u &&
+        *b(COSTUME_TOTAL + CHRISTIE) == 7u && *u(COSTUME_IDS + CHRISTIE * 4u) == BUFFER &&
+        *u(ROW_SIZES + CHRISTIE * 4u) == BUFFER + 4u && mod_files_row[1] == BUFFER + 8u &&
+        call(0x0011e410u, 2u, CHRISTIE, 0u, 0u) == 2u &&
+        call(0x0011ed40u, 2u, CHRISTIE, 0u, 0u) == 2u);
+    *u(0x00df57b4u) = VERSUS;
+    *u(RECORD + 0x20u) = 0u;
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    mod_files_row[0] = saved_mod_lists;
+    mod_files_row[1] = saved_mod_pairs;
+    *u(COSTUME_IDS + CHRISTIE * 4u) = saved_mod_ids;
+    *u(ROW_SIZES + CHRISTIE * 4u) = saved_mod_widths;
+    *b(COSTUME_TOTAL + CHRISTIE) = saved_mod_total;
+    *b(COSTUME_ROWS + CHRISTIE) = saved_mod_rows;
     *u(0x00e65a84u) = 480u;
     *u(0x0067b4b0u) = 2u;
     *u(0x00df5e08u) = 0x00442190u;
@@ -1140,6 +1170,21 @@ int main(void)
     expect("grid rebuilds preserve costume mods", files_row[0] == lists && *b(COSTUME_ROWS + CHRISTIE) == 2u &&
         *b(COSTUME_TOTAL + CHRISTIE) == 3u && *u(COSTUME_IDS + CHRISTIE * 4u) == BUFFER &&
         *u(ROW_SIZES + CHRISTIE * 4u) == BUFFER + 4u && files_row[1] == BUFFER + 8u);
+    /* Team Battle (frontend mode TEAM=4, g_game_mode=8) keeps Christie's extended
+       costume tables across grid rebuild and returns her base count on both sides. */
+    *b(0x00878392u) = 8u;
+    call(0x0011e640u, 1u, TEAM, 0u, 0u);
+    expect("team battle: listed and preserves costume mods", *u(CURSOR_COUNT) == 17u &&
+        *b(CHARACTER_CURSOR + CHRISTIE) == 16u && files_row[0] == lists &&
+        *b(COSTUME_ROWS + CHRISTIE) == 2u && *b(COSTUME_TOTAL + CHRISTIE) == 3u &&
+        *u(COSTUME_IDS + CHRISTIE * 4u) == BUFFER && *u(ROW_SIZES + CHRISTIE * 4u) == BUFFER + 4u &&
+        files_row[1] == BUFFER + 8u);
+    expect("team battle: unlocked rows both sides",
+        call(0x0011e410u, 2u, CHRISTIE, 0u, 0u) == 2u &&
+        call(0x0011e410u, 2u, CHRISTIE, 1u, 0u) == 2u &&
+        call(0x0011ed40u, 2u, CHRISTIE, 0u, 0u) == 2u &&
+        call(0x0011ed40u, 2u, CHRISTIE, 1u, 0u) == 2u);
+    *b(0x00878392u) = 0u;
     *b(COSTUME_TOTAL + CHRISTIE) = 2u;
     *u(COSTUME_IDS + CHRISTIE * 4u) = ids;
     *u(ROW_SIZES + CHRISTIE * 4u) = widths;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "christie.h"
 #include "costume_menu.h"
 #include "costume_select.h"
 #include "extra_costumes.h"
@@ -139,10 +140,14 @@ bool stubExtraShifted = false;
 bool stubStockFolded = false;
 bool stubExtraChooseHook = false;
 int extraChooseCalls = 0;
+bool stubChristieHook = false;
+uint32_t stubChristieCostumes = 5u;
+uint32_t lastResolveStockUnlocked = 0xffffffffu;
+uint32_t lastResolveStemUnlocked = 0xffffffffu;
 
-uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
-uint8_t cursorOf(uint8_t character) { return character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
-uint8_t groupsOf(uint8_t character) { return character == 7u ? 3u : 1u; }
+uint8_t characterAt(uint8_t cursor) { return cursor == 15u ? 20u : cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
+uint8_t cursorOf(uint8_t character) { return character == 20u ? 15u : character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
+uint8_t groupsOf(uint8_t character) { return character == 20u ? static_cast<uint8_t>(groupCount) : character == 7u ? 3u : 1u; }
 
 uint32_t arg(unsigned index) { return *recomp_memory_u32(recomp_runtime.registers.esp + 4u * index); }
 
@@ -284,7 +289,9 @@ void sub_00123E90(void)
    0, costume group 0). */
 const char *recomp_extra_costume_stem(unsigned character, unsigned id)
 {
-    if (!stubExtraInstalled || character != 7u) return nullptr;
+    if (!stubExtraInstalled) return nullptr;
+    if (character == 20u && id == 80u) return "00";
+    if (character != 7u) return nullptr;
     if (!stubExtraShifted && id == 82u) return "03_2";
     if (stubExtraShifted && id == 83u) return "03_2";
     return nullptr;
@@ -304,6 +311,12 @@ bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unl
 bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out)
 {
+    lastResolveStemUnlocked = unlocked;
+    if (stubExtraInstalled && character == 20u && stem != nullptr && std::strcmp(stem, "00") == 0 && unlocked >= 5u) {
+        if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked);
+        if (col_out != nullptr) *col_out = 0u;
+        return true;
+    }
     if (!stubExtraInstalled || character != 7u || stem == nullptr || std::strcmp(stem, "03_2") != 0)
         return false;
     if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked + (stubExtraShifted ? 2u : 1u));
@@ -314,6 +327,15 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
 int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out)
 {
+    lastResolveStockUnlocked = unlocked;
+    if (character == 20u && stubChristieHook) {
+        if (stock_id < unlocked) {
+            if (group_out != nullptr) *group_out = static_cast<uint8_t>(stock_id);
+            if (col_out != nullptr) *col_out = 0u;
+            return 1;
+        }
+        return 0;
+    }
     if (!stubStockFolded || character != 7u) return -1;
     if (stock_id == 2u && unlocked >= 3u) {
         if (group_out != nullptr) *group_out = 1u;
@@ -341,6 +363,23 @@ void stubExtraChooseCostume(void)
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
     if (stubExtraChooseHook && address == 0x00123e90u) return stubExtraChooseCostume;
+    return nullptr;
+}
+
+extern "C" void sub_0011E410(void);
+
+void stubChristieUnlockedRows(void)
+{
+    if ((kernel_arg(1u) & 0xffu) == 20u) {
+        kernel_return_caller_cleanup(stubChristieCostumes);
+        return;
+    }
+    sub_0011E410();
+}
+
+RecompFunction recomp_christie_lookup_manual(uint32_t address)
+{
+    if (stubChristieHook && address == 0x0011e410u) return stubChristieUnlockedRows;
     return nullptr;
 }
 void sub_0011EE20(void)
@@ -1590,6 +1629,63 @@ bool test_preview_camera_framing()
     return failures == 0;
 }
 
+bool test_christie_earn_mode_count()
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-christie-test.json";
+    std::filesystem::remove(path);
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    const bool savedExtra = stubExtraInstalled;
+    const int savedGroupCount = groupCount;
+    const uint8_t savedSide0 = sideInUse[0];
+    const uint8_t savedCostume = nextCostume;
+    stubChristieHook = true;
+    stubChristieCostumes = 5u;
+    groupCount = 2; /* Kasumi's Earn count, shared via STAT_INDEX[20] == 0 */
+    sideInUse[0] = 1u;
+    nextPickSlot = 0u;
+
+    /* Confirm Christie (20) stock costume 3 (s:3), then return to Character Select. */
+    record(0)[0x18] = 0u;
+    nextCharacter = 20u;
+    nextCursor = 15u;
+    nextCostume = 3u;
+    confirmPad(0u);
+
+    lastResolveStockUnlocked = 0xffffffffu;
+    resetPad(0u, 0xffu);
+    check(lastResolveStockUnlocked == 5u && record(0)[15u] == 3u && record(0)[0x13u] == 3u,
+        "Christie stock pick uses her own unlocked count instead of Kasumi's Earn count");
+    setupNewMatch();
+    check(record(0)[15u] == 3u && record(0)[0x13u] == 3u,
+        "setup_new_match preserves Christie stock pick on Earn profile");
+
+    /* Confirm Christie extra costume 80 (stem "00"), then return to Character Select. */
+    stubExtraInstalled = true;
+    nextCharacter = 20u;
+    nextCursor = 15u;
+    nextCostume = 80u;
+    confirmPad(0u);
+
+    lastResolveStemUnlocked = 0xffffffffu;
+    resetPad(0u, 0xffu);
+    check(lastResolveStemUnlocked == 5u && record(0)[15u] == 5u && record(0)[0x13u] == 5u,
+        "Christie extra pick uses her own unlocked count instead of Kasumi's Earn count");
+    setupNewMatch();
+    check(record(0)[15u] == 5u && record(0)[0x13u] == 5u,
+        "setup_new_match preserves Christie extra pick on Earn profile");
+
+    stubExtraInstalled = savedExtra;
+    groupCount = savedGroupCount;
+    sideInUse[0] = savedSide0;
+    nextCostume = savedCostume;
+    stubChristieHook = false;
+    nextPickSlot = 0xffffffffu;
+    std::filesystem::remove(path);
+    return failures == 0;
+}
+
 } // namespace
 
 int main()
@@ -1600,6 +1696,7 @@ int main()
     if (!test_applies_pick()) return 1;
     if (!test_extra_costume()) return 1;
     if (!test_earned_only()) return 1;
+    if (!test_christie_earn_mode_count()) return 1;
     if (!test_remembers_confirmation()) return 1;
     if (!test_online_stands_down()) return 1;
     if (!test_stage()) return 1;
