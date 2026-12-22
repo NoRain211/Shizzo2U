@@ -35,9 +35,10 @@ from matchmaker_tv import (  # noqa: F401  re-exported for callers and test_matc
     TV_FRAME_HEAD, TV_LIST, TV_LIST_BODY, TV_LOBBY_STATE, TV_LOBBY_STATE_HEAD, TV_MAX_PAYLOAD,
     TV_MAX_PLAYERS, TV_MAX_SETTINGS, TV_MAX_SPECTATORS, TV_MAX_SPECTATORS_GLOBAL, TV_NOTIFY,
     TV_NOTIFY_BODY, TV_OFFER_SECONDS, TV_PLAYER_ENTRY, TV_PUBLISH, TV_PUBLISH_HEAD, TV_PUBLISH_PER_SECOND,
-    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
+    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SCORE, TV_SCORE_BODY, TV_SCORE_SECONDS,
+    TV_SCORE_TAIL, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
     TV_STATE_HEAD, TV_STATUS, TV_STATUS_BODY, TV_STATUS_CLOSED, TV_STREAM_END, TV_STREAM_FRAME,
-    TV_STREAM_HEADER, TV_WATCH, TV_WATCH_BODY, TvSession)
+    TV_STREAM_HEADER, TV_VIEWERS_JOINED, TV_VIEWERS_SYNC, TV_WATCH, TV_WATCH_BODY, TvSession)
 
 MAGIC = b"D2MM"
 VERSION = 2
@@ -75,7 +76,7 @@ ED_PER_SECOND = 10  # Ed25519 signs and checks per IPv4 or IPv6 /48 between swee
 ED_GLOBAL_PER_SECOND = 40  # Ed25519 signs and checks across the whole server per second
 ED_NONCE_LABEL = b"doa2u-nonce"  # what an ED_NONCE's signature covers first
 ED_XUID_PREFIX = b"doa2u-ed25519-xuid"  # domain separator for Ed25519 XUIDs vs HMAC proofs
-CHAT, CHAT_MSG = 46, 47  # session text chat request (client -> server) and broadcast (server -> session members)
+CHAT, CHAT_MSG = 46, 47  # session text chat request and broadcast to members and DOA TV viewers
 MAX_CHAT = 180  # max UTF-8/ASCII bytes of one chat message
 CHAT_PER_WINDOW = 5  # max chat messages per account in CHAT_WINDOW_SECONDS
 CHAT_WINDOW_SECONDS = 5.0
@@ -218,7 +219,8 @@ RECORD_BOARDS = frozenset({7, 8} | set(range(15, 31)))
 # player's row of 35-38 and 43-46 into them (live_ranking_page_update
 # 0x2b7110), so the server builds that row itself on each read.
 SUMMED_BOARDS = {31: 35, 32: 36, 33: 37, 34: 38, 39: 43, 40: 44, 41: 45, 42: 46}
-SUMMED_STATS = 30  # 0..14 the times each character was picked, 15..29 its wins
+STOCK_COUNTERS = tuple(range(30))  # 0..14 picks, 15..29 wins
+SUMMED_STATS = (*STOCK_COUNTERS, 31, 32)  # Christie picks and wins. 30 is the date.
 # One row's count at most, so one account cannot pin a total at 0x7FFFFFFF. Rows are
 # client-written counters, so an account can still outweigh honest rows up to this cap.
 SUMMED_ROW_CAP = 0xFFFF
@@ -433,6 +435,11 @@ def stat_number(stat):
 def sortable_stat(stat):
     """False for a type-3 value that is not a finite double: it cannot be ranked."""
     return stat[0] != 3 or math.isfinite(DOUBLE_STRUCT.unpack(INT64_STRUCT.pack(stat[1]))[0])
+
+
+def character_counters(source):
+    """DOA2U boards 43–46 have two additional counters for Christie."""
+    return SUMMED_STATS if 43 <= source <= 46 else STOCK_COUNTERS
 
 
 def summed_share(stat):
@@ -1193,12 +1200,20 @@ class Matchmaker:
     def live_tv_lobby_state(self, body, nonce, sender, now):
         return self.tv.handle_lobby_state(body, sender, now)
 
+    def live_tv_score(self, body, nonce, sender, now):
+        return self.tv.handle_score(body, sender, now)
+
     def session_member(self, session, account):
         """True when account hosts session or is present in it as a listed member or paired joiner."""
         if session.host is account:
             return True
         return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
                 (account.xuid in session.members or pair_key(account.xuid, session.host.xuid) in self.live_pairs))
+
+    def can_chat(self, session, account):
+        return self.session_member(session, account) or (
+            session.public_session and account.digest == session.digest and
+            account.xuid in session.tv.spectators)
 
     def live_chat(self, body, nonce, sender, now):
         """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""
@@ -1208,7 +1223,7 @@ class Matchmaker:
         if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         session = self.sessions.get(kid)
-        if session is None or not self.session_member(session, me):
+        if session is None or not self.can_chat(session, me):
             return self.done(req, E_INVALIDARG, sender, nonce)
         times = [t for t in self.chat_times.get(me.xuid, ()) if now - t < CHAT_WINDOW_SECONDS]
         if len(times) >= CHAT_PER_WINDOW:
@@ -1223,7 +1238,7 @@ class Matchmaker:
         payload = CHAT_MSG_BODY.pack(kid, me.xuid, padded(me.gamertag, 16), len(clean)) + clean
         answers = self.done(req, HRESULT_OK, sender, nonce)
         for account in self.by_endpoint.values():
-            if not online(account, now) or not self.session_member(session, account):
+            if not online(account, now) or not self.can_chat(session, account):
                 continue
             if account is not me and me.xuid in self.mutes.get(account.xuid, ()):
                 continue
@@ -1384,7 +1399,7 @@ class Matchmaker:
             totals = self.summed.get(board)
             if totals is not None:
                 for stat_id, stat in stats.items():
-                    if stat_id < SUMMED_STATS:
+                    if stat_id in character_counters(board):
                         totals[stat_id] -= summed_share(stat)
         for key in [key for key in self.live_pairs if xuid in key]:
             del self.live_pairs[key]
@@ -1651,6 +1666,9 @@ class Matchmaker:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
             pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
+        elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
+            # Another process or build at this account cannot reuse an earlier DOA TV watch.
+            pushes.extend(self.tv.unwatch(account.xuid, now))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
@@ -2195,7 +2213,7 @@ class Matchmaker:
         totals = self.summed.get(board)
         if totals is not None:
             for stat_id, stat in incoming.items():
-                if stat_id < SUMMED_STATS:
+                if stat_id in character_counters(board):
                     totals[stat_id] += summed_share(stat) - summed_share(stats.get(stat_id, (1, 0)))
         self.stats.setdefault((board, xuid), {}).update(incoming)
         self.stats_by_board.setdefault(board, set()).add(xuid)
@@ -2306,19 +2324,20 @@ class Matchmaker:
         source = SUMMED_BOARDS[board]
         totals = self.summed.get(source)
         if totals is None:
-            totals = [0] * SUMMED_STATS
+            totals = [0] * (SUMMED_STATS[-1] + 1)
             for xuid in self.stats_by_board.get(source, ()):
                 stats = self.stats.get((source, xuid), {})
                 if xuid not in self.accounts:
                     continue
-                for stat_id in range(SUMMED_STATS):
+                for stat_id in character_counters(source):
                     totals[stat_id] += summed_share(stats.get(stat_id, (1, 0)))
             self.summed[source] = totals
         total = 1 if any(totals) else 0
         if total == 0 or max(first, 1) != 1:
             return STATROW_BODY.pack(req, HRESULT_OK, 0, 0, total, 0, padded(b"", 16), 0, 0)
         when = time.gmtime(self.wall())
-        items = [(stat_id, 1, min(value, 0x7FFFFFFF)) for stat_id, value in enumerate(totals)]  # a LONG each
+        counters = SUMMED_STATS if board >= 39 and (totals[31] or totals[32]) else STOCK_COUNTERS
+        items = [(i, 1, min(totals[i], 0x7FFFFFFF)) for i in counters]
         items.append((STAT_DATE, 2, (when.tm_year << 16 | when.tm_mon << 8 | when.tm_mday) << 32 |
                       when.tm_hour << 16 | when.tm_min))
         items.append((STAT_RATING, 2, ((((when.tm_year * 100 + when.tm_mon) * 100 + when.tm_mday) * 100 +
@@ -2417,7 +2436,8 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  ED_CHALLENGE: Matchmaker.live_ed_challenge, ED_LOGON: Matchmaker.live_ed_logon,
                  HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade,
                  CHAT: Matchmaker.live_chat, TV_LIST: Matchmaker.live_tv_list,
-                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state}
+                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state,
+                 TV_SCORE: Matchmaker.live_tv_score}
 # STAT_WRITE at MAX_STAT_WRITE (64) is 721 body bytes (743 on the wire), inside MAX_PACKET.
 LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                LOGON: _bounded_body(LOGON_BODY.size, LOGON_BODY.size - 16, 15),

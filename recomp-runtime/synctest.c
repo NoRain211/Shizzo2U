@@ -12,10 +12,12 @@
 #include <windows.h>
 #endif
 
-enum { MAX_MODULES = 18u };
+enum { MAX_MODULES = 20u };
 
 struct RecompSyncTestState {
     void *block[MAX_MODULES];
+    /* The module table can change before these blocks are freed. */
+    void (*release[MAX_MODULES])(void *);
     void *extra;
     /* Guest caller of the Present that ended the frame. A frame that presents
        from another routine leaves the host in a different native continuation,
@@ -176,8 +178,18 @@ static void allocate_snapshot(Snapshot *snapshot)
     snapshot->extra = extra_size != 0u ? allocate(extra_size) : NULL;
 }
 
+static void discard_snapshot(Snapshot *snapshot)
+{
+    for (size_t i = 0u; i < MAX_MODULES; ++i) {
+        if (snapshot->release[i] == NULL) continue;
+        snapshot->release[i](snapshot->block[i]);
+        snapshot->release[i] = NULL;
+    }
+}
+
 static void free_snapshot(Snapshot *snapshot)
 {
+    discard_snapshot(snapshot);
     for (size_t i = 0u; i < MAX_MODULES; ++i) free(snapshot->block[i]);
     free(snapshot->extra);
     *snapshot = (Snapshot){0};
@@ -221,8 +233,11 @@ static void ram_rewind(void)
 
 static void save_snapshot(Snapshot *snapshot)
 {
-    for (size_t i = 0u; i < module_count; ++i)
+    discard_snapshot(snapshot);
+    for (size_t i = 0u; i < module_count; ++i) {
         modules[i].save(snapshot->block[i]);
+        snapshot->release[i] = modules[i].release;
+    }
     if (extra_save != NULL) extra_save(snapshot->extra);
     snapshot->swap_caller = recomp_d3d8_swap_caller();
 }
@@ -234,12 +249,20 @@ static void load_snapshot(const Snapshot *snapshot)
     if (extra_restore != NULL) extra_restore(snapshot->extra);
 }
 
+static void abort_snapshots(void)
+{
+    for (size_t i = 0u; i < module_count; ++i) {
+        if (modules[i].abort != NULL) modules[i].abort();
+    }
+}
+
 static bool snapshots_restorable(const Snapshot *snapshot)
 {
     for (size_t i = 0u; i < module_count; ++i) {
         if (modules[i].restorable != NULL &&
             !modules[i].restorable(snapshot->block[i], modules[i].size)) {
             fprintf(stderr, "recomp synctest: %s cannot be rewound\n", modules[i].name);
+            abort_snapshots();
             return false;
         }
     }
@@ -318,7 +341,7 @@ static bool compare_snapshots(const Snapshot *left, const Snapshot *right)
     }
     if (extra_size != 0u &&
         !compare_block(&(RecompSyncTestModule){"runner_input", extra_size, NULL, NULL, NULL, NULL,
-            false},
+            false, NULL, NULL},
             left->extra, right->extra))
         match = false;
     return match;
@@ -343,6 +366,7 @@ bool recomp_rollback_ring_init(size_t frames)
     if (ring != NULL && ring_size == frames + 1u && !ring_layout_changed &&
         (ring_ram.ram == NULL || (ring_ram.ram == ram_live && ring_ram.size == ram_size &&
             ring_ram.slot_count == frames))) {
+        for (size_t i = 0u; i < ring_size; ++i) discard_snapshot(&ring[i]);
         ring_newest = ring_count = 0u;
         ring_ram_reset_due = ring_ram.ram != NULL;
         return true;
@@ -376,8 +400,12 @@ bool recomp_rollback_ring_save(uint32_t frame)
     ring_newest = (ring_newest + 1u) % ring_size;
     save_snapshot(&ring[ring_newest]);
     ring[ring_newest].frame = frame;
-    if (!saved) ring_count = 1u;
-    else if (ring_count < ring_size) ++ring_count;
+    if (!saved) {
+        /* A failed RAM save drops all history except the new baseline. */
+        for (size_t i = 0u; i < ring_size; ++i)
+            if (i != ring_newest) discard_snapshot(&ring[i]);
+        ring_count = 1u;
+    } else if (ring_count < ring_size) ++ring_count;
     return saved;
 }
 
@@ -402,13 +430,16 @@ bool recomp_rollback_ring_load(uint32_t frame)
        fails only before touching RAM, so a refusal leaves both unchanged. */
     if (ram_live != NULL && (ring_ram.ram == NULL || back > ring_ram.depth)) {
         fprintf(stderr, "recomp rollback: guest RAM cannot rewind %zu saves\n", back);
+        abort_snapshots();
         return false;
     }
     if (ram_live != NULL && !recomp_snapshots_load(&ring_ram, back)) {
         fprintf(stderr, "recomp rollback: guest RAM rewind failed\n");
+        abort_snapshots();
         return false;
     }
     load_snapshot(saved);
+    for (size_t i = 1u; i <= back; ++i) discard_snapshot(&ring[(index + i) % ring_size]);
     ring_newest = index;
     ring_count -= back;
     return true;

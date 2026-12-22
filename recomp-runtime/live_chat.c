@@ -18,6 +18,7 @@ static pthread_mutex_t chat_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static struct {
     bool active;
+    bool watching_tv;
     bool hidden;
     bool typing;
     uint8_t kid[8];
@@ -30,6 +31,7 @@ static struct {
     bool f8_was_down;
     RecompLiveChatSender sender;
 } chat;
+static RecompLiveChatPlacement placement; /* outside chat so reset keeps it */
 
 static void lock(void) { AcquireSRWLockExclusive(&chat_lock); }
 static void unlock(void) { ReleaseSRWLockExclusive(&chat_lock); }
@@ -96,14 +98,22 @@ void recomp_live_chat_set_sender(RecompLiveChatSender sender)
     unlock();
 }
 
-void recomp_live_chat_set_session(bool active, const uint8_t kid[8])
+void recomp_live_chat_set_placement(unsigned choice)
+{
+    lock();
+    placement = choice < RECOMP_LIVE_CHAT_PLACEMENTS ? (RecompLiveChatPlacement)choice : RECOMP_LIVE_CHAT_LEFT;
+    unlock();
+}
+
+void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv)
 {
     bool close_text = false;
     lock();
-    const bool same = active && chat.active && kid != NULL && memcmp(chat.kid, kid, 8u) == 0;
+    chat.watching_tv = watching_tv;
+    const bool same = chat.active && kid != NULL && memcmp(chat.kid, kid, 8u) == 0;
     if (!same) {
         if (chat.typing) close_text = true;
-        chat.active = active && kid != NULL;
+        chat.active = kid != NULL;
         chat.typing = false;
         chat.draft_len = 0u;
         chat.draft[0] = '\0';
@@ -177,7 +187,7 @@ void recomp_live_chat_tick(uint64_t now_ms, bool key_t_down, bool key_f8_down)
     chat.t_was_down = key_t_down;
     chat.f8_was_down = key_f8_down;
 
-    if (!chat.active) {
+    if (!chat.active || placement == RECOMP_LIVE_CHAT_OFF) {
         if (chat.typing) {
             chat.typing = false;
             chat.draft_len = 0u;
@@ -269,7 +279,7 @@ static bool has_visible_messages_locked(uint64_t now_ms)
 bool recomp_live_chat_should_draw(uint64_t now_ms)
 {
     lock();
-    const bool draw = chat.active && !chat.hidden &&
+    const bool draw = chat.active && !chat.hidden && placement != RECOMP_LIVE_CHAT_OFF &&
         (chat.typing || has_visible_messages_locked(now_ms));
     unlock();
     return draw;
@@ -281,10 +291,12 @@ bool recomp_live_chat_snapshot(RecompLiveChatSnapshot *out, uint64_t now_ms)
     memset(out, 0, sizeof *out);
     lock();
     out->active = chat.active;
+    out->watching_tv = chat.watching_tv;
     out->hidden = chat.hidden;
     out->typing = chat.typing;
+    out->placement = placement;
     out->now_ms = now_ms;
-    if (!chat.active || chat.hidden) {
+    if (!chat.active || chat.hidden || placement == RECOMP_LIVE_CHAT_OFF) {
         unlock();
         return false;
     }

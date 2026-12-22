@@ -17,8 +17,150 @@ static int check(const char *name, bool ok)
     return ok ? 1 : 0;
 }
 
-/* A rewind past a file close cannot bring the host handle back; the restore
-   has to say so once, and a clean restore must not. */
+/* Exercise guest opens so a disc file has the same resolved path and access
+   flags as the streaming reads a predicted frame can finish and close. */
+static uint32_t open_guest_file(const char *name, uint32_t access, uint32_t disposition)
+{
+    const uint32_t stack = 0x2c000080u, str = 0x2c000100u, ansi = 0x2c000140u;
+    const uint32_t attributes = 0x2c000160u, iosb = 0x2c000180u, out = 0x2c0001a0u;
+    const uint32_t len = (uint32_t)strlen(name);
+    memcpy(recomp_memory(str, len + 1u), name, len + 1u);
+    *recomp_memory_u32(ansi) = len | (len << 16u);
+    *recomp_memory_u32(ansi + 4u) = str;
+    *recomp_memory_u32(attributes + 4u) = ansi;
+    const uint32_t args[] = {0u, out, access, attributes, iosb, 0u, 0u, 3u, disposition, 0u};
+    memcpy(recomp_memory(stack, sizeof args), args, sizeof args);
+    recomp_runtime.registers.esp = stack;
+    recomp_kernel_file(190u)(); /* NtCreateFile */
+    return recomp_runtime.registers.eax == 0u ? *recomp_memory_u32(out) : 0u;
+}
+
+static bool read_pair(uint32_t handle, const char *expected)
+{
+    const uint32_t stack = 0x2c000080u, iosb = 0x2c000180u, buffer = 0x2c000200u;
+    const uint32_t args[] = {0u, handle, 0u, 0u, 0u, iosb, buffer, 2u, 0u};
+    memcpy(recomp_memory(stack, sizeof args), args, sizeof args);
+    recomp_runtime.registers.esp = stack;
+    recomp_kernel_file(219u)(); /* NtReadFile without an explicit offset */
+    return recomp_runtime.registers.eax == 0u && memcmp(recomp_memory(buffer, 2u), expected, 2u) == 0;
+}
+
+static int test_disc_rewind(void *open, void *again)
+{
+    char temp[MAX_PATH], root[MAX_PATH], path[MAX_PATH + 64];
+    DWORD length = GetTempPathA(MAX_PATH, temp);
+    if (length == 0u || length >= MAX_PATH || !GetTempFileNameA(temp, "rkf", 0u, root) ||
+        remove(root) != 0 || !CreateDirectoryA(root, NULL)) return check("temp disc root", false);
+    snprintf(path, sizeof path, "%s/stream.bin", root);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) {
+        RemoveDirectoryA(root);
+        return check("disc fixture", false);
+    }
+    int passed = check("disc data", fputs("ABCDEFGH", file) >= 0);
+    passed &= check("disc fixture closed", fclose(file) == 0);
+
+    static uint8_t guest[0x400];
+    const RecompMemoryRegion region = {0x2c000000u, sizeof guest, guest};
+    const char *saved_root = recomp_disc_root_path;
+    recomp_runtime_init(&region, 1u, NULL, 0u, NULL, 0u);
+    recomp_kernel_file_reset();
+    recomp_kernel_file_set_synchronous_reads(true);
+    recomp_disc_root_path = root;
+
+    const char *name = "d:\\stream.bin";
+    const uint32_t first = open_guest_file(name, GENERIC_READ, 1u);
+    const uint32_t kept = open_guest_file(name, GENERIC_READ, 1u);
+    passed &= check("disc opens", first != 0u && kept > first);
+    passed &= check("advance cursor", read_pair(first, "AB"));
+    recomp_kernel_file_state_save(open);
+    passed &= check("disc close", recomp_kernel_close_file(first, 0u) == 0u);
+    const uint32_t later = open_guest_file(name, GENERIC_READ, 1u);
+    passed &= check("reuse slot", later > kept);
+    passed &= check("closed disc restorable", recomp_kernel_file_state_restorable(open));
+    recomp_kernel_file_state_restore(open);
+    passed &= check("disc restored", !recomp_kernel_file_state_lost());
+    passed &= check("later handle dropped", recomp_kernel_close_file(later, 0u) != 0u);
+    recomp_kernel_file_state_save(again);
+    passed &= check("original slot order", recomp_kernel_file_state_equal(open, again, 0u));
+    passed &= check("saved cursor", read_pair(first, "CD"));
+    passed &= check("other cursor", read_pair(kept, "AB"));
+
+    /* A closed file from the discarded timeline must not stand in for a
+       storage handle that gets its number on replay. */
+    const uint32_t discarded = open_guest_file(name, GENERIC_READ, 1u);
+    passed &= check("discarded close", recomp_kernel_close_file(discarded, 0u) == 0u);
+    passed &= check("close again", recomp_kernel_close_file(first, 0u) == 0u);
+    recomp_kernel_file_state_restore(open);
+    passed &= check("repeated rewind", !recomp_kernel_file_state_lost() && read_pair(first, "CD"));
+    const uint32_t writer = open_guest_file("\\Device\\Harddisk0\\partition5\\write_test.bin",
+        GENERIC_READ | GENERIC_WRITE, 3u);
+    passed &= check("storage reuses number", writer != 0u && writer == discarded);
+    recomp_kernel_file_state_save(again);
+    passed &= check("storage close", recomp_kernel_close_file(writer, 0u) == 0u);
+    passed &= check("close restored", recomp_kernel_close_file(first, 0u) == 0u);
+    passed &= check("close kept", recomp_kernel_close_file(kept, 0u) == 0u);
+    passed &= check("closed writer rejected", !recomp_kernel_file_state_restorable(again));
+    /* A disc-route read of cache backing must not be cached as immutable. */
+    const uint32_t backing = open_guest_file(
+        "d:\\.recomp-storage\\partition5\\write_test.bin", GENERIC_READ, 1u);
+    passed &= check("storage backing opens", backing != 0u);
+    if (backing != 0u) {
+        recomp_kernel_file_state_save(again);
+        passed &= check("storage backing closes", recomp_kernel_close_file(backing, 0u) == 0u);
+        passed &= check("storage backing rejected", !recomp_kernel_file_state_restorable(again));
+        recomp_kernel_file_state_restore(again);
+        passed &= check("storage backing reports lost", recomp_kernel_file_state_lost());
+    }
+    passed &= check("remove backing file", remove(path) == 0);
+    passed &= check("missing file rejected", !recomp_kernel_file_state_restorable(open));
+    recomp_kernel_file_state_restore(open);
+    passed &= check("missing file reports lost", recomp_kernel_file_state_lost());
+
+    /* A refused rewind releases the handle prepared during restorable. */
+    char solo_path[MAX_PATH + 64];
+    snprintf(solo_path, sizeof solo_path, "%s/solo.bin", root);
+    FILE *solo = fopen(solo_path, "wb");
+    bool solo_ok = solo != NULL && fputs("WXYZ", solo) >= 0;
+    if (solo != NULL) solo_ok = fclose(solo) == 0 && solo_ok;
+    passed &= check("solo fixture", solo_ok);
+    if (solo_ok) {
+        const uint32_t solo_handle = open_guest_file("d:\\solo.bin", GENERIC_READ, 1u);
+        passed &= check("solo opens", solo_handle != 0u);
+        recomp_kernel_file_state_save(again);
+        passed &= check("solo closes", recomp_kernel_close_file(solo_handle, 0u) == 0u);
+        passed &= check("solo restorable", recomp_kernel_file_state_restorable(again));
+        HANDLE blocked = CreateFileA(solo_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        passed &= check("prepared disc file holds sharing", blocked == INVALID_HANDLE_VALUE);
+        if (blocked != INVALID_HANDLE_VALUE) CloseHandle(blocked);
+        recomp_kernel_file_state_abort();
+        HANDLE released = CreateFileA(solo_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        passed &= check("abort releases prepared disc file", released != INVALID_HANDLE_VALUE);
+        if (released != INVALID_HANDLE_VALUE) CloseHandle(released);
+        passed &= check("solo restorable after abort", recomp_kernel_file_state_restorable(again));
+        recomp_kernel_file_state_restore(again);
+        passed &= check("solo restored", !recomp_kernel_file_state_lost() &&
+            read_pair(solo_handle, "WX"));
+        passed &= check("solo close", recomp_kernel_close_file(solo_handle, 0u) == 0u);
+        remove(solo_path);
+    }
+
+    recomp_kernel_file_reset();
+    recomp_disc_root_path = saved_root;
+    recomp_kernel_file_set_synchronous_reads(false);
+    snprintf(path, sizeof path, "%s/.recomp-storage/partition5/write_test.bin", root);
+    remove(path);
+    snprintf(path, sizeof path, "%s/.recomp-storage/partition5", root);
+    RemoveDirectoryA(path);
+    snprintf(path, sizeof path, "%s/.recomp-storage", root);
+    RemoveDirectoryA(path);
+    passed &= check("remove temp disc root", RemoveDirectoryA(root) != 0);
+    return passed;
+}
+
+/* A pathless host handle cannot be reopened. Report its loss only once. */
 int recomp_kernel_file_test(void)
 {
     char narrow[MAX_PATH + 32];
@@ -88,6 +230,7 @@ int recomp_kernel_file_test(void)
     recomp_kernel_file_state_restore(open);
     recomp_kernel_file_state_restore(empty);
     passed &= check("flag survived a clean restore", !recomp_kernel_file_state_lost());
+    passed &= test_disc_rewind(open, again);
 
 done:
     free(empty);
