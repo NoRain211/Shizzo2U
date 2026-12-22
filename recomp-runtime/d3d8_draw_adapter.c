@@ -10,6 +10,7 @@
 #include "kernel_abi.h"
 #include "scene_freeze_adapter.h"
 #include "stop_report.h"
+#include "xbox_memory_layout.h"
 
 #include <float.h>
 #include <math.h>
@@ -243,9 +244,9 @@ static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTex
     if (!recomp_d3d_texture_resolve_cpu_address(desc->data, &address))
         recomp_stop(2, "d3d8:draw-texture-address");
     /* A chain that runs past RAM keeps level 0, as it did before. */
-    if (address >= RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:draw-texture-address");
-    if (bytes > RECOMP_XBOX_RAM_SIZE - address) bytes = level0;
-    if (bytes > RECOMP_XBOX_RAM_SIZE - address) recomp_stop(2, "d3d8:draw-texture-span");
+    const uint32_t remaining = xbox_texture_remaining(address);
+    if (bytes > remaining) bytes = level0;
+    if (bytes > remaining) recomp_stop(2, "d3d8:draw-texture-span");
     out->bytes = recomp_memory(address, (size_t)bytes);
     out->byte_count = (uint32_t)bytes;
     out->bound = true;
@@ -706,7 +707,7 @@ static bool stage0_select(const uint32_t *stage, float select[4], bool *alpha_tf
 }
 
 static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    RecompD3dPresenterDrawCommand *draw, RecompD3d8SceneLights *scene_lights)
 {
     if (layout->pretransformed || *recomp_memory_u32(0x3553f8u) == 0u) return;
     /* Missing FVF colors resolve to material even when COLORVERTEX is enabled. */
@@ -750,9 +751,15 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         if (used && !isfinite(material[i])) recomp_stop(2, "d3d8:lighting-material:%u:%08x", i, bits);
     }
     const uint32_t ambient = *recomp_memory_u32(0x35542cu);
-    for (uint32_t c = 0u; c < 3u; ++c)
-        result->ambient_emissive[c] = material[12u + c] + material[4u + c] *
-            ((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+    if (scene_lights != NULL) {
+        scene_lights->valid = true;
+        scene_lights->specular_enabled = specular;
+    }
+    for (uint32_t c = 0u; c < 3u; ++c) {
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        if (scene_lights != NULL) scene_lights->scene_ambient[c] = scene_c;
+        result->ambient_emissive[c] = material[12u + c] + material[4u + c] * scene_c;
+    }
     memcpy(result->material_diffuse, material, sizeof result->material_diffuse);
     const uint32_t array = *recomp_memory_u32(device + 0x7a4u);
     const uint32_t capacity = *recomp_memory_u32(device + 0x7a8u);
@@ -787,6 +794,10 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         }
         const uint32_t i = result->count++;
         for (uint32_t c = 0u; c < 3u; ++c) {
+            if (scene_lights != NULL) {
+                scene_lights->light_ambient[i][c] = light->ambient[c];
+                scene_lights->light_specular[i][c] = specular ? light->specular[c] : 0.0f;
+            }
             result->colors[i][c] = light->diffuse[c];
             result->specular[i][c] = specular ? light->specular[c] * material[8u + c] : 0.0f;
             result->ambient[i][c] = light->ambient[c] * material[4u + c];
@@ -1804,9 +1815,16 @@ static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_
 /* Shared identity indices for non-indexed draws (count is at most 65536). */
 static uint16_t draw_indices[65536u];
 
+static RecompD3d8DrawIntercept draw_intercept;
+
 uint32_t recomp_d3d8_draw_submitted(void)
 {
     return draw_submitted;
+}
+
+void recomp_d3d8_set_draw_intercept(RecompD3d8DrawIntercept hook)
+{
+    draw_intercept = hook;
 }
 
 static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
@@ -2078,7 +2096,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
          draw->address_w < 1u || draw->address_w > 3u))
         recomp_stop(2, "d3d8:volume-draw-layout:fvf=%x:w=%u", draw->fvf, draw->address_w);
     const bool unlit_projected = !program && !points && draw->has_texture && projected_add_stages(device);
-    if (!program && !points && !unlit_projected) attach_lighting(device, &layout, draw);
+    RecompD3d8SceneLights scene_lights = {0};
+    if (!program && !points && !unlit_projected) attach_lighting(device, &layout, draw, &scene_lights);
     if (points && (program || *recomp_memory_u32(device + PIXEL_HANDLE) != 0u)) {
         recomp_stop(2, "d3d8:draw-points-shader:program=%u", program);
     } else if (points) {
@@ -2102,6 +2121,19 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     draw->interp_source.index_address = index_address;
     if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
+    if (draw_intercept != NULL && !program && !layout.pretransformed && !points &&
+        *recomp_memory_u32(device + PIXEL_HANDLE) == 0u) {
+        float world0[16], view_m[16], material[17];
+        recomp_guest_load(world0, device + 0xde0u, sizeof world0);
+        recomp_guest_load(view_m, device + 0xc60u, sizeof view_m);
+        recomp_guest_load(material, device + 0xf00u, sizeof material);
+        if (draw_intercept(vertices,
+                world0, view_m, draw->projection, draw, material,
+                scene_lights.valid ? &scene_lights : NULL)) {
+            ++draw_submitted;
+            return;
+        }
+    }
     if (native_line) {
         draw->line_width = line_width();
         draw->line_antialias = state->edge_antialias != 0u;

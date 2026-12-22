@@ -24,6 +24,8 @@ static struct Allocation { uint32_t base, size; int live; } allocations[1024];
 static uint64_t now, wall;
 static int ready = 1, muted;
 static uint32_t output_calls, resets, route_calls;
+static int32_t slot_volumes[256];
+static uint32_t slot_submits[256];
 static float listener[6], route_dry[18], route_wet[6];
 static uint32_t speakers = 2u;
 static uint32_t route_channels;
@@ -84,6 +86,8 @@ void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t byte
     CHECK(slot < 256 && bytes <= sizeof output.pcm && pcm && ready);
     if (muted) return;
     ++output_calls;
+    slot_volumes[slot] = volume;
+    ++slot_submits[slot];
     output.bytes = bytes; output.rate = rate; output.channels = channels;
     output.bits = bits; output.volume = volume;
     memcpy(output.pcm, pcm, bytes);
@@ -146,6 +150,8 @@ static void fixture(uint16_t tag, uint16_t channels, uint32_t bytes)
     memset(allocations, 0, sizeof allocations);
     allocated = freed = 0; cursor = 0x10000u; owners = 1u; device = DEVICE;
     fail_after = -1; now = wall = 0; ready = 1; muted = 0; output_calls = resets = 0;
+    memset(slot_volumes, 0, sizeof slot_volumes);
+    memset(slot_submits, 0, sizeof slot_submits);
     memset(&output, 0, sizeof output);
     write32(DEVICE, DEVICE_SETTINGS);
     memset(recomp_memory(DESC, 24), 0, 24);
@@ -229,10 +235,10 @@ static void test_ownership_and_lock(void)
     CHECK(CALL(0x3648da, handle, 0, 1, OUTPUT, OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_INVALID_PARAM);
     CHECK(CALL(0x3648da, handle, 0, 0, OUTPUT, OUTPUT + 4, 0, 0, 2) == 0 && read32(OUTPUT + 4) == 80);
     CHECK(CALL(0x3648da, handle, 0, 20, OUTPUT, OUTPUT + 4, OUTPUT + 8, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
-    CHECK(CALL(0x3648da, handle, 0, 20, 0x83fffffeu, OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
+    CHECK(CALL(0x3648da, handle, 0, 20, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 2u), OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
     CHECK(CALL(0x365793, handle, DATA, 80) == 0 && allocated - freed == 2);
     CHECK(read32(settings + 8) == 0x40000u);
-    CHECK(CALL(0x365793, handle, 0x83fffff0u, 80) == RECOMP_DSOUND_POINTER_ERROR && read32(settings + 0xbc) == DATA);
+    CHECK(CALL(0x365793, handle, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 0x10u), 80) == RECOMP_DSOUND_POINTER_ERROR && read32(settings + 0xbc) == DATA);
     fail_after = 0;
     CHECK(CALL(0x365793, handle, 0, 80) == RECOMP_DSOUND_OUT_OF_MEMORY && read32(settings + 0xbc) == DATA);
     fail_after = -1;
@@ -352,7 +358,7 @@ static void test_validation_and_guards(void)
 {
     fixture(1, 1, 0);
     CHECK(CALL(0x365fbc, DEVICE, DESC, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
-    CHECK(CALL(0x365fbc, DEVICE, 0x83fffff0u, OUTPUT, 0) == RECOMP_DSOUND_POINTER_ERROR && read32(OUTPUT) == 0);
+    CHECK(CALL(0x365fbc, DEVICE, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 0x10u), OUTPUT, 0) == RECOMP_DSOUND_POINTER_ERROR && read32(OUTPUT) == 0);
     write32(DESC, 20); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == RECOMP_DSOUND_INVALID_PARAM);
     write32(DESC, 24); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 1) == RECOMP_DSOUND_INVALID_PARAM);
     write16(FORMAT + 12, 0); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == RECOMP_DSOUND_INVALID_PARAM);
@@ -472,7 +478,58 @@ static void test_3d(void)
     CHECK(CALL(0x3651d6, handle, 0, 0, fbits(-171), 0) == 0);
     now = 120; CHECK(CALL(0x36489e, handle, OUTPUT, 0) == 0 && read32(OUTPUT) == (before + 60) % 4000);
     CHECK(CALL(0x36520b, handle, fbits(2), 0) == 0 && CALL(0x36522f, handle, fbits(0), 0) == 0);
+    /* Mix hint tracks active 3D volume, ignores silent (-10000) writes, tracks wet send, and resets cleanly. */
+    int32_t hint_vol = -1; float hint_wet = 0.0f; bool hint_muted = true;
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == 0 && hint_wet > 0.05f && hint_wet <= 1.0f && !hint_muted);
+    RecompDsoundSpatialHint spatial = {0};
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(spatial.valid && spatial.speakers == 2u && spatial.hrtf.left != NULL && spatial.hrtf.right != NULL &&
+        (spatial.dry[0] > 0.01f || spatial.dry[4] > 0.01f));
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-1600) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == -1600);
+    RecompDsoundSpatialHint prev_spatial = {0};
+    recomp_dsound_buffer_spatial_hint(&prev_spatial);
+    const float prev_wet = hint_wet;
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-10000) == 0);
+    CHECK(CALL(0x3651a1, handle, fbits(50), 0, 0, 0) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -1600 && hint_wet == prev_wet &&
+        memcmp(&spatial, &prev_spatial, sizeof spatial) == 0);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-1600) == 0);
+    CHECK(CALL(0x3651a1, handle, fbits(50), 0, 0, 0) == 0);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(spatial.valid && memcmp(spatial.dry, prev_spatial.dry, sizeof spatial.dry) != 0);
+    /* Hidden rollback frames (output_suppressed) must not overwrite mix or spatial hints. */
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    prev_spatial = spatial;
+    const float sup_wet = hint_wet;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-500) == 0);
+    CHECK(CALL(0x3651a1, handle, 0, 0, fbits(10), 0) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -1600 && hint_wet == sup_wet &&
+        memcmp(&spatial, &prev_spatial, sizeof spatial) == 0);
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(CALL(0x3647ae, handle, (uint32_t)-500) == 0);
+    CHECK(CALL(0x3651a1, handle, 0, 0, fbits(10), 0) == 0);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(hint_vol == -500 && spatial.valid &&
+        memcmp(spatial.dry, prev_spatial.dry, sizeof spatial.dry) != 0);
+    recomp_dsound_buffer_set_output_muted(true);
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_muted);
+    recomp_dsound_buffer_set_output_muted(false);
     CHECK(CALL(0x365159, handle, fbits(5), 0) == 0 && CALL(0x363641, handle) == 0 && allocated == freed);
+    recomp_dsound_buffers_reset();
+    recomp_dsound_buffer_mix_hint(&hint_vol, &hint_wet, &hint_muted);
+    CHECK(hint_vol == -1000 && near(hint_wet, 0.45f) && !hint_muted);
+    recomp_dsound_buffer_spatial_hint(&spatial);
+    CHECK(!spatial.valid);
     fixture(1, 2, 0); write32(DESC + 4, 0x40010);
     stop_armed = 1;
     if (setjmp(stop_environment) == 0) { CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0); CHECK(0); }
@@ -839,11 +896,39 @@ static void test_rollback_voice_reconcile(void)
     free(saved);
 }
 
+static void test_music_mute(void)
+{
+    fixture(1, 1, 0);
+    uint32_t bgm = create();
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t sfx = read32(OUTPUT);
+    CHECK(CALL(0x365793, bgm, DATA, 80) == 0);
+    CHECK(CALL(0x365793, sfx, DATA, 80) == 0);
+    int32_t vol = 0;
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x364802, bgm, 0, 0, 1) == 0); /* Play looping */
+    CHECK(CALL(0x364802, sfx, 0, 0, 1) == 0);
+    recomp_dsound_buffer_set_music_mute(bgm);
+    CHECK(recomp_dsound_buffer_music_mute_status(&vol) && vol == -600);
+    now += 20;
+    recomp_dsound_buffers_pump();
+    /* bgm (slot 0) submits muted (-10000), sfx (slot 1) submits at its real volume (-600). */
+    CHECK(output_calls == 2 && slot_submits[0] == 1 && slot_volumes[0] == -10000 &&
+        slot_submits[1] == 1 && slot_volumes[1] == -600);
+    /* Stopping bgm reports not playing; clearing music mute restores normal status. */
+    CHECK(CALL(0x364826, bgm) == 0);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    recomp_dsound_buffer_set_music_mute(0u);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x363641, bgm) == 0 && CALL(0x363641, sfx) == 0);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
     test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
+    test_music_mute();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;

@@ -9,18 +9,24 @@
 #include "story_roster.h"
 #include "christie.h"
 #include "vs_cpu.h"
+#include "sparring_dummy.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
+#include "big_xpr.h"
 #include "cpu_costume.h"
+#include "extra_costumes.h"
+#include "multi_cloth.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
 #include "game_decomp.h"
 #include "game_hud_text.h"
 #include "input_adapter.h"
+#include "jukebox.h"
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
 #include "live_fight.h"
+#include "live_session.h"
 #include "live_tv.h"
 #include "live_tv_ui.h"
 #include "live_xapi.h"
@@ -31,8 +37,10 @@
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
 #include "stage_select.h"
+#include "tag_stage.h"
 #include "spectator_stage.h"
 #include "select_memory.h"
+#include "language_settings.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "fight_menu.h"
@@ -206,6 +214,46 @@ static void movie_scene_tick(void)
 }
 
 extern void sub_002A6BD0(void);
+extern void sub_000C8240(void);
+extern void sub_000F8F30(void);
+
+static bool guest_u32(uint32_t address, uint32_t *out)
+{
+    const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
+    const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
+    if (address == 0u ||
+        (window != 0u && window != RECOMP_XBOX_CACHED_ALIAS && window != RECOMP_XBOX_PHYSICAL_ALIAS) ||
+        offset > RECOMP_XBOX_RAM_SIZE - 4u)
+        return false;
+    *out = *recomp_memory_u32(address);
+    return true;
+}
+
+/* Read-only observer for Versus/Online Versus BGM rotation selection (0xc8240)
+   and ADX music player start (0xf8f30). Leaves guest memory and registers
+   untouched so rollback stays identical; host-side Jukebox rotation follows. */
+static void observe_versus_bgm_select(void)
+{
+    sub_000C8240();
+    recomp_jukebox_versus_select_bgm((uint8_t)(recomp_runtime.registers.eax & 0xffu));
+}
+
+static void observe_music_player_start(void)
+{
+    const uint32_t player = recomp_runtime.registers.ecx;
+    uint32_t bgm_id_raw = 0u;
+    const bool has_arg = guest_u32(recomp_runtime.registers.esp + 4u, &bgm_id_raw);
+    sub_000F8F30();
+    if (!has_arg) return;
+    /* adxt_get_dsound_buffer (0x2fc940): *(*(*(adxt + 0xc) + 0x50) + 8), where adxt = *(player + 0xc). */
+    uint32_t adxt = 0u, p1 = 0u, p2 = 0u, dsb = 0u;
+    if (guest_u32(player + 0xcu, &adxt) && guest_u32(adxt + 0xcu, &p1) &&
+        guest_u32(p1 + 0x50u, &p2) && guest_u32(p2 + 8u, &dsb)) {
+        recomp_jukebox_music_start((int32_t)bgm_id_raw, dsb);
+    } else {
+        recomp_jukebox_music_start((int32_t)bgm_id_raw, 0u);
+    }
+}
 
 /* voice_is_talking (0x2a6bd0, cdecl XUID low and high words, ret 0) lights a
    player's talk icon in the lobby and match setup. A remote talker whose
@@ -291,6 +339,26 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+static void file_queue_start_read(void)
+{
+    recomp_extra_costumes_start_read_with_fallback(recomp_christie_lookup_manual(0x000d6f60u));
+}
+
+static void unlocked_costume_groups(void)
+{
+    /* Chain christie.c (which reports Christie's base DOA3 count) into
+       extra_costumes.c so mods/costumes/20/ additions extend her row. */
+    recomp_extra_costumes_unlocked_groups_with_base(recomp_christie_lookup_manual(0x0011e410u));
+}
+
+static void fighter_render_task_dispatch(void)
+{
+    /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
+       multi_cloth so hidden rollback reruns skip GPU draw while still stepping
+       deterministic cloth physics identically to visible frames. */
+    recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
+}
+
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
     /* Xbox Live at the XOnline/XNet boundary, first: with a backend installed
@@ -298,7 +366,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction live = recomp_live_lookup(guest_address);
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
-    if (live_fight != NULL) return live_fight;
+    if (live_fight != NULL) {
+        /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's
+           permanent cache never freezes an offline or hidden-frame target across transitions. */
+        if (guest_address == 0x0005a740u) return fighter_render_task_dispatch;
+        return live_fight;
+    }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);
     if (live_tv != NULL) return live_tv;
     if (recomp_live_backend() != NULL) {
@@ -307,8 +380,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     }
     RecompFunction stage = recomp_stage_select_lookup_manual(guest_address);
     if (stage != NULL) return stage;
+    stage = recomp_tag_stage_lookup_manual(guest_address);
+    if (stage != NULL) return stage;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;
+    if (guest_address == 0x000c8240u) return observe_versus_bgm_select;
+    if (guest_address == 0x000f8f30u) return observe_music_player_start;
     if (guest_address == 0x000d92c0u) return skip_startup_legal;
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
@@ -343,8 +420,27 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Both extra_costumes.c and christie.c hook file_queue_start_read (0xd6f60)
+       and select_get_unlocked_costume_group_count (0x11e410 / 0x11ed40); chain
+       them when both are active so neither shadows the other. */
+    if (function == NULL && guest_address == 0x000d6f60u &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return file_queue_start_read;
+    if (function == NULL && (guest_address == 0x0011e410u || guest_address == 0x0011ed40u) &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return unlocked_costume_groups;
+    /* Extra costume additions: list length, reverse lookup and loose files. */
+    if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
+    /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
+    if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
+    /* Native DOA4 MULTI_CLOTH solver for offline add-on costumes (multi_cloth.c). */
+    if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
     /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
+    /* Options -> Language persists across restarts (.recomp-storage/language.json). */
+    if (function == NULL) function = recomp_language_settings_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
@@ -375,5 +471,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_vs_cpu_lookup_manual(guest_address);
     /* Christie's own slot on Character Select (christie.c). */
     if (function == NULL) function = recomp_christie_lookup_manual(guest_address);
+    /* Controller 2 controls the Sparring dummy (sparring_dummy.c). */
+    if (function == NULL) function = recomp_sparring_dummy_lookup_manual(guest_address);
     return function;
 }

@@ -18,6 +18,7 @@
 extern "C" {
 #include "kernel_abi.h"
 #include "hit_voice.h"
+#include "jukebox.h"
 #include "live_client.h"
 
 // netplay_wire.h declares it but carries winsock; the Live pump runs on its clock.
@@ -25,6 +26,7 @@ extern "C" std::uint64_t netplay_now_ms(void);
 #include "live_fight_rules.h"
 #include "live_session.h"
 #include "live_transport.h"
+#include "live_tv.h"
 #include "live_xapi.h"
 #include "stop_report.h"
 }
@@ -506,6 +508,7 @@ static void finishLiveSession()
     flushRumble();
     rollback.cur.hidden = false;
     recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+    recomp_jukebox_set_rollback_replaying(false);
     rollback.cur.stop = UINT32_MAX;
     rollback.cur.stopSource = UINT32_MAX;
     rollback.cur.lockstepStopFrame = UINT32_MAX;
@@ -1219,6 +1222,7 @@ static void onRollbackFrame(std::uint32_t swap)
     recomp_d3d8_set_gpu_work_suppressed(rollback.cur.hidden);
     recomp_dsound_buffer_set_output_suppressed(rollback.cur.hidden);
     recomp_hit_voice_set_rollback_frame(s.frame, rollback.cur.hidden);
+    recomp_jukebox_set_rollback_replaying(rollback.cur.hidden);
     if (rollback.mode == RollbackMode::Live) recomp_live_transport_frame_begin();
     recomp_rollback_run(&s, &rollback.cur.pads[rollback.player], &rollback.cur.pads[1u - rollback.player]);
     if (rollback.mode == RollbackMode::Live &&
@@ -1395,6 +1399,10 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
        session; nothing writes the pads in between. Clear them now so that step reads
        the same neutral pads on both sides, not each side's last lockstep pads. */
     clearSessionPads();
+    /* A demo can leave attack slots active. Clear both fighters' 15 flag/index
+       pairs before fighter_hitbox_test runs. By the next frame boundary the
+       fight may already have loaded its own slots. */
+    std::memset(recomp_memory(0x0087d320u, 0x3cu), 0, 0x3cu);
     rollback.cur.phase = LivePhase::Pending;
 }
 
@@ -1532,6 +1540,7 @@ void recomp_netplay_session_on_swap()
     clearFallbackIfFightLeft();
     if (!liveOn) return;
     const std::uint64_t now = netplay_now_ms(); /* the clock the transport stamps its peers with */
+    recomp_live_tv_set_now_ms(now);
     recomp_live_transport_pump(now);
     recomp_live_pump(now);
     logLiveScreen();
