@@ -293,16 +293,21 @@ control list.
 Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
-- **Included and importable albums:** Includes DOA2U's 50 tracks,
-  **DOA2U-MOVIES** (extracted from DOA2U's movie files), and **DOA1U** (from
-  DOA2U's disc). Import **DOA3**, **DOA4** and **DOAXBV** soundtracks from your
-  own discs via:
+- **Albums** include DOA2U's 50 tracks, **DOA2U-MOVIES** and **DOA1U** from
+  Disc 2. The build searches for **DOA3**, **DOA4**, **DOAX** (Xtreme Beach
+  Volleyball) and **DOAD** (Dimensions). Choose **Add Disc** for a missing
+  image or **Continue** to skip it. Dimensions needs a decrypted `.cci` or
+  `.3ds` image or an extracted RomFS folder.
+- **Import later** using any of these options
   - **Import Disc** inside the in-game Jukebox (imports in the background),
-  - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
-  - `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  *(Build the game first: every album is loudness-levelled to DOA2U using
-  `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
-  `tools/ffmpeg` when decoding DOA4.)*
+  - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
+  - `python tools/import_soundtrack.py <image or extracted folder>`.
+  Build the game first so the importer can use `recomp_adx_encode` for
+  Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
+  automatically when decoding DOA4.
+- **Track and slot names** show the stage for fixed themes and the fighter
+  for shared themes. The Ray House and Crash Club each have multiple remixes,
+  so their labels include the fighter. Custom names take precedence.
 - **Playback and slot assignment:** Pick **Album** and **Track**, press **A**
   to preview/stop, and choose **Play Mode** (`Repeat One`, `Play All` or
   `Shuffle`, advancing after two loops with a fade-out). Choose any game
@@ -436,13 +441,17 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
   DOA3 Booster Pack costumes shipped on your built DOA2U disc
   (`private/play-disc/DOA2/datadvd.afs`), the missing DOA3-exclusive costumes
-  and distinct variants from your own DOA3 ISO/extracted disc (`--doa3`, run
-  automatically when a DOA3 disc is supplied during build/setup: Kasumi C3 with
-  all three held-button hairstyles, Tina C1 and its Left/Right alt, Ayane C1
-  plus both DOA3 C2 butterfly variants, and Ein C1; pass
+  and distinct variants from your own DOA3 ISO/extracted disc, or a local
+  folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
+  `mods/<mod>/costumes/` additions (requires `numpy`). To import manually
+  after building, run
+  `python tools/import_doa3_costumes.py --doa3 <doa3-iso-or-disc>`. It imports
+  Kasumi C3 with all three held-button hairstyles, Tina C1 and its Left/Right
+  alt, Ayane C1 plus both DOA3 C2 butterfly variants, and Ein C1. Pass
   `--include-duplicates` for optional stock-duplicate variants such as Kasumi
-  C1/C2 and Japan/PAL C4/C5), or a local folder of DOA3 `.xpr`/`.cat` pairs
-  (`--folder`) into `mods/<mod>/costumes/` additions (requires `numpy`).
+  C1/C2 and Japan/PAL C4/C5. Run a full import from a complete disc to migrate
+  an older flat `mods/doa3-disc` layout. Do not run older importer versions
+  against a grouped `mods/doa3-disc` folder.
 - **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
   costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
   Christie (`20`, when `private/christie/cos00.cat` is present) straight from

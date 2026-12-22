@@ -44,6 +44,13 @@ page shows the elapsed time and the build's latest line, and keeps the full
 output in `private/build.log`; leaving while it runs asks twice, then stops it.
 When it finishes, choose START GAME on the same page.
 
+The build looks for optional soundtracks near Disc 2 and in common game
+folders. Choose **Add Disc** to supply a missing image or **Continue** to
+skip it. On the command line, use `--doa3`, `--doa4` or `--doax` with an
+Xbox or Xbox 360 image or extracted folder. Use `--doad` with a decrypted
+Dimensions `.cci`, `.3ds` or extracted RomFS. Pass `--no-optional-discs` to
+skip automatic discovery and prompts. Explicit paths still work.
+
 The Linux package ships a prebuilt launcher, so this page needs nothing
 installed. The build it starts still needs the tools below; on SteamOS it runs
 `build_steamdeck.sh`, which sets up its own container. On macOS the launcher
