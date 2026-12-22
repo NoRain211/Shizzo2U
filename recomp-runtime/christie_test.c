@@ -1105,6 +1105,20 @@ int main(void)
     write_voices(folder);
     expect("install", recomp_christie_install(folder) && strstr(alias_host, "voice.afs") != NULL);
     recomp_christie_set_enabled(true);
+    recomp_christie_install_assets();
+    uint32_t *files_row = u(FILE_LISTS + CHRISTIE * 8u);
+    const uint32_t lists = files_row[0], pairs = files_row[1];
+    const uint32_t ids = *u(COSTUME_IDS + CHRISTIE * 4u), widths = *u(ROW_SIZES + CHRISTIE * 4u);
+    expect("imported lists ready before costume mods", lists >= XBOX_KERNEL_DATA_BASE &&
+        *b(COSTUME_ROWS + CHRISTIE) == 2u && *b(COSTUME_TOTAL + CHRISTIE) == 2u &&
+        *(uint16_t *)(void *)b(lists) == 0x7f00u && *(uint16_t *)(void *)b(lists + 10u) == 0x7f03u &&
+        *(uint16_t *)(void *)b(pairs + 6u) == 0x7f13u && *b(ids + 1u) == 1u && *b(widths + 1u) == 1u);
+
+    /* extra_costumes redirects these tables and adds an ID without changing the base group count. */
+    *b(COSTUME_TOTAL + CHRISTIE) = 3u;
+    *u(COSTUME_IDS + CHRISTIE * 4u) = BUFFER;
+    *u(ROW_SIZES + CHRISTIE * 4u) = BUFFER + 4u;
+    files_row[1] = BUFFER + 8u;
 
     /* Story and mode 0x15 do not list her; the other modes, Tag included, do, last. */
     const uint32_t unlisted[] = {0u, 0x15u}, listed[] = {1u, 2u, 3u, 4u, 6u, 8u, 0x12u};
@@ -1123,14 +1137,15 @@ int main(void)
     call(0x0011e640u, 1u, VERSUS, 0u, 0u);
     expect("versus: listed", *u(CURSOR_COUNT) == 17u && *b(CURSOR_GRID_ROW + 16u) == 16u &&
         *b(CHARACTER_CURSOR + CHRISTIE) == 16u && *b(CHARACTER_ICON + CHRISTIE) == 15u);
-    const uint32_t lists = u(FILE_LISTS + CHRISTIE * 8u)[0];
-    expect("her lists", lists >= XBOX_KERNEL_DATA_BASE && *b(COSTUME_ROWS + CHRISTIE) == 2u &&
-        *(uint16_t *)(void *)b(lists) == 0x7f00u && *(uint16_t *)(void *)b(lists + 10u) == 0x7f03u &&
-        *(uint16_t *)(void *)b(u(FILE_LISTS + CHRISTIE * 8u)[1] + 6u) == 0x7f13u &&
-        *b(*u(COSTUME_IDS + CHRISTIE * 4u) + 1u) == 1u);
+    expect("grid rebuilds preserve costume mods", files_row[0] == lists && *b(COSTUME_ROWS + CHRISTIE) == 2u &&
+        *b(COSTUME_TOTAL + CHRISTIE) == 3u && *u(COSTUME_IDS + CHRISTIE * 4u) == BUFFER &&
+        *u(ROW_SIZES + CHRISTIE * 4u) == BUFFER + 4u && files_row[1] == BUFFER + 8u);
+    *b(COSTUME_TOTAL + CHRISTIE) = 2u;
+    *u(COSTUME_IDS + CHRISTIE * 4u) = ids;
+    *u(ROW_SIZES + CHRISTIE * 4u) = widths;
+    files_row[1] = pairs;
 
     /* Her life-bar faces: Kasumi's until imported, then runner sprites. */
-    recomp_christie_install_assets();
     expect("no faces: Kasumi's", faces_made == 0u && *u(FACE_TABLE + 4u * CHRISTIE) == 0x10077u &&
         *u(FACE_TABLE_ALT + 4u * CHRISTIE) == 0x10086u);
     expect("no collisions: the disc's list", *u(COLLISIONS + 4u * CHRISTIE) == 0x006ab8f8u);
