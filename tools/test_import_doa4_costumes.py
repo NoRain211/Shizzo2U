@@ -183,6 +183,72 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
         self.assertIsNone(seen_tasks[0][8])
         self.assertEqual(seen_tasks[0][9], bytes(cat))
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_joints_use_bone_origin_pivots_while_keeping_other_anchors(self):
+        np = costume_format.np
+        # Build a minimal template CAT whose shoulder (8->0, 14->0) and neck (1->0)
+        # joints all carry shifted DOA2U/DOA3 spline pivots in rows 6..9.
+        def make_template_cat(pivots):
+            sec = bytearray(4 * (len(pivots) + 1))
+            for idx, (a, b, rows6_9) in enumerate(pivots):
+                rec = len(sec)
+                struct.pack_into("<I", sec, 4 * idx, rec)
+                sec += bytes(12) + bytes(-len(sec) % 16)
+                fb = len(sec)
+                sec += np.eye(3, 4, dtype="<f4").repeat(2, axis=0).tobytes()
+                sec += struct.pack("<16f", *rows6_9)
+                ib = len(sec)
+                sec += bytes(4)
+                struct.pack_into("<2I4B", sec, rec, ib, fb, idx, a, b, 1)
+            return struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+
+        neck_piv = (0.0, 0.014, 0.012, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.014, 0.012, 1.0)
+        rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
+                   0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
+        lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
+                   -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
+        tmpl = make_template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
+
+        origins = {
+            0: np.array([0.0, 0.0, 0.0]),
+            1: np.array([0.0, 0.31, -0.03]),
+            8: np.array([0.145, 0.2367, -0.0413]),
+            14: np.array([-0.145, 0.2367, -0.0413]),
+        }
+        verts = np.array([
+            [0.025, 0.030, 0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.005, 0.035, -0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.025, 0.032, 0.002, 0.0, 1.0, 0.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        weights = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        model = SimpleNamespace(
+            joint={1: 0, 8: 1, 14: 2},
+            origins=origins,
+            vertices=[verts.copy(), verts.copy(), verts.copy()],
+            mesh=[SimpleNamespace(weights=weights)] * 3,
+        )
+        sec = costume_doa4.joint_section(model, tmpl)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        joints = {a: (fb, ib) for _r, fb, ib, _obj, a, _b in costume_format.read_joints(cat)}
+
+        # Neck (non-shoulder) keeps the template's spline pivot.
+        neck_rows = np.frombuffer(cat, "<f4", 16, joints[1][0] + 96)
+        self.assertTrue(np.allclose(neck_rows, neck_piv, atol=1e-6))
+
+        # Both shoulders (8->0, 14->0) use bone-origin pivots (r6=r9=0, r7=r8=O_a)
+        # so partial-weight rows stay centered on the shoulder bone origin.
+        for bone in (8, 14):
+            fb, ib = joints[bone]
+            piv = np.frombuffer(cat, "<f4", 16, fb + 96).reshape(4, 4)
+            o_a = origins[bone] - origins[0]
+            self.assertTrue(np.allclose(piv[0], [0.0, 0.0, 0.0, 1.0], atol=1e-6))
+            self.assertTrue(np.allclose(piv[1], [*o_a, 1.0], atol=1e-6))
+            self.assertTrue(np.allclose(piv[2], [*o_a, 1.0], atol=1e-6))
+            self.assertTrue(np.allclose(piv[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6))
+            # The w=8 vertex (row 12, after w=16 at row 10) stores its exact bone-a rest xyz.
+            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
+            self.assertTrue(np.allclose(rows[12, :3], verts[1, :3], atol=1e-6))
+
 
 class Doa4LayoutTests(unittest.TestCase):
     def test_host_mapping(self):

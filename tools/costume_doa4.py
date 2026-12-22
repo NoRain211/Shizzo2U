@@ -663,6 +663,9 @@ def _weld_morph_vertices(model, sets):
 
 # ---- DOA4 joints & CAT assembly ---------------------------------------------
 
+SHOULDER_JOINTS = (8, 14)
+
+
 def joint_section(model, template):
     anchors = {(a, b): template[f + 96:f + 160]
                for r, f, _, _, a, b in read_joints(template) if r != u32(template, 16) + 1}
@@ -672,7 +675,11 @@ def joint_section(model, template):
         i, b = model.joint[a], WRIST.get(a, parent)
         v, weights = model.vertices[i], quantize(model.mesh[i].weights)
         delta = model.origins[parent] - model.origins[a]
-        pivot = anchors.get((a, b), struct.pack("<16f", 0, 0, 0, 1, *-delta, 1, *-delta, 1, 0, 0, 0, 1))
+        # DOA4 shoulders are LBS-weighted around the shoulder bone origin; stock
+        # DOA2U/DOA3 spline pivots shift r6/r9 outward along the arm and pull
+        # DOA4 shoulder caps downward when the arm lowers.
+        origin_pivot = struct.pack("<16f", 0, 0, 0, 1, *-delta, 1, *-delta, 1, 0, 0, 0, 1)
+        pivot = origin_pivot if a in SHOULDER_JOINTS else anchors.get((a, b), origin_pivot)
         r0, r1 = np.frombuffer(pivot, "<f4").reshape(4, 4)[:2, :3]
         r = len(out)
         struct.pack_into("<I", out, 4 * j, r)
