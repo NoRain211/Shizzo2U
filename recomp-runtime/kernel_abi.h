@@ -104,6 +104,9 @@ RecompFunction recomp_lookup_kernel(uint32_t guest_address);
 extern const char *recomp_disc_root_path;
 /* Host path of a D: path on the game disc; false for other devices. */
 bool recomp_kernel_disc_host_path(const char *guest_path, char *host_path, size_t host_path_size);
+/* One D: path that does not exist on the disc, served from a host file instead:
+   disc_path below D:\ in lower case with backslashes; a NULL host_path removes it. */
+void recomp_kernel_file_alias(const char *disc_path, const char *host_path);
 
 /* Each subsystem exposes one of these; kernel_dispatch.c chains them. */
 RecompFunction recomp_kernel_config(uint32_t ordinal);

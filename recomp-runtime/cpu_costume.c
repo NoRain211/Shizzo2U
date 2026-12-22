@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cpu_costume.h"
+#include "christie.h"
 #include "extra_costumes.h"
 #include "kernel_abi.h"
 
@@ -137,15 +138,18 @@ static bool random_pick(uint8_t character, uint8_t index, uint8_t picked, uint8_
 
 static void fighter_costume(void)
 {
-    if (!enabled()) {
-        sub_000C6B00();
-        return;
-    }
     const uint32_t entry = recomp_runtime.registers.esp;
     const uint8_t character = *recomp_memory(entry + 4u, 1u), index = *recomp_memory(entry + 8u, 1u);
     sub_000C6B00();
-    const uint32_t result = recomp_runtime.registers.eax;
+    uint32_t result = recomp_runtime.registers.eax;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
+    uint8_t christie_costume;
+    if ((mode == 7u || (mode == 4u && *recomp_memory(TAG_MATCH, 1u) != 0u)) &&
+        recomp_christie_tag_costume(character, &christie_costume)) {
+        result = (result & ~0xffu) | christie_costume;
+        recomp_runtime.registers.eax = result;
+    }
+    if (!enabled()) return;
     if (mode != 3u && mode != 4u && mode != 6u && mode != 7u) return;
     uint8_t costume;
     if (!random_pick(character, index, (uint8_t)result, &costume)) return;

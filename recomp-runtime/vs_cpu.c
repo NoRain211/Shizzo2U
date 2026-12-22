@@ -80,6 +80,7 @@ static uint8_t *byte_at(uint32_t address) { return recomp_memory(address, 1u); }
 /* The modes the selects run as, once the Normal/Tag screen has confirmed. */
 static uint32_t select_mode(void) { return *byte_at(TAG_MATCH) != 0u ? FRONTEND_WATCH : FRONTEND_SPARRING; }
 static uint8_t select_game(void) { return *byte_at(TAG_MATCH) != 0u ? GAME_WATCH_TAG : GAME_SPARRING; }
+bool recomp_vs_cpu_active(void) { return active; }
 
 static void menu_slots(void)
 {
@@ -162,11 +163,6 @@ static void rematch_picks(void)
     }
     sub_00121580();
     if (rematch) *sides = saved;
-}
-
-bool recomp_vs_cpu_active(void)
-{
-    return active;
 }
 
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address)

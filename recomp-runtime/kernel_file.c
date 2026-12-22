@@ -948,8 +948,41 @@ static int append_relative_path(const char *relative, char *host_path, size_t ho
     return strlen(host_path) > 0;
 }
 
+enum { MAX_FILE_ALIASES = 8 };
+static char alias_disc[MAX_FILE_ALIASES][MAX_PATH_LEN];
+static char alias_host[MAX_FILE_ALIASES][MAX_PATH_LEN];
+
+void recomp_kernel_file_alias(const char *disc_path, const char *host_path)
+{
+    if (disc_path == NULL || disc_path[0] == '\0' || strlen(disc_path) >= MAX_PATH_LEN) return;
+    int slot = -1, empty = -1;
+    for (int i = 0; i < MAX_FILE_ALIASES; ++i) {
+        if (alias_disc[i][0] != '\0' && strcmp(alias_disc[i], disc_path) == 0) {
+            slot = i;
+            break;
+        }
+        if (empty < 0 && alias_disc[i][0] == '\0') empty = i;
+    }
+    if (host_path == NULL || host_path[0] == '\0') {
+        if (slot >= 0) alias_disc[slot][0] = alias_host[slot][0] = '\0';
+        return;
+    }
+    if (strlen(host_path) >= MAX_PATH_LEN) return;
+    const int dst = slot >= 0 ? slot : empty;
+    if (dst < 0) return;
+    strcpy(alias_disc[dst], disc_path);
+    strcpy(alias_host[dst], host_path);
+}
+
 static int build_host_path(const char *relative, char *host_path, size_t host_path_size)
 {
+    for (int i = 0; i < MAX_FILE_ALIASES; ++i) {
+        if (alias_disc[i][0] != '\0' && strcmp(relative, alias_disc[i]) == 0 &&
+            strlen(alias_host[i]) < host_path_size) {
+            strcpy(host_path, alias_host[i]);
+            return 1;
+        }
+    }
     copy_root(host_path, host_path_size);
     return append_relative_path(relative, host_path, host_path_size);
 }

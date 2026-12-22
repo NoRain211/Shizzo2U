@@ -232,9 +232,30 @@ RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+static bool stub_extra_try_read_handles;
+static unsigned stub_extra_read_calls, stub_extra_unlocked_calls;
+static unsigned stub_christie_read_calls, stub_christie_unlocked_calls;
+static bool stub_chain_hooks;
+static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
+static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
+static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
+static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
+
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
+{
+    ++stub_extra_read_calls;
+    if (!stub_extra_try_read_handles && fallback != NULL) fallback();
+}
+void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base)
+{
+    if (base != NULL) base();
+    ++stub_extra_unlocked_calls;
+}
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
-    (void)address;
+    if (!stub_chain_hooks) return NULL;
+    if (address == 0x000d6f60u) return dummy_extra_start_read;
+    if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_extra_unlocked;
     return NULL;
 }
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
@@ -319,6 +340,13 @@ RecompFunction recomp_story_roster_lookup_manual(uint32_t address)
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
 {
     (void)address;
+    return NULL;
+}
+RecompFunction recomp_christie_lookup_manual(uint32_t address)
+{
+    if (!stub_chain_hooks) return NULL;
+    if (address == 0x000d6f60u) return dummy_christie_start_read;
+    if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_christie_unlocked;
     return NULL;
 }
 RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t address)
@@ -634,6 +662,39 @@ static int test_fighter_render_task_multi_cloth(void)
     return ok;
 }
 
+static int test_extra_costumes_christie_chaining(void)
+{
+    int ok = 1;
+    stub_chain_hooks = true;
+    stub_extra_read_calls = stub_extra_unlocked_calls = 0u;
+    stub_christie_read_calls = stub_christie_unlocked_calls = 0u;
+
+    /* 0xd6f60: extra_costumes tries first, then falls through to christie. */
+    RecompFunction read_fn = recomp_lookup_manual(0x000d6f60u);
+    ok &= read_fn != NULL && read_fn != dummy_extra_start_read && read_fn != dummy_christie_start_read;
+    stub_extra_try_read_handles = true;
+    read_fn();
+    ok &= stub_extra_read_calls == 1u && stub_christie_read_calls == 0u;
+    stub_extra_try_read_handles = false;
+    read_fn();
+    ok &= stub_extra_read_calls == 2u && stub_christie_read_calls == 1u;
+
+    /* 0x11e410 / 0x11ed40: chains christie (base count) into extra_costumes. */
+    RecompFunction unlocked_fn = recomp_lookup_manual(0x0011e410u);
+    RecompFunction unlocked_tail = recomp_lookup_manual(0x0011ed40u);
+    ok &= unlocked_fn != NULL && unlocked_fn == unlocked_tail;
+    recomp_runtime.registers.esp = 0x1000u;
+    guest_stack[(0x1004u - 0xfc0u) / 4u] = 20u;
+    unlocked_fn();
+    ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 1u;
+    guest_stack[(0x1004u - 0xfc0u) / 4u] = 5u;
+    unlocked_tail();
+    ok &= stub_christie_unlocked_calls == 2u && stub_extra_unlocked_calls == 2u;
+
+    stub_chain_hooks = false;
+    return ok;
+}
+
 int main(void)
 {
     /* The movie skips are opt-in. */
@@ -642,7 +703,7 @@ int main(void)
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
-        !test_fighter_render_task_multi_cloth()) return 1;
+        !test_fighter_render_task_multi_cloth() || !test_extra_costumes_christie_chaining()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

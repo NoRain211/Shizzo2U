@@ -7,6 +7,7 @@
 #include "combo_hud.h"
 #include "hold_feedback.h"
 #include "story_roster.h"
+#include "christie.h"
 #include "vs_cpu.h"
 #include "sparring_dummy.h"
 #include "hit_voice.h"
@@ -338,6 +339,18 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+static void file_queue_start_read(void)
+{
+    recomp_extra_costumes_start_read_with_fallback(recomp_christie_lookup_manual(0x000d6f60u));
+}
+
+static void unlocked_costume_groups(void)
+{
+    /* Chain christie.c (which reports Christie's base DOA3 count) into
+       extra_costumes.c so mods/costumes/20/ additions extend her row. */
+    recomp_extra_costumes_unlocked_groups_with_base(recomp_christie_lookup_manual(0x0011e410u));
+}
+
 static void fighter_render_task_dispatch(void)
 {
     /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
@@ -407,6 +420,17 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Both extra_costumes.c and christie.c hook file_queue_start_read (0xd6f60)
+       and select_get_unlocked_costume_group_count (0x11e410 / 0x11ed40); chain
+       them when both are active so neither shadows the other. */
+    if (function == NULL && guest_address == 0x000d6f60u &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return file_queue_start_read;
+    if (function == NULL && (guest_address == 0x0011e410u || guest_address == 0x0011ed40u) &&
+        recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return unlocked_costume_groups;
     /* Extra costume additions: list length, reverse lookup and loose files. */
     if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
@@ -445,6 +469,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_story_roster_lookup_manual(guest_address);
     /* Versus against the CPU with one controller (vs_cpu.c). */
     if (function == NULL) function = recomp_vs_cpu_lookup_manual(guest_address);
+    /* Christie's own slot on Character Select (christie.c). */
+    if (function == NULL) function = recomp_christie_lookup_manual(guest_address);
     /* Controller 2 controls the Sparring dummy (sparring_dummy.c). */
     if (function == NULL) function = recomp_sparring_dummy_lookup_manual(guest_address);
     return function;

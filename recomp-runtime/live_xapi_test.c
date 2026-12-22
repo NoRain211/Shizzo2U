@@ -1436,7 +1436,11 @@ int main(void)
     {
         const uint32_t profile_boards[6] = {43u, 9u, 12u, 13u, 14u, 11u};
         for (unsigned i = 0u; i < 6u; ++i) {
-            set_stat_record(REQUEST, local_xuid, profile_boards[i], 2u, STAT_ENTRIES);
+            set_stat_record(REQUEST, local_xuid, profile_boards[i], i == 0 ? 4u : 2u, STAT_ENTRIES);
+            if (i == 0) {
+                set_stat_entry(STAT_ENTRIES + 0x20u, 31u, 1u, 12);
+                set_stat_entry(STAT_ENTRIES + 0x30u, 32u, 1u, 7);
+            }
             set_stat_entry(STAT_ENTRIES, 1u, 1u, (int64_t)(100u + i));
             set_stat_entry(STAT_ENTRIES + 0x10u, 0xfffeu, 2u, (int64_t)(1000u + i));
             check("profile stat write starts", call(thunk_stat_write,
@@ -1465,6 +1469,9 @@ int main(void)
                 peek32(entry + 0x14u) == 2u && peek64(entry + 0x18u) == 1000u + i;
         }
         check("each board keeps its own row", boards_ok);
+        const RecompCharacterCounts *counts = recomp_live_character_counts(MULTI_ENTRIES, false);
+        check("extended profile counters", counts && counts[1].picks == 100 && counts[15].picks == 12 &&
+            counts[15].wins == 7 && !recomp_live_character_counts(MULTI_ENTRIES + 0x20u, false));
         close_task(profile_read);
     }
 
@@ -1559,6 +1566,21 @@ int main(void)
     check("leaderboard rank pseudo", peek32(LEADER_STATS + 0x44u) == 1u &&
         peek32(LEADER_STATS + 0x48u) == 1u);
     close_task(leader_task);
+
+    /* The guest asks only for stock ids. Extended totals must still reach
+       the display without expanding its stat array. */
+    {
+        const uint32_t args[8] = {0, 1, 1, 39, 5, stat_ids, 0, TASK_OUT};
+        check("character totals start", call(thunk_leader, args, 8) == 0);
+        const uint32_t task = peek32(TASK_OUT);
+        check("character totals complete", wait_task(task) == TASK_SUCCESS);
+        const uint32_t results[9] = {task, 1, LEADER_ROWS, 5, LEADER_STATS, BOARD_OUT, ROWS_OUT, 32, TAG_OUT};
+        check("character totals result", call(thunk_leader_results, results, 9) == 0 && peek32(ROWS_OUT) == 1);
+        const RecompCharacterCounts *totals = recomp_live_character_counts(LEADER_STATS, true);
+        check("all character totals", totals && totals[1].picks == 100 &&
+            totals[15].picks == 12 && totals[15].wins == 7);
+        close_task(task);
+    }
 
     /* --- group 7, the largest RANKINGS group (62 entries) round trips ---
        A write carries the group minus -1: ids 0..59, all int64, and the score

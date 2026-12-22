@@ -51,6 +51,16 @@ static uint8_t story[8];                     /* at 0x8a393c, one spare byte */
 static uint8_t unlocked_groups;
 static uint32_t base_result;     /* what battle_get_fighter_costume returns */
 static uint32_t same_result;     /* what SAME_COSTUME returns */
+static bool christie_tag_on;
+static uint8_t christie_tag_value;
+
+bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
+{
+    if (!christie_tag_on || character != 0x14u) return false;
+    if (costume != NULL) *costume = christie_tag_value;
+    return true;
+}
+
 static bool stock_table_on;
 static int stock_table_status[2];
 static uint8_t stock_table_ids[2];
@@ -317,6 +327,23 @@ int main(void)
     story[index] = (uint8_t)(scene_plain + 1u);
     expect("the default setting leaves the scene alone",
         call_find(scene_character) == scene_plain + 1u && story[index] == scene_plain + 1u);
+
+    /* Christie's tag-ladder costume overrides Zack's slot in modes 7 and 4-tag even with random off. */
+    begin();
+    recomp_cpu_costume_set_enabled(false);
+    christie_tag_on = true;
+    christie_tag_value = 1u;
+    base_result = 0x77u;
+    battle_mode = 7u;
+    expect("tag battle uses Christie's stored costume", call_costume(0x14u, 0u) == 1u);
+    battle_mode = 4u;
+    tag_match = 1u;
+    expect("time attack tag uses Christie's stored costume", call_costume(0x14u, 0u) == 1u);
+    tag_match = 0u;
+    expect("time attack single keeps game's costume", call_costume(0x14u, 0u) == 0x77u);
+    battle_mode = 7u;
+    expect("other fighters keep game's costume", call_costume(2u, 0u) == 0x77u);
+    christie_tag_on = false;
 
     /* Folded stock rows (e.g. Kasumi stock_merges folding group 1 -> 0):
        COSTUME_ID(c, 1) returns stock group 2 (or extra costume 80 in Earn mode),
