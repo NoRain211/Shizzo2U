@@ -54,11 +54,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOSTER_PATTERN = re.compile(r"^[a-z]{3}a[012]$")
 # Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
 MANIFEST_REL = Path("costumes", "._doa3_manifest.json")
+DOA3_DISC_RECEIPT = ".doa3-costumes.json"
+DOA3_DISC_LAYOUT = 1
+MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA3 Booster Pack costumes already present in stock DOA2U.
 BOOSTER_STOCK_DUPES = frozenset({
-    "doa3-kasa0",  # Kasumi navy sailor (stock kas04)
-    "doa3-kasa1",  # Kasumi navy sailor hair variant (stock kas04)
+    "doa3-kasa0",  # Kasumi white winter sailor, DOA3 C4 ponytail (stock kas05)
+    "doa3-kasa1",  # Kasumi navy winter sailor, DOA3 C5 braid (stock kas04)
     "doa3-kora0",  # Hitomi blue crest shirt (stock kor03)
     "doa3-kora1",  # Hitomi orange crest shirt (stock kor04)
     "doa3-kora2",  # Hitomi teal top (stock kor05)
@@ -72,6 +75,65 @@ BOOSTER_STOCK_VARIANTS = {
     "doa3-ayaa1": (3, 1),  # red vest school uniform -> Ayane stock group 3
     "doa3-gena0": (0, 0),  # white-silk tiger robe -> Gen Fu stock group 0
     "doa3-jana0": (4, 0),  # white waiter vest -> Jann Lee stock group 4
+}
+
+# Stock-row placement for Booster Pack duplicates when opted in via --include-duplicates.
+BOOSTER_DUPE_STOCK_VARIANTS = {
+    "doa3-kasa0": (5, 1),  # DOA3 C4 white winter sailor (ponytail) -> Kasumi stock group 5
+    "doa3-kasa1": (4, 1),  # DOA3 C5 navy winter sailor (braid) -> Kasumi stock group 4
+}
+
+# Curated DOA3 disc (loadfile.afs) costumes absent from stock DOA2U, the
+# DOA3 Booster Pack, and DOA4. Present on USA 3.0, Japan 3.1, and Europe 3.2.
+DISC_DEFAULT_STEMS = frozenset({
+    "kas08", "kas07", "kas06",  # Kasumi C3 (argyle vest + plaid skirt: ponytail, hair down, braid)
+    "tin01", "tin02",           # Tina C1 (blue/zebra) + C1 alt (green/leopard)
+    "aya02",                    # Ayane C1 (black sweater/vest/armor)
+    "aya00", "aya01",           # Ayane C2 (purple & white butterfly dresses, DOA3 styling)
+    "kte00",                    # Ein C1 (black trench coat + sunglasses)
+})
+
+# Optional DOA3 disc stock-duplicate / subtle-variant costumes (imported only
+# with --include-duplicates or explicit --only). C4/C5 (kas11..kas16) exist on
+# DOA3 Japan 3.1 / Europe 3.2 only; USA 3.0 omits them from loadfile.afs.
+DISC_DUPLICATE_STEMS = frozenset({
+    "kas03", "kas02", "kas00",  # Kasumi C1 (blue cranes, DOA3 shade/kanji: ponytail, hair down, braid)
+    "kas05", "kas04", "kas01",  # Kasumi C2 (white cherry blossoms, DOA3 shade/kanji: ponytail, hair down, braid)
+    "kas12", "kas13", "kas11",  # Kasumi C4 (white winter sailor, JP/EUR only: ponytail, hair down, braid)
+    "kas15", "kas16", "kas14",  # Kasumi C5 (navy winter sailor, JP/EUR only: ponytail, hair down, braid)
+})
+
+# DOA3 disc Left/Right color variants grouped onto one standalone Cos. row.
+DISC_VARIANT_OF = {
+    "tin02": ("tin01", 1),  # green crop top / leopard pants -> Tina C1 tin01
+}
+
+# DOA3 disc held-button hairstyles (base_stem, hair_index 1..3).
+# Matches DOA3 default.xbe column order and DOA2U select_costume_column_from_pad:
+# default = ponytail (h0), Y = hair down (h1), X = braid (h2).
+DISC_HAIR_OF = {
+    "kas07": ("kas08", 1),  # Kasumi C3 hair down
+    "kas06": ("kas08", 2),  # Kasumi C3 braid
+    "kas02": ("kas03", 1),  # Kasumi C1 hair down
+    "kas00": ("kas03", 2),  # Kasumi C1 braid
+    "kas04": ("kas05", 1),  # Kasumi C2 hair down
+    "kas01": ("kas05", 2),  # Kasumi C2 braid
+    "kas13": ("kas12", 1),  # Kasumi C4 hair down (JP/EUR)
+    "kas11": ("kas12", 2),  # Kasumi C4 braid (JP/EUR)
+    "kas16": ("kas15", 1),  # Kasumi C5 hair down (JP/EUR)
+    "kas14": ("kas15", 2),  # Kasumi C5 braid (JP/EUR)
+}
+
+# DOA3 disc variants attached to existing DOA2U stock Cos. rows as s<gg>_<col>[h<h>].
+# Preferred columns stay disjoint from BOOSTER_STOCK_VARIANTS and DOA4 STOCK_VARIANT_OF;
+# free-column fallback avoids collisions with other active costume packs.
+DISC_STOCK_VARIANTS = {
+    "aya00": (1, 0),  # purple butterfly dress (red hem) -> Ayane stock group 1
+    "aya01": (1, 1),  # white butterfly dress (purple hem, pink bandana) -> Ayane stock group 1
+    "kas03": (0, 2),  # DOA3 C1 blue kunoichi -> Kasumi stock group 0 (cols 0..1: DOA4 kas00/kas06)
+    "kas05": (1, 1),  # DOA3 C2 white kunoichi -> Kasumi stock group 1 (col 0: DOA4 kas05)
+    "kas12": (5, 1),  # DOA3 C4 white winter sailor -> Kasumi stock group 5 (col 0: DOA4 kas01)
+    "kas15": (4, 1),  # DOA3 C5 navy winter sailor -> Kasumi stock group 4 (col 0: DOA4 kas03)
 }
 
 
@@ -216,10 +278,14 @@ def plan_booster_layout(
 
     other_primaries = set(mod_slots.values())
     active_keys = set(existing_active_keys or ())
+    stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
+    dupe_stock_variants = BOOSTER_DUPE_STOCK_VARIANTS if include_duplicates else {}
     base_slots = dict(mod_slots)
     primaries = [
         (mod_name, host, raw) for mod_name, host, raw in items
-        if mod_name not in BOOSTER_STOCK_VARIANTS and mod_name not in variant_of
+        if mod_name not in BOOSTER_STOCK_VARIANTS
+        and mod_name not in dupe_stock_variants
+        and mod_name not in variant_of
     ]
     # Reserve valid preserved primary rows first so new primaries never steal them.
     assigned_slots = {}
@@ -270,6 +336,20 @@ def plan_booster_layout(
                 raise ValueError(
                     f"{mod_name}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
                 )
+            stock_keys.add((char_id, target_stem))
+            reserve_pair(host, char_id)
+            planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", target_stem), raw))
+        elif mod_name in dupe_stock_variants:
+            stock_group, col = dupe_stock_variants[mod_name]
+            char_id, _ = FIGHTERS[host]
+            for candidate in range(col, MAX_STOCK_EXTRAS):
+                target_stem = f"s{stock_group:02d}_{candidate}"
+                key = (char_id, target_stem)
+                if key not in stock_keys:
+                    stock_keys.add(key)
+                    break
+            else:
+                raise ValueError(f"{mod_name}: no free variant column on {host} stock group {stock_group}")
             reserve_pair(host, char_id)
             planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", target_stem), raw))
         elif mod_name in variant_of:
@@ -283,6 +363,285 @@ def plan_booster_layout(
             reserve_pair(host, char_id)
             planned.append((mod_name, host, Path("costumes", f"{char_id:02d}", target_stem), raw))
 
+    return planned
+
+
+_STOCK_BASE_RE = re.compile(r"^s([0-9]{2})_([0-7])$")
+
+
+def _hair_predecessors(stem):
+    """Return required (base_stem, lower_hair_stems...) for `stem` in dependency order."""
+    stem = stem.lower()
+    if stem in DISC_VARIANT_OF:
+        return [DISC_VARIANT_OF[stem][0]]
+    if stem in DISC_HAIR_OF:
+        base, hair_idx = DISC_HAIR_OF[stem]
+        lower = [
+            s for s, (b, h) in sorted(DISC_HAIR_OF.items(), key=lambda kv: kv[1][1])
+            if b == base and h < hair_idx
+        ]
+        return [base, *lower]
+    return []
+
+
+def _installed_dependency_rel(stem, installed_owned):
+    """Return normalized relative stem when an installed dependency is correctly placed, else None."""
+    rel = installed_owned.get(stem)
+    if rel is None:
+        return None
+    host = host_of_doa3(stem)
+    if host is None:
+        return None
+    char_id, _ = FIGHTERS[host]
+    rel = Path(rel)
+    if rel.parent != Path("costumes", f"{char_id:02d}"):
+        return None
+    stem_str = rel.name.lower()
+    if stem in DISC_STOCK_VARIANTS:
+        stock_group, _ = DISC_STOCK_VARIANTS[stem]
+        m = _STOCK_BASE_RE.fullmatch(stem_str)
+        if m is None or int(m.group(1)) != stock_group:
+            return None
+        return rel.with_name(stem_str)
+    if stem in DISC_HAIR_OF:
+        base, hair_idx = DISC_HAIR_OF[stem]
+        base_rel = _installed_dependency_rel(base, installed_owned)
+        if base_rel is None:
+            return None
+        expected = base_rel.with_name(f"{base_rel.name}h{hair_idx}")
+        return expected if rel == expected else None
+    if stem not in DISC_VARIANT_OF and is_canonical_primary_stem(stem_str):
+        return rel.with_name(stem_str)
+    return None
+
+
+def plan_doa3_disc_layout(
+    stems,
+    *,
+    include_duplicates=False,
+    explicit_stems=None,
+    existing_next_slots=None,
+    existing_occupied_slots=None,
+    existing_pair_counts=None,
+    existing_active_keys=None,
+    preserve_stems=None,
+):
+    """Assign (stem, host, relative_stem) for curated DOA3 disc (loadfile.afs) costumes.
+
+    By default, plans only the curated DOA3-only costumes and distinct DOA3
+    stock-row variants absent from stock DOA2U, the Booster Pack, and DOA4
+    (`DISC_DEFAULT_STEMS`). With `include_duplicates=True`, also includes the
+    optional stock-duplicate/subtle-variant DOA3 costumes present on the disc
+    (`DISC_DUPLICATE_STEMS`, e.g. Kasumi C1/C2 on all versions and C4/C5 on
+    Japan 3.1 / Europe 3.2). When `explicit_stems` is given (`--only`), plans
+    those stems while preserving grouped variant/hairstyle/stock placement.
+    `preserve_stems` maps only stems whose files survive publication to their
+    existing relative paths.
+    """
+    available = {s.lower() for s in stems}
+    if explicit_stems is not None:
+        raw_selected = {s.lower() for s in explicit_stems} & available
+    else:
+        wanted = DISC_DEFAULT_STEMS | DISC_DUPLICATE_STEMS if include_duplicates else DISC_DEFAULT_STEMS
+        raw_selected = wanted & available
+
+    selected = {}
+    for stem in sorted(raw_selected):
+        host = host_of_doa3(stem)
+        if host is not None:
+            selected[stem] = host
+
+    next_slot = dict(existing_next_slots or {})
+    if existing_occupied_slots is not None:
+        occupied = {c: set(slots) for c, slots in existing_occupied_slots.items()}
+    else:
+        occupied = {c: set(range(min(n, MAX_EXTRA_SLOTS))) for c, n in next_slot.items()}
+    if existing_pair_counts is not None:
+        pair_counts = dict(existing_pair_counts)
+    else:
+        pair_counts = {c: len(slots) for c, slots in occupied.items()}
+    active_keys = set(existing_active_keys or ())
+    stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
+    reserved_stock = {
+        (FIGHTERS[host_of_doa3(name)][0], f"s{group:02d}_{col}")
+        for name, (group, col) in DISC_STOCK_VARIANTS.items()
+    }
+    preserve = {k.lower(): Path(v) for k, v in (preserve_stems or {}).items()}
+
+    def reserve_pair(host, char_id):
+        used = pair_counts.get(char_id, 0)
+        if used >= MAX_EXTRA_SLOTS:
+            raise ValueError(
+                f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra costume pairs"
+            )
+        pair_counts[char_id] = used + 1
+
+    # Seed already-installed base paths (for partial --only refreshes of child variants/hairs).
+    base_rel = {}
+    for stem in preserve:
+        if stem in selected or stem in DISC_HAIR_OF or stem in DISC_VARIANT_OF:
+            continue
+        rel = _installed_dependency_rel(stem, preserve)
+        if rel is not None:
+            base_rel[stem] = rel
+
+    primaries = [
+        (stem, host) for stem, host in selected.items()
+        if stem not in DISC_STOCK_VARIANTS and stem not in DISC_VARIANT_OF and stem not in DISC_HAIR_OF
+    ]
+    stock_bases = [
+        (stem, host) for stem, host in selected.items()
+        if stem in DISC_STOCK_VARIANTS
+    ]
+    variants = [
+        (stem, host) for stem, host in selected.items()
+        if stem in DISC_VARIANT_OF
+    ]
+    hairs = sorted(
+        ((stem, host) for stem, host in selected.items() if stem in DISC_HAIR_OF),
+        key=lambda item: (DISC_HAIR_OF[item[0]][0], DISC_HAIR_OF[item[0]][1], item[0]),
+    )
+
+    # Pre-reserve valid preserved primary slots so new primaries never steal them.
+    # Own installed children (00_1, 00h1) legitimately share `slot` in `occupied`,
+    # so test exact `(char_id, stem_str) not in active_keys` for own preserved primaries.
+    assigned_primaries = {}
+    for stem, host in primaries:
+        char_id, _ = FIGHTERS[host]
+        kept = preserve.get(stem)
+        if kept is None or kept.parent.name != f"{char_id:02d}":
+            continue
+        stem_str = kept.name.lower()
+        if not is_canonical_primary_stem(stem_str):
+            continue
+        slot = int(stem_str)
+        if (char_id, stem_str) in active_keys:
+            has_dep = any(
+                (char_id, f"{stem_str}_{col}") in active_keys for col in range(1, 8)
+            ) or any(
+                (char_id, f"{stem_str}h{h}") in active_keys for h in range(1, 4)
+            )
+            if has_dep:
+                raise ValueError(
+                    f"{stem}: preserved slot costumes/{char_id:02d}/{stem_str} "
+                    f"conflicts with another active mod while a dependent variant is installed"
+                )
+            continue
+        if slot not in assigned_primaries.get(char_id, ()):
+            occupied.setdefault(char_id, set()).add(slot)
+            assigned_primaries.setdefault(char_id, set()).add(slot)
+            base_rel[stem] = Path("costumes", f"{char_id:02d}", stem_str)
+
+    # Pre-reserve valid preserved stock-variant columns so sibling variants never steal them.
+    # Own installed hairstyles (sGG_Ch1) put (char_id, sGG_C) into `stock_keys`, so
+    # verify exact `(char_id, stem_str) not in active_keys` and no foreign hair collision.
+    preserved_rels = {rel.as_posix().lower() for rel in preserve.values()}
+    for stem, host in stock_bases:
+        char_id, _ = FIGHTERS[host]
+        stock_group, _col = DISC_STOCK_VARIANTS[stem]
+        kept = preserve.get(stem)
+        if kept is None or kept.parent.name != f"{char_id:02d}":
+            continue
+        stem_str = kept.name.lower()
+        m = _STOCK_BASE_RE.fullmatch(stem_str)
+        if m is None or int(m.group(1)) != stock_group:
+            continue
+        foreign_hair = any(
+            (char_id, f"{stem_str}h{h}") in active_keys
+            and f"costumes/{char_id:02d}/{stem_str}h{h}" not in preserved_rels
+            for h in range(1, 4)
+        )
+        if (char_id, stem_str) in active_keys or foreign_hair:
+            has_own_hair = any(
+                (char_id, f"{stem_str}h{h}") in active_keys
+                and f"costumes/{char_id:02d}/{stem_str}h{h}" in preserved_rels
+                for h in range(1, 4)
+            )
+            if has_own_hair:
+                raise ValueError(
+                    f"{stem}: preserved stock variant costumes/{char_id:02d}/{stem_str} "
+                    f"conflicts with another active mod while a dependent hairstyle is installed"
+                )
+            continue
+        stock_keys.add((char_id, stem_str))
+        base_rel[stem] = Path("costumes", f"{char_id:02d}", stem_str)
+
+    planned = []
+    for stem, host in primaries:
+        char_id, _ = FIGHTERS[host]
+        reserve_pair(host, char_id)
+        if stem in base_rel:
+            rel_stem = base_rel[stem]
+        else:
+            slot = allocate_primary_slot(next_slot, occupied, char_id)
+            while slot is not None and (char_id, f"{slot:02d}") in active_keys:
+                slot = allocate_primary_slot(next_slot, occupied, char_id)
+            if slot is None:
+                raise ValueError(f"fighter {host} ({char_id:02d}) exceeded {MAX_EXTRA_SLOTS} extra slots")
+            rel_stem = Path("costumes", f"{char_id:02d}", f"{slot:02d}")
+            base_rel[stem] = rel_stem
+        planned.append((stem, host, rel_stem))
+
+    for stem, host in stock_bases:
+        char_id, _ = FIGHTERS[host]
+        stock_group, col = DISC_STOCK_VARIANTS[stem]
+        if stem in base_rel:
+            rel_stem = base_rel[stem]
+        else:
+            for candidate in range(col, MAX_STOCK_EXTRAS):
+                target_stem = f"s{stock_group:02d}_{candidate}"
+                key = (char_id, target_stem)
+                if key not in stock_keys and (candidate == col or key not in reserved_stock):
+                    stock_keys.add(key)
+                    rel_stem = Path("costumes", f"{char_id:02d}", target_stem)
+                    base_rel[stem] = rel_stem
+                    break
+            else:
+                raise ValueError(f"{stem}: no free variant column on {host} stock group {stock_group}")
+        reserve_pair(host, char_id)
+        planned.append((stem, host, rel_stem))
+
+    for stem, host in variants:
+        parent, col = DISC_VARIANT_OF[stem]
+        if parent not in base_rel:
+            raise ValueError(f"variant {stem} references missing parent {parent}")
+        char_id, _ = FIGHTERS[host]
+        parent_rel = base_rel[parent]
+        target_stem = f"{parent_rel.name}_{col}"
+        if (char_id, target_stem) in active_keys:
+            raise ValueError(
+                f"{stem}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
+            )
+        reserve_pair(host, char_id)
+        rel_stem = parent_rel.with_name(target_stem)
+        base_rel[stem] = rel_stem
+        planned.append((stem, host, rel_stem))
+
+    for stem, host in hairs:
+        parent, hair_idx = DISC_HAIR_OF[stem]
+        if parent not in base_rel:
+            raise ValueError(f"hairstyle {stem} references missing parent {parent}")
+        char_id, _ = FIGHTERS[host]
+        parent_rel = base_rel[parent]
+        for dep in _hair_predecessors(stem)[1:]:
+            if dep not in selected:
+                dep_h = DISC_HAIR_OF[dep][1]
+                expected = parent_rel.with_name(f"{parent_rel.name}h{dep_h}")
+                if preserve.get(dep) != expected:
+                    raise ValueError(f"hairstyle {stem} requires hairstyle {dep} to be installed first")
+        target_stem = f"{parent_rel.name}h{hair_idx}"
+        if (char_id, target_stem) in active_keys:
+            raise ValueError(
+                f"{stem}: target costumes/{char_id:02d}/{target_stem} conflicts with another active mod"
+            )
+        reserve_pair(host, char_id)
+        planned.append((stem, host, parent_rel.with_name(target_stem)))
+
+    seen = set()
+    for stem, _host, rel_stem in planned:
+        if rel_stem in seen:
+            raise ValueError(f"duplicate target stem {rel_stem} for {stem}")
+        seen.add(rel_stem)
     return planned
 
 
@@ -665,7 +1024,7 @@ def collect_doa3_disc_pairs(source_path, only=None):
     try:
         if detect(source) != "doa3":
             raise ValueError("Choose a Dead or Alive 3 ISO or extracted disc folder")
-        wanted = {n.lower() for n in only} if only else None
+        wanted = {n.lower() for n in only} if only is not None else None
         pairs = []
         with AfsReader.open_disc(source, "loadfile.afs") as afs:
             for stem, xpr_i, cat_i in afs.iter_pairs("xpr", "cat"):
@@ -677,6 +1036,153 @@ def collect_doa3_disc_pairs(source_path, only=None):
         return pairs
     finally:
         source.close()
+
+
+def _expand_disc_only_stems(only, installed_owned):
+    """Expand `--only` stems with missing or misplaced required parent/lower-hair predecessors."""
+    wanted = {n.lower() for n in only}
+    for stem in list(wanted):
+        for dep in _hair_predecessors(stem):
+            if dep not in wanted and _installed_dependency_rel(dep, installed_owned) is None:
+                wanted.add(dep)
+    return wanted
+
+
+def import_doa3_disc(
+    source_path,
+    disc_dir,
+    out_dir,
+    *,
+    mod_name="doa3-disc",
+    only=None,
+    jobs=4,
+    include_duplicates=False,
+):
+    """Convert curated DOA3 disc (`loadfile.afs`) costumes into `out_dir/<mod_name>/costumes/`."""
+    require_numpy()
+    out_dir = Path(out_dir)
+    mod_dir = safe_mod_dir(out_dir, mod_name)
+    prev_owned = _load_manifest(mod_dir)
+    installed_owned = {
+        stem: rel for stem, rel in prev_owned.items()
+        if (mod_dir / rel).with_suffix(".xpr").is_file()
+        and (mod_dir / rel).with_suffix(".cat").is_file()
+    }
+
+    partial = bool(only)
+    if partial:
+        wanted = _expand_disc_only_stems(only, installed_owned)
+        pairs = collect_doa3_disc_pairs(source_path, only=wanted)
+    else:
+        wanted = DISC_DEFAULT_STEMS | DISC_DUPLICATE_STEMS if include_duplicates else DISC_DEFAULT_STEMS
+        pairs = collect_doa3_disc_pairs(source_path, only=wanted)
+
+    if not pairs:
+        print(f"No playable DOA3 costume pairs found for {mod_name}.")
+        return 0
+
+    pair_by_stem = {stem.lower(): (host, xpr, cat) for stem, host, xpr, cat in pairs}
+    selected_stems = set(pair_by_stem.keys())
+    if partial:
+        ignore_rels = [prev_owned[s] for s in selected_stems if s in prev_owned]
+        ignore_rel = {mod_name: ignore_rels} if ignore_rels else None
+    else:
+        ignore_rel = {mod_name: list(prev_owned.values())} if prev_owned else None
+
+    existing_next = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    existing_pairs = extra_pair_counts_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    existing_keys = active_costume_keys_in(out_dir, ignore_rel_by_mod=ignore_rel)
+    # Full refresh deletes every unselected owned file, so only selected stems survive publication.
+    preserve_stems = {
+        s: rel for s, rel in prev_owned.items()
+        if s in selected_stems or (partial and s in installed_owned)
+    }
+
+    planned = plan_doa3_disc_layout(
+        selected_stems,
+        include_duplicates=include_duplicates,
+        explicit_stems=selected_stems if partial else None,
+        existing_next_slots=existing_next,
+        existing_occupied_slots=existing_occ,
+        existing_pair_counts=existing_pairs,
+        existing_active_keys=existing_keys,
+        preserve_stems=preserve_stems,
+    )
+    if not planned:
+        print(f"No matching DOA3 disc costumes to import for {mod_name}.")
+        return 0
+
+    templates = load_stock_templates(disc_dir, (host for _stem, host, _rel in planned))
+    tasks = [
+        (stem, pair_by_stem[stem][1], pair_by_stem[stem][2], templates[host][0], templates[host][1], True)
+        for stem, host, _rel in planned
+    ]
+    results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
+
+    owned_rel_set = set(prev_owned.values())
+    ready, failed = [], 0
+    for stem, host, rel_stem in planned:
+        out_xpr, out_cat, err = results[stem]
+        if err is not None:
+            failed += 1
+            print(f"{stem}: ERROR\n{err}", file=sys.stderr)
+            continue
+        rel_posix = rel_stem.as_posix()
+        conflict = [
+            f for f in _pair_files(rel_stem)
+            if (mod_dir / f).exists() and rel_posix not in owned_rel_set
+        ]
+        if conflict:
+            failed += 1
+            print(
+                f"{stem}: ERROR: refusing to overwrite unowned file {mod_dir / conflict[0]}",
+                file=sys.stderr,
+            )
+            continue
+        ready.append((stem, host, rel_stem, out_xpr, out_cat))
+
+    if failed > 0:
+        if mod_dir.is_dir():
+            print(f"Kept existing {mod_dir} intact because {failed} costume(s) failed.", file=sys.stderr)
+        return 1
+    if not ready:
+        return 0
+
+    new_stems = dict(prev_owned) if partial else {}
+    new_files = {}
+    for stem, _host, rel_stem, out_xpr, out_cat in ready:
+        new_stems[stem] = rel_stem.as_posix()
+        new_files[rel_stem.with_suffix(".xpr")] = out_xpr
+        new_files[rel_stem.with_suffix(".cat")] = out_cat
+    new_files[MANIFEST_REL] = _manifest_bytes(new_stems)
+
+    remove = []
+    kept_rels = set(new_stems.values())
+    if not partial:
+        for old_rel in prev_owned.values():
+            if old_rel not in kept_rels:
+                remove.extend(_pair_files(old_rel))
+    else:
+        for stem, _host, rel_stem, _x, _c in ready:
+            old_rel = prev_owned.get(stem)
+            if old_rel and old_rel != rel_stem.as_posix() and old_rel not in kept_rels:
+                remove.extend(_pair_files(old_rel))
+
+    receipt = None
+    if mod_name == "doa3-disc":
+        path = out_dir / DOA3_DISC_RECEIPT
+        layout = (json.dumps({"layout": DOA3_DISC_LAYOUT}) + "\n").encode("utf-8")
+        if not partial:
+            receipt = (DOA3_DISC_RECEIPT, layout)
+        elif path.is_symlink() or (path.is_file() and path.read_bytes() != layout):
+            # A filtered import cannot certify a mixed-version installation.
+            receipt = (DOA3_DISC_RECEIPT, None)
+    publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove, receipt=receipt)
+    for stem, host, rel_stem, out_xpr, out_cat in ready:
+        print(f"{stem}: {host} -> {mod_name}/{rel_stem.as_posix()} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
+    print(f"Imported {len(ready)} DOA3 costume(s) into {mod_dir}")
+    return 0
 
 
 def main(argv=None):
@@ -691,7 +1197,7 @@ def main(argv=None):
     parser.add_argument("--only", nargs="+", help="convert only these costume stems")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel worker count")
     parser.add_argument("--include-duplicates", action="store_true",
-                        help="also import DOA3 Booster costumes that duplicate stock DOA2U or DOA4 outfits")
+                        help="also import DOA3 Booster or disc costumes that duplicate stock DOA2U or DOA4 outfits")
     args = parser.parse_args(argv)
     if Path(args.out).resolve() == (ROOT / "mods").resolve() and refuse_if_running(ROOT):
         return 1
@@ -704,8 +1210,15 @@ def main(argv=None):
             return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs, partial=bool(args.only))
         if args.doa3:
             mod_name = args.name or "doa3-disc"
-            pairs = collect_doa3_disc_pairs(args.doa3, only=args.only)
-            return import_pairs(pairs, mod_name, args.disc, args.out, jobs=args.jobs, partial=bool(args.only))
+            return import_doa3_disc(
+                args.doa3,
+                args.disc,
+                args.out,
+                mod_name=mod_name,
+                only=args.only,
+                jobs=args.jobs,
+                include_duplicates=args.include_duplicates,
+            )
         return import_booster(
             args.disc, args.out, only=args.only, jobs=args.jobs,
             include_duplicates=args.include_duplicates,

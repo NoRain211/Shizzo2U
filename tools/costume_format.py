@@ -958,13 +958,14 @@ def _prune_empty_parents(directory, stop_at):
         cur = cur.parent
 
 
-def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
+def publish_mod_files(out_dir, mod_name, files, *, remove_paths=(), receipt=None):
     """Atomically write `files` ({rel_path: bytes}) into `out_dir/mod_name` and remove `remove_paths`.
 
     Unrelated files inside `out_dir/mod_name` are preserved. New files are staged in a
     sibling temporary directory first; if any write, swap, or KeyboardInterrupt occurs,
     every backed-up file is restored. Any backup that cannot be restored is kept on disk
-    and its path is reported on stderr.
+    and its path is reported on stderr. An optional (name, bytes) receipt in
+    out_dir participates in the same rollback. Use None for its data to remove it.
     """
     out_dir = Path(out_dir)
     mod_dir = safe_mod_dir(out_dir, mod_name)
@@ -989,22 +990,35 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
         return rel_path
 
     try:
-        to_backup = list(dict.fromkeys([_validate_live_rel(r) for r in files] + [_validate_live_rel(r) for r in remove_paths]))
-        for rel, data in files.items():
-            rel = _validate_live_rel(rel)
+        live_root = mod_dir
+        writes = {_validate_live_rel(r): data for r, data in files.items()}
+        removals = [_validate_live_rel(r) for r in remove_paths]
+        if receipt is not None:
+            name, data = receipt
+            if not re.fullmatch(r"\.[a-z0-9_-]+\.json", name):
+                raise ValueError(f"invalid receipt name {name!r}")
+            live_root = out_dir
+            writes = {Path(mod_name) / rel: data for rel, data in writes.items()}
+            removals = [Path(mod_name) / rel for rel in removals]
+            if data is None:
+                removals.append(Path(name))
+            else:
+                writes[Path(name)] = data
+        to_backup = list(dict.fromkeys([*writes, *removals]))
+        for rel, data in writes.items():
             src = stage_dir / rel
             write_if_changed(src, data)
             staged.append((rel, src))
 
         for rel in to_backup:
-            live = mod_dir / rel
+            live = live_root / rel
             if os.path.lexists(live) and (live.is_symlink() or not live.is_dir()):
                 bak = backup_dir / rel
                 bak.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(live, bak)
 
         for rel, src in staged:
-            live = mod_dir / rel
+            live = live_root / rel
             live.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, live)
 
@@ -1016,7 +1030,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
             keep_backup = True
             unlink_failed = {}
             for rel, src in reversed(staged):
-                live = mod_dir / rel
+                live = live_root / rel
                 if not os.path.lexists(src) and os.path.lexists(live):
                     try:
                         live.unlink()
@@ -1030,7 +1044,7 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=()):
                     if not (bak.is_symlink() or bak.is_file()):
                         continue
                     rel = bak.relative_to(backup_dir)
-                    live = mod_dir / rel
+                    live = live_root / rel
                     try:
                         live.parent.mkdir(parents=True, exist_ok=True)
                         os.replace(bak, live)

@@ -746,17 +746,23 @@ def update_soundtrack():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
+_BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+
+
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
-    Runs once per install (skipped once any doa3-* manifest is present); failures warn and
-    never stop the game from playing.
+    Runs once per install (skipped once any Booster Pack doa3-<stem> manifest is present);
+    failures warn and never stop the game from playing.
     """
     script = ROOT / "tools" / "import_doa3_costumes.py"
     if not script.is_file():
         return
     mods = ROOT / "mods"
-    if mods.is_dir() and any(mods.glob("doa3-*/costumes/._doa3_manifest.json")):
+    if mods.is_dir() and any(
+        _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
+        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
+    ):
         return
     disc = extracted_disc(ROOT / "private/imported-disc")
     if not (disc / "DOA2" / "datadvd.afs").is_file():
