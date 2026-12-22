@@ -18,8 +18,12 @@ extern "C" {
 enum {
     RECOMP_OVERLAY_METER_FRAMES = 80,
     RECOMP_OVERLAY_NETPLAY_HISTORY = 48,
-    /* A frame-data or netplay snapshot not refreshed within this window (e.g.
-       if a scene stops flushing 2D or the game stops presenting) expires. */
+    RECOMP_OVERLAY_STAGE_LABEL_SIZE = 32,
+    RECOMP_OVERLAY_STAGE_KEY_SIZE = 20,
+    RECOMP_OVERLAY_STAGE_MAX_STEPS = 4,
+    /* A frame-data, netplay or stage-variant snapshot not refreshed within this
+       window (e.g. if a scene stops flushing 2D or the game stops presenting)
+       expires. */
     RECOMP_OVERLAY_HUD_STALE_MS = 250,
 };
 
@@ -137,9 +141,34 @@ typedef struct RecompOverlayNetplayStats {
     RecompOverlayNetplayPoint history[RECOMP_OVERLAY_NETPLAY_HISTORY];
 } RecompOverlayNetplayStats;
 
+typedef enum RecompOverlayStageVariantIcon {
+    RECOMP_STAGE_ICON_VARIANT = 0,
+    RECOMP_STAGE_ICON_CLEAR = 1,
+    RECOMP_STAGE_ICON_SNOW = 2,
+    RECOMP_STAGE_ICON_SNOWMAN = 3,
+    RECOMP_STAGE_ICON_SNOW_SNOWMAN = 4,
+    RECOMP_STAGE_ICON_DAY = 5,
+    RECOMP_STAGE_ICON_NIGHT = 6,
+    RECOMP_STAGE_ICON_FIRE = 7,
+    RECOMP_STAGE_ICON_CALM = 8,
+} RecompOverlayStageVariantIcon;
+
+typedef struct RecompOverlayStageVariant {
+    bool visible;
+    bool confirming;     /* stage already confirmed; hides interactive prompt */
+    uint8_t index;       /* 0..count-1 */
+    uint8_t count;       /* 2..RECOMP_OVERLAY_STAGE_MAX_STEPS */
+    uint8_t icon;        /* RecompOverlayStageVariantIcon */
+    uint8_t input_style; /* RecompOverlayInputStyle (0=KB, 1=Xbox, 2=PS) */
+    char label[RECOMP_OVERLAY_STAGE_LABEL_SIZE];
+    char key_up[RECOMP_OVERLAY_STAGE_KEY_SIZE];
+    char key_down[RECOMP_OVERLAY_STAGE_KEY_SIZE];
+} RecompOverlayStageVariant;
+
 typedef struct RecompOverlayHudSnapshot {
     RecompOverlayFrameData frame_data;
     RecompOverlayNetplayStats netplay;
+    RecompOverlayStageVariant stage_variant;
 } RecompOverlayHudSnapshot;
 
 void recomp_overlay_hud_publish_frame_data(const RecompOverlayFrameData *data);
@@ -148,6 +177,9 @@ void recomp_overlay_hud_publish_frame_data_at(const RecompOverlayFrameData *data
 
 void recomp_overlay_hud_publish_netplay(const RecompOverlayNetplayStats *stats);
 void recomp_overlay_hud_publish_netplay_at(const RecompOverlayNetplayStats *stats, double now_ms);
+
+void recomp_overlay_hud_publish_stage_variant(const RecompOverlayStageVariant *variant);
+void recomp_overlay_hud_publish_stage_variant_at(const RecompOverlayStageVariant *variant, double now_ms);
 
 /* Atomically copies both active, unhidden HUD snapshots under a single lock.
    Returns true when at least one HUD panel is visible. */

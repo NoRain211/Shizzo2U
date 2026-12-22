@@ -693,6 +693,25 @@ class ImportFailureTests(unittest.TestCase):
 
 
 class DiscTests(unittest.TestCase):
+    def test_cancelled_reimport_keeps_names_and_marks_album_incomplete(self):
+        import optional_discs
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp, "disc")
+            disc.mkdir()
+            (disc / "bgm.afs").write_bytes(afs([b"\x80\x00" + bytes(100)]))
+            out = Path(tmp, "jukebox")
+            album = out / "doa3"
+            album.mkdir(parents=True)
+            soundtrack.write_tracks(album, "DOA3", [("01.adx", -1, -1, "My Song")])
+            with mock.patch.object(soundtrack, "import_movies", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    soundtrack.import_doa3(soundtrack.Folder(str(disc)), out)
+            self.assertFalse((album / "tracks.txt").exists())
+            self.assertTrue(optional_discs.disc_partially_imported(tmp, "doa3"))
+            self.assertEqual(soundtrack.import_doa3(soundtrack.Folder(str(disc)), out), 1)
+            self.assertEqual(soundtrack.read_names(album)["01.adx"], "My Song")
+            self.assertFalse((album / ".tracks.importing").exists())
+
     def test_reads_and_detects_discs(self):
         adx = b"\x80\x00\x00\x20" + bytes(100)
         with tempfile.TemporaryDirectory() as folder:
@@ -1087,6 +1106,90 @@ class XbeTests(unittest.TestCase):
             with mock.patch.object(soundtrack.subprocess, "run") as rerun:
                 self.assertEqual(soundtrack.level_album(str(album), "encoder"), 0)
             rerun.assert_not_called()
+
+    def test_doa3_jukebox_import_remembers_disc_and_syncs_costumes(self):
+        import contextlib
+        import io
+        import json
+        from test_optional_discs import fake_doa3_costume_import
+
+        adx = b"\x80\x00\x00\x20" + bytes(100)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "install"
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+            (root / "private" / "play-disc" / "DOA2").mkdir(parents=True)
+            (root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+            (root / "private" / "play-disc" / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+            disc = Path(folder) / "doa3_disc"
+            disc.mkdir()
+            (disc / "bgm.afs").write_bytes(afs([adx + b"1"]))
+            (disc / "voice.afs").write_bytes(b"AFS\0")
+            (disc / "loadfile.afs").write_bytes(b"AFS\0")
+
+            # 1. Writing to a non-install --out leaves private/launcher.json and mods/ untouched.
+            other_out = Path(folder) / "other_jukebox"
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.object(soundtrack.subprocess, "call") as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(other_out)]):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_not_called()
+            self.assertFalse((root / "private" / "launcher.json").exists())
+
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.object(soundtrack.optional_discs, "remember_discs", side_effect=PermissionError), \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(soundtrack.main(), 0)
+            self.assertIn("soundtrack was still imported", output.getvalue())
+            self.assertTrue((root / "jukebox" / "doa3" / "tracks.txt").is_file())
+
+            # 2. In-game Jukebox import (game running): remembers doa3_source and defers costume write until restart.
+            buf = io.StringIO()
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: True)}), \
+                    mock.patch.object(soundtrack.subprocess, "call") as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_not_called()
+            saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["doa3_source"], str(disc.resolve()))
+            self.assertIn("restart the game to load DOA3 costumes.", buf.getvalue())
+
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": None}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                soundtrack._sync_doa3_costumes(disc)
+            self.assertIn("soundtrack was still imported", output.getvalue())
+
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: True)}), \
+                    mock.patch.object(soundtrack.optional_discs, "remembered_discs", return_value={}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                soundtrack._sync_doa3_costumes(disc)
+            self.assertIn("Import the disc again", output.getvalue())
+
+            # 3. Offline Jukebox import (Launcher / CLI): runs DOA3 costume import immediately.
+            buf = io.StringIO()
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: False)}), \
+                    mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_doa3_costume_import) as call, \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(soundtrack.main(), 0)
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[0][1:], [
+                str(root / "tools" / "import_doa3_costumes.py"),
+                "--doa3", str(disc.resolve()),
+                "--disc", str(root / "private" / "play-disc"),
+                "--out", str(root / "mods"),
+            ])
+            self.assertIn("DOA3 soundtrack and costumes imported.", buf.getvalue())
 
 
 if __name__ == "__main__":
