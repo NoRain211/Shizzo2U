@@ -181,6 +181,13 @@ class PlanAndPromptTests(unittest.TestCase):
         self.root = self.base / "app"
         self.root.mkdir()
 
+    def test_partial_doa3_requires_actual_files_even_without_importer(self):
+        self.assertFalse(optional_discs.disc_partially_imported(self.root, "doa3"))
+        folder = self.root / "private" / "christie"
+        folder.mkdir(parents=True)
+        (folder / "christie.bin").touch()
+        self.assertTrue(optional_discs.disc_partially_imported(self.root, "doa3"))
+
     def test_plan_tracks_already_imported_and_partial_doa4(self):
         for album in ("doa3", "doa4", "doaxbv", "doad"):
             folder = self.root / "jukebox" / album

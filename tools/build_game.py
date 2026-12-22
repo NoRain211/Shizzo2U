@@ -30,12 +30,14 @@ from optional_discs import (
 )
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
+from game_process import refuse_if_running
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
 XBE_SHA256 = "30d5bd3ff363afb72ea4d5058537013e284df0930f1921d345aeaf44af288a0c"
 CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
+NUMPY = "2.2.0"    # minimum; tools/import_doa3_costumes.py and import_doa4_costumes.py use it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
 PROGRAM_SHA256 = "6d0ca72586b794644fbdf865b67f75ccef5801d2ebed6fbdc696a00bea6c3b27"
@@ -548,6 +550,14 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            # NumPy powers the optional DOA3 / DOA4 costume importers; do not abort the build without a wheel.
+            if subprocess.call([sys.executable, "-m", "pip", "install", "--only-binary", "numpy",
+                                f"numpy>={NUMPY}"]):
+                print("Could not install NumPy, so DOA3/DOA4 costume imports will be skipped. Check the pip error"
+                      " above; a new Python version may have no prebuilt NumPy wheel yet.")
     if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
@@ -694,28 +704,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             background_pool.shutdown(wait=True)
 
 
-def soundtrack(args, warning):
-    """Run tools/import_soundtrack.py. Its albums are optional for playing, so a failure only warns."""
-    result = subprocess.call([sys.executable, str(ROOT / "tools" / "import_soundtrack.py"), *map(str, args)])
-    if result:
-        print(f"Could not finish the Jukebox soundtrack: import_soundtrack.py exited with {result}, {warning}")
-    return result
-
-
-def update_soundtrack():
-    """The Jukebox's DOA1U and DOA2U Movies albums: the disc's DOA1 music and its movies'
-    (tools/import_soundtrack.py). A full build's drop_owned_extraction deletes the extraction's
-    disc, leaving the play folder; a build-only run still has the extraction to read."""
-    disc = extracted_disc(ROOT / "private/imported-disc")
-    doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
-    movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
-    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
-        soundtrack([disc], "so the movies' music is missing; the game still plays.")
-    # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
-    if (ROOT / "jukebox").is_dir():
-        soundtrack(["--level"], "so imported albums keep their own loudness.")
-
-
 def resolve_optional_discs(args):
     """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
     if args.lift_only:
@@ -775,6 +763,52 @@ def resolve_optional_discs(args):
     return selected
 
 
+def soundtrack(args, warning):
+    """Run tools/import_soundtrack.py. Its albums are optional for playing, so a failure only warns."""
+    result = subprocess.call([sys.executable, str(ROOT / "tools" / "import_soundtrack.py"), *map(str, args)])
+    if result:
+        print(f"Could not finish the Jukebox soundtrack: import_soundtrack.py exited with {result}, {warning}")
+    return result
+
+
+def update_soundtrack():
+    """The Jukebox's DOA1U and DOA2U Movies albums: the disc's DOA1 music and its movies'
+    (tools/import_soundtrack.py). A full build's drop_owned_extraction deletes the extraction's
+    disc, leaving the play folder; a build-only run still has the extraction to read."""
+    disc = extracted_disc(ROOT / "private/imported-disc")
+    doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
+    movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
+    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
+        soundtrack([disc], "so the movies' music is missing; the game still plays.")
+    # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
+    if (ROOT / "jukebox").is_dir():
+        soundtrack(["--level"], "so imported albums keep their own loudness.")
+
+
+def update_booster_costumes():
+    """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
+
+    Runs once per install (skipped once any doa3-* manifest is present); failures warn and
+    never stop the game from playing.
+    """
+    script = ROOT / "tools" / "import_doa3_costumes.py"
+    if not script.is_file():
+        return
+    mods = ROOT / "mods"
+    if mods.is_dir() and any(mods.glob("doa3-*/costumes/._doa3_manifest.json")):
+        return
+    disc = extracted_disc(ROOT / "private/imported-disc")
+    if not (disc / "DOA2" / "datadvd.afs").is_file():
+        return
+    print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
+    result = subprocess.call([
+        sys.executable, str(script), "--disc", str(disc), "--out", str(mods),
+    ])
+    if result:
+        print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
+              " the game still plays.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path, nargs="?",
@@ -794,6 +828,8 @@ def main():
     parser.add_argument("--no-optional-discs", action="store_true",
                         help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
+    if not args.lift_only and refuse_if_running(ROOT):
+        return 1
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
@@ -805,9 +841,10 @@ def main():
         return 1
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
-        update_soundtrack()
         if optional_selected:
             import_optional_assets(ROOT, optional_selected, run=subprocess.call)
+        update_soundtrack()
+        update_booster_costumes()
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))

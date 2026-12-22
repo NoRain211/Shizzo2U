@@ -229,10 +229,10 @@ static void test_ownership_and_lock(void)
     CHECK(CALL(0x3648da, handle, 0, 1, OUTPUT, OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_INVALID_PARAM);
     CHECK(CALL(0x3648da, handle, 0, 0, OUTPUT, OUTPUT + 4, 0, 0, 2) == 0 && read32(OUTPUT + 4) == 80);
     CHECK(CALL(0x3648da, handle, 0, 20, OUTPUT, OUTPUT + 4, OUTPUT + 8, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
-    CHECK(CALL(0x3648da, handle, 0, 20, 0x83fffffeu, OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
+    CHECK(CALL(0x3648da, handle, 0, 20, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 2u), OUTPUT + 4, 0, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
     CHECK(CALL(0x365793, handle, DATA, 80) == 0 && allocated - freed == 2);
     CHECK(read32(settings + 8) == 0x40000u);
-    CHECK(CALL(0x365793, handle, 0x83fffff0u, 80) == RECOMP_DSOUND_POINTER_ERROR && read32(settings + 0xbc) == DATA);
+    CHECK(CALL(0x365793, handle, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 0x10u), 80) == RECOMP_DSOUND_POINTER_ERROR && read32(settings + 0xbc) == DATA);
     fail_after = 0;
     CHECK(CALL(0x365793, handle, 0, 80) == RECOMP_DSOUND_OUT_OF_MEMORY && read32(settings + 0xbc) == DATA);
     fail_after = -1;
@@ -352,7 +352,7 @@ static void test_validation_and_guards(void)
 {
     fixture(1, 1, 0);
     CHECK(CALL(0x365fbc, DEVICE, DESC, 0, 0) == RECOMP_DSOUND_POINTER_ERROR);
-    CHECK(CALL(0x365fbc, DEVICE, 0x83fffff0u, OUTPUT, 0) == RECOMP_DSOUND_POINTER_ERROR && read32(OUTPUT) == 0);
+    CHECK(CALL(0x365fbc, DEVICE, (RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 0x10u), OUTPUT, 0) == RECOMP_DSOUND_POINTER_ERROR && read32(OUTPUT) == 0);
     write32(DESC, 20); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == RECOMP_DSOUND_INVALID_PARAM);
     write32(DESC, 24); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 1) == RECOMP_DSOUND_INVALID_PARAM);
     write16(FORMAT + 12, 0); CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == RECOMP_DSOUND_INVALID_PARAM);

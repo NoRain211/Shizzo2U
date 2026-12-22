@@ -413,7 +413,8 @@ def disc_partially_imported(root, disc_id):
     if (album / "tracks.txt").is_file() or (album / ".tracks.importing").is_file():
         return True
     if disc_id == "doa3":
-        return _has_christie_core(root) or _has_doa3_disc_files(root / "mods")
+        # An interrupted Christie import can leave the character without voices or costumes.
+        return (root / "private/christie/christie.bin").is_file() or _has_doa3_disc_files(root / "mods")
     if disc_id == "doa4":
         voices = root / "private" / "doa4-voice-all"
         mods = root / "mods"
