@@ -19,6 +19,7 @@ import uuid
 
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
+from game_process import refuse_if_running
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -751,6 +752,8 @@ def main():
                        help="Rebuild from private/play-disc after an update, checked like an ISO build")
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
     args = parser.parse_args()
+    if not args.lift_only and refuse_if_running(ROOT):
+        return 1
     try:
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)

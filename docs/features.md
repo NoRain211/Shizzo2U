@@ -438,6 +438,15 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   (`private/play-disc/DOA2/datadvd.afs`), a DOA3 ISO/extracted disc (`--doa3`),
   or a local folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
   `mods/<mod>/costumes/` additions (requires `numpy`).
+- **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
+  costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
+  Christie (`20`, when `private/christie/cos00.cat` is present) straight from
+  your own Dead or Alive 4 ISO or extracted disc folder into
+  `mods/<costume>/costumes/` additions, Left/Right variants (including DOA4
+  remakes of stock DOA2U outfits attached as `s<group>_<col>` alongside the
+  original DOA2U stock costumes), and native
+  `.mcl` hair/cloth physics sidecars (requires `numpy`, plus `Pillow>=11.2.1`
+  if any costume exceeds 8 MiB and needs compressed texture downscaling).
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
   and cached in `mods/.cache`, preserving `smpl` loop points (or looping the
