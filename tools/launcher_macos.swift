@@ -239,6 +239,8 @@ final class LauncherView: NSView {
         return Row("Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights",
                    ["Off", "Quiet", "Normal", "Loud"], idx, defaultIndex: 2, section: "DOA4 Hit Voices")
     }()
+    let musicFolder = Row("Music Folder", "Open user_music for MP3, WAV and FLAC songs; they appear in the Jukebox as USER",
+                          ["Open"], 0, defaultIndex: 0, section: "User Music")
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
@@ -269,8 +271,8 @@ final class LauncherView: NSView {
              rows: [playRow, chooseGame], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
-        Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
-             rows: [surround, hitVoices], hasDefaults: true),
+        Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
+             rows: [surround, hitVoices, musicFolder], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
              rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort], hasDefaults: true),
         Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
@@ -352,6 +354,12 @@ final class LauncherView: NSView {
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
+        musicFolder.action = { [weak self] in
+            guard let self = self else { return }
+            let folder = root.appendingPathComponent("user_music", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        }
         showGame()
         registerForDraggedTypes([.fileURL])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
