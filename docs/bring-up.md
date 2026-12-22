@@ -1180,7 +1180,7 @@ The pending step, draw result, Tag/Team cursors and pool copy sit in the
 reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
 Survival always uses stage 9 and Story keeps its ladder.
 
-Running non-tag stages in Tag and Team Battle also hits six engine limits
+Running non-tag stages in Tag and Team Battle also hits seven engine limits
 that `tag_stage.c` handles:
 
 - **Reserve fighter banks and optional stage actors (`0xc5650`, `0x1747f0`,
@@ -1228,6 +1228,16 @@ that `tag_stage.c` handles:
   settles a KO'd fighter left on the upper tier once the fallen side reaches
   danger state `2`, and `0x10e830` clears `0xdf3c6c[side]` before `0x10e6a0`
   queries floor height.
+- **Tag-throw drop handling (`0x1027b0`, `0xf0740`, `0xf1c00`):** On non-slope
+  drops in Tag, `ledge_fall_follow_check` (`0x1027b0`) waits while a tag-throw
+  swap (`0xdf3c34[side]`) is still pending so `0x10e0f0 -> 0xf1c00` does not
+  copy a jump-down move (`0x33`/`0x34`/`0x37`) into `TAG_ACTOR` (`0x8a8c78`),
+  which lacks a landing handler and stays frozen while blocking future swaps.
+  `0xf0740` preserves `TAG_ACTOR.y` while `FALL_STATE == 1` and its side has
+  not landed (`danger != 2`), and `0xf1c00` clears stale `TAG_ACTOR` flags
+  (such as `0x20`) before the swap and drops any outgoing fall/jump-down,
+  active-fall danger, or frame-0 actor (resetting mid-jump flags if the partner was
+  placed back on the upper tier).
 - **Tag KO replay (`0xe6af0`) and spectator stream (`0xff5e0` / `0x1000b0`):**
   KO replay restores `g_stage_slot`, area (`0x87d570`), previous area
   (`0x87d571`) and fall state (`0x87d225`) in Tag as singles does, disabling

@@ -21,13 +21,19 @@ enum {
     FIGHTER_POSITION = 0x0087ae34u,
     FIGHTER_YAW = 0x0087ae44u,
     FIGHTER_LIFE = 0x0087ae54u,
+    FIGHTER_MOVE_ID = 0x0087ae62u,
     FIGHTER_PENDING_MOVE = 0x0087ae64u,
+    FIGHTER_MOTION_CLASS = 0x0087ae67u,
     FIGHTER_FALL_AIR = 0x0087ae84u,
     FIGHTER_HIT_FLAGS = 0x0087ae8eu,
+    FIGHTER_MOTION_FRAME = 0x008a6d78u,
     FIGHTER_DANGER = 0x00df3bf0u,
+    TAG_THROW_STATE = 0x00df3c34u,
     FIGHTER_FALL_HOLD = 0x00df3c6cu,
+    TAG_ACTOR_ALT = 0x008a8498u,
     TAG_ACTOR = 0x008a8c78u,
     TAG_POSE = 0x008a9454u,
+    TAG_ACTOR_SLOT = 0x008a9730u,
     SINE_TABLE = 0x00e65f68u,
     REPLAY_HELD = 0x008a7f00u,
     REPLAY_CURRENT = 0x008a7edcu,
@@ -39,6 +45,8 @@ extern void sub_0021F220(void);
 extern void sub_000C5650(void);
 extern void sub_000C5D40(void);
 extern void sub_000E6AF0(void);
+extern void sub_000F0740(void);
+extern void sub_000F1C00(void);
 extern void sub_000FF5E0(void);
 extern void sub_001000B0(void);
 extern void sub_00100230(void);
@@ -66,6 +74,30 @@ static bool original_tag_stage(void)
 static bool four_fighters(void)
 {
     return byte_at(TAG_MATCH) || byte_at(BATTLE_MODE) == 8u;
+}
+
+/* Matches stage_area_allows_fall (0x101d60): slope/stair areas whose follow
+   check depends on the opponent remaining in slope tumble (0x234..0x23a). */
+static bool stage_area_is_slope(uint8_t stage, uint8_t area)
+{
+    switch (stage) {
+    case 0u: return area == 1u;
+    case 10u:
+    case 11u: return area == 1u || area == 2u;
+    case 0x12u:
+    case 0x1bu:
+    case 0x3fu:
+    case 0x40u:
+    case 0x41u: return area == 2u;
+    case 0x15u: return area == 3u || area == 5u;
+    case 0x1fu: return area == 4u || area == 5u;
+    case 0x32u:
+    case 0x34u: return area == 1u;
+    case 0x35u: return area == 1u || area == 3u || area == 5u || area == 7u;
+    case 0x39u: return area == 2u;
+    case 0x3du: return area == 1u || area == 3u || area == 5u;
+    default: return false;
+    }
 }
 
 /* Stage fall in progress: do not check FIGHTER_DANGER alone, since non-fall
@@ -107,10 +139,13 @@ static void tag_partner_enter_step(void)
 }
 
 /* 0x1027b0(side): makes the upper-tier fighter follow down after a drop.
-   In battle phase 3 (Tag/Team KO wait), a KO'd fighter left on the upper
-   tier returns early without settling as phase 5 does at 0x102a60. Once
-   the fallen side reaches danger state 2, settle the KO'd side so 0x1018e0
-   clears FALL_STATE and the partner can enter on the lower tier. */
+   1. In battle phase 3 (Tag/Team KO wait), a KO'd fighter left on the upper
+      tier returns early without settling as phase 5 does at 0x102a60. Once
+      the fallen side reaches danger state 2, settle the KO'd side so 0x1018e0
+      clears FALL_STATE and the partner can enter on the lower tier.
+   2. On non-slope drops in Tag, wait while a tag-throw swap (0xdf3c34[side])
+      is still pending so 0x10e0f0 -> 0xf1c00 does not move jump-down move
+      0x33/0x34/0x37 into TAG_ACTOR, which has no landing handler. */
 static void ledge_fall_follow(void)
 {
     const uint32_t side = kernel_arg(1u) & 0xffu;
@@ -135,8 +170,76 @@ static void ledge_fall_follow(void)
             kernel_return(0u, 0u);
             return;
         }
+        if (byte_at(TAG_MATCH) &&
+            byte_at(TAG_THROW_STATE + side) != 0u &&
+            byte_at(FIGHTER_DANGER + side) == 0u &&
+            byte_at(FIGHTER_FALL_AIR + stride) == 0u &&
+            !stage_area_is_slope(stage, area)) {
+            *recomp_memory_u16(FIGHTER_PENDING_MOVE + stride) = 0xffffu;
+            *recomp_memory(FIGHTER_HIT_FLAGS + stride, 1u) = 0u;
+            kernel_return(0u, 0u);
+            return;
+        }
     }
     sub_001027B0();
+}
+
+static bool fighter_in_fall_motion(uint32_t side)
+{
+    const uint32_t stride = side * 0x94u;
+    if (byte_at(FIGHTER_MOTION_CLASS + stride) != 1u) return false;
+    const uint16_t move = *recomp_memory_u16(FIGHTER_MOVE_ID + stride);
+    return move == 0x33u || move == 0x34u || move == 0x35u || move == 0x37u || move == 0x38u;
+}
+
+/* 0xf0740(actor): advances TAG_ACTOR root motion and snaps actor.y (+0x14) to
+   stage_floor_height_at. While a fall is active and this side has not landed
+   on the lower tier (danger != 2), preserve the shifted upper-tier Y just as
+   fighter_floor_height_at (0xf3960) does for active fighters. */
+static void tag_actor_root_motion(void)
+{
+    const uint32_t actor = kernel_arg(1u);
+    if (byte_at(TAG_MATCH) && actor == TAG_ACTOR && byte_at(FALL_STATE) == 1u) {
+        const uint32_t side = byte_at(TAG_ACTOR + 5u);
+        if (side < 2u && byte_at(FIGHTER_DANGER + side) != 2u) {
+            uint32_t saved_y;
+            memcpy(&saved_y, recomp_memory(actor + 0x14u, sizeof saved_y), sizeof saved_y);
+            sub_000F0740();
+            memcpy(recomp_memory(actor + 0x14u, sizeof saved_y), &saved_y, sizeof saved_y);
+            return;
+        }
+    }
+    sub_000F0740();
+}
+
+/* 0xf1c00(void): transfers the outgoing active fighter into TAG_ACTOR at tag
+   throw swap (0x10e0f0). Retail 0xf1c00 reads side from TAG_ACTOR+5 (0x8a8c7d)
+   and selects TAG_ACTOR_ALT (0x8a8498) when TAG_ACTOR_SLOT (0x8a9730) == 1.
+   Clear stale TAG_ACTOR flags first so a prior 0x20 hold bit cannot survive
+   0xf12c0's OR, and drop the outgoing actor if it was in a jump-down/fall
+   move, an active stage-fall danger state, or a frame-0 transition (which
+   passes -1 to 0xf17a0 and leaves TAG_ACTOR stuck without a script). */
+static void tag_throw_actor_swap(void)
+{
+    const uint32_t actor = *recomp_memory_u32(TAG_ACTOR_SLOT) == 1u ? TAG_ACTOR_ALT : TAG_ACTOR;
+    const uint32_t side = byte_at(TAG_ACTOR + 5u);
+    const bool drop = byte_at(TAG_MATCH) && side < 2u && (
+        fighter_in_fall_motion(side) ||
+        *recomp_memory_u16(FIGHTER_MOTION_FRAME + side * 2u) == 0u ||
+        (fall_in_progress() && byte_at(FIGHTER_DANGER + side) != 0u));
+    if (byte_at(TAG_MATCH)) *recomp_memory_u32(actor) = 0u;
+    sub_000F1C00();
+    if (drop) {
+        *recomp_memory_u32(actor) = 0u;
+        *recomp_memory(actor + 4u, 1u) = 0u;
+        /* If the outgoing fighter had started jumping down before the swap
+           placed the partner back at TAG_ACTOR's upper-tier position, reset
+           this side's mid-jump flags so ledge_fall_follow triggers cleanly. */
+        if (byte_at(FALL_STATE) == 1u && byte_at(FIGHTER_DANGER + side) == 1u) {
+            *recomp_memory(FIGHTER_DANGER + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_FALL_AIR + side * 0x94u, 1u) = 0u;
+        }
+    }
 }
 
 /* 0xc5650 loads optional stage actors from 0x693350 into the inactive
@@ -363,6 +466,8 @@ RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
     case 0x000c5650u: return stage_actor;
     case 0x000c5d40u: return stage_scratch;
     case 0x000e6af0u: return replay_frame;
+    case 0x000f0740u: return tag_actor_root_motion;
+    case 0x000f1c00u: return tag_throw_actor_swap;
     case 0x000ff5e0u: return pack_tag;
     case 0x001000b0u: return apply_tag;
     case 0x001027b0u: return ledge_fall_follow;

@@ -13,7 +13,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t memory[0xf00000];
 static uint32_t reloads, interpolation, received, tag_calls, wall_found;
-static uint32_t ready_calls, follow_calls, enter_calls;
+static uint32_t ready_calls, follow_calls, enter_calls, root_motion_calls, swap_calls, swap_seen_flags;
 static uint8_t tag_data[12], applied[12], reserve_character, enter_seen_hold[2];
 static const uint32_t packed = 0x82fe29u;
 
@@ -137,6 +137,25 @@ void sub_0010E830(void)
     ++enter_calls;
     enter_seen_hold[0] = memory[0xdf3c6cu];
     enter_seen_hold[1] = memory[0xdf3c6du];
+    kernel_return(0u, 0u);
+}
+
+void sub_000F0740(void)
+{
+    ++root_motion_calls;
+    const uint32_t actor = kernel_arg(1u);
+    const float snapped = -20.0f;
+    memcpy(memory + actor + 0x14u, &snapped, sizeof snapped);
+    kernel_return(0u, 0u);
+}
+
+void sub_000F1C00(void)
+{
+    ++swap_calls;
+    const uint32_t actor = *recomp_memory_u32(0x8a9730u) == 1u ? 0x8a8498u : 0x8a8c78u;
+    swap_seen_flags = *recomp_memory_u32(actor);
+    *recomp_memory_u32(actor) |= 3u;
+    memory[actor + 4u] = 1u;
     kernel_return(0u, 0u);
 }
 
@@ -369,8 +388,106 @@ static int test_ko_fall_softlock(void)
     return 0;
 }
 
+static int test_dual_kick_tag_drop(void)
+{
+    /* Dual-kick tag throw across a non-slope drop must not interrupt the
+       active fighter into jump-down before the tag-throw swap finishes, must
+       keep TAG_ACTOR on the upper tier until its side drops, and must not
+       leave a jump-down move or stale 0x20 hold flag frozen in TAG_ACTOR. */
+    memset(memory, 0, sizeof memory);
+    follow_calls = root_motion_calls = swap_calls = 0u;
+    memory[0x87d49du] = 1u;    /* Tag match */
+    memory[0x8783a9u] = 0u;
+    memory[0x87cfa4u] = 0x0bu; /* Great Opera (balcony area 0 = non-slope) */
+    memory[0x87d570u] = 0u;
+    memory[0x87d225u] = 1u;
+    *recomp_memory_u32(0xdf38c4u) = 3u;
+    memory[0xdf3c34u] = 1u;    /* side 0 tag throw pending */
+    memory[0xdf3bf0u] = 0u;    /* side 0 still on upper tier */
+    memory[0xdf3bf1u] = 2u;    /* opponent landed below */
+    *recomp_memory_u16(0x87ae64u) = 0x55u;
+    memory[0x87ae8eu] = 1u;
+
+    /* Non-slope drop with pending tag throw: defer follow jump. */
+    CHECK(call(0x1027b0u, 0u, 0u) == 0u && follow_calls == 0u);
+    CHECK(*recomp_memory_u16(0x87ae64u) == 0xffffu && memory[0x87ae8eu] == 0u);
+
+    /* Slope/stairs control (Great Opera area 1): passes through to retail. */
+    memory[0x87d570u] = 1u;
+    CHECK(call(0x1027b0u, 0u, 0u) == 0u && follow_calls == 1u);
+
+    /* Once tag throw clears (0xdf3c34 == 0), non-slope follow jump runs. */
+    memory[0x87d570u] = 0u;
+    memory[0xdf3c34u] = 0u;
+    CHECK(call(0x1027b0u, 0u, 0u) == 0u && follow_calls == 2u);
+
+    /* TAG_ACTOR root motion preserves upper-tier Y while side hasn't landed. */
+    memory[0x8a8c7du] = 0u; /* side 0 owns TAG_ACTOR */
+    const float upper_y = 12.5f;
+    memcpy(memory + 0x8a8c8cu, &upper_y, sizeof upper_y);
+    CHECK(call(0xf0740u, 0x8a8c78u, 0u) == 0u && root_motion_calls == 1u);
+    float after_y = 0.0f;
+    memcpy(&after_y, memory + 0x8a8c8cu, sizeof after_y);
+    CHECK(after_y == upper_y);
+
+    /* Once side 0 lands (danger == 2), TAG_ACTOR snaps to lower floor normally. */
+    memory[0xdf3bf0u] = 2u;
+    CHECK(call(0xf0740u, 0x8a8c78u, 0u) == 0u && root_motion_calls == 2u);
+    memcpy(&after_y, memory + 0x8a8c8cu, sizeof after_y);
+    CHECK(after_y == -20.0f);
+
+    /* Tag throw actor swap clears stale 0x20 hold flags on normal swaps. */
+    memory[0xdf3bf0u] = 0u;
+    memory[0x87ae67u] = 4u; /* throw class */
+    *recomp_memory_u16(0x87ae62u) = 0x170u;
+    *recomp_memory_u16(0x8a6d78u) = 15u; /* non-zero frame */
+    *recomp_memory_u32(0x8a8c78u) = 0x20u; /* stale hold bit */
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 1u);
+    CHECK(swap_seen_flags == 0u && *recomp_memory_u32(0x8a8c78u) == 3u && memory[0x8a8c7cu] == 1u);
+
+    /* Jump-down move (0x33/0x34/0x37) is dropped instead of freezing in TAG_ACTOR,
+       and mid-jump danger/airborne flags reset so the partner can follow down. */
+    memory[0x87ae67u] = 1u;
+    *recomp_memory_u16(0x87ae62u) = 0x34u;
+    memory[0xdf3bf0u] = 1u;
+    memory[0x87ae84u] = 1u;
+    *recomp_memory_u32(0x8a8c78u) = 0x20u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 2u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0u && memory[0x8a8c7cu] == 0u);
+    CHECK(memory[0xdf3bf0u] == 0u && memory[0x87ae84u] == 0u);
+
+    /* Frame-0 transition is also dropped cleanly instead of leaving a ghost. */
+    memory[0x87ae67u] = 4u;
+    *recomp_memory_u16(0x87ae62u) = 0x170u;
+    *recomp_memory_u16(0x8a6d78u) = 0u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 3u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0u && memory[0x8a8c7cu] == 0u);
+
+    /* Non-fall danger-wall state (FALL_STATE == 0, FALL_PHASE == -1, FALL_AIR == 0)
+       must NOT drop a valid outgoing tag-throw actor. */
+    memory[0x87d225u] = 0u;
+    *recomp_memory_u32(0xdf38c4u) = 0xffffffffu;
+    memory[0x87ae84u] = memory[0x87af18u] = 0u;
+    memory[0xdf3bf0u] = 1u;
+    *recomp_memory_u16(0x8a6d78u) = 15u;
+    *recomp_memory_u32(0x8a8c78u) = 0x20u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 4u);
+    CHECK(swap_seen_flags == 0u && *recomp_memory_u32(0x8a8c78u) == 3u && memory[0x8a8c7cu] == 1u);
+
+    /* Alternate actor slot (TAG_ACTOR_SLOT == 1) clears TAG_ACTOR_ALT using
+       TAG_ACTOR+5 (0x8a8c7d), matching retail 0xf1c00. */
+    *recomp_memory_u32(0x8a9730u) = 1u;
+    memory[0x87d225u] = 1u;
+    memory[0xdf3bf0u] = 1u;
+    *recomp_memory_u32(0x8a8498u) = 0x20u;
+    CHECK(call(0xf1c00u, 0u, 0u) == 0u && swap_calls == 5u);
+    CHECK(*recomp_memory_u32(0x8a8498u) == 0u && memory[0x8a849cu] == 0u);
+    CHECK(memory[0xdf3bf0u] == 0u);
+    return 0;
+}
+
 int main(void)
 {
     return test_loading() || test_tag_entry() || test_shift() || test_replay() || test_stream() ||
-        test_ko_fall_softlock();
+        test_ko_fall_softlock() || test_dual_kick_tag_drop();
 }
