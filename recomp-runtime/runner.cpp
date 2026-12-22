@@ -32,6 +32,7 @@
 #include "multi_cloth.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
+#include "language_settings.h"
 #include "select_memory.h"
 #include "stage_variant_hud.h"
 #include "button_config.h"
@@ -934,9 +935,11 @@ static void bootGuest()
         std::cerr << "recomp runner: save recovery failed; guest not started\n";
         std::exit(2);
     }
-    static RecompMemoryRegion region;
-    region = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
-    recomp_runtime_init(&region, 1u, nullptr, 0u, nullptr, 0u);
+    alignas(4096) static uint8_t stageScratch[XBOX_STAGE_SCRATCH_SIZE];
+    static RecompMemoryRegion regions[2];
+    regions[0] = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
+    regions[1] = {XBOX_STAGE_SCRATCH_BASE, sizeof stageScratch, stageScratch};
+    recomp_runtime_init(regions, 2u, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
     if (!recomp_netplay_session_read_env()) {
         std::cerr << "recomp runner: RECOMP_ROLLBACK must be loopback, with decimal frame counts and "
@@ -985,6 +988,7 @@ static void bootGuest()
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
+    recomp_language_settings_install(recomp_disc_root_path, online);
     recomp_stage_variant_hud_install(true);
     installHitVoices();
     recomp_ko_replay_install(online);

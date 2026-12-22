@@ -8,16 +8,61 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Downloads to a .part sibling so a failed TLS/network fetch never truncates a
+# pre-existing file or leaves a 0-byte archive behind.
+function(recomp_download_verified url dest expected_sha256)
+    string(TOLOWER "${expected_sha256}" _expected_sha256)
+    set(_existing_note "")
+    if(IS_DIRECTORY "${dest}")
+        message(FATAL_ERROR
+            "Expected pinned file at ${dest}, but found a directory.\n"
+            "  Remove it and rerun, or place the file from \"${url}\" there (expected SHA-256 ${_expected_sha256}).")
+    endif()
+    if(EXISTS "${dest}")
+        file(SHA256 "${dest}" _actual_sha256)
+        string(TOLOWER "${_actual_sha256}" _actual_sha256)
+        if(_actual_sha256 STREQUAL "${_expected_sha256}")
+            return()
+        endif()
+        file(SIZE "${dest}" _existing_size)
+        set(_existing_note
+            "\n  existing file: size=${_existing_size}, sha256=${_actual_sha256}, expected=${_expected_sha256}")
+    endif()
+    get_filename_component(_dest_dir "${dest}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dest_dir}")
+    set(_tmp "${dest}.part")
+    file(REMOVE "${_tmp}")
+    file(DOWNLOAD "${url}" "${_tmp}" STATUS _status)
+    list(GET _status 0 _code)
+    list(GET _status 1 _msg)
+    if(NOT _code EQUAL 0)
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Failed to download ${dest}\n"
+            "  from url: \"${url}\"\n"
+            "  status: [${_code};\"${_msg}\"]${_existing_note}")
+    endif()
+    file(SHA256 "${_tmp}" _downloaded_sha256)
+    string(TOLOWER "${_downloaded_sha256}" _downloaded_sha256)
+    if(NOT _downloaded_sha256 STREQUAL "${_expected_sha256}")
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Downloaded ${dest} failed SHA-256 verification\n"
+            "  from url: \"${url}\"\n"
+            "  got: ${_downloaded_sha256}\n"
+            "  expected: ${_expected_sha256}${_existing_note}")
+    endif()
+    file(RENAME "${_tmp}" "${dest}")
+endfunction()
+
 # user_music.cpp plays MP3, WAV and FLAC from the user_music folder. Windows
 # decodes with Media Foundation (loaded at runtime); macOS and Linux use miniaudio.
 if(NOT WIN32)
     set(_miniaudio_dir "${CMAKE_BINARY_DIR}/_deps/miniaudio")
-    if(NOT EXISTS "${_miniaudio_dir}/miniaudio.h")
-        file(DOWNLOAD
-            https://raw.githubusercontent.com/mackron/miniaudio/0.11.22/miniaudio.h
-            "${_miniaudio_dir}/miniaudio.h"
-            EXPECTED_HASH SHA256=9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410)
-    endif()
+    recomp_download_verified(
+        https://raw.githubusercontent.com/mackron/miniaudio/0.11.22/miniaudio.h
+        "${_miniaudio_dir}/miniaudio.h"
+        9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410)
     set_source_files_properties(user_music.cpp PROPERTIES INCLUDE_DIRECTORIES "${_miniaudio_dir}")
 endif()
 if(WIN32)
@@ -46,10 +91,10 @@ if(WIN32)
     include(FetchContent)
     set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.16.tar.gz")
     if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
-        file(DOWNLOAD
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+        recomp_download_verified(
+            "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz"
             "${_sdl3_archive}"
-            EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
+            "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68")
     endif()
     # Always populate from source so the D3D12 patch below lands on the built tree.
     if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
@@ -89,9 +134,10 @@ if(WIN32)
     # The Vulkan renderer compiles its HLSL with shaderc at run time. LWJGL's
     # build is one self-contained DLL (BSD-3-Clause and Apache-2.0; see NOTICE).
     set(_shaderc_jar "${CMAKE_CURRENT_BINARY_DIR}/lwjgl-shaderc-3.4.3-natives-windows.jar")
-    file(DOWNLOAD https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar
+    recomp_download_verified(
+        "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar"
         "${_shaderc_jar}"
-        EXPECTED_HASH SHA256=e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc)
+        "e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc")
     file(ARCHIVE_EXTRACT INPUT "${_shaderc_jar}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/shaderc"
         PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll ${_archive_touch})
     set(RECOMP_SHADERC_DLL "${CMAKE_CURRENT_BINARY_DIR}/shaderc/windows/x64/org/lwjgl/shaderc/shaderc.dll")
@@ -101,10 +147,10 @@ if(WIN32)
     # pins in build-scripts/download-prebuilt-DirectXShaderCompiler.cmake.
     set(_shadercross_root
         "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross/SDL_shadercross-1ff05bec573988a98ef9e0260b4da44f512b8367")
-    file(DOWNLOAD
-        https://codeload.github.com/libsdl-org/SDL_shadercross/tar.gz/1ff05bec573988a98ef9e0260b4da44f512b8367
+    recomp_download_verified(
+        "https://codeload.github.com/libsdl-org/SDL_shadercross/tar.gz/1ff05bec573988a98ef9e0260b4da44f512b8367"
         "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross.tar.gz"
-        EXPECTED_HASH SHA256=60aae35ff71bd1d5f85b363e9d077a86bb27dd36333c42685e56c2fd541174d2)
+        "60aae35ff71bd1d5f85b363e9d077a86bb27dd36333c42685e56c2fd541174d2")
     if(NOT EXISTS "${_shadercross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross.tar.gz"
             DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross" ${_archive_touch})
@@ -113,20 +159,20 @@ if(WIN32)
     # shadercross pins (Apache-2.0; see NOTICE).
     set(_spirv_cross_root
         "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross/SPIRV-Cross-1a6169566c73d3da552748fc372fe2bbb856e46e")
-    file(DOWNLOAD
-        https://codeload.github.com/KhronosGroup/SPIRV-Cross/tar.gz/1a6169566c73d3da552748fc372fe2bbb856e46e
+    recomp_download_verified(
+        "https://codeload.github.com/KhronosGroup/SPIRV-Cross/tar.gz/1a6169566c73d3da552748fc372fe2bbb856e46e"
         "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross.tar.gz"
-        EXPECTED_HASH SHA256=0f295b214b164e42a1d21537c8da7b44569806c16220dda9798558edfaacd11e)
+        "0f295b214b164e42a1d21537c8da7b44569806c16220dda9798558edfaacd11e")
     if(NOT EXISTS "${_spirv_cross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross.tar.gz"
             DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross" ${_archive_touch})
     endif()
     # shadercross looks for the prebuilt DXC in external/DirectXShaderCompiler-binaries.
     set(_dxc_dir "${_shadercross_root}/external/DirectXShaderCompiler-binaries/windows")
-    file(DOWNLOAD
-        https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip
+    recomp_download_verified(
+        "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip"
         "${CMAKE_CURRENT_BINARY_DIR}/dxc_2026_02_20.zip"
-        EXPECTED_HASH SHA256=a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e)
+        "a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e")
     if(NOT EXISTS "${_dxc_dir}/bin/x64/dxcompiler.dll")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/dxc_2026_02_20.zip" DESTINATION "${_dxc_dir}"
             ${_archive_touch})
@@ -190,10 +236,10 @@ else()
         # The release DOA3's Steam Deck build was tested with, pinned like the Windows zip.
         set(_sdl3_linux_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.12.tar.gz")
         if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
-            file(DOWNLOAD
-                https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
+            recomp_download_verified(
+                "https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz"
                 "${_sdl3_linux_archive}"
-                EXPECTED_HASH SHA256=f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7)
+                "f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7")
         endif()
         FetchContent_Declare(SDL3
             URL "${_sdl3_linux_archive}"
@@ -296,10 +342,10 @@ endif()
 include(FetchContent)
 set(_smaa_archive "${CMAKE_CURRENT_BINARY_DIR}/smaa.tar.gz")
 if(NOT FETCHCONTENT_SOURCE_DIR_SMAA AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
-    file(DOWNLOAD
-        https://codeload.github.com/iryoku/smaa/tar.gz/71c806a838bdd7d517df19192a20f0c61b3ca29d
+    recomp_download_verified(
+        "https://codeload.github.com/iryoku/smaa/tar.gz/71c806a838bdd7d517df19192a20f0c61b3ca29d"
         "${_smaa_archive}"
-        EXPECTED_HASH SHA256=046a435f5713f8bfe8148fe6305c2abf1409fc2122bee6070061c675e1e55f57)
+        "046a435f5713f8bfe8148fe6305c2abf1409fc2122bee6070061c675e1e55f57")
 endif()
 FetchContent_Declare(smaa
     URL "${_smaa_archive}"
@@ -319,10 +365,10 @@ set_source_files_properties(d3d_presenter_d3d11.cpp d3d_presenter_sdl_gpu.cpp
 if(WIN32 OR SDL3_FOUND)
     set(_imgui_archive "${CMAKE_CURRENT_BINARY_DIR}/imgui-1.91.9.tar.gz")
     if(NOT FETCHCONTENT_SOURCE_DIR_IMGUI AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
-        file(DOWNLOAD
-            https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz
+        recomp_download_verified(
+            "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz"
             "${_imgui_archive}"
-            EXPECTED_HASH SHA256=3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c)
+            "3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c")
     endif()
     FetchContent_Declare(imgui
         URL "${_imgui_archive}"
@@ -386,10 +432,10 @@ endif()
 # from the release tarball. Set FETCHCONTENT_SOURCE_DIR_OPUS to configure offline.
 set(_opus_archive "${CMAKE_CURRENT_BINARY_DIR}/opus-1.6.1.tar.gz")
 if(NOT FETCHCONTENT_SOURCE_DIR_OPUS AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
-    file(DOWNLOAD
-        https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+    recomp_download_verified(
+        "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
         "${_opus_archive}"
-        EXPECTED_HASH SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
+        "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1")
 endif()
 FetchContent_Declare(opus
     URL "${_opus_archive}"
@@ -501,10 +547,14 @@ add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_executable(recomp_tag_stage_test tag_stage.c tag_stage_test.c)
+add_test(NAME recomp-runtime-tag-stage COMMAND recomp_tag_stage_test)
 add_executable(recomp_stage_variant_hud_test stage_variant_hud.c overlay_hud.c stage_variant_hud_test.c)
 add_test(NAME recomp-runtime-stage-variant-hud COMMAND recomp_stage_variant_hud_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
+add_executable(recomp_language_settings_test language_settings.cpp settings_file.cpp language_settings_test.cpp)
+add_test(NAME recomp-runtime-language-settings COMMAND recomp_language_settings_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
@@ -598,6 +648,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_manual_test PRIVATE m)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
     target_link_libraries(recomp_ko_replay_test PRIVATE m)
+    target_link_libraries(recomp_tag_stage_test PRIVATE m)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
     target_link_libraries(recomp_menu_categories_test PRIVATE m)
     target_link_libraries(recomp_fight_menu_test PRIVATE m)
@@ -941,12 +992,12 @@ endif()
 # build fetches it at one revision and patches out PPSSPP's own config header.
 set(_xbrz_url https://raw.githubusercontent.com/hrydgard/ppsspp/9f286ee4ca1093ba7ad3541d9c66b68fbeda0f23/ext/xbrz)
 set(_xbrz_dir "${CMAKE_CURRENT_BINARY_DIR}/xbrz")
-file(DOWNLOAD ${_xbrz_url}/xbrz.cpp "${_xbrz_dir}/xbrz.cpp"
-    EXPECTED_HASH SHA256=35283301d48ff518c8394c674195d086325697a51bf4d72213e636f1df213c7e)
-file(DOWNLOAD ${_xbrz_url}/config.h "${_xbrz_dir}/config.h"
-    EXPECTED_HASH SHA256=bbb7d3ab1c25851673a71c126188cc1f02dc483819f04af8a8241dac71e9fe1a)
-file(DOWNLOAD ${_xbrz_url}/xbrz.h "${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.h"
-    EXPECTED_HASH SHA256=f0c59293edf8268abe7e749f017fe84c9ae38303aef2afc3244b2fdba9aeb69c)
+recomp_download_verified("${_xbrz_url}/xbrz.cpp" "${_xbrz_dir}/xbrz.cpp"
+    "35283301d48ff518c8394c674195d086325697a51bf4d72213e636f1df213c7e")
+recomp_download_verified("${_xbrz_url}/config.h" "${_xbrz_dir}/config.h"
+    "bbb7d3ab1c25851673a71c126188cc1f02dc483819f04af8a8241dac71e9fe1a")
+recomp_download_verified("${_xbrz_url}/xbrz.h" "${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.h"
+    "f0c59293edf8268abe7e749f017fe84c9ae38303aef2afc3244b2fdba9aeb69c")
 include("${CMAKE_CURRENT_SOURCE_DIR}/xbrz_patch.cmake")
 recomp_patch_xbrz("${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.h" "${_xbrz_dir}/xbrz.h")
 # One copy serves both renderers (Windows links the Direct3D 11 and Vulkan ones together).
@@ -1289,13 +1340,14 @@ if(RECOMP_PROGRAM_DIR)
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
-        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c
+        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
         game_hud_text.c extra_costumes.c multi_cloth.c multi_cloth_load.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
+        language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
@@ -1395,9 +1447,10 @@ if(RECOMP_PROGRAM_DIR)
     endif()
     # Sofdec movies decode their MPEG-1 video with pl_mpeg (MIT; see NOTICE),
     # patched for TMPGEnc's 11-bit intra DC.
-    file(DOWNLOAD https://raw.githubusercontent.com/phoboslab/pl_mpeg/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023/pl_mpeg.h
+    recomp_download_verified(
+        "https://raw.githubusercontent.com/phoboslab/pl_mpeg/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023/pl_mpeg.h"
         "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h"
-        EXPECTED_HASH SHA256=3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9)
+        "3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9")
     include("${CMAKE_CURRENT_SOURCE_DIR}/pl_mpeg_patch.cmake")
     recomp_patch_pl_mpeg("${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h" "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg/pl_mpeg.h")
     set_source_files_properties(sfd_movie.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg")

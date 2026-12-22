@@ -26,6 +26,7 @@ extern "C" std::uint64_t netplay_now_ms(void);
 #include "live_fight_rules.h"
 #include "live_session.h"
 #include "live_transport.h"
+#include "live_tv.h"
 #include "live_xapi.h"
 #include "stop_report.h"
 }
@@ -1539,6 +1540,7 @@ void recomp_netplay_session_on_swap()
     clearFallbackIfFightLeft();
     if (!liveOn) return;
     const std::uint64_t now = netplay_now_ms(); /* the clock the transport stamps its peers with */
+    recomp_live_tv_set_now_ms(now);
     recomp_live_transport_pump(now);
     recomp_live_pump(now);
     logLiveScreen();

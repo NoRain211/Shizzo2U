@@ -174,6 +174,7 @@ bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
 bool recomp_live_skip_hidden_draw(void) { return stub_skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
 void recomp_live_tv_on_logoff(void) {}
@@ -186,6 +187,12 @@ RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 }
 
 RecompFunction recomp_fiber_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+
+RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
@@ -216,6 +223,11 @@ RecompFunction recomp_free_camera_lookup_manual(uint32_t address)
 }
 void recomp_free_camera_apply_near_plane(void) {}
 RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;

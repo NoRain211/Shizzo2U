@@ -37,8 +37,8 @@ void recomp_free_camera_set_photo_exit(void (*hook)(void));
 /* Re-applies the free camera's tighter near clip plane (0x00879C00) while
    flying; called from camera_setup (0x00034E10) after it resets it to 0.3. */
 void recomp_free_camera_apply_near_plane(void);
-/* The camera build (0x000399D0) and stage occlusion fades; each checks the
-   setting and the online state. */
+/* The camera build (0x000399D0); the wrapper checks the setting and the
+   online state. */
 RecompFunction recomp_free_camera_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

@@ -26,6 +26,9 @@ typedef struct RecompSyncTestModule {
     bool ignore;
     /* Optional cleanup before a saved block is reused or discarded. */
     void (*release)(void *state);
+    /* Optional: release state prepared by restorable when a rewind is refused
+       before restore consumes it. Safe when nothing is prepared. */
+    void (*abort)(void);
 } RecompSyncTestModule;
 
 typedef enum RecompSyncTestResult {
