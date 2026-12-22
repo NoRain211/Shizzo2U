@@ -14,6 +14,7 @@ bool active(unsigned slot);
 bool enter(unsigned slot);
 void leave(unsigned slot);
 void finish(unsigned slot, bool confirmed);
+void cancelConfirmed(unsigned slot, uint8_t character);
 void draw(unsigned slot, unsigned group);
 }
 
