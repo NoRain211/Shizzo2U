@@ -30,9 +30,10 @@
    three-letter prefix at 0x694210[0x69425c[id]], the same prefixes DOA4 uses
    for its voice banks, except Ein (kte here, ein there) and Helena (hik,
    hel), and Leon and Bayman: DOA2U's Leon (8, costume files leo*) has the
-   prefix bay, its Bayman (24, bay*) sam. Tengu (17) and Hitomi (21) have no prefix in DOA2U;
-   17 and 21 follow from the save order at 0x6959dc, where Hitomi comes last.
-   DOA4 calls Hitomi kor (hak is Kokoro, hyt Hayate).
+   prefix bay, its Bayman (24, bay*) sam. Tengu (17), Christie (20) and Hitomi
+   (21) have no prefix in DOA2U; 17 and 21 follow from the save order at
+   0x6959dc, where Hitomi comes last. DOA4 calls Christie cri and Hitomi kor
+   (hak is Kokoro, hyt Hayate).
 
    A hit's damage is scaled before it lands: 0x1159f0 adds to side s's
    pending damage 0x10ce60(s), the move's base damage (a byte), times
@@ -89,7 +90,7 @@ extern void sub_000FFD90(void);
 static const char *const PREFIX[CHARACTERS] = {
     [0] = "zac", [1] = "tin", [2] = "jan", [3] = "ein", [4] = "ryu", [5] = "kas", [6] = "gen",
     [7] = "hel", [8] = "leo", [9] = "bas", [12] = "lei", [13] = "aya", [17] = "tng",
-    [21] = "kor", [24] = "bay",
+    [20] = "cri", [21] = "kor", [24] = "bay",
 };
 
 typedef struct Clip {

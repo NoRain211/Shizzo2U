@@ -638,6 +638,15 @@ packed date and -2 the decimal `YYYYMMDDhhmmss` time, both in UTC, as
 stay empty. A board with nothing to add up answers total 0, and an ask past
 rank 1 gets no row.
 
+Christie's online single matches use stat ids 31 (picks) and 32 (wins)
+on boards 43–46. The native writer keeps its 32-entry request size by
+omitting the unchanged counters at ids 14 and 29 for that match. The
+server merges writes by id and retains all omitted counters. Boards 39–42
+include the two extra totals when present, with the same per-account cap.
+The date stays at id 30. Older clients request only the original counters.
+Time Attack and Survival uploads use the existing score boards and place
+Christie’s character or pair id in stat 1.
+
 Board 47 is the reliability board (`ranking_write_reliability_board`
 `0x2979b0`): ids 0..3 and 8 are set, and ids 4..7 read four globals that
 `ranking_profile_state_init` (`0x298190`) copies from a second argument its

@@ -193,6 +193,35 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - **Versus against the CPU (1 controller).** Normal and Tag Versus can be
   played solo against the CPU using a single controller (at the CPU difficulty
   from Options). You pick both sides' fighters: yours first, then the CPU's.
+- **Christie, from your own DOA3 disc.** DOA2U's disc still lists DOA3's
+  Christie and carries two of her costumes, but not her moves. After building
+  the game, choose **Gameplay > Import DOA3 Christie** in the launcher
+  (Windows, Linux/Steam Deck, or macOS) and pick your DOA3 ISO (plus an
+  optional DOA4 ISO when prompted to add her slope throws), or run
+  `python tools/import_christie.py <DOA3 ISO or extracted folder> [<DOA4 ISO or folder>]`
+  (the Japan or Europe DOA3 release; the USA release's earlier files are refused).
+  This converts her moves, Pause Command List and Sparring Exercise entries,
+  and all five DOA3 costumes (C1, C2, C2 alt, C3, C3 alt) with face, chest and
+  hand morphs. She takes Random's old slot at the end of the second row on
+  Character Select in every mode except **Story** — including Sparring, Tag and
+  **DOA ONLINE** — and Random moves alone to a third row (press **Down** on the
+  bottom-left fighter or **Up** on the top-left one). Online, you meet only
+  players whose import of her matches yours. She speaks with her DOA3 voice,
+  the CPU can play her (including as a random opponent in Story, Time Attack,
+  Survival, Tag Battle and as the Sparring dummy). **Bonus > Ranking** includes
+  her single and tag Time Attack, Survival and usage records. Character Select
+  shows her three best results. The game saves these records separately per
+  profile in `private/play-disc/.recomp-storage/christie-records-v1-*` and
+  clears the active profile's entries with the corresponding **Reset ranking**
+  option. Older imports without `dummy.bin` still load, but Christie cannot be
+  used as the Sparring dummy until you reimport; supply the DOA4 source again
+  if you want to keep slope throws, as a DOA3-only reimport removes `edges.bin`.
+  **DOA ONLINE > Ranking** supports her Time Attack and Survival uploads.
+  Popularity and win rate require an updated matchmaker. Her runs still
+  skip Xbox profile statistics, unlocks and replay saving.
+  In Tag she has the generic tag throw and Christie/Helena tag
+  intro/win poses with subtitles, but no pair tag throws. Her life-bar face is
+  made from her Character Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**
   - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
     plus **The Miyama**) is selectable in offline and online Tag and Team
@@ -398,7 +427,7 @@ in-game music.
 ### DOA4 hit voices
 
 DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
-4*, you can import hit grunts and KO cries for all 15 fighters:
+4*, you can import hit grunts and KO cries for all 16 fighters (including Christie):
 
 - **Import:** Drag your DOA4 ISO onto the Windows launcher, choose **Audio >
   Import DOA4 Voices**, or run
@@ -672,6 +701,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Stages and endings | Every stage, Story ending, credits and epilogue played |
 | Tengu's stage (The Miyama) | Selectable before Random in all modes (including offline/online Tag and Team Battle); played in Sparring and Live single battle |
 | All stages in Tag & Team Battle | Verified in unit tests and lifted-code probes (Stage Select, rotations, courses, tier transitions, KO replay, spectator stream); not yet played through in a full live Tag or Team match |
+| Christie (DOA3 import) | Playable with all 5 DOA3 costumes, DOA3 voice/subtitles, Command List / Exercise, DOA4 hit voices, and optional DOA4 slope throws; no Story mode or pair tag throws |
 | Story, Watch, Sparring | Played in development runs (including 4K / 60 fps Watch fights on The Burai Zenin); other characters, Versus, Tag, Survival and Time Attack not fully played through |
 | Native 16:9, 16:10, 21:9, 32:9, up to 4K, MSAA (up to 8x), SMAA Ultra | Working; `32:9` tried in attract demo and Story character select on D3D11 and Vulkan |
 | Direct3D 11 & Vulkan (Windows) | Working (Vulkan not yet tested on AMD) |

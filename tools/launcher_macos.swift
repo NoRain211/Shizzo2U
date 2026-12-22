@@ -240,6 +240,8 @@ final class LauncherView: NSView {
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
+    let christieRow = Row("Import DOA3 Christie", "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws",
+                          ["Choose ISO"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
     let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music" +
                             (doa3CostumesAvailable ? ". DOA3 also adds costumes" : ""),
@@ -275,7 +277,7 @@ final class LauncherView: NSView {
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
              rows: [surround, hitVoices, musicFolder], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, disc, textureDump, keyboardPort], hasDefaults: true),
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, disc, textureDump, keyboardPort, christieRow], hasDefaults: true),
         Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
              : "Import soundtracks from other discs",
              rows: [importDiscRow], hasDefaults: false),
@@ -300,8 +302,9 @@ final class LauncherView: NSView {
     var rowRects: [NSRect] = []
     var segRects: [[NSRect]] = []
 
-    var importingDisc = false
+    enum TaskKind { case build, christie, soundtrack }
     var buildProcess: Process?
+    var taskKind: TaskKind = .build
     var optionalPlanProcess: Process?
     var optionalPlanToken = 0
     var buildTimer: Timer?
@@ -354,6 +357,7 @@ final class LauncherView: NSView {
         importDiscRow.action = { [weak self] in self?.chooseImportDisc() }
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
+        christieRow.action = { [weak self] in self?.chooseChristie() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
         disc.action = { [weak self] in self?.chooseDisc() }
         musicFolder.action = { [weak self] in
@@ -479,8 +483,12 @@ final class LauncherView: NSView {
 
     func chooseGameDisc() {
         if buildProcess != nil || installing || planningOptional { notice = "Wait for the current task to finish"; return }
+        if let path = chooseISO("Choose your Dead or Alive Ultimate Disc 2 image (.iso or .xiso)") { useGame(path) }
+    }
+
+    func chooseISO(_ message: String) -> String? {
         let panel = NSOpenPanel()
-        panel.message = "Choose your Dead or Alive Ultimate Disc 2 image (.iso or .xiso)"
+        panel.message = message
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -492,8 +500,30 @@ final class LauncherView: NSView {
         } else {
             panel.allowedFileTypes = ["iso", "xiso"]
         }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        useGame(url.path)
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    func chooseChristie() {
+        guard built else { notice = "Build the game first, then import Christie"; return }
+        guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
+        guard let doa3 = chooseISO("Import Christie from your Dead or Alive 3 ISO (Japan or Europe)") else { return }
+        let prompt = NSAlert()
+        prompt.messageText = "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?"
+        prompt.informativeText = "Choose No to import from DOA3 only."
+        prompt.addButton(withTitle: "Yes")
+        prompt.addButton(withTitle: "No")
+        prompt.addButton(withTitle: "Cancel")
+        var args = [root.appendingPathComponent("tools/import_christie.py").path, doa3]
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn:
+            guard let doa4 = chooseISO("Choose your Dead or Alive 4 ISO for Christie's slope throws") else { return }
+            args += ["--doa4", doa4]
+        case .alertSecondButtonReturn: break
+        default: return
+        }
+        let venv = root.appendingPathComponent("private/venv/bin/python3").path
+        let python = FileManager.default.isExecutableFile(atPath: venv) ? venv : "python3"
+        startTask("/usr/bin/env", [python] + args, kind: .christie)
     }
 
     func chooseImportDisc() {
@@ -566,11 +596,11 @@ final class LauncherView: NSView {
         let venv = root.appendingPathComponent("private/venv/bin/python3").path
         let python = FileManager.default.isExecutableFile(atPath: venv) ? venv : "python3"
         startTask("/usr/bin/env", [python, root.appendingPathComponent("tools/import_soundtrack.py").path, path],
-                  importing: true)
+                  kind: .soundtrack)
     }
 
     func useGame(_ path: String) {
-        guard buildProcess == nil, !planningOptional else { notice = "Wait for the build to finish"; return }
+        guard buildProcess == nil, !planningOptional else { notice = "Wait for the current task to finish"; return }
         guard !installing else { notice = "Wait for the update to finish"; return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
@@ -626,10 +656,10 @@ final class LauncherView: NSView {
         buildProcess = nil
         taskProgress = nil
         stopDeadline = .distantPast
-        let cancelledImport = importingDisc
-        notice = cancelledImport ? "Disc import cancelled" : "Build cancelled"
-        importingDisc = false
-        syncSavedDiscSources()
+        let kind = taskKind
+        taskKind = .build
+        notice = kind == .christie ? "Christie import cancelled" : kind == .soundtrack ? "Disc import cancelled" : "Build cancelled"
+        if kind == .soundtrack { syncSavedDiscSources() }
         needsDisplay = true
     }
 
@@ -726,15 +756,17 @@ final class LauncherView: NSView {
                 }
             }
         }
-        startTask("/bin/bash", args, importing: false)
+        startTask("/bin/bash", args, kind: .build)
     }
 
-    func startTask(_ executable: String, _ args: [String], importing: Bool) {
-        let logURL = importing ? root.appendingPathComponent("private/import.log") : buildLogURL
+    func startTask(_ executable: String, _ args: [String], kind: TaskKind) {
+        let logURL = kind == .christie ? root.appendingPathComponent("private/christie-import.log")
+            : kind == .soundtrack ? root.appendingPathComponent("private/import.log")
+            : buildLogURL
         let manager = FileManager.default
         try? manager.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard manager.createFile(atPath: logURL.path, contents: nil),
-              let log = try? FileHandle(forWritingTo: logURL) else { notice = "Cannot write " + logURL.lastPathComponent; return }
+              let log = try? FileHandle(forWritingTo: logURL) else { notice = "Cannot write private/\(logURL.lastPathComponent)"; return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -750,15 +782,22 @@ final class LauncherView: NSView {
             let status = finished.terminationStatus, exited = finished.terminationReason == .exit
             DispatchQueue.main.async { self?.taskFinished(finished, status: status, exited: exited) }
         }
-        do { try process.run() } catch { notice = "Cannot start task: \(error.localizedDescription)"; return }
-        importingDisc = importing
-        voiceReceiptBeforeBuild = readVoiceReceiptStamp()
-        hitVoicesAtBuildStart = hitVoices.index
+        do { try process.run() } catch {
+            notice = (kind == .christie ? "Cannot start Christie import: "
+                : kind == .soundtrack ? "Cannot start import: "
+                : "Cannot start the build: ") + error.localizedDescription
+            return
+        }
+        taskKind = kind
+        if kind == .build {
+            voiceReceiptBeforeBuild = readVoiceReceiptStamp()
+            hitVoicesAtBuildStart = hitVoices.index
+        }
         buildProcess = process
         stopDeadline = .distantPast
         buildStart = Date()
-        if importing {
-            taskProgress = "Importing disc..."
+        if kind != .build {
+            taskProgress = kind == .christie ? "Importing Christie..." : "Importing disc..."
             notice = nil
             needsDisplay = true
             return
@@ -785,13 +824,22 @@ final class LauncherView: NSView {
     }
 
     func taskFinished(_ process: Process, status: Int32, exited: Bool) {
+        // A cancelled task can finish after another one has started.
         guard buildProcess === process else { return }
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
         taskProgress = nil
-        if importingDisc {
-            importingDisc = false
+        let kind = taskKind
+        taskKind = .build
+        if kind == .christie {
+            notice = exited && status == 0
+                ? "Christie imported. Pick her at the end of the second row on Character Select"
+                : "Christie import failed; see private/christie-import.log"
+            needsDisplay = true
+            return
+        }
+        if kind == .soundtrack {
             syncSavedDiscSources()
             if exited && status == 0 {
                 let logURL = root.appendingPathComponent("private/import.log")
@@ -856,7 +904,9 @@ final class LauncherView: NSView {
         guard buildProcess != nil else { return false }
         if Date() < stopDeadline { stopBuild(); return false }
         stopDeadline = Date().addingTimeInterval(4)
-        notice = importingDisc ? "Quit again to stop the import" : "A build is running. Quit again (or click Cancel) to stop it"
+        notice = taskKind == .christie ? "Quit again or click Cancel to stop importing Christie"
+            : taskKind == .soundtrack ? "Quit again to stop the import"
+            : "A build is running. Quit again (or click Cancel) to stop it"
         needsDisplay = true
         return true
     }
@@ -1278,7 +1328,7 @@ final class LauncherView: NSView {
         (primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? rgb(255, 255, 255, 28) : rgb(255, 255, 255, 16))).setFill()
         playPath.fill()
         if !primaryGold { rgb(255, 255, 255, 36).setStroke(); playPath.lineWidth = 1; playPath.stroke() }
-        let ctaLabel = importingDisc ? "Working..." : (building ? "Building..." : (built ? "Play" : "Choose ISO"))
+        let ctaLabel = (buildProcess != nil && taskKind != .build) ? "Working..." : (building ? "Building..." : (built ? "Play" : "Choose ISO"))
         text(ctaLabel, ctaFont, primaryGold ? darkInk : ink, playRect, .center)
         if canPlay {
             text(gamepadMode ? "START" : "F5", smallFont, rgb(26, 19, 13, 150),
