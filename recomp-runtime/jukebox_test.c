@@ -1854,6 +1854,69 @@ static void test_christie_cpu_theme(const char *base)
     recomp_jukebox_music_start(0, 0x0010001cu);
     CHECK(!player.playing && music_mute_handle_stub == 0u);
 
+    /* Unplayable audio (valid ADX header with 0 frames or 0 samples) must not claim ownership. */
+    {
+        uint8_t header_only[0x24] = {0};
+        header_only[0] = 0x80u; header_only[1] = 0x00u; header_only[2] = 0x00u; header_only[3] = 0x20u;
+        header_only[4] = 3u; header_only[5] = 0x12u; header_only[6] = 4u; header_only[7] = 2u;
+        put_be32(header_only + 8u, 44100u);
+        put_be32(header_only + 12u, 2048u);
+        header_only[0x10] = 0x01u; header_only[0x11] = 0xf4u; /* cutoff 500 Hz */
+        memcpy(header_only + 0x1eu, "(c)CRI", 6u);
+        /* Clear explicit @christie assignment and test header-only 16.adx. */
+        page.target = 2u;
+        recomp_jukebox_confirm(ROW_ASSIGNED);
+        write_file(path, header_only, sizeof header_only);
+        recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(!player.playing && music_mute_handle_stub == 0u);
+        /* Valid header with 0 declared samples + trailing bytes also must not claim ownership. */
+        uint8_t zero_samples[0x24 + 36] = {0};
+        memcpy(zero_samples, header_only, sizeof header_only);
+        put_be32(zero_samples + 12u, 0u);
+        write_file(path, zero_samples, sizeof zero_samples);
+        recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(!player.playing && music_mute_handle_stub == 0u);
+        /* Header-only explicit @christie assignment falls back to playable 16.adx. */
+        write_file(path, enc_data, enc_size);
+        write_file(adx_path, header_only, sizeof header_only);
+        page.album = (unsigned)doa3;
+        page.track = 0u; /* 01.adx */
+        page.target = 2u; /* Christie */
+        recomp_jukebox_confirm(ROW_TARGET);
+        recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(player.playing && player.versus &&
+            player.album == (unsigned)doa3 && player.track == (unsigned)christie_track);
+        stop();
+        /* Restore playable 01.adx for subsequent checks. */
+        write_file(adx_path, enc_data, enc_size);
+    }
+
+    /* Even without BGM mod-loader slots (assigning == false), install loads saved @christie. */
+    {
+        char assign_path[512];
+        snprintf(assign_path, sizeof assign_path, "%s/jukebox/assignments.txt", base);
+        static const char no_slot_assign[] = "@versus\trotate\n@christie\tDOA3\t01.adx\n";
+        write_file(assign_path, no_slot_assign, sizeof no_slot_assign - 1u);
+        recomp_mod_loader_shutdown();
+        recomp_mod_loader_reserve(NULL, 0u);
+        recomp_jukebox_install(false);
+        CHECK(!assigning && versus_mode == VERSUS_ROTATE);
+        CHECK(targets[2].album == doa3 && targets[2].track == 0);
+        recomp_jukebox_cpu_opponent_select_bgm(0u, CHRISTIE_CHARACTER);
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(player.playing && player.versus &&
+            player.album == (unsigned)doa3 && player.track == 0u);
+        stop();
+        /* Restore mod-loader slots and clear @versus for remaining tests. */
+        remove(assign_path);
+        recomp_mod_loader_reserve(BGM, 5000u);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        recomp_jukebox_install(false);
+    }
+
     /* Missing-music fallback: DOA3 album without 16.adx leaves game BGM unmuted and
        recomp_jukebox_slot_song reports no default album match for Christie. */
     page.target = 2u;

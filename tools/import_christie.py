@@ -443,26 +443,71 @@ def write_outputs(out_dir, files, remove_stale=()):
             with open(dst, "r+b"):
                 pass
     staged = []
+    backups = []
     try:
         for name, data in files.items():
             fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=out_dir)
-            staged.append((tmp, os.path.join(out_dir, name)))
+            staged.append((name, tmp, os.path.join(out_dir, name)))
             with os.fdopen(fd, "wb") as file:
                 file.write(data)
-        for tmp, dst in staged:
+        for name, tmp, dst in staged:
+            bak = None
+            if os.path.exists(dst):
+                fd, bak = tempfile.mkstemp(prefix=f".{name}.", suffix=".bak", dir=out_dir)
+                os.close(fd)
+                try:
+                    os.replace(dst, bak)
+                except OSError:
+                    try:
+                        os.remove(bak)
+                    except OSError:
+                        pass
+                    raise
+                backups.append((dst, bak))
             os.replace(tmp, dst)
+            if bak is None:
+                backups.append((dst, None))
         for name in remove_stale:
+            if name in files:
+                continue
             stale = os.path.join(out_dir, name)
             if os.path.isfile(stale):
-                os.remove(stale)
+                fd, bak = tempfile.mkstemp(prefix=f".{name}.", suffix=".bak", dir=out_dir)
+                os.close(fd)
+                try:
+                    os.replace(stale, bak)
+                except OSError:
+                    try:
+                        os.remove(bak)
+                    except OSError:
+                        pass
+                    raise
+                backups.append((stale, bak))
     except OSError:
-        for tmp, _dst in staged:
+        for dst, bak in reversed(backups):
+            if bak is not None:
+                try:
+                    os.replace(bak, dst)
+                except OSError:
+                    pass
+            elif os.path.exists(dst):
+                try:
+                    os.remove(dst)
+                except OSError:
+                    pass
+        for _name, tmp, _dst in staged:
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
         raise
+    for _dst, bak in backups:
+        if bak is not None and os.path.exists(bak):
+            try:
+                os.remove(bak)
+            except OSError:
+                pass
 
 
 def _is_install_christie_out(out_path):

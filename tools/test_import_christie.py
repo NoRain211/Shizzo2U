@@ -821,6 +821,51 @@ class ImporterTests(unittest.TestCase):
                 self.assertEqual(file.read(), b"two")
             self.assertFalse(os.path.exists(os.path.join(out, "edges.bin")))
 
+    def test_write_outputs_rolls_back_prior_files_when_replace_fails_mid_publish(self):
+        with tempfile.TemporaryDirectory() as out:
+            for name, content in (("a.bin", b"old-a"), ("b.bin", b"old-b"), ("edges.bin", b"old-edge")):
+                with open(os.path.join(out, name), "wb") as file:
+                    file.write(content)
+            real_replace = os.replace
+
+            def fail_on_b_publish(src, dst):
+                if os.path.basename(dst) == "b.bin" and os.path.basename(src).endswith(".tmp"):
+                    raise PermissionError("locked during swap")
+                return real_replace(src, dst)
+
+            with mock.patch("os.replace", side_effect=fail_on_b_publish):
+                with self.assertRaises(PermissionError):
+                    importer.write_outputs(
+                        out,
+                        {"a.bin": b"new-a", "c.bin": b"new-c", "b.bin": b"new-b"},
+                        remove_stale=("edges.bin",),
+                    )
+            self.assertEqual(sorted(os.listdir(out)), ["a.bin", "b.bin", "edges.bin"])
+            with open(os.path.join(out, "a.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"old-a")
+            with open(os.path.join(out, "b.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"old-b")
+            with open(os.path.join(out, "edges.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"old-edge")
+
+            def fail_on_stale_backup(src, dst):
+                if os.path.basename(src) == "edges.bin" and os.path.basename(dst).endswith(".bak"):
+                    raise PermissionError("stale locked")
+                return real_replace(src, dst)
+
+            with mock.patch("os.replace", side_effect=fail_on_stale_backup):
+                with self.assertRaises(PermissionError):
+                    importer.write_outputs(
+                        out,
+                        {"a.bin": b"new-a", "c.bin": b"new-c"},
+                        remove_stale=("edges.bin",),
+                    )
+            self.assertEqual(sorted(os.listdir(out)), ["a.bin", "b.bin", "edges.bin"])
+            with open(os.path.join(out, "a.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"old-a")
+            with open(os.path.join(out, "edges.bin"), "rb") as file:
+                self.assertEqual(file.read(), b"old-edge")
+
     def test_another_executable_is_refused(self):
         loaded = importer.image(xbe_image({0: b"table"}, base=0x10000))
         self.assertEqual(loaded[0x10400:0x10405], b"table")
