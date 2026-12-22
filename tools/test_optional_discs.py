@@ -457,6 +457,40 @@ class ImportAndCliTests(unittest.TestCase):
         cri_xpr.with_suffix(".cat").write_bytes(b"CAT")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
+    def test_mac_costume_import_installs_missing_numpy_in_game_venv_first(self):
+        (self.root / "tools").mkdir()
+        for game in ("doa3", "doa4"):
+            (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        venv = self.root / "private/venv"
+        python = str(venv / "bin/python3")
+        with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
+                patch("sys.executable", python), patch.dict("sys.modules", {"numpy": None}):
+            run = Mock(return_value=0)
+            self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
+            self.assertEqual(run.call_args_list[0].args[0],
+                             [python, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"])
+            self.assertEqual(run.call_args_list[1].args[0][:2],
+                             [python, str(self.root / "tools/import_doa4_costumes.py")])
+
+            failed = Mock(return_value=1)
+            self.assertNotEqual(optional_discs._import_doa3_costumes(self.root, "doa3.iso", failed), 0)
+            self.assertEqual(failed.call_count, 1)
+            self.assertEqual(failed.call_args.args[0][1:4], ["-m", "pip", "install"])
+            self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+            with patch.dict("sys.modules", {"numpy": Mock()}):
+                ready = Mock(return_value=0)
+                self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
+                self.assertEqual(ready.call_count, 1)
+
+    def test_costume_import_never_installs_into_unrelated_python(self):
+        with patch.dict("sys.modules", {"numpy": None}), patch("sys.prefix", str(self.base / "other")):
+            for platform in ("darwin", "win32", "linux"):
+                with patch("sys.platform", platform):
+                    run = Mock(return_value=1)
+                    optional_discs.run_costume_import(self.root, run, ["convert.py"])
+                    run.assert_called_once_with([optional_discs.sys.executable, "convert.py"])
+
     def test_import_doa3_costumes_when_script_exists_and_tracks_receipt_layout(self):
         (self.root / "tools").mkdir(exist_ok=True)
         (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")

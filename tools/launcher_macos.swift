@@ -565,15 +565,16 @@ final class LauncherView: NSView {
         let cancelledImport = importingDisc
         notice = cancelledImport ? "Disc import cancelled" : "Build cancelled"
         importingDisc = false
-        if cancelledImport { syncSavedDoa3Source() }
+        syncSavedDiscSources()
         needsDisplay = true
     }
 
-    func syncSavedDoa3Source() {
+    func syncSavedDiscSources() {
         guard let data = try? Data(contentsOf: settingsURL),
-              let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let source = latest["doa3_source"] else { return }
-        settings["doa3_source"] = source
+              let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
+            settings[key] = latest[key]
+        }
     }
 
     func startBuild() {
@@ -639,9 +640,8 @@ final class LauncherView: NSView {
     }
 
     func launchBuild(disc: String, plan: [OptionalDiscPlan]?) {
-        var args = [root.appendingPathComponent("build_game.sh").path, disc]
+        var args = [root.appendingPathComponent("build_game.sh").path, disc, "--no-optional-discs"]
         if let items = plan {
-            args.append("--no-optional-discs")
             for item in items where !item.imported {
                 if let path = item.found, !path.isEmpty {
                     args.append("--\(item.id)")
@@ -717,7 +717,7 @@ final class LauncherView: NSView {
         taskProgress = nil
         if importingDisc {
             importingDisc = false
-            syncSavedDoa3Source()
+            syncSavedDiscSources()
             if exited && status == 0 {
                 let logURL = root.appendingPathComponent("private/import.log")
                 let tail = logTail(logURL)
@@ -1465,7 +1465,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try FileManager.default.createDirectory(
                 at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            view.syncSavedDoa3Source()
+            view.syncSavedDiscSources()
             settings.merge(view.chosen) { $1 }
             let data = try JSONSerialization.data(
                 withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
@@ -1481,7 +1481,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
         guard !launched, settingsReadable else { return }
-        view.syncSavedDoa3Source()
+        view.syncSavedDiscSources()
         var kept = view.chosen
         if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3, let saved = settings["screen"] {
             kept["screen"] = saved
