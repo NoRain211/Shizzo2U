@@ -479,7 +479,10 @@ void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool select
 }
 
 /* Match the game's 4:3 or centered 16:9 menu layer. The extra row sits
-   directly below the ten visible stock rows, inside the portrait footer. */
+   directly below the ten visible stock rows, inside the portrait footer.
+   When browsing, dock the list in the inactive side's portrait box so the
+   active fighter stays unobstructed; if both sides have costume lists open,
+   use a narrow semi-transparent left-margin drawer over the COS. tabs. */
 void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &picture)
 {
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -492,30 +495,48 @@ void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &pi
     for (unsigned side = 0; side < 2; ++side) {
         const auto &slot = text.suits[side];
         if (!slot.visible) continue;
-        const float x = cx + (side ? 9.f : -279.f) * sx;
-        const float width = 270.f * sx;
-        auto row = [&](float y, float height, const char *label, ImU32 bg, ImU32 fg, float px, bool badge = false) {
+        const float ownX = cx + (side ? 9.f : -279.f) * sx;
+        const float oppX = cx + (side ? -279.f : 9.f) * sx;
+        const float fullWidth = 270.f * sx;
+        auto rowAt = [&](float rx, float rw, float y, float height, const char *label, ImU32 bg, ImU32 fg,
+            float px, bool badge = false) {
             const float top = cy + (y - 240.f) * scale;
-            dl->AddRectFilled(ImVec2(x, top), ImVec2(x + width, top + height * scale), bg, 3.f * scale);
+            dl->AddRectFilled(ImVec2(rx, top), ImVec2(rx + rw, top + height * scale), bg, 3.f * scale);
             const float badgeWidth = badge ? 54.f * sx : 0.f;
-            if (badge) drawSwimBadge(dl, ImVec2(x, top + (height - 18.f) * scale * 0.5f),
+            if (badge) drawSwimBadge(dl, ImVec2(rx, top + (height - 18.f) * scale * 0.5f),
                 badgeWidth, scale, slot.active);
+            const float maxTextWidth = rw - badgeWidth - 16.f * scale;
+            if (maxTextWidth <= 0.f) return;
             const float size = recomp_overlay_hud_fit_font_size(font, px * scale, 0.55f,
-                width - badgeWidth - 16.f * scale, label);
-            dl->AddText(font, size, ImVec2(x + badgeWidth + 8.f * scale, top + (height * scale - size) * 0.5f),
-                fg, label);
+                maxTextWidth, label);
+            const float left = rx + badgeWidth + 8.f * scale;
+            const ImVec4 clip(left, top, left + maxTextWidth, top + height * scale);
+            dl->AddText(font, size, ImVec2(left, top + (height * scale - size) * 0.5f),
+                fg, label, nullptr, 0.f, &clip);
         };
         const ImU32 selected = IM_COL32(15, 83, 156, 255);
         const ImU32 panel = IM_COL32(12, 19, 31, 245);
         if (slot.browsing) {
-            row(96, 24, slot.title, panel, kGoldCol, 14, true);
+            const auto &opposite = text.suits[side ^ 1u];
+            const bool dockOpposite = !opposite.visible && !opposite.native_list;
+            const float listX = dockOpposite ? oppX : ownX;
+            const float listW = dockOpposite ? fullWidth : 132.f * sx;
+            const ImU32 listBg = dockOpposite ? panel : IM_COL32(12, 19, 31, 195);
+            const ImU32 listSel = dockOpposite ? selected : IM_COL32(15, 83, 156, 235);
+            rowAt(listX, listW, 96, 24, slot.title, listBg, kGoldCol, 14, true);
             for (unsigned i = 0; i < slot.row_count && i < RECOMP_SUIT_ROWS; ++i)
-                row(120.f + i * 24.f, 24, slot.rows[i], i == slot.highlight ? selected : panel,
+                rowAt(listX, listW, 120.f + i * 24.f, 24, slot.rows[i], i == slot.highlight ? listSel : listBg,
                     i == slot.highlight ? kGoldCol : kBrightCol, 14);
-            row(289, 23, slot.hint, panel, kBrightCol, 12);
+            rowAt(listX, fullWidth, 289, 23, slot.hint, panel, kBrightCol, 12);
+            if (dockOpposite) {
+                const char *current = (slot.highlight < slot.row_count && slot.highlight < RECOMP_SUIT_ROWS)
+                    ? slot.rows[slot.highlight] : slot.title;
+                rowAt(ownX, fullWidth, 289, 23, current, selected, kGoldCol, 14, true);
+            }
         } else {
-            row(289, 23, slot.title, slot.active ? selected : panel, slot.active ? kGoldCol : kBrightCol, 14, true);
-            if (slot.active) row(449, 22, slot.hint, panel, kBrightCol, 12);
+            rowAt(ownX, fullWidth, 289, 23, slot.title, slot.active ? selected : panel,
+                slot.active ? kGoldCol : kBrightCol, 14, true);
+            if (slot.active) rowAt(ownX, fullWidth, 449, 22, slot.hint, panel, kBrightCol, 12);
         }
     }
 }

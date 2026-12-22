@@ -50,6 +50,7 @@ enum {
     SELECT_RECORD_CURSOR = 0x14u,
     SELECT_RECORD_PICKS = 0x17u,
     SELECT_RECORD_SIDE = 0x18u,
+    SELECT_RECORD_STATE = 0x38u, /* 0 choose character, 1 choose costume, 2 confirmed */
     SIDE_SLOT = 0x008a56dcu,      /* side -> controller slot */
     PAD_SLOTS = 0x006e2264u,      /* slot -> physical pad, stride 8 */
     PAD_PRESSED = 0x0087d268u,    /* pressed edges, stride 0x30 */
@@ -60,6 +61,12 @@ enum {
     FRONTEND_SELECTED_MODE = 0x00df57b4u,
     FRONTEND_ONLINE_MODE = 0x12u,
     ONLINE_SELECT_FLAG = 0x00f252a4u,
+    SELECT_PREVIEW_BASE = 0x006e1fc8u, /* 4 x 0x2c preview slot structs */
+    SELECT_PREVIEW_STRIDE = 0x2cu,
+    SELECT_PREVIEW_MOTION = 0x08u,     /* u16: 3 = idle standing pose */
+    SELECT_PREVIEW_CONFIRMED = 0x0bu,  /* u8: 0 = close-up preview, 1 = full-body confirm */
+    SELECT_PREVIEW_VISIBLE = 0x0cu,    /* u8: 1 when active */
+    FIGHTER_BANK_LOADED = 0x0087ad74u, /* u8[4]: 1 when slot model is loaded */
 };
 
 extern "C" {
@@ -70,6 +77,7 @@ void sub_00121650(void); /* select_setup_new_match() */
 void sub_00123E90(void); /* select_state_choose_costume(state, record) */
 void sub_00122B20(void); /* select_cycle_costume(state, record, direction) */
 void sub_00122FA0(void); /* select_confirm_character(state, slot, column) */
+void sub_0012EA40(void); /* select_preview_setup_camera(preview_obj, slot) */
 void sub_0011E360(void); /* select_character_to_cursor_index(character) */
 void sub_0011E250(void); /* select_get_grid_character(cursor) */
 void sub_0011E410(void); /* select_get_unlocked_costume_group_count(character, side) */
@@ -333,6 +341,46 @@ struct CostumeList {
 };
 CostumeList *currentList;
 
+/* select_preview_setup_camera (0x12ea40, cdecl(obj, slot)): while DOAXBV is
+   active on an unconfirmed offline slot, use the fighter's full-body confirm
+   camera script while keeping the idle standing pose (motion 3) and unconfirmed
+   state (obj+0x0b == 0) so the entire swimsuit is visible while browsing. */
+void preview_setup_camera()
+{
+    const uint32_t obj = kernel_arg(1u);
+    const uint32_t slot = kernel_arg(2u);
+    const bool fullBody = offline() && slot < SELECT_RECORD_COUNT &&
+        costume_select::active(slot) &&
+        obj == SELECT_PREVIEW_BASE + slot * SELECT_PREVIEW_STRIDE &&
+        *recomp_memory(obj + SELECT_PREVIEW_CONFIRMED, 1u) == 0u;
+    if (!fullBody) {
+        sub_0012EA40();
+        return;
+    }
+    uint8_t *confirmed = recomp_memory(obj + SELECT_PREVIEW_CONFIRMED, 1u);
+    *confirmed = 1u;
+    const uint32_t args[2] = {obj, slot};
+    kernel_call_lifted(sub_0012EA40, args, 2u);
+    *confirmed = 0u;
+    *recomp_memory_u16(obj + SELECT_PREVIEW_MOTION) = 3u;
+    kernel_return(0u, 0u);
+}
+
+/* Re-apply the slot's preview camera immediately when entering or leaving
+   DOAXBV without a costume reload (e.g. Up from COS. 1, Down from DOAXBV,
+   or Back out of the costume list). */
+void refresh_preview_camera(unsigned slot)
+{
+    if (!offline() || slot >= SELECT_RECORD_COUNT) return;
+    const uint32_t obj = SELECT_PREVIEW_BASE + slot * SELECT_PREVIEW_STRIDE;
+    if (*recomp_memory_u32(obj) == 0xffffffffu) return;
+    if (*recomp_memory(obj + SELECT_PREVIEW_VISIBLE, 1u) == 0u) return;
+    if (*recomp_memory(obj + SELECT_PREVIEW_CONFIRMED, 1u) != 0u) return;
+    if (*recomp_memory(FIGHTER_BANK_LOADED + slot, 1u) == 0u) return;
+    const uint32_t args[2] = {obj, slot};
+    kernel_call_lifted(preview_setup_camera, args, 2u);
+}
+
 void cycle_costume()
 {
     /* Only user Up/Down (-1/+1) steps inside choose_costume belong to the
@@ -354,6 +402,7 @@ void cycle_costume()
     if (selected) {
         costume_select::leave(slot);
         if (!up) {
+            refresh_preview_camera(slot);
             kernel_return(0, 0);
             return;
         }
@@ -368,7 +417,10 @@ void cycle_costume()
             *group = before;
             changed = 0;
         }
+        if (changed == 0u) refresh_preview_camera(slot);
         note("slot %u entered DOAXBV on base %u", slot, *group);
+    } else if (selected && changed == 0u) {
+        refresh_preview_camera(slot);
     }
     kernel_return(0, changed);
 }
@@ -402,16 +454,21 @@ void choose_costume()
 {
     const uint32_t args[] = {kernel_arg(1), kernel_arg(2)};
     const uint32_t record = args[1];
-    if (!offline() || pad_of(record) < 0 ||
-        !costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
+    if (!offline() || pad_of(record) < 0) {
         choose_costume_next()();
+        return;
+    }
+    const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
+    if (!costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
+        const uint32_t result = kernel_call_lifted(choose_costume_next(), args, 2);
+        costume_select::setNativeList(slot, guest_byte(record + SELECT_RECORD_STATE) == 1u);
+        kernel_return(0, result);
         return;
     }
     const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
     const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
     const unsigned padSlot = side < SELECT_RECORD_COUNT ? guest_byte(SIDE_SLOT + side) : SELECT_RECORD_COUNT;
     const unsigned pad = padSlot < SELECT_RECORD_COUNT ? guest_byte(PAD_SLOTS + padSlot * 8) : SELECT_RECORD_COUNT;
-    const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
     if (cursor >= SELECT_RECORD_GROUPS || pad >= SELECT_RECORD_COUNT || slot >= SELECT_RECORD_COUNT) {
         choose_costume_next()();
         return;
@@ -424,7 +481,9 @@ void choose_costume()
         result = kernel_call_lifted(choose_costume_next(), args, 2);
         currentList = nullptr;
         if (list.confirmed || (pressed & 0x220u)) {
+            const bool wasActive = costume_select::active(slot);
             costume_select::finish(slot, list.confirmed);
+            if (!list.confirmed && wasActive) refresh_preview_camera(slot);
             kernel_return(0, result);
             return;
         }
@@ -564,6 +623,7 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t guest_address)
     case 0x00122b20u: return cycle_costume;
     case 0x00122fa0u: return confirm_character;
     case 0x00123e90u: return choose_costume;
+    case 0x0012ea40u: return preview_setup_camera;
     default: return NULL;
     }
 }
