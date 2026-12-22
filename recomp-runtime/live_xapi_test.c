@@ -217,6 +217,7 @@ bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
 uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
 
 /* Model the lobby role packet a viewer queues on mid-fight logoff. */
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
 void recomp_live_tv_on_logoff(void) { tv_role_queued = true; }

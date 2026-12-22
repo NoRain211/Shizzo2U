@@ -137,15 +137,16 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
             snprintf(hint, sizeof hint, "%s is Spectating — RB / Black: Watch same lobby", f.gamertag);
             recomp_overlay_set_hint(text, hint);
         }
-    } else if (recomp_live_tv_can_step_back_now()) {
+    } else if (recomp_live_tv_in_session_lobby_idle()) {
         /* Idle lobby page only: any overlay text hides the netplay HUD, so no DOA TV toast in a match. */
         char hint[RECOMP_OVERLAY_HINT_SIZE];
-        if (snap.show_notice)
+        hint[0] = '\0';
+        if (snap.show_notice) {
             snprintf(hint, sizeof hint, "%s", snap.notice);
-        else
-            snprintf(hint, sizeof hint, "Viewers: %u   RB / Black: Step back to Spectate",
-                (unsigned)recomp_live_tv_viewer_count());
-        recomp_overlay_set_hint(text, hint);
+        } else if (recomp_live_tv_can_step_back_now()) {
+            snprintf(hint, sizeof hint, "RB / Black: Step back to Spectate");
+        }
+        if (hint[0] != '\0') recomp_overlay_set_hint(text, hint);
     }
 }
 
