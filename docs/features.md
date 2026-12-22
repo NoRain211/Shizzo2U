@@ -313,8 +313,8 @@ in-game music.
   Choose **Add Disc** for a missing image or **Continue** to skip it.
   Dimensions needs a decrypted `.cci` or `.3ds` image or an extracted RomFS
   folder.
-- **Import later** using any of these options
-  - **Import Disc** inside the in-game Jukebox (imports in the background),
+- **Import later** using any of these options:
+  - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
   - `python tools/import_soundtrack.py <image or extracted folder>`.
   Build the game first so the importer can use `recomp_adx_encode` for
@@ -334,19 +334,24 @@ in-game music.
 - **Track and slot names** show the stage for fixed themes and the fighter
   for shared themes. The Ray House and Crash Club each have multiple remixes,
   so their labels include the fighter. Custom names take precedence.
-- **Playback and slot assignment:** Pick **Album** and **Track**, press **A**
-  to preview/stop, and choose **Play Mode** (`Repeat One`, `Play All` or
-  `Shuffle`, advancing after two loops with a fade-out). Choose any game
-  **Music Slot** (stage/fighter themes, remixes, Character Select, endings,
-  etc.) and press **A** to assign the track; press **A** on **Slot Plays** to
-  restore the original music. Assignments save to `jukebox/assignments.txt`.
-- **Versus / Online Versus music rotation:** Set **Versus Music** to `All Games`
+- **Playback and slot assignment:** The deck at the top shows one track of
+  the album: its name, the slots that play it and, while it plays, its time,
+  loop count and a level meter. The cards below are the game's music slots
+  (stage/fighter themes, remixes, Character Select, endings, etc.); a slot
+  with its own track shows it in green. **Up**/**Down** move between the deck,
+  the cards, **Versus** and **Stages**, and **Left**/**Right** step the
+  highlighted track, slot or mode. **A** gives the slot the deck's track, **Y**
+  plays or stops it (music that plays follows the deck), and **X** restores
+  the slot's original music. **LB**/**RB** change the album and **LT**/**RT**
+  the play mode (`Repeat One`, `Play All` or `Shuffle`, advancing after two
+  loops with a fade-out). Assignments save to `jukebox/assignments.txt`.
+- **Versus / Online Versus music rotation:** Set **Versus** to `All Games`
   to rotate character battle themes across all imported games in order (e.g.
   `DOA2U -> DOA1U -> DOA3 -> DOA4 -> DOA2U`), or `Shuffle` to shuffle all
   imported character battle themes without repeats. Plays on the host voice
   while muting only the game's BGM stream, so it works in both local Versus
   and **DOA ONLINE** without affecting rollback determinism.
-- **Stage Music Random:** Set **Stage Music** to `Random` to give every stage
+- **Stage Music Random:** Set **Stages** to `Random` to give every stage
   a shuffled stage/battle theme from all imported albums plus your
   `user_music` tracks (no back-to-back repeats across reshuffles). Plays on
   the host voice while muting only the stage BGM buffer, works offline and in

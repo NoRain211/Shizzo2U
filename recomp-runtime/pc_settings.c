@@ -4,6 +4,7 @@
 #include "button_config.h"
 #include "combo_hud.h"
 #include "controller_names.h"
+#include "input_host_win32.h"
 #include "input_model.h"
 #include "kernel_abi.h"
 #include "runner_assets.h"
@@ -37,8 +38,10 @@
 
    The Jukebox (jukebox.c) is page 19 too: the per-page tables hold 20 pages,
    so there is no page 20. The main menu's JUKEBOX entry opens it the same
-   way. Its labels, values and help line are written into guest buffers each
-   frame from jukebox.c's text. */
+   way. It is a deck showing the shown album's chosen track (what plays, how
+   far, and its levels) over the music slots as cards, drawn with the game's
+   text (0xb20b0), its rectangles (0x976f0) and one row plate. Its status
+   line and button legend go to the game's help bar (0xa0920). */
 enum {
     PC_PAGE = 19,
     PC_ROWS = RECOMP_PC_SETTING_COUNT,
@@ -77,15 +80,64 @@ enum {
     VALUE_TEXT = 0x00091370u,
     PAGE_CURSOR = 0x00090f00u,
     TEXT_DRAW = 0x000978e0u,       /* (text, x, y, layer, fade, brightness, align, scale) */
+    RECT_DRAW = 0x000976f0u,
 
     /* Page 19's entries: lookup keys, never read as memory. */
     PC_RESET = 0x03fffff0u,
     PC_DRAW_LEAVE = 0x03fffff4u,
     PC_DRAW = 0x03fffff8u,
 
-    JB_ROWS = RECOMP_JUKEBOX_ROWS,
-    JB_TEXT = 64,                  /* UTF-16 units per label or value buffer */
-    JB_HELP = 160,
+    /* The Jukebox page, in the menus' 720x480: the albums on a line; the
+       deck, with the chosen track, its meter and the tracks beside it; the
+       music slots as three cards, the chosen one open in the middle; then
+       the play mode and the import. Up and down go between the deck and the
+       cards. */
+    JB_HELP = 160,                 /* UTF-16 units of the status line or the legend */
+    JB_LINE = 128,                 /* UTF-16 units of a drawn line */
+    JB_QUADS = 512,                /* a frame's rectangles: each keeps its own four corners */
+    JB_LEFT = 14, JB_RIGHT = 706,
+    JB_TABS_Y = 92, JB_TABS = 7,   /* the albums the line has room for */
+    JB_DECK_Y = 108, JB_DECK_H = 122,
+    JB_TITLE_CHARS = 30,           /* a longer track name draws smaller */
+    JB_TITLE_W = 520,
+    JB_METER_BANDS = 12, JB_METER_ROWS = 10,
+    JB_METER_X = 556, JB_METER_Y = JB_DECK_Y + 10, JB_METER_W = 140, JB_METER_H = 68,
+    JB_BAR_X = 68, JB_BAR_W = 362, JB_BAR_Y = JB_DECK_Y + 78,
+    JB_ROW_Y = JB_DECK_Y + 95,     /* the track row's plate; its text is 3 below */
+    JB_ROW_X = 258,                /* a plate is 205 wide: centred */
+    JB_SIDE_CHARS = 26, JB_SIDE_W = 196, /* the tracks either side of the chosen one */
+    JB_CARDS_Y = 238,              /* their heading; the cards are below */
+    JB_CARD_W = 176, JB_CARD_GAP = 6, JB_CARD_H = 72, JB_CARD_RISE = 8, /* the open one is taller and takes the rest */
+    JB_CARD_CHARS = 22,
+    JB_OPTS_Y = JB_CARDS_Y + 16 + JB_CARD_RISE + JB_CARD_H + 8,
+    JB_FOOT_Y = JB_OPTS_Y + 18,
+    JB_OPEN_CHARS = 29,            /* a longer slot name draws smaller */
+    JB_PLAY_DELAY = 15,            /* frames the deck rests on a track before it plays */
+    JB_FOCUS_DECK = 0, JB_FOCUS_CARDS = 1, JB_FOCUS_VERSUS = 2, JB_FOCUS_STAGES = 3, JB_FOCUS_COUNT = 4,
+    /* 0x976f0 (x, y, w, h, colours, layer, mode): lower layers are in front,
+       and the text is on 3. */
+    LAYER_PANEL = 7, LAYER_EDGE = 6, LAYER_LIGHT = 5,
+    SHADE = 0x90000000u, PANEL = 0xc8050a14u, PANEL_OPEN = 0xd80a1428u, EDGE_ON = 0xff4a8ce0u, EDGE_OFF = 0x90506078u,
+    WELL = 0xff141c28u, BLUE = 0xff3a7ce8u, GREEN = 0xff46e078u, YELLOW = 0xffffd040u,
+    /* options_draw's (0x95a70) dark bands behind the top list's seven rows,
+       the line beside them, and the lines it rules across the screen every
+       ten pixels, in two halves: the Jukebox does without them all. */
+    BAND_W = 0x21e, BAND_H = 0x16, LINE_X = 0xfd, SCAN_W = 0x168,
+    BRIGHT = 0xffffffu,            /* text: the game's chosen row */
+    SHADED = 0x999999u,
+    DIMMED = 0x4d4d4du,            /* the game's other rows */
+
+    /* What the frontend's pads pressed (0x87d268, 0x30 a pad, through the
+       pad slots at 0x6e2264), as 0x11bda0 reads A and Start, and the game's
+       button bits there (input_update_pad_state, 0xfa760). */
+    PAD_SLOTS = 0x006e2264u,
+    PAD_PRESSED = 0x0087d268u,
+    PAD_STRIDE = 0x30u,
+    BTN_LEFT = 0x40004u, BTN_RIGHT = 0x80008u, BTN_START = 0x10u, BTN_A = 0x100u,
+    BTN_X = 0x400u, BTN_Y = 0x800u, BTN_BLACK = 0x1000u, BTN_WHITE = 0x2000u, BTN_LT = 0x4000u, BTN_RT = 0x8000u,
+    SOUND_MOVE = 0x23u, SOUND_CONFIRM = 0x24u,
+    HELP_SHOWN = 0x00884760u,      /* 0x91560 draws the help bar while this is 0 */
+    HELP_MODE = 0x008840bcu,       /* ... and this u16 is 2 */
     PC_HELP = 160,                 /* UTF-16 units of a setting's help line */
 
     SCREEN_WIDTH = 0x008783b8u,    /* u16, the menus' width */
@@ -117,6 +169,13 @@ extern void sub_00091440(void);
 extern void sub_00093270(void);
 extern void sub_00090F00(void);
 extern void sub_000978E0(void);
+extern void sub_000B20B0(void);
+extern void sub_000976F0(void);
+extern void sub_00134840(void);
+extern void sub_00091E20(void);
+extern void sub_0009B7B0(void);
+extern void sub_000A0920(void);
+extern void sub_000FE450(void);
 
 /* ---- Text ------------------------------------------------------------ */
 
@@ -234,9 +293,14 @@ static bool titles_swapped;      /* Options' SETTINGS titles read JUKEBOX (jukeb
 static bool from_menu;           /* page 19 opened by the main menu: back leaves Options */
 static bool quick;               /* page 19 shows over the paused fight */
 static bool quick_dirty;         /* its rows changed: save on close */
-static uint32_t jb_values;       /* guest u16 per Jukebox row: its choice */
-static uint32_t jb_layout;       /* guest layout of the Jukebox's rows */
-static uint32_t jb_labels, jb_texts, jb_help; /* guest UTF-16 buffers */
+static uint32_t jb_layout;       /* guest layout: the track row's plate */
+static uint32_t jb_line, jb_help, jb_legend; /* guest UTF-16 buffers */
+static uint32_t jb_text;         /* guest text description (JukeboxText) */
+static uint32_t jb_colours;      /* guest ARGB corners of a frame's rectangles */
+static unsigned jb_quads;        /* ... and how many the frame has drawn */
+static float jb_shown;           /* the page's fade as the draw got it: 1 is shown */
+static unsigned jb_focus;        /* 0 deck, 1 cards, 2 Versus Music, 3 Stage Music */
+static unsigned jb_play_in;      /* frames until what plays follows the deck; 0 for never */
 static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, then PORTS values */
 static uint32_t pc_help;         /* guest UTF-16 buffer: the selected setting's help line */
 
@@ -355,7 +419,7 @@ static unsigned category_rows(unsigned which)
 /* The rows 0x91440 and the others ask about: the list being drawn. */
 static unsigned page_rows(void)
 {
-    return jukebox_mode ? JB_ROWS : drawing_categories ? CATEGORIES : category_rows(category);
+    return jukebox_mode ? JB_FOCUS_COUNT : drawing_categories ? CATEGORIES : category_rows(category); /* the Jukebox's deck, cards, Versus and Stages */
 }
 
 /* The setting a shown row stands for, or -1. */
@@ -402,9 +466,15 @@ static void reset_category_layout(void)
     set_u32(category_layout + 28u * CATEGORIES, 0u);
 }
 
+/* The track row's plate, a label's record, and its end word. Also restarts its slide. */
 static void reset_jb_layout(void)
 {
-    for (unsigned record = 0u; record < 2u * JB_ROWS; ++record) set_u32(jb_layout + record * 28u + 0xcu, 0u);
+    const uint32_t at = (uint32_t)JB_ROW_Y << 16 | JB_ROW_X;
+    memcpy(recomp_memory(jb_layout, 28u), recomp_memory(LAYOUT_TEMPLATE, 28u), 28u);
+    set_u32(jb_layout, at);
+    set_u32(jb_layout + 4u, at);
+    set_u32(jb_layout + 0xcu, 0u);
+    set_u32(jb_layout + 28u, 0u);
 }
 
 /* UTF-8 into a guest UTF-16 buffer of size units; returns it. */
@@ -421,6 +491,20 @@ static uint32_t put_text(uint32_t buffer, unsigned size, const char *text)
         }
         set_u16(buffer + 2u * n++, (uint16_t)value);
     }
+    set_u16(buffer + 2u * n, 0u);
+    return buffer;
+}
+
+/* As put_text, cut to max characters (max of at least 4), the cut ending in "...". */
+static uint32_t put_cut(uint32_t buffer, unsigned max, const char *text)
+{
+    unsigned chars = 0u;
+    for (const char *at = text; *at != '\0'; ++chars) recomp_utf8_next(&at);
+    if (chars <= max || max < 4u) return put_text(buffer, max + 1u, text);
+    put_text(buffer, max - 2u, text);
+    unsigned n = 0u;
+    while (u16(buffer + 2u * n) != 0u) ++n;
+    for (unsigned dot = 0u; dot < 3u; ++dot) set_u16(buffer + 2u * n++, '.');
     set_u16(buffer + 2u * n, 0u);
     return buffer;
 }
@@ -442,11 +526,6 @@ static uint32_t port_value(unsigned port)
         return put_text(port_text + 2u * PORT_TEXT * (PORTS + port), PORT_TEXT, name);
     const unsigned kb_port = values != 0u ? u16(values + 2u * RECOMP_PC_KEYBOARD_PORT) : 0u;
     return text_for(MSG_DEVICES + (pad != NULL ? 2u : port == kb_port ? 0u : 1u));
-}
-
-static void refresh_jukebox(void)
-{
-    for (unsigned row = 0u; row < JB_ROWS; ++row) set_u16(jb_values + 2u * row, (uint16_t)recomp_jukebox_choice(row));
 }
 
 void recomp_pc_settings_request_page(void) { pc_requested = true; }
@@ -657,22 +736,14 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
 
     /* As page 8: start and enter reset the layout, draw shows the page, and
        in and leave draw it sliding. 0x95a70 waits on a null entry forever. */
-    /* The Jukebox's buffers and layout, as PC Settings' for its rows. */
-    jb_values = recomp_runner_alloc(2u * JB_ROWS, 4u);
-    jb_layout = recomp_runner_alloc(28u * 2u * JB_ROWS + 4u, 4u);
-    jb_labels = recomp_runner_alloc(2u * JB_TEXT * JB_ROWS, 4u);
-    jb_texts = recomp_runner_alloc(2u * JB_TEXT * JB_ROWS, 4u);
+    /* The Jukebox's plates and text. */
+    jb_layout = recomp_runner_alloc(28u * 2u, 4u);
+    jb_line = recomp_runner_alloc(2u * JB_LINE, 4u);
+    jb_text = recomp_runner_alloc(0x20u, 4u);
     jb_help = recomp_runner_alloc(2u * JB_HELP, 4u);
-    for (unsigned record = 0u; record < 2u * JB_ROWS; ++record) {
-        const unsigned row = record % JB_ROWS;
-        const bool value = record >= JB_ROWS;
-        const uint32_t to = jb_layout + 28u * record, at = (0x5du + 26u * row) << 16 | (value ? 0x1e0u : 0x10au);
-        memcpy(recomp_memory(to, 28u), recomp_memory(LAYOUT_TEMPLATE + 28u * (value ? 4u : 0u), 28u), 28u);
-        set_u32(to, at);
-        set_u32(to + 4u, at);
-    }
-    set_u32(jb_layout + 28u * 2u * JB_ROWS, 0u);
-    recomp_runner_text_set_address(RECOMP_RUNNER_TEXT_JUKEBOX_HELP, jb_help);
+    jb_legend = recomp_runner_alloc(2u * JB_HELP, 4u);
+    jb_colours = recomp_runner_alloc(16u * JB_QUADS, 4u);
+    reset_jb_layout();
     recomp_runner_text_set_address(RECOMP_RUNNER_TEXT_PC + MSG_SETTING_HELP, pc_help);
 
     set_u32(PAGE_RESET_ENTER + 4u * PC_PAGE, PC_RESET);
@@ -763,13 +834,49 @@ static void pc_input(void)
     if (after != before) change((unsigned)setting, after);
 }
 
-/* The Jukebox's rows: up and down, left and right step a row's choice, A acts. */
+static void play_game_sound(uint32_t id)
+{
+    const uint32_t args[2] = {id, 0u};
+    kernel_call_lifted(sub_000FE450, args, 2u);
+}
+
+/* The buttons the frontend's four pad slots pressed this frame, behind the
+   same checks as its confirm (0x11bda0); 0 while the menu does not take input. */
+static uint32_t frontend_pressed(void)
+{
+    if (kernel_call_lifted(sub_00134840, NULL, 0u) == 3u || kernel_call_lifted(sub_00091E20, NULL, 0u) == 0u ||
+        kernel_call_lifted(sub_0009B7B0, NULL, 0u) != 0u)
+        return 0u;
+    uint32_t pressed = 0u;
+    for (unsigned slot = 0u; slot < PORTS; ++slot)
+        pressed |= *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * *recomp_memory(PAD_SLOTS + 8u * slot, 1u));
+    return pressed;
+}
+
+/* A row's choice one step forward or back, wrapping. */
+static void jukebox_step(unsigned row, bool forward)
+{
+    const unsigned count = recomp_jukebox_choices(row), now = recomp_jukebox_choice(row);
+    recomp_jukebox_choose(row, (now + (forward ? 1u : count - 1u)) % count);
+    play_game_sound(SOUND_MOVE);
+}
+
+/* The Jukebox: up and down go between the deck, the cards, Versus Music and
+   Stage Music, where left and right step the focused item as the game steps a
+   value (0x11b9f0). A gives the slot the deck's track, Y plays or stops it, X
+   gives the slot its own music back, LB and RB step the album, LT and RT the
+   play mode, and Start imports a disc. While music plays it follows the deck,
+   once the deck rests on a track, so holding a direction loads none on the way. */
 static void jukebox_input(void)
 {
-    const uint32_t navigate[2] = {CURSORS + 2u, JB_ROWS};
+    static const unsigned FOCUS_ROW[JB_FOCUS_COUNT] = {
+        RECOMP_JUKEBOX_TRACK, RECOMP_JUKEBOX_SLOT, RECOMP_JUKEBOX_VERSUS, RECOMP_JUKEBOX_STAGES
+    };
+    set_u16(CURSORS + 2u, (uint16_t)jb_focus);
+    const uint32_t navigate[2] = {CURSORS + 2u, JB_FOCUS_COUNT};
     kernel_call_lifted(sub_0011B8D0, navigate, 2u);
-    const uint16_t row = u16(CURSORS + 2u);
-    const uint32_t back[2] = {row, JB_ROWS};
+    jb_focus = u16(CURSORS + 2u) % JB_FOCUS_COUNT;
+    const uint32_t back[2] = {u16(CURSORS + 2u), JB_FOCUS_COUNT};
     if ((kernel_call_lifted(sub_0011BCA0, back, 2u) & 0xffu) != 0u) {
         recomp_jukebox_page_closed();
         set_u16(DEPTH, 0u);
@@ -777,16 +884,35 @@ static void jukebox_input(void)
         leave_options();
         return;
     }
-    if (row >= JB_ROWS) return;
-    refresh_jukebox();
-    const uint32_t value = jb_values + 2u * row;
-    const uint16_t before = u16(value);
-    const uint32_t step[4] = {value, recomp_jukebox_choices(row), 1u, 0u};
+    unsigned seconds, length, loops;
+    const bool playing = recomp_jukebox_progress(&seconds, &length, &loops);
+    const unsigned row = FOCUS_ROW[jb_focus], before = recomp_jukebox_choice(row);
+    set_u16(probe, (uint16_t)before);
+    const uint32_t step[4] = {probe, recomp_jukebox_choices(row), 1u, 0u};
     kernel_call_lifted(sub_0011B9F0, step, 4u);
-    const uint16_t after = u16(value);
-    if (after != before) recomp_jukebox_choose(row, after);
-    if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) recomp_jukebox_confirm(row);
-    refresh_jukebox();
+    bool moved = false;
+    if (u16(probe) != before) {
+        recomp_jukebox_choose(row, u16(probe));
+        moved = jb_focus == JB_FOCUS_DECK;
+    }
+    const uint32_t pressed = frontend_pressed();
+    if ((pressed & (BTN_WHITE | BTN_BLACK)) != 0u) {
+        jukebox_step(RECOMP_JUKEBOX_ALBUM, (pressed & BTN_BLACK) != 0u);
+        moved = true;
+    }
+    if ((pressed & (BTN_LT | BTN_RT)) != 0u) jukebox_step(RECOMP_JUKEBOX_MODE, (pressed & BTN_RT) != 0u);
+    const uint32_t acts[4][2] = {{BTN_START, RECOMP_JUKEBOX_IMPORT}, {BTN_X, RECOMP_JUKEBOX_DEFAULT},
+        {BTN_Y, RECOMP_JUKEBOX_TRACK}, {BTN_A, RECOMP_JUKEBOX_SLOT}};
+    for (unsigned i = 0u; i < 4u; ++i) {
+        if ((pressed & acts[i][0]) == 0u) continue;
+        recomp_jukebox_confirm(acts[i][1]);
+        play_game_sound(SOUND_CONFIRM);
+    }
+    if ((pressed & BTN_Y) != 0u || !playing) jb_play_in = 0u;
+    else if (moved) jb_play_in = JB_PLAY_DELAY;
+    else if (jb_play_in > 0u && --jb_play_in == 0u &&
+        !recomp_jukebox_previewing(recomp_jukebox_choice(RECOMP_JUKEBOX_TRACK)))
+        recomp_jukebox_confirm(RECOMP_JUKEBOX_TRACK);
 }
 
 /* Options' two SETTINGS titles are static layout nodes of group 7 (0x688130
@@ -856,7 +982,8 @@ static void options_update(void)
         jukebox_titles(true);
         recomp_jukebox_page_opened();
         reset_jb_layout();
-        refresh_jukebox();
+        jb_focus = JB_FOCUS_DECK;
+        jb_play_in = 0u;
         open_page();
     } else if (pc_requested) {
         /* The main menu's PC SETTINGS: straight into its category list. */
@@ -914,6 +1041,20 @@ static void options_draw(void)
     drawing_top = false;
 }
 
+/* 0x976f0 (x, y, w, h, colours, layer, mode): the Jukebox's deck stands
+   where the top list's bands and line would be, and shows the scene without
+   Options' lines across it. */
+static void rect_draw(void)
+{
+    const uint32_t x = kernel_arg(1u), w = kernel_arg(3u), h = kernel_arg(4u);
+    if (jukebox_mode && drawing_top &&
+        ((x == 0u && w == BAND_W && h == BAND_H) || (x == LINE_X && w == 2u) || (w == SCAN_W && h == 1u))) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    sub_000976F0();
+}
+
 /* 0x97830 (sprite, x, y, layer, fade, colour, scale, mode, flags) */
 static void sprite(void)
 {
@@ -942,13 +1083,14 @@ static void help(void)
     uint32_t args[3] = {kernel_arg(1u), kernel_arg(2u), kernel_arg(3u)};
     unsigned message = 0u; /* the game's own */
     if (page == PC_PAGE && jukebox_mode) {
-        args[0] = 0u;
-        args[1] = 0u;
-        put_text(jb_help, JB_HELP, recomp_jukebox_help(row));
-        recomp_runner_text_redirect(0xc4u, RECOMP_RUNNER_TEXT_JUKEBOX_HELP);
-        const uint32_t eax = kernel_call_lifted(sub_00091560, args, 3u);
-        recomp_runner_text_redirect(0u, 0u);
-        kernel_return_caller_cleanup(eax);
+        /* As 0x91560 shows a page's line: the status, and the page's buttons. */
+        put_cut(jb_help, JB_HELP - 1u, recomp_jukebox_status());
+        put_text(jb_legend, JB_HELP, "@A@s+1Set song  @Y@s+1Play/Stop  @X@s+1Default  @B@s+1Back");
+        if (*recomp_memory_u32(HELP_SHOWN) == 0u && u16(HELP_MODE) == 2u) {
+            const uint32_t show[6] = {0u, 1u, jb_help, jb_legend, 0u, 0u};
+            kernel_call_lifted(sub_000A0920, show, 6u);
+        }
+        kernel_return_caller_cleanup(0u);
         return;
     } else if (page == PC_PAGE) {
         args[0] = 0u;
@@ -995,19 +1137,6 @@ static void page_cursor(void)
 static void page_text(void)
 {
     if (recomp_button_config_text()) return;
-    if (drawing_pc && jukebox_mode) {
-        const uint16_t key = (uint16_t)kernel_arg(1u);
-        if (key == PC_PAGE && kernel_arg(2u) < JB_ROWS) {
-            const unsigned row = kernel_arg(2u);
-            kernel_return_caller_cleanup(put_text(jb_labels + 2u * JB_TEXT * row, JB_TEXT, recomp_jukebox_label(row)));
-            return;
-        }
-        if (key >= VALUE_KIND && key < VALUE_KIND + JB_ROWS) {
-            const unsigned row = key - VALUE_KIND;
-            kernel_return_caller_cleanup(put_text(jb_texts + 2u * JB_TEXT * row, JB_TEXT, recomp_jukebox_value(row)));
-            return;
-        }
-    }
     if (drawing_pc) {
         const uint16_t key = (uint16_t)kernel_arg(1u);
         if (key == PC_PAGE && drawing_categories && kernel_arg(2u) < CATEGORIES) {
@@ -1059,6 +1188,225 @@ static void pc_reset(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* ui_draw_text's (0xb20b0) description of a line, as 0x978e0 fills one for a
+   menu's text (0x6a590 starts it): 0x978e0 itself squeezes every line to
+   0x88 pixels, a row plate's room. */
+typedef struct JukeboxText {
+    uint16_t type, font;
+    uint32_t text;
+    int16_t x, y;               /* 1/16 pixel */
+    uint32_t colour, flags;     /* flags: the layer in bits 16-23, the alignment in 0-1 */
+    uint16_t width;             /* wider text is squeezed to this */
+    uint8_t indent, height;
+    float scale_x, scale_y;
+} JukeboxText;
+_Static_assert(sizeof (JukeboxText) == 0x20u, "the text engine's description");
+
+/* One line of the Jukebox page in a colour, cut to max characters and then
+   squeezed to width; align 0 starts at x, 1 centres on it, 2 ends at it. The
+   text engine's "@cG" colours what follows until ']' (ui_text_parse_escape,
+   0xacea0) and skips the character after it. */
+static void jukebox_text(const char *text, unsigned max, int x, int y, uint32_t rgb, uint32_t align, float scale, unsigned width)
+{
+    if (text == NULL || *text == '\0') return;
+    if (max > JB_LINE - 1u) max = JB_LINE - 1u;
+    const JukeboxText line = {0x20u, 0x108u, put_cut(jb_line, max, text), (int16_t)(x * 16), (int16_t)(y * 16),
+        (uint32_t)(jb_shown * 255.0f) << 24 | rgb, 0x10031100u | align, (uint16_t)width, 0x40u, 0x30u, scale, scale};
+    memcpy(recomp_memory(jb_text, sizeof line), &line, sizeof line);
+    const uint32_t args[2] = {jb_text, 0u};
+    kernel_call_lifted(sub_000B20B0, args, 2u);
+}
+
+/* A rectangle of the page, one colour or two from left to right, fading with it. */
+static void jukebox_rect(int x, int y, int w, int h, uint32_t left, uint32_t right, uint32_t layer)
+{
+    if (jb_quads >= JB_QUADS || w <= 0 || h <= 0) return;
+    const uint32_t at = jb_colours + 16u * jb_quads++;
+    const uint32_t ends[2] = {left, right};
+    uint32_t corners[4];
+    for (unsigned i = 0u; i < 4u; ++i)
+        corners[i] = (ends[i & 1u] & 0xffffffu) | (uint32_t)((float)(ends[i & 1u] >> 24) * jb_shown) << 24;
+    memcpy(recomp_memory(at, sizeof corners), corners, sizeof corners);
+    const uint32_t args[7] = {(uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, at, layer, 0u};
+    kernel_call_lifted(sub_000976F0, args, 7u);
+}
+
+/* A panel and its one-pixel frame; a top of its own colour for the open card. */
+static void jukebox_box(int x, int y, int w, int h, uint32_t fill, uint32_t edge, uint32_t top)
+{
+    jukebox_rect(x, y, w, h, fill, fill, LAYER_PANEL);
+    jukebox_rect(x, y, w, top != edge ? 2 : 1, top, top, LAYER_EDGE);
+    jukebox_rect(x, y + h - 1, w, 1, edge, edge, LAYER_EDGE);
+    jukebox_rect(x, y, 1, h, edge, edge, LAYER_EDGE);
+    jukebox_rect(x + w - 1, y, 1, h, edge, edge, LAYER_EDGE);
+}
+
+static unsigned utf8_chars(const char *text)
+{
+    unsigned chars = 0u;
+    while (*text != '\0') { recomp_utf8_next(&text); ++chars; }
+    return chars;
+}
+
+/* snprintf onto the end of a line. */
+static void jukebox_add(char *line, size_t size, const char *format, const char *text)
+{
+    const size_t used = strlen(line);
+    snprintf(line + used, size - used, format, text);
+}
+
+/* The line over the deck: the albums between their buttons, the shown one
+   yellow and an empty one red. Under the cards: the play mode and the import. */
+static void jukebox_tabs(unsigned album)
+{
+    const char *start = recomp_input_host_binding_label(RECOMP_INPUT_BIND_START);
+    const char *lb = recomp_input_host_binding_label(RECOMP_INPUT_BIND_WHITE);
+    const char *rb = recomp_input_host_binding_label(RECOMP_INPUT_BIND_BLACK);
+    const char *lt = recomp_input_host_binding_label(RECOMP_INPUT_BIND_LTRIG);
+    const char *rt = recomp_input_host_binding_label(RECOMP_INPUT_BIND_RTRIG);
+    char line[240] = "";
+    jukebox_add(line, sizeof line, "%s   ", lb != NULL ? lb : "LB");
+    /* shortcut: JB_TABS albums fit, so more scroll with the shown one last;
+       measure the names if a player's own albums crowd the line. */
+    for (unsigned a = album >= JB_TABS ? album - (JB_TABS - 1u) : 0u, shown = 0u; shown < JB_TABS; ++a, ++shown) {
+        unsigned tracks;
+        const char *name = recomp_jukebox_album_name(a, &tracks);
+        if (name == NULL) break;
+        jukebox_add(line, sizeof line, a == album ? "@cY %s]   " : tracks == 0u ? "@cR %s]   " : "%s   ", name);
+    }
+    jukebox_add(line, sizeof line, "%s", rb != NULL ? rb : "RB");
+    jukebox_text(line, JB_LINE - 1u, JB_LEFT + 2, JB_TABS_Y, SHADED, 0u, 0.75f, JB_RIGHT - JB_LEFT - 4);
+    const char *versus = recomp_jukebox_value(RECOMP_JUKEBOX_VERSUS);
+    const char *stages = recomp_jukebox_value(RECOMP_JUKEBOX_STAGES);
+    const bool versus_on = recomp_jukebox_choice(RECOMP_JUKEBOX_VERSUS) != 0u;
+    const bool stages_on = recomp_jukebox_choice(RECOMP_JUKEBOX_STAGES) != 0u;
+    line[0] = '\0';
+    jukebox_add(line, sizeof line, jb_focus == JB_FOCUS_VERSUS ? "@cY < Versus: %s >]      "
+        : versus_on ? "Versus: @cG %s]      " : "Versus: %s      ", versus);
+    jukebox_add(line, sizeof line, jb_focus == JB_FOCUS_STAGES ? "@cY < Stages: %s >]"
+        : stages_on ? "Stages: @cG %s]" : "Stages: %s", stages);
+    jukebox_text(line, JB_LINE - 1u, JB_LEFT + 2, JB_OPTS_Y,
+        jb_focus >= JB_FOCUS_VERSUS ? BRIGHT : SHADED, 0u, 0.75f, 500u);
+    snprintf(line, sizeof line, "%s/%s  %s        %s  %s", lt != NULL ? lt : "LT", rt != NULL ? rt : "RT",
+        recomp_jukebox_value(RECOMP_JUKEBOX_MODE), start != NULL ? start : "Start",
+        recomp_jukebox_value(RECOMP_JUKEBOX_IMPORT));
+    jukebox_text(line, JB_LINE - 1u, JB_LEFT + 2, JB_FOOT_Y, SHADED, 0u, 0.75f, 500u); /* the game's run time is right of it */
+}
+
+/* The deck's meter: a column of lights a band, lit to its level, blue then
+   green then yellow at the top. */
+static void jukebox_meter(void)
+{
+    enum { PITCH_X = 11, LIGHT_W = 9, PITCH_Y = 6, LIGHT_H = 4 };
+    float levels[JB_METER_BANDS];
+    recomp_jukebox_levels(levels, JB_METER_BANDS);
+    jukebox_rect(JB_METER_X, JB_METER_Y, JB_METER_W, JB_METER_H, 0xa0000000u, 0xa0000000u, LAYER_EDGE);
+    for (int band = 0; band < JB_METER_BANDS; ++band) {
+        const int lit = (int)(levels[band] * JB_METER_ROWS + 0.5f);
+        for (int row = 0; row < JB_METER_ROWS; ++row) {
+            const uint32_t colour = row >= lit ? WELL : row >= JB_METER_ROWS - 2 ? YELLOW : row >= 4 ? GREEN : BLUE;
+            jukebox_rect(JB_METER_X + 5 + PITCH_X * band, JB_METER_Y + JB_METER_H - 9 - PITCH_Y * row, LIGHT_W, LIGHT_H,
+                colour, colour, LAYER_LIGHT);
+        }
+    }
+}
+
+/* The Jukebox page: the track row's plate, then the line of albums, the deck
+   and the cards. A slot whose music was changed shows its song in green. */
+static uint32_t jukebox_draw(uint32_t context, uint32_t fade, uint32_t leaving)
+{
+    memcpy(&jb_shown, &fade, sizeof jb_shown);
+    jb_quads = 0u;
+    const unsigned album = recomp_jukebox_choice(RECOMP_JUKEBOX_ALBUM), track = recomp_jukebox_choice(RECOMP_JUKEBOX_TRACK);
+    const unsigned slot = recomp_jukebox_choice(RECOMP_JUKEBOX_SLOT), slots = recomp_jukebox_choices(RECOMP_JUKEBOX_SLOT);
+    unsigned tracks = 0u, seconds = 0u, length = 0u, loops = 0u;
+    const char *tab = recomp_jukebox_album_name(album, &tracks);
+    /* Music can play that the deck does not show: for a moment after the
+       deck moves, and while it shows an album with no tracks. */
+    const bool sounding = recomp_jukebox_progress(&seconds, &length, &loops);
+    const bool playing = sounding && recomp_jukebox_previewing(track);
+    const bool on_deck = jb_focus == JB_FOCUS_DECK, on_cards = jb_focus == JB_FOCUS_CARDS;
+    const uint32_t deck = on_deck ? BRIGHT : SHADED, cards = on_cards ? BRIGHT : SHADED;
+    char line[240];
+
+    /* The plate before any text: text drawn before it comes out in another face. */
+    const uint32_t mark[6] = {context, jb_layout, 0u, on_deck ? 0u : NO_CURSOR, 1u, leaving};
+    const uint32_t done = kernel_call_lifted(sub_00090F00, mark, 6u);
+    /* The lines outside the panels keep a shade behind them: the scene moves. */
+    jukebox_rect(JB_LEFT, JB_TABS_Y - 3, JB_RIGHT - JB_LEFT, 17, SHADE, 0u, LAYER_PANEL);
+    jukebox_rect(JB_LEFT, JB_CARDS_Y - 3, JB_RIGHT - JB_LEFT, 17, SHADE, SHADE, LAYER_PANEL);
+    jukebox_rect(JB_LEFT, JB_OPTS_Y - 3, 440, 17, SHADE, 0u, LAYER_PANEL);
+    jukebox_rect(JB_LEFT, JB_FOOT_Y - 3, 440, 17, SHADE, 0u, LAYER_PANEL);
+    jukebox_tabs(album);
+
+    /* The deck: what it shows, large; the slots that play it; how far it is. */
+    jukebox_box(JB_LEFT, JB_DECK_Y, JB_RIGHT - JB_LEFT, JB_DECK_H, PANEL, on_deck ? EDGE_ON : EDGE_OFF,
+        on_deck ? EDGE_ON : EDGE_OFF);
+    if (sounding && !playing) snprintf(line, sizeof line, "@cY > Playing %s]", recomp_jukebox_playing());
+    else snprintf(line, sizeof line, playing ? "@cY > Now Playing]   %s" : "Stopped   %s", tab != NULL ? tab : "");
+    jukebox_text(line, JB_LINE - 1u, JB_LEFT + 10, JB_DECK_Y + 6, deck, 0u, 0.75f, JB_TITLE_W);
+    const char *name = recomp_jukebox_track_name(track);
+    const bool title_fits = name != NULL && utf8_chars(name) <= JB_TITLE_CHARS;
+    jukebox_text(name, 48u, JB_LEFT + 10, JB_DECK_Y + 22, deck, 0u, title_fits ? 1.5f : 1.0f, JB_TITLE_W);
+    line[0] = '\0';
+    for (unsigned s = 0u; s < slots && tracks > 0u; ++s) {
+        unsigned a, t;
+        recomp_jukebox_slot_song(s, &a, &t);
+        const char *slot_name = recomp_jukebox_slot_name(s);
+        if (a == album && t == track && slot_name != NULL)
+            jukebox_add(line, sizeof line, line[0] == '\0' ? ">> Plays for: %s" : ", %s", slot_name);
+    }
+    jukebox_text(line, 64u, JB_LEFT + 10, JB_DECK_Y + 56, GREEN & 0xffffffu, 0u, 0.75f, JB_TITLE_W);
+    jukebox_rect(JB_BAR_X, JB_BAR_Y, JB_BAR_W, 5, WELL, WELL, LAYER_EDGE);
+    if (sounding) {
+        snprintf(line, sizeof line, "%02u:%02u", seconds / 60u, seconds % 60u);
+        jukebox_text(line, 8u, JB_LEFT + 10, JB_BAR_Y - 5, deck, 0u, 0.75f, 50u);
+        if (loops > 0u) snprintf(line, sizeof line, "%02u:%02u   Loop %u", length / 60u, length % 60u, loops);
+        else snprintf(line, sizeof line, "%02u:%02u", length / 60u, length % 60u);
+        jukebox_text(line, 24u, JB_BAR_X + JB_BAR_W + 8, JB_BAR_Y - 5, deck, 0u, 0.75f, 100u);
+        const unsigned done_w = length > 0u ? JB_BAR_W * (seconds < length ? seconds : length) / length : 0u;
+        jukebox_rect(JB_BAR_X, JB_BAR_Y, (int)done_w, 5, BLUE, GREEN, LAYER_LIGHT);
+    }
+    jukebox_meter();
+    /* The track row: the chosen one's number on the plate, its neighbours beside it. */
+    snprintf(line, sizeof line, "%u / %u", tracks > 0u ? track + 1u : 0u, tracks);
+    jukebox_text(line, 16u, JB_ROW_X + 102, JB_ROW_Y + 3, deck, 1u, 0.75f, 180u);
+    if (tracks > 1u) {
+        const uint32_t beside = on_deck ? SHADED : DIMMED;
+        jukebox_text("<", 1u, JB_LEFT + 10, JB_ROW_Y + 3, beside, 0u, 0.75f, 12u);
+        jukebox_text(recomp_jukebox_track_name((track + tracks - 1u) % tracks), JB_SIDE_CHARS, JB_LEFT + 26, JB_ROW_Y + 3,
+            beside, 0u, 0.75f, JB_SIDE_W);
+        jukebox_text(recomp_jukebox_track_name((track + 1u) % tracks), JB_SIDE_CHARS, JB_RIGHT - 26, JB_ROW_Y + 3,
+            beside, 2u, 0.75f, JB_SIDE_W);
+        jukebox_text(">", 1u, JB_RIGHT - 10, JB_ROW_Y + 3, beside, 2u, 0.75f, 12u);
+    }
+
+    /* The cards: the slot before, the chosen one open, the slot after. */
+    jukebox_text("Music slots", 16u, JB_LEFT + 2, JB_CARDS_Y, cards, 0u, 0.75f, 200u);
+    snprintf(line, sizeof line, "%u / %u", slot + 1u, slots);
+    jukebox_text(line, 16u, JB_RIGHT - 2, JB_CARDS_Y, cards, 2u, 0.75f, 100u);
+    const int top = JB_CARDS_Y + 16, open_x = JB_LEFT + JB_CARD_W + JB_CARD_GAP;
+    const int open_w = JB_RIGHT - JB_LEFT - 2 * (JB_CARD_W + JB_CARD_GAP);
+    for (int side = -1; side <= 1; ++side) {
+        if (side != 0 && slots < 2u) continue;
+        const unsigned s = (slot + slots + (unsigned)side) % slots;
+        const int x = side < 0 ? JB_LEFT : side > 0 ? JB_RIGHT - JB_CARD_W : open_x, y = side != 0 ? top + JB_CARD_RISE : top;
+        const int w = side != 0 ? JB_CARD_W : open_w;
+        const uint32_t edge = side == 0 && on_cards ? EDGE_ON : EDGE_OFF;
+        jukebox_box(x, y, w, JB_CARD_H + (side != 0 ? 0 : JB_CARD_RISE), side != 0 ? PANEL : PANEL_OPEN, edge,
+            side == 0 && on_cards ? YELLOW : edge);
+        const char *slot_name = recomp_jukebox_slot_name(s), *song = recomp_jukebox_slot_text(s);
+        const uint32_t shade = side == 0 ? cards : on_cards ? SHADED : DIMMED;
+        /* A song of the slot's own in green, dimmed as its card is. */
+        const uint32_t green = side == 0 && on_cards ? GREEN & 0xffffffu : 0x2a8648u;
+        const bool large = side == 0 && slot_name != NULL && utf8_chars(slot_name) <= JB_OPEN_CHARS;
+        jukebox_text(slot_name, side != 0 ? JB_CARD_CHARS : 40u, x + 10, y + 10, shade, 0u, large ? 1.0f : 0.75f, (unsigned)w - 20u);
+        jukebox_text(song != NULL ? song : "Default", side != 0 ? JB_CARD_CHARS : 42u, x + 10, top + JB_CARD_RISE + JB_CARD_H - 24,
+            song != NULL ? green : shade, 0u, 0.75f, (unsigned)w - 20u);
+    }
+    return done;
+}
+
 /* As page 8's 0x93df0 and 0x93e90: rows, values, then the cursor. PC
    Settings draws its category list first the same way, without values; the
    list the cursor is not in shows no cursor. */
@@ -1071,30 +1419,30 @@ static void pc_page_draw(uint32_t leaving)
         fprintf(stderr, "recomp pc settings: page draws, leaving %u, cursor %u\n", leaving, cursor);
         ++reported;
     }
-    drawing_pc = true;
-    if (!jukebox_mode) {
-        drawing_categories = true;
-        const uint32_t labels[4] = {PC_PAGE, category, fade, leaving};
-        kernel_call_lifted(sub_00091440, labels, 4u);
-        const uint32_t mark[6] = {context, category_layout, 0u, on_categories ? category : NO_CURSOR, CATEGORIES, leaving};
-        kernel_call_lifted(sub_00090F00, mark, 6u);
-        drawing_categories = false;
-        refresh_shown();
-    } else {
-        refresh_jukebox();
+    if (jukebox_mode) {
+        kernel_return_caller_cleanup(jukebox_draw(context, fade, leaving));
+        return;
     }
+    drawing_pc = true;
+    drawing_categories = true;
+    const uint32_t labels[4] = {PC_PAGE, category, fade, leaving};
+    kernel_call_lifted(sub_00091440, labels, 4u);
+    const uint32_t category_mark[6] = {context, category_layout, 0u, on_categories ? category : NO_CURSOR, CATEGORIES, leaving};
+    kernel_call_lifted(sub_00090F00, category_mark, 6u);
+    drawing_categories = false;
+    refresh_shown();
     const unsigned rows_shown = page_rows();
-    const uint32_t row_cursor = jukebox_mode || !on_categories ? cursor : NO_CURSOR, mask = (1u << rows_shown) - 1u;
+    const uint32_t row_cursor = !on_categories ? cursor : NO_CURSOR, mask = (1u << rows_shown) - 1u;
     const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, leaving};
     kernel_call_lifted(sub_00091440, rows, 4u);
-    const int cursor_setting = !jukebox_mode && !on_categories ? setting_at(cursor) : -1;
-    const uint32_t value_cursor = !jukebox_mode && category == CONTROLLERS &&
+    const int cursor_setting = !on_categories ? setting_at(cursor) : -1;
+    const uint32_t value_cursor = category == CONTROLLERS &&
         (cursor_setting < 0 || cursor_setting >= PC_ROWS) ? NO_CURSOR : row_cursor;
-    const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, jukebox_mode ? jb_values : shown, leaving};
+    const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, shown, leaving};
     kernel_call_lifted(sub_00093270, value_args, 6u);
     /* (context, layout, value mask, cursor, rows, leaving): 0 enters/shows
        the bars and cursor, 1 fades/slides them out while leaving. */
-    const uint32_t mark[6] = {context, jukebox_mode ? jb_layout : layout, mask, row_cursor, rows_shown, leaving};
+    const uint32_t mark[6] = {context, layout, mask, row_cursor, rows_shown, leaving};
     const uint32_t eax = kernel_call_lifted(sub_00090F00, mark, 6u);
     drawing_pc = false;
     memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
@@ -1113,6 +1461,7 @@ RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address)
     case OPTIONS_DRAW: return options_draw;
     case SPRITE: return sprite;
     case TEXT_DRAW: return text_draw;
+    case RECT_DRAW: return rect_draw;
     case HELP: return help;
     case PAGE_LAYOUT: return page_layout;
     case PAGE_TEXT: return page_text;

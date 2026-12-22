@@ -683,12 +683,9 @@ endif()
 # music for tools/import_soundtrack.py, into the game's ADX.
 add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
-add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c adx_encoder.c adx_decoder.c
-    input_host_win32.c input_bindings.c input_keyboard_win32.c)
-# jukebox.c asks the input host what this pad calls its A button.
-recomp_use_sdl3(recomp_jukebox_test)
+add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c adx_encoder.c adx_decoder.c)
 if(WIN32)
-    target_link_libraries(recomp_jukebox_test PRIVATE user32 ${RECOMP_MEDIA_FOUNDATION})
+    target_link_libraries(recomp_jukebox_test PRIVATE ${RECOMP_MEDIA_FOUNDATION})
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
