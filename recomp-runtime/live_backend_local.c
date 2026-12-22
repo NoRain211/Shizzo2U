@@ -995,6 +995,7 @@ static const RecompLiveBackend local_backend = {
     local_tv_lobby_state,
     local_tv_publish,
     local_tv_set_callbacks,
+    NULL, /* tv_score */
     local_account_online,
 };
 
