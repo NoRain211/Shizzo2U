@@ -537,6 +537,33 @@ class Doa3SkeletonAdaptationTests(unittest.TestCase):
                 joint = np.frombuffer(tilted_cat, "<f4", 14 * 4, joint_at).reshape(14, 4)
                 np.testing.assert_allclose(joint[[11, 13], :3], verts[[1, 2], 3:6], atol=1e-6)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shift_head_bone_moves_bound_extra_meshes_once(self):
+        # Draw the head and list four extra objects, including a rigid accessory.
+        sec_a = bytearray(0x30)
+        struct.pack_into("<4I", sec_a, 0, 0x20, 1, 0x24, 7)
+        sec_a[0x20:0x24] = bytes([1, 1, 1, 0])
+        sec_a[0x24:0x29] = bytes([2, 3, 4, 5, 0xFE])
+        phys = bytearray(0x110)
+        struct.pack_into("<9I", phys, 0, 1, 0x30, 2, 0x90, 3, 0xF0, 0xFF, 0, 0)
+        phys[0x31] = 1
+        phys[0x32] = 4
+        struct.pack_into("<III", phys, 0x30 + 0x44, 1, 0, 0x80)
+        struct.pack_into("<HH", phys, 0x80, 0xFFFF, 2)
+        phys[0x92] = 1
+        phys[0x94:0x98] = bytes([3, 1, 1, 0xFF])
+        struct.pack_into("<HBB", phys, 0xF0, 4, 0, 1)
+        b = 20 + len(sec_a)
+        end = b + len(phys)
+        cat = bytearray(struct.pack("<5I", 0x20, 20, b, end, end) + sec_a + phys + bytes(4))
+        lift = costume_format.np.array([0.0, 0.5, -0.25])
+        with mock.patch.object(costume_doa3_physics, "parse_xpr", return_value=([], None, 0, range(6))), \
+             mock.patch.object(costume_doa3_physics, "read_joints", return_value=[]), \
+             mock.patch.object(costume_doa3_physics, "_transform_xpr_obj") as transform:
+            costume_doa3_physics._shift_head_bone(bytearray(), cat, lift)
+        self.assertCountEqual([call.args[1] for call in transform.call_args_list], [1, 2, 3])
+        self.assertEqual(struct.unpack_from("<3f", cat, b + 0xF4), tuple(lift))
+
     def test_adapt_doa3_physics_reuses_root_mean_for_shared_p40_and_isolates_offset_errors(self):
         if costume_format.np is None:
             self.skipTest("numpy not installed")
