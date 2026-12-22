@@ -358,7 +358,7 @@ static void *run(void *user)
                         can_work = true;
                 }
                 if (!can_work) {
-                    if (movie->pcm_count != 0u) cond_wait_ms(&movie->wake, &movie->guard, 10u);
+                    if (movie->pcm_count != 0u) cond_wait_ms(&movie->wake, &movie->guard, 30u);
                     else cond_wait(&movie->wake, &movie->guard);
                 }
                 unlock(&movie->guard);
@@ -494,14 +494,12 @@ bool recomp_sfd_movie_take_frame(RecompSfdMovie *movie, double now,
     }
     bool taken = false;
     if (chosen != NULL) {
-        const size_t bytes = (size_t)movie->width * movie->height * 4u;
-        if (movie->current == NULL) movie->current = malloc(bytes);
-        if (movie->current != NULL) {
-            memcpy(movie->current, chosen->pixels, bytes);
-            movie->current_width = movie->width;
-            movie->current_height = movie->height;
-            taken = true;
-        }
+        uint8_t *old = movie->current;
+        movie->current = chosen->pixels;
+        chosen->pixels = old;
+        movie->current_width = movie->width;
+        movie->current_height = movie->height;
+        taken = true;
         /* Frames the clock has passed are dropped, as Sofdec drops late frames. */
         const uint32_t index = chosen->index;
         bool freed = false;

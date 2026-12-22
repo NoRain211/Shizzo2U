@@ -19,24 +19,28 @@ enum { FADE_STEPS = 32 };
    precomputed inverse denominators avoid nested loops and divisions. */
 static float resample(const RecompHrtfVoice *voice)
 {
-    static const double inv_denom[RECOMP_HRTF_LAGRANGE_TAPS] = {
-        -1.0 / 5040.0,  1.0 / 720.0, -1.0 / 240.0,  1.0 / 144.0,
-        -1.0 / 144.0,   1.0 / 240.0, -1.0 / 720.0,  1.0 / 5040.0
+    if (voice->phase == 0.0) {
+        return voice->source[(voice->source_head + (RECOMP_HRTF_LAGRANGE_TAPS / 2u)) &
+            (RECOMP_HRTF_LAGRANGE_TAPS - 1u)];
+    }
+    static const float inv_denom[RECOMP_HRTF_LAGRANGE_TAPS] = {
+        -1.0f / 5040.0f,  1.0f / 720.0f, -1.0f / 240.0f,  1.0f / 144.0f,
+        -1.0f / 144.0f,   1.0f / 240.0f, -1.0f / 720.0f,  1.0f / 5040.0f
     };
-    const double t = (RECOMP_HRTF_LAGRANGE_TAPS / 2 - 1) + voice->phase;
-    double d[RECOMP_HRTF_LAGRANGE_TAPS];
-    double pref[RECOMP_HRTF_LAGRANGE_TAPS], suff[RECOMP_HRTF_LAGRANGE_TAPS];
-    for (int j = 0; j < RECOMP_HRTF_LAGRANGE_TAPS; ++j) d[j] = t - j;
-    pref[0] = 1.0;
+    const float t = (float)(RECOMP_HRTF_LAGRANGE_TAPS / 2 - 1) + (float)voice->phase;
+    float d[RECOMP_HRTF_LAGRANGE_TAPS];
+    float pref[RECOMP_HRTF_LAGRANGE_TAPS], suff[RECOMP_HRTF_LAGRANGE_TAPS];
+    for (int j = 0; j < RECOMP_HRTF_LAGRANGE_TAPS; ++j) d[j] = t - (float)j;
+    pref[0] = 1.0f;
     for (int j = 1; j < RECOMP_HRTF_LAGRANGE_TAPS; ++j) pref[j] = pref[j - 1] * d[j - 1];
-    suff[RECOMP_HRTF_LAGRANGE_TAPS - 1] = 1.0;
+    suff[RECOMP_HRTF_LAGRANGE_TAPS - 1] = 1.0f;
     for (int j = RECOMP_HRTF_LAGRANGE_TAPS - 2; j >= 0; --j) suff[j] = suff[j + 1] * d[j + 1];
-    double sum = 0.0;
+    float sum = 0.0f;
     for (int j = 0; j < RECOMP_HRTF_LAGRANGE_TAPS; ++j) {
-        const double weight = pref[j] * suff[j] * inv_denom[j];
+        const float weight = pref[j] * suff[j] * inv_denom[j];
         sum += weight * voice->source[(voice->source_head + 1u + (uint32_t)j) & (RECOMP_HRTF_LAGRANGE_TAPS - 1u)];
     }
-    return (float)sum;
+    return sum;
 }
 
 static void push_source(RecompHrtfVoice *voice, int16_t sample)
@@ -152,14 +156,39 @@ typedef struct PreparedFilter {
     bool has_left, has_right;
 } PreparedFilter;
 
+/* Per-thread decoded tap cache kept outside RecompHrtfVoice so rollback
+   snapshots stay compact and deterministic, and concurrent game/pump threads
+   never race. Raw tap bytes are verified to prevent stale hits on reuse. */
+enum { TAP_CACHE_SIZE = 32 };
+typedef struct TapCacheEntry {
+    const int8_t *ear;
+    int8_t raw[RECOMP_HRTF_TAPS];
+    float taps[32];
+} TapCacheEntry;
+static _Thread_local TapCacheEntry tap_cache[TAP_CACHE_SIZE];
+
+static void get_decoded_taps(const int8_t *ear, float out[32])
+{
+    const uintptr_t addr = (uintptr_t)ear;
+    TapCacheEntry *entry = &tap_cache[((addr >> 5) ^ (addr >> 10)) & (TAP_CACHE_SIZE - 1u)];
+    if (entry->ear == ear && memcmp(entry->raw, ear, RECOMP_HRTF_TAPS) == 0) {
+        memcpy(out, entry->taps, sizeof entry->taps);
+        return;
+    }
+    decode_taps(ear, entry->taps);
+    memcpy(entry->raw, ear, RECOMP_HRTF_TAPS);
+    entry->ear = ear;
+    memcpy(out, entry->taps, sizeof entry->taps);
+}
+
 static void prepare_filter(RecompHrtfFilter filter, PreparedFilter *out)
 {
     out->has_left = filter.left != NULL;
     out->has_right = filter.right != NULL;
     out->left_delay = filter.delay > 0 ? filter.delay : 0;
     out->right_delay = filter.delay < 0 ? -filter.delay : 0;
-    if (out->has_left) decode_taps(filter.left, out->left);
-    if (out->has_right) decode_taps(filter.right, out->right);
+    if (out->has_left) get_decoded_taps(filter.left, out->left);
+    if (out->has_right) get_decoded_taps(filter.right, out->right);
 }
 
 static void eval_filter(const float *hist, uint32_t head, const PreparedFilter *filter, float *left, float *right)
@@ -187,8 +216,26 @@ void recomp_xtalk_process(RecompXtalk *xtalk, float *left, float *right)
 
 void recomp_xtalk_process_block(RecompXtalk *xtalk, float *pcm, uint32_t frames)
 {
-    for (uint32_t i = 0; i < frames; ++i)
-        recomp_xtalk_process(xtalk, &pcm[2u * i], &pcm[2u * i + 1u]);
+    const float pole = RECOMP_XTALK_POLE, feed = RECOMP_XTALK_FEED;
+    float state0 = xtalk->state[0];
+    float state1 = xtalk->state[1];
+    uint32_t head = xtalk->head;
+    float *past0 = xtalk->past[0];
+    float *past1 = xtalk->past[1];
+    for (uint32_t i = 0; i < frames; ++i) {
+        state1 = pole * state1 + feed * past0[head];
+        state0 = pole * state0 + feed * past1[head];
+        const float l = pcm[2u * i] + state0;
+        const float r = pcm[2u * i + 1u] + state1;
+        pcm[2u * i] = l;
+        pcm[2u * i + 1u] = r;
+        past0[head] = l;
+        past1[head] = r;
+        if (++head == RECOMP_XTALK_DELAY) head = 0u;
+    }
+    xtalk->state[0] = state0;
+    xtalk->state[1] = state1;
+    xtalk->head = head;
 }
 
 uint32_t recomp_hrtf_render(RecompHrtfVoice *voice, const int16_t *input,
@@ -213,6 +260,12 @@ uint32_t recomp_hrtf_render(RecompHrtfVoice *voice, const int16_t *input,
     memcpy(hist, voice->history, sizeof(voice->history));
     memcpy(hist + RECOMP_HRTF_HISTORY, voice->history, sizeof(voice->history));
     const float inv_scale = 1.0f / 32768.0f;
+    const float pole = RECOMP_XTALK_POLE, feed = RECOMP_XTALK_FEED;
+    float xtalk0 = voice->xtalk.state[0];
+    float xtalk1 = voice->xtalk.state[1];
+    uint32_t xtalk_head = voice->xtalk.head;
+    float *past0 = voice->xtalk.past[0];
+    float *past1 = voice->xtalk.past[1];
 
     while (consumed < input_frames && written < out_frames) {
         if (voice->phase >= 1.0) {
@@ -244,12 +297,21 @@ uint32_t recomp_hrtf_render(RecompHrtfVoice *voice, const int16_t *input,
         } else {
             voice->fade = 0u;
         }
-        recomp_xtalk_process(&voice->xtalk, &left, &right);
+        xtalk1 = pole * xtalk1 + feed * past0[xtalk_head];
+        xtalk0 = pole * xtalk0 + feed * past1[xtalk_head];
+        left += xtalk0;
+        right += xtalk1;
+        past0[xtalk_head] = left;
+        past1[xtalk_head] = right;
+        if (++xtalk_head == RECOMP_XTALK_DELAY) xtalk_head = 0u;
         out[3u * written] = left * inv_scale;
         out[3u * written + 1u] = right * inv_scale;
         out[3u * written + 2u] = sample * inv_scale;
         ++written;
     }
+    voice->xtalk.state[0] = xtalk0;
+    voice->xtalk.state[1] = xtalk1;
+    voice->xtalk.head = xtalk_head;
     if (written > 0u) memcpy(voice->history, hist, sizeof(voice->history));
     while (consumed < input_frames) push_source(voice, input[consumed++]), voice->phase -= 1.0;
     return written;

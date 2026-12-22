@@ -400,6 +400,7 @@ void recomp_input_bindings_apply_pad(
 /* Only where the keyboard is sampled: the fight state of the last sample, and
    the keys held as it changed, which press nothing until released. */
 static bool keyboard_known, keyboard_in_fight, keyboard_held_over[RECOMP_INPUT_KEY_COUNT];
+static unsigned keyboard_held_over_count;
 
 void recomp_input_bindings_apply_keyboard(
     bool (*is_pressed)(int key),
@@ -427,15 +428,28 @@ void recomp_input_bindings_apply_keyboard(
         }
         if (switched && fight_key != menu_key) {
             const int keys[2] = {fight_key, menu_key};
-            for (unsigned k = 0u; k < 2u; ++k)
-                if (keys[k] >= 0 && keys[k] < RECOMP_INPUT_KEY_COUNT) keyboard_held_over[keys[k]] = is_pressed(keys[k]);
+            for (unsigned k = 0u; k < 2u; ++k) {
+                if (keys[k] < 0 || keys[k] >= RECOMP_INPUT_KEY_COUNT) continue;
+                const bool held = is_pressed(keys[k]);
+                if (held != keyboard_held_over[keys[k]]) {
+                    keyboard_held_over[keys[k]] = held;
+                    if (held) ++keyboard_held_over_count;
+                    else --keyboard_held_over_count;
+                }
+            }
         }
         if (!in_fight) sources[i] = menu_key;
     }
     keyboard_known = true;
     keyboard_in_fight = in_fight;
-    for (int key = 0; key < RECOMP_INPUT_KEY_COUNT; ++key)
-        if (keyboard_held_over[key]) keyboard_held_over[key] = is_pressed(key);
+    if (keyboard_held_over_count != 0u) {
+        for (int key = 0; key < RECOMP_INPUT_KEY_COUNT; ++key) {
+            if (keyboard_held_over[key] && !is_pressed(key)) {
+                keyboard_held_over[key] = false;
+                if (--keyboard_held_over_count == 0u) break;
+            }
+        }
+    }
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
         if (sources[i] >= 0 && sources[i] < RECOMP_INPUT_KEY_COUNT && !keyboard_held_over[sources[i]] &&
             is_pressed(sources[i]))

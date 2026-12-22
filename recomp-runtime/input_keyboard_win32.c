@@ -17,11 +17,58 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t hotkey_pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t swallow[RECOMP_INPUT_KEY_COUNT];
-static uint32_t generation;
-static uint32_t text_exit_generation;
+#ifdef _WIN32
+static volatile LONG generation;
+static volatile LONG text_exit_generation;
+static volatile LONG text_wanted;
+
+static uint32_t atomic_load_u32(const volatile LONG *value)
+{
+    return (uint32_t)InterlockedCompareExchange((volatile LONG *)value, 0, 0);
+}
+
+static void atomic_bump_u32(volatile LONG *value)
+{
+    InterlockedIncrement(value);
+}
+
+static bool atomic_load_bool(const volatile LONG *value)
+{
+    return InterlockedCompareExchange((volatile LONG *)value, 0, 0) != 0;
+}
+
+static void atomic_store_bool(volatile LONG *value, bool next)
+{
+    InterlockedExchange(value, next ? 1 : 0);
+}
+#else
+#include <stdatomic.h>
+static _Atomic uint32_t generation;
+static _Atomic uint32_t text_exit_generation;
+static _Atomic bool text_wanted;
+
+static uint32_t atomic_load_u32(const _Atomic uint32_t *value)
+{
+    return atomic_load_explicit(value, memory_order_acquire);
+}
+
+static void atomic_bump_u32(_Atomic uint32_t *value)
+{
+    atomic_fetch_add_explicit(value, 1u, memory_order_release);
+}
+
+static bool atomic_load_bool(const _Atomic bool *value)
+{
+    return atomic_load_explicit(value, memory_order_acquire);
+}
+
+static void atomic_store_bool(_Atomic bool *value, bool next)
+{
+    atomic_store_explicit(value, next, memory_order_release);
+}
+#endif
 static char text[64];
 static size_t text_size;
-static bool text_wanted;
 
 static void event_locked(uint32_t key, bool down)
 {
@@ -36,7 +83,7 @@ static void event_locked(uint32_t key, bool down)
         }
     }
     held[key] = (uint8_t)down;
-    ++generation;
+    atomic_bump_u32(&generation);
 }
 
 void recomp_input_keyboard_event(uint32_t key, bool down)
@@ -65,16 +112,17 @@ void recomp_input_keyboard_reset(void)
     memset(hotkey_pending, 0, sizeof hotkey_pending);
     memset(swallow, 0, sizeof swallow);
     text_size = 0u;
-    ++generation;
+    atomic_bump_u32(&generation);
     ReleaseSRWLockExclusive(&lock);
 }
 
 void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT])
 {
     AcquireSRWLockExclusive(&lock);
+    const bool wanted = atomic_load_bool(&text_wanted);
     for (uint32_t i = 0; i < RECOMP_INPUT_KEY_COUNT; ++i) {
         const uint8_t raw = held[i] | pending[i];
-        keys[i] = (text_wanted || swallow[i]) ? 0u : raw;
+        keys[i] = (wanted || swallow[i]) ? 0u : raw;
         pending[i] = 0u;
     }
     ReleaseSRWLockExclusive(&lock);
@@ -82,18 +130,12 @@ void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT])
 
 uint32_t recomp_input_keyboard_generation(void)
 {
-    AcquireSRWLockExclusive(&lock);
-    const uint32_t current = generation;
-    ReleaseSRWLockExclusive(&lock);
-    return current;
+    return atomic_load_u32(&generation);
 }
 
 uint32_t recomp_input_keyboard_text_exit_generation(void)
 {
-    AcquireSRWLockExclusive(&lock);
-    const uint32_t current = text_exit_generation;
-    ReleaseSRWLockExclusive(&lock);
-    return current;
+    return atomic_load_u32(&text_exit_generation);
 }
 
 bool recomp_input_keyboard_poll_key(uint32_t key)
@@ -127,23 +169,21 @@ size_t recomp_input_keyboard_take_text(char *out, size_t capacity)
 void recomp_input_keyboard_want_text(bool wanted)
 {
     AcquireSRWLockExclusive(&lock);
-    if (text_wanted != wanted) {
-        if (text_wanted && !wanted) {
+    const bool was_wanted = atomic_load_bool(&text_wanted);
+    if (was_wanted != wanted) {
+        if (was_wanted && !wanted) {
             memcpy(swallow, held, sizeof swallow);
             memset(pending, 0, sizeof pending);
             memset(hotkey_pending, 0, sizeof hotkey_pending);
-            ++text_exit_generation;
+            atomic_bump_u32(&text_exit_generation);
         }
-        text_wanted = wanted;
-        ++generation;
+        atomic_store_bool(&text_wanted, wanted);
+        atomic_bump_u32(&generation);
     }
     ReleaseSRWLockExclusive(&lock);
 }
 
 bool recomp_input_keyboard_text_wanted(void)
 {
-    AcquireSRWLockExclusive(&lock);
-    const bool wanted = text_wanted;
-    ReleaseSRWLockExclusive(&lock);
-    return wanted;
+    return atomic_load_bool(&text_wanted);
 }

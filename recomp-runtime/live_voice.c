@@ -470,10 +470,13 @@ static void drop_playback(void)
 
 void recomp_live_voice_pump(uint64_t now_ms)
 {
-    if (!voice_init() || recomp_live_rollback_hidden()) return;
+    if (recomp_live_rollback_hidden()) return;
+    const bool xhv_off = guest_u32(XHV_ENGINE) == 0u;
+    if (!voice.initialized && xhv_off) return;
+    if (!voice_init()) return;
     voice.now_ms = now_ms;
     const bool off = recomp_voice_output_off();
-    if (guest_u32(XHV_ENGINE) == 0u || off) {
+    if (xhv_off || off) {
         if (voice.capture_open) recomp_voice_capture_host_close();
         voice.capture_open = false;
         voice.capture_retry_ms = 0u;

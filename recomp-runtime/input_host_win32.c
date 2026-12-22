@@ -34,6 +34,7 @@ enum {
 
 static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT]; /* written by owner under lock_host */
 static bool vibration_stopped; /* under lock_host */
+static uint8_t pad_poll_seen;
 static uint8_t keyboard[RECOMP_INPUT_KEY_COUNT];
 static uint32_t keyboard_port;
 static bool last_input_keyboard;
@@ -45,6 +46,8 @@ static uint32_t keyboard_text_exit_generation;
 
 #ifdef _WIN32
 static uint8_t async_swallowed[RECOMP_INPUT_KEY_COUNT];
+static unsigned async_swallowed_count;
+static bool text_wanted_last;
 #ifdef RECOMP_INPUT_TEST_FOCUSED
 static const uint8_t *test_async_keys;
 
@@ -70,16 +73,29 @@ static bool is_modifier_vk(int key)
         key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
 }
 
+static void set_async_swallowed(int key, bool swallowed)
+{
+    const uint8_t next = swallowed ? 1u : 0u;
+    if (async_swallowed[key] != next) {
+        async_swallowed[key] = next;
+        if (swallowed) ++async_swallowed_count;
+        else --async_swallowed_count;
+    }
+}
+
 static void swallow_held_async_keys(void)
 {
     for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
-        if (async_key_down(k)) async_swallowed[k] = 1u;
+        if (async_key_down(k)) set_async_swallowed(k, true);
     }
 }
 
 static void clear_async_swallow(void)
 {
-    memset(async_swallowed, 0, sizeof async_swallowed);
+    if (async_swallowed_count != 0u) {
+        memset(async_swallowed, 0, sizeof async_swallowed);
+        async_swallowed_count = 0u;
+    }
 }
 
 static bool alt_held(void)
@@ -91,15 +107,20 @@ static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
 {
     const uint32_t exit_gen = recomp_input_keyboard_text_exit_generation();
     const bool exited = keyboard_text_exit_generation != exit_gen;
+    const bool entered = text_wanted && !text_wanted_last;
+    text_wanted_last = text_wanted;
     if (exited) {
         keyboard_text_exit_generation = exit_gen;
         if (clear_cached_keyboard) memset(keyboard, 0, sizeof keyboard);
     }
-    if (text_wanted || exited) swallow_held_async_keys();
-    if (alt_held() && async_key_down(VK_TAB)) async_swallowed[VK_TAB] = 1u;
-    if (!text_wanted) {
+    if (entered || exited) swallow_held_async_keys();
+    if (alt_held() && async_key_down(VK_TAB)) set_async_swallowed(VK_TAB, true);
+    if (!text_wanted && async_swallowed_count != 0u) {
         for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
-            if (async_swallowed[k] && !async_key_down(k)) async_swallowed[k] = 0u;
+            if (async_swallowed[k] && !async_key_down(k)) {
+                async_swallowed[k] = 0u;
+                if (--async_swallowed_count == 0u) break;
+            }
         }
     }
 }
@@ -113,7 +134,7 @@ static bool pressed_key(int key, bool ignore_modifier_swallow)
     if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
     if (recomp_input_keyboard_text_wanted()) return false;
     if (key == VK_TAB && alt_held()) {
-        if (async_key_down(VK_TAB)) async_swallowed[VK_TAB] = 1u;
+        if (async_key_down(VK_TAB)) set_async_swallowed(VK_TAB, true);
         return false;
     }
     const bool swallowed = async_swallowed[key] != 0u &&
@@ -128,11 +149,26 @@ static bool pressed(int key)
 
 static bool focused(void)
 {
+#ifndef RECOMP_INPUT_TEST_FOCUSED
+    static bool cached_valid;
+    static bool cached_value;
+    static unsigned long long cached_ms;
+    const unsigned long long now = GetTickCount64();
+    if (cached_valid && now == cached_ms) return cached_value;
+#endif
     HWND fg = GetForegroundWindow();
-    if (fg == NULL) return false;
-    DWORD foreground_process = 0;
-    GetWindowThreadProcessId(fg, &foreground_process);
-    return foreground_process == GetCurrentProcessId();
+    bool is_fg = false;
+    if (fg != NULL) {
+        DWORD foreground_process = 0;
+        GetWindowThreadProcessId(fg, &foreground_process);
+        is_fg = foreground_process == GetCurrentProcessId();
+    }
+#ifndef RECOMP_INPUT_TEST_FOCUSED
+    cached_value = is_fg;
+    cached_ms = now;
+    cached_valid = true;
+#endif
+    return is_fg;
 }
 
 static unsigned long long tick_ms(void)
@@ -178,7 +214,20 @@ static bool pressed_key(int key, bool ignore_modifier_swallow)
 
 static bool focused(void)
 {
-    return SDL_GetKeyboardFocus() != NULL;
+#ifndef RECOMP_INPUT_TEST_FOCUSED
+    static bool cached_valid;
+    static bool cached_value;
+    static unsigned long long cached_ms;
+    const unsigned long long now = SDL_GetTicks();
+    if (cached_valid && now == cached_ms) return cached_value;
+#endif
+    const bool is_fg = SDL_GetKeyboardFocus() != NULL;
+#ifndef RECOMP_INPUT_TEST_FOCUSED
+    cached_value = is_fg;
+    cached_ms = now;
+    cached_valid = true;
+#endif
+    return is_fg;
 }
 
 static unsigned long long tick_ms(void)
@@ -430,9 +479,12 @@ static void set_pad_slot(uint32_t port, SDL_Gamepad *pad, const char *id, const 
 static void update_pads(void)
 {
     static bool initialized;
+    static unsigned long long last_discovery_ms;
+    bool force_discovery = false;
 
     if (!initialized) {
         initialized = true;
+        force_discovery = true;
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
         if (!SDL_Init(SDL_INIT_GAMEPAD)) {
@@ -448,8 +500,19 @@ static void update_pads(void)
             set_pad_slot(port, NULL, "", "");
             SDL_CloseGamepad(closed);
             memset(&pad_transitions[port], 0, sizeof pad_transitions[port]);
+            force_discovery = true;
         }
     }
+#ifndef RECOMP_INPUT_TEST_FOCUSED
+    const unsigned long long now = tick_ms();
+    if (!force_discovery && now - last_discovery_ms < 100ull) {
+        return;
+    }
+    last_discovery_ms = now;
+#else
+    (void)force_discovery;
+    (void)last_discovery_ms;
+#endif
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
     for (int i = 0; ids != NULL && i < count; ++i) {
@@ -676,7 +739,22 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
     }
     memset(gamepad, 0, sizeof *gamepad);
     if (!pad_owner(true)) return false;
+#ifdef RECOMP_INPUT_TEST_FOCUSED
+    /* Tests mutate virtual joysticks and attach/detach pads between distinct
+       port samples inside the same polling sequence. */
     update_pads();
+    (void)pad_poll_seen;
+#else
+    {
+        const uint8_t pad_bit = (uint8_t)(1u << port);
+        if (pad_poll_seen == 0u || (pad_poll_seen & pad_bit) != 0u) {
+            update_pads();
+            pad_poll_seen = pad_bit;
+        } else {
+            pad_poll_seen |= pad_bit;
+        }
+    }
+#endif
     SDL_Gamepad *host = port == 0u && test_unplugged() ? NULL : pads[port];
     if (host != NULL) {
         read_pad(port, host, gamepad);

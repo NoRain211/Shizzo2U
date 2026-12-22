@@ -47,40 +47,48 @@ uint32_t msToSamples(float msec, int32_t sample_rate)
     return static_cast<uint32_t>((sample_rate * msec) / 1000.0f);
 }
 
-constexpr float kMaxDelayMs = 300.0f;
+uint32_t nextPowerOfTwo(uint32_t value)
+{
+    uint32_t cap = 1u;
+    while (cap < value && cap < (1u << 30)) cap <<= 1u;
+    return cap;
+}
 
 struct Delay {
     int32_t sample_rate = 0;
-    uint32_t capacity = 0, delay = 0, read = 0, write = 0;
+    uint32_t mask = 0, delay = 0, read = 0, write = 0;
     std::vector<float> buffer;
 
-    void initialize(int32_t rate, float delay_ms)
+    void initialize(int32_t rate, float delay_ms, float max_delay_ms)
     {
         sample_rate = rate;
-        capacity = msToSamples(kMaxDelayMs, rate);
+        const uint32_t max_samples = msToSamples(std::max(max_delay_ms, delay_ms), rate) + 1u;
+        const uint32_t capacity = nextPowerOfTwo(max_samples);
+        mask = capacity - 1u;
         delay = msToSamples(delay_ms, rate);
         read = 0;
-        write = delay;
+        write = delay & mask;
         buffer.assign(capacity, 0.0f);
     }
 
     void change(float delay_ms)
     {
         delay = msToSamples(delay_ms, sample_rate);
-        read = (write - delay + capacity) % capacity;
+        if (delay > mask) delay = mask;
+        read = (write - delay) & mask;
     }
 
     float take()
     {
         const float out = buffer[read];
-        if (++read == capacity) read = 0u;
+        read = (read + 1u) & mask;
         return out;
     }
 
     void put(float sample)
     {
         buffer[write] = sample;
-        if (++write == capacity) write = 0u;
+        write = (write + 1u) & mask;
     }
 
     float process(float sample)
@@ -144,7 +152,7 @@ struct CombShelving {
     void initialize(int32_t rate, float delay_ms, float rt60_ms, float low_frequency, float low_gain,
         float high_frequency, float high_gain)
     {
-        delay.initialize(rate, delay_ms);
+        delay.initialize(rate, delay_ms, delay_ms);
         feedback_gain = combFeedbackFromRt60(delay, rt60_ms);
         low.initialize(rate, true, low_frequency, low_gain);
         high.initialize(rate, false, high_frequency, high_gain);
@@ -166,7 +174,7 @@ struct AllPass {
 
     void initialize(int32_t rate, float delay_ms, float gain)
     {
-        delay.initialize(rate, delay_ms);
+        delay.initialize(rate, delay_ms, delay_ms);
         feedback_gain = gain;
     }
 
@@ -268,10 +276,10 @@ struct RecompAudioReverbState {
 
     explicit RecompAudioReverbState(int32_t rate)
     {
-        early_delay.initialize(rate, 10.0f);
+        early_delay.initialize(rate, 10.0f, 300.0f);
         for (int i = 0; i < kApfInCount; ++i) apf_in[i].initialize(rate, kApfInDelays[i], 0.5f);
         for (int c = 0; c < 2; ++c) {
-            channel[c].reverb_delay.initialize(rate, 10.0f);
+            channel[c].reverb_delay.initialize(rate, 10.0f, 85.0f);
             for (int i = 0; i < kCombCount; ++i)
                 channel[c].comb[i].initialize(rate, kCombDelays[i] + kSpreadMs[c], 500, 500, -6, 5000, -6);
             for (int i = 0; i < kApfOutCount; ++i)

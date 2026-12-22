@@ -39,12 +39,14 @@ bool recomp_dsound_mix_matrices(const RecompDsoundMixModel *model, uint32_t chan
            ears, which only holds if center carries the source itself. */
         const uint32_t voice = i < 4u ? i / 2u : 2u;
         if (bin >= 32u) return false;
+        const int32_t vol = model->volumes[bin];
         /* A fully attenuated send is silent wherever it is routed. */
-        if (model->volumes[bin] == -10000) continue;
+        if (vol == -10000) continue;
         /* FX sends need their own native signal services. */
         if (bin > 10u) return false;
-        float gain = powf(10.0f, model->volumes[bin] / 2000.0f);
-        gain = ldexpf(gain, -(int)(headroom[bin] & 7u));
+        float gain = vol == 0 ? 1.0f : expf((float)vol * 0.00115129255f);
+        const uint32_t shift = headroom[bin] & 7u;
+        if (shift) gain = ldexpf(gain, -(int)shift);
         if (bin == 10u) {
             if (channels == 3u) {
                 wet[voice] += gain;

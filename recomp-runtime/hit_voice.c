@@ -119,6 +119,8 @@ typedef struct Voice {
     float dry[18], wet[6];
     uint32_t speakers;
     bool spatial;
+    float applied_wet_send;
+    uint32_t applied_speakers;
 } Voice;
 
 static Bank banks[CHARACTERS];
@@ -401,8 +403,12 @@ static long long bank_stamp(const char *prefix)
     return modified(folder) * 1000003LL + modified(ini);
 }
 
+static uint32_t loaded_clips_mask;
+
 static void free_bank(Bank *bank)
 {
+    const ptrdiff_t index = bank - banks;
+    if (index >= 0 && index < (ptrdiff_t)CHARACTERS) loaded_clips_mask &= ~(1u << (unsigned)index);
     for (unsigned side = 0u; side < 2u; ++side)
         if (voices[side].bank == bank) {
             if (voices[side].clip != NULL) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side);
@@ -449,6 +455,8 @@ static void load_bank(Bank *bank, const char *prefix, unsigned character)
         closedir(dir);
     }
 #endif
+    if (character < CHARACTERS && bank->hits[1] + bank->hits[2] + bank->hits[3] + bank->kos > 0u)
+        loaded_clips_mask |= 1u << character;
     fprintf(stderr, "recomp hit voices: character %u is %s, %u/%u/%u hit and %u KO clips\n",
         character, prefix, bank->hits[1], bank->hits[2], bank->hits[3], bank->kos);
 }
@@ -459,8 +467,9 @@ static Bank *bank_for(uint8_t character)
     if (prefix == NULL || root[0] == '\0') return NULL;
     Bank *bank = &banks[character];
     const double now = now_ms();
-    /* Reloaded when the editor changes the folder, a second at most later. */
-    if (!bank->loaded || now - bank->checked >= RECHECK_MS) {
+    /* Reloaded when the editor changes the folder, a second at most later;
+       skip periodic stat() calls during an active match. */
+    if (!bank->loaded || (*recomp_memory(GAME_MODE_STATE, 1u) != 5u && now - bank->checked >= RECHECK_MS)) {
         const long long stamp = bank_stamp(prefix);
         if (!bank->loaded || stamp != bank->stamp) {
             free_bank(bank);
@@ -478,6 +487,12 @@ static void stop(unsigned side)
     if (voices[side].clip != NULL) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side);
     voices[side].clip = NULL;
     voices[side].crying = false;
+}
+
+bool recomp_hit_voice_wants_hints(void)
+{
+    return choice != 0u &&
+        (loaded_clips_mask != 0u || voices[0].clip != NULL || voices[1].clip != NULL);
 }
 
 void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool muted)
@@ -558,8 +573,9 @@ void recomp_hit_voice_pump(void)
         if (target > voice->clip->frames) target = voice->clip->frames;
         /* Pumped every frame, and unpaced frames come fast: send whole chunks. */
         if (target > voice->sent && (target - voice->sent >= CHUNK || target == voice->clip->frames)) {
-            if (voice->sent == 0u) {
-                const uint32_t speakers = recomp_audio_output_speakers();
+            const bool starting = voice->sent == 0u;
+            const uint32_t speakers = recomp_audio_output_speakers();
+            if (starting) {
                 if (spatial_valid && spatial_speakers == speakers &&
                     spatial_hrtf.left != NULL && spatial_hrtf.right != NULL) {
                     memset(&voice->hrtf, 0, sizeof voice->hrtf);
@@ -579,7 +595,7 @@ void recomp_hit_voice_pump(void)
             if (volume > 0) volume = 0;
             if (volume < -10000) volume = -10000;
             if (voice->spatial) {
-                apply_hit_voice_spatial_routing(side, voice);
+                if (starting) apply_hit_voice_spatial_routing(side, voice);
                 const uint32_t total = target - voice->sent;
                 for (uint32_t done = 0u; done < total;) {
                     const uint32_t piece = total - done < 12000u ? total - done : 12000u;
@@ -592,7 +608,11 @@ void recomp_hit_voice_pump(void)
                     done += piece;
                 }
             } else {
-                apply_hit_voice_routing(side);
+                if (starting || voice->applied_wet_send != mix_wet_send || voice->applied_speakers != speakers) {
+                    apply_hit_voice_routing(side);
+                    voice->applied_wet_send = mix_wet_send;
+                    voice->applied_speakers = speakers;
+                }
                 recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
                     (const uint8_t *)(voice->clip->pcm + voice->sent), (target - voice->sent) * 2u, RATE, 1u, 16u, volume);
             }
