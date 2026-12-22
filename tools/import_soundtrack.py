@@ -336,11 +336,19 @@ def import_doa2u(source, out, encoder=None):
 
 # ---- Output -------------------------------------------------------------------
 
-def read_names(folder):
+def begin_album_import(folder):
+    """Hide an old track list before replacing files so cancellation leaves a retryable album."""
+    current = Path(folder, "tracks.txt")
+    if current.is_file():
+        current.replace(current.with_name(".tracks.importing"))
+    return read_names(folder, ".tracks.importing")
+
+
+def read_names(folder, filename="tracks.txt"):
     """{file: name} from an earlier import's tracks.txt, so renamed tracks keep their names."""
     names = {}
     try:
-        with open(os.path.join(folder, "tracks.txt"), encoding="utf-8") as file:
+        with open(os.path.join(folder, filename), encoding="utf-8") as file:
             for line in file:
                 parts = line.rstrip("\r\n").split("\t")
                 if len(parts) >= 4 and not line.startswith("#"):
@@ -395,6 +403,7 @@ def write_tracks(folder, title, tracks, level_mark=False):
     for name, start, end, label in tracks:
         lines.append(f"{track_name(name)}\t{start}\t{end}\t{record_text(label)}")
     atomic_text(os.path.join(folder, "tracks.txt"), "\n".join(lines) + "\n")
+    Path(folder, ".tracks.importing").unlink(missing_ok=True)
 
 
 def swap_levelled(folder, scratch, track):
@@ -617,10 +626,11 @@ def import_afs_album(source, out, folder, names, title, encoder=None):
     data = source.read("bgm.afs")
     folder = os.path.join(out, folder)
     os.makedirs(folder, exist_ok=True)
-    kept = read_names(folder)
+    entries = afs_table(data)
+    kept = begin_album_import(folder)
     tracks = []
     with AlbumLeveller(folder, encoder) as leveller:
-        for i, (offset, length) in enumerate(afs_table(data)):
+        for i, (offset, length) in enumerate(entries):
             track = data[offset:offset + length]
             if length < 64 or track[:2] != b"\x80\x00":
                 continue  # padding entries
@@ -789,7 +799,6 @@ def import_doa4(source, out, ffmpeg, encoder=None):
     waves = wave_bank(bank_data)
     folder = os.path.join(out, "doa4")
     os.makedirs(folder, exist_ok=True)
-    kept = read_names(folder)
     groups = {}  # (intro, loop) -> its cues, in bank order: rmx_kas and rmx_alp are one remix
     for cue, intro, loop, _complex in cue_tracks(sounds):
         if any(w is not None for w in (intro, loop)) and all(w is None or 0 <= w < len(waves) for w in (intro, loop)):
@@ -822,6 +831,7 @@ def import_doa4(source, out, ffmpeg, encoder=None):
                      input=b"".join(pcm), check=True, stderr=subprocess.DEVNULL)
         return slot, (name, start, end, label)
 
+    kept = begin_album_import(folder)
     specs = [(slot, intro, loop, name := f"{slot + 1:02d}_{safe_cue(cues[0])}.adx", kept.get(name, group_name(cues)))
              for slot, ((intro, loop), cues) in enumerate(order)]
     bgm_tracks = [None] * len(specs)
@@ -941,7 +951,7 @@ def import_doad(source, out, encoder=None):
     streams = xws_streams(bank)
     folder = os.path.join(out, "doad")
     os.makedirs(folder, exist_ok=True)
-    kept = read_names(folder)
+    kept = begin_album_import(folder)
 
     def encode_track(slot):
         offset, size = streams[slot]

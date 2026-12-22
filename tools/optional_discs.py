@@ -276,12 +276,34 @@ def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
     ])
 
 
+def ensure_numpy(run):
+    """Install a prebuilt NumPy wheel for costume conversion if needed."""
+    try:
+        import numpy  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    print("Installing NumPy for DOA3 and DOA4 costumes...", flush=True)
+    if run([sys.executable, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"]):
+        print("Could not install NumPy. Check the pip error above. The game still plays.", flush=True)
+        return False
+    return True
+
+
+def run_costume_import(root, run, args):
+    # Older Mac installs can reach the Jukebox or a saved-disc retry without rebuilding.
+    if (sys.platform == "darwin" and sys.prefix != sys.base_prefix
+            and Path(sys.prefix).resolve() == (Path(root) / "private/venv").resolve()):
+        if not ensure_numpy(run):
+            return 1
+    return run([sys.executable, *args])
+
+
 def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=None):
     if not _doa3_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run([
-        sys.executable,
+    code = run_costume_import(root, run, [
         str(Path(root) / "tools" / "import_doa3_costumes.py"),
         "--doa3",
         str(disc_path),
@@ -303,8 +325,7 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run([
-        sys.executable,
+    code = run_costume_import(root, run, [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
         "--disc",
@@ -410,7 +431,8 @@ def disc_partially_imported(root, disc_id):
     root = Path(root)
     if not missing_assets(root, disc_id):
         return False
-    if (root / "jukebox" / disc_id / "tracks.txt").is_file():
+    album = root / "jukebox" / disc_id
+    if (album / "tracks.txt").is_file() or (album / ".tracks.importing").is_file():
         return True
     if disc_id == "doa3":
         # An interrupted Christie import can leave the character without voices or costumes.

@@ -21,11 +21,13 @@ from optional_discs import (
     OPTIONAL_DISCS,
     disc_partially_imported,
     discover_discs,
+    ensure_numpy,
     import_optional_assets,
     plan_optional_discs,
     prompt_missing_discs,
     remember_discs,
     remembered_discs,
+    run_costume_import,
     saved_game_source,
 )
 from extract_iso import extract, run_logged, sha256
@@ -37,7 +39,6 @@ LIFTER = ROOT / "tools/xboxrecomp"
 XBE_SHA256 = "30d5bd3ff363afb72ea4d5058537013e284df0930f1921d345aeaf44af288a0c"
 CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
-NUMPY = "2.2.0"    # minimum; tools/import_doa3_costumes.py and import_doa4_costumes.py use it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
 PROGRAM_SHA256 = "6d0ca72586b794644fbdf865b67f75ccef5801d2ebed6fbdc696a00bea6c3b27"
@@ -550,14 +551,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
-        try:
-            import numpy  # noqa: F401
-        except ImportError:
-            # NumPy powers the optional DOA3 / DOA4 costume importers; do not abort the build without a wheel.
-            if subprocess.call([sys.executable, "-m", "pip", "install", "--only-binary", "numpy",
-                                f"numpy>={NUMPY}"]):
-                print("Could not install NumPy, so DOA3/DOA4 costume imports will be skipped. Check the pip error"
-                      " above; a new Python version may have no prebuilt NumPy wheel yet.")
+        if sys.platform != "darwin":
+            ensure_numpy(subprocess.call)
     if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
@@ -740,8 +735,6 @@ def resolve_optional_discs(args):
                 ).items():
                     selected[disc_id] = resolved
                     print(f"Found {disc_id.upper()} disc: {resolved}", flush=True)
-        if selected:
-            remember_discs(ROOT, selected)
         return selected
     auto_search = (
         args.iso is not None
@@ -762,8 +755,6 @@ def resolve_optional_discs(args):
             selected[entry["id"]] = Path(entry["found"])
             if entry["source"] == "found":
                 print(f"Found {entry['title']} disc: {entry['found']}", flush=True)
-    if selected:
-        remember_discs(ROOT, selected)
     return selected
 
 
@@ -811,8 +802,8 @@ def update_booster_costumes():
     if not (disc / "DOA2" / "datadvd.afs").is_file():
         return
     print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
-    result = subprocess.call([
-        sys.executable, str(script), "--disc", str(disc), "--out", str(mods),
+    result = run_costume_import(ROOT, subprocess.call, [
+        str(script), "--disc", str(disc), "--out", str(mods),
     ])
     if result:
         print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
@@ -844,6 +835,8 @@ def main():
         optional_selected = resolve_optional_discs(args)
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
+            if optional_selected:
+                remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

@@ -694,6 +694,19 @@ class OptionalDiscBuildTests(unittest.TestCase):
         self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
         self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
 
+    def test_failed_build_does_not_remember_discovered_discs(self):
+        with patch("build_game.ROOT", self.root), \
+                patch("build_game.plan_optional_discs", return_value=[
+                    {"id": "doa3", "source": "found", "imported": False, "title": "DOA3",
+                     "found": str(self.root / "doa3.iso")}]), \
+                patch("build_game.sys.stdin.isatty", return_value=False), \
+                patch("build_game.sys.argv", ["build_game.py", "invalid.iso"]), \
+                patch("build_game.build", side_effect=ValueError("invalid disc")), \
+                patch("build_game.remember_discs") as remember, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 1)
+        remember.assert_not_called()
+
     def test_dimensions_and_doax_are_soundtrack_only(self):
         from test_optional_discs import make_doad_image, make_doax_iso
         doad = self.root / "dimensions.cci"
@@ -769,6 +782,40 @@ class OptionalDiscBuildTests(unittest.TestCase):
             "--disc", str(self.root / "private/play-disc"),
             "--out", str(self.root / "mods"),
         ], commands2)
+
+    def test_update_after_christie_only_import_backfills_soundtrack_and_costumes(self):
+        from test_optional_discs import make_doa3_iso
+        doa3 = self.root / "elsewhere" / "doa3.iso"
+        doa3.parent.mkdir(parents=True, exist_ok=True)
+        make_doa3_iso(doa3)
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n")
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        christie_dir = self.root / "private" / "christie"
+        christie_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+            (christie_dir / name).write_bytes(b"ok")
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+
+        call = Mock(return_value=0)
+        with patch("build_game.discover_discs", side_effect=AssertionError("should not need auto-search")):
+            result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        self.assertFalse(any("import_christie.py" in " ".join(cmd) for cmd in commands))
 
     def test_update_preserves_hit_voices_unless_doa4_explicit(self):
         from test_optional_discs import make_doa4_iso
