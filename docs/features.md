@@ -156,6 +156,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 - Press **T** in a Live session (lobby, fight or spectating) to send a message
   (`Enter` sends, `Esc` cancels).
 - Press **F8** to hide or show the chat overlay.
+- **Text Chat** (**PC Settings > HUD**) places the overlay: `Left` (default,
+  a panel in the bottom-left corner), `Stretch` (a panel across the bottom),
+  `Float` (shadowed text across the bottom, no panel) or `Off` (no overlay,
+  and **T** does nothing). Saved as `textChat` in `private/launcher.json`.
 - Chat lives in host memory only (cannot desync rollback) and runs through a
   word-aware slur filter on both client and matchmaker.
 
@@ -185,16 +189,16 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   - **BONUS:** Watch, Replay, Ranking, Collection, CG Gallery, **Jukebox**
     (offline), Booster
   - **QUIT GAME:** Closes the game immediately.
-- **Versus against the CPU (1 controller).** Normal Versus can be played solo
-  against the CPU using a single controller (at the CPU difficulty from
-  Options). Tag Versus still requires two controllers.
+- **Versus against the CPU (1 controller).** Normal and Tag Versus can be
+  played solo against the CPU using a single controller (at the CPU difficulty
+  from Options). You pick both sides' fighters: yours first, then the CPU's.
 - **Stage Select additions and alternate variants.**
   - **Tengu's stage (The Miyama)** is selectable before **Random** (outside
     offline Tag, and in Live Tag / Team Battle). Press **Up / Down** on it to
     cycle its four working stage variants.
-  - **Offline stage variant cycling:** Press **Up / Down** on **The Aerial
+  - **Stage variant and weather cycling:** Press **Up / Down** on **The Aerial
     Gardens** (day / night), **The Great Opera** (fire / calm) or **The White
-    Storm** (clear / snowing).
+    Storm** (clear / snowing, with or without the snowman) offline or online.
   - **Default to Random:** Stage Select starts on **Random** in all modes
     unless **Remember Picks** restores a previous offline pick.
 - **Unlocks without touching your save.** **Unlocks: Everything** (default)
@@ -299,16 +303,21 @@ control list.
 Open **BONUS > JUKEBOX** on the main menu (offline) to browse, preview and swap
 in-game music.
 
-- **Included and importable albums:** Includes DOA2U's 50 tracks,
-  **DOA2U-MOVIES** (extracted from DOA2U's movie files), and **DOA1U** (from
-  DOA2U's disc). Import **DOA3**, **DOA4** and **DOAXBV** soundtracks from your
-  own discs via:
+- **Albums** include DOA2U's 50 tracks, **DOA2U-MOVIES** and **DOA1U** from
+  Disc 2. The build searches for **DOA3**, **DOA4**, **DOAX** (Xtreme Beach
+  Volleyball) and **DOAD** (Dimensions). Choose **Add Disc** for a missing
+  image or **Continue** to skip it. Dimensions needs a decrypted `.cci` or
+  `.3ds` image or an extracted RomFS folder.
+- **Import later** using any of these options
   - **Import Disc** inside the in-game Jukebox (imports in the background),
-  - **Jukebox > Import Disc** or drag-and-drop ISO on the Windows launcher, or
-  - `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  *(Build the game first: every album is loudness-levelled to DOA2U using
-  `recomp_adx_encode`. On Windows, ffmpeg is fetched automatically into
-  `tools/ffmpeg` when decoding DOA4.)*
+  - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
+  - `python tools/import_soundtrack.py <image or extracted folder>`.
+  Build the game first so the importer can use `recomp_adx_encode` for
+  Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
+  automatically when decoding DOA4.
+- **Track and slot names** show the stage for fixed themes and the fighter
+  for shared themes. The Ray House and Crash Club each have multiple remixes,
+  so their labels include the fighter. Custom names take precedence.
 - **Playback and slot assignment:** Pick **Album** and **Track**, press **A**
   to preview/stop, and choose **Play Mode** (`Repeat One`, `Play All` or
   `Shuffle`, advancing after two loops with a fade-out). Choose any game
@@ -339,7 +348,9 @@ DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
   light (`_HIT_LV1_`), medium (`_HIT_LV2_`) and heavy (`_HIT_LV3_`) grunts
   (spaced at least 0.7 s apart), plus KO cries (`_KO_`, also played in KO
   replays). Online, each player's own **Hit Voices** setting applies and
-  rollback re-run frames stay silent so hits voice once.
+  rollback re-run frames stay silent so hits voice once. Spectators hear them
+  too, graded by the life each hit takes, since the stream carries no base
+  damage.
 - **Customization:** Use **VoiceEditor.exe** (**Audio > Voice Editor** on
   Windows, built from `tools/voice_editor.cs`) to audition and assign up to 16
   WAVs per category and tune trigger frequency (live-reloaded within a second
@@ -409,6 +420,7 @@ profile).
 | | Frame Data | Off, Sparring, Always | Immediately |
 | | Hold Feedback | Off, Sparring, Always | Immediately |
 | | Input Delay | Auto, 0 F–8 F | Next match |
+| | Text Chat | Left, Stretch, Float, Off | Immediately |
 | | Sparring Dummy | CPU, 2P | Immediately |
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
@@ -427,6 +439,42 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   entry name (full name including `.xpr` or `.cat`) or index, e.g.
   `mods/<mod>/DOA2/<archive>.afs/<entry>.adx` (or `<number>.adx`). If an entry
   exists in multiple archives, provide it in each.
+- **Extra costumes:** `mods/<mod>/costumes/<fighter>/<slot>.xpr` with its
+  `<slot>.cat` adds one costume after the fighter's own instead of replacing
+  one. `<slot>` is `00`–`47`; standalone costumes, Left/Right color variants,
+  held-button hairstyles, and stock-attached (`s<group>_<col>`) variants share
+  a 48-pair limit per fighter, with stock-attached variants loaded first.
+  `<fighter>` is the game's fighter number: `00`
+  Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
+  Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
+  Tengu, `20` Christie (when imported), `21` Hitomi, `24` Bayman. Extra costumes
+  work both offline and online (netplay hashes `costumes/` into the mod digest
+  so players pair only when their costume sets match). A costume model, added or
+  replaced, may carry up to 8 MB of vertex and texture data beyond the game's
+  2 MiB costume slot.
+- **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
+  DOA3 Booster Pack costumes shipped on your built DOA2U disc
+  (`private/play-disc/DOA2/datadvd.afs`), the missing DOA3-exclusive costumes
+  and distinct variants from your own DOA3 ISO/extracted disc, or a local
+  folder of DOA3 `.xpr`/`.cat` pairs (`--folder`) into
+  `mods/<mod>/costumes/` additions (requires `numpy`). To import manually
+  after building, run
+  `python tools/import_doa3_costumes.py --doa3 <doa3-iso-or-disc>`. It imports
+  Kasumi C3 with all three held-button hairstyles, Tina C1 and its Left/Right
+  alt, Ayane C1 plus both DOA3 C2 butterfly variants, and Ein C1. Pass
+  `--include-duplicates` for optional stock-duplicate variants such as Kasumi
+  C1/C2 and Japan/PAL C4/C5. Run a full import from a complete disc to migrate
+  an older flat `mods/doa3-disc` layout. Do not run older importer versions
+  against a grouped `mods/doa3-disc` folder.
+- **DOA4 costume importer (`tools/import_doa4_costumes.py`):** Converts
+  costumes for the 15 DOA2U fighters (including Hayate on Ein) plus imported
+  Christie (`20`, when `private/christie/cos00.cat` is present) straight from
+  your own Dead or Alive 4 ISO or extracted disc folder into
+  `mods/<costume>/costumes/` additions, Left/Right variants (including DOA4
+  remakes of stock DOA2U outfits attached as `s<group>_<col>` alongside the
+  original DOA2U stock costumes), and native
+  `.mcl` hair/cloth physics sidecars (requires `numpy`, plus `Pillow>=11.2.1`
+  if any costume exceeds 8 MiB and needs compressed texture downscaling).
 - **Automatic WAV-to-ADX audio:** Plain PCM WAV files (8–32-bit, mono or
   stereo, any sample rate) placed in an archive slot are encoded once to ADX
   and cached in `mods/.cache`, preserving `smpl` loop points (or looping the
@@ -474,6 +522,11 @@ keyboard input on any chosen player port (**P1** by default).
 | White / Black | **Q** / **W** |
 | Left / Right Trigger | **E** / **R** |
 | Start / Back | **Enter** / **Backspace** |
+| Menu Confirm / Cancel | **Z** / **X** |
+
+Outside fights the keyboard's A and B come from the **Confirm** and
+**Cancel** keys. If a key also has a fight binding, only its menu action
+applies outside fights.
 
 ### Global and feature hotkeys
 
@@ -494,16 +547,21 @@ keyboard input on any chosen player port (**P1** by default).
 
 - **In-game:** Open **Options > Controller > Rebind** or **PC Settings >
   Controllers > Rebind**. The left list holds **Keyboard**, **All
-  Controllers**, and each connected controller by name. Pick a plate, press
-  **A**, then press the new key or button (pressing the other device type
-  cancels). Face/shoulder plates show both the move action and the bound key or
-  button (e.g. `F+P = Z`); **Left / Right** switches to D-pad, Start and Back.
-  **Default** resets the selected device.
+  Controllers**, and each connected controller by name, with the pad picture
+  below. The rows on the right scroll through every binding: the eight face
+  and shoulder buttons, then the D-pad, Start and Back, then **Default**. Each
+  row shows the move as F, P and K bubbles (or a D-pad arrow), its name, and
+  what presses it: the A/B/X/Y icon or a PlayStation symbol on a controller,
+  or a keycap with the key or button name. The keyboard's list starts with
+  its menu **Confirm** and **Cancel** keys. Pick a row, press **A**, then press
+  the new key or button (pressing the other device type cancels). **Default**
+  resets the selected device.
 - **Launcher (Windows):** **Gameplay > Key Bindings** lets you view and edit
   keyboard bindings before launching.
 - **Fight-only controller scope:** Controller rebinds apply during active
   fights; menus, pause screens, photo mode and the quit prompt keep standard
-  button navigation. Keyboard bindings apply everywhere.
+  button navigation. Keyboard bindings apply everywhere, except that menus
+  take A and B from the Confirm and Cancel keys.
 - **Per-model vs. shared controller layouts:** Each controller model keeps its
   own bindings (shared by identical pads and remembered on reconnect). **All
   Controllers** edits the fallback shared layout used by any model without its
@@ -511,13 +569,16 @@ keyboard input on any chosen player port (**P1** by default).
   returns to the shared layout.
 - **Config files (`private/keyboard.json`, `private/controller.json`):**
   Editable by hand (read at startup; invalid entries are logged and skipped).
-  Example `keyboard.json`: `{"a": "Space", "b": "Ctrl", "start": "Tab"}`.
+  Example `keyboard.json`: `{"a": "Space", "b": "Ctrl", "start": "Tab",
+  "confirm": "Z", "cancel": "X"}`. A file without `confirm` or `cancel` gives
+  them its `a` and `b` keys.
   Example `controller.json` with a DualSense model override (vendor:product ID
   logged on connect, or `guid:<SDL GUID>`):
   `{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`.
 - **Bindable names:**
   - *Xbox buttons:* `up`, `down`, `left`, `right`, `start`, `back`, `a`, `b`,
-    `x`, `y`, `white`, `black`, `ltrig`, `rtrig`.
+    `x`, `y`, `white`, `black`, `ltrig`, `rtrig`; keyboard only: `confirm`,
+    `cancel`.
   - *Keys:* `A`–`Z`, `0`–`9`, `F1`–`F9`, `F12`, `Up`, `Down`, `Left`, `Right`,
     `Enter`, `Backspace`, `Space`, `Tab`, `Shift`, `Ctrl`, `Esc`. (`F10`, `F11`
     and `Alt+Enter` are reserved and cannot be bound; `F3` and free-camera
@@ -553,7 +614,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | CAS sharpening, Ambient Occlusion, Per-pixel lighting | Presenter tests pass across D3D11/Vulkan (and D3D12 for CAS/AO); CAS and AO spotted in runs, not yet played through or tried on Metal |
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
-| Controllers, keyboard & rebinding | Working; PlayStation prompts and per-plate action labels verified in tests/disassembly (not yet tried on a real PlayStation pad) |
+| Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate, tightened near clip and occlusion suppression verified in tests/disassembly |
 | Frame Data, Frame Meter, Hold Feedback, Remember Picks, Sparring Dummy, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |

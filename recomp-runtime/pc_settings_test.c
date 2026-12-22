@@ -4,6 +4,7 @@
 #include "input_host_win32.h"
 #include "jukebox.h"
 #include "rebind.h"
+#include "rebind_art.h"
 #include "runner_assets.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
@@ -209,8 +210,42 @@ void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base;
 /* Button Config, as far as its rebinding hooks see it. */
 static unsigned config_updates, config_leaves, config_sprites, config_lines, list_sprites, pad_type_seen;
 typedef struct { uint32_t text, x, y; char s[40]; } Text;
-static Text texts[16];
+static Text texts[128];
 static unsigned text_count;
+/* Sprites the rows queue themselves through 0xb1060: id, position, flips and tint. */
+typedef struct { uint32_t id; int x, y; uint32_t flags, colour; } Queued;
+static Queued queued[256];
+static unsigned queued_count;
+void sub_000B1060(void)
+{
+    const uint32_t d = arg(1u);
+    if (queued_count < 256u)
+        queued[queued_count++] = (Queued){rd32(d + 4u), (int16_t)rd16(d + 0xcu) / 16, (int16_t)rd16(d + 0xeu) / 16,
+            rd32(d + 0x10u), rd32(d + 0x1cu)};
+    ret(1u);
+}
+static unsigned queued_with(uint32_t id)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < queued_count; ++i) n += queued[i].id == id;
+    return n;
+}
+/* A row's text: its action or label (centred on the bar), or what presses
+   its button (on the keycap at its right); "" for none. */
+static const char *row_text(unsigned row, bool centre)
+{
+    const uint32_t y = 0x4du + 0x22u * row + (centre ? 11u : 9u);
+    for (unsigned i = 0u; i < text_count; ++i)
+        if (texts[i].y == y && (centre ? texts[i].x == 488u : texts[i].x > 600u)) return texts[i].s;
+    return "";
+}
+/* The index of the nth text drawn as s, or -1. */
+static int text_index(const char *s, unsigned nth)
+{
+    for (unsigned i = 0u; i < text_count; ++i)
+        if (strcmp(texts[i].s, s) == 0 && nth-- == 0u) return (int)i;
+    return -1;
+}
 void sub_0011D480(void) { ++config_updates; ret(1u); }
 void sub_0011B260(void) { ++config_leaves; ret(1u); }
 void sub_0011AB90(void) { ret(0u); }
@@ -218,13 +253,19 @@ void sub_000FAB80(void) { ret(1u); }
 void sub_00097C10(void) { ++list_sprites; ret(0u); }
 void sub_000978E0(void)
 {
-    if (text_count < 16u) {
+    if (text_count < 128u) {
         texts[text_count] = (Text){arg(1u), arg(2u), arg(3u), ""};
         snapshot(texts[text_count++].s, arg(1u));
     }
     ret(0u);
 }
-void sub_00097790(void) { ++config_sprites; ret(0u); }
+static uint32_t last_sprite[7];
+void sub_00097790(void)
+{
+    ++config_sprites;
+    for (unsigned i = 0u; i < 7u; ++i) last_sprite[i] = arg(i + 1u);
+    ret(0u);
+}
 void sub_000B1700(void) { ++config_lines; ret(0u); }
 /* The left list: the plates page has the one chosen label; the device page
    has five rows when the pad type is not 4, Type A to D then Free Settings. */
@@ -255,6 +296,9 @@ void sub_00096720(void)
     }
     const uint32_t line[2] = {0u, 0u};
     hook(0x000b1700u, line, 2u);
+    /* The Duke's top, below its face. */
+    const uint32_t picture[7] = {0x19a001au, 0x108u, 0x11cu, 4u, 0u, 0x3f800000u, 0x3f800000u};
+    hook(0x00097790u, picture, 7u);
     ret(1u);
 }
 void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "stop %d: %s\n", code, format); abort(); }
@@ -444,6 +488,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_REMEMBER_PICKS) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_KEYBOARD_PORT) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(RECOMP_PC_VOICE_CHAT) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_TEXT_CHAT) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_SPARRING_DUMMY) == 2u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
@@ -456,6 +501,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) && recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_DELAY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FPS) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_CHAT) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_TEXT_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SPARRING_DUMMY) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
@@ -736,11 +782,13 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 7u && ascii(label_lists[1][0]) == 'L' &&
+    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 8u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(label_lists[1][2]) == 'N' && ascii(label_lists[1][3]) == 'F' &&
-        ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(label_lists[1][6]) == 'S' &&
-        ascii(values[1]) == 'D' && ascii(values[4]) == 'O' && ascii(values[5]) == 'A' && ascii(values[6]) == 'C' &&
-        layout_walked == 14u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Sparring Dummy CPU */
+        ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(label_lists[1][6]) == 'T' &&
+        ascii(label_lists[1][7]) == 'S' &&
+        ascii(values[1]) == 'D' && ascii(values[4]) == 'O' && ascii(values[5]) == 'A' && ascii(values[6]) == 'L' &&
+        ascii(values[7]) == 'C' &&
+        layout_walked == 16u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left, Sparring Dummy CPU */
     /* Into HUD's rows: Netplay Stats steps from Off to On and the host hears it. */
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -809,16 +857,31 @@ int main(void)
     step_delta = 0;
     expect("input delay row", changed_setting == RECOMP_PC_NETPLAY_DELAY && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_NETPLAY_DELAY) == 1u);
-    /* and Sparring Dummy, the last row, from CPU to 2P. */
+    /* Text Chat steps Stretch, Float, Off, then Left again. */
+    const uint32_t text_chat_help[3] = {19u, 6u, 0u};
+    hook(0x00091560u, text_chat_help, 3u);
+    expect("text chat help", strcmp(help_line(help_text), "Live chat: Left corner; Stretch or Float spans the bottom.") == 0);
     wr16(CURSORS + 2u, 6u);
+    static const char *const text_chats[4] = {"Stretch", "Float", "Off", "Left"};
+    for (unsigned step = 0u; step < 4u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("text chat steps", changed_setting == RECOMP_PC_TEXT_CHAT && changed_choice == (step + 1u) % 4u &&
+            recomp_pc_settings_choice(RECOMP_PC_TEXT_CHAT) == (step + 1u) % 4u &&
+            strcmp(value_str[6], text_chats[step]) == 0);
+    }
+    /* and Sparring Dummy, the last row, from CPU to 2P. */
+    wr16(CURSORS + 2u, 7u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
     expect("sparring dummy row", changed_setting == RECOMP_PC_SPARRING_DUMMY && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_SPARRING_DUMMY) == 1u);
     hook(draw, &context, 1u);
-    expect("sparring dummy value", strcmp(value_str[6], "2P") == 0 && strcmp(label_str[6], "Sparring Dummy") == 0);
-    const uint32_t dummy_help[3] = {19u, 6u, 0u};
+    expect("sparring dummy value", strcmp(value_str[7], "2P") == 0 && strcmp(label_str[7], "Sparring Dummy") == 0);
+    const uint32_t dummy_help[3] = {19u, 7u, 0u};
     hook(0x00091560u, dummy_help, 3u);
     expect("sparring dummy help", strcmp(help_line(help_text),
         "2P gives the first free pad control of the dummy immediately.") == 0);
@@ -828,7 +891,7 @@ int main(void)
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 14u * 28u) == 0u); /* HUD's 7 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 16u * 28u) == 0u); /* HUD's 8 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -888,28 +951,46 @@ int main(void)
     wr16(DEPTH, 3u); wr16(PAGE, 0x10u); nav_delta = 1;
     hook(0x0011d480u, &config, 1u);
     expect("device pick", config_updates == 0u && rd16(CURSORS + 6u) == 1u);
-    nav_delta = 0; text_count = 0u;
+    nav_delta = 0; text_count = 0u; queued_count = 0u;
     hook(0x00096720u, &config, 1u);
     /* Each connected pad by name (port 1 has none; a pad whose name has no letter is Controller). */
-    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 9u &&
+    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count > 5u &&
         strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "All Controllers") == 0 &&
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    /* The pad plate draws the label (host_label's "L1"), White/Black at entries 2/3, and >15-char labels. */
-    expect("plate names", strcmp(texts[5].s, "F+P = L1") == 0 && strcmp(texts[6].s, "P+K = W") == 0 &&
-        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = Backspace") == 0 &&
-        config_sprites == 4u && config_lines == 1u);
+    /* The device page previews the list's top nine rows, the game's plates, icons and line dropped:
+       each row's action, its bubbles, and what presses it on a keycap - host_label's "L1", not "LB",
+       White/Black at the profile's entries 2/3, and a label as long as Backspace. */
+    expect("row actions", strcmp(row_text(0u, true), "F+P") == 0 && strcmp(row_text(4u, true), "P+K") == 0 &&
+        strcmp(row_text(5u, true), "F+P+K") == 0 && strcmp(row_text(6u, true), "NOT USED") == 0 &&
+        strcmp(row_text(8u, true), "Up") == 0 && config_sprites == 1u && config_lines == 0u);
+    /* The pad picture moves under the device list at 0.55 of its size. */
+    expect("picture", last_sprite[0] == 0x19a001au && last_sprite[1] == 97u && last_sprite[2] == 361u &&
+        last_sprite[5] == 0x3f0ccccdu && last_sprite[6] == 0x3f0ccccdu);
+    expect("row presses", strcmp(row_text(0u, false), "L1") == 0 && strcmp(row_text(4u, false), "W") == 0 &&
+        strcmp(row_text(6u, false), "Backspace") == 0 && strcmp(row_text(8u, false), "W") == 0);
+    /* F+P, K, F, P, P+K, F+P+K, nothing, F+K: twelve bubbles and five plus signs; an arrow for Up;
+       nine plates of six pieces, no dots off the plates page; the scroll bar's track and thumb. */
+    expect("row art", queued_with(recomp_rebind_art_sprite(REBIND_ART_BUBBLE)) == 12u &&
+        text_index("+", 4u) >= 0 && text_index("+", 5u) < 0 &&
+        queued_with(recomp_rebind_art_sprite(REBIND_ART_ARROW_UP)) == 1u &&
+        queued_with(recomp_rebind_art_sprite(REBIND_ART_PLATE_BAR)) == 9u &&
+        queued_with(recomp_rebind_art_sprite(REBIND_ART_PLATE_CAP)) == 18u && queued_with(0x019a0007u) == 0u &&
+        queued_with(0x019a0008u) == 0u && queued_with(recomp_rebind_art_sprite(REBIND_ART_BAR_MIDDLE)) == 2u);
     /* An out-of-range profile code falls back to NOT USED (not F+P+K). */
     wr16(PROFILE + 0x1eu + 2u * 7u, 99u);
     text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("invalid code is not used", strcmp(texts[5].s, "NOT USED = L1") == 0);
+    expect("invalid code is not used", strcmp(row_text(0u, true), "NOT USED") == 0);
     wr16(PROFILE + 0x1eu + 2u * 7u, 3u);
-    /* Keyboard reads its configured player port's slot (here slot 1 = Type B) even while active menu slot is 0. */
+    /* Keyboard reads its configured player port's slot (here slot 1 = Type B) even while active menu slot is 0,
+       below its menu keys. */
     kb_port = 1u; wr16(CURSORS + 6u, 0u); text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("keyboard uses keyboard port", strcmp(texts[5].s, "FREE = Space") == 0);
+    expect("keyboard menu keys", strcmp(row_text(0u, true), "Confirm") == 0 && strcmp(row_text(1u, true), "Cancel") == 0);
+    expect("keyboard uses keyboard port", strcmp(row_text(2u, true), "FREE") == 0 &&
+        strcmp(row_text(2u, false), "Space") == 0);
     kb_port = 0u; wr16(CURSORS + 6u, 1u);
     /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
     confirm_pressed = 1u;
@@ -929,7 +1010,7 @@ int main(void)
     text_count = 0u;
     hook(0x00096720u, &config, 1u);
     expect("all named", strcmp(texts[0].s, "All Controllers") == 0);
-    wr16(CURSORS + 8u, 8u);
+    wr16(CURSORS + 8u, 14u);
     hook(0x0011d480u, &config, 1u);
     expect("default on all", reset_device == RECOMP_REBIND_ALL && rebinds == 1u);
     confirm_pressed = 0u; back_pressed = 1u;
@@ -940,7 +1021,7 @@ int main(void)
     pad_names[1] = "Pad Two";
     wr16(CURSORS + 6u, 3u); text_count = 0u; /* row 3 is port 1's Pad Two -> slot 1 (Type B) */
     hook(0x00096720u, &config, 1u);
-    expect("second port pad reads slot 1", strcmp(texts[5].s, "FREE = L1") == 0);
+    expect("second port pad reads slot 1", strcmp(row_text(0u, true), "FREE") == 0 && strcmp(row_text(0u, false), "L1") == 0);
     wr16(CURSORS + 6u, 4u); nav_delta = 1; text_count = 0u;
     hook(0x0011d480u, &config, 1u);
     hook(0x00096720u, &config, 1u);
@@ -966,8 +1047,7 @@ int main(void)
     /* Four items in five rows: the fifth row is blank, not a dash. */
     text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("empty row blank", text_count == 8u && strcmp(texts[3].s, "Controller") == 0 &&
-        strcmp(texts[4].s, "-") != 0);
+    expect("empty row blank", strcmp(texts[3].s, "Controller") == 0 && texts[4].x != 0xa1u);
     pad_names[3] = "DualSense Wireless ControllerÃ©";
     /* A pad's own item opens its plates; A on a plate listens on that device. */
     wr16(CURSORS + 6u, 2u);
@@ -976,32 +1056,45 @@ int main(void)
     expect("plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u && rd16(CURSORS + 8u) == 0u);
     hook(0x0011d480u, &config, 1u);
     expect("listen", rebinds == 2u && listened == RECOMP_INPUT_BIND_A && listened_device == 1u);
-    listening_now = true; confirm_pressed = 0u; nav_delta = 1; text_count = 0u;
+    listening_now = true; confirm_pressed = 0u; nav_delta = 1; text_count = 0u; queued_count = 0u;
     hook(0x0011d480u, &config, 1u);
     hook(0x00096720u, &config, 1u);
+    /* Listening, the row asks for the press in place of its action and keycap, and the list keeps still. */
     expect("listening", rd16(CURSORS + 8u) == 0u && strcmp(texts[0].s, "PS5 Controller") == 0 &&
-        texts[1].s[0] == 'P'); /* the chosen device, then "Press a button" */
+        strcmp(row_text(0u, true), "Press a button") == 0 && strcmp(row_text(0u, false), "") == 0 &&
+        strcmp(row_text(1u, false), "W") == 0);
     listening_now = false; nav_delta = 0;
-    /* Right turns to the d-pad set: labels for icons, no lines, plates 6 and 7 hidden and skipped. */
-    step_delta = 1;
+    /* The plates page dots its rows, the cursor's bright. */
+    expect("dots", queued_with(0x019a0007u) == 1u && queued_with(0x019a0008u) == 8u);
+    /* Down past the ninth row scrolls the list; the d-pad, Start and Back follow the buttons. */
+    wr16(CURSORS + 8u, 8u); nav_delta = 1; queued_count = 0u;
     hook(0x0011d480u, &config, 1u);
-    step_delta = 0; text_count = 0u; config_sprites = config_lines = 0u;
+    nav_delta = 0; text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("second set", config_sprites == 0u && config_lines == 0u && text_count == 7u &&
-        strcmp(texts[1].s, "W") == 0 && strcmp(texts[2].s, "Up") == 0 && texts[2].x == 500u &&
-        strcmp(texts[3].s, "W") == 0 && strcmp(texts[4].s, "Start") == 0 &&
-        strcmp(texts[5].s, "W") == 0 && strcmp(texts[6].s, "Back") == 0);
-    wr16(CURSORS + 8u, 5u); nav_delta = 1;
+    expect("scrolls the rows", rd16(CURSORS + 8u) == 9u && strcmp(row_text(0u, true), "KICK") == 0 &&
+        strcmp(row_text(8u, true), "Down") == 0 && strcmp(row_text(8u, false), "W") == 0 &&
+        queued_with(recomp_rebind_art_sprite(REBIND_ART_ARROW_UP)) == 2u);
+    confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
-    expect("skip missing plates", rd16(CURSORS + 8u) == 8u);
-    nav_delta = 0; confirm_pressed = 1u;
+    expect("listen on down", rebinds == 3u && listened == RECOMP_INPUT_BIND_DOWN && listened_device == 1u);
+    /* Up from the top wraps to Default, the list's last item, scrolled to the bottom. */
+    confirm_pressed = 0u; wr16(CURSORS + 8u, 0u);
     hook(0x0011d480u, &config, 1u);
-    expect("default", reset_device == 1u && rebinds == 2u);
+    nav_delta = -1;
+    hook(0x0011d480u, &config, 1u);
+    nav_delta = 0; text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("wraps to default", rd16(CURSORS + 8u) == 14u && strcmp(row_text(0u, true), "NOT USED") == 0 &&
+        strcmp(row_text(6u, true), "Start") == 0 && strcmp(row_text(7u, true), "Back") == 0 &&
+        strcmp(row_text(8u, false), "") == 0);
+    confirm_pressed = 1u;
+    hook(0x0011d480u, &config, 1u);
+    expect("default", reset_device == 1u && rebinds == 3u);
     /* Its pad unplugged while the plates show: they turn to the shared set, not a dead port. */
     const char *const unplugged = pad_names[0];
     pad_names[0] = NULL;
     hook(0x0011d480u, &config, 1u);
-    expect("unplugged plates use the shared set", reset_device == RECOMP_REBIND_ALL && rebinds == 2u);
+    expect("unplugged plates use the shared set", reset_device == RECOMP_REBIND_ALL && rebinds == 3u);
     pad_names[0] = unplugged;
     /* B steps back to the devices, then out of the scene; leaving saves once. */
     confirm_pressed = 0u; back_pressed = 1u;
@@ -1025,6 +1118,12 @@ int main(void)
     confirm_pressed = 0u;
     hook(0x00091560u, plate_help, 3u);
     expect("plate help falls back to A when confirm_label is NULL", ascii(help_text) == 'A' && rd16(help_text + 2u) == ':');
+    /* The keyboard's first row is its Confirm key: A there listens for it. */
+    wr16(DEPTH, 3u); wr16(PAGE, 0x10u); wr16(CURSORS + 6u, 0u); confirm_pressed = 1u;
+    hook(0x0011d480u, &config, 1u);
+    hook(0x0011d480u, &config, 1u);
+    confirm_pressed = 0u;
+    expect("listen on confirm", listened == RECOMP_REBIND_MENU + RECOMP_INPUT_MENU_CONFIRM && listened_device == 0u);
     recomp_button_config_install(&rebind);
 
     expect("unhooked", recomp_pc_settings_lookup_manual(0x0011c590u) == NULL);
@@ -1116,7 +1215,7 @@ int main(void)
     expect("options init clears jukebox", options_inits == 3u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 7u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 8u); /* HUD, the category it left on */
     /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
        skips restoring when group 7 is unloaded. */
     recomp_jukebox_request_page();
@@ -1291,7 +1390,7 @@ int main(void)
             recomp_pc_settings_quick_open();
             for (unsigned c = 0u; c < 6u; ++c) {
                 quick_press(0x8u);
-                for (unsigned row = 0u; row < 7u; ++row) {
+                for (unsigned row = 0u; row < 8u; ++row) {
                     quick_desc[0] = '\0';
                     recomp_pc_settings_quick_draw();
                     const unsigned length = (unsigned)strlen(quick_desc);

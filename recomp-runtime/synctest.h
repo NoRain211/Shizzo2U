@@ -24,6 +24,8 @@ typedef struct RecompSyncTestModule {
     bool (*restorable)(const void *saved, size_t size);
     /* Host-scheduled state that is not part of the simulation. */
     bool ignore;
+    /* Optional cleanup before a saved block is reused or discarded. */
+    void (*release)(void *state);
 } RecompSyncTestModule;
 
 typedef enum RecompSyncTestResult {
@@ -33,7 +35,7 @@ typedef enum RecompSyncTestResult {
     RECOMP_SYNCTEST_SKIP,
 } RecompSyncTestResult;
 
-/* More than 18 modules is fatal. */
+/* More than 20 modules is fatal. */
 void recomp_synctest_set_modules(const RecompSyncTestModule *modules, size_t count);
 /* The runtime's real state table; defined beside the runtime, not the core. */
 void recomp_synctest_install_default_modules(void);

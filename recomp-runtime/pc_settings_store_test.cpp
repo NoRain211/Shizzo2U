@@ -60,7 +60,8 @@ int main()
         c[RECOMP_PC_FRAME_DATA] == 0u &&
         c[RECOMP_PC_JUKEBOX_TOAST] == 1u && c[RECOMP_PC_NETPLAY_DELAY] == 0u &&
         c[RECOMP_PC_REMEMBER_PICKS] == 0u && c[RECOMP_PC_KEYBOARD_PORT] == 0u &&
-        c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_SPARRING_DUMMY] == 0u);
+        c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_TEXT_CHAT] == 0u &&
+        c[RECOMP_PC_SPARRING_DUMMY] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -263,6 +264,24 @@ int main()
         again[RECOMP_PC_VOICE_CHAT] = 1u;
         expect("other voice chat is muted", recomp_pc_settings_read(path, store, again) &&
             again[RECOMP_PC_VOICE_CHAT] == 0u);
+    }
+
+    // Text Chat round trips Left, Stretch, Float and Off; a missing or unknown value is Left.
+    static const char *const textChats[4] = {"\"textChat\":\"left\"", "\"textChat\":\"stretch\"",
+        "\"textChat\":\"float\"", "\"textChat\":\"off\""};
+    for (unsigned choice = 0u; choice < 4u; ++choice) {
+        write(path, "{}");
+        again[RECOMP_PC_TEXT_CHAT] = static_cast<uint8_t>(choice);
+        recomp_pc_settings_write(path, store, again);
+        expect("text chat saved", read(path).find(textChats[choice]) != std::string::npos);
+        again[RECOMP_PC_TEXT_CHAT] = 0xffu;
+        expect("text chat read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_TEXT_CHAT] == choice);
+    }
+    for (const char *other : {"{}", "{\"textChat\":\"right\"}", "{\"textChat\":false}"}) {
+        write(path, other);
+        again[RECOMP_PC_TEXT_CHAT] = 2u;
+        expect("other text chat is left", recomp_pc_settings_read(path, store, again) &&
+            again[RECOMP_PC_TEXT_CHAT] == 0u);
     }
 
     // 32:9, then 21:9 again: the monitor's own shape.
