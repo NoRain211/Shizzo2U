@@ -61,7 +61,9 @@ typedef struct RecompOverlayCameraHud {
 
 enum { RECOMP_SUIT_ROWS = 7 };
 typedef struct RecompOverlaySuitSlot {
-    bool visible, active, browsing;
+    /* native_list tracks the game's own costume list on a side that has no
+       swimsuit overlay, so the browser can avoid docking over it. */
+    bool visible, active, browsing, native_list;
     unsigned row_count, highlight;
     char title[RECOMP_OVERLAY_LINE_SIZE];
     char rows[RECOMP_SUIT_ROWS][RECOMP_OVERLAY_LINE_SIZE];

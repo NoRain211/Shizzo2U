@@ -122,12 +122,12 @@ static const recomp_utf16 *const HELP[6] = {
 };
 
 static const recomp_utf16 *const JUKEBOX_HELP[6] = {
-    u"Listen to the music of DOA2U, and of DOA3, DOA4 and DOAX from your own discs.",
-    u"Listen to the music of DOA2U, and of DOA3, DOA4 and DOAX from your own discs.",
-    u"\u00c9couter la musique de DOA2U, et de DOA3, DOA4 et DOAX depuis vos disques.",
-    u"Die Musik von DOA2U h\u00f6ren, und die von DOA3, DOA4 und DOAX von deinen Discs.",
-    u"Ascolta la musica di DOA2U, e di DOA3, DOA4 e DOAX dai tuoi dischi.",
-    u"Escucha la m\u00fasica de DOA2U, y la de DOA3, DOA4 y DOAX de tus discos.",
+    u"Listen to the music of DOA2U, and of DOA3, DOA4, DOAX and DOAD from your own discs.",
+    u"Listen to the music of DOA2U, and of DOA3, DOA4, DOAX and DOAD from your own discs.",
+    u"\u00c9couter la musique de DOA2U, et de DOA3, DOA4, DOAX et DOAD depuis vos disques.",
+    u"Die Musik von DOA2U h\u00f6ren, und die von DOA3, DOA4, DOAX und DOAD von deinen Discs.",
+    u"Ascolta la musica di DOA2U, e di DOA3, DOA4, DOAX e DOAD dai tuoi dischi.",
+    u"Escucha la m\u00fasica de DOA2U, y la de DOA3, DOA4, DOAX y DOAD de tus discos.",
 };
 
 static const recomp_utf16 *const PC_HELP[6] = {

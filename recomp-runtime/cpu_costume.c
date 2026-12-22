@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cpu_costume.h"
+#include "christie.h"
+#include "extra_costumes.h"
 #include "kernel_abi.h"
 
 #include <stdlib.h>
@@ -106,11 +108,25 @@ bool recomp_cpu_costume_enabled(void)
     return enabled();
 }
 
+/* Check whether the game's pick is a plain costume (stock group 0 or 1, col 0).
+   extra_costumes.c folds stock groups into menu rows, so consult its original
+   stock table when active instead of assuming COSTUME_ID(c, 1) is stock group 1. */
+static bool is_plain_costume(uint8_t character, uint8_t picked)
+{
+    for (uint8_t group = 0u; group < 2u; ++group) {
+        uint8_t id = 0u;
+        const int stock = recomp_extra_costume_stock_id(character, group, 0u, &id);
+        if (stock < 0) id = call_byte(COSTUME_ID, character, group, 0u, 0u, 4u);
+        else if (stock == 0) continue;
+        if (picked == id) return true;
+    }
+    return false;
+}
+
 /* The run's pick for a plain costume: false keeps the game's. */
 static bool random_pick(uint8_t character, uint8_t index, uint8_t picked, uint8_t *costume)
 {
-    if (picked != call_byte(COSTUME_ID, character, 0u, 0u, 0u, 4u) &&
-        picked != call_byte(COSTUME_ID, character, 1u, 0u, 0u, 4u)) return false;
+    if (!is_plain_costume(character, picked)) return false;
     const uint8_t groups = call_byte(UNLOCKED_GROUPS, character, 0u, 0u, 0u, 2u);
     const uint8_t first = run_group(character, index, groups);
     for (uint8_t step = 0u; step < groups; ++step) {
@@ -122,15 +138,18 @@ static bool random_pick(uint8_t character, uint8_t index, uint8_t picked, uint8_
 
 static void fighter_costume(void)
 {
-    if (!enabled()) {
-        sub_000C6B00();
-        return;
-    }
     const uint32_t entry = recomp_runtime.registers.esp;
     const uint8_t character = *recomp_memory(entry + 4u, 1u), index = *recomp_memory(entry + 8u, 1u);
     sub_000C6B00();
-    const uint32_t result = recomp_runtime.registers.eax;
+    uint32_t result = recomp_runtime.registers.eax;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
+    uint8_t christie_costume;
+    if ((mode == 7u || (mode == 4u && *recomp_memory(TAG_MATCH, 1u) != 0u)) &&
+        recomp_christie_tag_costume(character, &christie_costume)) {
+        result = (result & ~0xffu) | christie_costume;
+        recomp_runtime.registers.eax = result;
+    }
+    if (!enabled()) return;
     if (mode != 3u && mode != 4u && mode != 6u && mode != 7u) return;
     uint8_t costume;
     if (!random_pick(character, index, (uint8_t)result, &costume)) return;

@@ -5,7 +5,10 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
+import shutil
 import ssl
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -276,6 +279,143 @@ class PrerequisiteTests(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.assertIn(digest, cmake_text)
                 self.assertIn(url.rsplit("/", 1)[-1], cmake_text)
+
+    def test_prefetch_cmake_downloads_reports_mismatches_and_failures(self):
+        build_dir = self.root / "build"
+        build_dir.mkdir()
+        valid_bytes = b"valid-sdl3"
+        valid = build_dir / "SDL3-3.4.16.tar.gz"
+        valid.write_bytes(valid_bytes)
+        bad_bytes = b"wrong-archive"
+        bad = build_dir / "sdl_shadercross.tar.gz"
+        bad.write_bytes(bad_bytes)
+        bad_expected = hashlib.sha256(b"expected-shadercross").hexdigest()
+        bad_actual = hashlib.sha256(bad_bytes).hexdigest()
+        dir_dest = build_dir / "dxc_2026_02_20.zip"
+        dir_dest.mkdir()
+        missing_expected = hashlib.sha256(b"expected-opus").hexdigest()
+        downloads = (
+            ("SDL3-3.4.16.tar.gz", "https://example.invalid/SDL3-3.4.16.tar.gz",
+             hashlib.sha256(valid_bytes).hexdigest()),
+            ("sdl_shadercross.tar.gz", "https://example.invalid/sdl_shadercross.tar.gz", bad_expected),
+            ("dxc_2026_02_20.zip", "https://example.invalid/dxc_2026_02_20.zip", "0" * 64),
+            ("opus-1.6.1.tar.gz", "https://example.invalid/opus-1.6.1.tar.gz", missing_expected),
+        )
+
+        def fail(url, **kwargs):
+            if "shadercross" in url:
+                raise urllib.error.URLError(ssl.SSLCertVerificationError("bad cert"))
+            raise TimeoutError("timed out")
+
+        self.download.side_effect = fail
+        with mock.patch.object(prerequisites, "CMAKE_DOWNLOADS", downloads), \
+                mock.patch("builtins.print") as printer:
+            prerequisites.prefetch_cmake_downloads(build_dir, platform_name="win32")
+        output = "\n".join(" ".join(str(arg) for arg in call.args) for call in printer.call_args_list)
+        # Valid archive is preserved and never fetched.
+        self.assertEqual(valid.read_bytes(), valid_bytes)
+        self.assertNotIn("SDL3-3.4.16.tar.gz", output)
+        # Mismatched file is preserved and reported with actual/expected hashes and TLS error.
+        self.assertEqual(bad.read_bytes(), bad_bytes)
+        self.assertIn("sdl_shadercross.tar.gz", output)
+        self.assertIn(f"size={len(bad_bytes)}", output)
+        self.assertIn(bad_actual, output)
+        self.assertIn(bad_expected, output)
+        self.assertIn("HTTPS scanning", output)
+        # Directory target is reported without attempting a download.
+        self.assertIn("dxc_2026_02_20.zip", output)
+        self.assertIn("is a directory", output)
+        # Remaining missing dependency failure is reported with its reason.
+        self.assertIn("opus-1.6.1.tar.gz", output)
+        self.assertIn("timed out", output)
+        self.assertFalse((build_dir / "opus-1.6.1.tar.gz").exists())
+        self.assertEqual(list(build_dir.glob("*.part-*")), [])
+        self.assertEqual(self.download.call_count, 2)
+
+    CMAKE_EXE = shutil.which("cmake")
+
+    @unittest.skipUnless(CMAKE_EXE, "cmake is required to test recomp_download_verified")
+    def test_cmake_recomp_download_verified_preserves_files_and_reports_failures(self):
+        cmake_text = (Path(__file__).resolve().parents[1] / "recomp-runtime/CMakeLists.txt").read_text(
+            encoding="utf-8")
+        match = re.search(
+            r"function\(recomp_download_verified\b.*?^endfunction\(\)",
+            cmake_text,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match, "recomp_download_verified helper missing from CMakeLists.txt")
+        helper = match.group(0)
+
+        def run_helper(url, dest, expected):
+            script = self.root / "run_dl.cmake"
+            script.write_text(
+                f"{helper}\nrecomp_download_verified(\"{url}\" \"{dest.as_posix()}\" \"{expected}\")\n",
+                encoding="utf-8",
+            )
+            return subprocess.run([self.CMAKE_EXE, "-P", str(script)], capture_output=True, text=True,
+                                  timeout=30)
+
+        payload = b"verified-payload"
+        digest = hashlib.sha256(payload).hexdigest()
+        unavailable = (self.root / "absent.tar.gz").as_uri()
+
+        # 1. Valid local archive is reused without touching the network (case-insensitive hash).
+        valid = self.root / "valid.tar.gz"
+        valid.write_bytes(payload)
+        res = run_helper(unavailable, valid, digest.upper())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(valid.read_bytes(), payload)
+        self.assertFalse(valid.with_name(valid.name + ".part").exists())
+
+        # 2. Missing file + unreachable URL leaves no 0-byte archive or .part behind.
+        missing = self.root / "sub/missing.tar.gz"
+        res = run_helper(unavailable, missing, digest)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(missing.exists())
+        self.assertFalse(missing.with_name(missing.name + ".part").exists())
+        # CMake wraps diagnostics depending on the length of the temporary path.
+        self.assertIn(missing.as_posix(), " ".join(res.stderr.split()))
+        self.assertIn(unavailable, res.stderr)
+
+        # 3. Existing wrong-hash file is preserved intact (never truncated to 0 bytes).
+        bad_bytes = b"wrong-bytes"
+        bad = self.root / "bad.tar.gz"
+        bad.write_bytes(bad_bytes)
+        res = run_helper(unavailable, bad, digest)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(bad.read_bytes(), bad_bytes)
+        self.assertFalse(bad.with_name(bad.name + ".part").exists())
+        self.assertIn(f"size={len(bad_bytes)}", res.stderr)
+        self.assertIn(hashlib.sha256(bad_bytes).hexdigest(), res.stderr)
+        self.assertIn(digest, res.stderr)
+
+        # 4. Existing directory is refused without overwriting.
+        dir_dest = self.root / "as_dir.tar.gz"
+        dir_dest.mkdir()
+        res = run_helper(unavailable, dir_dest, digest)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(dir_dest.is_dir())
+        self.assertIn("directory", res.stderr)
+
+        # 5. Hash mismatch on downloaded file removes .part and leaves dest untouched.
+        wrong_src = self.root / "wrong_src.tar.gz"
+        wrong_src.write_bytes(b"corrupt")
+        target = self.root / "target.tar.gz"
+        res = run_helper(wrong_src.as_uri(), target, digest)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name(target.name + ".part").exists())
+        self.assertIn("failed SHA-256 verification", " ".join(res.stderr.split()))
+        self.assertIn(hashlib.sha256(b"corrupt").hexdigest(), res.stderr)
+        self.assertIn(digest, res.stderr)
+
+        # 6. Verified download atomically replaces an existing wrong-hash file.
+        good_src = self.root / "good_src.tar.gz"
+        good_src.write_bytes(payload)
+        res = run_helper(good_src.as_uri(), bad, digest)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(bad.read_bytes(), payload)
+        self.assertFalse(bad.with_name(bad.name + ".part").exists())
 
 
 if __name__ == "__main__":

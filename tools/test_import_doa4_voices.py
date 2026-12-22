@@ -167,6 +167,34 @@ class MappingTests(unittest.TestCase):
             self.assertEqual(voices.read_tuning(os.path.join(chosen, "voice.ini")), {"gap_ms": "700"})
             self.assertEqual(voices.selection_files(os.path.join(out, "zac", "selections")), ["mine_KO_01.wav"])
 
+    def test_receipt_records_only_fighters_with_selections(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "out")
+            os.makedirs(os.path.join(out, "zac", "selections"))
+            wav(os.path.join(out, "zac", "selections", "mine_KO_01.wav"), [9])
+            mapping_path = os.path.join(root, "subset.json")
+            with open(mapping_path, "w", encoding="utf-8") as file:
+                json.dump({"fighters": {
+                    "aya": {"name": "Ayane", "clips": [{"file": "ayane_KO_01.wav", "wave": 0}]},
+                }}, file)
+
+            def fake_decode(_afs, _entries, prefix, folder, _ffmpeg, rows=None, only=None):
+                os.makedirs(folder, exist_ok=True)
+                name = f"{prefix}_000_hit.wav"
+                wav(os.path.join(folder, name), [1, 2])
+                return {0: name}
+
+            with mock.patch.object(voices, "open_archive") as open_arc, \
+                    mock.patch.object(voices, "read_afs_entries", return_value=[]), \
+                    mock.patch.object(voices, "validate_banks"), \
+                    mock.patch.object(voices, "resolve_ffmpeg", return_value="ffmpeg"), \
+                    mock.patch.object(voices, "decode_bank", side_effect=fake_decode):
+                open_arc.return_value.__enter__.return_value = object()
+                self.assertEqual(voices.main(["dummy.iso", "--out", out, "--mapping", mapping_path]), 0)
+            with open(os.path.join(out, ".import-complete"), encoding="utf-8") as file:
+                receipt = json.load(file)
+            self.assertEqual(receipt["fighters"], ["aya", "zac"])
+
 
 class CueTests(unittest.TestCase):
     def test_only_simple_cues_map_to_waves(self):
