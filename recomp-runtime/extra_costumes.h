@@ -63,6 +63,11 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
    locked or missing ID, and -1 only when no usable stock table exists. */
 int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
     uint8_t *group_out, uint8_t *col_out);
+/* Resolves an original unfolded stock (stock_group, col) to its raw ID.
+   Returns 1 for a match, 0 when out of range on an active row, and -1 when
+   the character has no active extra-costumes row. */
+int recomp_extra_costume_stock_id(unsigned character, unsigned stock_group, unsigned col,
+    uint8_t *id_out);
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
     unsigned unlocked, uint8_t *group_out, uint8_t *col_out);
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address);

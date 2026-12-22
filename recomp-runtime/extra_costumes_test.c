@@ -967,6 +967,100 @@ int main(void)
         test_rmdir("ec_src_test");
     }
 
+    /* Kasumi (5, 20 stock groups, 80 IDs) folds stock groups 1->0, 3->2, 5->4.
+       Verify recomp_extra_costume_stock_id returns the original unfolded stock IDs
+       even while IDS/WIDTHS are folded (both Unlock All and Earn mode). */
+    {
+        enum {
+            KAS_IDS = 0x200000u, KAS_WIDTHS = 0x200100u, KAS_PAIRS = 0x200200u, KAS_VALUES = 0x200400u
+        };
+        WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+        ram[0x6e0ee8u] = 8u; ram[0x6e0f08u] = 8u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS; WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS; WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        ram[0x6e0ee8u + 20u] = 5u; ram[0x6e0f08u + 20u] = 5u;
+        WORD(0x6e0f28u + 5u * 4u) = KAS_IDS;
+        WORD(0x6e0fa0u + 5u * 4u) = KAS_WIDTHS;
+        WORD(0x693b54u + 5u * 8u) = KAS_PAIRS;
+        WORD(0x6b2870u + 5u * 4u) = KAS_VALUES;
+        ram[0x6e0ee8u + 5u] = 80u;
+        ram[0x6e0f08u + 5u] = 20u;
+        memset(ram + KAS_WIDTHS, 4, 20u);
+        for (unsigned i = 0u; i < 80u; ++i) {
+            ram[KAS_IDS + i] = (uint8_t)i;
+            WORD(KAS_PAIRS + i * 4u) = (0x1000u + 2u * i) | ((0x1001u + 2u * i) << 16);
+            ram[KAS_VALUES + i] = 1u;
+        }
+        mods = true;
+        manifest_mods = false;
+        christie_mods = false;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        unlocked = 20u;
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 16u); /* 14 folded stock rows + 2 extra groups */
+        uint8_t sid = 0xffu;
+        CHECK(recomp_extra_costume_stock_id(5u, 0u, 0u, &sid) == 1 && sid == 0u);
+        CHECK(recomp_extra_costume_stock_id(5u, 1u, 0u, &sid) == 1 && sid == 4u);
+        CHECK(recomp_extra_costume_stock_id(5u, 2u, 0u, &sid) == 1 && sid == 8u);
+        CHECK(recomp_extra_costume_stock_id(5u, 4u, 0u, &sid) == 1 && sid == 16u);
+        /* Folded row 1 col 0 is stock group 2 (id 8); folded row 2 col 0 is stock group 4 (id 16). */
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u]] == 8u);
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u] + ram[WORD(0x6e0fa0u + 5u * 4u) + 1u]] == 16u);
+        /* Earn mode (unlocked = 2): folded row 1 shifts to extra costume 80, yet stock_id stays 4. */
+        unlocked = 2u;
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 3u); /* 1 merged stock row + 2 extra groups */
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u]] == 80u);
+        CHECK(recomp_extra_costume_stock_id(5u, 1u, 0u, &sid) == 1 && sid == 4u);
+        /* Out-of-range group/col on active row returns 0; unmodded fighter returns -1. */
+        CHECK(recomp_extra_costume_stock_id(5u, 20u, 0u, &sid) == 0);
+        CHECK(recomp_extra_costume_stock_id(5u, 0u, 4u, &sid) == 0);
+        CHECK(recomp_extra_costume_stock_id(1u, 0u, 0u, &sid) == -1);
+
+        /* Kasumi Story manual path (0xc6f28 / 0xc6f3f / 0xc6f50 / shared 0xc7010):
+           test both Earn mode (unlocked=2) and Unlock All (unlocked=20). */
+        const unsigned kas_unlocks[2] = { 2u, 20u };
+        for (unsigned ui = 0u; ui < 2u; ++ui) {
+            unlocked = kas_unlocks[ui];
+            call(0x11e410u, 5u, 0u, 0u);
+            /* Clone lookup (5,2,0,0) from 0xc6f28 returns original stock id 8. */
+            WORD(STACK) = 0x000c6f28u;
+            CHECK(call(0x11e570u, 5u, 2u, 0u) == 8u);
+            /* Shared return 0xc7010 preserves (5,3,0,0) -> original stock id 12. */
+            WORD(STACK) = 0x000c7010u;
+            CHECK(call(0x11e570u, 5u, 3u, 0u) == 12u);
+            /* Mirror comparisons (0xc6f3f / 0xc6f50) use original stock groups:
+               stock group 2 (ids 8..11) matches; stock group 3 (id 12) and extra 80 do not. */
+            WORD(STACK) = 0x000c6f3fu;
+            CHECK(call(0x11e490u, 5u, 8u, 0x90u) == 2u && ram[0x90] == 0u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 10u, 0x90u) == 2u && ram[0x90] == 2u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 12u, 0x90u) == 3u && ram[0x90] == 0u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 80u, 0x90u) == 20u && ram[0x90] == 0u);
+        }
+        /* Non-story / shared-return / ordinary select isolation (with unlocked=20): */
+        unlocked = 20u;
+        call(0x11e410u, 5u, 0u, 0u);
+        /* Ordinary caller on 0x11e570 still delegates to sub_0011E570 (stub returns 80). */
+        WORD(STACK) = 0x00123456u;
+        CHECK(call(0x11e570u, 5u, 2u, 0u) == 80u);
+        /* Shared return 0xc7010 with plain group 1, other char, or other group still delegates. */
+        WORD(STACK) = 0x000c7010u;
+        CHECK(call(0x11e570u, 5u, 1u, 0u) == 80u);
+        CHECK(call(0x11e570u, 0u, 3u, 0u) == 80u);
+        CHECK(call(0x11e570u, 5u, 4u, 0u) == 80u);
+        /* Ordinary caller on 0x11e490 still returns folded row 1 col 4 for stock id 12. */
+        WORD(STACK) = 0x00123456u;
+        CHECK(call(0x11e490u, 5u, 12u, 0x90u) == 1u && ram[0x90] == 4u);
+        /* Non-Kasumi char at 0xc6f3f / 0xc6f50 still uses folded row (Zack id 5 -> row 1 col 1). */
+        WORD(STACK) = 0x000c6f3fu;
+        CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
+        WORD(STACK) = 0x000c6f50u;
+        CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
+        WORD(STACK) = 0u;
+    }
+
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;
