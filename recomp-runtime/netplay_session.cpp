@@ -1396,6 +1396,10 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
        session; nothing writes the pads in between. Clear them now so that step reads
        the same neutral pads on both sides, not each side's last lockstep pads. */
     clearSessionPads();
+    /* A demo can leave attack slots active. Clear both fighters' 15 flag/index
+       pairs before fighter_hitbox_test runs. By the next frame boundary the
+       fight may already have loaded its own slots. */
+    std::memset(recomp_memory(0x0087d320u, 0x3cu), 0, 0x3cu);
     rollback.cur.phase = LivePhase::Pending;
 }
 

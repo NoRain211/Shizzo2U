@@ -169,6 +169,9 @@ static struct {
     uint8_t last_publish_kind;
     uint16_t last_publish_size;
     unsigned lobby_state_calls;
+    unsigned score_calls;
+    uint8_t last_score_kid[8];
+    RecompLiveTvScore last_score;
     RecompLiveTvStatus next_status;
     RecompLiveSession find_session;
     uint32_t next_req;
@@ -230,6 +233,13 @@ static bool mock_tv_status(void *s, RecompLiveRequest req, RecompLiveTvStatus *o
     return true;
 }
 static void mock_tv_lobby_state(void *s, const RecompLiveTvState *st) { (void)s; (void)st; ++mock.lobby_state_calls; }
+static void mock_tv_score(void *s, const uint8_t kid[8], const RecompLiveTvScore *score)
+{
+    (void)s;
+    ++mock.score_calls;
+    memcpy(mock.last_score_kid, kid, 8u);
+    mock.last_score = *score;
+}
 static void mock_tv_publish(void *s, const uint8_t kid[8], uint8_t kind, const uint8_t *p, uint16_t sz)
 {
     (void)s; (void)kid; (void)p;
@@ -276,6 +286,7 @@ static void reset_all(void)
     mock_backend.tv_lobby_state = mock_tv_lobby_state;
     mock_backend.tv_publish = mock_tv_publish;
     mock_backend.tv_set_callbacks = mock_tv_set_callbacks;
+    mock_backend.tv_score = mock_tv_score;
 
     recomp_live_tv_set_native_ui(false);
     recomp_live_backend_set(&mock_backend);
@@ -313,10 +324,19 @@ static void test_shadow_datagrams_and_roster(void)
     st.players[0].virtual_ina = 0x0100010au;
     snprintf(st.players[0].gamertag, sizeof st.players[0].gamertag, "HOSTONE");
     st.players[0].flags = 0x80u;
+    st.players[0].grade = 9u;
 
     uint8_t buf[1024];
     const size_t n2 = recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me);
     CHECK(n2 > 0u && recomp_live_game_datagram_ok(buf, n2));
+    CHECK(buf[0x39u + 0x5du] == 9u); /* a real roster carries each player's grade in its slot */
+
+    /* The lobby row draws the grade from the player's profile record, found by XUID. */
+    *recomp_memory_u32(0x00f1caa8u) = 2u;
+    memcpy(recomp_memory(0x00f1b080u + 0x40u, 8u), &st.players[0].xuid, 8u);
+    *recomp_memory_u32(0x00f1b080u + 0x40u + 0x38u) = 0x00f21d55u;
+    recomp_live_tv_write_roster_grades(&st);
+    CHECK(*recomp_memory(0x00f21d55u + 0x25u, 1u) == 9u);
     CHECK(buf[0x34u] == 3u); /* Host in slot 0, placeholder in slot 1, spectator in slot 2! */
     uint64_t slot2_xuid = 0u;
     memcpy(&slot2_xuid, buf + 0x39u + 2u * 0x5eu + 0x24u, 8u);
@@ -807,6 +827,9 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     st.players[1].virtual_ina = 0x0700010au;
     snprintf(st.players[1].gamertag, sizeof st.players[1].gamertag, "CHALLENGER");
     mock.cbs.on_state(&st, mock.cbs.user);
+    /* The viewer is told role 4, as a native joiner watching a match is; role 5 would count it down into the next match. */
+    CHECK(injected_count > 0u && injected_packets[injected_count - 1u][2] == 8u &&
+        injected_packets[injected_count - 1u][12] == 4u);
 
     /* Press A during IN_FIGHT -> arms join_after_match, does NOT leave WATCHING yet! */
     press_pad(0u, 0u, 120u);
@@ -907,7 +930,99 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     *recomp_memory_u32(0x00f099ecu) = 0u;
     recomp_live_tv_tick(414u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 0u); /* the session went first: no abort flag stays for a later fight */
     recomp_live_tv_close_browser();
+
+    /* A watched match's end: role 1 and the battle task's abort flag, since the
+       game drops a msg10 END unless its role is 5. A game still waiting for the
+       header or first frame is let on to that task. An END before any header
+       ends nothing. The viewer keeps watching the lobby. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(415u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory(0x00df5dd8u, 1u) = 7u; /* the Live scene */
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    RecompLiveTvFrame end_frame;
+    memset(&end_frame, 0, sizeof end_frame);
+    memcpy(end_frame.kid, mock.rows[0].session.id.kid, 8u);
+    end_frame.stream_kind = RECOMP_LIVE_TV_STREAM_END;
+    end_frame.size = 0x19u;
+    end_frame.data[0x10] = 10u;
+    end_frame.data[0x14] = 0x19u;
+    injected_count = 0u; /* the capture holds 16 packets */
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(injected_count == 0u && *recomp_memory_u32(0x008a3ca4u) == 0u);
+    RecompLiveTvFrame header_frame;
+    memset(&header_frame, 0, sizeof header_frame);
+    memcpy(header_frame.kid, mock.rows[0].session.id.kid, 8u);
+    header_frame.stream_kind = RECOMP_LIVE_TV_STREAM_HEADER;
+    header_frame.size = 0x1du;
+    header_frame.data[0x10] = 2u;
+    header_frame.data[0x14] = 0x1du;
+    mock.cbs.on_frame(&header_frame, mock.cbs.user);
+    injected_count = 0u;
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(injected_count == 1u && injected_packets[0][2] == 8u && injected_packets[0][12] == 1u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    *recomp_memory_u32(0x00f192d4u) = 9u; /* this player's grade; the lobby page last showed none */
+    *recomp_memory_u32(0x00f1ac04u) = 2u; /* still waiting for the header */
+    recomp_live_tv_tick(417u);
+    CHECK(*recomp_memory_u32(0x00f25a7cu) == 9u); /* no grade change to announce back in the lobby */
+    CHECK(*recomp_memory_u32(0x00f1ac04u) == 0u);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(418u);
+    CHECK(injected_count == 1u && recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+
+    /* A delayed first tick past the 5 s step deadline must still clear a
+       msg10 wait state and keep TV_BATTLE_ABORT armed for the battle task. */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f1ac04u) = 4u;
+    mock.cbs.on_frame(&header_frame, mock.cbs.user);
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    recomp_live_tv_tick(6000u);
+    CHECK(*recomp_memory_u32(0x00f1ac04u) == 0u && *recomp_memory_u32(0x008a3ca4u) == 1u);
+    *recomp_memory_u32(0x008a3ca4u) = 0u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(6001u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+
+    /* Leaving mid-round goes the same way, and the session goes only once the
+       fight is gone and the lobby page is back. g_game_mode stays 5 after a
+       fight, so the Live scene lets the match list open again. */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    injected_count = 0u;
+    const unsigned leaves_before = guest_leave_calls;
+    press_pad(0u, 1u, 430u); /* B while watching a fight */
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before);
+    CHECK(injected_packets[injected_count - 1u][2] == 8u && injected_packets[injected_count - 1u][12] == 1u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    const unsigned inj_abort = injected_count;
+    recomp_live_tv_tick(431u);
+    CHECK(guest_leave_calls == leaves_before);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(432u);
+    CHECK(guest_leave_calls == leaves_before); /* not yet on the lobby page */
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    recomp_live_tv_tick(433u);
+    CHECK(guest_leave_calls == leaves_before + 1u && injected_count == inj_abort);
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(434u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER); /* in g_game_mode 5 */
+    recomp_live_tv_close_browser();
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00df5dd8u, 1u) = 0u;
 
     /* Malformed relayed msg10 frame (wrong subtype/size) MUST be rejected before injection. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
@@ -934,6 +1049,57 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     const unsigned leaves_before_reset = guest_leave_calls;
     recomp_live_tv_reset();
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
+
+    /* Logoff mid-fight keeps the deferred end: the battle task still sees the
+       abort, and the session goes only once the lobby page is back. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(450u);
+    RecompLiveTvState watched;
+    memset(&watched, 0, sizeof watched);
+    memcpy(watched.kid, mock.rows[0].session.id.kid, 8u);
+    watched.flags = RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    watched.player_count = 2u;
+    watched.fighter0_xuid = watched.players[0].xuid = 0x0009000000000055ull;
+    watched.fighter1_xuid = watched.players[1].xuid = 0x0009000000000056ull;
+    mock.cbs.on_state(&watched, mock.cbs.user);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    const unsigned leaves_before_fight_logoff = guest_leave_calls;
+    /* Closing the logon task and then running cleanup clears the guest
+       queue twice. The second role packet still needs the original host. */
+    uint32_t last_seq = 0u;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        injected_count = 0u;
+        recomp_live_tv_on_logoff();
+        CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight_logoff);
+        CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+        CHECK(injected_count == 1u && injected_sizes[0] == 20u && injected_packets[0][2] == 8u &&
+            injected_packets[0][3] == 4u && injected_packets[0][12] == 1u);
+        CHECK(memcmp(injected_packets[0] + 4u, &watched.fighter0_xuid, 8u) == 0);
+        uint32_t seq;
+        memcpy(&seq, injected_packets[0] + 16u, sizeof seq);
+        CHECK(seq > last_seq);
+        last_seq = seq;
+    }
+    *recomp_memory_u32(0x00f09a44u) = 1u; /* the game accepted the lobby role */
+    injected_count = 0u;
+    recomp_live_tv_on_logoff();
+    CHECK(injected_count == 0u);
+    recomp_live_tv_tick(451u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u && guest_leave_calls == leaves_before_fight_logoff);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(452u);
+    CHECK(guest_leave_calls == leaves_before_fight_logoff); /* not yet on the lobby page */
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    recomp_live_tv_tick(453u);
+    CHECK(guest_leave_calls == leaves_before_fight_logoff + 1u);
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
 }
 
 /* 6. Fight/match-setup RB guard (never steal fighting RB macro or tear down
@@ -1179,6 +1345,50 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == leaves_before_fight + 1u);
 }
 
+/* 6. A public lobby's host sends its fight's scoreboard once a second while its game shows the fight. */
+static void test_host_sends_scoreboard(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u};
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f1c93cu) = 1u;  /* host */
+    *recomp_memory_u32(0x00f09a44u) = 4u;  /* match running */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;  /* g_game_mode_state: in the match */
+    *recomp_memory(0x0087ae08u, 1u) = 45u;
+    *recomp_memory(0x0087ae31u, 1u) = 5u;
+    *recomp_memory(0x0087ae31u + 0x94u, 1u) = 13u;
+    const int16_t life[2] = {120, -10};
+    memcpy(recomp_memory(0x0087ae54u, 2u), &life[0], 2u);
+    memcpy(recomp_memory(0x0087ae54u + 0x94u, 2u), &life[1], 2u);
+    *recomp_memory_u16(0x0087d498u) = 240u;
+    *recomp_memory_u16(0x0087d49au) = 240u;
+
+    recomp_live_tv_tick(100u);
+    CHECK(mock.score_calls == 0u); /* the first waits a second */
+    recomp_live_tv_tick(1100u);
+    CHECK(mock.score_calls == 1u && memcmp(mock.last_score_kid, kid, 8u) == 0 &&
+        mock.last_score.timer == 45u && mock.last_score.character[0] == 5u &&
+        mock.last_score.character[1] == 13u && mock.last_score.life[0] == 120 &&
+        mock.last_score.life[1] == -10 && mock.last_score.max_life[0] == 240u &&
+        mock.last_score.max_life[1] == 240u);
+    recomp_live_tv_tick(1600u);
+    CHECK(mock.score_calls == 1u);
+    recomp_live_tv_tick(2100u);
+    CHECK(mock.score_calls == 2u);
+
+    /* Back in the lobby, and as a non-host, nothing is sent. */
+    *recomp_memory_u32(0x00f09a44u) = 1u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(3200u);
+    CHECK(mock.score_calls == 2u);
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    recomp_live_tv_tick(4300u);
+    CHECK(mock.score_calls == 2u);
+}
+
 /* 7. Viewer join toast: pops up "<user> has joined DOA TV" for 3 s, then disappears
       (no constant viewer counter); sync/leave events never trigger a toast. */
 static void test_viewer_join_toast_timeout(void)
@@ -1322,6 +1532,7 @@ int main(void)
     test_teardown_guard_direct_full_watch_and_backend_sync();
     test_join_after_match_and_lobby_exit_freeze();
     test_fight_pad_guard_and_step_back_safety();
+    test_host_sends_scoreboard();
     test_viewer_join_toast_timeout();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;

@@ -137,6 +137,26 @@ int main(void)
         !chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_reset();
 
+    /* Text Chat placement: survives reset, reaches the snapshot; Off hides the
+       overlay, ignores T and closes an open input box. */
+    recomp_live_chat_set_placement(RECOMP_LIVE_CHAT_FLOAT);
+    recomp_live_chat_reset();
+    recomp_live_chat_set_session(true, kid_a);
+    recomp_live_chat_receive(kid_a, 44u, "Ayane", "gg", 30000u);
+    check("float placement kept across reset",
+        recomp_live_chat_snapshot(&snap, 30000u) && snap.placement == RECOMP_LIVE_CHAT_FLOAT);
+    recomp_live_chat_tick(30010u, true, false);
+    check("typing opened before off", chat_typing() && recomp_input_keyboard_text_wanted());
+    recomp_live_chat_set_placement(RECOMP_LIVE_CHAT_OFF);
+    recomp_live_chat_tick(30020u, false, false);
+    check("off closes typing and hides", !chat_typing() && !recomp_input_keyboard_text_wanted() &&
+        !recomp_live_chat_should_draw(30020u) && !recomp_live_chat_snapshot(&snap, 30020u));
+    recomp_live_chat_tick(30030u, true, false);
+    check("off ignores T", !chat_typing() && !recomp_input_keyboard_text_wanted());
+    recomp_live_chat_set_placement(99u);
+    check("unknown placement is left", recomp_live_chat_snapshot(&snap, 30040u) &&
+        snap.placement == RECOMP_LIVE_CHAT_LEFT);
+
     if (failures != 0) return 1;
     puts("PASS live chat handles typing, hotkeys, filtering, fading, and session transitions");
     return 0;

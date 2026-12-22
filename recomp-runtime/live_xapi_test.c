@@ -198,11 +198,13 @@ void recomp_live_transport_qos_stop(unsigned slot)
 /* The transport's peer table, which a logoff forgets. */
 static unsigned forget_calls;
 static uint32_t forget_ina;
+static bool tv_role_queued;
 
 void recomp_live_transport_forget(uint32_t virtual_ina)
 {
     ++forget_calls;
     forget_ina = virtual_ina;
+    if (virtual_ina == 0u) tv_role_queued = false;
 }
 
 /* Rollback session state for testing hidden-rerun suppression and rollback-safe handles. */
@@ -214,11 +216,11 @@ bool recomp_live_rollback_active(void) { return stub_rollback_active; }
 bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
 uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
 
-/* DOA TV (live_tv.c) is not linked: nothing spectates and there is nothing to reset. */
+/* Model the lobby role packet a viewer queues on mid-fight logoff. */
 void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
-void recomp_live_tv_on_logoff(void) {}
+void recomp_live_tv_on_logoff(void) { tv_role_queued = true; }
 bool recomp_live_tv_spectating(void) { return false; }
 
 static unsigned session_update_calls;
@@ -680,6 +682,7 @@ static unsigned logoff_calls;
 static void counting_logoff(void *self)
 {
     ++logoff_calls;
+    tv_role_queued = false; /* client_logoff clears the guest queue via sign_out */
     if (presence_inner != NULL && presence_inner->logoff != NULL) presence_inner->logoff(self);
 }
 
@@ -838,6 +841,7 @@ int main(void)
     check("services are available", call2(thunk_service_info, 1u, 0u) == 0u &&
         call2(thunk_service_info, 14u, 0u) == 0u);
     close_task(logon_task);
+    check("the lobby role survives the backend logoff", tv_role_queued);
     check("closing the logon task reports offline", online_changes == 2u && !online_last);
     check("closing the logon task logs the backend off", logoff_calls == 1u);
 
@@ -847,6 +851,7 @@ int main(void)
     memcpy(&guest[USERS2 + 0x70u], &guest[USERS], 0x70u);
     logon_args[0] = USERS2;
     check("logon at slot 1 returns S_OK", call(thunk_logon, logon_args, 5u) == 0u);
+    check("a new logon drops any unconsumed lobby role", !tv_role_queued);
     const uint32_t slot_task = peek32(TASK_OUT);
     check("logon at slot 1 completes", wait_task(slot_task) == TASK_LOGON);
     const uint32_t slot_users = call0(thunk_logon_users);
@@ -1922,6 +1927,7 @@ int main(void)
     check("xonline cleanup", call0(thunk_xonline_cleanup) == 0u && forget_calls == forgotten + 1u &&
         forget_ina == 0u);
     check("xonline cleanup logs the backend off", logoff_calls == logoffs + 1u);
+    check("the lobby role survives XOnlineCleanup", tv_role_queued);
 
     /* --- handles the game closes twice, or closes with none --- */
     check("close zero", call1(thunk_task_close, 0u) == 0u);
@@ -1938,6 +1944,7 @@ int main(void)
     recomp_live_xapi_reset();
     check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
     check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
+    check("a host reset queues no lobby role", !tv_role_queued);
     check("a reset forgets transport routes", forget_calls == forgets_before_reset + 1u && forget_ina == 0u);
 
     test_profile_former_mac(&presence_backend);
