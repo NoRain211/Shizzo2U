@@ -116,6 +116,35 @@ int recomp_kernel_memory_test(void)
     check("final virtual committed", after[3], before[3]);
     check("final virtual reserved", after[4], before[4]);
 
+    /* The memory above the retail 64 MB holds the mod models; a fixed mapping
+       there, or one that crosses into it, must be refused and leave it as it
+       is. */
+    for (uint32_t i = 0u; i < 0x2000u; i += 4u) *recomp_memory_u32(XBOX_MOD_RAM_BASE + i) = 0x0badf00du ^ i;
+    snapshot(before);
+    *recomp_memory_u32(TEST_BASE) = XBOX_MOD_RAM_BASE + 0x1000u;
+    *recomp_memory_u32(TEST_SIZE) = 0x1000u;
+    check("mod ram mapping refused", CALL(184u, TEST_BASE, 0u, TEST_SIZE, 0x3000u, 4u), 0xc0000017u);
+    *recomp_memory_u32(TEST_BASE) = XBOX_MOD_RAM_BASE - 0x1000u;
+    *recomp_memory_u32(TEST_SIZE) = 0x2000u;
+    check("mod ram straddle refused", CALL(184u, TEST_BASE, 0u, TEST_SIZE, 0x3000u, 4u), 0xc0000017u);
+    snapshot(after);
+    check("refused mapping keeps budget", after[2], before[2]);
+    check("refused mapping keeps virtual committed", after[3], before[3]);
+    check("refused mapping keeps virtual reserved", after[4], before[4]);
+    /* Up to the boundary is the guest's own memory, and stays untouched above
+       it. */
+    *recomp_memory_u32(TEST_BASE) = XBOX_MOD_RAM_BASE - 0x1000u;
+    *recomp_memory_u32(TEST_SIZE) = 0x1000u;
+    check("mapping to the boundary", CALL(184u, TEST_BASE, 0u, TEST_SIZE, 0x3000u, 4u), 0u);
+    check("mapping to the boundary address", *recomp_memory_u32(TEST_BASE), XBOX_MOD_RAM_BASE - 0x1000u);
+    uint32_t intact = 1u;
+    for (uint32_t i = 0u; i < 0x2000u; i += 4u)
+        if (*recomp_memory_u32(XBOX_MOD_RAM_BASE + i) != (0x0badf00du ^ i)) intact = 0u;
+    check("mod ram bytes kept", intact, 1u);
+    check("mapping to the boundary free", CALL(199u, TEST_BASE, TEST_SIZE, 0x8000u), 0u);
+    snapshot(after);
+    check("boundary mapping freed budget", after[2], before[2]);
+
     /* High-water snapshot round-trip: stale tail bytes must not break _equal,
        mutated trailing slots must be cleared on restore, and a freed fixed-
        address virtual mapping leaves a trailing all-zero slot that save() trims

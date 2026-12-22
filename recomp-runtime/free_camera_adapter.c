@@ -460,7 +460,7 @@ static void populate_controller_controls(RecompOverlayText *text)
 static void populate_keyboard_controls(RecompOverlayText *text)
 {
     text->camera.input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
-    const int b_key = state.photo ? recomp_input_host_bound(RECOMP_INPUT_BIND_B, false) : -1;
+    const int b_key = state.photo ? recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL) : -1;
     const char *b_name = !state.photo || b_key == 0x1b ? NULL : recomp_input_host_source_name(false, b_key);
 
     recomp_overlay_add_control(text, 0u, "WASD", '\0', NULL, "Move");
