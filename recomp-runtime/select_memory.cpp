@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
+#include "costume_select.h"
 #include "extra_costumes.h"
 #include "kernel_abi.h"
 #include "settings_file.h"
@@ -48,6 +49,9 @@ enum {
     SELECT_RECORD_COSTUME = 0x13u,
     SELECT_RECORD_CURSOR = 0x14u,
     SELECT_RECORD_SIDE = 0x18u,
+    SIDE_SLOT = 0x008a56dcu,      /* side -> controller slot */
+    PAD_SLOTS = 0x006e2264u,      /* slot -> physical pad, stride 8 */
+    PAD_PRESSED = 0x0087d268u,    /* pressed edges, stride 0x30 */
     SIDE_IN_USE = 0x008a56d4u, /* per side: a human pad plays it */
     SELECT_DEFAULT_CURSOR = 0xffu,
     MAX_CHARACTER = 0x1cu,
@@ -61,6 +65,8 @@ extern "C" {
 void sub_0011EE20(void); /* select_player_reset(record, cursor) */
 void sub_0011EFF0(void); /* select_get_pick_slot_index(record) */
 void sub_00121650(void); /* select_setup_new_match() */
+void sub_00123E90(void); /* select_state_choose_costume(state, record) */
+void sub_00122B20(void); /* select_cycle_costume(state, record, direction) */
 void sub_00122FA0(void); /* select_confirm_character(state, slot, column) */
 void sub_0011E360(void); /* select_character_to_cursor_index(character) */
 void sub_0011E250(void); /* select_get_grid_character(cursor) */
@@ -88,9 +94,14 @@ bool liveSelect()
         *recomp_memory(ONLINE_SELECT_FLAG, 1u) != 0u;
 }
 
+bool offline()
+{
+    return installed && !sessionOnline && !liveSelect();
+}
+
 bool enabled()
 {
-    return installed && featureEnabled && !sessionOnline && !liveSelect();
+    return featureEnabled && offline();
 }
 
 bool verbose()
@@ -210,7 +221,7 @@ void load()
 }
 
 /* A byte-returning guest routine with cdecl arguments. */
-uint32_t call_byte(RecompFunction function, uint32_t *arguments, unsigned count)
+uint32_t call_byte(RecompFunction function, const uint32_t *arguments, unsigned count)
 {
     return kernel_call_lifted(function, arguments, count) & 0xffu;
 }
@@ -311,6 +322,89 @@ void player_reset()
     kernel_return(1u, 0u);
 }
 
+/* Only the cycle and confirmation nested in choose_costume belong to the
+   virtual row. The same routines also run for Random and preset picks. */
+struct CostumeList {
+    uint32_t record;
+    unsigned slot;
+    bool confirmed;
+};
+CostumeList *currentList;
+
+void cycle_costume()
+{
+    if (!currentList || kernel_arg(2) != currentList->record) {
+        sub_00122B20();
+        return;
+    }
+    const unsigned slot = currentList->slot;
+    const uint32_t record = currentList->record;
+    const uint32_t args[] = {kernel_arg(1), record, kernel_arg(3)};
+    const bool up = static_cast<int32_t>(args[2]) < 0;
+    const bool selected = costume_select::active(slot);
+    if (selected) {
+        costume_select::leave(slot);
+        if (!up) {
+            kernel_return(0, 0);
+            return;
+        }
+    }
+    /* Let the game skip unavailable and duplicate groups. At wrap, keep
+       the first legal group underneath DOAXBV, even on a one-costume profile. */
+    uint8_t *group = recomp_memory(record + guest_byte(record + SELECT_RECORD_CURSOR), 1);
+    const uint8_t before = *group;
+    uint32_t changed = kernel_call_lifted(sub_00122B20, args, 3);
+    if (!selected && (up ? *group >= before : *group <= before) && costume_select::enter(slot)) {
+        if (up) {
+            *group = before;
+            changed = 0;
+        }
+        note("slot %u entered DOAXBV on base %u", slot, *group);
+    }
+    kernel_return(0, changed);
+}
+
+RecompFunction choose_costume_next()
+{
+    RecompFunction extra = recomp_extra_costumes_lookup_manual(0x00123e90u);
+    return extra != nullptr ? extra : sub_00123E90;
+}
+
+void choose_costume()
+{
+    const uint32_t args[] = {kernel_arg(1), kernel_arg(2)};
+    const uint32_t record = args[1];
+    if (!offline() || pad_of(record) < 0 ||
+        !costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
+        choose_costume_next()();
+        return;
+    }
+    const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
+    const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
+    const unsigned padSlot = side < SELECT_RECORD_COUNT ? guest_byte(SIDE_SLOT + side) : SELECT_RECORD_COUNT;
+    const unsigned pad = padSlot < SELECT_RECORD_COUNT ? guest_byte(PAD_SLOTS + padSlot * 8) : SELECT_RECORD_COUNT;
+    const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
+    if (cursor >= SELECT_RECORD_GROUPS || pad >= SELECT_RECORD_COUNT || slot >= SELECT_RECORD_COUNT) {
+        choose_costume_next()();
+        return;
+    }
+    const uint32_t pressed = *recomp_memory_u32(PAD_PRESSED + pad * 0x30);
+    CostumeList list{record, slot, false};
+    uint32_t result = 1;
+    if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, pressed)) {
+        currentList = &list;
+        result = kernel_call_lifted(choose_costume_next(), args, 2);
+        currentList = nullptr;
+        if (list.confirmed || (pressed & 0x220u)) {
+            costume_select::finish(slot, list.confirmed);
+            kernel_return(0, result);
+            return;
+        }
+    }
+    costume_select::draw(slot, guest_byte(record + cursor));
+    kernel_return(0, result);
+}
+
 /* select_confirm_character(state, pad slot, column) runs when the player
    confirms the costume (select_state_choose_costume, 0x123e90) or confirms
    Random, so the record's costume group is final here. Random and locked
@@ -327,6 +421,9 @@ void confirm_character()
         pickSlot = call_byte(sub_0011EFF0, &record, 1u);
     }
     uint32_t arguments[3] = {state, slot, column};
+    if (currentList && slot < SELECT_RECORD_COUNT &&
+        currentList->record == SELECT_RECORD_BASE + slot * SELECT_RECORD_STRIDE)
+        currentList->confirmed = true;
     const uint32_t result = kernel_call_lifted(sub_00122FA0, arguments, 3u);
 
     if (enabled() && slot < SELECT_RECORD_COUNT) {
@@ -359,6 +456,7 @@ void confirm_character()
    costume list opens, so both start on it without jumping from costume 0. */
 void setup_new_match()
 {
+    costume_select::reset();
     const uint32_t result = kernel_call_lifted(sub_00121650, nullptr, 0u);
     if (enabled()) {
         for (unsigned pad = 0u; pad < SELECT_RECORD_COUNT; ++pad) {
@@ -391,6 +489,7 @@ void recomp_select_memory_install(const char *path, bool online)
     featureEnabled = false;
     sessionOnline = online;
     installed = true;
+    costume_select::reset();
     load();
     note("installed from %s%s", settingsPath.c_str(), online ? " (online)" : "");
 }
@@ -403,6 +502,7 @@ void recomp_select_memory_set_enabled(bool on)
 
 void recomp_select_memory_set_online(bool online)
 {
+    if (online) costume_select::reset();
     sessionOnline = online;
 }
 
@@ -432,7 +532,9 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t guest_address)
     switch (guest_address) {
     case 0x0011ee20u: return player_reset;
     case 0x00121650u: return setup_new_match;
+    case 0x00122b20u: return cycle_costume;
     case 0x00122fa0u: return confirm_character;
+    case 0x00123e90u: return choose_costume;
     default: return NULL;
     }
 }

@@ -108,6 +108,20 @@ void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
 bool recomp_costume_menu_enabled(void) { return true; }
 bool recomp_costume_menu_keep_head(void) { return true; }
 int recomp_costume_menu_opacity(unsigned team) { last_opacity_team = team; return 100; }
+int recomp_costume_menu_girl(uint8_t ch)
+{
+    switch (ch) {
+    case 0x01u: return 2;
+    case 0x05u: return 3;
+    case 0x07u: return 4;
+    case 0x0cu: return 5;
+    case 0x0du: return 6;
+    case 0x0eu:
+    case 0x15u: return 1;
+    case 0x14u: return 0;
+    default: return -1;
+    }
+}
 void recomp_costume_menu_poll(uint32_t present) { (void)present; }
 
 RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned fighter, unsigned slot,

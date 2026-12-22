@@ -431,13 +431,18 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
         recomp_christie_lookup_manual(guest_address) != NULL)
         return unlocked_costume_groups;
+    /* Both select_memory.cpp (DOAXBV virtual slot) and extra_costumes.c (color
+       variants) hook select_state_choose_costume (0x123e90). select_memory runs
+       first and chains to extra_costumes when the DOAXBV picker is inactive. */
+    if (function == NULL && guest_address == 0x00123e90u)
+        function = recomp_select_memory_lookup_manual(guest_address);
     /* Extra costume additions: list length, reverse lookup and loose files. */
     if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
     if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
     /* Native DOA4 MULTI_CLOTH solver for offline add-on costumes (multi_cloth.c). */
     if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
-    /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
+    /* Offline Character Select wraps the stock list for DOAXBV and remembers picks. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* Options -> Language persists across restarts (.recomp-storage/language.json). */
     if (function == NULL) function = recomp_language_settings_lookup_manual(guest_address);

@@ -452,6 +452,74 @@ void drawCameraControlsDock(const RecompOverlayCameraHud &hud, float width, floa
     ImGui::End();
 }
 
+/* The stock COS. tabs are about 54 x 18 at 480p. Draw the suit as geometry
+   so the badge works with both Roboto and ImGui's fallback font. */
+void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool selected)
+{
+    const ImVec2 end(pos.x + width, pos.y + 18.f * s);
+    const ImU32 fill = selected ? IM_COL32(5, 52, 111, 255) : IM_COL32(54, 59, 68, 255);
+    const ImU32 rim = selected ? IM_COL32(134, 211, 255, 255) : IM_COL32(176, 184, 196, 255);
+    dl->AddRectFilled(pos, end, fill, 3.f * s);
+    dl->AddRectFilled(pos, ImVec2(end.x, pos.y + 8.f * s), IM_COL32(255, 255, 255, 37),
+        3.f * s, ImDrawFlags_RoundCornersTop);
+    dl->AddRect(pos, end, rim, 3.f * s, 0, s);
+
+    const auto point = [&](float x, float y) { return ImVec2(pos.x + x * s, pos.y + y * s); };
+    const ImVec2 suit[] = {
+        point(4, 2), point(6, 2), point(7, 5), point(9, 6), point(11, 5), point(12, 2),
+        point(14, 2), point(13, 6), point(12, 9), point(14, 12), point(11, 14),
+        point(10, 16), point(8, 16), point(7, 14), point(4, 12), point(6, 9), point(5, 6),
+    };
+    dl->AddConcavePolyFilled(suit, IM_ARRAYSIZE(suit), selected ? kGoldCol : kBrightCol);
+    ImFont *font = ImGui::GetFont();
+    ImVec2 label;
+    const float size = recomp_overlay_hud_fit_font_size(font, 13.f * s, 0.7f, width - 20.f * s, "SWIM", &label);
+    dl->AddText(font, size, ImVec2(pos.x + (width + 14.f * s - label.x) * 0.5f,
+        pos.y + (18.f * s - size) * 0.5f), kBrightCol, "SWIM");
+}
+
+/* Match the game's 4:3 or centered 16:9 menu layer. The extra row sits
+   directly below the ten visible stock rows, inside the portrait footer. */
+void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &picture)
+{
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    const float aspect = picture.width() / picture.height() > 4.f / 3.f + 0.001f ? 16.f / 9.f : 4.f / 3.f;
+    const float scale = std::min(picture.height(), picture.width() / aspect) / 480.f;
+    const float sx = scale * aspect * 0.75f;
+    const float cx = (picture.x0 + picture.x1) * 0.5f;
+    const float cy = (picture.y0 + picture.y1) * 0.5f;
+    for (unsigned side = 0; side < 2; ++side) {
+        const auto &slot = text.suits[side];
+        if (!slot.visible) continue;
+        const float x = cx + (side ? 9.f : -279.f) * sx;
+        const float width = 270.f * sx;
+        auto row = [&](float y, float height, const char *label, ImU32 bg, ImU32 fg, float px, bool badge = false) {
+            const float top = cy + (y - 240.f) * scale;
+            dl->AddRectFilled(ImVec2(x, top), ImVec2(x + width, top + height * scale), bg, 3.f * scale);
+            const float badgeWidth = badge ? 54.f * sx : 0.f;
+            if (badge) drawSwimBadge(dl, ImVec2(x, top + (height - 18.f) * scale * 0.5f),
+                badgeWidth, scale, slot.active);
+            const float size = recomp_overlay_hud_fit_font_size(font, px * scale, 0.55f,
+                width - badgeWidth - 16.f * scale, label);
+            dl->AddText(font, size, ImVec2(x + badgeWidth + 8.f * scale, top + (height * scale - size) * 0.5f),
+                fg, label);
+        };
+        const ImU32 selected = IM_COL32(15, 83, 156, 255);
+        const ImU32 panel = IM_COL32(12, 19, 31, 245);
+        if (slot.browsing) {
+            row(96, 24, slot.title, panel, kGoldCol, 14, true);
+            for (unsigned i = 0; i < slot.row_count && i < RECOMP_SUIT_ROWS; ++i)
+                row(120.f + i * 24.f, 24, slot.rows[i], i == slot.highlight ? selected : panel,
+                    i == slot.highlight ? kGoldCol : kBrightCol, 14);
+            row(289, 23, slot.hint, panel, kBrightCol, 12);
+        } else {
+            row(289, 23, slot.title, slot.active ? selected : panel, slot.active ? kGoldCol : kBrightCol, 14, true);
+            if (slot.active) row(449, 22, slot.hint, panel, kBrightCol, 12);
+        }
+    }
+}
+
 void drawStageVariantIcon(ImDrawList *dl, ImVec2 center, float r, uint8_t icon)
 {
     const float stroke = std::max(1.0f, r * 0.22f);
@@ -970,7 +1038,10 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         drawRandomHintPill(dl, state, hud.random_hint, layout);
     }
 
-    if (has_modal_text) {
+    if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {
+        drawSuitSlots(*text, recomp_overlay_hud_compute_layout(io.DisplaySize.x, io.DisplaySize.y,
+            display_aspect, false, false, false, false).picture);
+    } else if (has_modal_text) {
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);
     }
     buildChatPanel(io.DisplaySize.x, io.DisplaySize.y, display_aspect);

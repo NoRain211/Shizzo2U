@@ -139,9 +139,16 @@ def doaxbv_disc():
     private/doaxbv-path.txt (the launchers' "Choose DOAXBV disc"), then a
     DOAXBV image or extracted folder placed in private/, then the disc of a
     doaxbv-re checkout beside this one; a found disc is remembered."""
+    def suit_folder(path):
+        # Ultimate's DOA2 folder has both archive names, plus a second HDD
+        # archive. Older launches may already have remembered that folder.
+        return ((path / "datahdd.afs").is_file() and (path / "datadvd.afs").is_file()
+                and not (path / "datahdd2.afs").is_file())
+
     named = os.environ.get("RECOMP_DOAXBV_DISC")
     if named:
-        return Path(named)
+        path = Path(named)
+        return path if not path.is_dir() or suit_folder(path) else None
     path_file = ROOT / "private" / "doaxbv-path.txt"
 
     def remember(path):
@@ -157,7 +164,7 @@ def doaxbv_disc():
         except (OSError, UnicodeDecodeError):
             lines = []
         remembered = lines[0].strip() if lines else ""
-        if remembered and Path(remembered).exists():
+        if remembered and (Path(remembered).is_file() or suit_folder(Path(remembered))):
             return Path(remembered)
     for image in sorted((ROOT / "private").glob("*.iso")):
         name = image.name.lower()
@@ -167,7 +174,7 @@ def doaxbv_disc():
     sister = ROOT.parent / "doaxbv-re" / "private" / "disc"
     for afs in [*sorted((ROOT / "private").glob("*/datahdd.afs")), *sorted((ROOT / "private").glob("*/*/datahdd.afs")),
                 sister / "datahdd.afs", *sorted(sister.glob("*/datahdd.afs"))]:
-        if afs.is_file() and (afs.parent / "datadvd.afs").is_file():
+        if suit_folder(afs.parent):
             remember(afs.parent)
             return afs.parent
     return None

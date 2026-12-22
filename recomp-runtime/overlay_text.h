@@ -59,7 +59,17 @@ typedef struct RecompOverlayCameraHud {
     RecompOverlayControl controls[RECOMP_OVERLAY_CONTROLS];
 } RecompOverlayCameraHud;
 
+enum { RECOMP_SUIT_ROWS = 7 };
+typedef struct RecompOverlaySuitSlot {
+    bool visible, active, browsing;
+    unsigned row_count, highlight;
+    char title[RECOMP_OVERLAY_LINE_SIZE];
+    char rows[RECOMP_SUIT_ROWS][RECOMP_OVERLAY_LINE_SIZE];
+    char hint[RECOMP_OVERLAY_LINE_SIZE];
+} RecompOverlaySuitSlot;
+
 typedef struct RecompOverlayText {
+    RecompOverlaySuitSlot suits[2];
     char title[RECOMP_OVERLAY_LINE_SIZE];
     char line[RECOMP_OVERLAY_LINES][RECOMP_OVERLAY_LINE_SIZE];
     unsigned count;
@@ -85,6 +95,7 @@ bool recomp_overlay_empty(const RecompOverlayText *text);
 typedef enum RecompOverlaySource {
     RECOMP_OVERLAY_QUIT_PROMPT,
     RECOMP_OVERLAY_SPECTATOR,
+    RECOMP_OVERLAY_COSTUME_SELECT,
     RECOMP_OVERLAY_FREE_CAMERA,
     RECOMP_OVERLAY_SOURCES,
 } RecompOverlaySource;
