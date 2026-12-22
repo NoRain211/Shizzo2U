@@ -28,10 +28,11 @@ static uint32_t online_xuid_hi = 0x55667788u;      /* at 0xf191f8 */
 static uint32_t online_player_count;               /* at 0xf099ec */
 static uint32_t online_session_active_flag;        /* sub_0029F790 return */
 static uint8_t stage_groups[8];                    /* at 0x693370 */
+static uint8_t stage_partners[70];                 /* at 0x695978 */
 static uint8_t time_attack_pool[0x16];             /* at 0x692ba4 */
 static uint8_t rotation_index;                     /* at 0x8783b5 */
 static uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
-static uint8_t tag_index, team_index, battle_mode, opponent_index, new_course;
+static uint8_t tag_index, team_index, battle_mode, battle_players, opponent_index, new_course, initial_stage;
 static uint32_t selected_mode;                     /* at 0xdf57b4 */
 static uint8_t online_select_flag;                 /* at 0xf252a4 */
 
@@ -70,13 +71,17 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return &kernel_page[address - XBOX_KERNEL_DATA_BASE - 0xc00u];
     if (address == 0x3000u && width == 1u) return &variant_out;
     if (address >= 0x693370u && address + width <= 0x693370u + sizeof stage_groups) return &stage_groups[address - 0x693370u];
+    if (address >= 0x695978u && address + width <= 0x695978u + sizeof stage_partners)
+        return &stage_partners[address - 0x695978u];
     if (address >= 0x692ba4u && address + width <= 0x692ba4u + sizeof time_attack_pool)
         return &time_attack_pool[address - 0x692ba4u];
+    if (address == 0x8783a8u && width == 1u) return &battle_players;
     if (address == 0x87d3ecu && width == 1u) return &tag_index;
     if (address == 0x87d48cu && width == 1u) return &team_index;
     if (address == 0x87cfa0u && width == 1u) return &battle_mode;
     if (address == 0x8783ecu && width == 1u) return &opponent_index;
     if (address == 0x8a3924u && width == 1u) return &new_course;
+    if (address == 0x8a3a16u && width == 1u) return &initial_stage;
     if (address >= 0x692bd0u && address + width <= 0x692bd0u + sizeof ROTATION)
         return &ROTATION[address - 0x692bd0u];
     if (address == 0x8783b5u && width == 1u) return &rotation_index;
@@ -656,8 +661,8 @@ static int test_stage_alts_online(void)
 /* The lifted stage pickers, as the game runs them: the fill copies the pool
    and the group it sees, the draw returns a set value, and the next-stage
    pick either steps the 21-stage rotation or draws from it through 0xc4410. */
-static uint32_t fill_list, fill_count, fill_group_list, drawn_value, pick_draws;
-static uint8_t fill_pool[0x20], fill_group_count;
+static uint32_t fill_list, fill_count, fill_group_list, drawn_value, pick_draws, pick_fixed;
+static uint8_t fill_pool[0x20], fill_group_count, pick_fixed_stage;
 
 
 void sub_000C7FD0(void)
@@ -688,7 +693,9 @@ void sub_000C4410(void)
 void sub_000C7C80(void)
 {
     uint8_t stage;
-    if (pick_draws) {
+    if (pick_fixed) {
+        stage = pick_fixed_stage;
+    } else if (pick_draws) {
         recomp_runtime.registers.esp -= 4u;
         *recomp_memory_u32(recomp_runtime.registers.esp) = draw_from ? draw_from : 0x000c7e8bu;
         recomp_runtime.registers.eax = draw_from ? 5u : 21u;
@@ -1027,10 +1034,83 @@ static int test_variant_state_and_hook(void)
     return failed == NULL;
 }
 
+/* Fixed-stage rematches on two-tier stages in Versus Tag and Team Battle
+   must return g_initial_stage (0x8a3a16) instead of staying on the prior lower
+   tier (Crimson 12/13, Demon Church 8/33, Aerial Garden 15/16 and 1/26,
+   Dragon Hills 21/30, White Storm 0/3), while Battle Record and Story lower-
+   tier fights keep retail's returned stage. */
+static int test_tag_rematch_upper_tier(void)
+{
+    const char *failed = NULL;
+    memset(stage_partners, 0xff, sizeof stage_partners);
+    stage_partners[0] = 3u;   stage_partners[3] = 0xfeu;  /* White Storm */
+    stage_partners[1] = 26u;  stage_partners[26] = 0xfeu; /* Aerial Garden night */
+    stage_partners[8] = 33u;  stage_partners[33] = 0xfeu; /* Demon Church */
+    stage_partners[12] = 13u; stage_partners[13] = 0xfeu; /* Crimson */
+    stage_partners[15] = 16u; stage_partners[16] = 0xfeu; /* Aerial Garden day */
+    stage_partners[21] = 30u; stage_partners[30] = 0xfeu; /* Dragon Hills */
+
+    const struct { uint8_t upper, lower; const char *name; } pairs[] = {
+        {12u, 13u, "Crimson"},
+        {8u, 33u, "Demon Church"},
+        {15u, 16u, "Aerial Garden day"},
+        {1u, 26u, "Aerial Garden night"},
+        {21u, 30u, "Dragon Hills"},
+        {0u, 3u, "White Storm"},
+    };
+    pick_draws = 0u;
+    pick_fixed = 1u;
+    stage_tag_match = 1u;
+    battle_mode = 5u;
+    battle_players = 1u;
+    for (unsigned i = 0u; failed == NULL && i < sizeof pairs / sizeof pairs[0]; ++i) {
+        initial_stage = pairs[i].upper;
+        pick_fixed_stage = pairs[i].lower;
+        if (call_cdecl(0x000c7c80u, 0u, 0u) != pairs[i].upper) failed = pairs[i].name;
+    }
+
+    /* Team Battle fixed-stage rematch also restores upper tier. */
+    stage_tag_match = 0u;
+    battle_mode = 8u;
+    initial_stage = 12u;
+    pick_fixed_stage = 13u;
+    if (failed == NULL && call_cdecl(0x000c7c80u, 0u, 0u) != 12u) failed = "Team Battle Crimson";
+
+    /* Battle Record (0xf / 0x10) keeps lower tier when recorded there. */
+    stage_tag_match = 1u;
+    battle_mode = 0x10u;
+    initial_stage = 12u;
+    pick_fixed_stage = 13u;
+    if (failed == NULL && call_cdecl(0x000c7c80u, 0u, 0u) != 13u) failed = "Battle Record tag";
+
+    /* Story single-player keeps lower tier when a bout starts there. */
+    stage_tag_match = 0u;
+    battle_mode = 3u;
+    battle_players = 0u;
+    initial_stage = 12u;
+    pick_fixed_stage = 13u;
+    if (failed == NULL && call_cdecl(0x000c7c80u, 0u, 0u) != 13u) failed = "Story lower tier";
+
+    /* Non-partner initial stage does not rewrite an unrelated lower stage. */
+    stage_tag_match = 1u;
+    battle_mode = 5u;
+    battle_players = 1u;
+    initial_stage = 10u; /* Great Opera (single-slot) */
+    pick_fixed_stage = 13u;
+    if (failed == NULL && call_cdecl(0x000c7c80u, 0u, 0u) != 13u) failed = "non-partner initial";
+
+    pick_fixed = 0u;
+    stage_tag_match = 0u;
+    battle_mode = 0u;
+    battle_players = 0u;
+    if (failed != NULL) fprintf(stderr, "FAIL stage select rematch: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
         test_stage_alts() && test_stage_alts_online() && test_mode_rotations() &&
-        test_default_random() && test_variant_state_and_hook() ? 0 : 1;
+        test_default_random() && test_variant_state_and_hook() && test_tag_rematch_upper_tier() ? 0 : 1;
 }

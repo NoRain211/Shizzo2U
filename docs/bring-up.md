@@ -1176,6 +1176,13 @@ append Miyama after the 21st stage; Tag and Team Battle keep their native
 cursors in the reserved kernel page (`0x03ff0c1a`, `0x03ff0c1b`, cleared by
 `0xc60b0`), and all five random draws pick from all 22 stages (using the
 Miyama row's current variant) before `0xc7c80` substitutes the chosen stage.
+For fixed-stage rematches outside Battle Record (`0xf`/`0x10`) and
+single-player Story (`mode == 3`, `players == 0`), `stage_pick_next` also
+restores `g_initial_stage` (`0x8a3a16`) when retail returns its two-slot
+lower-tier partner (`0x695978[initial] == stage`), matching singles (`0xc7e78`)
+so Tag and Team Battle rematches on two-tier stages (`0/3`, `1/26`, `8/33`,
+`12/13`, `15/16`, `21/30`) restart on the upper tier rather than the prior
+lower tier (which also misplaced Bass+Tina's tag intro on Crimson `13`).
 The pending step, draw result, Tag/Team cursors and pool copy sit in the
 reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
 Survival always uses stage 9 and Story keeps its ladder.
