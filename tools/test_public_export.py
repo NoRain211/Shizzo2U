@@ -32,6 +32,14 @@ class BinaryFileTests(unittest.TestCase):
             with self.assertRaisesRegex(ExportError, error):
                 verify_entries({path: DATA}, manifest([path]), True)
 
+    def test_pinned_binary_is_exempt_from_the_text_size_limit(self):
+        big = b"\x00" * 65
+        pinned = manifest(["art/a.jpg"])
+        pinned.binary_files["art/a.jpg"] = hashlib.sha256(big).hexdigest()
+        self.assertEqual(verify_entries({"art/a.jpg": big}, pinned, True), (1, 0))
+        with self.assertRaisesRegex(ExportError, "exceeds"):
+            verify_entries({"art/b.txt": b"x" * 65}, manifest([], ("art/**",)), True)
+
     def test_duplicate_pins_are_rejected(self):
         with self.assertRaisesRegex(ExportError, "duplicate"):
             manifest(["art/a.jpg", "art/a.jpg"])

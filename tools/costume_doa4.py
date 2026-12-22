@@ -204,6 +204,28 @@ def stitch(vertices, indices, *, flip=False):
 HELENA_BOW_TAG = 0xFF4D001A
 
 
+def _trunc_rgba8(color):
+    return sum(int(max(0.0, min(1.0, c)) * 255.0) << (8 * i) for i, c in enumerate(color))
+
+
+def _is_back_to_back_sheets(vertices, indices):
+    """True when >=90% of vertices pair at the same position with opposite normals."""
+    uv = np.unique(indices)
+    if len(uv) < 6:
+        return False
+    qpos = np.round(vertices[uv, :3] * 10000.0).astype(np.int64)
+    nrm = vertices[uv, 3:6]
+    groups = {}
+    for local, key in enumerate(map(tuple, qpos)):
+        groups.setdefault(key, []).append(local)
+    paired = 0
+    for group in groups.values():
+        if len(group) >= 2:
+            gn = nrm[group]
+            paired += int((gn @ gn.T < -0.9).any(axis=1).sum())
+    return paired >= 0.9 * len(uv)
+
+
 def object_data(model, i, at, vo, tex_ids):
     v = model.vertices[i]
     flip = bool(np.linalg.det(model.world[i][:3, :3]) < 0)
@@ -223,6 +245,20 @@ def object_data(model, i, at, vo, tex_ids):
         colors[4:7] = [1.0, 1.0, 1.0]
         if tex and not colors[16]:
             colors[8:11] = [0.0, 0.0, 0.0]
+        # DOA2U's fighter_apply_material_overrides (0x5cfa0 -> 0x3c3208) matches
+        # Jann Lee's hair on truncated specular tag 0xff00004c (int(0.3*255)=0x4c),
+        # tinting his red-base hair textures to dark brown/black with neutral
+        # specular. Rounded rgba8() emits 0xff00004d and misses the override;
+        # DOA4 janaa's high-detail hair cards also leave cull=0 on back-to-back
+        # opposite-normal sheets (unlike stock DOA2U and janaa's low-detail head)
+        # and blended DOA4 materials otherwise disable specular.
+        spec_key = _trunc_rgba8(colors[8:11]) | 0xFF000000
+        jann_hair = bool(
+            tex
+            and model.name.lower().startswith("jan")
+            and model.bone.get(i) == 1
+            and spec_key == 0xFF00004C
+        )
         rounded_tag = rgba8(colors[8:11]) | 0xFF000000
         # DOA4 stores Helena's bow color as a per-costume section-A material
         # override (tag 0x004d001a) inside helAA..helAE.cat (and hel06.cat for
@@ -249,10 +285,12 @@ def object_data(model, i, at, vo, tex_ids):
                     bow_power,
                 )
             ]
-        mats += struct.pack("<4I", 0x80000000 | blend, 0x80 + len(tex), 0, int(mat.cull))
+        cull = int(mat.cull or (jann_hair and _is_back_to_back_sheets(v, seq)))
+        render_flags = 3 if tex and (not blend or jann_hair) else 1
+        mat_tag = spec_key if jann_hair else rounded_tag
+        mats += struct.pack("<4I", 0x80000000 | blend, 0x80 + len(tex), 0, cull)
         mats += sphere(v[seq, :3])
-        mats += struct.pack("<17f3I", *colors, len(tex) // 16, 1 if blend or not tex else 3,
-                            rounded_tag)
+        mats += struct.pack("<17f3I", *colors, len(tex) // 16, render_flags, mat_tag)
         mats += tex + struct.pack("<4I", 32, len(indices), len(seq) - 2, 2)
         indices.extend(seq)
     if len(v) >= 65536:

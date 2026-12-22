@@ -617,6 +617,88 @@ class Doa4LayoutTests(unittest.TestCase):
                 costume_doa4_cloth.physics_section(model)
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_jann_lee_hair_material_tag_specular_and_back_to_back_cull(self):
+        np = costume_format.np
+        # Three front-sheet verts (+Z normal) and three coincident back-sheet verts (-Z normal),
+        # plus three non-paired verts for single-sided hair and skin materials.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.5, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.6, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.5, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        skin_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        mats = [
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 0, skin_colors, False, True),
+            x360.Material(np.array([6, 7, 8], dtype=np.int32), 1, hair_colors, True, False),
+            x360.Material(np.array([0, 1, 2, -1, 3, 4, 5], dtype=np.int32), 2, hair_colors, True, False),
+        ]
+        tex_ids = {(0, 0): 0, (0, 1): 1, (0, 2): 2}
+
+        def build(name, bone_id):
+            model = SimpleNamespace(
+                name=name,
+                base=10,
+                bone={0: bone_id},
+                vertices=[verts],
+                mesh=[SimpleNamespace(materials=mats)],
+                world=[np.eye(4)],
+            )
+            blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
+            return costume_format.regular_mats(blob, 0xA0, len(blob))
+
+        # Jann Lee head (bone 1): skin stays 0xff33334d; single-sided hair keeps cull=0 with
+        # 0xff00004c + specular (w68=3); back-to-back hair cards also enable cull=1.
+        jan_mats = build("jan00", 1)
+        self.assertEqual((jan_mats[0].wc, jan_mats[0].w68, jan_mats[0].w6c), (1, 3, 0xFF33334D))
+        self.assertEqual((jan_mats[1].wc, jan_mats[1].w68, jan_mats[1].w6c), (0, 3, 0xFF00004C))
+        self.assertEqual((jan_mats[2].wc, jan_mats[2].w68, jan_mats[2].w6c), (1, 3, 0xFF00004C))
+
+        # Non-head bones on Jann Lee and other fighters keep default conversion unchanged.
+        for other_name, other_bone in (("jan00", 0), ("leo00", 1)):
+            other_mats = build(other_name, other_bone)
+            self.assertEqual((other_mats[0].wc, other_mats[0].w68, other_mats[0].w6c), (1, 3, 0xFF33334D))
+            self.assertEqual((other_mats[1].wc, other_mats[1].w68, other_mats[1].w6c), (0, 1, 0xFF00004D))
+            self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_back_to_back_sheets_counts_only_opposing_vertices(self):
+        np = costume_format.np
+        # Three paired +/-Z positions (6 paired verts) plus 2 unpaired +X verts sharing
+        # positions 0 and 1: only 6/8 (75%) have an opposite-normal partner, so cull stays 0.
+        verts = np.array([
+            [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0,  1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0,  0.0, 0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0,  0.0, 0.0, -1.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0,  0.0, 0.0, -1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0,  1.0, 0.0,  0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0,  1.0, 0.0,  0.0, 1.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 2], dtype=np.int32)
+        self.assertFalse(costume_doa4._is_back_to_back_sheets(verts, [0, 1, 2, 3, 4, 5, 6, 7]))
+        hair_colors = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 20.0)
+        mat = x360.Material(indices, 0, hair_colors, True, False)
+        model = SimpleNamespace(
+            name="jan00",
+            base=10,
+            bone={0: 1},
+            vertices=[verts],
+            mesh=[SimpleNamespace(materials=[mat])],
+            world=[np.eye(4)],
+        )
+        blob = costume_doa4.object_data(model, 0, 0, 0, {(0, 0): 0})
+        out_mats = costume_format.regular_mats(blob, 0xA0, len(blob))
+        self.assertEqual((out_mats[0].wc, out_mats[0].w68, out_mats[0].w6c), (0, 3, 0xFF00004C))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.

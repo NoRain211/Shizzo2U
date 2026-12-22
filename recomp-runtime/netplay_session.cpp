@@ -18,6 +18,7 @@
 extern "C" {
 #include "kernel_abi.h"
 #include "hit_voice.h"
+#include "jukebox.h"
 #include "live_client.h"
 
 // netplay_wire.h declares it but carries winsock; the Live pump runs on its clock.
@@ -506,6 +507,7 @@ static void finishLiveSession()
     flushRumble();
     rollback.cur.hidden = false;
     recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+    recomp_jukebox_set_rollback_replaying(false);
     rollback.cur.stop = UINT32_MAX;
     rollback.cur.stopSource = UINT32_MAX;
     rollback.cur.lockstepStopFrame = UINT32_MAX;
@@ -1219,6 +1221,7 @@ static void onRollbackFrame(std::uint32_t swap)
     recomp_d3d8_set_gpu_work_suppressed(rollback.cur.hidden);
     recomp_dsound_buffer_set_output_suppressed(rollback.cur.hidden);
     recomp_hit_voice_set_rollback_frame(s.frame, rollback.cur.hidden);
+    recomp_jukebox_set_rollback_replaying(rollback.cur.hidden);
     if (rollback.mode == RollbackMode::Live) recomp_live_transport_frame_begin();
     recomp_rollback_run(&s, &rollback.cur.pads[rollback.player], &rollback.cur.pads[1u - rollback.player]);
     if (rollback.mode == RollbackMode::Live &&
