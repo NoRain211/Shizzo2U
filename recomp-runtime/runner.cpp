@@ -33,6 +33,7 @@
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "select_memory.h"
+#include "stage_variant_hud.h"
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_categories.h"
@@ -690,6 +691,7 @@ static void onSwap(std::uint32_t frame)
     recomp_live_voice_pump(voice_now);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
+    recomp_stage_variant_hud_on_frame();
     if (!cardPending) return;
     cardPending = false;
     showCard();
@@ -983,6 +985,7 @@ static void bootGuest()
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
+    recomp_stage_variant_hud_install(true);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();

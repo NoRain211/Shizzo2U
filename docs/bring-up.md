@@ -1093,27 +1093,31 @@ The same Up/Down pair on The Aerial Gardens row steps its id between 15
 `0x03ff0c68`, so the game's stage table is not written and rollback restores
 the pick; a copy is seeded from the retail table the first time anything reads
 it, so a lookup before the grid opens (a remembered stage restored at boot)
-still sees the row's retail ids. These rows step only offline (while
-`frontend_online_select_enabled` is false): the peer's per-player pad block
-holds local pads, and these rows do not broadcast a step as Miyama's does. The White Storm toggle is offline only
-too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
-at all. That row steps four combinations of the storm flag at `0x6fe9d0`, the
-same u32 its own confirm sets from X, and the Koku An snowman that stage 0's
-init (`0x1a9720`) otherwise rolls at 1/16 through `0x6ffa0c` (`-1` random, `0`
-none, `1` snowman, `2` broken): bit 0 of the choice byte is snowing and bit 1 is
-the snowman. The choice lives at `0x03ff0c40`, and the game's A/Start confirm is
-re-applied afterward so it keeps the Up/Down choice instead of clearing it (X
-sets the snowing, no-snowman choice). Stage 0 keeps its stage id when stepped,
-so `stage_preview_load` never reloads it for the new weather or snowman; the
-step also writes stage 0's live storm flag at `0x6fe9d8` (the value its init,
-`0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode at `0xe28658`
-(the value `0x1a9720` derives from `0x6ffa0c`) so the running preview's fog,
-snowfall and snowman follow the choice. Only an offline confirmation sets
-`0x6ffa0c` for the fight. Opening the grid, previewing a row or selecting
-online restores the random value (`-1`), so backing out of a preview cannot
-affect the next load. The alt ids, the White Storm flags and the offline-only
-block were exercised by the stage-select unit test and played through in game
-for the weather; the snowman step was exercised by the unit test.
+still sees the row's retail ids. All four variant rows work online as well as
+offline: online grid setup resets Aerial Gardens, Great Opera and White Storm
+to their retail defaults so offline picks never leak into online sync, both
+fighters run `0x1357f0` in lockstep during `0x1318e0`, and `0x293f00` packs
+White Storm's two-bit variant into bits 8..9 of the 32-bit stage word sent in
+msg08 subtype `0xc` so spectators (`0x132520`) unpack it via `0x135580` and
+mask it back to stage 0 in `0x12f360`. That row steps four combinations of the
+storm flag at `0x6fe9d0`, the same u32 its own confirm sets from X, and the
+Koku An snowman that stage 0's init (`0x1a9720`) otherwise rolls at 1/16
+through `0x6ffa0c` (`-1` random, `0` none, `1` snowman, `2` broken): bit 0 of
+the choice byte is snowing and bit 1 is the snowman. The choice lives at
+`0x03ff0c40` (with an online-active flag at `0x03ff0c41`), and the game's
+A/Start confirm is re-applied afterward so it keeps the Up/Down choice instead
+of clearing it (X sets the snowing, no-snowman choice). Stage 0 keeps its stage
+id when stepped, so `stage_preview_load` never reloads it for the new weather
+or snowman; the step also writes stage 0's live storm flag at `0x6fe9d8` (the
+value its init, `0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode
+at `0xe28658` (the value `0x1a9720` derives from `0x6ffa0c`) so the running
+preview's fog, snowfall and snowman follow the choice. Online, `0x1a3eb0` and
+`0x1a9720` apply the confirmed choice whenever `0x03ff0c41` is set, including
+after spectator/replay rewind calls from `0x1a9f00`, while leaving Random online
+matches clear with no snowman so `_rand()` is never consulted online. Opening
+the grid or moving to another row clears `0x03ff0c41` and restores `0x6ffa0c`
+to `-1`. The alt ids, White Storm flags, online broadcast/spectator unpacking,
+and stage 0 init overrides are covered by `stage_select_test.c`.
 
 When PC SETTINGS' **Remember Picks** row is enabled (off by default, saved as
 `rememberPicks` in `private/launcher.json`), Character Select starts each pad on
