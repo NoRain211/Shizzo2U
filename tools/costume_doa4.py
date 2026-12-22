@@ -462,9 +462,10 @@ def _hand_pose_keys(model, template, size, count):
     return keys
 
 
-def drop_hand_pose(sets):
+def drop_hand_pose(sets, *, refs=None):
     """Merge the two most alike hand poses on both hands to fit CAT size budget."""
     right, left = sets[0][2], sets[1][2]
+    ref_r, ref_l = (right, left) if refs is None else refs
     groups = {}
     for s in range(len(right)):
         groups.setdefault((right[s].tobytes(), left[s].tobytes()), []).append(s)
@@ -472,7 +473,7 @@ def drop_hand_pose(sets):
     if len(groups) < 3:
         return False
     motion = [
-        np.concatenate([hand_motion(right[g[0]], right[0]), hand_motion(left[g[0]], left[0])])
+        np.concatenate([hand_motion(ref_r[g[0]], ref_r[0]), hand_motion(ref_l[g[0]], ref_l[0])])
         for g in groups
     ]
     gone, to = min(((j, i) for j in range(1, len(groups)) for i in range(j)),
@@ -482,6 +483,8 @@ def drop_hand_pose(sets):
         v = sets[k][2].copy()
         v[gone] = v[to]
         sets[k] = (*sets[k][:2], v)
+        if refs is not None:
+            refs[k][gone] = refs[k][to]
     return True
 
 
@@ -726,7 +729,11 @@ def make_cat(model, template):
 
 def _fit_morphs(sets, template, room, notes, *, model=None):
     poses = _pack_doa4_apv(sets)
+    hand_refs = None
     if len(poses) > room:
+        # Preserve unpruned hand vertices so drop_hand_pose keeps wrist span and thumb band.
+        if len(sets) >= 2:
+            hand_refs = (sets[0][2].copy(), sets[1][2].copy())
         for k, (mesh, vi, values) in enumerate(sets):
             use = np.any(abs(values[:, :, :3] - values[0, :, :3]) > 1e-7, axis=(0, 2))
             if use.any():
@@ -744,15 +751,18 @@ def _fit_morphs(sets, template, room, notes, *, model=None):
         poses = _pack_doa4_apv(sets)
     if len(poses) > room:
         notes.append("shared hand in-betweens")
+        chains = pose_tables(template)[0][1]
         for k in (0, 1):
             values = sets[k][2].copy()
-            for dst, chain in pose_tables(template)[0][1].items():
+            for dst, chain in chains.items():
                 values[chain] = values[dst]
+                if hand_refs is not None:
+                    hand_refs[k][chain] = hand_refs[k][dst]
             sets[k] = (*sets[k][:2], values)
         poses = _pack_doa4_apv(sets)
     poses = _prune_morphs(sets, (0, 1, 2, 3), (0.0001, 0.0005, 0.001, 0.002), room, "hand and face motion", notes)
     dropped = 0
-    while len(poses) > room and drop_hand_pose(sets):
+    while len(poses) > room and drop_hand_pose(sets, refs=hand_refs):
         dropped += 1
         poses = _pack_doa4_apv(sets)
     if dropped:

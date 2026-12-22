@@ -917,6 +917,115 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(len(wsets[0][1]), 1)
         self.assertEqual(len(wsets[1][1]), 2)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_fit_morphs_keeps_thumb_pose_distinct_when_merging_after_pruning(self):
+        np = costume_format.np
+        # Wrist (0) and palm (1) are static and stripped first by _fit_morphs;
+        # without unpruned hand_refs, thumb (2) falls outside the normalized x band
+        # so thumbs_up (4) ties fist (1) at distance 0.0 and gets merged away.
+        rest = np.array([
+            [-0.02, 0.0,  0.00],  # wrist (static)
+            [-0.10, 0.0, -0.04],  # palm (static)
+            [-0.10, 0.0,  0.08],  # thumb
+            [-0.20, 0.0, -0.04],
+            [-0.20, 0.0, -0.01],
+            [-0.20, 0.0,  0.02],
+            [-0.20, 0.0,  0.05],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.09
+        fist[2, 2] -= 0.02
+        fist_mid = 0.25 * rest + 0.75 * fist
+        open_h = rest.copy()
+        open_h[3:, 0] -= 0.06
+        thumbs_up = rest.copy()
+        thumbs_up[3:, 0] += 0.09
+        thumbs_up[2, 2] += 0.06
+        poses = np.stack([rest, fist, fist_mid, open_h, thumbs_up])
+        vi = np.arange(len(rest))
+        # Build sets with 5 poses plus dummy eyes/mouth sets (as in real DOA4 costumes);
+        # pick room just below 5 distinct poses so exactly 1 merge runs.
+        face_dummy = np.zeros((5, 1, 3), dtype=np.float32)
+        full_sets = [
+            (0, vi, poses.copy()),
+            (1 | 0x80000000, vi, poses.copy()),
+            (2, np.array([0]), face_dummy.copy()),
+            (3, np.array([0]), face_dummy.copy()),
+        ]
+        moving = np.array([2, 3, 4, 5, 6])
+        pruned_sets = [
+            (0, moving, poses[:, moving].copy()),
+            (1 | 0x80000000, moving, poses[:, moving].copy()),
+            (2, np.array([0]), face_dummy.copy()),
+            (3, np.array([0]), face_dummy.copy()),
+        ]
+        room = len(costume_doa4._pack_doa4_apv(pruned_sets)) - 1
+        notes = []
+        with mock.patch.object(costume_doa4, "pose_tables", return_value=[([], {})]):
+            apv = costume_doa4._fit_morphs(full_sets, b"", room, notes)
+        self.assertIn("1 hand poses merged", notes)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20 + len(apv)) + apv
+        parsed = costume_format.apv_sets(cat)
+        merged_r = parsed[0][3]
+        merged_l = parsed[1][3]
+        # fist_mid (2) merges into fist (1); thumbs_up (4) stays distinct from fist (1).
+        self.assertFalse(np.array_equal(merged_r[4], merged_r[1]))
+        self.assertTrue(np.array_equal(merged_r[2], merged_r[1]))
+        for s in range(5):
+            np.testing.assert_array_equal(merged_r[s], merged_l[s])
+
+        # Second check: verify drop_hand_pose updates refs when gone < to across consecutive merges.
+        order = [0, 3, 2, 1, 4]  # 0=rest, 1=open, 2=fist_mid, 3=fist, 4=thumbs_up
+        r_ord = poses[order].copy()
+        r_ord[1, 3:, 0] = rest[3:, 0] - 0.03  # dist(rest, open)=0.333 < dist(fist, thumbs_up)=0.444
+        refs_ord = (r_ord.copy(), r_ord.copy())
+        sets_ord = [(0, moving, r_ord[:, moving].copy()), (1 | 0x80000000, moving, r_ord[:, moving].copy())]
+        self.assertTrue(costume_doa4.drop_hand_pose(sets_ord, refs=refs_ord))
+        self.assertTrue(costume_doa4.drop_hand_pose(sets_ord, refs=refs_ord))
+        # After 2 merges (5 -> 3 unique poses), thumbs_up (4) remains distinct from fist (3).
+        self.assertFalse(np.array_equal(sets_ord[0][2][4], sets_ord[0][2][3]))
+        np.testing.assert_array_equal(sets_ord[0][2], sets_ord[1][2])
+        # Every pose sharing bytes in sets_ord also shares the same ref geometry.
+        for s in range(5):
+            for t in range(s + 1, 5):
+                if np.array_equal(sets_ord[0][2][s], sets_ord[0][2][t]):
+                    np.testing.assert_array_equal(refs_ord[0][s], refs_ord[0][t])
+
+        # Third check: shared hand in-betweens must sync hand_refs when chain index < dst.
+        # Pose 1 is an in-between of dst=3 (fist) placed near rest; without syncing
+        # hand_refs[k][1] = hand_refs[k][3], group [1, 3] is measured by old pose 1
+        # and mistakenly merges fist (3) into rest (0) instead of merging fist_mid (2) into fist (3).
+        near_rest = 0.9 * rest + 0.1 * open_h
+        chain_poses = np.stack([rest, near_rest, fist_mid, fist, open_h, thumbs_up])
+        chain_face = np.zeros((6, 1, 3), dtype=np.float32)
+        chain_sets = [
+            (0, vi, chain_poses.copy()),
+            (1 | 0x80000000, vi, chain_poses.copy()),
+            (2, np.array([0]), chain_face.copy()),
+            (3, np.array([0]), chain_face.copy()),
+        ]
+        # Room just below 5 distinct poses (after pose 1 is collapsed onto dst=3) forces 1 merge.
+        post_chain = chain_poses.copy()
+        post_chain[1] = post_chain[3]
+        post_chain_sets = [
+            (0, moving, post_chain[:, moving].copy()),
+            (1 | 0x80000000, moving, post_chain[:, moving].copy()),
+            (2, np.array([0]), chain_face.copy()),
+            (3, np.array([0]), chain_face.copy()),
+        ]
+        chain_room = len(costume_doa4._pack_doa4_apv(post_chain_sets)) - 1
+        chain_notes = []
+        with mock.patch.object(costume_doa4, "pose_tables", return_value=[([], {3: [1]})]):
+            chain_apv = costume_doa4._fit_morphs(chain_sets, b"", chain_room, chain_notes)
+        self.assertIn("shared hand in-betweens", chain_notes)
+        self.assertIn("1 hand poses merged", chain_notes)
+        chain_cat = struct.pack("<5I", 0x20, 20, 20, 20, 20 + len(chain_apv)) + chain_apv
+        chain_r = costume_format.apv_sets(chain_cat)[0][3]
+        self.assertTrue(np.array_equal(chain_r[1], chain_r[3]))
+        self.assertTrue(np.array_equal(chain_r[2], chain_r[3]))
+        self.assertFalse(np.array_equal(chain_r[3], chain_r[0]))
+        self.assertFalse(np.array_equal(chain_r[5], chain_r[3]))
+
     def test_preserved_rows_reserved_first_mismatched_parent_rejected_and_trailing_restart_skipped(self):
         # kor02 preserved at 21/00 + new kor00 (sorts first): kor02 keeps 00, kor00 gets 01.
         planned = import_doa4_costumes.plan_doa4_layout(
