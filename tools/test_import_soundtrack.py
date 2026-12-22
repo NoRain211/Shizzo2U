@@ -1111,6 +1111,7 @@ class XbeTests(unittest.TestCase):
         import contextlib
         import io
         import json
+        from test_optional_discs import fake_doa3_costume_import
 
         adx = b"\x80\x00\x00\x20" + bytes(100)
         with tempfile.TemporaryDirectory() as folder:
@@ -1173,21 +1174,11 @@ class XbeTests(unittest.TestCase):
             self.assertIn("Import the disc again", output.getvalue())
 
             # 3. Offline Jukebox import (Launcher / CLI): runs DOA3 costume import immediately.
-            def fake_costumes(cmd):
-                mod_dir = root / "mods" / "doa3-disc" / "costumes" / "05"
-                mod_dir.mkdir(parents=True, exist_ok=True)
-                (mod_dir / "00.xpr").write_bytes(b"XPR0")
-                (mod_dir / "00.cat").write_bytes(b"CAT0")
-                (root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json").write_text(
-                    json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
-                )
-                return 0
-
             buf = io.StringIO()
             with mock.patch.object(soundtrack, "ROOT", str(root)), \
                     mock.patch.object(soundtrack, "find_encoder", return_value=None), \
                     mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: False)}), \
-                    mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_costumes) as call, \
+                    mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_doa3_costume_import) as call, \
                     mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
                     contextlib.redirect_stdout(buf):
                 self.assertEqual(soundtrack.main(), 0)
