@@ -31,9 +31,11 @@ under the BSD 3-Clause license.
 
 SDL3 (libsdl-org/SDL) drives input, audio and video. The Windows ZIP carries
 the official VC build of release 3.4.16, its x64 SDL3.dll, beside Launcher.exe
-so the launcher can name a PlayStation pad's buttons. SDL3 is Copyright (C)
-1997-2026 Sam Lantinga and contributors, under the zlib license, whose text is
-in recomp-runtime/licenses/SDL3.txt.
+so the launcher can name a PlayStation pad's buttons. The Windows build
+compiles release 3.4.16 from source for the runner and alters its Direct3D 12
+backend with recomp-runtime/sdl3_d3d12_patch.cmake, which marks the altered
+code. SDL3 is Copyright (C) 1997-2026 Sam Lantinga and contributors, under the
+zlib license, whose text is in recomp-runtime/licenses/SDL3.txt.
 
 The same renderer turns SPIR-V into DXIL for SDL_GPU's Direct3D 12 backend
 with SDL_shadercross (libsdl-org/SDL_shadercross, revision

@@ -95,7 +95,60 @@ def _has_christie_slope_throws(root):
     return (Path(root) / "private" / "christie" / "edges.bin").is_file()
 
 
+DOA3_COSTUMES_RECEIPT = ".doa3-costumes.json"
+DOA3_COSTUMES_LAYOUT = 3
+
+
+def _doa3_costumes_available(root):
+    return (Path(root) / "tools" / "import_doa3_costumes.py").is_file()
+
+
+def _has_doa3_disc_files(mods):
+    mod_dir = Path(mods) / "doa3-disc"
+    manifest = mod_dir / "costumes" / "._doa3_manifest.json"
+    if not manifest.is_file():
+        return False
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    stems = data.get("stems") if isinstance(data, dict) else None
+    if not isinstance(stems, dict) or not stems:
+        return False
+    for rel in stems.values():
+        if not isinstance(rel, str) or not rel:
+            return False
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            return False
+        stem_path = mod_dir / rel_path
+        if not (stem_path.with_suffix(".xpr").is_file() and stem_path.with_suffix(".cat").is_file()):
+            return False
+    return True
+
+
+def _has_doa3_costumes(root):
+    if not _doa3_costumes_available(root):
+        return True
+    mods = Path(root) / "mods"
+    receipt = mods / DOA3_COSTUMES_RECEIPT
+    if receipt.is_file():
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("layout"), int)
+                and not isinstance(data.get("layout"), bool)
+                and data["layout"] >= DOA3_COSTUMES_LAYOUT
+            ):
+                return _has_doa3_disc_files(mods)
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
+DOA4_COSTUMES_LAYOUT = 4
 
 
 def _doa4_costumes_available(root):
@@ -115,14 +168,25 @@ def _has_doa4_costumes(root):
     if receipt.is_file():
         try:
             data = json.loads(receipt.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and (not need_christie or data.get("christie") is True):
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("layout"), int)
+                and not isinstance(data.get("layout"), bool)
+                and data["layout"] >= DOA4_COSTUMES_LAYOUT
+                and (not need_christie or data.get("christie") is True)
+            ):
                 return True
         except (OSError, ValueError):
             pass
-    # Legacy complete imports before the receipt existed.
+        return False
+    # Christie support shipped with receipts. A failed conversion can leave only
+    # some of her costumes on disk, so those files alone cannot prove completion.
+    if need_christie:
+        return False
+    # Legacy complete imports before the receipt existed (re-import if old rNN replacements remain).
     if not any(mods.glob("*/costumes/*/*.mcl")):
         return False
-    if need_christie and not any(mods.glob("cri*/costumes/20/*.xpr")):
+    if any(mods.glob("*/costumes/*/r[0-9][0-9].xpr")):
         return False
     return True
 
@@ -172,7 +236,7 @@ def _import_christie(root, disc_path, run, all_discs=None):
     return run(cmd)
 
 
-def _import_doa4_voices(root, disc_path, run, _all_discs=None):
+def _import_doa4_voices(root, disc_path, run, _all_discs=None, *, enable_voices=True):
     voices = Path(root) / "private" / "doa4-voice-all"
     receipt = voices / DOA4_VOICES_RECEIPT
     before_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
@@ -185,7 +249,8 @@ def _import_doa4_voices(root, disc_path, run, _all_discs=None):
             populated = [p for p in expected if any((voices / p / "selections").glob("*.wav"))]
             payload = {"fighters": populated or expected}
             receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
-        enable_hit_voices(root)
+        if enable_voices:
+            enable_hit_voices(root)
     return code
 
 
@@ -211,12 +276,53 @@ def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
     ])
 
 
+def ensure_numpy(run):
+    """Install a prebuilt NumPy wheel for costume conversion if needed."""
+    try:
+        import numpy  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    print("Installing NumPy for DOA3 and DOA4 costumes...", flush=True)
+    if run([sys.executable, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"]):
+        print("Could not install NumPy. Check the pip error above. The game still plays.", flush=True)
+        return False
+    return True
+
+
+def run_costume_import(root, run, args):
+    # Older Mac installs can reach the Jukebox or a saved-disc retry without rebuilding.
+    if (sys.platform == "darwin" and sys.prefix != sys.base_prefix
+            and Path(sys.prefix).resolve() == (Path(root) / "private/venv").resolve()):
+        if not ensure_numpy(run):
+            return 1
+    return run([sys.executable, *args])
+
+
+def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=None):
+    if not _doa3_costumes_available(root):
+        return 0
+    mods = Path(root) / "mods"
+    code = run_costume_import(root, run, [
+        str(Path(root) / "tools" / "import_doa3_costumes.py"),
+        "--doa3",
+        str(disc_path),
+        "--disc",
+        str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
+        "--out",
+        str(mods),
+    ])
+    # Only the importer knows which layout produced the installed files.
+    if code == 0 and not _has_doa3_costumes(root):
+        return 1
+    return code
+
+
 def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run([
-        sys.executable,
+    code = run_costume_import(root, run, [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
         "--disc",
@@ -227,16 +333,25 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if code == 0:
         mods.mkdir(parents=True, exist_ok=True)
         receipt = mods / DOA4_COSTUMES_RECEIPT
-        payload = {"christie": _christie_base_costume_present(root)}
+        payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
         receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
     return code
 
 
 def _disc_summary(root, spec):
     christie = _christie_available(root)
+    doa3_costumes = _doa3_costumes_available(root)
     doa4_costumes = _doa4_costumes_available(root)
-    if spec["id"] == "doa3" and christie:
-        return "DOA3 soundtrack and playable Christie"
+    if spec["id"] == "doa3":
+        parts = ["DOA3 soundtrack"]
+        if christie:
+            parts.append("playable Christie")
+        if doa3_costumes:
+            parts.append("DOA3 costumes")
+        if len(parts) == 2:
+            return f"{parts[0]} and {parts[1]}"
+        if len(parts) > 2:
+            return ", ".join(parts[:-1]) + ", and " + parts[-1]
     if spec["id"] == "doa4":
         parts = ["DOA4 soundtrack", "fighter hit voices"]
         if doa4_costumes:
@@ -258,6 +373,7 @@ OPTIONAL_DISCS = (
         "assets": (
             _soundtrack("doa3", "DOA3 soundtrack"),
             ("christie", "playable Christie", _has_christie, _import_christie),
+            ("costumes", "DOA3 costumes", _has_doa3_costumes, _import_doa3_costumes),
         ),
     },
     {
@@ -305,6 +421,29 @@ def missing_assets(root, disc_id):
 
 def disc_imported(root, disc_id):
     return not missing_assets(root, disc_id)
+
+
+def disc_partially_imported(root, disc_id):
+    """True when the player already imported at least one asset from disc_id, yet others are still missing."""
+    root = Path(root)
+    if not missing_assets(root, disc_id):
+        return False
+    album = root / "jukebox" / disc_id
+    if (album / "tracks.txt").is_file() or (album / ".tracks.importing").is_file():
+        return True
+    if disc_id == "doa3":
+        # An interrupted Christie import can leave the character without voices or costumes.
+        return (root / "private/christie/christie.bin").is_file() or _has_doa3_disc_files(root / "mods")
+    if disc_id == "doa4":
+        voices = root / "private" / "doa4-voice-all"
+        mods = root / "mods"
+        return (
+            (voices / DOA4_VOICES_RECEIPT).is_file()
+            or (voices / "index.csv").is_file()
+            or (mods / DOA4_COSTUMES_RECEIPT).is_file()
+            or any(mods.glob("*/costumes/*/*.mcl"))
+        )
+    return False
 
 
 def _read_settings(root):
@@ -488,6 +627,37 @@ def _norm_key(path):
     return os.path.normcase(os.path.realpath(str(path)))
 
 
+def remembered_discs(root, needed=None, *, steam_home=None):
+    """Return validated optional disc paths remembered in private/launcher.json."""
+    root = Path(root)
+    remaining = set(DISCS_BY_ID if needed is None else needed) & set(DISCS_BY_ID)
+    if not remaining:
+        return {}
+    if steam_home is None and sys.platform.startswith("linux") and on_steamos():
+        steam_home = Path.home()
+    found = {}
+    settings, _readable = _read_settings(root)
+    for disc_id in list(remaining):
+        saved = settings.get(DISCS_BY_ID[disc_id]["settings_key"])
+        if isinstance(saved, str) and saved.strip():
+            candidate = Path(saved)
+            if candidate.exists() and _within_home(candidate, steam_home):
+                if probe_disc(candidate) == disc_id:
+                    found[disc_id] = candidate.resolve()
+    return found
+
+
+def saved_game_source(root):
+    """Return the saved Disc 2 ISO path from private/launcher.json when it still exists."""
+    settings, _readable = _read_settings(root)
+    saved = settings.get("game_source")
+    if isinstance(saved, str) and saved.strip():
+        candidate = Path(saved)
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam_home=None):
     """Fast, targeted search for optional images or extracted folders.
 
@@ -530,15 +700,9 @@ def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam
             remaining.remove(kind)
 
     # 1. Remembered paths from private/launcher.json.
-    settings, _readable = _read_settings(root)
-    for disc_id in list(remaining):
-        saved = settings.get(DISCS_BY_ID[disc_id]["settings_key"])
-        if isinstance(saved, str) and saved.strip():
-            candidate = Path(saved)
-            if candidate.exists() and _within_home(candidate, steam_home):
-                if probe_disc(candidate) == disc_id:
-                    found[disc_id] = candidate.resolve()
-                    remaining.remove(disc_id)
+    for disc_id, resolved in remembered_discs(root, needed=remaining, steam_home=steam_home).items():
+        found[disc_id] = resolved
+        remaining.remove(disc_id)
     if not remaining:
         return found
 
@@ -743,7 +907,7 @@ def prompt_missing_discs(plan, input_fn=input, output=None):
     return selected
 
 
-def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
+def import_optional_assets(root, discs, *, run=subprocess.call, output=None, enable_voices=True):
     """Import missing assets for each selected optional disc. Failures warn and never abort the build."""
     root = Path(root)
     out = sys.stdout if output is None else output
@@ -772,7 +936,10 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
                 continue
             print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
             try:
-                code = importer(root, disc_path, run, valid_discs)
+                if key == "voices":
+                    code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
+                else:
+                    code = importer(root, disc_path, run, valid_discs)
             except OSError as error:
                 print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
                 continue

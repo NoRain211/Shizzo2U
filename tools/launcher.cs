@@ -483,7 +483,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -499,9 +499,8 @@ class LauncherForm : Form
     // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
     string notice, taskProgress;
     string gameSource;
-    readonly Dictionary<string, object> baseSettings;
-    readonly bool settingsReadable;
-    readonly string savedShape; // a saved 21:9 "W:H", or null
+    int savedScreenIndex;
+    string savedShape;
     bool built = File.Exists(Game.Runner);
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
@@ -599,6 +598,17 @@ class LauncherForm : Form
         }
         catch (Exception) { return null; }
     }
+    // The DOAXBV disc the swimsuits are built from, as run_game.py reads it from private\doaxbv-path.txt.
+    string SwimsuitDiscName()
+    {
+        string file = Game.Private("doaxbv-path.txt");
+        string path = null;
+        try { path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return !string.IsNullOrWhiteSpace(path) ? "Disc: " + Path.GetFileName(path.Trim().TrimEnd('\\'))
+            : @"Found at start in private\ or doaxbv-re; or choose it here";
+    }
     static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
         return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback, IsToggle = isToggle, Section = section, Advanced = advanced };
@@ -606,8 +616,7 @@ class LauncherForm : Form
 
     public LauncherForm(string disc)
     {
-        baseSettings = Game.LoadSettings(out settingsReadable);
-        var settings = baseSettings;
+        var settings = Game.LoadSettings();
         int screenHeight = Screen.PrimaryScreen.Bounds.Height;
         resolution = new Row { Label = "Resolution", Section = "Display", Info = "Sets the render height; width follows the chosen aspect ratio",
             Names = Heights.Select(h => h + "p").ToArray(), Index = Nearest(Game.Int(settings, "height", screenHeight)), Default = Nearest(screenHeight) };
@@ -618,7 +627,8 @@ class LauncherForm : Form
         int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: a 21:9 "W:H"
         screen = new Row { Label = "Aspect Ratio", Info = "Widescreen widens the game's camera; 16:9 menus keep their original proportions",
             Names = Screens, Index = savedScreen >= 0 ? savedScreen : 3, Default = 1 };
-        savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
+        savedScreenIndex = screen.Index;
+        savedShape = Game.ScreenShape(settings);
         // Most GPUs stop at 8x, so an older 16x or 32x shows as 8x.
         int savedSamples = Game.Int(settings, "msaa", 8);
         msaa = new Row { Label = "MSAA", Section = "Image Quality", Info = "Smooths polygon edges; falls back to the GPU's highest supported sample count",
@@ -651,6 +661,9 @@ class LauncherForm : Form
         cpuCostumes = Choice("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", new[] { "Default", "Random" }, Game.Bool(settings, "randomCpuCostumes", false), 0);
         dedication = Choice("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
         freeCamera = Choice("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
+        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
+        startFavorite = Choice("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)", new[] { "Off", "On" }, Game.Bool(settings, "swimsuit_start_favorite", false), 0, true);
+        chooseSwimsuitDisc = new Row { Label = "DOAXBV Disc", Info = SwimsuitDiscName(), Action = "swimsuit-disc" };
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
@@ -663,7 +676,7 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA4 also adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
@@ -675,8 +688,8 @@ class LauncherForm : Form
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
-            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard controls",
-                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort,
+            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard controls",
+                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, textureDump, keyboardPort,
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 importRow,
@@ -868,8 +881,7 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // Merges owned keys into the original loaded dictionary so keys owned by in-game PC SETTINGS
-    // or other tools (lifeBarColour, fightHud, window, etc.) are never lost on save.
+    // The game can update shared settings while this window is open.
     public Dictionary<string, object> Settings()
     {
         return BuildSettings(true);
@@ -877,7 +889,9 @@ class LauncherForm : Form
 
     Dictionary<string, object> BuildSettings(bool forPlay)
     {
-        var merged = new Dictionary<string, object>(baseSettings);
+        bool readable;
+        var merged = Game.LoadSettings(out readable);
+        if (!readable) throw new IOException("Cannot read launcher.json.");
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
@@ -885,8 +899,13 @@ class LauncherForm : Form
         merged["sharpen"] = Sharpens[sharpen.Index];
         merged["ambientOcclusion"] = ao.Index == 1;
         merged["lighting"] = lighting.Index == 1 ? "per-pixel" : "original";
-        merged["widescreen"] = screen.Index != 0;
-        merged["screen"] = screen.Index == 3 ? (!forPlay && savedShape != null ? savedShape : Game.UltrawideShape()) : Screens[screen.Index];
+        // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
+        if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
+            (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))
+        {
+            merged["widescreen"] = screen.Index != 0;
+            merged["screen"] = screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index];
+        }
         merged["vulkan"] = renderer.Index != 0;
         merged["d3d12"] = renderer.Index == 2;
         merged["vrr"] = vrr.Index == 1;
@@ -896,6 +915,8 @@ class LauncherForm : Form
         merged["unlockAll"] = unlock.Index == 0;
         merged["freeCamera"] = freeCamera.Index == 1;
         merged["randomCpuCostumes"] = cpuCostumes.Index == 1;
+        merged["swimsuits"] = swimsuits.Index == 1;
+        merged["swimsuit_start_favorite"] = startFavorite.Index == 1;
         merged["dedicationCard"] = dedication.Index == 0;
         merged["textureDump"] = Dumps[textureDump.Index];
         merged["keyboardPort"] = keyboardPort.Index;
@@ -908,12 +929,24 @@ class LauncherForm : Form
         return merged;
     }
 
-    void TrySaveSettings(bool forPlay)
+    bool TrySaveSettings(bool forPlay, Dictionary<string, object> extra = null)
     {
-        if (!settingsReadable) return;
-        try { Game.SaveSettings(BuildSettings(forPlay)); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        try
+        {
+            var merged = BuildSettings(forPlay);
+            if (extra != null)
+                foreach (var kv in extra) merged[kv.Key] = kv.Value;
+            Game.SaveSettings(merged);
+            if (screen.Index != savedScreenIndex) savedShape = Game.ScreenShape(merged);
+            savedScreenIndex = screen.Index;
+            return true;
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "Cannot save settings. " + error.Message, Game.Title,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
     }
 
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
@@ -923,6 +956,7 @@ class LauncherForm : Form
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
         if (action == "game" || action == "import" || action == "voices") return "Choose ISO";
+        if (action == "swimsuit-disc") return "Choose Disc";
         return "Open";
     }
 
@@ -1442,7 +1476,7 @@ class LauncherForm : Form
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (!Game.IsIso(gameSource)) { notice = "Choose your Disc 2 ISO first"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
-        TrySaveSettings(false);
+        if (!TrySaveSettings(false)) return;
         string disc = gameSource;
         int token = ++planToken;
         detecting = true;
@@ -1492,6 +1526,7 @@ class LauncherForm : Form
         var args = new StringBuilder();
         args.Append(Game.QuoteArg(disc));
         args.Append(" --no-optional-discs");
+        Dictionary<string, object> extra = null;
         if (plan != null)
         {
             foreach (OptionalDiscEntry entry in plan)
@@ -1499,11 +1534,12 @@ class LauncherForm : Form
                 if (!entry.Imported && !string.IsNullOrEmpty(entry.Path))
                 {
                     args.Append(" --").Append(entry.Id).Append(' ').Append(Game.QuoteArg(entry.Path));
-                    baseSettings[entry.Id + "_source"] = entry.Path;
+                    if (extra == null) extra = new Dictionary<string, object>();
+                    extra[entry.Id + "_source"] = entry.Path;
                 }
             }
         }
-        TrySaveSettings(false);
+        if (!TrySaveSettings(false, extra)) return;
         voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
         hitVoicesAtBuildStart = voiceSetting.Index;
         lock (buildLines) buildLines.Clear();
@@ -1724,7 +1760,15 @@ class LauncherForm : Form
                 voiceSetting.Index = voiceSetting.Default;
                 TrySaveSettings(false);
             }
-            if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
+            if (code == 0)
+            {
+                if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
+                else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
+                else notice = "Imported. Open JUKEBOX in the game's main menu";
+                return;
+            }
             notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
             MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;
@@ -1739,10 +1783,6 @@ class LauncherForm : Form
             var latest = Game.LoadSettings(out readable);
             if (readable)
             {
-                foreach (var kv in latest)
-                    if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
-                        kv.Key == "doaxbv_source" || kv.Key == "doad_source")
-                        baseSettings[kv.Key] = kv.Value;
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                 {
@@ -1776,7 +1816,13 @@ class LauncherForm : Form
             try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
         }
         // Save once on exit (plain close preserves a saved 21:9 shape; play sizes it to the current monitor).
-        TrySaveSettings(Tag as string == "play");
+        bool play = Tag as string == "play";
+        if (!TrySaveSettings(play))
+        {
+            Tag = null;
+            e.Cancel = play || MessageBox.Show(this, "Quit without saving your changes?", Game.Title,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+        }
     }
 
     static int Clamp(int value, int max) { return Math.Min(Math.Max(value, 0), max); }
@@ -1892,6 +1938,25 @@ class LauncherForm : Form
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName);
+        }
+        else if (r.Action == "swimsuit-disc")
+        {
+            using (var dialog = new OpenFileDialog { Title = "DOAXBV disc image (.iso), or datahdd.afs in its extracted folder", Filter = "DOAXBV disc|*.iso;datahdd.afs|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    string file = Game.Private("doaxbv-path.txt");
+                    string target = dialog.FileName.EndsWith(".afs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dialog.FileName) : dialog.FileName;
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(file));
+                        File.WriteAllText(file, target);
+                        r.Info = SwimsuitDiscName();
+                    }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                    {
+                        notice = "Could not save DOAXBV disc path: " + error.Message;
+                    }
+                }
         }
         else if (r.Action == "import")
         {
@@ -2329,7 +2394,14 @@ class KeyBindingsDialog : Form
         new BindingSpec("right", "D-Pad Right", "Right"),
         new BindingSpec("start", "Start", "Enter"),
         new BindingSpec("back", "Back", "Backspace"),
+        // The menus' Confirm and Cancel: A and B outside fights, so they may share keys with the buttons.
+        new BindingSpec("confirm", "Confirm", "Z"),
+        new BindingSpec("cancel", "Cancel", "X"),
     };
+    const int FirstMenuKey = 14;
+
+    // Buttons and menu keys are bound apart: a key is taken from another binding of its own kind.
+    static bool SameKind(int i, int j) { return (i >= FirstMenuKey) == (j >= FirstMenuKey); }
 
     readonly string[] bound = new string[Specs.Length];
     readonly Button[] buttons = new Button[Specs.Length];
@@ -2346,7 +2418,7 @@ class KeyBindingsDialog : Form
         KeyPreview = true;
         BackColor = Color.FromArgb(24, 20, 18);
         ForeColor = Color.FromArgb(240, 232, 224);
-        ClientSize = new Size(460, 344);
+        ClientSize = new Size(460, 380);
 
         LoadBindings();
 
@@ -2354,7 +2426,7 @@ class KeyBindingsDialog : Form
         var keyFont = new Font("Arial", 9.5f, FontStyle.Bold);
         for (int i = 0; i < Specs.Length; i++)
         {
-            int col = i / 7, r = i % 7;
+            int col = i / 8, r = i % 8;
             int x = 18 + col * 220, y = 18 + r * 36;
             Controls.Add(new Label {
                 Text = Specs[i].Label, Font = labelFont, ForeColor = Color.FromArgb(228, 218, 208),
@@ -2375,15 +2447,15 @@ class KeyBindingsDialog : Form
         hint = new Label {
             Text = "Click a key to rebind it. Click it again to cancel.",
             Font = new Font("Arial", 9, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
-            Location = new Point(18, 276), Size = new Size(424, 20)
+            Location = new Point(18, 312), Size = new Size(424, 20)
         };
         Controls.Add(hint);
 
-        var resetBtn = MakeActionButton("Defaults", 18, 304, 100);
+        var resetBtn = MakeActionButton("Defaults", 18, 340, 100);
         resetBtn.Click += delegate { ResetDefaults(); };
-        var cancelBtn = MakeActionButton("Cancel", 246, 304, 92);
+        var cancelBtn = MakeActionButton("Cancel", 246, 340, 92);
         cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-        var saveBtn = MakeActionButton("Save", 346, 304, 96);
+        var saveBtn = MakeActionButton("Save", 346, 340, 96);
         saveBtn.BackColor = Color.FromArgb(164, 58, 36);
         saveBtn.Click += delegate { SaveBindings(); DialogResult = DialogResult.OK; Close(); };
         Controls.Add(resetBtn);
@@ -2402,6 +2474,14 @@ class KeyBindingsDialog : Form
         };
         btn.FlatAppearance.BorderColor = Color.FromArgb(120, 98, 84);
         return btn;
+    }
+
+    // As the game's set_menu_key: the other menu key holding key takes this one's old key.
+    static void SetMenuKey(string[] menu, int m, string key)
+    {
+        for (int k = 0; k < menu.Length; k++)
+            if (string.Equals(menu[k], key, StringComparison.OrdinalIgnoreCase)) menu[k] = menu[m];
+        menu[m] = key;
     }
 
     void LoadBindings()
@@ -2427,9 +2507,24 @@ class KeyBindingsDialog : Form
                     }
                 }
             }
+            // Replay the game's menu keys: A's and B's keys from a file before them, then "confirm" and
+            // "cancel" in file order, each swapping with the other menu key that held it.
+            var menu = new string[Specs.Length - FirstMenuKey];
+            for (int m = 0; m < menu.Length; m++) menu[m] = Specs[FirstMenuKey + m].DefaultKey;
+            for (int m = 0; m < menu.Length; m++)
+                if (given[m] && bound[m].Length > 0) SetMenuKey(menu, m, bound[m]);
+            foreach (var entry in data)
+                for (int m = 0; m < menu.Length; m++)
+                    if (entry.Key == Specs[FirstMenuKey + m].JsonKey && given[FirstMenuKey + m] && bound[FirstMenuKey + m].Length > 0)
+                        SetMenuKey(menu, m, bound[FirstMenuKey + m]);
+            for (int m = 0; m < menu.Length; m++)
+            {
+                bound[FirstMenuKey + m] = menu[m];
+                given[FirstMenuKey + m] = true;
+            }
             for (int i = 0; i < Specs.Length; i++)
                 for (int j = 0; j < Specs.Length; j++)
-                    if (!given[i] && given[j] && bound[i].Length > 0 &&
+                    if (!given[i] && given[j] && SameKind(i, j) && bound[i].Length > 0 &&
                         string.Equals(bound[i], bound[j], StringComparison.OrdinalIgnoreCase))
                         bound[i] = "";
         }
@@ -2442,7 +2537,12 @@ class KeyBindingsDialog : Form
         var sb = new StringBuilder();
         sb.Append("{\n");
         for (int i = 0; i < Specs.Length; i++)
-            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, bound[i] ?? "", i + 1 < Specs.Length ? "," : "");
+        {
+            // The game refuses an empty Confirm or Cancel, so write the default instead.
+            string key = bound[i] ?? "";
+            if (key.Length == 0 && i >= FirstMenuKey) key = Specs[i].DefaultKey;
+            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, key, i + 1 < Specs.Length ? "," : "");
+        }
         sb.Append("}\n");
         File.WriteAllText(Game.Private("keyboard.json"), sb.ToString(), new UTF8Encoding(false));
     }
@@ -2526,7 +2626,8 @@ class KeyBindingsDialog : Form
             if (name != null)
             {
                 for (int i = 0; i < Specs.Length; i++)
-                    if (i != listening && string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
+                    if (i != listening && SameKind(i, listening) &&
+                        string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
                         bound[i] = bound[listening];
                 bound[listening] = name;
                 listening = -1;

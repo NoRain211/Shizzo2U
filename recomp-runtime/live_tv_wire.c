@@ -5,9 +5,12 @@
 
 #include <string.h>
 
+/* rank_grade_index (0x2a82e0) indexes a 20-entry table with no bound check. */
+enum { TV_GRADE_MAX = 19u };
+
 enum {
     TV_WIRE_PORT = 1000u,
-    TV_WIRE_PLAYER_BYTES = 8u + 4u + 16u + 1u,
+    TV_WIRE_PLAYER_BYTES = 8u + 4u + 15u + 1u + 1u, /* xuid, address, gamertag, grade, flags */
     TV_WIRE_LOBBY_STATE_HEAD = MATCH_ASKED + 4u + 8u + 1u + 8u + 8u + 2u + 1u,
     TV_WIRE_PUBLISH_HEAD = MATCH_ASKED + 8u + 1u + 2u,
     TV_WIRE_ROW_HEAD = 4u + 4u + 1u + 1u,
@@ -16,7 +19,29 @@ enum {
     TV_WIRE_STATE_HEAD = 8u + 5u + 8u + 8u + 2u + 1u,
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
+    TV_WIRE_SCORE_BYTES = 1u + 2u * (1u + 2u + 2u), /* timer, then per side: character, life, max life */
+    TV_WIRE_NOTIFY_TAG_BYTES = 16u,
 };
+
+static void put_score(uint8_t *at, const RecompLiveTvScore *score)
+{
+    at[0] = score->timer;
+    for (unsigned side = 0u; side < 2u; ++side, at += 5u) {
+        at[1] = score->character[side];
+        put16be(at + 2u, (uint16_t)score->life[side]);
+        put16be(at + 4u, score->max_life[side]);
+    }
+}
+
+static void get_score(const uint8_t *at, RecompLiveTvScore *score)
+{
+    score->timer = at[0];
+    for (unsigned side = 0u; side < 2u; ++side, at += 5u) {
+        score->character[side] = at[1];
+        score->life[side] = (int16_t)get16be(at + 2u);
+        score->max_life[side] = get16be(at + 4u);
+    }
+}
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
 {
@@ -54,6 +79,7 @@ size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint3
         size_t len = 0u;
         while (len < 15u && state->players[i].gamertag[len] != '\0') ++len;
         memcpy(cursor + 12u, state->players[i].gamertag, len);
+        cursor[27] = state->players[i].grade;
         cursor[28] = state->players[i].flags;
     }
     return size;
@@ -72,6 +98,19 @@ size_t recomp_live_tv_encode_publish(uint8_t *packet, size_t capacity, const uin
     at[8] = stream_kind;
     put16be(at + 9u, payload_size);
     if (payload_size != 0u) memcpy(at + 11u, payload, payload_size);
+    return size;
+}
+
+size_t recomp_live_tv_encode_score(uint8_t *packet, size_t capacity, uint32_t request_id,
+    const uint8_t kid[8], const RecompLiveTvScore *score)
+{
+    static const uint8_t zero[RECOMP_NETPLAY_TOKEN_BYTES] = {0u};
+    const size_t size = MATCH_ASKED + 4u + 8u + TV_WIRE_SCORE_BYTES;
+    if (packet == NULL || kid == NULL || score == NULL || size > capacity) return 0u;
+    uint8_t *at = match_header(packet, LIVE_TV_SCORE, zero, zero);
+    put32be(at, request_id);
+    memcpy(at + 4u, kid, 8u);
+    put_score(at + 12u, score);
     return size;
 }
 
@@ -108,6 +147,10 @@ bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *reque
     copy_tag(out->fighter1, row + 88u);
     out->session.attributes_size = attr_size;
     if (attr_size != 0u) memcpy(out->session.attributes, row + 106u, attr_size);
+    if (size >= TV_WIRE_ROW_FIXED + attr_size + TV_WIRE_SCORE_BYTES) {
+        get_score(body + TV_WIRE_ROW_FIXED + attr_size, &out->score);
+        out->has_score = true;
+    }
     return true;
 }
 
@@ -160,6 +203,7 @@ bool recomp_live_tv_decode_state(const uint8_t *body, size_t size, RecompLiveTvS
         out->players[i].xuid = get64be(at);
         memcpy(&out->players[i].virtual_ina, at + 8u, 4u);
         copy_tag(out->players[i].gamertag, at + 12u);
+        out->players[i].grade = at[27] <= TV_GRADE_MAX ? at[27] : 0u;
         out->players[i].flags = at[28];
     }
     return true;
@@ -188,5 +232,7 @@ bool recomp_live_tv_decode_notify(const uint8_t *body, size_t size, RecompLiveTv
     out->value = body[9];
     out->extra = body[10];
     out->xuid = get64be(body + 11u);
+    if (size >= TV_WIRE_NOTIFY_BYTES + TV_WIRE_NOTIFY_TAG_BYTES)
+        copy_tag(out->gamertag, body + TV_WIRE_NOTIFY_BYTES);
     return true;
 }

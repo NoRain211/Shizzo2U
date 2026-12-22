@@ -9,6 +9,8 @@ static int failures;
 
 static void world_save(void *state) { memcpy(state, world, sizeof world); }
 static void world_restore(const void *state) { memcpy(world, state, sizeof world); }
+static unsigned releases;
+static void world_release(void *state) { (void)state; ++releases; }
 static void extra_save(void *state) { memcpy(state, extra, sizeof extra); }
 static void extra_restore(const void *state) { memcpy(extra, state, sizeof extra); }
 
@@ -31,7 +33,38 @@ static bool guarded_restorable(const void *state, size_t size)
 
 static const RecompSyncTestModule skip_modules[] = {
     {"world", sizeof world, world_save, world_restore},
-    {"guarded", sizeof guarded, guarded_save, guarded_restore, NULL, guarded_restorable, false},
+    {"guarded", sizeof guarded, guarded_save, guarded_restore, NULL, guarded_restorable, false, NULL, NULL},
+};
+
+static unsigned char prepared_byte;
+static int prepared_rewinds;
+static int prepared_restores;
+static int rewind_aborts;
+
+static void prepared_save(void *state) { *(unsigned char *)state = prepared_byte; }
+static void prepared_restore(const void *state)
+{
+    prepared_byte = *(const unsigned char *)state;
+    ++prepared_restores;
+}
+static bool prepared_restorable(const void *state, size_t size)
+{
+    (void)state; (void)size;
+    ++prepared_rewinds;
+    return true;
+}
+static void prepared_abort(void) { ++rewind_aborts; }
+
+static const RecompSyncTestModule reject_prepared_modules[] = {
+    {.name = "prepared", .size = sizeof prepared_byte, .save = prepared_save,
+     .restore = prepared_restore, .restorable = prepared_restorable, .abort = prepared_abort},
+    {.name = "guarded", .size = sizeof guarded, .save = guarded_save,
+     .restore = guarded_restore, .restorable = guarded_restorable},
+};
+
+static const RecompSyncTestModule prepared_modules[] = {
+    {.name = "prepared", .size = sizeof prepared_byte, .save = prepared_save,
+     .restore = prepared_restore, .restorable = prepared_restorable, .abort = prepared_abort},
 };
 
 static void check(const char *name, bool passed)
@@ -213,6 +246,61 @@ int main(void)
     check("ring reinit load", recomp_rollback_ring_load(10u) && world[0] == 50u && guest[0x2000u] == 50u &&
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
+
+    const RecompSyncTestModule owned = {
+        "owned", sizeof world, world_save, world_restore, NULL, NULL, false, world_release};
+    recomp_synctest_set_modules(&owned, 1u);
+    check("owned ring", recomp_rollback_ring_init(1u));
+    for (uint32_t frame = 0u; frame < 3u; ++frame)
+        check("owned save", recomp_rollback_ring_save(frame));
+    check("release overwritten save", releases == 1u);
+    check("release discarded future", recomp_rollback_ring_load(1u) && releases == 2u);
+    check("release on rematch", recomp_rollback_ring_init(1u) && releases == 3u);
+    check("save after rematch", recomp_rollback_ring_save(4u));
+    recomp_synctest_set_modules(modules, 1u);
+    check("release with original module", recomp_rollback_ring_init(1u) && releases == 4u);
+    // A later module rejection and a refused RAM rewind release preparations.
+    recomp_synctest_set_modules(reject_prepared_modules, 2u);
+    recomp_synctest_configure(true, 1u, false);
+    restorable_now = 1;
+    prepared_rewinds = prepared_restores = rewind_aborts = 0;
+    world[0] = 80u;
+    check("reject baseline", recomp_synctest_frame(93u) == RECOMP_SYNCTEST_RUNNING);
+    restorable_now = 0;
+    world[0] = 81u;
+    check("reject detected", recomp_synctest_frame(94u) == RECOMP_SYNCTEST_SKIP);
+    check("reject keeps live state", world[0] == 81u);
+    check("reject aborts preparation", prepared_rewinds == 1 && prepared_restores == 0 &&
+        rewind_aborts == 1);
+    restorable_now = 1;
+
+    // A successful rewind leaves the preparation for restore to consume.
+    recomp_synctest_configure(false, 1u, false);
+    recomp_synctest_set_modules(prepared_modules, 1u);
+    recomp_synctest_set_guest_ram(guest, sizeof guest, false);
+    prepared_rewinds = prepared_restores = rewind_aborts = 0;
+    guest[0] = 10u;
+    guest[0x1000u] = 0u;
+    check("prepared ring init", recomp_rollback_ring_init(3u));
+    check("prepared ring save", recomp_rollback_ring_save(20u));
+    guest[0] = 11u;
+    guest[0x1000u] = 20u;
+    check("prepared ring save later", recomp_rollback_ring_save(21u));
+    check("prepared ring load", recomp_rollback_ring_load(20u));
+    check("prepared ring rewound", guest[0] == 10u && guest[0x1000u] == 0u);
+    check("restore consumes preparation", prepared_rewinds == 1 && prepared_restores == 1 &&
+        rewind_aborts == 0);
+
+    // Guest RAM that cannot rewind also releases the module preparations.
+    recomp_synctest_set_modules(prepared_modules, 1u);
+    recomp_synctest_set_guest_ram(NULL, 0u, false);
+    prepared_rewinds = prepared_restores = rewind_aborts = 0;
+    check("ramless ring init", recomp_rollback_ring_init(3u));
+    check("ramless ring save", recomp_rollback_ring_save(30u));
+    recomp_synctest_set_guest_ram(guest, sizeof guest, false);
+    check("ram refusal rejects", !recomp_rollback_ring_load(30u));
+    check("ram refusal aborts preparation", prepared_rewinds == 1 && prepared_restores == 0 &&
+        rewind_aborts == 1);
 
     if (failures != 0) return 1;
     puts("PASS SyncTest saves, replays and compares frame state");
