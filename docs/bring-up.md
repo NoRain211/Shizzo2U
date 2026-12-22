@@ -1343,6 +1343,26 @@ the synthetic `vs_cpu` test and have not been played in a live build; two-pad
 Versus, Tag, MAIN MENU from the post-match menu and a human win were not
 played.
 
+PC SETTINGS' **Sparring Dummy** row (`CPU` / `2P`, off by default, saved as
+`sparringDummy2P` in `private/launcher.json`; issue #556) lets a second
+controller control the Sparring opponent. Joining a pad at character select
+handoff leaves the game with two players when it reopens the single-player
+select screen. Instead, `sparring_dummy.c` reads the setting each frame in
+`cpu_ai_task` (`0x120e0`). Before the first stick update (`0x1f4c0`), it
+copies the first connected, unassigned pad's input to the dummy's player
+record, just as `fight_copy_player_pads` (`0xda080`) does for occupied sides.
+The temporary pad index and human flag select the pad's button mapping and
+the human input path. After both sides are processed, the popup update
+(`0x11710`) restores the record, index and flag before the task yields.
+The joined pads and player count stay unchanged.
+
+This applies only to offline Sparring (frontend mode 6, battle modes 9 and
+10) with a free pad, outside Versus against the CPU. Quick Settings changes
+take effect on the next fight input frame. The synthetic tests cover live
+switching, controller changes and returning to character select. The input
+path has also been checked with simulated pads in the lifted task. A full
+playthrough with two physical controllers remains unverified.
+
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
 (`frontend_options_menu_update`, `0x11cfc0`) keeps a cursor per depth at

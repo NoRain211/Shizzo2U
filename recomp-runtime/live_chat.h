@@ -38,6 +38,7 @@ typedef struct RecompLiveChatMessage {
 
 typedef struct RecompLiveChatSnapshot {
     bool active;
+    bool watching_tv;
     bool hidden;
     bool typing;
     RecompLiveChatPlacement placement;
@@ -53,9 +54,9 @@ void recomp_live_chat_reset(void);
 void recomp_live_chat_set_sender(RecompLiveChatSender sender);
 /* Survives recomp_live_chat_reset; under Off the next tick closes an open input box. */
 void recomp_live_chat_set_placement(unsigned placement);
-/* Called each frame with whether the local player is in a Live session and its
-   8-byte session id. Leaving or switching sessions clears history and draft. */
-void recomp_live_chat_set_session(bool active, const uint8_t kid[8]);
+/* Pass the joined or watched session id each frame, or NULL outside a session.
+   Leaving or switching sessions clears history and draft. */
+void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv);
 /* Appends a chat message received from the matchmaker (drops mismatched session
    or messages rejected by the client-side slur filter). */
 void recomp_live_chat_receive(const uint8_t kid[8], uint64_t xuid, const char *gamertag,

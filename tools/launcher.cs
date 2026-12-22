@@ -499,9 +499,8 @@ class LauncherForm : Form
     // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
     string notice, taskProgress;
     string gameSource;
-    readonly Dictionary<string, object> baseSettings;
-    readonly bool settingsReadable;
-    readonly string savedShape; // a saved 21:9 "W:H", or null
+    int savedScreenIndex;
+    string savedShape;
     bool built = File.Exists(Game.Runner);
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
@@ -617,8 +616,7 @@ class LauncherForm : Form
 
     public LauncherForm(string disc)
     {
-        baseSettings = Game.LoadSettings(out settingsReadable);
-        var settings = baseSettings;
+        var settings = Game.LoadSettings();
         int screenHeight = Screen.PrimaryScreen.Bounds.Height;
         resolution = new Row { Label = "Resolution", Section = "Display", Info = "Sets the render height; width follows the chosen aspect ratio",
             Names = Heights.Select(h => h + "p").ToArray(), Index = Nearest(Game.Int(settings, "height", screenHeight)), Default = Nearest(screenHeight) };
@@ -629,7 +627,8 @@ class LauncherForm : Form
         int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: a 21:9 "W:H"
         screen = new Row { Label = "Aspect Ratio", Info = "Widescreen widens the game's camera; 16:9 menus keep their original proportions",
             Names = Screens, Index = savedScreen >= 0 ? savedScreen : 3, Default = 1 };
-        savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
+        savedScreenIndex = screen.Index;
+        savedShape = Game.ScreenShape(settings);
         // Most GPUs stop at 8x, so an older 16x or 32x shows as 8x.
         int savedSamples = Game.Int(settings, "msaa", 8);
         msaa = new Row { Label = "MSAA", Section = "Image Quality", Info = "Smooths polygon edges; falls back to the GPU's highest supported sample count",
@@ -882,8 +881,7 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // Merges owned keys into the original loaded dictionary so keys owned by in-game PC SETTINGS
-    // or other tools (lifeBarColour, fightHud, window, etc.) are never lost on save.
+    // The game can update shared settings while this window is open.
     public Dictionary<string, object> Settings()
     {
         return BuildSettings(true);
@@ -891,7 +889,9 @@ class LauncherForm : Form
 
     Dictionary<string, object> BuildSettings(bool forPlay)
     {
-        var merged = new Dictionary<string, object>(baseSettings);
+        bool readable;
+        var merged = Game.LoadSettings(out readable);
+        if (!readable) throw new IOException("Cannot read launcher.json.");
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
@@ -899,8 +899,13 @@ class LauncherForm : Form
         merged["sharpen"] = Sharpens[sharpen.Index];
         merged["ambientOcclusion"] = ao.Index == 1;
         merged["lighting"] = lighting.Index == 1 ? "per-pixel" : "original";
-        merged["widescreen"] = screen.Index != 0;
-        merged["screen"] = screen.Index == 3 ? (!forPlay && savedShape != null ? savedShape : Game.UltrawideShape()) : Screens[screen.Index];
+        // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
+        if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
+            (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))
+        {
+            merged["widescreen"] = screen.Index != 0;
+            merged["screen"] = screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index];
+        }
         merged["vulkan"] = renderer.Index != 0;
         merged["d3d12"] = renderer.Index == 2;
         merged["vrr"] = vrr.Index == 1;
@@ -924,12 +929,24 @@ class LauncherForm : Form
         return merged;
     }
 
-    void TrySaveSettings(bool forPlay)
+    bool TrySaveSettings(bool forPlay, Dictionary<string, object> extra = null)
     {
-        if (!settingsReadable) return;
-        try { Game.SaveSettings(BuildSettings(forPlay)); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        try
+        {
+            var merged = BuildSettings(forPlay);
+            if (extra != null)
+                foreach (var kv in extra) merged[kv.Key] = kv.Value;
+            Game.SaveSettings(merged);
+            if (screen.Index != savedScreenIndex) savedShape = Game.ScreenShape(merged);
+            savedScreenIndex = screen.Index;
+            return true;
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "Cannot save settings. " + error.Message, Game.Title,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
     }
 
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
@@ -1459,7 +1476,7 @@ class LauncherForm : Form
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (!Game.IsIso(gameSource)) { notice = "Choose your Disc 2 ISO first"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
-        TrySaveSettings(false);
+        if (!TrySaveSettings(false)) return;
         string disc = gameSource;
         int token = ++planToken;
         detecting = true;
@@ -1509,6 +1526,7 @@ class LauncherForm : Form
         var args = new StringBuilder();
         args.Append(Game.QuoteArg(disc));
         args.Append(" --no-optional-discs");
+        Dictionary<string, object> extra = null;
         if (plan != null)
         {
             foreach (OptionalDiscEntry entry in plan)
@@ -1516,11 +1534,12 @@ class LauncherForm : Form
                 if (!entry.Imported && !string.IsNullOrEmpty(entry.Path))
                 {
                     args.Append(" --").Append(entry.Id).Append(' ').Append(Game.QuoteArg(entry.Path));
-                    baseSettings[entry.Id + "_source"] = entry.Path;
+                    if (extra == null) extra = new Dictionary<string, object>();
+                    extra[entry.Id + "_source"] = entry.Path;
                 }
             }
         }
-        TrySaveSettings(false);
+        if (!TrySaveSettings(false, extra)) return;
         voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
         hitVoicesAtBuildStart = voiceSetting.Index;
         lock (buildLines) buildLines.Clear();
@@ -1630,7 +1649,6 @@ class LauncherForm : Form
         build.Dispose();
         build = null;
         taskProgress = null;
-        if (task == "import") RefreshDiscSources();
         notice = task == "build" ? "Build cancelled" : "Import cancelled";
         task = "build";
         Invalidate();
@@ -1717,18 +1735,6 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    Dictionary<string, object> RefreshDiscSources()
-    {
-        bool readable;
-        var latest = Game.LoadSettings(out readable);
-        if (!readable) return null;
-        foreach (var kv in latest)
-            if (kv.Key == "doa3_source" || kv.Key == "doa4_source" ||
-                kv.Key == "doaxbv_source" || kv.Key == "doad_source")
-                baseSettings[kv.Key] = kv.Value;
-        return latest;
-    }
-
     void FinishBuild()
     {
         // Waits for the redirected output to drain.
@@ -1742,7 +1748,6 @@ class LauncherForm : Form
         if (task != "build")
         {
             bool voices = task == "voices";
-            if (!voices) RefreshDiscSources();
             task = "build";
             string importLog = Game.Private(voices ? "voice-import.log" : "import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
@@ -1774,8 +1779,9 @@ class LauncherForm : Form
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
         {
-            var latest = RefreshDiscSources();
-            if (latest != null)
+            bool readable;
+            var latest = Game.LoadSettings(out readable);
+            if (readable)
             {
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
                 if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
@@ -1810,8 +1816,13 @@ class LauncherForm : Form
             try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
         }
         // Save once on exit (plain close preserves a saved 21:9 shape; play sizes it to the current monitor).
-        if (task == "import") RefreshDiscSources();
-        TrySaveSettings(Tag as string == "play");
+        bool play = Tag as string == "play";
+        if (!TrySaveSettings(play))
+        {
+            Tag = null;
+            e.Cancel = play || MessageBox.Show(this, "Quit without saving your changes?", Game.Title,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+        }
     }
 
     static int Clamp(int value, int max) { return Math.Min(Math.Max(value, 0), max); }

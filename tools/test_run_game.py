@@ -34,7 +34,28 @@ class DiscTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
 $type = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE).GetType('LauncherForm')
+$type.Assembly.GetType('Game').GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') {
+    $initial = $type.GetMethod('Settings').Invoke($form, $null)
+    if ($initial['screen'] -ne '16:9' -or $initial['widescreen'] -ne $true) { throw 'Missing first-launch aspect ratio' }
+}
+# Both exit and Play should keep a newer aspect ratio unless the row was changed.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"screen":"4:3","widescreen":false}')
+$build = $type.GetMethod('BuildSettings', [Reflection.BindingFlags]'NonPublic, Instance')
+foreach ($play in $false, $true) {
+    $kept = $build.Invoke($form, @($play))
+    if ($kept['screen'] -ne '4:3' -or $kept['widescreen'] -ne $false) { throw 'Overwrote the in-game aspect ratio' }
+}
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{')
+try {
+    $null = $build.Invoke($form, @($true))
+    throw 'Accepted malformed launcher.json'
+} catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+}
+# A second game changed its own setting while the launcher was open.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
 foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
@@ -55,6 +76,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                           RECOMP_LAUNCHER_TEST_ROOT=str(root),
                            RECOMP_LAUNCHER_TEST_OUT=str(root / "private/launcher.json"),
                            RECOMP_LAUNCHER_TEST_LAST="1" if last else "0")
                 result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
@@ -64,6 +86,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                 with patch("run_game.ROOT", root):
                     saved = saved_settings()
                 choices = json.loads((root / "private/launcher.json").read_text())
+                self.assertEqual(choices["sparringDummy2P"], last)
                 self.assertEqual(choices["dedicationCard"], not last)
                 self.assertEqual((choices["swimsuits"], choices["swimsuit_start_favorite"]), (last, last))
                 if last:
