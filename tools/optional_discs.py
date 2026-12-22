@@ -82,15 +82,24 @@ def _christie_disc_dir(root):
     return root / "private" / "play-disc"
 
 
+_CHRISTIE_CORE_FILES = ("christie.bin", "voice.afs", "cos00.xpr")
+_CHRISTIE_PAIR_THROW_FILES = ("tag_ch.mot", "tag_hc.mot", "helena_cameras.bin")
+
+
+def _has_christie_core(root):
+    out = Path(root) / "private" / "christie"
+    return all((out / name).is_file() for name in _CHRISTIE_CORE_FILES)
+
+
 def _has_christie(root):
     if not _christie_available(root):
         return True
     out = Path(root) / "private" / "christie"
-    return (out / "christie.bin").is_file() and (out / "voice.afs").is_file() and (out / "cos00.xpr").is_file()
+    return _has_christie_core(root) and all((out / name).is_file() for name in _CHRISTIE_PAIR_THROW_FILES)
 
 
 def _has_christie_slope_throws(root):
-    if not _christie_available(root) or not _has_christie(root):
+    if not _christie_available(root) or not _has_christie_core(root):
         return True
     return (Path(root) / "private" / "christie" / "edges.bin").is_file()
 
