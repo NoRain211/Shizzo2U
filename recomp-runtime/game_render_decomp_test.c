@@ -649,7 +649,7 @@ static void test_render_state(void)
     write_u32(0x007b0278u + 8u, 0x102u);   /* cull table entry 2 */
     write_u32(0x00ea670cu, 0u);            /* MATERIAL_FLAGS_BOUND */
     write_u32(0x00ea6708u, 0u);            /* RENDER_FLAGS_BOUND */
-    write_u32(kMat + 0x0cu, 0x0eu);        /* fog=1, norm=1, cull=2 */
+    write_u32(kMat + 0x0cu, 0x0eu);        /* fog and depth writes off, cull=2 */
     write_u32(kMat + 0x68u, 0x03u);        /* lighting=1, specular=1 */
     write_f32(kMat + 0x2cu, 16.0f);        /* specular power */
     recomp_runtime.registers.esp = sp0;
@@ -657,11 +657,13 @@ static void test_render_state(void)
     recomp_render_state_lookup_manual(0x00286c00u)();
     check(recomp_runtime.registers.esp == sp0 + 8u, "bind_material stdcall esp");
     check(read_u32(0x003553d0u) == 0u, "bind_material fog disabled when bit2=1");
-    check(read_u32(0x00355360u) == 0u, "bind_material normalize disabled when bit3=1");
+    check(read_u32(0x00355360u) == 0u, "bind_material depth writes disabled when bit3=1");
     check(read_u32(0x003553f8u) == 1u, "bind_material lighting enabled");
     check(read_u32(0x003553fcu) == 1u, "bind_material specular enabled");
     check_near(read_f32(kMat + 0x2cu), 16.0f, 1e-6f, "bind_material restores specular power");
-    check(call_count == 3u, "bind_material calls normalize, cull, set_material");
+    check(call_count == 3u, "bind_material calls depth mask, cull, set_material");
+    check(call_log[0].address == 0x00346240u && call_log[0].ecx == 0x4035cu && call_log[0].edx == 0u,
+        "bind_material sends a disabled depth mask to the SDK");
     check(call_log[2].address == 0x003443a0u, "bind_material calls SDK_SET_MATERIAL");
     check_near(call_log[2].observed_material_spec_power, 8.0f, 1e-6f,
         "SDK_SET_MATERIAL observed faded specular power");

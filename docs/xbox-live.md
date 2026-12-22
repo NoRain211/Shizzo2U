@@ -75,7 +75,10 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   and voice mask DSP run natively in guest code. Press **F7** to mute or
   unmute the microphone. During rollback fights, voice datagrams (msg type 7)
   arrive on live frames and stay off the rewind log, and voice completion
-  pumps skip hidden rollback reruns.
+  pumps skip hidden rollback reruns. A voice stream never reports PLAYING on
+  a hidden rerun: a player who joins mid-fight makes XHV wait for each
+  stream to drain (`0x2c40f8`), and with the pump stopped that wait never
+  ended, which froze the fight.
 - **Opus voice.** Between two runners of this build, voice is 48 kHz Opus
   instead of the game's 8 kHz XHV codec (`live_voice.c`). The game still
   decides who talks and who hears: the runner reads its talker tables, mute
@@ -102,7 +105,8 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
-  `overlay_imgui_panel.cpp`). Chat lives in host memory only so it cannot
+  `overlay_imgui_panel.cpp`). **PC Settings > HUD > Text Chat** draws it
+  bottom-left, stretched or floating across the bottom, or turns it off. Chat lives in host memory only so it cannot
   desync rollback, and both the matchmaker and client apply a word-aware slur
   filter (`recomp_netplay_chat_banned` / `chat_banned`).
 
@@ -165,13 +169,25 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   continuing direct upgrade punches every 2 s for 30 s — reopened on mid-session
   relay fallback, repeated LPEER, `--relay-only` exit, or new rollback bind —
   and then every 15 s while traffic is active or rollback is bound unless
-  `--relay-only` was forced, upgrading seamlessly to direct P2P if a checked
-  punch arrives later). The relay carries
-  the largest rollback packet (1,185 bytes); a larger game datagram on the
-  relay fails with `WSAEMSGSIZE`. When the game has sent to a player and
-  heard nothing checked back for 10 s, the transport asks the matchmaker for
-  that player again, so a host whose game restarted elsewhere is found anew;
-  a quiet player the game is not sending to is left alone. An introduction
+  `--relay-only` was forced, upgrading seamlessly to direct P2P once a checked
+  punch answer arrives). One-way punch requests neither move a player off
+  the relay nor extend the 500 ms grace period before accepting relay fallback.
+  The relay carries the largest rollback packet (1,185 bytes). A larger game
+  datagram on the relay fails with `WSAEMSGSIZE`. When the game or a bound
+  rollback session has sent to a player and heard nothing checked back for
+  10 s, the transport asks the matchmaker for that player again, so a host
+  whose game restarted elsewhere is found anew. If this side is still sending
+  on a direct path, it punches again during the last 1.5 s of that 10 s wait.
+  Running the retry inside the wait leaves time for both players' keepalives.
+  The 5 s recent-send window covers idle lobby keepalives every 241 frames
+  (about 4 s) and expires before an isolated final send could trigger recovery
+  (if an earlier send was already unanswered, a later send near the end of the
+  silence window can still carry that wait into a repunch and relay fallback).
+  An answer from a moved endpoint takes over the path; any token-checked
+  inbound traffic (including a punch request) clears the wait and cancels the
+  repunch timer, whereas with no checked inbound traffic the player falls back
+  to the relay. A one-way loss, as in #535, needs that
+  relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
   a request per guest handle, and the transport sends five small `D2GD`
@@ -195,6 +211,20 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   game's own empty type-15 replies (not chosen yet, handlers 0-3; not ready,
   handler 5), which it resends every second, are dropped without one
   (`recomp_live_game_datagram_expected_drop`).
+- The game's lockstep batches (type 9) go out twice. The lockstep runs the
+  Live menus, character select included, and a batch that does not arrive
+  stalls both sides for 5 frames and a round trip, until the game asks for
+  it again; a stalled frame reads no pad. The transport sends each batch
+  that has a path a second time: before the next lockstep datagram, or at
+  the first pump at least 8 ms after it, which is normally the next
+  frame's. The game drops a batch it already has, so an older runner
+  on the other side is helped too. The lockstep's start, stop and requests
+  go out once: the game repeats those itself, and a late second start could
+  restart a lockstep that has ended. The game's own lockstep code, run for
+  two emulated peers at a 60 ms round trip, stalls 22% of the frames at 1%
+  random loss with each batch sent once, and 0.6% sent twice. Loss in bursts
+  takes both copies when a burst lasts a frame: 1% lost in 10 ms bursts
+  stalls 5%, and in 40 ms bursts 14%. Two runners have not played it yet.
 
 ## Fights
 
@@ -280,11 +310,40 @@ game's own lockstep works.
   50 ms. A search result has no direct route yet, so `SEARCH_QOS` probes the
   listed host through the matchmaker without revealing endpoints (a relay-path
   measurement that may differ from direct latency; an unresponsive host keeps the shipped 50 ms). The
-  game turns the median into its own delay batches and clamps them to 2..7:
-  50 ms gives the shipped 3, 20 ms gives 2, and 167 ms or more gives 7, so a
-  measurement never needs another clamp here. Rollback replaces the fight's
-  lockstep, and no probe is sent while it runs, so the measured delay only
-  paces the menus around a fight.
+  game turns the median into a delay in frames, `(3 * ms + 199) / 100`, and
+  runs it as that many one-frame batches, clamped to 2..7: 50 ms gives the
+  shipped 3, 20 ms gives 2, and 167 ms or more gives 7, which carries a
+  round trip to about 220 ms. Past that, frames stall
+  on the other side's pad, and a stalled frame returns before it reads this
+  side's pad, so presses are lost. In an Italy to Philippines set at 305 ms,
+  character select lagged by about a second and dropped inputs. The game's
+  ring holds 16 batches of 4 frames, and older runners accept 1..4 frames
+  and 2..7 batches, so a host runner asked for more than 7 (from 201 ms)
+  sends 2 to 4 frames a batch instead (`recomp_live_lockstep_shape` in
+  `live_fight_rules.c`): 305 ms asks for 11 and gets 6 batches of 2 frames,
+  12 frames of input delay.
+  The game sets the shape when the Live menu moves into a match
+  (`0x2ab5b0`, on the session host, from the peer's QoS) and on Tag and Team
+  Battle swaps. It skips the first in a tournament (game type 2) whose
+  bracket is seeded while the settings' match counter (`+0x2a`, which the
+  host's next-match step `0x29e6e0` raises) is still 0, and keeps the last
+  shape. The session's own lockstep stop at a fight's end
+  (`recomp_live_stop_lockstep`) resets the game's lockstep, which also put the
+  shape back to 3 one-frame batches, so a lockstep the game started before
+  it set the shape again ran at 3 frames at any round trip. Whether the menu
+  sets it again before a rematch's character select is not confirmed. It now
+  keeps the last shape, as the game's own stop does. The game never sent
+  more than one frame a batch. Its own lockstep code, run for two emulated
+  peers over a delayed link, stalls 26% of the frames at 7 one-frame batches
+  and 68% at 3 with a 305 ms round trip, and none at 6 batches of 2; every
+  shape the rule gives ran in sync and without stalls on a steady link. The
+  shape keeps the game's two frames of slack, so jitter of more than about a
+  frame each way still stalls single frames, and a batch that does not
+  arrive stalls both sides for 5 frames and a round trip at any shape. Two
+  runners have not played it yet.
+  Rollback replaces the fight's lockstep, and no probe is
+  sent while it runs, so the measured delay only paces the menus around a
+  fight.
 - Stat writes for an opponent are not tied to a played match: the client
   CONNECTs back to anyone the matchmaker introduces, so whoever CONNECTs to a
   host may write that host's stats for six hours. Each player writes their own
@@ -306,7 +365,8 @@ stuck online page:
   it starts, finishes or fails, and when the game closes one unfinished; each
   friend or invite operation's result (`live_xapi.c`).
 - Each peer the matchmaker introduces or moves, and each one forgotten. Every
-  10 s, each peer's game datagrams by type, both ways, with its path and when
+  10 s, each peer's game datagrams by type, both ways (a lockstep batch
+  counts each time it is sent), with its path and when
   it was last heard; once when a peer has gone quiet, except the opponent of a
   rollback fight, whose silence the session reports itself (`live_transport.c`).
 
@@ -336,6 +396,11 @@ slots until the viewer decides to join:
   search results spectates the highlighted lobby; Friends shows spectating
   friends without claiming a lobby slot and `RB / Black` tunes into the same
   lobby.
+- **Scoreboard:** A fighting lobby's match box shows both characters,
+  their life bars and the round timer. The lobby's host sends them
+  (`TV_SCORE`, a 23-byte body) once a second while its game shows the
+  fight, and the matchmaker adds them to that lobby's `TV_ROW`. A runner
+  without it ignores the bytes; a matchmaker without it shows names only.
 - **On-demand fan-out:** When a lobby has 0 spectators, fighters send 0 extra
   bytes. When 1 to 16 spectators tune in, one active fighter uploads DOA2U's
   native `msg10` stream (12 pkt/s, ~45 kbps) via `TV_PUBLISH` to the
