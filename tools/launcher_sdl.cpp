@@ -709,7 +709,7 @@ struct Launcher {
         if (nl != std::string::npos) output.erase(0, nl + 1);
         if (code == 0 && was_installing) {
             pending.clear();
-            needs_rebuild = built && needsUpdateRebuild(root);
+            needs_rebuild = built && (needs_rebuild || needsUpdateRebuild(root));
             status = output.empty() ? "You have the latest version"
                 : "Updated to " + output + "; reopen to rebuild the game";
             notice = status;

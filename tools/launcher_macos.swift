@@ -982,7 +982,7 @@ final class LauncherView: NSView {
             if self.buildProcess == nil && !self.planningOptional { self.taskProgress = nil }
             if ok && installed {
                 self.pending = nil
-                self.needsRebuild = self.built && needsUpdateRebuild()
+                self.needsRebuild = self.built && (self.needsRebuild || needsUpdateRebuild())
                 self.showGame()
                 let msg = output.isEmpty ? "You have the latest version"
                     : "Updated to \(output). Reopen the launcher to rebuild the game"
