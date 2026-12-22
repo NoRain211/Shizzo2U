@@ -724,6 +724,86 @@ class OptionalDiscBuildTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         plan_fn.assert_not_called()
 
+    def test_update_imports_missing_doa3_costumes_from_remembered_or_partial_disc(self):
+        from test_optional_discs import make_doa3_iso, make_doa4_iso
+        doa3 = self.root / "doa3.iso"
+        doa4 = self.root / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+        for album in ("doa1u", "doa2u-movies", "doa3"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+
+        # 1. Remembered doa3_source in private/launcher.json imports missing DOA3 costumes on --update.
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        # Unrelated DOA4 disc without a remembered source or prior import is NOT auto-imported on --update.
+        self.assertFalse(any("doa4" in " ".join(cmd).lower() for cmd in commands))
+
+        # 2. Partially imported DOA3 (tracks.txt already present, no saved doa3_source yet) discovers DOA3 only.
+        (self.root / "private" / "launcher.json").write_text("{}\n", encoding="utf-8")
+        call2 = Mock(return_value=0)
+        with patch("build_game.discover_discs", return_value={"doa3": doa3.resolve()}) as disc_search:
+            result, _output = self.run_main(["--update"], call2)
+        self.assertEqual(result, 0)
+        disc_search.assert_called_once()
+        self.assertEqual(disc_search.call_args.kwargs["needed"], ["doa3"])
+        commands2 = [c.args[0][1:] for c in call2.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands2)
+
+    def test_update_preserves_hit_voices_unless_doa4_explicit(self):
+        from test_optional_discs import make_doa4_iso
+        doa4 = self.root / "doa4.iso"
+        make_doa4_iso(doa4)
+        for album in ("doa1u", "doa2u-movies", "doa4"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        settings_path = self.root / "private" / "launcher.json"
+        settings_path.write_text(
+            json.dumps({"hitVoices": False, "doa4_source": str(doa4)}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Bare --update repairs missing DOA4 voice files without overriding hitVoices=False.
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+
+        # Explicit --doa4 during --update still enables hitVoices after a voice import.
+        receipt = self.root / "private" / "doa4-voice-all" / ".import-complete"
+        if receipt.exists():
+            receipt.unlink()
+        call2 = Mock(return_value=0)
+        result2, _output2 = self.run_main(["--update", "--doa4", str(doa4)], call2)
+        self.assertEqual(result2, 0)
+        commands2 = [c.args[0][1:] for c in call2.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands2)
+        settings2 = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertTrue(settings2["hitVoices"])
+
 
 if __name__ == "__main__":
     unittest.main()

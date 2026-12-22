@@ -47,6 +47,7 @@ import array
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import os
+from pathlib import Path
 import re
 import struct
 import subprocess
@@ -55,6 +56,7 @@ import tempfile
 
 from build_prerequisites import ffmpeg as fetch_ffmpeg, find_ffmpeg
 from disc_source import Ctr, Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source
+import optional_discs
 import xbe_info
 from xact import afs_table, cue_tracks, wave_bank, xma1_riff
 
@@ -974,6 +976,47 @@ def missing_message(error, ffmpeg):
     return f"{path} was not found."
 
 
+def _is_install_jukebox_out(out_path):
+    target = os.path.normcase(os.path.realpath(out_path))
+    candidates = (
+        os.path.normcase(os.path.realpath(os.path.join(ROOT, "jukebox"))),
+        os.path.normcase(os.path.realpath(os.path.join(ROOT, "private", "jukebox"))),
+    )
+    return target in candidates
+
+
+def _sync_doa3_costumes(source_path):
+    """Remember a DOA3 disc added via Jukebox and import its costumes when safe."""
+    root = Path(ROOT)
+    disc_path = Path(source_path).resolve()
+    optional_discs.remember_discs(root, {"doa3": disc_path})
+    if not optional_discs._doa3_costumes_available(root) or optional_discs._has_doa3_costumes(root):
+        return
+    try:
+        import game_process
+    except ImportError as error:
+        print(f"Warning: DOA3 costumes could not check if the game is running ({error}); "
+              "soundtrack was still imported.", flush=True)
+        return
+    if game_process.game_running(root):
+        if optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") == disc_path:
+            print("DOA3 soundtrack imported; restart the game to load DOA3 costumes.", flush=True)
+        else:
+            print("Warning: DOA3 costumes cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
+        return
+    disc_dir = optional_discs._christie_disc_dir(root)
+    if not (disc_dir / "DOA2" / "datahdd2.afs").is_file():
+        print("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", flush=True)
+        return
+    print("Importing DOA3 costumes...", flush=True)
+    code = optional_discs._import_doa3_costumes(root, disc_path, subprocess.call, disc_dir=disc_dir)
+    if code == 0:
+        print("DOA3 soundtrack and costumes imported.", flush=True)
+    else:
+        print(f"Warning: DOA3 costumes import exited with {code}; soundtrack was still imported.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", nargs="?", help="the disc image, its extracted folder, or bgm.afs / snd.afs")
@@ -1002,6 +1045,7 @@ def main():
             return 0
         raise SystemExit(str(error))
     ffmpeg = None
+    sync_doa3 = False
     try:
         game = detect(source)
         if args.detect:
@@ -1009,6 +1053,7 @@ def main():
             return 0
         if game == "doa3":
             import_doa3(source, args.out, find_encoder(args.adx_encoder))
+            sync_doa3 = source.find("loadfile.afs") is not None and _is_install_jukebox_out(args.out)
         elif game == "doaxbv":
             import_doax(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doa4":
@@ -1027,6 +1072,11 @@ def main():
         raise SystemExit(str(error))
     finally:
         source.close()
+    if sync_doa3:
+        try:
+            _sync_doa3_costumes(args.source)
+        except OSError as error:
+            print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
     return 0
 
 

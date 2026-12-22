@@ -181,6 +181,13 @@ class PlanAndPromptTests(unittest.TestCase):
         self.root = self.base / "app"
         self.root.mkdir()
 
+    def test_partial_doa3_requires_actual_files_even_without_importer(self):
+        self.assertFalse(optional_discs.disc_partially_imported(self.root, "doa3"))
+        folder = self.root / "private" / "christie"
+        folder.mkdir(parents=True)
+        (folder / "christie.bin").touch()
+        self.assertTrue(optional_discs.disc_partially_imported(self.root, "doa3"))
+
     def test_plan_tracks_already_imported_and_partial_doa4(self):
         for album in ("doa3", "doa4", "doaxbv", "doad"):
             folder = self.root / "jukebox" / album
@@ -314,6 +321,17 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertTrue(settings["hitVoices"])
         self.assertEqual(settings["doa3_source"], str(doa3))
         self.assertEqual(settings["doa4_source"], str(doa4))
+        self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
+
+    def test_import_optional_assets_can_preserve_hit_voices_setting(self):
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(
+            self.root, {"doa4": doa4}, run=run, output=io.StringIO(), enable_voices=False,
+        )
+        settings = json.loads((self.root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
         self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
 
     def test_import_optional_assets_warns_without_raising_on_failure(self):
@@ -465,7 +483,24 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa3"]["missing"], ["costumes"])
         self.assertIn("DOA3 costumes", plan["doa3"]["summary"])
 
-        run = Mock(return_value=0)
+        # A zero-file exit must not poison the cached receipt.
+        empty_run = Mock(return_value=0)
+        output = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=empty_run, output=output)
+        self.assertIn("DOA3 costumes import exited with 1", output.getvalue())
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+        def write_doa3_files(_cmd):
+            mod_costumes = self.root / "mods" / "doa3-disc" / "costumes"
+            (mod_costumes / "05").mkdir(parents=True, exist_ok=True)
+            (mod_costumes / "05" / "00.xpr").write_bytes(b"XPR0")
+            (mod_costumes / "05" / "00.cat").write_bytes(b"CAT0")
+            (mod_costumes / "._doa3_manifest.json").write_text(
+                json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+            )
+            return 0
+
+        run = Mock(side_effect=write_doa3_files)
         optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
@@ -475,8 +510,16 @@ class ImportAndCliTests(unittest.TestCase):
         )
         self.assertTrue(optional_discs._has_doa3_costumes(self.root))
 
+        # Deleting a claimed costume file invalidates the cached receipt.
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").unlink()
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").write_bytes(b"XPR0")
+        self.assertTrue(optional_discs._has_doa3_costumes(self.root))
+
         # An older or invalid receipt triggers a re-import.
         receipt = self.root / "mods" / optional_discs.DOA3_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"layout": 1}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
         receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 

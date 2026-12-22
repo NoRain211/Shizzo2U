@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings, seed_hdd_cache
+from run_game import (open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
+                      seed_hdd_cache, sync_pending_doa3_costumes)
 
 
 def runner(code, output=()):
@@ -531,6 +532,45 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 with patch("run_game.on_steamos", return_value=True), self.assertRaises(ValueError):
                     rebuild_after_update(receipt_path)
                 self.assertEqual(call.call_args.args[0], [str(root / "build_steamdeck.sh"), "--update"])
+
+    def test_sync_pending_doa3_costumes_imports_from_remembered_disc_once(self):
+        from test_optional_discs import make_doa3_iso
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+            disc = root / "private" / "play-disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+            doa3 = root / "doa3.iso"
+            make_doa3_iso(doa3)
+            (root / "private" / "launcher.json").write_text(
+                json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+            )
+
+            def fake_import(_cmd):
+                costume_dir = root / "mods" / "doa3-disc" / "costumes" / "05"
+                costume_dir.mkdir(parents=True, exist_ok=True)
+                (costume_dir / "00.xpr").write_bytes(b"XPR0")
+                (costume_dir / "00.cat").write_bytes(b"CAT0")
+                (root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json").write_text(
+                    json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+                )
+                return 0
+
+            with patch("run_game.ROOT", root), \
+                    patch("run_game.subprocess.call", side_effect=fake_import) as call:
+                sync_pending_doa3_costumes(disc)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(call.call_args.args[0][1:], [
+                    str(root / "tools" / "import_doa3_costumes.py"),
+                    "--doa3", str(doa3.resolve()),
+                    "--disc", str(disc),
+                    "--out", str(root / "mods"),
+                ])
+                # Second launch skips once receipt and files exist.
+                sync_pending_doa3_costumes(disc)
+                self.assertEqual(call.call_count, 1)
 
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:
