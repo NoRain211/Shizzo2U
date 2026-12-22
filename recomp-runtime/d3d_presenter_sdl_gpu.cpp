@@ -10,6 +10,7 @@
    only. */
 #include "d3d_presenter_backend.h"
 #include "d3d_presenter_common.h"
+#include "runtime.h"
 #include "d3d_ao.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
@@ -2319,6 +2320,12 @@ bool triangleCovers(const float (&clip)[3][4], RecompD3dCullMode cull, const flo
 
 /* ---- Presentation ------------------------------------------------------------ */
 
+uint32_t controlCharacter(SDL_Keycode key)
+{
+    return key == SDLK_RETURN || key == SDLK_KP_ENTER ? '\r' : key == SDLK_ESCAPE ? 0x1bu
+        : key == SDLK_BACKSPACE ? '\b' : key == SDLK_TAB ? '\t' : 0u;
+}
+
 /* The Windows virtual-key code of each key the input host reads; the
    keyboard model latches presses between guest samples, as on Windows. */
 uint32_t virtualKey(SDL_Scancode code)
@@ -2370,17 +2377,16 @@ void pumpEvents(RecompD3dPresenter *presenter)
             continue;
         }
         // The menus read typed text as Windows' WM_CHAR gives it, control keys included.
-        if (event.type == SDL_EVENT_KEY_DOWN) {
-            const SDL_Keycode key = event.key.key;
-            const char control = key == SDLK_RETURN || key == SDLK_KP_ENTER ? '\r' : key == SDLK_ESCAPE ? 0x1b
-                : key == SDLK_BACKSPACE ? '\b' : key == SDLK_TAB ? '\t' : 0;
-            if (control != 0) recomp_input_keyboard_char(static_cast<uint32_t>(control));
+        if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+            const bool down = event.type == SDL_EVENT_KEY_DOWN;
+            const uint32_t control = down ? controlCharacter(event.key.key) : 0u;
+            if (!event.key.repeat)
+                recomp_input_keyboard_event_char(virtualKey(event.key.scancode), down, control);
+            else if (control != 0u)
+                recomp_input_keyboard_char(control);
         } else if (event.type == SDL_EVENT_TEXT_INPUT) {
             for (const char *at = event.text.text; *at != '\0'; ++at)
                 recomp_input_keyboard_char(static_cast<unsigned char>(*at)); // takes ASCII only
-        }
-        if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && !event.key.repeat) {
-            recomp_input_keyboard_event(virtualKey(event.key.scancode), event.type == SDL_EVENT_KEY_DOWN);
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
         } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
@@ -3608,7 +3614,9 @@ RecompD3dPresenterError d3d_backend_release_memory(
 {
     const RecompD3dPresenterError owner = checkOwner(presenter);
     if (owner != RECOMP_D3D_PRESENTER_OK) return owner;
-    if (base >= 0x80000000u && base < 0x84000000u) base -= 0x80000000u;
+    if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
+        base -= RECOMP_XBOX_CACHED_ALIAS;
+    }
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     // Queued draws may still bind what is released here.

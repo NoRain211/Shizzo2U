@@ -23,17 +23,32 @@ static char text[64];
 static size_t text_size;
 static bool text_wanted;
 
-void recomp_input_keyboard_event(uint32_t key, bool down)
+static void event_locked(uint32_t key, bool down)
 {
-    if (key >= RECOMP_INPUT_KEY_COUNT) return;
-    AcquireSRWLockExclusive(&lock);
     if (!down) swallow[key] = 0u;
-    if (down && !held[key]) {
+    else if (!held[key]) {
         pending[key] = 1u;
         hotkey_pending[key] = 1u;
     }
     held[key] = (uint8_t)down;
     ++generation;
+}
+
+void recomp_input_keyboard_event(uint32_t key, bool down)
+{
+    if (key >= RECOMP_INPUT_KEY_COUNT) return;
+    AcquireSRWLockExclusive(&lock);
+    event_locked(key, down);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void recomp_input_keyboard_event_char(uint32_t key, bool down, uint32_t character)
+{
+    const bool queue = character != 0u && character < 0x80u;
+    if (key >= RECOMP_INPUT_KEY_COUNT && !queue) return;
+    AcquireSRWLockExclusive(&lock);
+    if (queue && text_size < sizeof text) text[text_size++] = (char)character;
+    if (key < RECOMP_INPUT_KEY_COUNT) event_locked(key, down);
     ReleaseSRWLockExclusive(&lock);
 }
 

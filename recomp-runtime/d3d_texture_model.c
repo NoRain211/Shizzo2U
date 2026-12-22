@@ -1,4 +1,6 @@
 #include "d3d_texture_model.h"
+#include "runtime.h"
+#include "xbox_memory_layout.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -153,7 +155,7 @@ bool recomp_d3d_texture_unswizzle_volume(
         bytes_per_texel > 4u || !is_power_of_two(width) ||
         !is_power_of_two(height) || !is_power_of_two(depth) ||
         width > 32768u || height > 32768u || depth > 32768u ||
-        (uint64_t)width * height * depth * bytes_per_texel > 0x04000000u)
+        (uint64_t)width * height * depth * bytes_per_texel > RECOMP_XBOX_RAM_SIZE)
         return false;
     uint32_t masks[3] = {0}, slot = 1u;
     const uint32_t dimensions[3] = {width, height, depth};
@@ -198,14 +200,14 @@ bool recomp_d3d_texture_resolve_cpu_address(
     uint32_t *cpu_address)
 {
     enum {
-        XBOX_RAM_SIZE = 0x04000000u,
-        XBOX_CACHED_ALIAS = 0x80000000u,
+        XBOX_RAM_SIZE = RECOMP_XBOX_RAM_SIZE,
+        XBOX_CACHED_ALIAS = RECOMP_XBOX_CACHED_ALIAS,
     };
 
     if (cpu_address == NULL || locked_address == 0u) {
         return false;
     }
-    if (locked_address < XBOX_RAM_SIZE) {
+    if (locked_address < XBOX_RAM_SIZE || xbox_stage_scratch(locked_address)) {
         *cpu_address = locked_address;
         return true;
     }
@@ -240,8 +242,9 @@ bool recomp_d3d_texture_describe(
     desc.bits_per_pixel = descriptor_byte & 0x3cu;
     desc.render_target = (descriptor_byte & 0x80u) != 0u;
     desc.depth = (descriptor_byte & 0x40u) != 0u;
-    /* Data is a 26-bit physical address (3925 D3DResource_Register, 0x001B4A30). */
-    desc.data = data & 0x03ffffffu;
+    /* 5849 Register (0x347fa0) retains 28 bits. Preserve the runner's
+       extra XPR bank addresses, keeping normal and mod RAM aliases at 27 bits. */
+    desc.data = xbox_stage_scratch(data) ? data : data & (RECOMP_XBOX_RAM_SIZE - 1u);
 
     if (size_dword != 0u) {
         desc.linear = true;

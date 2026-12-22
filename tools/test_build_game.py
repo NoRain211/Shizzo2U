@@ -594,6 +594,52 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn("exited with 1", output)
         self.assertIn("movies' music is missing", output)
 
+    def test_booster_costumes_import_once_and_warn_on_failure(self):
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private/play-disc/DOA2/datadvd.afs").write_bytes(b"AFS\0")
+
+        call = Mock(return_value=0)
+        result, output = self.run_main([], call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+
+        # Failure warns without aborting the build.
+        fail_call = Mock(return_value=2)
+        result, output = self.run_main([], fail_call)
+        self.assertEqual(result, 0)
+        self.assertIn("DOA3 Booster Pack costumes", output)
+        self.assertIn("exited with 2", output)
+
+        # A DOA3 disc costume manifest (mods/doa3-disc) must NOT suppress the Booster Pack import.
+        disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"
+        disc_manifest.parent.mkdir(parents=True)
+        disc_manifest.write_text('{"stems": {}}\n')
+        disc_call = Mock(return_value=0)
+        result, output = self.run_main([], disc_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
+        # Once a Booster Pack manifest exists, rebuilds skip re-importing.
+        manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"stems": {}}\n')
+        skip_call = Mock(return_value=0)
+        result, output = self.run_main([], skip_call)
+        self.assertEqual(result, 0)
+        self.assertNotIn("Booster Pack", output)
+        self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
+                         [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
+
 
 class ParallelLiftTests(unittest.TestCase):
     def test_chunks_of_interleaves_every_item_across_workers(self):
@@ -602,6 +648,208 @@ class ParallelLiftTests(unittest.TestCase):
         self.assertEqual(shards, [[0, 4, 8], [1, 5, 9], [2, 6], [3, 7]])
         self.assertEqual(sorted(x for shard in shards for x in shard), items)
         self.assertEqual(_chunks_of([1, 2], 8), [[1], [2]])
+
+
+class OptionalDiscBuildTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "private/play-disc/DOA2").mkdir(parents=True)
+        (self.root / "private/play-disc/DOA2/bgm.afs").write_bytes(b"synthetic music")
+        (self.root / "jukebox").mkdir()
+
+    def run_main(self, argv, call):
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.sys.argv", ["build_game.py", *argv]), \
+                patch("build_game.subprocess.call", call):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = main()
+        return result, output.getvalue()
+
+    def test_optional_discs_explicit_flags_validate_before_build_and_import_after(self):
+        from test_optional_discs import make_doa3_iso, make_doa4_iso
+        doa3 = self.root / "doa3.iso"
+        doa4 = self.root / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+
+        # Wrong disc passed to --doa4 stops before build() runs.
+        with patch("build_game.ROOT", self.root), patch("build_game.build") as build_fn, \
+                patch("build_game.sys.argv", ["build_game.py", "--doa4", str(doa3)]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(), 1)
+        build_fn.assert_not_called()
+
+        # Valid --doa3 and --doa4 import after build() succeeds.
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--doa3", str(doa3), "--doa4", str(doa4)], call)
+        self.assertEqual(result, 0)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
+
+    def test_failed_build_does_not_remember_discovered_discs(self):
+        with patch("build_game.ROOT", self.root), \
+                patch("build_game.plan_optional_discs", return_value=[
+                    {"id": "doa3", "source": "found", "imported": False, "title": "DOA3",
+                     "found": str(self.root / "doa3.iso")}]), \
+                patch("build_game.sys.stdin.isatty", return_value=False), \
+                patch("build_game.sys.argv", ["build_game.py", "invalid.iso"]), \
+                patch("build_game.build", side_effect=ValueError("invalid disc")), \
+                patch("build_game.remember_discs") as remember, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 1)
+        remember.assert_not_called()
+
+    def test_dimensions_and_doax_are_soundtrack_only(self):
+        from test_optional_discs import make_doad_image, make_doax_iso
+        doad = self.root / "dimensions.cci"
+        doax = self.root / "beach.iso"
+        make_doad_image(doad)
+        make_doax_iso(doax)
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir()
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        call = Mock(return_value=0)
+        args = ["--no-optional-discs", "--doaxbv", str(doax), "--doad", str(doad)]
+        result, _output = self.run_main(args, call)
+        self.assertEqual(result, 0)
+        commands = [called.args[0][1:] for called in call.call_args_list]
+        importer = str(self.root / "tools/import_soundtrack.py")
+        self.assertEqual(commands, [[importer, str(doax.resolve())], [importer, str(doad.resolve())],
+                                    [importer, "--level"]])
+
+    def test_no_optional_discs_flag_skips_auto_search(self):
+        iso = self.root / "disc2.iso"
+        iso.write_bytes(b"synthetic")
+        call = Mock(return_value=0)
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.plan_optional_discs") as plan_fn, \
+                patch("build_game.sys.argv", ["build_game.py", str(iso), "--no-optional-discs"]), \
+                patch("build_game.subprocess.call", call), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 0)
+        plan_fn.assert_not_called()
+
+    def test_update_imports_missing_doa3_costumes_from_remembered_or_partial_disc(self):
+        from test_optional_discs import make_doa3_iso, make_doa4_iso
+        doa3 = self.root / "doa3.iso"
+        doa4 = self.root / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+        for album in ("doa1u", "doa2u-movies", "doa3"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+
+        # 1. Remembered doa3_source in private/launcher.json imports missing DOA3 costumes on --update.
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        # Unrelated DOA4 disc without a remembered source or prior import is NOT auto-imported on --update.
+        self.assertFalse(any("doa4" in " ".join(cmd).lower() for cmd in commands))
+
+        # 2. Partially imported DOA3 (tracks.txt already present, no saved doa3_source yet) discovers DOA3 only.
+        (self.root / "private" / "launcher.json").write_text("{}\n", encoding="utf-8")
+        call2 = Mock(return_value=0)
+        with patch("build_game.discover_discs", return_value={"doa3": doa3.resolve()}) as disc_search:
+            result, _output = self.run_main(["--update"], call2)
+        self.assertEqual(result, 0)
+        disc_search.assert_called_once()
+        self.assertEqual(disc_search.call_args.kwargs["needed"], ["doa3"])
+        commands2 = [c.args[0][1:] for c in call2.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands2)
+
+    def test_update_after_christie_only_import_backfills_soundtrack_and_costumes(self):
+        from test_optional_discs import make_doa3_iso
+        doa3 = self.root / "elsewhere" / "doa3.iso"
+        doa3.parent.mkdir(parents=True, exist_ok=True)
+        make_doa3_iso(doa3)
+        for album in ("doa1u", "doa2u-movies"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n")
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        christie_dir = self.root / "private" / "christie"
+        christie_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+            (christie_dir / name).write_bytes(b"ok")
+        (self.root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+
+        call = Mock(return_value=0)
+        with patch("build_game.discover_discs", side_effect=AssertionError("should not need auto-search")):
+            result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--doa3", str(doa3.resolve()),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        self.assertFalse(any("import_christie.py" in " ".join(cmd) for cmd in commands))
+
+    def test_update_preserves_hit_voices_unless_doa4_explicit(self):
+        from test_optional_discs import make_doa4_iso
+        doa4 = self.root / "doa4.iso"
+        make_doa4_iso(doa4)
+        for album in ("doa1u", "doa2u-movies", "doa4"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        settings_path = self.root / "private" / "launcher.json"
+        settings_path.write_text(
+            json.dumps({"hitVoices": False, "doa4_source": str(doa4)}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Bare --update repairs missing DOA4 voice files without overriding hitVoices=False.
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+
+        # Explicit --doa4 during --update still enables hitVoices after a voice import.
+        receipt = self.root / "private" / "doa4-voice-all" / ".import-complete"
+        if receipt.exists():
+            receipt.unlink()
+        call2 = Mock(return_value=0)
+        result2, _output2 = self.run_main(["--update", "--doa4", str(doa4)], call2)
+        self.assertEqual(result2, 0)
+        commands2 = [c.args[0][1:] for c in call2.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands2)
+        settings2 = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertTrue(settings2["hitVoices"])
 
 
 if __name__ == "__main__":

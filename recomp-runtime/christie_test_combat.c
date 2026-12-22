@@ -615,6 +615,10 @@ void test_combat_and_subtitles(const char *folder)
     *b(victim + 1u) = CHRISTIE;
     call(0x000c6750u, 0u, 0u, 0u, 0u);
     expect("off: continue delegates", continue_orig_calls == 2u && sfx_queue_calls == 1u && continue_sub_calls == 0u);
+    *b(SIDE_CHARACTER) = BASS;
+    *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
+    expect("off: tag panel and intro delegate", call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0018u &&
+        call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xa7u && *b(FEMALE_TABLE + CHRISTIE) == 0u);
     uint8_t tag_c = 0xffu;
     call(0x000ca010u, 0u, 0u, 0u, 0u);
     call(0x000c3f70u, 0u, 0u, 0u, 0u);
@@ -737,6 +741,12 @@ void test_combat_and_subtitles(const char *folder)
         (*u(wins + 9u * 28u + 24u) & 0xffffu) == 0xffffu && (*u(intros + 9u * 28u + 24u) & 0xffffu) == 0xffffu);
     expect("partner subtitles retain Helena's other pairs", hw >= RUNNER_MEMORY && hi >= RUNNER_MEMORY &&
         *b(*u(hw)) == 'J' && *b(*u(hi)) == 'T' && *u(hw + 28u) == 123u && *u(hi + 28u) == 456u);
+    const uint16_t plain[] = {'X', '.', '.', '.', 0};
+    const uint16_t spaced[] = {'X', '.', '@', '+', '3', '.', '@', '+', '3', '.', 0};
+    expect("both victory speakers use plain ellipses, intro text stays intact",
+        memcmp(b(*u(wins + 8u * 28u + 4u)), plain, sizeof plain) == 0 &&
+        memcmp(b(*u(hw + 4u)), plain, sizeof plain) == 0 &&
+        memcmp(b(*u(hi + 4u)), spaced, sizeof spaced) == 0);
     {
         const uint32_t op = 0x00530000u;
         *u(0x008a9730u) = 0u;
