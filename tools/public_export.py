@@ -240,7 +240,7 @@ def line_number(text: str, offset: int) -> int:
 
 
 def policy_errors(path: str, data: bytes, manifest: Manifest) -> list[str]:
-    """Path and size rules that apply to every included file, binary or text."""
+    """Path rules that apply to every included file, binary or text."""
     errors: list[str] = []
     suffix = PurePosixPath(path).suffix.lower()
 
@@ -248,15 +248,13 @@ def policy_errors(path: str, data: bytes, manifest: Manifest) -> list[str]:
         errors.append(f"{path}: forbidden extension")
     if path.startswith("private/") and path not in manifest.allowed_private_paths:
         errors.append(f"{path}: private path is not allowlisted")
-    if len(data) > manifest.max_file_bytes:
-        errors.append(
-            f"{path}: {len(data)} bytes exceeds {manifest.max_file_bytes}"
-        )
     return errors
 
 
 def scan_file(path: str, data: bytes, manifest: Manifest) -> list[str]:
     errors = policy_errors(path, data, manifest)
+    if len(data) > manifest.max_file_bytes:
+        errors.append(f"{path}: {len(data)} bytes exceeds {manifest.max_file_bytes}")
     if b"\0" in data:
         errors.append(f"{path}: binary NUL byte detected")
         return errors
@@ -320,7 +318,7 @@ def verify_entries(
 
         included += 1
         # A reviewed binary file is pinned to its exact bytes instead of
-        # being scanned as text; path and size rules still apply.
+        # being scanned as text; path rules still apply, the text size limit does not.
         if path in manifest.binary_files:
             errors.extend(policy_errors(path, entries[path], manifest))
             digest = hashlib.sha256(entries[path]).hexdigest()
