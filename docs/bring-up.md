@@ -308,8 +308,9 @@ current 60 Hz packets. Matched draws then:
   renormalized normals, guarded against particle wraps);
 - interpolate the six boot programmable vertex shaders' transform, eye and
   projection constants (water, floor mirror, stage bump and effects);
-- slide 2D UI and menu quads, hashing texcoords so changing digits and glyphs
-  never morph, and excluding offscreen and render-target post-process passes.
+- slide 2D UI and menu quads, hashing texcoords so changing sprites never
+  morph, pinning stationary UI quads before bucket assignment, and excluding
+  `A8` font glyphs, offscreen passes and render-target post-process passes.
 
 Intermediate sub-frames skip visibility queries, `GetBackBuffer(-1)` copies
 and live target reconfigurations.
