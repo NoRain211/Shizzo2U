@@ -46,6 +46,7 @@ enum {
     PLAYER = 0x00a00000u,
     HELENA = 7u,
     POSE_CAMERAS = 0x00637a08u,
+    WIN_CAMERAS = 0x0063f5e8u,
     MOVE_CAMERAS = 0x00637908u,
     CAMERA_SCRIPT_COUNT = 0x0062e46cu,
     CAMERA_SCRIPTS = 0x0062e470u,
@@ -72,6 +73,8 @@ enum {
     MATCH_WINNER = 0x0087d23au,
     CONTINUE_DURATION = 0x008a3814u,
     CONTINUE_SUB_TABLE = 0x006903c8u,
+    FEMALE_TABLE = 0x006ac5d0u,
+    BASS = 9u,
 };
 
 extern int32_t last_esp_delta;
@@ -84,6 +87,9 @@ extern unsigned ranked, captured, boards, dbcc0_calls, single_play_calls, match_
 extern unsigned ta_calls, ta_tag_calls, tag_battle_calls, tag_plays;
 extern uint8_t patch_index;
 extern uint16_t tag_moves[3], link_seen;
+extern uint8_t tag_wall_char;
+extern uint16_t tag_wall_move;
+extern float tag_wall_x;
 extern uint32_t rand_seq, legend_height;
 extern uint16_t ledge_try_seen, ledge_phase_seen, ledge_fall_seen;
 extern uint32_t stage_drop_has_result, stage_drop_cam_result;
@@ -105,7 +111,9 @@ uint32_t call(uint32_t address, unsigned count, uint32_t a, uint32_t c, uint32_t
 void expect(const char *name, bool ok);
 void write_edges(const char *folder);
 void write_subtitles(const char *folder, bool malformed);
+void write_win_cameras(const char *folder, bool malformed);
 void write_gameplay(const char *folder);
+void write_pair_throws(const char *folder);
 
 void test_combat_and_subtitles(const char *folder);
 

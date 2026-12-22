@@ -14,6 +14,7 @@ from build_game import (ROOT, installed_version, on_steamos, program_manifest, r
                         selected_xbe, shader_cache)
 import dedication_card as card_builder
 from extract_iso import redact_private, sha256
+import optional_discs
 
 RELAUNCH = 4  # runner exit code for XLaunchNewImage of the game's own XBE
 # The archives check_hdd_install (0xf6cc0) expects on Z:, copied there by hdd_install_thread.
@@ -86,11 +87,19 @@ def screen_shape(text):
     return False if 3 * int(width) == 4 * int(height) else f"{int(width)}:{int(height)}"
 
 
+def _launcher_json():
+    """Parsed private/launcher.json dict, or {} when missing/invalid."""
+    try:
+        data = json.loads((ROOT / "private/launcher.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def saved_settings():
     """The choices a launcher saved in private/launcher.json, as run() options."""
-    try:
-        saved = json.loads((ROOT / "private/launcher.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    saved = _launcher_json()
+    if not saved:
         return {}
     options = {}
     if saved.get("height") in (480, 720, 1080, 1440, 2160):
@@ -124,10 +133,103 @@ def saved_settings():
     return options
 
 
-def settings_env(env, cli, saved):
+def doaxbv_disc():
+    """The player's DOAXBV disc for the swimsuit switch: an .iso image or a
+    folder holding datahdd.afs and datadvd.afs. From RECOMP_DOAXBV_DISC, then
+    private/doaxbv-path.txt (the launchers' "Choose DOAXBV disc"), then a
+    DOAXBV image or extracted folder placed in private/, then the disc of a
+    doaxbv-re checkout beside this one; a found disc is remembered."""
+    def suit_folder(path):
+        # Ultimate's DOA2 folder has both archive names, plus a second HDD
+        # archive. Older launches may already have remembered that folder.
+        return ((path / "datahdd.afs").is_file() and (path / "datadvd.afs").is_file()
+                and not (path / "datahdd2.afs").is_file())
+
+    named = os.environ.get("RECOMP_DOAXBV_DISC")
+    if named:
+        path = Path(named)
+        return path if not path.is_dir() or suit_folder(path) else None
+    path_file = ROOT / "private" / "doaxbv-path.txt"
+
+    def remember(path):
+        try:
+            path_file.parent.mkdir(parents=True, exist_ok=True)
+            path_file.write_text(str(path), encoding="utf-8")
+        except OSError:
+            pass
+
+    if path_file.is_file():
+        try:
+            lines = path_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            lines = []
+        remembered = lines[0].strip() if lines else ""
+        if remembered and (Path(remembered).is_file() or suit_folder(Path(remembered))):
+            return Path(remembered)
+    for image in sorted((ROOT / "private").glob("*.iso")):
+        name = image.name.lower()
+        if "xtreme" in name or "doax" in name or "beach" in name:
+            remember(image)
+            return image
+    sister = ROOT.parent / "doaxbv-re" / "private" / "disc"
+    for afs in [*sorted((ROOT / "private").glob("*/datahdd.afs")), *sorted((ROOT / "private").glob("*/*/datahdd.afs")),
+                sister / "datahdd.afs", *sorted(sister.glob("*/datahdd.afs"))]:
+        if suit_folder(afs.parent):
+            remember(afs.parent)
+            return afs.parent
+    return None
+
+
+def suit_pack():
+    """The suit recipes ship as recipes/doaxbv-suits.pack.gz (a copy in
+    private/ is used only when that is missing); the runtime reads them
+    unpacked, so unpack once into private/."""
+    pack = ROOT / "private" / "doaxbv-suits.pack"
+    packed = next((p for p in (ROOT / "recipes" / "doaxbv-suits.pack.gz",
+                               ROOT / "private" / "doaxbv-suits.pack.gz") if p.is_file()),
+                  ROOT / "recipes" / "doaxbv-suits.pack.gz")
+    if packed.is_file() and (not pack.is_file() or pack.stat().st_mtime < packed.stat().st_mtime):
+        import gzip
+        import tempfile
+        pack.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=pack.parent, prefix=pack.name + ".", suffix=".tmp", delete=False) as tmp:
+            staging = Path(tmp.name)
+        try:
+            with gzip.open(packed, "rb") as source, staging.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            staging.replace(pack)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
+    return pack if pack.is_file() else None
+
+
+def swimsuit_env():
+    """Variables for the swimsuit switch: every DOA2U woman can wear her DOAXBV
+    swimsuits, built from the player's own DOAXBV disc."""
+    disc = doaxbv_disc()
+    if disc is None:
+        return {}
+    named_pack = os.environ.get("RECOMP_COSTUME_PACK")
+    pack = Path(named_pack) if named_pack else suit_pack()
+    if pack is None:
+        return {}
+    env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
+    if _launcher_json().get("swimsuit_start_favorite"):
+        env["RECOMP_COSTUME_START_FAVORITE"] = "1"
+    return env
+
+
+def swimsuits_enabled():
+    """On unless the launcher turned it off."""
+    return bool(_launcher_json().get("swimsuits", True))
+
+
+def settings_env(env, cli, saved, swimsuits=None):
     """env with the runner's settings variables: the explicit (command line) choices in cli,
     over launcher.json's when saved. run() calls it again at each soft reset, so choices the
-    game's PC SETTINGS page saved apply there while explicit ones stay."""
+    game's PC SETTINGS page saved apply there while explicit ones stay. swimsuits is the
+    --swimsuits override; None follows launcher.json when saved, so bounded probes stay fixed."""
     options = {name: value for name, value in saved_settings().items() if name in cli} if saved else {}
     options.update((name, value) for name, value in cli.items() if value is not None)
     env = dict(env)
@@ -149,6 +251,16 @@ def settings_env(env, cli, saved):
         env["RECOMP_D3D_FPS"] = str(options["fps"])
     if "resolution" in options:
         env["RECOMP_D3D_SCALE"] = str(options["resolution"] / 480)
+    use_swimsuits = swimsuits if swimsuits is not None else (saved and swimsuits_enabled())
+    if swimsuits is False or (saved and not use_swimsuits):
+        for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_COSTUME_START_FAVORITE"):
+            env.pop(key, None)
+    elif use_swimsuits:
+        env.pop("RECOMP_COSTUME_START_FAVORITE", None)
+        for key, value in swimsuit_env().items():
+            if key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK") and env.get(key):
+                continue
+            env[key] = value
     return env
 
 
@@ -207,11 +319,36 @@ def rebuild_after_update(receipt_path):
                              " in the launcher; if that fails too, report its last line")
 
 
+def sync_pending_doa3_costumes(disc):
+    """Import missing DOA3 disc costumes from a remembered DOA3 source before boot.
+
+    Covers DOA3 discs added via the in-game Jukebox (where mods/ cannot be written
+    while the runner is live) as well as installs whose DOA3 receipt was invalidated.
+    """
+    if not optional_discs._doa3_costumes_available(ROOT):
+        return
+    if optional_discs._has_doa3_costumes(ROOT):
+        return
+    if not (disc / "DOA2" / "datahdd2.afs").is_file():
+        return
+    saved = optional_discs.remembered_discs(ROOT, needed=("doa3",)).get("doa3")
+    if saved is None:
+        return
+    print(f"Importing DOA3 costumes from {saved.name}...", flush=True)
+    try:
+        code = optional_discs._import_doa3_costumes(ROOT, saved, subprocess.call, disc_dir=disc)
+    except OSError as error:
+        print(f"DOA3 costumes skipped: {error}", file=sys.stderr, flush=True)
+        return
+    if code:
+        print(f"DOA3 costumes import exited with {code}; the game still plays.", file=sys.stderr, flush=True)
+
+
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False):
+        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None):
     """saved: settings left as None take launcher.json's choices (settings_env)."""
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
@@ -326,8 +463,10 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             code = RELAUNCH
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
+                if not isolated:
+                    sync_pending_doa3_costumes(disc)
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      env=settings_env(env, cli, saved), encoding="utf-8", errors="surrogateescape") as child:
+                                      env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))
                     copy.start()
                     try:
@@ -380,6 +519,8 @@ if __name__ == "__main__":
                         help="Windows: render through Direct3D 12 (SDL_GPU) instead of Direct3D 11")
     parser.add_argument("--free-camera", action=argparse.BooleanOptionalAction, default=None,
                         help="Allow the free camera: F1, ` or a right-stick click takes it (docs/free-camera.md)")
+    parser.add_argument("--swimsuits", action=argparse.BooleanOptionalAction, default=None,
+                        help="Let the women wear their DOAXBV swimsuits, built from your own DOAXBV disc")
     parser.add_argument("--input-start-pulse-at", type=int, action="append", default=[])
     parser.add_argument("--input-a-pulse-at", type=int, action="append", default=[])
     parser.add_argument("--input-buttons-pulse-at", type=int, nargs=2, action="append", default=[],
@@ -422,7 +563,8 @@ if __name__ == "__main__":
                              bool(args.d3d12 if args.d3d12 is not None
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
-                             args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved))
+                             args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
+                             swimsuits=args.swimsuits))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

@@ -165,6 +165,9 @@ static bool output_suppressed; /* read and written only under the output lock */
 static bool output_muted;      /* the Jukebox plays over the game; under the output lock too */
 static uint32_t music_mute_handle; /* single muted BGM buffer handle (canonical), or 0 */
 static bool frame_clock;       /* read and written only under the output lock */
+static int32_t last_3d_volume_db = -1000; /* live in-game 3D SFX/voice level, under output_lock */
+static float last_3d_wet = 0.45f;         /* live stage reverb send on 3D voices, under output_lock */
+static RecompDsoundSpatialHint last_3d_spatial; /* latest audible 3D HRTF + routing, under output_lock */
 
 void recomp_dsound_buffer_set_output_suppressed(bool suppressed)
 {
@@ -205,6 +208,23 @@ void recomp_dsound_buffer_set_frame_clock(bool locked)
 {
     recomp_dsound_output_lock();
     frame_clock = locked;
+    recomp_dsound_output_unlock();
+}
+
+void recomp_dsound_buffer_mix_hint(int32_t *volume_db, float *wet_send, bool *muted)
+{
+    recomp_dsound_output_lock();
+    if (volume_db != NULL) *volume_db = last_3d_volume_db;
+    if (wet_send != NULL) *wet_send = last_3d_wet;
+    if (muted != NULL) *muted = output_muted;
+    recomp_dsound_output_unlock();
+}
+
+void recomp_dsound_buffer_spatial_hint(RecompDsoundSpatialHint *out)
+{
+    if (out == NULL) return;
+    recomp_dsound_output_lock();
+    *out = last_3d_spatial;
     recomp_dsound_output_unlock();
 }
 
@@ -376,8 +396,23 @@ static void apply_routing(Buffer *buffer)
     for (uint32_t i = 0u; buffer->is3d && i < mix.count; ++i) {
         mix.volumes[mix.bins[i]] = clamp_db((int64_t)mix.volumes[mix.bins[i]] + bin_3d(buffer, mix.bins[i]));
     }
-    if (!recomp_dsound_mix_matrices(&mix, channels, recomp_audio_output_speakers(), headroom, dry, wet)) {
+    const uint32_t speakers = recomp_audio_output_speakers();
+    if (!recomp_dsound_mix_matrices(&mix, channels, speakers, headroom, dry, wet)) {
         recomp_stop(2, "dsound:signal-route-unbound");
+    }
+    if (!output_suppressed && buffer->is3d && buffer->model.playing && buffer->volume > -10000) {
+        if (wet[2] > 0.0f) {
+            const float clamped = wet[2] > 1.0f ? 1.0f : wet[2];
+            last_3d_wet += (clamped - last_3d_wet) * 0.25f;
+        }
+        if (buffer->hrtf.filter.left != NULL && buffer->hrtf.filter.right != NULL &&
+            (dry[0] > 0.01f || dry[4] > 0.01f || dry[12] > 0.01f || dry[16] > 0.01f)) {
+            last_3d_spatial.hrtf = buffer->hrtf.filter;
+            memcpy(last_3d_spatial.dry, dry, sizeof dry);
+            memcpy(last_3d_spatial.wet, wet, sizeof wet);
+            last_3d_spatial.speakers = speakers;
+            last_3d_spatial.valid = true;
+        }
     }
     if (!recomp_audio_output_set_voice_routing((uint32_t)(buffer - buffers), channels, dry, wet)) {
         recomp_stop(2, "dsound:routing-failed");
@@ -830,6 +865,9 @@ void recomp_dsound_buffers_reset(void)
         dispose(&buffers[i]);
         recomp_dsound_device_release_owner();
     }
+    last_3d_volume_db = -1000;
+    last_3d_wet = 0.45f;
+    memset(&last_3d_spatial, 0, sizeof last_3d_spatial);
     recomp_dsound_output_unlock();
 }
 
@@ -1061,6 +1099,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         pump_one(buffer, now);
         uint32_t continuing = buffer->model.playing && !(flags & RECOMP_DSOUND_PLAY_FROMSTART);
         result = recomp_dsound_buffer_play(&buffer->model, flags, now);
+        if (!result && !output_suppressed && buffer->is3d && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
         if (!result && !continuing) reset_output(buffer);
         break;
     }
@@ -1113,6 +1152,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
             result = RECOMP_DSOUND_INVALID_PARAM; break;
         }
         pump_one(buffer, now); buffer->volume = (int32_t)volume;
+        if (!output_suppressed && buffer->is3d && buffer->model.playing && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
         if (operation == HEADROOM) { buffer->headroom = value; write32(buffer->settings + 0x20u, value); }
         write32(buffer->settings + 0x1cu, (uint32_t)buffer->volume); break;
     }

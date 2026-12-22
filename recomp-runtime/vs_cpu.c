@@ -23,8 +23,12 @@
    ladder. With 1 the game leaves the CPU level (0x87d0d4) alone, so it is set
    here from the Options difficulty. After a fight CHARACTER enters the
    character select again (0x138e10) with Sparring's modes, AGAIN repeats the
-   fight (see rematch_picks), and the main menu ends it. Tag needs two
-   controllers still: Sparring's tag select picks for three fighters. */
+   fight (see rematch_picks), and the main menu ends it.
+
+   Tag (issue #509) confirms as Watch instead (frontend mode 8, game mode 12):
+   Sparring's tag select picks three fighters, Watch's lets one pad pick all
+   four. Watch's select leaves no side human (0x136370 clears both flags for
+   frontend mode 8), so the hand-off sets the pad's side human again. */
 enum {
     MENU_SLOTS = 0x00134570u,     /* fills the main menu's mode slots each frame */
     NORMAL_TAG = 0x001389f0u,     /* the Normal/Tag screen's confirm; returns the next scene */
@@ -36,10 +40,14 @@ enum {
     VERSUS_SLOT = 0x00df5d84u,    /* u32, 2 when the mode can be chosen */
     SELECTED_MODE = 0x00df57b4u,  /* u32 frontend mode */
     TAG_CHOICE = 0x00df57bfu,     /* the Normal/Tag screen's cursor, 1 for Tag */
+    TAG_MATCH = 0x0087d49du,      /* 1 for a tag match, from the confirm on */
     GAME_MODE = 0x00878392u,
     HANDOFF_PENDING = 0x00877ea8u, /* 1 on the frame the match starts */
     PLAYERS = 0x008783a8u,
     HUMAN_SIDES = 0x0087cfb0u,    /* bit 0/1: side 0/1 has a human pad */
+    SIDE_IN_USE = 0x008a56d4u,    /* u8 per side, 1 when a pad joined it */
+    SIDE_HUMAN = 0x0087ae30u,     /* u8 human flag, a side block every 0x94 bytes */
+    SIDE_STRIDE = 0x94u,
     CPU_LEVEL = 0x0087d0d4u,      /* 0-7 */
     PROFILE = 0x0087cfa8u,        /* pointer to the options; +0 the difficulty */
     STORY_LEVELS = 0x00692438u,   /* Story's CPU level per difficulty and bout */
@@ -49,8 +57,10 @@ enum {
 
     FRONTEND_VERSUS = 5u,
     FRONTEND_SPARRING = 6u,
+    FRONTEND_WATCH = 8u,
     GAME_VERSUS = 5u,
     GAME_SPARRING = 9u,
+    GAME_WATCH_TAG = 12u,
     CHARACTER_SELECT = 3u,        /* the scene NORMAL_TAG returns on a confirm */
     SLOT_OPEN = 2u,
 };
@@ -67,6 +77,9 @@ static bool active;
 
 static uint8_t *byte_at(uint32_t address) { return recomp_memory(address, 1u); }
 
+/* The modes the selects run as, once the Normal/Tag screen has confirmed. */
+static uint32_t select_mode(void) { return *byte_at(TAG_MATCH) != 0u ? FRONTEND_WATCH : FRONTEND_SPARRING; }
+static uint8_t select_game(void) { return *byte_at(TAG_MATCH) != 0u ? GAME_WATCH_TAG : GAME_SPARRING; }
 bool recomp_vs_cpu_active(void) { return active; }
 
 static void menu_slots(void)
@@ -80,11 +93,10 @@ static void normal_tag(void)
 {
     uint32_t *mode = recomp_memory_u32(SELECTED_MODE);
     /* Back from the character select: the screen is Versus's again. */
-    if (active && *mode == FRONTEND_SPARRING) *mode = FRONTEND_VERSUS;
+    if (active && *mode == select_mode()) *mode = FRONTEND_VERSUS;
     active = false;
-    const bool alone = *mode == FRONTEND_VERSUS && *byte_at(TAG_CHOICE) == 0u &&
-        kernel_call_lifted(sub_00127CE0, NULL, 0u) < 2u;
-    if (alone) *mode = FRONTEND_SPARRING;
+    const bool alone = *mode == FRONTEND_VERSUS && kernel_call_lifted(sub_00127CE0, NULL, 0u) < 2u;
+    if (alone) *mode = *byte_at(TAG_CHOICE) != 0u ? FRONTEND_WATCH : FRONTEND_SPARRING;
     sub_001389F0();
     if (!alone) return;
     active = recomp_runtime.registers.eax == CHARACTER_SELECT;
@@ -95,8 +107,8 @@ static void normal_tag(void)
 static void match_select(void)
 {
     if (active && *byte_at(GAME_MODE) == GAME_VERSUS) {
-        *byte_at(GAME_MODE) = GAME_SPARRING;
-        *recomp_memory_u32(SELECTED_MODE) = FRONTEND_SPARRING;
+        *byte_at(GAME_MODE) = select_game();
+        *recomp_memory_u32(SELECTED_MODE) = select_mode();
     }
     sub_00138E10();
 }
@@ -104,18 +116,21 @@ static void match_select(void)
 static void banner(void)
 {
     uint32_t *mode = recomp_memory_u32(SELECTED_MODE);
-    const bool shown = active && *mode == FRONTEND_SPARRING;
+    const bool shown = active && *mode == select_mode();
     if (shown) *mode = FRONTEND_VERSUS;
     sub_000A3EE0();
-    if (shown) *mode = FRONTEND_SPARRING;
+    if (shown) *mode = select_mode();
 }
 
 static void handoff(void)
 {
-    const bool fight = active && *byte_at(HANDOFF_PENDING) == 1u && *byte_at(GAME_MODE) == GAME_SPARRING;
+    const bool fight = active && *byte_at(HANDOFF_PENDING) == 1u && *byte_at(GAME_MODE) == select_game();
     if (fight) {
         *byte_at(GAME_MODE) = GAME_VERSUS;
         *recomp_memory_u32(SELECTED_MODE) = FRONTEND_VERSUS;
+        /* Watch's select cleared the flags; Sparring's already has them so. */
+        for (uint32_t side = 0u; side < 2u; ++side)
+            if (*byte_at(SIDE_IN_USE + side) != 0u) *byte_at(SIDE_HUMAN + side * SIDE_STRIDE) = 1u;
     }
     sub_000D87C0();
     if (!fight) return;

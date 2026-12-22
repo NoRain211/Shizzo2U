@@ -23,8 +23,8 @@ not DOA3's beach. The export
 checker's hash-pinned `binary_files` come from DOA3's
 `tools/public_export.py` at the same commit; path, extension and size rules
 still apply to pinned files.
-Choices stay in `private/launcher.json`. DOA3's volume, free camera and
-swimsuit pages are omitted; DOA2U adds surround and intro-movie pages and
+Choices stay in `private/launcher.json`. DOA3's volume and free camera
+pages are omitted; DOA2U adds surround and intro-movie pages and
 runs its authenticated Python tools for the build and play. Resolution presets keep the same height/480 scaling contract.
 The macOS (`tools/launcher_macos.swift`) and Linux (`tools/launcher_sdl.cpp`)
 launchers take the same Horizon Bar layout from committed DOA3 at `ce393e4`,
@@ -53,9 +53,24 @@ overlay and screenshot hooks, the input host's key and mouse reads and the
 launcher pages follow it. `free_camera_adapter.c` and
 `scene_freeze_adapter.c` are DOA2U's own, on DOA2U's camera objects, camera
 build, task table and bone banks (docs/free-camera.md); the camera build is
-wrapped through `recomp_lookup_manual` rather than a re-lift. DOA3's swimsuit
-controls are left out. Dear ImGui 1.91.9 is fetched hash-verified at
+wrapped through `recomp_lookup_manual` rather than a re-lift. Dear ImGui 1.91.9 is fetched hash-verified at
 configuration, as in DOA3.
+
+## DOAXBV swimsuits
+
+The swimsuit switch ([docs/doaxbv-swimsuits.md](doaxbv-swimsuits.md)) takes
+committed public source from DOA3 at
+`5a8bbd93bf1ccbfc9096aa0c9323e00199c66e8f`, preserving its notices:
+`body_joints.*`, `suit_*.*` (`suit_recipe`, `suit_joints`, `suit_hands`,
+`suit_legs`, `suit_skirt`, `suit_chain`), `costume_teams.*` and the suit recipe
+pack `recipes/doaxbv-suits.pack.gz` (recipes only: disc offsets and numbers,
+no DOAXBV bytes). The launcher pages, `tools/run_game.py` disc and pack
+handling, and the `costume_inject.c` menu, favorites and injector patterns
+follow the same commit. `costume_inject.c` is rebound to DOA2U's own fighter
+slot state, XPR banks, draw lists, physics root-bone tables and bone matrix
+palette, with host-side drawing only and no guest RAM writes. DOA2U keeps its
+own animated hands (re-seated onto the DOAXBV wrist) and its Free Camera suit
+browsing (`LB` + D-pad). No DOA3 guest addresses are reused for the overlay.
 
 The frame-buffer correction follows committed DOA3 fixes `bb479cf` and
 `c10423f`: constant-alpha blend decoding and the shared host-frame flag with

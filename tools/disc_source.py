@@ -115,12 +115,12 @@ class Ctr:
         except (struct.error, IndexError, UnicodeDecodeError):
             self.file.close()
             raise ValueError(f"{path} is not a readable 3DS card image")
-        except (OSError, ValueError):
+        except BaseException:
             self.file.close()
             raise
 
     def _at(self, offset, length):
-        if offset + length > self.size:
+        if offset < 0 or length < 0 or offset + length > self.size:
             raise ValueError(f"{self.file.name} has a truncated RomFS")
         self.file.seek(offset)
         return self.file.read(length)
@@ -268,6 +268,8 @@ def open_source(path):
 def detect(source):
     """doa3, doa4, doa2u, doaxbv, doad or None, from the files on the disc."""
     # Dead or Alive Dimensions (3DS): its music bank and the bank's cues.
+    if isinstance(source, Ctr):
+        return "doad" if source.find("sound/bgm.ssw") and source.find("sound/bgm.sso") else None
     if source.find("sound/bgm.ssw") and source.find("sound/bgm.sso"):
         return "doad"
     if source.find("SOUND/bgm_stream.xwb") and source.find("snd.afs"):

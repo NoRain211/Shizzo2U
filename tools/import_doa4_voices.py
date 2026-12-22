@@ -4,7 +4,7 @@
 
 DOA2U's fighters make no sound when hit. recomp-runtime/hit_voice.c plays
 DOA4 clips instead, the ones you choose. This tool decodes every wave of the
-15 fighters' voice banks from your DOA4 ISO, extracted disc or snd.afs into
+16 fighters' voice banks from your DOA4 ISO, extracted disc or snd.afs into
 private/doa4-voice-all/<prefix>/<prefix>_NNN_<cue>.wav, named after the
 first cue that plays it, with index.csv listing each clip's length and cues.
 Then it builds each fighter's <prefix>/selections/ from the mapping in
@@ -35,18 +35,18 @@ import tempfile
 from import_soundtrack import Folder, Xdvdfs, detect, open_source, resolve_ffmpeg, safe_cue
 from xact import afs_table, cue_tracks, wave_bank, xma1_riff
 
-# The 15 DOA2U fighters' DOA4 voice prefixes and their sound bank's AFS index;
-# the wave bank is the entry before it.
+# The 16 DOA2U fighters' (15 stock + Christie) DOA4 voice prefixes and their
+# sound bank's AFS index; the wave bank is the entry before it.
 BANKS = {
     "zac": 8, "tin": 10, "jan": 12, "ein": 14, "ryu": 16, "kas": 18, "gen": 20, "hel": 22,
-    "leo": 24, "bas": 26, "lei": 28, "aya": 30, "tng": 32, "bay": 34, "kor": 36,
+    "leo": 24, "bas": 26, "lei": 28, "aya": 30, "tng": 32, "bay": 34, "kor": 36, "cri": 42,
 }
 
 
 MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "doa4_voice_selections.json")
 FIGHTER_NAMES = {
-    "aya": "Ayane", "bas": "Bass", "bay": "Bayman", "ein": "Ein", "gen": "Gen Fu", "hel": "Helena",
-    "jan": "Jann Lee", "kas": "Kasumi", "kor": "Hitomi", "lei": "Leifang", "leo": "Leon",
+    "aya": "Ayane", "bas": "Bass", "bay": "Bayman", "cri": "Christie", "ein": "Ein", "gen": "Gen Fu",
+    "hel": "Helena", "jan": "Jann Lee", "kas": "Kasumi", "kor": "Hitomi", "lei": "Leifang", "leo": "Leon",
     "ryu": "Ryu Hayabusa", "tin": "Tina", "tng": "Tengu", "zac": "Zack",
 }
 

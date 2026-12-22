@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_test_harness.h"
 
+#include <stdlib.h>
+
 static void test_ladders_and_stats(const char *folder)
 {
     /* Her CPU AI reads entry 15 of its per-stat tables, which holds her moves. */
@@ -596,6 +598,7 @@ void test_combat_and_subtitles(const char *folder)
         *u(PREVIEW_CAMERA + 4u * CHRISTIE) == 0x1dcu && *u(PREVIEW_CONFIRM_CAMERA + 4u * CHRISTIE) == 0x1dcu &&
         *u(CAMERA_SCRIPTS + 8u) == STREAM_TABLES && *u(CAMERA_SCRIPT_COUNT + 32u) == 0x40u &&
         *u(POSE_CAMERAS + 4u * CHRISTIE) == 0x0062e870u &&
+        *u(WIN_CAMERAS + 4u * CHRISTIE) == 0x0063c1f8u &&
         *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u &&
         *u(CAMERA_SCRIPTS) == SCRIPT_TABLE && *u(CAMERA_SCRIPT_COUNT) == 0x200u &&
         *u(SPRITE_GROUPS + 0x2au * 4u) == PANEL_TABLE && *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
@@ -612,6 +615,10 @@ void test_combat_and_subtitles(const char *folder)
     *b(victim + 1u) = CHRISTIE;
     call(0x000c6750u, 0u, 0u, 0u, 0u);
     expect("off: continue delegates", continue_orig_calls == 2u && sfx_queue_calls == 1u && continue_sub_calls == 0u);
+    *b(SIDE_CHARACTER) = BASS;
+    *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
+    expect("off: tag panel and intro delegate", call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0018u &&
+        call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xa7u && *b(FEMALE_TABLE + CHRISTIE) == 0u);
     uint8_t tag_c = 0xffu;
     call(0x000ca010u, 0u, 0u, 0u, 0u);
     call(0x000c3f70u, 0u, 0u, 0u, 0u);
@@ -621,16 +628,69 @@ void test_combat_and_subtitles(const char *folder)
     recomp_christie_set_enabled(true);
     expect("older import uses Helena's disc bank", call(0xd6f60u, 3u, 0x20u, BUFFER, 0u) == 0u);
     write_gameplay(folder);
+    write_win_cameras(folder, true);
     const uint64_t before_subs = recomp_christie_digest();
     write_subtitles(folder, true);
     recomp_christie_install_assets();
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     expect("bad subtitle offset rejects the whole file", *u(0x690348u + CHRISTIE * 4u) == 0x69032cu);
+    expect("bad win camera duration rejects the whole file", *u(WIN_CAMERAS + CHRISTIE * 4u) == 0x0063c1f8u);
     write_subtitles(folder, false);
     expect("digest includes subtitles", before_subs != recomp_christie_digest());
+    const uint64_t before_win_cams = recomp_christie_digest();
+    write_win_cameras(folder, false);
+    expect("digest includes win_cameras", before_win_cams != recomp_christie_digest());
     *u(0x68fa10u) = 123u;
     *u(0x690b18u) = 456u;
+    *(uint16_t *)(void *)b(0x0062ef38u + 2u) = 0x00e5u;
+    *(uint16_t *)(void *)b(0x0062ef38u + 13u * 20u) = 2u;
     recomp_christie_install_assets();
+    call(0x11e640u, 1u, SPARRING, 0u, 0u);
+    {
+        const uint32_t h_poses = *u(POSE_CAMERAS + HELENA * 4u);
+        expect("Helena tag win camera row prepended ahead of stock rows",
+            h_poses >= RUNNER_MEMORY &&
+            *(uint16_t *)(void *)b(h_poses) == 0u &&
+            *(uint16_t *)(void *)b(h_poses + 2u) == 0x1c2u &&
+            *u(h_poses + 8u) == 0xffffffffu &&
+            *(uint16_t *)(void *)b(h_poses + 12u) == 0x0cu &&
+            *(uint16_t *)(void *)b(h_poses + 14u) == 0xffffu &&
+            *(uint16_t *)(void *)b(h_poses + 16u) == 0x78u &&
+            *(uint16_t *)(void *)b(h_poses + 20u + 2u) == 0x00e5u &&
+            *(uint16_t *)(void *)b(h_poses + 14u * 20u) == 2u);
+        const uint32_t desc = *u(WIN_CAMERAS + CHRISTIE * 4u);
+        const uint32_t arr = desc >= RUNNER_MEMORY ? *u(desc) : 0u;
+        const uint16_t cnt = desc >= RUNNER_MEMORY ? *(uint16_t *)(void *)b(desc + 4u) : 0u;
+        bool ok = desc >= RUNNER_MEMORY && arr >= RUNNER_MEMORY && cnt == 9u;
+        for (uint32_t i = 0u; ok && i < 9u; ++i) {
+            const uint32_t sub = *u(arr + i * 4u);
+            const uint32_t var_arr = sub >= RUNNER_MEMORY ? *u(sub) : 0u;
+            const uint16_t var_cnt = sub >= RUNNER_MEMORY ? *(uint16_t *)(void *)b(sub + 4u) : 0u;
+            const uint32_t rec = var_arr >= RUNNER_MEMORY ? *u(var_arr) : 0u;
+            float fov1 = 0.0f, d1 = 0.0f;
+            if (rec >= RUNNER_MEMORY) {
+                memcpy(&fov1, b(rec + 48u), 4u);
+                memcpy(&d1, b(rec + 52u), 4u);
+            }
+            ok = rec >= RUNNER_MEMORY && var_cnt == 1u &&
+                *(int32_t *)(void *)b(rec) == 1820 &&
+                *(int32_t *)(void *)b(rec + 4u) == -(int32_t)(1000u * i) &&
+                fov1 == 25.0f && d1 == 1.5f &&
+                *u(rec + 72u) == 150u + 10u * i &&
+                *u(rec + 76u) == 0u;
+        }
+        expect("her win camera table wires all 9 poses", ok);
+        recomp_christie_set_enabled(false);
+        call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+        expect("off restores disc win and Helena pose camera tables",
+            *u(WIN_CAMERAS + CHRISTIE * 4u) == 0x0063c1f8u &&
+            *u(POSE_CAMERAS + HELENA * 4u) == 0x0062ef38u);
+        recomp_christie_set_enabled(true);
+        call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+        expect("on restores her win and Helena pose camera tables",
+            *u(WIN_CAMERAS + CHRISTIE * 4u) == desc &&
+            *u(POSE_CAMERAS + HELENA * 4u) == h_poses);
+    }
     *b(GRID + 15u * 20u) = 0xffu;
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     *cursor = 7u;
@@ -681,6 +741,12 @@ void test_combat_and_subtitles(const char *folder)
         (*u(wins + 9u * 28u + 24u) & 0xffffu) == 0xffffu && (*u(intros + 9u * 28u + 24u) & 0xffffu) == 0xffffu);
     expect("partner subtitles retain Helena's other pairs", hw >= RUNNER_MEMORY && hi >= RUNNER_MEMORY &&
         *b(*u(hw)) == 'J' && *b(*u(hi)) == 'T' && *u(hw + 28u) == 123u && *u(hi + 28u) == 456u);
+    const uint16_t plain[] = {'X', '.', '.', '.', 0};
+    const uint16_t spaced[] = {'X', '.', '@', '+', '3', '.', '@', '+', '3', '.', 0};
+    expect("both victory speakers use plain ellipses, intro text stays intact",
+        memcmp(b(*u(wins + 8u * 28u + 4u)), plain, sizeof plain) == 0 &&
+        memcmp(b(*u(hw + 4u)), plain, sizeof plain) == 0 &&
+        memcmp(b(*u(hi + 4u)), spaced, sizeof spaced) == 0);
     {
         const uint32_t op = 0x00530000u;
         *u(0x008a9730u) = 0u;
@@ -794,4 +860,174 @@ void test_combat_and_subtitles(const char *folder)
         *u(0x691088u + HELENA * 4u) == 0x690b18u);
     expect("stock Helena restored", *u(0x6ae360u + HELENA * 4u) == 0x6ae240u &&
         *u(0x6ae738u + HELENA * 4u) == 0x6ae588u && call(0xd6f60u, 3u, 0x21u, BUFFER, 0u) == 0u);
+
+    /* Christie/Helena special tag throws: pair routing, patches, Helena camera & wall clearance. */
+    const uint32_t disc_h_throws = 0x00c12000u, disc_h_cams = 0x00c12100u;
+    memset(b(disc_h_throws), 0, 24u);
+    *b(disc_h_throws) = 0xffu;
+    *(uint16_t *)(void *)b(disc_h_throws + 2u) = 0x19bu;
+    *(uint16_t *)(void *)b(disc_h_throws + 4u) = 0xfff0u;
+    *b(disc_h_throws + 12u) = 0xffu;
+    *(uint16_t *)(void *)b(disc_h_throws + 14u) = 0xffffu;
+    *(uint16_t *)(void *)b(disc_h_throws + 16u) = 0xffffu;
+    *u(0x006ac150u + 4u * HELENA) = disc_h_throws;
+    memset(b(disc_h_cams), 0, 40u);
+    *(uint16_t *)(void *)b(disc_h_cams + 2u) = 0x18fu;
+    *(uint16_t *)(void *)b(disc_h_cams + 20u) = 2u;
+    *u(MOVE_CAMERAS + 4u * HELENA) = disc_h_cams;
+
+    const uint64_t digest_before_pair = recomp_christie_digest();
+    write_pair_throws(folder);
+    expect("digest covers pair throw files", recomp_christie_digest() != digest_before_pair);
+    recomp_christie_install_assets();
+    recomp_christie_set_enabled(true);
+    call(0x11e640u, 1u, VERSUS, 0u, 0u);
+
+    /* TAG_THROWS[0][CHRISTIE] has Helena pair throw then generic; TAG_THROWS[2][CHRISTIE] stays generic only. */
+    const uint32_t ch_t0 = *u(0x006ac150u + 4u * CHRISTIE);
+    const uint32_t ch_t2 = *u(0x006ac220u + 4u * CHRISTIE);
+    float ch_dist = 0.0f;
+    memcpy(&ch_dist, b(ch_t0 + 8u), 4u);
+    expect("Christie TAG_THROWS[0] routes Helena pair throw then generic",
+        ch_t0 >= RUNNER_MEMORY && *b(ch_t0) == HELENA &&
+        *(uint16_t *)(void *)b(ch_t0 + 2u) == 0x187u && *(uint16_t *)(void *)b(ch_t0 + 4u) == 0x189u &&
+        ch_dist == -2.5f && *b(ch_t0 + 12u) == 0xffu &&
+        *(uint16_t *)(void *)b(ch_t0 + 14u) == 0x190u && *(uint16_t *)(void *)b(ch_t0 + 16u) == 0xfff0u &&
+        *(uint16_t *)(void *)b(ch_t0 + 26u) == 0xffffu);
+    expect("Christie TAG_THROWS[2] (4PKH) stays generic only",
+        ch_t2 >= RUNNER_MEMORY && ch_t2 != ch_t0 && *b(ch_t2) == 0xffu &&
+        *(uint16_t *)(void *)b(ch_t2 + 2u) == 0x190u && *(uint16_t *)(void *)b(ch_t2 + 4u) == 0xfff0u &&
+        *(uint16_t *)(void *)b(ch_t2 + 14u) == 0xffffu);
+
+    /* TAG_THROWS[0][HELENA] prepends Christie pair throw before Helena's stock rows. */
+    const uint32_t hc_t0 = *u(0x006ac150u + 4u * HELENA);
+    float hc_dist = 0.0f;
+    memcpy(&hc_dist, b(hc_t0 + 8u), 4u);
+    expect("Helena TAG_THROWS[0] prepends Christie pair throw and keeps stock rows",
+        hc_t0 >= RUNNER_MEMORY && *b(hc_t0) == CHRISTIE &&
+        *(uint16_t *)(void *)b(hc_t0 + 2u) == 0x1c3u && *(uint16_t *)(void *)b(hc_t0 + 4u) == 0x1c5u &&
+        hc_dist > 5.09f && hc_dist < 5.11f && *b(hc_t0 + 12u) == 0xffu &&
+        *(uint16_t *)(void *)b(hc_t0 + 14u) == 0x19bu && *(uint16_t *)(void *)b(hc_t0 + 26u) == 0xffffu);
+
+    /* MOVE_CAMERAS[HELENA] prepends Helena's 0x1c3 camera row with relocated script ID before stock rows. */
+    const uint32_t hc_cams = *u(MOVE_CAMERAS + 4u * HELENA);
+    const uint16_t hc_scr = *(uint16_t *)(void *)b(hc_cams + 14u);
+    expect("Helena MOVE_CAMERAS installs 0x1c3 camera and preserves stock rows",
+        hc_cams >= RUNNER_MEMORY && *(uint16_t *)(void *)b(hc_cams + 2u) == 0x1c3u &&
+        *(uint16_t *)(void *)b(hc_cams + 12u) == 3u && hc_scr >= 0x200u && hc_scr < *u(CAMERA_SCRIPT_COUNT) &&
+        *(uint16_t *)(void *)b(hc_cams + 22u) == 0x18fu && *(uint16_t *)(void *)b(hc_cams + 40u) == 2u);
+
+    /* motion_load applies pre-relocated pair patches and patch_ready gates on loaded_partner. */
+    const uint32_t mot_idx0 = 0x00c20000u, mot_idx1 = 0x00c21000u;
+    memset(b(mot_idx0), 0, 0x1000u);
+    memset(b(mot_idx1), 0, 0x1000u);
+    *u(0x0087d07cu + 0u) = mot_idx0;
+    *u(0x0087d07cu + 4u) = mot_idx1;
+    const uint32_t slot0 = 0x008a3facu, slot1 = 0x008a3facu + 0x10u;
+    memset(b(slot0), 0, 0x20u);
+    *b(slot0) = 0xffu; *b(slot0 + 4u) = 0xfeu; *b(slot0 + 5u) = CHRISTIE; *b(slot0 + 7u) = 0xffu;
+    *b(0x0087ae0cu + 1u) = HELENA;
+    expect("Christie+Helena patch_ready false before patch",
+        call(0x000d3e60u, 3u, 0u, CHRISTIE, HELENA) == 0u);
+    call(0x000d50d0u, 1u, 0u, 0u, 0u);
+    const uint32_t p_2bc = *u(mot_idx0 + 0x2bcu * 4u);
+    expect("Christie+Helena motion_load patches 0x2bc..0x2be and marks ready",
+        *b(slot0 + 7u) == HELENA && p_2bc >= RUNNER_MEMORY && *u(p_2bc) >= RUNNER_MEMORY &&
+        *u(mot_idx0 + 0x2bdu * 4u) >= RUNNER_MEMORY && *u(mot_idx0 + 0x2beu * 4u) >= RUNNER_MEMORY &&
+        call(0x000d3e60u, 3u, 0u, CHRISTIE, HELENA) == 1u);
+
+    *b(slot1) = 0xffu; *b(slot1 + 4u) = CHRISTIE; *b(slot1 + 5u) = HELENA; *b(slot1 + 7u) = 0xffu;
+    expect("Helena+Christie patch_ready false before patch",
+        call(0x000d3e60u, 3u, 1u, HELENA, CHRISTIE) == 0u);
+    call(0x000d50d0u, 1u, 1u, 0u, 0u);
+    const uint32_t p_2cb = *u(mot_idx1 + 0x2cbu * 4u);
+    expect("Helena+Christie motion_load patches 0x2cb..0x2cd and marks ready",
+        *b(slot1 + 7u) == CHRISTIE && p_2cb >= RUNNER_MEMORY && *u(p_2cb) >= RUNNER_MEMORY &&
+        *u(mot_idx1 + 0x2ccu * 4u) >= RUNNER_MEMORY && *u(mot_idx1 + 0x2cdu * 4u) >= RUNNER_MEMORY &&
+        call(0x000d3e60u, 3u, 1u, HELENA, CHRISTIE) == 1u);
+
+    /* Helena 0x1c3 partner wall-clearance offset (0x10ace0 table 2). */
+    *b(0x006acd48u) = 6u;
+    *(uint16_t *)(void *)b(0x006acd48u + 2u) = 0x160u;
+    *b(her + 1u) = HELENA;
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x1c3u;
+    call(0x0010ace0u, 3u, 0x00c00300u, 0u, 2u);
+    expect("Helena 0x1c3 injects wall clearance offset and restores table",
+        tag_wall_char == HELENA && tag_wall_move == 0x1c3u && tag_wall_x > 3.39f && tag_wall_x < 3.41f &&
+        *b(0x006acd48u) == 6u && *(uint16_t *)(void *)b(0x006acd48u + 2u) == 0x160u);
+    call(0x0010ace0u, 3u, 0x00c00300u, 0u, 0u);
+    expect("Helena 0x1c3 leaves other wall tables untouched", tag_wall_char == 6u && tag_wall_move == 0x160u);
+
+    /* Switching Christie off restores Helena's stock tag throws and move cameras. */
+    recomp_christie_set_enabled(false);
+    call(0x11e640u, 1u, VERSUS, 0u, 0u);
+    expect("off restores Helena tag throws and cameras",
+        *u(0x006ac150u + 4u * HELENA) == disc_h_throws &&
+        *u(MOVE_CAMERAS + 4u * HELENA) == disc_h_cams &&
+        *u(0x006ac150u + 4u * CHRISTIE) == 0x006ac140u &&
+        *u(0x006ac220u + 4u * CHRISTIE) == 0x006ac140u);
+
+    /* Malformed pair-throw patches (short buffer or overlapping records) fall back safely. */
+    char path[256];
+    snprintf(path, sizeof path, "%s/tag_ch.mot", folder);
+    {
+        const uint32_t short_patch[2] = {0x2bcu, 0x1000u};
+        FILE *f = fopen(path, "wb");
+        if (f == NULL || fwrite(short_patch, 1u, sizeof short_patch, f) != sizeof short_patch) abort();
+        fclose(f);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t t0 = *u(0x006ac150u + 4u * CHRISTIE);
+        expect("short tag_ch.mot rejected without special row",
+            t0 >= RUNNER_MEMORY && *b(t0) == 0xffu && *(uint16_t *)(void *)b(t0 + 2u) == 0x190u);
+    }
+    {
+        uint8_t overlap[32u + 4u + 2u * 176u];
+        memset(overlap, 0, sizeof overlap);
+        const uint32_t mots[3] = {0x2bcu, 0x2bdu, 0x2beu};
+        const uint32_t offs[3] = {36u, 36u, 36u + 176u};
+        const uint32_t ch_off = 32u, end_mot = 0xffffffffu;
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            memcpy(overlap + i * 8u, &mots[i], 4u);
+            memcpy(overlap + i * 8u + 4u, &offs[i], 4u);
+            for (uint32_t ch = 0u; ch < 44u; ++ch)
+                memcpy(overlap + offs[i] + ch * 4u, &ch_off, 4u);
+        }
+        memcpy(overlap + 24u, &end_mot, 4u);
+        FILE *f = fopen(path, "wb");
+        if (f == NULL || fwrite(overlap, 1u, sizeof overlap, f) != sizeof overlap) abort();
+        fclose(f);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t t0 = *u(0x006ac150u + 4u * CHRISTIE);
+        expect("overlapping tag_ch.mot records rejected",
+            t0 >= RUNNER_MEMORY && *b(t0) == 0xffu && *(uint16_t *)(void *)b(t0 + 2u) == 0x190u);
+    }
+
+    /* Invalid Christie throw-camera row still publishes script counts covering retained Helena cameras. */
+    {
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        snprintf(path, sizeof path, "%s/throw_cameras.bin", folder);
+        FILE *f = fopen(path, "r+b");
+        if (f == NULL) abort();
+        const uint16_t bad_rel = 2u;
+        if (fseek(f, 24 + 14, SEEK_SET) != 0 || fwrite(&bad_rel, 1u, sizeof bad_rel, f) != sizeof bad_rel) abort();
+        fclose(f);
+        recomp_christie_install_assets();
+        recomp_christie_set_enabled(true);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+        const uint32_t hc_kept = *u(MOVE_CAMERAS + 4u * HELENA);
+        const uint16_t hc_kept_scr = *(uint16_t *)(void *)b(hc_kept + 14u);
+        expect("retained Helena camera script stays within published table count",
+            hc_kept >= RUNNER_MEMORY && *(uint16_t *)(void *)b(hc_kept + 2u) == 0x1c3u &&
+            hc_kept_scr >= 0x200u && hc_kept_scr < *u(CAMERA_SCRIPT_COUNT) &&
+            *u(MOVE_CAMERAS + 4u * CHRISTIE) == 0x0062f734u);
+        recomp_christie_set_enabled(false);
+        call(0x11e640u, 1u, VERSUS, 0u, 0u);
+    }
 }

@@ -52,9 +52,9 @@ const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES, MUSIC_FOLDER,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
+    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, PLAY,
+    CHOOSE_ISO, PLAY, CHRISTIE,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
@@ -76,6 +76,8 @@ const Row kRows[] = {
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
+    {"Swimsuits", 2, true, nullptr, "L3 in fight. Disc: private/doaxbv-path.txt"},
+    {"Start In Favorite", 2, true, nullptr, "Start in first favorite (L3 + X/B; LB/RB)"},
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes textures once to textures/dumps for editing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
@@ -83,6 +85,7 @@ const Row kRows[] = {
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
     {"Start Game", 1, false, nullptr, "Saves settings and launches the game (F5 or Start)"},
+    {"Import DOA3 Christie", 1, false, nullptr, "DOA3 (Japan or Europe), optional DOA4 for slope throws"},
 };
 static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
@@ -93,8 +96,8 @@ const Page kPages[] = {
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
         {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, free camera, dumps, and keyboard", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, TEXTURE_DUMP, KEYBOARD_PORT}},
+    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -119,6 +122,8 @@ struct Settings {
     bool unlock_all = true;
     bool random_cpu_costumes = false;
     bool free_camera = false;
+    bool swimsuits = true;        // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
+    bool start_favorite = false;  // "swimsuit_start_favorite"
     bool dedication = true;
     int keyboard_port = 0;
     std::string texture_dump = "off"; // "off", "png" or "dds"
@@ -305,6 +310,8 @@ Settings loadSettings(const std::string &path)
     settings.check_updates = entryBool(entries, "checkUpdates", true);
     settings.unlock_all = entryBool(entries, "unlockAll", true);
     settings.free_camera = entryBool(entries, "freeCamera", false);
+    settings.swimsuits = entryBool(entries, "swimsuits", true);
+    settings.start_favorite = entryBool(entries, "swimsuit_start_favorite", false);
     settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
     settings.dedication = entryBool(entries, "dedicationCard", true);
     settings.texture_dump = entryStr(entries, "textureDump", "off");
@@ -353,6 +360,8 @@ bool saveSettings(const std::string &path, const Settings &settings)
     if (settings.hit_voices)
         put("hitVoiceVolume", std::string("\"") + settings.hit_voice_volume + "\"");
     put("freeCamera", settings.free_camera ? "true" : "false");
+    put("swimsuits", settings.swimsuits ? "true" : "false");
+    put("swimsuit_start_favorite", settings.start_favorite ? "true" : "false");
     put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
@@ -450,10 +459,14 @@ struct Launcher {
     // Two-press confirmation for Reset Defaults so a single misclick never wipes settings.
     int reset_armed_page = -1;
     Uint64 reset_armed_until = 0;
-    // The build runs build_game.sh (build_steamdeck.sh on SteamOS) as a child that logs to private/build.log.
+    // Builds and Christie imports share a single child process slot and separate logs under private/.
     // task_progress sits in its own banner so row descriptions stay visible on every page during builds.
     std::string game_source, notice, task_progress;
     SDL_Process *build = nullptr;
+    bool importing = false;
+    enum class Disc { None, Game, Doa3, Doa4 };
+    Disc picking = Disc::None;
+    std::string doa3;
     SDL_Process *optional_plan = nullptr;
     std::vector<OptionalDisc> optional_discs;
     size_t optional_prompt_index = 0;
@@ -575,7 +588,7 @@ struct Launcher {
     std::string valueText(int item) const
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
-        if (item == CHOOSE_ISO) return "Choose ISO";
+        if (item == CHOOSE_ISO || item == CHRISTIE) return "Choose ISO";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
     }
@@ -631,7 +644,7 @@ struct Launcher {
     {
         if (update != nullptr) return;
         if (!updater_available) { if (!quietly) notice = updateStatus(); return; }
-        if (!pending.empty() && (build != nullptr || optional_plan != nullptr || waiting_optional_file)) { notice = "Wait for the build to finish"; return; }
+        if (!pending.empty() && (build != nullptr || optional_plan != nullptr || waiting_optional_file)) { notice = "Wait for the current task to finish"; return; }
         const bool will_install = !pending.empty();
         quiet = quietly;
         const std::string script = root + "/tools/update.py";
@@ -692,7 +705,7 @@ struct Launcher {
 
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == MUSIC_FOLDER;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == MUSIC_FOLDER;
     }
 
     void resetCurrentPage()
@@ -714,6 +727,11 @@ struct Launcher {
     {
         if (!isButton(item)) { change(item, 1); return -1; }
         if (item == PLAY) return play();
+        if (item == CHRISTIE) {
+            if (!built) notice = "Build the game first, then import Christie";
+            else chooseDisc(Disc::Doa3);
+            return -1;
+        }
         if (item == CHOOSE_ISO) { chooseDisc(); return -1; }
         if (item == UPDATE) { startUpdate(false); return -1; }
         if (item == MUSIC_FOLDER) {
@@ -735,7 +753,7 @@ struct Launcher {
     int pressPrimaryCta()
     {
         if (waitForInstall()) return -1;
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the build to finish"; return -1; }
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return -1; }
         if (built) return play();
         menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
         chooseDisc();
@@ -751,7 +769,7 @@ struct Launcher {
 
     void useDisc(const std::string &path)
     {
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the build to finish"; return; }
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
         if (installing) { notice = "Wait for the update to finish"; return; }
         SDL_PathInfo path_info;
         if (!isIsoExtension(path) || !SDL_GetPathInfo(path.c_str(), &path_info) || path_info.type != SDL_PATHTYPE_FILE) {
@@ -772,12 +790,11 @@ struct Launcher {
 
     static void SDLCALL discChosen(void *, const char *const *files, int)
     {
-        if (files == nullptr || files[0] == nullptr) return;
         SDL_Event event{};
         event.type = SDL_EVENT_USER;
         event.user.code = 0;
-        event.user.data1 = SDL_strdup(files[0]);
-        SDL_PushEvent(&event);
+        event.user.data1 = files && files[0] ? SDL_strdup(files[0]) : nullptr;
+        if (!SDL_PushEvent(&event)) SDL_free(event.user.data1);
     }
 
     static void SDLCALL optionalDiscChosen(void *, const char *const *files, int)
@@ -786,14 +803,52 @@ struct Launcher {
         event.type = SDL_EVENT_USER;
         event.user.code = 1;
         event.user.data1 = (files != nullptr && files[0] != nullptr) ? SDL_strdup(files[0]) : nullptr;
-        SDL_PushEvent(&event);
+        if (!SDL_PushEvent(&event)) SDL_free(event.user.data1);
     }
 
-    void chooseDisc()
+    void chooseDisc(Disc disc = Disc::Game)
     {
+        if (picking != Disc::None) return;
         if (build != nullptr || installing || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
-        static const SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
-        SDL_ShowOpenFileDialog(discChosen, nullptr, window, iso, 2, nullptr, false);
+        static SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
+        picking = disc;
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, iso);
+        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
+        if (disc != Disc::Game)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, disc == Disc::Doa3
+                ? "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)"
+                : "Choose your Dead or Alive 4 ISO for Christie's slope throws");
+        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
+        SDL_DestroyProperties(props);
+    }
+
+    void discPicked(const char *path)
+    {
+        const Disc disc = picking;
+        picking = Disc::None;
+        if (!path || disc == Disc::None) return;
+        if (disc == Disc::Game) { useDisc(path); return; }
+        if (hasTaskBar()) { notice = "Wait for the current task to finish"; return; }
+        if (!built) { notice = "Build the game first, then import Christie"; return; }
+        if (disc == Disc::Doa3) {
+            doa3 = path;
+            const SDL_MessageBoxButtonData buttons[] = {
+                {0, 1, "Yes"}, {0, 2, "No"}, {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
+            };
+            const SDL_MessageBoxData prompt{SDL_MESSAGEBOX_INFORMATION, window, "Import DOA3 Christie",
+                "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?", 3, buttons, nullptr};
+            int answer = 0;
+            if (!SDL_ShowMessageBox(&prompt, &answer)) return;
+            if (answer == 1) { chooseDisc(Disc::Doa4); return; }
+            if (answer != 2) return;
+        }
+        const std::string python = pythonExecutable();
+        const std::string script = root + "/tools/import_christie.py";
+        std::vector<const char *> args{python.c_str(), script.c_str(), doa3.c_str()};
+        if (disc == Disc::Doa4) args.insert(args.end(), {"--doa4", path});
+        startTask(args, true);
     }
 
     static bool onSteamOS()
@@ -970,12 +1025,7 @@ struct Launcher {
         if (build != nullptr) return;
         if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
         if (game_source.empty()) { notice = "Choose your Disc 2 ISO first"; return; }
-        SDL_CreateDirectory((root + "/private").c_str());
         const std::string script = root + (onSteamOS() ? "/build_steamdeck.sh" : "/build_game.sh");
-        const std::string log = root + "/private/build.log";
-        const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
-                            "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
-                            "exec \"$@\" >\"$log\" 2>&1 </dev/null";
         std::vector<std::string> flags;
         for (const OptionalDisc &disc : optional_discs) {
             if (!disc.imported && !disc.found.empty()) {
@@ -983,20 +1033,36 @@ struct Launcher {
                 flags.push_back(disc.found);
             }
         }
-        std::vector<const char *> args = {
-            "/bin/sh", "-c", shell, "sh", log.c_str(), script.c_str(), game_source.c_str(), "--no-optional-discs"
-        };
-        for (const std::string &flag : flags) args.push_back(flag.c_str());
+        std::vector<const char *> command{script.c_str(), game_source.c_str(), "--no-optional-discs"};
+        for (const std::string &flag : flags) command.push_back(flag.c_str());
+        optional_discs.clear();
+        startTask(command, false);
+    }
+
+    void startTask(const std::vector<const char *> &command, bool christie)
+    {
+        SDL_CreateDirectory((root + "/private").c_str());
+        const std::string log = root + (christie ? "/private/christie-import.log" : "/private/build.log");
+        const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
+                            "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
+                            "exec \"$@\" >\"$log\" 2>&1 </dev/null";
+        std::vector<const char *> args{"/bin/sh", "-c", shell, "sh", log.c_str()};
+        args.insert(args.end(), command.begin(), command.end());
         args.push_back(nullptr);
         build = SDL_CreateProcess(args.data(), false);
-        optional_discs.clear();
-        if (build == nullptr) { notice = std::string("Cannot start the build: ") + SDL_GetError(); return; }
-        voice_receipt_before_build = readVoiceReceiptStamp();
-        hit_voices_at_build_start = choice[HIT_VOICES];
+        if (build == nullptr) {
+            notice = std::string(christie ? "Cannot start Christie import: " : "Cannot start the build: ") + SDL_GetError();
+            return;
+        }
+        if (!christie) {
+            voice_receipt_before_build = readVoiceReceiptStamp();
+            hit_voices_at_build_start = choice[HIT_VOICES];
+        }
         build_pid = static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(build), SDL_PROP_PROCESS_PID_NUMBER, 0));
         build_start = SDL_GetTicks();
         stop_armed = false;
-        task_progress = "BUILDING 00:00 Starting...";
+        importing = christie;
+        task_progress = importing ? "Importing Christie..." : "BUILDING 00:00 Starting...";
         notice.clear();
     }
 
@@ -1023,7 +1089,7 @@ struct Launcher {
         if (!SDL_WaitProcess(build, false, &code)) {
             const Uint64 now = SDL_GetTicks();
             if (stop_armed && now >= stop_deadline) stop_armed = false;
-            if (now >= next_log) {
+            if (!importing && now >= next_log) {
                 next_log = now + 500;
                 const Uint64 seconds = (now - build_start) / 1000;
                 char clock[16];
@@ -1036,6 +1102,12 @@ struct Launcher {
         build = nullptr;
         task_progress.clear();
         stop_armed = false;
+        if (importing) {
+            importing = false;
+            notice = code == 0 ? "Christie imported. Pick her at the end of the second row on Character Select"
+                               : "Christie import failed; see private/christie-import.log";
+            return;
+        }
         built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
         if (code == 0) {
             const std::string voice_receipt_after = readVoiceReceiptStamp();
@@ -1066,6 +1138,7 @@ struct Launcher {
             optional_discs.clear();
             optional_last_error.clear();
             task_progress.clear();
+            notice = "Build cancelled";
         }
         if (build == nullptr) return;
         if (build_pid > 0) {
@@ -1082,6 +1155,8 @@ struct Launcher {
         build = nullptr;
         task_progress.clear();
         stop_armed = false;
+        notice = importing ? "Christie import cancelled" : "Build cancelled";
+        importing = false;
     }
 
     int exitRequested()
@@ -1092,7 +1167,7 @@ struct Launcher {
             if (stop_armed && now < stop_deadline) return 1;
             stop_armed = true;
             stop_deadline = now + 4000;
-            notice = "A build is running. Exit again (or click Cancel) to stop it";
+            notice = importing ? "Exit again or click Cancel to stop importing Christie" : "A build is running. Exit again (or click Cancel) to stop it";
             return -1;
         }
         return 1;
@@ -1107,7 +1182,7 @@ struct Launcher {
             in_page = true;
             row = kDiscRow;
             scroll_px = 0;
-            notice = busy ? "Wait for the build to finish" : "Choose or drop your Disc 2 ISO to build the game";
+            notice = busy ? "Wait for the current task to finish" : "Choose or drop your Disc 2 ISO to build the game";
             return -1;
         }
         return 0;
@@ -1417,8 +1492,8 @@ struct Launcher {
         const std::string hint = gamepad_mode
             ? (ps ? "L1/R1 Tab - D-Pad - Start Play" : "LB/RB Tab - D-Pad - Start Play")
             : "Q/E Tab - Arrows - F5 Play";
-        const float hint_w = static_cast<float>(hint.size() * 8);
-        text(kContentRight - hint_w, kFooterY + 15, hint, kMuted);
+        const float hint_w = notice.size() > 50 ? 0 : static_cast<float>(hint.size() * 8);
+        if (hint_w > 0) text(kContentRight - hint_w, kFooterY + 15, hint, kMuted);
 
         const int info_row = hover_row >= 0 && hover_row < static_cast<int>(r.size()) ? hover_row : row;
         const std::string info = !notice.empty() ? notice
@@ -1533,6 +1608,8 @@ int main(int argc, char **argv)
     launcher.defaults[UNLOCKS] = 0; // everything
     launcher.defaults[CPU_COSTUMES] = 0;
     launcher.defaults[FREE_CAMERA] = 0;
+    launcher.defaults[SWIMSUITS] = 1;
+    launcher.defaults[START_FAVORITE] = 0;
     launcher.defaults[DEDICATION] = 0; // show
     launcher.defaults[TEXTURE_DUMP] = 0;
     launcher.defaults[KEYBOARD_PORT] = 0;
@@ -1561,6 +1638,8 @@ int main(int argc, char **argv)
     launcher.choice[UNLOCKS] = settings.unlock_all ? 0 : 1;
     launcher.choice[CPU_COSTUMES] = settings.random_cpu_costumes ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
+    launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
+    launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
     launcher.choice[DEDICATION] = settings.dedication ? 0 : 1;
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
@@ -1584,7 +1663,7 @@ int main(int argc, char **argv)
                 break;
             case SDL_EVENT_USER:
                 if (event.user.code == 1) launcher.onOptionalDiscPicked(static_cast<char *>(event.user.data1));
-                else if (event.user.data1 != nullptr) launcher.useDisc(static_cast<char *>(event.user.data1));
+                else launcher.discPicked(static_cast<char *>(event.user.data1));
                 SDL_free(event.user.data1);
                 break;
             case SDL_EVENT_DROP_FILE:
@@ -1701,7 +1780,6 @@ int main(int argc, char **argv)
                 }
                 if (pointInRect(x, y, launcher.cancel_rect)) {
                     launcher.stopBuild();
-                    launcher.notice = "Build cancelled";
                     break;
                 }
                 const int m = launcher.hitTab(x, y);
@@ -1790,6 +1868,8 @@ int main(int argc, char **argv)
         settings.unlock_all = launcher.choice[UNLOCKS] == 0;
         settings.random_cpu_costumes = launcher.choice[CPU_COSTUMES] != 0;
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
+        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
+        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;

@@ -35,9 +35,10 @@ from matchmaker_tv import (  # noqa: F401  re-exported for callers and test_matc
     TV_FRAME_HEAD, TV_LIST, TV_LIST_BODY, TV_LOBBY_STATE, TV_LOBBY_STATE_HEAD, TV_MAX_PAYLOAD,
     TV_MAX_PLAYERS, TV_MAX_SETTINGS, TV_MAX_SPECTATORS, TV_MAX_SPECTATORS_GLOBAL, TV_NOTIFY,
     TV_NOTIFY_BODY, TV_OFFER_SECONDS, TV_PLAYER_ENTRY, TV_PUBLISH, TV_PUBLISH_HEAD, TV_PUBLISH_PER_SECOND,
-    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
+    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SCORE, TV_SCORE_BODY, TV_SCORE_SECONDS,
+    TV_SCORE_TAIL, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
     TV_STATE_HEAD, TV_STATUS, TV_STATUS_BODY, TV_STATUS_CLOSED, TV_STREAM_END, TV_STREAM_FRAME,
-    TV_STREAM_HEADER, TV_WATCH, TV_WATCH_BODY, TvSession)
+    TV_STREAM_HEADER, TV_VIEWERS_JOINED, TV_VIEWERS_SYNC, TV_WATCH, TV_WATCH_BODY, TvSession)
 
 MAGIC = b"D2MM"
 VERSION = 2
@@ -75,7 +76,7 @@ ED_PER_SECOND = 10  # Ed25519 signs and checks per IPv4 or IPv6 /48 between swee
 ED_GLOBAL_PER_SECOND = 40  # Ed25519 signs and checks across the whole server per second
 ED_NONCE_LABEL = b"doa2u-nonce"  # what an ED_NONCE's signature covers first
 ED_XUID_PREFIX = b"doa2u-ed25519-xuid"  # domain separator for Ed25519 XUIDs vs HMAC proofs
-CHAT, CHAT_MSG = 46, 47  # session text chat request (client -> server) and broadcast (server -> session members)
+CHAT, CHAT_MSG = 46, 47  # session text chat request and broadcast to members and DOA TV viewers
 MAX_CHAT = 180  # max UTF-8/ASCII bytes of one chat message
 CHAT_PER_WINDOW = 5  # max chat messages per account in CHAT_WINDOW_SECONDS
 CHAT_WINDOW_SECONDS = 5.0
@@ -1199,12 +1200,20 @@ class Matchmaker:
     def live_tv_lobby_state(self, body, nonce, sender, now):
         return self.tv.handle_lobby_state(body, sender, now)
 
+    def live_tv_score(self, body, nonce, sender, now):
+        return self.tv.handle_score(body, sender, now)
+
     def session_member(self, session, account):
         """True when account hosts session or is present in it as a listed member or paired joiner."""
         if session.host is account:
             return True
         return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
                 (account.xuid in session.members or pair_key(account.xuid, session.host.xuid) in self.live_pairs))
+
+    def can_chat(self, session, account):
+        return self.session_member(session, account) or (
+            session.public_session and account.digest == session.digest and
+            account.xuid in session.tv.spectators)
 
     def live_chat(self, body, nonce, sender, now):
         """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""
@@ -1214,7 +1223,7 @@ class Matchmaker:
         if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         session = self.sessions.get(kid)
-        if session is None or not self.session_member(session, me):
+        if session is None or not self.can_chat(session, me):
             return self.done(req, E_INVALIDARG, sender, nonce)
         times = [t for t in self.chat_times.get(me.xuid, ()) if now - t < CHAT_WINDOW_SECONDS]
         if len(times) >= CHAT_PER_WINDOW:
@@ -1229,7 +1238,7 @@ class Matchmaker:
         payload = CHAT_MSG_BODY.pack(kid, me.xuid, padded(me.gamertag, 16), len(clean)) + clean
         answers = self.done(req, HRESULT_OK, sender, nonce)
         for account in self.by_endpoint.values():
-            if not online(account, now) or not self.session_member(session, account):
+            if not online(account, now) or not self.can_chat(session, account):
                 continue
             if account is not me and me.xuid in self.mutes.get(account.xuid, ()):
                 continue
@@ -1657,6 +1666,9 @@ class Matchmaker:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
             pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
+        elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
+            # Another process or build at this account cannot reuse an earlier DOA TV watch.
+            pushes.extend(self.tv.unwatch(account.xuid, now))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
@@ -2424,7 +2436,8 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  ED_CHALLENGE: Matchmaker.live_ed_challenge, ED_LOGON: Matchmaker.live_ed_logon,
                  HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade,
                  CHAT: Matchmaker.live_chat, TV_LIST: Matchmaker.live_tv_list,
-                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state}
+                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state,
+                 TV_SCORE: Matchmaker.live_tv_score}
 # STAT_WRITE at MAX_STAT_WRITE (64) is 721 body bytes (743 on the wire), inside MAX_PACKET.
 LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                LOGON: _bounded_body(LOGON_BODY.size, LOGON_BODY.size - 16, 15),

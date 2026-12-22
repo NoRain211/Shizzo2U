@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -24,6 +25,75 @@ uint32_t christie_install_pose_cameras(void)
     christie_put_u16(list + WINS * POSE_ROW, 2u);
     *recomp_memory_u32(list + WINS * POSE_ROW + 4u) = 0x3f800000u;
     return list;
+}
+
+/* Helena's pose camera list with her Christie pair tag win move (0x1c2, mode 0xc,
+   120 frames, as DOA3 0x3dd458 has for 0xf5) prepended ahead of her 14 stock rows. */
+uint32_t christie_install_helena_pose_cameras(void)
+{
+    const uint32_t stock_size = HELENA_POSE_CAMERA_ROWS * POSE_ROW;
+    const uint32_t list = recomp_runner_alloc(POSE_ROW + stock_size, 4u);
+    if (list == 0u) return 0u;
+    memset(recomp_memory(list, POSE_ROW), 0, POSE_ROW);
+    christie_put_u16(list + 2u, TAG_WIN_HELENA);
+    *recomp_memory_u32(list + 8u) = 0xffffffffu;
+    christie_put_u16(list + 12u, 0x0cu);
+    christie_put_u16(list + 14u, 0xffffu);
+    christie_put_u16(list + 16u, 0x78u);
+    memcpy(recomp_memory(list + POSE_ROW, stock_size),
+           recomp_memory(DISC_HELENA_POSE_CAMERAS, stock_size), stock_size);
+    return list;
+}
+
+/* Her 9 DOA3 victory-pose camera trajectories (0xa8..0xac and 0xd4..0xd7) for
+   g_character_win_camera_tables (0x63f5e8): {pose_ptrs, 9} -> {var_ptr, 1} ->
+   80-byte record. Returns 0 when win_cameras.bin is absent or invalid. */
+uint32_t christie_install_win_cameras(void)
+{
+    static const uint32_t float_offs[14] = {
+        8u, 12u, 16u, 20u, 24u, 28u, 32u,
+        44u, 48u, 52u, 56u, 60u, 64u, 68u,
+    };
+    const uint32_t raw_size = WIN_CAMERA_POSES * WIN_CAMERA_RECORD;
+    uint8_t raw[WIN_CAMERA_POSES * WIN_CAMERA_RECORD];
+    char path[1100];
+    snprintf(path, sizeof path, "%s/win_cameras.bin", christie.folder);
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return 0u;
+    const long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    const bool ok = len == (long)raw_size && fseek(file, 0, SEEK_SET) == 0 &&
+        fread(raw, 1u, raw_size, file) == raw_size;
+    fclose(file);
+    if (!ok) return 0u;
+    for (uint32_t i = 0u; i < WIN_CAMERA_POSES; ++i) {
+        const uint8_t *rec = raw + i * WIN_CAMERA_RECORD;
+        int32_t dur;
+        memcpy(&dur, rec + 72u, sizeof dur);
+        if (dur <= 0) return 0u;
+        for (uint32_t f = 0u; f < 14u; ++f) {
+            float v;
+            memcpy(&v, rec + float_offs[f], sizeof v);
+            if (!isfinite(v)) return 0u;
+        }
+    }
+    const uint32_t var_ptrs_off = raw_size;
+    const uint32_t subs_off = var_ptrs_off + WIN_CAMERA_POSES * 4u;
+    const uint32_t pose_ptrs_off = subs_off + WIN_CAMERA_POSES * 8u;
+    const uint32_t desc_off = pose_ptrs_off + WIN_CAMERA_POSES * 4u;
+    const uint32_t total = desc_off + 8u;
+    const uint32_t base = recomp_runner_alloc(total, 4u);
+    if (base == 0u) return 0u;
+    memset(recomp_memory(base, total), 0, total);
+    memcpy(recomp_memory(base, raw_size), raw, raw_size);
+    for (uint32_t i = 0u; i < WIN_CAMERA_POSES; ++i) {
+        *recomp_memory_u32(base + var_ptrs_off + i * 4u) = base + i * WIN_CAMERA_RECORD;
+        *recomp_memory_u32(base + subs_off + i * 8u) = base + var_ptrs_off + i * 4u;
+        christie_put_u16(base + subs_off + i * 8u + 4u, 1u);
+        *recomp_memory_u32(base + pose_ptrs_off + i * 4u) = base + subs_off + i * 8u;
+    }
+    *recomp_memory_u32(base + desc_off) = base + pose_ptrs_off;
+    christie_put_u16(base + desc_off + 4u, (uint16_t)WIN_CAMERA_POSES);
+    return base + desc_off;
 }
 
 /* Links one of her Character Select scripts to its own streams. */
@@ -200,20 +270,88 @@ static uint32_t measure_slope_script(uint32_t addr, uint32_t *alt_out, uint32_t 
     return 0u;
 }
 
+typedef struct ThrowCameraBlob {
+    uint8_t *data;
+    uint32_t hdr[6];
+    uint32_t rows_off, offs_off, payload_off, payload_size;
+    bool valid;
+} ThrowCameraBlob;
+
+static void load_throw_camera_blob(const char *name, ThrowCameraBlob *out)
+{
+    memset(out, 0, sizeof *out);
+    out->data = (uint8_t *)malloc(THROW_CAMERA_MAX);
+    if (out->data == NULL) return;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/%s", christie.folder, name);
+    FILE *file = fopen(path, "rb");
+    const size_t size = file != NULL ? fread(out->data, 1u, THROW_CAMERA_MAX, file) : 0u;
+    if (file != NULL) fclose(file);
+    if (size < THROW_CAMERA_HEADER || size >= THROW_CAMERA_MAX) return;
+    memcpy(out->hdr, out->data, sizeof out->hdr);
+    bool ok = out->hdr[0] > 0u && out->hdr[0] <= THROW_CAMERA_LIMIT && out->hdr[1] <= THROW_CAMERA_LIMIT;
+    uint32_t total_offs = out->hdr[1];
+    for (uint32_t ch = 0u; ch < 4u; ++ch) {
+        ok = ok && out->hdr[2u + ch] <= THROW_CAMERA_LIMIT;
+        total_offs += out->hdr[2u + ch];
+    }
+    out->rows_off = THROW_CAMERA_HEADER;
+    out->offs_off = out->rows_off + out->hdr[0] * POSE_ROW;
+    out->payload_off = out->offs_off + total_offs * 4u;
+    if (!ok || out->payload_off > size) return;
+    out->payload_size = (uint32_t)size - out->payload_off;
+    ok = (out->payload_size & 3u) == 0u;
+    for (uint32_t k = 0u; ok && k < total_offs; ++k) {
+        uint32_t off;
+        memcpy(&off, out->data + out->offs_off + k * 4u, 4u);
+        ok = (off & 3u) == 0u && out->payload_size >= 4u && off <= out->payload_size - 4u;
+    }
+    out->valid = ok;
+}
+
+static bool install_throw_camera_scripts(const ThrowCameraBlob *blob, uint32_t base_scr, const uint32_t base_st[4])
+{
+    const ChristieAssets *const a = &christie.assets;
+    if (base_scr + blob->hdr[1] > 0x7fffu) return false;
+    const uint32_t payload = blob->payload_size != 0u ? recomp_runner_alloc(blob->payload_size, 4u) : 0u;
+    if (blob->payload_size != 0u && payload == 0u) return false;
+    if (blob->payload_size != 0u)
+        memcpy(recomp_memory(payload, blob->payload_size), blob->data + blob->payload_off, blob->payload_size);
+    uint32_t k = 0u;
+    for (uint32_t i = 0u; i < blob->hdr[1]; ++i, ++k) {
+        uint32_t off;
+        memcpy(&off, blob->data + blob->offs_off + k * 4u, 4u);
+        *recomp_memory_u32(a->her_tables[0] + (base_scr + i) * 4u) = payload + off;
+    }
+    for (uint32_t ch = 0u; ch < 4u; ++ch) {
+        for (uint32_t i = 0u; i < blob->hdr[2u + ch]; ++i, ++k) {
+            uint32_t off;
+            memcpy(&off, blob->data + blob->offs_off + k * 4u, 4u);
+            *recomp_memory_u32(a->her_tables[1u + ch] + (base_st[ch] + i) * 4u) = payload + off;
+        }
+    }
+    for (uint32_t i = 0u; i < blob->hdr[1]; ++i) {
+        uint32_t off;
+        memcpy(&off, blob->data + blob->offs_off + i * 4u, 4u);
+        if (!link_throw_script(payload, blob->payload_size, off, blob->hdr[1], blob->hdr + 2, base_scr, base_st))
+            return false;
+    }
+    return true;
+}
+
 /* Extend the camera script table and its channels' stream tables with her
    Character Select preview scripts (cameras.bin), DOA3 throw/hold cameras
-   (throw_cameras.bin), and lifted DOA2U slope-chase scripts (when edges.bin). */
+   (throw_cameras.bin), Helena's Christie pair-throw camera (helena_cameras.bin),
+   and lifted DOA2U slope-chase scripts (when edges.bin). */
 bool christie_install_cameras(void)
 {
     ChristieAssets *const a = &christie.assets;
     uint8_t scripts[ON_SCRIPT_SIZE + PICKED_SCRIPT_SIZE];
-    uint8_t *throw_blob = (uint8_t *)malloc(THROW_CAMERA_MAX);
+    ThrowCameraBlob throw_blob, helena_blob;
+    memset(&throw_blob, 0, sizeof throw_blob);
+    memset(&helena_blob, 0, sizeof helena_blob);
     uint8_t *slope_rows = (uint8_t *)malloc(SLOPE_CAMERA_CAP * POSE_ROW);
-    if (throw_blob == NULL || slope_rows == NULL) {
-        free(throw_blob);
-        free(slope_rows);
-        return false;
-    }
+    if (slope_rows == NULL) return false;
     struct slope_clone {
         uint32_t orig_scr, orig_alt, orig_ch0, orig_ch1;
         uint32_t scr_size, ch0_size, ch1_size, cut_t;
@@ -226,36 +364,14 @@ bool christie_install_cameras(void)
     const bool has_preview = file != NULL && fread(scripts, 1u, sizeof scripts, file) == sizeof scripts;
     if (file != NULL) fclose(file);
 
-    snprintf(path, sizeof path, "%s/throw_cameras.bin", christie.folder);
-    file = fopen(path, "rb");
-    const size_t throw_size = file != NULL ? fread(throw_blob, 1u, THROW_CAMERA_MAX, file) : 0u;
-    if (file != NULL) fclose(file);
-    bool has_throw = false;
-    uint32_t hdr[6] = {0}, rows_off = 0u, offs_off = 0u, payload_off = 0u, payload_size = 0u;
-    if (throw_size >= THROW_CAMERA_HEADER && throw_size < THROW_CAMERA_MAX) {
-        memcpy(hdr, throw_blob, sizeof hdr);
-        bool ok = hdr[0] > 0u && hdr[0] <= THROW_CAMERA_LIMIT && hdr[1] <= THROW_CAMERA_LIMIT;
-        uint32_t total_offs = hdr[1];
-        for (uint32_t ch = 0u; ch < 4u; ++ch) {
-            ok = ok && hdr[2u + ch] <= THROW_CAMERA_LIMIT;
-            total_offs += hdr[2u + ch];
-        }
-        rows_off = THROW_CAMERA_HEADER;
-        offs_off = rows_off + hdr[0] * POSE_ROW;
-        payload_off = offs_off + total_offs * 4u;
-        if (ok && payload_off <= throw_size) {
-            payload_size = (uint32_t)throw_size - payload_off;
-            ok = (payload_size & 3u) == 0u;
-            for (uint32_t k = 0u; ok && k < total_offs; ++k) {
-                uint32_t off;
-                memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
-                ok = (off & 3u) == 0u && payload_size >= 4u && off <= payload_size - 4u;
-            }
-            has_throw = ok;
-        }
-    }
+    load_throw_camera_blob("throw_cameras.bin", &throw_blob);
+    const bool has_throw = throw_blob.valid;
+    const uint32_t disc_helena_cams = *recomp_memory_u32(MOVE_CAMERAS + 4u * HELENA);
+    if (a->helena_tag_throw && disc_helena_cams != 0u)
+        load_throw_camera_blob("helena_cameras.bin", &helena_blob);
+    const bool has_helena_cam = helena_blob.valid;
     const uint32_t slope_count = collect_slope_cameras(slope_rows, SLOPE_CAMERA_CAP);
-    if (!has_preview && !has_throw && slope_count == 0u) goto done;
+    if (!has_preview && !has_throw && !has_helena_cam && slope_count == 0u) goto done;
 
     uint32_t slope_scr_count = 0u;
     const uint32_t disc_scr_n = *recomp_memory_u32(CAMERA_SCRIPT_COUNT);
@@ -291,9 +407,10 @@ bool christie_install_cameras(void)
     }
 
     const uint32_t preview_count = has_preview ? 2u : 0u;
-    if (has_preview || has_throw || slope_scr_count > 0u) {
+    if (has_preview || has_throw || has_helena_cam || slope_scr_count > 0u) {
         for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) {
-            const uint32_t add = preview_count + (has_throw ? hdr[1u + t] : 0u) + (t < 3u ? slope_scr_count : 0u);
+            const uint32_t add = preview_count + (has_throw ? throw_blob.hdr[1u + t] : 0u)
+                + (has_helena_cam ? helena_blob.hdr[1u + t] : 0u) + (t < 3u ? slope_scr_count : 0u);
             const uint32_t count = *recomp_memory_u32(CAMERA_SCRIPT_COUNT + 8u * t);
             const uint32_t table = *recomp_memory_u32(CAMERA_SCRIPTS + 8u * t);
             a->disc_tables[t][0] = count;
@@ -321,38 +438,63 @@ bool christie_install_cameras(void)
         base_scr = a->disc_tables[0][0] + preview_count;
         uint32_t base_st[4];
         for (uint32_t ch = 0u; ch < 4u; ++ch) base_st[ch] = a->disc_tables[1u + ch][0] + preview_count;
-        if (base_scr + hdr[1] > 0x7fffu) { ok_result = a->preview_cameras; goto done; }
-        const uint32_t payload = payload_size != 0u ? recomp_runner_alloc(payload_size, 4u) : 0u;
-        if (payload_size != 0u && payload == 0u) { ok_result = a->preview_cameras; goto done; }
-        if (payload_size != 0u) memcpy(recomp_memory(payload, payload_size), throw_blob + payload_off, payload_size);
-        uint32_t k = 0u;
-        for (uint32_t i = 0u; i < hdr[1]; ++i, ++k) {
-            uint32_t off;
-            memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
-            *recomp_memory_u32(a->her_tables[0] + (base_scr + i) * 4u) = payload + off;
+        if (!install_throw_camera_scripts(&throw_blob, base_scr, base_st)) {
+            ok_result = a->preview_cameras;
+            goto done;
         }
-        for (uint32_t ch = 0u; ch < 4u; ++ch) {
-            for (uint32_t i = 0u; i < hdr[2u + ch]; ++i, ++k) {
-                uint32_t off;
-                memcpy(&off, throw_blob + offs_off + k * 4u, 4u);
-                *recomp_memory_u32(a->her_tables[1u + ch] + (base_st[ch] + i) * 4u) = payload + off;
-            }
-        }
-        for (uint32_t i = 0u; i < hdr[1]; ++i) {
-            uint32_t off;
-            memcpy(&off, throw_blob + offs_off + i * 4u, 4u);
-            if (!link_throw_script(payload, payload_size, off, hdr[1], hdr + 2, base_scr, base_st)) {
-                ok_result = a->preview_cameras;
-                goto done;
+        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) a->her_camera_added[t] += throw_blob.hdr[1u + t];
+    }
+
+    uint32_t h_base_scr = 0u;
+    bool helena_cam_ok = false;
+    if (has_helena_cam) {
+        h_base_scr = a->disc_tables[0][0] + preview_count + (has_throw ? throw_blob.hdr[1] : 0u);
+        uint32_t h_base_st[4];
+        for (uint32_t ch = 0u; ch < 4u; ++ch)
+            h_base_st[ch] = a->disc_tables[1u + ch][0] + preview_count + (has_throw ? throw_blob.hdr[2u + ch] : 0u);
+        if (install_throw_camera_scripts(&helena_blob, h_base_scr, h_base_st)) {
+            uint32_t stock_rows = 0u;
+            while (stock_rows < THROW_CAMERA_LIMIT &&
+                   (int16_t)christie_get_u16(disc_helena_cams + stock_rows * POSE_ROW) < 2)
+                ++stock_rows;
+            if (stock_rows < THROW_CAMERA_LIMIT) {
+                const uint32_t add_rows = helena_blob.hdr[0];
+                const uint32_t list = recomp_runner_alloc((add_rows + stock_rows + 1u) * POSE_ROW, 4u);
+                if (list != 0u) {
+                    memcpy(recomp_memory(list, add_rows * POSE_ROW),
+                           helena_blob.data + helena_blob.rows_off, add_rows * POSE_ROW);
+                    bool rows_ok = true;
+                    for (uint32_t i = 0u; i < add_rows; ++i) {
+                        const uint32_t row = list + i * POSE_ROW;
+                        if (christie_get_u16(row + 12u) == 3u) {
+                            const uint16_t rel = christie_get_u16(row + 14u);
+                            if (rel >= helena_blob.hdr[1]) { rows_ok = false; break; }
+                            christie_put_u16(row + 14u, (uint16_t)(h_base_scr + rel));
+                        }
+                    }
+                    if (rows_ok) {
+                        memcpy(recomp_memory(list + add_rows * POSE_ROW, (stock_rows + 1u) * POSE_ROW),
+                               recomp_memory(disc_helena_cams, (stock_rows + 1u) * POSE_ROW),
+                               (stock_rows + 1u) * POSE_ROW);
+                        a->disc_helena_move_cameras = disc_helena_cams;
+                        a->helena_move_cameras = list;
+                        helena_cam_ok = true;
+                        for (uint32_t t = 0u; t < CAMERA_TABLES; ++t)
+                            a->her_camera_added[t] += helena_blob.hdr[1u + t];
+                    }
+                }
             }
         }
     }
 
     uint32_t slope_cloned = 0u;
     if (slope_scr_count > 0u) {
-        const uint32_t s_base_scr = a->disc_tables[0][0] + preview_count + (has_throw ? hdr[1] : 0u);
-        const uint32_t s_base_ch0 = a->disc_tables[1][0] + preview_count + (has_throw ? hdr[2] : 0u);
-        const uint32_t s_base_ch1 = a->disc_tables[2][0] + preview_count + (has_throw ? hdr[3] : 0u);
+        const uint32_t h_scr = helena_cam_ok ? helena_blob.hdr[1] : 0u;
+        const uint32_t h_ch0 = helena_cam_ok ? helena_blob.hdr[2] : 0u;
+        const uint32_t h_ch1 = helena_cam_ok ? helena_blob.hdr[3] : 0u;
+        const uint32_t s_base_scr = a->disc_tables[0][0] + preview_count + (has_throw ? throw_blob.hdr[1] : 0u) + h_scr;
+        const uint32_t s_base_ch0 = a->disc_tables[1][0] + preview_count + (has_throw ? throw_blob.hdr[2] : 0u) + h_ch0;
+        const uint32_t s_base_ch1 = a->disc_tables[2][0] + preview_count + (has_throw ? throw_blob.hdr[3] : 0u) + h_ch1;
         uint32_t bytes = 0u;
         for (uint32_t i = 0u; i < slope_scr_count; ++i)
             bytes += slope_clones[i].scr_size + slope_clones[i].ch0_size + slope_clones[i].ch1_size;
@@ -408,18 +550,18 @@ bool christie_install_cameras(void)
     }
 
     if (has_throw || slope_count > 0u) {
-        const uint32_t base_rows = has_throw ? hdr[0] : 0u;
+        const uint32_t base_rows = has_throw ? throw_blob.hdr[0] : 0u;
         const uint32_t total_rows = base_rows + slope_count;
         const uint32_t list_size = (total_rows + 1u) * POSE_ROW;
         const uint32_t list = recomp_runner_alloc(list_size, 4u);
-        if (list == 0u) { ok_result = a->preview_cameras; goto done; }
+        if (list == 0u) { ok_result = a->preview_cameras || helena_cam_ok; goto done; }
         if (base_rows > 0u) {
-            memcpy(recomp_memory(list, base_rows * POSE_ROW), throw_blob + rows_off, base_rows * POSE_ROW);
+            memcpy(recomp_memory(list, base_rows * POSE_ROW), throw_blob.data + throw_blob.rows_off, base_rows * POSE_ROW);
             for (uint32_t i = 0u; i < base_rows; ++i) {
                 const uint32_t row = list + i * POSE_ROW;
                 if (christie_get_u16(row + 12u) == 3u) {
                     const uint16_t rel = christie_get_u16(row + 14u);
-                    if (rel >= hdr[1]) { ok_result = a->preview_cameras; goto done; }
+                    if (rel >= throw_blob.hdr[1]) { ok_result = a->preview_cameras || helena_cam_ok; goto done; }
                     christie_put_u16(row + 14u, (uint16_t)(base_scr + rel));
                 }
             }
@@ -431,13 +573,12 @@ bool christie_install_cameras(void)
         christie_put_u16(list + total_rows * POSE_ROW, 2u);
         *recomp_memory_u32(list + total_rows * POSE_ROW + 4u) = 0x3f800000u;
         a->move_cameras = list;
-        if (has_throw)
-            for (uint32_t t = 0u; t < CAMERA_TABLES; ++t) a->her_camera_added[t] += hdr[1u + t];
         for (uint32_t t = 0u; t < 3u; ++t) a->her_camera_added[t] += slope_cloned;
     }
-    ok_result = a->preview_cameras || a->move_cameras != 0u;
+    ok_result = a->preview_cameras || a->move_cameras != 0u || helena_cam_ok;
 done:
-    free(throw_blob);
+    free(throw_blob.data);
+    free(helena_blob.data);
     free(slope_rows);
     return ok_result;
 }

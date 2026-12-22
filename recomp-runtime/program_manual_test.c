@@ -145,10 +145,16 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
     return NULL;
 }
 
+static RecompFunction stub_live_fight_render_task;
+static RecompFunction stub_multi_cloth_render_task;
+static bool stub_skip_hidden_draw;
+static int dummy_live_fight_calls, dummy_multi_cloth_calls;
+static void dummy_live_fight_render_task(void) { ++dummy_live_fight_calls; }
+static void dummy_multi_cloth_render_task(void) { ++dummy_multi_cloth_calls; }
+
 RecompFunction recomp_live_fight_lookup(uint32_t address)
 {
-    (void)address;
-    return NULL;
+    return address == 0x0005a740u ? stub_live_fight_render_task : NULL;
 }
 
 RecompFunction recomp_live_tv_lookup(uint32_t address)
@@ -193,7 +199,9 @@ uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *ou
 void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
 bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
+bool recomp_live_skip_hidden_draw(void) { return stub_skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
 void recomp_live_tv_on_logoff(void) {}
@@ -206,6 +214,12 @@ RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 }
 
 RecompFunction recomp_fiber_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+
+RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
@@ -239,6 +253,51 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
+}
+RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+static bool stub_extra_try_read_handles;
+static unsigned stub_extra_read_calls, stub_extra_unlocked_calls;
+static unsigned stub_christie_read_calls, stub_christie_unlocked_calls;
+static bool stub_chain_hooks;
+static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
+static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
+static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
+static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
+
+void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
+{
+    ++stub_extra_read_calls;
+    if (!stub_extra_try_read_handles && fallback != NULL) fallback();
+}
+void recomp_extra_costumes_unlocked_groups_with_base(RecompFunction base)
+{
+    if (base != NULL) base();
+    ++stub_extra_unlocked_calls;
+}
+RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
+{
+    if (!stub_chain_hooks) return NULL;
+    if (address == 0x000d6f60u) return dummy_extra_start_read;
+    if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_extra_unlocked;
+    return NULL;
+}
+RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+RecompFunction recomp_multi_cloth_lookup_manual(uint32_t address)
+{
+    return address == 0x0005a740u ? stub_multi_cloth_render_task : NULL;
+}
+void recomp_multi_cloth_render_task_with_base(RecompFunction base)
+{
+    if (base != NULL) base();
+    if (stub_multi_cloth_render_task != NULL) stub_multi_cloth_render_task();
 }
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t address)
 {
@@ -311,6 +370,13 @@ RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
     return NULL;
 }
 RecompFunction recomp_christie_lookup_manual(uint32_t address)
+{
+    if (!stub_chain_hooks) return NULL;
+    if (address == 0x000d6f60u) return dummy_christie_start_read;
+    if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_christie_unlocked;
+    return NULL;
+}
+RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
@@ -691,6 +757,74 @@ static int test_observe_battle_bgm_select(void)
     return ok;
 }
 
+static int test_fighter_render_task_multi_cloth(void)
+{
+    int ok = 1;
+    stub_live_fight_render_task = dummy_live_fight_render_task;
+    stub_multi_cloth_render_task = dummy_multi_cloth_render_task;
+    stub_skip_hidden_draw = false;
+    /* One cache-stable dispatcher must be returned regardless of online/hidden state. */
+    RecompFunction fn_offline = recomp_lookup_manual(0x0005a740u);
+    stub_skip_hidden_draw = true;
+    RecompFunction fn_hidden = recomp_lookup_manual(0x0005a740u);
+    stub_skip_hidden_draw = false;
+    stub_multi_cloth_render_task = NULL;
+    RecompFunction fn_online = recomp_lookup_manual(0x0005a740u);
+    ok &= fn_offline != NULL && fn_offline == fn_hidden && fn_offline == fn_online;
+
+    /* Calling the single cached function chains live_fight and multi_cloth on both visible and hidden frames. */
+    dummy_live_fight_calls = dummy_multi_cloth_calls = 0;
+    stub_multi_cloth_render_task = dummy_multi_cloth_render_task;
+    stub_skip_hidden_draw = false;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 1 && dummy_live_fight_calls == 1;
+
+    stub_skip_hidden_draw = true;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 2 && dummy_live_fight_calls == 2;
+
+    stub_skip_hidden_draw = false;
+    stub_multi_cloth_render_task = NULL;
+    fn_offline();
+    ok &= dummy_multi_cloth_calls == 2 && dummy_live_fight_calls == 3;
+
+    stub_live_fight_render_task = NULL;
+    return ok;
+}
+
+static int test_extra_costumes_christie_chaining(void)
+{
+    int ok = 1;
+    stub_chain_hooks = true;
+    stub_extra_read_calls = stub_extra_unlocked_calls = 0u;
+    stub_christie_read_calls = stub_christie_unlocked_calls = 0u;
+
+    /* 0xd6f60: extra_costumes tries first, then falls through to christie. */
+    RecompFunction read_fn = recomp_lookup_manual(0x000d6f60u);
+    ok &= read_fn != NULL && read_fn != dummy_extra_start_read && read_fn != dummy_christie_start_read;
+    stub_extra_try_read_handles = true;
+    read_fn();
+    ok &= stub_extra_read_calls == 1u && stub_christie_read_calls == 0u;
+    stub_extra_try_read_handles = false;
+    read_fn();
+    ok &= stub_extra_read_calls == 2u && stub_christie_read_calls == 1u;
+
+    /* 0x11e410 / 0x11ed40: chains christie (base count) into extra_costumes. */
+    RecompFunction unlocked_fn = recomp_lookup_manual(0x0011e410u);
+    RecompFunction unlocked_tail = recomp_lookup_manual(0x0011ed40u);
+    ok &= unlocked_fn != NULL && unlocked_fn == unlocked_tail;
+    recomp_runtime.registers.esp = 0x1000u;
+    guest_stack[(0x1004u - 0xfc0u) / 4u] = 20u;
+    unlocked_fn();
+    ok &= stub_christie_unlocked_calls == 1u && stub_extra_unlocked_calls == 1u;
+    guest_stack[(0x1004u - 0xfc0u) / 4u] = 5u;
+    unlocked_tail();
+    ok &= stub_christie_unlocked_calls == 2u && stub_extra_unlocked_calls == 2u;
+
+    stub_chain_hooks = false;
+    return ok;
+}
+
 int main(void)
 {
     /* The movie skips are opt-in. */
@@ -699,7 +833,8 @@ int main(void)
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
-        !test_observe_battle_bgm_select()) return 1;
+        !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
+        !test_extra_costumes_christie_chaining()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

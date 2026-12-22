@@ -4,6 +4,11 @@
 #endif
 /* Exercise the player, the names and assignments' files, and assignment
    failure paths without a game or audio device. */
+#include <stdbool.h>
+static bool use_test_clock;
+static double test_clock_ms;
+static double jukebox_test_now_ms(void) { return test_clock_ms; }
+#define RECOMP_JUKEBOX_NOW_MS() (use_test_clock ? jukebox_test_now_ms() : recomp_host_monotonic_ms())
 #include "adx_encoder.h"
 #include "jukebox.c"
 
@@ -501,7 +506,7 @@ static void test_doa1u_table(const char *base)
     free(empty.tracks);
 }
 
-/* The folders the Launcher imports keep their tabs; doaxbv is the DOAX album.
+/* The folders the Launcher imports keep their tabs; doaxbv is the DOAX album and doad Dimensions'.
    The build's doa2u-movies and three of the player's own still fit beside them. */
 static void test_known_albums(const char *base)
 {
@@ -521,6 +526,8 @@ static void test_known_albums(const char *base)
     }
     snprintf(disc_root, sizeof disc_root, "%s", base); /* no disc: DOA2U and DOA1U are empty */
     load_library();
+    CHECK(album_count == 3u + FOLDER_COUNT); /* DOA2U, DOA1U, USER + each folder once */
+    CHECK(find_album("USER") >= 0);
     for (unsigned i = 0u; i < FOLDER_COUNT; ++i) {
         const int album = find_album(TABS[i]);
         CHECK(album >= 0);
@@ -779,7 +786,6 @@ static void test_assignments(const char *base)
         recomp_jukebox_confirm(ROW_IMPORT);
         CHECK(import_starts == 1u && strstr(page.note, "Wait") != NULL);
         fake_busy = false;
-        CHECK(strcmp(recomp_jukebox_label(ROW_IMPORT), "IMPORT DISC") == 0);
 
         /* An import that ends reads the albums again: the new one is listed,
            the page stays on its album, and an assignment keeps its track. */
@@ -809,7 +815,6 @@ static void test_assignments(const char *base)
         /* The result stays on the row after the page's note is gone. */
         recomp_jukebox_page_opened();
         CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Imported") == 0);
-        CHECK(strstr(recomp_jukebox_help(ROW_IMPORT), "Dead or Alive 4") != NULL);
         /* One that fails says why and changes nothing. */
         fake_import = RECOMP_JUKEBOX_IMPORT_FAILED;
         snprintf(fake_line, sizeof fake_line, "Not a Dead or Alive 3 or Dead or Alive 4 disc.");
@@ -817,26 +822,26 @@ static void test_assignments(const char *base)
         CHECK(strstr(page.note, "Not imported") != NULL && strstr(page.note, "Not a Dead") != NULL);
         recomp_jukebox_page_opened();
         CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Not imported") == 0);
-        CHECK(strstr(recomp_jukebox_help(ROW_IMPORT), "Not a Dead") != NULL);
         /* A new import clears it. */
         recomp_jukebox_confirm(ROW_IMPORT);
-        CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Choose a disc image") == 0);
+        CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Import Disc") == 0);
         CHECK(targets[0].album == find_album("DOA3") && entry_byte(overlay, at) == 'Q');
-        /* Row labels and help say what each row does, in the assigned and original states. */
-        CHECK(strcmp(recomp_jukebox_label(ROW_TARGET), "MUSIC SLOT") == 0);
-        CHECK(strcmp(recomp_jukebox_label(ROW_ASSIGNED), "SLOT PLAYS") == 0);
+        /* The page's lists: the slots, what each plays, and the shown album's tracks. */
+        unsigned song_album = 99u, song_track = 99u;
+        CHECK(strcmp(recomp_jukebox_slot_name(0u), targets[0].name) == 0 && recomp_jukebox_slot_name(target_count) == NULL);
+        CHECK(recomp_jukebox_slot_song(0u, &song_album, &song_track) &&
+            song_album == (unsigned)find_album("DOA3") && song_track == (unsigned)track);
+        CHECK(!recomp_jukebox_slot_song(1u, &song_album, &song_track) && song_album == 0u && song_track == 1u);
+        CHECK(strcmp(recomp_jukebox_track_name(0u), albums[page.album].tracks[0].name) == 0 &&
+            recomp_jukebox_track_name(albums[page.album].count) == NULL && !recomp_jukebox_previewing(0u));
+        /* The status line says what the slot plays, or the last action. */
         recomp_jukebox_choose(ROW_TARGET, 0u); /* clears the page note */
-        CHECK(strstr(recomp_jukebox_help(ROW_ALBUM), "DOA3/DOA4/DOAX") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_TRACK), "pick a slot below to assign") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_MODE), "Repeat One loops this track") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_TARGET), "to assign this track here") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "Custom track set") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "restore original music") != NULL);
+        CHECK(strstr(recomp_jukebox_status(), ": DOA3 - ") != NULL);
         recomp_jukebox_confirm(ROW_ASSIGNED);
+        CHECK(strstr(recomp_jukebox_status(), "plays its own music again") != NULL);
         recomp_jukebox_choose(ROW_TARGET, 0u);
         CHECK(targets[0].album < 0);
-        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "original music") != NULL);
-        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "Custom") == NULL);
+        CHECK(strstr(recomp_jukebox_status(), ": Default") != NULL);
         /* The next run starts with DOA4 empty again. */
         snprintf(path, sizeof path, "%s/doa4/song.adx", jukebox_root);
         remove(path);
@@ -920,6 +925,111 @@ static void test_feed_cap(void)
     memset(&albums[0], 0, sizeof albums[0]);
     album_count = 0u;
     remove(path);
+}
+
+/* The page's deck: what plays and how far, its levels, and the page staying
+   on the track as Play All moves on. */
+static void test_deck(void)
+{
+    const char *path = "jukebox-test-deck.adx";
+    enum { RATE = 8000, FRAMES = 2 * RATE };
+    int16_t *pcm = calloc((size_t)FRAMES * 2u, sizeof *pcm);
+    CHECK(pcm != NULL);
+    if (pcm == NULL) return;
+    size_t size = 0u;
+    uint8_t *adx = recomp_adx_encode(pcm, FRAMES, 2u, RATE, -1, -1, &size);
+    free(pcm);
+    CHECK(adx != NULL);
+    if (adx == NULL) return;
+    write_file(path, adx, size);
+    free(adx);
+    static Track tracks[2];
+    memset(tracks, 0, sizeof tracks);
+    for (unsigned t = 0u; t < 2u; ++t) {
+        snprintf(tracks[t].path, sizeof tracks[t].path, "%s", path);
+        snprintf(tracks[t].name, sizeof tracks[t].name, t == 0u ? "First" : "Second");
+    }
+    memset(&albums[0], 0, sizeof albums[0]);
+    albums[0].tracks = tracks;
+    albums[0].count = 2u;
+    snprintf(albums[0].tab, sizeof albums[0].tab, "DOA3");
+    album_count = 1u;
+    unsigned count = 0u, seconds = 9u, length = 9u, loops = 9u;
+    CHECK(strcmp(recomp_jukebox_album_name(0u, &count), "DOA3") == 0 && count == 2u &&
+        recomp_jukebox_album_name(1u, &count) == NULL);
+    CHECK(!recomp_jukebox_progress(&seconds, &length, &loops) && recomp_jukebox_playing() == NULL);
+
+    /* 1.6 seconds in, by steps short of a stall: the time is what is heard,
+       behind what is queued. */
+    mode = MODE_ALBUM;
+    page.album = page.track = 0u;
+    play(0u, 0u);
+    allow_submit = true;
+    for (unsigned step = 0u; step < 2u; ++step) {
+        player.start_ms -= 800.0;
+        feed();
+    }
+    allow_submit = false;
+    CHECK(player.sent > RATE && recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u &&
+        loops == 0u);
+    CHECK(strcmp(recomp_jukebox_playing(), "DOA3 - First") == 0);
+    float levels[METER_BANDS];
+    recomp_jukebox_levels(levels, METER_BANDS);
+    CHECK(levels[0] == 0.0f && levels[METER_BANDS - 1u] == 0.0f); /* the track is silent */
+
+    /* Progress and loop count follow the heard sample even after the decoder
+       wraps ahead of the ear. Use a controlled clock so host pauses cannot race
+       the 2.0 s loop boundary. */
+    use_test_clock = true;
+    test_clock_ms = 10000.0;
+    tracks[0].loop_start = RATE;
+    tracks[0].loop_end = 2 * RATE;
+    play(0u, 0u);
+    allow_submit = true;
+    for (unsigned step = 0u; step < 3u; ++step) {
+        test_clock_ms += step < 2u ? 800.0 : 320.0; /* 1.92 s heard; +120 ms lead wraps past 2.0 s */
+        feed();
+    }
+    CHECK(player.passes == 1u && player.sent > 2u * RATE);
+    CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 0u);
+    test_clock_ms += 200.0; /* 2.12 s heard: 0.12 s into loop 1 (at loop_start = 1 s) */
+    feed();
+    allow_submit = false;
+    CHECK(recomp_jukebox_progress(&seconds, &length, &loops) && seconds == 1u && length == 2u && loops == 1u);
+    tracks[0].loop_start = tracks[0].loop_end = 0;
+
+    /* Its end moves Play All on, and the page with it; a page on another track stays. */
+    player.finished = true;
+    test_clock_ms += 5000.0;
+    recomp_jukebox_pump();
+    CHECK(player.playing && player.track == 1u && page.track == 1u);
+    page.track = 0u;
+    player.finished = true;
+    test_clock_ms += 5000.0;
+    recomp_jukebox_pump();
+    CHECK(player.playing && player.track == 0u && page.track == 0u);
+    page.track = 1u;
+    player.finished = true;
+    test_clock_ms += 5000.0;
+    recomp_jukebox_pump();
+    CHECK(player.track == 1u && page.track == 1u);
+    stop();
+    use_test_clock = false;
+    mode = MODE_REPEAT;
+    memset(&albums[0], 0, sizeof albums[0]);
+    album_count = 0u;
+    remove(path);
+
+    /* A tone lights its own band the most, and silence none. */
+    static int16_t ring[METER_RING];
+    const double rate = 44100.0, hz = 60.0 * pow(200.0, 6.0 / 11.0);
+    for (unsigned i = 0u; i < METER_RING; ++i) ring[i] = (int16_t)(16000.0 * sin(2.0 * 3.14159265358979 * hz * i / rate));
+    float tone[12];
+    band_levels(ring, 4096u, rate, tone, 12u);
+    for (unsigned b = 0u; b < 12u; ++b) CHECK(b == 6u ? tone[b] == 1.0f : tone[b] < tone[6]);
+    memset(ring, 0, sizeof ring);
+    band_levels(ring, 4096u, rate, tone, 12u);
+    for (unsigned b = 0u; b < 12u; ++b) CHECK(tone[b] == 0.0f);
 }
 
 /* The Online theme starts before logon and keeps playing into match setup.
@@ -1082,7 +1192,6 @@ static void test_versus_rotation(const char *base)
     }
 
     recomp_jukebox_install(false);
-    CHECK(strcmp(recomp_jukebox_label(ROW_VERSUS), "VERSUS MUSIC") == 0);
     CHECK(recomp_jukebox_choices(ROW_VERSUS) == 3u);
     CHECK(recomp_jukebox_choice(ROW_VERSUS) == 0u);
     CHECK(strcmp(recomp_jukebox_value(ROW_VERSUS), "Original") == 0);
@@ -1320,7 +1429,7 @@ static void test_user_music_and_stage_random(const char *base)
     CHECK(stage_pool.deck_at == stage_deck_before);
     recomp_jukebox_choose(ROW_STAGES, STAGE_ORIGINAL);
 
-    /* Preview plays the host decoder, not an ADX file. */
+    /* Preview plays the host decoder, not an ADX file, and drives deck progress/levels. */
     page.album = (unsigned)user;
     page.track = 0u;
     allow_submit = true;
@@ -1330,6 +1439,15 @@ static void test_user_music_and_stage_random(const char *base)
     last_submit_bytes = 0u;
     feed();
     CHECK(last_submit_bytes > 0u);
+    unsigned u_sec = 9u, u_len = 9u, u_loops = 9u;
+    CHECK(recomp_jukebox_progress(&u_sec, &u_len, &u_loops) && u_loops == 0u);
+    float u_levels[METER_BANDS];
+    memset(meter_held, 0, sizeof meter_held);
+    recomp_jukebox_levels(u_levels, METER_BANDS);
+    bool any_level = false;
+    for (unsigned b = 0u; b < METER_BANDS; ++b)
+        if (u_levels[b] > 0.0f) any_level = true;
+    CHECK(any_level);
     allow_submit = false;
     stop();
 
@@ -1355,10 +1473,10 @@ static void test_user_music_and_stage_random(const char *base)
     CHECK(!player.playing && music_mute_handle_stub == 0u);
 
     /* Stage Music Random overrides stage entries with a shuffled pool. */
-    CHECK(strcmp(recomp_jukebox_label(ROW_STAGES), "STAGE MUSIC") == 0);
     CHECK(recomp_jukebox_choices(ROW_STAGES) == 2u && recomp_jukebox_choice(ROW_STAGES) == 0u);
     recomp_jukebox_choose(ROW_STAGES, STAGE_RANDOM);
     CHECK(strcmp(recomp_jukebox_value(ROW_STAGES), "Random") == 0);
+    CHECK(strstr(recomp_jukebox_status(), "random") != NULL);
     CHECK(read_text(path, saved, sizeof saved) > 0u && strstr(saved, "@stages\trandom\n") != NULL);
     unsigned first_a = 999u, first_t = 999u;
     for (unsigned round = 0u; round < 2u; ++round) {
@@ -1389,6 +1507,30 @@ static void test_user_music_and_stage_random(const char *base)
     recomp_jukebox_set_rollback_replaying(false);
     CHECK(player.playing && player.album == held_a && player.track == held_t);
     stop();
+    /* When a stage slot also has a manual ADX assignment, the muted bgm.afs
+       entry starting must not overwrite Stage Music Random's toast. */
+    {
+        const int saved_album = targets[0].album, saved_track = targets[0].track;
+        const int saved_entry = targets[0].entry;
+        targets[0].album = 0;
+        targets[0].track = 1;
+        if (targets[0].entry < 0) targets[0].entry = 0;
+        toasts = 0u;
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(player.playing && player.versus && toasts == 1u);
+        const char *want_album = albums[player.album].tab;
+        const char *want_track = albums[player.album].tracks[player.track].name;
+        CHECK(strcmp(toast_album, want_album) == 0 && strcmp(toast_track, want_track) == 0);
+        (void)entry_start(BGM, (unsigned)targets[0].entry, NULL);
+        CHECK(toasts == 1u && strcmp(toast_album, want_album) == 0 && strcmp(toast_track, want_track) == 0);
+        stop();
+        (void)entry_start(BGM, (unsigned)targets[0].entry, NULL);
+        CHECK(toasts == 2u && strcmp(toast_album, albums[0].tab) == 0 &&
+            strcmp(toast_track, albums[0].tracks[1].name) == 0);
+        targets[0].album = saved_album;
+        targets[0].track = saved_track;
+        targets[0].entry = saved_entry;
+    }
     /* Non-stage entries keep their normal music and stop the host override. */
     recomp_jukebox_music_start(0, 0x0010001cu);
     recomp_jukebox_music_start(1, 0x0010001cu);
@@ -1508,7 +1650,7 @@ static void test_christie_cpu_theme(const char *base)
     CHECK(target_count == 4u);
     CHECK(strcmp(targets[0].file, "bgm_doa2_le.adx") == 0);
     CHECK(strcmp(targets[1].file, "bgm_doa2_ko.adx") == 0);
-    CHECK(strcmp(targets[2].file, CHRISTIE_SLOT_ID) == 0 && strcmp(targets[2].name, "Christie") == 0);
+    CHECK(strcmp(targets[2].file, CHRISTIE_SLOT_ID) == 0 && strcmp(recomp_jukebox_slot_name(2u), "Christie") == 0);
     CHECK(strcmp(targets[3].file, "bgm_doa2_sel.adx") == 0);
     unsigned song_album = 99u, song_track = 99u;
     CHECK(!recomp_jukebox_slot_song(0u, &song_album, &song_track) && song_album == 0u && song_track == 0u);
@@ -1516,6 +1658,7 @@ static void test_christie_cpu_theme(const char *base)
     CHECK(!recomp_jukebox_slot_song(2u, &song_album, &song_track) &&
         song_album == (unsigned)doa3 && song_track == (unsigned)christie_track);
     CHECK(!recomp_jukebox_slot_song(3u, &song_album, &song_track) && song_album == 0u && song_track == 2u);
+    CHECK(recomp_jukebox_slot_text(2u) == NULL);
     recomp_jukebox_choose(ROW_TARGET, 2u);
     CHECK(strcmp(recomp_jukebox_value(ROW_ASSIGNED), "Original") == 0);
 
@@ -1581,6 +1724,7 @@ static void test_christie_cpu_theme(const char *base)
     CHECK(targets[2].album == doa3 && targets[2].track == 0);
     CHECK(recomp_jukebox_slot_song(2u, &song_album, &song_track) &&
         song_album == (unsigned)doa3 && song_track == 0u);
+    CHECK(recomp_jukebox_slot_text(2u) != NULL && strcmp(recomp_jukebox_slot_text(2u), "DOA3 - Kasumi") == 0);
     CHECK(strcmp(recomp_jukebox_value(ROW_ASSIGNED), "DOA3: Kasumi") == 0);
     char saved_text[1024];
     snprintf(path, sizeof path, "%s/jukebox/assignments.txt", base);
@@ -1819,6 +1963,7 @@ int main(void)
     test_known_albums("jukebox-test-known");
     test_preview_toast();
     test_feed_cap();
+    test_deck();
     test_assignments(root);
     test_versus_rotation("jukebox-test-versus");
     test_user_decode_error();
