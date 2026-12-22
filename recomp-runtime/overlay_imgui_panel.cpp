@@ -692,6 +692,62 @@ void drawStageVariantPill(ImDrawList *dl, const RecompOverlayImgui &state,
     }
 }
 
+void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlayRandomHint &rh, const RecompOverlayHudLayout &layout)
+{
+    if (!rh.visible || !layout.hud.valid || rh.key[0] == '\0') return;
+    ImFont *font = state.font_body != nullptr ? state.font_body : ImGui::GetFont();
+    if (font == nullptr) return;
+
+    const bool is_keyboard = rh.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float text_sz = std::clamp(13.0f * s, 8.5f, 44.0f);
+    const float badge_sz = std::clamp(11.0f * s, 7.5f, 38.0f);
+    const float badge_h = badge_sz + 5.0f * s;
+    const float pad_x = 11.0f * s;
+    const float pad_y = 6.0f * s;
+    const float bpad = (is_keyboard ? 5.0f : 6.0f) * s;
+    const float key_w = std::max(badge_h, font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, rh.key).x + bpad * 2.0f);
+    const float lbl_w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random").x;
+    const float pill_w = pad_x * 2.0f + key_w + 7.0f * s + lbl_w;
+    const float pill_h = std::max(text_sz, badge_h) + pad_y * 2.0f;
+    const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
+    const float x0 = std::floor(std::clamp(cx - pill_w * 0.5f, layout.hud.x0 + 2.0f,
+        std::max(layout.hud.x0 + 2.0f, layout.hud.x1 - pill_w - 2.0f)));
+    const float target_y = layout.hud.y0 + layout.hud.height() * (82.0f / kReferenceHeight);
+    const float y0 = std::floor(std::clamp(target_y, layout.hud.y0 + 2.0f,
+        std::max(layout.hud.y0 + 2.0f, layout.hud.y1 - pill_h - 2.0f)));
+    const float x1 = x0 + pill_w;
+    const float y1 = y0 + pill_h;
+    const float cy = (y0 + y1) * 0.5f;
+    const float rounding = 7.0f * s;
+    const float border = std::max(1.0f, 1.0f * s);
+
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), kBgCol, rounding);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), kRimCol, rounding, 0, border);
+    dl->AddLine(ImVec2(x0 + rounding, y0 + 1.0f), ImVec2(x1 - rounding, y0 + 1.0f),
+        IM_COL32(252, 208, 92, 145), std::max(1.2f, 1.4f * s));
+
+    const float bx = x0 + pad_x;
+    const ImVec2 b0(bx, cy - badge_h * 0.5f);
+    const ImVec2 b1(bx + key_w, cy + badge_h * 0.5f);
+    const float br = is_keyboard ? 3.5f * s : badge_h * 0.42f;
+    if (is_keyboard) {
+        dl->AddRectFilled(ImVec2(b0.x, b0.y + 1.4f * s), ImVec2(b1.x, b1.y + 1.4f * s),
+            IM_COL32(18, 22, 32, 245), br);
+    }
+    dl->AddRectFilled(b0, b1,
+        is_keyboard ? IM_COL32(48, 56, 72, 242) : IM_COL32(40, 48, 66, 238), br);
+    dl->AddRect(b0, b1,
+        is_keyboard ? IM_COL32(205, 220, 245, 115) : IM_COL32(178, 194, 222, 118), br, 0, border);
+    const ImVec2 ks = font->CalcTextSizeA(badge_sz, FLT_MAX, 0.0f, rh.key);
+    dl->AddText(font, badge_sz, ImVec2(bx + (key_w - ks.x) * 0.5f, cy - ks.y * 0.5f), kBrightCol, rh.key);
+
+    const ImVec2 ls = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random");
+    recomp_overlay_hud_draw_shadow_text(dl, font, text_sz,
+        ImVec2(bx + key_w + 7.0f * s, cy - ls.y * 0.5f), kBrightCol, "Random", s);
+}
+
 /* Generic text overlay (e.g. the quit prompt) or the dedicated camera HUD. */
 void buildTextPanel(const RecompOverlayText &text, float width, float height)
 {
@@ -892,6 +948,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         recomp_overlay_hud_draw_frame_data(dl, state, hud.frame_data, layout);
         recomp_overlay_hud_draw_netplay(dl, state, hud.netplay, layout);
         drawStageVariantPill(dl, state, hud.stage_variant, layout);
+        drawRandomHintPill(dl, state, hud.random_hint, layout);
     }
 
     if (has_modal_text) {

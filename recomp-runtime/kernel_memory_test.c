@@ -43,10 +43,15 @@ static void snapshot(uint32_t words[9])
 int recomp_kernel_memory_test(void)
 {
     static uint8_t memory[RECOMP_XBOX_RAM_SIZE];
-    const RecompMemoryRegion region = {0u, sizeof memory, memory};
+    static uint8_t scratch[64];
+    const RecompMemoryRegion regions[] = {
+        {0u, sizeof memory, memory}, {XBOX_STAGE_SCRATCH_BASE, sizeof scratch, scratch},
+    };
     uint32_t before[9], after[9], invalid[9], original[9];
     passed = 1;
-    recomp_runtime_init(&region, 1u, NULL, 0u, NULL, 0u);
+    recomp_runtime_init(regions, 2u, NULL, 0u, NULL, 0u);
+    check("scratch keeps fast RAM", recomp_fast_ram == memory, 1u);
+    check("stage scratch separate", recomp_memory_fast(XBOX_STAGE_SCRATCH_BASE, sizeof scratch) == scratch, 1u);
     if (xbox_HeapSnapshot().image_bytes == 0u) check("image initialization", xbox_HeapSetImageEnd(0x10000u), 1u);
 
     memset(invalid, 0xa5, sizeof invalid);

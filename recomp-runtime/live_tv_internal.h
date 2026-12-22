@@ -19,11 +19,11 @@ enum {
 /* Core actions invoked by live_tv_input.c. */
 void recomp_live_tv_sync_backend(void);
 bool recomp_live_tv_has_backend(void);
-void recomp_live_tv_set_now_ms(uint64_t now_ms);
 bool recomp_live_tv_native_ui_enabled(void);
 bool recomp_live_tv_real_kid_active(void);
 bool recomp_live_tv_enforce_fighter_isolation(void);
 bool recomp_live_tv_menu_shortcuts_allowed(void);
+bool recomp_live_tv_in_session_lobby_idle(void);
 bool recomp_live_tv_can_step_back_now(void);
 void recomp_live_tv_play_ui_sfx(uint32_t sfx_id);
 void recomp_live_tv_set_selected_row(int row);

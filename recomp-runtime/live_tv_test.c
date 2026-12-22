@@ -1389,6 +1389,139 @@ static void test_host_sends_scoreboard(void)
     CHECK(mock.score_calls == 2u);
 }
 
+/* 7. Viewer join toast: pops up "<user> has joined DOA TV" for 3 s, then disappears
+      (no constant viewer counter); sync/leave events never trigger a toast. */
+static void test_viewer_join_toast_timeout(void)
+{
+    reset_all();
+    uint8_t kid[8];
+    memset(kid, 0x11, sizeof kid);
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f1c93cu) = 1u; /* host */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u; /* session_lobby */
+    recomp_live_tv_tick(1000u);
+
+    RecompOverlayText ov;
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+
+    /* Viewer HAYATE joins -> toast shows for 3000 ms, then clears completely. */
+    RecompLiveTvNotify vn;
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 1u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "HAYATE");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+
+    recomp_live_tv_tick(3999u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "HAYATE has joined DOA TV") == 0);
+
+    recomp_live_tv_tick(4000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    CHECK(recomp_live_tv_viewer_count() == 1u); /* still watched, no constant toast */
+
+    /* Viewer leave / sync must NOT pop up a toast (even if count > prev or gamertag is populated). */
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 2u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_SYNC;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "SPOOF");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(4100u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+
+    /* Legacy server without gamertag (extra == 0, count increases after baseline) falls back cleanly for 3 s. */
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 3u;
+    vn.extra = 0u;
+    vn.xuid = mock.me.xuid;
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(7099u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "A viewer has joined DOA TV") == 0);
+    recomp_live_tv_tick(7100u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+
+    /* First legacy notify on a fresh lobby sets baseline without firing a false join toast. */
+    uint8_t kid2[8];
+    memset(kid2, 0x22, sizeof kid2);
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid2, 8u);
+    recomp_live_tv_tick(7200u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid2, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 2u;
+    vn.extra = 0u;
+    vn.xuid = mock.me.xuid;
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(7200u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    recomp_live_tv_tick(7300u);
+
+    /* After a >3 s stall, refreshing the clock before dispatch keeps the join toast alive. */
+    recomp_live_tv_set_now_ms(15000u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 4u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "AYANE");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(15000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "AYANE has joined DOA TV") == 0);
+    /* Mid-match (not idle on lobby page), the join toast is suppressed so the netplay HUD stays visible. */
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(18000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+
+    /* Non-host idle on session_lobby: shows join toast for 3 s, then returns to step-back hint without viewer count. */
+    *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
+    recomp_live_tv_set_now_ms(19000u);
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 5u;
+    vn.extra = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    vn.xuid = mock.me.xuid;
+    snprintf(vn.gamertag, sizeof vn.gamertag, "KASUMI");
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_tick(19000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "KASUMI has joined DOA TV") == 0);
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* mid-match suppresses non-host toast too */
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(22000u);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
@@ -1400,6 +1533,7 @@ int main(void)
     test_join_after_match_and_lobby_exit_freeze();
     test_fight_pad_guard_and_step_back_safety();
     test_host_sends_scoreboard();
+    test_viewer_join_toast_timeout();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

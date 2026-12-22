@@ -27,11 +27,23 @@ bool recomp_stage_variant_hud_format(
     const RecompStageVariantInputPrompt *prompt,
     RecompOverlayStageVariant *out);
 
-/* Registers or removes the stage_select variant hook and clears any stale cue. */
+/* Formats the Character Select Random shortcut hint pill. Returns false
+   (clearing *out) when hidden or when no unshadowed key/button label exists. */
+bool recomp_select_random_hud_format(
+    bool allowed,
+    RecompInputPromptMode mode,
+    const char *kb_key,
+    RecompOverlayRandomHint *out);
+
+/* Publishes or clears the Character Select Random shortcut hint pill.
+   Wired into Character Select's hint hook once both stacks merge. */
+void recomp_stage_variant_hud_on_random_hint(bool visible);
+
+/* Registers or removes the stage_select variant hook, clearing any stale cues. */
 void recomp_stage_variant_hud_install(bool enabled);
 
-/* Called once per presented frame (runner.cpp onSwap) to clear the cue cleanly
-   once Stage Select stops polling confirm input. */
+/* Called once per presented frame (runner.cpp onSwap) to clear cues cleanly
+   once Stage Select / Character Select stop polling input. */
 void recomp_stage_variant_hud_on_frame(void);
 
 #ifdef __cplusplus

@@ -111,11 +111,8 @@ void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { frame
 bool recomp_scene_freeze_switch(uint32_t outgoing, uint32_t target) { (void)outgoing; (void)target; return false; }
 static unsigned shots;
 void recomp_screenshot_request(void) { ++shots; }
-static unsigned builds, blocks_calls, near_calls, cyl_calls;
+static unsigned builds;
 void sub_000399D0(void) { ++builds; }
-void sub_0014B4D0(void) { ++blocks_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 0u; }
-void sub_0014B5E0(void) { ++near_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 1u; }
-void sub_0014B690(void) { ++cyl_calls; recomp_runtime.registers.esp += 4u; }
 
 static int failures;
 
@@ -462,13 +459,10 @@ static void photo_tests(void)
     recomp_free_camera_set_online(false);
 }
 
-/* The game's five camera objects, near plane global, and small scratch buffers
-   for stack and stage cylinder occlusion tests. */
+/* The game's five camera objects, near plane global, and mode state. */
 static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAMERA_OBJECT_STRIDE];
 static float mock_near_plane = 0.3f;
 static uint8_t mock_mode_state = 5u; /* match state by default */
-static uint8_t mock_stack[64];
-static uint8_t mock_cylinders[0x40];
 
 static uint8_t *object_bytes(uint32_t address, size_t size)
 {
@@ -476,12 +470,6 @@ static uint8_t *object_bytes(uint32_t address, size_t size)
         return (uint8_t *)(void *)&mock_near_plane;
     }
     if (address == 0x008A56D0u && size == sizeof mock_mode_state) return &mock_mode_state;
-    if (address >= 0x00001000u && address + size <= 0x00001000u + sizeof mock_stack) {
-        return mock_stack + (address - 0x00001000u);
-    }
-    if (address >= 0x00002000u && address + size <= 0x00002000u + sizeof mock_cylinders) {
-        return mock_cylinders + (address - 0x00002000u);
-    }
     const size_t offset = address >= RECOMP_FREE_CAMERA_OBJECT_FIRST
         ? address - RECOMP_FREE_CAMERA_OBJECT_FIRST : sizeof camera_objects;
     if (offset + size > sizeof camera_objects) {
@@ -649,8 +637,9 @@ static void hud_speed_clip_tests(void)
         has_control(&shown, "Options", "Freeze"),
         "port 2 PlayStation shows PlayStation style and its per-controller rebound buttons");
 
-    /* 4. Close-up geometry fix: near plane lowers to 0.03 while active, stays after
-       camera_setup re-apply, and stage occlusion hooks suppress wall/pillar fade. */
+    /* 4. Close-up geometry fix: near plane lowers to 0.03 while active and stays
+       after camera_setup re-apply; stage occlusion fades stay unhooked so
+       foreground stage elements still fade out during free camera. */
     const float init_eye[3] = {0.0f, 1.5f, 17.0f};
     const float init_target[3] = {0.0f, 1.0f, 0.0f};
     recomp_free_camera_object_store(RECOMP_FREE_CAMERA_OBJECT_FIRST, init_eye, init_target, 0.35f, 0.0f);
@@ -662,35 +651,12 @@ static void hud_speed_clip_tests(void)
     recomp_free_camera_apply_near_plane();
     check(near(mock_near_plane, 0.03f), "recomp_free_camera_apply_near_plane keeps 0.03 while flying");
 
-    /* Stage occlusion hooks suppress fade while active. */
-    RecompFunction fn_blocks = recomp_free_camera_lookup_manual(0x0014B4D0u);
-    RecompFunction fn_near = recomp_free_camera_lookup_manual(0x0014B5E0u);
-    RecompFunction fn_cyl = recomp_free_camera_lookup_manual(0x0014B690u);
-    check(fn_blocks != NULL && fn_near != NULL && fn_cyl != NULL, "stage occlusion hooks resolve");
-    recomp_runtime.registers.esp = 0x00001000u;
-    fn_blocks();
-    check(recomp_runtime.registers.eax == 1u && recomp_runtime.registers.esp == 0x00001004u,
-        "stage_mesh_blocks_segment reports clear while flying");
-    recomp_runtime.registers.esp = 0x00001000u;
-    fn_near();
-    check(recomp_runtime.registers.eax == 0u && recomp_runtime.registers.esp == 0x00001004u,
-        "stage_mesh_near_point reports clear while flying");
-    float faded = 0.25f;
-    uint32_t occ = 1u;
-    recomp_guest_store(0x00002018u, &faded, sizeof faded);
-    recomp_guest_store(0x0000201cu, &occ, sizeof occ);
-    uint32_t cyl_ptr = 0x00002000u;
-    int32_t cyl_cnt = 1;
-    recomp_guest_store(0x00001004u, &cyl_ptr, sizeof cyl_ptr);
-    recomp_guest_store(0x00001008u, &cyl_cnt, sizeof cyl_cnt);
-    recomp_runtime.registers.esp = 0x00001000u;
-    fn_cyl();
-    recomp_guest_load(&faded, 0x00002018u, sizeof faded);
-    recomp_guest_load(&occ, 0x0000201cu, sizeof occ);
-    check(near(faded, 1.0f) && occ == 0u && recomp_runtime.registers.esp == 0x00001004u,
-        "stage_cylinder_occlusion keeps pillars opaque while flying");
+    check(recomp_free_camera_lookup_manual(0x0014B4D0u) == NULL &&
+        recomp_free_camera_lookup_manual(0x0014B5E0u) == NULL &&
+        recomp_free_camera_lookup_manual(0x0014B690u) == NULL,
+        "stage occlusion fade helpers stay unhooked so foreground boundaries fade out");
 
-    /* Leave photo mode: near plane restores to 0.3 and occlusion hooks delegate to lifted code. */
+    /* Leave photo mode: near plane restores to 0.3. */
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
     memset(&pad, 0, sizeof pad);
     capture_hook(2u, &pad, 0u);
@@ -698,12 +664,6 @@ static void hud_speed_clip_tests(void)
     build();
     check(!recomp_free_camera_photo_active() && near(mock_near_plane, 0.3f),
         "leaving restores game near clip plane to 0.3");
-    const unsigned b0 = blocks_calls, n0 = near_calls, c0 = cyl_calls;
-    recomp_runtime.registers.esp = 0x00001000u; fn_blocks();
-    recomp_runtime.registers.esp = 0x00001000u; fn_near();
-    recomp_runtime.registers.esp = 0x00001000u; fn_cyl();
-    check(blocks_calls == b0 + 1u && near_calls == n0 + 1u && cyl_calls == c0 + 1u,
-        "stage occlusion hooks pass through to lifted game code when camera is off");
 
     custom_pad_id[0] = '\0';
     port_ps[2] = false;

@@ -15,6 +15,9 @@ enum {
 static bool variant_hud_active;
 static bool variant_hud_seen_frame;
 static unsigned variant_hud_missed_frames;
+static bool random_hint_active;
+static bool random_hint_seen_frame;
+static unsigned random_hint_missed_frames;
 
 static void copy_field(char *dst, size_t size, const char *src)
 {
@@ -167,26 +170,89 @@ static void on_stage_variant(const RecompStageVariantState *state)
     }
 }
 
+bool recomp_select_random_hud_format(
+    bool allowed,
+    RecompInputPromptMode mode,
+    const char *kb_key,
+    RecompOverlayRandomHint *out)
+{
+    if (out == NULL) return false;
+    memset(out, 0, sizeof *out);
+    if (!allowed) return false;
+    if (mode == RECOMP_INPUT_PROMPT_KEYBOARD) {
+        if (kb_key == NULL || kb_key[0] == '\0') return false;
+        out->input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
+        copy_field(out->key, sizeof out->key, kb_key);
+    } else if (mode == RECOMP_INPUT_PROMPT_PLAYSTATION) {
+        out->input_style = RECOMP_OVERLAY_INPUT_PLAYSTATION;
+        copy_field(out->key, sizeof out->key, "L2");
+    } else {
+        out->input_style = RECOMP_OVERLAY_INPUT_XBOX;
+        copy_field(out->key, sizeof out->key, "LT");
+    }
+    out->visible = true;
+    return true;
+}
+
+void recomp_stage_variant_hud_on_random_hint(bool visible)
+{
+    if (!visible) {
+        random_hint_active = false;
+        random_hint_seen_frame = false;
+        random_hint_missed_frames = 0u;
+        recomp_overlay_hud_publish_random_hint(NULL);
+        return;
+    }
+    const RecompInputPromptMode mode = recomp_input_host_prompt_mode();
+    const char *kb_key = mode == RECOMP_INPUT_PROMPT_KEYBOARD
+        ? keyboard_menu_binding_label(RECOMP_INPUT_BIND_LTRIG) : NULL;
+    RecompOverlayRandomHint snapshot;
+    if (recomp_select_random_hud_format(true, mode, kb_key, &snapshot)) {
+        random_hint_active = true;
+        random_hint_seen_frame = true;
+        random_hint_missed_frames = 0u;
+        recomp_overlay_hud_publish_random_hint(&snapshot);
+    } else {
+        random_hint_active = false;
+        random_hint_seen_frame = false;
+        random_hint_missed_frames = 0u;
+        recomp_overlay_hud_publish_random_hint(NULL);
+    }
+}
+
 void recomp_stage_variant_hud_install(bool enabled)
 {
     variant_hud_active = false;
     variant_hud_seen_frame = false;
     variant_hud_missed_frames = 0u;
+    random_hint_active = false;
+    random_hint_seen_frame = false;
+    random_hint_missed_frames = 0u;
     recomp_stage_select_set_variant_hook(enabled ? on_stage_variant : NULL);
     recomp_overlay_hud_publish_stage_variant(NULL);
+    recomp_overlay_hud_publish_random_hint(NULL);
 }
 
 void recomp_stage_variant_hud_on_frame(void)
 {
-    if (!variant_hud_active) return;
-    if (variant_hud_seen_frame) {
-        variant_hud_seen_frame = false;
-        variant_hud_missed_frames = 0u;
-        return;
+    if (variant_hud_active) {
+        if (variant_hud_seen_frame) {
+            variant_hud_seen_frame = false;
+            variant_hud_missed_frames = 0u;
+        } else if (++variant_hud_missed_frames >= STAGE_VARIANT_CLEAR_FRAMES) {
+            variant_hud_active = false;
+            variant_hud_missed_frames = 0u;
+            recomp_overlay_hud_publish_stage_variant(NULL);
+        }
     }
-    if (++variant_hud_missed_frames >= STAGE_VARIANT_CLEAR_FRAMES) {
-        variant_hud_active = false;
-        variant_hud_missed_frames = 0u;
-        recomp_overlay_hud_publish_stage_variant(NULL);
+    if (random_hint_active) {
+        if (random_hint_seen_frame) {
+            random_hint_seen_frame = false;
+            random_hint_missed_frames = 0u;
+        } else if (++random_hint_missed_frames >= STAGE_VARIANT_CLEAR_FRAMES) {
+            random_hint_active = false;
+            random_hint_missed_frames = 0u;
+            recomp_overlay_hud_publish_random_hint(NULL);
+        }
     }
 }
