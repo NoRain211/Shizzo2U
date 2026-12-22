@@ -18,6 +18,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
+#ifdef _MSC_VER
+#define RECOMP_NOINLINE __declspec(noinline)
+#else
+#define RECOMP_NOINLINE __attribute__((noinline))
+#endif
 
 /* 5849 API layout verified from instructions in the selected DOA2 image. */
 enum {
@@ -83,34 +92,36 @@ static void pixel_set(void)
         if (*recomp_memory_u32(device + 0x788u) != 0u) *recomp_memory_u32(DIRTY) |= 0x2000u;
     } else {
         const uint32_t data = definition(handle);
-        const uint32_t inputs = *recomp_memory_u32(data + 0x20u) | *recomp_memory_u32(data + 0x24u);
+        uint32_t w[PIXEL_DEFINITION_SIZE / 4u];
+        memcpy(w, recomp_memory_fast(data, PIXEL_DEFINITION_SIZE), sizeof w);
+        const uint32_t inputs = w[0x20u / 4u] | w[0x24u / 4u];
         if (inputs == 0u && *recomp_memory_u32(device + 0x788u) != 0u)
             *recomp_memory_u32(DIRTY) |= 0x2000u;
         *recomp_memory_u32(device + 0x788u) = inputs;
-        *recomp_memory_u32(device + 0x78cu) = *recomp_memory_u32(data + 0xecu) & 0x100u;
-        *recomp_memory_u32(device + 0x790u) = *recomp_memory_u32(data + 0xd8u);
+        *recomp_memory_u32(device + 0x78cu) = w[0xecu / 4u] & 0x100u;
+        *recomp_memory_u32(device + 0x790u) = w[0xd8u / 4u];
         *recomp_memory_u32(DIRTY) |= 0x4000u;
         if ((*recomp_memory_u32(device + 8u) & 0x10u) == 0u) {
-            recomp_guest_memcpy(PIXEL_SHADOW, data, 0xe4u);
-            *recomp_memory_u32(0x355480u) = *recomp_memory_u32(data + 0xd8u);
+            memcpy(recomp_memory_fast(PIXEL_SHADOW, 0xe4u), w, 0xe4u);
+            *recomp_memory_u32(0x355480u) = w[0xd8u / 4u];
         }
         for (uint32_t i = 0u; i < 8u; ++i) {
-            pixel_method(0x40260u + i * 4u, *recomp_memory_u32(data + i * 4u));
-            pixel_method(0x40a60u + i * 4u, *recomp_memory_u32(data + 0x28u + i * 4u));
-            pixel_method(0x40a80u + i * 4u, *recomp_memory_u32(data + 0x48u + i * 4u));
-            pixel_method(0x40aa0u + i * 4u, *recomp_memory_u32(data + 0x68u + i * 4u));
-            pixel_method(0x40ac0u + i * 4u, *recomp_memory_u32(data + 0x88u + i * 4u));
-            pixel_method(0x41e40u + i * 4u, *recomp_memory_u32(data + 0xb4u + i * 4u));
+            pixel_method(0x40260u + i * 4u, w[i]);
+            pixel_method(0x40a60u + i * 4u, w[0x28u / 4u + i]);
+            pixel_method(0x40a80u + i * 4u, w[0x48u / 4u + i]);
+            pixel_method(0x40aa0u + i * 4u, w[0x68u / 4u + i]);
+            pixel_method(0x40ac0u + i * 4u, w[0x88u / 4u + i]);
+            pixel_method(0x41e40u + i * 4u, w[0xb4u / 4u + i]);
         }
-        pixel_method(0x417f8u, *recomp_memory_u32(data + 0xa8u));
-        pixel_method(0x41e20u, *recomp_memory_u32(data + 0xacu));
-        pixel_method(0x41e24u, *recomp_memory_u32(data + 0xb0u));
-        pixel_method(0x41e60u, *recomp_memory_u32(data + 0xd4u));
-        pixel_method(0x41e74u, *recomp_memory_u32(data + 0xdcu));
-        pixel_method(0x41e78u, *recomp_memory_u32(data + 0xe0u));
+        pixel_method(0x417f8u, w[0xa8u / 4u]);
+        pixel_method(0x41e20u, w[0xacu / 4u]);
+        pixel_method(0x41e24u, w[0xb0u / 4u]);
+        pixel_method(0x41e60u, w[0xd4u / 4u]);
+        pixel_method(0x41e74u, w[0xdcu / 4u]);
+        pixel_method(0x41e78u, w[0xe0u / 4u]);
         if (inputs != 0u) {
-            pixel_method(0x40288u, *recomp_memory_u32(data + 0x20u));
-            pixel_method(0x4028cu, *recomp_memory_u32(data + 0x24u));
+            pixel_method(0x40288u, w[0x20u / 4u]);
+            pixel_method(0x4028cu, w[0x24u / 4u]);
         }
     }
     *recomp_memory_u32(device + PIXEL_HANDLE) = handle;
@@ -317,6 +328,7 @@ static void attach_texture(uint32_t device, uint32_t stage, RecompD3dPresenterDr
     set_primary_texture(draw, &tex);
 }
 
+RECOMP_NOINLINE
 static bool four_tap(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 {
     /* Weighted four-source combiner: r0 = c0*t0 + c1*t1 and r1 = c0*t2 + c1*t3 with
@@ -407,6 +419,7 @@ static float lod_bias(uint32_t bits)
     return fminf(fixed / 256.0f, 15.99f);
 }
 
+RECOMP_NOINLINE
 static bool bright_pass(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 {
     /* Verified combiner: r1 = t0 - c0; r0 = 2 * max(0, r1) - 1; out = max(0, r0).
@@ -445,6 +458,7 @@ static bool bright_pass(uint32_t device, RecompD3dPresenterDrawCommand *draw)
    stage 0 writes r1 = dot(t0, c0) to RGB and, by AB_BLUE_TO_ALPHA, alpha;
    stage 1 writes r0 = C0 * r1 (alpha from r1.b). The final words are zero, so
    with fog off 0x34f5f0 outputs r0 + (SpecularEnable ? v1 : 0) and r0.a. */
+RECOMP_NOINLINE
 static bool luminance_tint(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 {
     static const uint32_t simple[][2] = {
@@ -502,6 +516,7 @@ static bool distortion_shader(uint32_t device)
    t0 texel. The presenter draws it as FVF 0x404: t2 becomes the primary
    texture, t0 the second, and the 56-byte vertices (UV0, two STR sets, unused
    UV3) pack into four float2 sets: UV0, tc1.st, (tc1.r, tc2.s), tc2.tr. */
+RECOMP_NOINLINE
 static void distortion(uint32_t device, uint32_t stride, RecompD3dPresenterDrawCommand *draw)
 {
     BoundTexture scene;
@@ -588,6 +603,7 @@ static uint32_t bump_shader(uint32_t device)
    The water draw (0x26c980) binds the same kind of map, its reflection on
    stage 1 and an environment map on stage 3, with matrices on stages 1 and 3,
    fog off and SPECULARENABLE on. */
+RECOMP_NOINLINE
 static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawCommand *draw)
 {
     const uint32_t first = water ? 1u : 2u;
@@ -723,6 +739,9 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
     if (shade != 0x1d01u)
         recomp_stop(2, "d3d8:lighting-shade-mode");
     RecompD3dDirectionalLighting *result = &draw->directional;
+    memset((uint8_t *)result + offsetof(RecompD3dDirectionalLighting, normal_transforms), 0,
+        offsetof(RecompD3dDirectionalLighting, stage) -
+            offsetof(RecompD3dDirectionalLighting, normal_transforms));
     const uint32_t *stage = recomp_memory_u32(STAGES);
     if (draw->has_texture && !stage0_select(stage, result->stage, NULL))
         recomp_stop(2, "d3d8:lighting-stage:%u,%u,%u/%u,%u,%u:fvf=%x:ps=%x:ret=%08x:s1=%u,%u",
@@ -810,7 +829,11 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         result->attenuation[i][3] = point ? light->range : 0.0f;
     }
     for (uint32_t i = 0u; i <= layout->blend_weight_count; ++i) {
-        recomp_guest_load(result->world_transforms[i], device + 0xde0u + i * 64u, 64u);
+        if (draw->has_interp_transforms) {
+            memcpy(result->world_transforms[i], draw->interp_world[i], 64u);
+        } else {
+            recomp_guest_load(result->world_transforms[i], device + 0xde0u + i * 64u, 64u);
+        }
         if (!recomp_d3d_normal_transform(result->world_transforms[i], result->normal_transforms[i])) {
             for (uint32_t j = 0u; j < 16u; ++j)
                 if (!isfinite(result->world_transforms[i][j])) recomp_stop(2, "d3d8:lighting-normal-transform");
@@ -822,8 +845,9 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
     }
     if (specular) {
         if (*recomp_memory_u32(0x355400u) != 0u) recomp_stop(2, "d3d8:lighting-local-viewer");
-        float view[16];
-        recomp_guest_load(view, device + 0xc60u, sizeof view);
+        float view_storage[16];
+        const float *view = draw->has_interp_transforms ? draw->interp_view : view_storage;
+        if (!draw->has_interp_transforms) recomp_guest_load(view_storage, device + 0xc60u, sizeof view_storage);
         const float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
         if (!isfinite(length) || length <= 0.0f) recomp_stop(2, "d3d8:lighting-view");
         for (uint32_t c = 0u; c < 3u; ++c) result->view[c] = -view[2u + 4u * c] / length;
@@ -904,19 +928,37 @@ static bool clamped_edge_transform(RecompD3dPresenterDrawCommand *draw)
     return true;
 }
 
+static void zero_reflection_slice(RecompD3dPresenterDrawCommand *draw)
+{
+    if (!(draw->has_reflection || draw->texgen_reflection || draw->texture_transform_uv ||
+          draw->texgen_projected || draw->stage1_mask_transform)) {
+        memset((uint8_t *)draw + offsetof(RecompD3dPresenterDrawCommand, reflection_world_view), 0,
+            offsetof(RecompD3dPresenterDrawCommand, reflection_stage2) -
+                offsetof(RecompD3dPresenterDrawCommand, reflection_world_view));
+    }
+}
+
 /* columns: how many texture-matrix columns the SDK upload (0x34f7d0) sends for
    the stage's TEXTURETRANSFORMFLAGS count; the rest never reach the GPU. */
 static bool reflection_inputs(uint32_t device, uint32_t texture_matrix, uint32_t columns,
     bool needs_normal, RecompD3dPresenterDrawCommand *draw)
 {
-    float world[16], view[16];
-    recomp_guest_load(view, device + 0xc60u, sizeof view);
+    zero_reflection_slice(draw);
+    float world_storage[16], view_storage[16];
+    const float *view = draw->has_interp_transforms ? draw->interp_view : view_storage;
+    if (!draw->has_interp_transforms) recomp_guest_load(view_storage, device + 0xc60u, sizeof view_storage);
     draw->reflection_normalize = *recomp_memory_u32(0x355498u) != 0u;
     /* 0x3502d0 uploads world-view and normal matrices for every blend influence. */
     for (uint32_t i = 0u; i <= draw->blend_weight_count; ++i) {
         float *wv = i == 0u ? draw->reflection_world_view : draw->reflection_blend_world_view[i - 1u];
         float *normal = i == 0u ? draw->reflection_normal : draw->reflection_blend_normal[i - 1u];
-        recomp_guest_load(world, device + 0xde0u + i * 64u, sizeof world);
+        const float *world;
+        if (draw->has_interp_transforms) {
+            world = draw->interp_world[i];
+        } else {
+            recomp_guest_load(world_storage, device + 0xde0u + i * 64u, sizeof world_storage);
+            world = world_storage;
+        }
         multiply(world, view, wv, "reflection-world-view");
         /* Position texgen and the no-normal reflection shader never read an inverse. */
         if (!needs_normal) continue;
@@ -954,10 +996,9 @@ static bool reflection_inputs(uint32_t device, uint32_t texture_matrix, uint32_t
 }
 
 static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    const uint32_t stages[4][32], RecompD3dPresenterDrawCommand *draw)
 {
-    uint32_t stages[4][32];
-    recomp_guest_load(stages, STAGES, sizeof stages);
+    if (stages[1][RECOMP_D3D_TSS_COLOROP] != 14u && stages[1][RECOMP_D3D_TSS_COLOROP] != 16u) return true;
     if (!recomp_d3d_reflection_material(stages)) return true;
     /* Without a normal stream the presenter's zero inline normal applies: no SDK
        path writes v2 inline data (only 0x34aac0's v0/v9 via SetVertexData2f). */
@@ -1030,7 +1071,7 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
    compiles to a CURRENT pass-through (0x352e46), so an unbound mask is a no-op.
    kill_only: the stage's ops ignore its texture, which applies only its
    ALPHAKILL at UV0 (distortion_effect_draw_objects 0x27be10 binds it at 0x27c370). */
-static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, uint32_t stage[][32],
+static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, const uint32_t stage[4][32],
     bool kill_only, RecompD3dPresenterDrawCommand *draw)
 {
     BoundTexture mask;
@@ -1056,6 +1097,7 @@ static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, ui
             stage[1][RECOMP_D3D_TSS_MINFILTER], stage[1][RECOMP_D3D_TSS_MAGFILTER], stage[1][RECOMP_D3D_TSS_MIPFILTER],
             stage[1][RECOMP_D3D_TSS_ALPHAKILL]);
     if (transformed) {
+        zero_reflection_slice(draw);
         recomp_guest_load(draw->reflection_stage1_transform, device + 0xd20u,
             sizeof draw->reflection_stage1_transform);
         for (uint32_t i = 0u; i < 16u; ++i)
@@ -1074,6 +1116,7 @@ static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, ui
    each through its own TEXTUREn. A DISABLE stage ends the chain, and a stage without
    a texture compiles to a CURRENT pass-through (0x352e46). Stages share the three 2D
    slots by texture and sampler state, so a fourth distinct pair stops. */
+RECOMP_NOINLINE
 static void projected_stages(uint32_t device, const uint32_t stage[4][32],
     RecompD3dPresenterDrawCommand *draw)
 {
@@ -1290,6 +1333,7 @@ static bool fixed_stage0_texcoords(uint32_t device, const uint32_t *s0,
         }
     }
     if (uv_transform) {
+        zero_reflection_slice(draw);
         recomp_guest_load(draw->reflection_transform, device + 0xce0u, sizeof draw->reflection_transform);
         for (uint32_t i = 0u; i < 16u; ++i)
             if (!isfinite(draw->reflection_transform[i])) recomp_stop(2, "d3d8:texture-transform");
@@ -1303,7 +1347,7 @@ static bool fixed_stage0_texcoords(uint32_t device, const uint32_t *s0,
 }
 
 static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layout,
-    uint32_t stage[4][32], bool alpha_tfactor, RecompD3dPresenterDrawCommand *draw)
+    const uint32_t stage[4][32], bool alpha_tfactor, RecompD3dPresenterDrawCommand *draw)
 {
     const uint32_t *s1 = stage[1];
     const uint32_t final[6] = {s1[RECOMP_D3D_TSS_COLOROP], s1[RECOMP_D3D_TSS_COLORARG1], s1[RECOMP_D3D_TSS_COLORARG2],
@@ -1330,7 +1374,7 @@ static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layo
         (draw->modulate_texture_factor && draw->texture_factor_modulate))
         recomp_stop(2, "d3d8:texture-factor-twice");
     if (draw->texgen_projected && s1[RECOMP_D3D_TSS_COLOROP] == 7u) {
-        projected_stages(device, (const uint32_t (*)[32])stage, draw);
+        projected_stages(device, stage, draw);
     } else if (s1[RECOMP_D3D_TSS_COLOROP] != 1u && !draw->modulate_texture_factor &&
         !draw->has_reflection && !stage1_alpha) {
         recomp_stop(2, "d3d8:draw-texture-stages:%u,%u,%u/%u,%u,%u:%u,%u,%u/%u,%u,%u:%u,%u:"
@@ -1353,10 +1397,8 @@ static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layo
 }
 
 static bool fixed_stages(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    const uint32_t stage[4][32], RecompD3dPresenterDrawCommand *draw)
 {
-    uint32_t stage[4][32];
-    recomp_guest_load(stage, STAGES, sizeof stage);
     draw->use_texture_factor = recomp_d3d_texture_factor_selected(
         stage[0][RECOMP_D3D_TSS_COLOROP], stage[0][RECOMP_D3D_TSS_COLORARG1],
         stage[0][RECOMP_D3D_TSS_ALPHAOP], stage[0][RECOMP_D3D_TSS_ALPHAARG1]);
@@ -1381,6 +1423,7 @@ static bool fixed_stages(uint32_t device, const RecompD3dVertexLayout *layout,
    position/color/UV (0x7ae238, 0x142) and the stage effect's position/color
    with four UV sets v9-v12 (0x7afd0c, 0x442); admit others when a run
    reaches them. */
+RECOMP_NOINLINE
 static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw,
     RecompD3dVertexProgram *program)
 {
@@ -1533,6 +1576,7 @@ static float line_width(void)
 /* D3D11 rasterizes one-pixel lines only. A wider line list becomes quads in
    screen space, widened across the minor axis like aliased NV2A lines, with
    the width the SDK programs (0x346760: 1/8-pixel steps, at most 0x1ff). */
+RECOMP_NOINLINE
 static void widen_lines(bool transformed, RecompD3dPresenterDrawCommand *draw)
 {
     const float width = line_width();
@@ -1577,6 +1621,7 @@ static void widen_lines(bool transformed, RecompD3dPresenterDrawCommand *draw)
    with the projection alone. POINTSCALEENABLE sizes follow D3D8, as the SDK's
    point parameters (0x34ef10) encode them: Vh * Si / sqrt(A + B*De + C*De^2),
    clamped to [MIN, MAX]. */
+RECOMP_NOINLINE
 static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw)
 {
@@ -1725,9 +1770,10 @@ static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     const uint32_t mode = *recomp_memory_u32(0x3553d4u);
     if (*recomp_memory_u32(0x3553d0u) == 0u || *recomp_memory_u32(0x3553e4u) != 0u ||
         mode == 0u || mode > 3u) return;
-    float range[3], p[16];
+    float range[3], p_storage[16];
     recomp_guest_load(range, 0x3553d8u, sizeof range);
-    recomp_guest_load(p, device + 0xca0u, sizeof p);
+    const float *p = draw->has_interp_transforms ? draw->projection : p_storage;
+    if (!draw->has_interp_transforms) recomp_guest_load(p_storage, device + 0xca0u, sizeof p_storage);
     if (p[3] != 0.0f || p[7] != 0.0f || p[11] == 0.0f || !isfinite(p[11]) || !isfinite(p[15])) return;
     if (mode == 3u ? !(isfinite(range[0]) && isfinite(range[1]) && range[1] != range[0])
         : !(isfinite(range[2]) && range[2] >= 0.0f)) return;
@@ -1763,17 +1809,14 @@ static uint32_t draw_submitted;
    piece also uploads only the vertex range its indices use: a non-indexed list
    carries identity indices, so every triangle is its own piece and the whole
    list would otherwise be re-uploaded once per triangle. */
-static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_art)
+RECOMP_NOINLINE
+static void submit_pieces_multi(const RecompD3dPresenterCommand *command)
 {
     const RecompD3dPresenterDrawCommand *draw = &command->data.draw;
     const uint32_t triangles = draw->index_count / 3u;
-    if (!screen_art || draw->primitive_type != 5u || !draw->has_texture || draw->index_bytes == NULL ||
-        triangles < 2u || triangles > 512u || draw->index_count != triangles * 3u) {
-        recomp_d3d8_submit(command);
-        return;
-    }
     const uint16_t *index = draw->index_bytes;
     static uint32_t tags[65536], generation;
+    static RecompD3dPresenterCommand piece;
     uint32_t pieces = 0u;
     uint32_t starts[513], low[513], high[513];
     for (uint32_t t = 0u; t < triangles; ++t) {
@@ -1798,7 +1841,7 @@ static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_
         return;
     }
     starts[pieces] = triangles;
-    RecompD3dPresenterCommand piece = *command;
+    piece = *command;
     for (uint32_t p = 0u; p < pieces; ++p) {
         const uint32_t first = starts[p] * 3u, count = (starts[p + 1u] - starts[p]) * 3u;
         uint16_t *rebased = (uint16_t *)(void *)scratch(4u, (size_t)count * sizeof *rebased);
@@ -1812,10 +1855,38 @@ static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_
         recomp_d3d8_submit(&piece);
     }
 }
+
+static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_art)
+{
+    const RecompD3dPresenterDrawCommand *draw = &command->data.draw;
+    const uint32_t triangles = draw->index_count / 3u;
+    if (!screen_art || draw->primitive_type != 5u || !draw->has_texture || draw->index_bytes == NULL ||
+        triangles < 2u || triangles > 512u || draw->index_count != triangles * 3u) {
+        recomp_d3d8_submit(command);
+        return;
+    }
+    submit_pieces_multi(command);
+}
 /* Shared identity indices for non-indexed draws (count is at most 65536). */
 static uint16_t draw_indices[65536u];
 
 static RecompD3d8DrawIntercept draw_intercept;
+static RecompD3d8SceneLights intercept_scene_lights;
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static bool call_draw_intercept(uint32_t device, uint32_t vertices,
+    const RecompD3dPresenterDrawCommand *draw, const RecompD3d8SceneLights *scene_lights)
+{
+    float world0[16], view_m[16], material[17];
+    recomp_guest_load(world0, device + 0xde0u, sizeof world0);
+    recomp_guest_load(view_m, device + 0xc60u, sizeof view_m);
+    recomp_guest_load(material, device + 0xf00u, sizeof material);
+    return draw_intercept(vertices, world0, view_m, draw->projection, draw, material, scene_lights);
+}
 
 uint32_t recomp_d3d8_draw_submitted(void)
 {
@@ -1827,12 +1898,67 @@ void recomp_d3d8_set_draw_intercept(RecompD3d8DrawIntercept hook)
     draw_intercept = hook;
 }
 
+static void index_min_max(const uint16_t *indices, uint32_t count,
+    uint32_t *out_min, uint32_t *out_max)
+{
+    uint32_t smallest = 0xffffu;
+    uint32_t largest = 0u;
+    uint32_t i = 0u;
+#if defined(__SSE2__) || defined(_M_X64)
+    if (count >= 8u) {
+        /* Unsigned 16-bit min/max via signed SSE2 instructions biased by 0x8000. */
+        const __m128i bias = _mm_set1_epi16((short)-32768);
+        __m128i vmin = _mm_set1_epi16((short)32767);
+        __m128i vmax = _mm_set1_epi16((short)-32768);
+        for (; i + 8u <= count; i += 8u) {
+            const __m128i v = _mm_xor_si128(
+                _mm_loadu_si128((const __m128i *)(const void *)(indices + i)), bias);
+            vmin = _mm_min_epi16(vmin, v);
+            vmax = _mm_max_epi16(vmax, v);
+        }
+        vmin = _mm_xor_si128(vmin, bias);
+        vmax = _mm_xor_si128(vmax, bias);
+        uint16_t mins[8], maxs[8];
+        _mm_storeu_si128((__m128i *)(void *)mins, vmin);
+        _mm_storeu_si128((__m128i *)(void *)maxs, vmax);
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            if (mins[k] < smallest) smallest = mins[k];
+            if (maxs[k] > largest) largest = maxs[k];
+        }
+    }
+#endif
+    for (; i < count; ++i) {
+        const uint32_t v = indices[i];
+        if (v > largest) largest = v;
+        if (v < smallest) smallest = v;
+    }
+    *out_min = smallest;
+    *out_max = largest;
+}
+
+static void rebase_indices(uint16_t *dst, const uint16_t *src, uint32_t count, uint16_t base)
+{
+    uint32_t i = 0u;
+#if defined(__SSE2__) || defined(_M_X64)
+    if (count >= 8u) {
+        const __m128i vbase = _mm_set1_epi16((short)base);
+        for (; i + 8u <= count; i += 8u) {
+            const __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
+            _mm_storeu_si128((__m128i *)(void *)(dst + i), _mm_sub_epi16(v, vbase));
+        }
+    }
+#endif
+    for (; i < count; ++i) dst[i] = (uint16_t)(src[i] - base);
+}
+
 static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
     uint32_t layout_stride, RecompD3dPresenterDrawCommand *draw)
 {
+    const uint8_t *streams = recomp_memory_fast(STREAMS, 16u * 12u);
     for (uint32_t i = 1u; i < 16u; ++i) {
-        if (*recomp_memory_u32(STREAMS + i * 12u + 8u) != 0u)
-            recomp_stop(2, "d3d8:draw-multiple-streams");
+        uint32_t buffer;
+        memcpy(&buffer, streams + i * 12u + 8u, sizeof buffer);
+        if (buffer != 0u) recomp_stop(2, "d3d8:draw-multiple-streams");
     }
     const bool quads = draw->primitive_type == 8u, line_strip = draw->primitive_type == 4u;
     const uint32_t triangles = draw->triangle_count, stride = draw->vertex_stride;
@@ -1842,12 +1968,7 @@ static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t in
     uint32_t smallest = 0u;
     if (index_address != 0u) {
         indices = (const uint16_t *)(const void *)recomp_memory(index_address, count * 2u);
-        largest = 0u;
-        smallest = 0xffffu;
-        for (uint32_t i = 0u; i < count; ++i) {
-            if (indices[i] > largest) largest = indices[i];
-            if (indices[i] < smallest) smallest = indices[i];
-        }
+        index_min_max(indices, count, &smallest, &largest);
     } else {
         if (draw_indices[1] != 1u)
             for (uint32_t i = 0u; i < sizeof draw_indices / sizeof draw_indices[0]; ++i)
@@ -1885,7 +2006,7 @@ static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t in
         if (sequential == NULL) {
             sequential = (uint16_t *)(void *)scratch(0u, count * sizeof *sequential);
         }
-        for (uint32_t i = 0u; i < count; ++i) sequential[i] = (uint16_t)(indices[i] - smallest);
+        rebase_indices(sequential, indices, count, (uint16_t)smallest);
         indices = sequential;
         const uint64_t base = (uint64_t)vertices + (uint64_t)smallest * stride;
         if (base > UINT32_MAX) recomp_stop(2, "d3d8:draw-vertex-overflow");
@@ -1967,8 +2088,24 @@ static bool attach_draw_transforms(uint32_t device, bool program,
                 dropped, nonfinite, *recomp_memory_u32(recomp_runtime.registers.esp));
         return false;
     }
+    static struct {
+        bool valid;
+        float view[16];
+        float projection[16];
+        float vp[16];
+    } vp_cache;
     float vp[16];
-    multiply(view, draw->projection, vp, "view-projection");
+    if (vp_cache.valid &&
+        memcmp(vp_cache.view, view, sizeof vp_cache.view) == 0 &&
+        memcmp(vp_cache.projection, draw->projection, sizeof vp_cache.projection) == 0) {
+        memcpy(vp, vp_cache.vp, sizeof vp);
+    } else {
+        multiply(view, draw->projection, vp, "view-projection");
+        memcpy(vp_cache.view, view, sizeof vp_cache.view);
+        memcpy(vp_cache.projection, draw->projection, sizeof vp_cache.projection);
+        memcpy(vp_cache.vp, vp, sizeof vp_cache.vp);
+        vp_cache.valid = true;
+    }
     memcpy(draw->view_projection, vp, sizeof draw->view_projection);
     multiply(worlds[0], vp, draw->transform, "world");
     draw->has_transform = true;
@@ -2019,14 +2156,91 @@ static bool attach_viewport_and_raster(uint32_t device, bool program,
         state->z_enable == 2u)
         recomp_stop(2, "d3d8:draw-raster-state:%x:%x:%x:ret=%08x", state->fill_mode,
             state->edge_antialias, state->z_enable, *recomp_memory_u32(recomp_runtime.registers.esp));
-    if (primitive >= 5u && !recomp_d3d_polygon_offset(state,
-            &draw->depth_bias, &draw->slope_scaled_depth_bias))
-        recomp_stop(2, "d3d8:draw-depth-bias:ret=%08x", *recomp_memory_u32(recomp_runtime.registers.esp));
-    recomp_d3d_depth_state(state, &draw->depth);
-    recomp_d3d_blend_state(state, &draw->blend);
+    static struct {
+        bool valid;
+        uint32_t z_enable;
+        uint32_t stencil_enable;
+        uint32_t present6;
+        uint32_t present7_mask;
+        uint32_t values[0xe2u - 0xc0u + 1u];
+        RecompD3dDepthState depth;
+        RecompD3dBlendState blend;
+        int32_t poly_units;
+        float poly_slope;
+        bool poly_ok;
+    } raster_cache;
+    const uint32_t present6 = state->simple_present[6];
+    const uint32_t present7_mask = state->simple_present[7] & 0x6u;
+    if (!raster_cache.valid ||
+        raster_cache.z_enable != state->z_enable ||
+        raster_cache.stencil_enable != state->stencil_enable ||
+        raster_cache.present6 != present6 ||
+        raster_cache.present7_mask != present7_mask ||
+        memcmp(raster_cache.values, state->simple_values + 0xc0u, sizeof raster_cache.values) != 0) {
+        raster_cache.z_enable = state->z_enable;
+        raster_cache.stencil_enable = state->stencil_enable;
+        raster_cache.present6 = present6;
+        raster_cache.present7_mask = present7_mask;
+        memcpy(raster_cache.values, state->simple_values + 0xc0u, sizeof raster_cache.values);
+        raster_cache.poly_ok = recomp_d3d_polygon_offset(state,
+            &raster_cache.poly_units, &raster_cache.poly_slope);
+        recomp_d3d_depth_state(state, &raster_cache.depth);
+        recomp_d3d_blend_state(state, &raster_cache.blend);
+        raster_cache.valid = true;
+    }
+    if (primitive >= 5u) {
+        if (!raster_cache.poly_ok)
+            recomp_stop(2, "d3d8:draw-depth-bias:ret=%08x", *recomp_memory_u32(recomp_runtime.registers.esp));
+        draw->depth_bias = raster_cache.poly_units;
+        draw->slope_scaled_depth_bias = raster_cache.poly_slope;
+    }
+    draw->depth = raster_cache.depth;
+    draw->blend = raster_cache.blend;
     draw->cull_mode = recomp_d3d_cull_state(state);
     draw->texture_factor = state->texture_factor;
     return native_line;
+}
+
+static RecompD3dPresenterCommand draw_command_scratch;
+static RecompD3dVertexProgram draw_program_scratch;
+
+static void zero_draw_command(RecompD3dPresenterDrawCommand *draw)
+{
+    typedef RecompD3dPresenterDrawCommand Draw;
+    typedef RecompD3dDirectionalLighting Lighting;
+    _Static_assert(offsetof(Lighting, enabled) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, normalize) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, stage_mode) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, count) < offsetof(Lighting, normal_transforms),
+        "RecompD3dDirectionalLighting header fields must precede normal_transforms");
+    _Static_assert(offsetof(Lighting, stage) + sizeof(((Lighting *)0)->stage) == sizeof(Lighting),
+        "unaccounted field after RecompD3dDirectionalLighting::stage");
+    _Static_assert(offsetof(Draw, blend_transforms) + sizeof(((Draw *)0)->blend_transforms) ==
+        offsetof(Draw, blend_weight_count),
+        "unaccounted field between blend_transforms and blend_weight_count");
+    _Static_assert(offsetof(Draw, projected_transforms) + sizeof(((Draw *)0)->projected_transforms) ==
+        offsetof(Draw, modulate_texture_factor_alpha),
+        "unaccounted field between projected_transforms and modulate_texture_factor_alpha");
+    _Static_assert(offsetof(Draw, reflection_diffuse) + sizeof(((Draw *)0)->reflection_diffuse) ==
+        offsetof(Draw, reflection_stage2),
+        "unaccounted field between reflection_diffuse and reflection_stage2");
+    _Static_assert(offsetof(Draw, directional) + sizeof(Lighting) <= offsetof(Draw, blend_transforms) &&
+        offsetof(Draw, blend_weight_count) <= offsetof(Draw, projected_transforms) &&
+        offsetof(Draw, modulate_texture_factor_alpha) <= offsetof(Draw, reflection_world_view) &&
+        offsetof(Draw, reflection_stage2) <= offsetof(Draw, interp_view) &&
+        offsetof(Draw, interp_view) + sizeof(((Draw *)0)->interp_view) == offsetof(Draw, interp_world),
+        "draw command slices must remain ordered");
+    uint8_t *base = (uint8_t *)draw;
+    memset(base, 0, offsetof(Draw, directional) + offsetof(Lighting, normal_transforms));
+    memset(draw->directional.stage, 0, sizeof draw->directional.stage);
+    memset(base + offsetof(Draw, directional) + sizeof(Lighting), 0,
+        offsetof(Draw, blend_transforms) - (offsetof(Draw, directional) + sizeof(Lighting)));
+    memset(base + offsetof(Draw, blend_weight_count), 0,
+        offsetof(Draw, projected_transforms) - offsetof(Draw, blend_weight_count));
+    memset(base + offsetof(Draw, modulate_texture_factor_alpha), 0,
+        offsetof(Draw, reflection_world_view) - offsetof(Draw, modulate_texture_factor_alpha));
+    memset(base + offsetof(Draw, reflection_stage2), 0,
+        offsetof(Draw, interp_view) - offsetof(Draw, reflection_stage2));
 }
 
 static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
@@ -2058,13 +2272,13 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     recomp_d3d8_target(&target);
     /* Counted like a built draw, so the scene freeze still sees the task draw. */
     if (recomp_d3d8_draw_skippable(target.offscreen)) { ++draw_submitted; return; }
-    RecompD3dPresenterCommand command = {.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-    RecompD3dPresenterDrawCommand *draw = &command.data.draw;
-    RecompD3dVertexProgram vertex_program;
+    draw_command_scratch.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    RecompD3dPresenterDrawCommand *draw = &draw_command_scratch.data.draw;
+    zero_draw_command(draw);
     draw->target = target;
     draw->fvf = *recomp_memory_u32(device + 0x798u);
     const bool program = (draw->fvf & 1u) != 0u;
-    if (program) attach_program(device, draw, &vertex_program);
+    if (program) attach_program(device, draw, &draw_program_scratch);
     RecompD3dVertexLayout layout;
     /* The distortion pass's STR coordinate sets (TEXCOORDSIZE3 for sets 1-2). */
     const bool distorted = !program && draw->fvf == 0x140404u && distortion_shader(device);
@@ -2089,15 +2303,18 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     attach_texture(device, 0u, draw);
     /* After the texture: a 2D draw of a render target is a screen effect (fit_2d_layer). */
     if (layout.pretransformed && !program) recomp_d3d8_fit_2d_layer(draw);
-    else recomp_d3d8_fit_3d_viewport(draw, draw->program_count != 0u ? &vertex_program : NULL);
+    else recomp_d3d8_fit_3d_viewport(draw, draw->program_count != 0u ? &draw_program_scratch : NULL);
     if (draw->texture.volume_depth != 0u &&
         (program || points || draw->fvf != 0x142u ||
          *recomp_memory_u32(device + PIXEL_HANDLE) != 0u ||
          draw->address_w < 1u || draw->address_w > 3u))
         recomp_stop(2, "d3d8:volume-draw-layout:fvf=%x:w=%u", draw->fvf, draw->address_w);
+    const uint32_t (*stages)[32] = (const uint32_t (*)[32])(const void *)recomp_memory_fast(STAGES, 512u);
     const bool unlit_projected = !program && !points && draw->has_texture && projected_add_stages(device);
-    RecompD3d8SceneLights scene_lights = {0};
-    if (!program && !points && !unlit_projected) attach_lighting(device, &layout, draw, &scene_lights);
+    const bool capture_lights = draw_intercept != NULL && !program && !points && !unlit_projected;
+    if (capture_lights) memset(&intercept_scene_lights, 0, sizeof intercept_scene_lights);
+    if (!program && !points && !unlit_projected)
+        attach_lighting(device, &layout, draw, capture_lights ? &intercept_scene_lights : NULL);
     if (points && (program || *recomp_memory_u32(device + PIXEL_HANDLE) != 0u)) {
         recomp_stop(2, "d3d8:draw-points-shader:program=%u", program);
     } else if (points) {
@@ -2111,7 +2328,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         else if (!four_tap(device, draw) && !bright_pass(device, draw) && !luminance_tint(device, draw))
             recomp_stop(2, "d3d8:draw-pixel-shader-unsupported");
     } else {
-        if (!attach_reflection(device, &layout, draw) || !fixed_stages(device, &layout, draw)) {
+        if (!attach_reflection(device, &layout, stages, draw) ||
+            !fixed_stages(device, &layout, stages, draw)) {
             return;
         }
         if (unlit_projected && draw->projected_stage_count == 0u)
@@ -2123,13 +2341,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         attach_fog(device, draw);
     if (draw_intercept != NULL && !program && !layout.pretransformed && !points &&
         *recomp_memory_u32(device + PIXEL_HANDLE) == 0u) {
-        float world0[16], view_m[16], material[17];
-        recomp_guest_load(world0, device + 0xde0u, sizeof world0);
-        recomp_guest_load(view_m, device + 0xc60u, sizeof view_m);
-        recomp_guest_load(material, device + 0xf00u, sizeof material);
-        if (draw_intercept(vertices,
-                world0, view_m, draw->projection, draw, material,
-                scene_lights.valid ? &scene_lights : NULL)) {
+        if (call_draw_intercept(device, vertices, draw,
+                capture_lights && intercept_scene_lights.valid ? &intercept_scene_lights : NULL)) {
             ++draw_submitted;
             return;
         }
@@ -2145,7 +2358,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
        tasks does not change. */
     if (!(layout.pretransformed && !program && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u &&
             recomp_scene_freeze_overlay_hidden()))
-        submit_pieces(&command, layout.pretransformed && !program && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u);
+        submit_pieces(&draw_command_scratch, layout.pretransformed && !program && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u);
     ++draw_submitted;
 }
 

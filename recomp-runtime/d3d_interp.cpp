@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_interp.h"
 #include "d3d_draw_model.h"
+#include "d3d_motion.h"
 #include "d3d_presenter_common.h"
 
 #include <algorithm>
@@ -30,10 +31,89 @@ constexpr uint64_t kFnvBasis = 0xcbf29ce484222325ull;
 
 uint64_t fnvMix(uint64_t hash, uint64_t value)
 {
-    for (int i = 0; i < 8; ++i) {
-        hash = (hash ^ ((value >> (i * 8)) & 0xffu)) * 0x100000001b3ull;
+    return (hash ^ value) * 0x100000001b3ull;
+}
+
+bool finiteMat4(const float m[16])
+{
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(m[i])) return false;
     }
-    return hash;
+    return true;
+}
+
+bool matsClose(const float a[16], const float b[16])
+{
+    float scale = 1.0f;
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return false;
+        scale = (std::max)(scale, std::fabs(a[i]));
+        scale = (std::max)(scale, std::fabs(b[i]));
+    }
+    const float tol = scale * 0.02f + 1e-3f;
+    for (int i = 0; i < 16; ++i) {
+        if (std::fabs(a[i] - b[i]) > tol) return false;
+    }
+    return true;
+}
+
+bool isRigidWorld(const float m[16])
+{
+    if (!finiteMat4(m)) return false;
+    if (std::fabs(m[3]) > 1e-4f || std::fabs(m[7]) > 1e-4f ||
+        std::fabs(m[11]) > 1e-4f || std::fabs(m[15] - 1.0f) > 1e-3f) {
+        return false;
+    }
+    const float l0 = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+    const float l1 = std::sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+    const float l2 = std::sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+    if (l0 < 1e-6f || l1 < 1e-6f || l2 < 1e-6f) return false;
+    const float d01 = (m[0] * m[4] + m[1] * m[5] + m[2] * m[6]) / (l0 * l1);
+    const float d12 = (m[4] * m[8] + m[5] * m[9] + m[6] * m[10]) / (l1 * l2);
+    const float d02 = (m[0] * m[8] + m[1] * m[9] + m[2] * m[10]) / (l0 * l2);
+    return std::fabs(d01) <= 0.05f && std::fabs(d12) <= 0.05f && std::fabs(d02) <= 0.05f;
+}
+
+void loadT4(const float c[][4], unsigned base, float out[16])
+{
+    for (unsigned row = 0u; row < 4u; ++row) {
+        for (unsigned col = 0u; col < 4u; ++col) out[row * 4u + col] = c[base + col][row];
+    }
+}
+
+void storeT4(const float m[16], float c[][4], unsigned base)
+{
+    for (unsigned row = 0u; row < 4u; ++row) {
+        for (unsigned col = 0u; col < 4u; ++col) c[base + col][row] = m[row * 4u + col];
+    }
+}
+
+void loadT3x4(const float c[][4], unsigned base, float out[16])
+{
+    for (unsigned row = 0u; row < 4u; ++row) {
+        for (unsigned col = 0u; col < 3u; ++col) out[row * 4u + col] = c[base + col][row];
+        out[row * 4u + 3u] = (row == 3u) ? 1.0f : 0.0f;
+    }
+}
+
+void storeT3x4(const float m[16], float c[][4], unsigned base)
+{
+    for (unsigned row = 0u; row < 4u; ++row) {
+        for (unsigned col = 0u; col < 3u; ++col) c[base + col][row] = m[row * 4u + col];
+    }
+}
+
+void lerpConstBlock(const float prev[][4], unsigned prev_base,
+    const float curr[][4], unsigned curr_base, unsigned count,
+    float alpha, float out[][4], unsigned out_base)
+{
+    for (unsigned r = 0u; r < count; ++r) {
+        for (unsigned k = 0u; k < 4u; ++k) {
+            const float a = prev[prev_base + r][k];
+            const float b = curr[curr_base + r][k];
+            if (std::isfinite(a) && std::isfinite(b)) out[out_base + r][k] = a + alpha * (b - a);
+        }
+    }
 }
 
 // Remembers the last key's lookup: consecutive draws usually share a key.
@@ -241,6 +321,20 @@ uint64_t D3dFrameInterpolator::cameraKey(const RecompD3dPresenterDrawCommand &dr
     return h;
 }
 
+uint64_t D3dFrameInterpolator::HashMemo::hash(const void *ptr, size_t len)
+{
+    if (ptr == nullptr || len == 0u) return recompD3dTextureFingerprint(ptr, len);
+    if (slots.empty()) slots.resize(kSlots);
+    uint64_t k = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ptr)) * 0x9e3779b97f4a7c15ull) ^
+        (static_cast<uint64_t>(len) * 0xbf58476d1ce4e5b9ull);
+    k ^= k >> 32u;
+    Slot &slot = slots[static_cast<size_t>(k) & (kSlots - 1u)];
+    if (slot.gen == gen && slot.ptr == ptr && slot.len == len) return slot.hash;
+    const uint64_t h = recompD3dTextureFingerprint(ptr, len);
+    slot = {ptr, len, h, gen};
+    return h;
+}
+
 bool D3dFrameInterpolator::classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match)
 {
     if (eligible3dDraw(draw)) {
@@ -254,10 +348,10 @@ bool D3dFrameInterpolator::classify(const RecompD3dPresenterDrawCommand &draw, M
     } else {
         return false;
     }
-    match.index_hash = recompD3dTextureFingerprint(draw.index_bytes,
+    match.index_hash = hash_memo_.hash(draw.index_bytes,
         static_cast<size_t>(draw.index_count) * sizeof(uint16_t));
     if (draw.vertex_bytes != nullptr && vertexBytes(draw) != 0u) {
-        match.vertex_hash = recompD3dTextureFingerprint(draw.vertex_bytes, vertexBytes(draw));
+        match.vertex_hash = hash_memo_.hash(draw.vertex_bytes, vertexBytes(draw));
     }
     if (match.kind == DrawKind::UI_2D) {
         // An eligible sprite without a finite centroid stays unmatched and uncommitted.
@@ -275,7 +369,13 @@ void D3dFrameInterpolator::reset()
     has_previous_ = false;
     prepared_ = false;
     cam_cache_.populated = false;
+    cam_cache_.has_curr_vp = false;
+    cam_cache_.has_curr_inv = false;
+    cam_cache_.has_prev_vp = false;
+    cam_cache_.has_prev_inv = false;
     transform_cache_.valid = false;
+    program_scratch_src_ = nullptr;
+    hash_memo_.clear();
     prev_draws_.clear();
     prev_programs_.clear();
     prev_vertices_.clear();
@@ -285,6 +385,53 @@ void D3dFrameInterpolator::reset()
     matches_.clear();
     contested_draws_.clear();
     match_pairs_.clear();
+}
+
+void D3dFrameInterpolator::cachedCurrVp(const float view[16], const float proj[16], float out_vp[16])
+{
+    if (!cam_cache_.has_curr_vp ||
+        std::memcmp(cam_cache_.curr_vp_view, view, 64u) != 0 ||
+        std::memcmp(cam_cache_.curr_vp_proj, proj, 64u) != 0) {
+        cam_cache_.has_curr_vp = true;
+        cam_cache_.has_curr_inv = false;
+        std::memcpy(cam_cache_.curr_vp_view, view, 64u);
+        std::memcpy(cam_cache_.curr_vp_proj, proj, 64u);
+        recomp_interp_mul4(view, proj, cam_cache_.curr_vp);
+    }
+    std::memcpy(out_vp, cam_cache_.curr_vp, 64u);
+}
+
+bool D3dFrameInterpolator::cachedCurrVpInv(const float view[16], const float proj[16],
+    float out_vp[16], float out_inv[16])
+{
+    cachedCurrVp(view, proj, out_vp);
+    if (!cam_cache_.has_curr_inv) {
+        cam_cache_.has_curr_inv = true;
+        cam_cache_.curr_inv_ok = recomp_motion_invert(cam_cache_.curr_vp, cam_cache_.inv_curr_vp);
+    }
+    if (cam_cache_.curr_inv_ok) std::memcpy(out_inv, cam_cache_.inv_curr_vp, 64u);
+    return cam_cache_.curr_inv_ok;
+}
+
+bool D3dFrameInterpolator::cachedPrevVpInv(const float view[16], const float proj[16],
+    float out_vp[16], float out_inv[16])
+{
+    if (!cam_cache_.has_prev_vp ||
+        std::memcmp(cam_cache_.prev_vp_view, view, 64u) != 0 ||
+        std::memcmp(cam_cache_.prev_vp_proj, proj, 64u) != 0) {
+        cam_cache_.has_prev_vp = true;
+        cam_cache_.has_prev_inv = false;
+        std::memcpy(cam_cache_.prev_vp_view, view, 64u);
+        std::memcpy(cam_cache_.prev_vp_proj, proj, 64u);
+        recomp_interp_mul4(view, proj, cam_cache_.prev_vp);
+    }
+    std::memcpy(out_vp, cam_cache_.prev_vp, 64u);
+    if (!cam_cache_.has_prev_inv) {
+        cam_cache_.has_prev_inv = true;
+        cam_cache_.prev_inv_ok = recomp_motion_invert(cam_cache_.prev_vp, cam_cache_.inv_prev_vp);
+    }
+    if (cam_cache_.prev_inv_ok) std::memcpy(out_inv, cam_cache_.inv_prev_vp, 64u);
+    return cam_cache_.prev_inv_ok;
 }
 
 bool D3dFrameInterpolator::interpCameraCached(const float prev_view[16], const float prev_proj[16],
@@ -408,28 +555,35 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
     const bool re_preparing = prepared_;
     prepared_ = true;
     cam_cache_.populated = false;
+    cam_cache_.has_curr_vp = false;
+    cam_cache_.has_curr_inv = false;
+    cam_cache_.has_prev_vp = false;
+    cam_cache_.has_prev_inv = false;
     transform_cache_.valid = false;
+    program_scratch_src_ = nullptr;
+    hash_memo_.clear();
     matches_.assign(curr_packet.count(), MatchInfo{});
     contested_draws_.clear();
     if (has_previous_) {
         telemetry_.tickAndLog();
         prev_used_.assign(prev_draws_.size(), 0u);
         if (re_preparing) {
-            for (auto &kv : prev_by_key_) {
-                kv.second.first_curr = SIZE_MAX;
-                kv.second.contested = false;
+            for (auto &slot : prev_by_key_.slots) {
+                if (slot.gen == prev_by_key_.gen) {
+                    slot.value.first_curr = SIZE_MAX;
+                    slot.value.contested = false;
+                }
             }
         }
     }
     LastKeyMemo<KeyBucket> buckets;
     LastKeyMemo<const PrevCamera> cameras;
     const auto findBucket = [this](uint64_t key) -> KeyBucket * {
-        const auto found = prev_by_key_.find(key);
-        return found != prev_by_key_.end() ? &found->second : nullptr;
+        return prev_by_key_.find(key);
     };
     const auto findCamera = [this](uint64_t key) -> const PrevCamera * {
-        const auto found = prev_cameras_.find(key);
-        return found != prev_cameras_.end() && found->second.valid ? &found->second : nullptr;
+        const PrevCamera *cam = prev_cameras_.find(key);
+        return cam != nullptr && cam->valid ? cam : nullptr;
     };
 
     // Pass 1: classify draws and match uncontested 1-to-1 buckets directly;
@@ -713,10 +867,11 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
             return std::memcmp(prev_vertices_.data() + prev->vertex_offset, draw.vertex_bytes, vb_len) != 0;
         };
         if (match.kind == DrawKind::UI_2D) {
-            match.interpolate_vertices = same_len && bytesDiffer();
+            match.interpolate_vertices = same_len &&
+                ((vb_len <= 1024u && match.vertex_hash != prev->vertex_hash) ||
+                 (vb_len > 1024u && bytesDiffer()));
         } else {
-            const bool changed = match.vertex_hash != prev->vertex_hash ||
-                (vb_len <= 1024u && same_len && bytesDiffer());
+            const bool changed = match.vertex_hash != prev->vertex_hash;
             match.mark_dynamic_vb = changed || prev->dynamic_vb;
             match.interpolate_vertices = changed && same_len;
         }
@@ -753,10 +908,140 @@ bool D3dFrameInterpolator::interpolateProgram3d(const MatchInfo &match, const Pr
         ? prev_programs_[prev->program_snapshot].c : nullptr;
     const float *effective_proj = prev_proj != nullptr ? prev_proj : (prev != nullptr ? prev->projection : nullptr);
 
-    program_scratch_ = *curr.program;
+    if (program_scratch_src_ != curr.program) {
+        std::memcpy(program_scratch_.tokens, curr.program->tokens, sizeof program_scratch_.tokens);
+        program_scratch_src_ = curr.program;
+    }
+    std::memcpy(program_scratch_.constants, curr.program->constants, sizeof program_scratch_.constants);
+
+    const auto &curr_c = curr.program->constants;
+    auto &out_c = program_scratch_.constants;
     float interp_proj[16];
-    const RecompInterpProgramResult result = recomp_interp_program_constants(match.program_layout,
-        prev_c, prev_view, effective_proj, curr, alpha, program_scratch_, interp_proj);
+    RecompInterpProgramResult result{};
+    bool handled = false;
+    if (curr.has_interp_transforms && prev_view != nullptr && prev_proj != nullptr) {
+        if (match.program_layout.kind == RecompInterpProgramKind::WORLD_100_VP_96 ||
+            match.program_layout.kind == RecompInterpProgramKind::WORLD3X4_96_VP_100) {
+            const bool is_3x4 = match.program_layout.kind == RecompInterpProgramKind::WORLD3X4_96_VP_100;
+            const unsigned vp_base = is_3x4 ? 100u : 96u;
+            const unsigned world_base = is_3x4 ? 96u : 100u;
+            float curr_vp[16], dev_vp[16];
+            loadT4(curr_c, vp_base, curr_vp);
+            cachedCurrVp(curr.interp_view, curr.projection, dev_vp);
+            if (finiteMat4(curr_vp) && matsClose(curr_vp, dev_vp)) {
+                handled = true;
+                float view_interp[16], vp_interp[16];
+                if (!interpCameraCached(prev_view, prev_proj, curr.interp_view, curr.projection,
+                        alpha, view_interp, interp_proj, vp_interp)) {
+                    ++telemetry_.prog_cut;
+                    return false;
+                }
+                float curr_w[16], world_interp[16];
+                if (is_3x4) loadT3x4(curr_c, world_base, curr_w);
+                else loadT4(curr_c, world_base, curr_w);
+                if (prev_c != nullptr) {
+                    float prev_w[16];
+                    if (is_3x4) loadT3x4(prev_c, world_base - 96u, prev_w);
+                    else loadT4(prev_c, world_base - 96u, prev_w);
+                    result.world_ok = recomp_interp_world_matrix(
+                        prev_w, curr_w, alpha, kRecompInterpWorldPosCut, world_interp);
+                } else {
+                    std::memcpy(world_interp, curr_w, sizeof world_interp);
+                }
+                storeT4(vp_interp, out_c, vp_base);
+                if (is_3x4) storeT3x4(world_interp, out_c, world_base);
+                else storeT4(world_interp, out_c, world_base);
+                if (match.program_layout.has_eye_113) {
+                    if (prev_c != nullptr) {
+                        const float *e0 = prev_c[113u - 96u];
+                        const float *e1 = curr_c[113u];
+                        const float dx = e1[0] - e0[0], dy = e1[1] - e0[1], dz = e1[2] - e0[2];
+                        if (std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+                            dx * dx + dy * dy + dz * dz <= kRecompInterpCameraPosCut * kRecompInterpCameraPosCut) {
+                            out_c[113u][0] = e0[0] + alpha * dx;
+                            out_c[113u][1] = e0[1] + alpha * dy;
+                            out_c[113u][2] = e0[2] + alpha * dz;
+                        }
+                    } else {
+                        float cam_interp[16];
+                        if (recomp_motion_invert(view_interp, cam_interp)) {
+                            out_c[113u][0] = cam_interp[12];
+                            out_c[113u][1] = cam_interp[13];
+                            out_c[113u][2] = cam_interp[14];
+                        }
+                    }
+                }
+                if (match.program_layout.has_texproj_104 && prev_c != nullptr) {
+                    lerpConstBlock(prev_c, 104u - 96u, curr_c, 104u, 4u, alpha, out_c, 104u);
+                }
+                result.ok = true;
+            }
+        } else if (match.program_layout.kind == RecompInterpProgramKind::WVP_96) {
+            float curr_wvp[16], curr_vp[16], inv_curr_vp[16], curr_w[16];
+            loadT4(curr_c, 96u, curr_wvp);
+            if (finiteMat4(curr_wvp) && cachedCurrVpInv(curr.interp_view, curr.projection, curr_vp, inv_curr_vp)) {
+                recomp_interp_mul4(curr_wvp, inv_curr_vp, curr_w);
+                if (isRigidWorld(curr_w)) {
+                    float view_interp[16], vp_interp[16];
+                    if (!interpCameraCached(prev_view, prev_proj, curr.interp_view, curr.projection,
+                            alpha, view_interp, interp_proj, vp_interp)) {
+                        ++telemetry_.prog_cut;
+                        return false;
+                    }
+                    float world_interp[16];
+                    std::memcpy(world_interp, curr_w, sizeof world_interp);
+                    bool world_ok = false;
+                    bool can_commit = (prev_c == nullptr);
+                    if (prev_c != nullptr) {
+                        float prev_wvp[16], prev_vp[16], inv_prev_vp[16], prev_w[16];
+                        loadT4(prev_c, 0u, prev_wvp);
+                        if (finiteMat4(prev_wvp) && cachedPrevVpInv(prev_view, prev_proj, prev_vp, inv_prev_vp)) {
+                            recomp_interp_mul4(prev_wvp, inv_prev_vp, prev_w);
+                            world_ok = recomp_interp_world_matrix(
+                                prev_w, curr_w, alpha, kRecompInterpWorldPosCut, world_interp);
+                            can_commit = world_ok;
+                        }
+                    }
+                    if (can_commit) {
+                        handled = true;
+                        result.world_ok = world_ok;
+                        float wvp_interp[16];
+                        recomp_interp_mul4(world_interp, vp_interp, wvp_interp);
+                        storeT4(wvp_interp, out_c, 96u);
+                        if (prev_c != nullptr) {
+                            if (match.program_layout.has_texproj_100) {
+                                lerpConstBlock(prev_c, 100u - 96u, curr_c, 100u, 4u, alpha, out_c, 100u);
+                            }
+                            if (match.program_layout.has_texproj_116) {
+                                lerpConstBlock(prev_c, 116u - 96u, curr_c, 116u, 4u, alpha, out_c, 116u);
+                            }
+                            if (match.program_layout.has_rot3x3_100) {
+                                float r0[16], r1[16], r_out[16];
+                                loadT3x4(prev_c, 100u - 96u, r0);
+                                loadT3x4(curr_c, 100u, r1);
+                                r0[12] = r0[13] = r0[14] = 0.0f;
+                                r1[12] = r1[13] = r1[14] = 0.0f;
+                                if (recomp_interp_world_matrix(r0, r1, alpha, kRecompInterpWorldPosCut, r_out)) {
+                                    for (unsigned row = 0u; row < 3u; ++row) {
+                                        for (unsigned col = 0u; col < 3u; ++col) {
+                                            out_c[100u + col][row] = r_out[row * 4u + col];
+                                        }
+                                    }
+                                } else {
+                                    lerpConstBlock(prev_c, 100u - 96u, curr_c, 100u, 3u, alpha, out_c, 100u);
+                                }
+                            }
+                        }
+                        result.ok = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!handled) {
+        result = recomp_interp_program_constants(match.program_layout,
+            prev_c, prev_view, effective_proj, curr, alpha, program_scratch_, interp_proj);
+    }
     if (!result.ok) {
         ++telemetry_.prog_cut;
         return false;
@@ -1013,6 +1298,7 @@ void D3dFrameInterpolator::commit(const D3dCapturePacket &curr_packet)
         prev_draws_.push_back(entry);
     }
     matches_.clear();
+    program_scratch_src_ = nullptr;
     prepared_ = false;
     has_previous_ = true;
 }

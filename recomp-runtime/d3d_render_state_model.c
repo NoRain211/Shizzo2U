@@ -296,12 +296,17 @@ static bool simple_or_absent(
 
 /* An unmapped value leaves the field at its Xbox D3D8 default, so log each
    method/value pair once instead of letting it pass silently (0xf005 once drew
-   as the default ADD). Per-thread tables keep this race-free. */
-static void report_unmapped(uint32_t method, uint32_t value, bool mapped)
+   as the default ADD). Per-thread tables keep this race-free, and keeping TLS
+   inside the cold path avoids touching it on valid values. */
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void report_unmapped_cold(uint32_t method, uint32_t value)
 {
     static _Thread_local struct { uint32_t method, value; } seen[32];
     static _Thread_local size_t count;
-    if (mapped) return;
     for (size_t i = 0u; i < count; ++i)
         if (seen[i].method == method && seen[i].value == value) return;
     if (count == sizeof seen / sizeof seen[0]) return;
@@ -310,6 +315,11 @@ static void report_unmapped(uint32_t method, uint32_t value, bool mapped)
     ++count;
     fprintf(stderr, "recomp d3d: unmapped NV2A value method=%05x value=%08x\n",
         (unsigned)method, (unsigned)value);
+}
+
+static inline void report_unmapped(uint32_t method, uint32_t value, bool mapped)
+{
+    if (!mapped) report_unmapped_cold(method, value);
 }
 
 void recomp_d3d_depth_state(

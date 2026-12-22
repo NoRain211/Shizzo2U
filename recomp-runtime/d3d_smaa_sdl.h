@@ -140,8 +140,8 @@ SDL_GPUTexture *runSmaa(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *com
         SDL_BindGPUGraphicsPipeline(render, presenter->smaa_pipelines[pass]);
         SDL_BindGPUFragmentSamplers(render, 0u, bindings, 5u);
         if (pass == 2u) {
-            const RecompOutputPass constants = recomp_output_pass(presenter->gamma_ramp, apply_gamma,
-                0.0f, mainWidth(presenter), mainHeight(presenter));
+            const RecompOutputPass constants = recomp_output_pass_packed(presenter->packed_gamma_ramp,
+                apply_gamma, 0.0f, mainWidth(presenter), mainHeight(presenter));
             SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
         }
         SDL_DrawGPUPrimitives(render, 3u, 1u, 0u, 0u);

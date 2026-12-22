@@ -22,7 +22,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 // 240 fps: the most sub-frames presented per 60 Hz guest tick.
@@ -135,6 +134,105 @@ private:
         bool mark_dynamic_vb = false;               // propagated into PrevDraw::dynamic_vb on commit()
     };
 
+    struct HashMemo {
+        static constexpr size_t kSlots = 512u;
+        struct Slot {
+            const void *ptr = nullptr;
+            size_t len = 0u;
+            uint64_t hash = 0u;
+            uint32_t gen = 0u;
+        };
+        std::vector<Slot> slots;
+        uint32_t gen = 1u;
+
+        void clear()
+        {
+            if (slots.empty()) return;
+            if (++gen == 0u) {
+                for (Slot &slot : slots) slot.gen = 0u;
+                gen = 1u;
+            }
+        }
+
+        uint64_t hash(const void *ptr, size_t len);
+    };
+
+    template <typename V>
+    struct FlatMap {
+        struct Slot {
+            uint64_t key = 0u;
+            uint32_t gen = 0u;
+            V value{};
+        };
+        std::vector<Slot> slots;
+        size_t count = 0u;
+        uint32_t gen = 1u;
+
+        static size_t mixIndex(uint64_t key, size_t mask)
+        {
+            key ^= key >> 33u;
+            key *= 0xff51afd7ed558ccdull;
+            key ^= key >> 33u;
+            return static_cast<size_t>(key) & mask;
+        }
+
+        void clear()
+        {
+            count = 0u;
+            if (++gen == 0u) {
+                for (Slot &slot : slots) slot.gen = 0u;
+                gen = 1u;
+            }
+        }
+
+        void grow(size_t new_cap)
+        {
+            std::vector<Slot> next(new_cap);
+            const size_t mask = new_cap - 1u;
+            for (const Slot &slot : slots) {
+                if (slot.gen != gen) continue;
+                size_t i = mixIndex(slot.key, mask);
+                while (next[i].gen == gen) i = (i + 1u) & mask;
+                next[i] = slot;
+            }
+            slots.swap(next);
+        }
+
+        V *find(uint64_t key)
+        {
+            if (count == 0u || slots.empty()) return nullptr;
+            const size_t mask = slots.size() - 1u;
+            size_t i = mixIndex(key, mask);
+            for (;;) {
+                Slot &slot = slots[i];
+                if (slot.gen != gen) return nullptr;
+                if (slot.key == key) return &slot.value;
+                i = (i + 1u) & mask;
+            }
+        }
+
+        V &operator[](uint64_t key)
+        {
+            if (slots.empty() || (count + 1u) * 2u > slots.size()) {
+                grow(slots.empty() ? 256u : slots.size() * 2u);
+            }
+            const size_t mask = slots.size() - 1u;
+            size_t i = mixIndex(key, mask);
+            for (;;) {
+                Slot &slot = slots[i];
+                if (slot.gen != gen) {
+                    slot.key = key;
+                    slot.gen = gen;
+                    slot.value = V{};
+                    ++count;
+                    return slot.value;
+                }
+                if (slot.key == key) return slot.value;
+                i = (i + 1u) & mask;
+            }
+        }
+    };
+
     struct CamCache {
         bool populated = false;
         bool ok = false;
@@ -146,6 +244,20 @@ private:
         float view_interp[16];
         float proj_interp[16];
         float vp_interp[16];
+        bool has_curr_vp = false;
+        float curr_vp_view[16];
+        float curr_vp_proj[16];
+        float curr_vp[16];
+        bool has_curr_inv = false;
+        bool curr_inv_ok = false;
+        float inv_curr_vp[16];
+        bool has_prev_vp = false;
+        float prev_vp_view[16];
+        float prev_vp_proj[16];
+        float prev_vp[16];
+        bool has_prev_inv = false;
+        bool prev_inv_ok = false;
+        float inv_prev_vp[16];
     };
 
     // Counted every frame; RECOMP_D3D_INTERP_LOG prints and clears them once per 60 frames.
@@ -183,7 +295,7 @@ private:
     };
 
     // Fills match.kind and its identity; returns false for a draw no interpolation path accepts.
-    static bool classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match);
+    bool classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match);
     static uint64_t drawKey(const RecompD3dPresenterDrawCommand &draw);
     static uint64_t cameraKey(const RecompD3dPresenterDrawCommand &draw);
     static uint64_t uiSpriteKey(const RecompD3dPresenterDrawCommand &draw, uint64_t index_hash);
@@ -195,6 +307,9 @@ private:
     bool interpCameraCached(const float prev_view[16], const float prev_proj[16],
         const float curr_view[16], const float curr_proj[16], float alpha,
         float out_view[16], float out_proj[16], float out_vp[16]);
+    void cachedCurrVp(const float view[16], const float proj[16], float out_vp[16]);
+    bool cachedCurrVpInv(const float view[16], const float proj[16], float out_vp[16], float out_inv[16]);
+    bool cachedPrevVpInv(const float view[16], const float proj[16], float out_vp[16], float out_inv[16]);
 
     bool interpolateUi2d(const MatchInfo &match, const PrevDraw *prev,
         const RecompD3dPresenterDrawCommand &curr, float alpha, RecompD3dPresenterDrawCommand &out);
@@ -214,14 +329,16 @@ private:
     std::vector<PrevDraw> prev_draws_;
     std::vector<ProgramSnapshot> prev_programs_;
     std::vector<uint8_t> prev_vertices_;
-    std::unordered_map<uint64_t, KeyBucket> prev_by_key_;
-    std::unordered_map<uint64_t, PrevCamera> prev_cameras_;
+    FlatMap<KeyBucket> prev_by_key_;
+    FlatMap<PrevCamera> prev_cameras_;
+    HashMemo hash_memo_{};
     std::vector<uint8_t> prev_used_;
     std::vector<MatchInfo> matches_;
     std::vector<size_t> contested_draws_;
     std::vector<MatchCandidate> match_pairs_;
     std::vector<uint8_t> vertex_scratch_;
     RecompD3dVertexProgram program_scratch_{};
+    const RecompD3dVertexProgram *program_scratch_src_ = nullptr;
 };
 
 #endif

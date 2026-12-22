@@ -5,7 +5,6 @@
 #include "d3d_presenter_common.h"
 
 #include <cstddef>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -22,9 +21,12 @@ public:
         : entries_(std::move(other.entries_)), commands_(std::move(other.commands_)),
           payload_(std::move(other.payload_)), spans_(std::move(other.spans_)),
           span_count_(std::exchange(other.span_count_, 0u)),
+          span_generation_(std::exchange(other.span_generation_, 1u)),
           resident_(std::move(other.resident_)),
           resident_bytes_(std::move(other.resident_bytes_)),
           resident_index_(std::move(other.resident_index_)),
+          resident_index_count_(std::exchange(other.resident_index_count_, 0u)),
+          resident_index_used_(std::exchange(other.resident_index_used_, 0u)),
           resident_used_(std::exchange(other.resident_used_, 0u)),
           resident_live_(std::exchange(other.resident_live_, 0u)),
           resident_added_(std::exchange(other.resident_added_, 0u)),
@@ -32,17 +34,22 @@ public:
           line_batch_min_(other.line_batch_min_),
           batch_run_(std::exchange(other.batch_run_, 0u)),
           batch_vertices_(std::move(other.batch_vertices_)),
-          batch_indices_(std::move(other.batch_indices_)) {}
+          batch_indices_(std::move(other.batch_indices_))
+    {}
     D3dCapturePacket &operator=(D3dCapturePacket &&other) noexcept
     {
+        if (this == &other) return *this;
         entries_ = std::move(other.entries_);
         commands_ = std::move(other.commands_);
         payload_ = std::move(other.payload_);
         spans_ = std::move(other.spans_);
         span_count_ = std::exchange(other.span_count_, 0u);
+        span_generation_ = std::exchange(other.span_generation_, 1u);
         resident_ = std::move(other.resident_);
         resident_bytes_ = std::move(other.resident_bytes_);
         resident_index_ = std::move(other.resident_index_);
+        resident_index_count_ = std::exchange(other.resident_index_count_, 0u);
+        resident_index_used_ = std::exchange(other.resident_index_used_, 0u);
         resident_used_ = std::exchange(other.resident_used_, 0u);
         resident_live_ = std::exchange(other.resident_live_, 0u);
         resident_added_ = std::exchange(other.resident_added_, 0u);
@@ -93,8 +100,9 @@ private:
         uint8_t resident_mask;
         uint32_t merged;  // source draws this command holds (line batching)
     };
-    // offset == SIZE_MAX marks an empty slot.
-    struct Span { uint64_t key; size_t size; size_t offset; };
+    // generation != span_generation_ marks an empty slot.
+    struct Span { uint64_t key; size_t size; size_t offset; uint32_t generation; };
+    struct ResidentSlot { uint64_t key; size_t index; };
     /* Guest texture bytes outlive one present: a write lock, Register or free
        drops them, the events that already invalidate the presenter's textures.
        A raw store that misses every sampled word is the remaining gamble, as
@@ -113,7 +121,11 @@ private:
     size_t capturePayload(const void *source, size_t size);
     void insertSpan(uint64_t key, size_t size, size_t offset);
     void clearSpans();
-    uint64_t residentKey(uint32_t address, const void *bytes, size_t size) const;
+    uint64_t residentKey(uint32_t address, const void *bytes, size_t size);
+    size_t residentIndexFind(uint64_t key) const;
+    void residentIndexReserve();
+    void residentIndexInsert(uint64_t key, size_t index);
+    void residentIndexErase(uint64_t key, size_t index);
     size_t residentReuse(uint64_t key, uint32_t address, const void *bytes, size_t size);
     void clearResident();
     size_t runHead() const;
@@ -130,10 +142,13 @@ private:
     // confirms each reuse. Slots persist across clear(), so a frame allocates nothing.
     std::vector<Span> spans_;
     size_t span_count_ = 0u;
+    uint32_t span_generation_ = 1u;
     // Texture bytes that survive clear(); offsets are words into resident_bytes_.
     std::vector<Resident> resident_;
     std::vector<uint64_t, NoInitAllocator<uint64_t>> resident_bytes_;
-    std::unordered_map<uint64_t, size_t> resident_index_;
+    std::vector<ResidentSlot> resident_index_;
+    size_t resident_index_count_ = 0u;
+    size_t resident_index_used_ = 0u;
     size_t resident_used_ = 0u;
     size_t resident_live_ = 0u;
     size_t resident_added_ = 0u;

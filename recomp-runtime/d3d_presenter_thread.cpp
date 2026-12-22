@@ -342,7 +342,7 @@ void run(PresenterThread &thread, RecompD3dPresenterConfig config)
         // Resolve queries off the GPU while idle, polling until none remain.
         if (querying) querying = resolveVisibility(thread, backend);
         if (MsgWaitForMultipleObjects(1, &thread.wake, FALSE,
-                querying ? 1u : INFINITE, QS_ALLINPUT) == WAIT_FAILED) {
+                querying ? 3u : INFINITE, QS_ALLINPUT) == WAIT_FAILED) {
             fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
         }
     }

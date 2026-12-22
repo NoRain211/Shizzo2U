@@ -4,6 +4,7 @@
 #include "d3d_ao.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
+#include "d3d_coverage.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
 #include "d3d_motion.h"
@@ -65,12 +66,7 @@ constexpr wchar_t kWindowClassName[] = L"DOA2URecompPresenterWindow";
 constexpr wchar_t kWindowTitle[] = L"DOA2U Recomp";
 
 constexpr auto &kFullscreenTriangleVsHlsl = kRecompD3dFullscreenTriangleVsHlsl;
-
-constexpr char kBlitPsHlsl[] =
-    "Texture2D pixels : register(t0);\n"
-    "SamplerState bilinear : register(s0);\n"
-    "float4 ps(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
-    " return pixels.Sample(bilinear, uv); }\n";
+constexpr auto &kBlitPsHlsl = kRecompD3dBlitPsHlsl;
 
 struct BoundState {
     ID3D11RenderTargetView *rtv = nullptr;
@@ -105,31 +101,6 @@ struct BoundState {
     UINT cb_gs_slot = ~0u;
     bool has_cb = false;
 };
-
-struct FrameRateCounter {
-    ULONGLONG start_ms = 0;
-    uint32_t frames = 0;
-    bool started = false;
-};
-
-bool sampleFrameRate(FrameRateCounter &counter, ULONGLONG now, double &fps, double &ms)
-{
-    if (!counter.started) {
-        counter.started = true;
-        counter.start_ms = now;
-        return false;
-    }
-    ++counter.frames;
-    const ULONGLONG elapsed = now - counter.start_ms;
-    if (elapsed < 1000u) return false;
-    fps = counter.frames * 1000.0 / elapsed;
-    ms = static_cast<double>(elapsed) / counter.frames;
-    counter.start_ms = now;
-    counter.frames = 0;
-    return true;
-}
-
-
 
 LRESULT CALLBACK presenterWindowProc(
     HWND window,
@@ -177,7 +148,7 @@ constexpr uint32_t kDrawPipelineSlots = 128u;
 struct DrawPipeline {
     uint32_t fvf;
     uint32_t program_count;
-    uint32_t program[136][4];
+    uint64_t program_hash;
     bool used;
     bool failed;
     bool scaled_depth_bias;
@@ -275,6 +246,7 @@ struct RenderTargetEntry {
     ID3D11ShaderResourceView *sample_view;
     bool multisampled;
     bool resolved;  // sample_view holds every write since the last resolve
+    bool uses_depth; // main-sized offscreen target needs MSAA only once bound with depth
     uint64_t bytes;
     uint32_t host_width, host_height;
     bool scaled;    // sized by the render scale (it has its own depth)
@@ -320,11 +292,13 @@ struct RecompD3dPresenter {
     float target_scale_x = 1.0f, target_scale_y = 1.0f; // bound target / guest size
     uint32_t target_samples = 1u; // MSAA samples of the bound target
     // Occlusion queries: the open BEGIN, ended ones in submission order, reusable ones.
-    struct VisibilityQuery { ID3D11Query *query; uint32_t index; float samples_per_pixel; };
+    struct VisibilityQuery { ID3D11Query *query; uint32_t index; float samples_per_pixel; double carry; };
     ID3D11Query *visibility_active = nullptr;
+    double visibility_carry = 0.0;
     std::vector<VisibilityQuery> visibility_pending;
     std::vector<ID3D11Query *> visibility_free;
     std::vector<uint32_t> visibility_lost; // ended on a lost device; they resolve first, as 0 pixels
+    bool visibility_drew = false; // whether any draw ran during the open visibility count
     bool visibility_interrupted = false; // an open count spanned the loss; its END resolves as 0 pixels
     bool device_failed = false; // recovery exhausted; no device for further GPU work
     bool smaa = false;          // RECOMP_D3D_SMAA: post-process the output
@@ -427,23 +401,29 @@ struct RecompD3dPresenter {
     float constant_last_extra[kRecompD3dDrawExtraFloats]{};
     RasterStateEntry raster_states[kRasterStateSlots]{};
     uint32_t raster_state_count = 0u, next_raster_state_slot = 0u;
+    uint32_t last_raster_state = ~0u;
     UINT draw_vertex_capacity = 0u;
     UINT draw_index_capacity = 0u;
     UINT draw_vertex_used = 0u;
     UINT draw_index_used = 0u;
     /* One pipeline per FVF. A failure is recorded against its own FVF so a
-       stream this seam cannot build never disables the ones it can. */
+       stream this seam cannot build never disables the ones it can.
+       Program token arrays live outside DrawPipeline to keep cache scans hot. */
     DrawPipeline draw_pipelines[kDrawPipelineSlots]{};
+    uint32_t draw_pipeline_programs[kDrawPipelineSlots][136][4]{};
     uint32_t draw_pipeline_count = 0u;
     uint32_t next_draw_pipeline_slot = 0u;
+    uint32_t last_draw_pipeline = ~0u;
     std::atomic<bool> precompile_stop{false};
     std::thread precompile;
     DepthStateEntry depth_states[kDepthStateSlots]{};
     uint32_t depth_state_count = 0u;
     uint32_t next_depth_state_slot = 0u;
+    uint32_t last_depth_state = ~0u;
     BlendStateEntry blend_states[kBlendStateSlots]{};
     uint32_t blend_state_count = 0u;
     uint32_t next_blend_state_slot = 0u;
+    uint32_t last_blend_state = ~0u;
     std::vector<TextureEntry> textures = std::vector<TextureEntry>(kTextureSlots);
     std::unordered_multimap<uint32_t, uint32_t> texture_index; // guest address -> slot
     uint32_t texture_count = 0u;
@@ -456,6 +436,7 @@ struct RecompD3dPresenter {
     SamplerEntry samplers[kSamplerSlots]{};
     uint32_t sampler_count = 0u;
     uint32_t next_sampler_slot = 0u;
+    uint32_t last_sampler = ~0u;
     ID3D11SamplerState *filter_sampler = nullptr;
     ID3D11SamplerState *program_mask_sampler = nullptr;
     bool draw_shared_ready = false;
@@ -465,7 +446,7 @@ struct RecompD3dPresenter {
     HRESULT create_result = E_FAIL;
     uint32_t present_count = 0;
     bool performance_counter = false;
-    FrameRateCounter frame_rate;
+    RecompD3dFrameRateCounter frame_rate;
     // RECOMP_PERF_COUNTER pacing: present-to-present gaps within the second.
     double last_present_ms = 0.0;
     double present_call_max_ms = 0.0;
@@ -948,6 +929,8 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     for (auto &query : presenter->visibility_free) releaseCom(query);
     presenter->visibility_pending.clear();
     presenter->visibility_free.clear();
+    presenter->visibility_drew = false;
+    presenter->visibility_carry = 0.0;
     if (presenter->context != nullptr) {
         presenter->context->OMSetRenderTargets(0u, nullptr, nullptr);
         presenter->context->ClearState();
@@ -972,6 +955,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
+    presenter->last_raster_state = ~0u;
     for (ID3D11Buffer *&cb : presenter->draw_constant_buffers) releaseCom(cb);
     releaseCom(presenter->constant_ring);
     for (UINT &slot : presenter->constant_last_offset) slot = ~0u;
@@ -989,6 +973,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     }
     presenter->draw_pipeline_count = 0u;
     presenter->next_draw_pipeline_slot = 0u;
+    presenter->last_draw_pipeline = ~0u;
     for (uint32_t i = 0u; i < presenter->depth_state_count; ++i) {
         DepthStateEntry &entry = presenter->depth_states[i];
 
@@ -997,6 +982,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     }
     presenter->depth_state_count = 0u;
     presenter->next_depth_state_slot = 0u;
+    presenter->last_depth_state = ~0u;
     for (uint32_t i = 0u; i < presenter->blend_state_count; ++i) {
         BlendStateEntry &entry = presenter->blend_states[i];
 
@@ -1005,6 +991,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     }
     presenter->blend_state_count = 0u;
     presenter->next_blend_state_slot = 0u;
+    presenter->last_blend_state = ~0u;
     for (uint32_t i = 0u; i < presenter->texture_count; ++i) {
         TextureEntry &entry = presenter->textures[i];
 
@@ -1031,6 +1018,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     for (auto &entry : presenter->samplers) releaseCom(entry.state);
     presenter->sampler_count = 0u;
     presenter->next_sampler_slot = 0u;
+    presenter->last_sampler = ~0u;
     releaseCom(presenter->filter_sampler);
     releaseCom(presenter->program_mask_sampler);
     presenter->draw_vertex_capacity = 0u;
@@ -1765,6 +1753,11 @@ RecompD3dPresenterError lookupDepthTarget(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
+UINT targetSamples(const RecompD3dPresenter *presenter, bool host_main, bool uses_depth)
+{
+    return host_main && uses_depth ? presenter->msaa : 1u;
+}
+
 RecompD3dPresenterError bindTarget(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterTarget &target,
@@ -1777,10 +1770,10 @@ RecompD3dPresenterError bindTarget(
     uint32_t host_width = mainWidth(presenter);
     uint32_t host_height = mainHeight(presenter);
 
-    // Full-frame effects must keep the main depth's dimensions and samples.
+    // Main-sized depthless offscreen targets stay 1x until bound with depth.
     const bool host_main = !target.offscreen ||
         (target.color.width == width && target.color.height == height);
-    const uint32_t samples = host_main ? presenter->msaa : 1u;
+    UINT samples = targetSamples(presenter, host_main, !target.offscreen || !target.no_depth);
 
     if (target.offscreen) {
         const RecompD3dTextureDesc &desc = target.color;
@@ -1822,6 +1815,7 @@ RecompD3dPresenterError bindTarget(
             }
             created.desc = desc;
             created.multisampled = samples > 1u;
+            created.uses_depth = !target.no_depth;
             created.bytes = bytes;
             created.host_width = host_width;
             created.host_height = host_height;
@@ -1844,6 +1838,42 @@ RecompD3dPresenterError bindTarget(
                 "recomp d3d presenter: render target data=0x%08X "
                 "fmt=0x%02X size=%ux%u\n",
                 desc.data, desc.format_byte, desc.width, desc.height);
+        } else {
+            if (samples > 1u && !entry->multisampled) {
+                ID3D11RenderTargetView *render = nullptr;
+                ID3D11ShaderResourceView *sample = nullptr;
+                const HRESULT result = createColorTarget(presenter, entry->host_width,
+                    entry->host_height, samples, render, sample);
+                if (FAILED(result)) {
+                    std::fprintf(stderr,
+                        "recomp d3d presenter: render target msaa upgrade failed "
+                        "data=0x%08X hr=0x%08lX\n",
+                        desc.data, static_cast<unsigned long>(result));
+                    return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+                }
+                ID3D11Query *vis = presenter->visibility_active;
+                if (vis != nullptr) {
+                    presenter->context->End(vis);
+                    if (presenter->visibility_drew) {
+                        UINT64 prior = 0u;
+                        HRESULT hr;
+                        while ((hr = presenter->context->GetData(vis, &prior, sizeof prior, 0u)) == S_FALSE) {}
+                        if (hr == S_OK) {
+                            const double d = presenter->target_scale_x * presenter->target_scale_y * presenter->target_samples;
+                            presenter->visibility_carry += static_cast<double>(prior) / (d > 0.0 ? d : 1.0);
+                        }
+                    }
+                }
+                blitPicture(presenter, entry->sample_view, render, fullViewport(entry->host_width, entry->host_height));
+                if (vis != nullptr) presenter->context->Begin(vis);
+                releaseCom(entry->render_view);
+                releaseCom(entry->sample_view);
+                entry->render_view = render;
+                entry->sample_view = sample;
+                entry->multisampled = true;
+            }
+            if (!target.no_depth) entry->uses_depth = true;
+            samples = entry->multisampled ? presenter->msaa : 1u;
         }
         color_view = entry->render_view;
         entry->resolved = false;
@@ -1914,10 +1944,16 @@ RecompD3dPresenterError submitCopyMainColor(
     ID3D11DepthStencilView *depth_view = nullptr;
     const RecompD3dPresenterError error = bindTarget(presenter, target, color_view, depth_view);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
+    RenderTargetEntry *entry = findRenderTarget(presenter, destination);
     ID3D11Resource *source = nullptr, *copy = nullptr;
     presenter->render_target_view->GetResource(&source);
     color_view->GetResource(&copy);
-    presenter->context->CopyResource(copy, source);
+    if (presenter->msaa > 1u && entry != nullptr && !entry->multisampled) {
+        presenter->context->ResolveSubresource(copy, 0u, source, 0u, DXGI_FORMAT_B8G8R8A8_UNORM);
+        entry->resolved = true;
+    } else {
+        presenter->context->CopyResource(copy, source);
+    }
     releaseCom(copy);
     releaseCom(source);
     return RECOMP_D3D_PRESENTER_OK;
@@ -2243,11 +2279,12 @@ void precompileDrawShaders(const std::atomic<bool> *stop, const RecompD3dPresent
 bool createDrawPipeline(
     RecompD3dPresenter *presenter,
     uint32_t fvf,
-    DrawPipeline &pipeline)
+    DrawPipeline &pipeline,
+    const uint32_t (*program)[4])
 {
     RecompD3dVertexLayout layout;
     std::string compiled_source;
-    const RecompD3dDrawShaderKey key{fvf, pipeline.program_count, pipeline.program,
+    const RecompD3dDrawShaderKey key{fvf, pipeline.program_count, program,
         pipeline.coverage_only, pipeline.scaled_depth_bias, pipeline.sample_depth_bias,
         pipeline.projected_stages, pipeline.alpha_discard, pipeline.per_pixel_lighting};
     if (!recomp_d3d_draw_shader_source(key, layout, compiled_source)) {
@@ -2439,33 +2476,47 @@ const DrawPipeline *lookupDrawPipeline(
         draw->slope_scaled_depth_bias != 0.0f;
     const bool projected = draw && draw->projected_stage_count != 0u;
     if (count > RECOMP_D3D_BOOT_PROGRAM_TOKENS || (count != 0u && draw->program == nullptr)) return nullptr;
-    for (uint32_t i = 0u; i < presenter->draw_pipeline_count; ++i) {
-        DrawPipeline &pipeline = presenter->draw_pipelines[i];
-
-        if (pipeline.used && pipeline.fvf == fvf && pipeline.program_count == count &&
+    const uint64_t program_hash = count != 0u
+        ? recompD3dTextureFingerprint(draw->program->tokens, count * 16u) : 0u;
+    const auto matches = [&](uint32_t i) {
+        const DrawPipeline &pipeline = presenter->draw_pipelines[i];
+        return pipeline.used && pipeline.fvf == fvf && pipeline.program_count == count &&
             pipeline.coverage_only == coverage_only &&
             pipeline.scaled_depth_bias == scaled_bias &&
             pipeline.projected_stages == projected &&
             pipeline.alpha_discard == alpha_discard &&
             pipeline.per_pixel_lighting == per_pixel_lighting &&
-            (!count || std::memcmp(pipeline.program, draw->program->tokens, count * 16u) == 0)) {
+            pipeline.program_hash == program_hash &&
+            (!count || std::memcmp(presenter->draw_pipeline_programs[i], draw->program->tokens, count * 16u) == 0);
+    };
+    if (presenter->last_draw_pipeline < presenter->draw_pipeline_count &&
+        matches(presenter->last_draw_pipeline)) {
+        const DrawPipeline &pipeline = presenter->draw_pipelines[presenter->last_draw_pipeline];
+        return pipeline.failed ? nullptr : &pipeline;
+    }
+    for (uint32_t i = 0u; i < presenter->draw_pipeline_count; ++i) {
+        if (i == presenter->last_draw_pipeline) continue;
+        if (matches(i)) {
+            presenter->last_draw_pipeline = i;
+            const DrawPipeline &pipeline = presenter->draw_pipelines[i];
             return pipeline.failed ? nullptr : &pipeline;
         }
     }
     /* The portrait addition pushed distinct FVFs past the fixed slot count,
        which used to reject every later FVF for the whole run. Evict the
        oldest slot FIFO, matching the blend-state cache, and rebuild it. */
-    DrawPipeline &pipeline =
-        presenter->draw_pipelines[presenter->next_draw_pipeline_slot];
+    const uint32_t slot = presenter->next_draw_pipeline_slot;
+    DrawPipeline &pipeline = presenter->draw_pipelines[slot];
     releaseCached(presenter->bound.input_layout, pipeline.input_layout, &presenter->bound.has_input_layout);
     releaseCached(presenter->bound.vs, pipeline.vertex_shader);
     releaseCached(presenter->bound.ps, pipeline.pixel_shader);
     releaseCached(presenter->bound.gs, pipeline.geometry_shader, &presenter->bound.has_gs);
     presenter->next_draw_pipeline_slot =
-        (presenter->next_draw_pipeline_slot + 1u) % kDrawPipelineSlots;
+        (slot + 1u) % kDrawPipelineSlots;
     if (presenter->draw_pipeline_count < kDrawPipelineSlots) {
         ++presenter->draw_pipeline_count;
     }
+    presenter->last_draw_pipeline = slot;
     pipeline.fvf = fvf;
     pipeline.coverage_only = coverage_only;
     pipeline.scaled_depth_bias = scaled_bias;
@@ -2474,9 +2525,10 @@ const DrawPipeline *lookupDrawPipeline(
     pipeline.alpha_discard = alpha_discard;
     pipeline.per_pixel_lighting = per_pixel_lighting;
     pipeline.program_count = count;
-    if (count) std::memcpy(pipeline.program, draw->program->tokens, count * 16u);
+    pipeline.program_hash = program_hash;
+    if (count) std::memcpy(presenter->draw_pipeline_programs[slot], draw->program->tokens, count * 16u);
     pipeline.used = true;
-    pipeline.failed = !createDrawPipeline(presenter, fvf, pipeline);
+    pipeline.failed = !createDrawPipeline(presenter, fvf, pipeline, presenter->draw_pipeline_programs[slot]);
     return pipeline.failed ? nullptr : &pipeline;
 }
 
@@ -2624,10 +2676,9 @@ ID3D11DepthStencilState *lookupDepthState(
     RecompD3dPresenter *presenter,
     const RecompD3dDepthState &depth)
 {
-    for (uint32_t i = 0u; i < presenter->depth_state_count; ++i) {
-        DepthStateEntry &entry = presenter->depth_states[i];
-
-        if (entry.used && entry.test_enable == depth.depth_test_enable &&
+    const auto matches = [&](uint32_t i) {
+        const DepthStateEntry &entry = presenter->depth_states[i];
+        return entry.used && entry.test_enable == depth.depth_test_enable &&
             entry.write_enable == depth.depth_write_enable &&
             entry.func == depth.depth_func &&
             entry.stencil_enable == depth.stencil_enable &&
@@ -2636,8 +2687,17 @@ ID3D11DepthStencilState *lookupDepthState(
             entry.stencil_write_mask == depth.stencil_write_mask &&
             entry.stencil_fail == depth.stencil_fail &&
             entry.stencil_zfail == depth.stencil_zfail &&
-            entry.stencil_pass == depth.stencil_pass) {
-            return entry.state;
+            entry.stencil_pass == depth.stencil_pass;
+    };
+    if (presenter->last_depth_state < presenter->depth_state_count &&
+        matches(presenter->last_depth_state)) {
+        return presenter->depth_states[presenter->last_depth_state].state;
+    }
+    for (uint32_t i = 0u; i < presenter->depth_state_count; ++i) {
+        if (i == presenter->last_depth_state) continue;
+        if (matches(i)) {
+            presenter->last_depth_state = i;
+            return presenter->depth_states[i].state;
         }
     }
 
@@ -2662,14 +2722,15 @@ ID3D11DepthStencilState *lookupDepthState(
     }
 
     // ponytail: FIFO eviction; track recent use if state creation churn is costly.
-    DepthStateEntry &entry =
-        presenter->depth_states[presenter->next_depth_state_slot];
+    const uint32_t slot = presenter->next_depth_state_slot;
+    DepthStateEntry &entry = presenter->depth_states[slot];
     releaseCached(presenter->bound.depth_state, entry.state);
     presenter->next_depth_state_slot =
-        (presenter->next_depth_state_slot + 1u) % kDepthStateSlots;
+        (slot + 1u) % kDepthStateSlots;
     if (presenter->depth_state_count < kDepthStateSlots) {
         ++presenter->depth_state_count;
     }
+    presenter->last_depth_state = slot;
     entry.used = true;
     entry.test_enable = depth.depth_test_enable;
     entry.write_enable = depth.depth_write_enable;
@@ -2909,12 +2970,23 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     if (u == D3D11_TEXTURE_ADDRESS_WRAP && v == D3D11_TEXTURE_ADDRESS_WRAP &&
         w == D3D11_TEXTURE_ADDRESS_WRAP && !point_min_filter && !point_mag_filter &&
         !point_mip_filter && bias == 0.0f) return presenter->draw_sampler;
-    for (uint32_t i = 0u; i < presenter->sampler_count; ++i) {
+    const auto matches = [&](uint32_t i) {
         const SamplerEntry &entry = presenter->samplers[i];
-        if (entry.u == u && entry.v == v && entry.w == w && entry.point_min_filter == point_min_filter &&
-            entry.point_mag_filter == point_mag_filter && entry.point_mip_filter == point_mip_filter &&
-            entry.mip_lod_bias == bias) {
-            return entry.state;
+        return entry.u == u && entry.v == v && entry.w == w &&
+            entry.point_min_filter == point_min_filter &&
+            entry.point_mag_filter == point_mag_filter &&
+            entry.point_mip_filter == point_mip_filter &&
+            entry.mip_lod_bias == bias;
+    };
+    if (presenter->last_sampler < presenter->sampler_count &&
+        matches(presenter->last_sampler)) {
+        return presenter->samplers[presenter->last_sampler].state;
+    }
+    for (uint32_t i = 0u; i < presenter->sampler_count; ++i) {
+        if (i == presenter->last_sampler) continue;
+        if (matches(i)) {
+            presenter->last_sampler = i;
+            return presenter->samplers[i].state;
         }
     }
     D3D11_SAMPLER_DESC desc{};
@@ -2929,11 +3001,13 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     desc.MipLODBias = bias;
     ID3D11SamplerState *state = nullptr;
     if (FAILED(presenter->device->CreateSamplerState(&desc, &state))) return nullptr;
-    SamplerEntry &entry = presenter->samplers[presenter->next_sampler_slot];
+    const uint32_t slot = presenter->next_sampler_slot;
+    SamplerEntry &entry = presenter->samplers[slot];
     releaseCachedArray(presenter->bound.samplers, entry.state);
     entry = {u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias, state};
-    presenter->next_sampler_slot = (presenter->next_sampler_slot + 1u) % kSamplerSlots;
+    presenter->next_sampler_slot = (slot + 1u) % kSamplerSlots;
     if (presenter->sampler_count < kSamplerSlots) ++presenter->sampler_count;
+    presenter->last_sampler = slot;
     return state;
 }
 
@@ -3165,7 +3239,9 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.height = desc.height;
         entry.volume_depth = desc.volume_depth;
         entry.mip_levels = levels;
-        if (palettized) std::memcpy(entry.palette, sample.palette_bytes, kPaletteBytes);
+        if (palettized) {
+            std::memcpy(entry.palette, sample.palette_bytes, kPaletteBytes);
+        }
         entry.fingerprint = fingerprint;
         entry.scale = scale;
         entry.two_d = two_d;
@@ -3390,14 +3466,22 @@ ID3D11BlendState *lookupBlendState(
     RecompD3dPresenter *presenter,
     const RecompD3dBlendState &blend)
 {
-    for (uint32_t i = 0u; i < presenter->blend_state_count; ++i) {
-        BlendStateEntry &entry = presenter->blend_states[i];
-
-        if (entry.used && entry.enable == blend.blend_enable &&
+    const auto matches = [&](uint32_t i) {
+        const BlendStateEntry &entry = presenter->blend_states[i];
+        return entry.used && entry.enable == blend.blend_enable &&
             entry.src == blend.src_factor && entry.dst == blend.dst_factor &&
             entry.op == blend.op &&
-            entry.color_write_mask == blend.color_write_mask) {
-            return entry.state;
+            entry.color_write_mask == blend.color_write_mask;
+    };
+    if (presenter->last_blend_state < presenter->blend_state_count &&
+        matches(presenter->last_blend_state)) {
+        return presenter->blend_states[presenter->last_blend_state].state;
+    }
+    for (uint32_t i = 0u; i < presenter->blend_state_count; ++i) {
+        if (i == presenter->last_blend_state) continue;
+        if (matches(i)) {
+            presenter->last_blend_state = i;
+            return presenter->blend_states[i].state;
         }
     }
 
@@ -3418,14 +3502,15 @@ ID3D11BlendState *lookupBlendState(
     }
 
     // ponytail: FIFO eviction; track recent use if state creation churn is costly.
-    BlendStateEntry &entry =
-        presenter->blend_states[presenter->next_blend_state_slot];
+    const uint32_t slot = presenter->next_blend_state_slot;
+    BlendStateEntry &entry = presenter->blend_states[slot];
     releaseCached(presenter->bound.blend_state, entry.state);
     presenter->next_blend_state_slot =
-        (presenter->next_blend_state_slot + 1u) % kBlendStateSlots;
+        (slot + 1u) % kBlendStateSlots;
     if (presenter->blend_state_count < kBlendStateSlots) {
         ++presenter->blend_state_count;
     }
+    presenter->last_blend_state = slot;
     entry.used = true;
     entry.enable = blend.blend_enable;
     entry.src = blend.src_factor;
@@ -3451,9 +3536,20 @@ ID3D11BlendState *lookupBlendState(
 ID3D11RasterizerState *lookupRasterState(
     RecompD3dPresenter *presenter, RecompD3dCullMode cull, int32_t bias, float slope)
 {
-    for (uint32_t i = 0; i < presenter->raster_state_count; ++i) {
+    const auto matches = [&](uint32_t i) {
         const auto &entry = presenter->raster_states[i];
-        if (entry.cull == cull && entry.bias == bias && entry.slope == slope) return entry.state;
+        return entry.cull == cull && entry.bias == bias && entry.slope == slope;
+    };
+    if (presenter->last_raster_state < presenter->raster_state_count &&
+        matches(presenter->last_raster_state)) {
+        return presenter->raster_states[presenter->last_raster_state].state;
+    }
+    for (uint32_t i = 0; i < presenter->raster_state_count; ++i) {
+        if (i == presenter->last_raster_state) continue;
+        if (matches(i)) {
+            presenter->last_raster_state = i;
+            return presenter->raster_states[i].state;
+        }
     }
     D3D11_RASTERIZER_DESC desc{};
     desc.FillMode = D3D11_FILL_SOLID;
@@ -3465,11 +3561,13 @@ ID3D11RasterizerState *lookupRasterState(
     desc.SlopeScaledDepthBias = slope;
     ID3D11RasterizerState *state = nullptr;
     if (FAILED(presenter->device->CreateRasterizerState(&desc, &state))) return nullptr;
-    auto &entry = presenter->raster_states[presenter->next_raster_state_slot];
+    const uint32_t slot = presenter->next_raster_state_slot;
+    auto &entry = presenter->raster_states[slot];
     releaseCached(presenter->bound.raster, entry.state);
     entry = {cull, bias, slope, state};
-    presenter->next_raster_state_slot = (presenter->next_raster_state_slot + 1u) % kRasterStateSlots;
+    presenter->next_raster_state_slot = (slot + 1u) % kRasterStateSlots;
     if (presenter->raster_state_count < kRasterStateSlots) ++presenter->raster_state_count;
+    presenter->last_raster_state = slot;
     return state;
 }
 
@@ -3550,7 +3648,6 @@ RecompD3dPresenterError bindDrawState(
     const DrawPipeline *pipeline,
     D3D11_PRIMITIVE_TOPOLOGY topology,
     UINT vertex_offset,
-    UINT index_offset,
     bool geometry_line,
     const ResolvedDrawTextures &textures,
     const D3D11_RECT &scissor)
@@ -3572,11 +3669,11 @@ RecompD3dPresenterError bindDrawState(
         bound.vb_stride = stride;
         bound.vb_offset = vertex_offset;
     }
-    if (bound.ib != presenter->draw_index_buffer || bound.ib_offset != index_offset) {
+    if (bound.ib != presenter->draw_index_buffer || bound.ib_offset != 0u) {
         context->IASetIndexBuffer(
-            presenter->draw_index_buffer, DXGI_FORMAT_R16_UINT, index_offset);
+            presenter->draw_index_buffer, DXGI_FORMAT_R16_UINT, 0u);
         bound.ib = presenter->draw_index_buffer;
-        bound.ib_offset = index_offset;
+        bound.ib_offset = 0u;
     }
     if (bound.topology != topology) {
         context->IASetPrimitiveTopology(topology);
@@ -3817,7 +3914,7 @@ RecompD3dPresenterError submitDraw(
     }
 
     const RecompD3dPresenterError bind_result = bindDrawState(
-        presenter, draw, pipeline, topology, vertex_offset, index_offset,
+        presenter, draw, pipeline, topology, vertex_offset,
         geometry_line, textures, scissor);
     if (bind_result != RECOMP_D3D_PRESENTER_OK) {
         return bind_result;
@@ -3841,7 +3938,7 @@ RecompD3dPresenterError submitDraw(
            resets it to the full target, so the guest rect always fits. */
         setViewport(presenter, guest);
     }
-    presenter->context->DrawIndexed(draw_index_count, 0u, 0);
+    presenter->context->DrawIndexed(draw_index_count, index_offset / 2u, 0);
     if (geometry_line) {
         presenter->context->GSSetShader(nullptr, nullptr, 0u);
         presenter->bound.gs = nullptr;
@@ -3849,6 +3946,7 @@ RecompD3dPresenterError submitDraw(
     }
     if (sub_viewport) setViewport(presenter, whole);
     if (coverage_only) return RECOMP_D3D_PRESENTER_OK;
+    if (presenter->visibility_active != nullptr) presenter->visibility_drew = true;
     if (!draw.target.offscreen) presenter->main_dirty = true;
     ++presenter->draw_count;
     // Present reports device removal; checking per draw costs a kernel call each.
@@ -4701,7 +4799,7 @@ void applyQuality(RecompD3dPresenter *presenter)
             }
             const UINT host_width = host_main ? width : scaledSize(presenter, entry.desc.width);
             const UINT host_height = host_main ? height : scaledSize(presenter, entry.desc.height);
-            const UINT samples = host_main ? msaa : 1u;
+            const UINT samples = targetSamples(presenter, host_main, entry.uses_depth);
             ID3D11RenderTargetView *render = nullptr;
             ID3D11ShaderResourceView *sample = nullptr;
             if (FAILED(createColorTarget(presenter, host_width, host_height, samples, render, sample)))
@@ -4912,8 +5010,13 @@ RecompD3dPresenterError submitPresent(
            picture is smaller than the render target. */
         if (viewport.Width < mainWidth(presenter) || viewport.Height < mainHeight(presenter))
             presenter->context->GenerateMips(presenter->vrr_source);
-        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-        presenter->context->ClearRenderTargetView(presenter->present_target_view, black);
+        const bool full = viewport.TopLeftX == 0.0f && viewport.TopLeftY == 0.0f &&
+            viewport.Width == static_cast<float>(chain.BufferDesc.Width) &&
+            viewport.Height == static_cast<float>(chain.BufferDesc.Height);
+        if (!full) {
+            const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            presenter->context->ClearRenderTargetView(presenter->present_target_view, black);
+        }
         blitPicture(presenter, presenter->vrr_source, presenter->present_target_view, viewport);
     }
     // Capture the rendered buffer before flip presentation releases it, at the
@@ -5023,7 +5126,7 @@ RecompD3dPresenterError submitPresent(
         recordFrameStatistics(presenter, stats_result, stats);
         double fps, frame_ms;
         const ULONGLONG now = GetTickCount64();
-        if (sampleFrameRate(presenter->frame_rate, now, fps, frame_ms)) {
+        if (recompD3dSampleFrameRate(presenter->frame_rate, now, fps, frame_ms)) {
             char title[96];
             std::snprintf(title, sizeof title, "DOA2U Recomp%s | %.1f FPS | %.1f ms/frame",
                 recompD3dUnpacedRun() ? " (unpaced)" : "", fps, frame_ms);
@@ -5071,6 +5174,8 @@ RecompD3dPresenterError submitPresent(
 RecompD3dPresenterError beginVisibility(RecompD3dPresenter *presenter)
 {
     presenter->visibility_interrupted = false;
+    presenter->visibility_drew = false;
+    presenter->visibility_carry = 0.0;
     if (presenter->visibility_active != nullptr) {
         presenter->context->End(presenter->visibility_active);
     } else if (!presenter->visibility_free.empty()) {
@@ -5099,10 +5204,18 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
     presenter->visibility_free.reserve(
         presenter->visibility_free.size() + presenter->visibility_pending.size() + 1u);
     presenter->context->End(presenter->visibility_active);
-    // Host samples per guest pixel of the target bound when counting ends.
-    presenter->visibility_pending.push_back({presenter->visibility_active, index,
-        presenter->target_scale_x * presenter->target_scale_y * presenter->target_samples});
+    if (!presenter->visibility_drew && presenter->visibility_carry == 0.0) {
+        presenter->visibility_free.push_back(presenter->visibility_active);
+        presenter->visibility_pending.push_back({nullptr, index, 1.0f, 0.0});
+    } else {
+        // Host samples per guest pixel of the target bound when counting ends.
+        presenter->visibility_pending.push_back({presenter->visibility_active, index,
+            presenter->target_scale_x * presenter->target_scale_y * presenter->target_samples,
+            presenter->visibility_carry});
+    }
     presenter->visibility_active = nullptr;
+    presenter->visibility_drew = false;
+    presenter->visibility_carry = 0.0;
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -5414,66 +5527,32 @@ RecompD3dPresenterError d3d_backend_draw_coverage(
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     if (presenter->device_failed) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
 
-    RecompD3dPresenterDrawCommand geometry{};
-    geometry.fvf = draw->fvf;
-    geometry.primitive_type = draw->primitive_type;
-    geometry.vertex_bytes = draw->vertex_bytes;
-    geometry.index_bytes = draw->index_bytes;
-    geometry.vertex_count = draw->vertex_count;
-    geometry.vertex_stride = draw->vertex_stride;
-    geometry.index_count = draw->index_count;
-    geometry.triangle_count = draw->triangle_count;
-    geometry.has_transform = draw->has_transform;
-    geometry.blend_weight_count = draw->blend_weight_count;
-    std::memcpy(geometry.transform, draw->transform, sizeof geometry.transform);
-    std::memcpy(geometry.blend_transforms, draw->blend_transforms, sizeof geometry.blend_transforms);
-    std::memcpy(geometry.viewport, draw->viewport, sizeof geometry.viewport);
-    std::memcpy(geometry.screen_space_offset, draw->screen_space_offset, sizeof geometry.screen_space_offset);
-    geometry.has_scissor = draw->has_scissor;
-    std::memcpy(geometry.scissor, draw->scissor, sizeof geometry.scissor);
-    geometry.cull_mode = draw->cull_mode;
-    geometry.target = draw->target;
-
-    ID3D11Query *query = nullptr;
-    const D3D11_QUERY_DESC desc = {D3D11_QUERY_OCCLUSION, 0u};
-    if (FAILED(presenter->device->CreateQuery(&desc, &query))) {
-        releaseCom(query);
-        // Covered, as on any error; device loss is recovered here too.
-        return recoverLostDevice(presenter) ? RECOMP_D3D_PRESENTER_OK : RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    if (!recompD3dCoverageTargetValid(draw->target, presenter->config.width,
+            presenter->config.height, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)) {
+        return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
-    presenter->context->Begin(query);
-    RecompD3dPresenterError error;
-    try {
-        error = submitDraw(presenter, geometry, true);
-    } catch (const std::bad_alloc &) {
-        error = RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
-    } catch (const std::exception &) {
-        error = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-    }
-    presenter->context->End(query);
-    if (error == RECOMP_D3D_PRESENTER_OK) {
-        presenter->context->Flush();
-        const ULONGLONG start = GetTickCount64();
-        UINT64 samples = 0u;
-        for (;;) {
-            const HRESULT result = presenter->context->GetData(
-                query, &samples, sizeof samples, D3D11_ASYNC_GETDATA_DONOTFLUSH);
-            if (result == S_OK && SUCCEEDED(presenter->device->GetDeviceRemovedReason())) {
-                *covered = samples != 0u;
-                break;
-            }
-            if (result != S_FALSE || FAILED(presenter->device->GetDeviceRemovedReason()) ||
-                GetTickCount64() - start >= 2000u) {
-                error = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-                break;
-            }
-            Sleep(1u);
+    const uint32_t width = draw->target.offscreen ? draw->target.color.width : presenter->config.width;
+    const uint32_t height = draw->target.offscreen ? draw->target.color.height : presenter->config.height;
+    uint32_t host_width = mainWidth(presenter);
+    uint32_t host_height = mainHeight(presenter);
+    const bool host_main = !draw->target.offscreen ||
+        (width == presenter->config.width && height == presenter->config.height);
+    UINT samples = targetSamples(presenter, host_main, !draw->target.offscreen || !draw->target.no_depth);
+    if (draw->target.offscreen) {
+        const RenderTargetEntry *entry = findRenderTarget(presenter, draw->target.color);
+        if (entry != nullptr) {
+            host_width = entry->host_width;
+            host_height = entry->host_height;
+            samples = entry->multisampled || (host_main && !draw->target.no_depth) ? presenter->msaa : 1u;
+        } else {
+            const bool scaled = !host_main && draw->target.custom_depth;
+            host_width = scaled ? scaledSize(presenter, width) : host_main ? host_width : width;
+            host_height = scaled ? scaledSize(presenter, height) : host_main ? host_height : height;
         }
     }
-    releaseCom(query);
-    // Covered, as on any error.
-    if (error != RECOMP_D3D_PRESENTER_OK && recoverLostDevice(presenter)) error = RECOMP_D3D_PRESENTER_OK;
-    return error;
+    return recompD3dCoverageRasterize(*draw, layout, host_width, host_height,
+        static_cast<float>(host_width) / width, static_cast<float>(host_height) / height,
+        samples, covered);
 }
 
 RecompD3dPresenterError d3d_backend_release_memory(
@@ -5686,6 +5765,12 @@ D3dBackendVisibilityPoll d3d_backend_poll_visibility(
     }
     if (presenter->visibility_pending.empty()) return D3D_BACKEND_VISIBILITY_IDLE;
     const auto front = presenter->visibility_pending.front();
+    if (front.query == nullptr) {
+        presenter->visibility_pending.erase(presenter->visibility_pending.begin());
+        *index = front.index;
+        *pixels = 0u;
+        return D3D_BACKEND_VISIBILITY_READY;
+    }
     UINT64 samples = 0u;
     const HRESULT result = presenter->context->GetData(front.query, &samples, sizeof samples, 0u);
     if (result == S_FALSE) return D3D_BACKEND_VISIBILITY_PENDING;
@@ -5697,7 +5782,7 @@ D3dBackendVisibilityPoll d3d_backend_poll_visibility(
     presenter->visibility_free.push_back(front.query);
     *index = front.index;
     *pixels = static_cast<uint32_t>((std::min)(
-        std::floor(static_cast<double>(samples) / front.samples_per_pixel + 0.5), 4294967295.0));
+        std::floor(static_cast<double>(samples) / front.samples_per_pixel + front.carry + 0.5), 4294967295.0));
     return D3D_BACKEND_VISIBILITY_READY;
 }
 

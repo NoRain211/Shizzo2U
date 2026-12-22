@@ -74,10 +74,41 @@ constexpr char kRecompD3dFullscreenTriangleVsHlsl[] =
     "float4 vs(uint id : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Position {\n"
     " float4 pos; recompFullscreenTriangle(id, pos, uv); return pos; }\n";
 
+constexpr char kRecompD3dBlitPsHlsl[] =
+    "Texture2D pixels : register(t0);\n"
+    "SamplerState bilinear : register(s0);\n"
+    "float4 ps(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+    " return pixels.Sample(bilinear, uv); }\n";
+
+struct RecompD3dFrameRateCounter {
+    uint64_t start_ms = 0u;
+    uint32_t frames = 0u;
+    bool started = false;
+};
+
+inline bool recompD3dSampleFrameRate(
+    RecompD3dFrameRateCounter &counter, uint64_t now, double &fps, double &ms)
+{
+    if (!counter.started) {
+        counter.started = true;
+        counter.start_ms = now;
+        return false;
+    }
+    ++counter.frames;
+    const uint64_t elapsed = now - counter.start_ms;
+    if (elapsed < 1000u) return false;
+    fps = counter.frames * 1000.0 / elapsed;
+    ms = static_cast<double>(elapsed) / counter.frames;
+    counter.start_ms = now;
+    counter.frames = 0u;
+    return true;
+}
+
 // RECOMP_UNPACED=1 skips host waits, so the game runs faster than 60 Hz.
 inline bool recompD3dUnpacedRun()
 {
-    return recompD3dEnvFlag("RECOMP_UNPACED", false);
+    static const bool unpaced = recompD3dEnvFlag("RECOMP_UNPACED", false);
+    return unpaced;
 }
 
 /* The display aspect: RECOMP_D3D_WIDESCREEN's shape (16:9 for 1), else 4:3.
@@ -155,7 +186,9 @@ inline uint64_t recompD3dTextureFingerprint(const void *bytes, size_t size)
    power-of-2 table guarded by 24 bytes (head/mid/tail) and O(1) generation
    reset on present or texture invalidation. */
 struct RecompD3dFingerprintMemo {
-    static constexpr size_t kSlots = 512u;
+    static constexpr size_t kSlots = 2048u;
+    static constexpr size_t kWays = 2u;
+    static constexpr size_t kSets = kSlots / kWays;
     static constexpr size_t kFullHashLimit = 1024u;
 
     struct Slot {
@@ -168,11 +201,13 @@ struct RecompD3dFingerprintMemo {
         uint32_t generation = 0u;
     };
 
-    Slot slots[kSlots]{};
+    std::vector<Slot> slots;
+    std::vector<uint8_t> next_way;
     uint32_t generation = 1u;
 
     void clear()
     {
+        if (slots.empty()) return;
         if (++generation == 0u) {
             for (Slot &slot : slots) slot.generation = 0u;
             generation = 1u;
@@ -184,6 +219,12 @@ struct RecompD3dFingerprintMemo {
         if (bytes == nullptr || size <= kFullHashLimit) {
             return recompD3dTextureFingerprint(bytes, size);
         }
+        if (slots.empty()) {
+            std::vector<Slot> new_slots(kSlots);
+            std::vector<uint8_t> new_next_way(kSets, 0u);
+            slots.swap(new_slots);
+            next_way.swap(new_next_way);
+        }
         const auto *data = static_cast<const uint8_t *>(bytes);
         uint64_t head = 0u, mid = 0u, tail = 0u;
         std::memcpy(&head, data, 8u);
@@ -192,13 +233,25 @@ struct RecompD3dFingerprintMemo {
         uint64_t mix = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(bytes)) * 0x9e3779b97f4a7c15ull) ^
             (static_cast<uint64_t>(size) * 0xbf58476d1ce4e5b9ull);
         mix ^= mix >> 32u;
-        Slot &slot = slots[static_cast<size_t>(mix) & (kSlots - 1u)];
-        if (slot.generation == generation && slot.bytes == bytes && slot.size == size &&
-            slot.head == head && slot.mid == mid && slot.tail == tail) {
-            return slot.fingerprint;
+        const size_t set = static_cast<size_t>(mix) & (kSets - 1u);
+        const size_t base = set * kWays;
+        for (size_t way = 0u; way < kWays; ++way) {
+            const Slot &slot = slots[base + way];
+            if (slot.generation == generation && slot.bytes == bytes && slot.size == size &&
+                slot.head == head && slot.mid == mid && slot.tail == tail) {
+                return slot.fingerprint;
+            }
         }
         const uint64_t fp = recompD3dTextureFingerprint(bytes, size);
-        slot = {bytes, size, head, mid, tail, fp, generation};
+        size_t victim = base + (next_way[set] & 1u);
+        for (size_t way = 0u; way < kWays; ++way) {
+            if (slots[base + way].generation != generation) {
+                victim = base + way;
+                break;
+            }
+        }
+        slots[victim] = {bytes, size, head, mid, tail, fp, generation};
+        next_way[set] = static_cast<uint8_t>((victim - base) ^ 1u);
         return fp;
     }
 };

@@ -21,6 +21,7 @@ constexpr const void *Draw::*pointer_fields[] = {
 // No readable guest span can exceed the runner's entire RAM region.
 constexpr uint64_t max_span_bytes = RECOMP_XBOX_RAM_SIZE;
 constexpr size_t null_offset = SIZE_MAX;
+constexpr size_t tombstone_offset = SIZE_MAX - 1u;
 
 // One pointer reused for thousands of small draws (rain) made a pointer-only key quadratic.
 uint64_t spanKey(const void *source, size_t size)
@@ -51,15 +52,11 @@ void copyRange(Draw &to, const Draw &from, size_t begin, size_t end)
     std::memcpy(reinterpret_cast<char *>(&to) + begin, reinterpret_cast<const char *>(&from) + begin, end - begin);
 }
 
-/* Fixed-function draws copy only the sections the presenter reads under their
-   flags; skipped bytes stay uninitialized. Static asserts guard every skipped
-   slice boundary so new fields in d3d_presenter.h cannot fall into a gap. */
+/* Draws copy only the sections the presenter reads under their flags; skipped
+   bytes stay uninitialized. Static asserts guard every skipped slice boundary
+   so new fields in d3d_presenter.h cannot fall into a gap. */
 void copyDrawSlices(Draw &out, const Draw &draw, bool interp = true)
 {
-    if (draw.program_count != 0u) {
-        out = draw;
-        return;
-    }
     using Lighting = RecompD3dDirectionalLighting;
     constexpr size_t kLightingOffset = offsetof(Draw, directional);
     constexpr size_t kSkippedLightingBytes =
@@ -89,17 +86,38 @@ void copyDrawSlices(Draw &out, const Draw &draw, bool interp = true)
     static_assert(offsetof(Draw, reflection_stage2) - offsetof(Draw, reflection_world_view) ==
         kSkippedReflectionBytes,
         "unaccounted field in skipped reflection slice");
-    static_assert(kLightingOffset + sizeof(Lighting) <= offsetof(Draw, reflection_world_view) &&
+    static_assert(offsetof(Draw, blend_transforms) + sizeof(Draw::blend_transforms) ==
+        offsetof(Draw, blend_weight_count),
+        "unaccounted field between blend_transforms and blend_weight_count");
+    static_assert(offsetof(Draw, projected_transforms) + sizeof(Draw::projected_transforms) ==
+        offsetof(Draw, modulate_texture_factor_alpha),
+        "unaccounted field between projected_transforms and modulate_texture_factor_alpha");
+    static_assert(kLightingOffset + sizeof(Lighting) <= offsetof(Draw, blend_transforms) &&
+        offsetof(Draw, blend_weight_count) <= offsetof(Draw, projected_transforms) &&
+        offsetof(Draw, modulate_texture_factor_alpha) <= offsetof(Draw, reflection_world_view) &&
         offsetof(Draw, reflection_stage2) <= offsetof(Draw, interp_view) &&
         offsetof(Draw, interp_view) + sizeof(Draw::interp_view) == offsetof(Draw, interp_world) &&
         sizeof(Draw) - (offsetof(Draw, interp_world) + sizeof(Draw::interp_world)) < alignof(Draw),
         "draw command slices must remain ordered");
 
-    copyRange(out, draw, 0u, kLightingOffset + (draw.directional.enabled
+    // Preserve full directional payload when program_count != 0 (capture test verifies it).
+    const bool copy_lighting = draw.directional.enabled || draw.program_count != 0u;
+    copyRange(out, draw, 0u, kLightingOffset + (copy_lighting
         ? sizeof(Lighting) : offsetof(Lighting, normal_transforms)));
     // Unlit stage_mode draws still read the stage selection.
-    if (!draw.directional.enabled) std::memcpy(out.directional.stage, draw.directional.stage, sizeof draw.directional.stage);
-    copyRange(out, draw, kLightingOffset + sizeof(Lighting), offsetof(Draw, reflection_world_view));
+    if (!copy_lighting) std::memcpy(out.directional.stage, draw.directional.stage, sizeof draw.directional.stage);
+    copyRange(out, draw, kLightingOffset + sizeof(Lighting), offsetof(Draw, blend_transforms));
+    if (draw.blend_weight_count != 0u) {
+        const uint32_t blends = (std::min)(draw.blend_weight_count, 3u);
+        std::memcpy(out.blend_transforms, draw.blend_transforms, blends * sizeof out.blend_transforms[0]);
+    }
+    copyRange(out, draw, offsetof(Draw, blend_weight_count), offsetof(Draw, projected_transforms));
+    if (draw.projected_stage_count != 0u) {
+        const uint32_t projected = (std::min)(draw.projected_stage_count, 3u);
+        std::memcpy(out.projected_transforms, draw.projected_transforms,
+            projected * sizeof out.projected_transforms[0]);
+    }
+    copyRange(out, draw, offsetof(Draw, modulate_texture_factor_alpha), offsetof(Draw, reflection_world_view));
     if (draw.has_reflection || draw.texgen_reflection || draw.texture_transform_uv ||
         draw.texgen_projected || draw.stage1_mask_transform) {
         copyRange(out, draw, offsetof(Draw, reflection_world_view), offsetof(Draw, reflection_stage2));
@@ -114,13 +132,33 @@ void copyDrawSlices(Draw &out, const Draw &draw, bool interp = true)
 
 void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand &from)
 {
-    if (from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW &&
-        from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) {
+    to.type = from.type;
+    switch (from.type) {
+    case RECOMP_D3D_PRESENTER_COMMAND_DRAW:
+    case RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE:
+        copyDrawSlices(to.data.draw, from.data.draw);
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_CLEAR:
+        to.data.clear = from.data.clear;
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
+        to.data.present = from.data.present;
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_GAMMA:
+        std::memcpy(to.data.gamma, from.data.gamma, sizeof to.data.gamma);
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN:
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END:
+        to.data.visibility_index = from.data.visibility_index;
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_COPY_MAIN_COLOR:
+        to.data.copy_destination = from.data.copy_destination;
+        return;
+    default:
         to = from;
         return;
     }
-    to.type = from.type;
-    copyDrawSlices(to.data.draw, from.data.draw);
 }
 
 bool lineIndicesInRange(const Draw &draw)
@@ -198,9 +236,17 @@ bool recompD3dSameDrawState(const RecompD3dPresenterDrawCommand &a, const Recomp
     if (!same(0u, offsetof(Draw, index_count)) ||
         !same(offsetof(Draw, vertex_stride), lighting + offsetof(Lighting, normal_transforms)) ||
         !same(offsetof(Draw, viewport), offsetof(Draw, blend_transforms)) ||
-        !same(offsetof(Draw, blend_weight_count), offsetof(Draw, reflection_world_view)) ||
+        !same(offsetof(Draw, blend_weight_count), offsetof(Draw, projected_transforms)) ||
+        !same(offsetof(Draw, modulate_texture_factor_alpha), offsetof(Draw, reflection_world_view)) ||
         !same(offsetof(Draw, reflection_stage2), offsetof(Draw, interp_source))) {
         return false;
+    }
+    if (a.projected_stage_count != 0u) {
+        const uint32_t projected = (std::min)(a.projected_stage_count, 3u);
+        if (std::memcmp(a.projected_transforms, b.projected_transforms,
+                projected * sizeof a.projected_transforms[0]) != 0) {
+            return false;
+        }
     }
     if (a.directional.enabled) {
         if (!same(lighting + offsetof(Lighting, normal_transforms), lighting + sizeof(Lighting))) return false;
@@ -215,14 +261,20 @@ bool recompD3dSameDrawState(const RecompD3dPresenterDrawCommand &a, const Recomp
 // The matrices recompD3dSameDrawState leaves out feed draw constants (alongside UV clamp geometry).
 bool recompD3dSameDrawMatrices(const RecompD3dPresenterDrawCommand &a, const RecompD3dPresenterDrawCommand &b)
 {
-    return std::memcmp(a.transform, b.transform, 3u * sizeof a.transform) == 0 &&
-        std::memcmp(a.blend_transforms, b.blend_transforms, sizeof a.blend_transforms) == 0;
+    if (std::memcmp(a.transform, b.transform, 3u * sizeof a.transform) != 0) return false;
+    const uint32_t blends = (std::min)(a.blend_weight_count, 3u);
+    return a.blend_weight_count == b.blend_weight_count &&
+        (blends == 0u || std::memcmp(a.blend_transforms, b.blend_transforms,
+            blends * sizeof a.blend_transforms[0]) == 0);
 }
 
 void recompD3dCopyDrawMatrices(RecompD3dPresenterDrawCommand &to, const RecompD3dPresenterDrawCommand &from)
 {
     std::memcpy(to.transform, from.transform, 3u * sizeof to.transform);
-    std::memcpy(to.blend_transforms, from.blend_transforms, sizeof to.blend_transforms);
+    const uint32_t blends = (std::min)(from.blend_weight_count, 3u);
+    if (blends != 0u) {
+        std::memcpy(to.blend_transforms, from.blend_transforms, blends * sizeof to.blend_transforms[0]);
+    }
 }
 
 RecompD3dPresenterError D3dCapturePacket::add(
@@ -457,7 +509,8 @@ size_t D3dCapturePacket::capturePayload(const void *source, size_t size)
     const uint64_t key = spanKey(source, size);
     if (!spans_.empty()) {
         const size_t mask = spans_.size() - 1u;
-        for (size_t slot = spanSlot(key, mask); spans_[slot].offset != null_offset; slot = (slot + 1u) & mask) {
+        for (size_t slot = spanSlot(key, mask); spans_[slot].generation == span_generation_;
+             slot = (slot + 1u) & mask) {
             const Span &span = spans_[slot];
             if (span.key == key && span.size == size && (size == 0u ||
                 std::memcmp(source, payload_.data() + span.offset, size) == 0)) {
@@ -480,46 +533,123 @@ size_t D3dCapturePacket::capturePayload(const void *source, size_t size)
 void D3dCapturePacket::insertSpan(uint64_t key, size_t size, size_t offset)
 {
     if ((span_count_ + 1u) * 2u > spans_.size()) {
-        std::vector<Span> grown(spans_.empty() ? 1024u : spans_.size() * 2u, Span{0u, 0u, null_offset});
+        std::vector<Span> grown(spans_.empty() ? 1024u : spans_.size() * 2u, Span{0u, 0u, null_offset, 0u});
         const size_t mask = grown.size() - 1u;
         for (const Span &span : spans_) {
-            if (span.offset == null_offset) continue;
+            if (span.generation != span_generation_) continue;
             size_t slot = spanSlot(span.key, mask);
-            while (grown[slot].offset != null_offset) slot = (slot + 1u) & mask;
+            while (grown[slot].generation == span_generation_) slot = (slot + 1u) & mask;
             grown[slot] = span;
         }
         spans_.swap(grown);
     }
     const size_t mask = spans_.size() - 1u;
     size_t slot = spanSlot(key, mask);
-    while (spans_[slot].offset != null_offset) slot = (slot + 1u) & mask;
-    spans_[slot] = Span{key, size, offset};
+    while (spans_[slot].generation == span_generation_) slot = (slot + 1u) & mask;
+    spans_[slot] = Span{key, size, offset, span_generation_};
     ++span_count_;
 }
 
 void D3dCapturePacket::clearSpans()
 {
     if (span_count_ == 0u) return;
-    std::fill(spans_.begin(), spans_.end(), Span{0u, 0u, null_offset});
     span_count_ = 0u;
+    if (++span_generation_ == 0u) {
+        std::fill(spans_.begin(), spans_.end(), Span{0u, 0u, null_offset, 0u});
+        span_generation_ = 1u;
+    }
 }
 
 /* The key names the guest span, its length and sampled contents. A rewrite that
    leaves every sampled word intact is missed, the same gamble the presenter's
    texture fingerprint takes; lock and Register wrappers normally invalidate it. */
-uint64_t D3dCapturePacket::residentKey(uint32_t address, const void *bytes, size_t size) const
+uint64_t D3dCapturePacket::residentKey(uint32_t address, const void *bytes, size_t size)
 {
     return (recompD3dTextureFingerprint(bytes, size) ^
         (static_cast<uint64_t>(address) * 0x9e3779b97f4a7c15ull)) * 0x100000001b3ull;
 }
 
+size_t D3dCapturePacket::residentIndexFind(uint64_t key) const
+{
+    if (resident_index_.empty()) return null_offset;
+    const size_t mask = resident_index_.size() - 1u;
+    for (size_t slot = spanSlot(key, mask); resident_index_[slot].index != null_offset;
+         slot = (slot + 1u) & mask) {
+        if (resident_index_[slot].index != tombstone_offset &&
+            resident_index_[slot].key == key) {
+            return resident_index_[slot].index;
+        }
+    }
+    return null_offset;
+}
+
+void D3dCapturePacket::residentIndexReserve()
+{
+    if ((resident_index_used_ + 1u) * 2u <= resident_index_.size()) return;
+    size_t target = resident_index_.empty() ? 1024u : resident_index_.size();
+    if (resident_index_count_ * 4u > target) target *= 2u;
+    std::vector<ResidentSlot> grown(target, ResidentSlot{0u, null_offset});
+    const size_t mask = grown.size() - 1u;
+    for (const ResidentSlot &entry : resident_index_) {
+        if (entry.index == null_offset || entry.index == tombstone_offset) continue;
+        size_t slot = spanSlot(entry.key, mask);
+        while (grown[slot].index != null_offset) slot = (slot + 1u) & mask;
+        grown[slot] = entry;
+    }
+    resident_index_.swap(grown);
+    resident_index_used_ = resident_index_count_;
+}
+
+void D3dCapturePacket::residentIndexInsert(uint64_t key, size_t index)
+{
+    const size_t mask = resident_index_.size() - 1u;
+    size_t first_tombstone = null_offset;
+    for (size_t slot = spanSlot(key, mask); ; slot = (slot + 1u) & mask) {
+        ResidentSlot &entry = resident_index_[slot];
+        if (entry.index == null_offset) {
+            if (first_tombstone != null_offset) {
+                resident_index_[first_tombstone] = ResidentSlot{key, index};
+            } else {
+                entry = ResidentSlot{key, index};
+                ++resident_index_used_;
+            }
+            ++resident_index_count_;
+            return;
+        }
+        if (entry.index == tombstone_offset) {
+            if (first_tombstone == null_offset) first_tombstone = slot;
+        } else if (entry.key == key) {
+            entry.index = index;
+            return;
+        }
+    }
+}
+
+void D3dCapturePacket::residentIndexErase(uint64_t key, size_t index)
+{
+    if (resident_index_.empty()) return;
+    const size_t mask = resident_index_.size() - 1u;
+    for (size_t slot = spanSlot(key, mask); resident_index_[slot].index != null_offset;
+         slot = (slot + 1u) & mask) {
+        ResidentSlot &entry = resident_index_[slot];
+        if (entry.index != tombstone_offset && entry.key == key) {
+            // A newer copy of the same span can own the key; leave that one standing.
+            if (entry.index == index) {
+                entry.index = tombstone_offset;
+                --resident_index_count_;
+            }
+            return;
+        }
+    }
+}
+
 // Returns the standing copy's word offset, storing it first when it is new.
 size_t D3dCapturePacket::residentReuse(uint64_t key, uint32_t address, const void *bytes, size_t size)
 {
-    const auto found = resident_index_.find(key);
-    if (found != resident_index_.end() && resident_[found->second].live &&
-        resident_[found->second].address == address && resident_[found->second].size == size) {
-        return resident_[found->second].offset;
+    const size_t found = residentIndexFind(key);
+    if (found != null_offset && resident_[found].live &&
+        resident_[found].address == address && resident_[found].size == size) {
+        return resident_[found].offset;
     }
     if (resident_live_ >= kResidentSpanLimit) return null_offset;
     const size_t offset = resident_used_;
@@ -531,11 +661,12 @@ size_t D3dCapturePacket::residentReuse(uint64_t key, uint32_t address, const voi
     bool stored = false;
     const size_t old_resident = resident_.size();
     try {
+        residentIndexReserve();
         resident_bytes_.resize(offset + words);
         resident_bytes_[offset + words - 1u] = 0u;
         if (size != 0u) std::memcpy(resident_bytes_.data() + offset, bytes, size);
         resident_.push_back({key, address, static_cast<uint32_t>(size), offset, true});
-        resident_index_[key] = resident_.size() - 1u;
+        residentIndexInsert(key, resident_.size() - 1u);
         stored = true;
     } catch (const std::bad_alloc &) {
     } catch (const std::length_error &) {
@@ -566,9 +697,7 @@ void D3dCapturePacket::dropResident(uint32_t base, uint32_t size)
         const uint64_t span_last = uint64_t(entry.address) + entry.size;
         if (entry.address >= last || first >= span_last) continue;
         entry.live = false;
-        const auto found = resident_index_.find(entry.key);
-        // A newer copy of the same span can own the key; leave that one standing.
-        if (found != resident_index_.end() && found->second == i) resident_index_.erase(found);
+        residentIndexErase(entry.key, i);
         --resident_live_;
     }
 }
@@ -576,7 +705,11 @@ void D3dCapturePacket::dropResident(uint32_t base, uint32_t size)
 void D3dCapturePacket::clearResident()
 {
     resident_.clear();
-    resident_index_.clear();
+    if (!resident_index_.empty()) {
+        std::fill(resident_index_.begin(), resident_index_.end(), ResidentSlot{0u, null_offset});
+    }
+    resident_index_count_ = 0u;
+    resident_index_used_ = 0u;
     resident_bytes_.clear();
     resident_used_ = 0u;
     resident_live_ = 0u;

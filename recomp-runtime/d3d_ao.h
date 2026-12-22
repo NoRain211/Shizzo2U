@@ -46,7 +46,12 @@
     "static const float2 kAoSamples[12] = {\n" \
     " {0.2041, 0.0000}, {-0.2607, 0.2388}, {0.0399, -0.4547}, {0.3286, 0.4286},\n" \
     " {-0.6030, -0.1067}, {0.5712, -0.3634}, {-0.1911, 0.7107}, {-0.3644, -0.7016},\n" \
-    " {0.7906, 0.2887}, {-0.8224, 0.3395}, {0.3965, -0.8472}, {0.2930, 0.9341}};\n"
+    " {0.7906, 0.2887}, {-0.8224, 0.3395}, {0.3965, -0.8472}, {0.2930, 0.9341}};\n" \
+    "static const float2 kAoRot[16] = {\n" \
+    " {1.0000, 0.0000}, {-1.0000, 0.0000}, {0.7071, 0.7071}, {-0.7071, -0.7071},\n" \
+    " {0.0000, -1.0000}, {0.0000, 1.0000}, {0.7071, -0.7071}, {-0.7071, 0.7071},\n" \
+    " {0.3827, 0.9239}, {-0.3827, -0.9239}, {0.9239, 0.3827}, {-0.9239, -0.3827},\n" \
+    " {0.9239, -0.3827}, {-0.9239, 0.3827}, {0.3827, -0.9239}, {-0.3827, 0.9239}};\n"
 
 /* Downscaled linear view depth, one texel per AO grid cell; sky is 0.
    ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
@@ -67,8 +72,8 @@
    Neighbours next to sky take the sky depth for normals and are skipped as taps.
    A cell sits at the centre of the depth texel recompAoLinearZ read for it. */
 #define RECOMP_AO_HALF_OCCLUSION_HLSL RECOMP_AO_DEPTH_TEXEL_HLSL \
-    "float3 recompAoHalfPosition(int2 c, float z) {\n" \
-    " float2 uv = (float2(recompAoDepthTexel(c)) + 0.5) / ao_depth_map.zw;\n" \
+    "float3 recompAoHalfPositionInv(int2 c, float z, float2 inv_depth_map) {\n" \
+    " float2 uv = (float2(recompAoDepthTexel(c)) + 0.5) * inv_depth_map;\n" \
     " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
     "}\n" \
     "float recompAoFogFactor(float z) {\n" \
@@ -83,8 +88,9 @@
     " int2 half_size = int2(ao_screen.zw);\n" \
     " float zc = recompAoLinearZAt(c);\n" \
     " if (zc <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);\n" \
+    " float2 inv_depth_map = 1.0 / ao_depth_map.zw;\n" \
     " float sky_z = 1.0 / max((1.0 - ao_proj.z) * ao_proj.w, 1.0e-6);\n" \
-    " float3 P = recompAoHalfPosition(c, zc);\n" \
+    " float3 P = recompAoHalfPositionInv(c, zc, inv_depth_map);\n" \
     " float world = clamp(P.z * ao_params.x, 0.03, 2.0);\n" \
     " int2 xl = clamp(c - int2(1, 0), int2(0, 0), half_size - 1);\n" \
     " int2 xr = clamp(c + int2(1, 0), int2(0, 0), half_size - 1);\n" \
@@ -92,10 +98,10 @@
     " int2 yd = clamp(c + int2(0, 1), int2(0, 0), half_size - 1);\n" \
     " float zxl = recompAoLinearZAt(xl), zxr = recompAoLinearZAt(xr);\n" \
     " float zyu = recompAoLinearZAt(yu), zyd = recompAoLinearZAt(yd);\n" \
-    " float3 dxl = P - recompAoHalfPosition(xl, zxl > 0.0 ? zxl : sky_z);\n" \
-    " float3 dxr = recompAoHalfPosition(xr, zxr > 0.0 ? zxr : sky_z) - P;\n" \
-    " float3 dyu = P - recompAoHalfPosition(yu, zyu > 0.0 ? zyu : sky_z);\n" \
-    " float3 dyd = recompAoHalfPosition(yd, zyd > 0.0 ? zyd : sky_z) - P;\n" \
+    " float3 dxl = P - recompAoHalfPositionInv(xl, zxl > 0.0 ? zxl : sky_z, inv_depth_map);\n" \
+    " float3 dxr = recompAoHalfPositionInv(xr, zxr > 0.0 ? zxr : sky_z, inv_depth_map) - P;\n" \
+    " float3 dyu = P - recompAoHalfPositionInv(yu, zyu > 0.0 ? zyu : sky_z, inv_depth_map);\n" \
+    " float3 dyd = recompAoHalfPositionInv(yd, zyd > 0.0 ? zyd : sky_z, inv_depth_map) - P;\n" \
     " float jump = P.z * 0.25;\n" \
     " float3 dx = (c.x > 0 && (c.x == half_size.x - 1 || ((zxr <= 0.0 || abs(dxr.z) > jump) && abs(dxl.z) < abs(dxr.z)))) ? dxl : dxr;\n" \
     " float3 dy = (c.y > 0 && (c.y == half_size.y - 1 || ((zyd <= 0.0 || abs(dyd.z) > jump) && abs(dyu.z) < abs(dyd.z)))) ? dyu : dyd;\n" \
@@ -107,8 +113,8 @@
     "  if (dot(n, P) > 0.0) n = -n;\n" \
     "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
     "  float radius = max(pixels * (ao_screen.w / ao_screen.y), 1.5);\n" \
-    "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
-    "  float co = cos(angle), si = sin(angle);\n" \
+    "  float2 rot = kAoRot[((c.y & 3) << 2) | (c.x & 3)];\n" \
+    "  float co = rot.x, si = rot.y;\n" \
     "  float occ = 0.0;\n" \
     "  [unroll] for (int i = 0; i < 12; ++i) {\n" \
     "   float2 o = float2(kAoSamples[i].x * co - kAoSamples[i].y * si,\n" \
@@ -116,7 +122,7 @@
     "   int2 q = clamp(c + int2(floor(o)), int2(0, 0), half_size - 1);\n" \
     "   float zq = recompAoLinearZAt(q);\n" \
     "   if (zq <= 0.0) continue;\n" \
-    "   float3 v = recompAoHalfPosition(q, zq) - P;\n" \
+    "   float3 v = recompAoHalfPositionInv(q, zq, inv_depth_map) - P;\n" \
     "   float d2 = dot(v, v);\n" \
     "   if (d2 > 1.0e-8 && d2 < world * world)\n" \
     "    occ += saturate((dot(n, v) * rsqrt(d2) - ao_params.z) / (1.0 - ao_params.z)) * (1.0 - d2 / (world * world));\n" \
@@ -129,6 +135,8 @@
 /* Separable 5-tap bilateral pass over half-res (ao, linear_z). Runs horizontal
    then vertical with ao_blur_step set to (1, 0) then (0, 1); sky (z <= 0) stays 1. */
 #define RECOMP_AO_BLUR_HLSL \
+    "static const float kAoBlurWeights[4] = {0.36787944, 0.77880078, 0.77880078, 0.36787944};\n" \
+    "static const int kAoBlurOffsets[4] = {-2, -1, 1, 2};\n" \
     "float4 recompAoBlur(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
     " int2 half_size = int2(ao_screen.zw);\n" \
@@ -136,17 +144,18 @@
     " float zc = center.y;\n" \
     " if (zc <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);\n" \
     " int2 dir = int2(ao_blur_step.xy);\n" \
-    " float sum = 0.0, weight = 0.0;\n" \
-    " [unroll] for (int i = -2; i <= 2; ++i) {\n" \
-    "  int2 q = clamp(c + dir * i, int2(0, 0), half_size - 1);\n" \
+    " float inv_sigma = 1.0 / max(zc * 0.02, 1.0e-4);\n" \
+    " float sum = center.x, weight = 1.0;\n" \
+    " [unroll] for (int i = 0; i < 4; ++i) {\n" \
+    "  int2 q = clamp(c + dir * kAoBlurOffsets[i], int2(0, 0), half_size - 1);\n" \
     "  float2 s = recompAoSampleAt(q);\n" \
     "  if (s.y > 0.0) {\n" \
-    "   float w = exp(-float(i * i) * 0.25) / (1.0 + abs(s.y - zc) / max(zc * 0.02, 1.0e-4));\n" \
+    "   float w = kAoBlurWeights[i] / (1.0 + abs(s.y - zc) * inv_sigma);\n" \
     "   sum += s.x * w;\n" \
     "   weight += w;\n" \
     "  }\n" \
     " }\n" \
-    " float ao = weight > 0.0 ? sum / weight : center.x;\n" \
+    " float ao = sum / weight;\n" \
     " return float4(ao, zc, 0.0, 1.0); }\n"
 
 #define RECOMP_AO_APPLY_HLSL \
