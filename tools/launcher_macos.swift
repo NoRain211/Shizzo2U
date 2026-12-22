@@ -2,7 +2,7 @@
 // macOS launcher: pick resolution, display mode, anti-aliasing, sharpening, ambient occlusion,
 // lighting, widescreen, 5.1 surround, hit voices, the free camera, the intro skip, the staff-roll
 // dedication card and texture dumping, remember them in private/launcher.json, then exit 0 so
-// launcher.sh starts the game. Mirrors tools/launcher.cs, its GAME page's build included,
+// launcher.sh starts the game. Mirrors tools/launcher.cs, including the GAME page,
 // with MSAA up to SDL_GPU's 8x. Adapted from committed DOA3 tools/launcher_macos.swift at ce393e4.
 // Keyboard, mouse and GameController pads all work. Exits 1 if the window is closed.
 import AppKit
@@ -121,7 +121,7 @@ struct OptionalDiscPlan {
     var found: String?
 }
 
-func runPythonHelper(_ scriptRel: String, _ args: [String], done: @escaping (Int32, String) -> Void) {
+func runPythonHelper(_ scriptRel: String, _ args: [String], onStart: ((Process) -> Void)? = nil, done: @escaping (Int32, String) -> Void) {
     let process = Process()
     let output = Pipe()
     let script = root.appendingPathComponent(scriptRel).path
@@ -140,7 +140,10 @@ func runPythonHelper(_ scriptRel: String, _ args: [String], done: @escaping (Int
         let status = finished.terminationStatus
         DispatchQueue.main.async { done(status, text) }
     }
-    do { try process.run() } catch { DispatchQueue.main.async { done(1, "Cannot run python3: \(error.localizedDescription)") } }
+    do {
+        try process.run()
+        onStart?(process)
+    } catch { DispatchQueue.main.async { done(1, "Cannot run python3: \(error.localizedDescription)") } }
 }
 
 func checkOptionalDiscSync(_ discId: String, _ path: String) -> String? {
@@ -240,7 +243,6 @@ final class LauncherView: NSView {
                     boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
     let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
-    let buildRow = Row("Build Game", "Builds the game from your Disc 2 ISO (~10 minutes)", ["Build"], 0)
     let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music" +
                             (doa3CostumesAvailable ? ". DOA3 also adds costumes" : ""),
                             ["Choose ISO"], 0, defaultIndex: 0, section: "Custom Soundtracks")
@@ -264,7 +266,7 @@ final class LauncherView: NSView {
 
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
-             rows: [playRow, chooseGame, buildRow], hasDefaults: false),
+             rows: [playRow, chooseGame], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
@@ -297,6 +299,8 @@ final class LauncherView: NSView {
 
     var importingDisc = false
     var buildProcess: Process?
+    var optionalPlanProcess: Process?
+    var optionalPlanToken = 0
     var buildTimer: Timer?
     var buildStart = Date()
     var stopDeadline = Date.distantPast
@@ -348,7 +352,6 @@ final class LauncherView: NSView {
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
-        buildRow.action = { [weak self] in self?.toggleBuild() }
         showGame()
         registerForDraggedTypes([.fileURL])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
@@ -466,12 +469,22 @@ final class LauncherView: NSView {
     func detectAndImportDisc(_ path: String, fallbackToBuild: Bool) {
         guard buildProcess == nil, !planningOptional else { notice = "Wait for the current task to finish"; return }
         guard !installing else { notice = "Wait for the update to finish"; return }
+        optionalPlanToken += 1
+        let token = optionalPlanToken
         planningOptional = true
         taskProgress = "Checking disc: " + (path as NSString).lastPathComponent + "..."
         notice = nil
         needsDisplay = true
-        runPythonHelper("tools/import_soundtrack.py", ["--detect", path]) { [weak self] status, text in
+        runPythonHelper("tools/import_soundtrack.py", ["--detect", path], onStart: { [weak self] proc in
             guard let self = self else { return }
+            if token == self.optionalPlanToken {
+                self.optionalPlanProcess = proc
+            } else if proc.isRunning {
+                proc.terminate()
+            }
+        }) { [weak self] status, text in
+            guard let self = self, token == self.optionalPlanToken else { return }
+            self.optionalPlanProcess = nil
             self.planningOptional = false
             defer { self.needsDisplay = true }
             guard self.buildProcess == nil, !self.installing else { return }
@@ -533,9 +546,9 @@ final class LauncherView: NSView {
         showGame()
         tab = LauncherView.gamePage
         inPage = true
-        row = 2
+        row = 1
         scrollPx = 0
-        notice = "Disc: " + (path as NSString).lastPathComponent + ". Choose Build to start"
+        startBuild()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
@@ -548,18 +561,28 @@ final class LauncherView: NSView {
         return true
     }
 
-    func toggleBuild() {
-        if buildProcess != nil { cancelBuild(); return }
-        startBuild()
+    func stopOptionalPlan() {
+        optionalPlanToken += 1
+        if let process = optionalPlanProcess {
+            if process.isRunning { process.terminate() }
+            optionalPlanProcess = nil
+        }
+        planningOptional = false
     }
 
     func cancelBuild() {
-        guard buildProcess != nil else { return }
+        if buildProcess == nil {
+            guard planningOptional else { return }
+            stopOptionalPlan()
+            taskProgress = nil
+            notice = "Build cancelled"
+            needsDisplay = true
+            return
+        }
         stopBuild()
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
-        buildRow.names = ["Build"]
         taskProgress = nil
         stopDeadline = .distantPast
         let cancelledImport = importingDisc
@@ -582,26 +605,39 @@ final class LauncherView: NSView {
         if installing { notice = "Wait for the update to finish"; return }
         if gameSource.isEmpty { notice = "Choose your Disc 2 ISO first"; return }
         let disc = gameSource
+        optionalPlanToken += 1
+        let token = optionalPlanToken
         planningOptional = true
         taskProgress = "Checking for optional game images..."
         notice = nil
         needsDisplay = true
-        runPythonHelper("tools/optional_discs.py", ["--plan", "--json", "--iso", disc]) { [weak self] status, text in
+        runPythonHelper("tools/optional_discs.py", ["--plan", "--json", "--iso", disc], onStart: { [weak self] proc in
             guard let self = self else { return }
-            self.planningOptional = false
+            if token == self.optionalPlanToken {
+                self.optionalPlanProcess = proc
+            } else if proc.isRunning {
+                proc.terminate()
+            }
+        }) { [weak self] status, text in
+            guard let self = self, token == self.optionalPlanToken else { return }
+            self.optionalPlanProcess = nil
+            defer {
+                if token == self.optionalPlanToken { self.planningOptional = false }
+                if self.buildProcess == nil && !self.planningOptional && !self.installing { self.taskProgress = nil }
+                self.needsDisplay = true
+            }
             self.taskProgress = nil
-            if self.buildProcess != nil || self.installing { self.needsDisplay = true; return }
+            if self.buildProcess != nil || self.installing { return }
             var plan = status == 0 ? parseOptionalPlan(text) : nil
             if var items = plan {
                 if !self.promptMissingOptionalDiscs(&items) {
                     self.notice = "Build cancelled"
-                    self.needsDisplay = true
                     return
                 }
                 plan = items
             }
+            guard token == self.optionalPlanToken, self.buildProcess == nil, !self.installing else { return }
             self.launchBuild(disc: disc, plan: plan)
-            self.needsDisplay = true
         }
     }
 
@@ -680,7 +716,6 @@ final class LauncherView: NSView {
         buildProcess = process
         stopDeadline = .distantPast
         buildStart = Date()
-        buildRow.names = ["Cancel"]
         if importing {
             taskProgress = "Importing disc..."
             notice = nil
@@ -713,7 +748,6 @@ final class LauncherView: NSView {
         buildTimer?.invalidate()
         buildTimer = nil
         buildProcess = nil
-        buildRow.names = ["Build"]
         taskProgress = nil
         if importingDisc {
             importingDisc = false
@@ -760,7 +794,7 @@ final class LauncherView: NSView {
             let tail = logTail()
             let base = tail.hasPrefix("Build failed") ? tail : "Build failed: " + tail
             notice = base + " (see private/build.log)"
-            if tab == LauncherView.gamePage { inPage = true; row = 2; scrollPx = 0 }
+            if tab == LauncherView.gamePage { inPage = true; row = 1; scrollPx = 0 }
         }
         needsDisplay = true
     }
@@ -796,7 +830,7 @@ final class LauncherView: NSView {
             if !quiet { notice = "Wait for the current task to finish" }
             return
         }
-        if pending != nil && buildProcess != nil { notice = "Wait for the build to finish"; return }
+        if pending != nil && buildProcess != nil { notice = "Wait for the current task to finish"; return }
         installing = pending != nil
         updating = true
         updateRow.names = ["Working"]
@@ -863,13 +897,13 @@ final class LauncherView: NSView {
     func startGame() {
         if waitForInstall() { return }
         if buildProcess != nil || planningOptional {
-            tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
-            notice = "Wait for the build to finish"
+            tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+            notice = "Wait for the current task to finish"
             return
         }
         if !built {
-            tab = LauncherView.gamePage; inPage = true; row = gameSource.isEmpty ? 1 : 2; scrollPx = 0
-            notice = "Build the game first"
+            tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+            notice = "Choose or drop your Disc 2 ISO to build the game"
             return
         }
         onPlay()
@@ -877,9 +911,8 @@ final class LauncherView: NSView {
 
     func pressPrimaryCta() {
         if waitForInstall() { return }
-        if buildProcess != nil || planningOptional { notice = "Wait for the build to finish"; return }
+        if buildProcess != nil || planningOptional { notice = "Wait for the current task to finish"; return }
         if built { startGame(); return }
-        if !gameSource.isEmpty { tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0; startBuild(); return }
         tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
         chooseGameDisc()
     }
@@ -1119,7 +1152,6 @@ final class LauncherView: NSView {
 
     func rowDetail(_ r: Row) -> String? {
         if r === chooseGame { return gameSource.isEmpty ? "No ISO selected" : (gameSource as NSString).lastPathComponent }
-        if r === buildRow { return built ? "Built and ready" : "Not built yet" }
         if r === updateRow {
             if let p = pending { return "v\(p) available" }
             return updaterAvailable ? "Up to date" : "Source checkout"
@@ -1128,7 +1160,6 @@ final class LauncherView: NSView {
     }
 
     func rowVerb(_ r: Row) -> String {
-        if r === buildRow { return buildProcess != nil ? "Cancel" : (built ? "Rebuild" : "Build") }
         return r.names.first ?? "Open"
     }
 
@@ -1199,13 +1230,14 @@ final class LauncherView: NSView {
         hairline.setFill()
         NSRect(x: 16, y: h - 118, width: railW - 32, height: 1).fill(using: .sourceOver)
         playRect = NSRect(x: 14, y: h - 104, width: railW - 28, height: 42)
-        let canPlay = built && buildProcess == nil && !installing
-        let primaryGold = canPlay || (!built && !gameSource.isEmpty && buildProcess == nil)
+        let building = buildProcess != nil || planningOptional
+        let canPlay = built && !building && !installing
+        let primaryGold = canPlay || (!built && !building && !installing)
         let playPath = NSBezierPath(roundedRect: playRect, xRadius: 8, yRadius: 8)
         (primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? rgb(255, 255, 255, 28) : rgb(255, 255, 255, 16))).setFill()
         playPath.fill()
         if !primaryGold { rgb(255, 255, 255, 36).setStroke(); playPath.lineWidth = 1; playPath.stroke() }
-        let ctaLabel = buildProcess != nil ? "Working..." : (built ? "Play" : (gameSource.isEmpty ? "Choose ISO" : "Build Game"))
+        let ctaLabel = importingDisc ? "Working..." : (building ? "Building..." : (built ? "Play" : "Choose ISO"))
         text(ctaLabel, ctaFont, primaryGold ? darkInk : ink, playRect, .center)
         if canPlay {
             text(gamepadMode ? "START" : "F5", smallFont, rgb(26, 19, 13, 150),
@@ -1310,14 +1342,12 @@ final class LauncherView: NSView {
                 let bw = max(88, width(verb, ctrlFont) + 26)
                 let btn = NSRect(x: rr.maxX - bw - 8, y: rr.minY + (rr.height - 26) / 2, width: bw, height: 26)
                 segRects[i] = [btn]
-                let cancelStyle = r === buildRow && buildProcess != nil
-                let fill = cancelStyle ? (hovered ? dangerHover : danger)
-                    : (hovered ? rgb(229, 181, 123, 44) : (selected ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 16)))
-                let borderCol = cancelStyle ? danger : (hovered ? rgb(229, 181, 123, 150) : rgb(255, 255, 255, 34))
+                let fill = hovered ? rgb(229, 181, 123, 44) : (selected ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 16))
+                let borderCol = hovered ? rgb(229, 181, 123, 150) : rgb(255, 255, 255, 34)
                 let bp = NSBezierPath(roundedRect: btn, xRadius: 6, yRadius: 6)
                 fill.setFill(); bp.fill()
                 borderCol.setStroke(); bp.lineWidth = 1; bp.stroke()
-                text(verb, ctrlFont, cancelStyle ? .white : ink, btn, .center)
+                text(verb, ctrlFont, ink, btn, .center)
                 if let detail = rowDetail(r) {
                     text(detail, metaFont, muted, NSRect(x: rr.minX + 190, y: rr.minY, width: max(20, btn.minX - (rr.minX + 204)), height: rr.height), .right)
                 }
@@ -1379,7 +1409,7 @@ final class LauncherView: NSView {
             rgb(229, 181, 123, 28).setFill(); sp.fill()
             rgb(229, 181, 123, 85).setStroke(); sp.lineWidth = 1; sp.stroke()
             var textRight = strip.maxX - 10
-            if buildProcess != nil {
+            if buildProcess != nil || planningOptional {
                 let cw = max(68, width("Cancel", ctrlFont) + 22)
                 cancelRect = NSRect(x: strip.maxX - cw - 4, y: strip.minY + 3, width: cw, height: strip.height - 6)
                 (hoverCancel ? dangerHover : danger).setFill()
@@ -1498,11 +1528,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        view.stopOptionalPlan()
         keepSettings()
         if !launched { exit(1) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        view.stopOptionalPlan()
         keepSettings()
         exit(launched ? 0 : 1)
     }

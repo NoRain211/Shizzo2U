@@ -41,9 +41,10 @@ only warns; the game then compiles those shaders at boot as before.
 ## Build from the launcher
 
 `./launcher.sh` opens on its GAME page. Choose
-your Disc 2 ISO with DISC 2 ISO, or drop it on the window, and choose BUILD. The
-page shows the elapsed time and the build's latest line, and keeps the full
-output in `private/build.log`; leaving while it runs asks twice, then stops it.
+your Disc 2 ISO with DISC 2 ISO, or drop it on the window, and the build starts
+automatically. The page shows the elapsed time and the build's latest line, and
+keeps the full output in `private/build.log`; leaving while it runs asks twice,
+then stops it.
 When it finishes, choose START GAME on the same page.
 
 The build looks for optional soundtracks near Disc 2 and in common game

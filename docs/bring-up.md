@@ -1038,15 +1038,12 @@ replaces those five and adds stage 18 (the Miyama his story fight loads)
 before Random in the regular list, with the game's unused Miyama name (61)
 and thumbnails (14, 36). Its entry sits in the reserved kernel page at
 `0x03ff0c00`, since other data follows the table. The row list's only caller
-(`0x1357a0`) passes the 5-stage tag list for a tag match and for game mode 8,
-Live's Team Battle (session type 2, `0x2a8ab0`). In the online scenes, where
-`frontend_online_select_enabled` (`0xcfa20`: `g_frontend_selected_mode`
-`0xdf57b4` is 0x12 and `0xf252a4` is set) is true, Miyama is added to that
-list too, before Random. Offline Tag stays as it was. Offline modes also set
-game mode 5, so the mode alone does not mark a Live match. Live 1v1 sessions
-already read the regular list. Miyama sends no stage state with the match
-settings (only stages 9 and 55 do, `0x14c220`). Miyama in a tag match or Team
-Battle was not played.
+(`0x1357a0`) passes list 1 (the retail 5-stage tag list) for a tag match and
+for game mode 8, Live's Team Battle (session type 2, `0x2a8ab0`).
+`stage_select_build_rows` now maps list 1 to the regular list (list 2), so
+offline and online Tag and Team Battle offer all 21 retail stages plus Miyama
+before Random. Miyama sends no stage state with the match settings (only
+stages 9 and 55 do, `0x14c220`).
 
 Ids 18, 27, 63, 64 and 65 are one stage group (`0x693370`) with identical data
 and area descriptors. Stage Select's preview load (`0x12e720`) sets the stage
@@ -1159,22 +1156,79 @@ that file with only their own keys. Every select-memory hook stands down while
 above) is true, and the runner turns the feature off for rollback and SyncTest
 sessions, so Live selection and fight state keep the game's own values.
 
-Modes that pick stages without Stage Select read fixed lists, so Miyama is
-added to those too. Time Attack (game mode 4) fills one stage per opponent
-from the 20 stages at `0x692ba4` (`battle_fill_random_stages`, `0xc7fd0`,
-cdecl list and count); a pick in a stage group becomes a random member of
-that group. The fill now gets that pool plus 18, with the
-Miyama group narrowed to 18, 64, 63 and 65 only while it runs, so 27 never
-comes up. `battle_pick_next_stage` (`0xc7c80`) steps rematches through the 21
-stages at `0x692bd0` (`g_stage_rotation_index`, `0x8783b5`) or draws one at
-random through `rand_below` (`0xc4410`, `rand() % EAX`, from `0xc7e86` and
-`0xc447e`). Miyama now follows the 21st stage of the rotation, and the draw is
-from 22, the 22nd being Miyama; both take the row's current variant. The
-pending step and the draw's result sit in the reserved kernel page after the
-Miyama entry (`0x03ff0c18`, the pool copy at `0x03ff0c20`), so rollback
-restores them. Survival always uses stage 9, Story its ladder and the tag
-lists stay as they were. Time Attack was played with this build; which menu
-paths reach the rotation and the draw was not traced.
+Modes that pick stages without Stage Select read fixed lists, so Miyama and
+the full 22-stage pool are wired into those too. Time Attack (game mode 4)
+fills one stage per opponent from the 20 stages at `0x692ba4`
+(`battle_fill_random_stages`, `0xc7fd0`, cdecl list and count); a pick in a
+stage group becomes a random member of that group. The fill now gets that pool
+plus 18, with the Miyama group narrowed to 18, 64, 63 and 65 only while it
+runs, so 27 never comes up. Tag Time Attack (`0xc7770`) and Team Battle
+(`0xc7410`), both reached via `0xcced0`, shuffle five stages inline from the
+five-stage list; `stage_select.c` refills their five-bout course from the
+22-stage pool once when a new course starts (`0x8783ec == 0` and
+`0x8a3924 == 1`). `battle_pick_next_stage` (`0xc7c80`) steps rematches through
+the 21 stages at `0x692bd0` (`g_stage_rotation_index`, `0x8783b5`) or the five
+tag stages (`0x692bc8`, via `0x87d3ec` in Tag and `0x87d48c` in Team Battle),
+or draws one at random through `rand_below` (`0xc4410`, `rand() % EAX`, from
+`0xc7e86`, `0xc447e`, `0xc7ce2`, `0xc7dfc` and `0xc44ab`). Singles rematches
+append Miyama after the 21st stage; Tag and Team Battle keep their native
+`0..4` indices in range for other readers while tracking separate 22-stage
+cursors in the reserved kernel page (`0x03ff0c1a`, `0x03ff0c1b`, cleared by
+`0xc60b0`), and all five random draws pick from all 22 stages (using the
+Miyama row's current variant) before `0xc7c80` substitutes the chosen stage.
+The pending step, draw result, Tag/Team cursors and pool copy sit in the
+reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
+Survival always uses stage 9 and Story keeps its ladder.
+
+Running non-tag stages in Tag and Team Battle also hits five engine limits
+that `tag_stage.c` handles:
+
+- **Reserve fighter banks (`0xc5650`)**. Stages 24, 52 and 57 have entries
+  in the optional stage actor table at `0x693350`. The loader can replace
+  the inactive partner's model and motions with a background actor's.
+  Tag and Team Battle skip that load, leaving the bank available to the
+  selected fighter. Singles still load the stage actors.
+- **Two-tier partner slot preservation (`0xc5d40`):** Online fight setup
+  (`0xce2d2`) and Battle Record (`0x13cc20`) call `0xc5d40` to borrow a 6 MiB
+  scratch buffer. Because four-bank modes use all four fighter slots, retail
+  evicts and repurposes stage slot `g_stage_slot ^ 1`, which hangs `0xc91e0`
+  if a fighter falls to a two-slot partner stage (`0/3`, `1/26`, `8/33`,
+  `12/13`, `15/16`, `21/30`). For Tag and Team Battle on any stage with a
+  partner marker (`0x695978[stage] != 0xff`), `0xc5d40` returns a dedicated
+  6 MiB host region at `XBOX_STAGE_SCRATCH_BASE` (`0x08000000`, registered in
+  `runner.cpp` alongside guest RAM without disabling `recomp_fast_ram` in
+  `runtime.c`). `d3d_texture_model.c`, `d3d8_resource_adapter.c` and
+  `d3d8_draw_adapter.c` preserve and bounds-check textures/palettes in that
+  range so banks 8 and 9 render from it directly.
+- **Tag-in entry fallback (`0x10bc40`).** The five retail Tag stages
+  (`9`, `51`, `54`, `55`, `56`) keep their authored jump-in points in `0x6ad790`.
+  Other stages use the game's nearest wall. If no wall is found or its
+  height puts the entry at or below the landing or more than six units above
+  it, the partner jumps from three units up and two units beyond the landing,
+  away from the opponent. Returning a point
+  lets `0x10e6a0` start move `0x35`. During that move `0x10e910` clears both
+  pending actions before `0x115eb0` can process a second tag (`0xc4`).
+- **Third-actor tier shift (`0x102dc0`):** When a fall shifts/rotates both
+  active fighters, the wrapper recovers the common rigid transform from side 0
+  and applies it to an active third tag actor (`0x8a8c78`) and its stream
+  pose (`0x8a9454`).
+- **Tag KO replay (`0xe6af0`) and spectator stream (`0xff5e0` / `0x1000b0`):**
+  KO replay restores `g_stage_slot`, area (`0x87d570`), previous area
+  (`0x87d571`) and fall state (`0x87d225`) in Tag as singles does, disabling
+  interpolation across tier boundaries. For online spectators on non-retail
+  tag stages, `0xff5e0` / `0x1000b0` pack the game's 3-byte singles stage
+  state (`0x100230` / `0x100310`) into the 77-byte frame without changing wire
+  size — flagging bit 7 of tail byte 11 and storing the 3 bytes in unused
+  partner relative position bytes (`+3..+5`) when no partner is on screen, or
+  in the low 4 mantissa bits of the six spectator fighter xyz floats during an
+  active tag swap.
+
+Time Attack (singles) was played with an earlier build; the expanded Tag and
+Team Battle stage lists, rotations, five-bout courses, two-tier transition,
+KO replay rewind and spectator stream codec have been verified in unit tests
+(`recomp-runtime-stage-select`, `recomp-runtime-tag-stage`,
+`recomp-runtime-d3d8-draw-adapter`, `recomp-runtime-kernel`) and lifted-code
+probes, and have not yet been played through in a full live Tag or Team match.
 
 Every costume and character is offered. The game data pointer at `0x87cfa8`
 (observed `0x7feae0`) points 0xf200 into the active profile's 0x12118-byte

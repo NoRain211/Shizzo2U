@@ -3,6 +3,7 @@
 #include "d3d8_adapter.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
+#include "xbox_memory_layout.h"
 
 #include <string.h>
 
@@ -231,7 +232,7 @@ static LevelView level_view(uint32_t resource, uint32_t level)
                 (format == 0xeu || format == 0xfu) ? stored_width * 4u : stored_width * bits / 8u;
             break;
         }
-        if (view.desc.data > RECOMP_XBOX_RAM_SIZE - bytes) recomp_stop(2, "d3d8:resource-size");
+        if (bytes > xbox_texture_remaining(view.desc.data)) recomp_stop(2, "d3d8:resource-size");
         view.desc.data += (uint32_t)bytes;
         if (width > 1u) width >>= 1u;
         if (height > 1u) height >>= 1u;
@@ -295,7 +296,7 @@ static void resource_register(void)
             height = height > 1u ? height >> 1u : 1u;
             depth = depth > 1u ? depth >> 1u : 1u;
         }
-        if (bytes > RECOMP_XBOX_RAM_SIZE - desc.data) recomp_stop(2, "d3d8:resource-size");
+        if (bytes > xbox_texture_remaining(desc.data)) recomp_stop(2, "d3d8:resource-size");
         recomp_d3d8_invalidate_textures(desc.data, (uint32_t)bytes);
     } else if ((value & TYPE_MASK) == 0x40000u || (value & TYPE_MASK) == 0x50000u) {
         /* The game re-registers render-target textures between rendering and

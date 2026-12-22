@@ -2151,7 +2151,21 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     notify_pkt[10] = 1u;
     feed_body(LIVE_TV_NOTIFY, notify_pkt, sizeof notify_pkt);
     check("TV_NOTIFY callback fires", tv_notify_calls == 1u &&
-        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u);
+        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u &&
+        tv_got_notify.gamertag[0] == '\0');
+
+    uint8_t notify_join_pkt[19u + 16u];
+    memset(notify_join_pkt, 0, sizeof notify_join_pkt);
+    memcpy(notify_join_pkt, kid, 8u);
+    notify_join_pkt[8] = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    notify_join_pkt[9] = 2u;
+    notify_join_pkt[10] = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    memcpy(notify_join_pkt + 19u, "HAYATE", 6u);
+    feed_body(LIVE_TV_NOTIFY, notify_join_pkt, sizeof notify_join_pkt);
+    check("TV_NOTIFY with trailing gamertag decodes viewer tag", tv_notify_calls == 2u &&
+        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_VIEWERS && tv_got_notify.value == 2u &&
+        tv_got_notify.extra == RECOMP_LIVE_TV_VIEWERS_JOINED &&
+        strcmp(tv_got_notify.gamertag, "HAYATE") == 0);
 
     /* Short 8-byte failing TV_STATUS completes immediately with the server HRESULT. */
     captured_count = 0u;

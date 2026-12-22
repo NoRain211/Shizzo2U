@@ -19,6 +19,7 @@ enum {
     TV_LEAVE_RETRY_MS = 5000u,
     TV_NOTICE_MS = 4500u,
     TV_END_STEP_MS = 5000u, /* a step of a watched fight's end goes on without the game after this */
+    TV_VIEWER_JOIN_NOTICE_MS = 3000u,
     TV_GAME_SFX_PLAY_EX = 0x000fe450u,
 };
 
@@ -82,6 +83,7 @@ static struct {
     /* Publisher state (when playing in a real lobby). */
     uint8_t real_kid[8];
     uint8_t lobby_viewers;
+    bool lobby_viewers_seen;
     uint64_t lobby_publisher_xuid;
     uint64_t last_lobby_state_ms;
     uint64_t last_score_ms;
@@ -107,7 +109,7 @@ static void sync_backend(void)
     if (cur != tv.backend) recomp_live_tv_attach_backend(cur);
 }
 
-static void tv_set_notice(const char *message)
+static void tv_set_notice_for(const char *message, uint64_t duration_ms)
 {
     if (message == NULL) {
         tv.notice[0] = '\0';
@@ -115,7 +117,12 @@ static void tv_set_notice(const char *message)
         return;
     }
     snprintf(tv.notice, sizeof tv.notice, "%s", message);
-    tv.notice_until_ms = tv.now_ms + TV_NOTICE_MS;
+    tv.notice_until_ms = tv.now_ms + duration_ms;
+}
+
+static void tv_set_notice(const char *message)
+{
+    tv_set_notice_for(message, TV_NOTICE_MS);
 }
 
 static void local_user_or_zero(RecompLiveUser *out)
@@ -494,10 +501,25 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
         if (watching_this) {
             tv.watch_viewers = notify->value;
         } else if (!kid_zero(tv.real_kid) && memcmp(notify->kid, tv.real_kid, 8u) == 0) {
-            const bool became_watched = tv.lobby_viewers == 0u && notify->value > 0u;
+            const uint8_t prev_viewers = tv.lobby_viewers;
+            const bool had_viewers_sync = tv.lobby_viewers_seen;
+            const bool became_watched = prev_viewers == 0u && notify->value > 0u;
             tv.lobby_viewers = notify->value;
+            tv.lobby_viewers_seen = true;
             tv.lobby_publisher_xuid = notify->xuid;
             if (became_watched) tv.header_published = false;
+            if (notify->extra == RECOMP_LIVE_TV_VIEWERS_JOINED) {
+                if (notify->gamertag[0] != '\0') {
+                    char msg[sizeof tv.notice];
+                    snprintf(msg, sizeof msg, "%.*s has joined DOA TV",
+                        (int)sizeof notify->gamertag, notify->gamertag);
+                    tv_set_notice_for(msg, TV_VIEWER_JOIN_NOTICE_MS);
+                } else {
+                    tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+                }
+            } else if (notify->extra == 0u && had_viewers_sync && notify->value > prev_viewers) {
+                tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+            }
         }
         break;
     case RECOMP_LIVE_TV_EVENT_CLOSED:
@@ -894,13 +916,17 @@ bool recomp_live_tv_menu_shortcuts_allowed(void)
     return live_tv_frontend_idle_screen(&screen) && screen.session_players == 0u;
 }
 
-bool recomp_live_tv_can_step_back_now(void)
+bool recomp_live_tv_in_session_lobby_idle(void)
 {
-    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active() || recomp_game_live_is_host())
-        return false;
+    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active()) return false;
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
     return live_tv_frontend_idle_screen(&screen) && screen.live_page == TV_PAGE_SESSION_LOBBY;
+}
+
+bool recomp_live_tv_can_step_back_now(void)
+{
+    return !recomp_game_live_is_host() && recomp_live_tv_in_session_lobby_idle();
 }
 
 bool recomp_live_tv_request_step_back(void)
@@ -1042,6 +1068,7 @@ static void tick_real_lobby_host(uint64_t now_ms)
     if (memcmp(tv.real_kid, cur_kid, 8u) != 0) {
         memcpy(tv.real_kid, cur_kid, 8u);
         tv.lobby_viewers = 0u;
+        tv.lobby_viewers_seen = false;
         tv.lobby_publisher_xuid = 0u;
         tv.header_published = false;
         tv.step_back_after_match = false;
@@ -1081,6 +1108,8 @@ void recomp_live_tv_tick(uint64_t now_ms)
     tv.now_ms = now_ms;
     poll_requests();
     (void)recomp_live_tv_enforce_fighter_isolation();
+
+    if (tv.notice_until_ms != 0u && now_ms >= tv.notice_until_ms) tv_set_notice(NULL);
 
     if (tv.offer_seconds != 0u && tv.offer_deadline_ms != 0u) {
         if (now_ms >= tv.offer_deadline_ms) tv.offer_seconds = 0u;

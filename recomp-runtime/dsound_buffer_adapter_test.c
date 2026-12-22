@@ -24,6 +24,8 @@ static struct Allocation { uint32_t base, size; int live; } allocations[1024];
 static uint64_t now, wall;
 static int ready = 1, muted;
 static uint32_t output_calls, resets, route_calls;
+static int32_t slot_volumes[256];
+static uint32_t slot_submits[256];
 static float listener[6], route_dry[18], route_wet[6];
 static uint32_t speakers = 2u;
 static uint32_t route_channels;
@@ -84,6 +86,8 @@ void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t byte
     CHECK(slot < 256 && bytes <= sizeof output.pcm && pcm && ready);
     if (muted) return;
     ++output_calls;
+    slot_volumes[slot] = volume;
+    ++slot_submits[slot];
     output.bytes = bytes; output.rate = rate; output.channels = channels;
     output.bits = bits; output.volume = volume;
     memcpy(output.pcm, pcm, bytes);
@@ -146,6 +150,8 @@ static void fixture(uint16_t tag, uint16_t channels, uint32_t bytes)
     memset(allocations, 0, sizeof allocations);
     allocated = freed = 0; cursor = 0x10000u; owners = 1u; device = DEVICE;
     fail_after = -1; now = wall = 0; ready = 1; muted = 0; output_calls = resets = 0;
+    memset(slot_volumes, 0, sizeof slot_volumes);
+    memset(slot_submits, 0, sizeof slot_submits);
     memset(&output, 0, sizeof output);
     write32(DEVICE, DEVICE_SETTINGS);
     memset(recomp_memory(DESC, 24), 0, 24);
@@ -890,11 +896,39 @@ static void test_rollback_voice_reconcile(void)
     free(saved);
 }
 
+static void test_music_mute(void)
+{
+    fixture(1, 1, 0);
+    uint32_t bgm = create();
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t sfx = read32(OUTPUT);
+    CHECK(CALL(0x365793, bgm, DATA, 80) == 0);
+    CHECK(CALL(0x365793, sfx, DATA, 80) == 0);
+    int32_t vol = 0;
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x364802, bgm, 0, 0, 1) == 0); /* Play looping */
+    CHECK(CALL(0x364802, sfx, 0, 0, 1) == 0);
+    recomp_dsound_buffer_set_music_mute(bgm);
+    CHECK(recomp_dsound_buffer_music_mute_status(&vol) && vol == -600);
+    now += 20;
+    recomp_dsound_buffers_pump();
+    /* bgm (slot 0) submits muted (-10000), sfx (slot 1) submits at its real volume (-600). */
+    CHECK(output_calls == 2 && slot_submits[0] == 1 && slot_volumes[0] == -10000 &&
+        slot_submits[1] == 1 && slot_volumes[1] == -600);
+    /* Stopping bgm reports not playing; clearing music mute restores normal status. */
+    CHECK(CALL(0x364826, bgm) == 0);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    recomp_dsound_buffer_set_music_mute(0u);
+    CHECK(!recomp_dsound_buffer_music_mute_status(&vol));
+    CHECK(CALL(0x363641, bgm) == 0 && CALL(0x363641, sfx) == 0);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
     test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
+    test_music_mute();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;

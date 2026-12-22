@@ -204,8 +204,8 @@ def rebuild_after_update(receipt_path):
         command = ([str(ROOT / "build_steamdeck.sh")] if on_steamos()
                    else [sys.executable, str(ROOT / "tools/build_game.py")])
         if subprocess.call(command + ["--update"], cwd=ROOT):
-            raise ValueError(f"The build after the update to {version} failed. Choose BUILD in the launcher"
-                             " with your Disc 2 ISO; if that fails too, report its last line")
+            raise ValueError(f"The build after the update to {version} failed. Choose or drop your Disc 2 ISO"
+                             " in the launcher; if that fails too, report its last line")
 
 
 def sync_pending_doa3_costumes(disc):

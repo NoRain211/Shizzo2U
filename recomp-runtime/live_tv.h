@@ -65,10 +65,14 @@ bool recomp_live_tv_spectating(void);
 RecompLiveTvMode recomp_live_tv_mode(void);
 /* The confirmed DOA TV subscription on a logged-on account supplies chat's session id without player presence. */
 bool recomp_live_tv_chat_kid(uint8_t kid[8]);
-/* Live viewer count of the lobby this runner is currently playing in (or watching). */
+/* Test-facing oracle: live viewer count of the lobby this runner is playing in or watching. */
 uint8_t recomp_live_tv_viewer_count(void);
 /* True when this runner is a fighter in a real lobby and should upload msg10 to the matchmaker. */
 bool recomp_live_tv_should_publish(void);
+
+/* Advance the TV clock before backend packet callbacks run so notices and
+   deadlines set during dispatch use the current frame time. */
+void recomp_live_tv_set_now_ms(uint64_t now_ms);
 
 /* Once per frame (called from recomp_live_pump / frame tick): polls pending
    TV requests, pushes host lobby state, advances waitlist countdowns, handles
