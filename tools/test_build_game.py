@@ -797,14 +797,18 @@ class OptionalDiscBuildTests(unittest.TestCase):
         (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
         christie_dir = self.root / "private" / "christie"
         christie_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+        for name in (
+            "christie.bin", "voice.afs", "cos00.xpr",
+            "tag_ch.mot", "tag_hc.mot", "helena_cameras.bin",
+        ):
             (christie_dir / name).write_bytes(b"ok")
         (self.root / "private" / "launcher.json").write_text(
             json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
         )
 
         call = Mock(return_value=0)
-        with patch("build_game.discover_discs", side_effect=AssertionError("should not need auto-search")):
+        with patch("build_game.discover_discs", side_effect=AssertionError("should not need auto-search")), \
+                patch("optional_discs.discover_discs", side_effect=AssertionError("should not need auto-search")):
             result, _output = self.run_main(["--update"], call)
         self.assertEqual(result, 0)
         commands = [c.args[0][1:] for c in call.call_args_list]
