@@ -16,6 +16,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -37,7 +40,7 @@ typedef struct Buffer {
     RecompDsoundBufferModel model;
     RecompDsoundMixModel mix;
     /* CTRL3D: the 5849 3D block fields DOA2 sets and their voice terms. */
-    bool is3d;
+    bool is3d, dirty_3d;
     float position[3], velocity[3], min_distance, max_distance, distance_factor, rolloff;
     int32_t distance_volume, center_front, center, pan_front, pan_rear; /* hundredths of dB */
     int32_t doppler;                               /* 4096 per octave */
@@ -50,6 +53,38 @@ typedef struct Buffer {
     uint32_t generation;
 } Buffer;
 static Buffer buffers[BUFFER_COUNT];
+static uint64_t active_mask[4], playing_mask[4], dirty_3d_mask[4];
+static uint32_t handle_table[BUFFER_COUNT];
+
+static inline void mask_set(uint64_t mask[4], uint32_t slot) { mask[slot >> 6] |= UINT64_C(1) << (slot & 63u); }
+static inline void mask_clear(uint64_t mask[4], uint32_t slot) { mask[slot >> 6] &= ~(UINT64_C(1) << (slot & 63u)); }
+static inline bool mask_test(const uint64_t mask[4], uint32_t slot) { return (mask[slot >> 6] & (UINT64_C(1) << (slot & 63u))) != 0u; }
+static inline bool mask_any(const uint64_t mask[4]) { return (mask[0] | mask[1] | mask[2] | mask[3]) != 0u; }
+static inline void set_dirty_3d(Buffer *buffer, bool dirty)
+{
+    const uint32_t slot = (uint32_t)(buffer - buffers);
+    buffer->dirty_3d = dirty;
+    if (dirty) mask_set(dirty_3d_mask, slot);
+    else mask_clear(dirty_3d_mask, slot);
+}
+static inline uint32_t ctz64(uint64_t bits)
+{
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+    unsigned long index;
+    _BitScanForward64(&index, bits);
+    return (uint32_t)index;
+#elif defined(_MSC_VER)
+    unsigned long index;
+    if ((uint32_t)bits != 0u) {
+        _BitScanForward(&index, (uint32_t)bits);
+        return (uint32_t)index;
+    }
+    _BitScanForward(&index, (uint32_t)(bits >> 32));
+    return 32u + (uint32_t)index;
+#else
+    return (uint32_t)__builtin_ctzll(bits);
+#endif
+}
 /* On the frame-locked clock, host output's own place in each buffer, on the
    real clock (heard_span). Outside the rollback state: what was heard stays heard. */
 typedef struct Heard {
@@ -74,18 +109,27 @@ static void apply_routing(Buffer *buffer);
 static bool output_lock_held(void) { return false; }
 void recomp_dsound_output_lock(void) {}
 void recomp_dsound_output_unlock(void) {}
+static void pump_wake(void) {}
 #elif defined(_WIN32)
 static SRWLOCK output_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE pump_cond = CONDITION_VARIABLE_INIT;
 static _Thread_local bool output_held;
 static bool output_lock_held(void) { return output_held; }
 void recomp_dsound_output_lock(void) { AcquireSRWLockExclusive(&output_lock); output_held = true; }
 void recomp_dsound_output_unlock(void) { output_held = false; ReleaseSRWLockExclusive(&output_lock); }
+static void pump_wake(void) { WakeAllConditionVariable(&pump_cond); }
 #else
 static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pump_cond;
+static bool pump_cond_ready;
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+static bool pump_cond_monotonic;
+#endif
 static _Thread_local bool output_held;
 static bool output_lock_held(void) { return output_held; }
 void recomp_dsound_output_lock(void) { pthread_mutex_lock(&output_lock); output_held = true; }
 void recomp_dsound_output_unlock(void) { output_held = false; pthread_mutex_unlock(&output_lock); }
+static void pump_wake(void) { if (pump_cond_ready) pthread_cond_broadcast(&pump_cond); }
 #endif
 /* Both are read and written only under the output lock. */
 static bool pump_stopping;
@@ -109,22 +153,40 @@ size_t recomp_dsound_buffer_state_size(void)
 {
     return sizeof(BufferHead) + BUFFER_COUNT * (RECORD_HEAD + sizeof(Buffer));
 }
+static uint32_t canonical(uint32_t address);
+static bool frame_clock;       /* read and written only under the output lock */
+static bool output_suppressed; /* read and written only under the output lock */
+
+static void sync_playing_slot(uint32_t slot)
+{
+    const bool playing = buffers[slot].pcm != NULL &&
+        ((mask_test(active_mask, slot) && buffers[slot].model.playing != 0u) ||
+            (frame_clock && heard[slot].identity != 0u && heard[slot].model.playing != 0u));
+    if (playing) mask_set(playing_mask, slot);
+    else mask_clear(playing_mask, slot);
+}
+
 void recomp_dsound_buffer_state_save(void *state)
 {
     static const RecompHrtfVoice silent;
     uint8_t *out = state, *at = out + sizeof(BufferHead);
     uint32_t count = 0u;
     recomp_dsound_output_lock();
-    for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) {
-        const Buffer *buffer = &buffers[slot];
-        if (!buffer->root) continue;
-        const uint32_t record[2] = {slot, memcmp(&buffer->hrtf, &silent, sizeof silent) != 0};
-        memcpy(at, record, sizeof record), at += sizeof record;
-        memcpy(at, buffer, VOICE_OFFSET), at += VOICE_OFFSET;
-        if (record[1]) memcpy(at, &buffer->hrtf, sizeof buffer->hrtf), at += sizeof buffer->hrtf;
-        memcpy(at, (const uint8_t *)buffer + AFTER_VOICE, sizeof *buffer - AFTER_VOICE);
-        at += sizeof *buffer - AFTER_VOICE;
-        ++count;
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t slot = (w << 6) | bit;
+            const Buffer *buffer = &buffers[slot];
+            const uint32_t record[2] = {slot, memcmp(&buffer->hrtf, &silent, sizeof silent) != 0};
+            memcpy(at, record, sizeof record), at += sizeof record;
+            memcpy(at, buffer, VOICE_OFFSET), at += VOICE_OFFSET;
+            if (record[1]) memcpy(at, &buffer->hrtf, sizeof buffer->hrtf), at += sizeof buffer->hrtf;
+            memcpy(at, (const uint8_t *)buffer + AFTER_VOICE, sizeof *buffer - AFTER_VOICE);
+            at += sizeof *buffer - AFTER_VOICE;
+            ++count;
+        }
     }
     recomp_dsound_output_unlock();
     const BufferHead head = {count, (uint32_t)(at - out - sizeof head)};
@@ -140,16 +202,42 @@ void recomp_dsound_buffer_state_restore(const void *state)
     for (uint32_t i = 0u; i < head.count; ++i) {
         uint32_t record[2];
         memcpy(record, at, sizeof record), at += sizeof record;
-        Buffer *buffer = &buffers[record[0]];
-        saved[record[0]] = true;
+        const uint32_t slot = record[0];
+        Buffer *buffer = &buffers[slot];
+        saved[slot] = true;
         memcpy(buffer, at, VOICE_OFFSET), at += VOICE_OFFSET;
         if (record[1]) memcpy(&buffer->hrtf, at, sizeof buffer->hrtf), at += sizeof buffer->hrtf;
         else memset(&buffer->hrtf, 0, sizeof buffer->hrtf);
         memcpy((uint8_t *)buffer + AFTER_VOICE, at, sizeof *buffer - AFTER_VOICE);
         at += sizeof *buffer - AFTER_VOICE;
+        if (buffer->root) {
+            mask_set(active_mask, slot);
+            handle_table[slot] = canonical(buffer->root + PUBLIC_OFFSET);
+            if (buffer->is3d && buffer->dirty_3d) mask_set(dirty_3d_mask, slot);
+            else mask_clear(dirty_3d_mask, slot);
+        } else {
+            mask_clear(active_mask, slot);
+            mask_clear(dirty_3d_mask, slot);
+            handle_table[slot] = 0u;
+        }
+        sync_playing_slot(slot);
     }
-    for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot)
-        if (!saved[slot] && buffers[slot].root) memset(&buffers[slot], 0, sizeof buffers[slot]);
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t slot = (w << 6) | bit;
+            if (!saved[slot]) {
+                memset(&buffers[slot], 0, sizeof buffers[slot]);
+                mask_clear(active_mask, slot);
+                mask_clear(dirty_3d_mask, slot);
+                handle_table[slot] = 0u;
+            }
+            sync_playing_slot(slot);
+        }
+    }
+    if (!output_suppressed && mask_any(playing_mask)) pump_wake();
     recomp_dsound_output_unlock();
 }
 /* SyncTest: bytes past the packed part are stale. */
@@ -161,10 +249,8 @@ bool recomp_dsound_buffer_state_equal(const void *left, const void *right, size_
     return memcmp(left, right, sizeof head + head.used) == 0;
 }
 
-static bool output_suppressed; /* read and written only under the output lock */
 static bool output_muted;      /* the Jukebox plays over the game; under the output lock too */
 static uint32_t music_mute_handle; /* single muted BGM buffer handle (canonical), or 0 */
-static bool frame_clock;       /* read and written only under the output lock */
 static int32_t last_3d_volume_db = -1000; /* live in-game 3D SFX/voice level, under output_lock */
 static float last_3d_wet = 0.45f;         /* live stage reverb send on 3D voices, under output_lock */
 static RecompDsoundSpatialHint last_3d_spatial; /* latest audible 3D HRTF + routing, under output_lock */
@@ -182,7 +268,7 @@ void recomp_dsound_buffer_set_output_suppressed(bool suppressed)
         for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) {
             const bool had_hidden_reset = hidden_reset[slot];
             hidden_reset[slot] = false;
-            const bool alive = buffers[slot].root != 0u;
+            const bool alive = mask_test(active_mask, slot);
             if (heard[slot].identity != 0u &&
                 (!alive || had_hidden_reset || heard[slot].identity != identity[slot] ||
                     heard[slot].generation != buffers[slot].generation)) {
@@ -190,9 +276,12 @@ void recomp_dsound_buffer_set_output_suppressed(bool suppressed)
                 heard[slot].identity = 0u;
             }
             if (alive) apply_routing(&buffers[slot]);
+            sync_playing_slot(slot);
         }
+        if (mask_any(playing_mask)) pump_wake();
     } else if (!suppressed) {
         memset(hidden_reset, 0, sizeof hidden_reset);
+        if (mask_any(playing_mask)) pump_wake();
     }
     recomp_dsound_output_unlock();
 }
@@ -208,6 +297,8 @@ void recomp_dsound_buffer_set_frame_clock(bool locked)
 {
     recomp_dsound_output_lock();
     frame_clock = locked;
+    for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) sync_playing_slot(slot);
+    if (!output_suppressed && mask_any(playing_mask)) pump_wake();
     recomp_dsound_output_unlock();
 }
 
@@ -225,6 +316,17 @@ void recomp_dsound_buffer_spatial_hint(RecompDsoundSpatialHint *out)
     if (out == NULL) return;
     recomp_dsound_output_lock();
     *out = last_3d_spatial;
+    recomp_dsound_output_unlock();
+}
+
+void recomp_dsound_buffer_hit_voice_hints(int32_t *volume_db, float *wet_send, bool *muted,
+    RecompDsoundSpatialHint *spatial)
+{
+    recomp_dsound_output_lock();
+    if (volume_db != NULL) *volume_db = last_3d_volume_db;
+    if (wet_send != NULL) *wet_send = last_3d_wet;
+    if (muted != NULL) *muted = output_muted;
+    if (spatial != NULL) *spatial = last_3d_spatial;
     recomp_dsound_output_unlock();
 }
 
@@ -249,12 +351,18 @@ bool recomp_dsound_buffer_music_mute_status(int32_t *volume_out)
     int32_t volume = -1590;
     recomp_dsound_output_lock();
     if (music_mute_handle != 0u) {
-        for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) {
-            const Buffer *b = &buffers[i];
-            if (b->root != 0u && b->root + PUBLIC_OFFSET == music_mute_handle) {
-                playing = b->model.playing != 0u;
-                volume = b->volume;
-                break;
+        for (uint32_t w = 0u; w < 4u; ++w) {
+            uint64_t bits = active_mask[w];
+            while (bits) {
+                const uint32_t bit = ctz64(bits);
+                bits &= bits - 1u;
+                const uint32_t i = (w << 6) | bit;
+                if (handle_table[i] == music_mute_handle) {
+                    playing = buffers[i].model.playing != 0u;
+                    volume = buffers[i].volume;
+                    w = 4u;
+                    break;
+                }
             }
         }
     }
@@ -306,11 +414,18 @@ static uint64_t wall_ms(void)
 static Buffer *buffer_at(uint32_t handle)
 {
     uint32_t address = canonical(handle);
-    for (uint32_t i = 0; i < BUFFER_COUNT; ++i) {
-        Buffer *buffer = &buffers[i];
-        if (buffer->root && address == buffer->root + PUBLIC_OFFSET &&
-            read32(buffer->root + 4u) == buffer->references &&
-            read32(address) == buffer->settings) return buffer;
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t i = (w << 6) | bit;
+            if (handle_table[i] == address) {
+                Buffer *buffer = &buffers[i];
+                if (read32(buffer->root + 4u) == buffer->references &&
+                    read32(address) == buffer->settings) return buffer;
+            }
+        }
     }
     recomp_stop(2, "dsound:buffer-handle-invalid:%08x", handle);
     return NULL;
@@ -422,15 +537,54 @@ static void apply_routing(Buffer *buffer)
 static void refresh_routing(bool only_3d)
 {
     recomp_dsound_output_lock();
-    for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root && (!only_3d || buffers[i].is3d)) {
-        update_3d(&buffers[i]);
-        apply_routing(&buffers[i]);
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t slot = (w << 6) | bit;
+            Buffer *buffer = &buffers[slot];
+            if (only_3d && !buffer->is3d) continue;
+            set_dirty_3d(buffer, false);
+            update_3d(buffer);
+            apply_routing(buffer);
+        }
     }
     recomp_dsound_output_unlock();
 }
 
 void recomp_dsound_buffers_refresh_routing(void) { refresh_routing(false); }
 void recomp_dsound_buffers_refresh_3d(void) { refresh_routing(true); }
+
+void recomp_dsound_buffers_flush_dirty_3d(void)
+{
+    recomp_dsound_output_lock();
+    if (!mask_any(dirty_3d_mask)) {
+        recomp_dsound_output_unlock();
+        return;
+    }
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = dirty_3d_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t slot = (w << 6) | bit;
+            if (!mask_test(active_mask, slot)) {
+                mask_clear(dirty_3d_mask, slot);
+                continue;
+            }
+            Buffer *buffer = &buffers[slot];
+            if (!buffer->is3d || !buffer->dirty_3d) {
+                mask_clear(dirty_3d_mask, slot);
+                continue;
+            }
+            set_dirty_3d(buffer, false);
+            update_3d(buffer);
+            apply_routing(buffer);
+        }
+    }
+    recomp_dsound_output_unlock();
+}
 
 static uint32_t read_mix(RecompDsoundMixModel *mix, uint32_t address, bool replace, bool is3d)
 {
@@ -646,6 +800,7 @@ static void pump(Buffer *buffer, uint64_t now, uint64_t wall, bool background)
         bytes = recomp_dsound_buffer_consume(&buffer->model, now, &offset);
     }
     if (bytes) output_span(buffer, offset, bytes, background);
+    sync_playing_slot(slot);
 }
 
 static void pump_one(Buffer *buffer, uint64_t now)
@@ -692,6 +847,7 @@ static void output_span(Buffer *buffer, uint32_t offset, uint32_t bytes, bool ba
         if (!background) recomp_stop(2, "%s", failure);
         if (frame_clock) heard[slot].model.playing = 0u;
         else buffer->model.playing = 0u;
+        sync_playing_slot(slot);
         pump_failure = failure;
         return;
     }
@@ -777,45 +933,93 @@ static void update_3d(Buffer *buffer)
     }
 }
 
+static void pump_playing_locked(uint64_t now, uint64_t wall, bool background)
+{
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = playing_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t i = (w << 6) | bit;
+            if (mask_test(active_mask, i)) pump(&buffers[i], now, wall, background);
+            else mask_clear(playing_mask, i);
+        }
+    }
+}
+
 void recomp_dsound_buffers_pump(void)
 {
     recomp_dsound_output_lock();
     if (pump_failure) recomp_stop(2, "%s", pump_failure);
-    const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
-    for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, wall, false);
+    if (mask_any(active_mask)) {
+        if (!recomp_audio_output_ready()) recomp_stop(2, "dsound:audio-output-failed");
+        const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
+        game_pump_ms = now;
+        pump_playing_locked(now, wall, false);
+    }
     recomp_dsound_output_unlock();
 }
 
 #ifndef RECOMP_DSOUND_TEST_CLOCK
 static bool pump_started; /* under the output lock; a failed start retries at the next buffer */
 
-/* Returns false once reset has stopped the pump. */
-static bool pump_pass(void)
-{
-    recomp_dsound_output_lock();
-    const bool running = !pump_stopping;
-    if (running) {
-        const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
-        for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, wall, true);
-    }
-    if (!running) pump_started = false; /* the next buffer starts another */
-    recomp_dsound_output_unlock();
-    return running;
-}
-
 #ifdef _WIN32
 static DWORD WINAPI pump_thread(LPVOID unused)
 {
     (void)unused;
-    do Sleep(5u); while (pump_pass());
+    recomp_dsound_output_lock();
+    for (;;) {
+        while (!pump_stopping && !mask_any(playing_mask)) {
+            SleepConditionVariableSRW(&pump_cond, &output_lock, INFINITE, 0u);
+        }
+        if (pump_stopping) {
+            pump_started = false; /* the next buffer starts another */
+            break;
+        }
+        const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
+        pump_playing_locked(now, wall, true);
+        if (pump_stopping) {
+            pump_started = false;
+            break;
+        }
+        SleepConditionVariableSRW(&pump_cond, &output_lock, 10u, 0u);
+    }
+    recomp_dsound_output_unlock();
     return 0u;
 }
 #else
 static void *pump_thread(void *unused)
 {
     (void)unused;
-    const struct timespec period = {0, 5000000};
-    do nanosleep(&period, NULL); while (pump_pass());
+    recomp_dsound_output_lock();
+    for (;;) {
+        while (!pump_stopping && !mask_any(playing_mask)) {
+            pthread_cond_wait(&pump_cond, &output_lock);
+        }
+        if (pump_stopping) {
+            pump_started = false;
+            break;
+        }
+        const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
+        pump_playing_locked(now, wall, true);
+        if (pump_stopping) {
+            pump_started = false;
+            break;
+        }
+        struct timespec deadline;
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+        clock_gettime(pump_cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &deadline);
+#else
+        clock_gettime(CLOCK_REALTIME, &deadline);
+#endif
+        deadline.tv_nsec += 10000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&pump_cond, &output_lock, &deadline);
+    }
+    recomp_dsound_output_unlock();
     return NULL;
 }
 #endif
@@ -832,10 +1036,21 @@ static void start_pump(void)
 #ifdef _WIN32
     HANDLE thread = CreateThread(NULL, 0u, pump_thread, NULL, 0u, NULL);
     pump_started = thread != NULL;
-    if (thread) { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL); CloseHandle(thread); }
+    if (thread) { SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST); CloseHandle(thread); }
 #else
+    if (!pump_cond_ready) {
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+        pthread_condattr_t attr;
+        pthread_condattr_init(&attr);
+        pump_cond_monotonic = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0;
+        pump_cond_ready = pthread_cond_init(&pump_cond, &attr) == 0;
+        pthread_condattr_destroy(&attr);
+#else
+        pump_cond_ready = pthread_cond_init(&pump_cond, NULL) == 0;
+#endif
+    }
     pthread_t thread;
-    pump_started = pthread_create(&thread, NULL, pump_thread, NULL) == 0;
+    pump_started = pump_cond_ready && pthread_create(&thread, NULL, pump_thread, NULL) == 0;
     if (pump_started) pthread_detach(thread);
 #endif
     if (!pump_started) fprintf(stderr, "recomp dsound: output pump thread failed to start\n");
@@ -845,6 +1060,10 @@ static void start_pump(void)
 static void dispose(Buffer *buffer)
 {
     const uint32_t slot = (uint32_t)(buffer - buffers);
+    mask_clear(active_mask, slot);
+    mask_clear(playing_mask, slot);
+    mask_clear(dirty_3d_mask, slot);
+    handle_table[slot] = 0u;
     if (!output_suppressed) recomp_audio_output_reset_voice(slot);
     else hidden_reset[slot] = true;
     if (buffer->owned) recomp_kernel_free_pool(buffer->owned);
@@ -856,15 +1075,25 @@ static void dispose(Buffer *buffer)
 void recomp_dsound_buffers_reset(void)
 {
     /* A stop raised under the lock exits through here; the process ends anyway. */
-    if (output_lock_held()) { pump_stopping = true; return; }
+    if (output_lock_held()) { pump_stopping = true; pump_wake(); return; }
     recomp_dsound_output_lock();
     pump_stopping = true;
+    pump_wake();
     music_mute_handle = 0u;
     memset(hidden_reset, 0, sizeof hidden_reset);
-    for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root) {
-        dispose(&buffers[i]);
-        recomp_dsound_device_release_owner();
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            dispose(&buffers[(w << 6) | bit]);
+            recomp_dsound_device_release_owner();
+        }
     }
+    memset(active_mask, 0, sizeof active_mask);
+    memset(playing_mask, 0, sizeof playing_mask);
+    memset(dirty_3d_mask, 0, sizeof dirty_3d_mask);
+    memset(handle_table, 0, sizeof handle_table);
     last_3d_volume_db = -1000;
     last_3d_wet = 0.45f;
     memset(&last_3d_spatial, 0, sizeof last_3d_spatial);
@@ -874,15 +1103,25 @@ void recomp_dsound_buffers_reset(void)
 int recomp_dsound_buffer_addref_root(uint32_t root, uint32_t *references)
 {
     uint32_t address = canonical(root);
+    uint32_t target = canonical(address + PUBLIC_OFFSET);
     int found = 0;
     recomp_dsound_output_lock();
-    for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root && buffers[i].root == address) {
-        Buffer *buffer = buffer_at(address + PUBLIC_OFFSET);
-        if (buffer->references == UINT32_MAX) recomp_stop(2, "dsound:buffer-refcount-overflow");
-        *references = ++buffer->references;
-        write32(address + 4u, *references);
-        found = 1;
-        break;
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        uint64_t bits = active_mask[w];
+        while (bits) {
+            const uint32_t bit = ctz64(bits);
+            bits &= bits - 1u;
+            const uint32_t i = (w << 6) | bit;
+            if (handle_table[i] == target && buffers[i].root == address) {
+                Buffer *buffer = buffer_at(address + PUBLIC_OFFSET);
+                if (buffer->references == UINT32_MAX) recomp_stop(2, "dsound:buffer-refcount-overflow");
+                *references = ++buffer->references;
+                write32(address + 4u, *references);
+                found = 1;
+                w = 4u;
+                break;
+            }
+        }
     }
     recomp_dsound_output_unlock();
     return found;
@@ -920,6 +1159,7 @@ static uint32_t set_data(Buffer *buffer, uint32_t data, uint32_t size)
     buffer->size = size;
     buffer->pcm = size ? span(data, size) : NULL;
     buffer->model = (RecompDsoundBufferModel){0};
+    sync_playing_slot((uint32_t)(buffer - buffers));
     buffer->filled_until_ms = 0u;
     buffer->locked_until_ms = 0u;
     buffer->prefill_bytes = 0u;
@@ -964,12 +1204,17 @@ static void create_buffer_locked(void)
     }
     const bool is3d = (desc[1] & 0x10u) != 0u;
     if (is3d && (channels != 1u || (tag == 1u && bits != 16u))) recomp_stop(2, "dsound:buffer-3d-format-unbound");
-    uint32_t slot = 0u;
+    uint32_t slot = BUFFER_COUNT;
     RecompDsoundMixModel mix;
     recomp_dsound_mix_default(&mix);
     result = read_mix(&mix, desc[4], true, is3d);
     if (result != RECOMP_DSOUND_OK) { kernel_return(4u, result); return; }
-    while (slot < BUFFER_COUNT && buffers[slot].root) ++slot;
+    for (uint32_t w = 0u; w < 4u; ++w) {
+        if (active_mask[w] != UINT64_MAX) {
+            slot = (w << 6) | ctz64(~active_mask[w]);
+            break;
+        }
+    }
     if (slot == BUFFER_COUNT) { kernel_return(4u, RECOMP_DSOUND_OUT_OF_MEMORY); return; }
     Buffer *buffer = &buffers[slot];
     identity[slot] = ++identities;
@@ -981,6 +1226,9 @@ static void create_buffer_locked(void)
         .min_distance = 1.0f, .max_distance = 1000000000.0f, .distance_factor = 1.0f, .rolloff = 1.0f,
         .pan_rear = -10000};
     if (!buffer->root || !buffer->settings) { dispose(buffer); kernel_return(4u, RECOMP_DSOUND_OUT_OF_MEMORY); return; }
+    mask_set(active_mask, slot);
+    mask_clear(dirty_3d_mask, slot);
+    handle_table[slot] = canonical(buffer->root + PUBLIC_OFFSET);
     buffer->volume = -(int32_t)buffer->headroom;
     buffer->mix = mix;
     memset(recomp_memory(buffer->root, ROOT_SIZE), 0, ROOT_SIZE);
@@ -1032,12 +1280,10 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
     switch (operation) {
     case MIX_BINS: case MIX_VOLUMES:
         result = read_mix(&buffer->mix, value, operation == MIX_BINS, buffer->is3d);
-        if (!result) { write_mix(buffer); update_3d(buffer); apply_routing(buffer); }
+        if (!result) { write_mix(buffer); set_dirty_3d(buffer, false); update_3d(buffer); apply_routing(buffer); }
         break;
     case POSITION_3D: case VELOCITY_3D: case MIN_DISTANCE: case MAX_DISTANCE: case DISTANCE_FACTOR: case ROLLOFF: {
-        /* The 5849 setters store without validation (0x364C2B-0x364D68).
-           shortcut: deferred (apply=1) values take effect at once instead of at
-           commit; track deferral if a game sets and commits in different frames. */
+        /* The 5849 setters store without validation (0x364C2B-0x364D68). */
         if (!buffer->is3d) recomp_stop(2, "dsound:buffer-not-3d");
         float *target = operation == POSITION_3D ? buffer->position : operation == VELOCITY_3D ? buffer->velocity
             : operation == MIN_DISTANCE ? &buffer->min_distance : operation == MAX_DISTANCE ? &buffer->max_distance
@@ -1046,8 +1292,13 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
             uint32_t bits = kernel_arg(2u + i);
             memcpy(target + i, &bits, sizeof bits);
         }
-        update_3d(buffer);
-        apply_routing(buffer);
+        if (kernel_arg(arguments) & 1u) {
+            set_dirty_3d(buffer, true);
+        } else {
+            set_dirty_3d(buffer, false);
+            update_3d(buffer);
+            apply_routing(buffer);
+        }
         break;
     }
     case RELEASE: result = release_buffer(buffer); break;
@@ -1096,11 +1347,22 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
     case PLAY: {
         uint32_t flags = kernel_arg(4u);
         if (flags & ~3u) recomp_stop(2, "dsound:buffer-play-flags-unbound:%08x", flags);
+        if (buffer->is3d && buffer->dirty_3d) {
+            set_dirty_3d(buffer, false);
+            update_3d(buffer);
+            apply_routing(buffer);
+        }
         pump_one(buffer, now);
+        const bool was_playing = buffer->model.playing != 0u;
         uint32_t continuing = buffer->model.playing && !(flags & RECOMP_DSOUND_PLAY_FROMSTART);
         result = recomp_dsound_buffer_play(&buffer->model, flags, now);
-        if (!result && !output_suppressed && buffer->is3d && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
-        if (!result && !continuing) reset_output(buffer);
+        if (!result) {
+            const uint32_t slot = (uint32_t)(buffer - buffers);
+            sync_playing_slot(slot);
+            if (!output_suppressed && buffer->is3d && buffer->volume > -10000) last_3d_volume_db = buffer->volume;
+            if (!continuing) reset_output(buffer);
+            if (!output_suppressed && !was_playing) pump_wake();
+        }
         break;
     }
     case STOP_EX:
@@ -1108,6 +1370,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         /* Zero time/flags have immediate Stop semantics. */
     case STOP:
         pump_one(buffer, now); recomp_dsound_buffer_stop(&buffer->model, now);
+        sync_playing_slot((uint32_t)(buffer - buffers));
         reset_output(buffer); break;
     case STATUS:
         if (!span(value, 4u)) { result = RECOMP_DSOUND_POINTER_ERROR; break; }

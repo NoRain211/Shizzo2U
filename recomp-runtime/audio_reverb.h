@@ -13,6 +13,8 @@ typedef struct RecompAudioReverbState RecompAudioReverbState;
 RecompAudioReverbState *recomp_audio_reverb_create(int sample_rate);
 void recomp_audio_reverb_destroy(RecompAudioReverbState *reverb);
 void recomp_audio_reverb_set_i3dl2(RecompAudioReverbState *reverb, const RecompAudioReverb *parameters);
+/* Clears residual delay and filter state while preserving the configured parameters. */
+void recomp_audio_reverb_clear(RecompAudioReverbState *reverb);
 /* Replaces interleaved stereo float frames with the reverb's output. */
 void recomp_audio_reverb_process(RecompAudioReverbState *reverb, float *frames, int frame_count);
 

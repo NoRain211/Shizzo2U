@@ -119,6 +119,9 @@ typedef struct Voice {
     float dry[18], wet[6];
     uint32_t speakers;
     bool spatial;
+    bool spatial_routed;
+    float applied_wet_send;
+    uint32_t applied_speakers;
 } Voice;
 
 static Bank banks[CHARACTERS];
@@ -401,8 +404,12 @@ static long long bank_stamp(const char *prefix)
     return modified(folder) * 1000003LL + modified(ini);
 }
 
+static uint32_t loaded_clips_mask;
+
 static void free_bank(Bank *bank)
 {
+    const ptrdiff_t index = bank - banks;
+    if (index >= 0 && index < (ptrdiff_t)CHARACTERS) loaded_clips_mask &= ~(1u << (unsigned)index);
     for (unsigned side = 0u; side < 2u; ++side)
         if (voices[side].bank == bank) {
             if (voices[side].clip != NULL) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side);
@@ -449,6 +456,8 @@ static void load_bank(Bank *bank, const char *prefix, unsigned character)
         closedir(dir);
     }
 #endif
+    if (character < CHARACTERS && bank->hits[1] + bank->hits[2] + bank->hits[3] + bank->kos > 0u)
+        loaded_clips_mask |= 1u << character;
     fprintf(stderr, "recomp hit voices: character %u is %s, %u/%u/%u hit and %u KO clips\n",
         character, prefix, bank->hits[1], bank->hits[2], bank->hits[3], bank->kos);
 }
@@ -478,6 +487,12 @@ static void stop(unsigned side)
     if (voices[side].clip != NULL) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side);
     voices[side].clip = NULL;
     voices[side].crying = false;
+}
+
+bool recomp_hit_voice_wants_hints(void)
+{
+    return choice != 0u &&
+        (loaded_clips_mask != 0u || voices[0].clip != NULL || voices[1].clip != NULL);
 }
 
 void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool muted)
@@ -513,18 +528,18 @@ void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
 
 /* Routes a 3-channel HRTF hit voice with DOA2U's live 3D dry/wet matrices,
    falling back to dry-only if the stage reverb submix is inactive. */
-static void apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
+static bool apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
 {
     const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
-    if (!recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, voice->wet)) {
-        static const float no_wet[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        (void)recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, no_wet);
-    }
+    if (recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, voice->wet)) return true;
+    static const float no_wet[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    (void)recomp_audio_output_set_voice_routing(slot, 3u, voice->dry, no_wet);
+    return false;
 }
 
 /* Fallback mono routing before any 3D voice has played: constant-power stereo
    separation (or DOA2U-style -12 dB center blend in 5.1) + stage reverb send. */
-static void apply_hit_voice_routing(unsigned side)
+static bool apply_hit_voice_routing(unsigned side, float *applied_wet)
 {
     const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
     const uint32_t speakers = recomp_audio_output_speakers();
@@ -540,10 +555,14 @@ static void apply_hit_voice_routing(unsigned side)
         dry[1] = r;
     }
     const float wet[2] = {mix_wet_send * l, mix_wet_send * r};
-    if (!recomp_audio_output_set_voice_routing(slot, 1u, dry, wet) && mix_wet_send > 0.0f) {
+    *applied_wet = mix_wet_send;
+    if (recomp_audio_output_set_voice_routing(slot, 1u, dry, wet)) return true;
+    if (mix_wet_send > 0.0f) {
         const float no_wet[2] = {0.0f, 0.0f};
-        (void)recomp_audio_output_set_voice_routing(slot, 1u, dry, no_wet);
+        *applied_wet = 0.0f;
+        return recomp_audio_output_set_voice_routing(slot, 1u, dry, no_wet) != 0;
     }
+    return false;
 }
 
 void recomp_hit_voice_pump(void)
@@ -558,8 +577,9 @@ void recomp_hit_voice_pump(void)
         if (target > voice->clip->frames) target = voice->clip->frames;
         /* Pumped every frame, and unpaced frames come fast: send whole chunks. */
         if (target > voice->sent && (target - voice->sent >= CHUNK || target == voice->clip->frames)) {
-            if (voice->sent == 0u) {
-                const uint32_t speakers = recomp_audio_output_speakers();
+            const bool starting = voice->sent == 0u;
+            const uint32_t speakers = recomp_audio_output_speakers();
+            if (starting) {
                 if (spatial_valid && spatial_speakers == speakers &&
                     spatial_hrtf.left != NULL && spatial_hrtf.right != NULL) {
                     memset(&voice->hrtf, 0, sizeof voice->hrtf);
@@ -568,8 +588,10 @@ void recomp_hit_voice_pump(void)
                     memcpy(voice->wet, spatial_wet, sizeof voice->wet);
                     voice->speakers = speakers;
                     voice->spatial = true;
+                    voice->spatial_routed = false;
                 } else {
                     voice->spatial = false;
+                    voice->spatial_routed = false;
                 }
             }
             const unsigned idx = choice < 4u ? choice : 2u;
@@ -579,7 +601,8 @@ void recomp_hit_voice_pump(void)
             if (volume > 0) volume = 0;
             if (volume < -10000) volume = -10000;
             if (voice->spatial) {
-                apply_hit_voice_spatial_routing(side, voice);
+                if (!voice->spatial_routed)
+                    voice->spatial_routed = apply_hit_voice_spatial_routing(side, voice);
                 const uint32_t total = target - voice->sent;
                 for (uint32_t done = 0u; done < total;) {
                     const uint32_t piece = total - done < 12000u ? total - done : 12000u;
@@ -592,7 +615,12 @@ void recomp_hit_voice_pump(void)
                     done += piece;
                 }
             } else {
-                apply_hit_voice_routing(side);
+                if (starting || voice->applied_wet_send != mix_wet_send || voice->applied_speakers != speakers) {
+                    float applied_wet = 0.0f;
+                    const bool ok = apply_hit_voice_routing(side, &applied_wet);
+                    voice->applied_wet_send = applied_wet;
+                    voice->applied_speakers = ok ? speakers : 0u;
+                }
                 recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
                     (const uint8_t *)(voice->clip->pcm + voice->sent), (target - voice->sent) * 2u, RATE, 1u, 16u, volume);
             }

@@ -148,26 +148,39 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 
 static bool padRebindActive();
 
-static void updateButtonPrompts()
+static RecompInputPromptMode lastPromptMode = static_cast<RecompInputPromptMode>(-1);
+static bool lastPromptLabelsValid;
+static int lastPromptKeys[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
+
+static void updateButtonPrompts(bool forceCheck)
 {
     const RecompInputPromptMode mode = recomp_input_host_prompt_mode();
-    recomp_playstation_buttons_set_active(mode == RECOMP_INPUT_PROMPT_PLAYSTATION);
-    recomp_playstation_buttons_set_keyboard_active(mode == RECOMP_INPUT_PROMPT_KEYBOARD);
-    if (mode == RECOMP_INPUT_PROMPT_KEYBOARD) {
-        static const unsigned kPromptBindings[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {
-            RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B, RECOMP_INPUT_BIND_X, RECOMP_INPUT_BIND_Y,
-            RECOMP_INPUT_BIND_LTRIG, RECOMP_INPUT_BIND_RTRIG,
-        };
-        const char *labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
-        for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
-            labels[i] = recomp_input_host_source_name(false, recomp_input_host_bound(kPromptBindings[i], false));
-        // Outside fights the menu keys press A and B (input_host_win32.h).
-        if (!padRebindActive()) {
-            labels[0] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM));
-            labels[1] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL));
-        }
-        recomp_playstation_buttons_set_keyboard_labels(labels);
+    if (!forceCheck && mode == lastPromptMode) return;
+    if (mode != lastPromptMode) {
+        lastPromptMode = mode;
+        recomp_playstation_buttons_set_active(mode == RECOMP_INPUT_PROMPT_PLAYSTATION);
+        recomp_playstation_buttons_set_keyboard_active(mode == RECOMP_INPUT_PROMPT_KEYBOARD);
     }
+    if (mode != RECOMP_INPUT_PROMPT_KEYBOARD) return;
+    static const unsigned kPromptBindings[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {
+        RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B, RECOMP_INPUT_BIND_X, RECOMP_INPUT_BIND_Y,
+        RECOMP_INPUT_BIND_LTRIG, RECOMP_INPUT_BIND_RTRIG,
+    };
+    int keys[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
+    for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
+        keys[i] = recomp_input_host_bound(kPromptBindings[i], false);
+    // Outside fights the menu keys press A and B (input_host_win32.h).
+    if (!padRebindActive()) {
+        keys[0] = recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM);
+        keys[1] = recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL);
+    }
+    if (lastPromptLabelsValid && std::memcmp(keys, lastPromptKeys, sizeof keys) == 0) return;
+    std::memcpy(lastPromptKeys, keys, sizeof keys);
+    lastPromptLabelsValid = true;
+    const char *labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
+    for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
+        labels[i] = recomp_input_host_source_name(false, keys[i]);
+    recomp_playstation_buttons_set_keyboard_labels(labels);
 }
 
 static const char *rebindConfirmLabel()
@@ -186,13 +199,13 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
     bool present = false;
     if (recomp_netplay_session_pad(port, gamepad, &present)) {
-        updateButtonPrompts();
+        updateButtonPrompts(false);
         return present;
     }
     if (port != 0u) {
         const bool sampled = !scriptedInputOnly && recomp_input_host_sample(port, gamepad);
         filterHostPad(port, gamepad, sampled);
-        updateButtonPrompts();
+        updateButtonPrompts(false);
         return sampled;
     }
     const bool sampled = recomp_input_pulse_source_sample(&inputPulses, gamepad);
@@ -204,7 +217,7 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
         startHeld = start;
     }
     filterHostPad(0u, gamepad, sampled);
-    updateButtonPrompts();
+    updateButtonPrompts(false);
     return sampled;
 }
 
@@ -684,14 +697,13 @@ static void onSwap(std::uint32_t frame)
 {
     applyOnlineSwitch();
     recomp_ko_replay_frame(); // steers the replay before hit_voice listens to it
-    {
+    if (recomp_hit_voice_wants_hints()) {
         int32_t mixVolumeDb = -1000;
         float mixWetSend = 0.45f;
         bool mixMuted = false;
-        recomp_dsound_buffer_mix_hint(&mixVolumeDb, &mixWetSend, &mixMuted);
-        recomp_hit_voice_set_mix_hint(mixVolumeDb, mixWetSend, mixMuted);
         RecompDsoundSpatialHint spatialHint{};
-        recomp_dsound_buffer_spatial_hint(&spatialHint);
+        recomp_dsound_buffer_hit_voice_hints(&mixVolumeDb, &mixWetSend, &mixMuted, &spatialHint);
+        recomp_hit_voice_set_mix_hint(mixVolumeDb, mixWetSend, mixMuted);
         recomp_hit_voice_set_spatial_hint(&spatialHint.hrtf, spatialHint.dry, spatialHint.wet,
             spatialHint.speakers, spatialHint.valid);
     }
@@ -707,6 +719,7 @@ static void onSwap(std::uint32_t frame)
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
     recomp_stage_variant_hud_on_frame();
+    updateButtonPrompts(true);
     if (!cardPending) return;
     cardPending = false;
     showCard();

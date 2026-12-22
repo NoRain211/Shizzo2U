@@ -192,7 +192,7 @@ bool start_backend(const fs::path &folder)
     if (FAILED(error)) { report("disabled", folder, error); return false; }
     com_initialized = true;
     com_thread = GetCurrentThreadId();
-    error = mf_startup(MF_VERSION, MFSTARTUP_FULL);
+    error = mf_startup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(error)) { report("disabled", folder, error); return false; }
     return true;
 }
@@ -331,16 +331,19 @@ extern "C" void recomp_user_music_initialize(const char *folder_path)
         std::error_code mkdir_error;
         fs::create_directories(folder, mkdir_error);
     }
-    if (!start_backend(folder)) return;
-    backend_ready = true;
     try {
-        for (const auto &[key, path] : list_folder(folder)) {
-            if (key.empty()) { report("skipped", path, kInvalid); continue; }
-            if (tracks.size() == RECOMP_USER_MUSIC_MAX_TRACKS) {
-                report("scan stopped", path, kTooMany);
-                break;
+        const auto entries = list_folder(folder);
+        if (!entries.empty()) {
+            if (!start_backend(folder)) return;
+            backend_ready = true;
+            for (const auto &[key, path] : entries) {
+                if (key.empty()) { report("skipped", path, kInvalid); continue; }
+                if (tracks.size() == RECOMP_USER_MUSIC_MAX_TRACKS) {
+                    report("scan stopped", path, kTooMany);
+                    break;
+                }
+                add_track(key, path);
             }
-            add_track(key, path);
         }
     } catch (const std::bad_alloc &) {
         report("scan stopped", folder, kNoMemory);

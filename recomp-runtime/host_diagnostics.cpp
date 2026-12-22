@@ -13,7 +13,7 @@ void bufferStderr()
     setvbuf(stderr, nullptr, _IOFBF, 1 << 16);
     std::thread([] {
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
             std::fflush(stderr);
         }
     }).detach();

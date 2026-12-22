@@ -25,6 +25,21 @@ static RecompAudioReverb applied_listener;
    heap_mutations bumps only for oversized images whose mutable state exceeds
    STATE_SNAPSHOT_CAP and therefore cannot be captured inline in snapshots. */
 static uint32_t image_releases, heap_mutations;
+static uint32_t cached_headroom[32];
+static uint32_t headroom_device, headroom_settings;
+
+/* Buffer state lives in dsound_buffer_adapter.c. Unit tests that link this
+   module standalone have no buffers with deferred 3D updates to flush. */
+#if defined(_MSC_VER)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_recomp_dsound_buffers_flush_dirty_3d=_recomp_dsound_buffers_flush_dirty_3d_unbound")
+#else
+#pragma comment(linker, "/alternatename:recomp_dsound_buffers_flush_dirty_3d=recomp_dsound_buffers_flush_dirty_3d_unbound")
+#endif
+void recomp_dsound_buffers_flush_dirty_3d_unbound(void) {}
+#else
+__attribute__((weak)) void recomp_dsound_buffers_flush_dirty_3d(void) {}
+#endif
 
 typedef struct DsoundEffectsState {
     RecompDsoundEffectsImage effects;
@@ -78,6 +93,8 @@ void recomp_dsound_effects_state_restore(const void *state)
     pending_listener = in->pending_listener;
     listener_dirty = in->listener_dirty;
     dirty = in->dirty;
+    headroom_device = 0u;
+    headroom_settings = 0u;
     if (in->state_captured && effects.payload != NULL && dirty != NULL &&
         effects.state_bytes <= STATE_SNAPSHOT_CAP && effects.state_bytes != 0u) {
         memcpy(effects.payload + effects.state_offset, in->state_data, effects.state_bytes);
@@ -156,6 +173,9 @@ void recomp_dsound_effects_reset(void)
     payload = descriptor = scratch = 0u;
     locations[0] = locations[1] = NO_EFFECT;
     listener_dirty = false;
+    headroom_device = 0u;
+    headroom_settings = 0u;
+    memset(cached_headroom, 0, sizeof cached_headroom);
     free(dirty);
     dirty = NULL;
     recomp_dsound_effects_destroy(&effects);
@@ -165,7 +185,14 @@ uint32_t recomp_dsound_effects_headroom(uint32_t bin)
 {
     const uint32_t handle = recomp_dsound_current_device();
     if (!handle || bin >= 32u) return 0u;
-    return *recomp_memory_i8(*recomp_memory_u32(handle) + 0x10u + bin) & 7u;
+    const uint32_t settings = *recomp_memory_u32(handle);
+    if (headroom_device != handle || headroom_settings != settings) {
+        const uint8_t *raw = recomp_memory(settings + 0x10u, 32u);
+        for (uint32_t i = 0u; i < 32u; ++i) cached_headroom[i] = raw[i] & 7u;
+        headroom_device = handle;
+        headroom_settings = settings;
+    }
+    return cached_headroom[bin];
 }
 
 static void download(void)
@@ -278,6 +305,7 @@ static uint32_t commit_listener(void)
     const bool moved = (*flags & 3u) != 0u;
     *flags &= ~3u;
     if (moved) recomp_dsound_buffers_refresh_3d();
+    else recomp_dsound_buffers_flush_dirty_3d();
     if (!listener_dirty) return RECOMP_DSOUND_OK;
     if (locations[0] == NO_EFFECT) return INVALID_EFFECT;
     if (!set_reverb(&pending_listener)) {
@@ -340,7 +368,10 @@ static void headroom(void)
     recomp_dsound_require_device(kernel_arg(1u));
     uint32_t bin = kernel_arg(2u);
     if (bin >= 32u) { kernel_return(3u, RECOMP_DSOUND_INVALID_PARAM); return; }
-    *recomp_memory_i8(settings_address() + 0x10u + bin) = (int8_t)kernel_arg(3u);
+    const uint32_t settings = settings_address();
+    *recomp_memory_i8(settings + 0x10u + bin) = (int8_t)kernel_arg(3u);
+    const uint32_t handle = recomp_dsound_current_device();
+    if (headroom_device == handle && headroom_settings == settings) cached_headroom[bin] = kernel_arg(3u) & 7u;
     recomp_dsound_buffers_refresh_routing();
     kernel_return(3u, RECOMP_DSOUND_OK);
 }

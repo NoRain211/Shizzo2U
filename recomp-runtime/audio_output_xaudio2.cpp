@@ -367,6 +367,7 @@ extern "C" void recomp_audio_output_reset_voice(uint32_t slot)
         destroyVoice(voices[slot]);
         routing[slot] = {};
         routing_reported[slot] = false;
+        reported_nonzero[slot] = false;
     }
 }
 
@@ -508,6 +509,7 @@ extern "C" void recomp_audio_output_submit(
     if (voice.source && (voice.sample_rate != sample_rate ||
         voice.channels != channels || voice.bits_per_sample != bits_per_sample)) {
         destroyVoice(voice);
+        reported_nonzero[slot] = false;
     }
     const uint32_t preroll_ms = recomp_audio_is_hit_voice_slot(slot) ? 0u : kPrerollMs;
     if (!voice.source) {
@@ -598,7 +600,8 @@ extern "C" void recomp_audio_output_submit(
     if (!queueBuffer(voice, slot, pcm, bytes, silence)) return;
     ++submitted_buffers;
     submitted_bytes += bytes;
-    const bool nonzero = recomp_audio_has_nonzero(pcm, bytes, bits_per_sample);
+    const bool need_scan = submitted_buffers == 1 || !reported_nonzero[slot];
+    const bool nonzero = need_scan && recomp_audio_has_nonzero(pcm, bytes, bits_per_sample);
     if (nonzero) ++nonzero_buffers;
     if (submitted_buffers == 1 || (nonzero && !reported_nonzero[slot])) {
         std::fprintf(stderr,

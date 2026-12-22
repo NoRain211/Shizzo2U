@@ -49,6 +49,9 @@ void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool 
    Sampled once per presented frame and latched on each clip's first chunk. */
 void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
     const float *dry, const float *wet, uint32_t speakers, bool valid);
+/* True when hit voices are enabled and have loaded or playing clips, so
+   onSwap only polls DirectSound mix/spatial hints when needed. */
+bool recomp_hit_voice_wants_hints(void);
 /* Load-time clip conditioning: trims leading silence, applies a 10.5 kHz
    Butterworth low-pass filter to match DOA2U's 22.05 kHz voice bandwidth, and
    RMS-normalizes active voice level with peak protection. */

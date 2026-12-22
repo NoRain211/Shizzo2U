@@ -47,40 +47,55 @@ uint32_t msToSamples(float msec, int32_t sample_rate)
     return static_cast<uint32_t>((sample_rate * msec) / 1000.0f);
 }
 
-constexpr float kMaxDelayMs = 300.0f;
+uint32_t nextPowerOfTwo(uint32_t value)
+{
+    uint32_t cap = 1u;
+    while (cap < value && cap < (1u << 30)) cap <<= 1u;
+    return cap;
+}
 
 struct Delay {
     int32_t sample_rate = 0;
-    uint32_t capacity = 0, delay = 0, read = 0, write = 0;
+    uint32_t mask = 0, delay = 0, read = 0, write = 0;
     std::vector<float> buffer;
 
-    void initialize(int32_t rate, float delay_ms)
+    void initialize(int32_t rate, float delay_ms, float max_delay_ms)
     {
         sample_rate = rate;
-        capacity = msToSamples(kMaxDelayMs, rate);
+        const uint32_t max_samples = msToSamples(std::max(max_delay_ms, delay_ms), rate) + 1u;
+        const uint32_t capacity = nextPowerOfTwo(max_samples);
+        mask = capacity - 1u;
         delay = msToSamples(delay_ms, rate);
         read = 0;
-        write = delay;
+        write = delay & mask;
         buffer.assign(capacity, 0.0f);
     }
 
     void change(float delay_ms)
     {
         delay = msToSamples(delay_ms, sample_rate);
-        read = (write - delay + capacity) % capacity;
+        if (delay > mask) delay = mask;
+        read = (write - delay) & mask;
+    }
+
+    void clear()
+    {
+        std::fill(buffer.begin(), buffer.end(), 0.0f);
+        read = 0;
+        write = delay & mask;
     }
 
     float take()
     {
         const float out = buffer[read];
-        if (++read == capacity) read = 0u;
+        read = (read + 1u) & mask;
         return out;
     }
 
     void put(float sample)
     {
         buffer[write] = sample;
-        if (++write == capacity) write = 0u;
+        write = (write + 1u) & mask;
     }
 
     float process(float sample)
@@ -127,6 +142,11 @@ struct BiQuad {
         change(low_shelving, frequency, gain);
     }
 
+    void clear()
+    {
+        delay0 = 0.0f;
+    }
+
     // First-order shelving Direct Form II Transposed (a2 = b2 = 0, d0 = 1).
     float process(float sample)
     {
@@ -144,7 +164,7 @@ struct CombShelving {
     void initialize(int32_t rate, float delay_ms, float rt60_ms, float low_frequency, float low_gain,
         float high_frequency, float high_gain)
     {
-        delay.initialize(rate, delay_ms);
+        delay.initialize(rate, delay_ms, delay_ms);
         feedback_gain = combFeedbackFromRt60(delay, rt60_ms);
         low.initialize(rate, true, low_frequency, low_gain);
         high.initialize(rate, false, high_frequency, high_gain);
@@ -166,7 +186,7 @@ struct AllPass {
 
     void initialize(int32_t rate, float delay_ms, float gain)
     {
-        delay.initialize(rate, delay_ms);
+        delay.initialize(rate, delay_ms, delay_ms);
         feedback_gain = gain;
     }
 
@@ -268,10 +288,10 @@ struct RecompAudioReverbState {
 
     explicit RecompAudioReverbState(int32_t rate)
     {
-        early_delay.initialize(rate, 10.0f);
+        early_delay.initialize(rate, 10.0f, 300.0f);
         for (int i = 0; i < kApfInCount; ++i) apf_in[i].initialize(rate, kApfInDelays[i], 0.5f);
         for (int c = 0; c < 2; ++c) {
-            channel[c].reverb_delay.initialize(rate, 10.0f);
+            channel[c].reverb_delay.initialize(rate, 10.0f, 85.0f);
             for (int i = 0; i < kCombCount; ++i)
                 channel[c].comb[i].initialize(rate, kCombDelays[i] + kSpreadMs[c], 500, 500, -6, 5000, -6);
             for (int i = 0; i < kApfOutCount; ++i)
@@ -329,6 +349,22 @@ struct RecompAudioReverbState {
         const float early_late = (sample * ch.early_gain) + (out * reverb_gain);
         return ch.room_high_shelf.process(early_late * room_gain) * ch.gain;
     }
+
+    void clear()
+    {
+        early_delay.clear();
+        for (int i = 0; i < kApfInCount; ++i) apf_in[i].delay.clear();
+        for (int c = 0; c < 2; ++c) {
+            channel[c].reverb_delay.clear();
+            for (int i = 0; i < kCombCount; ++i) {
+                channel[c].comb[i].delay.clear();
+                channel[c].comb[i].low.clear();
+                channel[c].comb[i].high.clear();
+            }
+            for (int i = 0; i < kApfOutCount; ++i) channel[c].apf_out[i].delay.clear();
+            channel[c].room_high_shelf.clear();
+        }
+    }
 };
 
 RecompAudioReverbState *recomp_audio_reverb_create(int sample_rate)
@@ -348,6 +384,11 @@ void recomp_audio_reverb_destroy(RecompAudioReverbState *reverb)
 void recomp_audio_reverb_set_i3dl2(RecompAudioReverbState *reverb, const RecompAudioReverb *parameters)
 {
     if (reverb != nullptr && parameters != nullptr) reverb->set(convertI3dl2(*parameters));
+}
+
+void recomp_audio_reverb_clear(RecompAudioReverbState *reverb)
+{
+    if (reverb != nullptr) reverb->clear();
 }
 
 void recomp_audio_reverb_process(RecompAudioReverbState *reverb, float *frames, int frame_count)

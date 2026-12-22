@@ -77,9 +77,22 @@ std::atomic<std::thread::id> owner_thread{};
    is closed; parameter updates hand off to reverbPostmix without blocking RT. */
 std::mutex reverb_param_mutex;
 RecompAudioReverb pending_reverb{};
+RecompAudioReverb last_reverb{};
+bool has_last_reverb;
 std::atomic<bool> reverb_dirty{false};
 RecompAudioReverbState *reverb;
 RecompXtalk xtalk;
+int reverb_sample_rate = kOutputRate;
+int reverb_tail_frames;
+int reverb_active_frames;
+
+int computeReverbTailFrames(int rate, const RecompAudioReverb &p)
+{
+    const double decay_s = static_cast<double>(p.decay_time) * std::max(1.0f, p.decay_hf_ratio);
+    const double tail_s = std::clamp(
+        decay_s + p.reflections_delay + p.reverb_delay + 0.5, 0.5, 41.0);
+    return static_cast<int>(tail_s * rate);
+}
 
 unsigned long long submitted_buffers, submitted_bytes, nonzero_buffers;
 unsigned long long dropped_buffers, underruns, voice_resets;
@@ -137,13 +150,41 @@ void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int
             reverb_dirty.store(false, std::memory_order_relaxed);
             lock.unlock();
             recomp_audio_reverb_set_i3dl2(reverb, &params);
+            reverb_tail_frames = computeReverbTailFrames(reverb_sample_rate, params);
+            if (reverb_active_frames > 0) reverb_active_frames = reverb_tail_frames;
         }
     }
     const int total_frames = buflen / static_cast<int>(sizeof(float)) / channels;
+    bool input_active = false;
+    if (channels == 2) {
+        const int sample_count = total_frames * 2;
+        for (int i = 0; i < sample_count; ++i) {
+            if (std::fabs(buffer[i]) > 1e-7f) { input_active = true; break; }
+        }
+    } else {
+        for (int f = 0; f < total_frames; ++f) {
+            const float *frame = buffer + static_cast<size_t>(f) * static_cast<size_t>(channels);
+            if (std::fabs(frame[0]) > 1e-7f || std::fabs(frame[1]) > 1e-7f) { input_active = true; break; }
+        }
+    }
+    bool clear_after = false;
+    if (input_active) {
+        reverb_active_frames = reverb_tail_frames;
+    } else if (reverb_active_frames <= 0) {
+        std::memset(buffer, 0, static_cast<size_t>(buflen));
+        return;
+    } else {
+        reverb_active_frames -= std::min(reverb_active_frames, total_frames);
+        clear_after = (reverb_active_frames == 0);
+    }
     if (channels == 2) {
         recomp_audio_reverb_process(reverb, buffer, total_frames);
         /* shortcut: the 11-sample delay and pole assume 48 kHz; resample for other device rates. */
         recomp_xtalk_process_block(&xtalk, buffer, static_cast<uint32_t>(total_frames));
+        if (clear_after) {
+            recomp_audio_reverb_clear(reverb);
+            xtalk = {};
+        }
         return;
     }
     float stereo[kMixChunkFrames * 2];
@@ -162,6 +203,10 @@ void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int
             chunk_buf[i * channels + 1] = stereo[i * 2 + 1];
         }
         done += chunk;
+    }
+    if (clear_after) {
+        recomp_audio_reverb_clear(reverb);
+        xtalk = {};
     }
 }
 
@@ -195,6 +240,7 @@ void destroyVoice(SdlVoice &voice)
     if (voice.stream) SDL_DestroyAudioStream(voice.stream);
     if (voice.wet_stream) SDL_DestroyAudioStream(voice.wet_stream);
     voice = {};
+    reported_nonzero[&voice - voices] = false;
 }
 
 void decodeChunk(const uint8_t *pcm, uint32_t samples, uint32_t bits, float *out)
@@ -288,8 +334,11 @@ bool openReverbDevice(const RecompAudioReverb &initial)
     SDL_SetAudioDeviceGain(reverb_device, master_gain);
     SDL_AudioSpec spec{};
     SDL_GetAudioDeviceFormat(reverb_device, &spec, nullptr);
-    reverb = recomp_audio_reverb_create(spec.freq > 0 ? spec.freq : kOutputRate);
+    reverb_sample_rate = spec.freq > 0 ? spec.freq : kOutputRate;
+    reverb = recomp_audio_reverb_create(reverb_sample_rate);
     if (reverb != nullptr) recomp_audio_reverb_set_i3dl2(reverb, &initial);
+    reverb_tail_frames = computeReverbTailFrames(reverb_sample_rate, initial);
+    reverb_active_frames = 0;
     xtalk = {};
     reverb_dirty.store(false, std::memory_order_relaxed);
     if (reverb == nullptr || !SDL_SetAudioPostmixCallback(reverb_device, reverbPostmix, nullptr)) {
@@ -422,6 +471,9 @@ extern "C" void recomp_audio_output_shutdown(void)
     reverb = nullptr;
     xtalk = {};
     reverb_dirty.store(false, std::memory_order_relaxed);
+    reverb_tail_frames = 0;
+    reverb_active_frames = 0;
+    has_last_reverb = false;
     reverb_ready = false;
     const SDL_AudioDeviceID dev = audio_device.exchange(0, std::memory_order_acq_rel);
     if (dev != 0) {
@@ -492,11 +544,14 @@ extern "C" int recomp_audio_output_set_reverb(const RecompAudioReverb *parameter
     if (muted.load(std::memory_order_relaxed)) return 1;
     const bool already_open = reverb_device != 0;
     if (audio_device.load(std::memory_order_relaxed) == 0 || !openReverbDevice(p)) return 0;
+    if (already_open && has_last_reverb && std::memcmp(&last_reverb, &p, sizeof p) == 0) return 1;
     if (already_open) {
         std::lock_guard<std::mutex> param_lock(reverb_param_mutex);
         pending_reverb = p;
         reverb_dirty.store(true, std::memory_order_release);
     }
+    last_reverb = p;
+    has_last_reverb = true;
     reverb_ready = true;
     ++reverb_updates;
     return 1;
@@ -654,7 +709,8 @@ extern "C" void recomp_audio_output_submit(
 
     ++submitted_buffers;
     submitted_bytes += bytes;
-    const bool nonzero = recomp_audio_has_nonzero(pcm, bytes, bits_per_sample);
+    const bool need_scan = submitted_buffers == 1 || !reported_nonzero[slot];
+    const bool nonzero = need_scan && recomp_audio_has_nonzero(pcm, bytes, bits_per_sample);
     if (nonzero) ++nonzero_buffers;
     if (submitted_buffers == 1 || (nonzero && !reported_nonzero[slot])) {
         std::fprintf(stderr,
