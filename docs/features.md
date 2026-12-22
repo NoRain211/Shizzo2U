@@ -228,6 +228,12 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
 All HUD overlays are host-rendered or read-only with respect to fight timing
 and never alter match outcomes.
 
+- **Sparring Dummy (`CPU` / `2P`).** Offline Sparring uses the CPU for the
+  opponent by default. Set **Sparring Dummy** to **2P** in **PC Settings > HUD**
+  or **Quick Settings > HUD**. The first connected controller without a side
+  (usually controller 2) takes over as soon as play resumes. Switch back to
+  **CPU** at any time. With no free controller, the CPU takes over. The first
+  player still picks both fighters, including on return to character select.
 - **Fight HUD (`Original` / `Damage` / `Stun Meter` / `Both`).** Outside
   Sparring (and online), displays combo damage under the hit counter and/or
   darkens remaining critical-stun threshold on the life bar, matching
@@ -444,6 +450,7 @@ profile).
 | | Hold Feedback | Off, Sparring, Always | Immediately |
 | | Input Delay | Auto, 0 F–8 F | Next match |
 | | Text Chat | Left, Stretch, Float, Off | Immediately |
+| | Sparring Dummy | CPU, 2P | Immediately |
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |
@@ -639,7 +646,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate and tightened near clip verified in tests/disassembly |
-| Frame Data, Frame Meter, Hold Feedback, Remember Picks, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
+| Frame Data, Frame Meter, Hold Feedback, Remember Picks, Sparring Dummy, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |
 | DOA TV, Voice Chat (Opus + XHV) & Session Text Chat | Verified in unit tests; live multi-machine sessions not yet tested |
 | Hand-written game logic (decompilation) | In progress: 113 hot game/library functions hand-decompiled and bound across 15 tested groups (`RECOMP_DECOMP`), and ~47% of tracked registry functions decompiled/bound/tested (see [README](../README.md#decompilation-progress) and [decomp guide](decomp-guide.md)) |

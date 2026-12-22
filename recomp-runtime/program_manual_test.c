@@ -321,6 +321,11 @@ RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_runner_assets_lookup_manual(uint32_t address)
 {
     (void)address;
