@@ -33,6 +33,9 @@ typedef struct RecompHostFiber {
 
 static RecompFiberModel fiber_model;
 static RecompHostFiber host_fibers[RECOMP_FIBER_MAX_COUNT];
+static size_t host_fiber_high_water;
+static size_t current_host_index = RECOMP_FIBER_MAX_COUNT;
+static size_t last_host_index = RECOMP_FIBER_MAX_COUNT;
 static RecompHostFiber *current_host_fiber;
 static bool converted_thread;
 
@@ -66,8 +69,16 @@ static uint32_t argument(uint32_t entry_esp, uint32_t index)
 
 static RecompHostFiber *host_fiber_find(uint32_t guest_handle)
 {
-    for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {
-        if (host_fibers[i].active && host_fibers[i].guest_handle == guest_handle) return &host_fibers[i];
+    if (last_host_index < host_fiber_high_water &&
+        host_fibers[last_host_index].active &&
+        host_fibers[last_host_index].guest_handle == guest_handle) {
+        return &host_fibers[last_host_index];
+    }
+    for (size_t i = 0u; i < host_fiber_high_water; ++i) {
+        if (host_fibers[i].active && host_fibers[i].guest_handle == guest_handle) {
+            last_host_index = i;
+            return &host_fibers[i];
+        }
     }
     return NULL;
 }
@@ -78,7 +89,7 @@ static RecompHostFiber *host_fiber_find(uint32_t guest_handle)
 static RecompHostFiber *host_fiber_find_native(void *native_fiber)
 {
     if (native_fiber == NULL) return NULL;
-    for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {
+    for (size_t i = 0u; i < host_fiber_high_water; ++i) {
         if (host_fibers[i].native_fiber == native_fiber) return &host_fibers[i];
     }
     return NULL;
@@ -93,6 +104,8 @@ void recomp_fiber_thread_restore(uint32_t handle)
 {
     fiber_model.current_handle = handle;
     current_host_fiber = handle != 0u ? host_fiber_find(handle) : NULL;
+    current_host_index = current_host_fiber != NULL
+        ? (size_t)(current_host_fiber - host_fibers) : RECOMP_FIBER_MAX_COUNT;
 }
 
 const RecompFiberModel *recomp_fiber_adapter_model(void)
@@ -229,12 +242,22 @@ void recomp_fiber_adapter_state_restore(const void *state)
         if (host->active && host->native_fiber == NULL)
             fail_fiber("restore-missing-host", host->guest_handle);
     }
+    host_fiber_high_water = 0u;
+    for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {
+        if (host_fibers[i].active || host_fibers[i].guest_handle != 0u ||
+            host_fibers[i].native_fiber != NULL) {
+            host_fiber_high_water = i + 1u;
+        }
+    }
+    current_host_index = current_host_fiber != NULL
+        ? (size_t)(current_host_fiber - host_fibers) : RECOMP_FIBER_MAX_COUNT;
+    last_host_index = RECOMP_FIBER_MAX_COUNT;
 }
 
 size_t recomp_fiber_adapter_stack_ranges(RecompFiberStackRange *ranges, size_t capacity)
 {
     size_t count = 0u;
-    for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {
+    for (size_t i = 0u; i < host_fiber_high_water; ++i) {
         if (!host_fibers[i].active || host_fibers[i].guest_stack_base == 0u) continue;
         if (count < capacity) {
             ranges[count].base = host_fibers[i].guest_stack_base;
@@ -257,6 +280,9 @@ void recomp_fiber_adapter_reset(void)
         *host = (RecompHostFiber){0};
     }
     recomp_fiber_model_reset(&fiber_model);
+    host_fiber_high_water = 0u;
+    current_host_index = RECOMP_FIBER_MAX_COUNT;
+    last_host_index = RECOMP_FIBER_MAX_COUNT;
     current_host_fiber = NULL;
     converted_thread = false;
 }
@@ -295,6 +321,11 @@ static void convert_thread_to_fiber(void)
         fail_fiber("convert-state", handle);
     }
     *host = (RecompHostFiber){.active = true, .guest_handle = handle, .native_fiber = native};
+    {
+        const size_t idx = (size_t)(host - host_fibers);
+        if (idx >= host_fiber_high_water) host_fiber_high_water = idx + 1u;
+        current_host_index = idx;
+    }
     /* shortcut: XAPI reads the stack top from the thread object; the adapter
        entry stack stands in until a caller needs the exact bound. */
     *recomp_memory_u32(handle) = data;
@@ -353,6 +384,10 @@ static void create_fiber(void)
     if (native == NULL) fail_fiber("create-host", handle);
     *host = (RecompHostFiber){.active = true, .guest_handle = handle,
         .guest_stack_base = stack_base, .guest_stack_size = stack_size, .native_fiber = native};
+    {
+        const size_t idx = (size_t)(host - host_fibers);
+        if (idx >= host_fiber_high_water) host_fiber_high_water = idx + 1u;
+    }
     fprintf(stderr, "recomp fiber: created handle=0x%08" PRIx32 " entry=0x%08" PRIx32
         " parameter=0x%08" PRIx32 "\n", handle, entry, parameter);
     finish(entry_esp, 3u, handle);
@@ -374,6 +409,7 @@ static void switch_to_fiber(void)
     RecompFiber *outgoing = recomp_fiber_current(&fiber_model);
     RecompFiber *target = recomp_fiber_find(&fiber_model, target_handle);
     RecompHostFiber *outgoing_host = current_host_fiber;
+    const size_t outgoing_index = current_host_index;
     RecompHostFiber *target_host = host_fiber_find(target_handle);
     if (outgoing == NULL || target == NULL || outgoing_host == NULL || target_host == NULL) {
         fail_fiber("unknown-switch", target_handle);
@@ -397,6 +433,8 @@ static void switch_to_fiber(void)
     recomp_fpu_context_restore(&target->fpu);
     *exception_list() = target->exception_list;
     *recomp_memory_u32(tls_block() + TLS_CURRENT_FIBER) = target_handle;
+    last_host_index = outgoing_index;
+    current_host_index = (size_t)(target_host - host_fibers);
     current_host_fiber = target_host;
     recomp_native_fiber_switch(target_host->native_fiber);
     if (current_host_fiber != outgoing_host || fiber_model.current_handle != outgoing->guest_handle) {

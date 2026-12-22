@@ -63,25 +63,43 @@ bool recomp_overlay_empty(const RecompOverlayText *text)
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
+static unsigned published_mask;
 static RecompHostSpinlock published_lock = RECOMP_HOST_SPINLOCK_INIT;
 
 void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText *text)
 {
     if (text == NULL || (unsigned)source >= RECOMP_OVERLAY_SOURCES) return;
+    const bool empty = recomp_overlay_empty(text);
+    const unsigned bit = 1u << (unsigned)source;
     recomp_host_spinlock_lock(&published_lock);
-    published[source] = *text;
+    if (empty) {
+        published_mask &= ~bit;
+    } else {
+        published[source] = *text;
+        published_mask |= bit;
+    }
     recomp_host_spinlock_unlock(&published_lock);
 }
 
 void recomp_overlay_take(RecompOverlayText *text)
 {
     if (text == NULL) return;
-    recomp_overlay_clear(text);
     recomp_host_spinlock_lock(&published_lock);
-    for (unsigned i = 0u; i < RECOMP_OVERLAY_SOURCES; ++i) {
-        if (recomp_overlay_empty(&published[i])) continue;
-        *text = published[i];
-        break;
+    const unsigned mask = published_mask;
+    if (mask != 0u) {
+        for (unsigned i = 0u; i < RECOMP_OVERLAY_SOURCES; ++i) {
+            if ((mask & (1u << i)) == 0u) continue;
+            *text = published[i];
+            recomp_host_spinlock_unlock(&published_lock);
+            return;
+        }
     }
     recomp_host_spinlock_unlock(&published_lock);
+    text->title[0] = '\0';
+    text->count = 0u;
+    text->hint[0] = '\0';
+    text->camera.active = false;
+    text->camera.control_count = 0u;
+    text->suits[0].visible = false;
+    text->suits[1].visible = false;
 }

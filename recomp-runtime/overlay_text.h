@@ -105,6 +105,9 @@ typedef enum RecompOverlaySource {
 /* The game side hands a source's finished overlay over; a presenter,
    possibly on its own thread, takes a copy of the one to draw. */
 void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText *text);
+/* Copies the highest-priority published overlay into *text. When none is
+   active (recomp_overlay_empty(text) is true), only the empty-check sentinel
+   fields and camera.control_count are guaranteed cleared. */
 void recomp_overlay_take(RecompOverlayText *text);
 
 #ifdef __cplusplus

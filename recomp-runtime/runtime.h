@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* An XMM register is 128 bits wide. The union keeps both views because the
    bitwise ops implement sign-mask and select idioms that are only correct on
@@ -75,6 +76,20 @@ typedef struct RecompFpuContext {
 
 typedef struct RecompRuntime {
     RecompRegisters registers;
+    uint32_t fpu_top;
+    /* x87 control word. FNSTCW/FLDCW read and write this; the CRT's
+       _control87 tests its mask bits to decide whether to raise. */
+    uint16_t fpu_control_word;
+    /* x87 status-word condition bits (C0, C2, C3) as FNSTSW reads them. */
+    uint16_t fpu_status_cc;
+    /* Result of the last x87 compare: -1, 0, or 1. The hardware keeps this
+       in the status word, and the lifter splits one guest routine into
+       several C functions, so a compare and the FNSTSW that reads it can
+       land in different bodies. */
+    int fpu_compare;
+    /* EFLAGS.DF: string instructions step backwards when set. */
+    int direction_flag;
+    uint32_t arithmetic_flags;
     /* XMM is architectural state, not a scratch local. The lifter splits one
        guest routine into several C functions, so a value produced in one
        block and read in the next - a return value in xmm0, or a spill
@@ -83,20 +98,6 @@ typedef struct RecompRuntime {
     RecompXmm xmm[8];
     RecompMmx mmx[8];
     double fpu_stack[8];
-    uint32_t fpu_top;
-    /* x87 control word. FNSTCW/FLDCW read and write this; the CRT's
-       _control87 tests its mask bits to decide whether to raise. */
-    uint16_t fpu_control_word;
-    /* Result of the last x87 compare: -1, 0, or 1. The hardware keeps this
-       in the status word, and the lifter splits one guest routine into
-       several C functions, so a compare and the FNSTSW that reads it can
-       land in different bodies. */
-    int fpu_compare;
-    /* x87 status-word condition bits (C0, C2, C3) as FNSTSW reads them. */
-    uint16_t fpu_status_cc;
-    /* EFLAGS.DF: string instructions step backwards when set. */
-    int direction_flag;
-    uint32_t arithmetic_flags;
     const RecompMemoryRegion *memory_regions;
     size_t memory_region_count;
     RecompMemoryAccess *accesses;
@@ -142,11 +143,32 @@ uint8_t *recomp_memory(uint32_t guest_address, size_t width);
 uint32_t *recomp_memory_u32_checked(uint32_t guest_address);
 /* Env-gated diagnostic; see RECOMP_WATCHDOG_MS in runtime.c. */
 void recomp_watchdog_start(void);
+#if defined(__GNUC__) || defined(__clang__)
+#define RECOMP_LIKELY(x) __builtin_expect(!!(x), 1)
+#define RECOMP_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define RECOMP_LIKELY(x) (x)
+#define RECOMP_UNLIKELY(x) (x)
+#endif
+
 /* Guest RAM and the two windows that alias it: 128 MB, as on a development
    kit. The game keeps the retail 64 MB; see XBOX_MOD_RAM_BASE. */
 #define RECOMP_XBOX_RAM_SIZE 0x08000000u
 #define RECOMP_XBOX_CACHED_ALIAS 0x80000000u
 #define RECOMP_XBOX_PHYSICAL_ALIAS 0xf0000000u
+#ifdef __cplusplus
+static_assert(
+    RECOMP_XBOX_RAM_SIZE == 0x08000000u &&
+        RECOMP_XBOX_CACHED_ALIAS == 0x80000000u &&
+        RECOMP_XBOX_PHYSICAL_ALIAS == 0xf0000000u,
+    "recomp_memory_ram window mask assumes 128 MB RAM windows");
+#else
+_Static_assert(
+    RECOMP_XBOX_RAM_SIZE == 0x08000000u &&
+        RECOMP_XBOX_CACHED_ALIAS == 0x80000000u &&
+        RECOMP_XBOX_PHYSICAL_ALIAS == 0xf0000000u,
+    "recomp_memory_ram window mask assumes 128 MB RAM windows");
+#endif
 /* Guest RAM while plain accesses need no watch, access log or pending device
    write; NULL otherwise. Owned by runtime.c. */
 extern uint8_t *recomp_fast_ram;
@@ -154,12 +176,12 @@ extern uint8_t *recomp_fast_ram;
    for watches, access logging and pending device writes. */
 static inline uint8_t *recomp_memory_ram(uint32_t guest_address, size_t width)
 {
-    const uint32_t window = guest_address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
     const uint32_t offset = guest_address & (RECOMP_XBOX_RAM_SIZE - 1u);
 
-    if (recomp_fast_ram != NULL && width <= RECOMP_XBOX_RAM_SIZE - offset &&
-        (window == 0u || window == RECOMP_XBOX_CACHED_ALIAS ||
-         window == RECOMP_XBOX_PHYSICAL_ALIAS)) {
+    if (RECOMP_LIKELY(recomp_fast_ram != NULL &&
+            ((0x40010001u >> (guest_address >> 27u)) & 1u) != 0u &&
+            width <= RECOMP_XBOX_RAM_SIZE &&
+            offset <= RECOMP_XBOX_RAM_SIZE - width)) {
         return recomp_fast_ram + offset;
     }
     return NULL;
@@ -203,6 +225,67 @@ void recomp_guest_memset(
    side is a plain pointer because an XMM register is not guest memory. */
 void recomp_guest_load(void *destination, uint32_t source, size_t size);
 void recomp_guest_store(uint32_t destination, const void *source, size_t size);
+static inline void recomp_guest_memcpy_fast(
+    uint32_t destination,
+    uint32_t source,
+    size_t size)
+{
+    if (RECOMP_UNLIKELY(size == 0u)) {
+        return;
+    }
+    uint8_t *dst = recomp_memory_ram(destination, size);
+    const uint8_t *src = recomp_memory_ram(source, size);
+    if (RECOMP_LIKELY(dst != NULL && src != NULL)) {
+        (memcpy)(dst, src, size);
+        return;
+    }
+    recomp_guest_memcpy(destination, source, size);
+}
+static inline void recomp_guest_memset_fast(
+    uint32_t destination,
+    int value,
+    size_t size)
+{
+    if (RECOMP_UNLIKELY(size == 0u)) {
+        return;
+    }
+    uint8_t *dst = recomp_memory_ram(destination, size);
+    if (RECOMP_LIKELY(dst != NULL)) {
+        (memset)(dst, value, size);
+        return;
+    }
+    recomp_guest_memset(destination, value, size);
+}
+static inline void recomp_guest_load_fast(
+    void *destination,
+    uint32_t source,
+    size_t size)
+{
+    if (RECOMP_UNLIKELY(size == 0u)) {
+        return;
+    }
+    const uint8_t *src = recomp_memory_ram(source, size);
+    if (RECOMP_LIKELY(src != NULL)) {
+        (memcpy)(destination, src, size);
+        return;
+    }
+    recomp_guest_load(destination, source, size);
+}
+static inline void recomp_guest_store_fast(
+    uint32_t destination,
+    const void *source,
+    size_t size)
+{
+    if (RECOMP_UNLIKELY(size == 0u)) {
+        return;
+    }
+    uint8_t *dst = recomp_memory_ram(destination, size);
+    if (RECOMP_LIKELY(dst != NULL)) {
+        (memcpy)(dst, source, size);
+        return;
+    }
+    recomp_guest_store(destination, source, size);
+}
 uint32_t *recomp_ebp_register(void);
 uint32_t *recomp_esp_register(void);
 bool recomp_dispatch(uint32_t guest_address);
@@ -286,7 +369,7 @@ static inline double recomp_fp_round24(double x)
 #define XBOX_PTR(address) ((void *)(uintptr_t)(uint32_t)(address))
 #undef memcpy
 #define memcpy(destination, source, size) \
-    recomp_guest_memcpy( \
+    recomp_guest_memcpy_fast( \
         (uint32_t)(uintptr_t)(destination), \
         (uint32_t)(uintptr_t)(source), \
         (size_t)(size))

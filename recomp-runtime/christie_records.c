@@ -223,6 +223,10 @@ static void merge_rows(Record *out, uint32_t address, const Record *extra, unsig
 
 static void record_ranks(void)
 {
+    if (!christie.enabled) {
+        sub_000C1440();
+        return;
+    }
     sync_profile_records();
     const uint32_t ranks = kernel_arg(1), result = kernel_arg(2);
     const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0;
@@ -316,6 +320,10 @@ static void record_ranks(void)
    fighter can change before the player has confirmed a character. */
 static void select_record(void)
 {
+    if (!christie.enabled) {
+        sub_00127690();
+        return;
+    }
     sync_profile_records();
     const uint32_t side = *recomp_memory(SIDE_SETUP, 1u) == 1u ? 0u : 1u;
     const bool her = *recomp_memory(PICKS + side * PICK_SIDE, 1u) == CHRISTIE;
@@ -350,6 +358,10 @@ static void select_record(void)
    Bonus pages use a separate sorted array with guest pointers to names. */
 static void draw_records(RecompFunction draw, bool survival, bool bonus)
 {
+    if (!christie.enabled) {
+        draw();
+        return;
+    }
     sync_profile_records();
     const unsigned page = bonus ? christie_get_u16(recomp_runtime.registers.ecx + 2u) % 4u : kernel_arg(3);
     if (!christie.enabled || (bonus && page != 0 && page != 2) || !*recomp_memory_u32(GAME_DATA)) {
@@ -410,6 +422,10 @@ _Static_assert(sizeof(BonusRow) == 16, "ranking display row");
 
 static void bonus_rows(void)
 {
+    if (!christie.enabled) {
+        sub_00092B00();
+        return;
+    }
     sync_profile_records();
     const uint32_t ui = recomp_runtime.registers.ecx;
     const unsigned page = christie_get_u16(ui + 2u);
@@ -459,6 +475,10 @@ static void bonus_rows(void)
 
 static void reset_records(RecompFunction reset, uint32_t caller, unsigned group)
 {
+    if (!christie.enabled) {
+        reset();
+        return;
+    }
     sync_profile_records();
     const bool clear = christie.enabled && kernel_arg(0) == caller;
     reset();

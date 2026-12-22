@@ -66,7 +66,7 @@ static int guest_range_is_mapped(uint32_t base, uint32_t size)
 
 static Allocation *find_allocation(uint32_t base)
 {
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         if (allocations[i].active && allocations[i].base == base) {
             return &allocations[i];
         }
@@ -76,7 +76,7 @@ static Allocation *find_allocation(uint32_t base)
 
 static Allocation *find_containing_allocation(uint32_t address)
 {
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         uint64_t end = (uint64_t)allocations[i].base + allocations[i].size;
 
         if (allocations[i].active && address >= allocations[i].base &&
@@ -114,7 +114,7 @@ static Allocation *reuse_allocation(
     AllocationKind kind)
 {
     Allocation *best = NULL;
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         Allocation *candidate = &allocations[i];
         uint32_t physical = candidate->base & 0x7fffffffu;
         if (!candidate->active && candidate->capacity >= capacity &&
@@ -204,7 +204,7 @@ static uint32_t allocate_contiguous_guest(
 
 static void coalesce_free_allocation(Allocation *allocation)
 {
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         Allocation *other = &allocations[i];
         if (other == allocation || other->active || other->capacity == 0u ||
             (other->kind == ALLOCATION_CONTIGUOUS) !=
@@ -349,7 +349,7 @@ static void bridge_mm_delete_kernel_stack(void)
 {
     uint32_t stack_top = kernel_arg(1u);
 
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         if (allocations[i].active && allocations[i].kind == ALLOCATION_STACK &&
             (uint64_t)allocations[i].base + allocations[i].size == stack_top) {
             free_guest(allocations[i].base);
@@ -419,7 +419,7 @@ uint32_t recomp_kernel_query_memory_statistics(uint32_t *statistics)
     XboxHeapSnapshot heap = xbox_HeapSnapshot();
     uint32_t available = heap.available_pages;
     uint64_t pool_bytes = 0u, stack_bytes = 0u, virtual_bytes = 0u;
-    for (size_t i = 0u; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0u; i < allocation_high_water; ++i) {
         const Allocation *allocation = &allocations[i];
         if (!allocation->active) {
             uint64_t base = allocation->base & 0x7fffffffu;
@@ -676,7 +676,7 @@ bool recomp_kernel_memory_state_equal(const void *left, const void *right, size_
 size_t recomp_kernel_memory_stack_ranges(RecompGuestStackRange *ranges, size_t capacity)
 {
     size_t count = 0u;
-    for (size_t i = 0; i < MAX_ALLOCATIONS; ++i) {
+    for (size_t i = 0; i < allocation_high_water; ++i) {
         const Allocation *allocation = &allocations[i];
         if (!allocation->active || allocation->kind != ALLOCATION_STACK) continue;
         if (count < capacity) {

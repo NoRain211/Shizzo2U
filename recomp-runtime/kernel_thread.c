@@ -72,11 +72,68 @@ typedef struct GuestThread {
 static GuestThread threads[MAX_THREADS] = {
     {.handle = 1u, .object = XBOX_STARTUP_THREAD_OBJECT, .priority = 8},
 };
+static unsigned thread_high_water = 1u;
+static unsigned timer_high_water;
 static unsigned current_thread;
 static bool scheduler_started;
 static unsigned host_waits; /* Threads blocked in recomp_kernel_wait_host. */
+/* Parallel to threads[]: true when a host wait is signaled via host_wait_event.
+   Kept outside GuestThread so KernelThreadState snapshots stay unchanged. */
+static bool host_signaled[MAX_THREADS];
 /* Next guest-time scheduler slice offered to a clock read. */
 static uint64_t poll_slice;
+
+#ifdef _WIN32
+static HANDLE volatile host_wait_event;
+
+static HANDLE get_host_wait_event(void)
+{
+    HANDLE event = (HANDLE)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&host_wait_event, NULL, NULL);
+    if (event == NULL) {
+        HANDLE created = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (created != NULL) {
+            HANDLE prev = (HANDLE)InterlockedCompareExchangePointer(
+                (PVOID volatile *)&host_wait_event, created, NULL);
+            if (prev != NULL) {
+                CloseHandle(created);
+                event = prev;
+            } else {
+                event = created;
+            }
+        }
+    }
+    return event;
+}
+
+void recomp_kernel_signal_host_wait(void)
+{
+    HANDLE event = get_host_wait_event();
+    if (event != NULL) SetEvent(event);
+}
+#endif
+
+static bool ascii_ieq(const char *a, const char *b)
+{
+    for (size_t i = 0u;; ++i) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (ca != cb) return false;
+        if (ca == '\0') return true;
+    }
+}
+
+static bool perf_counter_enabled(void)
+{
+    static int cached = -1;
+    if (RECOMP_LIKELY(cached >= 0)) return cached != 0;
+    const char *value = getenv("RECOMP_PERF_COUNTER");
+    cached = value != NULL &&
+        (ascii_ieq(value, "1") || ascii_ieq(value, "true") ||
+         ascii_ieq(value, "on") || ascii_ieq(value, "yes")) ? 1 : 0;
+    return cached != 0;
+}
 
 /* RECOMP_PERF_COUNTER frame breakdown: host QPC ticks each guest thread ran,
    and ticks the scheduler slept with nothing runnable, since the last report. */
@@ -84,6 +141,7 @@ static int64_t run_ticks[MAX_THREADS], idle_ticks, slice_start;
 
 static void charge_slice(bool idle)
 {
+    if (RECOMP_LIKELY(!perf_counter_enabled())) return;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (slice_start != 0) {
@@ -96,13 +154,17 @@ static void charge_slice(bool idle)
 /* Appends " idle=<ms> <handle>=<ms>..." for threads that ran at least 0.5 ms, then resets. */
 void recomp_kernel_thread_times(char *out, size_t size)
 {
+    if (!perf_counter_enabled()) {
+        if (size != 0u) out[0] = '\0';
+        return;
+    }
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
     const double ms = 1000.0 / (double)frequency.QuadPart;
     charge_slice(false);
     size_t used = (size_t)snprintf(out, size, " idle=%.1f", idle_ticks * ms);
     idle_ticks = 0;
-    for (unsigned i = 0u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 0u; i < thread_high_water; ++i) {
         if (run_ticks[i] * ms >= 0.5 && used < size)
             used += (size_t)snprintf(out + used, size - used, " %08x=%.1f", threads[i].handle, run_ticks[i] * ms);
         run_ticks[i] = 0;
@@ -117,7 +179,7 @@ uint32_t recomp_kernel_current_thread_id(void)
 static GuestThread *find_thread(uint32_t handle)
 {
     if (handle == 0xfffffffeu) return &threads[current_thread];
-    for (unsigned i = 0u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 0u; i < thread_high_water; ++i) {
         if (threads[i].handle != 0u &&
             ((!threads[i].handle_closed && threads[i].handle == handle) ||
              threads[i].object == handle)) {
@@ -129,7 +191,7 @@ static GuestThread *find_thread(uint32_t handle)
 
 uint32_t recomp_kernel_close_thread_handle(uint32_t handle)
 {
-    for (unsigned i = 0u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 0u; i < thread_high_water; ++i) {
         GuestThread *thread = &threads[i];
         if (thread->handle != 0u && thread->handle == handle && !thread->handle_closed) {
             // Closing the public handle keeps the runnable thread and join object alive.
@@ -236,10 +298,13 @@ static bool expire_timer(uint32_t timer)
 unsigned recomp_kernel_expire_timers(void)
 {
     unsigned queued = 0u;
-    for (unsigned i = 0u; i < MAX_EVENTS; ++i) {
+    for (unsigned i = 0u; i < timer_high_water; ++i) {
         if (armed_timers[i] == 0u) continue;
         queued += expire_timer(armed_timers[i]);
         if (*recomp_memory_u64(armed_timers[i] + TIMER_DUE_TIME) == 0u) armed_timers[i] = 0u;
+    }
+    while (timer_high_water != 0u && armed_timers[timer_high_water - 1u] == 0u) {
+        --timer_high_water;
     }
     return queued;
 }
@@ -247,19 +312,25 @@ unsigned recomp_kernel_expire_timers(void)
 static void arm_timer(uint32_t timer)
 {
     unsigned free_slot = MAX_EVENTS;
-    for (unsigned i = 0u; i < MAX_EVENTS; ++i) {
+    for (unsigned i = 0u; i < timer_high_water; ++i) {
         if (armed_timers[i] == timer) return;
         if (armed_timers[i] == 0u && free_slot == MAX_EVENTS) free_slot = i;
     }
-    if (free_slot == MAX_EVENTS) recomp_stop(2, "thread:timer-capacity");
+    if (free_slot == MAX_EVENTS) {
+        if (timer_high_water == MAX_EVENTS) recomp_stop(2, "thread:timer-capacity");
+        free_slot = timer_high_water++;
+    }
     armed_timers[free_slot] = timer;
 }
 
 /* A cancelled or reinitialized timer's storage may be reused by the guest. */
 static void disarm_timer(uint32_t timer)
 {
-    for (unsigned i = 0u; i < MAX_EVENTS; ++i) {
+    for (unsigned i = 0u; i < timer_high_water; ++i) {
         if (armed_timers[i] == timer) armed_timers[i] = 0u;
+    }
+    while (timer_high_water != 0u && armed_timers[timer_high_water - 1u] == 0u) {
+        --timer_high_water;
     }
 }
 
@@ -333,6 +404,7 @@ static bool thread_ready(GuestThread *thread)
     if (thread->host_done != NULL) {
         if (!thread->host_done(thread->host_context)) return false;
         thread->host_done = NULL;
+        host_signaled[thread - threads] = false;
         --host_waits;
         thread->wait_result = THREAD_STATUS_SUCCESS;
     } else if (thread->alertable && thread->apc_count != 0u) {
@@ -387,8 +459,8 @@ static void switch_thread(unsigned index)
 static void preempt_higher_priority(void)
 {
     unsigned selected = current_thread;
-    for (unsigned step = 1u; step < MAX_THREADS; ++step) {
-        unsigned index = (current_thread + step) % MAX_THREADS;
+    for (unsigned step = 1u; step < thread_high_water; ++step) {
+        unsigned index = (current_thread + step) % thread_high_water;
         if (threads[index].priority > threads[selected].priority &&
             thread_ready(&threads[index])) {
             selected = index;
@@ -415,14 +487,15 @@ static void schedule(void)
     for (;;) {
         uint64_t earliest = UINT64_MAX;
         bool host_wait = false;
+        bool host_poll = false;
         /* Idle time is when the real kernel would run expired timer DPCs. */
         drain_expired_timers();
-        for (unsigned i = 0u; i < MAX_EVENTS; ++i) {
+        for (unsigned i = 0u; i < timer_high_water; ++i) {
             uint64_t due = armed_timers[i] ? *recomp_memory_u64(armed_timers[i] + TIMER_DUE_TIME) : 0u;
             if (due != 0u && due < earliest) earliest = due;
         }
-        for (unsigned step = 1u; step <= MAX_THREADS; ++step) {
-            unsigned index = (current_thread + step) % MAX_THREADS;
+        for (unsigned step = 1u; step <= thread_high_water; ++step) {
+            unsigned index = (current_thread + step) % thread_high_water;
             GuestThread *target = &threads[index];
             if (thread_ready(target)) {
                 if (target == outgoing) return;
@@ -430,7 +503,10 @@ static void schedule(void)
                 return;
             }
             if (target->waiting && !target->exited && target->suspend_count == 0u) {
-                if (target->host_done != NULL) host_wait = true;
+                if (target->host_done != NULL) {
+                    host_wait = true;
+                    if (!host_signaled[index]) host_poll = true;
+                }
                 if (target->deadline < earliest) earliest = target->deadline;
                 for (uint32_t i = 0u; i < target->object_count; ++i) {
                     uint32_t object = target->objects[i];
@@ -447,10 +523,17 @@ static void schedule(void)
            sleep, and host work takes host time, so it is never skipped. */
         if (!host_wait && earliest < UINT64_MAX / 100u &&
             recomp_xapi_skip_wait(earliest * 100u)) continue;
-        /* With no runnable thread, sleep until the first deadline, or poll
-           host work each millisecond. */
+        /* With no runnable thread, sleep until the first deadline, wait on the
+           host-read event, or poll non-signaled host work each millisecond. */
         uint64_t now = interrupt_time();
+#ifdef _WIN32
+        HANDLE wake_event = host_wait ? get_host_wait_event() : NULL;
+        if (host_poll || (host_wait && wake_event == NULL)) {
+            if (earliest > now + 10000u) earliest = now + 10000u;
+        }
+#else
         if (host_wait && earliest > now + 10000u) earliest = now + 10000u;
+#endif
         charge_slice(false);
         uint64_t ms = earliest == UINT64_MAX ? 1000u
             : earliest > now ? (earliest - now + 9999u) / 10000u : 1u;
@@ -466,7 +549,12 @@ static void schedule(void)
             due.QuadPart = -(int64_t)(remaining > 10000000u ? 10000000u : remaining);
             if (idle_timer != NULL &&
                 SetWaitableTimer(idle_timer, &due, 0, NULL, NULL, FALSE)) {
-                WaitForSingleObject(idle_timer, INFINITE);
+                if (wake_event != NULL) {
+                    HANDLE handles[2] = {idle_timer, wake_event};
+                    WaitForMultipleObjects(2u, handles, FALSE, INFINITE);
+                } else {
+                    WaitForSingleObject(idle_timer, INFINITE);
+                }
                 charge_slice(true);
                 continue;
             }
@@ -485,7 +573,11 @@ static void schedule(void)
 #endif
         }
 #ifdef _WIN32
-        Sleep((DWORD)(ms > 1000u ? 1000u : ms));
+        if (wake_event != NULL) {
+            WaitForSingleObject(wake_event, (DWORD)(ms > 1000u ? 1000u : ms));
+        } else {
+            Sleep((DWORD)(ms > 1000u ? 1000u : ms));
+        }
 #else
         if (ms > 1000u) ms = 1000u;
         struct timespec pause = {
@@ -503,8 +595,8 @@ static void schedule(void)
 static unsigned ready_peer_or_higher(void)
 {
     unsigned selected = current_thread;
-    for (unsigned step = 1u; step < MAX_THREADS; ++step) {
-        unsigned index = (current_thread + step) % MAX_THREADS;
+    for (unsigned step = 1u; step < thread_high_water; ++step) {
+        unsigned index = (current_thread + step) % thread_high_water;
         if (threads[index].priority >= threads[current_thread].priority &&
             (selected == current_thread || threads[index].priority > threads[selected].priority) &&
             thread_ready(&threads[index])) {
@@ -540,12 +632,13 @@ void recomp_kernel_wait_for_vblank(uint64_t deadline_ns)
     if (!thread_ready(thread)) schedule();
 }
 
-bool recomp_kernel_wait_host(bool (*done)(void *context), void *context)
+static bool wait_host_mode(bool (*done)(void *context), void *context, bool signaled)
 {
     if (!scheduler_started) return false;
     GuestThread *thread = &threads[current_thread];
     thread->host_done = done;
     thread->host_context = context;
+    host_signaled[current_thread] = signaled;
     thread->object_count = 0u;
     thread->alertable = false;
     thread->deadline = UINT64_MAX;
@@ -554,6 +647,18 @@ bool recomp_kernel_wait_host(bool (*done)(void *context), void *context)
     if (!thread_ready(thread)) schedule();
     return true;
 }
+
+bool recomp_kernel_wait_host(bool (*done)(void *context), void *context)
+{
+    return wait_host_mode(done, context, false);
+}
+
+#ifdef _WIN32
+bool recomp_kernel_wait_host_signaled(bool (*done)(void *context), void *context)
+{
+    return wait_host_mode(done, context, true);
+}
+#endif
 
 /* Host work ends without a guest interrupt, so a thread polling for its result
    never waits and would starve the thread that awaits it. Lock releases offer
@@ -587,7 +692,7 @@ static uint32_t wait_objects(uint32_t count, const uint32_t *objects,
 /* The XBE bootstrap may return after creating the real startup thread. */
 void recomp_kernel_run_threads(void)
 {
-    for (unsigned i = 1u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 1u; i < thread_high_water; ++i) {
         if (threads[i].handle != 0u && !threads[i].exited) {
             uint32_t object = threads[i].object;
             (void)wait_objects(1u, &object, false, false, 0u);
@@ -635,7 +740,11 @@ static void bridge_ps_create_system_thread_ex(void)
         return;
     }
     for (unsigned i = 1u; i < MAX_THREADS; ++i) {
-        if (threads[i].handle == 0u) { thread = &threads[i]; break; }
+        if (threads[i].handle == 0u) {
+            thread = &threads[i];
+            if (i + 1u > thread_high_water) thread_high_water = i + 1u;
+            break;
+        }
     }
     if (thread == NULL) recomp_stop(2, "thread:capacity");
     if (stack_size < 0x4000u) stack_size = 0x4000u;
@@ -1048,7 +1157,7 @@ typedef struct KernelThreadState {
    lead the table; events and timers free in the middle and trim the tail. */
 static unsigned used_threads(void)
 {
-    unsigned count = MAX_THREADS;
+    unsigned count = thread_high_water;
     while (count != 0u && threads[count - 1u].handle == 0u) --count;
     return count;
 }
@@ -1062,7 +1171,7 @@ static unsigned used_events(void)
 
 static unsigned used_timers(void)
 {
-    unsigned count = MAX_EVENTS;
+    unsigned count = timer_high_water;
     while (count != 0u && armed_timers[count - 1u] == 0u) --count;
     return count;
 }
@@ -1090,7 +1199,7 @@ void recomp_kernel_thread_fiber_state_save(void *state)
     /* Each slot's 64 KB stack copy is written only up to its used bytes. */
     for (unsigned i = 0u; i < MAX_THREADS; ++i)
         memset(&out->threads[i], 0, offsetof(KernelThreadFiber, native.stack));
-    for (unsigned i = 0u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 0u; i < thread_high_water; ++i) {
         if (threads[i].native_fiber == NULL || i == current_thread) continue;
         /* A converted thread keeps the runner's own stack; its guest state
            already covers the continuation. */
@@ -1170,6 +1279,10 @@ void recomp_kernel_thread_state_restore(const void *state)
     memcpy(events, at, in->event_count * sizeof *events), at += in->event_count * sizeof *events;
     memset(armed_timers, 0, sizeof armed_timers);
     memcpy(armed_timers, at, in->timer_count * sizeof *armed_timers);
+    /* Restored host_done waits fall back to 1 ms polling instead of stalling. */
+    memset(host_signaled, 0, sizeof host_signaled);
+    thread_high_water = in->thread_count;
+    timer_high_water = in->timer_count;
     current_thread = in->current_thread;
     scheduler_started = in->scheduler_started != 0u;
     poll_slice = in->poll_slice;
@@ -1205,7 +1318,7 @@ bool recomp_kernel_thread_state_restorable(const void *state)
 size_t recomp_kernel_thread_stack_ranges(RecompGuestStackRange *ranges, size_t capacity)
 {
     size_t count = 0u;
-    for (unsigned i = 0u; i < MAX_THREADS; ++i) {
+    for (unsigned i = 0u; i < thread_high_water; ++i) {
         const GuestThread *thread = &threads[i];
         /* An exited thread keeps its stack allocation until the slot is
            reused; those bytes are still scratch. */
