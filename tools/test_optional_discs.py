@@ -429,6 +429,27 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(len(run2.call_args_list), 1)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
+        # Older v1 receipt (before stock replacements became stock variants) triggers a re-import.
+        receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"christie": True}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+        # Legacy install without receipt still re-imports when old rNN stock replacements are present.
+        receipt.unlink()
+        old_rep = self.root / "mods" / "kas00" / "costumes" / "05" / "r00.xpr"
+        old_rep.parent.mkdir(parents=True, exist_ok=True)
+        old_rep.write_bytes(b"XPR0")
+        (old_rep.with_suffix(".mcl")).write_bytes(b"MCL")
+        cri_xpr = self.root / "mods" / "cri00" / "costumes" / "20" / "00.xpr"
+        cri_xpr.parent.mkdir(parents=True, exist_ok=True)
+        cri_xpr.write_bytes(b"XPR0")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+        # A failed Christie conversion may have already replaced every legacy rNN.
+        old_rep.unlink()
+        cri_xpr.with_suffix(".cat").write_bytes(b"CAT")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
         make_doa3_iso(doa3)

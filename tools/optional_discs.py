@@ -96,6 +96,7 @@ def _has_christie_slope_throws(root):
 
 
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
+DOA4_COSTUMES_LAYOUT = 2
 
 
 def _doa4_costumes_available(root):
@@ -115,14 +116,25 @@ def _has_doa4_costumes(root):
     if receipt.is_file():
         try:
             data = json.loads(receipt.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and (not need_christie or data.get("christie") is True):
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("layout"), int)
+                and not isinstance(data.get("layout"), bool)
+                and data["layout"] >= DOA4_COSTUMES_LAYOUT
+                and (not need_christie or data.get("christie") is True)
+            ):
                 return True
         except (OSError, ValueError):
             pass
-    # Legacy complete imports before the receipt existed.
+        return False
+    # Christie support shipped with receipts. A failed conversion can leave only
+    # some of her costumes on disk, so those files alone cannot prove completion.
+    if need_christie:
+        return False
+    # Legacy complete imports before the receipt existed (re-import if old rNN replacements remain).
     if not any(mods.glob("*/costumes/*/*.mcl")):
         return False
-    if need_christie and not any(mods.glob("cri*/costumes/20/*.xpr")):
+    if any(mods.glob("*/costumes/*/r[0-9][0-9].xpr")):
         return False
     return True
 
@@ -227,7 +239,7 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if code == 0:
         mods.mkdir(parents=True, exist_ok=True)
         receipt = mods / DOA4_COSTUMES_RECEIPT
-        payload = {"christie": _christie_base_costume_present(root)}
+        payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
         receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
     return code
 
