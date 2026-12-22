@@ -36,6 +36,7 @@
     "docs/rollback-netcode.md",
     "docs/matchmaking.md",
     "docs/xbox-live.md",
+    "docs/2v2-tag-lobbies.md",
     "docs/netcode-audit.md",
     "private/README.md",
     "recomp-runtime/**",
