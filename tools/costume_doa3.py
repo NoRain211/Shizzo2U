@@ -444,12 +444,19 @@ def face_set(tpos, entry, verts, R, tol=0.002, chest=False):
     dist, near = nearest(tpos[0], verts[:, 0:3])
     extra = np.setdiff1d(np.nonzero(dist < tol)[0], grouped)
     vi = np.concatenate([grouped, extra])
-    _d, near_rest = nearest(tpos[0], rest)
+    d_rest, near_rest = nearest(tpos[0], rest)
+    # Ignore unmatched brow vertices when identifying the authored blink.
+    mask = d_rest < tol
+    if mask.any():
+        near_rest = near_rest[mask]
+        candidates = [d[mask] for d in deltas]
+    else:
+        candidates = deltas
     pos = [verts[vi, 0:3]]
     for j in range(1, len(tpos)):
         t = tpos[j] - tpos[0]
         sample = t[near_rest]
-        cos = [(sample * d).sum() / (np.linalg.norm(sample) * np.linalg.norm(d) or 1.0) for d in deltas]
+        cos = [(sample * d).sum() / (np.linalg.norm(sample) * np.linalg.norm(d) or 1.0) for d in candidates]
         best = int(np.argmax(cos))
         move = np.zeros((len(vi), 3))
         if cos[best] >= 0.9:

@@ -776,6 +776,94 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertFalse((mods / "extra").exists())
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_face_set_masks_extra_brow_vertices_when_matching_blink(self):
+        np = costume_format.np
+        # 4 eyelid vertices matching template tpos[0], 1 authored outer-lid vertex (> tol away)
+        # that moves with blink, plus 6 distant eyebrow vertices (> tol away) that stay stationary
+        # during blink (deltas[0]) and move during brow furrow (deltas[1]).
+        lid_rest = np.array([
+            [0.010, 0.000, 0.0],
+            [0.020, 0.000, 0.0],
+            [0.030, 0.000, 0.0],
+            [0.040, 0.000, 0.0],
+        ], dtype=np.float32)
+        outer_lid_rest = np.array([
+            [0.045, 0.004, 0.0],
+        ], dtype=np.float32)
+        brow_rest = np.array([
+            [0.010, 0.012, 0.0],
+            [0.016, 0.012, 0.0],
+            [0.022, 0.012, 0.0],
+            [0.028, 0.012, 0.0],
+            [0.034, 0.012, 0.0],
+            [0.040, 0.012, 0.0],
+        ], dtype=np.float32)
+        rest = np.vstack([lid_rest, outer_lid_rest, brow_rest])
+        verts = np.zeros((len(rest), 8), dtype=np.float32)
+        verts[:, 0:3] = rest
+
+        blink_delta = np.zeros_like(rest)
+        blink_delta[:5, 1] = -0.020
+        furrow_delta = np.zeros_like(rest)
+        furrow_delta[5:, 1] = -0.015
+
+        # Template blink has a distinct magnitude (-0.014 vs authored -0.020) so template
+        # fallback cannot accidentally satisfy assertions meant to prove authored deltas[0] won.
+        template_blink = np.zeros_like(lid_rest)
+        template_blink[:, 1] = -0.014
+        tpos = [
+            lid_rest.copy(),
+            lid_rest + template_blink,
+        ]
+        groups = [[i] for i in range(len(rest))]
+        ch = [
+            np.round(rest * 32768.0).astype(np.int32),
+            np.round(blink_delta * 32768.0).astype(np.int32),
+            np.round(furrow_delta * 32768.0).astype(np.int32),
+        ]
+        vi, pos = costume_doa3.face_set(tpos, (groups, ch), verts, np.eye(3))
+        # Blink must select authored deltas[0] (all 5 eyelid vertices move by -0.020, brows stay put).
+        self.assertEqual(vi.tolist(), [0, 1, 2, 3, 4])
+        self.assertTrue(np.allclose(pos[1] - pos[0], blink_delta[:5], atol=1e-4))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_face_set_blink_fallback_transfers_template_only_within_tol(self):
+        np = costume_format.np
+        lid_rest = np.array([
+            [0.010, 0.000, 0.0],
+            [0.020, 0.000, 0.0],
+            [0.030, 0.000, 0.0],
+            [0.040, 0.000, 0.0],
+        ], dtype=np.float32)
+        brow_rest = np.array([
+            [0.010, 0.012, 0.0],
+            [0.020, 0.012, 0.0],
+            [0.030, 0.012, 0.0],
+            [0.040, 0.012, 0.0],
+        ], dtype=np.float32)
+        rest = np.vstack([lid_rest, brow_rest])
+        verts = np.zeros((len(rest), 8), dtype=np.float32)
+        verts[:, 0:3] = rest
+
+        # Only a brow-furrow delta exists; no authored blink matches template_blink (cos == 0 < 0.9).
+        furrow_delta = np.zeros_like(rest)
+        furrow_delta[4:, 1] = -0.015
+        template_blink = np.zeros_like(lid_rest)
+        template_blink[:, 1] = -0.014
+        tpos = [
+            lid_rest.copy(),
+            lid_rest + template_blink,
+        ]
+        groups = [[i] for i in range(len(rest))]
+        ch = [
+            np.round(rest * 32768.0).astype(np.int32),
+            np.round(furrow_delta * 32768.0).astype(np.int32),
+        ]
+        vi, pos = costume_doa3.face_set(tpos, (groups, ch), verts, np.eye(3))
+        self.assertEqual(vi.tolist(), [0, 1, 2, 3])
+        self.assertTrue(np.allclose(pos[1] - pos[0], template_blink, atol=1e-4))
+
     def test_shift_head_bone_translates_shared_apv_payload_only_once(self):
         if costume_format.np is None:
             self.skipTest("numpy not installed")
