@@ -15,6 +15,10 @@ from costume_format import MAX_CHAIN_LINKS, grid_fits, require_numpy
 MAX_CHAINS = 80
 MAX_COPIES = 8
 
+# DOA2U capsule handlers (0x4d290/0x4c4d0/0x4c770) pair span axis 0 with (z, y),
+# 1 with (x, z), and 2 with (x, y).
+CAP_UV = ((2, 1), (0, 2), (0, 1))
+
 
 def vertex_indices(model, obj, refs):
     """Translate packed source declaration/byte offsets to concatenated XPR indices."""
@@ -174,24 +178,62 @@ def _pack_collider(model, src, at):
     bone, shape = src[at], src[at + 1]
     v = np.array(struct.unpack_from(">6f", src, at + 4))
     if shape in (0, 1, 5):
-        mid = v.reshape(3, 2).mean(1)
-        v += np.repeat(moved_points(model, bone, mid) - mid, 2)
-    elif shape == 2:
+        p0 = moved_points(model, bone, v[0::2])
+        p1 = moved_points(model, bone, v[1::2])
+        lo, hi = np.minimum(p0, p1), np.maximum(p0, p1)
+        v = np.array([lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]])
+    elif shape in (2, 6) and v[0] in (0.0, 1.0, 2.0):
         axis = int(v[0])
-        other = [k for k in range(3) if k != axis]
-        centre = np.zeros(3)
-        centre[other], centre[axis] = v[1:3], v[4:6].mean()
-        t = moved_points(model, bone, centre) - centre
-        v[1:3] += t[other]
-        v[4:6] += t[axis]
+        u, w = CAP_UV[axis]
+        p_lo, p_hi = np.zeros(3), np.zeros(3)
+        p_lo[u] = p_hi[u] = v[1]
+        p_lo[w] = p_hi[w] = v[2]
+        p_lo[axis], p_hi[axis] = v[4], v[5]
+        q_lo = moved_points(model, bone, p_lo)
+        q_hi = moved_points(model, bone, p_hi)
+        q_mid = 0.5 * (q_lo + q_hi)
+        r = v[3]
+        if r > 1e-6:
+            mid = 0.5 * (p_lo + p_hi)
+            pts = np.vstack([p_lo, p_lo, p_hi, p_hi, mid, mid])
+            pts[0, w] += r
+            pts[1, w] -= r
+            pts[2, w] += r
+            pts[3, w] -= r
+            pts[4, u] += r
+            pts[5, u] -= r
+            qpts = moved_points(model, bone, pts)
+            rw = 0.25 * (abs(qpts[0, w] - qpts[1, w]) + abs(qpts[2, w] - qpts[3, w]))
+            ru = 0.5 * abs(qpts[4, u] - qpts[5, u])
+            r = float(np.clip(min(ru, rw), 0.5 * r, 1.5 * r))
+        lo, hi = sorted((float(q_lo[axis]), float(q_hi[axis])))
+        v = np.array([float(axis), float(q_mid[u]), float(q_mid[w]), r, lo, hi])
     elif shape in (3, 4):
         v[:3] = moved_points(model, bone, v[:3])
     elif shape == 7:
-        centre = np.array([v[0], v[1], v[4:6].mean()])
-        t = moved_points(model, bone, centre) - centre
-        v[[0, 1]] += t[:2]
-        v[4:6] += t[2]
+        p_lo = np.array([v[0], v[1], v[4]])
+        p_hi = np.array([v[0], v[1], v[5]])
+        q_lo = moved_points(model, bone, p_lo)
+        q_hi = moved_points(model, bone, p_hi)
+        q_mid = 0.5 * (q_lo + q_hi)
+        v[0], v[1] = q_mid[0], q_mid[1]
+        v[4], v[5] = sorted((float(q_lo[2]), float(q_hi[2])))
     return src[at:at + 4] + struct.pack("<6f", *v)
+
+
+def _pack_yaw_limit(model, bone, src, p54, axial_ref):
+    """Convert a DOA4 big-endian 0x34-byte kind-2 yaw/tube limit record (+0x58 -> +0x54)."""
+    ax, = x360.u32s(src, p54, 1)
+    f04 = list(struct.unpack_from(">5f", src, p54 + 4))
+    b18 = src[p54 + 0x18:p54 + 0x1C]
+    f1c = struct.unpack_from(">6f", src, p54 + 0x1C)
+    if ax in (0, 1, 2):
+        u, w = CAP_UV[ax]
+        c = np.zeros(3)
+        c[u], c[w], c[ax] = f04[0], f04[1], axial_ref
+        qc = moved_points(model, bone, c)
+        f04[0], f04[1] = float(qc[u]), float(qc[w])
+    return struct.pack("<I5f", ax, *f04) + b18 + struct.pack("<6f", *f1c)
 
 
 def physics_section(model):
@@ -237,6 +279,7 @@ def physics_section(model):
             pins, seps = 0, src[off]
         else:
             lengths, widths, angles, first, ix, collision = x360.u32s(src, off + 0x38, 6)
+            p54, = x360.u32s(src, off + 0x58, 1)
             pins = src[off + 6]
             seps = pins * src[off + 7]
         nodes = node_rows(src, first, pins, 0 if tag == 2 and ix == first + 16 * pins else seps)
@@ -288,6 +331,7 @@ def physics_section(model):
                     struct.pack_into("<f", header, 0x34, min(rdec, 0.76))
                     struct.pack_into("<f", header, 0x40, 0.014)
         elif pins:
+            raw_root_mean = nodes[:pins, :3].mean(0)
             nodes[:pins, :3] = moved_points(model, src[off + 2], nodes[:pins, :3])
         limit = getattr(model, "max_links", MAX_CHAIN_LINKS)
         if tag != 2 and src[off] > limit:
@@ -315,9 +359,14 @@ def physics_section(model):
             length_table = append(words(src, lengths, height)) if lengths else 0
             width_table = append(words(src, widths, pins)) if widths else 0
             angle_table = append(words(src, angles, pins)) if angles else 0
+            yaw_limit = 0
+            if p54:
+                ax, = x360.u32s(src, p54, 1)
+                axial_ref = float(raw_root_mean[ax]) if pins and ax in (0, 1, 2) else 0.0
+                yaw_limit = append(_pack_yaw_limit(model, src[off + 2], src, p54, axial_ref))
             record = bytes(record) + struct.pack(
                 "<14I", length_table, width_table, angle_table, points, refs,
-                colliders(src, collision), 0, 0, 0, points + 16 * pins, 0, 0, 0, 0,
+                colliders(src, collision), 0, 0, yaw_limit, points + 16 * pins, 0, 0, 0, 0,
             )
         struct.pack_into("<II", out, 8 * i, kind, append(record))
 

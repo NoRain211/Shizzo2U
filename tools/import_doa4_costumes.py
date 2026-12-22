@@ -367,7 +367,7 @@ def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
 
 
 def _convert_worker(task):
-    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, effect_pack = task
+    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, effect_pack, joint_template = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
         if needs_head:
@@ -387,6 +387,7 @@ def _convert_worker(task):
             stock_offsets,
             christie_skeleton=christie_skeleton,
             effect_pack=effect_pack,
+            joint_template=joint_template,
         )
         return name, xpr, cat, mcl, notes, None
     except Exception:
@@ -420,7 +421,8 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     out_dir = Path(out_dir)
     christie_cat = _christie_skeleton_path(disc_dir, christie_dir)
     want_christie = only is None or any(n.lower().startswith("cri") for n in only)
-    christie_skeleton = tag8_skeleton(christie_cat.read_bytes()) if want_christie and christie_cat.is_file() else None
+    christie_cat_bytes = christie_cat.read_bytes() if want_christie and christie_cat.is_file() else None
+    christie_skeleton = tag8_skeleton(christie_cat_bytes) if christie_cat_bytes is not None else None
     include_christie = christie_skeleton is not None
 
     all_primary = find_mod_primary_slots(out_dir)
@@ -512,6 +514,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             None if host == "cri" else stock_offsets[host],
             christie_skeleton if host == "cri" else None,
             effect_packs.get(tmpl_host),
+            christie_cat_bytes if host == "cri" else None,
         ))
 
     by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
