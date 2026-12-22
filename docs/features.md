@@ -189,9 +189,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   - **BONUS:** Watch, Replay, Ranking, Collection, CG Gallery, **Jukebox**
     (offline), Booster
   - **QUIT GAME:** Closes the game immediately.
-- **Versus against the CPU (1 controller).** Normal Versus can be played solo
-  against the CPU using a single controller (at the CPU difficulty from
-  Options). Tag Versus still requires two controllers.
+- **Versus against the CPU (1 controller).** Normal and Tag Versus can be
+  played solo against the CPU using a single controller (at the CPU difficulty
+  from Options). You pick both sides' fighters: yours first, then the CPU's.
 - **Stage Select additions and alternate variants.**
   - **Tengu's stage (The Miyama)** is selectable before **Random** (outside
     offline Tag, and in Live Tag / Team Battle). Press **Up / Down** on it to

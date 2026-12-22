@@ -1215,8 +1215,15 @@ lacks that side (for Team Battle's CPU team) before calling `0x137530` to
 re-roll Random-flagged slots (`0xe0c664`). Wrapping `0x121580` to restore
 `0x8783a8` to 1 and temporarily set `0x87cfb0 = 3` is meant to match two-player
 Versus so fixed picks stay, Random picks re-roll, and the fight setup stays on
-Versus's path without calling `0xc6690`. Tag still needs two
-pads, as Sparring's tag select picks three fighters. The menu's help line for
+Versus's path without calling `0xc6690`. Tag (issue #509) confirms as
+Watch instead (frontend mode 8, game mode 12), because Sparring's tag select
+picks three fighters (`select_init_new_match`, `0x1203f0`, limits 2 and 1 for
+game mode 10) and Watch's lets one pad pick all four (limits 2 and 2; the pad
+is done at their sum, `0x1202f0`). `frontend_selection_copy_to_side_setup`
+(`0x136370`) clears both human flags for frontend mode 8, so the hand-off sets
+the flag again for each side a pad joined (`0x8a56d4`). The Tag path is checked
+only by the synthetic `vs_cpu` test and static reading; it has not been played.
+The menu's help line for
 Versus is the runner's own (`menu_quit.c`). Played with one scripted pad
 (before the `0x121580` rematch wrap): the menu, Normal, both picks, stage
 select, CPU fights, AGAIN, CHARACTER, Back to the main menu, and Sparring
