@@ -10,6 +10,12 @@ Use it for local-only inputs and generated artifacts such as:
 - patched test binaries
 - xemu logs tied to private paths or data
 
+- `doaxbv-path.txt`, the path to your DOAXBV disc (an `.iso` or a folder with
+  `datahdd.afs` and `datadvd.afs`) for the swimsuits
+- `doaxbv-suits.pack`, the swimsuit recipes unpacked from
+  `recipes/doaxbv-suits.pack.gz`
+- `suit-favorites.txt`, your favorite swimsuits per girl
+
 Do not commit those files.
 
 The public custody check permits this README and rejects every other tracked

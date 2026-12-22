@@ -52,7 +52,7 @@ const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES, MUSIC_FOLDER,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
+    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, PLAY,
     ITEM_COUNT
@@ -76,6 +76,8 @@ const Row kRows[] = {
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
+    {"Swimsuits", 2, true, nullptr, "L3 in fight. Disc: private/doaxbv-path.txt"},
+    {"Start In Favorite", 2, true, nullptr, "Start in first favorite (L3 + X/B; LB/RB)"},
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes textures once to textures/dumps for editing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
@@ -93,8 +95,8 @@ const Page kPages[] = {
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
         {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, free camera, dumps, and keyboard", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, TEXTURE_DUMP, KEYBOARD_PORT}},
+    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -119,6 +121,8 @@ struct Settings {
     bool unlock_all = true;
     bool random_cpu_costumes = false;
     bool free_camera = false;
+    bool swimsuits = true;        // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
+    bool start_favorite = false;  // "swimsuit_start_favorite"
     bool dedication = true;
     int keyboard_port = 0;
     std::string texture_dump = "off"; // "off", "png" or "dds"
@@ -305,6 +309,8 @@ Settings loadSettings(const std::string &path)
     settings.check_updates = entryBool(entries, "checkUpdates", true);
     settings.unlock_all = entryBool(entries, "unlockAll", true);
     settings.free_camera = entryBool(entries, "freeCamera", false);
+    settings.swimsuits = entryBool(entries, "swimsuits", true);
+    settings.start_favorite = entryBool(entries, "swimsuit_start_favorite", false);
     settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
     settings.dedication = entryBool(entries, "dedicationCard", true);
     settings.texture_dump = entryStr(entries, "textureDump", "off");
@@ -353,6 +359,8 @@ bool saveSettings(const std::string &path, const Settings &settings)
     if (settings.hit_voices)
         put("hitVoiceVolume", std::string("\"") + settings.hit_voice_volume + "\"");
     put("freeCamera", settings.free_camera ? "true" : "false");
+    put("swimsuits", settings.swimsuits ? "true" : "false");
+    put("swimsuit_start_favorite", settings.start_favorite ? "true" : "false");
     put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
@@ -1533,6 +1541,8 @@ int main(int argc, char **argv)
     launcher.defaults[UNLOCKS] = 0; // everything
     launcher.defaults[CPU_COSTUMES] = 0;
     launcher.defaults[FREE_CAMERA] = 0;
+    launcher.defaults[SWIMSUITS] = 1;
+    launcher.defaults[START_FAVORITE] = 0;
     launcher.defaults[DEDICATION] = 0; // show
     launcher.defaults[TEXTURE_DUMP] = 0;
     launcher.defaults[KEYBOARD_PORT] = 0;
@@ -1561,6 +1571,8 @@ int main(int argc, char **argv)
     launcher.choice[UNLOCKS] = settings.unlock_all ? 0 : 1;
     launcher.choice[CPU_COSTUMES] = settings.random_cpu_costumes ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
+    launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
+    launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
     launcher.choice[DEDICATION] = settings.dedication ? 0 : 1;
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
@@ -1790,6 +1802,8 @@ int main(int argc, char **argv)
         settings.unlock_all = launcher.choice[UNLOCKS] == 0;
         settings.random_cpu_costumes = launcher.choice[CPU_COSTUMES] != 0;
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
+        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
+        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;

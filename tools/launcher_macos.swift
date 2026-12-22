@@ -23,6 +23,12 @@ let sharpens = ["off", "low", "medium", "high"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
+// The swimsuit switch builds DOAXBV swimsuits from the player's own DOAXBV
+// disc: an .iso image or the extracted folder, remembered in
+// private/doaxbv-path.txt.
+let doaxbvPathURL = root.appendingPathComponent("private/doaxbv-path.txt")
+var doaxbvPath: String = (try? String(contentsOf: doaxbvPathURL, encoding: .utf8))?
+    .components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
 
 // Merge into the current file on save. The game can update it while the launcher is open.
 func readSettings() -> [String: Any]? {
@@ -246,6 +252,11 @@ final class LauncherView: NSView {
                      ["Everything", "Earn"], boolSetting("unlockAll", true) ? 0 : 1, defaultIndex: 0)
     let freeCamera = Row("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", ["Off", "On"],
                          boolSetting("freeCamera", false) ? 1 : 0, defaultIndex: 0, isToggle: true, section: "Tools")
+    let swimsuits = Row("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc",
+                        ["Off", "On"], boolSetting("swimsuits", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
+    let startFavorite = Row("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)",
+                            ["Off", "On"], boolSetting("swimsuit_start_favorite", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
+    let disc = Row("DOAXBV Disc", "", ["Choose Disc"], 0)
     let cpuCostumes = Row("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", ["Default", "Random"],
                           boolSetting("randomCpuCostumes", false) ? 1 : 0, defaultIndex: 0)
     let dedication = Row("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", ["Show", "Hide"],
@@ -263,8 +274,8 @@ final class LauncherView: NSView {
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
              rows: [surround, hitVoices, musicFolder], hasDefaults: true),
-        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort], hasDefaults: true),
+        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, disc, textureDump, keyboardPort], hasDefaults: true),
         Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
              : "Import soundtracks from other discs",
              rows: [importDiscRow], hasDefaults: false),
@@ -344,6 +355,7 @@ final class LauncherView: NSView {
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
+        disc.action = { [weak self] in self?.chooseDisc() }
         musicFolder.action = { [weak self] in
             guard let self = self else { return }
             let folder = root.appendingPathComponent("user_music", isDirectory: true)
@@ -351,6 +363,7 @@ final class LauncherView: NSView {
             NSWorkspace.shared.open(folder)
         }
         showGame()
+        showDisc()
         registerForDraggedTypes([.fileURL])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
         padTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.pollGamepads() }
@@ -410,6 +423,8 @@ final class LauncherView: NSView {
             "unlockAll": unlock.index == 0,
             "freeCamera": freeCamera.index == 1,
             "randomCpuCostumes": cpuCostumes.index == 1,
+            "swimsuits": swimsuits.index == 1,
+            "swimsuit_start_favorite": startFavorite.index == 1,
             "dedicationCard": dedication.index == 0,
             "textureDump": dumps[textureDump.index],
             "keyboardPort": keyboardPort.index,
@@ -427,6 +442,29 @@ final class LauncherView: NSView {
         }
         if !gameSource.isEmpty { chosen["game_source"] = gameSource }
         return chosen
+    }
+
+    func showDisc() {
+        disc.info = doaxbvPath.isEmpty ? "No DOAXBV disc chosen; choose its .iso or folder"
+            : "Disc: " + (doaxbvPath as NSString).lastPathComponent
+    }
+
+    func chooseDisc() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose your DOAXBV disc image (.iso) or its extracted folder"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let chosen = url.path
+        do {
+            try FileManager.default.createDirectory(at: doaxbvPathURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (chosen + "\n").write(to: doaxbvPathURL, atomically: true, encoding: .utf8)
+            doaxbvPath = chosen
+            showDisc()
+        } catch {
+            notice = "Could not save DOAXBV disc path: \(error.localizedDescription)"
+        }
     }
 
     func showGame() {

@@ -7,9 +7,11 @@ pass `--free-camera` to `tools/run_game.py`, or set
 `RECOMP_FREE_CAMERA=1` before the runner starts. Then, in an offline fight mode
 (Story, Time Attack, Survival, Team Battle, Versus, Sparring, Watch or Replay),
 press **F1** or **`** (backquote), or click the right stick, to take
-the camera; press again to give it back. The controls are the DOA3 port's,
-without its swimsuit controls: no control uses **Back**, which the game acts
-on itself.
+the camera; press again to give it back. The controls are the DOA3 port's;
+no control uses **Back**, which the game acts on itself. With
+[DOAXBV swimsuits](doaxbv-swimsuits.md) on, **D-Pad Left** selects the next
+fighter and **LB + D-Pad Left/Right** browses that selected fighter's suit (see
+the table).
 
 Menus (title screen, main menu, character/stage select, options, gallery, etc.),
 the attract loop, a synctest, and a logon to DOA ONLINE keep it off: moving one
@@ -32,13 +34,14 @@ under the camera.
 | Look | Arrow keys, or drag with the right mouse button | Right stick |
 | Field of view (zoom in / out) | **Z** / **X** | D-pad up / down |
 | Roll | **[** / **]** | Hold the left shoulder, right stick left / right |
-| Speed gear (0.25× – 16×) | **-** / **+** (`=`) | Click the left stick (cycles), or hold the left shoulder + D-pad up / down |
+| Speed gear (0.25× – 16×) | **-** / **+** (`=`) | Click the left stick (L3 cycles; it does not open the Swimsuits menu here), or hold the left shoulder + D-pad up / down |
 | Boost / slower (held) | **Shift** / **Ctrl** | **A** / **Cross** (boost); **B** / **Circle** (slower, outside photo mode) |
 | Next camera the game built | **C** | **X** / **Square** |
 | Back to the view it started from | **R** | **Y** / **Triangle** |
 | Freeze / resume the game (P works in offline fight modes, camera on or off) | **P** | **Start** / **Options** (while flying) |
 | Hide / show the camera HUD (and the game's 2D overlay outside photo mode) | **H** | Left shoulder (toggles when let go, if the stick did not roll or step speed) |
 | Advance one frame while frozen; hold to keep stepping | **.** (period) | Right shoulder |
+| Browse the selected fighter's DOAXBV swimsuit (select with **D-Pad Left**; [swimsuits](doaxbv-swimsuits.md), name shown in the telemetry bar) | Not bound | Hold the left shoulder, D-pad left / right |
 | Turn to the next fighter | **\\** (backslash) | D-pad left |
 | Screenshot of the game's frame, without the HUD | **F12** (works with the camera off too) | D-pad right (while flying) |
 
