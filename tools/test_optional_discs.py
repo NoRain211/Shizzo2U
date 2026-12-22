@@ -323,6 +323,17 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(settings["doa4_source"], str(doa4))
         self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
 
+    def test_import_optional_assets_can_preserve_hit_voices_setting(self):
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(
+            self.root, {"doa4": doa4}, run=run, output=io.StringIO(), enable_voices=False,
+        )
+        settings = json.loads((self.root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+        self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
+
     def test_import_optional_assets_warns_without_raising_on_failure(self):
         doa4 = self.base / "doa4.iso"
         make_doa4_iso(doa4)

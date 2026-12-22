@@ -770,6 +770,40 @@ class OptionalDiscBuildTests(unittest.TestCase):
             "--out", str(self.root / "mods"),
         ], commands2)
 
+    def test_update_preserves_hit_voices_unless_doa4_explicit(self):
+        from test_optional_discs import make_doa4_iso
+        doa4 = self.root / "doa4.iso"
+        make_doa4_iso(doa4)
+        for album in ("doa1u", "doa2u-movies", "doa4"):
+            (self.root / "jukebox" / album).mkdir(exist_ok=True)
+            (self.root / "jukebox" / album / "tracks.txt").write_text("#title\tsynthetic\n")
+        settings_path = self.root / "private" / "launcher.json"
+        settings_path.write_text(
+            json.dumps({"hitVoices": False, "doa4_source": str(doa4)}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Bare --update repairs missing DOA4 voice files without overriding hitVoices=False.
+        call = Mock(return_value=0)
+        result, _output = self.run_main(["--update"], call)
+        self.assertEqual(result, 0)
+        commands = [c.args[0][1:] for c in call.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+
+        # Explicit --doa4 during --update still enables hitVoices after a voice import.
+        receipt = self.root / "private" / "doa4-voice-all" / ".import-complete"
+        if receipt.exists():
+            receipt.unlink()
+        call2 = Mock(return_value=0)
+        result2, _output2 = self.run_main(["--update", "--doa4", str(doa4)], call2)
+        self.assertEqual(result2, 0)
+        commands2 = [c.args[0][1:] for c in call2.call_args_list]
+        self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands2)
+        settings2 = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertTrue(settings2["hitVoices"])
+
 
 if __name__ == "__main__":
     unittest.main()

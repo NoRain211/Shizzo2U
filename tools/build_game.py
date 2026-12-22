@@ -850,7 +850,12 @@ def main():
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
         if optional_selected:
-            import_optional_assets(ROOT, optional_selected, run=subprocess.call)
+            import_optional_assets(
+                ROOT,
+                optional_selected,
+                run=subprocess.call,
+                enable_voices=not args.update or args.doa4 is not None,
+            )
         update_soundtrack()
         update_booster_costumes()
     if args.iso is not None:

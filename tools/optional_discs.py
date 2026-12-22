@@ -236,7 +236,7 @@ def _import_christie(root, disc_path, run, all_discs=None):
     return run(cmd)
 
 
-def _import_doa4_voices(root, disc_path, run, _all_discs=None):
+def _import_doa4_voices(root, disc_path, run, _all_discs=None, *, enable_voices=True):
     voices = Path(root) / "private" / "doa4-voice-all"
     receipt = voices / DOA4_VOICES_RECEIPT
     before_stat = receipt.stat().st_mtime_ns if receipt.is_file() else None
@@ -249,7 +249,8 @@ def _import_doa4_voices(root, disc_path, run, _all_discs=None):
             populated = [p for p in expected if any((voices / p / "selections").glob("*.wav"))]
             payload = {"fighters": populated or expected}
             receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
-        enable_hit_voices(root)
+        if enable_voices:
+            enable_hit_voices(root)
     return code
 
 
@@ -887,7 +888,7 @@ def prompt_missing_discs(plan, input_fn=input, output=None):
     return selected
 
 
-def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
+def import_optional_assets(root, discs, *, run=subprocess.call, output=None, enable_voices=True):
     """Import missing assets for each selected optional disc. Failures warn and never abort the build."""
     root = Path(root)
     out = sys.stdout if output is None else output
@@ -916,7 +917,10 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None):
                 continue
             print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
             try:
-                code = importer(root, disc_path, run, valid_discs)
+                if key == "voices":
+                    code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
+                else:
+                    code = importer(root, disc_path, run, valid_discs)
             except OSError as error:
                 print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
                 continue
