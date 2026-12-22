@@ -55,6 +55,21 @@ def make_doa3_iso(path):
     make_xdvdfs(path, {"bgm.afs": b"AFS\0", "voice.afs": b"AFS\0"})
 
 
+def fake_doa3_costume_import(cmd):
+    mods = Path(cmd[cmd.index("--out") + 1])
+    costumes = mods / "doa3-disc" / "costumes"
+    (costumes / "05").mkdir(parents=True, exist_ok=True)
+    (costumes / "05" / "00.xpr").write_bytes(b"XPR0")
+    (costumes / "05" / "00.cat").write_bytes(b"CAT0")
+    (costumes / "._doa3_manifest.json").write_text(
+        json.dumps({"stems": {"kas08": "costumes/05/00"}}) + "\n", encoding="utf-8"
+    )
+    (mods / optional_discs.DOA3_COSTUMES_RECEIPT).write_text(
+        json.dumps({"layout": optional_discs.DOA3_COSTUMES_LAYOUT}) + "\n", encoding="utf-8"
+    )
+    return 0
+
+
 def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
@@ -180,6 +195,13 @@ class PlanAndPromptTests(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.root = self.base / "app"
         self.root.mkdir()
+
+    def test_partial_doa3_requires_actual_files_even_without_importer(self):
+        self.assertFalse(optional_discs.disc_partially_imported(self.root, "doa3"))
+        folder = self.root / "private" / "christie"
+        folder.mkdir(parents=True)
+        (folder / "christie.bin").touch()
+        self.assertTrue(optional_discs.disc_partially_imported(self.root, "doa3"))
 
     def test_plan_tracks_already_imported_and_partial_doa4(self):
         for album in ("doa3", "doa4", "doaxbv", "doad"):
@@ -316,6 +338,17 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(settings["doa4_source"], str(doa4))
         self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
 
+    def test_import_optional_assets_can_preserve_hit_voices_setting(self):
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+        run = Mock(return_value=0)
+        optional_discs.import_optional_assets(
+            self.root, {"doa4": doa4}, run=run, output=io.StringIO(), enable_voices=False,
+        )
+        settings = json.loads((self.root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+        self.assertTrue((self.root / "private" / "doa4-voice-all" / optional_discs.DOA4_VOICES_RECEIPT).is_file())
+
     def test_import_optional_assets_warns_without_raising_on_failure(self):
         doa4 = self.base / "doa4.iso"
         make_doa4_iso(doa4)
@@ -428,6 +461,113 @@ class ImportAndCliTests(unittest.TestCase):
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+
+        # Older v1-v3 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4).
+        receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"christie": True}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        receipt.write_text(json.dumps({"christie": True, "layout": 2}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        receipt.write_text(json.dumps({"christie": True, "layout": 3}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+        # Legacy install without receipt still re-imports when old rNN stock replacements are present.
+        receipt.unlink()
+        old_rep = self.root / "mods" / "kas00" / "costumes" / "05" / "r00.xpr"
+        old_rep.parent.mkdir(parents=True, exist_ok=True)
+        old_rep.write_bytes(b"XPR0")
+        (old_rep.with_suffix(".mcl")).write_bytes(b"MCL")
+        cri_xpr = self.root / "mods" / "cri00" / "costumes" / "20" / "00.xpr"
+        cri_xpr.parent.mkdir(parents=True, exist_ok=True)
+        cri_xpr.write_bytes(b"XPR0")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+        # A failed Christie conversion may have already replaced every legacy rNN.
+        old_rep.unlink()
+        cri_xpr.with_suffix(".cat").write_bytes(b"CAT")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+
+    def test_mac_costume_import_installs_missing_numpy_in_game_venv_first(self):
+        (self.root / "tools").mkdir()
+        for game in ("doa3", "doa4"):
+            (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        venv = self.root / "private/venv"
+        python = str(venv / "bin/python3")
+        with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
+                patch("sys.executable", python), patch.dict("sys.modules", {"numpy": None}):
+            run = Mock(return_value=0)
+            self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
+            self.assertEqual(run.call_args_list[0].args[0],
+                             [python, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"])
+            self.assertEqual(run.call_args_list[1].args[0][:2],
+                             [python, str(self.root / "tools/import_doa4_costumes.py")])
+
+            failed = Mock(return_value=1)
+            self.assertNotEqual(optional_discs._import_doa3_costumes(self.root, "doa3.iso", failed), 0)
+            self.assertEqual(failed.call_count, 1)
+            self.assertEqual(failed.call_args.args[0][1:4], ["-m", "pip", "install"])
+            self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+            with patch.dict("sys.modules", {"numpy": Mock()}):
+                ready = Mock(return_value=0)
+                self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
+                self.assertEqual(ready.call_count, 1)
+
+    def test_costume_import_never_installs_into_unrelated_python(self):
+        with patch.dict("sys.modules", {"numpy": None}), patch("sys.prefix", str(self.base / "other")):
+            for platform in ("darwin", "win32", "linux"):
+                with patch("sys.platform", platform):
+                    run = Mock(return_value=1)
+                    optional_discs.run_costume_import(self.root, run, ["convert.py"])
+                    run.assert_called_once_with([optional_discs.sys.executable, "convert.py"])
+
+    def test_import_doa3_costumes_when_script_exists_and_tracks_receipt_layout(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "private" / "play-disc").mkdir(parents=True, exist_ok=True)
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        (self.root / "jukebox" / "doa3").mkdir(parents=True, exist_ok=True)
+        (self.root / "jukebox" / "doa3" / "tracks.txt").write_text("#title\tDOA3\n", encoding="utf-8")
+        doa3 = self.base / "doa3.iso"
+        make_doa3_iso(doa3)
+
+        with patch("optional_discs.discover_discs", return_value={}):
+            plan = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}
+        self.assertEqual(plan["doa3"]["missing"], ["costumes"])
+        self.assertIn("DOA3 costumes", plan["doa3"]["summary"])
+
+        # A zero-file exit must not poison the cached receipt.
+        empty_run = Mock(return_value=0)
+        output = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=empty_run, output=output)
+        self.assertIn("DOA3 costumes import exited with 1", output.getvalue())
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+        run = Mock(side_effect=fake_doa3_costume_import)
+        optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run, output=io.StringIO())
+        self.assertEqual(
+            [c.args[0][1:] for c in run.call_args_list],
+            [[str(self.root / "tools" / "import_doa3_costumes.py"), "--doa3", str(doa3),
+              "--disc", str(self.root / "private" / "play-disc"),
+              "--out", str(self.root / "mods")]],
+        )
+        self.assertTrue(optional_discs._has_doa3_costumes(self.root))
+
+        # Deleting a claimed costume file invalidates the cached receipt.
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").unlink()
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+        (self.root / "mods" / "doa3-disc" / "costumes" / "05" / "00.xpr").write_bytes(b"XPR0")
+        self.assertTrue(optional_discs._has_doa3_costumes(self.root))
+
+        # An older or invalid receipt triggers a re-import.
+        receipt = self.root / "mods" / optional_discs.DOA3_COSTUMES_RECEIPT
+        receipt.write_text(json.dumps({"layout": 2}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+        # An empty import can leave the old manifest and all its files intact.
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, empty_run), 1)
+        self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["layout"], 2)
+        receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"

@@ -2,6 +2,7 @@
 #ifndef DOA2U_RECOMP_HIT_VOICE_H
 #define DOA2U_RECOMP_HIT_VOICE_H
 
+#include "dsound_hrtf.h"
 #include "runtime.h"
 
 #include <stdbool.h>
@@ -37,6 +38,21 @@ void recomp_hit_voice_frame(void);
    it runs again a frame already shown. A side's hit is voiced once per frame.
    UINT32_MAX ends the session. */
 void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying);
+/* Live mix context from DOA2U's 3D DirectSound voices: in-game volume
+   (1/100 dB), stage reverb wet send (0..1), and mute state (Jukebox).
+   Sampled once per presented frame. Turning mute on immediately flushes any
+   queued hit-voice audio; non-mute volume/wet updates apply to subsequent
+   chunk submissions (~83 ms LEAD already queued plays at its prior gain). */
+void recomp_hit_voice_set_mix_hint(int32_t game_volume_db, float wet_send, bool muted);
+/* Live 3D HRTF + 3-channel routing matrix from DOA2U's active 3D voices, so
+   hit voices render through DOA2U's exact HRTF + crosstalk canceller.
+   Sampled once per presented frame and latched on each clip's first chunk. */
+void recomp_hit_voice_set_spatial_hint(const RecompHrtfFilter *hrtf,
+    const float *dry, const float *wet, uint32_t speakers, bool valid);
+/* Load-time clip conditioning: trims leading silence, applies a 10.5 kHz
+   Butterworth low-pass filter to match DOA2U's 22.05 kHz voice bandwidth, and
+   RMS-normalizes active voice level with peak protection. */
+void recomp_hit_voice_process_clip(int16_t *pcm, uint32_t *frames);
 
 /* A fighter's tuning, voice.ini's keys in brackets. */
 typedef struct RecompHitVoiceTuning {

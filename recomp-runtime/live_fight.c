@@ -3,6 +3,7 @@
 
 #include "game_state.h"
 #include "kernel_abi.h"
+#include "live_fight_rules.h"
 #include "live_session.h"
 #include "runtime.h"
 
@@ -72,6 +73,18 @@
      before their victory pose on one peer only. In an active Live session,
      return 0 instead of running the CPU _rand() fallback.
 
+   - lockstep_set_requested_delay_batches 0x293a60 and
+     lockstep_set_requested_batch_frames 0x293a90 (cdecl, 1 argument each)
+     store the shape the host's next lockstep start (0x29c7b0) sends; the
+     guest copies it. Every caller (0xd17fc, 0xd2145, 0xd25a8, and 0x2ab62a
+     where the Live menu moves into a match) passes the delay the QoS round
+     trip asks for, then 1 frame a batch. The game clamps the delay to 7
+     frames, which it asks for from 167 ms and which carry a round trip to
+     about 220 ms. Past that, frames stall on the other side's pad, and a
+     stalled frame returns before it reads this side's pad, so presses are
+     lost. The hooks store recomp_live_lockstep_shape's frames and batches
+     instead, which differ from the game's only above 7 frames (201 ms).
+
    The pads' guest state: g_pad_state 0xa94a70 holds
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
 
@@ -83,16 +96,24 @@ enum {
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
     LOCKSTEP_TOKEN = 0x00f09b88u,   /* the lockstep token */
+    MSG10_STATE = 0x00f1ac04u,      /* g_msg10_state: 1 while this side sends a fight's records */
     SESSION_KEY = 0x00f21cdcu,      /* two words */
     ONLINE_MATCH_SEQ = 0x00f19a57u, /* g_online_match_seq */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
     FIGHTER_STRIDE = 0x94u,
     BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
+    BATTLE_MODE_6 = 6u, /* brings fighters in through slots 2 and 3 (battle_team_member_enter_mode6) */
     BATTLE_MODE_TEAM = 8u,
+    GAME_TAG_MATCH = 0x0087d49du,      /* g_game_tag_match */
+    FIGHTER_BANK_LOADED = 0x0087ad74u, /* g_fighter_bank_loaded: one byte per fighter slot */
+    FIGHTER_BANK_UNLOAD = 0x000d3ac0u, /* fighter_bank_unload (cdecl, 1 argument: the slot) */
+    STACK_KEPT = 0x400u,               /* stack below ESP the unload call may write (it used 0x60) */
     TEAM_BATTLE_ROSTERS = 0x0087ad3cu, /* g_team_battle_rosters: 2 teams x 22 bytes */
     TEAM_BATTLE_ROSTERS_BYTES = 0x2cu,
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
+    LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
+    LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
@@ -268,7 +289,15 @@ static void live_fighter_stencil_shadow_draw(void)
 /* Both sides, at the start of the session frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void)
 {
+    /* The reset also puts the next start's shape back to 3 batches of 1
+       frame, which the game's own stop (0x298b9d) leaves alone. Only the
+       menu transition (0x2ab5b0) and Tag and Team Battle swaps set it again,
+       so a lockstep started before either would run at 3 at any round trip. */
+    const uint32_t delay = *recomp_memory_u32(LOCKSTEP_NEXT_DELAY);
+    const uint32_t frames = *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES);
     kernel_call_guest(LOCKSTEP_RESET, NULL, 0u);
+    *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
+    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = frames;
 }
 
 void recomp_live_reset_lockstep_batch(void)
@@ -285,6 +314,33 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void)
     in.batch = *recomp_memory_u32(LOCKSTEP_BATCH);
     memcpy(&in.match_seq, recomp_memory(ONLINE_MATCH_SEQ, 4u), 4u); /* unaligned */
     return in;
+}
+
+/* A plain fight uses fighter slots 0 and 1 alone. A bank still loaded in slot
+   2 or 3 (the two fighters a spectator watched, or the partners of an earlier
+   Tag match) is on that side only: the game unloads those slots just where it
+   wants their memory (0xaadd0 in the lobby, 0xc5d40 for the stage). The loaded
+   flag is fight state the desync check hashes, so the session ended at its
+   first check, and the round reset (0xc5080) works on every flagged slot.
+   Unload the bank as 0xc5d40 does, and not the slot's model (0xd3fa0), which
+   this fight may use (live_fight_rules.c). A slot whose flag is clear may hold
+   the stage, and is left alone. Only one side makes the call, so it leaves no
+   trace: the fight reads leftover stack words into state the peers compare. */
+static void unload_idle_partner_banks(void)
+{
+    const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    if (*recomp_memory(GAME_TAG_MATCH, 1u) != 0u || mode == BATTLE_MODE_6 || mode == BATTLE_MODE_TEAM) return;
+    for (uint32_t slot = 2u; slot < 4u; ++slot) {
+        if (*recomp_memory(FIGHTER_BANK_LOADED + slot, 1u) == 0u) continue;
+        const RecompRegisters registers = recomp_runtime.registers;
+        uint8_t below[STACK_KEPT];
+        uint8_t *stack = recomp_memory(registers.esp - STACK_KEPT, STACK_KEPT);
+        memcpy(below, stack, STACK_KEPT);
+        kernel_call_guest(FIGHTER_BANK_UNLOAD, &slot, 1u);
+        memcpy(stack, below, STACK_KEPT);
+        recomp_runtime.registers = registers;
+        fprintf(stderr, "recomp live: unloaded the fighter bank left in slot %u\n", slot);
+    }
 }
 
 static void live_lockstep_frame(void)
@@ -308,6 +364,21 @@ static void live_lockstep_frame(void)
     kernel_return_caller_cleanup(0u);
 }
 
+static void live_lockstep_set_delay(void)
+{
+    uint32_t frames, delay;
+    recomp_live_lockstep_shape((int32_t)kernel_arg(1u), &frames, &delay);
+    *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
+    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = frames;
+    kernel_return_caller_cleanup(delay);
+}
+
+/* Every caller passes 1 right after the delay, which set the frames. */
+static void live_lockstep_set_batch_frames(void)
+{
+    kernel_return_caller_cleanup(*recomp_memory_u32(LOCKSTEP_NEXT_FRAMES));
+}
+
 static void live_round_start(void)
 {
     uint32_t local = 0u, opponent = 0u;
@@ -320,6 +391,7 @@ static void live_round_start(void)
     if (*recomp_memory(BATTLE_GAME_MODE, 1u) != BATTLE_MODE_TEAM)
         memset(recomp_memory(TEAM_BATTLE_ROSTERS, TEAM_BATTLE_ROSTERS_BYTES), 0, TEAM_BATTLE_ROSTERS_BYTES);
     *recomp_memory(ROUND_END_BANNER, 1u) = 0xffu;
+    unload_idle_partner_banks();
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
     else
         fprintf(stderr, "recomp live: the session names no lockstep fighter pair; "
@@ -376,16 +448,20 @@ static void live_msg10_load_ring_record(void)
     }
 }
 
+/* The game sends its END only for a stream it was sending (g_msg10_state 1);
+   it also calls these with no stream, as at a fight's start. */
 static void live_msg10_end_a(void)
 {
+    const bool sending = *recomp_memory_u32(MSG10_STATE) == 1u;
     sub_00295250();
-    recomp_live_tv_on_msg10_end();
+    if (sending) recomp_live_tv_on_msg10_end();
 }
 
 static void live_msg10_end_b(void)
 {
+    const bool sending = *recomp_memory_u32(MSG10_STATE) == 1u;
     sub_00295720();
-    recomp_live_tv_on_msg10_end();
+    if (sending) recomp_live_tv_on_msg10_end();
 }
 
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
@@ -395,6 +471,8 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
         case 0x00298930u: return live_lockstep_frame;
         case 0x000d1000u: return live_round_start;
         case 0x00293980u: return live_request_stop;
+        case 0x00293a60u: return live_lockstep_set_delay;
+        case 0x00293a90u: return live_lockstep_set_batch_frames;
         case 0x00127a00u: return live_seed_random;
         case 0x00011810u: return live_should_crouch_after_move;
         case 0x00294c90u: return live_msg10_load_ring_record;

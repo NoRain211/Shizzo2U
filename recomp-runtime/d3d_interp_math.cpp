@@ -409,17 +409,22 @@ bool recomp_interp_vertices(const void *prev_bytes, const void *curr_bytes,
             float n0[3], n1[3];
             std::memcpy(n0, src0 + base + layout.normal_offset, sizeof n0);
             std::memcpy(n1, src1 + base + layout.normal_offset, sizeof n1);
+            if (std::memcmp(n0, n1, sizeof n0) == 0) continue;
             float n[3] = {
                 n0[0] + alpha * (n1[0] - n0[0]),
                 n0[1] + alpha * (n1[1] - n0[1]),
                 n0[2] + alpha * (n1[2] - n0[2]),
             };
-            const float len2 = dot3(n, n);
-            if (std::isfinite(len2) && len2 > 1e-12f) {
-                const float inv = 1.0f / std::sqrt(len2);
-                n[0] *= inv;
-                n[1] *= inv;
-                n[2] *= inv;
+            // Snow imprints use shorter normals for lighting. Preserve their
+            // length across subframes while correcting for the turn between normals.
+            const float len = length3(n);
+            if (std::isfinite(len) && len > 1e-6f) {
+                const float len0 = length3(n0);
+                const float scale = (len0 + alpha * (length3(n1) - len0)) / len;
+                if (!std::isfinite(scale)) continue;
+                n[0] *= scale;
+                n[1] *= scale;
+                n[2] *= scale;
                 std::memcpy(dst + base + layout.normal_offset, n, sizeof n);
             }
         }

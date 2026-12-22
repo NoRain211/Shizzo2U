@@ -2049,8 +2049,25 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
         memcmp(rows[0].session.id.kid, kid, 8u) == 0 &&
         rows[0].flags == RECOMP_LIVE_TV_FLAG_IN_FIGHT &&
         rows[0].spectator_count == 3u && rows[0].spectator_max == 16u &&
-        strcmp(rows[0].fighter0, "AYANE") == 0 && strcmp(rows[0].fighter1, "HAYATE") == 0);
+        strcmp(rows[0].fighter0, "AYANE") == 0 && strcmp(rows[0].fighter1, "HAYATE") == 0 &&
+        !rows[0].has_score);
     backend->release(backend->self, list_req);
+
+    /* A matchmaker with TV_SCORE adds the host's scoreboard after the attributes. */
+    captured_count = 0u;
+    const RecompLiveRequest score_list = backend->tv_list(backend->self);
+    uint8_t score_row[sizeof row_body + 11u];
+    memcpy(score_row, row_body, sizeof row_body);
+    put32be(score_row, read32be(captured[0] + MATCH_ASKED));
+    static const uint8_t tail[11] = {45u, 5u, 0u, 120u, 0u, 240u, 13u, 255u, 246u, 0u, 240u}; /* life -10 is 255, 246 */
+    memcpy(score_row + sizeof row_body, tail, sizeof tail);
+    feed_body(LIVE_TV_ROW, score_row, sizeof score_row);
+    check("TV_ROW scoreboard parses", done(score_list) &&
+        backend->tv_rows(backend->self, score_list, rows, 2u) == 1u && rows[0].has_score &&
+        rows[0].score.timer == 45u && rows[0].score.character[0] == 5u && rows[0].score.life[0] == 120 &&
+        rows[0].score.max_life[0] == 240u && rows[0].score.character[1] == 13u &&
+        rows[0].score.life[1] == -10 && rows[0].score.max_life[1] == 240u);
+    backend->release(backend->self, score_list);
 
     /* TV_WATCH + TV_STATUS */
     captured_count = 0u;
@@ -2085,6 +2102,12 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     backend->tv_publish(backend->self, kid, RECOMP_LIVE_TV_STREAM_FRAME, sample, sizeof sample);
     check("tv_lobby_state and tv_publish send expected kinds",
         captured_count == 2u && captured[0][5] == LIVE_TV_LOBBY_STATE && captured[1][5] == LIVE_TV_PUBLISH);
+    const RecompLiveTvScore out_score = {45u, {5u, 13u}, {120, -10}, {240u, 240u}};
+    backend->tv_score(backend->self, kid, &out_score);
+    check("tv_score sends kid and the row's scoreboard bytes",
+        captured_count == 3u && captured[2][5] == LIVE_TV_SCORE && captured_size[2] == MATCH_ASKED + 4u + 8u + 11u &&
+        memcmp(captured[2] + MATCH_ASKED + 4u, kid, 8u) == 0 &&
+        memcmp(captured[2] + MATCH_ASKED + 12u, tail, sizeof tail) == 0);
 
     /* TV_STATE, TV_FRAME, TV_NOTIFY inbound pushes */
     uint8_t state_pkt[32u + 2u + 29u];
@@ -2096,10 +2119,14 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     state_pkt[30] = 2u; /* settings_len = 2 */
     state_pkt[31] = 1u; /* player_count = 1 */
     memcpy(state_pkt + 32u + 2u + 12u, "RYU", 3u);
+    state_pkt[32u + 2u + 27u] = 11u; /* grade */
     feed_body(LIVE_TV_STATE, state_pkt, sizeof state_pkt);
     check("TV_STATE callback fires", tv_state_calls == 1u && tv_got_state.spectator_count == 5u &&
         tv_got_state.public_open == 3u && tv_got_state.player_count == 1u &&
-        strcmp(tv_got_state.players[0].gamertag, "RYU") == 0);
+        strcmp(tv_got_state.players[0].gamertag, "RYU") == 0 && tv_got_state.players[0].grade == 11u);
+    state_pkt[32u + 2u + 27u] = 200u; /* a host-sent grade past the game's table */
+    feed_body(LIVE_TV_STATE, state_pkt, sizeof state_pkt);
+    check("TV_STATE clamps an out-of-range grade to F-", tv_state_calls == 2u && tv_got_state.players[0].grade == 0u);
 
     uint8_t frame_pkt[12u + 4u];
     memset(frame_pkt, 0, sizeof frame_pkt);
@@ -2120,7 +2147,21 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     notify_pkt[10] = 1u;
     feed_body(LIVE_TV_NOTIFY, notify_pkt, sizeof notify_pkt);
     check("TV_NOTIFY callback fires", tv_notify_calls == 1u &&
-        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u);
+        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u &&
+        tv_got_notify.gamertag[0] == '\0');
+
+    uint8_t notify_join_pkt[19u + 16u];
+    memset(notify_join_pkt, 0, sizeof notify_join_pkt);
+    memcpy(notify_join_pkt, kid, 8u);
+    notify_join_pkt[8] = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    notify_join_pkt[9] = 2u;
+    notify_join_pkt[10] = RECOMP_LIVE_TV_VIEWERS_JOINED;
+    memcpy(notify_join_pkt + 19u, "HAYATE", 6u);
+    feed_body(LIVE_TV_NOTIFY, notify_join_pkt, sizeof notify_join_pkt);
+    check("TV_NOTIFY with trailing gamertag decodes viewer tag", tv_notify_calls == 2u &&
+        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_VIEWERS && tv_got_notify.value == 2u &&
+        tv_got_notify.extra == RECOMP_LIVE_TV_VIEWERS_JOINED &&
+        strcmp(tv_got_notify.gamertag, "HAYATE") == 0);
 
     /* Short 8-byte failing TV_STATUS completes immediately with the server HRESULT. */
     captured_count = 0u;

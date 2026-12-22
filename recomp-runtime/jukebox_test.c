@@ -1507,6 +1507,30 @@ static void test_user_music_and_stage_random(const char *base)
     recomp_jukebox_set_rollback_replaying(false);
     CHECK(player.playing && player.album == held_a && player.track == held_t);
     stop();
+    /* When a stage slot also has a manual ADX assignment, the muted bgm.afs
+       entry starting must not overwrite Stage Music Random's toast. */
+    {
+        const int saved_album = targets[0].album, saved_track = targets[0].track;
+        const int saved_entry = targets[0].entry;
+        targets[0].album = 0;
+        targets[0].track = 1;
+        if (targets[0].entry < 0) targets[0].entry = 0;
+        toasts = 0u;
+        recomp_jukebox_music_start(0, 0x0010001cu);
+        CHECK(player.playing && player.versus && toasts == 1u);
+        const char *want_album = albums[player.album].tab;
+        const char *want_track = albums[player.album].tracks[player.track].name;
+        CHECK(strcmp(toast_album, want_album) == 0 && strcmp(toast_track, want_track) == 0);
+        (void)entry_start(BGM, (unsigned)targets[0].entry, NULL);
+        CHECK(toasts == 1u && strcmp(toast_album, want_album) == 0 && strcmp(toast_track, want_track) == 0);
+        stop();
+        (void)entry_start(BGM, (unsigned)targets[0].entry, NULL);
+        CHECK(toasts == 2u && strcmp(toast_album, albums[0].tab) == 0 &&
+            strcmp(toast_track, albums[0].tracks[1].name) == 0);
+        targets[0].album = saved_album;
+        targets[0].track = saved_track;
+        targets[0].entry = saved_entry;
+    }
     /* Non-stage entries keep their normal music and stop the host override. */
     recomp_jukebox_music_start(0, 0x0010001cu);
     recomp_jukebox_music_start(1, 0x0010001cu);

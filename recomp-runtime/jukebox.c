@@ -1245,6 +1245,12 @@ static bool pick_versus_track(unsigned *album_out, unsigned *track_out)
     return true;
 }
 
+/* True while a host music override (Stage Music Random, Versus rotation, or a
+   host-played assignment) owns the muted game BGM buffer; guarded by
+   library_lock so entry_start does not overwrite its toast with the underlying
+   bgm.afs slot's manual assignment. */
+static bool host_override;
+
 /* Ends the track but leaves the game's sound as it is. */
 static void release(void)
 {
@@ -1252,6 +1258,9 @@ static void release(void)
     if (player.user_decoder != NULL) recomp_user_music_close(player.user_decoder);
     free(player.data);
     memset(&player, 0, sizeof player);
+    lock_library();
+    host_override = false;
+    unlock_library();
 }
 
 static void stop(void)
@@ -1366,11 +1375,12 @@ static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
     player.start_ms = now_ms();
     player.fade_from = -1.0;
     recomp_dsound_buffer_set_music_mute(dsb_handle);
-    fprintf(stderr, "recomp jukebox: versus playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
-    recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
     lock_library();
+    host_override = true;
     last_start.entry = -1;
     unlock_library();
+    fprintf(stderr, "recomp jukebox: versus playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
+    recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
 }
 
 /* The next sample frame (stereo) into out; false at the end. */
@@ -1648,6 +1658,10 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
 {
     (void)wanted;
     if (strcmp(key, BGM) != 0 || !try_lock_library()) return NULL;
+    if (host_override) {
+        unlock_library();
+        return NULL;
+    }
     const Target *named = NULL;
     int album = -1, track = -1;
     for (unsigned i = 0u; i < target_count && named == NULL; ++i) {

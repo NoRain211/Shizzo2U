@@ -17,9 +17,22 @@ import threading
 import time
 import uuid
 
-from optional_discs import import_optional_assets, plan_optional_discs, prompt_missing_discs, remember_discs
+from optional_discs import (
+    OPTIONAL_DISCS,
+    disc_partially_imported,
+    discover_discs,
+    ensure_numpy,
+    import_optional_assets,
+    plan_optional_discs,
+    prompt_missing_discs,
+    remember_discs,
+    remembered_discs,
+    run_costume_import,
+    saved_game_source,
+)
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
+from game_process import refuse_if_running
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -538,6 +551,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
+        if sys.platform != "darwin":
+            ensure_numpy(subprocess.call)
     if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
@@ -690,6 +705,37 @@ def resolve_optional_discs(args):
         return {}
     explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
     has_explicit = any(path is not None for path in explicit.values())
+    if args.update and not args.no_optional_discs:
+        plan = plan_optional_discs(ROOT, explicit=explicit, auto_search=False)
+        selected = {}
+        missing_by_id = {}
+        for entry in plan:
+            if entry["imported"]:
+                continue
+            missing_by_id[entry["id"]] = entry["missing"]
+            if entry["found"]:
+                selected[entry["id"]] = Path(entry["found"])
+        needed = [disc_id for disc_id in missing_by_id if disc_id not in selected]
+        if needed:
+            for disc_id, resolved in remembered_discs(ROOT, needed=needed).items():
+                selected[disc_id] = resolved
+            # For upgrades from older installs that already imported part of a disc
+            # (e.g. DOA3 music or Christie before DOA3 disc costumes existed), locate
+            # that disc non-interactively without auto-importing unrelated optional discs.
+            partial_needed = [
+                spec["id"] for spec in OPTIONAL_DISCS
+                if spec["id"] in missing_by_id
+                and spec["id"] not in selected
+                and disc_partially_imported(ROOT, spec["id"])
+            ]
+            if partial_needed:
+                ref_iso = saved_game_source(ROOT)
+                for disc_id, resolved in discover_discs(
+                    ROOT, reference_iso=ref_iso, needed=partial_needed
+                ).items():
+                    selected[disc_id] = resolved
+                    print(f"Found {disc_id.upper()} disc: {resolved}", flush=True)
+        return selected
     auto_search = (
         args.iso is not None
         and not args.no_optional_discs
@@ -709,8 +755,6 @@ def resolve_optional_discs(args):
             selected[entry["id"]] = Path(entry["found"])
             if entry["source"] == "found":
                 print(f"Found {entry['title']} disc: {entry['found']}", flush=True)
-    if selected:
-        remember_discs(ROOT, selected)
     return selected
 
 
@@ -736,6 +780,36 @@ def update_soundtrack():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
+_BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+
+
+def update_booster_costumes():
+    """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
+
+    Runs once per install (skipped once any Booster Pack doa3-<stem> manifest is present);
+    failures warn and never stop the game from playing.
+    """
+    script = ROOT / "tools" / "import_doa3_costumes.py"
+    if not script.is_file():
+        return
+    mods = ROOT / "mods"
+    if mods.is_dir() and any(
+        _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
+        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
+    ):
+        return
+    disc = extracted_disc(ROOT / "private/imported-disc")
+    if not (disc / "DOA2" / "datadvd.afs").is_file():
+        return
+    print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
+    result = run_costume_import(ROOT, subprocess.call, [
+        str(script), "--disc", str(disc), "--out", str(mods),
+    ])
+    if result:
+        print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
+              " the game still plays.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path, nargs="?",
@@ -755,18 +829,28 @@ def main():
     parser.add_argument("--no-optional-discs", action="store_true",
                         help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
+    if not args.lift_only and refuse_if_running(ROOT):
+        return 1
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
+            if optional_selected:
+                remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
         if optional_selected:
-            import_optional_assets(ROOT, optional_selected, run=subprocess.call)
+            import_optional_assets(
+                ROOT,
+                optional_selected,
+                run=subprocess.call,
+                enable_voices=not args.update or args.doa4 is not None,
+            )
         update_soundtrack()
+        update_booster_costumes()
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))
