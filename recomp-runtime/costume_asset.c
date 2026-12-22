@@ -337,8 +337,8 @@ void recomp_costume_asset_free(RecompCostumeAsset *a)
             free(p->flat);
             free(p->leg);
             free(p->follow_delta);
-            free(p->wrap);
-            free(p->wrap_w);
+            free(p->follow_list);
+            free(p->wrap_list);
             if (p->joint) { recomp_suit_joint_free(p->joint); free(p->joint); }
         }
     }

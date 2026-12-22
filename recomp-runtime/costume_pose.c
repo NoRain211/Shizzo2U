@@ -28,12 +28,13 @@ static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
 void recomp_costume_mat_mul(const float a[16], const float b[16], float out[16])
 {
     float r[16];
-    for (unsigned i = 0; i < 4; ++i)
-        for (unsigned j = 0; j < 4; ++j) {
-            double s = 0;
-            for (unsigned k = 0; k < 4; ++k) s += (double)a[i * 4 + k] * b[k * 4 + j];
-            r[i * 4 + j] = (float)s;
-        }
+    for (unsigned i = 0; i < 4; ++i) {
+        const float a0 = a[i * 4 + 0], a1 = a[i * 4 + 1], a2 = a[i * 4 + 2], a3 = a[i * 4 + 3];
+        r[i * 4 + 0] = a0 * b[0] + a1 * b[4] + a2 * b[8]  + a3 * b[12];
+        r[i * 4 + 1] = a0 * b[1] + a1 * b[5] + a2 * b[9]  + a3 * b[13];
+        r[i * 4 + 2] = a0 * b[2] + a1 * b[6] + a2 * b[10] + a3 * b[14];
+        r[i * 4 + 3] = a0 * b[3] + a1 * b[7] + a2 * b[11] + a3 * b[15];
+    }
     memcpy(out, r, sizeof r);
 }
 
@@ -356,42 +357,49 @@ static bool neck_carriage(RecompCostumeAsset *a, const float bank[RECOMP_COSTUME
     return true;
 }
 
-static void carry(const NeckCarriage *n, const float h[3], const float hn[3], float twist,
-    float p[3], float pn[3])
+static void turn_cs(const float v[3], const float k[3], float c, float s, float out[3])
 {
-    float v[3], t[3], tn[3];
-    for (unsigned i = 0; i < 3; ++i) v[i] = h[i] - n->pivot[i];
-    turn(v, n->axis, twist * n->angle, t);
+    const float omc = 1.0f - c;
+    const float d = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    const float x[3] = {k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]};
+    for (unsigned i = 0; i < 3; ++i) out[i] = v[i] * c + x[i] * s + k[i] * d * omc;
+}
+
+static void carry_both(const NeckCarriage *n, const float h[3], const float hn[3], float twist,
+    float turned[3], float turned_n[3], float chest[3], float chest_n[3])
+{
+    const float ang = twist * n->angle;
+    const float c = cosf(ang), s = sinf(ang);
+    const float v[3] = {h[0] - n->pivot[0], h[1] - n->pivot[1], h[2] - n->pivot[2]};
+    float t[3], tn[3];
+    turn_cs(v, n->axis, c, s, t);
     for (unsigned i = 0; i < 3; ++i) t[i] += n->pivot[i] + twist * n->shift[i];
-    turn(hn, n->axis, twist * n->angle, tn);
+    turn_cs(hn, n->axis, c, s, tn);
     const float *m = n->chest;
     for (unsigned i = 0; i < 3; ++i) {
-        p[i] = t[0] * m[i] + t[1] * m[4 + i] + t[2] * m[8 + i] + m[12 + i];
-        pn[i] = tn[0] * m[i] + tn[1] * m[4 + i] + tn[2] * m[8 + i];
+        turned[i] = t[0] * m[i] + t[1] * m[4 + i] + t[2] * m[8 + i] + m[12 + i];
+        turned_n[i] = tn[0] * m[i] + tn[1] * m[4 + i] + tn[2] * m[8 + i];
+        chest[i] = h[0] * m[i] + h[1] * m[4 + i] + h[2] * m[8 + i] + m[12 + i];
+        chest_n[i] = hn[0] * m[i] + hn[1] * m[4 + i] + hn[2] * m[8 + i];
     }
 }
 
-static void neck_follow(const NeckCarriage *n, const float q[16], const RecompCostumePart *p,
+static float neck_twist_factor(const NeckCarriage *n, float base_twist, float neck)
+{
+    if (n->angle <= 1e-4f) return base_twist;
+    const float alone = fminf(n->angle, (float)NECK_ALONE_DEGREES * 3.14159265f / 180.0f);
+    return (alone * neck + (n->angle - alone) * base_twist) / n->angle;
+}
+
+static void apply_neck_follow_entry(const NeckCarriage *n, const RecompCostumePart *p,
+    const float h[3], const float hn[3], float base_twist, float neck,
     const float pos[3], const float nrm[3], const float wt[RECOMP_COSTUME_MAX_WORLDS],
     uint32_t weights, const float m[RECOMP_COSTUME_MAX_WORLDS][16], float out[6])
 {
-    float h[3], hn[3], twist;
-    neck_follow_amount(q, n->pivot, pos, h, &twist);
-    if (p->flags & 16u) return;
-    float share = 0.0f;
-    if (p->world_count == 1u) share = p->bones[0] == 19u || p->bones[0] == 1u ? 1.0f : 0.0f;
-    else for (uint32_t k = 0; k <= weights; ++k) if (p->bones[k] == 19u || p->bones[k] == 1u) share += wt[k];
-    share = clamp01(share);
-    const float neck = share * share * (3.0f - 2.0f * share);
-    if (n->angle > 1e-4f) {
-        const float alone = fminf(n->angle, (float)NECK_ALONE_DEGREES * 3.14159265f / 180.0f);
-        twist = (alone * neck + (n->angle - alone) * twist) / n->angle;
-    }
+    const float twist = neck_twist_factor(n, base_twist, neck);
     if (twist <= 0.0f) return;
-    for (unsigned i = 0; i < 3; ++i) hn[i] = nrm[0] * q[i] + nrm[1] * q[4 + i] + nrm[2] * q[8 + i];
     float turned[3], turned_n[3], chest[3], chest_n[3];
-    carry(n, h, hn, twist, turned, turned_n);
-    carry(n, h, hn, 0.0f, chest, chest_n);
+    carry_both(n, h, hn, twist, turned, turned_n, chest, chest_n);
     for (uint32_t k = 0; k <= weights && p->world_count > 1u; ++k) {
         if (p->bones[k] != 19u && p->bones[k] != 1u) continue;
         const float *a = m[k];
@@ -410,9 +418,83 @@ static void neck_follow(const NeckCarriage *n, const float q[16], const RecompCo
     }
 }
 
+static void neck_follow(const NeckCarriage *n, const float q[16], const RecompCostumePart *p,
+    const float pos[3], const float nrm[3], const float wt[RECOMP_COSTUME_MAX_WORLDS],
+    uint32_t weights, const float m[RECOMP_COSTUME_MAX_WORLDS][16], float out[6])
+{
+    if (p->flags & 16u) return;
+    float h[3], hn[3], base_twist;
+    neck_follow_amount(q, n->pivot, pos, h, &base_twist);
+    float share = 0.0f;
+    if (p->world_count == 1u) share = p->bones[0] == 19u || p->bones[0] == 1u ? 1.0f : 0.0f;
+    else for (uint32_t k = 0; k <= weights; ++k) if (p->bones[k] == 19u || p->bones[k] == 1u) share += wt[k];
+    share = clamp01(share);
+    const float neck = share * share * (3.0f - 2.0f * share);
+    if (base_twist <= 0.0f && neck <= 0.0f) return;
+    for (unsigned i = 0; i < 3; ++i) hn[i] = nrm[0] * q[i] + nrm[1] * q[4 + i] + nrm[2] * q[8 + i];
+    apply_neck_follow_entry(n, p, h, hn, base_twist, neck, pos, nrm, wt, weights, m, out);
+}
+
+static void build_follow_cache(RecompCostumeAsset *a, RecompCostumePart *p,
+    const float q[16], const RecompD3dVertexLayout *layout, uint32_t weights)
+{
+    p->follow_cached = true;
+    p->follow_count = 0u;
+    p->follow_list = NULL;
+    if ((p->flags & 16u) || !p->vertex_count) return;
+    const float pivot[3] = {0.0f, -a->head_up, -a->head_forward};
+    RecompCostumeFollowVertex *tmp = NULL;
+    uint32_t count = 0u, cap = 0u;
+    for (uint32_t v = 0; v < p->vertex_count; ++v) {
+        const uint8_t *src = p->vertices + (size_t)v * p->stride;
+        float pos[3], nrm[3] = {0, 0, 0}, wt[RECOMP_COSTUME_MAX_WORLDS] = {1, 0, 0, 0};
+        memcpy(pos, src, 12);
+        if (layout->normal_offset != RECOMP_D3D_FVF_ABSENT) memcpy(nrm, src + layout->normal_offset, 12);
+        if (weights) {
+            float rest = 1.0f;
+            memcpy(wt, src + 12, weights * 4u);
+            for (uint32_t k = 0; k < weights; ++k) rest -= wt[k];
+            wt[weights] = rest;
+        }
+        float h[3], base_twist;
+        neck_follow_amount(q, pivot, pos, h, &base_twist);
+        float share = 0.0f;
+        if (p->world_count == 1u) share = p->bones[0] == 19u || p->bones[0] == 1u ? 1.0f : 0.0f;
+        else for (uint32_t k = 0; k <= weights; ++k) if (p->bones[k] == 19u || p->bones[k] == 1u) share += wt[k];
+        share = clamp01(share);
+        const float neck = share * share * (3.0f - 2.0f * share);
+        if (base_twist <= 0.0f && neck <= 0.0f) continue;
+        if (count == cap) {
+            const uint32_t next_cap = cap ? cap * 2u : 64u;
+            RecompCostumeFollowVertex *grown = realloc(tmp, (size_t)next_cap * sizeof *grown);
+            if (!grown) {
+                free(tmp);
+                p->follow_cached = false;
+                return;
+            }
+            tmp = grown;
+            cap = next_cap;
+        }
+        RecompCostumeFollowVertex *e = &tmp[count++];
+        e->vertex = v;
+        e->base_twist = base_twist;
+        e->neck = neck;
+        memcpy(e->h, h, sizeof h);
+        for (unsigned i = 0; i < 3; ++i)
+            e->hn[i] = nrm[0] * q[i] + nrm[1] * q[4 + i] + nrm[2] * q[8 + i];
+    }
+    if (count > 0u) {
+        RecompCostumeFollowVertex *shrunk = realloc(tmp, (size_t)count * sizeof *shrunk);
+        p->follow_list = shrunk ? shrunk : tmp;
+        p->follow_count = count;
+    } else {
+        free(tmp);
+    }
+}
+
 static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
     const float bank[RECOMP_COSTUME_DOAX_BONES][16], const float *soft_offset,
-    bool keep_head, const float hand_weights[2])
+    const NeckCarriage *carriage, const float hand_weights[2])
 {
     RecompD3dVertexLayout layout;
     if (!recomp_d3d_fvf_layout(p->fvf, &layout)) { p->vertex_count = 0; return; }
@@ -435,11 +517,20 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
         else hang_angle = 0.0f;
     }
     float neck_q[16];
-    NeckCarriage carriage;
-    const bool follow = keep_head && neck_follow_enabled() && neck_frame(a, p, neck_q) &&
-        neck_carriage(a, bank, &carriage);
-    if (follow && !(p->flags & 16u) && !p->follow_delta)
+    const bool follow = carriage != NULL && neck_frame(a, p, neck_q);
+    const bool use_follow_cache = follow && !p->joint && !p->leg_count && !p->fist;
+    if (use_follow_cache && !p->follow_cached)
+        build_follow_cache(a, p, neck_q, &layout, weights);
+    const bool apply_sparse = use_follow_cache && p->follow_cached;
+    const bool need_follow_delta = follow && !(p->flags & 16u) && (!apply_sparse || p->follow_count > 0u);
+    if (need_follow_delta && !p->follow_delta)
         p->follow_delta = calloc((size_t)p->vertex_count * 3u + 3u, sizeof(float));
+    if (!need_follow_delta && p->follow_delta && p->follow_delta_dirty) {
+        memset(p->follow_delta, 0, (size_t)p->vertex_count * 3u * sizeof(float));
+        p->follow_delta_dirty = false;
+    }
+    if (need_follow_delta) p->follow_delta_dirty = true;
+    uint32_t fi = 0u;
     for (uint32_t v = 0; v < p->vertex_count; ++v) {
         const uint8_t *src = p->vertices + (size_t)v * p->stride;
         float pos[3], nrm[3] = {0, 0, 0}, uv[2] = {0, 0}, wt[RECOMP_COSTUME_MAX_WORLDS] = {1, 0, 0, 0};
@@ -493,11 +584,21 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
             }
         }
         if (follow) {
-            const float before[3] = {out[0], out[1], out[2]};
-            neck_follow(&carriage, neck_q, p, pos, nrm, wt, weights, m, out);
-            if (p->follow_delta) for (unsigned c = 0; c < 3; ++c) p->follow_delta[3u * v + c] = out[c] - before[c];
-        } else if (p->follow_delta) {
-            memset(p->follow_delta + 3u * v, 0, 3 * sizeof(float));
+            if (apply_sparse) {
+                if (fi < p->follow_count && p->follow_list[fi].vertex == v) {
+                    const RecompCostumeFollowVertex *fe = &p->follow_list[fi++];
+                    const float before[3] = {out[0], out[1], out[2]};
+                    apply_neck_follow_entry(carriage, p, fe->h, fe->hn, fe->base_twist, fe->neck,
+                        pos, nrm, wt, weights, m, out);
+                    if (p->follow_delta)
+                        for (unsigned c = 0; c < 3; ++c) p->follow_delta[3u * v + c] = out[c] - before[c];
+                }
+            } else {
+                const float before[3] = {out[0], out[1], out[2]};
+                neck_follow(carriage, neck_q, p, pos, nrm, wt, weights, m, out);
+                if (p->follow_delta)
+                    for (unsigned c = 0; c < 3; ++c) p->follow_delta[3u * v + c] = out[c] - before[c];
+            }
         }
         const float l = sqrtf(out[3] * out[3] + out[4] * out[4] + out[5] * out[5]);
         if (l > 0.0f) for (unsigned c = 3; c < 6; ++c) out[c] /= l;
@@ -617,63 +718,112 @@ static bool near_neck(const RecompCostumeAsset *a, const float h[3])
     return x * x + y * y + z * z < r * r;
 }
 
+typedef struct BindBodyVertex {
+    float h[3];
+    uint32_t packed;
+} BindBodyVertex;
+
 static void bind_cloth(RecompCostumeAsset *a)
 {
+    _Static_assert(WRAP_NEAREST == 3, "RecompCostumeWrapVertex assumes WRAP_NEAREST == 3");
     a->cloth_bound = true;
+    bool any_cloth = false;
+    for (uint32_t c = 0; c < a->part_count; ++c) {
+        if ((a->parts[c].flags & 16u) && a->parts[c].vertex_count) { any_cloth = true; break; }
+    }
+    if (!any_cloth) return;
+    const float body_r = (WRAP_REGION_MM + WRAP_RANGE_MM) / 1000.0f;
+    const float body_r2 = body_r * body_r;
+    const float range2 = (WRAP_RANGE_MM / 1000.0f) * (WRAP_RANGE_MM / 1000.0f);
+    BindBodyVertex *body = NULL;
+    uint32_t body_count = 0u, body_cap = 0u;
+    for (uint32_t s = 0; s < a->part_count && s < 65536u; ++s) {
+        const RecompCostumePart *sp = &a->parts[s];
+        float qs[16];
+        if (!body_part(sp) || sp->vertex_count > 65536u || !neck_frame(a, sp, qs)) continue;
+        for (uint32_t u = 0; u < sp->vertex_count; ++u) {
+            float sv[3], sh[3];
+            memcpy(sv, sp->vertices + (size_t)u * sp->stride, 12);
+            for (unsigned i = 0; i < 3; ++i)
+                sh[i] = sv[0] * qs[i] + sv[1] * qs[4 + i] + sv[2] * qs[8 + i] + qs[12 + i];
+            const float x = sh[0], y = sh[1] + a->head_up, z = sh[2] + a->head_forward;
+            if (x * x + y * y + z * z >= body_r2) continue;
+            if (body_count == body_cap) {
+                const uint32_t next_cap = body_cap ? body_cap * 2u : 256u;
+                BindBodyVertex *grown = realloc(body, (size_t)next_cap * sizeof *grown);
+                if (!grown) { free(body); return; }
+                body = grown;
+                body_cap = next_cap;
+            }
+            BindBodyVertex *bv = &body[body_count++];
+            memcpy(bv->h, sh, sizeof sh);
+            bv->packed = (s << 16) | u;
+        }
+    }
+    if (!body_count) { free(body); return; }
     for (uint32_t c = 0; c < a->part_count; ++c) {
         RecompCostumePart *cp = &a->parts[c];
         float qc[16];
         if (!(cp->flags & 16u) || !cp->vertex_count || !neck_frame(a, cp, qc)) continue;
-        cp->wrap = malloc((size_t)cp->vertex_count * WRAP_NEAREST * sizeof *cp->wrap);
-        cp->wrap_w = calloc((size_t)cp->vertex_count * WRAP_NEAREST, sizeof *cp->wrap_w);
-        if (!cp->wrap || !cp->wrap_w) {
-            free(cp->wrap);
-            free(cp->wrap_w);
-            cp->wrap = NULL;
-            cp->wrap_w = NULL;
-            continue;
-        }
+        RecompCostumeWrapVertex *tmp = NULL;
+        uint32_t count = 0u, cap = 0u;
         for (uint32_t v = 0; v < cp->vertex_count; ++v) {
             float pos[3], h[3], best[WRAP_NEAREST];
-            uint32_t *which = cp->wrap + v * WRAP_NEAREST;
+            uint32_t which[WRAP_NEAREST];
             memcpy(pos, cp->vertices + (size_t)v * cp->stride, 12);
             for (unsigned i = 0; i < 3; ++i)
                 h[i] = pos[0] * qc[i] + pos[1] * qc[4 + i] + pos[2] * qc[8 + i] + qc[12 + i];
+            if (!near_neck(a, h)) continue;
             for (unsigned k = 0; k < WRAP_NEAREST; ++k) {
-                best[k] = (WRAP_RANGE_MM / 1000.0f) * (WRAP_RANGE_MM / 1000.0f);
+                best[k] = range2;
                 which[k] = UINT32_MAX;
             }
-            if (!near_neck(a, h)) continue;
-            for (uint32_t s = 0; s < a->part_count && s < 65536u; ++s) {
-                const RecompCostumePart *sp = &a->parts[s];
-                float qs[16];
-                if (!body_part(sp) || sp->vertex_count > 65536u || !neck_frame(a, sp, qs)) continue;
-                for (uint32_t u = 0; u < sp->vertex_count; ++u) {
-                    float sv[3], d = 0.0f;
-                    memcpy(sv, sp->vertices + (size_t)u * sp->stride, 12);
-                    for (unsigned i = 0; i < 3; ++i) {
-                        const float x = sv[0] * qs[i] + sv[1] * qs[4 + i] + sv[2] * qs[8 + i] + qs[12 + i] - h[i];
-                        d += x * x;
-                    }
-                    if (d >= best[WRAP_NEAREST - 1]) continue;
-                    unsigned k = WRAP_NEAREST - 1;
-                    while (k > 0 && d < best[k - 1]) {
-                        best[k] = best[k - 1];
-                        which[k] = which[k - 1];
-                        --k;
-                    }
-                    best[k] = d;
-                    which[k] = s << 16 | u;
+            for (uint32_t bi = 0; bi < body_count; ++bi) {
+                const float *sh = body[bi].h;
+                const float dx = sh[0] - h[0], dy = sh[1] - h[1], dz = sh[2] - h[2];
+                const float d = dx * dx + dy * dy + dz * dz;
+                if (d >= best[WRAP_NEAREST - 1]) continue;
+                unsigned k = WRAP_NEAREST - 1;
+                while (k > 0 && d < best[k - 1]) {
+                    best[k] = best[k - 1];
+                    which[k] = which[k - 1];
+                    --k;
+                }
+                best[k] = d;
+                which[k] = body[bi].packed;
+            }
+            if (which[0] == UINT32_MAX) continue;
+            float total = 0.0f;
+            float inv_d[WRAP_NEAREST] = {0};
+            for (unsigned k = 0; k < WRAP_NEAREST; ++k) {
+                if (which[k] != UINT32_MAX) {
+                    inv_d[k] = 1.0f / (sqrtf(best[k]) + 1e-4f);
+                    total += inv_d[k];
                 }
             }
-            float total = 0.0f;
-            for (unsigned k = 0; k < WRAP_NEAREST; ++k)
-                if (which[k] != UINT32_MAX) total += 1.0f / (sqrtf(best[k]) + 1e-4f);
-            for (unsigned k = 0; k < WRAP_NEAREST; ++k)
-                cp->wrap_w[v * WRAP_NEAREST + k] =
-                    which[k] != UINT32_MAX ? 1.0f / (sqrtf(best[k]) + 1e-4f) / total : 0.0f;
+            if (count == cap) {
+                const uint32_t next_cap = cap ? cap * 2u : 64u;
+                RecompCostumeWrapVertex *grown = realloc(tmp, (size_t)next_cap * sizeof *grown);
+                if (!grown) { free(tmp); tmp = NULL; count = 0u; break; }
+                tmp = grown;
+                cap = next_cap;
+            }
+            RecompCostumeWrapVertex *wv = &tmp[count++];
+            wv->vertex = v;
+            for (unsigned k = 0; k < WRAP_NEAREST; ++k) {
+                wv->src[k] = which[k];
+                wv->weight[k] = which[k] != UINT32_MAX ? inv_d[k] / total : 0.0f;
+            }
+        }
+        if (count > 0u) {
+            RecompCostumeWrapVertex *shrunk = realloc(tmp, (size_t)count * sizeof *shrunk);
+            cp->wrap_list = shrunk ? shrunk : tmp;
+            cp->wrap_count = count;
+        } else {
+            free(tmp);
         }
     }
+    free(body);
 }
 
 static void wrap_cloth(RecompCostumeAsset *a)
@@ -681,25 +831,33 @@ static void wrap_cloth(RecompCostumeAsset *a)
     if (!a->cloth_bound) bind_cloth(a);
     for (uint32_t c = 0; c < a->part_count; ++c) {
         RecompCostumePart *cp = &a->parts[c];
-        if (!cp->wrap) continue;
-        for (uint32_t v = 0; v < cp->vertex_count; ++v) {
-            float *out = cp->skinned + (size_t)v * 8u;
+        if (!cp->wrap_count) continue;
+        for (uint32_t idx = 0; idx < cp->wrap_count; ++idx) {
+            const RecompCostumeWrapVertex *wv = &cp->wrap_list[idx];
+            float *out = cp->skinned + (size_t)wv->vertex * 8u;
             for (unsigned k = 0; k < WRAP_NEAREST; ++k) {
-                const uint32_t w = cp->wrap[v * WRAP_NEAREST + k];
+                const uint32_t w = wv->src[k];
                 if (w == UINT32_MAX) continue;
                 const RecompCostumePart *sp = &a->parts[w >> 16];
                 if (!sp->follow_delta) continue;
-                const float *d = sp->follow_delta + 3u * (w & 0xffffu), share = cp->wrap_w[v * WRAP_NEAREST + k];
+                const float *d = sp->follow_delta + 3u * (w & 0xffffu), share = wv->weight[k];
                 for (unsigned i = 0; i < 3; ++i) out[i] += share * d[i];
             }
         }
     }
 }
 
-static void moved_normals(RecompCostumePart *p)
+static void moved_normals(RecompCostumeFighterPose *pose, RecompCostumePart *p)
 {
-    float *n = calloc((size_t)p->vertex_count * 3u + 3u, sizeof(float));
-    if (!n) return;
+    const size_t needed = (size_t)p->vertex_count * 3u + 3u;
+    if (needed > pose->normal_scratch_cap) {
+        float *grown = realloc(pose->normal_scratch, needed * sizeof(float));
+        if (!grown) return;
+        pose->normal_scratch = grown;
+        pose->normal_scratch_cap = needed;
+    }
+    float *n = pose->normal_scratch;
+    memset(n, 0, needed * sizeof(float));
     const uint16_t *x = p->indices;
     const uint32_t step = p->primitive == 5u ? 3u : 1u;
     for (uint32_t t = 0; t + 2u < p->index_count; t += step) {
@@ -725,7 +883,6 @@ static void moved_normals(RecompCostumePart *p)
         const float sign = m[0] * out[3] + m[1] * out[4] + m[2] * out[5] < 0.0f ? -1.0f : 1.0f;
         for (unsigned k = 0; k < 3u; ++k) out[3 + k] = sign * m[k] / l;
     }
-    free(n);
 }
 
 static void move_chains(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
@@ -855,7 +1012,7 @@ static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
             if (v->part < 256u) moved[v->part] = true;
         }
     }
-    for (uint32_t i = 0; i < a->part_count && i < 256u; ++i) if (moved[i]) moved_normals(&a->parts[i]);
+    for (uint32_t i = 0; i < a->part_count && i < 256u; ++i) if (moved[i]) moved_normals(pose, &a->parts[i]);
 }
 
 void recomp_costume_pose_reset(RecompCostumeFighterPose *pose)
@@ -870,8 +1027,11 @@ void recomp_costume_pose_free(RecompCostumeFighterPose *pose)
     recomp_costume_pose_reset(pose);
     free(pose->skirt);
     free(pose->chain);
+    free(pose->normal_scratch);
     pose->skirt = NULL;
     pose->chain = NULL;
+    pose->normal_scratch = NULL;
+    pose->normal_scratch_cap = 0u;
     pose->skirt_serial = 0u;
     pose->skirt_asset = NULL;
     pose->skirt_count = pose->chain_count = 0u;
@@ -890,6 +1050,9 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
     step_soft(pose, a, bank, present);
 
     const bool skip_doax_hands = keep_head && keep_native_hands;
+    const bool follow_on = keep_head && neck_follow_enabled();
+    NeckCarriage carriage;
+    const NeckCarriage *carriage_ptr = (follow_on && neck_carriage(a, bank, &carriage)) ? &carriage : NULL;
     for (uint32_t i = 0; i < a->part_count; ++i) {
         RecompCostumePart *p = &a->parts[i];
         if (!p->vertex_count || !p->index_count) continue;
@@ -903,8 +1066,8 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
             hw[0] = hand_fist[h];
             hw[1] = hand_flat[h];
         }
-        skin_part(a, p, bank, p->soft && pose->soft_state ? pose->soft_state + i * 6u : NULL, keep_head, hw);
+        skin_part(a, p, bank, p->soft && pose->soft_state ? pose->soft_state + i * 6u : NULL, carriage_ptr, hw);
     }
-    if (keep_head && neck_follow_enabled()) wrap_cloth(a);
+    if (carriage_ptr != NULL) wrap_cloth(a);
     move_skirts(pose, a, bank);
 }

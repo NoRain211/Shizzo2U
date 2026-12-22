@@ -43,6 +43,8 @@ RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address);
    previously saved block frees the blob it held, and release must precede
    freeing a saved block. */
 size_t recomp_multi_cloth_state_size(void);
+/* `state` must be zero-initialized on first call or previously populated by
+   recomp_multi_cloth_state_save(). */
 void recomp_multi_cloth_state_save(void *state);
 void recomp_multi_cloth_state_restore(const void *state);
 bool recomp_multi_cloth_state_equal(const void *left, const void *right, size_t size);
