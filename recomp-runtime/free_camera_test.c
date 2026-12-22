@@ -30,6 +30,7 @@ void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { *pressed 
 static uint32_t kb_port;
 uint32_t recomp_input_host_keyboard_port(void) { return kb_port; }
 static int b_key = 'X';
+static int cancel_key = 'X';
 static const char *pad_src_names[] = {
     "A", "B", "X", "Y", "Back", "Start", "LB", "RB", "LT", "RT", "LS", "RS",
     "Up", "Down", "Left", "Right", "Misc", "P1", "P2", "P3", "P4", "Touchpad"
@@ -52,6 +53,10 @@ int recomp_input_host_bound(unsigned binding, bool pad)
 {
     if (!pad) return binding == RECOMP_INPUT_BIND_B ? b_key : -1;
     return binding < RECOMP_INPUT_BIND_COUNT ? default_pad_bind[binding] : -1;
+}
+int recomp_input_host_menu_key(unsigned menu)
+{
+    return menu == RECOMP_INPUT_MENU_CANCEL ? cancel_key : -1;
 }
 const char *recomp_input_host_source_name(bool pad, int source)
 {
@@ -208,28 +213,40 @@ static void photo_tests(void)
     check(!recomp_free_camera_photo_active(), "R3 again leaves");
     sample(0u, 0u);
 
-    /* The key that presses B leaves too, though the camera leaves it out, and
-       the keyboard's hint names it. */
+    /* The menu Cancel key presses B in photo mode and leaves, though the
+       camera leaves it out; the keyboard's hint follows Cancel, not fight B. */
     keys[RECOMP_INPUT_HOST_KEY_W] = true;
     sample(0u, 0u);
     keys[RECOMP_INPUT_HOST_KEY_W] = false;
     RecompOverlayText shown;
-    b_key = 'K';
-    check(recomp_free_camera_enter_photo(false, 0u), "enter with B on K");
+    cancel_key = 'K';
+    check(recomp_free_camera_enter_photo(false, 0u), "enter with Cancel on K and fight B on X");
     recomp_overlay_take(&shown);
     check(has_control_pair(&shown, "Z", "X", "FOV") && has_control_pair(&shown, "K", "Esc", "Exit"),
-        "the controls dock names a rebound B key and keeps both FOV keys");
+        "the controls dock shows Cancel K for Exit and keeps both FOV keys");
+    cancel_key = 'Z';
+    check(recomp_free_camera_enter_photo(false, 0u), "refresh with Cancel on Z and fight B on X");
+    recomp_overlay_take(&shown);
+    check(has_control_pair(&shown, "X", "", "FOV") && has_control_pair(&shown, "Z", "Esc", "Exit"),
+        "the controls dock names menu Cancel Z for Exit and drops Z from FOV");
+    cancel_key = 0x1b;
+    check(recomp_free_camera_enter_photo(false, 0u), "refresh with Cancel on Esc and fight B on X");
+    recomp_overlay_take(&shown);
+    check(has_control_pair(&shown, "Z", "X", "FOV") && has_control_pair(&shown, "Esc", "", "Exit"),
+        "the controls dock shows Esc once and keeps both FOV keys when menu Cancel is Esc");
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
     sample(0u, 0u);
     build();
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
-    check(!recomp_free_camera_photo_active() && !frozen, "Escape leaves with B on K");
+    check(!recomp_free_camera_photo_active() && !frozen, "Escape leaves with Cancel on Esc");
     sample(0u, 0u);
-    b_key = 'X';
-    check(recomp_free_camera_enter_photo(false, 0u), "enter for the B key");
+    b_key = 'K';
+    cancel_key = 'X';
+    check(recomp_free_camera_enter_photo(false, 0u), "enter with Cancel on X and fight B on K");
     recomp_overlay_take(&shown);
     check(has_control_pair(&shown, "Z", "", "FOV") && has_control_pair(&shown, "X", "Esc", "Exit"),
-        "the controls dock names X for Exit and drops X from FOV");
+        "the controls dock names menu Cancel X for Exit and drops X from FOV even with fight B on K");
+    b_key = 'X';
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
     sample(0xffu, 0u);
     build();

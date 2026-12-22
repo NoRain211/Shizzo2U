@@ -24,7 +24,15 @@ void bufferStderr()
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include "input_host_win32.h"
+
 namespace {
+DWORD WINAPI stopVibration(void *)
+{
+    recomp_input_host_stop_vibration();
+    return 0u;
+}
+
 /* ASLR makes a bare address useless in a user's log, so the crash line names
    the module holding it. The wide calls copy the loader's own path without
    the heap, which the crash may have broken. Not inlined, so the path buffer
@@ -79,6 +87,12 @@ LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
         static_cast<unsigned long>(record->ExceptionCode), record->ExceptionAddress,
         name, offset, static_cast<unsigned long>(GetCurrentThreadId()), access);
     std::fflush(stderr);
+    /* A pad keeps its last rumble after the process dies. Another thread, with a
+       bound, so a lock the crash left held cannot hang the exit. */
+    if (HANDLE thread = CreateThread(nullptr, 0u, stopVibration, nullptr, 0u, nullptr)) {
+        WaitForSingleObject(thread, 500u);
+        CloseHandle(thread);
+    }
     return EXCEPTION_EXECUTE_HANDLER;
 }
 }

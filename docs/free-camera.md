@@ -62,10 +62,9 @@ HUD is hidden, and a small strip of the controls stays over the picture. Take
 it with **F1**, **`** or a right-stick click, or, offline in a fight, choose
 **PHOTO MODE** above QUIT in the game's own pause menu; the pad of whoever
 paused then flies it. **B** or **Escape** leaves photo mode, and from the
-pause menu it goes back to the pause menu. On the keyboard B is **X** (unless
-you rebind it), so in photo mode X leaves instead of zooming out; the strip
-names the key. The
-strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
+pause menu it goes back to the pause menu. The keyboard uses the menu **Cancel**
+key (**X** by default) to leave. If Cancel is **X** or **Z**, only the other
+key controls zoom. The strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
 right) never has them. The rest of the controls are the free camera's: **P**
 freezes and resumes the scene, **H** shows or hides the HUD, and everything in
 the table above flies.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Import the soundtrack of your own Dead or Alive 3, Dead or Alive 4 or Dead or Alive Xtreme
-Beach Volleyball for the Jukebox.
+"""Import the soundtrack of your own Dead or Alive 3, Dead or Alive 4, Dead or Alive Xtreme
+Beach Volleyball or Dead or Alive Dimensions for the Jukebox.
 
 The Jukebox (recomp-runtime/jukebox.c) plays DOA2U's own music from its disc
 and any album this tool imports into jukebox/<album>/ (beside mods/): one ADX
@@ -22,6 +22,10 @@ music file itself:
   Needs an ffmpeg with the xma1 decoder: on Windows this fetches one into
   tools/ffmpeg on first use when none is bundled or on PATH; otherwise give
   one with --ffmpeg.
+- Dead or Alive Dimensions (Nintendo 3DS): a card image (.cci, .3ds) that is
+  not encrypted, or its extracted RomFS. sound/bgm.ssw holds each track as a
+  BCWAV (DSP-ADPCM) with its loop, which is decoded here and encoded as ADX by
+  recomp_adx_encode, so the game must be built first.
 
 Each disc's movies (opening, endings, logos) are Sofdec SFD files whose sound
 is ADX as well: every SFD in its movie folders is taken out of it and added as
@@ -39,9 +43,11 @@ committed.
     python tools/import_soundtrack.py --detect "D:/Games/Dead or Alive 3.iso"
 """
 import argparse
+import array
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import os
+from pathlib import Path
 import re
 import struct
 import subprocess
@@ -49,7 +55,8 @@ import sys
 import tempfile
 
 from build_prerequisites import ffmpeg as fetch_ffmpeg, find_ffmpeg
-from disc_source import Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source
+from disc_source import Ctr, Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source
+import optional_discs
 import xbe_info
 from xact import afs_table, cue_tracks, wave_bank, xma1_riff
 
@@ -329,11 +336,19 @@ def import_doa2u(source, out, encoder=None):
 
 # ---- Output -------------------------------------------------------------------
 
-def read_names(folder):
+def begin_album_import(folder):
+    """Hide an old track list before replacing files so cancellation leaves a retryable album."""
+    current = Path(folder, "tracks.txt")
+    if current.is_file():
+        current.replace(current.with_name(".tracks.importing"))
+    return read_names(folder, ".tracks.importing")
+
+
+def read_names(folder, filename="tracks.txt"):
     """{file: name} from an earlier import's tracks.txt, so renamed tracks keep their names."""
     names = {}
     try:
-        with open(os.path.join(folder, "tracks.txt"), encoding="utf-8") as file:
+        with open(os.path.join(folder, filename), encoding="utf-8") as file:
             for line in file:
                 parts = line.rstrip("\r\n").split("\t")
                 if len(parts) >= 4 and not line.startswith("#"):
@@ -388,6 +403,7 @@ def write_tracks(folder, title, tracks, level_mark=False):
     for name, start, end, label in tracks:
         lines.append(f"{track_name(name)}\t{start}\t{end}\t{record_text(label)}")
     atomic_text(os.path.join(folder, "tracks.txt"), "\n".join(lines) + "\n")
+    Path(folder, ".tracks.importing").unlink(missing_ok=True)
 
 
 def swap_levelled(folder, scratch, track):
@@ -610,10 +626,11 @@ def import_afs_album(source, out, folder, names, title, encoder=None):
     data = source.read("bgm.afs")
     folder = os.path.join(out, folder)
     os.makedirs(folder, exist_ok=True)
-    kept = read_names(folder)
+    entries = afs_table(data)
+    kept = begin_album_import(folder)
     tracks = []
     with AlbumLeveller(folder, encoder) as leveller:
-        for i, (offset, length) in enumerate(afs_table(data)):
+        for i, (offset, length) in enumerate(entries):
             track = data[offset:offset + length]
             if length < 64 or track[:2] != b"\x80\x00":
                 continue  # padding entries
@@ -762,6 +779,18 @@ def find_doa4_sound_bank(source):
     return None
 
 
+def encode_command(encoder, pcm, loop, target):
+    """The encoder's arguments for one track. An audible stream is levelled in the same pass; a silent
+    one is written as it is, since the encoder refuses to level silence. `pcm` holds the stream's chunks
+    and `loop` its (start, end) samples, or None."""
+    if any(any(chunk) for chunk in pcm):
+        points = [str(loop[0]), str(loop[1])] if loop is not None else ["-2", "-2"]
+        return [encoder, "--level", str(LEVEL_DB), *points, "-", target]
+    if loop is None:
+        return [encoder, "-", target]
+    return [encoder, str(loop[0]), str(loop[1]), "-", target]
+
+
 def import_doa4(source, out, ffmpeg, encoder=None):
     sounds = find_doa4_sound_bank(source)
     if sounds is None:
@@ -770,7 +799,6 @@ def import_doa4(source, out, ffmpeg, encoder=None):
     waves = wave_bank(bank_data)
     folder = os.path.join(out, "doa4")
     os.makedirs(folder, exist_ok=True)
-    kept = read_names(folder)
     groups = {}  # (intro, loop) -> its cues, in bank order: rmx_kas and rmx_alp are one remix
     for cue, intro, loop, _complex in cue_tracks(sounds):
         if any(w is not None for w in (intro, loop)) and all(w is None or 0 <= w < len(waves) for w in (intro, loop)):
@@ -793,8 +821,7 @@ def import_doa4(source, out, ffmpeg, encoder=None):
         target = os.path.join(folder, name)
         if encoder:
             # Single pass: level and encode with the loop in the ADX header, avoiding a second ADX pass.
-            loop_args = [str(start), str(end)] if loop is not None else ["-2", "-2"]
-            run_tool([encoder, "--level", str(LEVEL_DB), *loop_args, "-", target],
+            run_tool(encode_command(encoder, pcm, (start, end) if loop is not None else None, target),
                      input=wav_bytes(pcm, rate), stdout=subprocess.PIPE, check=True)
             if loop is not None:
                 start = end = -1
@@ -804,6 +831,7 @@ def import_doa4(source, out, ffmpeg, encoder=None):
                      input=b"".join(pcm), check=True, stderr=subprocess.DEVNULL)
         return slot, (name, start, end, label)
 
+    kept = begin_album_import(folder)
     specs = [(slot, intro, loop, name := f"{slot + 1:02d}_{safe_cue(cues[0])}.adx", kept.get(name, group_name(cues)))
              for slot, ((intro, loop), cues) in enumerate(order)]
     bgm_tracks = [None] * len(specs)
@@ -821,6 +849,130 @@ def import_doa4(source, out, ffmpeg, encoder=None):
     return len(tracks)
 
 
+# sound/bgm.ssw's streams in its own order. The game names none of them: these are the names
+# its rips go by, which list the bank in this order with these lengths.
+DOAD_TRACKS = [
+    "Alpha-152", "Tehu Tehu ~Dimensions Remix~", "YES or YES ~Dimensions Remix~", "Knifepoint", "Cracker",
+    "Chapter Intro", "Monster", "Vigaku", "Successor", "Ending Theme", "Wired",
+    "Break the Age ~Dimensions Remix~", "Karma", "Reincarnate", "Blood Tie ~Dimensions Cut~",
+    "Turn on the Lights", "Natural High ~Dimensions Remix~", "Hitohira ~Dimensions Remix~",
+    "Kasumi Alpha Theme", "Ketsui no Toki", "Moonlit Lady", "Grand Style ~Dimensions Remix~", "Red Moon",
+    "Tribal Beats", "DEAD OR ALIVE", "Vs. Ridley (Metroid Other M)", "The Shooted ~Dimensions Remix~",
+    "Look Ahead", "Shiden Theme", "D.O.A. ~Dimensions Remix~", "Jintsuriki",
+    "You Are Under My Control ~Dimensions Remix~", "Dimensions Training", "B-Boy no B ~Dimensions Remix~",
+    "Chapter 4 Ending (English)", "Chapter 4 Ending (Japanese)",
+]
+
+
+def xws_streams(data):
+    """A Team Ninja XWSFILE's wave bank as [(offset, size)]: its MSFBANK chunk counts the streams,
+    then lists their offsets in it and their sizes."""
+    if data[:8] != b"XWSFILE\0":
+        raise ValueError("bgm.ssw is not an XWSFILE sound bank")
+    bank = data.find(b"MSFBANK\0")
+    if bank < 0:
+        raise ValueError("bgm.ssw has no wave bank")
+    if bank + 0x30 > len(data):
+        raise ValueError("bgm.ssw has a truncated wave bank")
+    count = struct.unpack_from("<I", data, bank + 0x14)[0]
+    if not count or count > (len(data) - bank - 0x30) // 8:
+        raise ValueError("bgm.ssw has an invalid stream count")
+    offsets = struct.unpack_from(f"<{count}I", data, bank + 0x30)
+    sizes = struct.unpack_from(f"<{count}I", data, bank + 0x30 + 4 * count)
+    streams = [(bank + offset, size) for offset, size in zip(offsets, sizes)]
+    if any(offset + size > len(data) for offset, size in streams):
+        raise ValueError("bgm.ssw's wave bank runs past its end")
+    return streams
+
+
+def cwav_pcm(data):
+    """A BCWAV's DSP-ADPCM as (16-bit stereo PCM bytes, rate, loop start, frames, looped). Each
+    channel's 8-byte frames hold a predictor and scale, then 14 samples of 4 bits.
+    shortcut: about a minute and a half of Python for Dimensions' 78 minutes; decode in
+    recomp_adx_encode if the wait matters."""
+    if data[:4] != b"CWAV":
+        raise ValueError("a stream of bgm.ssw is not a BCWAV")
+    try:
+        info, block = struct.unpack_from("<I", data, 0x18)[0], struct.unpack_from("<I", data, 0x24)[0]
+        encoding, looped, _, rate, loop_start, frames = struct.unpack_from("<BBHIII", data, info + 8)
+        table = info + 0x1C
+        channels = struct.unpack_from("<I", data, table)[0]
+    except struct.error as error:
+        raise ValueError("a stream of bgm.ssw is truncated") from error
+    if encoding != 2 or channels not in (1, 2):
+        raise ValueError("a stream of bgm.ssw is not DSP-ADPCM in one or two channels")
+    rem = frames % 14
+    need = (frames // 14) * 8 + (1 + (rem + 1) // 2 if rem else 0)
+    sources = []
+    try:
+        for channel in range(channels):
+            channel_info = table + struct.unpack_from("<I", data, table + 8 + 8 * channel)[0]
+            at = block + 8 + struct.unpack_from("<I", data, channel_info + 4)[0]
+            adpcm = channel_info + struct.unpack_from("<I", data, channel_info + 12)[0]
+            coefficients = struct.unpack_from("<16h", data, adpcm)
+            old, older = struct.unpack_from("<hh", data, adpcm + 0x22)  # the two samples before the first
+            if at + need > len(data):
+                raise ValueError("a stream of bgm.ssw is truncated")
+            sources.append((at, coefficients, old, older))
+    except struct.error as error:
+        raise ValueError("a stream of bgm.ssw is truncated") from error
+    out = array.array("h", bytes(4 * frames))
+    for channel, (at, coefficients, old, older) in enumerate(sources):
+        i, left = channel, frames
+        while left > 0:
+            head = data[at]
+            if head >> 4 >= 8:
+                raise ValueError("a stream of bgm.ssw has an invalid ADPCM predictor")
+            scale, first, second = 1 << (head & 15), coefficients[(head >> 4) * 2], coefficients[(head >> 4) * 2 + 1]
+            for byte in data[at + 1:at + 8]:
+                for nibble in (byte >> 4, byte & 15):
+                    if left == 0:
+                        break
+                    sample = ((nibble - 16 if nibble >= 8 else nibble) * scale << 11) + first * old + second * older + 1024 >> 11
+                    sample = 32767 if sample > 32767 else -32768 if sample < -32768 else sample
+                    out[i] = sample
+                    older, old = old, sample
+                    i += 2
+                    left -= 1
+            at += 8
+    if channels == 1:
+        out[1::2] = out[0::2]
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes(), rate, loop_start, frames, bool(looped)
+
+
+def import_doad(source, out, encoder=None):
+    """Dead or Alive Dimensions' sound/bgm.ssw as the DOAD album."""
+    if not encoder:
+        raise SystemExit("recomp_adx_encode is not built yet: build the game first, then import "
+                         "Dead or Alive Dimensions.")
+    bank = source.read("sound/bgm.ssw")
+    streams = xws_streams(bank)
+    folder = os.path.join(out, "doad")
+    os.makedirs(folder, exist_ok=True)
+    kept = begin_album_import(folder)
+
+    def encode_track(slot):
+        offset, size = streams[slot]
+        pcm, rate, loop_start, frames, looped = cwav_pcm(bank[offset:offset + size])
+        name = f"{slot + 1:02d}.adx"
+        # Levelled and encoded in one pass, with the loop in the ADX header.
+        loop = (loop_start, frames) if looped else None
+        run_tool(encode_command(encoder, [pcm], loop, os.path.join(folder, name)),
+                 input=wav_bytes([pcm], rate), stdout=subprocess.PIPE, check=True)
+        loop_field = -1 if looped else -2
+        return name, loop_field, loop_field, kept.get(name, DOAD_TRACKS[slot] if slot < len(DOAD_TRACKS) else f"Track {slot + 1:02d}")
+
+    tracks = [None] * len(streams)
+    for slot, track in iter_parallel(encode_track, range(len(streams)), worker_count(8)):
+        tracks[slot] = track
+        print(f"  {track[0]}: {track[3]}", flush=True)
+    write_tracks(folder, "Dead or Alive Dimensions", tracks, level_mark=True)
+    print(f"Dead or Alive Dimensions: {len(tracks)} tracks in {folder}")
+    return len(tracks)
+
+
 FFMPEG_MISSING = "ffmpeg was not found. Install one with the xma1 decoder, or pass --ffmpeg."
 
 
@@ -834,13 +986,54 @@ def missing_message(error, ffmpeg):
     return f"{path} was not found."
 
 
+def _is_install_jukebox_out(out_path):
+    target = os.path.normcase(os.path.realpath(out_path))
+    candidates = (
+        os.path.normcase(os.path.realpath(os.path.join(ROOT, "jukebox"))),
+        os.path.normcase(os.path.realpath(os.path.join(ROOT, "private", "jukebox"))),
+    )
+    return target in candidates
+
+
+def _sync_doa3_costumes(source_path):
+    """Remember a DOA3 disc added via Jukebox and import its costumes when safe."""
+    root = Path(ROOT)
+    disc_path = Path(source_path).resolve()
+    optional_discs.remember_discs(root, {"doa3": disc_path})
+    if not optional_discs._doa3_costumes_available(root) or optional_discs._has_doa3_costumes(root):
+        return
+    try:
+        import game_process
+    except ImportError as error:
+        print(f"Warning: DOA3 costumes could not check if the game is running ({error}); "
+              "soundtrack was still imported.", flush=True)
+        return
+    if game_process.game_running(root):
+        if optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") == disc_path:
+            print("DOA3 soundtrack imported; restart the game to load DOA3 costumes.", flush=True)
+        else:
+            print("Warning: DOA3 costumes cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
+        return
+    disc_dir = optional_discs._christie_disc_dir(root)
+    if not (disc_dir / "DOA2" / "datahdd2.afs").is_file():
+        print("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", flush=True)
+        return
+    print("Importing DOA3 costumes...", flush=True)
+    code = optional_discs._import_doa3_costumes(root, disc_path, subprocess.call, disc_dir=disc_dir)
+    if code == 0:
+        print("DOA3 soundtrack and costumes imported.", flush=True)
+    else:
+        print(f"Warning: DOA3 costumes import exited with {code}; soundtrack was still imported.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", nargs="?", help="the disc image, its extracted folder, or bgm.afs / snd.afs")
     parser.add_argument("--out", default=DEFAULT_OUT, help="the Jukebox's albums (default jukebox)")
     parser.add_argument("--ffmpeg", help="ffmpeg with the xma1 decoder (default: the build's tools/ffmpeg, else PATH)")
     parser.add_argument("--adx-encoder", help="recomp_adx_encode (default: the one the game's build made)")
-    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4 or doaxbv and stop")
+    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv or doad and stop")
     parser.add_argument("--level", action="store_true",
                         help="level the loudness of every album already imported (no disc needed)")
     args = parser.parse_args()
@@ -862,6 +1055,7 @@ def main():
             return 0
         raise SystemExit(str(error))
     ffmpeg = None
+    sync_doa3 = False
     try:
         game = detect(source)
         if args.detect:
@@ -869,6 +1063,7 @@ def main():
             return 0
         if game == "doa3":
             import_doa3(source, args.out, find_encoder(args.adx_encoder))
+            sync_doa3 = source.find("loadfile.afs") is not None and _is_install_jukebox_out(args.out)
         elif game == "doaxbv":
             import_doax(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doa4":
@@ -876,15 +1071,22 @@ def main():
             import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
         elif game == "doa2u":
             import_doa2u(source, args.out, find_encoder(args.adx_encoder))
+        elif game == "doad":
+            import_doad(source, args.out, find_encoder(args.adx_encoder))
         else:
-            raise SystemExit("Not a Dead or Alive 3, Dead or Alive 4 or Dead or Alive Xtreme "
-                             "Beach Volleyball disc.")
+            raise SystemExit("Not a Dead or Alive 3, Dead or Alive 4, Dead or Alive Xtreme "
+                             "Beach Volleyball or Dead or Alive Dimensions disc.")
     except FileNotFoundError as error:
         raise SystemExit(missing_message(error, ffmpeg))
     except ValueError as error:  # a corrupt archive or bank is the disc's problem, not a crash
         raise SystemExit(str(error))
     finally:
         source.close()
+    if sync_doa3:
+        try:
+            _sync_doa3_costumes(args.source)
+        except OSError as error:
+            print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
     return 0
 
 

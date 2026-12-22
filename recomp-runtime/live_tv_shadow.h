@@ -22,6 +22,8 @@ enum {
     TV_SESSION_PLAYER_BYTES = 0x5eu,
     TV_SESSION_PLAYER_COUNT = 0x00f099ecu,
     TV_SESSION_RECORDS = 0x00f192a8u,     /* g_session_player_record_ptrs: 8 x u32, parallel to the slots */
+    TV_BATTLE_ABORT = 0x008a3ca4u,        /* u32: the online battle task ends the fight when set, and clears it */
+    TV_MSG10_STATE = 0x00f1ac04u,         /* u32: 2 waits for a fight's header, 4 for its first frame, 5 takes records */
     TV_MATCH_ROLE = 0x00f09a44u,
     TV_LOCKSTEP_FLAGS = 0x00f0a548u,
     TV_LOCKSTEP_P0 = 0x00f1a190u,
@@ -41,22 +43,38 @@ enum {
     TV_SEARCH_COUNT = 0x00f24910u,
     TV_ONLINE_STATE = 0x00f24904u,        /* g_online_state (6 idle, 0xa in session, 0xe joining) */
     TV_LIVE_PAGES = 0x00f25208u,          /* g_live_pages (+0x84 next, +0x88 mode, +0x870 lobby substate) */
+    TV_LOBBY_GRADE_SEEN = TV_LIVE_PAGES + 0x874u, /* u32: the grade the lobby last showed; a return from a match announces a change */
+    TV_GRADE = 0x00f192d4u,               /* u32: this player's grade, kept beside its points (0xf192d0) */
     TV_LIVE_PAGE_TABLE = 0x007c0040u,     /* stride 20; +0x0c begin_leave */
+    TV_RECENT_PLAYERS = 0x00f1b080u,      /* g_recent_players: 30 x 0x40, +0 XUID, +0x38 profile record pointer */
+    TV_RECENT_PLAYER_BYTES = 0x40u,
+    TV_RECENT_PLAYER_MAX = 30u,
+    TV_RECENT_PLAYER_COUNT = 0x00f1caa8u,
+    TV_PROFILE_RECORD_GRADE = 0x25u,      /* u8 in a profile record: the grade a lobby row shows */
     TV_ONLINE_SESSION_JOIN = 0x002a4300u, /* online_session_join(index, flag) */
     TV_ONLINE_SESSION_LEAVE = 0x002a4560u,/* online_session_leave() */
     TV_ONLINE_SESSION_TEARDOWN = 0x002a3ea0u, /* online_session_teardown() */
     TV_CLEAR_MATCH_ROLE = 0x002949d0u,    /* clear_match_role() */
+    TV_ROUND_TIMER = 0x0087ae08u,         /* g_round_timer_seconds (u8) */
+    TV_SIDE_CHARACTER = 0x0087ae31u,      /* side record +1; sides 0x94 apart */
+    TV_SIDE_LIFE = 0x0087ae54u,           /* s16; sides 0x94 apart */
+    TV_SIDE_STRIDE = 0x94u,
+    TV_MAX_LIFE = 0x0087d498u,            /* u16 per side */
 
     /* Live page ids (g_live_page_table 0x7c0040) and DOA ONLINE frontend mode. */
     TV_GAME_MODE_LIVE = 21u,
+    TV_SCENE_LIVE = 7u,
     TV_PAGE_MAIN_MENU = 2,
     TV_PAGE_SEARCH_RESULTS = 5,
     TV_PAGE_FRIEND_LIST = 7,
     TV_PAGE_SESSION_LOBBY = 21,
 
+    /* g_match_role as two-machine logs show it: 4 while a match runs, for
+       its fighters and for lobby members watching it (a joiner lands in 4);
+       5 once the match's result is written, counting down to the next match
+       of the players it picks, who then go to 2. */
     TV_MATCH_ROLE_LOBBY = 1u,
     TV_MATCH_ROLE_ACTIVE = 4u,
-    TV_MATCH_ROLE_FIGHT = 5u,
 };
 
 bool recomp_live_tv_guest_ready(void);
@@ -71,6 +89,11 @@ uint64_t recomp_live_tv_shadow_slot0_xuid(const RecompLiveTvState *state,
    other table runs body unchanged. */
 void recomp_live_tv_with_visible_roster(void (*body)(void));
 
+/* Gives each listed player the grade its host published. A lobby row shows another
+   player's grade from the profile record that player sends every member (packet
+   type 0x15, kept by XUID in g_recent_players); a viewer is sent none. */
+void recomp_live_tv_write_roster_grades(const RecompLiveTvState *state);
+
 size_t recomp_live_tv_build_type2(uint8_t *out, size_t capacity, const RecompLiveTvState *state,
     const RecompLiveUser *local_user);
 size_t recomp_live_tv_build_type10(uint8_t *out, size_t capacity, const RecompLiveTvState *state,
@@ -83,6 +106,7 @@ size_t recomp_live_tv_wrap_msg10(uint8_t *out, size_t capacity, const uint8_t *r
 
 /* Guest RAM readers/writers for real lobby publishing and session join/leave. */
 void recomp_live_tv_read_lobby_state(RecompLiveTvState *out);
+void recomp_live_tv_read_score(RecompLiveTvScore *out);
 uint16_t recomp_live_tv_build_msg10_header(uint8_t out[0x24], uint32_t *out_seq);
 uint16_t recomp_live_tv_build_msg10_end(uint8_t out[0x19]);
 void recomp_live_tv_trigger_session_join(const RecompLiveSession *session, bool shadow);
