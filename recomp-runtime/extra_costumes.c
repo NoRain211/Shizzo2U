@@ -25,7 +25,7 @@ enum {
     UNLOCKED = 0x0011e410u, UNLOCKED_TAIL = 0x0011ed40u,
     FIND_POSITION = 0x0011e490u, GROUP_WIDTH = 0x0011e540u, RESOLVE_COSTUME = 0x0011e570u,
     COSTUMES_MATCH = 0x000c5490u, COSTUME_TAKEN = 0x00121300u,
-    APPLY_CURSOR = 0x001214b0u, APPLY_COSTUME = 0x00121540u,
+    APPLY_CURSOR = 0x001214b0u, APPLY_COSTUME = 0x00121540u, SET_SLOT_PICK = 0x0012e890u,
     SELECT_COLUMN = 0x001235e0u, CHOOSE_COSTUME = 0x00123e90u, START_READ = 0x000d6f60u,
     SELECT_STATE_BASE = 0x00df56b0u, SELECT_STATE_STRIDE = 0x40u,
     SIDE_IN_USE = 0x008a56d4u, PAD_FOR_SIDE = 0x008a56dcu, PAD_TO_SIDE = 0x008a56f4u,
@@ -120,6 +120,7 @@ static CostumeFile files[2u * CHARACTERS * SLOTS];
 static CostumeFile stock_files[2u * MAX_STOCK_REPLACEMENTS];
 static unsigned stock_file_count;
 static bool installed;
+static bool session_online;
 static RecompFunction unlocked_base_fn;
 
 static uint8_t selected_var[MAX_SIDES];
@@ -463,7 +464,7 @@ static void show_groups(unsigned character, unsigned unlocked)
 
 void recomp_extra_costumes_set_online(bool online)
 {
-    (void)online;
+    session_online = online;
     reset_variant_state();
 }
 
@@ -961,6 +962,7 @@ void recomp_extra_costumes_install(void)
     memset(stock_files, 0, sizeof stock_files);
     stock_file_count = 0u;
     installed = false;
+    session_online = false;
     unlocked_base_fn = NULL;
     reset_variant_state();
     for (unsigned i = 0u; i < PLAYABLE; ++i) {
@@ -1194,6 +1196,44 @@ static void resolve_costume(void)
         return;
     }
     sub_0011E570();
+}
+
+/* select_state_apply_preset_picks passes column zero to select_set_slot_pick
+   via 0x11fa95 or an inline width walk. The record still holds the actual
+   pick. Show its color's base hairstyle, just like the confirm pose. */
+static void set_slot_pick(void)
+{
+    if (session_online) {
+        sub_0012E890();
+        return;
+    }
+    const uint32_t caller = *recomp_memory_u32(recomp_runtime.registers.esp);
+    uint32_t state;
+    switch (caller) {
+    case 0x0011fb64u: state = recomp_runtime.registers.edi; break;
+    case 0x0011fe88u: state = recomp_runtime.registers.esi; break;
+    default: sub_0012E890(); return;
+    }
+    const uint8_t slot = (uint8_t)kernel_arg(1u);
+    const uint8_t c = (uint8_t)kernel_arg(2u);
+    const CostumeRow *row = active_row(c);
+    uint8_t group, col;
+    if (state != 0u && slot < MAX_SIDES && row != NULL &&
+        *recomp_memory(state + 0x12u, 1u) == c &&
+        find_id_in_row(row, row->total_groups, (uint8_t)kernel_arg(3u), &group, &col) &&
+        col == 0u && row->vis_var_count[group] > 1u) {
+        const uint8_t v = variant_of_id(row, group, *recomp_memory(state + 0x13u, 1u));
+        uint8_t preview;
+        if (v != 0u && id_at_group_col(row, group, row->vis_vars[group][v].base, &preview)) {
+            uint32_t *costume = recomp_memory_u32(recomp_runtime.registers.esp + 12u);
+            const uint32_t saved = *costume;
+            *costume = preview;
+            sub_0012E890();
+            *costume = saved;
+            return;
+        }
+    }
+    sub_0012E890();
 }
 
 static void apply_variant_preview(uint32_t menu, uint32_t state, unsigned side, uint8_t c,
@@ -1562,6 +1602,7 @@ RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
     case COSTUME_TAKEN: return costume_group_taken;
     case APPLY_CURSOR: return apply_cursor_selection;
     case APPLY_COSTUME: return apply_costume_selection;
+    case SET_SLOT_PICK: return set_slot_pick;
     case SELECT_COLUMN: return select_column;
     case CHOOSE_COSTUME: return costume_menu_tick;
     case START_READ: return start_read;
