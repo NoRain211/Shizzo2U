@@ -13,7 +13,8 @@ from unittest.mock import MagicMock, patch
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
 from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled)
+                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
+                      sync_pending_doa3_costumes)
 
 
 def runner(code, output=()):
@@ -33,7 +34,28 @@ class DiscTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
 $type = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE).GetType('LauncherForm')
+$type.Assembly.GetType('Game').GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') {
+    $initial = $type.GetMethod('Settings').Invoke($form, $null)
+    if ($initial['screen'] -ne '16:9' -or $initial['widescreen'] -ne $true) { throw 'Missing first-launch aspect ratio' }
+}
+# Both exit and Play should keep a newer aspect ratio unless the row was changed.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"screen":"4:3","widescreen":false}')
+$build = $type.GetMethod('BuildSettings', [Reflection.BindingFlags]'NonPublic, Instance')
+foreach ($play in $false, $true) {
+    $kept = $build.Invoke($form, @($play))
+    if ($kept['screen'] -ne '4:3' -or $kept['widescreen'] -ne $false) { throw 'Overwrote the in-game aspect ratio' }
+}
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{')
+try {
+    $null = $build.Invoke($form, @($true))
+    throw 'Accepted malformed launcher.json'
+} catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+}
+# A second game changed its own setting while the launcher was open.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
 foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
@@ -54,6 +76,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                           RECOMP_LAUNCHER_TEST_ROOT=str(root),
                            RECOMP_LAUNCHER_TEST_OUT=str(root / "private/launcher.json"),
                            RECOMP_LAUNCHER_TEST_LAST="1" if last else "0")
                 result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
@@ -63,6 +86,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                 with patch("run_game.ROOT", root):
                     saved = saved_settings()
                 choices = json.loads((root / "private/launcher.json").read_text())
+                self.assertEqual(choices["sparringDummy2P"], last)
                 self.assertEqual(choices["dedicationCard"], not last)
                 self.assertEqual((choices["swimsuits"], choices["swimsuit_start_favorite"]), (last, last))
                 if last:
@@ -139,6 +163,75 @@ $afterRailWrap = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.Ge
             )
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
+    def test_launcher_game_page_has_no_build_row_and_disc_starts_build(self):
+        # The Game page only offers Start Game and Disc 2 ISO; choosing or dropping a disc
+        # starts optional-disc planning and blocks duplicate builds until cancelled or finished.
+        script = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$assembly = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
+$instance = [Reflection.BindingFlags]'NonPublic, Instance'
+$static = [Reflection.BindingFlags]'NonPublic, Static'
+$game = $assembly.GetType('Game')
+$game.GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
+$type = $assembly.GetType('LauncherForm')
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($env:RECOMP_LAUNCHER_TEST_ISO))
+$startupDeferred = "$($type.GetField('startupDisc', $instance).GetValue($form))|$($type.GetField('planningOptional', $instance).GetValue($form))"
+$type.GetField('startupDisc', $instance).SetValue($form, $null)
+$pages = $type.GetField('pages', $instance).GetValue($form)
+$rows = (@($pages[0].Rows) | ForEach-Object { "$($_.Label)=$($_.Action)" }) -join ';'
+# The empty program list passes the null check, then StartPython fails before Process.Start.
+$game.GetField('python', $static).SetValue($null, [string[]]@())
+$game.GetField('pythonFound', $static).SetValue($null, $true)
+$type.GetMethod('UseDisc', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO)) | Out-Null
+$afterUse = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('taskProgress', $instance).GetValue($form))"
+# A second disc pick while planning must not start a second build or overwrite gameSource.
+$type.GetMethod('UseDisc', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO2)) | Out-Null
+$afterSecond = "$($type.GetField('gameSource', $instance).GetValue($form))|$($type.GetField('planToken', $instance).GetValue($form))|$($type.GetField('notice', $instance).GetValue($form))"
+# Cancelling while planning clears both guards and bumps planToken so late callbacks are ignored.
+$type.GetMethod('CancelBuild', $instance).Invoke($form, @($false)) | Out-Null
+$afterCancel = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('notice', $instance).GetValue($form))"
+# LaunchBuild clears buildLines and reaches StartPython.
+$buildLines = $type.GetField('buildLines', $instance).GetValue($form)
+$buildLines.Add('stale')
+try {
+    $type.GetMethod('LaunchBuild', $instance).Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO, $null)) | Out-Null
+    throw 'Expected StartPython to index the empty command'
+} catch {
+    if ($_.Exception.GetBaseException() -isnot [IndexOutOfRangeException]) { throw }
+}
+$row = $type.GetField('row', $instance).GetValue($form)
+$source = $type.GetField('gameSource', $instance).GetValue($form)
+"$rows`n$startupDeferred`n$afterUse`n$afterSecond`n$afterCancel`n$($buildLines.Count)`n$row`n$source"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build_launchers(root)
+            (root / "private").mkdir()
+            iso = root / "private/synthetic.iso"
+            iso2 = root / "private/other.iso"
+            iso.write_bytes(b"synthetic disc")
+            iso2.write_bytes(b"other disc")
+            env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                       RECOMP_LAUNCHER_TEST_ROOT=str(root), RECOMP_LAUNCHER_TEST_ISO=str(iso),
+                       RECOMP_LAUNCHER_TEST_ISO2=str(iso2))
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                                     "-ExecutionPolicy", "Bypass", "-Command", script],
+                                    env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows, deferred, after_use, after_second, after_cancel, build_lines, row, source = result.stdout.strip().splitlines()
+            self.assertEqual(rows, "Start Game=play;Disc 2 ISO=game")
+            self.assertEqual(deferred, f"{iso}|False")
+            self.assertEqual(after_use, "True/True/1/Checking for optional game images...")
+            self.assertEqual(after_second, f"{iso}|1|Wait for the current task to finish")
+            self.assertEqual(after_cancel, "False/False/2/Build cancelled")
+            self.assertEqual(build_lines, "0")
+            self.assertEqual(row, "1")
+            self.assertEqual(source, str(iso))
+            saved = json.loads((root / "private/launcher.json").read_text())
+            self.assertEqual(saved["game_source"], str(iso))
+
+    @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_logs_show_the_home_folder_and_user_as_tilde(self):
         script = r'''
 $ErrorActionPreference = 'Stop'
@@ -186,6 +279,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("run_game.sha256", return_value="hash"), \
                     patch("run_game.subprocess.Popen") as execute, patch.dict(os.environ):
                 os.environ.pop("RECOMP_SHADER_CACHE", None)
+                os.environ.pop("RECOMP_USER_MUSIC", None)
                 execute.return_value = runner(0, [f"open {Path.home() / 'doa2u'}\n"])
                 for height in (480, 720, 1080, 1440, 2160):
                     self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low", ao=False,
@@ -221,7 +315,11 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                  str(root / "private/keyboard.json"))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_CONTROLLER_SETTINGS"],
                                  str(root / "private/controller.json"))
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_USER_MUSIC"],
+                                 str(root / "user_music"))
+                os.environ["RECOMP_USER_MUSIC"] = str(root / "custom")
                 self.assertEqual(run(None, vulkan=True), 0)
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_USER_MUSIC"], str(root / "custom"))
                 self.assertEqual(execute.call_args.args[0][0], str(runner_path(root, vulkan=True)))
                 self.assertNotIn("SDL_GPU_DRIVER", execute.call_args.kwargs["env"])
                 # Direct3D 12 runs the SDL_GPU runner too, with SDL's driver chosen for this child only.
@@ -712,6 +810,35 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 with patch("run_game.on_steamos", return_value=True), self.assertRaises(ValueError):
                     rebuild_after_update(receipt_path)
                 self.assertEqual(call.call_args.args[0], [str(root / "build_steamdeck.sh"), "--update"])
+
+    def test_sync_pending_doa3_costumes_imports_from_remembered_disc_once(self):
+        from test_optional_discs import fake_doa3_costume_import, make_doa3_iso
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+            disc = root / "private" / "play-disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+            doa3 = root / "doa3.iso"
+            make_doa3_iso(doa3)
+            (root / "private" / "launcher.json").write_text(
+                json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+            )
+
+            with patch("run_game.ROOT", root), \
+                    patch("run_game.subprocess.call", side_effect=fake_doa3_costume_import) as call:
+                sync_pending_doa3_costumes(disc)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(call.call_args.args[0][1:], [
+                    str(root / "tools" / "import_doa3_costumes.py"),
+                    "--doa3", str(doa3.resolve()),
+                    "--disc", str(disc),
+                    "--out", str(root / "mods"),
+                ])
+                # Second launch skips once receipt and files exist.
+                sync_pending_doa3_costumes(disc)
+                self.assertEqual(call.call_count, 1)
 
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:

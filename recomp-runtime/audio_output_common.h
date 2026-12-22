@@ -18,6 +18,12 @@ inline bool recomp_audio_in_range(float value, float low, float high)
     return std::isfinite(value) && value >= low && value <= high;
 }
 
+inline bool recomp_audio_is_hit_voice_slot(uint32_t slot)
+{
+    return slot == RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT ||
+        slot == RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + 1u;
+}
+
 inline bool recomp_audio_reverb_valid(const RecompAudioReverb &p)
 {
     return p.room >= -10000 && p.room <= 0 &&

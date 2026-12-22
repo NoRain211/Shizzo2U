@@ -3,6 +3,7 @@
 
 #include "audio_output.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[0x100];
 static uint8_t stack[0x40];
+static uint8_t mode_state; /* 0x8a56d0 */
 static uint8_t shown[4], ring[0x24]; /* 0x87ae2c; 0x8a7ee0.. (length +0xc, write +0x18, held +0x20) */
 enum { BASE = 0x0087ae30u, STACK = 0x00100000u };
 static uint32_t ram_u32_at_esp(uint32_t offset)
@@ -36,6 +38,7 @@ static uint32_t ram_u32_at_esp(uint32_t offset)
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= STACK && address + width <= STACK + sizeof stack) return stack + (address - STACK);
+    if (address == 0x008a56d0u && width == 1u) return &mode_state;
     if (address >= 0x0087ae2cu && address + width <= 0x0087ae30u) return shown + (address - 0x0087ae2cu);
     if (address >= 0x008a7ee0u && address + width <= 0x008a7f04u) return ring + (address - 0x008a7ee0u);
     if (address < BASE || address + width > BASE + sizeof ram) {
@@ -73,24 +76,55 @@ void sub_0010CE60(void)
     recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu) | (side < 2u ? test_base[side] : 0u);
 }
 
-static unsigned submits[2], resets[2], first_bytes;
-static int16_t submitted_sample[2];
+static unsigned submits[2], resets[2], routing_calls[2], first_bytes;
+static int32_t last_volume[2];
+static uint32_t test_speakers = 2u;
+static int test_allow_wet = 1;
+static float last_dry[2][18], last_wet[2][6];
+static uint32_t last_channels[2], last_bits[2], last_route_channels[2];
+static uint32_t submitted_bytes[2];
 static const uint8_t *last_pcm;
+uint32_t recomp_audio_output_speakers(void) { return test_speakers; }
+int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t channels, const float *dry, const float *wet)
+{
+    if (slot < RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT || slot > RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + 1u ||
+        (channels != 1u && channels != 3u) || dry == NULL || wet == NULL) abort();
+    if (!test_allow_wet) {
+        for (uint32_t i = 0; i < channels * 2u; ++i)
+            if (wet[i] != 0.0f) return 0;
+    }
+    const unsigned side = slot - RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT;
+    ++routing_calls[side];
+    last_route_channels[side] = channels;
+    memset(last_dry[side], 0, sizeof last_dry[side]);
+    memset(last_wet[side], 0, sizeof last_wet[side]);
+    memcpy(last_dry[side], dry, channels * test_speakers * sizeof *dry);
+    memcpy(last_wet[side], wet, channels * 2u * sizeof *wet);
+    return 1;
+}
 void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t bytes, uint32_t rate,
     uint32_t channels, uint32_t bits, int32_t volume)
 {
-    (void)volume;
     last_pcm = pcm;
+    const int valid_mono = channels == 1u && bits == 16u && bytes % 2u == 0u;
+    const int valid_hrtf = channels == 3u && bits == 32u && bytes % 12u == 0u;
     if (slot < RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT || slot > RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + 1u ||
-        rate != 48000u || channels != 1u || bits != 16u || bytes == 0u || bytes % 2u) abort();
-    if (submits[slot - RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT]++ == 0u) first_bytes = bytes;
-    submitted_sample[slot - RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT] =
-        (int16_t)((uint16_t)pcm[0] | (uint16_t)pcm[1] << 8u);
+        rate != 48000u || (!valid_mono && !valid_hrtf) || bytes == 0u) abort();
+    const unsigned side = slot - RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT;
+    if (submits[side]++ == 0u) first_bytes = bytes;
+    last_channels[side] = channels;
+    last_bits[side] = bits;
+    last_volume[side] = volume;
+    submitted_bytes[side] = bytes;
 }
 void recomp_audio_output_reset_voice(uint32_t slot) { ++resets[slot - RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT]; }
 
 static void put16(uint8_t *at, unsigned value) { at[0] = (uint8_t)value; at[1] = (uint8_t)(value >> 8); }
 static void put32(uint8_t *at, uint32_t value) { put16(at, value & 0xffffu); put16(at + 2, value >> 16); }
+
+/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
+static unsigned stream_life;
+void sub_000FFD90(void) { put16(ram + 0x24u + ram_u32_at_esp(8u) * 0x94u, stream_life); }
 
 /* A mono 48 kHz 16-bit WAV of `frames` silent frames. */
 static void write_wav_sample(const char *path, uint32_t frames, int16_t sample)
@@ -149,13 +183,22 @@ static void hit(unsigned side, unsigned life, unsigned base, unsigned damage)
     land(side, life, damage);
 }
 
+static void spectate(unsigned side, unsigned life)
+{
+    stream_life = life;
+    recomp_runtime.registers.esp = STACK + 0x10u;
+    memset(stack + 0x14, 0, 8u);
+    stack[0x18] = (uint8_t)side;
+    recomp_hit_voice_lookup_manual(0x000ffd90u)();
+}
+
 int main(void)
 {
-    /* The 15 fighters and their DOA4 banks; no others. */
-    const unsigned ids[15] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 17, 21, 24};
-    const char *names[15] = {"zac", "tin", "jan", "ein", "ryu", "kas", "gen", "hel", "leo", "bas",
-        "lei", "aya", "tng", "kor", "bay"};
-    for (unsigned i = 0; i < 15u; ++i)
+    /* The 16 fighters (15 stock + Christie) and their DOA4 banks; no others. */
+    const unsigned ids[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 17, 20, 21, 24};
+    const char *names[16] = {"zac", "tin", "jan", "ein", "ryu", "kas", "gen", "hel", "leo", "bas",
+        "lei", "aya", "tng", "cri", "kor", "bay"};
+    for (unsigned i = 0; i < 16u; ++i)
         expect(names[i], recomp_hit_voice_prefix((uint8_t)ids[i]) != NULL &&
             strcmp(recomp_hit_voice_prefix((uint8_t)ids[i]), names[i]) == 0);
     expect("no clone", recomp_hit_voice_prefix(10u) == NULL && recomp_hit_voice_prefix(25u) == NULL &&
@@ -300,7 +343,9 @@ int main(void)
         make_dir(path);
         for (unsigned level = 1u; level <= 3u; ++level) {
             snprintf(path, sizeof path, "%s/%s/selections/test_HIT_LV%u_01.wav", root, pair[fighter], level);
-            write_wav_sample(path, 24000u, (int16_t)(1000u * (fighter + 1u) + 111u * level));
+            /* Distinct frame lengths below LEAD (4000) identify each fighter+level clip
+               unambiguously even after load-time filtering and RMS normalization. */
+            write_wav_sample(path, 1000u * (fighter + 1u) + 111u * level, 0);
         }
         snprintf(path, sizeof path, "%s/%s/selections/voice.ini", root, pair[fighter]);
         FILE *file = fopen(path, "wb");
@@ -318,7 +363,7 @@ int main(void)
                 const unsigned fighter = side ^ swap, before = submits[side];
                 hit(side, 200u, damage[level - 1u], damage[level - 1u]);
                 expect(fighter == 0u ? "Leon plays Leon's selected grunt" : "Bayman plays Bayman's selected grunt",
-                    submits[side] > before && submitted_sample[side] == (int16_t)(1000u * (fighter + 1u) + 111u * level));
+                    submits[side] > before && submitted_bytes[side] == (1000u * (fighter + 1u) + 111u * level) * 2u);
             }
         }
     }
@@ -346,7 +391,147 @@ int main(void)
     const unsigned before_preload = submits[1];
     hit(1u, 200u, 40u, 40u);
     expect("bank preloaded when enabled", submits[1] > before_preload);
+
+    /* Live mix hint: volume tracks in-game 3D level, mute silences, routing
+       applies stereo pan + stage reverb wet send, 5.1 center, and dry fallback. */
+    expect("default normal volume -12 dB", last_volume[1] == -1200);
+    expect("stereo side 1 pans slightly right with wet send",
+        routing_calls[1] > 0u && last_dry[1][1] > last_dry[1][0] && last_wet[1][1] > 0.2f);
+    recomp_hit_voice_set_mix_hint(-2200, 0.30f, false);
+    test_speakers = 6u;
+    recomp_hit_voice_advance_clock(1000.0);
+    hit(1u, 200u, 40u, 40u);
+    expect("volume follows lowered in-game 3D level", last_volume[1] == -2400);
+    expect("5.1 routes frontal center and stage wet send",
+        last_dry[1][2] > 0.20f && last_dry[1][2] < 0.30f && last_dry[1][3] == 0.0f && last_wet[1][1] > 0.1f && last_wet[1][1] < 0.3f);
+    test_allow_wet = 0;
+    const unsigned before_mute_reset = resets[1];
+    recomp_hit_voice_set_mix_hint(-1000, 0.45f, true);
+    expect("muting mix hint flushes queued hit audio immediately", resets[1] == before_mute_reset + 1u);
+    recomp_hit_voice_advance_clock(1000.0);
+    hit(1u, 200u, 40u, 40u);
+    expect("muted mix hint silences hit voice", last_volume[1] == -10000);
+    expect("reverb unavailable falls back to dry routing",
+        last_wet[1][0] == 0.0f && last_wet[1][1] == 0.0f && last_dry[1][2] > 0.20f && last_dry[1][2] < 0.30f);
+    test_allow_wet = 1;
+
+    /* Live 3D HRTF spatial hint: renders 3-channel float32 [HRTF_L, HRTF_R, wet]
+       through DOA2U's own HRTF/crosstalk pipeline with exact 3D routing & level. */
+    {
+        int8_t ear[32] = {0};
+        ear[0] = 64;
+        const RecompHrtfFilter hrtf = {ear, ear, 3};
+        float s_dry[18] = {0};
+        float s_wet[6] = {0};
+        s_dry[0] = 0.42f;
+        s_dry[4] = 0.38f;
+        s_wet[4] = 0.22f;
+        s_wet[5] = 0.22f;
+        recomp_hit_voice_set_mix_hint(-1400, 0.35f, false);
+        recomp_hit_voice_set_spatial_hint(&hrtf, s_dry, s_wet, 6u, true);
+        recomp_hit_voice_advance_clock(1000.0);
+        hit(1u, 200u, 40u, 40u);
+        expect("3D spatial hint submits 3-channel float32 HRTF audio",
+            last_channels[1] == 3u && last_bits[1] == 32u && last_route_channels[1] == 3u);
+        expect("3D spatial hint applies live 3D dry/wet routing and 1:1 volume",
+            last_dry[1][0] == 0.42f && last_dry[1][4] == 0.38f &&
+            last_wet[1][4] == 0.22f && last_wet[1][5] == 0.22f && last_volume[1] == -1400);
+
+        /* Spectated hits share the live 3D HRTF spatial routing and mix level. */
+        recomp_hit_voice_advance_clock(5000.0);
+        recomp_hit_voice_pump();
+        spectate(1u, 200u);
+        const unsigned before_spatial_spectate = submits[1];
+        spectate(1u, 150u);
+        expect("spectator hit uses live 3D HRTF spatial routing",
+            submits[1] > before_spatial_spectate &&
+            last_channels[1] == 3u && last_bits[1] == 32u && last_route_channels[1] == 3u &&
+            last_dry[1][0] == 0.42f && last_dry[1][4] == 0.38f && last_volume[1] == -1400);
+
+        recomp_hit_voice_set_spatial_hint(NULL, NULL, NULL, 0u, false);
+    }
+
+    test_speakers = 2u;
+
+    /* A spectator's life comes from the stream: a fall grunts, and a swap to
+       another fighter with less life does not. */
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    unsigned before_spectate = submits[1];
+    spectate(1u, 200u);
+    spectate(1u, 200u);
+    expect("spectator steady life silent", submits[1] == before_spectate);
+    spectate(1u, 160u);
+    expect("spectator life fall grunts", submits[1] > before_spectate);
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    before_spectate = submits[1];
+    ram[0x01u + 0x94u] = 9u;
+    spectate(1u, 100u);
+    ram[0x01u + 0x94u] = 6u;
+    spectate(1u, 60u);
+    expect("spectator swap silent", submits[1] == before_spectate);
+
+    /* A second stream starts after a frame outside the match: its first
+       frame, though it drops the guest's old life, is no hit. */
+    spectate(1u, 300u);
+    mode_state = 5u;
+    recomp_hit_voice_frame();
+    mode_state = 6u;
+    recomp_hit_voice_frame();
+    mode_state = 5u;
+    recomp_hit_voice_advance_clock(5000.0);
+    before_spectate = submits[1];
+    spectate(1u, 20u);
+    expect("spectator first frame after a new stream silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
+
+    /* Load-time clip conditioning: leading silence trim, 10.5 kHz low-pass,
+       and active-RMS normalization with -1 dBFS peak ceiling. */
+    {
+        int16_t buf[6000];
+        memset(buf, 0, sizeof buf);
+        for (uint32_t i = 2000u; i < 6000u; ++i)
+            buf[i] = (int16_t)(8000.0 * sin(2.0 * 3.14159265358979323846 * 1000.0 * (double)i / 48000.0));
+        uint32_t frames = 6000u;
+        recomp_hit_voice_process_clip(buf, &frames);
+        expect("leading silence trimmed with 2 ms lead-in", frames == 4096u);
+
+        int16_t mix[4096];
+        for (uint32_t i = 0u; i < 4096u; ++i) {
+            const double t = (double)i / 48000.0;
+            mix[i] = (int16_t)(8000.0 * sin(2.0 * 3.14159265358979323846 * 1000.0 * t) +
+                8000.0 * sin(2.0 * 3.14159265358979323846 * 18000.0 * t));
+        }
+        uint32_t n_mix = 4096u;
+        recomp_hit_voice_process_clip(mix, &n_mix);
+        double lo_re = 0.0, lo_im = 0.0, hi_re = 0.0, hi_im = 0.0;
+        for (uint32_t i = 512u; i < n_mix; ++i) {
+            const double t = (double)i / 48000.0;
+            const double s = (double)mix[i];
+            lo_re += s * cos(2.0 * 3.14159265358979323846 * 1000.0 * t);
+            lo_im += s * sin(2.0 * 3.14159265358979323846 * 1000.0 * t);
+            hi_re += s * cos(2.0 * 3.14159265358979323846 * 18000.0 * t);
+            hi_im += s * sin(2.0 * 3.14159265358979323846 * 18000.0 * t);
+        }
+        const double lo_mag = hypot(lo_re, lo_im), hi_mag = hypot(hi_re, hi_im);
+        expect("10.5 kHz low-pass attenuates 18 kHz vs 1 kHz", lo_mag > 0.0 && hi_mag / lo_mag < 0.25);
+
+        int16_t quiet[4096];
+        for (uint32_t i = 0u; i < 4096u; ++i)
+            quiet[i] = (int16_t)(2000.0 * sin(2.0 * 3.14159265358979323846 * 500.0 * (double)i / 48000.0));
+        uint32_t n_q = 4096u;
+        recomp_hit_voice_process_clip(quiet, &n_q);
+        double q_sq = 0.0;
+        int q_peak = 0;
+        for (uint32_t i = 256u; i < n_q; ++i) {
+            q_sq += (double)quiet[i] * (double)quiet[i];
+            if (abs(quiet[i]) > q_peak) q_peak = abs(quiet[i]);
+        }
+        const double q_rms = sqrt(q_sq / (double)(n_q - 256u)) / 32768.0;
+        expect("quiet clip normalized near -12 dBFS without clipping",
+            q_rms > 0.14 && q_rms < 0.30 && q_peak <= 29205);
+    }
 
     if (failures == 0) puts("hit voice tests passed");
     return failures != 0;

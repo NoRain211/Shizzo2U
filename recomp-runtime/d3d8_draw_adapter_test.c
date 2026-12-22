@@ -4,6 +4,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d8_state_adapter.h"
 #include "d3d_light_model.h"
+#include "xbox_memory_layout.h"
 
 #include <math.h>
 #include <setjmp.h>
@@ -22,6 +23,7 @@ enum { DEVICE = 0x355500u, STACK = 0x1000u, INPUT = 0x2000u,
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[RECOMP_XBOX_RAM_SIZE];
+static uint8_t scratch[XBOX_STAGE_SCRATCH_SIZE];
 static RecompD3dRenderStateModel state;
 static RecompD3dPresenterCommand submitted;
 static RecompD3dVertexProgram captured_program;
@@ -59,6 +61,8 @@ void recomp_stop(int code, const char *format, ...)
 uint8_t *recomp_memory(uint32_t address, size_t size)
 {
     address &= 0x7fffffffu;
+    if (xbox_stage_scratch(address) && size <= xbox_texture_remaining(address))
+        return scratch + (address - XBOX_STAGE_SCRATCH_BASE);
     if (address >= sizeof ram || size > sizeof ram - address)
         recomp_stop(2, "test:guest-span");
     return ram + address;
@@ -329,6 +333,14 @@ static int draw_tests(void)
     CHECK(submitted.data.draw.has_texture && submitted.data.draw.texture_bytes == ram + 0x8000u);
     CHECK(submitted.data.draw.texture_byte_count == 64u);
     CHECK(submitted.data.draw.address_u == 1u && submitted.data.draw.address_v == 1u);
+    RecompD3dTextureDesc bank;
+    CHECK(recomp_d3d_texture_describe(0u, 0u, XBOX_STAGE_SCRATCH_BASE + 0x8000u, 0u, &bank));
+    texture.data = bank.data;
+    invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+    CHECK(submitted.data.draw.texture_bytes == scratch + 0x8000u);
+    texture.data = XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE - 32u;
+    if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }
+    CHECK(strcmp(stop_reason, "d3d8:draw-texture-span") == 0);
     /* Level 0 alone still runs past the end of RAM: stop before reading it. */
     texture.data = RECOMP_XBOX_RAM_SIZE - 32u;
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }
