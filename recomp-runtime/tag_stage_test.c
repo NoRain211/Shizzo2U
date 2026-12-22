@@ -13,7 +13,8 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t memory[0xf00000];
 static uint32_t reloads, interpolation, received, tag_calls, wall_found;
-static uint8_t tag_data[12], applied[12], reserve_character;
+static uint32_t ready_calls, follow_calls, enter_calls;
+static uint8_t tag_data[12], applied[12], reserve_character, enter_seen_hold[2];
 static const uint32_t packed = 0x82fe29u;
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
@@ -116,6 +117,26 @@ void sub_00100230(void)
 void sub_00100310(void)
 {
     received = *recomp_memory_u32(kernel_arg(1u));
+    kernel_return(0u, 0u);
+}
+
+void sub_0010A9C0(void)
+{
+    ++ready_calls;
+    kernel_return(0u, 1u);
+}
+
+void sub_001027B0(void)
+{
+    ++follow_calls;
+    kernel_return(0u, 0u);
+}
+
+void sub_0010E830(void)
+{
+    ++enter_calls;
+    enter_seen_hold[0] = memory[0xdf3c6cu];
+    enter_seen_hold[1] = memory[0xdf3c6du];
     kernel_return(0u, 0u);
 }
 
@@ -271,7 +292,85 @@ static int test_stream(void)
     return 0;
 }
 
+static int test_ko_fall_softlock(void)
+{
+    /* KO'd fighter knocked off a slope/cliff before partner entry in Tag or
+       Team Battle must finish the fall before partner swap fires. */
+    memset(memory, 0, sizeof memory);
+    ready_calls = follow_calls = enter_calls = 0u;
+    memory[0x8783a9u] = 0u;
+    memory[0x87cfa4u] = 0x1fu; /* Forest (non-original tag stage) */
+    memory[0x87d570u] = 4u;    /* Forest slope area */
+    memory[0x87d49du] = 1u;    /* Tag match */
+    memory[0x878394u] = 3u;    /* battle phase 3: partner entry wait */
+    *recomp_memory_u32(0xdf38c4u) = 0xffffffffu;
+
+    /* Clean flat ground: passes through to retail tag_swap_fighters_ready. */
+    CHECK(call(0x10a9c0u, 0u, 0u) == 1u && ready_calls == 1u);
+
+    /* Active fall state / fall phase / airborne flag all defer swap. */
+    memory[0x87d225u] = 1u;
+    CHECK(call(0x10a9c0u, 0u, 0u) == 0u && ready_calls == 1u);
+    memory[0x87d225u] = 0u;
+    *recomp_memory_u32(0xdf38c4u) = 3u;
+    CHECK(call(0x10a9c0u, 0u, 0u) == 0u && ready_calls == 1u);
+    *recomp_memory_u32(0xdf38c4u) = 0xffffffffu;
+    memory[0x87af18u] = 1u; /* side 1 fall airborne flag */
+    CHECK(call(0x10a9c0u, 0u, 0u) == 0u && ready_calls == 1u);
+    memory[0x87af18u] = 0u;
+
+    /* Non-fall danger-wall KO (FIGHTER_DANGER set, no fall state/phase/air)
+       must NOT stall partner entry. */
+    memory[0xdf3bf1u] = 1u;
+    CHECK(call(0x10a9c0u, 0u, 0u) == 1u && ready_calls == 2u);
+    memory[0xdf3bf1u] = 0u;
+
+    /* Team Battle (mode 8, tag flag 0) defers during fall too. */
+    memory[0x87d49du] = 0u;
+    memory[0x87cfa0u] = 8u;
+    memory[0x87d225u] = 1u;
+    CHECK(call(0x10a9c0u, 0u, 0u) == 0u && ready_calls == 2u);
+
+    /* Retail tag stages pass through untouched. */
+    memory[0x87cfa4u] = 9u;
+    CHECK(call(0x10a9c0u, 0u, 0u) == 1u && ready_calls == 3u);
+
+    /* Reverse-KO / double-KO: winner fell (side 0 danger=2) while KO'd side 1
+       (life=0) stayed on the upper tier in phase 3. Settle side 1 so 0x1018e0
+       can clear FALL_STATE, then clear side 1's floor hold on partner entry. */
+    memory[0x87cfa4u] = 0x39u; /* Great Wall */
+    memory[0x87d570u] = 0u;
+    memory[0x87d49du] = 1u;
+    memory[0x87cfa0u] = 5u;
+    memory[0x878394u] = 3u;
+    memory[0x87d225u] = 1u;
+    *recomp_memory_u32(0xdf38c4u) = 3u;
+    *recomp_memory_u16(0x87ae54u) = 120u; /* side 0 alive */
+    *recomp_memory_u16(0x87aee8u) = 0u;   /* side 1 KO'd */
+    memory[0xdf3bf0u] = 2u; /* side 0 landed */
+    memory[0xdf3bf1u] = 0u; /* side 1 still above */
+    memory[0x87af18u] = 0u;
+    *recomp_memory_u16(0x87aef8u) = 0x12u;
+    memory[0x87af22u] = 1u;
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 0u);
+    CHECK(memory[0xdf3bf1u] == 2u && memory[0xdf3c6du] == 1u);
+    CHECK(*recomp_memory_u16(0x87aef8u) == 0xffffu && memory[0x87af22u] == 0u);
+
+    /* Alive side 0 still passes through to retail follow check. */
+    memory[0xdf3bf0u] = 0u;
+    CHECK(call(0x1027b0u, 0u, 0u) == 0u && follow_calls == 1u);
+
+    /* Partner entry step clears 0xdf3c6c before sub_0010E830 queries floor height. */
+    memory[0xdf3c6cu] = 1u;
+    memory[0xdf3c6du] = 1u;
+    memory[0x879bfdu] = 2u; /* only side 1 entering */
+    CHECK(call(0x10e830u, 0u, 0u) == 0u && enter_calls == 1u);
+    CHECK(enter_seen_hold[0] == 1u && enter_seen_hold[1] == 0u);
+    return 0;
+}
+
 int main(void)
 {
-    return test_loading() || test_tag_entry() || test_shift() || test_replay() || test_stream();
+    return test_loading() || test_tag_entry() || test_shift() || test_replay() || test_stream() ||
+        test_ko_fall_softlock();
 }
