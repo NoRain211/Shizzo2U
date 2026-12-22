@@ -537,6 +537,8 @@ add_executable(recomp_stage_variant_hud_test stage_variant_hud.c overlay_hud.c s
 add_test(NAME recomp-runtime-stage-variant-hud COMMAND recomp_stage_variant_hud_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
+add_executable(recomp_language_settings_test language_settings.cpp settings_file.cpp language_settings_test.cpp)
+add_test(NAME recomp-runtime-language-settings COMMAND recomp_language_settings_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
@@ -1328,6 +1330,7 @@ if(RECOMP_PROGRAM_DIR)
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
+        language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c

@@ -220,6 +220,11 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
     (void)address;

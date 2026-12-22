@@ -37,6 +37,7 @@
 #include "stage_select.h"
 #include "spectator_stage.h"
 #include "select_memory.h"
+#include "language_settings.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "fight_menu.h"
@@ -410,6 +411,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
     /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
+    /* Options -> Language persists across restarts (.recomp-storage/language.json). */
+    if (function == NULL) function = recomp_language_settings_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
