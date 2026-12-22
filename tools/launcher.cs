@@ -2118,7 +2118,7 @@ class LauncherForm : Form
         if (key == Keys.Return && (modifiers & Keys.Control) != 0) { PlayGame(); Invalidate(); return; }
         if (key == Keys.Cancel || (key == Keys.C && (modifiers & (Keys.Control | Keys.Alt)) == Keys.Control))
         {
-            if (CanCancelTask) CancelBuild(true);
+            if (CanCancelTask) CancelBuild(!fromGamepad);
             Invalidate();
             return;
         }
