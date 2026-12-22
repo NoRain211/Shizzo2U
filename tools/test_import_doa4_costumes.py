@@ -406,6 +406,36 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_chain_root_uses_anchor_object_vertex_layout(self):
+        # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
+        src = bytearray(136)
+        struct.pack_into(">4B", src, 0, 1, 0, 2, 1)
+        struct.pack_into(">I", src, 0x44, (1 << 24) | 48)
+        struct.pack_into(">II", src, 0x50, 100, 132)
+        struct.pack_into(">f", src, 116, 999)
+        model = SimpleNamespace(entries=[(1, 0, 3, src, 65535)], cats=[], notes=[],
+                                local=set(), shift=None, base=4)
+
+        def indices(_model, obj, refs):
+            if obj == 3:
+                return refs
+            self.assertEqual(obj, 2)
+            self.assertEqual(refs.tolist(), [(1 << 24) | 48])
+            return costume_format.np.array([7])
+
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=indices):
+            out = costume_doa4_cloth.physics_section(model)
+        record, = struct.unpack_from("<I", out, 4)
+        self.assertEqual(struct.unpack_from("<I", out, record + 0x44)[0], 7 * 32)
+
+        # A nonzero reference following an empty declaration can flatten to
+        # vertex zero, which the game treats as no vertex attachment.
+        struct.pack_into(">I", src, 0x44, 1 << 24)
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", return_value=costume_format.np.array([0])):
+            with self.assertRaisesRegex(ValueError, "reserved offset zero"):
+                costume_doa4_cloth.physics_section(model)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.
