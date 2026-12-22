@@ -9,6 +9,7 @@
 #include "story_roster.h"
 #include "christie.h"
 #include "vs_cpu.h"
+#include "sparring_dummy.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
 #include "big_xpr.h"
@@ -470,5 +471,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_vs_cpu_lookup_manual(guest_address);
     /* Christie's own slot on Character Select (christie.c). */
     if (function == NULL) function = recomp_christie_lookup_manual(guest_address);
+    /* Controller 2 controls the Sparring dummy (sparring_dummy.c). */
+    if (function == NULL) function = recomp_sparring_dummy_lookup_manual(guest_address);
     return function;
 }
