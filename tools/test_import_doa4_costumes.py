@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -577,6 +579,29 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
             self.assertFalse((mods / "kas02").exists())
+
+    def test_import_doa4_invalid_stock_effect_table_fails_only_affected_host(self):
+        ok_cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        # The effect table starts past the end of this synthetic CAT.
+        bad_tng = struct.pack("<5I", 0x20, 20, 28, 28, 28) + struct.pack("<2I", 64, 16)
+        bodies = {"gen02": (b"t", ok_cat), "tng00": (b"t", ok_cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mods = root / "mods"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({"gen": b"tc", "tng": bad_tng}, {"gen": {}, "tng": {}})), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", return_value=(b"X", b"C", b"", [])):
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    rc = import_doa4_costumes.import_doa4(root / "doa4.iso", root, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
+            self.assertFalse((mods / "tng00").exists())
+            self.assertFalse((mods / import_doa4_costumes.RECEIPT_NAME).exists())
+            self.assertIn("tng00: ERROR", errors.getvalue())
+            self.assertIn("truncated tag-0x10 effect table in CAT", errors.getvalue())
 
     def test_publish_mod_dir_preserves_old_pair_on_write_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1288,6 +1313,151 @@ class Doa4LayoutTests(unittest.TestCase):
             keys = costume_doa4.pose_keys(_DummyKas(), b"", 1, 3)
         self.assertEqual(len(keys), 3)
         self.assertEqual(keys[0], 0)
+
+    def test_tengu_tag10_effect_pack_roundtrip_and_limits(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+
+        # Build a synthetic stock template CAT (with tag 0x10) and XPR0 carrying
+        # a slot-1 24B/vtx wind cone (with 0x888 sentinel stage) and a slot-0 32B/vtx quad.
+        tag10_ids = [0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0]
+        cat_section = bytearray(0x40)
+        struct.pack_into("<2I", cat_section, 0, 2, 0xFFFFFFFF)
+        struct.pack_into("<2I", cat_section, 8, 0x40, 0x10)
+        cat_section.extend(bytes(tag10_ids))
+        cat_section += bytes(-len(cat_section) % 4)
+        sec_end = 20 + len(cat_section)
+        tmpl_cat = struct.pack("<5I", 0x20, 20, sec_end, sec_end, sec_end) + cat_section
+
+        self.assertEqual(costume_doa4.tag10_objects(tmpl_cat), tag10_ids)
+        self.assertIsNone(costume_doa4.tag10_objects(struct.pack("<5I", 0x20, 20, 28, 28, 28) + bytes(8)))
+        self.assertEqual(costume_doa4.load_stock_effect_packs(Path("unused"), {"kas": b"not-tag10"}), {})
+
+        vb0 = b"".join(struct.pack("<3fI2f", float(k), 1.0, 0.0, 0x20202020, 0.25 * k, 0.5) for k in range(3))
+        vb1 = b"".join(struct.pack("<8f", float(k), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0) for k in range(4))
+        tex0 = bytes(range(16))  # 4x4 DXT5 (fmt=15, 16 bytes)
+        tex1 = bytes(range(16, 32))
+
+        def build_stock_obj(slot_idx, nv, idx_seq, tex_stages, tail_word0):
+            mats = bytearray()
+            mats += struct.pack("<4I", 0x80000001, 0x80 + 16 * len(tex_stages), 0, 0)
+            mats += struct.pack("<4f", 0.0, 0.0, 0.0, 1.0)
+            mats += struct.pack("<17f3I", *([1.0] * 12 + [0.0] * 5), len(tex_stages), 0, 0xFF000000)
+            for st in tex_stages:
+                mats += struct.pack("<4I", *st)
+            mats += struct.pack("<4I", tail_word0, 0, len(idx_seq) - 2, 2)
+            head = bytearray(0xA0)
+            struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, len(idx_seq))
+            struct.pack_into("<4f", head, 16, 0.0, 0.0, 0.0, 2.5)
+            idx_rel = len(head) + len(mats) + 8
+            struct.pack_into("<4I", head, 0x20 + 16 * slot_idx, nv, 0, len(idx_seq), idx_rel)
+            return head + mats + struct.pack("<II", 0, 0x12345678) + np.asarray(idx_seq, "<u2").tobytes()
+
+        raw_o0 = build_stock_obj(1, 3, [0, 1, 2], [(0, 0, 1, 0x400), (0x888, 0, 0xA, 0)], (1 << 16) | 24)
+        raw_o1 = build_stock_obj(0, 4, [0, 1, 2, 3], [(1, 0, 1, 0x400)], 32)
+        blob = bytearray(0x28 + 2 * 4)
+        struct.pack_into("<4s3I", blob, 0, b"XPR0", 0, 0, 0x80000000)
+        struct.pack_into("<4s4I", blob, 20, b"MDL\0", 2, 2, 0, 2)
+        data = bytearray()
+        directory = bytearray()
+        fix = []
+        for idx, (raw_o, slot_idx, vb) in enumerate(((raw_o0, 1, vb0), (raw_o1, 0, vb1))):
+            at = len(blob)
+            struct.pack_into("<I", blob, 0x28 + 4 * idx, at)
+            o_buf = bytearray(raw_o)
+            slot_pos = 0x20 + 16 * slot_idx
+            struct.pack_into("<I", o_buf, slot_pos + 4, len(data))
+            struct.pack_into("<I", o_buf, slot_pos + 12, at + costume_format.u32(o_buf, slot_pos + 12))
+            fix.append(at + slot_pos + 4)
+            directory += struct.pack("<3I", 0x800001, len(data), 0)
+            data += vb
+            blob += o_buf
+        blob += bytes(-len(blob) % 4)
+        struct.pack_into("<I", blob, 16, len(blob) - 20)
+        fmt_4x4_dxt5 = 0x10029 | (15 << 8) | (2 << 20) | (2 << 24)
+        for raw_t in (tex0, tex1):
+            data += bytes(-len(data) % 128)
+            directory += struct.pack("<5I", 0x40001, len(data), 0, fmt_4x4_dxt5, 0)
+            data += raw_t
+        blob += directory + b"\xff" * 4
+        blob += bytes(-len(blob) % 2048)
+        data += bytes(-len(data) % 2048)
+        for p in fix:
+            struct.pack_into("<I", blob, p, costume_format.u32(blob, p) + len(blob))
+        struct.pack_into("<II", blob, 4, len(blob) + len(data), len(blob))
+        tmpl_xpr = bytes(blob + data)
+
+        pack = costume_doa4.stock_effect_pack(tmpl_cat, tmpl_xpr)
+        self.assertIsNotNone(pack)
+        self.assertEqual(len(pack.objects), 2)
+        self.assertEqual(len(pack.textures), 2)
+        self.assertEqual(pack.tag10_local, tuple(tag10_ids))
+
+        # Attach to a minimal converted DOA4 model and verify XPR + CAT outputs.
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        ], dtype="<f4")
+        mat = SimpleNamespace(
+            indices=np.array([0, 1, 2], dtype=np.int32),
+            texture=0,
+            blend=False,
+            cull=0,
+            colors=[1.0] * 12 + [0.0],
+        )
+        model = SimpleNamespace(
+            name="tng00",
+            base=1,
+            mesh=[SimpleNamespace(materials=[mat])],
+            vertices=[verts],
+            world=[np.eye(4)],
+            bone={0: 0},
+            textures={(0, 0): (15, 4, 4, bytes(16))},
+            high={0: 0},
+            low={0: 0},
+            shadow={b: 0 for b in range(15)},
+            extra={1: [], 9: []},
+            notes=[],
+            shortened=[],
+            reduced=[],
+            effect_pack=pack,
+        )
+        out_xpr = costume_doa4.make_xpr(model)
+        res, _mdl, _mdlsize, objs = costume_format.parse_xpr(out_xpr)
+        hdr = costume_format.u32(out_xpr, 8)
+        vbs = [costume_format.u32(out_xpr, p + 4) for k, p, _ in res if k == 0]
+        texs = [p for k, p, _ in res if k == 4]
+        self.assertEqual(len(objs), 3)
+        self.assertEqual(len(vbs), 3)
+        self.assertEqual(len(texs), 3)
+        # Effect OBJ 1 (slot 1, 24B/vtx) preserves VB bytes, remaps tex 0 -> 1, keeps 0x888 sentinel.
+        n1, at1, c1, p1 = objs[1].slots[1]
+        self.assertEqual((n1, c1), (3, 3))
+        self.assertEqual(at1, hdr + vbs[1])
+        self.assertEqual(out_xpr[at1:at1 + len(vb0)], vb0)
+        self.assertEqual([t[0] for t in objs[1].mats[0].tex], [1, 0x888])
+        self.assertEqual(np.frombuffer(out_xpr, "<u2", c1, p1).tolist(), [0, 1, 2])
+        # Effect OBJ 2 (slot 0, 32B/vtx) preserves VB bytes and remaps tex 1 -> 2.
+        n2, at2, c2, p2 = objs[2].slots[0]
+        self.assertEqual((n2, c2), (4, 4))
+        self.assertEqual(at2, hdr + vbs[2])
+        self.assertEqual(out_xpr[at2:at2 + len(vb1)], vb1)
+        self.assertEqual([t[0] for t in objs[2].mats[0].tex], [2])
+
+        # make_cat emits tag 0x10 shifted by len(model.mesh) == 1, and rejects >128 slot indices.
+        with mock.patch.object(costume_doa4, "apa_block", return_value=b"\x00" * 16), \
+             mock.patch.object(costume_doa4, "physics_section", return_value=b"\x00" * 16), \
+             mock.patch.object(costume_doa4, "physics_pool_bytes", return_value=0), \
+             mock.patch.object(costume_doa4, "joint_section", return_value=b"\x00" * 4), \
+             mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
+             mock.patch.object(costume_doa4, "_fit_morphs", return_value=b""):
+            out_cat = costume_doa4.make_cat(model, tmpl_cat)
+            self.assertEqual(costume_doa4.tag10_objects(out_cat), [1 + i for i in tag10_ids])
+            model.mesh = [SimpleNamespace(materials=[mat])] * 127
+            with self.assertRaisesRegex(ValueError, "128-object"):
+                costume_doa4.make_cat(model, tmpl_cat)
 
 
 if __name__ == "__main__":

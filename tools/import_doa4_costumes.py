@@ -24,7 +24,7 @@ import struct
 import sys
 import traceback
 
-from costume_doa4 import convert_doa4_costume, tag8_skeleton
+from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, tag8_skeleton
 from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
@@ -52,7 +52,7 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-RECEIPT_LAYOUT = 2
+RECEIPT_LAYOUT = 3
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
@@ -358,7 +358,7 @@ def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
 
 
 def _convert_worker(task):
-    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton = task
+    name, body_tpr, body_cat, head_pair, host, template_cat, stock_offsets, christie_skeleton, effect_pack = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
         if needs_head:
@@ -377,6 +377,7 @@ def _convert_worker(task):
             template_cat,
             stock_offsets,
             christie_skeleton=christie_skeleton,
+            effect_pack=effect_pack,
         )
         return name, xpr, cat, mcl, notes, None
     except Exception:
@@ -475,11 +476,21 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
+    effect_packs, effect_errors = {}, {}
+    for tmpl_host in sorted(stock_hosts):
+        try:
+            effect_packs.update(load_stock_effect_packs(disc_dir, {tmpl_host: templates[tmpl_host]}))
+        except Exception:
+            effect_errors[tmpl_host] = traceback.format_exc()
     tasks = []
+    by_name = {}
     for name, host, _rel_stem in planned:
+        tmpl_host = "kor" if host == "cri" else host
+        if tmpl_host in effect_errors:
+            by_name[name] = (None, None, None, None, effect_errors[tmpl_host])
+            continue
         body_tpr, body_cat = bodies[name]
         head_pair = heads.get(f"{name[:3]}aa")
-        tmpl_host = "kor" if host == "cri" else host
         tasks.append((
             name,
             body_tpr,
@@ -489,9 +500,10 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             templates[tmpl_host],
             None if host == "cri" else stock_offsets[host],
             christie_skeleton if host == "cri" else None,
+            effect_packs.get(tmpl_host),
         ))
 
-    by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
+    by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
 
     written, failed = 0, 0
     failed_names = set()
