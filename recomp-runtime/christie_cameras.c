@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -24,6 +25,75 @@ uint32_t christie_install_pose_cameras(void)
     christie_put_u16(list + WINS * POSE_ROW, 2u);
     *recomp_memory_u32(list + WINS * POSE_ROW + 4u) = 0x3f800000u;
     return list;
+}
+
+/* Helena's pose camera list with her Christie pair tag win move (0x1c2, mode 0xc,
+   120 frames, as DOA3 0x3dd458 has for 0xf5) prepended ahead of her 14 stock rows. */
+uint32_t christie_install_helena_pose_cameras(void)
+{
+    const uint32_t stock_size = HELENA_POSE_CAMERA_ROWS * POSE_ROW;
+    const uint32_t list = recomp_runner_alloc(POSE_ROW + stock_size, 4u);
+    if (list == 0u) return 0u;
+    memset(recomp_memory(list, POSE_ROW), 0, POSE_ROW);
+    christie_put_u16(list + 2u, TAG_WIN_HELENA);
+    *recomp_memory_u32(list + 8u) = 0xffffffffu;
+    christie_put_u16(list + 12u, 0x0cu);
+    christie_put_u16(list + 14u, 0xffffu);
+    christie_put_u16(list + 16u, 0x78u);
+    memcpy(recomp_memory(list + POSE_ROW, stock_size),
+           recomp_memory(DISC_HELENA_POSE_CAMERAS, stock_size), stock_size);
+    return list;
+}
+
+/* Her 9 DOA3 victory-pose camera trajectories (0xa8..0xac and 0xd4..0xd7) for
+   g_character_win_camera_tables (0x63f5e8): {pose_ptrs, 9} -> {var_ptr, 1} ->
+   80-byte record. Returns 0 when win_cameras.bin is absent or invalid. */
+uint32_t christie_install_win_cameras(void)
+{
+    static const uint32_t float_offs[14] = {
+        8u, 12u, 16u, 20u, 24u, 28u, 32u,
+        44u, 48u, 52u, 56u, 60u, 64u, 68u,
+    };
+    const uint32_t raw_size = WIN_CAMERA_POSES * WIN_CAMERA_RECORD;
+    uint8_t raw[WIN_CAMERA_POSES * WIN_CAMERA_RECORD];
+    char path[1100];
+    snprintf(path, sizeof path, "%s/win_cameras.bin", christie.folder);
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return 0u;
+    const long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    const bool ok = len == (long)raw_size && fseek(file, 0, SEEK_SET) == 0 &&
+        fread(raw, 1u, raw_size, file) == raw_size;
+    fclose(file);
+    if (!ok) return 0u;
+    for (uint32_t i = 0u; i < WIN_CAMERA_POSES; ++i) {
+        const uint8_t *rec = raw + i * WIN_CAMERA_RECORD;
+        int32_t dur;
+        memcpy(&dur, rec + 72u, sizeof dur);
+        if (dur <= 0) return 0u;
+        for (uint32_t f = 0u; f < 14u; ++f) {
+            float v;
+            memcpy(&v, rec + float_offs[f], sizeof v);
+            if (!isfinite(v)) return 0u;
+        }
+    }
+    const uint32_t var_ptrs_off = raw_size;
+    const uint32_t subs_off = var_ptrs_off + WIN_CAMERA_POSES * 4u;
+    const uint32_t pose_ptrs_off = subs_off + WIN_CAMERA_POSES * 8u;
+    const uint32_t desc_off = pose_ptrs_off + WIN_CAMERA_POSES * 4u;
+    const uint32_t total = desc_off + 8u;
+    const uint32_t base = recomp_runner_alloc(total, 4u);
+    if (base == 0u) return 0u;
+    memset(recomp_memory(base, total), 0, total);
+    memcpy(recomp_memory(base, raw_size), raw, raw_size);
+    for (uint32_t i = 0u; i < WIN_CAMERA_POSES; ++i) {
+        *recomp_memory_u32(base + var_ptrs_off + i * 4u) = base + i * WIN_CAMERA_RECORD;
+        *recomp_memory_u32(base + subs_off + i * 8u) = base + var_ptrs_off + i * 4u;
+        christie_put_u16(base + subs_off + i * 8u + 4u, 1u);
+        *recomp_memory_u32(base + pose_ptrs_off + i * 4u) = base + subs_off + i * 8u;
+    }
+    *recomp_memory_u32(base + desc_off) = base + pose_ptrs_off;
+    christie_put_u16(base + desc_off + 4u, (uint16_t)WIN_CAMERA_POSES);
+    return base + desc_off;
 }
 
 /* Links one of her Character Select scripts to its own streams. */

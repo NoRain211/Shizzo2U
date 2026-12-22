@@ -442,6 +442,39 @@ def pose_lists(image, delta, character):
     return out
 
 
+# ---- victory pose cameras (DOA2U g_character_win_camera_tables 0x63f5e8) -----
+# DOA3's per-character table (JP 0x3ec608, EU 0x3ed060) maps character ->
+# {pose_ptrs, count} -> {variant_ptrs, count} -> 76-byte camera trajectory
+# (start/end pitch, yaw, roll, fov, dist, target xyz, blend, plus u32 frames).
+# DOA2U appends a trailing u32 orbit limit at +0x4c (0 for unclamped, matching
+# Hitomi's official DOA3 -> DOA2U conversion), making 80-byte records.
+WIN_CAMERA_RECORD3 = 76
+WIN_CAMERA_POSES = 9
+
+
+def win_cameras(image, delta, character):
+    """Her 9 DOA3 victory-pose camera records padded to DOA2U's 80-byte layout."""
+    desc = u32(image, 0x3ec608 + (0xa58 if delta else 0) + 4 * character)
+    need(desc != 0 and desc + 6 <= len(image), "missing win camera descriptor")
+    arr, count = struct.unpack_from("<IH", image, desc)
+    need(count == WIN_CAMERA_POSES and arr != 0 and arr + 4 * count <= len(image),
+         "unexpected win camera count")
+    out = bytearray()
+    for i in range(count):
+        sub = u32(image, arr + 4 * i)
+        need(sub != 0 and sub + 6 <= len(image), "bad win camera pose pointer")
+        var_arr, var_count = struct.unpack_from("<IH", image, sub)
+        need(var_count == 1 and var_arr != 0 and var_arr + 4 <= len(image),
+             "unexpected win camera variants")
+        rec_ptr = u32(image, var_arr)
+        need(rec_ptr != 0 and rec_ptr + WIN_CAMERA_RECORD3 <= len(image),
+             "bad win camera record pointer")
+        rec = image[rec_ptr:rec_ptr + WIN_CAMERA_RECORD3]
+        need(struct.unpack_from("<i", rec, 72)[0] > 0, "non-positive win camera duration")
+        out += rec + b"\0\0\0\0"
+    return bytes(out)
+
+
 def rumble_rows(x2, fighters, converted):
     """Fit DOA2U hit effects to her converted strikes. DOA3 chooses a generic
     effect by state (JP 0xbb3f0, EU 0xbb630), with no per-move effect list.
