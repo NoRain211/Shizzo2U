@@ -914,8 +914,10 @@ static void copy_root(char *host_path, size_t host_path_size)
     strncpy(host_path, recomp_disc_root_path, host_path_size - 1u);
     host_path[host_path_size - 1u] = '\0';
     size_t len = strlen(host_path);
-    if (len > 1 && (host_path[len - 1] == '\\' || host_path[len - 1] == '/')) {
-        host_path[len - 1] = '\0';
+    while (len > 1u &&
+           !(len == 3u && isalpha((unsigned char)host_path[0]) && host_path[1] == ':') &&
+           (host_path[len - 1u] == '\\' || host_path[len - 1u] == '/')) {
+        host_path[--len] = '\0';
     }
 }
 
@@ -1019,11 +1021,12 @@ static bool is_storage_backing_path(const char *path)
     }
     copy_root(root, sizeof root);
     size_t length = strlen(root);
-    if (_strnicmp(path, root, length) != 0) {
+    if (length == 0u || _strnicmp(path, root, length) != 0) {
         return false;
     }
+    const bool root_has_sep = root[length - 1u] == '\\' || root[length - 1u] == '/';
     const char *relative = path + length;
-    if (*relative != '\\' && *relative != '/') {
+    if (!root_has_sep && *relative != '\\' && *relative != '/') {
         return false;
     }
     while (*relative != '\0') {

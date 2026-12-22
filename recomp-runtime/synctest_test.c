@@ -264,12 +264,12 @@ int main(void)
     recomp_synctest_configure(true, 1u, false);
     restorable_now = 1;
     prepared_rewinds = prepared_restores = rewind_aborts = 0;
-    world[0] = 80u;
+    prepared_byte = guarded[0] = 80u;
     check("reject baseline", recomp_synctest_frame(93u) == RECOMP_SYNCTEST_RUNNING);
     restorable_now = 0;
-    world[0] = 81u;
+    prepared_byte = guarded[0] = 81u;
     check("reject detected", recomp_synctest_frame(94u) == RECOMP_SYNCTEST_SKIP);
-    check("reject keeps live state", world[0] == 81u);
+    check("reject keeps live state", prepared_byte == 81u && guarded[0] == 81u);
     check("reject aborts preparation", prepared_rewinds == 1 && prepared_restores == 0 &&
         rewind_aborts == 1);
     restorable_now = 1;

@@ -45,11 +45,35 @@ static uint32_t keyboard_text_exit_generation;
 
 #ifdef _WIN32
 static uint8_t async_swallowed[RECOMP_INPUT_KEY_COUNT];
+#ifdef RECOMP_INPUT_TEST_FOCUSED
+static const uint8_t *test_async_keys;
+
+void recomp_input_host_test_set_async_keys(const uint8_t *keys)
+{
+    test_async_keys = keys;
+}
+#endif
+
+static bool async_key_down(int key)
+{
+    if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
+#ifdef RECOMP_INPUT_TEST_FOCUSED
+    if (test_async_keys != NULL) return test_async_keys[key] != 0u;
+#endif
+    return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+static bool is_modifier_vk(int key)
+{
+    return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT ||
+        key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL ||
+        key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
+}
 
 static void swallow_held_async_keys(void)
 {
     for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
-        if ((GetAsyncKeyState(k) & 0x8000) != 0) async_swallowed[k] = 1u;
+        if (async_key_down(k)) async_swallowed[k] = 1u;
     }
 }
 
@@ -60,7 +84,7 @@ static void clear_async_swallow(void)
 
 static bool alt_held(void)
 {
-    return keyboard[VK_MENU] != 0u || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    return keyboard[VK_MENU] != 0u || async_key_down(VK_MENU);
 }
 
 static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
@@ -72,23 +96,34 @@ static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
         if (clear_cached_keyboard) memset(keyboard, 0, sizeof keyboard);
     }
     if (text_wanted || exited) swallow_held_async_keys();
-    if (alt_held() && (GetAsyncKeyState(VK_TAB) & 0x8000) != 0) async_swallowed[VK_TAB] = 1u;
+    if (alt_held() && async_key_down(VK_TAB)) async_swallowed[VK_TAB] = 1u;
     if (!text_wanted) {
         for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
-            if (async_swallowed[k] && (GetAsyncKeyState(k) & 0x8000) == 0) async_swallowed[k] = 0u;
+            if (async_swallowed[k] && !async_key_down(k)) async_swallowed[k] = 0u;
         }
     }
 }
 
-static bool pressed(int key)
+/* Modifier guards queried via recomp_input_host_key() keep seeing physically
+   held Shift/Ctrl/Alt across focus regain even when D3D11 did not cache
+   WM_SYSKEYDOWN, while bound game actions and rebind presses still swallow
+   stale held Shift/Ctrl until release. */
+static bool pressed_key(int key, bool ignore_modifier_swallow)
 {
     if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
     if (recomp_input_keyboard_text_wanted()) return false;
     if (key == VK_TAB && alt_held()) {
-        if ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0) async_swallowed[VK_TAB] = 1u;
+        if (async_key_down(VK_TAB)) async_swallowed[VK_TAB] = 1u;
         return false;
     }
-    return keyboard[key] != 0u || (!async_swallowed[key] && (GetAsyncKeyState(key) & 0x8000) != 0);
+    const bool swallowed = async_swallowed[key] != 0u &&
+        !(ignore_modifier_swallow && is_modifier_vk(key));
+    return keyboard[key] != 0u || (!swallowed && async_key_down(key));
+}
+
+static bool pressed(int key)
+{
+    return pressed_key(key, false);
 }
 
 static bool focused(void)
@@ -133,6 +168,12 @@ static bool pressed(int key)
     if (recomp_input_keyboard_text_wanted()) return false;
     if (key == VK_TAB && keyboard[VK_MENU] != 0u) return false;
     return keyboard[key] != 0u;
+}
+
+static bool pressed_key(int key, bool ignore_modifier_swallow)
+{
+    (void)ignore_modifier_swallow;
+    return pressed(key);
 }
 
 static bool focused(void)
@@ -785,7 +826,7 @@ bool recomp_input_host_key(RecompInputHostKey key)
     sync_text_swallow(text_wanted, true);
     if (text_wanted) return false;
     const int vk = host_key_vk(key);
-    return vk >= 0 ? pressed(vk) : false;
+    return vk >= 0 ? pressed_key(vk, true) : false;
 }
 
 bool recomp_input_host_key_bound(RecompInputHostKey key)

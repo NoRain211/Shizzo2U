@@ -64,6 +64,10 @@ static void set_test_focused(bool focused)
 #endif
 }
 
+#ifdef _WIN32
+extern void recomp_input_host_test_set_async_keys(const uint8_t *keys);
+#endif
+
 static uint32_t rumbled[2];
 
 static bool SDLCALL record_rumble(void *userdata, Uint16 low, Uint16 high)
@@ -360,6 +364,51 @@ static int keymap(void)
     recomp_input_keyboard_want_text(false);
     recomp_input_keyboard_reset();
     recomp_input_host_set_keyboard_port(0u);
+#ifdef _WIN32
+    /* On focus regain in Win32, physical modifier keys stay visible to modifier
+       guards (e.g. Alt+F5 when D3D11 did not forward WM_SYSKEYDOWN), while
+       stale held action keys and bound modifier actions remain suppressed until
+       released. */
+    {
+        uint8_t fake_async[RECOMP_INPUT_KEY_COUNT] = {0};
+        recomp_input_host_bind(RECOMP_INPUT_BIND_X, false, 0x10); /* Shift */
+        recomp_input_host_test_set_async_keys(fake_async);
+        (void)recomp_input_host_take_press(false);
+        set_test_focused(false);
+        CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+        fake_async[0x12u] = 1u; /* VK_MENU (Alt) */
+        fake_async[0x10u] = 1u; /* VK_SHIFT */
+        fake_async[0x11u] = 1u; /* VK_CONTROL */
+        fake_async[0x74u] = 1u; /* VK_F5 */
+        fake_async[0x09u] = 1u; /* VK_TAB */
+        fake_async['Z'] = 1u;
+        set_test_focused(true);
+        CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+        CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_SHIFT));
+        CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_CONTROL));
+        CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F5));
+        CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_TAB));
+        CHECK(recomp_input_host_sample(0u, &pad));
+        CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+        CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+        CHECK(recomp_input_host_take_press(false) == -1);
+        /* A fresh F5 press while Alt stays held sees both Alt and F5 so
+           Alt+F5 modifier guards keep blocking F5. */
+        fake_async[0x74u] = 0u;
+        CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F5));
+        fake_async[0x74u] = 1u;
+        CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_ALT));
+        CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F5));
+        /* Releasing and re-pressing bound Shift works normally. */
+        fake_async[0x10u] = 0u;
+        CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+        fake_async[0x10u] = 1u;
+        CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu);
+        recomp_input_host_test_set_async_keys(NULL);
+        recomp_input_host_bind(RECOMP_INPUT_BIND_X, false, -1);
+        recomp_input_keyboard_reset();
+    }
+#endif
     puts("input host keymap: ok");
     return 0;
 }

@@ -218,6 +218,7 @@ static LevelView level_view(uint32_t resource, uint32_t level)
     uint32_t width = view.desc.width, height = view.desc.height;
     uint32_t format = view.desc.format_byte, bits = view.desc.bits_per_pixel;
     if (bits == 0u) recomp_stop(2, "d3d8:resource-format:%u", format);
+    uint32_t remaining = xbox_texture_remaining(view.desc.data);
     for (uint32_t i = 0u; i <= level; ++i) {
         uint32_t stored_width = width, stored_height = height;
         if (format >= 0xcu && format <= 0xfu && format != 0xdu) {
@@ -225,14 +226,14 @@ static LevelView level_view(uint32_t resource, uint32_t level)
             if (stored_height < 4u) stored_height = 4u;
         }
         uint64_t bytes = (uint64_t)stored_width * stored_height * bits / 8u;
-        if (bytes == 0u || bytes > RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:resource-size");
+        if (bytes == 0u || bytes > remaining) recomp_stop(2, "d3d8:resource-size");
         if (i == level) {
             view.bytes = (uint32_t)bytes;
             view.pitch = format == 0xcu ? stored_width * 2u :
                 (format == 0xeu || format == 0xfu) ? stored_width * 4u : stored_width * bits / 8u;
             break;
         }
-        if (bytes > xbox_texture_remaining(view.desc.data)) recomp_stop(2, "d3d8:resource-size");
+        remaining -= (uint32_t)bytes;
         view.desc.data += (uint32_t)bytes;
         if (width > 1u) width >>= 1u;
         if (height > 1u) height >>= 1u;
@@ -244,7 +245,7 @@ static LevelView level_view(uint32_t resource, uint32_t level)
     if (view.desc.linear) {
         view.pitch = view.desc.pitch;
         uint64_t bytes = (uint64_t)view.pitch * height;
-        if (bytes > RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:resource-size");
+        if (bytes == 0u || bytes > remaining) recomp_stop(2, "d3d8:resource-size");
         view.bytes = (uint32_t)bytes;
     } else {
         uint32_t log_width = 0u, log_height = 0u;
