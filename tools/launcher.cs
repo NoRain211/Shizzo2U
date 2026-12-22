@@ -91,6 +91,30 @@ static class Game
         return LoadSettings(out ignored);
     }
 
+    public static string InstalledVersion()
+    {
+        string path = Path.Combine(Root, "VERSION");
+        try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8).Trim() : null; }
+        catch (Exception) { return null; }
+    }
+
+    // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
+    // differs from private/program/receipt.json's version.
+    public static bool NeedsUpdateRebuild()
+    {
+        string version = InstalledVersion();
+        if (string.IsNullOrEmpty(version)) return false;
+        string receiptPath = Private(@"program\receipt.json");
+        if (!File.Exists(receiptPath)) return false;
+        try
+        {
+            var receipt = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(receiptPath, Encoding.UTF8));
+            if (receipt == null) return true;
+            return Str(receipt, "version", null) != version;
+        }
+        catch (Exception) { return true; }
+    }
+
     // Writes private\launcher.json atomically (temp file + replace/move) without a UTF-8 BOM.
     public static void SaveSettings(Dictionary<string, object> settings)
     {
@@ -503,6 +527,8 @@ class LauncherForm : Form
     int savedScreenIndex;
     string savedShape;
     bool built = File.Exists(Game.Runner);
+    bool needsRebuild = File.Exists(Game.Runner) && Game.NeedsUpdateRebuild();
+    bool updateBuild;
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", "voices", or "christie"
     bool detecting, planningOptional;
@@ -818,6 +844,8 @@ class LauncherForm : Form
     }
     string BuildStatus()
     {
+        if (updateBuild) return "Rebuilding after update to " + (Game.InstalledVersion() ?? "the new version") + "...";
+        if (needsRebuild) return "Updated to " + (Game.InstalledVersion() ?? "a new version") + ". Choose Start Game to rebuild";
         return built ? (Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually") : "Not built yet: choose or drop your Disc 2 ISO";
     }
 
@@ -842,6 +870,7 @@ class LauncherForm : Form
         base.OnShown(e);
         if (Updater.Available && checkAtStart.Index == 1) Update(true);
         if (startupDisc != null) { string disc = startupDisc; startupDisc = null; UseDisc(disc); }
+        else if (needsRebuild) StartUpdateBuild();
     }
 
     // Checks for a newer release, or installs the one found, on a worker thread. A quiet check shows nothing unless it finds one.
@@ -875,7 +904,7 @@ class LauncherForm : Form
         updateRow.Info = pages[UpdatePage].Info = UpdateStatus();
         if (error == null && installed && version != null)
         {
-            MessageBox.Show(this, "Updated to " + version + ". The launcher restarts; the game builds again when it starts, which takes a few minutes.", Game.Title);
+            MessageBox.Show(this, "Updated to " + version + ". The launcher restarts and rebuilds the game, which takes a few minutes.", Game.Title);
             Process.Start(Application.ExecutablePath);
             Close();
             return;
@@ -1096,9 +1125,9 @@ class LauncherForm : Form
             float brandW = g.MeasureString(brand, smallFont).Width;
             g.DrawString(brand, smallFont, softBrush, new RectangleF(18, 0, brandW + 4, TopH), near);
             float dotX = 18 + brandW + 14;
-            using (var dotBrush = new SolidBrush(pending != null ? gold : (built ? readyDot : gold)))
+            using (var dotBrush = new SolidBrush(pending != null || needsRebuild || updateBuild || !built ? gold : readyDot))
                 g.FillEllipse(dotBrush, dotX, TopH / 2f - 3.5f, 7, 7);
-            string statusLabel = pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
+            string statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
             g.DrawString(statusLabel, metaFont, mutedBrush, new RectangleF(dotX + 12, 0, 220, TopH), near);
 
             // Minimal ghost window controls (minimize, fullscreen/restore, close).
@@ -1167,16 +1196,17 @@ class LauncherForm : Form
             // Bottom pinned section of left rail: primary Play/Build CTA + quiet Discord link.
             g.DrawLine(hairline, 16, H - 118, RailW - 16, H - 118);
             var newPlayBtn = new RectangleF(14, H - 104, RailW - 28, 42);
-            bool canPlay = built && build == null && !detecting && !installing;
-            bool primaryGold = canPlay || (!built && build == null && !detecting && !installing);
+            bool canPlay = built && !needsRebuild && build == null && !detecting && !installing;
+            bool primaryGold = canPlay || ((!built || needsRebuild) && build == null && !detecting && !installing);
             using (var pp = RoundedRect(newPlayBtn.X, newPlayBtn.Y, newPlayBtn.Width, newPlayBtn.Height, 8))
             using (var pb = new SolidBrush(primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? Rgb(255, 255, 255, 28) : Rgb(255, 255, 255, 16))))
             {
                 g.FillPath(pb, pp);
                 if (!primaryGold) using (var border = new Pen(Rgb(255, 255, 255, 36))) g.DrawPath(border, pp);
             }
-            string ctaLabel = (build != null && task == "build") || planningOptional ? "Building..."
+            string ctaLabel = (build != null && task == "build") || planningOptional ? (updateBuild ? "Rebuilding..." : "Building...")
                 : (build != null || detecting || installing) ? "Working..."
+                : needsRebuild ? "Rebuild"
                 : built ? "Play" : "Choose ISO";
             g.DrawString(ctaLabel, ctaFont, primaryGold ? darkBrush : inkBrush, newPlayBtn, center);
             if (canPlay)
@@ -1564,9 +1594,29 @@ class LauncherForm : Form
         buildStart = DateTime.Now;
         build = Game.StartPython(@"tools\build_game.py", args.ToString(), line => { lock (buildLines) buildLines.Add(line); });
         task = "build";
+        updateBuild = false;
+        pages[GamePage].Info = BuildStatus();
         taskProgress = "Building 00:00  \u00B7  Starting...";
         notice = null;
         timer.Start();
+    }
+
+    void StartUpdateBuild()
+    {
+        if (build != null || planningOptional || installing || detecting) return;
+        if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
+        voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
+        hitVoicesAtBuildStart = voiceSetting.Index;
+        lock (buildLines) buildLines.Clear();
+        buildStart = DateTime.Now;
+        build = Game.StartPython(@"tools\build_game.py", "--update", line => { lock (buildLines) buildLines.Add(line); });
+        task = "build";
+        updateBuild = true;
+        pages[GamePage].Info = BuildStatus();
+        taskProgress = "Rebuilding 00:00  \u00B7  Starting...";
+        notice = "Updated to " + (Game.InstalledVersion() ?? "a new version") + ": rebuilding the game...";
+        timer.Start();
+        Invalidate();
     }
 
     List<OptionalDiscEntry> PlanOptionalDiscs(string iso, int token)
@@ -1696,6 +1746,8 @@ class LauncherForm : Form
         build.Dispose();
         build = null;
         taskProgress = null;
+        updateBuild = false;
+        pages[GamePage].Info = BuildStatus();
         notice = task == "build" ? "Build cancelled" : "Import cancelled";
         task = "build";
         Invalidate();
@@ -1789,7 +1841,7 @@ class LauncherForm : Form
     {
         string last;
         lock (buildLines) last = buildLines.LastOrDefault();
-        taskProgress = (task != "build" ? "Importing " : "Building ") + (DateTime.Now - buildStart).ToString(@"mm\:ss") + (last != null ? "  \u00B7  " + last.Trim() : "");
+        taskProgress = (task != "build" ? "Importing " : updateBuild ? "Rebuilding " : "Building ") + (DateTime.Now - buildStart).ToString(@"mm\:ss") + (last != null ? "  \u00B7  " + last.Trim() : "");
         if (build.HasExited) { timer.Stop(); FinishBuild(); }
         Invalidate();
     }
@@ -1842,7 +1894,9 @@ class LauncherForm : Form
             return;
         }
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
+        updateBuild = false;
         built = File.Exists(Game.Runner);
+        needsRebuild = built && (code == 0 ? Game.NeedsUpdateRebuild() : needsRebuild || Game.NeedsUpdateRebuild());
         pages[GamePage].Info = BuildStatus();
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
@@ -1983,6 +2037,7 @@ class LauncherForm : Form
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
         else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
+        else if (needsRebuild || Game.NeedsUpdateRebuild()) { needsRebuild = true; StartUpdateBuild(); }
         else { Tag = "play"; Close(); }
     }
 
@@ -3004,7 +3059,7 @@ static class Program
         try
         {
 #if PLAY_ONLY
-            if (!File.Exists(Game.Runner)) { Process.Start(Path.Combine(Game.Root, "Launcher.exe")); return; }
+            if (!File.Exists(Game.Runner) || Game.NeedsUpdateRebuild()) { Process.Start(Path.Combine(Game.Root, "Launcher.exe")); return; }
 #else
             using (var form = new LauncherForm(args.Length > 0 && Game.IsIso(args[0]) ? args[0] : null))
             {
