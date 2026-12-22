@@ -187,6 +187,7 @@ typedef struct LiveClient {
     char digest[LIVE_DIGEST_BYTES];
     RecompLiveUser user;
     bool logged_on;
+    uint32_t logon_generation;
     uint32_t virtual_ina;
     uint64_t now_ms;
     uint64_t heartbeat_ms;
@@ -978,6 +979,11 @@ static void pin_server_key(const uint8_t key[RECOMP_LIVE_ED_KEY_BYTES])
 
 static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body);
 
+static void bump_logon_generation(void)
+{
+    if (++live.logon_generation == 0u) ++live.logon_generation;
+}
+
 static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
     if (size < LIVE_LOGGED_BYTES || get32be(body) != slot->id) return;
@@ -1000,6 +1006,7 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
     if (hresult == 0u) {
         live.virtual_ina = slot->virtual_ina;
         live.logged_on = true;
+        bump_logon_generation();
         live.heartbeat_ms = live.now_ms;
         live.heartbeat_due = false;
         live.lan_due = true;
@@ -1305,7 +1312,9 @@ static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body)
     }
     uint32_t virtual_ina;
     memcpy(&virtual_ina, body + 8u, 4u);
-    if (virtual_ina == 0u || virtual_ina == live.virtual_ina) return;
+    const bool moved = virtual_ina != 0u && virtual_ina != live.virtual_ina;
+    if (slot->relogon || moved) bump_logon_generation();
+    if (!moved) return;
     live.virtual_ina = virtual_ina;
     fill_address(&live.user);
     recomp_live_transport_set_local(virtual_ina);
@@ -1921,6 +1930,11 @@ void recomp_live_client_tick(uint64_t now_ms)
         send_packet(ask->packet, ask->size);
         ask->last_ms = now_ms;
     }
+}
+
+uint32_t recomp_live_client_logon_generation(void)
+{
+    return live.attached ? live.logon_generation : 0u;
 }
 
 void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler)

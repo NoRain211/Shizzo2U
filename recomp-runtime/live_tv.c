@@ -4,6 +4,7 @@
 
 #include "game_state.h"
 #include "kernel_abi.h"
+#include "live_client.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv_shadow.h"
@@ -46,6 +47,7 @@ static struct {
     /* Active watch / shadow host state. */
     uint8_t watch_kid[8];
     bool watch_confirmed;
+    uint32_t logon_generation;
     RecompLiveSession watch_session;
     bool has_watch_session;
     RecompLiveRequest watch_find_req;
@@ -53,7 +55,9 @@ static struct {
     bool has_watch_state;
     RecompLiveRequest watch_req;
     uint64_t retry_leave_ms;
+    uint8_t leave_retry_kid[8];
     uint8_t watch_action_pending;
+    uint8_t pending_waitlist_action;
     uint8_t watch_viewers;
     uint8_t watch_max;
     uint8_t waitlist_pos;
@@ -94,6 +98,7 @@ static struct {
     /* Transient status toast shown in the overlay. */
     char notice[96];
     uint64_t notice_until_ms;
+    bool notice_is_viewer_join;
 } tv;
 
 static bool kid_zero(const uint8_t kid[8])
@@ -111,6 +116,7 @@ static void sync_backend(void)
 
 static void tv_set_notice_for(const char *message, uint64_t duration_ms)
 {
+    tv.notice_is_viewer_join = false;
     if (message == NULL) {
         tv.notice[0] = '\0';
         tv.notice_until_ms = 0u;
@@ -194,18 +200,30 @@ bool recomp_live_tv_highlighted_friend(int cursor, RecompLiveFriend *out)
     return true;
 }
 
-static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
+static bool send_tv_watch_req(const uint8_t kid[8], uint8_t action, bool keep_pending_waitlist)
 {
     if (tv.backend == NULL || tv.backend->tv_watch == NULL) return false;
+    const bool waitlist_action = action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN ||
+        action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE;
+    if (waitlist_action && tv.watch_req != 0u && tv.watch_action_pending == RECOMP_LIVE_TV_ACTION_WATCH) {
+        tv.pending_waitlist_action = action;
+        return true;
+    }
+    if (!keep_pending_waitlist) tv.pending_waitlist_action = 0u;
     release_req(&tv.watch_req);
     tv.watch_action_pending = action;
     tv.watch_req = tv.backend->tv_watch(tv.backend->self, kid, action);
     /* Live heartbeats can keep a stale spectator subscribed after packet loss. */
-    if (action == RECOMP_LIVE_TV_ACTION_LEAVE)
+    if (action == RECOMP_LIVE_TV_ACTION_LEAVE) {
+        memmove(tv.leave_retry_kid, kid, 8u);
         tv.retry_leave_ms = tv.now_ms + TV_LEAVE_RETRY_MS;
-    else if (tv.watch_req != 0u)
-        tv.retry_leave_ms = 0u;
+    }
     return tv.watch_req != 0u;
+}
+
+static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
+{
+    return send_tv_watch_req(kid, action, false);
 }
 
 static const RecompLiveTvRow *find_row_by_kid(const uint8_t kid[8])
@@ -517,8 +535,10 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
                 } else {
                     tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
                 }
+                tv.notice_is_viewer_join = true;
             } else if (notify->extra == 0u && had_viewers_sync && notify->value > prev_viewers) {
                 tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+                tv.notice_is_viewer_join = true;
             }
         }
         break;
@@ -527,6 +547,7 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
             const bool on_lobby = guest_on_lobby_page();
             close_shadow_session();
             release_req(&tv.watch_find_req);
+            tv.pending_waitlist_action = 0u;
             tv.shadow_join_pending = false;
             clear_waitlist_offer();
             tv.join_after_match = false;
@@ -610,6 +631,7 @@ static void reset_tv(bool keep_end)
     memset(&tv, 0, sizeof tv);
     tv.backend = backend;
     tv.native_ui = native_ui;
+    tv.logon_generation = recomp_live_client_logon_generation();
     tv.end = end;
     if (end.step != TV_END_NONE) tv.shadow_msg08_seq = seq;
     recomp_live_tv_input_reset();
@@ -681,6 +703,7 @@ bool recomp_live_tv_enforce_fighter_isolation(void)
         release_req(&tv.watch_find_req);
         release_req(&tv.join_find_req);
         tv.mode = RECOMP_LIVE_TV_IDLE;
+        tv.pending_waitlist_action = 0u;
         tv.shadow_joined = false;
         tv.shadow_join_pending = false;
         tv.shadow_want_first_frame = false;
@@ -757,8 +780,9 @@ RecompLiveTvMode recomp_live_tv_mode(void) { return tv.mode; }
 bool recomp_live_tv_chat_kid(uint8_t kid[8])
 {
     if (tv.mode != RECOMP_LIVE_TV_WATCHING || !tv.watch_confirmed) return false;
-    if (tv.backend != NULL && tv.backend->account_online != NULL &&
-        !tv.backend->account_online(tv.backend->self)) {
+    if ((tv.backend != NULL && tv.backend->account_online != NULL &&
+         !tv.backend->account_online(tv.backend->self)) ||
+        recomp_live_client_logon_generation() != tv.logon_generation) {
         tv.watch_confirmed = false;
         return false;
     }
@@ -823,6 +847,7 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
     release_req(&tv.watch_find_req);
     memcpy(tv.watch_kid, kid, 8u);
     tv.watch_confirmed = false;
+    tv.logon_generation = recomp_live_client_logon_generation();
     const RecompLiveTvRow *row = find_row_by_kid(kid);
     if (row != NULL) {
         tv.watch_session = row->session;
@@ -902,7 +927,9 @@ bool recomp_live_tv_request_join(void)
         return true;
     }
     if (watched_lobby_open_now()) return begin_real_join(RECOMP_LIVE_TV_ACTION_LEAVE);
-    const uint8_t act = tv.waitlist_pos != 0u ? RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE : RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN;
+    const bool in_waitlist = tv.pending_waitlist_action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN ||
+        (tv.pending_waitlist_action == 0u && tv.waitlist_pos != 0u);
+    const uint8_t act = in_waitlist ? RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE : RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN;
     send_tv_watch(tv.watch_kid, act);
     tv_set_notice(act == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN ? "Joined slot waitlist" : "Left slot waitlist");
     return true;
@@ -990,24 +1017,48 @@ static void poll_requests(void)
                 tv.backend->tv_status(tv.backend->self, tv.watch_req, &status);
             const uint8_t action = tv.watch_action_pending;
             release_req(&tv.watch_req);
-            if (got && action == RECOMP_LIVE_TV_ACTION_LEAVE && memcmp(status.kid, tv.watch_kid, 8u) == 0)
+            if (got && action == RECOMP_LIVE_TV_ACTION_LEAVE && memcmp(status.kid, tv.leave_retry_kid, 8u) == 0) {
                 tv.retry_leave_ms = 0u;
+                memset(tv.leave_retry_kid, 0, sizeof tv.leave_retry_kid);
+            }
             if (got && action != RECOMP_LIVE_TV_ACTION_LEAVE &&
                 tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(status.kid, tv.watch_kid, 8u) == 0)
                 tv.watch_confirmed = true;
             if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
                 if (got) {
+                    tv.retry_leave_ms = 0u;
+                    memset(tv.leave_retry_kid, 0, sizeof tv.leave_retry_kid);
                     tv.watch_viewers = status.spectator_count;
                     tv.watch_max = status.spectator_max != 0u ? status.spectator_max : 16u;
                     tv.waitlist_pos = status.waitlist_pos;
                     tv.offer_seconds = status.offer_seconds;
                     tv.offer_deadline_ms = status.offer_seconds != 0u
                         ? tv.now_ms + (uint64_t)status.offer_seconds * 1000u : 0u;
-                } else if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
-                    tv.mode = RECOMP_LIVE_TV_BROWSER;
-                    tv.shadow_join_pending = false;
-                    tv_set_notice((status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) != 0u
-                        ? "Lobby closed" : "Could not spectate lobby (full or unavailable)");
+                    if (tv.watch_confirmed && tv.pending_waitlist_action != 0u) {
+                        const uint8_t deferred = tv.pending_waitlist_action;
+                        tv.pending_waitlist_action = 0u;
+                        send_tv_watch(tv.watch_kid, deferred);
+                    }
+                } else {
+                    tv.pending_waitlist_action = 0u;
+                    if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
+                        const bool had_shadow = tv.shadow_joined;
+                        const bool on_lobby = guest_on_lobby_page();
+                        close_shadow_session();
+                        release_req(&tv.watch_find_req);
+                        tv.shadow_join_pending = false;
+                        clear_waitlist_offer();
+                        tv.join_after_match = false;
+                        if (kid_zero(tv.leave_retry_kid) && (status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) == 0u)
+                            send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
+                        tv_set_notice((status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) != 0u
+                            ? "Lobby closed" : "Could not spectate lobby (full or unavailable)");
+                        if (had_shadow || on_lobby) {
+                            return_to_browser_after_watch(on_lobby);
+                        } else {
+                            tv.mode = RECOMP_LIVE_TV_BROWSER;
+                        }
+                    }
                 }
             } else if (got && tv.mode == RECOMP_LIVE_TV_WATCHING) {
                 tv.watch_viewers = status.spectator_count;
@@ -1019,8 +1070,9 @@ static void poll_requests(void)
         }
     }
 
-    if (tv.watch_req == 0u && tv.retry_leave_ms != 0u && tv.now_ms >= tv.retry_leave_ms)
-        send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
+    if (tv.watch_req == 0u && tv.retry_leave_ms != 0u && !kid_zero(tv.leave_retry_kid) &&
+        tv.now_ms >= tv.retry_leave_ms)
+        send_tv_watch(tv.leave_retry_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
 
     if (tv.watch_find_req != 0u) {
         const RecompLiveStatus st = tv.backend->poll(tv.backend->self, tv.watch_find_req, &hr);
@@ -1075,6 +1127,7 @@ static void tick_real_lobby_host(uint64_t now_ms)
         tv.last_lobby_hash = 0u;
         tv.last_lobby_state_ms = 0u;
         tv.last_score_ms = 0u;
+        if (tv.notice_is_viewer_join) tv_set_notice(NULL);
     }
     if (kid_zero(tv.real_kid)) return;
 
@@ -1106,6 +1159,16 @@ void recomp_live_tv_tick(uint64_t now_ms)
     if (recomp_live_rollback_active() && recomp_live_rollback_hidden()) return;
     sync_backend();
     tv.now_ms = now_ms;
+    const uint32_t logon_gen = recomp_live_client_logon_generation();
+    if (logon_gen != tv.logon_generation) {
+        tv.logon_generation = logon_gen;
+        if (tv.mode == RECOMP_LIVE_TV_WATCHING && !kid_zero(tv.watch_kid)) {
+            tv.watch_confirmed = false;
+            if (logon_gen != 0u && (tv.backend == NULL || tv.backend->account_online == NULL ||
+                tv.backend->account_online(tv.backend->self)))
+                send_tv_watch_req(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WATCH, true);
+        }
+    }
     poll_requests();
     (void)recomp_live_tv_enforce_fighter_isolation();
 
