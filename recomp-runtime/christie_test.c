@@ -1282,6 +1282,24 @@ int main(void)
     expect("her file", call(0x000d6f60u, 3u, 0x7f13u, BUFFER, BUFFER + 0x2000u) == 3u &&
         memcmp(b(BUFFER), "cos01.cat", 9u) == 0 && *b(BUFFER + 9u) == 0u && *b(BUFFER + 0x7ffu) == 0u &&
         *b(BUFFER + 0x800u) == 0xeeu && *u(BUFFER + 0x2000u) == 0x800u);
+    {
+        char missing_path[256];
+        snprintf(missing_path, sizeof missing_path, "%s/cos01.cat", folder);
+        remove(missing_path);
+        *u(BUFFER + 0x2000u) = 0x1234u;
+        expect("missing christie file fails read", call(0x000d6f60u, 3u, 0x7f13u, BUFFER, BUFFER + 0x2000u) == 0xffffffffu &&
+            *u(BUFFER + 0x2000u) == 0u && disc_reads == 1u);
+        FILE *empty = fopen(missing_path, "wb");
+        if (empty == NULL) abort();
+        fclose(empty);
+        *u(BUFFER + 0x2000u) = 0x1234u;
+        expect("empty christie file fails read", call(0x000d6f60u, 3u, 0x7f13u, BUFFER, BUFFER + 0x2000u) == 0xffffffffu &&
+            *u(BUFFER + 0x2000u) == 0u && disc_reads == 1u);
+        FILE *restored = fopen(missing_path, "wb");
+        if (restored == NULL) abort();
+        fputs("cos01.cat", restored);
+        fclose(restored);
+    }
     expect("disc file", call(0x000d6f60u, 3u, 0x0018u, BUFFER, 0u) == 0u && disc_reads == 2u);
     expect("her common motions", call(0x000d6f60u, 3u, 2u, BUFFER, 0u) == 3u &&
         memcmp(b(BUFFER), "comon.mot", 9u) == 0 && disc_reads == 2u);

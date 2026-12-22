@@ -1287,13 +1287,20 @@ static bool load(const Track *track)
             fprintf(stderr, "recomp jukebox: cannot open user_music track %s\n", track->name);
             return false;
         }
+        const int got = recomp_user_music_read(decoder, player.user_pcm, sizeof player.user_pcm);
+        if (got <= 0 || got % RECOMP_USER_MUSIC_FRAME_BYTES != 0) {
+            fprintf(stderr, "recomp jukebox: %s has no playable audio\n", track->name);
+            recomp_user_music_close(decoder);
+            return false;
+        }
         player.user = true;
         player.user_decoder = decoder;
         player.decoder.sample_rate = RECOMP_USER_MUSIC_RATE;
         player.decoder.channels = 2u;
         player.decoder.total_samples = (uint32_t)((uint64_t)track->duration_ms * RECOMP_USER_MUSIC_RATE / 1000u);
         player.loop_start = player.loop_end = 0;
-        player.user_frames = player.user_at = 0u;
+        player.user_frames = (uint32_t)got / RECOMP_USER_MUSIC_FRAME_BYTES;
+        player.user_at = 0u;
         player.user_failed = false;
         return true;
     }
@@ -1310,7 +1317,9 @@ static bool load(const Track *track)
     if (!ok) { free(data); return false; }
     RecompAdxDecoder decoder;
     const uint32_t data_start = recomp_adx_open(&decoder, data, size);
-    if (data_start == 0u) {
+    const uint32_t block = data_start != 0u ? RECOMP_ADX_FRAME_BYTES * decoder.channels : 0u;
+    if (data_start == 0u || decoder.total_samples == 0u || block > size - data_start ||
+        (data[data_start] == 0x80u && data[data_start + 1u] == 0x01u)) {
         fprintf(stderr, "recomp jukebox: %s is not an ADX the Jukebox plays\n", track->name);
         free(data);
         return false;
@@ -1747,21 +1756,6 @@ static bool parse_stage_line(const char *line, StageMode *out)
     return true;
 }
 
-static void load_versus_setting(void)
-{
-    char path[PATH_SIZE];
-    snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
-    Lines lines;
-    lines_open(&lines, path);
-    versus_mode = VERSUS_ORIGINAL;
-    stage_mode = STAGE_ORIGINAL;
-    while (lines_next(&lines)) {
-        if (parse_versus_line(lines.text, &versus_mode)) continue;
-        parse_stage_line(lines.text, &stage_mode);
-    }
-    lines_close(&lines);
-}
-
 /* A save rewrites the assignments it holds and keeps every line it does not:
    an album that is missing for now, a music entry this build does not list,
    a track the game's table has yet to name, or a player's own comment.
@@ -1948,7 +1942,7 @@ void recomp_jukebox_install(bool online)
     recomp_mod_entry_start = assigning ? entry_start : NULL;
     if (!assigning) {
         fprintf(stderr, "recomp jukebox: bgm.afs has no slots; tracks cannot be assigned\n");
-        load_versus_setting();
+        load_assignments(false);
         return;
     }
     /* Online both games read the same music in guest memory. Host overrides

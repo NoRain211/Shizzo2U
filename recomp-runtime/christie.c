@@ -842,11 +842,16 @@ static void start_read(void)
     const uint32_t buffer = *recomp_memory_u32(esp + 8u), size_out = *recomp_memory_u32(esp + 12u);
     const uint32_t size = file_size(id), sectors = (size + SECTOR - 1u) / SECTOR * SECTOR;
     FILE *file = size != 0u ? fopen(path, "rb") : NULL;
-    uint8_t *target = recomp_memory(buffer, sectors);
-    if (file == NULL || fread(target, 1u, size, file) != size)
-        fprintf(stderr, "recomp christie: cannot read %s\n", path);
-    else memset(target + size, 0, sectors - size);
+    uint8_t *target = sectors != 0u ? recomp_memory(buffer, sectors) : NULL;
+    const bool ok = file != NULL && target != NULL && fread(target, 1u, size, file) == size;
     if (file != NULL) fclose(file);
+    if (!ok) {
+        fprintf(stderr, "recomp christie: cannot read %s\n", path);
+        if (size_out != 0u) *recomp_memory_u32(size_out) = 0u;
+        kernel_return_caller_cleanup(0xffffffffu);
+        return;
+    }
+    memset(target + size, 0, sectors - size);
     if (size_out != 0u) *recomp_memory_u32(size_out) = sectors;
     kernel_return_caller_cleanup(READ_DONE_SLOT);
 }

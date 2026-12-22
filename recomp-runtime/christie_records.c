@@ -141,12 +141,21 @@ static void sync_profile_records(void)
         errno = 0;
         FILE *in = fopen(path, "rb");
         if (in) {
-            const bool ok = fread(&records, sizeof records, 1u, in) == 1u && fgetc(in) == EOF && valid_records();
+            errno = 0;
+            const bool read_ok = fread(&records, sizeof records, 1u, in) == 1u && fgetc(in) == EOF;
+            const bool read_err = ferror(in) != 0;
+            const int err = errno;
             fclose(in);
-            records_writable = true;
-            records_loaded = true;
-            if (ok) return;
-            fprintf(stderr, "recomp christie: ignoring invalid local records\n");
+            if (read_err) {
+                fprintf(stderr, "recomp christie: could not read local records (%s); keeping file untouched\n",
+                    err ? strerror(err) : "read error");
+            } else {
+                const bool ok = read_ok && valid_records();
+                records_writable = true;
+                records_loaded = true;
+                if (ok) return;
+                fprintf(stderr, "recomp christie: ignoring invalid local records\n");
+            }
         } else if (errno == ENOENT) {
             records_writable = true;
             records_loaded = true;

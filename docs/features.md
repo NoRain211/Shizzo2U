@@ -213,7 +213,8 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   Survival, Tag Battle and as the Sparring dummy). **Bonus > Ranking** includes
   her single and tag Time Attack, Survival and usage records. Character Select
   shows her three best results. The game saves these records separately per
-  profile in `private/play-disc/.recomp-storage/christie-records-v1-*` and
+  profile in `private/play-disc/.recomp-storage/christie-records-v1-*` (or
+  `christie-records-v1` when no profile is active) and
   clears the active profile's entries with the corresponding **Reset ranking**
   option. Older imports without `dummy.bin` still load, with Christie skipped
   in-place for Sparring dummy picks and random rolls until you reimport; supply
