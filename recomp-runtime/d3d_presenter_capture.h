@@ -35,9 +35,7 @@ public:
           batch_run_(std::exchange(other.batch_run_, 0u)),
           batch_vertices_(std::move(other.batch_vertices_)),
           batch_indices_(std::move(other.batch_indices_))
-    {
-        other.fingerprint_memo_.clear();
-    }
+    {}
     D3dCapturePacket &operator=(D3dCapturePacket &&other) noexcept
     {
         if (this == &other) return *this;
@@ -60,8 +58,6 @@ public:
         batch_run_ = std::exchange(other.batch_run_, 0u);
         batch_vertices_ = std::move(other.batch_vertices_);
         batch_indices_ = std::move(other.batch_indices_);
-        fingerprint_memo_.clear();
-        other.fingerprint_memo_.clear();
         return *this;
     }
 
@@ -156,7 +152,6 @@ private:
     size_t resident_used_ = 0u;
     size_t resident_live_ = 0u;
     size_t resident_added_ = 0u;
-    RecompD3dFingerprintMemo fingerprint_memo_{};
     bool sealed_ = false;
     uint32_t line_batch_min_ = 0u;
     /* The last batch_run_ lines added form a run later lines may extend: one

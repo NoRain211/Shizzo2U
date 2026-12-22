@@ -1826,16 +1826,7 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
     BoundTarget bound;
     const RecompD3dPresenterError error = bindTarget(presenter, clear.target, bound);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    const auto matchesTarget = [&](const Segment &seg) {
-        if (seg.draws.empty()) return false;
-        return (clear.clear_color && seg.color == bound.color) ||
-            ((clear.clear_depth || clear.clear_stencil) && bound.depth != nullptr && seg.depth == bound.depth) ||
-            (clear.clear_depth && bound.depth == presenter->main_depth &&
-                ((presenter->ao_copy != nullptr && seg.depth_copy == presenter->ao_copy) ||
-                 (presenter->ao_replay_depth != nullptr && seg.replay_depth == presenter->ao_replay_depth)));
-    };
-    if (matchesTarget(presenter->segment)) flushSegment(presenter, presenter->segment);
-    if (matchesTarget(presenter->count_segment)) flushSegment(presenter, presenter->count_segment);
+    flushAllSegments(presenter);
     constexpr float byte_to_float = 1.0f / 255.0f;
     const SDL_FColor color = {
         static_cast<float>((clear.color >> 16u) & 0xffu) * byte_to_float,

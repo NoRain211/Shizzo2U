@@ -22,14 +22,23 @@ inline bool recompD3dTriangleCovers(
     const float (&test)[4],
     uint32_t samples)
 {
-    // Clip against z >= 0, z <= w and w > 0 (Sutherland-Hodgman on a small stack polygon).
+    // Clip against z >= 0, z <= w, and (only if any vertex has w <= 0) w >= scaled eps.
     struct ClipVertex { float v[4]; };
     ClipVertex buf[2][16];
     unsigned cur = 0u, count = 3u;
-    for (unsigned i = 0u; i < 3u; ++i) std::memcpy(buf[0][i].v, clip[i], sizeof clip[i]);
-    for (unsigned plane = 0u; plane < 3u && count != 0u; ++plane) {
-        const auto distance = [plane](const ClipVertex &c) {
-            return plane == 0u ? c.v[2] : plane == 1u ? c.v[3] - c.v[2] : c.v[3] - 1e-6f;
+    float max_pos_w = 0.0f;
+    bool all_pos_w = true;
+    for (unsigned i = 0u; i < 3u; ++i) {
+        std::memcpy(buf[0][i].v, clip[i], sizeof clip[i]);
+        if (clip[i][3] > 0.0f) max_pos_w = (std::max)(max_pos_w, clip[i][3]);
+        else all_pos_w = false;
+    }
+    if (max_pos_w <= 0.0f) return false;
+    const float w_eps = (std::max)(max_pos_w * 1e-6f, 1e-30f);
+    const unsigned plane_count = all_pos_w ? 2u : 3u;
+    for (unsigned plane = 0u; plane < plane_count && count != 0u; ++plane) {
+        const auto distance = [plane, w_eps](const ClipVertex &c) {
+            return plane == 0u ? c.v[2] : plane == 1u ? c.v[3] - c.v[2] : c.v[3] - w_eps;
         };
         const unsigned next = cur ^ 1u;
         unsigned kept = 0u;
@@ -51,25 +60,30 @@ inline bool recompD3dTriangleCovers(
     /* Window space with y down: x' = left + (x/w + 1) * width/2, y' = top + (1 - y/w) * height/2.
        Rasterizers snap vertices to 1/256 pixel (8 subpixel bits), which can
        give a collinear triangle area, so the probe snaps too. */
-    const auto snap = [](float value) { return std::nearbyint(value * 256.0f) / 256.0f; };
-    float screen[16][2];
+    const auto snap = [](double value) { return std::nearbyint(value * 256.0) / 256.0; };
+    double screen[16][2];
     for (unsigned i = 0u; i < count; ++i) {
         const float *v = buf[cur][i].v;
-        screen[i][0] = snap(rect[0] + (v[0] / v[3] + 1.0f) * 0.5f * (rect[2] - rect[0]));
-        screen[i][1] = snap(rect[1] + (1.0f - v[1] / v[3]) * 0.5f * (rect[3] - rect[1]));
+        if (!(v[3] > 0.0f)) return false;
+        const double inv_w = 1.0 / static_cast<double>(v[3]);
+        screen[i][0] = snap(rect[0] + (static_cast<double>(v[0]) * inv_w + 1.0) * 0.5 * (rect[2] - rect[0]));
+        screen[i][1] = snap(rect[1] + (1.0 - static_cast<double>(v[1]) * inv_w) * 0.5 * (rect[3] - rect[1]));
     }
-    float area = 0.0f;
-    for (unsigned i = 0u; i < count; ++i) {
-        const float *a = screen[i], *b = screen[(i + 1u) % count];
-        area += a[0] * b[1] - b[0] * a[1];
+    double area = 0.0;
+    for (unsigned i = 1u; i + 1u < count; ++i) {
+        const double ax = screen[i][0] - screen[0][0];
+        const double ay = screen[i][1] - screen[0][1];
+        const double bx = screen[i + 1u][0] - screen[0][0];
+        const double by = screen[i + 1u][1] - screen[0][1];
+        area += ax * by - ay * bx;
     }
-    if (area == 0.0f) return false;
+    if (area == 0.0) return false;
     /* With y down, a positive area is clockwise on screen. D3D11 culls
        clockwise triangles for CULL_CLOCKWISE (FrontCounterClockwise) and
        counterclockwise ones otherwise. */
-    if (cull == RECOMP_D3D_CULL_CLOCKWISE && area > 0.0f) return false;
-    if (cull == RECOMP_D3D_CULL_COUNTER_CLOCKWISE && area < 0.0f) return false;
-    float min_x = test[2], min_y = test[3], max_x = test[0], max_y = test[1];
+    if (cull == RECOMP_D3D_CULL_CLOCKWISE && area > 0.0) return false;
+    if (cull == RECOMP_D3D_CULL_COUNTER_CLOCKWISE && area < 0.0) return false;
+    double min_x = test[2], min_y = test[3], max_x = test[0], max_y = test[1];
     for (unsigned i = 0u; i < count; ++i) {
         min_x = (std::min)(min_x, screen[i][0]);
         min_y = (std::min)(min_y, screen[i][1]);
@@ -77,29 +91,34 @@ inline bool recompD3dTriangleCovers(
         max_y = (std::max)(max_y, screen[i][1]);
     }
     // Pixels whose samples can lie inside both the triangle and the test rectangle.
-    const int x0 = static_cast<int>(std::floor((std::max)(min_x, test[0])));
-    const int y0 = static_cast<int>(std::floor((std::max)(min_y, test[1])));
-    const int x1 = static_cast<int>(std::ceil((std::min)(max_x, test[2])));
-    const int y1 = static_cast<int>(std::ceil((std::min)(max_y, test[3])));
-    static const float centers[1][2] = {{0.5f, 0.5f}};
-    static const float two[2][2] = {{0.75f, 0.75f}, {0.25f, 0.25f}};
-    static const float four[4][2] = {{0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}};
-    static const float eight[8][2] = {{0.5625f, 0.3125f}, {0.4375f, 0.6875f}, {0.8125f, 0.5625f},
-        {0.3125f, 0.1875f}, {0.1875f, 0.8125f}, {0.0625f, 0.4375f}, {0.6875f, 0.9375f}, {0.9375f, 0.0625f}};
-    const float (*points)[2] = centers;
+    const int x0 = static_cast<int>(std::floor((std::max)(min_x, static_cast<double>(test[0]))));
+    const int y0 = static_cast<int>(std::floor((std::max)(min_y, static_cast<double>(test[1]))));
+    const int x1 = static_cast<int>(std::ceil((std::min)(max_x, static_cast<double>(test[2]))));
+    const int y1 = static_cast<int>(std::ceil((std::min)(max_y, static_cast<double>(test[3]))));
+    static const double centers[1][2] = {{0.5, 0.5}};
+    static const double two[2][2] = {{0.75, 0.75}, {0.25, 0.25}};
+    static const double four[4][2] = {{0.375, 0.125}, {0.875, 0.375}, {0.125, 0.625}, {0.625, 0.875}};
+    static const double eight[8][2] = {{0.5625, 0.3125}, {0.4375, 0.6875}, {0.8125, 0.5625},
+        {0.3125, 0.1875}, {0.1875, 0.8125}, {0.0625, 0.4375}, {0.6875, 0.9375}, {0.9375, 0.0625}};
+    const double (*points)[2] = centers;
     unsigned point_count = 1u;
     if (samples == 2u) { points = two; point_count = 2u; }
     else if (samples == 4u) { points = four; point_count = 4u; }
     else if (samples >= 8u) { points = eight; point_count = 8u; }
-    const float sign = area > 0.0f ? 1.0f : -1.0f;
+    const double sign = area > 0.0 ? 1.0 : -1.0;
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
             for (unsigned s = 0u; s < point_count; ++s) {
-                const float px = x + points[s][0], py = y + points[s][1];
+                const double px = x + points[s][0], py = y + points[s][1];
                 bool inside = px >= test[0] && px < test[2] && py >= test[1] && py < test[3];
                 for (unsigned i = 0u; i < count && inside; ++i) {
-                    const float *a = screen[i], *b = screen[(i + 1u) % count];
-                    inside = sign * ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])) >= 0.0f;
+                    const double *a = screen[i], *b = screen[(i + 1u) % count];
+                    const double edx = sign * (b[0] - a[0]);
+                    const double edy = sign * (b[1] - a[1]);
+                    const double edge = edx * (py - a[1]) - edy * (px - a[0]);
+                    if (edge < 0.0 || (edge == 0.0 && !(edy < 0.0 || (edy == 0.0 && edx > 0.0)))) {
+                        inside = false;
+                    }
                 }
                 if (inside) return true;
             }

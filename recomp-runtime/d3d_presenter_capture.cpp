@@ -565,7 +565,7 @@ void D3dCapturePacket::clearSpans()
    texture fingerprint takes; lock and Register wrappers normally invalidate it. */
 uint64_t D3dCapturePacket::residentKey(uint32_t address, const void *bytes, size_t size)
 {
-    return (fingerprint_memo_.lookup(bytes, size) ^
+    return (recompD3dTextureFingerprint(bytes, size) ^
         (static_cast<uint64_t>(address) * 0x9e3779b97f4a7c15ull)) * 0x100000001b3ull;
 }
 
@@ -690,7 +690,6 @@ void D3dCapturePacket::dropResident(uint32_t base, uint32_t size)
     if (base >= RECOMP_XBOX_CACHED_ALIAS && base < RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE) {
         base -= RECOMP_XBOX_CACHED_ALIAS;
     }
-    fingerprint_memo_.clear();
     const uint64_t first = base, last = uint64_t(base) + size;
     for (size_t i = 0u; i < resident_.size(); ++i) {
         Resident &entry = resident_[i];
@@ -714,7 +713,6 @@ void D3dCapturePacket::clearResident()
     resident_bytes_.clear();
     resident_used_ = 0u;
     resident_live_ = 0u;
-    fingerprint_memo_.clear();
 }
 
 RecompD3dPresenterError D3dCapturePacket::addRecord(
@@ -796,7 +794,6 @@ void D3dCapturePacket::clear()
     commands_.clear();
     payload_.clear();
     clearSpans();
-    fingerprint_memo_.clear();
     batch_run_ = 0u;
     batch_vertices_.clear();
     batch_indices_.clear();

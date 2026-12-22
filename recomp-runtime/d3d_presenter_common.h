@@ -74,6 +74,36 @@ constexpr char kRecompD3dFullscreenTriangleVsHlsl[] =
     "float4 vs(uint id : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Position {\n"
     " float4 pos; recompFullscreenTriangle(id, pos, uv); return pos; }\n";
 
+constexpr char kRecompD3dBlitPsHlsl[] =
+    "Texture2D pixels : register(t0);\n"
+    "SamplerState bilinear : register(s0);\n"
+    "float4 ps(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+    " return pixels.Sample(bilinear, uv); }\n";
+
+struct RecompD3dFrameRateCounter {
+    uint64_t start_ms = 0u;
+    uint32_t frames = 0u;
+    bool started = false;
+};
+
+inline bool recompD3dSampleFrameRate(
+    RecompD3dFrameRateCounter &counter, uint64_t now, double &fps, double &ms)
+{
+    if (!counter.started) {
+        counter.started = true;
+        counter.start_ms = now;
+        return false;
+    }
+    ++counter.frames;
+    const uint64_t elapsed = now - counter.start_ms;
+    if (elapsed < 1000u) return false;
+    fps = counter.frames * 1000.0 / elapsed;
+    ms = static_cast<double>(elapsed) / counter.frames;
+    counter.start_ms = now;
+    counter.frames = 0u;
+    return true;
+}
+
 // RECOMP_UNPACED=1 skips host waits, so the game runs faster than 60 Hz.
 inline bool recompD3dUnpacedRun()
 {
@@ -190,8 +220,10 @@ struct RecompD3dFingerprintMemo {
             return recompD3dTextureFingerprint(bytes, size);
         }
         if (slots.empty()) {
-            slots.resize(kSlots);
-            next_way.assign(kSets, 0u);
+            std::vector<Slot> new_slots(kSlots);
+            std::vector<uint8_t> new_next_way(kSets, 0u);
+            slots.swap(new_slots);
+            next_way.swap(new_next_way);
         }
         const auto *data = static_cast<const uint8_t *>(bytes);
         uint64_t head = 0u, mid = 0u, tail = 0u;
