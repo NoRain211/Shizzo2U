@@ -140,8 +140,6 @@ bool recomp_christie_install(const char *files)
     return christie.costumes != 0u;
 }
 
-void recomp_christie_set_enabled(bool on) { christie.enabled = on && christie.costumes != 0u; }
-
 bool recomp_christie_enabled(void) { return christie.enabled; }
 
 bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
@@ -801,14 +799,21 @@ void christie_write_lists(void)
         : a->preview_cameras ? a->disc_tables[0][0] : *recomp_memory_u32(PREVIEW_CAMERA + HELENA * 4u);
     *recomp_memory_u32(PREVIEW_CONFIRM_CAMERA + CHRISTIE * 4u) = !on ? GENERIC_CAMERA
         : a->preview_cameras ? a->disc_tables[0][0] + 1u : CONFIRM_CAMERA;
-    uint32_t *row = recomp_memory_u32(FILE_LISTS + CHRISTIE * 8u);
     if (!on) {
+        uint32_t *row = recomp_memory_u32(FILE_LISTS + CHRISTIE * 8u);
         memcpy(row, recomp_memory_u32(FILE_LISTS + KASUMI * 8u), 8u);
         *recomp_memory(COSTUME_ROWS + CHRISTIE, 1u) = *recomp_memory(COSTUME_TOTAL + CHRISTIE, 1u) = 1u;
         *recomp_memory_u32(COSTUME_IDS + CHRISTIE * 4u) = DISC_COSTUME_IDS;
         *recomp_memory_u32(ROW_SIZES + CHRISTIE * 4u) = DISC_ROW_SIZES;
-        return;
     }
+}
+
+/* extra_costumes extends these base tables at boot. Grid rebuilds must keep the extended tables. */
+void recomp_christie_set_enabled(bool on)
+{
+    christie.enabled = on && christie.costumes != 0u;
+    if (!christie.enabled) return;
+    uint32_t *row = recomp_memory_u32(FILE_LISTS + CHRISTIE * 8u);
     for (unsigned i = 0u; i < 3u; ++i) {
         christie_put_u16(LISTS + i * 4u, FIRST_ID);
         christie_put_u16(LISTS + i * 4u + 2u, (uint16_t)(FIRST_ID + 1u + i));
