@@ -509,6 +509,7 @@ extern "C" void recomp_audio_output_submit(
         voice.channels != channels || voice.bits_per_sample != bits_per_sample)) {
         destroyVoice(voice);
     }
+    const uint32_t preroll_ms = recomp_audio_is_hit_voice_slot(slot) ? 0u : kPrerollMs;
     if (!voice.source) {
         WAVEFORMATEX format{};
         format.wFormatTag = bits_per_sample == 32 ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
@@ -527,7 +528,7 @@ extern "C" void recomp_audio_output_submit(
         voice.sample_rate = sample_rate;
         voice.channels = channels;
         voice.bits_per_sample = bits_per_sample;
-        voice.level_ms = kPrerollMs;
+        voice.level_ms = static_cast<float>(preroll_ms);
         voice.last_volume_db = 0;
         voice.last_gain = 1.0f;
         voice.last_ratio = 1.0f;
@@ -569,8 +570,8 @@ extern "C" void recomp_audio_output_submit(
         --voice.queued;
     }
     const uint8_t silence = bits_per_sample == 8 ? 0x80 : 0;
-    if (starved && !queueBuffer(voice, slot, nullptr,
-            sample_rate * kPrerollMs / 1000 * block_align, silence)) {
+    if (starved && preroll_ms > 0u && !queueBuffer(voice, slot, nullptr,
+            sample_rate * preroll_ms / 1000 * block_align, silence)) {
         return;
     }
     const float queued_ms = static_cast<float>(
@@ -583,7 +584,8 @@ extern "C" void recomp_audio_output_submit(
         dropBuffer(slot, "too-far-ahead", queued_ms);
         return;
     }
-    const float ratio = recomp_audio_rate_trim(voice.level_ms, queued_ms, kPrerollMs, kRateTrim);
+    const float ratio = preroll_ms > 0u
+        ? recomp_audio_rate_trim(voice.level_ms, queued_ms, preroll_ms, kRateTrim) : 1.0f;
     if (std::fabs(ratio - voice.last_ratio) >= 0.0001f) {
         const HRESULT error = voice.source->SetFrequencyRatio(ratio);
         if (FAILED(error)) {

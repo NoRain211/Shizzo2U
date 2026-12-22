@@ -18,11 +18,20 @@ static uint8_t stage_cursor;                       /* at 0xdf57c4 */
 static uint8_t stage_confirming[2];               /* at 0xdf57ce */
 static uint8_t stage_selection_random;             /* at 0xdf5812 */
 static uint8_t stage_rows[32];                     /* at 0xdf5f10 */
-static uint8_t kernel_page[0x80];                  /* reserved page +0xc00 */
+static uint8_t kernel_page[0xa0];                  /* reserved page +0xc00 */
 static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
+static uint32_t white_storm_live;                  /* at 0x6fe9d8 */
+static uint32_t white_storm_snowman_force;         /* at 0x6ffa0c */
+static uint32_t white_storm_snowman_mode;          /* at 0xe28658 */
+static uint32_t online_xuid_lo = 0x11223344u;      /* at 0xf191f4 */
+static uint32_t online_xuid_hi = 0x55667788u;      /* at 0xf191f8 */
+static uint32_t online_player_count;               /* at 0xf099ec */
+static uint32_t online_session_active_flag;        /* sub_0029F790 return */
 static uint8_t stage_groups[8];                    /* at 0x693370 */
 static uint8_t time_attack_pool[0x16];             /* at 0x692ba4 */
 static uint8_t rotation_index;                     /* at 0x8783b5 */
+static uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
+static uint8_t tag_index, team_index, battle_mode, opponent_index, new_course;
 static uint32_t selected_mode;                     /* at 0xdf57b4 */
 static uint8_t online_select_flag;                 /* at 0xf252a4 */
 
@@ -63,10 +72,23 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x693370u && address + width <= 0x693370u + sizeof stage_groups) return &stage_groups[address - 0x693370u];
     if (address >= 0x692ba4u && address + width <= 0x692ba4u + sizeof time_attack_pool)
         return &time_attack_pool[address - 0x692ba4u];
+    if (address == 0x87d3ecu && width == 1u) return &tag_index;
+    if (address == 0x87d48cu && width == 1u) return &team_index;
+    if (address == 0x87cfa0u && width == 1u) return &battle_mode;
+    if (address == 0x8783ecu && width == 1u) return &opponent_index;
+    if (address == 0x8a3924u && width == 1u) return &new_course;
+    if (address >= 0x692bd0u && address + width <= 0x692bd0u + sizeof ROTATION)
+        return &ROTATION[address - 0x692bd0u];
     if (address == 0x8783b5u && width == 1u) return &rotation_index;
     if (address == 0x6fe9d0u && width == 4u) return (uint8_t *)&white_storm_storm;
+    if (address == 0x6fe9d8u && width == 4u) return (uint8_t *)&white_storm_live;
+    if (address == 0x6ffa0cu && width == 4u) return (uint8_t *)&white_storm_snowman_force;
+    if (address == 0xe28658u && width == 4u) return (uint8_t *)&white_storm_snowman_mode;
     if (address == 0xdf57b4u && width == 4u) return (uint8_t *)&selected_mode;
     if (address == 0xf252a4u && width == 1u) return &online_select_flag;
+    if (address == 0xf191f4u && width == 4u) return (uint8_t *)&online_xuid_lo;
+    if (address == 0xf191f8u && width == 4u) return (uint8_t *)&online_xuid_hi;
+    if (address == 0xf099ecu && width == 4u) return (uint8_t *)&online_player_count;
     abort();
 }
 uint32_t *recomp_memory_u32_checked(uint32_t address)
@@ -89,6 +111,9 @@ static uint32_t call_cdecl(uint32_t address, uint32_t a, uint32_t b)
 static uint32_t sfx_played, commit_calls, commit_side, commit_id, commit_loader, commit_slot;
 static uint32_t opened_row, open_calls, original_calls, original_slot;
 static uint32_t online_slot, sent_stage, sent_count; /* 0x298f70 and 0x293f00 */
+static uint32_t msg08_send_count, msg08_last_slot, msg08_last_word;
+static uint8_t msg08_last_type;
+static uint32_t weather_init_calls, snowman_init_calls;
 
 static uint32_t arg(unsigned i) { return *recomp_memory_u32(recomp_runtime.registers.esp + 4u * i); }
 static void ret(uint32_t eax)
@@ -130,18 +155,47 @@ void sub_001357F0(void)
     }
     ret(0x77u);
 }
-/* online_get_local_player_slot and the grid's stage broadcast. */
+/* online_get_local_player_slot, online_session_active, stage broadcast, and
+   stage 0 weather/snowman inits. */
 void sub_00298F70(void) { ret(online_slot); }
+void sub_0029F790(void) { ret(online_session_active_flag); }
 void sub_00293F00(void)
 {
     sent_stage = arg(1u) & 0xffu;
     ++sent_count;
     ret(0u);
 }
+void sub_002A2BE0(void)
+{
+    const uint32_t buf_addr = arg(1u);
+    const uint32_t slot = arg(2u);
+    const uint8_t *buf = recomp_memory(buf_addr, 13u);
+    msg08_last_type = buf[0];
+    memcpy(&msg08_last_word, buf + 9u, 4u);
+    msg08_last_slot = slot;
+    ++msg08_send_count;
+    ret(0u);
+}
+void sub_001A3EB0(void)
+{
+    ++weather_init_calls;
+    white_storm_live = online_session_active_flag != 0u ? 0u : (white_storm_storm <= 1u ? white_storm_storm : 0u);
+    ret(0u);
+}
+void sub_001A9720(void)
+{
+    ++snowman_init_calls;
+    if (online_session_active_flag != 0u) {
+        white_storm_snowman_mode = 0u;
+        white_storm_snowman_force = 0xffffffffu;
+    } else {
+        white_storm_snowman_mode = white_storm_snowman_force <= 2u ? white_storm_snowman_force : 0u;
+        white_storm_snowman_force = 0xffffffffu;
+    }
+    ret(0u);
+}
 
-/* Stage select lists the regular stages, then Tengu's boss stage, then Random;
-   the tag list is unchanged. Row lookups go both ways through the new entry,
-   and Up on it steps through the five ids of its stage group. */
+/* Singles, Tag and Team Battle share the same rows and reverse lookups. */
 static int test_stage_select(void)
 {
     const char *failed = NULL;
@@ -168,35 +222,20 @@ static int test_stage_select(void)
     variant_out = 9;
     if (call_cdecl(0x00135580u, 18u, 0x3000u) != 21u || variant_out != 1) failed = "find Miyama";
     else if (call_cdecl(0x00135580u, 0xffu, 0x3000u) != 0u || variant_out != 0) failed = "find missing";
-    else if (call_cdecl(0x001354a0u, 1u, 0u) != 6u || stage_rows[4] != 20u || stage_rows[5] != 0x15u)
-        failed = "short list";
-    stage_tag_match = 1u;
-    if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list";
-    else if (failed == NULL && (recomp_stage_select_row_for_stage(46u) != 0u ||
-        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu))
-        failed = "tag row for stage";
-    selected_mode = 0x12u; /* the online scenes, without a session */
-    if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list without a session";
-    online_select_flag = 1u; /* Live Tag, and Team Battle passes list 1 untagged */
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u || stage_rows[4] != 20u ||
-        stage_rows[5] != 0x16u || stage_rows[6] != 0x15u || call_cdecl(0x00135510u, 5u, 0u) != 18u))
-        failed = "online tag list";
-    else if (failed == NULL && recomp_stage_select_row_for_stage(18u) != 5u) failed = "online tag Miyama row";
-    /* Team Battle opens the grid with list 1 and no tag flag (game mode 8): the
-       lookup must read the rows the builder makes for that list, with and
-       without Miyama. */
-    stage_tag_match = 0u;
-    game_mode = 8u;
-    online_select_flag = 0u;
-    selected_mode = 0u;
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 6u ||
-        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu ||
-        stage_rows[recomp_stage_select_row_for_stage(46u)] != 16u ||
-        stage_rows[recomp_stage_select_row_for_stage(50u)] != 20u)) failed = "mode 8 list";
-    online_select_flag = 1u;
-    selected_mode = 0x12u;
-    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u ||
-        recomp_stage_select_row_for_stage(18u) != 5u || stage_rows[5] != 0x16u)) failed = "online mode 8 list";
+    for (unsigned online = 0u; online <= 1u; ++online) {
+        selected_mode = online ? 0x12u : 0u;
+        online_select_flag = (uint8_t)online;
+        for (unsigned team = 0u; team <= 1u && !failed; ++team) {
+            stage_tag_match = (uint8_t)!team;
+            game_mode = team ? 8u : 5u;
+            if (call_cdecl(0x001354a0u, 1u, 0u) != 23u || stage_rows[21] != 0x16u ||
+                stage_rows[22] != 0x15u || recomp_stage_select_row_for_stage(18u) != 21u ||
+                call_cdecl(0x00135510u, 21u, 0u) != 18u) failed = "expanded tag or team list";
+            for (unsigned i = 0u; i < 21u && !failed; ++i)
+                if (stage_rows[i] != i || recomp_stage_select_row_for_stage(entries[i * 0x18u + 1u]) != i)
+                    failed = "expanded stage lookup";
+        }
+    }
     game_mode = 5u;
     stage_tag_match = 0u;
     modes[0] = 0u; modes[1] = 3u; /* list 0 stays unchanged online */
@@ -318,9 +357,11 @@ static int test_miyama_variants(void)
 }
 
 /* Up/Down on The Aerial Gardens and The Great Opera rows steps their stage id
-   to the alternate and back. The White Storm row toggles the storm flag its own
-   confirm uses, and the confirm keeps the chosen flag instead of the button's.
-   Find-stage, which the online match scene uses, restores the peer's alt id. */
+   to the alternate and back. The White Storm row steps four combinations of the
+   storm flag its confirm uses and the snowman: stage 0's live flags, preview
+   and init force follow; the confirm keeps the chosen flags instead of the
+   button's. Find-stage, which the online match scene uses, restores the peer's
+   alt id. */
 static int test_stage_alts(void)
 {
     const char *failed = NULL;
@@ -330,8 +371,11 @@ static int test_stage_alts(void)
     build_stage_entries(entries);
     memset(aerial + 1u, 15, 3u);
     memset(opera + 1u, 10, 3u);
-    kernel_page[0x40] = 0u; /* White Storm variant: clear */
+    kernel_page[0x40] = 0u; /* White Storm variant: clear, no snowman */
     white_storm_storm = 9u;
+    white_storm_live = 9u;
+    white_storm_snowman_force = 1u;
+    white_storm_snowman_mode = 9u;
     call_cdecl(0x001354a0u, 2u, 0u);
     pad_slots[3u * 8u] = 1u;
     *recomp_memory_u32(0x87d268u) = 0x400u;
@@ -363,24 +407,50 @@ static int test_stage_alts(void)
     *recomp_memory_u32(0x87d298u) = 0x1u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
         entries[8u * 0x18u + 1u] != 0u || kernel_page[0x40] != 1u ||
-        white_storm_storm != 1u || commit_id != 0u)) failed = "Storm flag up";
+        white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 0u ||
+        commit_id != 0u)) failed = "Storm flag up";
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
-        kernel_page[0x40] != 0u || white_storm_storm != 0u)) failed = "Storm flag down";
+        kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
+        failed = "Snowman up";
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 3u || white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
+        failed = "Snowman storm up";
     *recomp_memory_u32(0x87d298u) = 0x2u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
-        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm flag toggle";
-    *recomp_memory_u32(0x87d298u) = 0x100u; /* A: the game's confirm would clear the flag */
+        kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
+        failed = "Snowman down";
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 3u || white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_force != 0xffffffffu || white_storm_snowman_mode != 1u))
+        failed = "Snowman storm up again";
+    *recomp_memory_u32(0x87d298u) = 0x2u;
+    call_cdecl(0x001357f0u, 3u, 0xdeadu); /* 3 -> 2: snowman, clear */
+    *recomp_memory_u32(0x87d298u) = 0x100u; /* A: the game's confirm would clear the storm flag */
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm confirm";
-    *recomp_memory_u32(0x87d298u) = 0x2u; /* back to clear */
+        kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
+        white_storm_snowman_force != 1u || white_storm_snowman_mode != 1u))
+        failed = "Snowman confirm";
+    *recomp_memory_u32(0x87d298u) = 0x2u; /* back to snowing, no snowman */
     call_cdecl(0x001357f0u, 3u, 0xdeadu);
     *recomp_memory_u32(0x87d298u) = 0x400u; /* X remains the game's storm pick */
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm X";
+        kernel_page[0x40] != 1u || white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_force != 0u || white_storm_snowman_mode != 0u))
+        failed = "Storm X";
     *recomp_memory_u32(0x87d298u) = 0u; /* the next frame must keep X's pick */
     call_cdecl(0x001357f0u, 3u, 0xdeadu);
-    if (failed == NULL && (kernel_page[0x40] != 1u || white_storm_storm != 1u))
-        failed = "Storm X next frame";
+    if (failed == NULL && (kernel_page[0x40] != 1u || white_storm_storm != 1u ||
+        white_storm_live != 1u || white_storm_snowman_force != 0u ||
+        white_storm_snowman_mode != 0u)) failed = "Storm X next frame";
+    white_storm_snowman_force = 1u; /* another row clears a forced snowman */
+    stage_cursor = 4u;
+    call_cdecl(0x001357f0u, 3u, 0xdeadu);
+    if (failed == NULL && white_storm_snowman_force != 0xffffffffu) failed = "snowman force cleared";
     memset(aerial + 1u, 15, 3u);
     memset(opera + 1u, 10, 3u);
     variant_out = 9u;
@@ -420,68 +490,165 @@ static int test_stage_entry_early(void)
     return failed == NULL;
 }
 
-/* Up and Down are offline only: the other grid takes a stage id only when the
-   cursor changes row, so a stepped variant would desync and the storm flag
-   cannot travel at all. Every variant press passes to the game's handler and
-   leaves the entry and the flag as they were. */
-static int test_stage_alts_offline_only(void)
+/* Online Stage Select resets Aerial, Opera and White Storm to their retail
+   defaults on grid build (so offline picks never leak into online sync), then
+   steps all four rows identically to offline, broadcasts stage/variant updates
+   to spectators via 0x293f00 / 0x2a2be0, unpacks them on spectators via
+   0x135580 / 0x12f360, and applies confirmed White Storm weather and snowman
+   in 0x1a3eb0 / 0x1a9720 while leaving Random online clear. */
+static int test_stage_alts_online(void)
 {
     const char *failed = NULL;
     uint8_t *modes = &stage_table[4], *entries = &stage_table[0x10];
     uint8_t *aerial = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc50u, 0x18u);
     uint8_t *opera = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc68u, 0x18u);
     build_stage_entries(entries);
-    modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u; /* tag: 16-20, regular: 0-20 */
-    call_cdecl(0x001354a0u, 2u, 0u);
+    modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u;
     pad_slots[3u * 8u] = 1u;
-    *recomp_memory_u32(0x87d268u) = 0x400u; /* pad 0 is not the one read */
-    *recomp_memory_u32(0x87d298u) = 0x1u; /* D-pad Up */
-    memset(aerial + 1u, 15, 3u);
-    memset(opera + 1u, 10, 3u);
+    *recomp_memory_u32(0x87d268u) = 0x400u;
     selected_mode = 0x12u;
     online_select_flag = 1u;
-    memset(aerial + 1u, 1, 3u); /* a variant saved offline is not carried into an online grid */
+    online_slot = 1u;
+    online_player_count = 4u; /* 2 fighters + 2 spectators (slots 2 and 3) */
+
+    /* Offline picks are reset when building an online grid. */
+    memset(aerial + 1u, 1, 3u);
     memset(opera + 1u, 11, 3u);
+    kernel_page[0x40] = 3u;
+    kernel_page[0x41] = 1u;
     call_cdecl(0x001354a0u, 2u, 0u);
-    if (aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u || opera[1] != 10u ||
-        opera[2] != 10u || opera[3] != 10u) failed = "online rows retail";
-    memset(aerial + 1u, 15, 3u);
-    memset(opera + 1u, 10, 3u);
-    original_calls = 0u;
-    commit_id = 0x99u;
-    stage_cursor = 4u; /* The Aerial Gardens */
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u || original_calls != 1u ||
-        aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u ||
-        commit_id != 0x99u)) failed = "online Aerial";
-    stage_cursor = 9u; /* The Great Opera */
-    *recomp_memory_u32(0x87d298u) = 0x2u; /* D-pad Down */
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u ||
-        opera[1] != 10u || opera[2] != 10u || opera[3] != 10u)) failed = "online Opera";
-    stage_cursor = 8u; /* The White Storm */
-    kernel_page[0x40] = 0u;
-    white_storm_storm = 0u;
-    *recomp_memory_u32(0x87d298u) = 0x1u;
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 0u || white_storm_storm != 0u)) failed = "online storm";
-    kernel_page[0x40] = 1u; /* a storm saved offline does not override the game's online pick */
-    white_storm_storm = 1u;
-    *recomp_memory_u32(0x87d298u) = 0x2u;
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 1u || white_storm_storm != 0u)) failed = "online storm down";
-    kernel_page[0x40] = 0u;
-    *recomp_memory_u32(0x87d298u) = 0x400u; /* X stays the game's storm pick online */
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 0u || white_storm_storm != 1u)) failed = "online storm X";
-    stage_cursor = 21u; /* Miyama's row still steps online, as before */
-    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
-    *recomp_memory_u32(0x87d298u) = 0x1u;
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
-        kernel_page[1] == 18u)) failed = "online Miyama";
-    selected_mode = 0u;
-    online_select_flag = 0u;
+    if (aerial[1] != 15u || opera[1] != 10u || kernel_page[0x40] != 0u || kernel_page[0x41] != 0u)
+        failed = "online rows reset";
+
+    /* Aerial Gardens and Great Opera step online and broadcast their alt IDs. */
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* Up */
+    sent_count = 0u;
     stage_cursor = 4u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
-        aerial[1] != 1u)) failed = "offline Aerial";
+        aerial[1] != 1u || commit_id != 1u || sent_count != 1u || sent_stage != 1u))
+        failed = "online Aerial up";
+    stage_cursor = 9u;
+    *recomp_memory_u32(0x87d298u) = 0x2u; /* Down */
+    sent_count = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        opera[1] != 11u || commit_id != 11u || sent_count != 1u || sent_stage != 11u))
+        failed = "online Opera down";
+
+    /* White Storm steps online, previews live, packs variant in msg08 subtype 0xc. */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 0u;
+    white_storm_storm = 0u;
+    white_storm_live = 0u;
+    white_storm_snowman_force = 0xffffffffu;
+    white_storm_snowman_mode = 0u;
+    msg08_send_count = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* 0 -> 1 (Snowing) */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 1u || white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_mode != 0u || msg08_send_count != 2u || msg08_last_type != 0x0cu ||
+        msg08_last_word != 0x100u || msg08_last_slot != 3u))
+        failed = "online White Storm up 1";
+    msg08_send_count = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 2u || white_storm_storm != 0u || white_storm_live != 0u ||
+        white_storm_snowman_mode != 1u || msg08_send_count != 2u || msg08_last_word != 0x200u))
+        failed = "online White Storm up 2";
+    msg08_send_count = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 3u || white_storm_storm != 1u || white_storm_live != 1u ||
+        white_storm_snowman_mode != 1u || msg08_send_count != 2u || msg08_last_word != 0x300u))
+        failed = "online White Storm up 3";
+
+    /* Confirming White Storm online marks online-active and sets snowman force. */
+    *recomp_memory_u32(0x87d298u) = 0x100u; /* A */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 3u || kernel_page[0x41] != 1u ||
+        white_storm_storm != 1u || white_storm_snowman_force != 1u))
+        failed = "online White Storm confirm";
+
+    /* Periodic 0x293f00 broadcast packs current White Storm variant for spectators. */
+    msg08_send_count = 0u;
+    call_cdecl(0x00293f00u, 0u, 0u);
+    if (failed == NULL && (msg08_send_count != 2u || msg08_last_word != 0x300u))
+        failed = "broadcast hook White Storm";
+
+    /* Stage 0 weather & snowman inits (0x1a3eb0 / 0x1a9720) apply confirmed online variant. */
+    online_session_active_flag = 1u;
+    white_storm_live = 0u;
+    white_storm_snowman_mode = 0u;
+    call_cdecl(0x001a3eb0u, 0u, 0u);
+    if (failed == NULL && white_storm_live != 1u) failed = "online 0x1a3eb0 storm";
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x1000u) = 0x001aa2a8u; /* stage00_init caller */
+    *recomp_memory_u32(0x1004u) = 0u;
+    recomp_stage_select_lookup_manual(0x001a9720u)();
+    if (failed == NULL && white_storm_snowman_mode != 1u) failed = "online 0x1a9720 snowman";
+
+    /* Spectator rewind calls (0x1a9f68, 0x1aa02b) keep the accepted snowman. */
+    const uint32_t rewind_calls[2] = {0x001a9f68u, 0x001aa02bu};
+    for (unsigned i = 0u; i < 2u && failed == NULL; ++i) {
+        recomp_runtime.registers.esp = 0x1000u;
+        *recomp_memory_u32(0x1000u) = rewind_calls[i];
+        *recomp_memory_u32(0x1004u) = 0u;
+        recomp_stage_select_lookup_manual(0x001a9720u)();
+        if (white_storm_snowman_mode != 1u || kernel_page[0x40] != 3u || kernel_page[0x41] != 1u)
+            failed = "spectator rewind 0x1a9720";
+    }
+    kernel_page[0x40] = 1u; /* accepted snowing, no snowman */
+    white_storm_snowman_mode = 1u;
+    if (failed == NULL) {
+        recomp_runtime.registers.esp = 0x1000u;
+        *recomp_memory_u32(0x1000u) = 0x001aa02bu;
+        *recomp_memory_u32(0x1004u) = 0u;
+        recomp_stage_select_lookup_manual(0x001a9720u)();
+        if (white_storm_snowman_mode != 0u || kernel_page[0x40] != 1u || kernel_page[0x41] != 1u)
+            failed = "spectator rewind no snowman";
+    }
+
+    /* Inactive online flag (e.g. Random rolling White Storm) stays clear / no snowman. */
+    kernel_page[0x41] = 0u;
+    call_cdecl(0x001a3eb0u, 0u, 0u);
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x1000u) = 0x001aa2a8u;
+    *recomp_memory_u32(0x1004u) = 0u;
+    recomp_stage_select_lookup_manual(0x001a9720u)();
+    if (failed == NULL && (white_storm_live != 0u || white_storm_snowman_mode != 0u))
+        failed = "online inactive stays clear";
+
+    /* Spectator find_stage unpacks 0x200 (Snowman, Clear) and preview masks to 0. */
+    kernel_page[0x40] = 0u;
+    kernel_page[0x41] = 0u;
+    variant_out = 9u;
+    if (failed == NULL && (call_cdecl(0x00135580u, 0x200u, 0x3000u) != 8u || variant_out != 1u ||
+        kernel_page[0x40] != 2u || kernel_page[0x41] != 1u ||
+        white_storm_storm != 0u || white_storm_live != 0u || white_storm_snowman_mode != 1u))
+        failed = "spectator unpack White Storm";
+    commit_id = 0x99u;
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x1000u) = 0x00132570u;
+    *recomp_memory_u32(0x1004u) = 1u;
+    *recomp_memory_u32(0x1008u) = 0x200u;
+    *recomp_memory_u32(0x100cu) = 0x001364e0u;
+    *recomp_memory_u32(0x1010u) = 0xffffffffu;
+    recomp_stage_select_lookup_manual(0x0012f360u)();
+    if (failed == NULL && commit_id != 0u) failed = "spectator preview masks stage";
+
+    /* X confirm on White Storm online picks Snowing (variant 1) and broadcasts it. */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 0u;
+    msg08_send_count = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x400u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 1u || kernel_page[0x41] != 1u ||
+        white_storm_storm != 1u || msg08_send_count != 2u || msg08_last_word != 0x100u))
+        failed = "online White Storm X";
+
+    online_session_active_flag = 0u;
+    online_player_count = 0u;
+    online_slot = 0u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    kernel_page[0x41] = 0u;
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;
 }
@@ -491,7 +658,7 @@ static int test_stage_alts_offline_only(void)
    pick either steps the 21-stage rotation or draws from it through 0xc4410. */
 static uint32_t fill_list, fill_count, fill_group_list, drawn_value, pick_draws;
 static uint8_t fill_pool[0x20], fill_group_count;
-static const uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
+
 
 void sub_000C7FD0(void)
 {
@@ -502,8 +669,20 @@ void sub_000C7FD0(void)
     fill_group_count = stage_groups[4];
     ret(0u);
 }
+static uint32_t draw_bound, draw_from;
+void sub_000C60B0(void)
+{
+    rotation_index = tag_index = team_index = 0u;
+    ret(0u);
+}
+void sub_000CCED0(void)
+{
+    new_course = 0u;
+    ret(123u);
+}
 void sub_000C4410(void)
 {
+    draw_bound = recomp_runtime.registers.eax;
     ret(drawn_value);
 }
 void sub_000C7C80(void)
@@ -511,10 +690,15 @@ void sub_000C7C80(void)
     uint8_t stage;
     if (pick_draws) {
         recomp_runtime.registers.esp -= 4u;
-        *recomp_memory_u32(recomp_runtime.registers.esp) = 0x000c7e8bu;
-        recomp_runtime.registers.eax = 21u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = draw_from ? draw_from : 0x000c7e8bu;
+        recomp_runtime.registers.eax = draw_from ? 5u : 21u;
         recomp_stage_select_lookup_manual(0x000c4410u)();
+        if (draw_from && recomp_runtime.registers.eax >= 5u) abort();
         stage = ROTATION[recomp_runtime.registers.eax];
+    } else if (battle_mode == 8u || stage_tag_match) {
+        uint8_t *index = battle_mode == 8u ? &team_index : &tag_index;
+        stage = 9u;
+        *index = (uint8_t)((*index + 1u) % 5u);
     } else {
         stage = ROTATION[rotation_index];
         if (++rotation_index >= 21u) rotation_index = 0u;
@@ -566,6 +750,42 @@ static int test_mode_rotations(void)
     drawn_value = 21u;
     recomp_stage_select_lookup_manual(0x000c4410u)();
     if (failed == NULL && (recomp_runtime.registers.eax != 21u || kernel_page[0x19] != 0u)) failed = "other draw";
+    const uint32_t sources[] = {0xc7ce7u, 0xc7e01u, 0xc44b0u};
+    pick_draws = 1u;
+    for (unsigned i = 0u; i < 3u && !failed; ++i) {
+        draw_from = sources[i];
+        for (drawn_value = 0u; drawn_value < 22u; ++drawn_value) {
+            const uint8_t want = drawn_value == 21u ? 63u : ROTATION[drawn_value];
+            if (call_cdecl(0xc7c80u, 0u, 0u) != want || draw_bound != 22u) failed = "tag draw";
+        }
+    }
+    pick_draws = draw_from = 0u;
+    stage_tag_match = 1u;
+    for (unsigned i = 0u; i < 23u && !failed; ++i) {
+        const uint8_t want = i == 21u ? 63u : ROTATION[i % 22u];
+        battle_mode = 5u;
+        if (call_cdecl(0xc7c80u, 0u, 0u) != want) failed = "tag rotation";
+        battle_mode = 8u;
+        if (call_cdecl(0xc7c80u, 0u, 0u) != want) failed = "team rotation";
+    }
+    call_cdecl(0xc60b0u, 0u, 0u);
+    if (kernel_page[0x1a] || kernel_page[0x1b]) failed = "rotation reset";
+    for (unsigned team = 0u; team < 2u && !failed; ++team) {
+        battle_mode = team ? 7u : 4u;
+        stage_tag_match = (uint8_t)!team;
+        new_course = 1u;
+        if (call_cdecl(0xcced0u, 0u, 0u) != 123u || fill_count != 5u ||
+            memcmp(fill_pool, ROTATION, 21u) || fill_pool[21] != 18u || fill_pool[22] != 0xffu)
+            failed = "five-bout course";
+        fill_count = 0u;
+        call_cdecl(0xcced0u, 0u, 0u);
+        if (fill_count) failed = "course reshuffled";
+    }
+    battle_mode = 6u;
+    stage_tag_match = new_course = 1u;
+    call_cdecl(0xcced0u, 0u, 0u);
+    if (fill_count) failed = "Survival changed";
+    stage_tag_match = battle_mode = 0u;
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;
 }
@@ -604,11 +824,11 @@ static int test_default_random(void)
     build_stage_entries(&stage_table[0x10]);
     const struct { uint8_t tag, mode, online; uint32_t want; const char *name; } cases[] = {
         {0u, 5u, 0u, 22u, "offline regular"},
-        {1u, 5u, 0u, 5u, "offline tag"},
-        {0u, 8u, 0u, 5u, "offline mode 8"},
+        {1u, 5u, 0u, 22u, "offline tag"},
+        {0u, 8u, 0u, 22u, "offline mode 8"},
         {0u, 5u, 1u, 22u, "online regular"},
-        {1u, 5u, 1u, 6u, "online tag"},
-        {0u, 8u, 1u, 6u, "online mode 8"},
+        {1u, 5u, 1u, 22u, "online tag"},
+        {0u, 8u, 1u, 22u, "online mode 8"},
     };
     recomp_stage_select_set_open_hook(NULL);
     for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
@@ -617,10 +837,11 @@ static int test_default_random(void)
         selected_mode = cases[i].online ? 0x12u : 0u;
         online_select_flag = cases[i].online;
         stage_selection_random = 1u;
+        white_storm_snowman_force = 1u;
         open_calls = 0u;
         opened_row = 99u;
         if (call_cdecl(0x001357a0u, 2u, 0u) != 0u || open_calls != 1u ||
-            opened_row != cases[i].want || stage_selection_random != 0u) {
+            opened_row != cases[i].want || stage_selection_random != 0u || white_storm_snowman_force != 0xffffffffu) {
             failed = cases[i].name;
             break;
         }
@@ -656,10 +877,160 @@ static int test_default_random(void)
     return failed == NULL;
 }
 
+static unsigned variant_hook_calls;
+static bool variant_hook_present;
+static RecompStageVariantState variant_hook_state;
+
+static void test_variant_hook(const RecompStageVariantState *state)
+{
+    ++variant_hook_calls;
+    variant_hook_present = state != NULL;
+    if (state != NULL) variant_hook_state = *state;
+    else memset(&variant_hook_state, 0, sizeof variant_hook_state);
+}
+
+/* Current-variant inspection and hook reporting across offline/online modes,
+   Random, single-variant rows, White Storm X confirm and confirming state. */
+static int test_variant_state_and_hook(void)
+{
+    const char *failed = NULL;
+    uint8_t *modes = &stage_table[4], *entries = &stage_table[0x10];
+    build_stage_entries(entries);
+    modes[4] = 0u;
+    modes[5] = 0x15u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stage_confirming[0] = stage_confirming[1] = 0u;
+    memset(&kernel_page[0x40], 0, 0x40); /* unseeded alt copies + variant 0 */
+
+    /* Read-only check before alt copies are seeded must not mutate guest RAM. */
+    stage_table[0xa] = 23u;
+    for (unsigned r = 0u; r < 21u; ++r) stage_rows[r] = (uint8_t)r;
+    stage_rows[21] = 0x16u;
+    stage_rows[22] = 0x15u;
+    stage_cursor = 4u; /* Aerial Gardens */
+    RecompStageVariantState st;
+    if (!recomp_stage_select_current_variant(&st) || st.kind != RECOMP_STAGE_VARIANT_AERIAL_GARDENS ||
+        st.index != 0u || st.count != 2u || st.stage_id != 15u || kernel_page[0x51] != 0u)
+        failed = "readonly unseeded aerial";
+
+    /* Out-of-range White Storm byte clamps to 0 without writing guest RAM. */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 9u;
+    if (failed == NULL && (!recomp_stage_select_current_variant(&st) ||
+        st.kind != RECOMP_STAGE_VARIANT_WHITE_STORM || st.index != 0u || st.count != 4u ||
+        st.stage_id != 0u || kernel_page[0x40] != 9u))
+        failed = "readonly white storm clamp";
+    kernel_page[0x40] = 0u;
+
+    call_cdecl(0x001354a0u, 2u, 0u);
+    pad_slots[3u * 8u] = 1u;
+    *recomp_memory_u32(0x87d298u) = 0u;
+
+    recomp_stage_select_set_variant_hook(test_variant_hook);
+    variant_hook_calls = 0u;
+    variant_hook_present = true;
+    call_cdecl(0x001357a0u, 2u, 0u); /* open_grid clears stale variant state */
+    if (failed == NULL && (variant_hook_calls != 1u || variant_hook_present))
+        failed = "open grid clears hook";
+
+    /* Random and single-variant rows hide the cue. */
+    stage_cursor = 22u; /* Random */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (recomp_stage_select_current_variant(&st) || variant_hook_present))
+        failed = "random hides cue";
+    stage_cursor = 3u; /* single-variant retail row */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (recomp_stage_select_current_variant(&st) || variant_hook_present))
+        failed = "single variant hides cue";
+
+    /* White Storm offline: Up steps 0->1->2->3, X confirms Snowing (index 1, confirming). */
+    stage_cursor = 8u;
+    kernel_page[0x40] = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* D-pad Up */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_WHITE_STORM ||
+        variant_hook_state.index != 1u || variant_hook_state.count != 4u || variant_hook_state.confirming))
+        failed = "white storm up 1";
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.index != 2u))
+        failed = "white storm up 2";
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.index != 3u))
+        failed = "white storm up 3";
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* X confirms Snowing */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_WHITE_STORM ||
+        variant_hook_state.index != 1u || !variant_hook_state.confirming))
+        failed = "white storm X confirm";
+
+    /* Aerial Gardens and Great Opera offline. */
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    stage_cursor = 4u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_AERIAL_GARDENS ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 1u))
+        failed = "aerial offline step";
+    stage_cursor = 9u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_GREAT_OPERA ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 11u))
+        failed = "opera offline step";
+
+    /* Miyama offline + suppressed X keeps notifying active variant. */
+    stage_cursor = 21u;
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        variant_hook_state.index != 1u || variant_hook_state.stage_id != 64u))
+        failed = "miyama offline step";
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* suppressed X on Miyama */
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        variant_hook_state.index != 1u || variant_hook_state.confirming))
+        failed = "miyama suppressed X";
+
+    /* Online: all four variant rows (Miyama, White Storm, Aerial Gardens, Great Opera) stay visible. */
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    *recomp_memory_u32(0x87d298u) = 0u;
+    stage_cursor = 21u;
+    call_cdecl(0x001357f0u, 3u, 0u);
+    if (failed == NULL && (!variant_hook_present || variant_hook_state.kind != RECOMP_STAGE_VARIANT_MIYAMA ||
+        !variant_hook_state.online))
+        failed = "miyama online visible";
+    const struct { uint8_t row; RecompStageVariantKind kind; } online_rows[3] = {
+        {8u, RECOMP_STAGE_VARIANT_WHITE_STORM},
+        {4u, RECOMP_STAGE_VARIANT_AERIAL_GARDENS},
+        {9u, RECOMP_STAGE_VARIANT_GREAT_OPERA},
+    };
+    for (unsigned i = 0u; i < 3u && failed == NULL; ++i) {
+        stage_cursor = online_rows[i].row;
+        call_cdecl(0x001357f0u, 3u, 0u);
+        if (!recomp_stage_select_current_variant(&st) || !variant_hook_present ||
+            st.kind != online_rows[i].kind || !st.online || !variant_hook_state.online)
+            failed = "variant row visible online";
+    }
+
+    /* Confirming state marks active cue read-only. */
+    stage_cursor = 21u;
+    stage_confirming[0] = 1u;
+    if (failed == NULL && (!recomp_stage_select_current_variant(&st) || !st.confirming))
+        failed = "confirming flag";
+
+    stage_confirming[0] = 0u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    recomp_stage_select_set_variant_hook(NULL);
+    if (failed != NULL) fprintf(stderr, "FAIL stage select variant hook: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
-        test_stage_alts() && test_stage_alts_offline_only() && test_mode_rotations() &&
-        test_default_random() ? 0 : 1;
+        test_stage_alts() && test_stage_alts_online() && test_mode_rotations() &&
+        test_default_random() && test_variant_state_and_hook() ? 0 : 1;
 }

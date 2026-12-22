@@ -26,8 +26,19 @@ overwrite PCR. Heap and contiguous allocations grow toward each other and
 reject overlap. The loader checks sections, source digests, stack/TLS bounds
 and reserved ranges before running code.
 
-The loader fills a scratch image that the runner then copies into the 64 MB
-guest block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
+Guest RAM is 128 MB, as on a development kit, but the game sees only the
+retail 64 MB: its allocators stop below `0x04000000` and memory statistics
+report 64 MB in total. The upper 64 MB (`XBOX_MOD_RAM_BASE`) belongs to the
+runtime: `big_xpr.c` keeps the data of mod models larger than the game's
+2 MiB costume slot there, in eight fixed 8 MB blocks. A fixed-address virtual
+allocation that reaches into that half is refused, since zeroing it would
+drop a model's data. Rollback and SyncTest snapshots copy only the lower
+64 MB. The `big_xpr` module copies each loaded payload on its first snapshot
+and shares that copy across frames. A rewind restores displaced blocks from
+those bytes even if the file on disk has changed.
+
+The loader fills a scratch image that the runner then copies into the guest
+block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
 cannot be added later, so rollback snapshots (`guest_snapshot.c`,
 `docs/rollback-netcode.md`) can copy only the pages written since the last
 save.
@@ -293,12 +304,14 @@ current 60 Hz packets. Matched draws then:
 
 - TRS/quaternion-slerp cameras and rigid or skinned bone transforms, snapping on
   cuts and teleports, and recompute lighting normals and reflection matrices;
-- lerp CPU-deformed fixed-topology 3D vertex buffers (positions and
-  renormalized normals, guarded against particle wraps);
+- lerp CPU-deformed fixed-topology 3D vertex buffers with a particle wrap guard.
+  Normal length interpolates separately from direction so snow imprints retain
+  their shading between game frames;
 - interpolate the six boot programmable vertex shaders' transform, eye and
   projection constants (water, floor mirror, stage bump and effects);
-- slide 2D UI and menu quads, hashing texcoords so changing digits and glyphs
-  never morph, and excluding offscreen and render-target post-process passes.
+- slide 2D UI and menu quads, hashing texcoords so changing sprites never
+  morph, pinning stationary UI quads before bucket assignment, and excluding
+  `A8` font glyphs, offscreen passes and render-target post-process passes.
 
 Intermediate sub-frames skip visibility queries, `GetBackBuffer(-1)` copies
 and live target reconfigurations.
@@ -403,6 +416,22 @@ verified 720x480 linear BGRA8/D24S8 mode (including the 2x horizontal
 supersample type `0x2021`) and two caller-provided color headers plus depth. It
 validates their storage before creating the host device and publishes the
 static guest device only after host creation succeeds.
+
+When the driver removes the Direct3D 11 device (a reset after a GPU hang,
+`DXGI_ERROR_DEVICE_HUNG`, or a driver update), the presenter makes a new
+device and swap chain for the same window and drops its GPU caches. The
+command that finds the loss is dropped and the next frame draws on the new
+device; a `VISIBILITY_BEGIN` that finds it is retried. Textures upload again
+from guest memory, render targets hold nothing until the game draws them
+again, and occlusion counts that were open or waiting when the device was lost
+resolve as 0 pixels. A coverage probe that finds the loss reports covered true
+without measuring. It never falls back to WARP and stops after five tries a
+second apart; after that, commands fail rather than use released resources.
+`testDeviceRecovery` forces the rebuild and skips WARP. Presenter test runs on
+an RTX 4070 SUPER also hit real `DXGI_ERROR_DEVICE_HUNG` resets and kept
+running; a reset during a game session is untested, and a recovery between
+`PersistDisplay` and its `CopyRects` restore leaves the saved front buffer
+empty. The SDL_GPU presenter still stops on a lost device.
 
 On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
 through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
@@ -1009,15 +1038,12 @@ replaces those five and adds stage 18 (the Miyama his story fight loads)
 before Random in the regular list, with the game's unused Miyama name (61)
 and thumbnails (14, 36). Its entry sits in the reserved kernel page at
 `0x03ff0c00`, since other data follows the table. The row list's only caller
-(`0x1357a0`) passes the 5-stage tag list for a tag match and for game mode 8,
-Live's Team Battle (session type 2, `0x2a8ab0`). In the online scenes, where
-`frontend_online_select_enabled` (`0xcfa20`: `g_frontend_selected_mode`
-`0xdf57b4` is 0x12 and `0xf252a4` is set) is true, Miyama is added to that
-list too, before Random. Offline Tag stays as it was. Offline modes also set
-game mode 5, so the mode alone does not mark a Live match. Live 1v1 sessions
-already read the regular list. Miyama sends no stage state with the match
-settings (only stages 9 and 55 do, `0x14c220`). Miyama in a tag match or Team
-Battle was not played.
+(`0x1357a0`) passes list 1 (the retail 5-stage tag list) for a tag match and
+for game mode 8, Live's Team Battle (session type 2, `0x2a8ab0`).
+`stage_select_build_rows` now maps list 1 to the regular list (list 2), so
+offline and online Tag and Team Battle offer all 21 retail stages plus Miyama
+before Random. Miyama sends no stage state with the match settings (only
+stages 9 and 55 do, `0x14c220`).
 
 Ids 18, 27, 63, 64 and 65 are one stage group (`0x693370`) with identical data
 and area descriptors. Stage Select's preview load (`0x12e720`) sets the stage
@@ -1064,18 +1090,31 @@ The same Up/Down pair on The Aerial Gardens row steps its id between 15
 `0x03ff0c68`, so the game's stage table is not written and rollback restores
 the pick; a copy is seeded from the retail table the first time anything reads
 it, so a lookup before the grid opens (a remembered stage restored at boot)
-still sees the row's retail ids. These rows step only offline (while
-`frontend_online_select_enabled` is false): the peer's per-player pad block
-holds local pads, and these rows do not broadcast a step as Miyama's does. The White Storm toggle is offline only
-too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
-at all. That row toggles the flag at `0x6fe9d0`, the same u32 its own confirm
-sets from X; the choice lives at `0x03ff0c40`, and the game's A/Start confirm
-is re-applied afterward so it keeps the Up/Down choice instead of clearing it
-(X stays the game's storm pick). The Koku An snowman that sometimes appears
-on The White Storm is a random stage object, not a game variant the row can
-select, so it stays random. The alt ids, the White Storm flag and the
-offline-only block were exercised by the stage-select unit test; they were not
-played through in game.
+still sees the row's retail ids. All four variant rows work online as well as
+offline: online grid setup resets Aerial Gardens, Great Opera and White Storm
+to their retail defaults so offline picks never leak into online sync, both
+fighters run `0x1357f0` in lockstep during `0x1318e0`, and `0x293f00` packs
+White Storm's two-bit variant into bits 8..9 of the 32-bit stage word sent in
+msg08 subtype `0xc` so spectators (`0x132520`) unpack it via `0x135580` and
+mask it back to stage 0 in `0x12f360`. That row steps four combinations of the
+storm flag at `0x6fe9d0`, the same u32 its own confirm sets from X, and the
+Koku An snowman that stage 0's init (`0x1a9720`) otherwise rolls at 1/16
+through `0x6ffa0c` (`-1` random, `0` none, `1` snowman, `2` broken): bit 0 of
+the choice byte is snowing and bit 1 is the snowman. The choice lives at
+`0x03ff0c40` (with an online-active flag at `0x03ff0c41`), and the game's
+A/Start confirm is re-applied afterward so it keeps the Up/Down choice instead
+of clearing it (X sets the snowing, no-snowman choice). Stage 0 keeps its stage
+id when stepped, so `stage_preview_load` never reloads it for the new weather
+or snowman; the step also writes stage 0's live storm flag at `0x6fe9d8` (the
+value its init, `0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode
+at `0xe28658` (the value `0x1a9720` derives from `0x6ffa0c`) so the running
+preview's fog, snowfall and snowman follow the choice. Online, `0x1a3eb0` and
+`0x1a9720` apply the confirmed choice whenever `0x03ff0c41` is set, including
+after spectator/replay rewind calls from `0x1a9f00`, while leaving Random online
+matches clear with no snowman so `_rand()` is never consulted online. Opening
+the grid or moving to another row clears `0x03ff0c41` and restores `0x6ffa0c`
+to `-1`. The alt ids, White Storm flags, online broadcast/spectator unpacking,
+and stage 0 init overrides are covered by `stage_select_test.c`.
 
 When PC SETTINGS' **Remember Picks** row is enabled (off by default, saved as
 `rememberPicks` in `private/launcher.json`), Character Select starts each pad on
@@ -1117,22 +1156,105 @@ that file with only their own keys. Every select-memory hook stands down while
 above) is true, and the runner turns the feature off for rollback and SyncTest
 sessions, so Live selection and fight state keep the game's own values.
 
-Modes that pick stages without Stage Select read fixed lists, so Miyama is
-added to those too. Time Attack (game mode 4) fills one stage per opponent
-from the 20 stages at `0x692ba4` (`battle_fill_random_stages`, `0xc7fd0`,
-cdecl list and count); a pick in a stage group becomes a random member of
-that group. The fill now gets that pool plus 18, with the
-Miyama group narrowed to 18, 64, 63 and 65 only while it runs, so 27 never
-comes up. `battle_pick_next_stage` (`0xc7c80`) steps rematches through the 21
-stages at `0x692bd0` (`g_stage_rotation_index`, `0x8783b5`) or draws one at
-random through `rand_below` (`0xc4410`, `rand() % EAX`, from `0xc7e86` and
-`0xc447e`). Miyama now follows the 21st stage of the rotation, and the draw is
-from 22, the 22nd being Miyama; both take the row's current variant. The
-pending step and the draw's result sit in the reserved kernel page after the
-Miyama entry (`0x03ff0c18`, the pool copy at `0x03ff0c20`), so rollback
-restores them. Survival always uses stage 9, Story its ladder and the tag
-lists stay as they were. Time Attack was played with this build; which menu
-paths reach the rotation and the draw was not traced.
+Modes that pick stages without Stage Select read fixed lists, so Miyama and
+the full 22-stage pool are wired into those too. Time Attack (game mode 4)
+fills one stage per opponent from the 20 stages at `0x692ba4`
+(`battle_fill_random_stages`, `0xc7fd0`, cdecl list and count); a pick in a
+stage group becomes a random member of that group. The fill now gets that pool
+plus 18, with the Miyama group narrowed to 18, 64, 63 and 65 only while it
+runs, so 27 never comes up. Tag Time Attack (`0xc7770`) and Team Battle
+(`0xc7410`), both reached via `0xcced0`, shuffle five stages inline from the
+five-stage list; `stage_select.c` refills their five-bout course from the
+22-stage pool once when a new course starts (`0x8783ec == 0` and
+`0x8a3924 == 1`). `battle_pick_next_stage` (`0xc7c80`) steps rematches through
+the 21 stages at `0x692bd0` (`g_stage_rotation_index`, `0x8783b5`) or the five
+tag stages (`0x692bc8`, via `0x87d3ec` in Tag and `0x87d48c` in Team Battle),
+or draws one at random through `rand_below` (`0xc4410`, `rand() % EAX`, from
+`0xc7e86`, `0xc447e`, `0xc7ce2`, `0xc7dfc` and `0xc44ab`). Singles rematches
+append Miyama after the 21st stage; Tag and Team Battle keep their native
+`0..4` indices in range for other readers while tracking separate 22-stage
+cursors in the reserved kernel page (`0x03ff0c1a`, `0x03ff0c1b`, cleared by
+`0xc60b0`), and all five random draws pick from all 22 stages (using the
+Miyama row's current variant) before `0xc7c80` substitutes the chosen stage.
+The pending step, draw result, Tag/Team cursors and pool copy sit in the
+reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
+Survival always uses stage 9 and Story keeps its ladder.
+
+Running non-tag stages in Tag and Team Battle also hits seven engine limits
+that `tag_stage.c` handles:
+
+- **Reserve fighter banks and optional stage actors (`0xc5650`, `0x1747f0`,
+  `0x21f220`)**. Stages 24, 52 and 57 have entries in the optional stage actor
+  table at `0x693350`. The loader can replace the inactive partner's model and
+  motions with a background actor's, and stage 24's (`0x1747f0`) and stage
+  57's (`0x21f220`) stage-actor updates share the third actor slot
+  (`g_tag_actor`, `0x8a8c78`) and clear it through `0xee020` on phase cuts
+  (`g_stage_context+0x87`, e.g. intro and victory starts), view-cone culls,
+  and missing `0xc5710` lookups. Tag and Team Battle skip both the load and
+  those two updates, leaving the bank and `g_tag_actor` to the selected
+  partner. Singles still load and update the stage actors.
+- **Two-tier partner slot preservation (`0xc5d40`):** Online fight setup
+  (`0xce2d2`) and Battle Record (`0x13cc20`) call `0xc5d40` to borrow a 6 MiB
+  scratch buffer. Because four-bank modes use all four fighter slots, retail
+  evicts and repurposes stage slot `g_stage_slot ^ 1`, which hangs `0xc91e0`
+  if a fighter falls to a two-slot partner stage (`0/3`, `1/26`, `8/33`,
+  `12/13`, `15/16`, `21/30`). For Tag and Team Battle on any stage with a
+  partner marker (`0x695978[stage] != 0xff`), `0xc5d40` returns a dedicated
+  6 MiB host region at `XBOX_STAGE_SCRATCH_BASE` (`0x08000000`, registered in
+  `runner.cpp` alongside guest RAM without disabling `recomp_fast_ram` in
+  `runtime.c`). `d3d_texture_model.c`, `d3d8_resource_adapter.c` and
+  `d3d8_draw_adapter.c` preserve and bounds-check textures/palettes in that
+  range so banks 8 and 9 render from it directly.
+- **Tag-in entry fallback (`0x10bc40`).** The five retail Tag stages
+  (`9`, `51`, `54`, `55`, `56`) keep their authored jump-in points in `0x6ad790`.
+  Other stages use the game's nearest wall. If no wall is found or its
+  height puts the entry at or below the landing or more than six units above
+  it, the partner jumps from three units up and two units beyond the landing,
+  away from the opponent. Returning a point
+  lets `0x10e6a0` start move `0x35`. During that move `0x10e910` clears both
+  pending actions before `0x115eb0` can process a second tag (`0xc4`).
+- **Third-actor tier shift (`0x102dc0`):** When a fall shifts/rotates both
+  active fighters, the wrapper recovers the common rigid transform from side 0
+  and applies it to an active third tag actor (`0x8a8c78`) and its stream
+  pose (`0x8a9454`).
+- **KO fall-before-partner-entry gate (`0x10a9c0`, `0x1027b0`, `0x10e830`):**
+  On non-retail tag stages, `tag_swap_fighters_ready` (`0x10a9c0`) waits while
+  a stage fall is active (`0x87d225 != 0`, `0xdf38c4 != -1`, or either side's
+  fall-airborne byte `0x87ae84`/`0x87af18 != 0`), without blocking on
+  `0xdf3bf0` alone (which stays set on non-fall danger-wall KOs). Otherwise a
+  KO'd fighter thrown off a slope or cliff swaps mid-fall, stranding
+  `FALL_STATE == 1` and `FALL_PHASE == 3` so attacks stay wiped to `0xffff`
+  and Time Up locks round end and the Start menu. In phase 3, `0x1027b0` also
+  settles a KO'd fighter left on the upper tier once the fallen side reaches
+  danger state `2`, and `0x10e830` clears `0xdf3c6c[side]` before `0x10e6a0`
+  queries floor height.
+- **Tag-throw drop handling (`0x1027b0`, `0xf0740`, `0xf1c00`):** On non-slope
+  drops in Tag, `ledge_fall_follow_check` (`0x1027b0`) waits while a tag-throw
+  swap (`0xdf3c34[side]`) is still pending so `0x10e0f0 -> 0xf1c00` does not
+  copy a jump-down move (`0x33`/`0x34`/`0x37`) into `TAG_ACTOR` (`0x8a8c78`),
+  which lacks a landing handler and stays frozen while blocking future swaps.
+  `0xf0740` preserves `TAG_ACTOR.y` while `FALL_STATE == 1` and its side has
+  not landed (`danger != 2`), and `0xf1c00` clears stale `TAG_ACTOR` flags
+  (such as `0x20`) before the swap and drops any outgoing fall/jump-down,
+  active-fall danger, or frame-0 actor (resetting mid-jump flags if the partner was
+  placed back on the upper tier).
+- **Tag KO replay (`0xe6af0`) and spectator stream (`0xff5e0` / `0x1000b0`):**
+  KO replay restores `g_stage_slot`, area (`0x87d570`), previous area
+  (`0x87d571`) and fall state (`0x87d225`) in Tag as singles does, disabling
+  interpolation across tier boundaries. For online spectators on non-retail
+  tag stages, `0xff5e0` / `0x1000b0` pack the game's 3-byte singles stage
+  state (`0x100230` / `0x100310`) into the 77-byte frame without changing wire
+  size — flagging bit 7 of tail byte 11 and storing the 3 bytes in unused
+  partner relative position bytes (`+3..+5`) when no partner is on screen, or
+  in the low 4 mantissa bits of the six spectator fighter xyz floats during an
+  active tag swap.
+
+Time Attack (singles) was played with an earlier build; the expanded Tag and
+Team Battle stage lists, rotations, five-bout courses, two-tier transition,
+KO replay rewind and spectator stream codec have been verified in unit tests
+(`recomp-runtime-stage-select`, `recomp-runtime-tag-stage`,
+`recomp-runtime-d3d8-draw-adapter`, `recomp-runtime-kernel`) and lifted-code
+probes, and have not yet been played through in a full live Tag or Team match.
 
 Every costume and character is offered. The game data pointer at `0x87cfa8`
 (observed `0x7feae0`) points 0xf200 into the active profile's 0x12118-byte
@@ -1204,8 +1326,15 @@ lacks that side (for Team Battle's CPU team) before calling `0x137530` to
 re-roll Random-flagged slots (`0xe0c664`). Wrapping `0x121580` to restore
 `0x8783a8` to 1 and temporarily set `0x87cfb0 = 3` is meant to match two-player
 Versus so fixed picks stay, Random picks re-roll, and the fight setup stays on
-Versus's path without calling `0xc6690`. Tag still needs two
-pads, as Sparring's tag select picks three fighters. The menu's help line for
+Versus's path without calling `0xc6690`. Tag (issue #509) confirms as
+Watch instead (frontend mode 8, game mode 12), because Sparring's tag select
+picks three fighters (`select_init_new_match`, `0x1203f0`, limits 2 and 1 for
+game mode 10) and Watch's lets one pad pick all four (limits 2 and 2; the pad
+is done at their sum, `0x1202f0`). `frontend_selection_copy_to_side_setup`
+(`0x136370`) clears both human flags for frontend mode 8, so the hand-off sets
+the flag again for each side a pad joined (`0x8a56d4`). The Tag path is checked
+only by the synthetic `vs_cpu` test and static reading; it has not been played.
+The menu's help line for
 Versus is the runner's own (`menu_quit.c`). Played with one scripted pad
 (before the `0x121580` rematch wrap): the menu, Normal, both picks, stage
 select, CPU fights, AGAIN, CHARACTER, Back to the main menu, and Sparring
@@ -1591,14 +1720,27 @@ state as before; the runner scopes pad rebinds to active fights
 (`recomp_input_host_set_pad_rebind_predicate` -> `recomp_game_in_fight()` in
 `game_state.h`, excluding free camera and the quit prompt), masking any held
 rebound button across menu/fight transitions until released so menus keep the
-standard 1:1 pad buttons while keyboard bindings stay global.
+standard 1:1 pad buttons while keyboard bindings stay global. The one
+exception is the keyboard's A and B: outside a fight (the same predicate) they
+come from the menu Confirm and Cancel keys (`recomp_input_host_menu_key`,
+saved as `confirm` and `cancel`), which override other bindings on the same
+keys. Keys that change meaning stay masked until released.
 The per-pad lookups live in host memory, and the sets persist
 in the controller file. The Rebind device list is the game's five-row list (a
 pad type other than 4), which is as tall as it gets: its items are the
 keyboard, All Controllers (the shared set) and each connected controller by
 name, and with four controllers the six items scroll through the five rows as
 the cursor leaves them (`move_list`). The names are in a draw buffer that holds
-them only while the list draws. The controller file keeps the shared set at the
+them only while the list draws. Beside the list, the bindings are one
+scrolling list of fourteen buttons and Default, nine rows at a time
+(`draw_rows`). The rows replace the game's plates, icons and lines to the pad:
+each is cut from the game's plate texture (0x19a0000) to any width and drawn
+through `ui_draw_sprite` (0xb1060) for flips and tints. The F, P and K
+bubbles, arrows, keycaps, scroll bar and PlayStation symbols are greyscale
+pieces drawn at start into one runner sprite atlas (`rebind_art.c`) and
+tinted as they are drawn. The Sparring art (group 0x1a2) is not loaded on
+this screen. The pad picture moves under the list at 0.55 of its size.
+The controller file keeps the shared set at the
 top and the models' under `"controllers"`; an older runner skips that key with
 a log line. A model's set starts as a copy of the shared set and is saved
 whole, so later shared changes do not reach it.

@@ -38,6 +38,13 @@ enum {
     ADDR_CUR_FIGHTER = 0x008504f0u,    /* u8: fighter_render_task active fighter index */
     ADDR_BONE_MATRICES = 0x00875c20u,  /* 4 x 32 x 4x4 row-vector matrices (0x800 bytes/fighter) */
     BONE_BANK_STRIDE = 0x800u,
+    ADDR_BATTLE_GAME_MODE = 0x0087cfa0u,  /* u8: 3 = Story */
+    ADDR_BATTLE_DEMO_SCENE = 0x0087d5a8u, /* u8: non-zero during in-engine story cutscenes */
+    ADDR_STORY_PLAYER_CHAR = 0x008a3829u, /* u8: story player character id */
+    ADDR_STORY_PLAYER_COS = 0x008a382au,  /* u8: story player costume id */
+    ADDR_MATCH_SIDE_HUMAN = 0x0087ae30u,  /* u8[2], stride 0x94: 1 when side is human */
+    MATCH_SIDE_STRIDE = 0x94u,
+    GAME_MODE_STORY = 3u,
 };
 
 typedef struct SlotMap {
@@ -62,23 +69,42 @@ static struct {
     bool have_lit[FIGHTERS];
     RecompD3dDirectionalLighting lit[FIGHTERS];
     float lit_material[FIGHTERS][17];
+    RecompD3d8SceneLights scene_lights[FIGHTERS];
     float skin_material[FIGHTERS][17];
     uint32_t skin_indices[FIGHTERS], skin_present[FIGHTERS];
+    uint8_t last_ch[FIGHTERS], last_costume[FIGHTERS];
     SlotMap slot_map[FIGHTERS];
 } inject;
 
 /* Fallback hand-closure measurement used only when RECOMP_COSTUME_NATIVE_HANDS=0. */
 static struct {
-    uint32_t present[FIGHTERS][2], vertices[FIGHTERS][2];
-    float length[FIGHTERS][2];
+    uint32_t present[FIGHTERS][2];
+    bool seen[FIGHTERS][2];
+    float lo[FIGHTERS][2], hi[FIGHTERS][2];
     float fist[FIGHTERS][2], flat[FIGHTERS][2];
 } hands;
 
+static int native_hands_pref = -1;
+
+static void reset_fighter_hands(unsigned fighter)
+{
+    for (unsigned h = 0; h < 2u; ++h) {
+        hands.present[fighter][h] = 0u;
+        hands.seen[fighter][h] = false;
+        hands.lo[fighter][h] = 1e9f;
+        hands.hi[fighter][h] = -1e9f;
+        hands.fist[fighter][h] = 0.0f;
+        hands.flat[fighter][h] = 0.0f;
+    }
+}
+
 static bool native_hands_enabled(void)
 {
-    static int on = -1;
-    if (on < 0) { const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS"); on = !(t && *t == '0'); }
-    return on != 0;
+    if (native_hands_pref < 0) {
+        const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS");
+        native_hands_pref = !(t && *t == '0');
+    }
+    return native_hands_pref != 0;
 }
 
 static int doa2u_char_to_girl(uint8_t ch)
@@ -98,13 +124,19 @@ static int doa2u_char_to_girl(uint8_t ch)
 
 void recomp_costume_inject_install(void)
 {
-    if (!inject.initialized) {
-        inject.initialized = true;
-        for (unsigned f = 0; f < FIGHTERS; ++f) {
-            inject.posed_present[f] = UINT32_MAX;
-            inject.pass_present[f] = UINT32_MAX;
-            inject.slot_map[f].hand_obj[0] = inject.slot_map[f].hand_obj[1] = -1;
-        }
+    if (inject.initialized) {
+        for (unsigned f = 0; f < FIGHTERS; ++f)
+            recomp_costume_pose_free(&inject.pose[f]);
+    }
+    memset(&inject, 0, sizeof inject);
+    memset(&hands, 0, sizeof hands);
+    native_hands_pref = -1;
+    inject.initialized = true;
+    for (unsigned f = 0; f < FIGHTERS; ++f) {
+        inject.posed_present[f] = UINT32_MAX;
+        inject.pass_present[f] = UINT32_MAX;
+        inject.slot_map[f].hand_obj[0] = inject.slot_map[f].hand_obj[1] = -1;
+        reset_fighter_hands(f);
     }
     recomp_d3d8_set_draw_intercept(recomp_costume_menu_enabled() ? recomp_costume_inject_draw : NULL);
 }
@@ -148,21 +180,37 @@ static float ratio(float value, float template_term, float part_term)
     return fabsf(template_term) > 1e-4f ? value / template_term * part_term : 0.0f;
 }
 
-static void relight(RecompD3dDirectionalLighting *l, const float *t, const float *material)
+static void relight(RecompD3dDirectionalLighting *l, const float *t,
+    const RecompD3d8SceneLights *raw, const float *material)
 {
-    if (!l->enabled || !t || !material) return;
-    for (unsigned c = 0; c < 3; ++c) {
-        const float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
-        l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
-        for (unsigned i = 0; i < l->count; ++i) {
-            l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
-            l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+    if (!l->enabled || !material) return;
+    if (raw && raw->valid) {
+        for (unsigned c = 0; c < 3; ++c) {
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * raw->scene_ambient[c];
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = raw->light_ambient[i][c] * material[4 + c];
+                l->specular[i][c] = raw->specular_enabled ? raw->light_specular[i][c] * material[8 + c] : 0.0f;
+            }
         }
+        l->view[3] = raw->specular_enabled ? (material[16] > 0.0f ? material[16] : 1e-6f) : 0.0f;
+    } else if (t) {
+        for (unsigned c = 0; c < 3; ++c) {
+            const float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
+                l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+            }
+        }
+        if (l->view[3] > 0.0f) l->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
+    } else {
+        return;
     }
     memcpy(l->material_diffuse, material, 4 * sizeof(float));
 }
 
-static void submit_fighter_pass(unsigned fighter, RecompCostumeAsset *a, const float *template_material,
+static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCostumeAsset *a,
+    const float *template_material, const RecompD3d8SceneLights *scene_lights,
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw)
 {
@@ -170,7 +218,7 @@ static void submit_fighter_pass(unsigned fighter, RecompCostumeAsset *a, const f
     recomp_costume_mat_mul(view, projection, view_projection);
     static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     const bool keep_head = recomp_costume_menu_keep_head();
-    const int opacity = keep_head ? recomp_costume_menu_opacity(fighter % TEAMS) : 100;
+    const int opacity = keep_head ? recomp_costume_menu_opacity(menu_team % TEAMS) : 100;
     const bool keep_hands = keep_head && native_hands_enabled();
     for (int pass = 0; pass < (opacity < 100 ? 2 : 1); ++pass)
     for (uint32_t i = 0; i < a->part_count; ++i) {
@@ -220,9 +268,10 @@ static void submit_fighter_pass(unsigned fighter, RecompCostumeAsset *a, const f
         if (d->directional.enabled) {
             memcpy(d->directional.world_transforms[0], identity, sizeof identity);
             memcpy(d->directional.normal_transforms[0], identity, sizeof identity);
-            relight(&d->directional, template_material,
-                recomp_costume_part_is_skin(p) && inject.skin_indices[fighter] ? inject.skin_material[fighter] :
-                p->has_material ? p->material : NULL);
+            const bool is_skin = recomp_costume_part_is_skin(p);
+            const float *pm = is_skin && inject.skin_indices[fighter] ? inject.skin_material[fighter] :
+                p->has_material ? p->material : NULL;
+            relight(&d->directional, template_material, scene_lights, pm);
         }
         d->has_texture = p->texture >= 0;
         /* Always use standard Texture * Diffuse stage-0 modulation so suit parts
@@ -363,7 +412,7 @@ static void mark_head_cloth(uint64_t mask[2], uint32_t base, uint8_t count, unsi
     }
 }
 
-static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
+static bool update_slot_map(unsigned s, uint8_t character, uint8_t costume)
 {
     const uint32_t ctx = ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE;
     const uint32_t dl0 = *recomp_memory_u32(ctx + 0x08u);
@@ -377,7 +426,7 @@ static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
     SlotMap *sm = &inject.slot_map[s];
     if (sm->draw_list0 == dl0 && sm->draw_list3 == dl3 && sm->character == character &&
         sm->costume == costume && memcmp(sm->phys_counts, pc, sizeof pc) == 0)
-        return;
+        return false;
     memset(sm, 0, sizeof *sm);
     sm->draw_list0 = dl0;
     sm->draw_list3 = dl3;
@@ -415,6 +464,7 @@ static void update_slot_map(unsigned s, uint8_t character, uint8_t costume)
     sm->head_mask[1] &= ~body_mask[1];
     recomp_guest_load(sm->obj_ptrs, ADDR_SLOT_OBJECTS + s * SLOT_OBJECTS * 4u, sizeof sm->obj_ptrs);
     sm->obj_ptrs_loaded = true;
+    return true;
 }
 
 static int find_slot_object(unsigned s, SlotMap *sm, uint32_t model)
@@ -433,32 +483,40 @@ static int find_slot_object(unsigned s, SlotMap *sm, uint32_t model)
 static void measure_hand_obj(unsigned fighter, unsigned hand_idx, uint32_t present,
     const RecompD3dPresenterDrawCommand *draw)
 {
-    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count <= 100u || draw->vertex_stride < 12u)
+    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count == 0u || draw->vertex_stride < 12u)
         return;
     if (hands.present[fighter][hand_idx] != present) {
-        if (hands.vertices[fighter][hand_idx]) {
-            const float x = hands.length[fighter][hand_idx];
+        if (hands.seen[fighter][hand_idx] && hands.hi[fighter][hand_idx] > hands.lo[fighter][hand_idx]) {
+            const float x = hands.hi[fighter][hand_idx] - hands.lo[fighter][hand_idx];
             const float f = (0.160f - x) / (0.160f - 0.095f);
             const float fl = (x - 0.172f) / (0.180f - 0.172f);
             hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
             hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
         }
         hands.present[fighter][hand_idx] = present;
-        hands.vertices[fighter][hand_idx] = 0u;
+        hands.seen[fighter][hand_idx] = false;
+        hands.lo[fighter][hand_idx] = 1e9f;
+        hands.hi[fighter][hand_idx] = -1e9f;
     }
-    if (hands.vertices[fighter][hand_idx] && draw->vertex_count >= hands.vertices[fighter][hand_idx]) return;
+    /* DOA2U splits palm, fingers and hand armor across multiple material draws
+       sharing one vertex buffer; union every draw's local X bounds this frame
+       so fingers are not dropped after the first material. */
     const uint16_t *index = draw->index_bytes;
-    float lo = 1e9f, hi = -1e9f;
+    float lo = hands.lo[fighter][hand_idx];
+    float hi = hands.hi[fighter][hand_idx];
+    bool any = false;
     for (uint32_t i = 0; i < draw->index_count; ++i) {
         if (index[i] >= draw->vertex_count) continue;
         float x;
         memcpy(&x, (const uint8_t *)draw->vertex_bytes + (size_t)index[i] * draw->vertex_stride, 4);
         if (x < lo) lo = x;
         if (x > hi) hi = x;
+        any = true;
     }
-    if (hi > lo) {
-        hands.vertices[fighter][hand_idx] = draw->vertex_count;
-        hands.length[fighter][hand_idx] = hi - lo;
+    if (any) {
+        hands.lo[fighter][hand_idx] = lo;
+        hands.hi[fighter][hand_idx] = hi;
+        hands.seen[fighter][hand_idx] = true;
     }
 }
 
@@ -473,10 +531,64 @@ static uint64_t pass_key(const RecompD3dPresenterDrawCommand *draw, const float 
     return h;
 }
 
+static unsigned fighter_for_slot(unsigned s, uint32_t bone_ptr)
+{
+    if (bone_ptr >= ADDR_BONE_MATRICES && bone_ptr < ADDR_BONE_MATRICES + FIGHTERS * BONE_BANK_STRIDE &&
+        ((bone_ptr - ADDR_BONE_MATRICES) % BONE_BANK_STRIDE) == 0u) {
+        return (bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE;
+    }
+    if (*recomp_memory(ADDR_CUR_SLOT, 1u) == s && *recomp_memory(ADDR_CUR_FIGHTER, 1u) < FIGHTERS)
+        return *recomp_memory(ADDR_CUR_FIGHTER, 1u);
+    return s;
+}
+
+/* Story cutscenes place actors in script order rather than P1=0/P2=1 (for
+   example Lei Fang's Bout 3 vs Gen Fu and Bout 4 vs Helena put Lei Fang in
+   slot 1 and the opponent in slot 0). Route the story player to her human team
+   and non-player cutscene actors to the opposing team so cutscenes keep the
+   player's swimsuit without overwriting her team state. */
+static unsigned menu_bank_for_draw(unsigned f, unsigned s, uint8_t ch, uint8_t costume)
+{
+    if (*recomp_memory(ADDR_BATTLE_GAME_MODE, 1u) != GAME_MODE_STORY ||
+        *recomp_memory(ADDR_BATTLE_DEMO_SCENE, 1u) == 0u)
+        return f;
+    const uint8_t story_ch = *recomp_memory(ADDR_STORY_PLAYER_CHAR, 1u);
+    const uint8_t story_cos = *recomp_memory(ADDR_STORY_PLAYER_COS, 1u);
+    const unsigned human_team =
+        (*recomp_memory(ADDR_MATCH_SIDE_HUMAN, 1u) == 0u &&
+         *recomp_memory(ADDR_MATCH_SIDE_HUMAN + MATCH_SIDE_STRIDE, 1u) != 0u) ? 1u : 0u;
+    bool is_player = ch == story_ch && costume == story_cos;
+    if (is_player) {
+        for (unsigned o = 0; o < s; ++o) {
+            if (*recomp_memory_u32(ADDR_SLOT_XPR_BASE + o * SLOT_XPR_STRIDE) == 0u) continue;
+            const uint8_t och = *recomp_memory(ADDR_SLOT_INFO + o * SLOT_INFO_STRIDE + 2u, 1u);
+            const uint8_t ocos = *recomp_memory(ADDR_SLOT_INFO + o * SLOT_INFO_STRIDE + 3u, 1u);
+            if (och == story_ch && ocos == story_cos) { is_player = false; break; }
+        }
+    }
+    const unsigned team = is_player ? human_team : (human_team ^ 1u);
+    return (f & ~1u) | team;
+}
+
+unsigned recomp_costume_inject_menu_bank(unsigned fighter)
+{
+    if (fighter >= FIGHTERS) return fighter;
+    for (unsigned s = 0; s < FIGHTERS; ++s) {
+        if (*recomp_memory_u32(ADDR_SLOT_XPR_BASE + s * SLOT_XPR_STRIDE) == 0u) continue;
+        const uint32_t bone_ptr = *recomp_memory_u32(ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE + 0x28u);
+        if (fighter_for_slot(s, bone_ptr) != fighter) continue;
+        const uint8_t ch = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 2u, 1u);
+        const uint8_t costume = *recomp_memory(ADDR_SLOT_INFO + s * SLOT_INFO_STRIDE + 3u, 1u);
+        return menu_bank_for_draw(fighter, s, ch, costume);
+    }
+    return fighter;
+}
+
 bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw,
-    const float *template_material)
+    const float *template_material,
+    const RecompD3d8SceneLights *scene_lights)
 {
     (void)vertex_data;
     if (!recomp_costume_menu_enabled()) return false;
@@ -501,17 +613,16 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
 
     const uint32_t ctx = ADDR_SLOT_DRAW_CTX + s * SLOT_DRAW_CTX_STRIDE;
     const uint32_t bone_ptr = *recomp_memory_u32(ctx + 0x28u);
-    unsigned f = s;
-    if (bone_ptr >= ADDR_BONE_MATRICES && bone_ptr < ADDR_BONE_MATRICES + FIGHTERS * BONE_BANK_STRIDE &&
-        ((bone_ptr - ADDR_BONE_MATRICES) % BONE_BANK_STRIDE) == 0u) {
-        f = (bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE;
-    } else if (*recomp_memory(ADDR_CUR_SLOT, 1u) == s && *recomp_memory(ADDR_CUR_FIGHTER, 1u) < FIGHTERS) {
-        f = *recomp_memory(ADDR_CUR_FIGHTER, 1u);
-    }
+    const unsigned f = fighter_for_slot(s, bone_ptr);
     const uint32_t bank_addr = guest_addr_ok(bone_ptr, DOA2U_BONES * 64u) ?
         bone_ptr : (ADDR_BONE_MATRICES + f * BONE_BANK_STRIDE);
 
-    update_slot_map(s, ch, costume);
+    const bool slot_changed = update_slot_map(s, ch, costume);
+    if (slot_changed || inject.last_ch[f] != ch || inject.last_costume[f] != costume) {
+        reset_fighter_hands(f);
+        inject.last_ch[f] = ch;
+        inject.last_costume[f] = costume;
+    }
     SlotMap *sm = &inject.slot_map[s];
     const int obj = find_slot_object(s, sm, model);
     const bool is_head = obj >= 0 && mask_has(sm->head_mask, (uint32_t)obj);
@@ -522,13 +633,15 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
         if (obj == sm->hand_obj[1]) measure_hand_obj(f, 1u, present, template_draw);
     }
 
-    RecompCostumeAsset *asset = recomp_costume_menu_fighter_asset(f, s, ch, girl, is_head, present);
+    const unsigned menu_bank = menu_bank_for_draw(f, s, ch, costume);
+    RecompCostumeAsset *asset = recomp_costume_menu_fighter_asset(menu_bank, s, ch, girl, is_head, present);
     if (asset != inject.last_asset[f]) {
         inject.last_asset[f] = asset;
         recomp_costume_pose_reset(&inject.pose[f]);
         inject.skin_indices[f] = 0u;
         inject.skin_present[f] = 0u;
         inject.have_lit[f] = false;
+        inject.scene_lights[f].valid = false;
     }
     if (!asset) return false;
 
@@ -557,9 +670,12 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     if (keep_head && is_head) return false;
 
     const RecompD3dPresenterDrawCommand *original = template_draw;
-    if (template_draw->directional.enabled && template_material) {
+    if (template_draw->directional.enabled && (template_material || (scene_lights && scene_lights->valid))) {
         inject.lit[f] = template_draw->directional;
-        memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+        if (template_material) memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+        else memset(inject.lit_material[f], 0, sizeof inject.lit_material[f]);
+        if (scene_lights && scene_lights->valid) inject.scene_lights[f] = *scene_lights;
+        else inject.scene_lights[f].valid = false;
         inject.have_lit[f] = true;
     }
 
@@ -582,13 +698,16 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     if (!seen && inject.pass_count[f] < MAX_PASSES) {
         inject.pass_keys[f][inject.pass_count[f]++] = pk;
         RecompD3dPresenterDrawCommand lit_template;
+        const RecompD3d8SceneLights *pass_lights = scene_lights;
         if (!template_draw->directional.enabled && inject.have_lit[f]) {
             lit_template = *template_draw;
             lit_template.directional = inject.lit[f];
             template_draw = &lit_template;
             template_material = inject.lit_material[f];
+            pass_lights = inject.scene_lights[f].valid ? &inject.scene_lights[f] : NULL;
         }
-        submit_fighter_pass(f, asset, template_material, view, projection, template_draw);
+        submit_fighter_pass(f, menu_bank % TEAMS, asset, template_material, pass_lights,
+            view, projection, template_draw);
     }
 
     if (keep_head && keep_native_hands && obj >= 0 &&

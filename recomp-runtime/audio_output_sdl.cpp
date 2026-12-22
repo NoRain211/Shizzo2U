@@ -573,6 +573,7 @@ extern "C" void recomp_audio_output_submit(
         (voice.wet_stream != nullptr) != (wet_send && reverb_device != 0))) {
         destroyVoice(voice);
     }
+    const uint32_t preroll_ms = recomp_audio_is_hit_voice_slot(slot) ? 0u : kPrerollMs;
     if (!voice.stream) {
         /* A voice arrives as the float its dry matrix produces (32-bit input
            is IEEE float, 1.0 full scale: the HRTF mix); the wet stream stays
@@ -593,7 +594,7 @@ extern "C" void recomp_audio_output_submit(
         voice.sample_rate = sample_rate;
         voice.channels = channels;
         voice.ratio = 1.0f;
-        voice.level_ms = kPrerollMs;
+        voice.level_ms = static_cast<float>(preroll_ms);
     }
 
     const float gain = recomp_audio_db_to_gain(volume_hundredth_db);
@@ -613,12 +614,13 @@ extern "C" void recomp_audio_output_submit(
         dropBuffer(slot, "too-far-ahead");
         return;
     }
-    if (starved) {
-        if (!putSilence(voice, slot, sample_rate * kPrerollMs / 1000u, speakers)) return;
-        queued_ms = static_cast<float>(kPrerollMs);
+    if (starved && preroll_ms > 0u) {
+        if (!putSilence(voice, slot, sample_rate * preroll_ms / 1000u, speakers)) return;
+        queued_ms = static_cast<float>(preroll_ms);
         voice.level_ms = queued_ms;
     }
-    const float ratio = recomp_audio_rate_trim(voice.level_ms, queued_ms, kPrerollMs, kRateTrim);
+    const float ratio = preroll_ms > 0u
+        ? recomp_audio_rate_trim(voice.level_ms, queued_ms, preroll_ms, kRateTrim) : 1.0f;
     if (std::fabs(ratio - voice.ratio) >= 0.0005f) {
         voice.ratio = ratio;
         SDL_SetAudioStreamFrequencyRatio(voice.stream, ratio);
