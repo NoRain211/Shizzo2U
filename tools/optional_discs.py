@@ -148,7 +148,7 @@ def _has_doa3_costumes(root):
 
 
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
-DOA4_COSTUMES_LAYOUT = 3
+DOA4_COSTUMES_LAYOUT = 4
 
 
 def _doa4_costumes_available(root):
