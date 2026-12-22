@@ -1010,11 +1010,7 @@ def _sync_doa3_costumes(source_path):
         print("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", flush=True)
         return
     print("Importing DOA3 costumes...", flush=True)
-    try:
-        code = optional_discs._import_doa3_costumes(root, disc_path, subprocess.call, disc_dir=disc_dir)
-    except OSError as error:
-        print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
-        return
+    code = optional_discs._import_doa3_costumes(root, disc_path, subprocess.call, disc_dir=disc_dir)
     if code == 0:
         print("DOA3 soundtrack and costumes imported.", flush=True)
     else:
@@ -1077,7 +1073,10 @@ def main():
     finally:
         source.close()
     if sync_doa3:
-        _sync_doa3_costumes(args.source)
+        try:
+            _sync_doa3_costumes(args.source)
+        except OSError as error:
+            print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
     return 0
 
 

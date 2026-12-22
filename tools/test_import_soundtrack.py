@@ -1117,6 +1117,15 @@ class XbeTests(unittest.TestCase):
             call.assert_not_called()
             self.assertFalse((root / "private" / "launcher.json").exists())
 
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.object(soundtrack.optional_discs, "remember_discs", side_effect=PermissionError), \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(soundtrack.main(), 0)
+            self.assertIn("soundtrack was still imported", output.getvalue())
+            self.assertTrue((root / "jukebox" / "doa3" / "tracks.txt").is_file())
+
             # 2. In-game Jukebox import (game running): remembers doa3_source and defers costume write until restart.
             buf = io.StringIO()
             with mock.patch.object(soundtrack, "ROOT", str(root)), \
