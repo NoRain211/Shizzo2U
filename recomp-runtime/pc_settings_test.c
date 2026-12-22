@@ -310,8 +310,8 @@ void recomp_jukebox_request_page(void) { jb_requested = true; }
 bool recomp_jukebox_take_request(void) { const bool r = jb_requested; jb_requested = false; return r; }
 void recomp_jukebox_page_opened(void) { ++jb_opened; }
 void recomp_jukebox_page_closed(void) { ++jb_closed; }
-const char *recomp_jukebox_label(unsigned row) { static const char *const l[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS", "IMPORT DISC", "VERSUS MUSIC"}; return l[row]; }
-unsigned recomp_jukebox_choices(unsigned row) { return row == 1u ? 46u : 3u; }
+const char *recomp_jukebox_label(unsigned row) { static const char *const l[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS", "IMPORT DISC", "VERSUS MUSIC", "STAGE MUSIC"}; return l[row]; }
+unsigned recomp_jukebox_choices(unsigned row) { return row == 1u ? 46u : row == 7u ? 2u : 3u; }
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }
 void recomp_jukebox_confirm(unsigned row) { jb_confirmed = row; }

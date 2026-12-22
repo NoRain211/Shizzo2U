@@ -28,6 +28,7 @@
 #include "ko_replay.h"
 #include "big_xpr.h"
 #include "cpu_costume.h"
+#include "costume_inject.h"
 #include "extra_costumes.h"
 #include "multi_cloth.h"
 #include "christie.h"
@@ -995,6 +996,7 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    recomp_costume_inject_install();
     /* Christie plays once tools/import_christie.py has put her files in private/christie (installMods). */
     recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
@@ -1049,6 +1051,7 @@ static void bootGuest()
     std::atexit(recomp_xvoice_reset);
     std::atexit(recomp_live_voice_reset);
     std::atexit(recomp_dsound_api_shutdown);
+    std::atexit(recomp_jukebox_shutdown);
     recomp_watchdog_start();
     recomp_runtime.registers.esp = XBOX_STARTUP_STACK_TOP;
     std::fprintf(stderr, "recomp runner: entry=0x%08x image_end=0x%08x native-d3d8-dsound\n",

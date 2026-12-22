@@ -102,8 +102,8 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   `RECOMP_VOICE=0`) and VOICE OUTPUT OFF turn all voice off: the runner
   still offers Opus, but it captures, sends and plays nothing and drops the
   frames that arrive.
-- **Session text chat.** Press **T** in a Live session (lobby, fight or
-  spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
+- **Session text chat.** Press **T** in a Live session or while watching
+  on DOA TV to type a chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
   `overlay_imgui_panel.cpp`). **PC Settings > HUD > Text Chat** draws it
   bottom-left, stretched or floating across the bottom, or turns it off. Chat lives in host memory only so it cannot
@@ -401,6 +401,10 @@ slots until the viewer decides to join:
   (`TV_SCORE`, a 23-byte body) once a second while its game shows the
   fight, and the matchmaker adds them to that lobby's `TV_ROW`. A runner
   without it ignores the bytes; a matchmaker without it shows names only.
+- **Lobby chat:** Press **T** to chat with players and other viewers in the
+  lobby you're watching, even when it's full. Switching channels or leaving
+  clears your draft and chat history. **F8** toggles chat independently of
+  the DOA TV bar. This requires a matchmaker with DOA TV chat support.
 - **On-demand fan-out:** When a lobby has 0 spectators, fighters send 0 extra
   bytes. When 1 to 16 spectators tune in, one active fighter uploads DOA2U's
   native `msg10` stream (12 pkt/s, ~45 kbps) via `TV_PUBLISH` to the

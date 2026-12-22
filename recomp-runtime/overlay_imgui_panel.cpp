@@ -294,6 +294,10 @@ void drawCameraTelemetryBar(const RecompOverlayCameraHud &hud, float width, floa
         bar_w += gap * 8.0f + cam_w + speed_lbl_w + speed_val_w + fov_lbl_w + fov_val_w + roll_lbl_w + roll_val_w +
             slider_w + 22.0f * s + (pips_w > 0.0f ? 6.0f * s + pips_w : 0.0f);
     }
+    const bool has_suit = hud.suit[0] != '\0';
+    const float suit_lbl_w = ImGui::CalcTextSize("SUIT").x;
+    const float suit_val_w = has_suit ? ImGui::CalcTextSize(hud.suit).x : 0.0f;
+    if (has_suit) bar_w += gap * 2.0f + suit_lbl_w + 5.0f * s + suit_val_w;
     const float bar_h = text_h + pad_y * 2.0f + 4.0f * s;
 
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.025f), 0, ImVec2(0.5f, 0.0f));
@@ -370,6 +374,14 @@ void drawCameraTelemetryBar(const RecompOverlayCameraHud &hud, float width, floa
         dl->AddText(ImVec2(x, cy - text_h * 0.5f), kMutedCol, "ROLL");
         x += roll_lbl_w + 5.0f * s;
         drawDegreeText(x, roll_val, hud.roll_deg != 0 ? IM_COL32(114, 212, 255, 255) : kMutedCol);
+        x += roll_val_w;
+    }
+
+    if (has_suit) {
+        drawDivider(x);
+        dl->AddText(ImVec2(x, cy - text_h * 0.5f), kMutedCol, "SUIT");
+        x += suit_lbl_w + 5.0f * s;
+        dl->AddText(ImVec2(x, cy - text_h * 0.5f), kBrightCol, hud.suit);
     }
 
     ImGui::End();
@@ -797,7 +809,7 @@ void chatText(const ImVec4 &col, const char *text, float wrap_x, bool shadow)
 /* Twitch-style chat feed, bottom-left (Left) or across the bottom (Stretch with a
    panel, Float without), auto-fading after RECOMP_LIVE_CHAT_HOLD_MS..FADE_MS
    unless the input box is open. */
-void buildChatPanel(float width, float height)
+void buildChatPanel(float width, float height, float display_aspect)
 {
     RecompLiveChatSnapshot snap;
     const uint64_t now_ms = recomp_host_monotonic_ms_u64();
@@ -818,7 +830,14 @@ void buildChatPanel(float width, float height)
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
         (floating ? ImGuiWindowFlags_NoBackground : 0);
 
-    ImGui::SetNextWindowPos(ImVec2(width * 0.02f, height * 0.93f), 0, ImVec2(0.0f, 1.0f));
+    float bottom = height * 0.93f;
+    if (snap.watching_tv) {
+        /* Keep clear of the watching bar at y=412 even when the game is letterboxed. */
+        const auto picture = recomp_overlay_hud_compute_layout(
+            width, height, display_aspect, false, false, false, false).picture;
+        bottom = picture.y0 + picture.height() * (404.0f / kReferenceHeight);
+    }
+    ImGui::SetNextWindowPos(ImVec2(width * 0.02f, bottom), 0, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f), ImVec2(panel_w, height * 0.48f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.04f, 0.07f, snap.typing ? 0.82f : 0.58f));
     ImGui::Begin("recomp-live-chat", nullptr, flags);
@@ -954,7 +973,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
     if (has_modal_text) {
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);
     }
-    buildChatPanel(io.DisplaySize.x, io.DisplaySize.y);
+    buildChatPanel(io.DisplaySize.x, io.DisplaySize.y, display_aspect);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     return draw_data != nullptr && draw_data->CmdListsCount > 0 ? draw_data : nullptr;

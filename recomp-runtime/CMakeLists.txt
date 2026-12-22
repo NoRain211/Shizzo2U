@@ -55,6 +55,20 @@ function(recomp_download_verified url dest expected_sha256)
     file(RENAME "${_tmp}" "${dest}")
 endfunction()
 
+# user_music.cpp plays MP3, WAV and FLAC from the user_music folder. Windows
+# decodes with Media Foundation (loaded at runtime); macOS and Linux use miniaudio.
+if(NOT WIN32)
+    set(_miniaudio_dir "${CMAKE_BINARY_DIR}/_deps/miniaudio")
+    recomp_download_verified(
+        https://raw.githubusercontent.com/mackron/miniaudio/0.11.22/miniaudio.h
+        "${_miniaudio_dir}/miniaudio.h"
+        9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410)
+    set_source_files_properties(user_music.cpp PROPERTIES INCLUDE_DIRECTORIES "${_miniaudio_dir}")
+endif()
+if(WIN32)
+    set(RECOMP_MEDIA_FOUNDATION mfuuid ole32)
+endif()
+
 if(MINGW)
     # Match the Windows SDK default so Windows 10 media and audio declarations exist.
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -592,8 +606,10 @@ add_executable(recomp_costume_teams_test costume_teams.c costume_teams_test.c)
 add_test(NAME recomp-runtime-costume-teams COMMAND recomp_costume_teams_test)
 add_executable(recomp_costume_pose_test costume_pose.c d3d_draw_model.c suit_joints.c body_joints.c suit_legs.c suit_skirt.c suit_chain.c costume_pose_test.c)
 add_test(NAME recomp-runtime-costume-pose COMMAND recomp_costume_pose_test)
+add_executable(recomp_costume_inject_test costume_inject.c d3d_draw_model.c costume_inject_test.c)
+add_test(NAME recomp-runtime-costume-inject COMMAND recomp_costume_inject_test)
 if(NOT MSVC)
-    foreach(_suit_test recomp_suit_recipe_test recomp_suit_joints_test recomp_suit_skirt_test recomp_suit_chain_test recomp_costume_pose_test)
+    foreach(_suit_test recomp_suit_recipe_test recomp_suit_joints_test recomp_suit_skirt_test recomp_suit_chain_test recomp_costume_pose_test recomp_costume_inject_test)
         target_link_libraries(${_suit_test} PRIVATE m)
     endforeach()
 endif()
@@ -669,12 +685,12 @@ endif()
 # music for tools/import_soundtrack.py, into the game's ADX.
 add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
-add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c
+add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c adx_encoder.c adx_decoder.c
     input_host_win32.c input_bindings.c input_keyboard_win32.c)
 # jukebox.c asks the input host what this pad calls its A button.
 recomp_use_sdl3(recomp_jukebox_test)
 if(WIN32)
-    target_link_libraries(recomp_jukebox_test PRIVATE user32)
+    target_link_libraries(recomp_jukebox_test PRIVATE user32 ${RECOMP_MEDIA_FOUNDATION})
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
@@ -1333,10 +1349,11 @@ if(RECOMP_PROGRAM_DIR)
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
+        costume_inject.c costume_asset.c costume_menu.c costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
         game_hud_text.c extra_costumes.c multi_cloth.c multi_cloth_load.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
         language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
@@ -1408,7 +1425,7 @@ if(RECOMP_PROGRAM_DIR)
     endif()
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
-        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32)
+        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
     endif()
     # The presenter only lends its headers here; each runner links its own.
     target_link_libraries(recomp_runner_objects PRIVATE ${_runner_libraries} recomp_d3d_presenter)

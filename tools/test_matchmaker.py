@@ -1000,6 +1000,89 @@ class LiveTest(unittest.TestCase):
         _, flood = send_chat(A_AT, b"too fast", 1.6)
         self.assertEqual(mm.DONE_BODY.unpack(flood[0][0][14:])[1], mm.E_FAIL)
 
+    def test_tv_chat_follows_the_watched_lobby_without_taking_a_slot(self):
+        self.online()
+        full = self.put(slots=(2, 0, 0, 0))[2]
+        other = self.put()[2]
+        self.join(B_AT, B, full, 0.1)
+        self.members(full, [A, B], 0.2)
+
+        def chat(sender, kid, now, recipients):
+            req = self.next_request()
+            body = mm.CHAT_BODY.pack(req, kid, 2) + b"gg"
+            replies = self.send(live(mm.CHAT, body), sender, now)
+            expected = mm.HRESULT_OK if recipients else mm.E_INVALIDARG
+            self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, expected))
+            self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], recipients)
+
+        self._tv_watch(C_AT, full, mm.TV_ACTION_WATCH, self.next_request(), 0.3)
+        chat(C_AT, full, 0.4, [A_AT, B_AT, C_AT])
+        chat(B_AT, full, 0.5, [A_AT, B_AT, C_AT])
+        self.assertNotIn(C, self.server.sessions[full].members)
+        self.assertFalse(self.server.accounts[C].state & mm.PRESENCE_SESSION)
+        self.server.mutes.setdefault(B, set()).add(C)
+        self.server.mutes.setdefault(C, set()).add(B)
+        chat(C_AT, full, 0.6, [A_AT, C_AT])
+        chat(B_AT, full, 0.7, [A_AT, B_AT])
+
+        self._tv_watch(C_AT, other, mm.TV_ACTION_WATCH, self.next_request(), 0.8)
+        chat(C_AT, full, 0.9, [])
+        chat(A_AT, full, 1.0, [A_AT, B_AT])
+        d_proof = proof_for(bytes((3,)) * 32)
+        d_at = ("198.51.100.77", 45000)
+        self.logon(d_at, xuid_for(d_proof), d_proof, b"RYU", now=1.05)
+        self._tv_watch(d_at, other, mm.TV_ACTION_WATCH, self.next_request(), 1.06)
+        chat(C_AT, other, 1.1, [A_AT, C_AT, d_at])
+        self._tv_watch(C_AT, other, mm.TV_ACTION_LEAVE, self.next_request(), 1.2)
+        chat(C_AT, other, 1.3, [])
+        chat(A_AT, other, 1.4, [A_AT, d_at])
+
+        self.send(live(mm.SESSION_PUT, put_body(self.next_request(), other, (0, 0, 1, 7))), A_AT, 1.5)
+        chat(d_at, other, 1.6, [])
+        chat(A_AT, other, 1.7, [A_AT])
+
+    def test_tv_chat_leave_does_not_revoke_a_newer_watch(self):
+        self.online()
+        full = self.put(slots=(2, 0, 0, 0))[2]
+        other = self.put()[2]
+        self.join(B_AT, B, full, 0.1)
+        self.members(full, [A, B], 0.2)
+        self._tv_watch(C_AT, full, mm.TV_ACTION_WATCH, self.next_request(), 0.3)
+        self._tv_watch(C_AT, other, mm.TV_ACTION_WATCH, self.next_request(), 0.4)
+        # A delayed LEAVE for the old channel must not remove the newer watch.
+        self._tv_watch(C_AT, full, mm.TV_ACTION_LEAVE, self.next_request(), 0.5)
+        self.assertIn(C, self.server.sessions[other].tv.spectators)
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, other, 2) + b"gg"
+        replies = self.send(live(mm.CHAT, body), C_AT, 0.6)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.HRESULT_OK))
+        self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], [A_AT, C_AT])
+
+    def test_tv_chat_requires_the_current_build_after_account_relogon(self):
+        self.online()
+        kid = self.put(slots=(2, 0, 0, 0))[2]
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, self.next_request(), 0.1)
+        # The same account signs in from another endpoint on a different build: the
+        # inherited spectator entry must not keep its chat eligibility.
+        c2_at = ("192.0.2.45", 40001)
+        req, _, challenge = self.challenge(c2_at, C, 0.2)
+        login = logon_body(req, C, THIRD_PROOF, OTHER_BUILD, TITLE, 0, NO_KID, b"HAYATE", challenge)
+        answers = self.send(live(mm.LOGON, login), c2_at, 0.2)
+        self.assertCountEqual([(p[5], to) for p, to in answers], [(mm.LOGGED, c2_at), (mm.TV_NOTIFY, A_AT)])
+        self.assertNotIn(C, self.server.sessions[kid].tv.spectators)
+        # Even a stale entry must not give a different build chat access.
+        self.server.sessions[kid].tv.spectators[C] = True
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, kid, 2) + b"gg"
+        replies = self.send(live(mm.CHAT, body), c2_at, 0.3)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.E_INVALIDARG))
+        req = self.next_request()
+        body = mm.CHAT_BODY.pack(req, kid, 2) + b"hi"
+        replies = self.send(live(mm.CHAT, body), A_AT, 0.4)
+        self.assertEqual(mm.DONE_BODY.unpack_from(replies[0][0], mm.ASKED - mm.TOKEN), (req, mm.HRESULT_OK))
+        self.assertCountEqual([dst for pkt, dst in replies if pkt[5] == mm.CHAT_MSG], [A_AT])
+
     def test_members_behind_one_router_pair_past_the_address_cap(self):
         router = "198.51.100.20"
         fourth = proof_for(bytes((3,)) * 32)

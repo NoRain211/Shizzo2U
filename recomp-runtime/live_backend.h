@@ -294,6 +294,8 @@ struct RecompLiveBackend {
     void (*tv_set_callbacks)(void *self, const RecompLiveTvCallbacks *callbacks);
     /* A host's scoreboard for its public lobby kid (optional). */
     void (*tv_score)(void *self, const uint8_t kid[8], const RecompLiveTvScore *score);
+    /* True while the account is logged on; a lost account ends DOA TV chat eligibility. */
+    bool (*account_online)(void *self);
 };
 
 /* The backend live_xapi.c uses; NULL until recomp_live_backend_set. */

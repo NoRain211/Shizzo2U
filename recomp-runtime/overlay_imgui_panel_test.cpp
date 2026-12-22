@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "live_chat.h"
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
 #include "overlay_imgui_panel.h"
@@ -124,6 +125,24 @@ int main()
     recomp_overlay_hud_set_hidden(false);
     recomp_overlay_hud_publish_frame_data(nullptr);
     recomp_overlay_hud_publish_netplay(nullptr);
+
+    /* A 16:9 picture in a 640x480 window starts at y=60 and is 360 pixels tall. */
+    const uint8_t kid[8] = {1u};
+    recomp_live_chat_set_session(kid, true);
+    recomp_live_chat_tick(1u, true, false);
+    recomp_live_chat_receive(kid, 42u, "Player", "gg", 2u);
+    ImDrawData *chat = nullptr;
+    for (int frame = 0; frame < 3; ++frame)
+        chat = recomp_overlay_imgui_render(state, 640u, 480u, 16.0f / 9.0f, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+    float chat_bottom = 0.0f;
+    if (chat != nullptr) {
+        for (const auto *list : chat->CmdLists)
+            for (const auto &v : list->VtxBuffer)
+                if (v.pos.y > chat_bottom) chat_bottom = v.pos.y;
+    }
+    expect("TV chat renders above the watching bar", chat_bottom > 0.0f && chat_bottom < 60.0f + 412.0f * 0.75f);
+    recomp_live_chat_reset();
 
     /* Worst-case strings across all 3 pages + top Frame Meter */
     RecompOverlayFrameData fd{};

@@ -13,6 +13,30 @@
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #condition); return 1; } } while (0)
 
+/* A combo held with the left stick's click, as the swimsuit switch uses. */
+static uint16_t combo_seen;
+static uint32_t combo_disconnect_port = 99u;
+
+static bool combo_on_left_thumb(uint32_t port, const RecompInputGamepad *gamepad)
+{
+    if (!gamepad) {
+        combo_disconnect_port = port;
+        return false;
+    }
+    combo_seen = gamepad->buttons;
+    return (gamepad->buttons & 0x0040u) != 0;
+}
+
+static uint16_t captured_clicks;
+
+/* A capture hook that takes the pad, as the free camera does while it flies. */
+static void capture_all(uint32_t port, RecompInputGamepad *gamepad, uint16_t stick_clicks)
+{
+    (void)port;
+    captured_clicks = stick_clicks;
+    memset(gamepad, 0, sizeof *gamepad);
+}
+
 static int pad_source(const char *name)
 {
     for (int i = 0; recomp_input_host_source_name(true, i) != NULL; ++i)
@@ -663,6 +687,38 @@ int main(int argc, char **argv)
     CHECK(rumbled[1] == 0x12345678u && rumbled[0] == 0u);
     recomp_input_host_set_vibration(1u, 0u, 0u);
     CHECK(rumbled[1] == 0u);
+
+    /* With a combo hook set the stick clicks never reach the game; while the
+       hook reports its combo held, the other buttons and the sticks do not
+       either. Back stays the game's. */
+    recomp_input_host_set_combo_hook(combo_on_left_thumb);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.buttons == 0x0020u); /* BACK; RIGHT_THUMB withheld */
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu);
+    CHECK(combo_seen == 0x00a0u);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_DPAD_UP, true);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.buttons == 0x0020u); /* BACK only */
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] == 0u);
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_LTRIG] == 0u);
+    CHECK(pad.thumb_lx == 0 && pad.thumb_ry == 0);
+    CHECK(combo_seen == 0x00e1u);
+    /* A capture hook still sees the stick clicks the combo hook withholds,
+       and what it leaves is what the game gets. */
+    recomp_input_host_set_capture_hook(capture_all);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(captured_clicks == 0x00c0u);
+    CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    recomp_input_host_set_capture_hook(NULL);
+    /* Disconnected port notifies combo_hook with NULL so menu state resets. */
+    CHECK(!recomp_input_host_sample(2u, &pad));
+    CHECK(combo_disconnect_port == 2u);
+    recomp_input_host_set_combo_hook(NULL);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_DPAD_UP, false);
+
     SDL_Thread *thread = SDL_CreateThread(other_thread, "other", NULL);
     int other_ok = 0;
     CHECK(thread != NULL);

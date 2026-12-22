@@ -76,7 +76,7 @@ ED_PER_SECOND = 10  # Ed25519 signs and checks per IPv4 or IPv6 /48 between swee
 ED_GLOBAL_PER_SECOND = 40  # Ed25519 signs and checks across the whole server per second
 ED_NONCE_LABEL = b"doa2u-nonce"  # what an ED_NONCE's signature covers first
 ED_XUID_PREFIX = b"doa2u-ed25519-xuid"  # domain separator for Ed25519 XUIDs vs HMAC proofs
-CHAT, CHAT_MSG = 46, 47  # session text chat request (client -> server) and broadcast (server -> session members)
+CHAT, CHAT_MSG = 46, 47  # session text chat request and broadcast to members and DOA TV viewers
 MAX_CHAT = 180  # max UTF-8/ASCII bytes of one chat message
 CHAT_PER_WINDOW = 5  # max chat messages per account in CHAT_WINDOW_SECONDS
 CHAT_WINDOW_SECONDS = 5.0
@@ -1210,6 +1210,11 @@ class Matchmaker:
         return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
                 (account.xuid in session.members or pair_key(account.xuid, session.host.xuid) in self.live_pairs))
 
+    def can_chat(self, session, account):
+        return self.session_member(session, account) or (
+            session.public_session and account.digest == session.digest and
+            account.xuid in session.tv.spectators)
+
     def live_chat(self, body, nonce, sender, now):
         """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""
         req, kid, length = CHAT_BODY.unpack_from(body)
@@ -1218,7 +1223,7 @@ class Matchmaker:
         if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         session = self.sessions.get(kid)
-        if session is None or not self.session_member(session, me):
+        if session is None or not self.can_chat(session, me):
             return self.done(req, E_INVALIDARG, sender, nonce)
         times = [t for t in self.chat_times.get(me.xuid, ()) if now - t < CHAT_WINDOW_SECONDS]
         if len(times) >= CHAT_PER_WINDOW:
@@ -1233,7 +1238,7 @@ class Matchmaker:
         payload = CHAT_MSG_BODY.pack(kid, me.xuid, padded(me.gamertag, 16), len(clean)) + clean
         answers = self.done(req, HRESULT_OK, sender, nonce)
         for account in self.by_endpoint.values():
-            if not online(account, now) or not self.session_member(session, account):
+            if not online(account, now) or not self.can_chat(session, account):
                 continue
             if account is not me and me.xuid in self.mutes.get(account.xuid, ()):
                 continue

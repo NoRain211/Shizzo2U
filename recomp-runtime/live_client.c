@@ -1445,6 +1445,12 @@ static bool client_local_user(void *self, RecompLiveUser *user)
     return true;
 }
 
+static bool client_account_online(void *self)
+{
+    (void)self;
+    return live.attached && live.logged_on;
+}
+
 static RecompLiveRequest client_logon(void *self)
 {
     (void)self;
@@ -1987,6 +1993,7 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     live.backend.local_user = client_local_user;
     live.backend.logon = client_logon;
     live.backend.logoff = client_logoff;
+    live.backend.account_online = client_account_online;
     live.backend.session_create = client_session_create;
     live.backend.session_update = client_session_update;
     live.backend.session_delete = client_session_delete;
