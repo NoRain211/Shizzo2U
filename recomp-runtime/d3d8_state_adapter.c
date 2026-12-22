@@ -360,6 +360,13 @@ static void set_vertex_shader(void)
         kernel_return(1u, 0u);
         return;
     }
+    if (declaration == RECOMP_D3D_DEFAULT_DECLARATION &&
+        handle == *recomp_memory_u32(device + DEV_SHADER_HANDLE)) {
+        *recomp_memory_u32(D3D_DIRTY) |= 0x70u;
+        *recomp_memory_u32(device + DEV_PROGRAM_SLOT) = 0u;
+        kernel_return(1u, 0u);
+        return;
+    }
     const uint32_t old_flags = *recomp_memory_u32(declaration + 4u);
     const uint32_t old_mask = *recomp_memory_u32(declaration + 0x10u);
     uint32_t *image = (uint32_t *)(void *)recomp_memory(

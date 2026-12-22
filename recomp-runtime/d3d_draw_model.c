@@ -32,10 +32,16 @@ bool recomp_d3d_normal_transform(const float world[16], float normal[16])
 {
     float n[16], determinant;
     if (!recomp_d3d_normal_adjugate(world, n, &determinant)) return false;
-    for (uint32_t i = 0; i < 16; ++i) {
-        n[i] /= fabsf(determinant);
-        if (!isfinite(n[i])) return false;
+    const float denom = fabsf(determinant);
+    for (uint32_t row = 0u; row < 3u; ++row) {
+        for (uint32_t col = 0u; col < 3u; ++col) {
+            const float v = n[row * 4u + col] / denom;
+            if (!isfinite(v)) return false;
+            n[row * 4u + col] = v;
+        }
+        n[row * 4u + 3u] = 0.0f;
     }
+    n[12] = n[13] = n[14] = n[15] = 0.0f;
     memcpy(normal, n, sizeof n);
     return true;
 }

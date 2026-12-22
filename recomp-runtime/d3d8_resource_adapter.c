@@ -30,13 +30,15 @@ static uint32_t arg(uint32_t index) { return kernel_arg(index + 1u); }
 
 void recomp_d3d8_resource_reset(void)
 {
-    for (uint32_t i = 0u; i < OWNED_SLOTS; ++i) {
+    for (uint32_t i = 0u; i < owned_high_water; ++i) {
         if (owned[i].header != 0u) {
             if (owned[i].allocation != 0u) recomp_kernel_free_pool(owned[i].allocation);
             recomp_kernel_free_pool(owned[i].header);
         }
     }
-    memset(owned, 0, sizeof owned);
+    if (owned_high_water != 0u) {
+        memset(owned, 0, owned_high_water * sizeof *owned);
+    }
     inline_texture = (RecompD3dTextureDesc){0};
     owned_high_water = 0u;
     inline_texture_active = false;
@@ -89,7 +91,7 @@ bool recomp_d3d8_resource_state_equal(const void *left, const void *right, size_
 
 static OwnedResource *ownership(uint32_t header)
 {
-    for (uint32_t i = 0u; i < OWNED_SLOTS; ++i) {
+    for (uint32_t i = 0u; i < owned_high_water; ++i) {
         if (owned[i].header == header) return &owned[i];
     }
     return NULL;
@@ -97,12 +99,15 @@ static OwnedResource *ownership(uint32_t header)
 
 static bool own(uint32_t header, uint32_t allocation)
 {
-    for (uint32_t i = 0u; i < OWNED_SLOTS; ++i) {
+    for (uint32_t i = 0u; i < owned_high_water; ++i) {
         if (owned[i].header == 0u) {
             owned[i] = (OwnedResource){header, allocation};
-            if (i >= owned_high_water) owned_high_water = i + 1u;
             return true;
         }
+    }
+    if (owned_high_water < OWNED_SLOTS) {
+        owned[owned_high_water++] = (OwnedResource){header, allocation};
+        return true;
     }
     return false;
 }

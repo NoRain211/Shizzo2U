@@ -96,6 +96,18 @@ static uint8_t visibility_valid[VISIBILITY_TESTS];
 static uint32_t visibility_high_water, visibility_pending_count;
 static bool last_submitted_gamma_valid;
 static uint8_t last_submitted_gamma[3][256];
+static struct {
+    bool valid;
+    uint32_t color_ptr;
+    uint32_t depth_ptr;
+    uint32_t scale[2];
+    RecompD3dSurfaceHeader color_hdr;
+    RecompD3dSurfaceHeader main_color_hdr;
+    RecompD3dSurfaceHeader front_color_hdr;
+    RecompD3dSurfaceHeader depth_hdr;
+    RecompD3dSurfaceHeader main_depth_hdr;
+    RecompD3dPresenterTarget target;
+} target_cache;
 /* InsertCallback callbacks wait for the second following Swap. The guest
    skips a test while its callback is pending, so the GPU may run a frame
    behind instead of every poll waiting for it (issue #118), and guest state
@@ -219,6 +231,7 @@ void recomp_d3d8_state_restore(const void *state)
     device_state = in->device;
     frame_state = in->frame;
     recomp_d3d8_render_state_restore(&in->render);
+    target_cache.valid = false;
     back_buffer_displayed = in->back_buffer_displayed;
     back_buffer_saved = in->back_buffer_saved;
     display_mode_pending = in->display_mode_pending;
@@ -285,19 +298,8 @@ uint32_t recomp_d3d8_require_device(void)
     return DEVICE;
 }
 
-void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
+static void submit_resolved(const RecompD3dPresenterCommand *command)
 {
-    /* X8R8G8B8 (0x07) targets store no alpha and sample it as 1; host targets are
-       BGRA8, so clear alpha to 1 and leave it unwritten. Tina's Story ending (0x258a30)
-       blends its alternating scene textures by that alpha. */
-    RecompD3dPresenterCommand opaque;
-    if ((command->type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR && command->data.clear.target.color.format_byte == 7u) ||
-        (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && command->data.draw.target.color.format_byte == 7u)) {
-        opaque = *command;
-        if (opaque.type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR) opaque.data.clear.color |= 0xff000000u;
-        else opaque.data.draw.blend.color_write_mask &= 7u;
-        command = &opaque;
-    }
     if ((command->type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR && command->data.clear.clear_color &&
          !command->data.clear.target.offscreen) ||
         (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && !command->data.draw.target.offscreen)) {
@@ -326,6 +328,32 @@ void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
             submitted_draws, command->data.draw.fvf, command->data.draw.vertex_count,
             command->data.draw.has_texture, command->data.draw.texture.format_byte);
     }
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void submit_opaque_x8(const RecompD3dPresenterCommand *command)
+{
+    /* X8R8G8B8 (0x07) targets store no alpha and sample it as 1; host targets are
+       BGRA8, so clear alpha to 1 and leave it unwritten. Tina's Story ending (0x258a30)
+       blends its alternating scene textures by that alpha. */
+    RecompD3dPresenterCommand opaque = *command;
+    if (opaque.type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR) opaque.data.clear.color |= 0xff000000u;
+    else opaque.data.draw.blend.color_write_mask &= 7u;
+    submit_resolved(&opaque);
+}
+
+void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
+{
+    if ((command->type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR && command->data.clear.target.color.format_byte == 7u) ||
+        (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && command->data.draw.target.color.format_byte == 7u)) {
+        submit_opaque_x8(command);
+        return;
+    }
+    submit_resolved(command);
 }
 
 bool recomp_d3d8_draw_skippable(bool offscreen)
@@ -445,6 +473,7 @@ void recomp_d3d8_shutdown(void)
     content_widescreen = false;
     content_aspect = 0.0f;
     last_submitted_gamma_valid = false;
+    target_cache.valid = false;
     memset(pending_callbacks, 0, sizeof pending_callbacks);
     pending_callback_count = 0u;
 }
@@ -473,16 +502,42 @@ static void target_surface(uint32_t surface, bool depth, RecompD3dTextureDesc *d
 
 static void resolve_target(uint32_t color, uint32_t depth, RecompD3dPresenterTarget *target)
 {
+    const uint32_t main_color_addr = color_header(0u);
+    const uint32_t front_color_addr = color_header(1u);
+    const uint32_t main_depth_addr = DEVICE + DEPTH_HEADER;
+    if (recomp_fast_ram != NULL &&
+        target_cache.valid &&
+        target_cache.color_ptr == color &&
+        target_cache.depth_ptr == depth &&
+        target_cache.scale[0] == device_state.scale[0] &&
+        target_cache.scale[1] == device_state.scale[1]) {
+        const size_t hdr_size = sizeof(RecompD3dSurfaceHeader);
+        bool match =
+            memcmp(recomp_memory_fast(color, hdr_size), &target_cache.color_hdr, hdr_size) == 0 &&
+            (color == main_color_addr ||
+             memcmp(recomp_memory_fast(main_color_addr, hdr_size), &target_cache.main_color_hdr, hdr_size) == 0) &&
+            memcmp(recomp_memory_fast(front_color_addr, hdr_size), &target_cache.front_color_hdr, hdr_size) == 0;
+        if (match && depth != 0u) {
+            match =
+                memcmp(recomp_memory_fast(depth, hdr_size), &target_cache.depth_hdr, hdr_size) == 0 &&
+                (depth == main_depth_addr ||
+                 memcmp(recomp_memory_fast(main_depth_addr, hdr_size), &target_cache.main_depth_hdr, hdr_size) == 0);
+        }
+        if (match) {
+            *target = target_cache.target;
+            return;
+        }
+    }
     *target = (RecompD3dPresenterTarget){0};
     RecompD3dTextureDesc main_color, front_color;
-    if (color == color_header(0u)) {
-        target_surface(color_header(0u), false, &main_color);
+    if (color == main_color_addr) {
+        target_surface(main_color_addr, false, &main_color);
         target->color = main_color;
     } else {
         target_surface(color, false, &target->color);
-        target_surface(color_header(0u), false, &main_color);
+        target_surface(main_color_addr, false, &main_color);
     }
-    target_surface(color_header(1u), false, &front_color);
+    target_surface(front_color_addr, false, &front_color);
     if (target->color.data == front_color.data) recomp_stop(2, "d3d8:target-front-buffer-unbound");
     target->offscreen = target->color.data != main_color.data;
     if (!target->offscreen && (target->color.width != main_color.width ||
@@ -493,12 +548,12 @@ static void resolve_target(uint32_t color, uint32_t depth, RecompD3dPresenterTar
     target->no_depth = depth == 0u;
     if (depth != 0u) {
         RecompD3dTextureDesc main_depth;
-        if (depth == DEVICE + DEPTH_HEADER) {
-            target_surface(DEVICE + DEPTH_HEADER, true, &main_depth);
+        if (depth == main_depth_addr) {
+            target_surface(main_depth_addr, true, &main_depth);
             target->depth = main_depth;
         } else {
             target_surface(depth, true, &target->depth);
-            target_surface(DEVICE + DEPTH_HEADER, true, &main_depth);
+            target_surface(main_depth_addr, true, &main_depth);
         }
         if (target->depth.width != target->color.width || target->depth.height != target->color.height)
             recomp_stop(2, "d3d8:target-depth-size-unbound");
@@ -522,6 +577,24 @@ static void resolve_target(uint32_t color, uint32_t depth, RecompD3dPresenterTar
         target->depth.width /= device_state.scale[0];
         target->depth.height /= device_state.scale[1];
     }
+    target_cache.color_ptr = color;
+    target_cache.depth_ptr = depth;
+    target_cache.scale[0] = device_state.scale[0];
+    target_cache.scale[1] = device_state.scale[1];
+    memcpy(&target_cache.color_hdr, recomp_memory_fast(color, sizeof(RecompD3dSurfaceHeader)),
+        sizeof(RecompD3dSurfaceHeader));
+    memcpy(&target_cache.main_color_hdr, recomp_memory_fast(main_color_addr, sizeof(RecompD3dSurfaceHeader)),
+        sizeof(RecompD3dSurfaceHeader));
+    memcpy(&target_cache.front_color_hdr, recomp_memory_fast(front_color_addr, sizeof(RecompD3dSurfaceHeader)),
+        sizeof(RecompD3dSurfaceHeader));
+    if (depth != 0u) {
+        memcpy(&target_cache.depth_hdr, recomp_memory_fast(depth, sizeof(RecompD3dSurfaceHeader)),
+            sizeof(RecompD3dSurfaceHeader));
+        memcpy(&target_cache.main_depth_hdr, recomp_memory_fast(main_depth_addr, sizeof(RecompD3dSurfaceHeader)),
+            sizeof(RecompD3dSurfaceHeader));
+    }
+    target_cache.target = *target;
+    target_cache.valid = true;
 }
 
 void recomp_d3d8_target(RecompD3dPresenterTarget *target)
@@ -697,6 +770,7 @@ static void create_device(void)
         }
     }
     device_state = candidate;
+    target_cache.valid = false;
     content_widescreen = (request.presentation.flags & 0x10u) != 0u;
     content_aspect = content_widescreen ? recomp_kernel_widescreen_aspect() : 4.0f / 3.0f;
     write_initial_device(&request.presentation);
@@ -845,6 +919,7 @@ static void set_render_target(void)
     RecompD3dPresenterTarget target;
     resolve_target(color, depth, &target);
     recomp_d3d8_resource_set_render_targets(color, depth);
+    target_cache.valid = false;
     if (depth != 0u) {
         *recomp_memory_u32(DEVICE + 0x948u) = 0x4b7fffffu;
         *recomp_memory_u32(DEVICE + 0x94cu) = target.depth.linear ? target.depth.pitch : target.depth.width * 4u;
@@ -939,6 +1014,7 @@ static void swap(void)
     *recomp_memory_u32(DEVICE + 0x2404u + completed_bank * 4u) = 0u;
     *recomp_memory_u32(DEVICE + 0x1de4u) = result.command.data.present.swap_counter;
     for (uint32_t i = 0; i < 2u; ++i) store(color_header(i), &device_state.color[i], sizeof device_state.color[i]);
+    target_cache.valid = false;
     *recomp_memory_u32(DEVICE + FRAME_COUNTER) = result.command.data.present.swap_counter;
     run_due_callbacks(result.command.data.present.swap_counter);
     if (recomp_d3d_present_hook != NULL) recomp_d3d_present_hook(result.command.data.present.swap_counter);
@@ -1219,6 +1295,7 @@ static void reset_device(void)
     flush(true);
     /* Same native attachments: retain displayed pixels and all non-RT state. */
     device_state = candidate;
+    target_cache.valid = false;
     for (uint32_t i = 0u; i < 2u; ++i)
         store(color_header(i), &candidate.color[i], sizeof candidate.color[i]);
     store(DEVICE + DEPTH_HEADER, &candidate.depth, sizeof candidate.depth);

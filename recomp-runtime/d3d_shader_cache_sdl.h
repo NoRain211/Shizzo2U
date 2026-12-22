@@ -86,16 +86,33 @@ bool drawShaderSource(const RecompD3dDrawShaderKey &draw_key, uint8_t output, ui
     return true;
 }
 
+uint64_t cachedProgramHash(RecompD3dPresenter *presenter, const uint32_t (*program)[4], uint32_t count)
+{
+    if (count == 0u || program == nullptr) return 0u;
+    if (presenter != nullptr && presenter->replay_serial != 0u && presenter->replay_geometry) {
+        const size_t idx = (reinterpret_cast<uintptr_t>(program) >> 6u) & (RecompD3dPresenter::kProgramHashSlots - 1u);
+        auto &slot = presenter->program_hash_memo[idx];
+        if (slot.serial == presenter->replay_serial && slot.program == program && slot.count == count) {
+            return slot.hash;
+        }
+        const uint64_t hash = hashBytes(program, count * 16u);
+        slot = {presenter->replay_serial, program, count, hash};
+        return hash;
+    }
+    return hashBytes(program, count * 16u);
+}
+
 /* The cache key of draw_key's shader for one output, with samples as the MSAA
    count of a depth-bias key. A draw builds it once and varies only the output
    (withOutput, depthOnlyKey), so its program is hashed once. */
-ShaderKey drawShaderKey(const RecompD3dDrawShaderKey &draw_key, uint8_t output, uint32_t samples)
+ShaderKey drawShaderKey(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
+    uint8_t output, uint32_t samples)
 {
     ShaderKey key;
     std::memset(static_cast<void *>(&key), 0, sizeof key);  // hashed and compared as bytes, padding included
     key.fvf = draw_key.fvf;
     key.program_count = draw_key.program_count;
-    key.program_hash = draw_key.program_count ? hashBytes(draw_key.program, draw_key.program_count * 16u) : 0u;
+    key.program_hash = cachedProgramHash(presenter, draw_key.program, draw_key.program_count);
     key.scaled_depth_bias = draw_key.scaled_depth_bias;
     key.sample_depth_bias = draw_key.sample_depth_bias;
     key.output = output;
@@ -104,6 +121,11 @@ ShaderKey drawShaderKey(const RecompD3dDrawShaderKey &draw_key, uint8_t output, 
     key.per_pixel_lighting = draw_key.per_pixel_lighting;
     key.samples = draw_key.sample_depth_bias ? samples : 0u;
     return key;
+}
+
+ShaderKey drawShaderKey(const RecompD3dDrawShaderKey &draw_key, uint8_t output, uint32_t samples)
+{
+    return drawShaderKey(nullptr, draw_key, output, samples);
 }
 
 ShaderKey withOutput(ShaderKey key, uint8_t output)

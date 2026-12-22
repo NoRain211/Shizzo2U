@@ -77,7 +77,8 @@ constexpr char kRecompD3dFullscreenTriangleVsHlsl[] =
 // RECOMP_UNPACED=1 skips host waits, so the game runs faster than 60 Hz.
 inline bool recompD3dUnpacedRun()
 {
-    return recompD3dEnvFlag("RECOMP_UNPACED", false);
+    static const bool unpaced = recompD3dEnvFlag("RECOMP_UNPACED", false);
+    return unpaced;
 }
 
 /* The display aspect: RECOMP_D3D_WIDESCREEN's shape (16:9 for 1), else 4:3.
@@ -155,7 +156,9 @@ inline uint64_t recompD3dTextureFingerprint(const void *bytes, size_t size)
    power-of-2 table guarded by 24 bytes (head/mid/tail) and O(1) generation
    reset on present or texture invalidation. */
 struct RecompD3dFingerprintMemo {
-    static constexpr size_t kSlots = 512u;
+    static constexpr size_t kSlots = 2048u;
+    static constexpr size_t kWays = 2u;
+    static constexpr size_t kSets = kSlots / kWays;
     static constexpr size_t kFullHashLimit = 1024u;
 
     struct Slot {
@@ -169,6 +172,7 @@ struct RecompD3dFingerprintMemo {
     };
 
     Slot slots[kSlots]{};
+    uint8_t next_way[kSets]{};
     uint32_t generation = 1u;
 
     void clear()
@@ -192,13 +196,25 @@ struct RecompD3dFingerprintMemo {
         uint64_t mix = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(bytes)) * 0x9e3779b97f4a7c15ull) ^
             (static_cast<uint64_t>(size) * 0xbf58476d1ce4e5b9ull);
         mix ^= mix >> 32u;
-        Slot &slot = slots[static_cast<size_t>(mix) & (kSlots - 1u)];
-        if (slot.generation == generation && slot.bytes == bytes && slot.size == size &&
-            slot.head == head && slot.mid == mid && slot.tail == tail) {
-            return slot.fingerprint;
+        const size_t set = static_cast<size_t>(mix) & (kSets - 1u);
+        const size_t base = set * kWays;
+        for (size_t way = 0u; way < kWays; ++way) {
+            const Slot &slot = slots[base + way];
+            if (slot.generation == generation && slot.bytes == bytes && slot.size == size &&
+                slot.head == head && slot.mid == mid && slot.tail == tail) {
+                return slot.fingerprint;
+            }
         }
         const uint64_t fp = recompD3dTextureFingerprint(bytes, size);
-        slot = {bytes, size, head, mid, tail, fp, generation};
+        size_t victim = base + (next_way[set] & 1u);
+        for (size_t way = 0u; way < kWays; ++way) {
+            if (slots[base + way].generation != generation) {
+                victim = base + way;
+                break;
+            }
+        }
+        slots[victim] = {bytes, size, head, mid, tail, fp, generation};
+        next_way[set] = static_cast<uint8_t>((victim - base) ^ 1u);
         return fp;
     }
 };

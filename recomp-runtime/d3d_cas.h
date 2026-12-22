@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 /* HLSL for float4 outputPixel(float4 position) and applyGammaRamp(float4 c).
    Needs cbuffer RECOMP_OUTPUT_PASS_FIELDS laid out as RecompOutputPass. */
@@ -65,17 +66,24 @@ inline float recomp_cas_peak(float sharpness)
     return -1.0f / (8.0f - 3.0f * (std::min)(sharpness, 1.0f));
 }
 
-/* ramp holds each channel's 0-1 value per entry, as the presenters keep it. */
-inline RecompOutputPass recomp_output_pass(const float (&ramp)[256][4], bool gamma, float sharpness,
-    uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f)
+/* Packs each channel's 0-1 value per entry into 0x00BBGGRR words. */
+inline void recomp_pack_gamma_ramp(const float (&ramp)[256][4], uint32_t out[256])
 {
-    RecompOutputPass constants{};
     for (unsigned i = 0u; i < 256u; ++i) {
+        uint32_t word = 0u;
         for (unsigned channel = 0u; channel < 3u; ++channel) {
             const float value = std::clamp(ramp[i][channel], 0.0f, 1.0f) * 255.0f + 0.5f;
-            constants.ramp[i] |= static_cast<uint32_t>(value) << (channel * 8u);
+            word |= static_cast<uint32_t>(value) << (channel * 8u);
         }
+        out[i] = word;
     }
+}
+
+inline RecompOutputPass recomp_output_pass_packed(const uint32_t (&packed_ramp)[256], bool gamma,
+    float sharpness, uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f)
+{
+    RecompOutputPass constants{};
+    std::memcpy(constants.ramp, packed_ramp, sizeof constants.ramp);
     constants.pass[0] = recomp_cas_peak(sharpness);
     constants.pass[1] = gamma ? 1.0f : 0.0f;
     constants.pass[2] = static_cast<float>(width) - 1.0f;
@@ -83,6 +91,15 @@ inline RecompOutputPass recomp_output_pass(const float (&ramp)[256][4], bool gam
     constants.origin[0] = origin_x;
     constants.origin[1] = origin_y;
     return constants;
+}
+
+/* ramp holds each channel's 0-1 value per entry, as the presenters keep it. */
+inline RecompOutputPass recomp_output_pass(const float (&ramp)[256][4], bool gamma, float sharpness,
+    uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f)
+{
+    uint32_t packed[256];
+    recomp_pack_gamma_ramp(ramp, packed);
+    return recomp_output_pass_packed(packed, gamma, sharpness, width, height, origin_x, origin_y);
 }
 
 /* RECOMP_D3D_SHARPEN: CAS sharpness from 0 to 1; unset or 0 is off. */

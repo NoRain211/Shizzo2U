@@ -416,11 +416,18 @@ bool recomp_interp_vertices(const void *prev_bytes, const void *curr_bytes,
                 n0[2] + alpha * (n1[2] - n0[2]),
             };
             // Snow imprints use shorter normals for lighting. Preserve their
-            // length across subframes while correcting for the turn between normals.
-            const float len = length3(n);
-            if (std::isfinite(len) && len > 1e-6f) {
-                const float len0 = length3(n0);
-                const float scale = (len0 + alpha * (length3(n1) - len0)) / len;
+            // length across subframes while avoiding extra sqrts for unit normals.
+            const float len2 = dot3(n, n);
+            if (std::isfinite(len2) && len2 > 1e-12f) {
+                const float len0_sq = dot3(n0, n0);
+                const float len1_sq = dot3(n1, n1);
+                float scale;
+                if (std::fabs(len0_sq - 1.0f) < 1e-3f && std::fabs(len1_sq - 1.0f) < 1e-3f) {
+                    scale = 1.0f / std::sqrt(len2);
+                } else {
+                    const float len0 = std::sqrt(len0_sq);
+                    scale = (len0 + alpha * (std::sqrt(len1_sq) - len0)) / std::sqrt(len2);
+                }
                 if (!std::isfinite(scale)) continue;
                 n[0] *= scale;
                 n[1] *= scale;

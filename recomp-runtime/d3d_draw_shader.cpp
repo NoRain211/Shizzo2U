@@ -805,7 +805,10 @@ bool recomp_d3d_draw_constants(
         core[142] = 1.0f;
     }
     std::memcpy(core, draw.transform, sizeof draw.transform);
-    std::memcpy(core + 16, draw.blend_transforms, sizeof draw.blend_transforms);
+    if (draw.blend_weight_count != 0u) {
+        const uint32_t blend_count = (std::min)(draw.blend_weight_count, 3u);
+        std::memcpy(core + 16, draw.blend_transforms, blend_count * 16u * sizeof(float));
+    }
     if (layout.pretransformed || draw.program_count || screen_offset) {
         Viewport viewport = hostViewport(target);
         /* Guest pixel coordinates stay in guest units on a scaled target. */
@@ -843,7 +846,9 @@ bool recomp_d3d_draw_constants(
             if (width <= 0.0f || height <= 0.0f || !std::isfinite(dx) || !std::isfinite(dy))
                 return false;
             // Post-compose every WVP so the displacement survives perspective division and blending.
-            for (unsigned row = 0; row < 64; row += 4) {
+            const uint32_t blend_count = (std::min)(draw.blend_weight_count, 3u);
+            const unsigned matrix_floats = (1u + blend_count) * 16u;
+            for (unsigned row = 0; row < matrix_floats; row += 4) {
                 core[row] += dx * core[row + 3];
                 core[row + 1] += dy * core[row + 3];
             }
@@ -991,7 +996,11 @@ bool recomp_d3d_draw_constants(
         core[143] = draw.reflection_stage2_mesh_uv ? 1.0f : 0.0f;
     }
     if (need_extra_ps) {
-        std::memcpy(out.extra + 176, draw.projected_transforms, sizeof draw.projected_transforms);
+        const uint32_t proj_count = (std::min)(draw.projected_stage_count, 3u);
+        if (proj_count != 0u) {
+            std::memcpy(out.extra + 176, draw.projected_transforms,
+                proj_count * 16u * sizeof(float));
+        }
         out.extra[224] = static_cast<float>(draw.projected_stage_count);
         for (unsigned i = 0u; i < 3u; ++i) out.extra[228 + i] = static_cast<float>(draw.projected_slots[i]);
     }

@@ -39,19 +39,23 @@ bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, bool per_
 DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw)
 {
     DrawLookup lookup;
-    if (presenter->replay_index == UINT32_MAX) return lookup;
+    if (!std::exchange(presenter->replay_consecutive, false)) return lookup;
     const uint32_t index = std::exchange(presenter->replay_index, UINT32_MAX);
-    if (index >= presenter->replay_draws.size()) presenter->replay_draws.resize(index + 1u);
-    lookup.slot = &presenter->replay_draws[index];
+    if (index != UINT32_MAX) {
+        if (index >= presenter->replay_draws.size()) presenter->replay_draws.resize(index + 1u);
+        lookup.slot = &presenter->replay_draws[index];
+    }
     // Counted draws feed a visibility test, and offscreen draws resolve and track their targets.
     lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen;
     if (!lookup.cacheable) return lookup;
     const bool per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
-    const ReplayDraw &slot = *lookup.slot;
-    if (fresh(presenter, slot.resolved, per_pixel_lighting) && slot.fvf == draw.fvf &&
-        slot.primitive_type == draw.primitive_type && slot.index_count == draw.index_count &&
-        slot.vertex_count == draw.vertex_count && slot.vertex_stride == draw.vertex_stride) {
-        lookup.cached = &slot.resolved;
+    if (lookup.slot != nullptr) {
+        const ReplayDraw &slot = *lookup.slot;
+        if (fresh(presenter, slot.resolved, per_pixel_lighting) && slot.fvf == draw.fvf &&
+            slot.primitive_type == draw.primitive_type && slot.index_count == draw.index_count &&
+            slot.vertex_count == draw.vertex_count && slot.vertex_stride == draw.vertex_stride) {
+            lookup.cached = &slot.resolved;
+        }
     }
     lookup.consecutive = draw.program_count == 0u;
     if (!lookup.consecutive) return lookup;
@@ -117,7 +121,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         draw.program_count != 0u && draw.program != nullptr ? draw.program->tokens : nullptr, false,
         out.scaled_bias, out.scaled_bias && presenter->msaa_count > 1u, draw.projected_stage_count != 0u,
         recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_uses_per_pixel_lighting(draw)};
-    const ShaderKey key = drawShaderKey(shader_key, kOutputShaded, presenter->msaa_count);
+    const ShaderKey key = drawShaderKey(presenter, shader_key, kOutputShaded, presenter->msaa_count);
     const ShaderPair shaders = lookupShaders(presenter, shader_key, key);
     if (shaders.vertex == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
 
@@ -308,18 +312,19 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
 void keepResolved(RecompD3dPresenter *presenter, const DrawLookup &lookup, const RecompD3dPresenterDrawCommand &draw,
     const ResolvedDraw &resolved, uint64_t generation_before)
 {
-    if (lookup.slot == nullptr) return;
-    ReplayDraw &slot = *lookup.slot;
     if (!lookup.cacheable || resolved.host_texture) {
-        slot.resolved.serial = 0u;
+        if (lookup.slot != nullptr) lookup.slot->resolved.serial = 0u;
         return;
     }
-    slot.resolved = resolved;
-    slot.fvf = draw.fvf;
-    slot.primitive_type = draw.primitive_type;
-    slot.index_count = draw.index_count;
-    slot.vertex_count = draw.vertex_count;
-    slot.vertex_stride = draw.vertex_stride;
+    if (lookup.slot != nullptr) {
+        ReplayDraw &slot = *lookup.slot;
+        slot.resolved = resolved;
+        slot.fvf = draw.fvf;
+        slot.primitive_type = draw.primitive_type;
+        slot.index_count = draw.index_count;
+        slot.vertex_count = draw.vertex_count;
+        slot.vertex_stride = draw.vertex_stride;
+    }
     if (lookup.consecutive && presenter->resource_generation == generation_before)
         presenter->last_draw.resolved = resolved;
 }
@@ -340,9 +345,9 @@ RecompD3dPresenterError takeResolvedDraw(RecompD3dPresenter *presenter, const Dr
         if (stillValid(presenter, *lookup.cached, bound)) {
             hit = true;
             resolved = *lookup.cached;
-            const bool replayed = lookup.cached == &lookup.slot->resolved;
+            const bool replayed = lookup.slot != nullptr && lookup.cached == &lookup.slot->resolved;
             ++counts[replayed ? kReplayHits : kConsecutiveHits];
-            if (!replayed) keepResolved(presenter, lookup, draw, resolved, generation);
+            if (!replayed && lookup.slot != nullptr) keepResolved(presenter, lookup, draw, resolved, generation);
             return RECOMP_D3D_PRESENTER_OK;
         }
     }
@@ -412,8 +417,9 @@ void usePacketGeometry(RecompD3dPresenter *presenter, const DrawLookup &lookup,
 {
     uint64_t *const counts = presenter->perf.counts;
     if (lookup.slot != nullptr && !presenter->replay_geometry) ++counts[kInterpolatedVertices];
-    if (!lookup.cacheable || !presenter->replay_geometry || presenter->packet_geometry.failed ||
-        draw.primitive_type == 7u || recomp_d3d_draw_geometry_line(draw) ||
+    if (!lookup.cacheable || lookup.slot == nullptr || !presenter->replay_geometry ||
+        presenter->packet_geometry.failed || draw.primitive_type == 7u ||
+        recomp_d3d_draw_geometry_line(draw) ||
         (queued.vertex_bytes < kPacketMinVertexBytes && queued.index_count < kPacketMinIndices)) return;
     ReplayDraw &slot = *lookup.slot;
     if (slot.geometry_serial == presenter->replay_serial && slot.vertices == draw.vertex_bytes &&

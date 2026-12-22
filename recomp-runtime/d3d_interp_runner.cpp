@@ -10,6 +10,18 @@
 
 namespace {
 
+// Marks a single-pass packet serial in PassPlan::replay_serial so LastDraw reuses
+// consecutive state+constants without touching replay_draws[] or PacketGeometry.
+constexpr uint64_t kSinglePassSerialFlag = uint64_t{1} << 63;
+constexpr uint64_t kSerialMask = kSinglePassSerialFlag - 1u;
+
+uint64_t nextSerial(uint64_t &serial)
+{
+    serial = (serial + 1u) & kSerialMask;
+    if (serial == 0u) serial = 1u;
+    return serial;
+}
+
 int64_t nowUs(const D3dInterpReplayHost &host)
 {
     if (host.now_us != nullptr) return host.now_us(host.context);
@@ -147,8 +159,12 @@ RecompD3dPresenterError D3dInterpRunner::executeRecord(const D3dCapturePacket &p
         const bool interpolated = !plan.final_sub &&
             interpolator_.tryInterpolateDraw(index, command.data.draw, plan.alpha, scratch.data.draw);
         if (plan.replay_serial != 0u) {
-            host.replay_draw(host.context, plan.replay_serial, static_cast<uint32_t>(index),
-                !interpolated || scratch.data.draw.vertex_bytes == command.data.draw.vertex_bytes);
+            const bool single_pass = (plan.replay_serial & kSinglePassSerialFlag) != 0u;
+            const uint64_t serial = plan.replay_serial & kSerialMask;
+            const uint32_t replay_index = single_pass ? UINT32_MAX : static_cast<uint32_t>(index);
+            const bool packet_geometry = !single_pass &&
+                (!interpolated || scratch.data.draw.vertex_bytes == command.data.draw.vertex_bytes);
+            host.replay_draw(host.context, serial, replay_index, packet_geometry);
         }
         if (!interpolated) return host.submit(host.context, &command);
         scratch.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
@@ -204,7 +220,11 @@ RecompD3dPresenterError D3dInterpRunner::executeDirect(const D3dCapturePacket &p
     const D3dInterpReplayHost &host)
 {
     (void)consumeGuestLag(host);
-    return executePass(packet, PassPlan{}, host);
+    PassPlan plan;
+    if (!active() && replay_cache_ && host.replay_draw != nullptr) {
+        plan.replay_serial = nextSerial(replay_serial_) | kSinglePassSerialFlag;
+    }
+    return executePass(packet, plan, host);
 }
 
 RecompD3dPresenterError D3dInterpRunner::executeInterpolated(const D3dCapturePacket &packet,
@@ -216,8 +236,11 @@ RecompD3dPresenterError D3dInterpRunner::executeInterpolated(const D3dCapturePac
     const bool guest_lag = consumeGuestLag(host);
     pacer_.beginTick(immediate_present || unpaced_ ? D3dVrrPacer::Mode::DISABLED : D3dVrrPacer::Mode::ADAPTIVE,
         prep_start_us, prep_end_us, guest_lag);
-    const uint64_t replay_serial = replay_cache_ && host.replay_draw != nullptr && pacer_.subframes() > 1u
-        ? ++replay_serial_ : 0u;
+    uint64_t replay_serial = 0u;
+    if (replay_cache_ && host.replay_draw != nullptr) {
+        replay_serial = nextSerial(replay_serial_);
+        if (pacer_.subframes() <= 1u) replay_serial |= kSinglePassSerialFlag;
+    }
     RecompD3dPresenterError error = RECOMP_D3D_PRESENTER_OK;
     for (uint32_t sub = 0u; sub < pacer_.subframes(); ++sub) {
         if (stopped(host)) break;
