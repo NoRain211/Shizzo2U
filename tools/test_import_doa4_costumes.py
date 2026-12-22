@@ -137,6 +137,167 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertNotIn(key, seen, f"{name} collides with {seen.get(key)} at {key}")
             seen[key] = name
 
+    def test_stock_variants_share_rows_with_installed_packs(self):
+        occupied = {(9, "s00_0"), (6, "s02_0"), (6, "s02_1")}
+        occupied.update((12, f"s00_{i}") for i in range(3))
+        occupied.update((7, f"s05_{i}") for i in range(5))
+        occupied.update((5, f"s00_{i}") for i in range(1, 4))
+        expected = {
+            "bas02": "09/s00_1", "gen01": "06/s02_2", "hel00": "07/s05_5",
+            "kas00": "05/s00_0", "kas06": "05/s00_4", "lei06": "12/s00_3",
+        }
+        planned = import_doa4_costumes.plan_doa4_layout(expected, existing_active_keys=occupied)
+        self.assertEqual({name: path.relative_to("costumes").as_posix() for name, _, path in planned}, expected)
+
+    def test_stock_fallback_reserves_sibling_and_hair_columns_and_stops_at_eight(self):
+        occupied = {(5, "s00_0"), (5, "s00_2h1")}
+        for names in (["kas00"], ["kas00", "kas06"]):
+            planned = import_doa4_costumes.plan_doa4_layout(names, existing_active_keys=occupied)
+            self.assertEqual(planned[0][2].name, "s00_3")
+        occupied.add((5, "s00_1"))
+        planned = import_doa4_costumes.plan_doa4_layout(["kas00", "kas06"], existing_active_keys=occupied)
+        self.assertEqual([path.name for _, _, path in planned], ["s00_3", "s00_4"])
+        occupied.update((5, f"s00_{i}") for i in range(3, 8))
+        with self.assertRaisesRegex(ValueError, "no free variant column"):
+            import_doa4_costumes.plan_doa4_layout(["kas00"], existing_active_keys=occupied)
+
+    def test_installed_sibling_releases_its_preferred_column(self):
+        occupied = {(5, f"s00_{i}") for i in (0, 3, 4, 5, 6, 7)}
+        for names in (["kas00"], ["kas00", "kas06"]):
+            planned = import_doa4_costumes.plan_doa4_layout(
+                names, existing_active_keys=occupied if "kas06" in names else occupied | {(5, "s00_2")},
+                preserve_stock_slots={"kas06": (5, 0, 2)},
+            )
+            self.assertEqual(planned[0][2].name, "s00_1")
+
+    def test_installed_stock_variants_keep_columns_against_reuse_and_occupancy(self):
+        # Occupied Kasumi s00_0/s00_1 from other packs, with kas06 installed at
+        # s00_2: reimporting both keeps kas06 on s00_2 and gives kas00 s00_3.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas00", "kas06"],
+            existing_active_keys={(5, "s00_0"), (5, "s00_1")},
+            preserve_stock_slots={"kas06": (5, 0, 2)},
+        )
+        self.assertEqual(
+            {name: path.name for name, _, path in planned},
+            {"kas00": "s00_3", "kas06": "s00_2"},
+        )
+        # Preferred columns freeing up do not move an installed stock variant.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas06"],
+            preserve_stock_slots={"kas06": (5, 0, 2)},
+        )
+        self.assertEqual(planned[0][2].name, "s00_2")
+        # A preserved column currently occupied by another mod is skipped,
+        # including its hairstyle stems, so the variant falls back safely.
+        for occupied in ("s00_2", "s00_2h1"):
+            planned = import_doa4_costumes.plan_doa4_layout(
+                ["kas06"],
+                existing_active_keys={(5, occupied)},
+                preserve_stock_slots={"kas06": (5, 0, 2)},
+            )
+            self.assertEqual(planned[0][2].name, "s00_1")
+
+    def test_find_mod_stock_slots_requires_complete_canonical_base_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            def put(mod, rel, data):
+                p = mods / mod / "costumes" / "05" / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            for ext in (".xpr", ".cat"):
+                put("kas00", f"s00_0{ext}", b"P")
+                put("kas06", f"s00_2h1{ext}", b"H")
+            put("kas01", "s00_1.xpr", b"X")  # incomplete pair
+            put("kas02", "s00_3.xpr", b"X")
+            put("kas02", "s00_3.cat", b"C")
+            put("kas03", "s99_0.xpr", b"X")
+            put("kas03", "s99_0.cat", b"C")
+            self.assertEqual(
+                costume_format.find_mod_stock_slots(mods),
+                {"kas00": (5, 0, 0), "kas02": (5, 0, 3)},
+            )
+
+    def test_import_doa4_full_reimport_keeps_installed_stock_columns(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            for mod, stem in (("other0", "s00_0"), ("other1", "s00_1"), ("kas06", "s00_2")):
+                d = mods / mod / "costumes" / "05"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"{stem}.xpr").write_bytes(f"OLD_{mod}".encode())
+                (d / f"{stem}.cat").write_bytes(b"OLD_C")
+            bodies = {"kas00": (b"t", cat), "kas06": (b"t", cat)}
+
+            def fake_parallel(_fn, tasks, _jobs):
+                return [(t[0], b"NEW_" + t[0].encode(), b"NEW_C", b"", [], None) for t in tasks]
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"NEW_kas06")
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"NEW_kas00")
+            self.assertFalse((mods / "kas00" / "costumes" / "05" / "s00_2.xpr").exists())
+            self.assertEqual((mods / "other0" / "costumes" / "05" / "s00_0.xpr").read_bytes(), b"OLD_other0")
+            self.assertEqual((mods / "other1" / "costumes" / "05" / "s00_1.xpr").read_bytes(), b"OLD_other1")
+
+            # Removing the other packs must not move either installed variant back
+            # to earlier columns (saved m:s00_2 / m:s00_3 picks stay valid).
+            for mod in ("other0", "other1"):
+                for p in list((mods / mod).rglob("*")):
+                    if p.is_file():
+                        p.unlink()
+            def fake_again(_fn, tasks, _jobs):
+                return [(t[0], b"AGAIN_" + t[0].encode(), b"AGAIN_C", b"", [], None) for t in tasks]
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_again):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"AGAIN_kas06")
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"AGAIN_kas00")
+            for mod in ("kas00", "kas06"):
+                for stem in ("s00_0", "s00_1"):
+                    self.assertFalse((mods / mod / "costumes" / "05" / f"{stem}.xpr").exists())
+
+    def test_import_doa4_failed_stock_variant_keeps_old_column_unclaimed(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            for mod, stem in (("other0", "s00_0"), ("other1", "s00_1"), ("kas06", "s00_2")):
+                d = mods / mod / "costumes" / "05"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"{stem}.xpr").write_bytes(f"OLD_{mod}".encode())
+                (d / f"{stem}.cat").write_bytes(b"OLD_C")
+            bodies = {"kas00": (b"t", cat), "kas06": (b"t", cat)}
+
+            def fake_parallel(_fn, tasks, _jobs):
+                out = []
+                for task in tasks:
+                    if task[0] == "kas06":
+                        out.append(("kas06", None, None, None, None, "boom"))
+                    else:
+                        out.append((task[0], b"NEW_X", b"NEW_C", b"", [], None))
+                return out
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"NEW_X")
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"OLD_kas06")
+            self.assertFalse((mods / "kas00" / "costumes" / "05" / "s00_2.xpr").exists())
+            self.assertEqual(
+                costume_format.active_costume_keys_in(mods),
+                {(5, "s00_0"), (5, "s00_1"), (5, "s00_2"), (5, "s00_3")},
+            )
+
     def test_layout_offsets_primary_slots_past_existing_mods(self):
         planned = import_doa4_costumes.plan_doa4_layout(
             ["gen02", "kor02", "kor05", "kas00", "kas06"],
@@ -437,6 +598,39 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.max_links, 15)
         self.assertIn("chains 16>15", model.notes)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_weld_morph_vertices_preserves_draws_and_every_pose(self):
+        np = costume_format.np
+        vertices = np.zeros((7, 8), dtype=np.float32)
+        vertices[3, 6] = 1  # UV seam
+        vertices[4, 3] = 1  # normal seam
+        vertices[6, 0] = 1  # outside the morph
+        poses = np.zeros((2, 6, 6), dtype=np.float32)
+        poses[1, 2, 0] = 1
+        poses[1, 5, 3] = 1
+        indices = np.array([0, 2, 3, -1, 1, 4, 5, 6])
+        mat = SimpleNamespace(indices=indices.copy())
+        model = SimpleNamespace(vertices=[vertices], mesh=[SimpleNamespace(materials=[mat])],
+                                cats=[], entries=[], joint={})
+        sets = [(0x80000000, np.arange(6), poses)]
+        self.assertEqual(costume_doa4._weld_morph_vertices(model, sets), 1)
+        mesh, vi, values = sets[0]
+        self.assertEqual(mesh, 0x80000000)
+        self.assertEqual(mat.indices.tolist(), [0, 1, 2, -1, 0, 3, 4, 5])
+        np.testing.assert_array_equal(model.vertices[0][mat.indices], vertices[indices])
+        restored = np.zeros((2, 6, 6), dtype=np.float32)
+        restored[:, vi] = values
+        np.testing.assert_array_equal(restored[:, [0, 0, 1, 2, 3, 4]], poses)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_weld_skips_meshes_with_other_vertex_references(self):
+        np = costume_format.np
+        model = SimpleNamespace(cats=[], entries=[(1, 0, 1)], joint={0: 0})
+        sets = [(obj, np.arange(2), np.zeros((2, 2, 3))) for obj in (0, 1, 2, 2)]
+        self.assertEqual(costume_doa4._weld_morph_vertices(model, sets), 0)
+        model.cats = [(bytes(20) + struct.pack(">I", 24), 0)]
+        self.assertEqual(costume_doa4._weld_morph_vertices(model, sets[-1:]), 0)
+
     def test_halve_texture_mentions_pillow_version_on_compressed_size_mismatch(self):
         class FakeImg:
             def resize(self, *_args, **_kwargs):
@@ -610,17 +804,12 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(receipt, {"christie": True, "layout": import_doa4_costumes.RECEIPT_LAYOUT})
 
     def test_hand_normal_comparison_sparse_tips_recolor_conflicts_and_early_only_filter(self):
-        # Conflict detection for both variant and stock-variant destinations across active mods.
+        # Standalone recolors retain their exact parent and column.
         with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kor05"],
                 existing_mod_slots={"kor02": (21, 3)},
                 existing_active_keys={(21, "03_1")},
-            )
-        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
-            import_doa4_costumes.plan_doa4_layout(
-                ["kas06"],
-                existing_active_keys={(5, "s00_1")},
             )
 
         # Non-canonical single-digit installed primary (3.xpr) does not satisfy canonical 03 dependency.
@@ -682,7 +871,7 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertFalse(np.allclose(out[0][2], out[1][2]))
 
     def test_pr571_both_hands_merge_exact_conflicts_lazy_head_and_christie_skip(self):
-        # 1. Exact destination key checks on preserved primary, new primary, and rNN replacement.
+        # 1. Exact destination key checks on preserved and new primaries.
         # Variant 03_1 alone does NOT block preserving primary 03.
         planned = import_doa4_costumes.plan_doa4_layout(
             ["kor02"],
@@ -704,12 +893,6 @@ class Doa4LayoutTests(unittest.TestCase):
             existing_active_keys={(21, "00")},
         )
         self.assertEqual(planned_new[0][2].as_posix(), "costumes/21/01")
-        # Stock variant sGG_C conflicts against active_keys.
-        with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):
-            import_doa4_costumes.plan_doa4_layout(
-                ["kas00"],
-                existing_active_keys={(5, "s00_0")},
-            )
 
         # 2. Separate head is not read when selected body already has bone 1 in its high list.
         with tempfile.TemporaryDirectory() as tmp:
