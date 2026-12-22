@@ -90,7 +90,7 @@ int computeReverbTailFrames(int rate, const RecompAudioReverb &p)
 {
     const double decay_s = static_cast<double>(p.decay_time) * std::max(1.0f, p.decay_hf_ratio);
     const double tail_s = std::clamp(
-        decay_s + p.reflections_delay + p.reverb_delay + 0.5, 0.5, 25.0);
+        decay_s + p.reflections_delay + p.reverb_delay + 0.5, 0.5, 41.0);
     return static_cast<int>(tail_s * rate);
 }
 
@@ -167,6 +167,7 @@ void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int
             if (std::fabs(frame[0]) > 1e-7f || std::fabs(frame[1]) > 1e-7f) { input_active = true; break; }
         }
     }
+    bool clear_after = false;
     if (input_active) {
         reverb_active_frames = reverb_tail_frames;
     } else if (reverb_active_frames <= 0) {
@@ -174,11 +175,16 @@ void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int
         return;
     } else {
         reverb_active_frames -= std::min(reverb_active_frames, total_frames);
+        clear_after = (reverb_active_frames == 0);
     }
     if (channels == 2) {
         recomp_audio_reverb_process(reverb, buffer, total_frames);
         /* shortcut: the 11-sample delay and pole assume 48 kHz; resample for other device rates. */
         recomp_xtalk_process_block(&xtalk, buffer, static_cast<uint32_t>(total_frames));
+        if (clear_after) {
+            recomp_audio_reverb_clear(reverb);
+            xtalk = {};
+        }
         return;
     }
     float stereo[kMixChunkFrames * 2];
@@ -197,6 +203,10 @@ void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int
             chunk_buf[i * channels + 1] = stereo[i * 2 + 1];
         }
         done += chunk;
+    }
+    if (clear_after) {
+        recomp_audio_reverb_clear(reverb);
+        xtalk = {};
     }
 }
 

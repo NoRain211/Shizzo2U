@@ -542,10 +542,11 @@ static void refresh_routing(bool only_3d)
         while (bits) {
             const uint32_t bit = ctz64(bits);
             bits &= bits - 1u;
-            Buffer *buffer = &buffers[(w << 6) | bit];
+            const uint32_t slot = (w << 6) | bit;
+            Buffer *buffer = &buffers[slot];
             if (only_3d) {
                 if (!buffer->is3d) continue;
-                if (!buffer->model.playing) {
+                if (!mask_test(playing_mask, slot)) {
                     set_dirty_3d(buffer, true);
                     continue;
                 }
@@ -583,7 +584,7 @@ void recomp_dsound_buffers_flush_dirty_3d(void)
                 mask_clear(dirty_3d_mask, slot);
                 continue;
             }
-            if (!buffer->model.playing) continue;
+            if (!mask_test(playing_mask, slot)) continue;
             set_dirty_3d(buffer, false);
             update_3d(buffer);
             apply_routing(buffer);

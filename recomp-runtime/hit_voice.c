@@ -539,7 +539,7 @@ static void apply_hit_voice_spatial_routing(unsigned side, const Voice *voice)
 
 /* Fallback mono routing before any 3D voice has played: constant-power stereo
    separation (or DOA2U-style -12 dB center blend in 5.1) + stage reverb send. */
-static void apply_hit_voice_routing(unsigned side)
+static bool apply_hit_voice_routing(unsigned side, float *applied_wet)
 {
     const uint32_t slot = RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side;
     const uint32_t speakers = recomp_audio_output_speakers();
@@ -555,10 +555,14 @@ static void apply_hit_voice_routing(unsigned side)
         dry[1] = r;
     }
     const float wet[2] = {mix_wet_send * l, mix_wet_send * r};
-    if (!recomp_audio_output_set_voice_routing(slot, 1u, dry, wet) && mix_wet_send > 0.0f) {
+    *applied_wet = mix_wet_send;
+    if (recomp_audio_output_set_voice_routing(slot, 1u, dry, wet)) return true;
+    if (mix_wet_send > 0.0f) {
         const float no_wet[2] = {0.0f, 0.0f};
-        (void)recomp_audio_output_set_voice_routing(slot, 1u, dry, no_wet);
+        *applied_wet = 0.0f;
+        return recomp_audio_output_set_voice_routing(slot, 1u, dry, no_wet) != 0;
     }
+    return false;
 }
 
 void recomp_hit_voice_pump(void)
@@ -609,9 +613,10 @@ void recomp_hit_voice_pump(void)
                 }
             } else {
                 if (starting || voice->applied_wet_send != mix_wet_send || voice->applied_speakers != speakers) {
-                    apply_hit_voice_routing(side);
-                    voice->applied_wet_send = mix_wet_send;
-                    voice->applied_speakers = speakers;
+                    float applied_wet = 0.0f;
+                    const bool ok = apply_hit_voice_routing(side, &applied_wet);
+                    voice->applied_wet_send = applied_wet;
+                    voice->applied_speakers = ok ? speakers : 0u;
                 }
                 recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side,
                     (const uint8_t *)(voice->clip->pcm + voice->sent), (target - voice->sent) * 2u, RATE, 1u, 16u, volume);

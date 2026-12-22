@@ -78,6 +78,13 @@ struct Delay {
         read = (write - delay) & mask;
     }
 
+    void clear()
+    {
+        std::fill(buffer.begin(), buffer.end(), 0.0f);
+        read = 0;
+        write = delay & mask;
+    }
+
     float take()
     {
         const float out = buffer[read];
@@ -133,6 +140,11 @@ struct BiQuad {
         sample_rate = rate;
         delay0 = 0.0f;
         change(low_shelving, frequency, gain);
+    }
+
+    void clear()
+    {
+        delay0 = 0.0f;
     }
 
     // First-order shelving Direct Form II Transposed (a2 = b2 = 0, d0 = 1).
@@ -337,6 +349,22 @@ struct RecompAudioReverbState {
         const float early_late = (sample * ch.early_gain) + (out * reverb_gain);
         return ch.room_high_shelf.process(early_late * room_gain) * ch.gain;
     }
+
+    void clear()
+    {
+        early_delay.clear();
+        for (int i = 0; i < kApfInCount; ++i) apf_in[i].delay.clear();
+        for (int c = 0; c < 2; ++c) {
+            channel[c].reverb_delay.clear();
+            for (int i = 0; i < kCombCount; ++i) {
+                channel[c].comb[i].delay.clear();
+                channel[c].comb[i].low.clear();
+                channel[c].comb[i].high.clear();
+            }
+            for (int i = 0; i < kApfOutCount; ++i) channel[c].apf_out[i].delay.clear();
+            channel[c].room_high_shelf.clear();
+        }
+    }
 };
 
 RecompAudioReverbState *recomp_audio_reverb_create(int sample_rate)
@@ -356,6 +384,11 @@ void recomp_audio_reverb_destroy(RecompAudioReverbState *reverb)
 void recomp_audio_reverb_set_i3dl2(RecompAudioReverbState *reverb, const RecompAudioReverb *parameters)
 {
     if (reverb != nullptr && parameters != nullptr) reverb->set(convertI3dl2(*parameters));
+}
+
+void recomp_audio_reverb_clear(RecompAudioReverbState *reverb)
+{
+    if (reverb != nullptr) reverb->clear();
 }
 
 void recomp_audio_reverb_process(RecompAudioReverbState *reverb, float *frames, int frame_count)
