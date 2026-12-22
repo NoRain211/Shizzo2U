@@ -28,6 +28,7 @@
 #include "ko_replay.h"
 #include "big_xpr.h"
 #include "cpu_costume.h"
+#include "costume_inject.h"
 #include "extra_costumes.h"
 #include "multi_cloth.h"
 #include "unlock_profile.h"
@@ -987,6 +988,7 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    recomp_costume_inject_install();
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     recomp_language_settings_install(recomp_disc_root_path, online);
     recomp_stage_variant_hud_install(true);

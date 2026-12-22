@@ -1805,9 +1805,16 @@ static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_
 /* Shared identity indices for non-indexed draws (count is at most 65536). */
 static uint16_t draw_indices[65536u];
 
+static RecompD3d8DrawIntercept draw_intercept;
+
 uint32_t recomp_d3d8_draw_submitted(void)
 {
     return draw_submitted;
+}
+
+void recomp_d3d8_set_draw_intercept(RecompD3d8DrawIntercept hook)
+{
+    draw_intercept = hook;
 }
 
 static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
@@ -2103,6 +2110,18 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     draw->interp_source.index_address = index_address;
     if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
+    if (draw_intercept != NULL && !program && !layout.pretransformed && !points &&
+        *recomp_memory_u32(device + PIXEL_HANDLE) == 0u) {
+        float world0[16], view_m[16], material[17];
+        recomp_guest_load(world0, device + 0xde0u, sizeof world0);
+        recomp_guest_load(view_m, device + 0xc60u, sizeof view_m);
+        recomp_guest_load(material, device + 0xf00u, sizeof material);
+        if (draw_intercept(vertices,
+                world0, view_m, draw->projection, draw, material)) {
+            ++draw_submitted;
+            return;
+        }
+    }
     if (native_line) {
         draw->line_width = line_width();
         draw->line_antialias = state->edge_antialias != 0u;

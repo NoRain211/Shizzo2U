@@ -294,6 +294,10 @@ void drawCameraTelemetryBar(const RecompOverlayCameraHud &hud, float width, floa
         bar_w += gap * 8.0f + cam_w + speed_lbl_w + speed_val_w + fov_lbl_w + fov_val_w + roll_lbl_w + roll_val_w +
             slider_w + 22.0f * s + (pips_w > 0.0f ? 6.0f * s + pips_w : 0.0f);
     }
+    const bool has_suit = hud.suit[0] != '\0';
+    const float suit_lbl_w = ImGui::CalcTextSize("SUIT").x;
+    const float suit_val_w = has_suit ? ImGui::CalcTextSize(hud.suit).x : 0.0f;
+    if (has_suit) bar_w += gap * 2.0f + suit_lbl_w + 5.0f * s + suit_val_w;
     const float bar_h = text_h + pad_y * 2.0f + 4.0f * s;
 
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.025f), 0, ImVec2(0.5f, 0.0f));
@@ -370,6 +374,14 @@ void drawCameraTelemetryBar(const RecompOverlayCameraHud &hud, float width, floa
         dl->AddText(ImVec2(x, cy - text_h * 0.5f), kMutedCol, "ROLL");
         x += roll_lbl_w + 5.0f * s;
         drawDegreeText(x, roll_val, hud.roll_deg != 0 ? IM_COL32(114, 212, 255, 255) : kMutedCol);
+        x += roll_val_w;
+    }
+
+    if (has_suit) {
+        drawDivider(x);
+        dl->AddText(ImVec2(x, cy - text_h * 0.5f), kMutedCol, "SUIT");
+        x += suit_lbl_w + 5.0f * s;
+        dl->AddText(ImVec2(x, cy - text_h * 0.5f), kBrightCol, hud.suit);
     }
 
     ImGui::End();
