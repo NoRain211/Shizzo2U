@@ -119,9 +119,14 @@ void sub_000399D0(void) { ++builds; }
 static bool suit_menu_open, suit_on;
 static unsigned browse_calls, browse_team;
 static int browse_steps;
+static unsigned menu_bank_map[4] = {0u, 1u, 2u, 3u};
+unsigned recomp_costume_inject_menu_bank(unsigned fighter)
+{
+    return fighter < 4u ? menu_bank_map[fighter] : fighter;
+}
 bool recomp_costume_inject_enabled(void) { return suit_on; }
 bool recomp_costume_inject_menu_open(void) { return suit_menu_open; }
-bool recomp_costume_inject_pending(unsigned fighter) { (void)fighter; return false; }
+bool recomp_costume_inject_pending(unsigned bank) { (void)bank; return false; }
 void recomp_costume_inject_browse(unsigned team, int steps) { ++browse_calls; browse_team = team; browse_steps = steps; }
 bool recomp_costume_inject_describe(unsigned team, char *line, size_t size)
 {
@@ -544,10 +549,13 @@ static void suit_tests(void)
 {
     RecompOverlayText shown, marker;
 
+    /* A Story cutscene can route a fighter's bone bank to the other team's
+       menu bank (Bout 4 puts Leifang in bank 1 on P1's menu bank 0). */
+    menu_bank_map[0] = 1u;
     suit_on = true;
     check(recomp_free_camera_enter_photo(true, 0u), "enter photo mode for the swimsuit test");
     recomp_overlay_take(&shown);
-    check(strcmp(shown.camera.suit, "Team 0 suit") == 0, "the camera HUD shows the swimsuit line");
+    check(strcmp(shown.camera.suit, "Team 1 suit") == 0, "the camera HUD shows the routed suit bank");
 
     /* Plain D-pad left aims, advancing the chosen fighter's team without browsing. */
     sample_pad(0x0004u, 0u, 0u);
@@ -561,8 +569,8 @@ static void suit_tests(void)
     const unsigned shots_before = shots;
     const RecompInputGamepad pad = sample_pad(0x0008u, 0xffu, 0u);
     const RecompInputGamepad still = {0};
-    check(browse_calls == 1u && browse_steps == 1 && shots == shots_before,
-        "LB + D-pad right browses one suit forward without a screenshot");
+    check(browse_calls == 1u && browse_steps == 1 && browse_team == 1u && shots == shots_before,
+        "LB + D-pad right browses the routed suit bank without a screenshot");
     check(memcmp(&pad, &still, sizeof pad) == 0, "the game sees a still pad while LB + D-pad right browses");
     /* Releasing LB while D-pad right stays held must not trigger a screenshot. */
     sample_pad(0x0008u, 0u, 0u);
@@ -577,8 +585,9 @@ static void suit_tests(void)
     sample_pad(0x0004u, 0u, 0u);
     sample_pad(0u, 0u, 0u);
     recomp_overlay_take(&shown);
-    check(browse_calls == 2u && browse_steps == -1 && strcmp(shown.camera.suit, team_line) == 0,
-        "LB + D-pad left browses one suit back without aiming");
+    check(browse_calls == 2u && browse_steps == -1 && browse_team == 1u &&
+        strcmp(shown.camera.suit, team_line) == 0,
+        "LB + D-pad left browses the routed suit bank back without aiming");
 
     /* With the swimsuit menu open, the camera yields the overlay, browse, L3 and R3. */
     recomp_overlay_clear(&marker);
@@ -622,6 +631,7 @@ static void suit_tests(void)
     build();
     check(!recomp_free_camera_photo_active(), "R3 leaves the camera once the swimsuit menu is closed");
     sample_pad(0u, 0u, 0u);
+    menu_bank_map[0] = 0u;
 }
 
 /* Regression and feature tests: LB hide UI in photo mode, per-controller
