@@ -207,13 +207,14 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 43 ED_LOGON | player, after ED_NONCE status 0 or 1 | the ED_CHALLENGE's request, XUID, 32-byte public key, 64-byte signature, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED |
 | 44 HEARTBEAT | player logged on with ED_LOGON or ED_UPGRADE, every 5 s | request, XUID, presence state, presence session id | 13 LOGGED; access denied unless the account is online from this socket |
 | 45 ED_UPGRADE | player, after ED_NONCE status 2 | the ED_CHALLENGE's request, legacy XUID, 32-byte public key, 64-byte Ed25519 signature, 32-byte HMAC under the old account key, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED; replaces the stored HMAC key with the public key in place |
-| 46 CHAT | player or spectator in a session | request, session id, text length (1..180) and text bytes (server keeps printable ASCII) | 25 DONE to sender; 47 CHAT_MSG broadcast to unmuted session members |
+| 46 CHAT | session member or current DOA TV viewer of that public lobby | request, session id, text length (1..180) and text bytes (server keeps printable ASCII) | 25 DONE to sender; 47 CHAT_MSG to members and viewers who have not muted the sender |
 | 47 CHAT_MSG | server | session id, sender XUID, 16-byte zero-padded gamertag, text length (1..180) and printable-ASCII text | — |
 | 48 TV_LIST | anyone online | request | 49 TV_ROW, one per public session (active fights first, open or full) |
 | 50 TV_WATCH | anyone online | request, session id, action (0 leave, 1 watch, 2 waitlist join, 3 waitlist leave/decline, 4 waitlist accept) | 51 TV_STATUS, plus cached TV_STATE / TV_FRAME header and TV_NOTIFY pushes |
 | 52 TV_LOBBY_STATE | session host | request, session id, flags, fighter XUIDs, settings length and bytes, player count and entries | 53 TV_STATE fanned out to that session's spectators |
 | 54 TV_PUBLISH | session host or member (active fighter) while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload (no request id) | 55 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
-| 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra, XUID | — |
+| 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra (for event 1: 1 viewer joined, 2 count/publisher sync), XUID, optional 16-byte zero-padded joining viewer gamertag | — |
+| 57 TV_SCORE | session host, once a second while its game shows the fight | request, session id, round timer, then per side: character, life, max life | — (the 11 scoreboard bytes follow that session's TV_ROW attributes while it is fighting and the last one is at most 5 s old) |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

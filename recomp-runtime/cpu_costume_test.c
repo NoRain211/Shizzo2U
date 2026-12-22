@@ -61,6 +61,21 @@ bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
     return true;
 }
 
+static bool stock_table_on;
+static int stock_table_status[2];
+static uint8_t stock_table_ids[2];
+static uint8_t folded_group1_override;
+
+int recomp_extra_costume_stock_id(unsigned character, unsigned stock_group, unsigned col,
+    uint8_t *id_out)
+{
+    (void)character;
+    if (!stock_table_on || col != 0u || stock_group >= 2u) return -1;
+    if (stock_table_status[stock_group] <= 0) return stock_table_status[stock_group];
+    if (id_out != NULL) *id_out = stock_table_ids[stock_group];
+    return 1;
+}
+
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= STACK && address + width <= STACK + sizeof stack) return &stack[address - STACK];
@@ -123,7 +138,10 @@ void recomp_dispatch_indirect_site(
     (void)line;
     if (guest_address == COSTUME_ID) {
         const uint32_t character = arg8(1u), group = arg8(2u);
-        recomp_runtime.registers.eax = 0x40u + 0x20u * character + group;
+        if (folded_group1_override != 0u && group == 1u)
+            recomp_runtime.registers.eax = folded_group1_override;
+        else
+            recomp_runtime.registers.eax = 0x40u + 0x20u * character + group;
     } else if (guest_address == UNLOCKED_GROUPS) {
         recomp_runtime.registers.eax = unlocked_groups;
     } else if (guest_address == SAME_COSTUME) {
@@ -150,6 +168,10 @@ static void begin(void)
     unlocked_groups = 1u;
     base_result = 0u;
     same_result = 0u;
+    stock_table_on = false;
+    stock_table_status[0] = stock_table_status[1] = -1;
+    stock_table_ids[0] = stock_table_ids[1] = 0u;
+    folded_group1_override = 0u;
     for (unsigned i = 0u; i < sizeof opponents / sizeof opponents[0]; ++i) opponents[i] = (uint8_t)(i + 1u);
     side_setup[1] = 0x0fu;
     side_setup[2] = 0x0fu;
@@ -323,6 +345,55 @@ int main(void)
     expect("other fighters keep game's costume", call_costume(2u, 0u) == 0x77u);
     christie_tag_on = false;
 
+    /* Folded stock rows (e.g. Kasumi stock_merges folding group 1 -> 0):
+       COSTUME_ID(c, 1) returns stock group 2 (or extra costume 80 in Earn mode),
+       so random_pick must check the original unfolded stock table instead. */
+    const uint8_t kasumi = 5u, kasumi_stock0 = plain(kasumi);
+    const uint8_t kasumi_stock1 = 0x10u, kasumi_stock2 = 0x20u, kasumi_extra = 0x50u;
+    begin();
+    opponents[index] = kasumi;
+    stock_table_on = true;
+    stock_table_status[0] = 1; stock_table_ids[0] = kasumi_stock0;
+    stock_table_status[1] = 1; stock_table_ids[1] = kasumi_stock1;
+    folded_group1_override = kasumi_stock2;
+    unlocked_groups = 1u;
+    /* Scripted stock group 2 must stay untouched in both fight and scene lookups. */
+    base_result = kasumi_stock2;
+    story[index] = kasumi_stock2;
+    expect("folded row 1 (stock group 2) is preserved in fight",
+        call_costume(kasumi, index) == kasumi_stock2 && story[index] == kasumi_stock2);
+    expect("folded row 1 (stock group 2) is preserved in scene",
+        call_find(kasumi) == kasumi_stock2 && story[index] == kasumi_stock2);
+    /* Plain stock group 1 is randomized consistently in both scene and fight. */
+    story[index] = kasumi_stock1;
+    expect("plain stock group 1 is randomized in scene",
+        call_find(kasumi) == kasumi_stock0 && story[index] == kasumi_stock0);
+    base_result = kasumi_stock1;
+    story[index] = 0xffu;
+    expect("plain stock group 1 is randomized in fight",
+        call_costume(kasumi, index) == kasumi_stock0 && story[index] == kasumi_stock0);
+    /* Earn mode: folded row 1 is extra costume 0x50, which must also stay untouched. */
+    folded_group1_override = kasumi_extra;
+    base_result = kasumi_extra;
+    story[index] = kasumi_extra;
+    expect("folded row 1 (extra costume) is preserved in fight",
+        call_costume(kasumi, index) == kasumi_extra && story[index] == kasumi_extra);
+    expect("folded row 1 (extra costume) is preserved in scene",
+        call_find(kasumi) == kasumi_extra && story[index] == kasumi_extra);
+    /* Out-of-range stock group 1 on an active row must NOT fall back to COSTUME_ID. */
+    stock_table_status[1] = 0;
+    folded_group1_override = kasumi_stock2;
+    base_result = kasumi_stock2;
+    story[index] = kasumi_stock2;
+    expect("active row out-of-range stock group 1 does not fall back",
+        call_costume(kasumi, index) == kasumi_stock2 && story[index] == kasumi_stock2);
+    /* Default CPU Costumes setting leaves both fight and scene untouched. */
+    recomp_cpu_costume_set_enabled(false);
+    stock_table_status[1] = 1;
+    base_result = kasumi_stock1;
+    story[index] = kasumi_stock2;
+    expect("Default leaves fight untouched", call_costume(kasumi, index) == kasumi_stock1);
+    expect("Default leaves scene untouched", call_find(kasumi) == kasumi_stock2 && story[index] == kasumi_stock2);
     if (failures == 0) puts("cpu costume tests passed");
     return failures != 0;
 }

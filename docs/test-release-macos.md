@@ -7,9 +7,10 @@ build the game yourself from your own copy of Dead or Alive Ultimate
 
 What you need (macOS on Apple Silicon or Intel):
 
-- Homebrew (https://brew.sh). In Terminal, install the build tools:
+- Homebrew (https://brew.sh). Run this command in Terminal to install the
+  build tools and FFmpeg with the `xma1` decoder for DOA4 imports.
 
-      brew install cmake ninja sdl3 shaderc spirv-cross python@3.13
+      brew install cmake ninja sdl3 shaderc spirv-cross python@3.13 ffmpeg
 
 - The Xcode command line tools, for the settings window and extract-xiso:
 
@@ -41,9 +42,15 @@ Build (once; lifting and compiling take several minutes):
 
 Or build from the launcher: ./launcher.sh opens on its GAME page.
 Choose your Disc 2 ISO with DISC 2 ISO, or drop it on the window,
-then choose BUILD. It shows the elapsed time and the latest line, keeps the
+and the build starts automatically. The launcher shows progress, keeps the
 full output in private/build.log, and asks twice before it stops a build.
 The launcher compiles on first use with the Xcode command line tools.
+
+Choose IMPORT DISC on the JUKEBOX page or drop a DOA3, DOA4 or DOAXBV
+ISO or decrypted Dimensions .cci onto the launcher to add music. A DOA3
+disc also adds costumes. The game installs NumPy in private/venv automatically
+when a costume import needs it. Keep your disc accessible and connect to the
+internet for the first import. See private/import.log for Jukebox details.
 
 Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
 ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or

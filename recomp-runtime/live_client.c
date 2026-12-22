@@ -1445,6 +1445,12 @@ static bool client_local_user(void *self, RecompLiveUser *user)
     return true;
 }
 
+static bool client_account_online(void *self)
+{
+    (void)self;
+    return live.attached && live.logged_on;
+}
+
 static RecompLiveRequest client_logon(void *self)
 {
     (void)self;
@@ -1814,6 +1820,15 @@ static void client_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_k
     if (size != 0u) send_packet(packet, size);
 }
 
+static void client_tv_score(void *self, const uint8_t kid[8], const RecompLiveTvScore *score)
+{
+    (void)self;
+    if (!live.logged_on) return;
+    uint8_t packet[RECOMP_LIVE_PACKET_BYTES];
+    const size_t size = recomp_live_tv_encode_score(packet, sizeof packet, next_request_id(), kid, score);
+    if (size != 0u) send_packet(packet, size);
+}
+
 static void client_tv_set_callbacks(void *self, const RecompLiveTvCallbacks *callbacks)
 {
     (void)self;
@@ -1978,6 +1993,7 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     live.backend.local_user = client_local_user;
     live.backend.logon = client_logon;
     live.backend.logoff = client_logoff;
+    live.backend.account_online = client_account_online;
     live.backend.session_create = client_session_create;
     live.backend.session_update = client_session_update;
     live.backend.session_delete = client_session_delete;
@@ -2003,6 +2019,7 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     live.backend.tv_status = client_tv_status;
     live.backend.tv_lobby_state = client_tv_lobby_state;
     live.backend.tv_publish = client_tv_publish;
+    live.backend.tv_score = client_tv_score;
     live.backend.tv_set_callbacks = client_tv_set_callbacks;
     live.backend.mutelist = client_mutelist;
     live.backend.mutes = client_mutes;

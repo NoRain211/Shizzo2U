@@ -216,21 +216,25 @@ static uint32_t install_collisions(void)
     return list;
 }
 
-/* Group 0x2a's rect table with two more rows, her face in spvs.xpr's textures 11 and 14. */
+/* Group 0x2a's rect table with four more rows: her 80x48 single face in spvs.xpr's
+   textures 11 and 14, and her 60x48 tag face in textures 5 and 8. */
 static uint32_t install_panel_rects(void)
 {
     christie.assets.disc_panel_rects = *recomp_memory_u32(SPRITE_GROUPS + PANEL_GROUP * 4u);
     if (christie.assets.disc_panel_rects == 0u) return 0u;
     const uint32_t size = PANEL_ROWS * SPRITE_ROW;
-    const uint32_t table = recomp_runner_alloc(size + 2u * SPRITE_ROW, 4u);
+    const uint32_t table = recomp_runner_alloc(size + 4u * SPRITE_ROW, 4u);
     if (table == 0u) return 0u;
     memcpy(recomp_memory(table, size), recomp_memory(christie.assets.disc_panel_rects, size), size);
-    for (uint32_t set = 0u; set < 2u; ++set) {
-        const uint32_t row = table + size + set * SPRITE_ROW;
+    static const struct { uint16_t width, texture; } added[4] = {
+        {80u, 11u}, {80u, 14u}, {60u, 5u}, {60u, 8u},
+    };
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const uint32_t row = table + size + i * SPRITE_ROW;
         memset(recomp_memory(row, SPRITE_ROW), 0, SPRITE_ROW);
-        christie_put_u16(row + 4u, 80u);
+        christie_put_u16(row + 4u, added[i].width);
         christie_put_u16(row + 6u, 48u);
-        christie_put_u16(row + 8u, set == 0u ? 11u : 14u);
+        christie_put_u16(row + 8u, added[i].texture);
         christie_put_u16(row + 10u, PANEL_GROUP);
     }
     return table;
@@ -373,12 +377,12 @@ static void install_tag_throws(void)
     }
 }
 
-static bool valid_utf16_off(const uint8_t *blob, size_t size, uint32_t off, uint32_t header)
+static uint32_t utf16_end(const uint8_t *blob, size_t size, uint32_t off, uint32_t header)
 {
-    if (off < header || off > size - 2u || (off & 1u) != 0u) return false;
+    if (off < header || off > size - 2u || (off & 1u) != 0u) return 0u;
     for (uint32_t pos = off; pos + 2u <= size; pos += 2u)
-        if (christie_buf_u16(blob, pos) == 0u) return true;
-    return false;
+        if (christie_buf_u16(blob, pos) == 0u) return pos;
+    return 0u;
 }
 
 static bool valid_move_seq_off(const uint8_t *blob, size_t size, uint32_t off)
@@ -405,7 +409,7 @@ static void install_command_list(void)
     uint32_t page_offs[7], title_off;
     memcpy(page_offs, blob + 8u, sizeof page_offs);
     memcpy(&title_off, blob + 36u, 4u);
-    if (!valid_utf16_off(blob, size, title_off, CMD_LIST_HEADER)) { free(blob); return; }
+    if (!utf16_end(blob, size, title_off, CMD_LIST_HEADER)) { free(blob); return; }
 
     for (uint32_t p = 0u; p < 7u; ++p) {
         const uint32_t count = blob[p];
@@ -433,7 +437,7 @@ static void install_command_list(void)
             for (uint32_t f = 0u; f < 4u; ++f) {
                 uint32_t off;
                 memcpy(&off, blob + entry + str_fields[f], 4u);
-                if (off != 0u && !valid_utf16_off(blob, size, off, CMD_LIST_HEADER)) { free(blob); return; }
+                if (off != 0u && !utf16_end(blob, size, off, CMD_LIST_HEADER)) { free(blob); return; }
             }
             for (uint32_t m = 0u; m < 6u; ++m) {
                 uint32_t off;
@@ -467,24 +471,49 @@ static void install_command_list(void)
     free(blob);
 }
 
+/* DOA2U measures DOA3's @+3 spacing (0xba670), but its text escape parser
+   (0xacea0) does not draw it correctly. Keep existing imports usable. */
+static const uint16_t spaced_ellipsis[] = {'.', '@', '+', '3', '.', '@', '+', '3', '.'};
+
 /* 20 win/intro pose rows (9 Christie + 1 Helena tag per list) followed by both
    Continue lines (rows 20 and 21). Validate every offset before relocating. */
 static void install_pose_subtitles(void)
 {
     const uint32_t base = install_table("subtitles.bin", SUBTITLE_BYTES);
     if (!base) return;
-    const uint8_t *blob = recomp_memory(base, SUBTITLE_BYTES);
+    uint8_t *blob = recomp_memory(base, SUBTITLE_BYTES);
+    bool win_end[SUBTITLE_BYTES / 2u] = {false};
+    bool shared = false;
     for (unsigned i = 0; i < SUBTITLE_ROWS; ++i) {
         const uint32_t row = base + i * SUBTITLE_ROW;
         for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang) {
             const uint32_t off = *recomp_memory_u32(row + 4u * lang);
-            if (!valid_utf16_off(blob, SUBTITLE_BYTES, off, SUBTITLE_ROWS * SUBTITLE_ROW)) return;
+            const uint32_t end = utf16_end(blob, SUBTITLE_BYTES, off, SUBTITLE_ROWS * SUBTITLE_ROW);
+            if (!end) return;
+            if (i < 10u) {
+                if (end - off >= sizeof spaced_ellipsis &&
+                    memcmp(blob + end - sizeof spaced_ellipsis, spaced_ellipsis, sizeof spaced_ellipsis) == 0)
+                    win_end[end / 2u] = true;
+            } else if (win_end[end / 2u]) shared = true;
         }
     }
+    /* An intro or Continue row can share even a suffix of a victory string. */
+    uint32_t win_base = base;
+    if (shared) {
+        win_base = recomp_runner_alloc(SUBTITLE_BYTES, 2u);
+        if (!win_base) return;
+        memcpy(recomp_memory(win_base, SUBTITLE_BYTES), blob, SUBTITLE_BYTES);
+    }
+    static const uint16_t plain[] = {'.', '.', '.', 0};
+    for (uint32_t end = 0; end < SUBTITLE_BYTES / 2u; ++end)
+        if (win_end[end]) memcpy(recomp_memory(win_base + end * 2u - (uint32_t)sizeof spaced_ellipsis,
+                                               sizeof plain), plain, sizeof plain);
     for (unsigned i = 0; i < SUBTITLE_ROWS; ++i) {
         const uint32_t row = base + i * SUBTITLE_ROW;
-        for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang)
-            *recomp_memory_u32(row + 4u * lang) += base;
+        for (unsigned lang = 0; lang < CONTINUE_LANGS; ++lang) {
+            uint32_t *off = recomp_memory_u32(row + 4u * lang);
+            *off += i < 10u ? win_base : base;
+        }
     }
     christie.assets.continue_sub[0] = base + (SUBTITLE_ROWS - 2u) * SUBTITLE_ROW;
     christie.assets.continue_sub[1] = base + (SUBTITLE_ROWS - 1u) * SUBTITLE_ROW;

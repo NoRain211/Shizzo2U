@@ -6,6 +6,7 @@ extern void sub_000A0B70(void);
 extern void sub_000BA910(void);
 extern void sub_000BAAC0(void);
 extern void sub_000BABF0(void);
+extern void sub_000BD120(void);
 extern void sub_000BD240(void);
 extern void sub_000C6750(void);
 extern void sub_000EE420(void);
@@ -13,6 +14,7 @@ extern void sub_000FBD60(void);
 extern void sub_000FBFF0(void);
 extern void sub_000FC800(void);
 extern void sub_000FED70(void);
+extern void sub_00110B70(void);
 extern void sub_0011B3F0(void);
 extern void sub_0011B450(void);
 extern void sub_0011B4B0(void);
@@ -380,15 +382,29 @@ static void unlocked_rows(void)
     else sub_0011E410();
 }
 
-static void panel_face(void)
+static void panel_face_row(RecompFunction fallback, uint32_t base_row)
 {
     const uint16_t character = christie_get_u16(recomp_runtime.registers.esp + 4u);
     if (!christie.enabled || christie.assets.panel_rects == 0u || character != CHRISTIE) {
-        sub_000BD240();
+        fallback();
         return;
     }
-    const uint32_t row = PANEL_ROWS + (*recomp_memory(VIDEO_MODE_FLAGS, 1u) & 1u);
+    const uint32_t row = base_row + (*recomp_memory(VIDEO_MODE_FLAGS, 1u) & 1u);
     kernel_return_caller_cleanup(PANEL_GROUP << 16 | row);
+}
+
+static void panel_face(void) { panel_face_row(sub_000BD240, PANEL_ROWS); }
+static void panel_tag_face(void) { panel_face_row(sub_000BD120, PANEL_ROWS + 2u); }
+
+/* Let match_intro_move_select treat Christie as female (e.g. Bass's 0xa7 -> 0xdb
+   intro line) without altering 0x6ac5d0 for get-up / combat move swaps. */
+static void intro_move(void)
+{
+    uint8_t *const female = recomp_memory(FEMALE_TABLE + CHRISTIE, 1u);
+    const uint8_t saved = *female;
+    if (christie.enabled) *female = 1u;
+    sub_00110B70();
+    *female = saved;
 }
 
 /* With the third row, Character Select's Select/Back legend sits lower. */
@@ -585,7 +601,9 @@ RecompFunction christie_lookup_ui(uint32_t guest_address)
     case RESOLVE_RANDOM_ONLINE: return resolve_random_online;
     case UNLOCKED_ROWS:
     case UNLOCKED_ROWS_JUMP: return unlocked_rows;
+    case PANEL_TAG_FACE: return panel_tag_face;
     case PANEL_FACE: return panel_face;
+    case INTRO_MOVE: return intro_move;
     case MESSAGE_DRAW: return message_draw;
     case CONTINUE_LINE: return continue_line;
     case PARTNER_VOICE: return partner_voice;
