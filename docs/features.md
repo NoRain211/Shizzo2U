@@ -275,8 +275,8 @@ control list.
   device-aware bottom controls dock (Xbox, PlayStation or keyboard badges).
   Press **P** to resume/freeze, **H** to toggle HUD visibility, **.** (or RB)
   to step one frame while frozen, and **B** / **Escape** to exit.
-- **Near-clip and occlusion:** Automatically tightens the near clip plane for
-  close-ups and suppresses stage camera-occlusion fades while flying.
+- **Near-clip:** Automatically tightens the near clip plane for close-ups
+  while keeping the game's foreground stage occlusion fades active.
 - **Clean screenshots:** **F12** (works even when free camera is off) or
   **D-pad Right** while flying saves a PNG without runtime overlays to
   `Pictures/DOA2U` (or `RECOMP_SCREENSHOT_DIR`).
@@ -615,7 +615,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |
-| Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate, tightened near clip and occlusion suppression verified in tests/disassembly |
+| Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate and tightened near clip verified in tests/disassembly |
 | Frame Data, Frame Meter, Hold Feedback, Remember Picks, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |
 | DOA TV, Voice Chat (Opus + XHV) & Session Text Chat | Verified in unit tests; live multi-machine sessions not yet tested |
