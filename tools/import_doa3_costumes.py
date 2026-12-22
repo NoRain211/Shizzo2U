@@ -28,6 +28,7 @@ import sys
 import traceback
 
 from costume_doa3 import convert_doa3_pair
+from costume_doa4_rig import load_stock_host_data
 from costume_format import (
     AfsReader,
     FIGHTERS,
@@ -55,7 +56,7 @@ BOOSTER_PATTERN = re.compile(r"^[a-z]{3}a[012]$")
 # Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
 MANIFEST_REL = Path("costumes", "._doa3_manifest.json")
 DOA3_DISC_RECEIPT = ".doa3-costumes.json"
-DOA3_DISC_LAYOUT = 1
+DOA3_DISC_LAYOUT = 2
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA3 Booster Pack costumes already present in stock DOA2U.
@@ -662,11 +663,30 @@ def load_stock_templates(disc_dir, hosts):
     return templates
 
 
+def _load_stock_offsets(disc_dir, hosts):
+    """Load full 14-joint stock offsets per host when datahdd2.afs is available."""
+    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
+    if not hdd2.is_file():
+        return {}
+    offsets = {}
+    for host in sorted(set(hosts)):
+        try:
+            offsets[host] = load_stock_host_data(disc_dir, [host])[1][host]
+        except (KeyError, ValueError):
+            continue
+    return offsets
+
+
 def _convert_worker(task):
-    label, src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr = task
+    label, src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr, stock_offsets = task
     try:
         out_xpr, out_cat = convert_doa3_pair(
-            src_xpr, src_cat, stock_xpr, stock_cat, allow_big_xpr=allow_big_xpr
+            src_xpr,
+            src_cat,
+            stock_xpr,
+            stock_cat,
+            allow_big_xpr=allow_big_xpr,
+            stock_offsets=stock_offsets,
         )
         return label, out_xpr, out_cat, None
     except Exception:
@@ -763,9 +783,11 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         print("No matching DOA3 Booster Pack costumes to import.")
         return 0
 
-    templates = load_stock_templates(disc_dir, (host for _, host, _, _ in planned))
+    hosts = [host for _, host, _, _ in planned]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (mod_name, raw_pairs[raw][0], raw_pairs[raw][1], templates[host][0], templates[host][1], False)
+        (mod_name, raw_pairs[raw][0], raw_pairs[raw][1], templates[host][0], templates[host][1], False, stock_offsets.get(host))
         for mod_name, host, _, raw in planned
     ]
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}
@@ -859,9 +881,11 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     merged_pairs = active_costume_pairs_in(out_dir, ignore_rel_by_mod=ignore_rel)
     pair_counts = {c: len(stems) for c, stems in merged_pairs.items()}
 
-    templates = load_stock_templates(disc_dir, (host for _, host, _, _ in pairs))
+    hosts = [host for _, host, _, _ in pairs]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (stem, xpr, cat, templates[host][0], templates[host][1], True)
+        (stem, xpr, cat, templates[host][0], templates[host][1], True, stock_offsets.get(host))
         for stem, host, xpr, cat in pairs
     ]
     results = run_parallel(_convert_worker, tasks, jobs)
@@ -1113,9 +1137,11 @@ def import_doa3_disc(
         print(f"No matching DOA3 disc costumes to import for {mod_name}.")
         return 0
 
-    templates = load_stock_templates(disc_dir, (host for _stem, host, _rel in planned))
+    hosts = [host for _stem, host, _rel in planned]
+    templates = load_stock_templates(disc_dir, hosts)
+    stock_offsets = _load_stock_offsets(disc_dir, hosts)
     tasks = [
-        (stem, pair_by_stem[stem][1], pair_by_stem[stem][2], templates[host][0], templates[host][1], True)
+        (stem, pair_by_stem[stem][1], pair_by_stem[stem][2], templates[host][0], templates[host][1], True, stock_offsets.get(host))
         for stem, host, _rel in planned
     ]
     results = {label: (xpr, cat, err) for label, xpr, cat, err in run_parallel(_convert_worker, tasks, jobs)}

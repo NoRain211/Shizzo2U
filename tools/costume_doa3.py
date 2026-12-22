@@ -12,7 +12,14 @@ try:
 except ImportError:
     np = None
 
-from costume_doa3_physics import FOREARM2_LIST, convert_physics, fit_doa3_eyes, parse_physics_dir
+from costume_doa3_physics import (
+    FOREARM2_LIST,
+    adapt_doa3_skeleton,
+    convert_physics,
+    fit_doa3_eyes,
+    parse_physics_dir,
+)
+from costume_doa4_rig import measure_stock_offsets
 from costume_format import (
     CAT_LIMIT,
     XPR_DATA_LIMIT,
@@ -668,13 +675,24 @@ def triangle_count(xpr):
     return count
 
 
-def convert_doa3_pair(src_xpr, src_cat, stock_xpr, stock_cat, *, allow_big_xpr=False, no_physics=False):
+def convert_doa3_pair(
+    src_xpr,
+    src_cat,
+    stock_xpr,
+    stock_cat,
+    *,
+    allow_big_xpr=False,
+    no_physics=False,
+    stock_offsets=None,
+):
     """Convert one DOA3 (xpr, cat) pair into a verified plain DOA2U (xpr, cat) pair."""
     require_numpy()
     cat_in = plain_doa3_cat(src_cat)
     frames, _W, _groups = object_frames(cat_in)
     out_xpr = convert_xpr(src_xpr, frames, read_material_colors(cat_in))
     out_cat = convert_cat(cat_in, stock_cat, out_xpr, no_physics=no_physics)
+    target_offsets = stock_offsets if stock_offsets is not None else dict(measure_stock_offsets(stock_cat, stock_xpr))
+    out_xpr, out_cat = adapt_doa3_skeleton(out_xpr, out_cat, target_offsets)
     out_xpr, out_cat = fit_doa3_eyes(out_xpr, out_cat, stock_xpr, stock_cat)
 
     # Structural verification before writing any output.

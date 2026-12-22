@@ -251,6 +251,261 @@ class CostumeFormatTests(unittest.TestCase):
             self.assertNotIn("_disabled", primary)
 
 
+class Doa3SkeletonAdaptationTests(unittest.TestCase):
+    def test_adapt_doa3_skeleton_aligns_neck_mesh_morph_and_collider(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+        import costume_doa4_rig
+
+        # Build a minimal plain DOA2U XPR0 with 2 objects:
+        #   OBJ 0: bone 0 (chest) with 3 vertices spanning y in [0.0, 0.326]
+        #   OBJ 1: J(1->0) neck joint with w=0 (head) and w=16 (chest) vertices at old neck offset 0.326
+        old_neck_y = 0.326
+        target_neck_y = 0.300
+        v0 = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, old_neck_y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.1, old_neck_y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        v1 = np.array([
+            [0.0, 0.02, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],   # w=0 head side
+            [0.0, -0.02, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],  # w=16 chest side (in bone 0: 0.326 - 0.02 = 0.306)
+            [0.02, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],   # w=8 mid-neck
+        ], dtype=np.float32)
+        objs_v = [v0, v1]
+        blob = bytearray(0x28 + len(objs_v) * 4)
+        struct.pack_into("<4s3I", blob, 0, b"XPR0", 0, 0, 0x80000000)
+        struct.pack_into("<4s4I", blob, 20, b"MDL\0", len(objs_v), 0, 0, len(objs_v))
+        directory, data, fix = bytearray(), bytearray(), []
+        for i, v in enumerate(objs_v):
+            struct.pack_into("<I", blob, 0x28 + 4 * i, len(blob))
+            fix.append(len(blob) + 0x24)
+            head = bytearray(0xA0)
+            struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, 3)
+            mat = struct.pack("<4I4f17f3I4I", 0x80000000, 0x80, 0, 1,
+                              0, 0, 0, 1, *([1.0] * 17), 0, 3, 0xFFFFFFFF, 32, 0, 1, 2)
+            struct.pack_into("<4I", head, 32, len(v), len(data), 3, len(blob) + len(head) + len(mat) + 8)
+            blob += head + mat + struct.pack("<II3H", 0, 0x12345678, 0, 1, 2)
+            blob += bytes(-len(blob) % 4)
+            directory += struct.pack("<3I", 0x800001, len(data), 0)
+            data += v.tobytes()
+        struct.pack_into("<I", blob, 16, len(blob) - 20)
+        blob += directory + b"\xff" * 4
+        blob += bytes(-len(blob) % 2048)
+        data += bytes(-len(data) % 2048)
+        for p in fix:
+            struct.pack_into("<I", blob, p, costume_format.u32(blob, p) + len(blob))
+        struct.pack_into("<II", blob, 4, len(blob) + len(data), len(blob))
+        xpr = bytes(blob) + bytes(data)
+
+        # Build matching 0x20 CAT: Section A (tag 1: bone 0 -> OBJ 0), Section B (bone 0 capsule),
+        # Section C (chest APV morph on OBJ 0), Section D (neck joint J(1->0) on OBJ 1).
+        sec_a = bytearray(0x40)
+        t1 = bytes([1, 0, 0, 0])
+        struct.pack_into("<2I2I", sec_a, 0, 2, 0xFFFFFFFF, 0x40, 1)
+        sec_a += t1 + bytes(-len(t1) % 4)
+
+        # Section B: one kind-1 chain with one bone-0 axis=0 capsule collider.
+        sec_b = bytearray(16)
+        rec_off = 16
+        col_off = rec_off + 0x64
+        struct.pack_into("<II", sec_b, 0, 1, rec_off)
+        struct.pack_into("<I", sec_b, 8, 0xFF)
+        chain_rec = bytearray(0x64)
+        chain_rec[0] = 1
+        chain_rec[1] = 0
+        struct.pack_into("<I", chain_rec, 0x48, col_off)
+        col_rec = bytes([0, 2, 0, 0]) + struct.pack("<6f", 0.0, -0.02, 0.26, 0.14, -0.10, 0.10)
+        col_end = bytes([0, 0xFF, 0, 0]) + bytes(24)
+        sec_b += chain_rec + col_rec + col_end
+
+        # Section C: chest APV morph on OBJ 0 vertex 1 (top of chest).
+        apv = costume_format.pack_apv_section([
+            (0, np.array([1]), [v0[[1], :3], v0[[1], :3] + np.array([[0.0, 0.0, 0.01]], np.float32)],
+             np.array([1]), [v0[[1], 3:6], np.array([[1., 0., 0.]], np.float32)]),
+            (0x80000000, np.array([1]), [v0[[1], :3]], np.array([1]), [v0[[1], 3:6]]),
+        ])
+        apv += bytes(-len(apv) % 4)
+
+        # Section D: neck joint J(1->0) on OBJ 1 with w=16 (vert 1) and w=8 (vert 2).
+        sec_d = bytearray(8)
+        r_off = 8
+        struct.pack_into("<I", sec_d, 0, r_off)
+        sec_d += bytes(12)
+        sec_d += bytes(-len(sec_d) % 16)
+        fb = len(sec_d)
+        r6 = np.array([0.0, 0.01, 0.0, 1.0], np.float32)
+        r7 = np.array([0.0, old_neck_y - 0.01, 0.0, 1.0], np.float32)
+        rows = np.zeros((14, 4), np.float32)
+        rows[:6] = np.eye(3, 4, dtype=np.float32).repeat(2, axis=0)
+        rows[6], rows[7], rows[8], rows[9] = r6, r7, r7, r6
+        delta_old = np.array([0.0, -old_neck_y, 0.0], np.float32)
+        rows[10, :3] = v1[1, :3] - delta_old
+        rows[10, 3] = 1.0
+        rows[11, :3] = v1[1, 3:6]
+        rows[12, :3] = v1[2, :3] - 0.5 * r6[:3] - 0.5 * (r7[:3] + delta_old)
+        rows[12, 3] = 1.0
+        rows[13, :3] = v1[2, 3:6]
+        sec_d += rows.tobytes()
+        ib = len(sec_d)
+        struct.pack_into("<2I4B", sec_d, r_off, ib, fb, 1, 1, 0, 1)
+        sec_d += struct.pack("<8I", 16, 32, 0xFFFFFFFF, 0xFFFFFFFF, 8, 64, 0xFFFFFFFF, 0xFFFFFFFF) + bytes(4)
+
+        at_b = 20 + len(sec_a)
+        at_c = at_b + len(sec_b)
+        at_d = at_c + len(apv)
+        cat = struct.pack("<5I", 0x20, 20, at_b, at_c, at_d) + bytes(sec_a) + bytes(sec_b) + apv + bytes(sec_d)
+
+        target_offsets = {a: np.zeros(3) for a in costume_doa4_rig.PARENT}
+        target_offsets[1] = np.array([0.0, target_neck_y, 0.0])
+        target_offsets[8] = np.array([0.2, 0.25, 0.0])
+        target_offsets[14] = np.array([-0.2, 0.25, 0.0])
+        target_offsets[0] = np.array([0.0, 0.25, 0.0])
+
+        out_xpr, out_cat = costume_doa3_physics.adapt_doa3_skeleton(xpr, cat, target_offsets)
+
+        # Neck joint offset now measures target_neck_y (0.300) instead of old_neck_y (0.326).
+        meas = dict(costume_doa4_rig.measure_stock_offsets(out_cat, out_xpr))
+        self.assertAlmostEqual(float(meas[1][1]), target_neck_y, places=4)
+
+        # Chest top vertex (OBJ 0 vert 1) moved down from 0.326 to 0.300, and APV morph stayed in sync.
+        objs = costume_format.parse_xpr(out_xpr)[3]
+        v0_out = np.frombuffer(out_xpr, "<f4", 3 * 8, objs[0].slots[0][1]).reshape(3, 8)
+        self.assertAlmostEqual(float(v0_out[1, 1]), target_neck_y, places=4)
+        apv_out = costume_format.apv_sets(out_cat)
+        self.assertTrue(np.array_equal(apv_out[0][3][0], v0_out[[1], :3]))
+        self.assertAlmostEqual(float(apv_out[0][3][1][0, 2] - apv_out[0][3][0][0, 2]), 0.01, places=5)
+
+        # Bone-0 capsule collider shifted down along Y (v[2]) without touching Z (v[1]).
+        b_out = costume_format.u32(out_cat, 8)
+        ax, cz, cy, rad, lo, hi = struct.unpack_from("<6f", out_cat, b_out + col_off + 4)
+        self.assertEqual(ax, 0.0)
+        self.assertAlmostEqual(cz, -0.02, places=5)
+        self.assertLess(cy, 0.26)
+        self.assertLess(rad, 0.14)
+        np.testing.assert_array_equal(v0_out[:, 3:6], v0[:, 3:6])
+
+        # An off-axis neck adjustment tilts the chest and the joint triangles.
+        target_offsets[1][2] = 0.03
+        tilted, tilted_cat = costume_doa3_physics.adapt_doa3_skeleton(xpr, cat, target_offsets)
+        for obj in objs:
+            verts = np.frombuffer(tilted, "<f4", 3 * 8, obj.slots[0][1]).reshape(3, 8)
+            a, b, c = verts[:, :3]
+            # The two strips have opposite winding but both start with +Z normals.
+            face = np.cross(c - a, b - a) if obj.index == 0 else np.cross(b - a, c - a)
+            face /= np.linalg.norm(face)
+            np.testing.assert_allclose(verts[:, 3:6], np.tile(face, (3, 1)), atol=1e-6)
+            if obj.index == 0:
+                regular, mirror = costume_format.apv_sets(tilted_cat)
+                np.testing.assert_array_equal(regular[5][0], verts[[1], 3:6])
+                np.testing.assert_array_equal(mirror[5][0], verts[[1], 3:6] * [-1, 1, 1])
+                self.assertAlmostEqual(float(regular[5][1][0] @ face), 0.0, places=6)
+            else:
+                joint_at = costume_format.u32(tilted_cat, 16) + fb
+                joint = np.frombuffer(tilted_cat, "<f4", 14 * 4, joint_at).reshape(14, 4)
+                np.testing.assert_allclose(joint[[11, 13], :3], verts[[1, 2], 3:6], atol=1e-6)
+
+    def test_adapt_doa3_physics_reuses_root_mean_for_shared_p40_and_isolates_offset_errors(self):
+        if costume_format.np is None:
+            self.skipTest("numpy not installed")
+        np = costume_format.np
+
+        # Two kind-2 records sharing p40 (bone 0, root Y=0.15) with distinct p54 records (axis 1).
+        rec0 = 24
+        rec1 = rec0 + 0x60
+        p40 = rec1 + 0x60
+        p54_0 = p40 + 16
+        p54_1 = p54_0 + 0x34
+        sec_b = bytearray(p54_1 + 0x34)
+        struct.pack_into("<II", sec_b, 0, 2, rec0)
+        struct.pack_into("<II", sec_b, 8, 2, rec1)
+        struct.pack_into("<I", sec_b, 16, 0xFF)
+        for rec, p54 in ((rec0, p54_0), (rec1, p54_1)):
+            sec_b[rec + 2] = 0
+            sec_b[rec + 5] = 1
+            sec_b[rec + 6] = 1
+            sec_b[rec + 7] = 0xFF
+            struct.pack_into("<I", sec_b, rec + 0x8, 0x100)
+            struct.pack_into("<I", sec_b, rec + 0x40, p40)
+            struct.pack_into("<I", sec_b, rec + 0x54, p54)
+            struct.pack_into("<I2f", sec_b, p54, 1, 0.0, 0.0)
+        struct.pack_into("<4f", sec_b, p40, 0.0, 0.15, 0.0, 1.0)
+        at_b = 20
+        out_cat = bytearray(struct.pack("<5I", 0x20, 20, at_b, at_b + len(sec_b), at_b + len(sec_b)) + bytes(sec_b))
+
+        def move_pt(bone, xyz):
+            arr = np.asarray(xyz, float).copy()
+            pts = arr.reshape(-1, 3)
+            if bone == 0:
+                pts[:, 2] += (pts[:, 1] / 0.30) * 0.01
+            return pts.reshape(arr.shape)
+
+        costume_doa3_physics._adapt_doa3_physics(out_cat, move_pt)
+        # Shared p40 shifted once (Z += 0.005); both p54 yaw centers shifted by Z = +0.005.
+        self.assertAlmostEqual(struct.unpack_from("<3f", out_cat, at_b + p40)[2], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_0 + 4)[1], 0.005, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<2f", out_cat, at_b + p54_1 + 4)[1], 0.005, places=6)
+
+        # _load_stock_offsets keeps valid hosts even if one host fails joint measurement.
+        with tempfile.TemporaryDirectory() as tmp:
+            hdd2 = Path(tmp) / "DOA2" / "datahdd2.afs"
+            hdd2.parent.mkdir(parents=True)
+            hdd2.write_bytes(b"AFS\0")
+
+            def fake_load(_disc, hosts):
+                h = hosts[0]
+                if h == "bad":
+                    raise ValueError("missing joints")
+                return {h: b""}, {h: {1: np.zeros(3)}}
+
+            with mock.patch.object(import_doa3_costumes, "load_stock_host_data", side_effect=fake_load):
+                got = import_doa3_costumes._load_stock_offsets(tmp, ["bad", "ein"])
+        self.assertEqual(list(got.keys()), ["ein"])
+
+    @staticmethod
+    def _kind5_cat(bone, first, last, payload):
+        if len(payload) != last - first:
+            raise ValueError("payload size must match kind-5 span")
+        rec_off, at_b = 16, 20
+        sec_b = bytearray(last)
+        struct.pack_into("<II", sec_b, 0, 5, rec_off)
+        struct.pack_into("<I", sec_b, 8, 0xFF)
+        sec_b[rec_off] = bone
+        struct.pack_into("<I", sec_b, rec_off + 0x1C, first)
+        struct.pack_into("<I", sec_b, rec_off + 0x24, last)
+        sec_b[first:last] = payload
+        at_c = at_b + len(sec_b)
+        return bytearray(struct.pack("<5I", 0x20, 20, at_b, at_c, at_c) + bytes(sec_b))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_kind5_physics_transforms_skip_misaligned_buffers(self):
+        np = costume_format.np
+        first = 56
+        nodes = struct.pack("<4f4f", 0.0, 0.25, 0.5, 1.0, 999.0, 0.0, 0.0, 0.0)
+        delta = np.array([0.5, -0.5, 1.0])
+
+        moved = self._kind5_cat(2, first, first + 32, nodes)
+        costume_doa3_physics._adapt_doa3_physics(moved, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", moved, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        misaligned = self._kind5_cat(2, first, first + 19, nodes[:19])
+        before = bytes(misaligned)
+        costume_doa3_physics._adapt_doa3_physics(misaligned, lambda _bone, xyz: np.asarray(xyz, float) + delta)
+        self.assertEqual(bytes(misaligned), before)
+
+        head = self._kind5_cat(1, first, first + 32, nodes)
+        costume_doa3_physics._shift_bone1_physics(head, delta)
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first), (0.5, -0.25, 1.5))
+        self.assertEqual(struct.unpack_from("<3f", head, 20 + first + 16), (999.0, 0.0, 0.0))
+
+        head_bad = self._kind5_cat(1, first, first + 19, nodes[:19])
+        before = bytes(head_bad)
+        costume_doa3_physics._shift_bone1_physics(head_bad, delta)
+        self.assertEqual(bytes(head_bad), before)
+
+
 class BoosterLayoutTests(unittest.TestCase):
     def test_booster_layout_with_doa4_leo03_present(self):
         stems = ["ayaa0", "ayaa1", "baya0", "baya1", "gena0", "gena1", "kasa0", "kora0", "goka0"]
@@ -1210,6 +1465,36 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertTrue(receipt.is_file())
             self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
             self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
+
+    def test_import_doa3_disc_runs_convert_worker_with_stock_offsets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs([
+                ("kas08.xpr", b"X_kas08"),
+                ("kas08.cat", b"C_kas08"),
+            ]))
+            mods = Path(tmp) / "mods"
+            seen_offsets = []
+
+            def fake_convert(src_xpr, src_cat, stock_xpr, stock_cat, *, allow_big_xpr=False, stock_offsets=None):
+                seen_offsets.append((allow_big_xpr, stock_offsets))
+                return b"OUT_X", b"OUT_C"
+
+            sentinel_offsets = {"joint": (1.0, 2.0, 3.0)}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "_load_stock_offsets", return_value={"kas": sentinel_offsets}), \
+                 mock.patch.object(import_doa3_costumes, "convert_doa3_pair", side_effect=fake_convert):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_offsets, [(True, sentinel_offsets)])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OUT_X")
+            import json
+            receipt = json.loads((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["layout"], import_doa3_costumes.DOA3_DISC_LAYOUT)
 
 
 if __name__ == "__main__":

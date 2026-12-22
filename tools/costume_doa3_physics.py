@@ -7,6 +7,7 @@ try:
 except ImportError:
     np = None
 
+from costume_doa4_rig import PARENT, WRIST, measure_stock_offsets
 from costume_format import (
     apv_sets,
     cat_section_end,
@@ -475,12 +476,13 @@ def _shift_bone1_physics(out_cat, lift):
             struct.pack_into("<3f", phys, off + 4, *t3)
         elif ek == 5 and off + 0x28 <= len(phys) and phys[off] == 1:
             first, last = u32(phys, off + 0x1C), u32(phys, off + 0x24)
-            if first < last <= len(phys) and first not in seen_buf:
-                seen_buf.add(first)
-                nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
-                real = np.abs(nodes[:, 0]) < 900
-                nodes[real, :3] += lift32
-                phys[first:last] = nodes.tobytes()
+            if not first < last <= len(phys) or (last - first) % 16 or first in seen_buf:
+                continue
+            seen_buf.add(first)
+            nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+            real = np.abs(nodes[:, 0]) < 900
+            nodes[real, :3] += lift32
+            phys[first:last] = nodes.tobytes()
     out_cat[b_start:b_end] = phys
 
 
@@ -605,4 +607,366 @@ def fit_doa3_eyes(xpr, cat, stock_xpr, stock_cat):
         objs = parse_xpr(out_xpr)[3]
         for bone, sx in ((17, 1.0), (21, -1.0)):
             _transform_xpr_obj(out_xpr, objs[bm[bone]], eye_shift * np.array([sx, 1.0, 1.0]), scale=scale)
+    return bytes(out_xpr), bytes(out_cat)
+
+
+# ---- DOA3 skeleton adaptation onto host DOA2U joint offsets ------------------
+
+def _pack_sphere(points):
+    center = (points.min(0) + points.max(0)) * 0.5
+    radius = float(np.linalg.norm(points.astype(float) - center, axis=1).max()) if len(points) else 0.0
+    return struct.pack("<4f", float(center[0]), float(center[1]), float(center[2]), radius + 1e-6)
+
+
+def _rotate_normals(normals, rotations):
+    """Apply per-vertex unit quaternions, retaining the authored shading and length."""
+    axis = rotations[:, :3]
+    twice = 2 * np.cross(axis, normals)
+    return normals + rotations[:, 3:] * twice + np.cross(axis, twice)
+
+
+def _adapt_mesh(out_xpr, ob, verts, delta):
+    """Move a regular mesh, rotate its normals with the surface and update bounds."""
+    vn, vo, inum, ioff = ob.slots[0]
+    if not vn:
+        return np.empty((0, 4))
+    before = verts[:, :3].copy()
+    verts[:, :3] += delta
+    old = np.zeros((vn, 3))
+    new = np.zeros_like(old)
+    out_xpr[ob.off + 0x10:ob.off + 0x20] = _pack_sphere(verts[:, :3])
+    idx = np.frombuffer(out_xpr, "<u2", inum, ioff)
+    for m in ob.mats:
+        start, count = m.tail[1], m.tail[2]
+        seq = idx[start:start + count + 2]
+        if m.tail[3] != 2 or len(seq) != count + 2 or seq.max() >= vn:
+            raise ValueError(f"invalid regular strip on OBJ {ob.index}")
+        out_xpr[m.off + 0x10:m.off + 0x20] = _pack_sphere(verts[seq, :3])
+        a, b, c = seq[:-2], seq[1:-1], seq[2:]
+        for xyz, total in ((before, old), (verts[:, :3], new)):
+            faces = np.cross(xyz[b] - xyz[a], xyz[c] - xyz[a])
+            faces[1::2] *= -1
+            for corners in (a, b, c):
+                np.add.at(total, corners, faces)
+
+    # Shortest rotation between area-weighted normals. Degenerate or opposing
+    # faces have no unique turn, so leave their authored normals alone.
+    lengths = np.linalg.norm(old, axis=1) * np.linalg.norm(new, axis=1)
+    turns = np.column_stack((np.cross(old, new), lengths + (old * new).sum(axis=1)))
+    norm = np.linalg.norm(turns, axis=1)
+    valid = norm > lengths * 1e-8
+    turns[valid] /= norm[valid, None]
+    turns[~valid] = 0
+    verts[:, 3:6] = _rotate_normals(verts[:, 3:6], turns)
+    out_xpr[vo:vo + vn * 32] = verts.tobytes()
+    return turns
+
+
+def _adapt_doa3_physics(out_cat, move_pt):
+    """Adapt Section-B physics colliders and records using `move_pt(bone, xyz)`."""
+    b_start = u32(out_cat, 8)
+    b_end = cat_section_end(out_cat, b_start)
+    phys = out_cat[b_start:b_end]
+    eff_entries, lists = parse_physics_dir(phys)
+
+    for at in _iter_collider_offsets(phys, lists):
+        bone, shape = phys[at], phys[at + 1]
+        v = np.array(struct.unpack_from("<6f", phys, at + 4), dtype=float)
+        if shape in (0, 1, 5):
+            p0 = move_pt(bone, v[0::2])
+            p1 = move_pt(bone, v[1::2])
+            lo, hi = np.minimum(p0, p1), np.maximum(p0, p1)
+            v = np.array([lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]])
+        elif shape in (2, 6) and v[0] in (0.0, 1.0, 2.0):
+            ax = int(v[0])
+            u, w = CAP_UV[ax]
+            p_lo, p_hi = np.zeros(3), np.zeros(3)
+            p_lo[u] = p_hi[u] = v[1]
+            p_lo[w] = p_hi[w] = v[2]
+            p_lo[ax], p_hi[ax] = v[4], v[5]
+            q_lo = move_pt(bone, p_lo)
+            q_hi = move_pt(bone, p_hi)
+            q_mid = 0.5 * (q_lo + q_hi)
+            r = v[3]
+            if r > 1e-6:
+                mid = 0.5 * (p_lo + p_hi)
+                pts = np.vstack([p_lo, p_lo, p_hi, p_hi, mid, mid])
+                pts[0, w] += r
+                pts[1, w] -= r
+                pts[2, w] += r
+                pts[3, w] -= r
+                pts[4, u] += r
+                pts[5, u] -= r
+                qpts = move_pt(bone, pts)
+                rw = 0.25 * (abs(qpts[0, w] - qpts[1, w]) + abs(qpts[2, w] - qpts[3, w]))
+                ru = 0.5 * abs(qpts[4, u] - qpts[5, u])
+                r = float(np.clip(min(ru, rw), 0.5 * r, 1.5 * r))
+            lo, hi = sorted((float(q_lo[ax]), float(q_hi[ax])))
+            v = np.array([float(ax), float(q_mid[u]), float(q_mid[w]), r, lo, hi])
+        elif shape in (3, 4):
+            v[:3] = move_pt(bone, v[:3])
+        elif shape == 7:
+            p_lo = np.array([v[0], v[1], v[4]])
+            p_hi = np.array([v[0], v[1], v[5]])
+            q_lo = move_pt(bone, p_lo)
+            q_hi = move_pt(bone, p_hi)
+            q_mid = 0.5 * (q_lo + q_hi)
+            v[0], v[1] = q_mid[0], q_mid[1]
+            v[4], v[5] = sorted((float(q_lo[2]), float(q_hi[2])))
+        else:
+            continue
+        struct.pack_into("<6f", phys, at + 4, *v)
+
+    seen_off, seen_buf, root_means = set(), set(), {}
+    for _kind, ek, off in eff_entries:
+        if off >= len(phys) or off in seen_off:
+            continue
+        seen_off.add(off)
+        if ek == 1 and off + 0x30 <= len(phys):
+            bone = phys[off + 1]
+            root = move_pt(bone, struct.unpack_from("<3f", phys, off + 0x14))
+            struct.pack_into("<3f", phys, off + 0x14, *root)
+        elif ek == 2 and off + 0x5C <= len(phys) and phys[off + 7] == 0xFF:
+            bone = phys[off + 2]
+            cols, rows = phys[off + 5], phys[off + 6]
+            flags = u32(phys, off + 8)
+            p40 = u32(phys, off + 0x40)
+            if p40 and p40 not in seen_buf:
+                seen_buf.add(p40)
+                roots = np.frombuffer(phys, "<f4", cols * 4, p40).reshape(cols, 4).copy()
+                root_means[p40] = roots[:, :3].mean(0)
+                roots[:, :3] = move_pt(bone, roots[:, :3]).astype(np.float32)
+                phys[p40:p40 + cols * 16] = roots.tobytes()
+            raw_root_mean = root_means.get(p40, np.zeros(3))
+            p54 = u32(phys, off + 0x54)
+            if p54 and p54 + 0x10 <= len(phys) and p54 not in seen_buf:
+                seen_buf.add(p54)
+                ax = u32(phys, p54)
+                if ax in (0, 1, 2):
+                    u_i, v_i = CAP_UV[ax]
+                    c = np.zeros(3)
+                    c[u_i], c[v_i] = struct.unpack_from("<2f", phys, p54 + 4)
+                    c[ax] = float(raw_root_mean[ax])
+                    qc = move_pt(bone, c)
+                    struct.pack_into("<2f", phys, p54 + 4, float(qc[u_i]), float(qc[v_i]))
+            p58 = u32(phys, off + 0x58)
+            if p58 and (flags & 0x100) == 0 and p58 not in seen_buf:
+                seen_buf.add(p58)
+                for q in _iter_grid_nodes(phys, p58, cols * rows):
+                    pt = move_pt(bone, struct.unpack_from("<3f", phys, q))
+                    struct.pack_into("<3f", phys, q, *pt)
+        elif ek == 3 and off + 16 <= len(phys):
+            bone = phys[off + 3]
+            t3 = move_pt(bone, struct.unpack_from("<3f", phys, off + 4))
+            struct.pack_into("<3f", phys, off + 4, *t3)
+        elif ek == 5 and off + 0x28 <= len(phys):
+            bone = phys[off]
+            first, last = u32(phys, off + 0x1C), u32(phys, off + 0x24)
+            if not first < last <= len(phys) or (last - first) % 16 or first in seen_buf:
+                continue
+            seen_buf.add(first)
+            nodes = np.frombuffer(phys, "<f4", (last - first) // 4, first).reshape(-1, 4).copy()
+            real = np.abs(nodes[:, 0]) < 900
+            if real.any():
+                nodes[real, :3] = move_pt(bone, nodes[real, :3]).astype(np.float32)
+            phys[first:last] = nodes.tobytes()
+    out_cat[b_start:b_end] = phys
+
+
+def adapt_doa3_skeleton(xpr, cat, target_offsets):
+    """Stretch a converted DOA3 costume's limbs onto the host fighter's stock DOA2U joint offsets."""
+    require_numpy()
+    if not target_offsets:
+        return xpr, cat
+    src_offsets = dict(measure_stock_offsets(cat, xpr))
+    errors = {
+        a: (np.asarray(target_offsets[a], float) - src_offsets[a])
+        if (a in src_offsets and a in target_offsets) else np.zeros(3)
+        for a in PARENT
+    }
+    if max(np.linalg.norm(d) * 1000.0 for d in errors.values()) < 0.1:
+        return xpr, cat
+
+    old, new = {2: np.zeros(3)}, {2: np.zeros(3)}
+
+    def build_origin(table, a, off_map):
+        if a not in table:
+            step = off_map.get(a)
+            if step is None:
+                step = np.zeros(3)
+            table[a] = build_origin(table, PARENT[a], off_map) + step
+        return table[a]
+
+    old_steps = {a: src_offsets.get(a, target_offsets.get(a, np.zeros(3))) for a in PARENT}
+    new_steps = {a: old_steps[a] + errors[a] for a in PARENT}
+    for a in PARENT:
+        build_origin(old, a, old_steps)
+        build_origin(new, a, new_steps)
+
+    ends = {4: 5, 8: 4, 10: 11, 14: 10, 6: 7, 7: 3, 12: 13, 13: 9, 24: 5, 25: 11, 0x80: 5, 0x81: 11}
+    base_of = {24: 4, 25: 10, 0x80: 4, 0x81: 10}
+    ny = float((old[1] - old[0])[1])
+    sx = abs(float(old[8][0]))
+    cy = float(old[0][1])
+
+    def shift(a, xyz):
+        xyz = np.atleast_2d(np.asarray(xyz, float))
+        if a in ends:
+            child = ends[a]
+            axis = old[child] - old[base_of.get(a, a)]
+            denom = float(axis @ axis)
+            if denom <= 1e-12:
+                return np.zeros_like(xyz)
+            t = np.clip(xyz @ axis / denom, 0.0, 1.0)
+            return t[:, None] * errors[child]
+        if a == 0:
+            y = np.clip(xyz[:, 1] / ny, 0.0, 1.0) if abs(ny) > 1e-6 else np.zeros(len(xyz))
+            arm = np.where(xyz[:, 0:1] > 0, errors[8], errors[14])
+            f = np.clip(np.abs(xyz[:, 0]) / sx, 0.0, 1.0) if sx > 1e-6 else np.zeros(len(xyz))
+            return y[:, None] * (errors[1] + f[:, None] * (arm - errors[1]))
+        if a == 2:
+            thigh = np.where(xyz[:, 0:1] > 0, errors[6], errors[12])
+            w = np.clip(xyz[:, 1] / cy, 0.0, 1.0) if abs(cy) > 1e-6 else np.zeros(len(xyz))
+            return thigh + w[:, None] * (errors[0] - thigh)
+        return np.zeros_like(xyz)
+
+    def move_pt(bone, xyz):
+        arr = np.asarray(xyz, float)
+        return arr + shift(bone, arr.reshape(-1, 3)).reshape(arr.shape)
+
+    out_xpr = bytearray(xpr)
+    out_cat = bytearray(cat)
+    objs = parse_xpr(out_xpr)[3]
+
+    # Identify joint objects and bone-to-object assignments across HIGH, LOW, SHADOW, and ek=3 physics.
+    joint_objs = {
+        obj for _r, fb, ib, obj, a, b in read_joints(out_cat)
+        if fb < ib and a in PARENT and b == WRIST.get(a, PARENT[a])
+    }
+    obj_bone = {}
+    q = 0x14
+    while u32(out_cat, q):
+        tag = u32(out_cat, q + 4)
+        p = 0x14 + u32(out_cat, q)
+        if tag in (1, 9):
+            while out_cat[p]:
+                if out_cat[p] == 1:
+                    obj_bone.setdefault(out_cat[p + 2], out_cat[p + 1])
+                p += 3
+        elif tag == 5 and out_cat[p] == 0xF0:
+            p += 1
+            bone = 0
+            while out_cat[p] != 0xFE and bone < 15:
+                obj_bone.setdefault(out_cat[p], bone)
+                p += 1
+                bone += 1
+        q += 8
+    b_start = u32(out_cat, 8)
+    phys_ro = out_cat[b_start:cat_section_end(out_cat, b_start)]
+    for _kind, ek, off in parse_physics_dir(phys_ro)[0]:
+        if ek == 3 and off + 4 <= len(phys_ro):
+            oi = struct.unpack_from("<H", phys_ro, off)[0]
+            obj_bone.setdefault(oi, phys_ro[off + 3])
+
+    obj_deltas = {}
+    for oi, bone in obj_bone.items():
+        if oi in joint_objs or oi >= len(objs):
+            continue
+        ob = objs[oi]
+        vn, vo = ob.slots[0][:2]
+        v = np.frombuffer(out_xpr, "<f4", vn * 8, vo).reshape(vn, 8).copy()
+        dif = shift(bone, v[:, :3]).astype(np.float32)
+        if not np.any(dif):
+            continue
+        turns = _adapt_mesh(out_xpr, ob, v, dif)
+        obj_deltas[oi] = (v, dif, turns)
+
+    # Adapt Section-D joint meshes, pivots (rows 6..9), and ring rows (10..).
+    for _r, fb, ib, joint_obj, a, b in read_joints(out_cat):
+        if fb >= ib or a not in PARENT or b != WRIST.get(a, PARENT[a]) or joint_obj >= len(objs):
+            continue
+        parent = PARENT[a]
+        ob = objs[joint_obj]
+        vn, vo = ob.slots[0][:2]
+        v = np.frombuffer(out_xpr, "<f4", vn * 8, vo).reshape(vn, 8).copy()
+        block = np.frombuffer(out_cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4).copy()
+        w_of = np.zeros(vn, dtype=np.float64)
+        rings = []
+        ring, p = 10, ib
+        while ring < len(block):
+            weight = u32(out_cat, p)
+            p += 4
+            if weight == 0 or weight > 16:
+                break
+            while True:
+                idxs = []
+                while True:
+                    voff = u32(out_cat, p)
+                    p += 4
+                    if voff == 0xFFFFFFFF:
+                        break
+                    idx = voff // 32
+                    w_of[idx] = float(weight)
+                    idxs.append(idx)
+                if not idxs:
+                    break
+                rings.append((weight, ring, idxs))
+                ring += 2
+        dif_a = shift(a, v[:, :3])
+        dif_b = shift(parent, v[:, :3] + (old[a] - old[parent])) - errors[a]
+        t = w_of[:, None] / 16.0
+        dif = ((1.0 - t) * dif_a + t * dif_b).astype(np.float32)
+        turns = _adapt_mesh(out_xpr, ob, v, dif)
+        obj_deltas[joint_obj] = (v, dif, turns)
+
+        block[6, :3] += shift(a, block[6, :3])[0]
+        block[9, :3] += shift(a, block[9, :3])[0]
+        block[7, :3] += shift(parent, block[7, :3])[0]
+        block[8, :3] += shift(parent, block[8, :3])[0]
+        new_delta = new[parent] - new[a]
+        if rings:
+            rows = [row + 1 for _, row, _ in rings]
+            indices = [idxs[0] for _, _, idxs in rings]
+            block[rows, :3] = _rotate_normals(block[rows, :3], turns[indices])
+        for weight, ring_row, idxs in rings:
+            v_pos = v[idxs[0], :3].astype(float)
+            if weight == 16:
+                block[ring_row, :3] = v_pos - new_delta
+            else:
+                tw = weight / 16.0
+                block[ring_row, :3] = v_pos - (1.0 - tw) * block[6, :3] - tw * (block[7, :3] + new_delta)
+        out_cat[fb:ib] = block.astype("<f4").tobytes()
+
+    # Keep APV morph sets (e.g. chest on bone 0) synchronized with adapted mesh vertices.
+    m_off = u32(out_cat, 12)
+    if obj_deltas and out_cat[m_off:m_off + 3] == b"apv":
+        m_end = cat_section_end(out_cat, m_off)
+        repacked = []
+        changed = False
+        for mesh, mir, pidx, pos_list, nidx, nrm_list in apv_sets(bytes(out_cat)):
+            if mesh in obj_deltas and (len(pidx) or len(nidx)):
+                verts_new, delta, turns = obj_deltas[mesh]
+                mir_vec = np.array([-1.0, 1.0, 1.0], dtype=np.float32) if mir else np.ones(3, dtype=np.float32)
+                d_sel = delta[pidx] * mir_vec
+                new_pos = [verts_new[pidx, :3] * mir_vec]
+                new_pos.extend(p + d_sel for p in pos_list[1:])
+                pos_list = new_pos
+                if len(nidx):
+                    nrm_list = [verts_new[nidx, 3:6] * mir_vec] + [
+                        _rotate_normals(n * mir_vec, turns[nidx]) * mir_vec for n in nrm_list[1:]
+                    ]
+                changed = True
+            repacked.append((mesh | (0x80000000 if mir else 0), pidx, pos_list, nidx, nrm_list))
+        if changed:
+            new_apv = pack_apv_section(repacked)
+            new_apv += bytes(-len(new_apv) % 4)
+            delta_len = len(new_apv) - (m_end - m_off)
+            out_cat[m_off:m_end] = new_apv
+            if delta_len != 0:
+                for i in (1, 2, 3, 4):
+                    sec = u32(out_cat, 4 * i)
+                    if sec >= m_end:
+                        struct.pack_into("<I", out_cat, 4 * i, sec + delta_len)
+
+    _adapt_doa3_physics(out_cat, move_pt)
     return bytes(out_xpr), bytes(out_cat)
