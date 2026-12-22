@@ -13,6 +13,8 @@ enum {
     VERSUS_SLOT = 0x00df5d84u,
     SELECTED_MODE = 0x00df57b4u,
     TAG_CHOICE = 0x00df57bfu,
+    TAG_MATCH = 0x0087d49du,
+    SIDE_IN_USE = 0x008a56d4u,
     GAME_MODE = 0x00878392u,
     BATTLE_MODE = 0x0087cfa0u,
     HANDOFF_PENDING = 0x00877ea8u,
@@ -48,7 +50,7 @@ static uint8_t seen_human_sides, next_random_char = 10u, next_random_costume = 3
 
 void sub_00127CE0(void) { recomp_runtime.registers.eax = pads; }
 void sub_00134570(void) { ++slot_calls; *u(VERSUS_SLOT) = 0u; }
-/* The Normal/Tag confirm: Versus refuses one pad, Sparring takes it. */
+/* The Normal/Tag confirm: Versus refuses one pad, Sparring and Watch take it. */
 void sub_001389F0(void)
 {
     seen_mode = *u(SELECTED_MODE);
@@ -56,7 +58,9 @@ void sub_001389F0(void)
         recomp_runtime.registers.eax = 0xffffffffu;
         return;
     }
-    if (seen_mode == 6u) *b(GAME_MODE) = 9u;
+    *b(TAG_MATCH) = *b(TAG_CHOICE);
+    if (seen_mode == 6u) *b(GAME_MODE) = (uint8_t)(9u + *b(TAG_CHOICE));
+    if (seen_mode == 8u) *b(GAME_MODE) = (uint8_t)(11u + *b(TAG_CHOICE));
     recomp_runtime.registers.eax = 3u;
 }
 void sub_00138E10(void) { seen_mode = *u(SELECTED_MODE); seen_game = *b(GAME_MODE); }
@@ -118,13 +122,27 @@ int main(void)
     call(0x00134570u);
     expect("versus open", slot_calls == 1u && *u(VERSUS_SLOT) == 2u);
 
-    /* Tag with one pad stays refused, as Versus did. */
+    /* Tag with one pad confirms as Watch's tag select (issue #509), under
+       Versus's banner. Watch's select leaves no side human, so the hand-off
+       gives the pad's side its flag back, and Versus its tag fight. */
     *u(SELECTED_MODE) = 5u;
     *b(TAG_CHOICE) = 1u;
     call(0x001389f0u);
-    expect("tag refused", seen_mode == 5u && *u(SELECTED_MODE) == 5u);
+    expect("watch tag select", seen_mode == 8u && *u(SELECTED_MODE) == 8u && *b(GAME_MODE) == 12u);
+    call(0x000a3ee0u);
+    expect("versus banner over tag", seen_mode == 5u && *u(SELECTED_MODE) == 8u);
+    *b(SIDE_IN_USE) = 1u;
+    *b(HANDOFF_PENDING) = 1u;
+    call(0x000d87c0u);
+    expect("versus tag fight", seen_game == 5u && *b(GAME_MODE) == 5u && *u(SELECTED_MODE) == 5u &&
+        *b(TAG_MATCH) == 1u && *b(PLAYERS) == 1u && *b(HUMAN) == 1u && *b(HUMAN + 0x94u) == 0u);
+    *b(HANDOFF_PENDING) = 0u;
+    call(0x00138e10u);
+    expect("tag character", seen_game == 12u && seen_mode == 8u);
 
-    /* Normal with one pad confirms as Sparring. */
+    /* Back to the Normal/Tag screen: Versus's again, and Normal with one pad
+       confirms as Sparring. */
+    *b(HUMAN) = 0u;
     *b(TAG_CHOICE) = 0u;
     call(0x001389f0u);
     expect("sparring select", seen_mode == 6u && *u(SELECTED_MODE) == 6u && *b(GAME_MODE) == 9u);

@@ -76,8 +76,11 @@ bool eligibleProgramDraw(const RecompD3dPresenterDrawCommand &draw)
 
 bool eligibleUiDraw(const RecompD3dPresenterDrawCommand &draw)
 {
+    // A8 (0x19) font-atlas glyph quads share one UV bucket per character across
+    // the screen, so changing menu text would match unrelated letters across words.
     return draw.program_count == 0u && !draw.has_transform &&
         (draw.fvf & 0x0eu) == 4u && !draw.target.offscreen &&
+        !(draw.has_texture && draw.texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8) &&
         !draw.texture.render_target && !draw.texture_is_backbuffer && !draw.texture_is_front_buffer &&
         !draw.four_tap_filter && !draw.bright_pass && !draw.luminance_tint && !draw.distortion &&
         (draw.primitive_type == 5u || draw.primitive_type == 6u || draw.primitive_type == 7u) &&
@@ -515,11 +518,54 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
                      prev_idx = prev_draws_[prev_idx].next_same_key) {
                     prev_list[prev_count++] = prev_idx;
                 }
+                if (matches_[contested_draws_[g]].kind == DrawKind::UI_2D) {
+                    // Pin stationary UI quads before max-cardinality assignment so a
+                    // disappearing/appearing sibling cannot steal an unmoving quad.
+                    // Reserve hash-identical matches across the whole bucket first so
+                    // an earlier resized quad sharing a centroid cannot take a later
+                    // unchanged quad's exact previous geometry.
+                    constexpr float kStationaryScoreSq = 1e-4f;
+                    for (uint8_t max_penalty : {uint8_t{0u}, uint8_t{3u}}) {
+                        for (size_t c = g; c < end; ++c) {
+                            const size_t curr_idx = contested_draws_[c];
+                            if (matches_[curr_idx].prev_index != SIZE_MAX) continue;
+                            const auto &draw = curr_packet.command(curr_idx).data.draw;
+                            const MatchInfo &match = matches_[curr_idx];
+                            size_t best_prev = SIZE_MAX;
+                            uint8_t best_penalty = static_cast<uint8_t>(max_penalty + 1u);
+                            for (size_t pi = 0u; pi < prev_count; ++pi) {
+                                const size_t prev_idx = prev_list[pi];
+                                if (prev_used_[prev_idx] != 0u) continue;
+                                const PrevDraw &cand = prev_draws_[prev_idx];
+                                float score = 0.0f;
+                                if (!matchScore(draw, match, cand, multi, score) || score > kStationaryScoreSq) continue;
+                                const uint8_t penalty = static_cast<uint8_t>(
+                                    (cand.index_hash != match.index_hash ? 2u : 0u) |
+                                    (cand.vertex_hash != match.vertex_hash ? 1u : 0u));
+                                if (penalty < best_penalty) {
+                                    best_penalty = penalty;
+                                    best_prev = prev_idx;
+                                    if (penalty == 0u) break;
+                                }
+                            }
+                            if (best_prev != SIZE_MAX) {
+                                matches_[curr_idx].prev_index = best_prev;
+                                prev_used_[best_prev] = 1u;
+                            }
+                        }
+                    }
+                    size_t kept = 0u;
+                    for (size_t pi = 0u; pi < prev_count; ++pi) {
+                        if (prev_used_[prev_list[pi]] == 0u) prev_list[kept++] = prev_list[pi];
+                    }
+                    prev_count = kept;
+                }
                 match_pairs_.clear();
                 size_t active_curr_count = 0u;
                 double max_cost = 0.0;
-                for (size_t c = g; c < end; ++c) {
+                for (size_t c = g; c < end && prev_count > 0u; ++c) {
                     const size_t curr_idx = contested_draws_[c];
+                    if (matches_[curr_idx].prev_index != SIZE_MAX) continue;
                     const auto &draw = curr_packet.command(curr_idx).data.draw;
                     const MatchInfo &match = matches_[curr_idx];
                     bool any_valid = false;

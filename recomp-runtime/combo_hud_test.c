@@ -107,7 +107,7 @@ static uint8_t sec2_p2[0x2400];  /* 0x550000: bank 1 section 2 hit records */
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
-    if ((address & 0xfc000000u) == 0x80000000u) address &= 0x03ffffffu; /* the cached window */
+    if ((address & ~(RECOMP_XBOX_RAM_SIZE - 1u)) == RECOMP_XBOX_CACHED_ALIAS) address &= RECOMP_XBOX_RAM_SIZE - 1u; /* the cached window */
     if (address >= STACK && address + width <= STACK + sizeof stack) return stack + (address - STACK);
     if (address >= 0x00878380u && address + width <= 0x00878380u + sizeof phase)
         return phase + (address - 0x00878380u);
@@ -1547,7 +1547,7 @@ int main(void)
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data move >= 0x400 reads as none", !recomp_combo_hud_frame_data(0u)->valid);
     put_u16(FRAME_MOVE_ID, 5u);
-    put_u32(FRAME_SECTIONS + 0x14u * 4u, 0x03fffff0u);
+    put_u32(FRAME_SECTIONS + 0x14u * 4u, RECOMP_XBOX_RAM_SIZE - 0x10u);
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data record past guest RAM reads as none", !recomp_combo_hud_frame_data(0u)->valid);

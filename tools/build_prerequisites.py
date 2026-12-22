@@ -68,9 +68,9 @@ CMAKE_COMMON_DOWNLOADS = (
      "3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9"),
 )
 CMAKE_WINDOWS_DOWNLOADS = (
-    ("SDL3-devel-3.4.16-VC.zip",
-     "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip",
-     "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de"),
+    ("SDL3-3.4.16.tar.gz",
+     "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz",
+     "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68"),
     ("lwjgl-shaderc-3.4.3-natives-windows.jar",
      "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar",
      "e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc"),
