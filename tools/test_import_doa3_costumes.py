@@ -423,6 +423,14 @@ class CostumeFormatTests(unittest.TestCase):
             ),
             set(),
         )
+        # Non-head material sharing raw specular but tinted via per-material override is excluded.
+        mixed_ov = [(3, 0, 0, 0, doa3_skin_ovr), (1, 1, 0, 0, tinted_skin)]
+        self.assertEqual(
+            costume_doa3._doa3_skin_color_targets(
+                src_objs, groups, costume_doa3.resolve_material_colors(src_objs, mixed_ov), stock_skin
+            ),
+            {(0, 0)},
+        )
 
     def test_plain_doa3_cat_recovers_xor_and_obfuscated_headers(self):
         # Build a minimal valid plain DOA3 CAT body:

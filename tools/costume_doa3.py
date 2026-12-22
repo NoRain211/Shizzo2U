@@ -370,7 +370,10 @@ def _doa3_skin_color_targets(objs, groups, resolved, stock_skin):
         (ob.index, k)
         for ob in objs
         for k, m in enumerate(ob.mats)
-        if not (m.w8 & 1) and m.colors[8:11] == raw_spec
+        if not (m.w8 & 1)
+        and m.colors[8:11] == raw_spec
+        and (ob.index, k) in resolved
+        and all(abs(c - 1.0) <= 1e-4 for c in resolved[(ob.index, k)][0:3])
     }
 
 
