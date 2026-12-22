@@ -109,10 +109,10 @@ static class Game
         try
         {
             var receipt = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(receiptPath, Encoding.UTF8));
-            if (receipt == null) return false;
+            if (receipt == null) return true;
             return Str(receipt, "version", null) != version;
         }
-        catch (Exception) { return false; }
+        catch (Exception) { return true; }
     }
 
     // Writes private\launcher.json atomically (temp file + replace/move) without a UTF-8 BOM.
@@ -1896,7 +1896,7 @@ class LauncherForm : Form
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
         updateBuild = false;
         built = File.Exists(Game.Runner);
-        needsRebuild = built && Game.NeedsUpdateRebuild();
+        needsRebuild = built && (code == 0 ? Game.NeedsUpdateRebuild() : needsRebuild || Game.NeedsUpdateRebuild());
         pages[GamePage].Info = BuildStatus();
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
@@ -2037,7 +2037,7 @@ class LauncherForm : Form
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
         else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
-        else if (Game.NeedsUpdateRebuild()) { needsRebuild = true; StartUpdateBuild(); }
+        else if (needsRebuild || Game.NeedsUpdateRebuild()) { needsRebuild = true; StartUpdateBuild(); }
         else { Tag = "play"; Close(); }
     }
 

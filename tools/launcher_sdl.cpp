@@ -301,11 +301,13 @@ bool needsUpdateRebuild(const std::string &root)
 {
     const std::string version = installedVersion(root);
     if (version.empty()) return false;
-    std::ifstream file(root + "/private/program/receipt.json", std::ios::binary);
-    if (!file) return false;
+    const std::string receipt_path = root + "/private/program/receipt.json";
+    if (!SDL_GetPathInfo(receipt_path.c_str(), nullptr)) return false;
+    std::ifstream file(receipt_path, std::ios::binary);
+    if (!file) return true;
     const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     std::vector<std::pair<std::string, std::string>> entries;
-    if (!jsonEntries(text, entries)) return false;
+    if (!jsonEntries(text, entries)) return true;
     return entryStr(entries, "version", "") != version;
 }
 
@@ -707,6 +709,7 @@ struct Launcher {
         if (nl != std::string::npos) output.erase(0, nl + 1);
         if (code == 0 && was_installing) {
             pending.clear();
+            needs_rebuild = built && needsUpdateRebuild(root);
             status = output.empty() ? "You have the latest version"
                 : "Updated to " + output + "; reopen to rebuild the game";
             notice = status;
@@ -1163,7 +1166,7 @@ struct Launcher {
         }
         update_build = false;
         built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
-        needs_rebuild = built && needsUpdateRebuild(root);
+        needs_rebuild = built && (code == 0 ? needsUpdateRebuild(root) : needs_rebuild || needsUpdateRebuild(root));
         if (code == 0) {
             const std::string voice_receipt_after = readVoiceReceiptStamp();
             if (!voice_receipt_after.empty() && voice_receipt_after != voice_receipt_before_build
@@ -1241,7 +1244,7 @@ struct Launcher {
             notice = busy ? "Wait for the current task to finish" : "Choose or drop your Disc 2 ISO to build the game";
             return -1;
         }
-        if (needsUpdateRebuild(root)) {
+        if (needs_rebuild || needsUpdateRebuild(root)) {
             needs_rebuild = true;
             startUpdateBuild();
             return -1;

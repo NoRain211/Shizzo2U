@@ -57,8 +57,9 @@ func installedVersion() -> String? {
 func needsUpdateRebuild() -> Bool {
     guard let version = installedVersion() else { return false }
     let receiptURL = root.appendingPathComponent("private/program/receipt.json")
+    guard FileManager.default.fileExists(atPath: receiptURL.path) else { return false }
     guard let data = try? Data(contentsOf: receiptURL),
-          let receipt = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+          let receipt = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return true }
     return (receipt["version"] as? String) != version
 }
 func isIsoExtension(_ path: String) -> Bool {
@@ -905,7 +906,7 @@ final class LauncherView: NSView {
         }
         updateBuild = false
         built = isBuilt()
-        needsRebuild = built && needsUpdateRebuild()
+        needsRebuild = built && ((exited && status == 0) ? needsUpdateRebuild() : (needsRebuild || needsUpdateRebuild()))
         showGame()
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
@@ -981,6 +982,8 @@ final class LauncherView: NSView {
             if self.buildProcess == nil && !self.planningOptional { self.taskProgress = nil }
             if ok && installed {
                 self.pending = nil
+                self.needsRebuild = self.built && needsUpdateRebuild()
+                self.showGame()
                 let msg = output.isEmpty ? "You have the latest version"
                     : "Updated to \(output). Reopen the launcher to rebuild the game"
                 self.updateRow.info = msg
@@ -1043,7 +1046,7 @@ final class LauncherView: NSView {
             notice = "Choose or drop your Disc 2 ISO to build the game"
             return
         }
-        if needsUpdateRebuild() {
+        if needsRebuild || needsUpdateRebuild() {
             needsRebuild = true
             startUpdateBuild()
             return
