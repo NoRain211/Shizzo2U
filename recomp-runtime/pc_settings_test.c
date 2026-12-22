@@ -444,6 +444,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_REMEMBER_PICKS) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_KEYBOARD_PORT) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(RECOMP_PC_VOICE_CHAT) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_TEXT_CHAT) == 4u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -455,6 +456,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) && recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_DELAY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FPS) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_CHAT) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_TEXT_CHAT) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -734,11 +736,11 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 6u && ascii(label_lists[1][0]) == 'L' &&
+    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 7u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(label_lists[1][2]) == 'N' && ascii(label_lists[1][3]) == 'F' &&
-        ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(values[1]) == 'D' &&
-        ascii(values[4]) == 'O' && ascii(values[5]) == 'A' &&
-        layout_walked == 12u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto */
+        ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(label_lists[1][6]) == 'T' &&
+        ascii(values[1]) == 'D' && ascii(values[4]) == 'O' && ascii(values[5]) == 'A' && ascii(values[6]) == 'L' &&
+        layout_walked == 14u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left */
     /* Into HUD's rows: Netplay Stats steps from Off to On and the host hears it. */
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -807,13 +809,28 @@ int main(void)
     step_delta = 0;
     expect("input delay row", changed_setting == RECOMP_PC_NETPLAY_DELAY && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_NETPLAY_DELAY) == 1u);
+    /* and Text Chat, the last row, steps Stretch, Float, Off, then Left again. */
+    const uint32_t text_chat_help[3] = {19u, 6u, 0u};
+    hook(0x00091560u, text_chat_help, 3u);
+    expect("text chat help", strcmp(help_line(help_text), "Live chat: Left corner; Stretch or Float spans the bottom.") == 0);
+    wr16(CURSORS + 2u, 6u);
+    static const char *const text_chats[4] = {"Stretch", "Float", "Off", "Left"};
+    for (unsigned step = 0u; step < 4u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("text chat steps", changed_setting == RECOMP_PC_TEXT_CHAT && changed_choice == (step + 1u) % 4u &&
+            recomp_pc_settings_choice(RECOMP_PC_TEXT_CHAT) == (step + 1u) % 4u &&
+            strcmp(value_str[6], text_chats[step]) == 0);
+    }
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 12u * 28u) == 0u); /* HUD's 6 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 14u * 28u) == 0u); /* HUD's 7 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -1101,7 +1118,7 @@ int main(void)
     expect("options init clears jukebox", options_inits == 3u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 6u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 7u); /* HUD, the category it left on */
     /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
        skips restoring when group 7 is unloaded. */
     recomp_jukebox_request_page();

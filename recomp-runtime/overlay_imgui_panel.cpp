@@ -471,13 +471,29 @@ void buildTextPanel(const RecompOverlayText &text, float width, float height)
     ImGui::End();
 }
 
-/* Twitch-style translucent chat feed anchored bottom-left, auto-fading after
-   RECOMP_LIVE_CHAT_HOLD_MS..RECOMP_LIVE_CHAT_FADE_MS unless the input box is open. */
+/* Chat text; Float has no panel behind it, so it gets a drop shadow laid out
+   with ImGui's own wrap width (wrap_x is window-local, as PushTextWrapPos). */
+void chatText(const ImVec4 &col, const char *text, float wrap_x, bool shadow)
+{
+    if (shadow) {
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const float off = std::max(1.0f, 1.2f * ImGui::GetFontSize() / kFontPixels);
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(pos.x + off, pos.y + off), ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, col.w * 0.8f)),
+            text, nullptr, std::max(ImGui::GetWindowPos().x + wrap_x - pos.x, 1.0f));
+    }
+    ImGui::TextColored(col, "%s", text);
+}
+
+/* Twitch-style chat feed, bottom-left (Left) or across the bottom (Stretch with a
+   panel, Float without), auto-fading after RECOMP_LIVE_CHAT_HOLD_MS..FADE_MS
+   unless the input box is open. */
 void buildChatPanel(float width, float height)
 {
     RecompLiveChatSnapshot snap;
     const uint64_t now_ms = recomp_host_monotonic_ms_u64();
     if (!recomp_live_chat_snapshot(&snap, now_ms)) return;
+    const bool floating = snap.placement == RECOMP_LIVE_CHAT_FLOAT;
 
     static const ImVec4 kPalette[] = {
         {0.40f, 0.85f, 1.00f, 1.0f}, {1.00f, 0.50f, 0.50f, 1.0f},
@@ -486,10 +502,12 @@ void buildChatPanel(float width, float height)
         {0.55f, 0.78f, 1.00f, 1.0f}, {0.72f, 0.95f, 0.42f, 1.0f},
         {1.00f, 0.58f, 0.84f, 1.0f}, {0.42f, 0.92f, 0.88f, 1.0f},
     };
-    const float panel_w = width * 0.34f < 260.0f ? 260.0f : (width * 0.34f > 540.0f ? 540.0f : width * 0.34f);
+    const float panel_w = snap.placement == RECOMP_LIVE_CHAT_LEFT ? std::clamp(width * 0.34f, 260.0f, 540.0f)
+        : width * 0.96f;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+        (floating ? ImGuiWindowFlags_NoBackground : 0);
 
     ImGui::SetNextWindowPos(ImVec2(width * 0.02f, height * 0.93f), 0, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f), ImVec2(panel_w, height * 0.48f));
@@ -516,13 +534,15 @@ void buildChatPanel(float width, float height)
             }
             if (alpha <= 0.01f) continue;
             if (msg.xuid == 0u) {
-                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, alpha), "%s", msg.text);
+                chatText(ImVec4(1.0f, 0.45f, 0.40f, alpha), msg.text, wrap_w, floating);
             } else {
                 const ImVec4 base = kPalette[static_cast<size_t>((msg.xuid ^ (msg.xuid >> 17)) %
                     (sizeof kPalette / sizeof kPalette[0]))];
-                ImGui::TextColored(ImVec4(base.x, base.y, base.z, alpha), "%s:", msg.gamertag);
+                char tag[RECOMP_LIVE_CHAT_TAG_MAX + 1];
+                std::snprintf(tag, sizeof tag, "%s:", msg.gamertag);
+                chatText(ImVec4(base.x, base.y, base.z, alpha), tag, wrap_w, floating);
                 ImGui::SameLine(0.0f, 5.0f);
-                ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, alpha), "%s", msg.text);
+                chatText(ImVec4(0.95f, 0.96f, 0.98f, alpha), msg.text, wrap_w, floating);
             }
         }
         ImGui::SetScrollHereY(1.0f);
@@ -534,8 +554,10 @@ void buildChatPanel(float width, float height)
     if (snap.typing) {
         if (snap.count > 0u) ImGui::Separator();
         const bool blink = ((now_ms / 500u) & 1u) == 0u;
-        ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), "> %s%s", snap.draft, blink ? "_" : " ");
-        ImGui::TextColored(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide");
+        char line[RECOMP_LIVE_CHAT_TEXT_MAX + 4];
+        std::snprintf(line, sizeof line, "> %s%s", snap.draft, blink ? "_" : " ");
+        chatText(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), line, wrap_w, floating);
+        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide", wrap_w, floating);
     }
 
     ImGui::PopTextWrapPos();
