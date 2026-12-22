@@ -14,6 +14,7 @@ from build_game import (ROOT, installed_version, on_steamos, program_manifest, r
                         selected_xbe, shader_cache)
 import dedication_card as card_builder
 from extract_iso import redact_private, sha256
+import optional_discs
 
 RELAUNCH = 4  # runner exit code for XLaunchNewImage of the game's own XBE
 # The archives check_hdd_install (0xf6cc0) expects on Z:, copied there by hdd_install_thread.
@@ -314,8 +315,33 @@ def rebuild_after_update(receipt_path):
         command = ([str(ROOT / "build_steamdeck.sh")] if on_steamos()
                    else [sys.executable, str(ROOT / "tools/build_game.py")])
         if subprocess.call(command + ["--update"], cwd=ROOT):
-            raise ValueError(f"The build after the update to {version} failed. Choose BUILD in the launcher"
-                             " with your Disc 2 ISO; if that fails too, report its last line")
+            raise ValueError(f"The build after the update to {version} failed. Choose or drop your Disc 2 ISO"
+                             " in the launcher; if that fails too, report its last line")
+
+
+def sync_pending_doa3_costumes(disc):
+    """Import missing DOA3 disc costumes from a remembered DOA3 source before boot.
+
+    Covers DOA3 discs added via the in-game Jukebox (where mods/ cannot be written
+    while the runner is live) as well as installs whose DOA3 receipt was invalidated.
+    """
+    if not optional_discs._doa3_costumes_available(ROOT):
+        return
+    if optional_discs._has_doa3_costumes(ROOT):
+        return
+    if not (disc / "DOA2" / "datahdd2.afs").is_file():
+        return
+    saved = optional_discs.remembered_discs(ROOT, needed=("doa3",)).get("doa3")
+    if saved is None:
+        return
+    print(f"Importing DOA3 costumes from {saved.name}...", flush=True)
+    try:
+        code = optional_discs._import_doa3_costumes(ROOT, saved, subprocess.call, disc_dir=disc)
+    except OSError as error:
+        print(f"DOA3 costumes skipped: {error}", file=sys.stderr, flush=True)
+        return
+    if code:
+        print(f"DOA3 costumes import exited with {code}; the game still plays.", file=sys.stderr, flush=True)
 
 
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
@@ -351,6 +377,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     # The Jukebox page's IMPORT DISC runs the launcher's importer with this Python.
     env["RECOMP_PYTHON"] = sys.executable
     env["RECOMP_SOUNDTRACK_IMPORT"] = str(ROOT / "tools/import_soundtrack.py")
+    # The Jukebox reads the player's own MP3/WAV/FLAC files from user_music/.
+    env.setdefault("RECOMP_USER_MUSIC", str(ROOT / "user_music"))
     # Both presenters keep compiled draw shaders here and load them at the next start.
     cache = shader_cache(ROOT)
     cache.mkdir(parents=True, exist_ok=True)
@@ -435,6 +463,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             code = RELAUNCH
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
+                if not isolated:
+                    sync_pending_doa3_costumes(disc)
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))

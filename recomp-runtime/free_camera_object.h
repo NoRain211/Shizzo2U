@@ -71,10 +71,6 @@ void recomp_free_camera_near_plane_restore(RecompFreeCameraNearPlane *near_plane
    menus, the title screen, attract loop and other non-fight states. */
 bool recomp_free_camera_in_fight_mode(void);
 
-/* Marks every entry in a stage cylinder-occlusion table (0x0014B690, stride
-   0x20: +0x18 alpha, +0x1c occluded flag) opaque and unoccluded while flying. */
-void recomp_free_camera_clear_cylinders(uint32_t entries, int32_t count);
-
 #ifdef __cplusplus
 }
 #endif

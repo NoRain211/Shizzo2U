@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
 #include "costume_select.h"
+#include "extra_costumes.h"
 #include "kernel_abi.h"
 #include "settings_file.h"
 #include "stage_select.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -54,7 +56,7 @@ enum {
     SIDE_IN_USE = 0x008a56d4u, /* per side: a human pad plays it */
     SELECT_DEFAULT_CURSOR = 0xffu,
     MAX_CHARACTER = 0x1cu,
-    MAX_COSTUME_GROUP = 0x14u,
+    MAX_COSTUME_GROUP = RECOMP_EXTRA_COSTUME_FIRST + RECOMP_EXTRA_COSTUME_SLOTS - 1u,
     FRONTEND_SELECTED_MODE = 0x00df57b4u,
     FRONTEND_ONLINE_MODE = 0x12u,
     ONLINE_SELECT_FLAG = 0x00f252a4u,
@@ -79,6 +81,7 @@ namespace {
 struct Pick {
     int character = -1;
     int costume = -1;
+    std::string costumeKey;
 };
 
 Pick picks[SELECT_RECORD_COUNT];
@@ -133,6 +136,33 @@ int number(const RecompSettingsEntries &entries, const char *key, int fallback)
     return fallback;
 }
 
+std::string text(const RecompSettingsEntries &entries, const char *key)
+{
+    for (const auto &entry : entries) {
+        if (entry.first != key) continue;
+        std::string out;
+        if (recomp_settings_string(entry.second, &out)) return out;
+    }
+    return {};
+}
+
+bool valid_costume_key(const std::string &key)
+{
+    if (key.size() < 3u || key.size() > 32u || key[1] != ':' || (key[0] != 'm' && key[0] != 's')) return false;
+    if (key[0] == 's') {
+        unsigned id = 0u;
+        const char *end = key.data() + key.size();
+        const auto parsed = std::from_chars(key.data() + 2, end, id);
+        return parsed.ec == std::errc{} && parsed.ptr == end && id < RECOMP_EXTRA_COSTUME_FIRST;
+    }
+    for (size_t i = 2u; i < key.size(); ++i) {
+        const char ch = key[i];
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 void put(std::string *out, bool *first, const std::string &key, int value)
 {
     if (!*first) *out += ',';
@@ -141,6 +171,17 @@ void put(std::string *out, bool *first, const std::string &key, int value)
     *out += key;
     *out += "\":";
     *out += std::to_string(value);
+}
+
+void putString(std::string *out, bool *first, const std::string &key, const std::string &value)
+{
+    if (!*first) *out += ',';
+    *first = false;
+    *out += '"';
+    *out += key;
+    *out += "\":\"";
+    *out += value;
+    *out += '"';
 }
 
 bool save()
@@ -152,6 +193,8 @@ bool save()
         if (picks[i].character < 0) continue;
         put(&out, &first, "pick" + std::to_string(i) + "Character", picks[i].character);
         if (picks[i].costume >= 0) put(&out, &first, "pick" + std::to_string(i) + "Costume", picks[i].costume);
+        if (valid_costume_key(picks[i].costumeKey))
+            putString(&out, &first, "pick" + std::to_string(i) + "CostumeKey", picks[i].costumeKey);
     }
     if (stage >= 0) put(&out, &first, "stage", stage);
     out += '}';
@@ -168,9 +211,11 @@ void load()
         const std::string prefix = "pick" + std::to_string(i);
         const int character = number(entries, (prefix + "Character").c_str(), -1);
         const int costume = number(entries, (prefix + "Costume").c_str(), -1);
+        const std::string key = text(entries, (prefix + "CostumeKey").c_str());
         if (character >= 0 && character <= MAX_CHARACTER) {
             picks[i].character = character;
             if (costume >= 0 && costume <= MAX_COSTUME_GROUP) picks[i].costume = costume;
+            if (valid_costume_key(key)) picks[i].costumeKey = key;
         }
     }
     const int savedStage = number(entries, "stage", -1);
@@ -192,27 +237,50 @@ int pad_of(uint32_t record)
         ? static_cast<int>(offset / SELECT_RECORD_STRIDE) : -1;
 }
 
-void remember(unsigned pad, uint8_t character, uint8_t costume)
+void remember(unsigned pad, uint8_t character, uint8_t costume, const std::string &costumeKey)
 {
-    if (picks[pad].character == character && picks[pad].costume == costume) return;
+    if (picks[pad].character == character && picks[pad].costume == costume &&
+        picks[pad].costumeKey == costumeKey) return;
     picks[pad].character = character;
     picks[pad].costume = costume;
+    picks[pad].costumeKey = costumeKey;
     if (!save()) note("could not save pad %u", pad);
-    note("pad %u now remembers character %u costume group %u", pad, character, costume);
+    note("pad %u now remembers character %u costume %u (%s)", pad, character, costume, costumeKey.c_str());
 }
 
 /* Put the pad's remembered costume group on the record's cursor (group 0 when
-   the profile has not earned it) and the costume id the preview and the match
-   config read. Both costume routines take the record's own side. */
+   the profile has not earned it or the saved extra stem was removed) and the
+   costume id the preview and the match config read. */
 void apply_costume(uint32_t record, unsigned pad, uint32_t character, uint32_t cursor)
 {
     uint8_t *fields = recomp_memory(record, SELECT_RECORD_STRIDE);
     const uint32_t side = fields[SELECT_RECORD_SIDE];
     uint32_t groupsArguments[2] = {character, side};
     const uint32_t groups = call_byte(sub_0011E410, groupsArguments, 2u);
-    const uint32_t remembered = static_cast<uint32_t>(picks[pad].costume);
-    fields[cursor] = picks[pad].costume >= 0 && remembered < groups ? static_cast<uint8_t>(remembered) : 0u;
-    uint32_t costumeArguments[4] = {character, fields[cursor], 0u, side};
+    uint8_t group = 0u, col = 0u;
+    const std::string &key = picks[pad].costumeKey;
+    if (!key.empty()) {
+        if (key[0] == 'm') {
+            recomp_extra_costume_resolve_stem(character, key.c_str() + 2, groups, &group, &col);
+        } else if (key[0] == 's') {
+            const unsigned rawId = static_cast<unsigned>(std::strtoul(key.c_str() + 2, nullptr, 10));
+            const int resolved = recomp_extra_costume_resolve_stock(character, rawId, groups, &group, &col);
+            if (resolved < 0 && picks[pad].costume >= 0 &&
+                static_cast<uint32_t>(picks[pad].costume) < groups) {
+                group = static_cast<uint8_t>(picks[pad].costume);
+            }
+        }
+    } else if (picks[pad].costume >= 0) {
+        const uint32_t remembered = static_cast<uint32_t>(picks[pad].costume);
+        if (remembered >= RECOMP_EXTRA_COSTUME_FIRST) {
+            recomp_extra_costume_position(character, remembered, groups, &group, &col);
+        } else if (remembered < groups) {
+            if (!recomp_extra_costume_resolve_legacy_stock(character, remembered, groups, &group, &col))
+                group = static_cast<uint8_t>(remembered);
+        }
+    }
+    fields[cursor] = group;
+    uint32_t costumeArguments[4] = {character, group, col, side};
     fields[SELECT_RECORD_COSTUME] = static_cast<uint8_t>(call_byte(sub_0011E570, costumeArguments, 4u));
 }
 
@@ -324,13 +392,19 @@ void cancel_confirmation()
     if (slot < SELECT_RECORD_COUNT) costume_select::cancelConfirmed(slot, character);
 }
 
+RecompFunction choose_costume_next()
+{
+    RecompFunction extra = recomp_extra_costumes_lookup_manual(0x00123e90u);
+    return extra != nullptr ? extra : sub_00123E90;
+}
+
 void choose_costume()
 {
     const uint32_t args[] = {kernel_arg(1), kernel_arg(2)};
     const uint32_t record = args[1];
     if (!offline() || pad_of(record) < 0 ||
         !costume_select::available(guest_byte(record + SELECT_RECORD_CHARACTER))) {
-        sub_00123E90();
+        choose_costume_next()();
         return;
     }
     const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
@@ -339,7 +413,7 @@ void choose_costume()
     const unsigned pad = padSlot < SELECT_RECORD_COUNT ? guest_byte(PAD_SLOTS + padSlot * 8) : SELECT_RECORD_COUNT;
     const unsigned slot = call_byte(sub_0011EFF0, &args[1], 1);
     if (cursor >= SELECT_RECORD_GROUPS || pad >= SELECT_RECORD_COUNT || slot >= SELECT_RECORD_COUNT) {
-        sub_00123E90();
+        choose_costume_next()();
         return;
     }
     const uint32_t pressed = *recomp_memory_u32(PAD_PRESSED + pad * 0x30);
@@ -347,7 +421,7 @@ void choose_costume()
     uint32_t result = 1;
     if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, pressed)) {
         currentList = &list;
-        result = kernel_call_lifted(sub_00123E90, args, 2);
+        result = kernel_call_lifted(choose_costume_next(), args, 2);
         currentList = nullptr;
         if (list.confirmed || (pressed & 0x220u)) {
             costume_select::finish(slot, list.confirmed);
@@ -386,8 +460,19 @@ void confirm_character()
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
         const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
         if (character <= MAX_CHARACTER && cursor < SELECT_RECORD_GROUPS && side < SELECT_RECORD_COUNT &&
-            guest_byte(SIDE_IN_USE + side) != 0u && (pickSlot & 1u) == (side & 1u))
-            remember(static_cast<unsigned>(slot), character, guest_byte(record + cursor));
+            guest_byte(SIDE_IN_USE + side) != 0u && (pickSlot & 1u) == (side & 1u)) {
+            const uint8_t id = guest_byte(record + SELECT_RECORD_COSTUME);
+            const bool isExtra = id >= RECOMP_EXTRA_COSTUME_FIRST && id <= MAX_COSTUME_GROUP;
+            std::string key;
+            if (isExtra) {
+                const char *stem = recomp_extra_costume_stem(character, id);
+                if (stem != nullptr && stem[0] != '\0') key = std::string("m:") + stem;
+            } else {
+                key = "s:" + std::to_string(id);
+            }
+            remember(static_cast<unsigned>(slot), character,
+                isExtra ? id : guest_byte(record + cursor), key);
+        }
     }
     kernel_return(0u, result);
 }

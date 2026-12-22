@@ -85,18 +85,10 @@ enum {
     FIGHTERS = 4u,
     /* The task that updates and builds the cameras; it draws nothing. */
     CAMERA_TASK_FUNCTION = 0x0003E490u,
-    /* Stage camera-occlusion fade tests (cdecl): walls/pillars fade to zero
-       when close to the camera or between the camera and a fighter. */
-    STAGE_MESH_BLOCKS_SEGMENT = 0x0014B4D0u,
-    STAGE_MESH_NEAR_POINT = 0x0014B5E0u,
-    STAGE_CYLINDER_OCCLUSION = 0x0014B690u,
 };
 
-/* The lifted bodies of the camera build and stage occlusion fade helpers. */
+/* The lifted body of the camera build. */
 extern void sub_000399D0(void);
-extern void sub_0014B4D0(void);
-extern void sub_0014B5E0(void);
-extern void sub_0014B690(void);
 
 static const float STICK_DEADZONE = 0.15f;
 /* At a field of view of one radian. */
@@ -151,7 +143,8 @@ static struct {
     int aim_fighter;          /* next fighter to turn to; -1 none pending */
     unsigned aim_next;
     /* The fighter aimed at last (0-3): whose swimsuit LB + D-pad left / right
-       moves. Committed only when aim succeeds in camera_build. */
+       moves. Committed only when aim succeeds in camera_build; chosen_menu_bank()
+       routes her to the same menu bank costume_inject draws. */
     unsigned chosen;
     struct { int dir; uint64_t since, last; } suit_hold;
     bool menu_was_open, l3_from_menu;
@@ -196,6 +189,11 @@ static bool enabled(void)
         }
     }
     return state.enabled != 0;
+}
+
+static unsigned chosen_menu_bank(void)
+{
+    return recomp_costume_inject_menu_bank(state.chosen);
 }
 
 /* The pause menu takes the menu back once photo mode leaves; the runner wires
@@ -460,7 +458,7 @@ static void populate_controller_controls(RecompOverlayText *text)
 static void populate_keyboard_controls(RecompOverlayText *text)
 {
     text->camera.input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
-    const int b_key = state.photo ? recomp_input_host_bound(RECOMP_INPUT_BIND_B, false) : -1;
+    const int b_key = state.photo ? recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL) : -1;
     const char *b_name = !state.photo || b_key == 0x1b ? NULL : recomp_input_host_source_name(false, b_key);
 
     recomp_overlay_add_control(text, 0u, "WASD", '\0', NULL, "Move");
@@ -503,7 +501,7 @@ static void hint_panel(void)
         text.camera.speed_step = state.speed.step;
         text.camera.speed_step_count = RECOMP_FREE_CAMERA_SPEED_COUNT;
         text.camera.speed_multiplier = speed_mult;
-        recomp_costume_inject_describe(state.chosen, text.camera.suit, sizeof text.camera.suit);
+        recomp_costume_inject_describe(chosen_menu_bank(), text.camera.suit, sizeof text.camera.suit);
 
         if (state.started) {
             const float fov = state.camera.fov;
@@ -713,7 +711,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
             steps = now - state.suit_hold.since > 3500u ? 10 : now - state.suit_hold.since > 1500u ? 3 : 1;
         }
         if (steps) {
-            recomp_costume_inject_browse(state.chosen, dir * steps);
+            recomp_costume_inject_browse(chosen_menu_bank(), dir * steps);
             hint_panel();
         }
     }
@@ -890,7 +888,7 @@ static void camera_build(void)
             if (state.active) {
                 state.test_suit_stage = 1;
             } else {
-                recomp_costume_inject_browse(state.chosen, 1);
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
                 state.test_suit_stage = 2;
             }
         } else {
@@ -898,11 +896,11 @@ static void camera_build(void)
             fprintf(stderr, "recomp free camera: test screenshot requested\n");
         }
     }
-    if (state.test_suit_stage == 2 && !recomp_costume_inject_pending(state.chosen)) {
+    if (state.test_suit_stage == 2 && !recomp_costume_inject_pending(chosen_menu_bank())) {
         state.test_suit_stage = 0;
         recomp_screenshot_request();
         char line[RECOMP_OVERLAY_LINE_SIZE] = "";
-        recomp_costume_inject_describe(state.chosen, line, sizeof line);
+        recomp_costume_inject_describe(chosen_menu_bank(), line, sizeof line);
         fprintf(stderr, "recomp free camera: test screenshot requested; suit %s\n", line);
     }
     const bool ours = object >= CAMERA_FIRST && object < CAMERA_FIRST + CAMERA_COUNT * CAMERA_STRIDE &&
@@ -943,7 +941,7 @@ static void camera_build(void)
                 state.aim_fighter = -1;
             }
             if (state.test_suit_stage == 1) {
-                recomp_costume_inject_browse(state.chosen, 1);
+                recomp_costume_inject_browse(chosen_menu_bank(), 1);
                 state.test_suit_stage = 2;
             }
             const double now = seconds_now();
@@ -963,51 +961,11 @@ static void camera_build(void)
     sub_000399D0();
 }
 
-/* 0x0014B4D0 / 0x0014B5E0 / 0x0014B690 (cdecl): stage camera-occlusion fade
-   tests. While flying, report clear so walls and pillars do not fade out. */
-static void stage_mesh_blocks_segment(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 1u;
-        return;
-    }
-    sub_0014B4D0();
-}
-
-static void stage_mesh_near_point(void)
-{
-    if (flying_hooks_active()) {
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B5E0();
-}
-
-static void stage_cylinder_occlusion(void)
-{
-    if (flying_hooks_active()) {
-        uint32_t entries = 0u;
-        int32_t count = 0;
-        recomp_guest_load(&entries, recomp_runtime.registers.esp + 4u, sizeof entries);
-        recomp_guest_load(&count, recomp_runtime.registers.esp + 8u, sizeof count);
-        recomp_free_camera_clear_cylinders(entries, count);
-        recomp_runtime.registers.esp += 4u;
-        recomp_runtime.registers.eax = 0u;
-        return;
-    }
-    sub_0014B690();
-}
-
 RecompFunction recomp_free_camera_lookup_manual(uint32_t guest_address)
 {
     /* Routed for every boot, so a cached lookup sees a later online switch;
-       each wrapper checks the state itself. */
+       the wrapper checks the state itself. */
     if (!state.installed) return NULL;
     if (guest_address == CAMERA_BUILD) return camera_build;
-    if (guest_address == STAGE_MESH_BLOCKS_SEGMENT) return stage_mesh_blocks_segment;
-    if (guest_address == STAGE_MESH_NEAR_POINT) return stage_mesh_near_point;
-    if (guest_address == STAGE_CYLINDER_OCCLUSION) return stage_cylinder_occlusion;
     return NULL;
 }

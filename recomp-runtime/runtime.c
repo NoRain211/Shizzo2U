@@ -66,10 +66,20 @@ void recomp_runtime_init(
         .functions = functions,
         .function_count = function_count,
     };
-    direct_ram = memory_region_count == 1u && memory_regions != NULL &&
+    /* Extra regions such as stage scratch need not disable fast RAM.
+       Keep explicit mappings over the RAM aliases on the checked path. */
+    direct_ram = memory_region_count != 0u && memory_regions != NULL &&
         memory_regions[0].address == 0u &&
-        memory_regions[0].size == 0x04000000u
+        memory_regions[0].size == XBOX_RAM_SIZE
         ? memory_regions[0].data : NULL;
+    for (size_t i = 1u; direct_ram != NULL && i < memory_region_count; ++i) {
+        const uint32_t start = memory_regions[i].address;
+        const uint64_t end = (uint64_t)start + memory_regions[i].size;
+        if (start < XBOX_RAM_SIZE ||
+            (start < XBOX_CACHED_ALIAS + XBOX_RAM_SIZE && end > XBOX_CACHED_ALIAS) ||
+            (start < XBOX_PHYSICAL_ALIAS + XBOX_RAM_SIZE && end > XBOX_PHYSICAL_ALIAS))
+            direct_ram = NULL;
+    }
     /* x87 reset default: all exceptions masked, round-to-nearest,
        extended precision. The guest CRT reads this back through FNSTCW. */
     recomp_runtime.fpu_control_word = 0x037fu;
@@ -415,8 +425,8 @@ static void check_watch_write(void)
    device accesses on the general path, including the preceding OHCI flush. */
 static uint8_t *find_direct_ram(uint32_t guest_address, size_t width)
 {
-    uint32_t window = guest_address & 0xfc000000u;
-    uint32_t offset = guest_address & 0x03ffffffu;
+    uint32_t window = guest_address & ~(XBOX_RAM_SIZE - 1u);
+    uint32_t offset = guest_address & (XBOX_RAM_SIZE - 1u);
 
     if (direct_ram == NULL || watch.active || recomp_runtime.accesses != NULL ||
         (window != 0u && window != XBOX_CACHED_ALIAS &&

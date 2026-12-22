@@ -69,6 +69,10 @@ WHEELS = [("https://files.pythonhosted.org/packages/70/39/2138d890a8e827636b9de9
           ("https://files.pythonhosted.org/packages/5d/7b/25a221d2c761c6a8ae21bfa3874988ff2583e19cf8a27bf2fee358df7942/"
            "pillow-12.2.0-cp312-cp312-win_amd64.whl",
            "7f84204dee22a783350679a0333981df803dac21a0190d706a50475e361c93f5", ""),
+          # numpy powers the DOA3 and DOA4 costume importers run during a build.
+          ("https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/"
+           "numpy-2.5.5-cp312-cp312-win_amd64.whl",
+           "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", ""),
           # truststore lets downloads verify through Windows, which fetches missing roots and trusts proxy roots.
           ("https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/"
            "truststore-0.10.5-py3-none-any.whl",

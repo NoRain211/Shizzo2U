@@ -39,6 +39,11 @@ RecompFunction recomp_live_transport_lookup(uint32_t guest_address);
    presence, and finish calls the game does not poll (friend operations). */
 void recomp_live_pump(uint64_t now_ms);
 
+/* Character counters returned alongside a fixed-width guest stats array.
+   Each pair contains a pick count and win count. */
+typedef struct { uint32_t picks, wins; } RecompCharacterCounts;
+const RecompCharacterCounts *recomp_live_character_counts(uint32_t array, bool summed);
+
 /* Forget every guest pool address and task the glue holds. */
 void recomp_live_xapi_reset(void);
 

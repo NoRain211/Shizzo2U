@@ -198,11 +198,13 @@ void recomp_live_transport_qos_stop(unsigned slot)
 /* The transport's peer table, which a logoff forgets. */
 static unsigned forget_calls;
 static uint32_t forget_ina;
+static bool tv_role_queued;
 
 void recomp_live_transport_forget(uint32_t virtual_ina)
 {
     ++forget_calls;
     forget_ina = virtual_ina;
+    if (virtual_ina == 0u) tv_role_queued = false;
 }
 
 /* Rollback session state for testing hidden-rerun suppression and rollback-safe handles. */
@@ -214,10 +216,11 @@ bool recomp_live_rollback_active(void) { return stub_rollback_active; }
 bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
 uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
 
-/* DOA TV (live_tv.c) is not linked: nothing spectates and there is nothing to reset. */
+/* Model the lobby role packet a viewer queues on mid-fight logoff. */
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset(void) {}
-void recomp_live_tv_on_logoff(void) {}
+void recomp_live_tv_on_logoff(void) { tv_role_queued = true; }
 bool recomp_live_tv_spectating(void) { return false; }
 
 static unsigned session_update_calls;
@@ -679,6 +682,7 @@ static unsigned logoff_calls;
 static void counting_logoff(void *self)
 {
     ++logoff_calls;
+    tv_role_queued = false; /* client_logoff clears the guest queue via sign_out */
     if (presence_inner != NULL && presence_inner->logoff != NULL) presence_inner->logoff(self);
 }
 
@@ -837,6 +841,7 @@ int main(void)
     check("services are available", call2(thunk_service_info, 1u, 0u) == 0u &&
         call2(thunk_service_info, 14u, 0u) == 0u);
     close_task(logon_task);
+    check("the lobby role survives the backend logoff", tv_role_queued);
     check("closing the logon task reports offline", online_changes == 2u && !online_last);
     check("closing the logon task logs the backend off", logoff_calls == 1u);
 
@@ -846,6 +851,7 @@ int main(void)
     memcpy(&guest[USERS2 + 0x70u], &guest[USERS], 0x70u);
     logon_args[0] = USERS2;
     check("logon at slot 1 returns S_OK", call(thunk_logon, logon_args, 5u) == 0u);
+    check("a new logon drops any unconsumed lobby role", !tv_role_queued);
     const uint32_t slot_task = peek32(TASK_OUT);
     check("logon at slot 1 completes", wait_task(slot_task) == TASK_LOGON);
     const uint32_t slot_users = call0(thunk_logon_users);
@@ -1430,7 +1436,11 @@ int main(void)
     {
         const uint32_t profile_boards[6] = {43u, 9u, 12u, 13u, 14u, 11u};
         for (unsigned i = 0u; i < 6u; ++i) {
-            set_stat_record(REQUEST, local_xuid, profile_boards[i], 2u, STAT_ENTRIES);
+            set_stat_record(REQUEST, local_xuid, profile_boards[i], i == 0 ? 4u : 2u, STAT_ENTRIES);
+            if (i == 0) {
+                set_stat_entry(STAT_ENTRIES + 0x20u, 31u, 1u, 12);
+                set_stat_entry(STAT_ENTRIES + 0x30u, 32u, 1u, 7);
+            }
             set_stat_entry(STAT_ENTRIES, 1u, 1u, (int64_t)(100u + i));
             set_stat_entry(STAT_ENTRIES + 0x10u, 0xfffeu, 2u, (int64_t)(1000u + i));
             check("profile stat write starts", call(thunk_stat_write,
@@ -1459,6 +1469,9 @@ int main(void)
                 peek32(entry + 0x14u) == 2u && peek64(entry + 0x18u) == 1000u + i;
         }
         check("each board keeps its own row", boards_ok);
+        const RecompCharacterCounts *counts = recomp_live_character_counts(MULTI_ENTRIES, false);
+        check("extended profile counters", counts && counts[1].picks == 100 && counts[15].picks == 12 &&
+            counts[15].wins == 7 && !recomp_live_character_counts(MULTI_ENTRIES + 0x20u, false));
         close_task(profile_read);
     }
 
@@ -1553,6 +1566,21 @@ int main(void)
     check("leaderboard rank pseudo", peek32(LEADER_STATS + 0x44u) == 1u &&
         peek32(LEADER_STATS + 0x48u) == 1u);
     close_task(leader_task);
+
+    /* The guest asks only for stock ids. Extended totals must still reach
+       the display without expanding its stat array. */
+    {
+        const uint32_t args[8] = {0, 1, 1, 39, 5, stat_ids, 0, TASK_OUT};
+        check("character totals start", call(thunk_leader, args, 8) == 0);
+        const uint32_t task = peek32(TASK_OUT);
+        check("character totals complete", wait_task(task) == TASK_SUCCESS);
+        const uint32_t results[9] = {task, 1, LEADER_ROWS, 5, LEADER_STATS, BOARD_OUT, ROWS_OUT, 32, TAG_OUT};
+        check("character totals result", call(thunk_leader_results, results, 9) == 0 && peek32(ROWS_OUT) == 1);
+        const RecompCharacterCounts *totals = recomp_live_character_counts(LEADER_STATS, true);
+        check("all character totals", totals && totals[1].picks == 100 &&
+            totals[15].picks == 12 && totals[15].wins == 7);
+        close_task(task);
+    }
 
     /* --- group 7, the largest RANKINGS group (62 entries) round trips ---
        A write carries the group minus -1: ids 0..59, all int64, and the score
@@ -1921,6 +1949,7 @@ int main(void)
     check("xonline cleanup", call0(thunk_xonline_cleanup) == 0u && forget_calls == forgotten + 1u &&
         forget_ina == 0u);
     check("xonline cleanup logs the backend off", logoff_calls == logoffs + 1u);
+    check("the lobby role survives XOnlineCleanup", tv_role_queued);
 
     /* --- handles the game closes twice, or closes with none --- */
     check("close zero", call1(thunk_task_close, 0u) == 0u);
@@ -1937,6 +1966,7 @@ int main(void)
     recomp_live_xapi_reset();
     check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
     check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
+    check("a host reset queues no lobby role", !tv_role_queued);
     check("a reset forgets transport routes", forget_calls == forgets_before_reset + 1u && forget_ina == 0u);
 
     test_profile_former_mac(&presence_backend);

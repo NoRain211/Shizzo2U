@@ -412,23 +412,23 @@ bool recomp_costume_inject_menu_open(void)
     return false;
 }
 
-void recomp_costume_inject_browse(unsigned fighter, int steps)
+void recomp_costume_inject_browse(unsigned bank, int steps)
 {
     if (!steps || !recomp_costume_menu_enabled()) return;
-    scroll_bank(fighter % RECOMP_COSTUME_FIGHTERS, steps, SDL_GetTicks());
+    scroll_bank(bank % RECOMP_COSTUME_FIGHTERS, steps, SDL_GetTicks());
 }
 
-bool recomp_costume_inject_describe(unsigned fighter, char *line, size_t size)
+bool recomp_costume_inject_describe(unsigned bank, char *line, size_t size)
 {
     if (!recomp_costume_menu_enabled() || size == 0u) return false;
-    suit_line_bank(fighter % RECOMP_COSTUME_FIGHTERS, line, size);
+    suit_line_bank(bank % RECOMP_COSTUME_FIGHTERS, line, size);
     return true;
 }
 
-bool recomp_costume_inject_pending(unsigned fighter)
+bool recomp_costume_inject_pending(unsigned bank)
 {
     if (!recomp_costume_menu_enabled()) return false;
-    const unsigned b = fighter % RECOMP_COSTUME_FIGHTERS;
+    const unsigned b = bank % RECOMP_COSTUME_FIGHTERS;
     return menu.pending[b] != menu.choice[b];
 }
 
