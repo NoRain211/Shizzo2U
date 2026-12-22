@@ -42,6 +42,7 @@ tools/disasm/output/
 *.mp3
 *.flac
 UserMusic/
+/user_music/
 *.xbx
 *.qcow2
 *.sav

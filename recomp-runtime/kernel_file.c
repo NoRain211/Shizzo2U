@@ -29,6 +29,7 @@ static const uint32_t RECOMP_STATUS_DELETE_PENDING = 0xc0000056u;
 
 enum {
     MAX_FILE_HANDLES = 256,
+    MAX_CLOSED_DISC_FILES = 64,
     MAX_PATH_LEN = 512,
     MAX_SEGMENT_LEN = 128,
 };
@@ -297,6 +298,96 @@ static bool saved_handle(const FilePositionState *in, uint32_t guest_handle)
 
 static bool file_restore_lost;
 static FileHandleEntry *find_file_handle(uint32_t guest_handle);
+static bool is_profile_path(const char *path);
+static bool is_storage_backing_path(const char *path);
+
+/* A predicted frame can finish a stream and close it. Keep recent disc
+   opens outside the per-frame snapshot. Eviction makes an older snapshot
+   unrestorable, just like a close on writable storage. */
+typedef struct ClosedDiscFile {
+    uint32_t guest_handle;
+    size_t slot;
+    uint32_t sharing_access, share_mode;
+    const RecompModOverlay *overlay;
+    RecompReadFilter read_filter;
+    char host_path[MAX_PATH_LEN];
+    HANDLE prepared;
+} ClosedDiscFile;
+
+static ClosedDiscFile closed_disc[MAX_CLOSED_DISC_FILES];
+static size_t next_closed_disc;
+
+static void release_prepared_file(ClosedDiscFile *file)
+{
+    if (file->prepared != NULL) CloseHandle(file->prepared);
+    file->prepared = NULL;
+}
+
+void recomp_kernel_file_state_abort(void)
+{
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        release_prepared_file(&closed_disc[i]);
+    }
+}
+
+static void remember_disc_file(size_t slot, const FileHandleEntry *entry)
+{
+    if (entry->kind != FILE_HANDLE_HOST_FILE || entry->is_writable ||
+        entry->write_attributes || entry->delete_access || entry->delete_on_close ||
+        (entry->sharing_access & FILE_SHARE_WRITE) != 0u ||
+        entry->host_path[0] == '\0' || is_profile_path(entry->host_path) ||
+        is_storage_backing_path(entry->host_path)) return;
+
+    ClosedDiscFile *file = &closed_disc[next_closed_disc++ % MAX_CLOSED_DISC_FILES];
+    release_prepared_file(file);
+    file->guest_handle = entry->guest_handle;
+    file->slot = slot;
+    file->sharing_access = entry->sharing_access;
+    file->share_mode = entry->share_mode;
+    file->overlay = entry->overlay;
+    file->read_filter = entry->read_filter;
+    strcpy(file->host_path, entry->host_path);
+}
+
+/* Open during the rewind check, before guest RAM changes. Hold that same
+   handle for restore so a second open cannot fail after the check. */
+static ClosedDiscFile *prepare_disc_file(uint32_t guest_handle)
+{
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        ClosedDiscFile *file = &closed_disc[i];
+        if (file->guest_handle != guest_handle) continue;
+        if (file->prepared == NULL) {
+            HANDLE host = CreateFileA(file->host_path, GENERIC_READ, FILE_SHARE_READ,
+                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (host == INVALID_HANDLE_VALUE) return NULL;
+            file->prepared = host;
+        }
+        return file;
+    }
+    return NULL;
+}
+
+static FileHandleEntry *restore_disc_file(uint32_t guest_handle)
+{
+    ClosedDiscFile *file = prepare_disc_file(guest_handle);
+    if (file == NULL) return NULL;
+    /* Save walks the slots in order. The abandoned opens have been dropped. */
+    FileHandleEntry *entry = &file_handles[file->slot];
+    if (entry->active) return NULL;
+    memset(entry, 0, sizeof *entry);
+    entry->active = 1;
+    entry->kind = FILE_HANDLE_HOST_FILE;
+    entry->guest_handle = guest_handle;
+    entry->host_handle = file->prepared;
+    entry->sharing_access = file->sharing_access;
+    entry->share_mode = file->share_mode;
+    entry->overlay = file->overlay;
+    entry->read_filter = file->read_filter;
+    strcpy(entry->host_path, file->host_path);
+    file->prepared = NULL;
+    file->guest_handle = 0u;
+    return entry;
+}
 
 bool recomp_kernel_file_state_lost(void)
 {
@@ -323,7 +414,7 @@ void recomp_kernel_file_state_restore(const void *state)
         FilePosition record;
         const uint8_t *pattern = read_position(&at, &record);
         FileHandleEntry *entry = find_file_handle(record.guest_handle);
-        /* The game closed this handle after the save; guest RAM still holds it. */
+        if (entry == NULL) entry = restore_disc_file(record.guest_handle);
         if (entry == NULL) {
             file_restore_lost = true;
             continue;
@@ -335,6 +426,11 @@ void recomp_kernel_file_state_restore(const void *state)
         memcpy(entry->directory_pattern, pattern, record.pattern_size);
     }
     next_guest_handle = in->next_guest_handle;
+    /* A replay can reuse the abandoned timeline's handle numbers. */
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) {
+        release_prepared_file(&closed_disc[i]);
+        if (closed_disc[i].guest_handle >= next_guest_handle) closed_disc[i].guest_handle = 0u;
+    }
 }
 
 bool recomp_kernel_file_state_restorable(const void *state)
@@ -344,14 +440,17 @@ bool recomp_kernel_file_state_restorable(const void *state)
     for (uint32_t i = 0u; i < in->count; ++i) {
         FilePosition record;
         read_position(&at, &record);
-        if (find_file_handle(record.guest_handle) == NULL) return false;
+        if (find_file_handle(record.guest_handle) == NULL &&
+            prepare_disc_file(record.guest_handle) == NULL) {
+            for (size_t j = 0; j < MAX_CLOSED_DISC_FILES; ++j) release_prepared_file(&closed_disc[j]);
+            return false;
+        }
     }
     return true;
 }
 
 static RecompSymbolicLinkModel symbolic_links;
 static int symbolic_links_initialized;
-static bool is_profile_path(const char *path);
 static void copy_root(char *host_path, size_t host_path_size);
 
 static void ensure_symbolic_links_initialized(void)
@@ -386,6 +485,9 @@ void recomp_kernel_file_reset(void)
         if (file_handles[i].active && host != NULL && host != INVALID_HANDLE_VALUE) CloseHandle(host);
     }
     memset(file_handles, 0, sizeof file_handles);
+    for (size_t i = 0; i < MAX_CLOSED_DISC_FILES; ++i) release_prepared_file(&closed_disc[i]);
+    memset(closed_disc, 0, sizeof closed_disc);
+    next_closed_disc = 0u;
     next_guest_handle = 1u;
     symbolic_links_initialized = 0;
     save_write_number = 0u;
@@ -846,8 +948,41 @@ static int append_relative_path(const char *relative, char *host_path, size_t ho
     return strlen(host_path) > 0;
 }
 
+enum { MAX_FILE_ALIASES = 8 };
+static char alias_disc[MAX_FILE_ALIASES][MAX_PATH_LEN];
+static char alias_host[MAX_FILE_ALIASES][MAX_PATH_LEN];
+
+void recomp_kernel_file_alias(const char *disc_path, const char *host_path)
+{
+    if (disc_path == NULL || disc_path[0] == '\0' || strlen(disc_path) >= MAX_PATH_LEN) return;
+    int slot = -1, empty = -1;
+    for (int i = 0; i < MAX_FILE_ALIASES; ++i) {
+        if (alias_disc[i][0] != '\0' && strcmp(alias_disc[i], disc_path) == 0) {
+            slot = i;
+            break;
+        }
+        if (empty < 0 && alias_disc[i][0] == '\0') empty = i;
+    }
+    if (host_path == NULL || host_path[0] == '\0') {
+        if (slot >= 0) alias_disc[slot][0] = alias_host[slot][0] = '\0';
+        return;
+    }
+    if (strlen(host_path) >= MAX_PATH_LEN) return;
+    const int dst = slot >= 0 ? slot : empty;
+    if (dst < 0) return;
+    strcpy(alias_disc[dst], disc_path);
+    strcpy(alias_host[dst], host_path);
+}
+
 static int build_host_path(const char *relative, char *host_path, size_t host_path_size)
 {
+    for (int i = 0; i < MAX_FILE_ALIASES; ++i) {
+        if (alias_disc[i][0] != '\0' && strcmp(relative, alias_disc[i]) == 0 &&
+            strlen(alias_host[i]) < host_path_size) {
+            strcpy(host_path, alias_host[i]);
+            return 1;
+        }
+    }
     copy_root(host_path, host_path_size);
     return append_relative_path(relative, host_path, host_path_size);
 }
@@ -873,6 +1008,37 @@ static bool append_partition(char *path, size_t size, const char *partition)
 {
     if (!append_segment(path, size, ".recomp-storage")) return false;
     return append_segment(path, size, partition);
+}
+
+/* True for host storage under the disc root, which a rewind cannot restore. */
+static bool is_storage_backing_path(const char *path)
+{
+    char root[MAX_PATH_LEN];
+    if (recomp_disc_root_path == NULL) {
+        return false;
+    }
+    copy_root(root, sizeof root);
+    size_t length = strlen(root);
+    if (_strnicmp(path, root, length) != 0) {
+        return false;
+    }
+    const char *relative = path + length;
+    if (*relative != '\\' && *relative != '/') {
+        return false;
+    }
+    while (*relative != '\0') {
+        while (*relative == '\\' || *relative == '/') {
+            ++relative;
+        }
+        if (_strnicmp(relative, ".recomp-storage", 15u) == 0 &&
+            (relative[15] == '\0' || relative[15] == '\\' || relative[15] == '/')) {
+            return true;
+        }
+        while (*relative != '\0' && *relative != '\\' && *relative != '/') {
+            ++relative;
+        }
+    }
+    return false;
 }
 
 static bool is_profile_path(const char *path)
@@ -2536,6 +2702,19 @@ static void bridge_nt_read_file(void)
         if (recomp_kernel_read_hook != NULL && bytes_read != 0u) {
             recomp_kernel_read_hook(file_handles[i].host_path, read_offset);
         }
+        if (bytes_read != 0u) {
+            /* An oversized model's load names its file only by these header
+               bytes, so the read that put them in the buffer says which file. */
+            const char *xpr = NULL;
+            bool starts = false;
+            if (file_handles[i].overlay != NULL) {
+                xpr = recomp_mod_overlay_big_xpr_at(file_handles[i].overlay, read_offset, &starts);
+            } else if (read_offset == 0u) {
+                starts = true;
+                xpr = recomp_mod_big_xpr_path(file_handles[i].host_path);
+            }
+            if (starts) recomp_mod_note_xpr_read(buffer, xpr);
+        }
         file_handles[i].cursor = read_offset + bytes_read;
         status = bytes_read == 0u && length != 0u
             ? RECOMP_STATUS_END_OF_FILE
@@ -2855,6 +3034,7 @@ uint32_t recomp_kernel_close_file(uint32_t guest_handle, uint32_t owner)
             if (!CloseHandle(entry->host_handle)) {
                 status = RECOMP_STATUS_UNSUCCESSFUL;
             } else {
+                remember_disc_file(i, entry);
                 entry->active = 0;
             }
         } else {

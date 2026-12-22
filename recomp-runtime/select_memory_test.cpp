@@ -2,11 +2,7 @@
 #include "select_memory.h"
 #include "costume_menu.h"
 #include "costume_select.h"
-#if defined(__has_include)
-#if __has_include("extra_costumes.h")
 #include "extra_costumes.h"
-#endif
-#endif
 #include "input_host_win32.h"
 #include "input_keyboard_win32.h"
 #include "kernel_abi.h"
@@ -55,9 +51,9 @@ int cameraSetupCalls, lastCameraConfirmed = -1, lastCameraCharacter = -1;
 unsigned simulatedPad;
 
 /* The lifted routines the module calls, standing in for the game. */
-uint8_t nextCharacter, nextCursor;
+uint8_t nextCharacter, nextCursor, nextCostume;
 uint32_t nextPickSlot = 0xffffffffu; /* override for select_get_pick_slot_index; 0xffffffff uses the record's side */
-uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu;
+uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu, lastIdCol = 0xffffffffu; /* the side and column each costume routine was given */
 bool stubConfirmCyclesNext = false;
 bool stubConfirmGroupTaken = false;
 int takenGroup = -1;
@@ -70,6 +66,7 @@ int stubLastPreviewGroup = -1, stubLastPreviewVariant = -1;
 int stubTakenOutfitGroup = -1;
 bool stubFailRestore = false;
 
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
 unsigned stubListOutfits(unsigned character, unsigned side, costume_select::OutfitEntry *out, unsigned cap)
 {
     (void)character;
@@ -80,6 +77,7 @@ unsigned stubListOutfits(unsigned character, unsigned side, costume_select::Outf
     }
     return stubOutfitEntryCount;
 }
+#endif
 
 uint8_t stubGetSelectedVariant(unsigned side)
 {
@@ -135,7 +133,12 @@ bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
     return stubPreviewOutfit(menu, state, group, variant, check_taken, play_sfx);
 }
 }
-#endif /* the side each costume routine was given */
+#endif
+bool stubExtraInstalled = true;
+bool stubExtraShifted = false;
+bool stubStockFolded = false;
+bool stubExtraChooseHook = false;
+int extraChooseCalls = 0;
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
 uint8_t cursorOf(uint8_t character) { return character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
@@ -279,6 +282,67 @@ void sub_00123E90(void)
 
 /* The game's own select_player_reset: the pad's default (character 5, cursor
    0, costume group 0). */
+const char *recomp_extra_costume_stem(unsigned character, unsigned id)
+{
+    if (!stubExtraInstalled || character != 7u) return nullptr;
+    if (!stubExtraShifted && id == 82u) return "03_2";
+    if (stubExtraShifted && id == 83u) return "03_2";
+    return nullptr;
+}
+
+bool recomp_extra_costume_position(unsigned character, unsigned id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (character == 7u && id == 82u && !stubExtraShifted) {
+        if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked + 1u);
+        if (col_out != nullptr) *col_out = 2u;
+        return true;
+    }
+    return false;
+}
+
+bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubExtraInstalled || character != 7u || stem == nullptr || std::strcmp(stem, "03_2") != 0)
+        return false;
+    if (group_out != nullptr) *group_out = static_cast<uint8_t>(unlocked + (stubExtraShifted ? 2u : 1u));
+    if (col_out != nullptr) *col_out = 2u;
+    return true;
+}
+
+int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, unsigned unlocked,
+    uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubStockFolded || character != 7u) return -1;
+    if (stock_id == 2u && unlocked >= 3u) {
+        if (group_out != nullptr) *group_out = 1u;
+        if (col_out != nullptr) *col_out = 1u;
+        return 1;
+    }
+    return 0;
+}
+
+bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
+    unsigned unlocked, uint8_t *group_out, uint8_t *col_out)
+{
+    if (!stubStockFolded || character != 7u || orig_stock_group != 2u || unlocked < 3u) return false;
+    if (group_out != nullptr) *group_out = 1u;
+    if (col_out != nullptr) *col_out = 1u;
+    return true;
+}
+
+void stubExtraChooseCostume(void)
+{
+    ++extraChooseCalls;
+    sub_00123E90();
+}
+
+RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
+{
+    if (stubExtraChooseHook && address == 0x00123e90u) return stubExtraChooseCostume;
+    return nullptr;
+}
 void sub_0011EE20(void)
 {
     uint8_t *fields = reinterpret_cast<uint8_t *>(recomp_memory(recomp_runtime.registers.ecx, RECORD_STRIDE));
@@ -325,7 +389,7 @@ void sub_00122FA0(void)
         kernel_call_lifted(recomp_select_memory_lookup_manual(0x122b20), cycleArgs, 3u);
     } else {
         fields[0x12] = nextCharacter;
-        fields[0x13] = 0u;
+        fields[0x13] = nextCostume;
         fields[0x14] = nextCursor;
         fields[nextCursor] = 1u;
     }
@@ -341,8 +405,9 @@ void sub_0011E410(void)
 }
 void sub_0011E570(void)
 {
+    lastIdCol = arg(3u);
     lastIdSide = arg(4u);
-    recomp_runtime.registers.eax = arg(2u) & 0xffu; /* group -> costume id */
+    recomp_runtime.registers.eax = (arg(2u) & 0xffu) + ((arg(3u) & 0xffu) << 4);
 }
 void sub_0011EFF0(void)
 {
@@ -426,10 +491,10 @@ void writePicks(const std::filesystem::path &path, const std::string &text)
     recomp_settings_write(path, text);
 }
 
-RecompOverlayText stepList(uint32_t pressed)
+RecompOverlayText stepListAt(unsigned recordIndex, uint32_t pressed)
 {
     resetStack(RECORDS - 0x18);
-    *recomp_memory_u32(STACK + 8) = RECORDS;
+    *recomp_memory_u32(STACK + 8) = RECORDS + recordIndex * RECORD_STRIDE;
     edges[simulatedPad][0] = pressed;
     recomp_select_memory_lookup_manual(0x123e90)();
     check(recomp_runtime.registers.esp == STACK + 4, "choose_costume returns cdecl");
@@ -437,6 +502,8 @@ RecompOverlayText stepList(uint32_t pressed)
     recomp_overlay_take(&text);
     return text;
 }
+
+RecompOverlayText stepList(uint32_t pressed) { return stepListAt(0u, pressed); }
 
 bool test_virtual_row()
 {
@@ -463,8 +530,24 @@ bool test_virtual_row()
     check(!stepList(2).suits[0].visible, "unsupported character keeps stock list");
     record(0)[0x12] = 5;
     check(stepList(0).suits[0].visible, "virtual row independent of Remember Picks");
-    check(stepList(1).suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
+    auto p1Browser = stepList(1);
+    check(p1Browser.suits[0].browsing && record(0)[0] == 0 && chosen[0] == 0 && pickerActive[0],
         "Up from first opens the list with a real base");
+    /* An unsupported opponent has no swimsuit overlay, but its native costume
+       list still keeps the supported browser from docking over that side. */
+    record(1)[0x12] = 6;
+    record(1)[0x38] = 1; /* record state 1 = native costume list open */
+    nextPickSlot = 1;
+    auto nativeOpponent = stepListAt(1, 0);
+    check(nativeOpponent.suits[0].visible && nativeOpponent.suits[0].browsing &&
+        nativeOpponent.suits[1].native_list && !nativeOpponent.suits[1].visible,
+        "opposite native costume list is tracked separately from swimsuit overlay");
+    record(1)[0x38] = 0; /* native costume list closed */
+    auto nativeClosed = stepListAt(1, 0);
+    check(nativeClosed.suits[0].browsing && !nativeClosed.suits[1].native_list,
+        "closing the native costume list clears its visibility");
+    nextPickSlot = 2;
+    record(1)[0x12] = 0;
     check(!stepList(0x200).suits[0].browsing && pickerActive[0], "Back returns to the swimsuit row");
     check(!stepList(1).suits[0].active && record(0)[0] == 19 && chosen[0] == -1 && !pickerActive[0],
         "Up reaches last");
@@ -770,6 +853,27 @@ bool test_virtual_row()
     check(cameraSetupCalls == 0, "confirming DOAXBV suit lets DOA2U own the confirmed camera");
 
     setupNewMatch();
+    /* When extra_costumes hooks 0x123e90, choose_costume chains to it both when
+       DOAXBV is unavailable (online / unsupported character) and while browsing
+       stock rows, and suppresses it while the DOAXBV picker owns input. */
+    stubExtraChooseHook = true;
+    extraChooseCalls = 0;
+    record(0)[0x12] = 6; // unsupported by DOAXBV
+    stepList(0);
+    check(extraChooseCalls == 1, "unsupported character chains choose_costume to extra_costumes");
+    record(0)[0x12] = 5;
+    stepList(0);
+    check(extraChooseCalls == 2, "inactive DOAXBV row chains choose_costume to extra_costumes");
+    stepList(1); // enter DOAXBV browser on Up from first stock row (via sub_00123E90)
+    check(extraChooseCalls == 3, "entering DOAXBV still passes through extra_costumes");
+    stepList(2); // handled inside DOAXBV browser
+    check(extraChooseCalls == 3, "active DOAXBV browser consumes input without calling extra_costumes");
+    recomp_select_memory_set_online(true);
+    stepList(0);
+    check(extraChooseCalls == 4, "online mode chains choose_costume directly to extra_costumes");
+    recomp_select_memory_set_online(false);
+    stubExtraChooseHook = false;
+    setupNewMatch();
     nextPickSlot = 0xffffffffu;
     hasDisc = false;
     return failures == 0;
@@ -840,6 +944,60 @@ bool test_applies_pick()
     /* A cursor argument other than 0xff is the game's own restore; leave it. */
     resetPad(0u, 1u);
     check(record(0u)[0x12] == 5u && record(0u)[0x14] == 0u, "explicit cursor untouched");
+    std::filesystem::remove(path);
+    return failures == 0;
+}
+
+bool test_extra_costume()
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
+    writePicks(path, "{}");
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    nextCharacter = 7u;
+    nextCursor = 3u;
+    nextCostume = 82u;
+    confirmPad(0u);
+    nextCostume = 0u;
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 4u && lastIdCol == 2u, "added outfit restores both its group and variant column");
+    /* Installing a new slot shifts ID 82 -> 83 and row 4 -> 5, yet stem "03_2" still finds it. */
+    stubExtraShifted = true;
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 5u && lastIdCol == 2u, "added outfit resolves by stem after slot shift");
+    /* Removing the extra costume falls back to group 0, col 0 instead of another outfit. */
+    stubExtraInstalled = false;
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 0u && lastIdCol == 0u, "removed extra stem falls back to group 0");
+    stubExtraInstalled = true;
+    stubExtraShifted = false;
+    /* Legacy folded stock group 2 resolves through original stock table to folded (1, 1). */
+    writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":2}");
+    stubStockFolded = true;
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[3] == 1u && lastIdCol == 1u, "legacy stock group resolves into folded row and column");
+    for (const char *key : {"s:", "s:abc", "s:1abc", "s:80", "s:258", "s:9999999999999999999999"}) {
+        writePicks(path, std::string("{\"pick0Character\":7,\"pick0Costume\":2,\"pick0CostumeKey\":\"") + key + "\"}");
+        recomp_select_memory_install(path.string().c_str(), false);
+        recomp_select_memory_set_enabled(true);
+        freshRecords();
+        resetPad(0u, 0xffu);
+        check(record(0u)[3] == 1u && lastIdCol == 1u, "invalid stock key uses legacy group");
+    }
+    stubStockFolded = false;
     std::filesystem::remove(path);
     return failures == 0;
 }
@@ -1440,6 +1598,7 @@ int main()
     if (recomp_select_memory_lookup_manual(0x00123760u) != NULL) return 1;
     if (!test_opt_in_default_off()) return 1;
     if (!test_applies_pick()) return 1;
+    if (!test_extra_costume()) return 1;
     if (!test_earned_only()) return 1;
     if (!test_remembers_confirmation()) return 1;
     if (!test_online_stands_down()) return 1;

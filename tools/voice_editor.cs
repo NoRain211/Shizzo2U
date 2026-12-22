@@ -55,7 +55,8 @@ class VoiceEditor : Form
 {
     static readonly Fighter[] Fighters = {
         new Fighter("aya", "Ayane", "ayane"), new Fighter("bas", "Bass", "bass"),
-        new Fighter("bay", "Bayman", "bayman"), new Fighter("ein", "Ein", "ein"),
+        new Fighter("bay", "Bayman", "bayman"), new Fighter("cri", "Christie", "christie"),
+        new Fighter("ein", "Ein", "ein"),
         new Fighter("gen", "Gen Fu", "genfu"), new Fighter("hel", "Helena", "helena"),
         new Fighter("kor", "Hitomi", "hitomi"), new Fighter("jan", "Jann Lee", "jannlee"),
         new Fighter("kas", "Kasumi", "kasumi"), new Fighter("lei", "Leifang", "leifang"),

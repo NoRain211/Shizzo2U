@@ -46,6 +46,7 @@ bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
 void leave(unsigned slot);
 void finish(unsigned slot, bool confirmed);
 void cancelConfirmed(unsigned slot, uint8_t character);
+void setNativeList(unsigned slot, bool visible);
 void draw(unsigned slot, unsigned group);
 }
 
