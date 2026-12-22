@@ -264,6 +264,69 @@ static int test_shift(void)
     set_position(0x87ae34u, 4, 0, 6);
     call(0x102dc0u, 0u, 0u);
     CHECK(at(0x8a8c88u, 7, -15, 4));
+
+    /* TAG_ACTOR_ALT active alone (TAG_ACTOR == 0) shifts both TAG_ACTOR_ALT
+       and TAG_POSE, without touching inactive TAG_ACTOR. */
+    *recomp_memory_u32(0x8a8c78u) = 0u;
+    set_position(0x8a8c88u, 1, 2, 3);
+    *recomp_memory_u32(0x8a8498u) = 1u;
+    set_position(0x8a84a8u, 12, 5, 23);
+    *recomp_memory_u16(0x8a84d0u) = 0u;
+    *recomp_memory_u16(0x8a84d2u) = 0u;
+    memory[0x8a9464] = 2u;
+    set_position(0x8a9454u, 9, 4, 20);
+    *recomp_memory_u16(0x8a9460u) = 0u;
+    set_position(0x87ae34u, 10, 4, 20);
+    *recomp_memory_u16(0x87ae44u) = 0u;
+    CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(at(0x8a8c88u, 1, 2, 3));
+    CHECK(at(0x8a84a8u, 7, -7, 4) && at(0x8a9454u, 4, -8, 7));
+    CHECK(*recomp_memory_u16(0x8a84d0u) == 0x4000u && *recomp_memory_u16(0x8a84d2u) == 0x4000u);
+    CHECK(*recomp_memory_u16(0x8a9460u) == 0x4000u);
+
+    /* TAG_POSE active alone (both actors inactive) shifts only TAG_POSE. */
+    *recomp_memory_u32(0x8a8498u) = 0u;
+    set_position(0x8a84a8u, 5, 6, 7);
+    memory[0x8a9464] = 2u;
+    set_position(0x8a9454u, 9, 4, 20);
+    *recomp_memory_u16(0x8a9460u) = 0u;
+    set_position(0x87ae34u, 10, 4, 20);
+    *recomp_memory_u16(0x87ae44u) = 0u;
+    CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(at(0x8a8c88u, 1, 2, 3) && at(0x8a84a8u, 5, 6, 7));
+    CHECK(at(0x8a9454u, 4, -8, 7) && *recomp_memory_u16(0x8a9460u) == 0x4000u);
+
+    /* Both TAG_ACTOR and TAG_ACTOR_ALT active simultaneously shift once; an
+       immediate no-op call (before == after, turn == 0) does not double-shift. */
+    *recomp_memory_u32(0x8a8c78u) = 1u;
+    *recomp_memory_u32(0x8a8498u) = 1u;
+    set_position(0x8a8c88u, 12, 5, 23);
+    *recomp_memory_u16(0x8a8cb0u) = 0u;
+    *recomp_memory_u16(0x8a8cb2u) = 0u;
+    set_position(0x8a84a8u, 12, 5, 23);
+    *recomp_memory_u16(0x8a84d0u) = 0u;
+    *recomp_memory_u16(0x8a84d2u) = 0u;
+    memory[0x8a9464] = 2u;
+    set_position(0x8a9454u, 9, 4, 20);
+    *recomp_memory_u16(0x8a9460u) = 0u;
+    set_position(0x87ae34u, 10, 4, 20);
+    *recomp_memory_u16(0x87ae44u) = 0u;
+    CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(at(0x8a8c88u, 7, -7, 4) && at(0x8a84a8u, 7, -7, 4) && at(0x8a9454u, 4, -8, 7));
+    CHECK(*recomp_memory_u16(0x8a8cb0u) == 0x4000u && *recomp_memory_u16(0x8a84d0u) == 0x4000u);
+    CHECK(*recomp_memory_u16(0x8a9460u) == 0x4000u);
+    CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(at(0x8a8c88u, 7, -7, 4) && at(0x8a84a8u, 7, -7, 4) && at(0x8a9454u, 4, -8, 7));
+    CHECK(*recomp_memory_u16(0x8a8cb0u) == 0x4000u && *recomp_memory_u16(0x8a84d0u) == 0x4000u);
+    CHECK(*recomp_memory_u16(0x8a9460u) == 0x4000u);
+
+    /* Non-Tag match leaves TAG_ACTOR_ALT and TAG_POSE untouched. */
+    memory[0x87d49d] = 0u;
+    set_position(0x87ae34u, 10, 4, 20);
+    *recomp_memory_u16(0x87ae44u) = 0u;
+    CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(at(0x8a84a8u, 7, -7, 4) && at(0x8a9454u, 4, -8, 7));
+    memory[0x87d49d] = 1u;
     return 0;
 }
 
@@ -379,12 +442,74 @@ static int test_ko_fall_softlock(void)
     memory[0xdf3bf0u] = 0u;
     CHECK(call(0x1027b0u, 0u, 0u) == 0u && follow_calls == 1u);
 
-    /* Partner entry step clears 0xdf3c6c before sub_0010E830 queries floor height. */
+    /* Stage-readiness and round-phase gates on upper-tier KO settlement. */
+    memory[0xdf3bf0u] = 2u;
+    memory[0xdf3bf1u] = 0u;
+    memory[0xdf3c6du] = 0u;
+    *recomp_memory_u32(0xdf38c4u) = 1u; /* FALL_PHASE < 2: not ready */
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 2u);
+    CHECK(memory[0xdf3bf1u] == 0u && memory[0xdf3c6du] == 0u);
+    memory[0x87cfa4u] = 0x21u; /* Stage 0x21 area 3 requires FALL_PHASE >= 4 */
+    memory[0x87d570u] = 3u;
+    *recomp_memory_u32(0xdf38c4u) = 3u;
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 3u);
+    CHECK(memory[0xdf3bf1u] == 0u && memory[0xdf3c6du] == 0u);
+    *recomp_memory_u32(0xdf38c4u) = 4u;
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 3u);
+    CHECK(memory[0xdf3bf1u] == 2u && memory[0xdf3c6du] == 1u);
+
+    /* Phase 5 (round end) passes through to retail 0x102a60 handling. */
+    memory[0x878394u] = 5u;
+    memory[0xdf3bf1u] = 0u;
+    memory[0xdf3c6du] = 0u;
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 4u);
+    CHECK(memory[0xdf3bf1u] == 0u && memory[0xdf3c6du] == 0u);
+
+    /* Double-KO in phase 3: both life == 0, side 0 fell, side 1 stayed above;
+       settling side 1 and entering both partners clears both floor holds. */
+    memory[0x878394u] = 3u;
+    *recomp_memory_u16(0x87ae54u) = 0u;
+    *recomp_memory_u16(0x87aee8u) = 0u;
+    memory[0xdf3bf0u] = 2u;
+    memory[0xdf3bf1u] = 0u;
+    memory[0xdf3c6cu] = 1u;
+    memory[0xdf3c6du] = 0u;
+    CHECK(call(0x1027b0u, 1u, 0u) == 0u && follow_calls == 4u);
+    CHECK(memory[0xdf3bf1u] == 2u && memory[0xdf3c6du] == 1u);
+
+    /* Partner entry step clears 0xdf3c6c and stale edge/danger flags before
+       sub_0010E830 queries floor height, leaving the non-entering side intact. */
     memory[0xdf3c6cu] = 1u;
     memory[0xdf3c6du] = 1u;
+    memory[0xdf3bf0u] = 1u;
+    memory[0xdf3bf1u] = 1u;
+    memory[0x87ae74u] = 3u;
+    memory[0x87af08u] = 3u;
+    memory[0x87ae84u] = 1u;
+    memory[0x87af18u] = 1u;
+    memory[0xdf3c60u] = 1u;
+    memory[0xdf3c61u] = 1u;
+    memory[0xdf3a20u] = 5u;
+    memory[0xdf3a21u] = 5u;
+    memory[0xdf3a90u] = 3u;
+    memory[0xdf3a91u] = 3u;
     memory[0x879bfdu] = 2u; /* only side 1 entering */
     CHECK(call(0x10e830u, 0u, 0u) == 0u && enter_calls == 1u);
     CHECK(enter_seen_hold[0] == 1u && enter_seen_hold[1] == 0u);
+    CHECK(memory[0xdf3bf0u] == 1u && memory[0xdf3bf1u] == 0u);
+    CHECK(memory[0x87ae74u] == 3u && memory[0x87af08u] == 0u);
+    CHECK(memory[0x87ae84u] == 1u && memory[0x87af18u] == 0u);
+    CHECK(memory[0xdf3c60u] == 1u && memory[0xdf3c61u] == 0u);
+    CHECK(memory[0xdf3a20u] == 5u && memory[0xdf3a21u] == 0u);
+    CHECK(memory[0xdf3a90u] == 3u && memory[0xdf3a91u] == 0u);
+    memory[0xdf3c6cu] = 1u;
+    memory[0xdf3c6du] = 1u;
+    memory[0x879bfdu] = 3u; /* double-KO: both sides entering */
+    CHECK(call(0x10e830u, 0u, 0u) == 0u && enter_calls == 2u);
+    CHECK(enter_seen_hold[0] == 0u && enter_seen_hold[1] == 0u);
+    CHECK(memory[0xdf3bf0u] == 0u && memory[0xdf3bf1u] == 0u);
+    CHECK(memory[0x87ae74u] == 0u && memory[0x87af08u] == 0u);
+    CHECK(memory[0xdf3a90u] == 0u && memory[0xdf3a91u] == 0u);
     return 0;
 }
 
@@ -434,6 +559,32 @@ static int test_dual_kick_tag_drop(void)
     memory[0xdf3bf0u] = 2u;
     CHECK(call(0xf0740u, 0x8a8c78u, 0u) == 0u && root_motion_calls == 2u);
     memcpy(&after_y, memory + 0x8a8c8cu, sizeof after_y);
+    CHECK(after_y == -20.0f);
+
+    /* TAG_ACTOR_ALT root motion also preserves upper-tier Y using its own
+       side byte (TAG_ACTOR_ALT+5) until that side lands (danger == 2) or
+       FALL_STATE clears. */
+    memory[0x8a849du] = 1u; /* side 1 owns TAG_ACTOR_ALT */
+    memory[0xdf3bf1u] = 0u; /* side 1 still on upper tier */
+    memcpy(memory + 0x8a84acu, &upper_y, sizeof upper_y);
+    CHECK(call(0xf0740u, 0x8a8498u, 0u) == 0u && root_motion_calls == 3u);
+    memcpy(&after_y, memory + 0x8a84acu, sizeof after_y);
+    CHECK(after_y == upper_y);
+    memory[0x87d225u] = 0u; /* fall ended / round boundary: snaps normally */
+    CHECK(call(0xf0740u, 0x8a8498u, 0u) == 0u && root_motion_calls == 4u);
+    memcpy(&after_y, memory + 0x8a84acu, sizeof after_y);
+    CHECK(after_y == -20.0f);
+    memory[0x87d225u] = 1u;
+    memory[0x8a849du] = 2u; /* invalid side byte passes through */
+    memcpy(memory + 0x8a84acu, &upper_y, sizeof upper_y);
+    CHECK(call(0xf0740u, 0x8a8498u, 0u) == 0u && root_motion_calls == 5u);
+    memcpy(&after_y, memory + 0x8a84acu, sizeof after_y);
+    CHECK(after_y == -20.0f);
+    memory[0x8a849du] = 1u;
+    memory[0xdf3bf1u] = 2u; /* side 1 landed */
+    memcpy(memory + 0x8a84acu, &upper_y, sizeof upper_y);
+    CHECK(call(0xf0740u, 0x8a8498u, 0u) == 0u && root_motion_calls == 6u);
+    memcpy(&after_y, memory + 0x8a84acu, sizeof after_y);
     CHECK(after_y == -20.0f);
 
     /* Tag throw actor swap clears stale 0x20 hold flags on normal swaps. */

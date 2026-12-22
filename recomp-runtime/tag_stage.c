@@ -24,11 +24,15 @@ enum {
     FIGHTER_MOVE_ID = 0x0087ae62u,
     FIGHTER_PENDING_MOVE = 0x0087ae64u,
     FIGHTER_MOTION_CLASS = 0x0087ae67u,
+    FIGHTER_WALL_STATE = 0x0087ae74u,
     FIGHTER_FALL_AIR = 0x0087ae84u,
     FIGHTER_HIT_FLAGS = 0x0087ae8eu,
     FIGHTER_MOTION_FRAME = 0x008a6d78u,
+    FIGHTER_NEXT_HIT_KIND = 0x00df3a20u,
+    FIGHTER_HIT_KIND = 0x00df3a90u,
     FIGHTER_DANGER = 0x00df3bf0u,
     TAG_THROW_STATE = 0x00df3c34u,
+    FIGHTER_FALL_BOUNCE = 0x00df3c60u,
     FIGHTER_FALL_HOLD = 0x00df3c6cu,
     TAG_ACTOR_ALT = 0x008a8498u,
     TAG_ACTOR = 0x008a8c78u,
@@ -125,17 +129,30 @@ static void tag_swap_ready(void)
 }
 
 /* 0x10e830(void): executes queued partner entries in 0x879bfd. Clear any
-   upper-tier floor lock (0xdf3c6c) left by a KO'd fighter who stayed above
-   while the winner fell, before 0x10e6a0 -> 0x10bc40 queries floor height. */
+   upper-tier floor lock (0xdf3c6c) and stale edge/danger flags left by a KO'd
+   fighter (0xdf3bf0 danger, 0x87ae74 wall state, 0x87ae84 fall air, 0xdf3c60
+   bounce, 0xdf3a20/0xdf3a90 hit kind) before 0x10e6a0 -> 0x10bc40 queries floor
+   height, so the entering partner cannot inherit an unconsumed ledge fall on
+   landing (e.g. Crimson railing KO). */
 static void tag_partner_enter_step(void)
 {
+    uint8_t entering = 0u;
     if (four_fighters() && !original_tag_stage()) {
-        const uint8_t mask = byte_at(TAG_ENTER_MASK);
+        entering = byte_at(TAG_ENTER_MASK);
         for (uint32_t side = 0u; side < 2u; ++side) {
-            if (mask & (1u << side)) *recomp_memory(FIGHTER_FALL_HOLD + side, 1u) = 0u;
+            if (!(entering & (1u << side))) continue;
+            *recomp_memory(FIGHTER_FALL_HOLD + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_DANGER + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_WALL_STATE + side * 0x94u, 1u) = 0u;
+            *recomp_memory(FIGHTER_FALL_AIR + side * 0x94u, 1u) = 0u;
+            *recomp_memory(FIGHTER_FALL_BOUNCE + side, 1u) = 0u;
+            *recomp_memory(FIGHTER_NEXT_HIT_KIND + side, 1u) = 0u;
         }
     }
     sub_0010E830();
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        if (entering & (1u << side)) *recomp_memory(FIGHTER_HIT_KIND + side, 1u) = 0u;
+    }
 }
 
 /* 0x1027b0(side): makes the upper-tier fighter follow down after a drop.
@@ -192,15 +209,18 @@ static bool fighter_in_fall_motion(uint32_t side)
     return move == 0x33u || move == 0x34u || move == 0x35u || move == 0x37u || move == 0x38u;
 }
 
-/* 0xf0740(actor): advances TAG_ACTOR root motion and snaps actor.y (+0x14) to
-   stage_floor_height_at. While a fall is active and this side has not landed
-   on the lower tier (danger != 2), preserve the shifted upper-tier Y just as
-   fighter_floor_height_at (0xf3960) does for active fighters. */
+/* 0xf0740(actor): advances TAG_ACTOR / TAG_ACTOR_ALT root motion and snaps
+   actor.y (+0x14) to stage_floor_height_at. While a fall is active and this
+   side has not landed on the lower tier (danger != 2), preserve the shifted
+   upper-tier Y just as fighter_floor_height_at (0xf3960) does for active
+   fighters. */
 static void tag_actor_root_motion(void)
 {
     const uint32_t actor = kernel_arg(1u);
-    if (byte_at(TAG_MATCH) && actor == TAG_ACTOR && byte_at(FALL_STATE) == 1u) {
-        const uint32_t side = byte_at(TAG_ACTOR + 5u);
+    if (byte_at(TAG_MATCH) &&
+        (actor == TAG_ACTOR || actor == TAG_ACTOR_ALT) &&
+        byte_at(FALL_STATE) == 1u) {
+        const uint32_t side = byte_at(actor + 5u);
         if (side < 2u && byte_at(FIGHTER_DANGER + side) != 2u) {
             uint32_t saved_y;
             memcpy(&saved_y, recomp_memory(actor + 0x14u, sizeof saved_y), sizeof saved_y);
@@ -346,12 +366,23 @@ static void shift_position(uint32_t address, Position before, Position after, fl
     memcpy(recomp_memory(address, sizeof p), &p, sizeof p);
 }
 
+static void shift_tag_actor(uint32_t actor, Position before, Position after, float s, float c, uint16_t turn)
+{
+    shift_position(actor + 0x10u, before, after, s, c);
+    *recomp_memory_u16(actor + 0x38u) += turn;
+    *recomp_memory_u16(actor + 0x3au) += turn;
+}
+
 /* 0x102dc0(side) moves both fighters. Their common transform can be
    recovered from side 0 even for a reverse shift or a fixed landing.
-   The third actor's live pose and its stream copy (0xefc90) are separate. */
+   The partner actors (TAG_ACTOR and TAG_ACTOR_ALT) and the stream copy
+   (TAG_POSE, 0xefc90) are separate. */
 static void shift_fighters(void)
 {
-    if (!byte_at(TAG_MATCH) || !*recomp_memory_u32(TAG_ACTOR)) {
+    if (!byte_at(TAG_MATCH) ||
+        (!*recomp_memory_u32(TAG_ACTOR) &&
+         !*recomp_memory_u32(TAG_ACTOR_ALT) &&
+         !(byte_at(TAG_POSE + 0x10u) & 7u))) {
         sub_00102DC0();
         return;
     }
@@ -363,9 +394,8 @@ static void shift_fighters(void)
     if (turn == 0u && before.x == after.x && before.y == after.y && before.z == after.z) return;
     const float s = turn ? sine(turn) : 0.0f;
     const float c = turn ? sine((uint16_t)(turn + 0x4000u)) : 1.0f;
-    shift_position(TAG_ACTOR + 0x10u, before, after, s, c);
-    *recomp_memory_u16(TAG_ACTOR + 0x38u) += turn;
-    *recomp_memory_u16(TAG_ACTOR + 0x3au) += turn;
+    if (*recomp_memory_u32(TAG_ACTOR)) shift_tag_actor(TAG_ACTOR, before, after, s, c, turn);
+    if (*recomp_memory_u32(TAG_ACTOR_ALT)) shift_tag_actor(TAG_ACTOR_ALT, before, after, s, c, turn);
     if (byte_at(TAG_POSE + 0x10u) & 7u) {
         shift_position(TAG_POSE, before, after, s, c);
         *recomp_memory_u16(TAG_POSE + 0xcu) += turn;
