@@ -995,6 +995,118 @@ def _is_install_jukebox_out(out_path):
     return target in candidates
 
 
+_LOOSE_SOUND_BANK_NAMES = ("bgm.afs", "bgm_stream.xwb", "snd.afs")
+
+
+def _is_disc_or_folder_source(path):
+    """Whether the source is a disc image or extracted folder, not a loose sound bank file."""
+    candidate = Path(path)
+    if candidate.is_dir():
+        return True
+    return candidate.is_file() and candidate.name.lower() not in _LOOSE_SOUND_BANK_NAMES
+
+
+def _doaxbv_disc_path(path):
+    """The DOAXBV disc path run_game.py's swimsuit switch accepts, or None."""
+    candidate = Path(path)
+    if candidate.is_file() and candidate.name.lower() not in _LOOSE_SOUND_BANK_NAMES:
+        return candidate
+    if (candidate.is_dir() and (candidate / "datahdd.afs").is_file()
+            and (candidate / "datadvd.afs").is_file()
+            and not (candidate / "datahdd2.afs").is_file()):
+        return candidate
+    return None
+
+
+def _doa4_mods_label(costumes, slopes):
+    if costumes and slopes:
+        return "DOA4 costumes and slope throws"
+    return "DOA4 costumes" if costumes else "DOA4 slope throws"
+
+
+def _sync_doa4(source_path):
+    """Remember a DOA4 disc added via Jukebox and import its voices, costumes and Christie slope throws."""
+    root = Path(ROOT)
+    disc_path = Path(source_path).resolve()
+    optional_discs.remember_discs(root, {"doa4": disc_path})
+
+    if not optional_discs._has_doa4_voices(root):
+        print("Importing DOA4 hit voices...", flush=True)
+        try:
+            code = optional_discs._import_doa4_voices(root, disc_path, subprocess.call)
+        except OSError as error:
+            print(f"Warning: DOA4 hit voices import failed ({error}); soundtrack was still imported.", flush=True)
+        else:
+            if code == 0:
+                print("DOA4 hit voices imported.", flush=True)
+            else:
+                print(f"Warning: DOA4 hit voices import exited with {code}; "
+                      "soundtrack was still imported.", flush=True)
+
+    costumes_needed = (optional_discs._doa4_costumes_available(root)
+                       and not optional_discs._has_doa4_costumes(root))
+    slopes_needed = not optional_discs._has_christie_slope_throws(root)
+    if not costumes_needed and not slopes_needed:
+        return
+    label = _doa4_mods_label(costumes_needed, slopes_needed)
+    try:
+        import game_process
+    except ImportError as error:
+        print(f"Warning: {label} could not check if the game is running ({error}); "
+              "soundtrack was still imported.", flush=True)
+        return
+    if game_process.game_running(root):
+        if optional_discs.remembered_discs(root, needed=("doa4",)).get("doa4") == disc_path:
+            print(f"DOA4 soundtrack imported; restart the game to load {label}.", flush=True)
+        else:
+            print(f"Warning: {label} cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
+        return
+    disc_dir = optional_discs._christie_disc_dir(root)
+    if not (disc_dir / "DOA2" / "datahdd2.afs").is_file():
+        print(f"DOA4 soundtrack imported; build the game to finish importing {label}.", flush=True)
+        return
+    if costumes_needed:
+        print("Importing DOA4 costumes...", flush=True)
+        try:
+            code = optional_discs._import_doa4_costumes(root, disc_path, subprocess.call)
+        except OSError as error:
+            print(f"Warning: DOA4 costumes import failed ({error}); soundtrack was still imported.", flush=True)
+        else:
+            if code == 0:
+                print("DOA4 costumes imported.", flush=True)
+            else:
+                print(f"Warning: DOA4 costumes import exited with {code}; "
+                      "soundtrack was still imported.", flush=True)
+    if slopes_needed:
+        print("Importing Christie DOA4 slope throws...", flush=True)
+        try:
+            code = optional_discs._import_christie_slope_throws(root, disc_path, subprocess.call)
+        except OSError as error:
+            print(f"Warning: DOA4 slope throws import failed ({error}); "
+                  "soundtrack was still imported.", flush=True)
+        else:
+            if code == 0:
+                print("Christie DOA4 slope throws imported.", flush=True)
+            else:
+                print(f"Warning: DOA4 slope throws import exited with {code}; "
+                      "soundtrack was still imported.", flush=True)
+
+
+def _sync_doaxbv(source_path):
+    """Remember a DOAXBV disc added via Jukebox and point the swimsuit switch at it."""
+    root = Path(ROOT)
+    disc_path = Path(source_path).resolve()
+    optional_discs.remember_discs(root, {"doaxbv": disc_path})
+    disc = _doaxbv_disc_path(disc_path)
+    if disc is None:
+        return
+    path_file = root / "private" / "doaxbv-path.txt"
+    path_file.parent.mkdir(parents=True, exist_ok=True)
+    atomic_text(str(path_file), str(disc))
+    print("DOAXBV soundtrack imported; swimsuits will use this disc.", flush=True)
+
+
 def _sync_doa3_costumes(source_path):
     """Remember a DOA3 disc added via Jukebox and import its costumes when safe."""
     root = Path(ROOT)
@@ -1056,6 +1168,8 @@ def main():
         raise SystemExit(str(error))
     ffmpeg = None
     sync_doa3 = False
+    sync_doa4 = False
+    sync_doaxbv = False
     try:
         game = detect(source)
         if args.detect:
@@ -1066,9 +1180,11 @@ def main():
             sync_doa3 = source.find("loadfile.afs") is not None and _is_install_jukebox_out(args.out)
         elif game == "doaxbv":
             import_doax(source, args.out, find_encoder(args.adx_encoder))
+            sync_doaxbv = _is_install_jukebox_out(args.out) and _is_disc_or_folder_source(args.source)
         elif game == "doa4":
             ffmpeg = resolve_ffmpeg(args.ffmpeg)
             import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
+            sync_doa4 = _is_install_jukebox_out(args.out) and _is_disc_or_folder_source(args.source)
         elif game == "doa2u":
             import_doa2u(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doad":
@@ -1087,6 +1203,17 @@ def main():
             _sync_doa3_costumes(args.source)
         except OSError as error:
             print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
+    if sync_doa4:
+        try:
+            _sync_doa4(args.source)
+        except OSError as error:
+            print(f"Warning: DOA4 extras import failed ({error}); soundtrack was still imported.", flush=True)
+    if sync_doaxbv:
+        try:
+            _sync_doaxbv(args.source)
+        except OSError as error:
+            print(f"Warning: DOAXBV disc path could not be saved ({error}); soundtrack was still imported.",
+                  flush=True)
     return 0
 
 

@@ -15,6 +15,17 @@ let settingsURL = root.appendingPathComponent("private/launcher.json")
 let updaterAvailable = FileManager.default.fileExists(atPath: root.appendingPathComponent("VERSION").path)
 let doa3CostumesImporter = root.appendingPathComponent("tools/import_doa3_costumes.py").path
 let doa3CostumesAvailable = FileManager.default.fileExists(atPath: doa3CostumesImporter)
+let doa4CostumesImporter = root.appendingPathComponent("tools/import_doa4_costumes.py").path
+let doa4CostumesAvailable = FileManager.default.fileExists(atPath: doa4CostumesImporter)
+let importDiscExtras: String = {
+    var extras: [String] = []
+    if doa3CostumesAvailable { extras.append("DOA3 costumes") }
+    if doa4CostumesAvailable { extras.append("DOA4 costumes") }
+    extras.append("DOA4 hit voices")
+    extras.append("DOAXBV swimsuits")
+    return extras.joined(separator: ", ")
+}()
+let jukeboxPageInfo = "Import soundtracks from other discs, plus " + importDiscExtras
 
 let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
@@ -243,8 +254,8 @@ final class LauncherView: NSView {
     let christieRow = Row("Import DOA3 Christie", "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws",
                           ["Choose ISO"], 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
-    let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music" +
-                            (doa3CostumesAvailable ? ". DOA3 also adds costumes" : ""),
+    let importDiscRow = Row("Import Disc", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; also adds " +
+                            importDiscExtras,
                             ["Choose ISO"], 0, defaultIndex: 0, section: "Custom Soundtracks")
     let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
                         : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
@@ -278,8 +289,7 @@ final class LauncherView: NSView {
              rows: [surround, hitVoices, musicFolder], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
              rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, disc, textureDump, keyboardPort, christieRow], hasDefaults: true),
-        Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
-             : "Import soundtracks from other discs",
+        Page(name: "Jukebox", info: jukeboxPageInfo,
              rows: [importDiscRow], hasDefaults: false),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
              : "Updates are for the release ZIP; this is a source checkout",
@@ -672,6 +682,14 @@ final class LauncherView: NSView {
         }
     }
 
+    func reloadDoaxbvPath() {
+        if let text = try? String(contentsOf: doaxbvPathURL, encoding: .utf8),
+           let first = text.components(separatedBy: .newlines).first {
+            doaxbvPath = first.trimmingCharacters(in: .whitespaces)
+        }
+        showDisc()
+    }
+
     func startBuild() {
         guard buildProcess == nil, !planningOptional else { return }
         if installing { notice = "Wait for the update to finish"; return }
@@ -842,16 +860,39 @@ final class LauncherView: NSView {
         }
         if kind == .soundtrack {
             syncSavedDiscSources()
+            reloadDoaxbvPath()
             if exited && status == 0 {
                 let logURL = root.appendingPathComponent("private/import.log")
                 let tail = logTail(logURL)
                 let logText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+                let lines = logText.split(whereSeparator: \.isNewline)
+                    .map { String($0).trimmingCharacters(in: .whitespaces) }
+                let voicesImported = logText.contains("DOA4 hit voices imported.")
+                if voicesImported && hitVoices.index == 0 {
+                    hitVoices.index = hitVoices.defaultIndex
+                }
                 if logText.contains("Warning: DOA3 costumes") {
                     notice = "Soundtrack imported, but DOA3 costumes failed; see private/import.log"
+                } else if lines.contains(where: { $0.contains("Warning: DOA4") }) {
+                    var failed: [String] = []
+                    if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") }) { failed.append("slope throws") }
+                    notice = failed.isEmpty
+                        ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
+                        : "Soundtrack imported, but DOA4 " + failed.joined(separator: " and ") + " failed; see private/import.log"
                 } else if tail.hasPrefix("DOA3 soundtrack") {
                     notice = tail
+                } else if let doa4Status = lines.last(where: { $0.hasPrefix("DOA4 soundtrack imported;") }) {
+                    notice = doa4Status
                 } else {
-                    notice = "Soundtrack imported. Open the Jukebox in-game to play it"
+                    var extras: [String] = []
+                    if voicesImported { extras.append("hit voices") }
+                    if logText.contains("DOA4 costumes imported.") { extras.append("costumes") }
+                    if logText.contains("Christie DOA4 slope throws imported.") { extras.append("slope throws") }
+                    notice = extras.isEmpty
+                        ? "Soundtrack imported. Open the Jukebox in-game to play it"
+                        : "DOA4 soundtrack imported with " + extras.joined(separator: ", ") + ". Open the Jukebox in-game to play it"
                 }
             } else {
                 let tail = logTail(root.appendingPathComponent("private/import.log"))
@@ -862,6 +903,7 @@ final class LauncherView: NSView {
         }
         built = isBuilt()
         showGame()
+        reloadDoaxbvPath()
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
                let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

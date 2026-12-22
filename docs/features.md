@@ -384,6 +384,9 @@ in-game music.
   - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
   - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
   - `python tools/import_soundtrack.py <image or extracted folder>`.
+  Importing a DOA4 disc also imports its hit voices, DOA4 costumes and
+  Christie's slope throws when available; importing a DOAXBV disc sets it up
+  for swimsuits.
   Build the game first so the importer can use `recomp_adx_encode` for
   Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
   automatically when decoding DOA4.
@@ -439,9 +442,10 @@ DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
 
 - **Import:** Drag your DOA4 ISO onto the Windows launcher, choose **Audio >
   Import DOA4 Voices**, or run
-  `python tools/import_doa4_voices.py <DOA4 ISO, folder or snd.afs>`. (Dropping
-  a DOA4 ISO on the launcher imports its Jukebox music first, then its voices.)
-  Clips decode to `private/doa4-voice-all/<fighter>` and populate each
+  `python tools/import_doa4_voices.py <DOA4 ISO, folder or snd.afs>`. (Importing
+  a DOA4 disc from the Jukebox or launcher also imports its hit voices, plus
+  DOA4 costumes and Christie's slope throws.) Clips decode to
+  `private/doa4-voice-all/<fighter>` and populate each
   fighter's `selections` folder from `tools/doa4_voice_selections.json` (which
   holds clip mappings only, never audio).
 - **Behavior:** Hits are graded by move base damage before combo scaling into

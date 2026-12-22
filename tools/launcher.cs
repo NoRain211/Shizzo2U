@@ -522,8 +522,6 @@ class LauncherForm : Form
         catch (Exception) { return null; }
     }
     Row importRow;
-    // A DOA4 disc imported for its music then gives its hit voices too, in one go.
-    string voicesNext;
     // The newer version a check found, and whether a check or install is running on its thread.
     // Build, play and exit wait for an install, which replaces the tools and launchers.
     string pending;
@@ -678,7 +676,7 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 adds costumes, DOA4 costumes and hit voices, and DOAXBV sets up swimsuits", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
@@ -1685,7 +1683,6 @@ class LauncherForm : Form
             return;
         if (build == null || build.HasExited) return;
         timer.Stop();
-        voicesNext = null;
         try
         {
             using (var kill = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + build.Id) { UseShellExecute = false, CreateNoWindow = true }))
@@ -1701,25 +1698,24 @@ class LauncherForm : Form
         Invalidate();
     }
 
-    // A DOA3, DOAXBV, DOA4 or Dimensions disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
+    // A DOA3, DOAXBV, DOA4 or Dimensions disc gives the Jukebox its music and any optional extras.
     void ImportDisc(string iso, string game = null)
     {
         if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
         if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doad") { notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import."; return; }
-        StartImport(iso, "import", game == "doa4");
+        StartImport(iso, "import");
     }
 
-    // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV or DOA4 disc's music into
-    // jukebox\, "voices" a DOA4 disc's hit voices and "christie" a DOA3 disc's Christie.
-    void StartImport(string iso, string kind = "import", bool thenVoices = false, string extraArgs = null)
+    // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV, DOA4 or Dimensions disc's
+    // music and extras (DOA3/DOA4 costumes, DOA4 hit voices and slope throws, DOAXBV swimsuits) into
+    // place, "voices" a DOA4 disc's hit voices and "christie" a DOA3 disc's Christie.
+    void StartImport(string iso, string kind = "import", string extraArgs = null)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
         // tools\import_christie.py reads the built disc.
         if (kind == "christie" && !built) { notice = "Build the game first, then import Christie"; return; }
-        // Set only once an import really starts, so a refused one cannot chain voices later.
-        if (kind == "import") voicesNext = thenVoices ? iso : null;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
         string script = kind == "voices" ? @"tools\import_doa4_voices.py" : kind == "christie" ? @"tools\import_christie.py" : @"tools\import_soundtrack.py";
@@ -1819,9 +1815,9 @@ class LauncherForm : Form
             else
             {
                 pages[JukeboxPage].Info = JukeboxStatus();
-                if (code == 0 && kind == "import" && voicesNext != null) { string iso = voicesNext; voicesNext = null; StartImport(iso, "voices"); return; }
-                voicesNext = null;
-                if (code == 0 && voices && voiceSetting.Index == 0)
+                chooseSwimsuitDisc.Info = SwimsuitDiscName();
+                bool doa4Voices = lines.Any(l => l.Trim() == "DOA4 hit voices imported.");
+                if (code == 0 && (voices || (kind == "import" && doa4Voices)) && voiceSetting.Index == 0)
                 {
                     // The player imported voices to hear them: turn Hit Voices on.
                     voiceSetting.Index = voiceSetting.Default;
@@ -1831,9 +1827,35 @@ class LauncherForm : Form
                 {
                     if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
                     else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
+                    else if (lines.Any(l => l.Contains("Warning: DOA4")))
+                    {
+                        var failed = new List<string>();
+                        if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
+                        if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
+                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws"))) failed.Add("slope throws");
+                        notice = failed.Count > 0
+                            ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
+                            : @"Soundtrack imported, but a DOA4 extra failed; see private\import.log";
+                    }
                     else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
                     else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
-                    else notice = "Imported. Open JUKEBOX in the game's main menu";
+                    else
+                    {
+                        string doa4Status = lines.Select(l => l.Trim()).FirstOrDefault(l =>
+                            l.StartsWith("DOA4 soundtrack imported; restart the game") ||
+                            l.StartsWith("DOA4 soundtrack imported; build the game"));
+                        if (doa4Status != null) notice = doa4Status;
+                        else
+                        {
+                            var extras = new List<string>();
+                            if (doa4Voices) extras.Add("hit voices");
+                            if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
+                            if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
+                            notice = extras.Count > 0
+                                ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray()) + ". Open JUKEBOX in the game's main menu"
+                                : "Imported. Open JUKEBOX in the game's main menu";
+                        }
+                    }
                     return;
                 }
                 notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
@@ -1845,6 +1867,7 @@ class LauncherForm : Form
         built = File.Exists(Game.Runner);
         pages[GamePage].Info = BuildStatus();
         pages[JukeboxPage].Info = JukeboxStatus();
+        chooseSwimsuitDisc.Info = SwimsuitDiscName();
         if (code == 0)
         {
             bool readable;
@@ -2065,7 +2088,7 @@ class LauncherForm : Form
                         extra = "--doa4 " + Game.QuoteArg(doa4Dialog.FileName);
                     }
                 }
-                StartImport(dialog.FileName, "christie", false, extra);
+                StartImport(dialog.FileName, "christie", extra);
             }
         }
         else if (r.Action == "voice-editor")

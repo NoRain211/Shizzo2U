@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import json
 import os
 import struct
 import subprocess
@@ -1190,6 +1191,329 @@ class XbeTests(unittest.TestCase):
                 "--out", str(root / "mods"),
             ])
             self.assertIn("DOA3 soundtrack and costumes imported.", buf.getvalue())
+
+
+class JukeboxSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "install"
+        (self.root / "tools").mkdir(parents=True)
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "tools" / "import_doa4_costumes.py").write_text("# stub\n", encoding="utf-8")
+        (self.root / "private" / "play-disc" / "DOA2").mkdir(parents=True)
+        (self.root / "private" / "play-disc" / "DOA2.xbe").write_bytes(b"XBEH")
+        (self.root / "private" / "play-disc" / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+
+    def make_doa4_disc(self, name="doa4_disc"):
+        disc = self.base / name
+        (disc / "SOUND").mkdir(parents=True)
+        (disc / "SOUND" / "bgm_stream.xwb").write_bytes(b"DNBW")
+        (disc / "snd.afs").write_bytes(b"AFS\0")
+        return disc
+
+    def make_doax_disc(self, name="doax_disc", *, archives=True):
+        disc = self.base / name
+        disc.mkdir(parents=True)
+        (disc / "bgm.afs").write_bytes(b"AFS\0")
+        (disc / "voice.afs").write_bytes(b"AFS\0")
+        (disc / "xtalkamp.bin").write_bytes(b"x")
+        if archives:
+            (disc / "datahdd.afs").write_bytes(b"AFS\0")
+            (disc / "datadvd.afs").write_bytes(b"AFS\0")
+        return disc
+
+    def make_christie_core(self):
+        christie = self.root / "private" / "christie"
+        christie.mkdir(parents=True, exist_ok=True)
+        for name in ("christie.bin", "voice.afs", "cos00.xpr"):
+            (christie / name).write_bytes(b"ok")
+        return christie
+
+    def fake_voice_import(self):
+        def call(cmd):
+            voices = self.root / "private" / "doa4-voice-all"
+            sel = voices / "kas" / "selections"
+            sel.mkdir(parents=True, exist_ok=True)
+            (sel / "kas_HIT_LV1_01.wav").write_bytes(b"RIFF")
+            expected = list(soundtrack.optional_discs._expected_doa4_fighters(self.root))
+            (voices / ".import-complete").write_text(json.dumps({"fighters": expected}) + "\n", encoding="utf-8")
+            return 0
+        return call
+
+    def test_doa4_jukebox_import_syncs_voices_costumes_and_slope_throws(self):
+        import contextlib
+        import io
+        import json
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+        doa3 = self.base / "doa3_disc"
+        doa3.mkdir()
+        (doa3 / "bgm.afs").write_bytes(b"AFS\0")
+        (doa3 / "voice.afs").write_bytes(b"AFS\0")
+        christie = self.make_christie_core()
+        (root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+        commands = []
+
+        def call(cmd):
+            commands.append(cmd)
+            script = Path(cmd[1]).name
+            if script == "import_doa4_voices.py":
+                return self.fake_voice_import()(cmd)
+            if script == "import_doa4_costumes.py":
+                return 0
+            if script == "import_christie.py":
+                (christie / "edges.bin").write_bytes(b"edges")
+                return 0
+            raise AssertionError(f"unexpected command {cmd}")
+
+        buf = io.StringIO()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(soundtrack, "import_doa4", return_value=1), \
+                mock.patch.dict(soundtrack.sys.modules,
+                                {"game_process": SimpleNamespace(game_running=lambda root: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=call), \
+                mock.patch.object(soundtrack.sys, "argv",
+                                 ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertIn("DOA4 hit voices imported.", buf.getvalue())
+        self.assertIn("DOA4 costumes imported.", buf.getvalue())
+        self.assertIn("Christie DOA4 slope throws imported.", buf.getvalue())
+        saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["doa4_source"], str(doa4.resolve()))
+        self.assertTrue(saved["hitVoices"])
+        self.assertEqual([Path(command[1]).name for command in commands],
+                         ["import_doa4_voices.py", "import_doa4_costumes.py", "import_christie.py"])
+        self.assertEqual(commands[2][1:], [
+            str(root / "tools" / "import_christie.py"), str(doa3.resolve()),
+            "--doa4", str(doa4.resolve()), "--disc", str(root / "private" / "play-disc"),
+        ])
+
+        # A second import finds every asset already present and imports nothing again.
+        commands.clear()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(soundtrack, "import_doa4", return_value=1), \
+                mock.patch.dict(soundtrack.sys.modules,
+                                {"game_process": SimpleNamespace(game_running=lambda root: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=call), \
+                mock.patch.object(soundtrack.sys, "argv",
+                                 ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertEqual(commands, [])
+
+    def test_doa4_sync_defers_mods_while_game_runs_and_without_a_build(self):
+        import contextlib
+        import io
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+        self.make_christie_core()
+
+        def run_main(running, call, extra=()):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(soundtrack, "ROOT", str(root)))
+                stack.enter_context(mock.patch.object(soundtrack, "find_encoder", return_value=None))
+                stack.enter_context(mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"))
+                stack.enter_context(mock.patch.object(soundtrack, "import_doa4", return_value=1))
+                stack.enter_context(mock.patch.dict(
+                    soundtrack.sys.modules,
+                    {"game_process": SimpleNamespace(game_running=lambda _root: running)}))
+                stack.enter_context(mock.patch.object(
+                    soundtrack.sys, "argv",
+                    ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]))
+                stack.enter_context(mock.patch.object(soundtrack.subprocess, "call", side_effect=call))
+                for patcher in extra:
+                    stack.enter_context(patcher)
+                buf = io.StringIO()
+                stack.enter_context(contextlib.redirect_stdout(buf))
+                self.assertEqual(soundtrack.main(), 0)
+                return buf.getvalue()
+
+        calls = []
+
+        def call(cmd):
+            calls.append(cmd)
+            return self.fake_voice_import()(cmd)
+
+        output = run_main(True, call)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Path(calls[0][1]).name, "import_doa4_voices.py")
+        self.assertIn("restart the game to load DOA4 costumes and slope throws.", output)
+
+        def no_call(cmd):
+            raise AssertionError(f"unexpected command {cmd}")
+
+        output = run_main(
+            True, no_call,
+            extra=(mock.patch.object(soundtrack.optional_discs, "remembered_discs", return_value={}),),
+        )
+        self.assertIn("Warning: DOA4 costumes and slope throws cannot use the saved disc on restart.", output)
+
+        # Without a built disc, costumes and slope throws wait for the build.
+        (root / "private" / "play-disc" / "DOA2" / "datahdd2.afs").unlink()
+        output = run_main(False, no_call)
+        self.assertIn("build the game to finish importing DOA4 costumes and slope throws.", output)
+
+    def test_doa4_sync_reports_asset_failures_and_remember_errors(self):
+        import contextlib
+        import io
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+        doa3 = self.base / "doa3_disc"
+        doa3.mkdir()
+        (doa3 / "bgm.afs").write_bytes(b"AFS\0")
+        (doa3 / "voice.afs").write_bytes(b"AFS\0")
+        (root / "private" / "launcher.json").write_text(
+            json.dumps({"doa3_source": str(doa3)}) + "\n", encoding="utf-8"
+        )
+        self.make_christie_core()
+
+        def failing(cmd):
+            script = Path(cmd[1]).name
+            if script == "import_doa4_voices.py":
+                return 5
+            if script == "import_doa4_costumes.py":
+                return 2
+            if script == "import_christie.py":
+                return 3
+            raise AssertionError(f"unexpected command {cmd}")
+
+        def run_main(call, extra=()):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(soundtrack, "ROOT", str(root)))
+                stack.enter_context(mock.patch.object(soundtrack, "find_encoder", return_value=None))
+                stack.enter_context(mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"))
+                stack.enter_context(mock.patch.object(soundtrack, "import_doa4", return_value=1))
+                stack.enter_context(mock.patch.dict(
+                    soundtrack.sys.modules,
+                    {"game_process": SimpleNamespace(game_running=lambda _root: False)}))
+                stack.enter_context(mock.patch.object(
+                    soundtrack.sys, "argv",
+                    ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]))
+                stack.enter_context(mock.patch.object(soundtrack.subprocess, "call", side_effect=call))
+                for patcher in extra:
+                    stack.enter_context(patcher)
+                buf = io.StringIO()
+                stack.enter_context(contextlib.redirect_stdout(buf))
+                self.assertEqual(soundtrack.main(), 0)
+                return buf.getvalue()
+
+        output = run_main(failing)
+        self.assertIn("Warning: DOA4 hit voices import exited with 5; soundtrack was still imported.", output)
+        self.assertIn("Warning: DOA4 costumes import exited with 2; soundtrack was still imported.", output)
+        self.assertIn("Warning: DOA4 slope throws import exited with 3; soundtrack was still imported.", output)
+
+        output = run_main(
+            failing,
+            extra=(mock.patch.object(soundtrack.optional_discs, "remember_discs",
+                                     side_effect=PermissionError),),
+        )
+        self.assertIn("Warning: DOA4 extras import failed", output)
+        self.assertIn("soundtrack was still imported", output)
+
+    def test_doa4_sync_only_runs_for_install_disc_or_folder_sources(self):
+        import contextlib
+        import io
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+
+        def run_main(argv):
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                    mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                    mock.patch.object(soundtrack, "import_doa4", return_value=1), \
+                    mock.patch.object(soundtrack.sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(soundtrack.main(), 0)
+
+        # Passing a loose sound bank inside a real disc folder imports music only.
+        run_main(["import_soundtrack.py", str(doa4 / "snd.afs"), "--out", str(root / "jukebox")])
+        self.assertFalse((root / "private" / "launcher.json").exists())
+
+        # A non-install --out never touches private/launcher.json or private assets.
+        run_main(["import_soundtrack.py", str(doa4), "--out", str(self.base / "other_jukebox")])
+        self.assertFalse((root / "private" / "launcher.json").exists())
+
+    def test_doaxbv_jukebox_import_remembers_disc_and_writes_swimsuit_path(self):
+        import contextlib
+        import io
+        import json
+
+        root = self.root
+        disc = self.make_doax_disc()
+        argv = ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "import_doax", return_value=1), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(soundtrack.main(), 0)
+        saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["doaxbv_source"], str(disc.resolve()))
+        self.assertEqual((root / "private" / "doaxbv-path.txt").read_text(encoding="utf-8").strip(),
+                         str(disc.resolve()))
+        self.assertIn("swimsuits will use this disc", buf.getvalue())
+
+        # A DOAXBV ISO is remembered and written to private/doaxbv-path.txt too.
+        image = self.base / "beach.iso"
+        image.write_bytes(b"iso")
+        argv = ["import_soundtrack.py", str(image), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "open_source", return_value=mock.Mock()), \
+                mock.patch.object(soundtrack, "detect", return_value="doaxbv"), \
+                mock.patch.object(soundtrack, "import_doax", return_value=1), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertEqual((root / "private" / "doaxbv-path.txt").read_text(encoding="utf-8").strip(),
+                         str(image.resolve()))
+
+    def test_doaxbv_jukebox_import_does_not_clobber_path_for_loose_bank_or_partial_folder(self):
+        import contextlib
+        import io
+        import json
+
+        root = self.root
+        disc = self.make_doax_disc()
+        path_file = root / "private" / "doaxbv-path.txt"
+        path_file.parent.mkdir(parents=True, exist_ok=True)
+        path_file.write_text("/existing/doaxbv.iso\n", encoding="utf-8")
+
+        argv = ["import_soundtrack.py", str(disc / "bgm.afs"), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "import_doax", return_value=1), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertEqual(path_file.read_text(encoding="utf-8"), "/existing/doaxbv.iso\n")
+        self.assertFalse((root / "private" / "launcher.json").exists())
+
+        # A folder without datahdd.afs/datadvd.afs is remembered but cannot be used by the swimsuits.
+        partial = self.make_doax_disc("doax_partial", archives=False)
+        argv = ["import_soundtrack.py", str(partial), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "import_doax", return_value=1), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertEqual(path_file.read_text(encoding="utf-8"), "/existing/doaxbv.iso\n")
+        saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["doaxbv_source"], str(partial.resolve()))
 
 
 if __name__ == "__main__":
