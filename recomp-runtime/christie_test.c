@@ -130,7 +130,9 @@ static uint32_t stub_online_slot, stub_confirm_calls, stub_confirm_slot, stub_co
 static uint32_t stub_sfx, stub_sfx_calls;
 static uint8_t stub_confirm_char, stub_random_online_seen_char;
 static uint32_t stub_random_online_count;
+static uint32_t stub_confirm_next_pick_slot = 0xffu;
 static bool stub_confirm_calls_random_online;
+static bool stub_confirm_hides_preview;
 static bool stub_hint_seen, stub_hint_value;
 static void test_hint_hook(bool visible) { stub_hint_seen = true; stub_hint_value = visible; }
 void sub_00134550(void) { recomp_runtime.registers.eax = stub_online ? 1u : 0u; }
@@ -148,6 +150,11 @@ void sub_00122FA0(void)
     stub_confirm_col = argument(2u);
     const uint8_t cur = *b(RECORD + 0x14u);
     stub_confirm_char = *b(GRID + *b(CURSOR_GRID_ROW + cur) * 20u);
+    if (stub_confirm_hides_preview && pick_slot < SELECT_PANEL_COUNT) {
+        *b(SELECT_PREVIEW_VISIBLE_BASE + pick_slot * SELECT_PREVIEW_STRIDE) = 0u;
+        *b(RECORD + RECORD_RANDOM_HIDDEN) = 1u;
+    }
+    if (stub_confirm_next_pick_slot != 0xffu) pick_slot = stub_confirm_next_pick_slot;
     if (stub_confirm_calls_random_online) {
         const RecompRegisters saved = recomp_runtime.registers;
         call(0x00137750u, 0u, 0u, 0u, 0u);
@@ -938,18 +945,89 @@ static void test_random_shortcut(void)
         *b(RECORD + 0x12u) == 0x43u && *b(RECORD + 0x13u) == 2u && *b(RECORD + 3u) == 2u &&
         *u(RECORD + 0x20u) == 1u && stub_hint_seen && stub_hint_value);
 
-    /* Failure plays SFX 0x29; LB (0x2000) and RB (0x1000) do not trigger Random. */
+    /* Failure plays SFX 0x29 and leaves the hovered preview visible. */
     *u(RECORD + 0x20u) = 0u;
+    pick_slot = 0u;
+    *b(SELECT_PREVIEW_VISIBLE_BASE) = 1u;
+    *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_PREVIEW_ACTIVE) = 1u;
+    *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_RANDOM) = 0u;
+    *b(RECORD + RECORD_RANDOM_HIDDEN) = 0u;
     stub_confirm_ret = 0u;
     stub_confirm_calls = stub_sfx_calls = 0u;
     call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
-    expect("LT fail plays 0x29", stub_confirm_calls == 1u && stub_sfx == 0x29u);
+    expect("LT fail plays 0x29 and keeps preview", stub_confirm_calls == 1u && stub_sfx == 0x29u &&
+        *b(SELECT_PREVIEW_VISIBLE_BASE) == 1u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_PREVIEW_ACTIVE) == 1u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_RANDOM) == 0u &&
+        *b(RECORD + RECORD_RANDOM_HIDDEN) == 0u);
     stub_confirm_ret = 1u;
     *u(RECORD + 0x20u) = 0u;
     *u(0x0087d268u + 2u * 0x30u) = 0x2000u | 0x1000u;
     stub_confirm_calls = 0u;
     call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
     expect("LB and RB do not trigger random", stub_confirm_calls == 0u);
+
+    /* Confirming Random via LT hides the pre-confirm preview slot and marks panel
+       state random across Time Attack (solo/tag), Tag Battle, Survival (solo/tag),
+       Versus, and Sparring. */
+    static const struct {
+        const char *name;
+        uint32_t mode;
+        uint8_t tag;
+        uint32_t start_slot;
+        uint32_t next_slot;
+        bool confirm_hides;
+    } preview_cases[] = {
+        {"time attack solo", TIME_ATTACK, 0u, 0u, 0xffu, false},
+        {"time attack tag pick 1", TIME_ATTACK, 1u, 0u, 2u, false},
+        {"time attack tag pick 2", TIME_ATTACK, 1u, 2u, 0xffu, false},
+        {"tag battle pick 1", TAG_BATTLE, 1u, 0u, 2u, false},
+        {"tag battle pick 2", TAG_BATTLE, 1u, 2u, 0xffu, false},
+        {"survival solo", SURVIVAL, 0u, 0u, 0xffu, false},
+        {"survival tag pick 1", SURVIVAL, 1u, 0u, 2u, false},
+        {"survival tag pick 2", SURVIVAL, 1u, 2u, 0xffu, false},
+        {"versus", VERSUS, 0u, 1u, 0xffu, false},
+        {"sparring pick 1", SPARRING, 0u, 0u, 1u, true},
+        {"sparring pick 2", SPARRING, 0u, 1u, 0xffu, false},
+    };
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u;
+    for (unsigned i = 0u; i < sizeof preview_cases / sizeof preview_cases[0]; ++i) {
+        const uint32_t slot = preview_cases[i].start_slot;
+        const uint32_t other = slot ^ 2u;
+        *u(0x00df57b4u) = preview_cases[i].mode;
+        *b(TAG_MATCH) = preview_cases[i].tag;
+        call(0x0011e640u, 1u, preview_cases[i].mode, 0u, 0u);
+        *u(RECORD + 0x20u) = 0u;
+        *u(RECORD + 0x38u) = 0u;
+        pick_slot = slot;
+        stub_confirm_next_pick_slot = preview_cases[i].next_slot;
+        stub_confirm_hides_preview = preview_cases[i].confirm_hides;
+        *b(SELECT_PREVIEW_VISIBLE_BASE + slot * SELECT_PREVIEW_STRIDE) = 1u;
+        *b(SELECT_PREVIEW_VISIBLE_BASE + other * SELECT_PREVIEW_STRIDE) = 1u;
+        *b(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE) = 1u;
+        *b(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM) = 0u;
+        *b(SELECT_PANEL_STATE_BASE + other * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE) = 1u;
+        *b(SELECT_PANEL_STATE_BASE + other * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM) = 0u;
+        *b(RECORD + RECORD_RANDOM_HIDDEN) = 0u;
+        stub_confirm_calls = 0u;
+        call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+        char label[96];
+        snprintf(label, sizeof label, "LT hides preview in %s", preview_cases[i].name);
+        expect(label, stub_confirm_calls == 1u &&
+            *b(SELECT_PREVIEW_VISIBLE_BASE + slot * SELECT_PREVIEW_STRIDE) == 0u &&
+            *b(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE) == 0u &&
+            *b(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM) == 1u &&
+            *b(RECORD + RECORD_RANDOM_HIDDEN) == 1u &&
+            *b(SELECT_PREVIEW_VISIBLE_BASE + other * SELECT_PREVIEW_STRIDE) == 1u &&
+            *b(SELECT_PANEL_STATE_BASE + other * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE) == 1u &&
+            *b(SELECT_PANEL_STATE_BASE + other * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM) == 0u);
+    }
+    stub_confirm_calls = 0u;
+    stub_confirm_next_pick_slot = 0xffu;
+    stub_confirm_hides_preview = false;
+    *b(TAG_MATCH) = 0u;
+    *u(0x00df57b4u) = VERSUS;
+    pick_slot = 0u;
 
     /* Ignored while in costume list (+0x38 != 0) or cooldown (+0x20 > 0);
        neither emits false so a second active player's pill does not flicker. */

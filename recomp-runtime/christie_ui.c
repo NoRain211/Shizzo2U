@@ -162,6 +162,7 @@ static bool try_random_shortcut(uint32_t state, uint32_t record)
     const uint8_t saved_char = *recomp_memory(record + RECORD_CHAR, 1u);
     const uint8_t saved_costume = *recomp_memory(record + RECORD_COSTUME, 1u);
 
+    const uint32_t pick_slot = kernel_call_lifted(sub_0011EFF0, &record, 1u) & 0xffu;
     *recomp_memory_u32(record + RECORD_COOLDOWN) = 1u;
     *row_ptr = christie.random_row;
     christie.confirm_active = true;
@@ -178,6 +179,16 @@ static bool try_random_shortcut(uint32_t state, uint32_t record)
     *cursor_ptr = saved_cursor;
     *recomp_memory(record + RECORD_CHAR, 1u) = saved_char;
     *recomp_memory(record + RECORD_COSTUME, 1u) = saved_costume;
+    if (ok != 0u && pick_slot < SELECT_PANEL_COUNT) {
+        /* Match retail select_state_choose_character (0x123ab5..0x123ada), which
+           hides the hovered preview before select_confirm_character runs. Without
+           this, modes where confirm returns early or skips 0x12e6a0 leave the
+           3D preview visible alongside the "RANDOM" label. */
+        *recomp_memory(SELECT_PREVIEW_VISIBLE_BASE + pick_slot * SELECT_PREVIEW_STRIDE, 1u) = 0u;
+        *recomp_memory(SELECT_PANEL_STATE_BASE + pick_slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE, 1u) = 0u;
+        *recomp_memory(SELECT_PANEL_STATE_BASE + pick_slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM, 1u) = 1u;
+        *recomp_memory(record + RECORD_RANDOM_HIDDEN, 1u) = 1u;
+    }
 
     const uint32_t sfx = ok != 0u ? SELECT_CONFIRM_SFX : SELECT_FAIL_SFX;
     kernel_call_lifted(sub_000FED70, &sfx, 1u);
