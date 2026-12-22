@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
 #include "costume_menu.h"
+#include "costume_select.h"
+#include "extra_costumes.h"
 #include "input_host_win32.h"
 #include "input_keyboard_win32.h"
 #include "kernel_abi.h"
@@ -42,6 +44,7 @@ uint8_t sideInUse[4], sideSlots[4], padSlots[32];
 uint32_t edges[4][12];
 bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
+unsigned failMask = 0u;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
 int cameraSetupCalls, lastCameraConfirmed = -1;
@@ -54,6 +57,83 @@ uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu, lastIdCol = 0xff
 bool stubConfirmCyclesNext = false;
 bool stubConfirmGroupTaken = false;
 int takenGroup = -1;
+int suitOrigins[4] = {0, 0, 1, -1}; /* Alpha: Kasumi, Other: Kasumi, Bravo: Ayane, Charlie: unknown */
+costume_select::OutfitEntry stubOutfitEntries[16];
+unsigned stubOutfitEntryCount = 0u;
+uint8_t stubSelectedVariant[4];
+int stubPreviewEntryCalls = 0;
+int stubLastPreviewGroup = -1, stubLastPreviewVariant = -1;
+int stubTakenOutfitGroup = -1;
+bool stubFailRestore = false;
+
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+unsigned stubListOutfits(unsigned character, unsigned side, costume_select::OutfitEntry *out, unsigned cap)
+{
+    (void)character;
+    (void)side;
+    if (out != nullptr) {
+        const unsigned n = stubOutfitEntryCount < cap ? stubOutfitEntryCount : cap;
+        for (unsigned i = 0u; i < n; ++i) out[i] = stubOutfitEntries[i];
+    }
+    return stubOutfitEntryCount;
+}
+#endif
+
+uint8_t stubGetSelectedVariant(unsigned side)
+{
+    return side < 4u ? stubSelectedVariant[side] : 0u;
+}
+
+bool stubPreviewOutfit(uint32_t menu, uint32_t state, unsigned group, unsigned variant,
+    bool checkTaken, bool playSfx)
+{
+    (void)menu;
+    (void)playSfx;
+    if (!checkTaken && stubFailRestore) return false;
+    if (checkTaken && stubTakenOutfitGroup >= 0 && static_cast<int>(group) == stubTakenOutfitGroup)
+        return false;
+    uint8_t *fields = recomp_memory(state, RECORD_STRIDE);
+    fields[fields[0x14]] = static_cast<uint8_t>(group);
+    const unsigned side = fields[0x18];
+    if (side < 4u) stubSelectedVariant[side] = static_cast<uint8_t>(variant);
+    ++stubPreviewEntryCalls;
+    stubLastPreviewGroup = static_cast<int>(group);
+    stubLastPreviewVariant = static_cast<int>(variant);
+    return true;
+}
+
+#ifdef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+extern "C" {
+unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
+    RecompCostumeEntry *out, unsigned cap)
+{
+    (void)character;
+    (void)side;
+    if (out != nullptr) {
+        const unsigned n = stubOutfitEntryCount < cap ? stubOutfitEntryCount : cap;
+        for (unsigned i = 0u; i < n; ++i) {
+            out[i].group = stubOutfitEntries[i].group;
+            out[i].variant = stubOutfitEntries[i].variant;
+            out[i].raw_id = stubOutfitEntries[i].rawId;
+            out[i].source = static_cast<RecompCostumeSource>(stubOutfitEntries[i].source);
+            std::snprintf(out[i].label, sizeof out[i].label, "%s", stubOutfitEntries[i].label);
+        }
+    }
+    return stubOutfitEntryCount;
+}
+
+uint8_t recomp_extra_costumes_selected_variant(unsigned side)
+{
+    return stubGetSelectedVariant(side);
+}
+
+bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
+    unsigned group, unsigned variant, bool check_taken, bool play_sfx)
+{
+    return stubPreviewOutfit(menu, state, group, variant, check_taken, play_sfx);
+}
+}
+#endif
 bool stubExtraInstalled = true;
 bool stubExtraShifted = false;
 bool stubStockFolded = false;
@@ -115,6 +195,10 @@ const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
     *favorite = starred[index];
     return names[index];
 }
+int recomp_costume_menu_item_origin(unsigned index)
+{
+    return index < 4 ? suitOrigins[index] : -1;
+}
 bool recomp_costume_menu_star(int index)
 {
     if (failStarSave || index < 0 || index >= 4) return false;
@@ -130,7 +214,8 @@ bool recomp_costume_menu_select(unsigned team, int girl, int index)
 {
     check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
     if (index >= 0) ++loadAttempts;
-    if ((failedLoad || (failIndex >= 0 && index == failIndex)) && index >= 0) return false;
+    if ((failedLoad || (failIndex >= 0 && index == failIndex) ||
+        (index >= 0 && index < 32 && (failMask & (1u << index)) != 0u)) && index >= 0) return false;
     chosen[team] = index;
     return true;
 }
@@ -142,6 +227,8 @@ const char *recomp_input_host_binding_label(unsigned b)
     if (b == RECOMP_INPUT_BIND_A) return "A";
     if (b == RECOMP_INPUT_BIND_B) return "B";
     if (b == RECOMP_INPUT_BIND_WHITE) return "LB";
+    if (b == RECOMP_INPUT_BIND_LTRIG) return "LT";
+    if (b == RECOMP_INPUT_BIND_RTRIG) return "RT";
     return b == RECOMP_INPUT_BIND_X ? "X" : "Y";
 }
 uint32_t recomp_input_host_keyboard_port() { return 2; }
@@ -1040,6 +1127,293 @@ bool test_stage()
     return failures == 0;
 }
 
+bool test_browser_filters()
+{
+    selectedMode = onlineFlag = 0u;
+    hasDisc = true;
+    std::memset(starred, 0, sizeof starred);
+    confirmations = 0;
+    stubConfirmCyclesNext = false;
+    stubConfirmGroupTaken = false;
+    takenGroup = -1;
+    stubTakenOutfitGroup = -1;
+    std::memset(stubSelectedVariant, 0, sizeof stubSelectedVariant);
+    stubPreviewEntryCalls = 0;
+    stubLastPreviewGroup = stubLastPreviewVariant = -1;
+
+    /* DOAXBV suits for Kasumi: Alpha (origin 0 = Kasumi), Bravo (origin 1 = Ayane),
+       Charlie (origin -1 = unknown, must stay in ALL and DOAXBV only). */
+    suitOrigins[0] = 0;
+    suitOrigins[2] = 1;
+    suitOrigins[3] = -1;
+
+    /* 1) Standalone without OutfitProvider: DOA2U/DOA3/DOA4 stay cleanly empty,
+       while ALL, DOAXBV, and DOAXBV <Girl> work in full without guessing. */
+    recomp_select_memory_install(nullptr, false);
+    costume_select::setOutfitProvider(nullptr);
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    nextPickSlot = 1u;
+    sideSlots[3] = 0u;
+    padSlots[0] = simulatedPad = 2u;
+    groupCount = 4;
+    auto standaloneAll = stepList(1).suits[1];
+    check(standaloneAll.browsing && std::strstr(standaloneAll.title, "< ALL >") != nullptr &&
+        standaloneAll.row_count == 3 && chosen[1] == 0,
+        "standalone browser opens ALL with 3 DOAXBV suits");
+    auto standaloneDoa2u = stepList(0x8000).suits[1];
+    check(standaloneDoa2u.browsing && std::strstr(standaloneDoa2u.title, "< DOA2U >") != nullptr &&
+        standaloneDoa2u.highlight == RECOMP_SUIT_ROWS && chosen[1] == 0,
+        "standalone DOA2U category stays cleanly empty without provider");
+    stepList(0x8000); // DOA3
+    stepList(0x8000); // DOA4
+    stepList(0x8000); // DOAXBV
+    auto standaloneKas = stepList(0x8000).suits[1]; // DOAXBV Kasumi
+    check(standaloneKas.browsing && std::strstr(standaloneKas.title, "< DOAXBV Kasumi >") != nullptr &&
+        standaloneKas.row_count == 1 && std::strstr(standaloneKas.rows[0], "Alpha") != nullptr,
+        "standalone DOAXBV Kasumi filters by original character");
+
+    /* 2) With OutfitProvider wired (matching extra_costumes integration):
+       2 DOA2U stock outfits, 1 verified DOA3 outfit, 1 unlabelled custom mod
+       (Unknown - must NOT appear in DOA2U/DOA3/DOA4), and 0 DOA4 outfits. */
+    stubOutfitEntryCount = 4u;
+    stubOutfitEntries[0] = {0u, 0u, 0u, costume_select::OutfitSource::Doa2u, "COS. 1"};
+    stubOutfitEntries[1] = {1u, 0u, 1u, costume_select::OutfitSource::Doa2u, "COS. 2"};
+    stubOutfitEntries[2] = {2u, 0u, 80u, costume_select::OutfitSource::Doa3, "COS. 3  kasa2"};
+    stubOutfitEntries[3] = {3u, 0u, 81u, costume_select::OutfitSource::Unknown, "COS. 4"};
+    recomp_select_memory_install(nullptr, false);
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+    const costume_select::OutfitProvider provider{stubListOutfits, stubGetSelectedVariant, stubPreviewOutfit};
+    costume_select::setOutfitProvider(&provider);
+#endif
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    nextPickSlot = 1u;
+    sideSlots[3] = 0u;
+    padSlots[0] = simulatedPad = 2u;
+    groupCount = 4;
+    *reinterpret_cast<uint32_t *>(previews + PREVIEW_STRIDE) = 0u;
+    previews[PREVIEW_STRIDE + 0x0bu] = 0u;
+    previews[PREVIEW_STRIDE + 0x0cu] = 1u;
+    bankLoaded[1] = 1u;
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+
+    /* Default entry still opens ALL with the default DOAXBV suit (Alpha) highlighted. */
+    auto allView = stepList(1).suits[1];
+    check(allView.active && allView.browsing &&
+        std::strstr(allView.title, "< ALL >") != nullptr &&
+        std::strstr(allView.title, "7") != nullptr &&
+        std::strstr(allView.hint, "LT/RT Filter") != nullptr &&
+        chosen[1] == 0,
+        "browser opens in ALL with all 7 outfits (4 native/mod + 3 DOAXBV) and Alpha previewed");
+    /* Verify unlabelled mod in ALL carries no guessed source label. */
+    bool sawUnlabelled = false, sawGuessed = false;
+    for (unsigned i = 0; i < allView.row_count; ++i) {
+        if (std::strstr(allView.rows[i], "COS. 4") != nullptr) {
+            sawUnlabelled = true;
+            if (std::strstr(allView.rows[i], "DOA") != nullptr) sawGuessed = true;
+        }
+    }
+    check(sawUnlabelled && !sawGuessed, "unlabelled mod appears in ALL without a guessed source tag");
+
+    /* RT -> DOA2U (2 outfits): switches live preview to COS. 1 and clears DOAXBV overlay. */
+    auto doa2u = stepList(0x8000).suits[1];
+    check(doa2u.browsing && std::strstr(doa2u.title, "< DOA2U >") != nullptr &&
+        doa2u.row_count == 2 && chosen[1] == -1 && stubLastPreviewGroup == 0,
+        "RT switches to DOA2U and previews COS. 1 with DOAXBV cleared");
+    /* Starring a non-DOAXBV outfit is rejected cleanly without mutating favorites. */
+    auto starCostume = stepList(0x800).suits[1];
+    check(!starred[0] && std::strstr(starCostume.hint, "DOAXBV") != nullptr,
+        "starring a DOA2U outfit shows notice without modifying favorites");
+    /* Down moves to COS. 2. */
+    auto doa2u2 = stepList(2).suits[1];
+    check(doa2u2.highlight == 1 && stubLastPreviewGroup == 1 && record(0)[0] == 1u,
+        "Down in DOA2U previews COS. 2");
+
+    /* RT -> DOA3 (1 verified outfit: COS. 3 kasa2). */
+    auto doa3 = stepList(0x8000).suits[1];
+    check(doa3.browsing && std::strstr(doa3.title, "< DOA3 >") != nullptr &&
+        doa3.row_count == 1 && std::strstr(doa3.rows[0], "kasa2") != nullptr &&
+        stubLastPreviewGroup == 2 && chosen[1] == -1,
+        "RT switches to DOA3 and previews verified DOA3 costume");
+
+    /* RT -> DOA4 (empty category: 0 outfits). */
+    auto doa4 = stepList(0x8000).suits[1];
+    check(doa4.browsing && std::strstr(doa4.title, "< DOA4 >") != nullptr &&
+        std::strstr(doa4.title, "0") != nullptr &&
+        doa4.row_count == 1 && doa4.highlight == RECOMP_SUIT_ROWS &&
+        std::strstr(doa4.rows[0], "No matches") != nullptr,
+        "empty DOA4 category renders No matches cleanly");
+    /* Pressing A, Down, or Y in an empty category is a safe no-op. */
+    check(stepList(0x100).suits[1].browsing && confirmations == 0,
+        "Accept in empty category stays open without confirming");
+    check(stepList(2).suits[1].browsing && stubLastPreviewGroup == 2,
+        "Down in empty category does not corrupt preview");
+    check(stepList(0x800).suits[1].browsing, "Star in empty category is a safe no-op");
+    /* Peek works cleanly in an empty category. */
+    auto emptyPeek = stepList(0x1000).suits[1];
+    check(emptyPeek.active && !emptyPeek.browsing && std::strstr(emptyPeek.title, "No matches") != nullptr,
+        "peek in empty category shows No matches cleanly");
+    stepList(0x1000); // restore list
+
+    /* RT -> DOAXBV while base restoration fails: must roll back the suit selection,
+       preserve temporary DOA3 preview state, keep all matches, and show a notice. */
+    stubFailRestore = true;
+    auto doaxRestoreFail = stepList(0x8000).suits[1];
+    check(doaxRestoreFail.browsing && std::strstr(doaxRestoreFail.title, "< DOAXBV >") != nullptr &&
+        doaxRestoreFail.row_count == 3 && chosen[1] == -1 && record(0)[0] == 2u &&
+        std::strstr(doaxRestoreFail.hint, "Could not restore previous costume") != nullptr,
+        "failed base restore on switch to DOAXBV rolls back suit and keeps temporary costume");
+    auto acceptRestoreFail = stepList(0x100).suits[1];
+    check(acceptRestoreFail.browsing && chosen[1] == -1 && record(0)[0] == 2u &&
+        std::strstr(acceptRestoreFail.hint, "Could not restore previous costume") != nullptr,
+        "Accept while base restore still fails keeps browser open without selecting suit");
+    stubFailRestore = false;
+    stepList(0x4000); // back to DOA4
+    /* RT -> DOAXBV (all 3 DOAXBV suits, restoring base COS. 1 underneath). */
+    auto doaxAll = stepList(0x8000).suits[1];
+    check(doaxAll.browsing && std::strstr(doaxAll.title, "< DOAXBV >") != nullptr &&
+        doaxAll.row_count == 3 && chosen[1] == 0 && record(0)[0] == 0u,
+        "RT switches to DOAXBV, previews Alpha, and restores base stock COS. 1");
+
+    /* RT -> DOAXBV Kasumi (1 suit: Alpha). */
+    auto doaxKas = stepList(0x8000).suits[1];
+    check(doaxKas.browsing && std::strstr(doaxKas.title, "< DOAXBV Kasumi >") != nullptr &&
+        doaxKas.row_count == 1 && std::strstr(doaxKas.rows[0], "Alpha") != nullptr && chosen[1] == 0,
+        "RT switches to DOAXBV Kasumi with only Kasumi-origin suit");
+
+    /* RT -> DOAXBV Ayane (1 suit: Bravo). */
+    auto doaxAya = stepList(0x8000).suits[1];
+    check(doaxAya.browsing && std::strstr(doaxAya.title, "< DOAXBV Ayane >") != nullptr &&
+        doaxAya.row_count == 1 && std::strstr(doaxAya.rows[0], "Bravo") != nullptr && chosen[1] == 2,
+        "RT switches to DOAXBV Ayane and previews Ayane-origin suit Bravo");
+
+    /* RT -> DOAXBV Hitomi (empty DOAXBV character category). */
+    auto doaxHitomi = stepList(0x8000).suits[1];
+    check(doaxHitomi.browsing && std::strstr(doaxHitomi.title, "< DOAXBV Hitomi >") != nullptr &&
+        doaxHitomi.highlight == RECOMP_SUIT_ROWS && chosen[1] == 2,
+        "empty DOAXBV Hitomi category preserves last valid preview");
+
+    /* LT walks backward back to DOAXBV Ayane, and Accept keeps the DOAXBV Ayane scope on compact row. */
+    auto backToAya = stepList(0x4000).suits[1];
+    check(backToAya.browsing && std::strstr(backToAya.title, "< DOAXBV Ayane >") != nullptr &&
+        chosen[1] == 2,
+        "LT switches back to DOAXBV Ayane");
+    auto compactAya = stepList(0x100).suits[1];
+    check(compactAya.active && !compactAya.browsing &&
+        std::strstr(compactAya.title, "DOAXBV Ayane") != nullptr &&
+        std::strstr(compactAya.title, "1/1") != nullptr && chosen[1] == 2,
+        "accepting a DOAXBV Ayane suit keeps that filter active on compact row");
+
+    /* Reopen with X, switch to DOA3, preview COS. 3, then press B when restore fails:
+       browser must stay open and keep restore state until retry succeeds. */
+    stepList(0x400);  // reopen in DOAXBV Ayane
+    stepList(0x4000); // DOAXBV Kasumi
+    stepList(0x4000); // DOAXBV
+    stepList(0x4000); // DOA4
+    auto doa3Again = stepList(0x4000).suits[1]; // DOA3
+    check(std::strstr(doa3Again.title, "< DOA3 >") != nullptr && chosen[1] == -1 && record(0)[0] == 2u,
+        "LT navigates back to DOA3 and previews COS. 3");
+    stubFailRestore = true;
+    auto restoreFailed = stepList(0x200).suits[1]; // Back while base costume restore fails
+    check(restoreFailed.active && restoreFailed.browsing &&
+        std::strstr(restoreFailed.hint, "Could not restore previous costume") != nullptr &&
+        chosen[1] == -1 && record(0)[0] == 2u,
+        "failed base costume restore keeps browser open and preserves restore state");
+    stubFailRestore = false;
+    auto cancelled = stepList(0x200).suits[1]; // Retry Back once restore succeeds
+    check(cancelled.active && !cancelled.browsing && chosen[1] == 2 && record(0)[0] == 0u &&
+        std::strstr(cancelled.title, "DOAXBV Ayane") != nullptr,
+        "retrying Back after base restore succeeds restores pre-browse DOAXBV suit, base group, and filter");
+
+    /* Reopen, switch to DOA3, and Accept -> exits virtual row onto COS. 3 with close-up camera restored. */
+    stepList(0x400);
+    stepList(0x4000);
+    stepList(0x4000);
+    stepList(0x4000);
+    stepList(0x4000);
+    cameraSetupCalls = 0;
+    lastCameraConfirmed = -1;
+    auto acceptedDoa3 = stepList(0x100).suits[1];
+    check(!acceptedDoa3.active && !acceptedDoa3.browsing && !pickerActive[1] &&
+        chosen[1] == -1 && record(0)[0] == 2u &&
+        cameraSetupCalls == 1 && lastCameraConfirmed == 0,
+        "Accepting a DOA3 outfit exits browser onto COS. 3 and restores close-up preview camera");
+
+    /* Normal stock navigation resumes from COS. 3: Up steps to COS. 2, then COS. 1, then opens browser. */
+    check(!stepList(1).suits[1].active && record(0)[0] == 1u,
+        "Up after accepting DOA3 steps normally from COS. 3 to COS. 2");
+    check(!stepList(1).suits[1].active && record(0)[0] == 0u,
+        "Up again steps normally from COS. 2 to COS. 1");
+
+    /* Wrap-around test: LT from ALL wraps directly to DOAXBV Lisa (last filter). */
+    stepList(1); // Up from COS. 1 enters browser in ALL
+    auto wrapLisa = stepList(0x4000).suits[1];
+    check(wrapLisa.browsing && std::strstr(wrapLisa.title, "< DOAXBV Lisa >") != nullptr &&
+        wrapLisa.highlight == RECOMP_SUIT_ROWS,
+        "LT from ALL wraps around to DOAXBV Lisa");
+    auto wrapAll = stepList(0x8000).suits[1];
+    check(wrapAll.browsing && std::strstr(wrapAll.title, "< ALL >") != nullptr,
+        "RT from DOAXBV Lisa wraps around to ALL");
+
+    /* Suit-only fallback on enter() with provider costumes before suits:
+       when the preferred last suit (Charlie, index 3) fails, wrapping past
+       costumes at positions 0..3 must find earlier playable suits (Alpha)
+       and retry must respect the 2-failure budget then find Bravo. */
+    setupNewMatch();
+    std::memset(starred, 0, sizeof starred);
+    starred[3] = true; // prefer Charlie (last suit in items, right before wrap to pos 0 costumes)
+    failMask = 1u << 3;
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto wrappedFallback = stepList(1).suits[1];
+    check(wrappedFallback.active && wrappedFallback.browsing && chosen[1] == 0 && loadAttempts == 2,
+        "suit-only fallback wraps past provider costumes to earlier playable suit Alpha");
+
+    /* When both preferred Charlie (3) and wrapped Alpha (0) fail, the 2-failure
+       budget stops cleanly and the next entry skips provider costumes to Bravo (2). */
+    setupNewMatch();
+    failMask = (1u << 3) | (1u << 0);
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto firstFail = stepList(1).suits[1];
+    check(!firstFail.active && std::strstr(firstFail.title, "Check DOAXBV disc") != nullptr &&
+        loadAttempts == 2,
+        "suit-only fallback keeps 2-failure budget when preferred and first wrapped suit both fail");
+    record(0)[0] = 0u;
+    loadAttempts = 0;
+    auto retryFallback = stepList(1).suits[1];
+    check(retryFallback.active && retryFallback.browsing && chosen[1] == 2 && loadAttempts == 1,
+        "retrying after 2-failure budget skips provider costumes and loads Bravo");
+    failMask = 0u;
+    std::memset(starred, 0, sizeof starred);
+
+    /* Online / Live still disables the browser completely. */
+    setupNewMatch();
+    recomp_select_memory_set_online(true);
+    record(0)[0] = 0u;
+    check(!stepList(1).suits[1].visible && record(0)[0] == 3u,
+        "online mode preserves native costume list without browser filters");
+    recomp_select_memory_set_online(false);
+
+    costume_select::setOutfitProvider(nullptr);
+    stubOutfitEntryCount = 0u;
+    nextPickSlot = 0xffffffffu;
+    hasDisc = false;
+    return failures == 0;
+}
+
 } // namespace
 
 int main()
@@ -1054,5 +1428,6 @@ int main()
     if (!test_online_stands_down()) return 1;
     if (!test_stage()) return 1;
     if (!test_virtual_row()) return 1;
+    if (!test_browser_filters()) return 1;
     return failures == 0 ? 0 : 1;
 }

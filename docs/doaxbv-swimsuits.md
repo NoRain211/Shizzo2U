@@ -67,15 +67,20 @@ during this session.
 | Reopen the list from the DOAXBV row | X | A |
 | Random suit on the DOAXBV row | Y | S |
 | Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
+| Switch category filter (`ALL`, `DOA2U`, `DOA3`, `DOA4`, `DOAXBV`, `DOAXBV <Girl>`) | LT / RT | E / R |
 | Switch between favorites and all suits in the browser | X | A |
 | Mark or unmark a favorite in the browser | Y | S |
 | Hide or show the browser list while browsing | LB | Q |
-| Accept the highlighted suit, then confirm the costume | A | Z |
+| Accept the highlighted outfit or suit, then confirm the costume | A | Z |
 | Cancel browsing or back out of the costume list | B | X |
 
-Picking a suit closes the list and leaves the **DOAXBV** row highlighted.
+Picking a swimsuit closes the list and leaves the **DOAXBV** row highlighted.
 Confirm again to lock in your choice, or press **Up** or **Down** on that
-row to return to the regular costumes. If you see **Check DOAXBV disc**,
+row to return to the regular costumes. Picking a **DOA2U**, **DOA3** or
+**DOA4** outfit in the browser jumps straight to that `COS.` row with
+swimsuits cleared so you can confirm it normally. Modded outfits only appear
+under **DOA3** or **DOA4** when their importer manifest identifies them;
+unlabelled mods stay under **ALL**. If you see **Check DOAXBV disc**,
 check the disc path in the launcher and restart the game.
 
 Press **F2** in the browser to search by name. **Enter** finishes typing

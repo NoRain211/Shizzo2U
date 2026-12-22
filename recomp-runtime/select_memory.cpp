@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 /* Character Select's four records sit at 0xdf56b0, 0x40 bytes apart, one per
    pad: +0x12 the character, +0x13 the costume id, +0x14 the cursor (a grid
@@ -411,8 +412,11 @@ void cycle_costume()
        the first legal group underneath DOAXBV, even on a one-costume profile. */
     uint8_t *group = recomp_memory(record + guest_byte(record + SELECT_RECORD_CURSOR), 1);
     const uint8_t before = *group;
+    const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
+    const uint8_t beforeVar = costume_select::selectedVariant(side);
     uint32_t changed = kernel_call_lifted(sub_00122B20, args, 3);
-    if (!selected && (up ? *group >= before : *group <= before) && costume_select::enter(slot)) {
+    if (!selected && (up ? *group >= before : *group <= before) &&
+        costume_select::enter(slot, kernel_arg(1), record, side, up ? before : *group, up ? beforeVar : 0u)) {
         if (up) {
             *group = before;
             changed = 0;
@@ -476,7 +480,9 @@ void choose_costume()
     const uint32_t pressed = *recomp_memory_u32(PAD_PRESSED + pad * 0x30);
     CostumeList list{record, slot, false};
     uint32_t result = 1;
-    if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, pressed)) {
+    const bool wasActiveBeforeInput = costume_select::active(slot);
+    if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, pressed,
+            args[0], record, side)) {
         currentList = &list;
         result = kernel_call_lifted(choose_costume_next(), args, 2);
         currentList = nullptr;
@@ -487,6 +493,8 @@ void choose_costume()
             kernel_return(0, result);
             return;
         }
+    } else if (wasActiveBeforeInput && !costume_select::active(slot)) {
+        refresh_preview_camera(slot);
     }
     costume_select::draw(slot, guest_byte(record + cursor));
     kernel_return(0, result);
@@ -563,6 +571,53 @@ void setup_new_match()
     kernel_return(0u, result);
 }
 
+#ifdef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+costume_select::OutfitSource mapExtraSource(RecompCostumeSource source)
+{
+    switch (source) {
+    case RECOMP_COSTUME_SOURCE_DOA2U: return costume_select::OutfitSource::Doa2u;
+    case RECOMP_COSTUME_SOURCE_DOA3: return costume_select::OutfitSource::Doa3;
+    case RECOMP_COSTUME_SOURCE_DOA4: return costume_select::OutfitSource::Doa4;
+    default: return costume_select::OutfitSource::Unknown;
+    }
+}
+
+unsigned extraListOutfits(unsigned character, unsigned side,
+    costume_select::OutfitEntry *out, unsigned cap)
+{
+    if (out == nullptr || cap == 0u)
+        return recomp_extra_costumes_list_entries(character, side, nullptr, 0u);
+    std::vector<RecompCostumeEntry> raw(cap);
+    const unsigned total = recomp_extra_costumes_list_entries(character, side, raw.data(), cap);
+    const unsigned n = std::min(total, cap);
+    for (unsigned i = 0u; i < n; ++i) {
+        out[i].group = raw[i].group;
+        out[i].variant = raw[i].variant;
+        out[i].rawId = raw[i].raw_id;
+        out[i].source = mapExtraSource(raw[i].source);
+        std::snprintf(out[i].label, sizeof out[i].label, "%s", raw[i].label);
+    }
+    return total;
+}
+
+uint8_t extraSelectedVariant(unsigned side)
+{
+    return recomp_extra_costumes_selected_variant(side);
+}
+
+bool extraPreviewOutfit(uint32_t menu, uint32_t state, unsigned group, unsigned variant,
+    bool checkTaken, bool playSfx)
+{
+    return recomp_extra_costumes_preview_entry(menu, state, group, variant, checkTaken, playSfx);
+}
+
+const costume_select::OutfitProvider kExtraOutfitProvider = {
+    extraListOutfits,
+    extraSelectedVariant,
+    extraPreviewOutfit,
+};
+#endif
+
 } // namespace
 
 void recomp_select_memory_install(const char *path, bool online)
@@ -576,6 +631,9 @@ void recomp_select_memory_install(const char *path, bool online)
     featureEnabled = false;
     sessionOnline = online;
     installed = true;
+#ifdef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+    costume_select::setOutfitProvider(&kExtraOutfitProvider);
+#endif
     costume_select::reset();
     load();
     note("installed from %s%s", settingsPath.c_str(), online ? " (online)" : "");

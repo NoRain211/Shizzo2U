@@ -1129,3 +1129,24 @@ bool recomp_suit_pack_recipe(RecompSuitPack *k, uint32_t index, uint8_t **recipe
     *recipe = out; *size = total;
     return true;
 }
+
+int recomp_suit_origin(uint32_t suit_id)
+{
+    if (suit_id >= 1u && suit_id <= 39u) return 3;    /* Tina (stars + Black Cat) */
+    if (suit_id >= 40u && suit_id <= 80u) return 0;   /* Kasumi (flowers + Rabbit) */
+    if (suit_id >= 81u && suit_id <= 115u) return 4;  /* Helena (cocktails + White Cat) */
+    if (suit_id >= 116u && suit_id <= 157u) return 5; /* Lei Fang (birds + Panda) */
+    if (suit_id >= 158u && suit_id <= 193u) return 1; /* Ayane (spirits + Raccoon) */
+    if (suit_id >= 194u && suit_id <= 247u) return 2; /* Hitomi (constellations + Bear + Pyxis/Galaxy) */
+    if (suit_id >= 248u && suit_id <= 291u) return 7; /* Lisa (goddesses) */
+    if (suit_id >= 292u && suit_id <= 328u) return 6; /* Christie (gemstones + Panther) */
+    return -1;
+}
+
+const char *recomp_suit_origin_name(int origin)
+{
+    static const char *const names[RECOMP_SUIT_ORIGIN_COUNT] = {
+        "Kasumi", "Ayane", "Hitomi", "Tina", "Helena", "Lei Fang", "Christie", "Lisa"
+    };
+    return (origin >= 0 && origin < RECOMP_SUIT_ORIGIN_COUNT) ? names[origin] : NULL;
+}

@@ -47,6 +47,15 @@ const RecompSuitPackSuit *recomp_suit_pack_suit(const RecompSuitPack *pack, uint
 /* The suit's recipe, malloc'd; false if the pack cannot be read. */
 bool recomp_suit_pack_recipe(RecompSuitPack *pack, uint32_t index, uint8_t **recipe, size_t *size);
 
+/* Original DOAXBV owner character for a DOAXBV suit ID (1..328), or -1 if
+   outside the known DOAXBV catalog (never guessed):
+   0 Kasumi (40..80), 1 Ayane (158..193), 2 Hitomi (194..247),
+   3 Tina (1..39), 4 Helena (81..115), 5 Lei Fang (116..157),
+   6 Christie (292..328), 7 Lisa (248..291). */
+enum { RECOMP_SUIT_ORIGIN_COUNT = 8 };
+int recomp_suit_origin(uint32_t suit_id);
+const char *recomp_suit_origin_name(int origin);
+
 #ifdef __cplusplus
 }
 #endif

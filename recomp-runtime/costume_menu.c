@@ -95,6 +95,12 @@ const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
     return suit_label((int)index);
 }
 
+int recomp_costume_menu_item_origin(unsigned index)
+{
+    if (!menu.pack || index >= menu.count) return -1;
+    return recomp_suit_origin(recomp_suit_pack_suit(menu.pack, index)->suit);
+}
+
 static RecompCostumeAsset *pool_get(int index)
 {
     return recomp_costume_cache_get(&menu.cache, menu.pack, doaxbv_disc(), index,
