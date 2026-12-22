@@ -198,7 +198,7 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
     cycle its four working stage variants.
   - **Offline stage variant cycling:** Press **Up / Down** on **The Aerial
     Gardens** (day / night), **The Great Opera** (fire / calm) or **The White
-    Storm** (clear / snowing).
+    Storm** (clear / snowing, with or without the snowman).
   - **Default to Random:** Stage Select starts on **Random** in all modes
     unless **Remember Picks** restores a previous offline pick.
 - **Unlocks without touching your save.** **Unlocks: Everything** (default)

@@ -1097,14 +1097,23 @@ still sees the row's retail ids. These rows step only offline (while
 `frontend_online_select_enabled` is false): the peer's per-player pad block
 holds local pads, and these rows do not broadcast a step as Miyama's does. The White Storm toggle is offline only
 too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
-at all. That row toggles the flag at `0x6fe9d0`, the same u32 its own confirm
-sets from X; the choice lives at `0x03ff0c40`, and the game's A/Start confirm
-is re-applied afterward so it keeps the Up/Down choice instead of clearing it
-(X stays the game's storm pick). The Koku An snowman that sometimes appears
-on The White Storm is a random stage object, not a game variant the row can
-select, so it stays random. The alt ids, the White Storm flag and the
-offline-only block were exercised by the stage-select unit test; they were not
-played through in game.
+at all. That row steps four combinations of the storm flag at `0x6fe9d0`, the
+same u32 its own confirm sets from X, and the Koku An snowman that stage 0's
+init (`0x1a9720`) otherwise rolls at 1/16 through `0x6ffa0c` (`-1` random, `0`
+none, `1` snowman, `2` broken): bit 0 of the choice byte is snowing and bit 1 is
+the snowman. The choice lives at `0x03ff0c40`, and the game's A/Start confirm is
+re-applied afterward so it keeps the Up/Down choice instead of clearing it (X
+sets the snowing, no-snowman choice). Stage 0 keeps its stage id when stepped,
+so `stage_preview_load` never reloads it for the new weather or snowman; the
+step also writes stage 0's live storm flag at `0x6fe9d8` (the value its init,
+`0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode at `0xe28658`
+(the value `0x1a9720` derives from `0x6ffa0c`) so the running preview's fog,
+snowfall and snowman follow the choice. Only an offline confirmation sets
+`0x6ffa0c` for the fight. Opening the grid, previewing a row or selecting
+online restores the random value (`-1`), so backing out of a preview cannot
+affect the next load. The alt ids, the White Storm flags and the offline-only
+block were exercised by the stage-select unit test and played through in game
+for the weather; the snowman step was exercised by the unit test.
 
 When PC SETTINGS' **Remember Picks** row is enabled (off by default, saved as
 `rememberPicks` in `private/launcher.json`), Character Select starts each pad on
