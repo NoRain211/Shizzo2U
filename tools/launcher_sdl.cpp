@@ -2,18 +2,21 @@
 // Linux launcher: pick resolution, display mode, anti-aliasing, widescreen, 5.1 surround,
 // hit voices, the free camera, the intro skip, the staff-roll dedication card and texture
 // dumping, remember them in private/launcher.json, then exit 0 so run_game.py starts the
-// game. Mirrors tools/launcher.cs, its GAME page's build included, with MSAA up to SDL_GPU's 8x.
+// game. Mirrors tools/launcher.cs, including the GAME page, with MSAA up to SDL_GPU's 8x.
 // Adapted from committed DOA3 tools/launcher_sdl.cpp at ce393e4.
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
 // Exits 1 when closed without Play.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,10 +51,10 @@ const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
-    SURROUND, HIT_VOICES,
+    SURROUND, HIT_VOICES, MUSIC_FOLDER,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, BUILD, PLAY,
+    CHOOSE_ISO, PLAY,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
@@ -68,6 +71,7 @@ const Row kRows[] = {
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights"},
+    {"Music Folder", 1, false, "User Music", "Open user_music for MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
@@ -80,25 +84,24 @@ const Row kRows[] = {
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
-    {"Build Game", 1, false, nullptr, "Builds the game from your Disc 2 ISO (~10 minutes)"},
     {"Start Game", 1, false, nullptr, "Saves settings and launches the game (F5 or Start)"},
 };
 static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
-    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO, BUILD}},
+    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
-    {"Audio", "Surround output and imported DOA4 hit voice volume", true,
-        {SURROUND, HIT_VOICES}},
-    {"Gameplay", "Boot, unlocks, swimsuits, camera, dumps", true,
+    {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
+        {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
+    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
         {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
 // The GAME page's rows.
-constexpr int kPlayRow = 0, kDiscRow = 1, kBuildRow = 2;
+constexpr int kPlayRow = 0, kDiscRow = 1;
 
 struct Settings {
     int height = 0;
@@ -427,6 +430,14 @@ bool isIsoExtension(const std::string &path)
     return false;
 }
 
+struct OptionalDisc {
+    std::string id;
+    std::string title;
+    std::string summary;
+    bool imported = false;
+    std::string found;
+};
+
 struct Launcher {
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *background = nullptr;
@@ -451,6 +462,25 @@ struct Launcher {
     // task_progress sits in its own banner so row descriptions stay visible on every page during builds.
     std::string game_source, notice, task_progress;
     SDL_Process *build = nullptr;
+    SDL_Process *optional_plan = nullptr;
+    std::vector<OptionalDisc> optional_discs;
+    size_t optional_prompt_index = 0;
+    bool waiting_optional_file = false;
+    std::string voice_receipt_before_build;
+    int hit_voices_at_build_start = 0;
+    std::string optional_last_error;
+
+    std::string readVoiceReceiptStamp() const
+    {
+        const std::string path = root + "/private/doa4-voice-all/.import-complete";
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(path, ec);
+        if (ec) return "";
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return "";
+        const std::string content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        return std::to_string(mtime.time_since_epoch().count()) + ":" + content;
+    }
     int build_pid = 0;
     bool stop_armed = false;
     Uint64 build_start = 0, next_log = 0, stop_deadline = 0;
@@ -464,7 +494,7 @@ struct Launcher {
     std::vector<std::vector<SDL_FRect>> seg_rects;
 
     const std::vector<int> &rows() const { return kPages[menu].rows; }
-    bool hasTaskBar() const { return build != nullptr || installing; }
+    bool hasTaskBar() const { return build != nullptr || installing || optional_plan != nullptr || waiting_optional_file; }
     float listStartY() const { return menu == kGamePage ? kGameListTopY : kListTopY; }
     float listBottom() const { return hasTaskBar() ? kTaskBarY - 4 : kFooterY - 6; }
     float currentRowH() const { return menu == kGamePage ? kGameRowH : kRowH; }
@@ -554,7 +584,6 @@ struct Launcher {
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
         if (item == CHOOSE_ISO) return "Choose ISO";
-        if (item == BUILD) return build != nullptr ? "Cancel" : built ? "Rebuild" : "Build";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
     }
@@ -566,7 +595,6 @@ struct Launcher {
             const size_t slash = game_source.find_last_of('/');
             return slash == std::string::npos ? game_source : game_source.substr(slash + 1);
         }
-        if (item == BUILD) return built ? "Built and ready" : "Not built yet";
         if (item == UPDATE) {
             if (!pending.empty()) return "v" + pending + " available";
             return updater_available ? "Up to date" : "Source checkout";
@@ -600,16 +628,22 @@ struct Launcher {
         if (SDL_GetTicks() >= reset_armed_until) reset_armed_page = -1;
     }
 
+    std::string pythonExecutable() const
+    {
+        std::string python = root + "/private/venv/bin/python3";
+        if (!SDL_GetPathInfo(python.c_str(), nullptr)) python = "python3";
+        return python;
+    }
+
     void startUpdate(bool quietly)
     {
         if (update != nullptr) return;
         if (!updater_available) { if (!quietly) notice = updateStatus(); return; }
-        if (!pending.empty() && build != nullptr) { notice = "Wait for the build to finish"; return; }
+        if (!pending.empty() && (build != nullptr || optional_plan != nullptr || waiting_optional_file)) { notice = "Wait for the build to finish"; return; }
         const bool will_install = !pending.empty();
         quiet = quietly;
         const std::string script = root + "/tools/update.py";
-        std::string python = root + "/private/venv/bin/python3";
-        if (!SDL_GetPathInfo(python.c_str(), nullptr)) python = "python3";
+        const std::string python = pythonExecutable();
         const char *args[] = {python.c_str(), script.c_str(), will_install ? "install" : "check", nullptr};
         update = SDL_CreateProcess(args, true);
         installing = update != nullptr && will_install;
@@ -630,7 +664,7 @@ struct Launcher {
         update = nullptr;
         const bool was_installing = installing;
         installing = false;
-        if (build == nullptr) task_progress.clear();
+        if (build == nullptr && optional_plan == nullptr && !waiting_optional_file) task_progress.clear();
         std::string output(data != nullptr ? data : "");
         SDL_free(data);
         const size_t end = output.find_last_not_of(" \r\n");
@@ -666,7 +700,7 @@ struct Launcher {
 
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == BUILD || item == PLAY;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == MUSIC_FOLDER;
     }
 
     void resetCurrentPage()
@@ -689,21 +723,28 @@ struct Launcher {
         if (!isButton(item)) { change(item, 1); return -1; }
         if (item == PLAY) return play();
         if (item == CHOOSE_ISO) { chooseDisc(); return -1; }
-        if (item == BUILD) {
-            if (build != nullptr) { stopBuild(); notice = "Build cancelled"; }
-            else startBuild();
+        if (item == UPDATE) { startUpdate(false); return -1; }
+        if (item == MUSIC_FOLDER) {
+            std::error_code error;
+            const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
+            if (folder.empty()) return -1;
+            std::filesystem::create_directories(folder, error);
+            std::string url = "file://";
+            for (unsigned char c : folder.string()) {
+                if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
+                else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
+            }
+            SDL_OpenURL(url.c_str());
             return -1;
         }
-        if (item == UPDATE) { startUpdate(false); return -1; }
         return -1;
     }
 
     int pressPrimaryCta()
     {
         if (waitForInstall()) return -1;
-        if (build != nullptr) { notice = "Wait for the build to finish"; return -1; }
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the build to finish"; return -1; }
         if (built) return play();
-        if (!game_source.empty()) { menu = kGamePage; in_page = true; row = kBuildRow; scroll_px = 0; startBuild(); return -1; }
         menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
         chooseDisc();
         return -1;
@@ -713,12 +754,12 @@ struct Launcher {
     {
         const size_t slash = game_source.find_last_of('/');
         return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + game_source.substr(slash == std::string::npos ? 0 : slash + 1) + ". ")
-            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose your Disc 2 ISO, then Build");
+            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
     }
 
     void useDisc(const std::string &path)
     {
-        if (build != nullptr) { notice = "Wait for the build to finish"; return; }
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the build to finish"; return; }
         if (installing) { notice = "Wait for the update to finish"; return; }
         SDL_PathInfo path_info;
         if (!isIsoExtension(path) || !SDL_GetPathInfo(path.c_str(), &path_info) || path_info.type != SDL_PATHTYPE_FILE) {
@@ -732,9 +773,9 @@ struct Launcher {
         game_source = path;
         menu = kGamePage;
         in_page = true;
-        row = kBuildRow;
+        row = kDiscRow;
         scroll_px = 0;
-        notice = buildStatus();
+        startBuild();
     }
 
     static void SDLCALL discChosen(void *, const char *const *files, int)
@@ -742,13 +783,23 @@ struct Launcher {
         if (files == nullptr || files[0] == nullptr) return;
         SDL_Event event{};
         event.type = SDL_EVENT_USER;
+        event.user.code = 0;
         event.user.data1 = SDL_strdup(files[0]);
+        SDL_PushEvent(&event);
+    }
+
+    static void SDLCALL optionalDiscChosen(void *, const char *const *files, int)
+    {
+        SDL_Event event{};
+        event.type = SDL_EVENT_USER;
+        event.user.code = 1;
+        event.user.data1 = (files != nullptr && files[0] != nullptr) ? SDL_strdup(files[0]) : nullptr;
         SDL_PushEvent(&event);
     }
 
     void chooseDisc()
     {
-        if (build != nullptr || installing) { notice = "Wait for the current task to finish"; return; }
+        if (build != nullptr || installing || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
         static const SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
         SDL_ShowOpenFileDialog(discChosen, nullptr, window, iso, 2, nullptr, false);
     }
@@ -763,6 +814,167 @@ struct Launcher {
 
     void startBuild()
     {
+        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) return;
+        if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
+        if (game_source.empty()) { notice = "Choose your Disc 2 ISO first"; return; }
+        optional_discs.clear();
+        optional_prompt_index = 0;
+        optional_last_error.clear();
+        const std::string script = root + "/tools/optional_discs.py";
+        const std::string python = pythonExecutable();
+        const char *args[] = {python.c_str(), script.c_str(), "--plan", "--tsv", "--iso", game_source.c_str(), nullptr};
+        optional_plan = SDL_CreateProcess(args, true);
+        if (optional_plan == nullptr) {
+            launchBuild();
+            return;
+        }
+        task_progress = "Checking for optional game images...";
+        notice.clear();
+    }
+
+    bool checkOptionalDisc(const std::string &disc_id, const std::string &path, std::string &error) const
+    {
+        const std::string script = root + "/tools/optional_discs.py";
+        const std::string python = pythonExecutable();
+        const char *args[] = {
+            "/bin/sh", "-c", "exec \"$@\" 2>&1", "sh",
+            python.c_str(), script.c_str(), "--check", disc_id.c_str(), path.c_str(), nullptr
+        };
+        SDL_Process *proc = SDL_CreateProcess(args, true);
+        if (proc == nullptr) {
+            error = std::string("Cannot run python3: ") + SDL_GetError();
+            return false;
+        }
+        int code = 1;
+        char *data = static_cast<char *>(SDL_ReadProcess(proc, nullptr, &code));
+        SDL_DestroyProcess(proc);
+        std::string output(data != nullptr ? data : "");
+        SDL_free(data);
+        if (code == 0) return true;
+        const size_t end = output.find_last_not_of(" \r\n");
+        if (end != std::string::npos) output.erase(end + 1);
+        else output.clear();
+        const size_t nl = output.rfind('\n');
+        if (nl != std::string::npos) output.erase(0, nl + 1);
+        error = output.empty() ? "Selected disc does not match the expected game." : output;
+        return false;
+    }
+
+    void pollOptionalPlan()
+    {
+        if (optional_plan == nullptr) return;
+        int code = 0;
+        if (!SDL_WaitProcess(optional_plan, false, &code)) return;
+        char *data = static_cast<char *>(SDL_ReadProcess(optional_plan, nullptr, nullptr));
+        SDL_DestroyProcess(optional_plan);
+        optional_plan = nullptr;
+        task_progress.clear();
+        std::string output(data != nullptr ? data : "");
+        SDL_free(data);
+        if (code != 0) {
+            launchBuild();
+            return;
+        }
+        std::istringstream lines(output);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            std::vector<std::string> parts;
+            size_t start = 0;
+            for (;;) {
+                const size_t tab = line.find('\t', start);
+                if (tab == std::string::npos) { parts.push_back(line.substr(start)); break; }
+                parts.push_back(line.substr(start, tab - start));
+                start = tab + 1;
+            }
+            if (parts.size() >= 5) {
+                OptionalDisc item;
+                item.id = parts[0];
+                item.title = parts[1];
+                item.summary = parts[2];
+                item.imported = parts[3] == "1";
+                item.found = parts[4];
+                optional_discs.push_back(std::move(item));
+            }
+        }
+        optional_prompt_index = 0;
+        optional_last_error.clear();
+        promptNextOptionalDisc();
+    }
+
+    void promptNextOptionalDisc()
+    {
+        while (optional_prompt_index < optional_discs.size()) {
+            OptionalDisc &disc = optional_discs[optional_prompt_index];
+            if (disc.imported || !disc.found.empty()) {
+                ++optional_prompt_index;
+                optional_last_error.clear();
+                continue;
+            }
+            std::string message;
+            if (!optional_last_error.empty()) message = optional_last_error + "\n\n";
+            message += "Optional " + disc.title + " disc not found (" + disc.summary + ").\n\n"
+                "Choose Add Disc to include it in this build, or Continue without it.";
+            const std::string title = "Optional " + disc.title + " Disc";
+            const SDL_MessageBoxButtonData buttons[] = {
+                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+                {0, 2, "Continue"},
+                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Add Disc"},
+            };
+            SDL_MessageBoxData box{};
+            box.flags = SDL_MESSAGEBOX_INFORMATION;
+            box.window = window;
+            box.title = title.c_str();
+            box.message = message.c_str();
+            box.numbuttons = static_cast<int>(std::size(buttons));
+            box.buttons = buttons;
+            int chosen = 0;
+            if (!SDL_ShowMessageBox(&box, &chosen) || chosen == 0) {
+                optional_discs.clear();
+                optional_last_error.clear();
+                notice = "Build cancelled";
+                return;
+            }
+            if (chosen == 2) {
+                ++optional_prompt_index;
+                optional_last_error.clear();
+                continue;
+            }
+            waiting_optional_file = true;
+            task_progress = "Choose " + disc.title + " image...";
+            static const SDL_DialogFileFilter iso[] = {{"Xbox / Xbox 360 ISO", "iso;xiso"}, {"All files", "*"}};
+            static const SDL_DialogFileFilter card[] = {{"Decrypted Nintendo 3DS image", "cci;3ds"}, {"All files", "*"}};
+            SDL_ShowOpenFileDialog(optionalDiscChosen, nullptr, window, disc.id == "doad" ? card : iso, 2, nullptr, false);
+            return;
+        }
+        launchBuild();
+    }
+
+    void onOptionalDiscPicked(const char *path)
+    {
+        if (!waiting_optional_file) return;
+        waiting_optional_file = false;
+        task_progress.clear();
+        if (optional_prompt_index >= optional_discs.size()) return;
+        if (path == nullptr || path[0] == '\0') {
+            promptNextOptionalDisc();
+            return;
+        }
+        OptionalDisc &disc = optional_discs[optional_prompt_index];
+        std::string error;
+        if (!checkOptionalDisc(disc.id, path, error)) {
+            optional_last_error = error;
+            promptNextOptionalDisc();
+            return;
+        }
+        disc.found = path;
+        optional_last_error.clear();
+        ++optional_prompt_index;
+        promptNextOptionalDisc();
+    }
+
+    void launchBuild()
+    {
         if (build != nullptr) return;
         if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
         if (game_source.empty()) { notice = "Choose your Disc 2 ISO first"; return; }
@@ -772,9 +984,23 @@ struct Launcher {
         const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
                             "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
                             "exec \"$@\" >\"$log\" 2>&1 </dev/null";
-        const char *args[] = {"/bin/sh", "-c", shell, "sh", log.c_str(), script.c_str(), game_source.c_str(), nullptr};
-        build = SDL_CreateProcess(args, false);
+        std::vector<std::string> flags;
+        for (const OptionalDisc &disc : optional_discs) {
+            if (!disc.imported && !disc.found.empty()) {
+                flags.push_back("--" + disc.id);
+                flags.push_back(disc.found);
+            }
+        }
+        std::vector<const char *> args = {
+            "/bin/sh", "-c", shell, "sh", log.c_str(), script.c_str(), game_source.c_str(), "--no-optional-discs"
+        };
+        for (const std::string &flag : flags) args.push_back(flag.c_str());
+        args.push_back(nullptr);
+        build = SDL_CreateProcess(args.data(), false);
+        optional_discs.clear();
         if (build == nullptr) { notice = std::string("Cannot start the build: ") + SDL_GetError(); return; }
+        voice_receipt_before_build = readVoiceReceiptStamp();
+        hit_voices_at_build_start = choice[HIT_VOICES];
         build_pid = static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(build), SDL_PROP_PROCESS_PID_NUMBER, 0));
         build_start = SDL_GetTicks();
         stop_armed = false;
@@ -820,18 +1046,35 @@ struct Launcher {
         stop_armed = false;
         built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
         if (code == 0) {
+            const std::string voice_receipt_after = readVoiceReceiptStamp();
+            if (!voice_receipt_after.empty() && voice_receipt_after != voice_receipt_before_build
+                && hit_voices_at_build_start == 0 && choice[HIT_VOICES] == 0) {
+                const Settings latest = loadSettings(root + "/private/launcher.json");
+                if (latest.hit_voices) {
+                    choice[HIT_VOICES] = latest.hit_voice_volume == "quiet" ? 1 : latest.hit_voice_volume == "loud" ? 3 : 2;
+                }
+            }
             notice = "Build complete. Choose Play (or press F5) to start";
             if (menu == kGamePage) { in_page = true; row = kPlayRow; scroll_px = 0; }
         } else {
             const std::string tail = logTail();
             const std::string head = tail.rfind("Build failed", 0) == 0 ? tail : "Build failed: " + tail;
             notice = utf8Truncate(head, 48) + " (see private/build.log)";
-            if (menu == kGamePage) { in_page = true; row = kBuildRow; scroll_px = 0; }
+            if (menu == kGamePage) { in_page = true; row = kDiscRow; scroll_px = 0; }
         }
     }
 
     void stopBuild()
     {
+        if (optional_plan != nullptr) {
+            SDL_KillProcess(optional_plan, true);
+            SDL_WaitProcess(optional_plan, true, nullptr);
+            SDL_DestroyProcess(optional_plan);
+            optional_plan = nullptr;
+            optional_discs.clear();
+            optional_last_error.clear();
+            task_progress.clear();
+        }
         if (build == nullptr) return;
         if (build_pid > 0) {
             const std::string group = "-" + std::to_string(build_pid);
@@ -866,12 +1109,13 @@ struct Launcher {
     int play()
     {
         if (waitForInstall()) return -1;
-        if (build != nullptr || !built) {
+        const bool busy = build != nullptr || optional_plan != nullptr || waiting_optional_file;
+        if (busy || !built) {
             menu = kGamePage;
             in_page = true;
-            row = build != nullptr || !game_source.empty() ? kBuildRow : kDiscRow;
+            row = kDiscRow;
             scroll_px = 0;
-            notice = build != nullptr ? "Wait for the build to finish" : "Build the game first";
+            notice = busy ? "Wait for the build to finish" : "Choose or drop your Disc 2 ISO to build the game";
             return -1;
         }
         return 0;
@@ -989,11 +1233,12 @@ struct Launcher {
         // Bottom pinned Play CTA + quiet Discord link.
         fill({10, kHeight - 76, kRailW - 20, 1}, kWhite, 20);
         play_rect = {8, kHeight - 68, kRailW - 16, 30};
-        const bool can_play = built && build == nullptr && !installing;
-        const bool primary_gold = can_play || (!built && !game_source.empty() && build == nullptr);
+        const bool building = build != nullptr || optional_plan != nullptr || waiting_optional_file;
+        const bool can_play = built && !building && !installing;
+        const bool primary_gold = can_play || (!built && !building && !installing);
         fill(play_rect, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite, primary_gold ? 255 : (hover_play ? 28 : 16));
         if (!primary_gold) outline(play_rect, kWhite, 42);
-        const std::string cta = build != nullptr ? "Working..." : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : (game_source.empty() ? "Choose ISO" : "Build Game");
+        const std::string cta = building ? "Building..." : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
         text(play_rect.x + (play_rect.w - cta.size() * 8.0f) / 2.0f, play_rect.y + 11, cta, primary_gold ? kDark : kWhite);
 
         discord_rect = {8, kHeight - 32, kRailW - 16, 22};
@@ -1097,10 +1342,8 @@ struct Launcher {
                 const float bw = std::max(72.0f, static_cast<float>(verb.size() * 8 + 16));
                 const SDL_FRect btn{rr.x + rr.w - bw - 6, rr.y + (rr.h - 18) / 2.0f, bw, 18};
                 seg_rects[i] = {btn};
-                const bool cancel_style = item == BUILD && build != nullptr;
-                fill(btn, cancel_style ? (hovered ? kDangerHover : kDanger) : (hovered ? kGold : kWhite),
-                    cancel_style ? 255 : (hovered ? 44 : (selected ? 28 : 16)));
-                outline(btn, cancel_style ? kDanger : (hovered ? kGold : kWhite), cancel_style ? 255 : (hovered ? 160 : 38));
+                fill(btn, hovered ? kGold : kWhite, hovered ? 44 : (selected ? 28 : 16));
+                outline(btn, hovered ? kGold : kWhite, hovered ? 160 : 38);
                 text(btn.x + (btn.w - verb.size() * 8.0f) / 2.0f, btn.y + 5, verb, kWhite);
                 const std::string detail = rowDetail(item);
                 if (!detail.empty()) {
@@ -1164,7 +1407,7 @@ struct Launcher {
             fill(strip, kGold, 30);
             outline(strip, kGold, 90);
             float text_right = strip.x + strip.w - 8;
-            if (build != nullptr) {
+            if (build != nullptr || optional_plan != nullptr) {
                 cancel_rect = {strip.x + strip.w - 60, strip.y + 3, 56, strip.h - 6};
                 fill(cancel_rect, hover_cancel ? kDangerHover : kDanger);
                 text(cancel_rect.x + 4, cancel_rect.y + 4, "Cancel", kWhite);
@@ -1352,7 +1595,8 @@ int main(int argc, char **argv)
                 result = launcher.exitRequested();
                 break;
             case SDL_EVENT_USER:
-                launcher.useDisc(static_cast<char *>(event.user.data1));
+                if (event.user.code == 1) launcher.onOptionalDiscPicked(static_cast<char *>(event.user.data1));
+                else if (event.user.data1 != nullptr) launcher.useDisc(static_cast<char *>(event.user.data1));
                 SDL_free(event.user.data1);
                 break;
             case SDL_EVENT_DROP_FILE:
@@ -1526,6 +1770,7 @@ int main(int argc, char **argv)
             launcher.move(dx, dy);
         }
         launcher.pollUpdate();
+        launcher.pollOptionalPlan();
         launcher.pollBuild();
         if (result < 0) launcher.draw();
     }
@@ -1576,6 +1821,11 @@ int main(int argc, char **argv)
     for (SDL_Texture *glyph : {launcher.cross, launcher.circle, launcher.l1, launcher.r1})
         if (glyph != nullptr) SDL_DestroyTexture(glyph);
     launcher.stopBuild();
+    if (launcher.optional_plan != nullptr) {
+        SDL_KillProcess(launcher.optional_plan, true);
+        SDL_WaitProcess(launcher.optional_plan, true, nullptr);
+        SDL_DestroyProcess(launcher.optional_plan);
+    }
     if (launcher.update != nullptr) {
         SDL_KillProcess(launcher.update, true);
         SDL_WaitProcess(launcher.update, true, nullptr);

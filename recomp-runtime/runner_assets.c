@@ -6,6 +6,7 @@
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
 
+#include <stdio.h>
 #include <string.h>
 
 extern void sub_0006A3E0(void);
@@ -45,7 +46,10 @@ void recomp_runner_assets_reset(void)
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
 {
     const uint32_t start = (cursor + alignment - 1u) & ~(alignment - 1u);
-    if (start > XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE - size) {
+    if (size > XBOX_RUNNER_ASSET_SIZE || start > XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE - size) {
+        fprintf(stderr,
+            "recomp runner-assets: full (used=%u/%u request=%u align=%u)\n",
+            cursor - XBOX_RUNNER_ASSET_BASE, XBOX_RUNNER_ASSET_SIZE, size, alignment);
         recomp_stop(2, "runner-assets:full");
         return 0u;
     }
@@ -64,27 +68,53 @@ uint32_t recomp_runner_palette(uint32_t *colours)
     return header;
 }
 
-void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
+/* A slot's 40 bytes: its rectangle, then its texture entry and texture header. */
+static uint32_t slot_rectangle(unsigned slot)
 {
-    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
     enum { DESCRIPTOR_BYTES = 12u + 8u + 20u };
     if (sprite_headers == 0u)
         sprite_headers = recomp_runner_alloc(RECOMP_RUNNER_SPRITE_SLOTS * DESCRIPTOR_BYTES, 4u);
-    const uint32_t rectangle = sprite_headers + slot * DESCRIPTOR_BYTES, entry = rectangle + 12u,
+    return sprite_headers + slot * DESCRIPTOR_BYTES;
+}
+
+static void sprite_setup(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette,
+    uint32_t format, uint32_t texel_bytes)
+{
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t rectangle = slot_rectangle(slot), entry = rectangle + 12u,
                    texture = entry + 8u;
     const uint32_t width = 1u << log_width, height = 1u << log_height;
-    const uint32_t pixels = recomp_runner_alloc(width * height, 0x1000u);
+    const uint32_t pixels = recomp_runner_alloc(width * height * texel_bytes, 0x1000u);
     *recomp_memory_u16(rectangle + 8u) = (uint16_t)slot;
     *recomp_memory_u16(rectangle + 10u) = RECOMP_RUNNER_SPRITE_GROUP;
     *recomp_memory_u32(entry) = texture;
     *recomp_memory_u32(entry + 4u) = palette;
     *recomp_memory_u32(texture) = 0x00040001u;
     *recomp_memory_u32(texture + 4u) = pixels;
-    *recomp_memory_u32(texture + 12u) = log_height << 24 | log_width << 20 | 1u << 16 | 0x0bu << 8 | 0x2au;
+    *recomp_memory_u32(texture + 12u) = log_height << 24 | log_width << 20 | 1u << 16 | format << 8 | 0x2au;
     sprites[slot].rectangle = rectangle;
     sprites[slot].pixels = pixels;
     sprites[slot].width = width;
     sprites[slot].height = height;
+}
+
+void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
+{
+    sprite_setup(slot, log_width, log_height, palette, RECOMP_D3D_TEXTURE_FORMAT_P8, 1u);
+}
+
+void recomp_runner_sprite_argb(unsigned slot, unsigned log_width, unsigned log_height, const uint32_t *argb)
+{
+    sprite_setup(slot, log_width, log_height, 0u, RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8, 4u);
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t width = sprites[slot].width, height = sprites[slot].height;
+    uint32_t mask_x, mask_y;
+    recomp_d3d_texture_swizzle_masks(width, height, &mask_x, &mask_y);
+    for (uint32_t y = 0u; y < height; ++y)
+        for (uint32_t x = 0u; x < width; ++x)
+            *recomp_memory_u32(sprites[slot].pixels + 4u * recomp_d3d_texture_swizzle_offset(x, y, mask_x, mask_y)) =
+                argb[y * width + x];
+    recomp_d3d8_invalidate_textures(sprites[slot].pixels, 4u * width * height);
 }
 
 void recomp_runner_sprite_size(unsigned slot, int width, int height)
@@ -92,6 +122,18 @@ void recomp_runner_sprite_size(unsigned slot, int width, int height)
     if (slot >= RECOMP_RUNNER_SPRITE_SLOTS || sprites[slot].rectangle == 0u) return;
     *recomp_memory_u16(sprites[slot].rectangle + 4u) = (uint16_t)width;
     *recomp_memory_u16(sprites[slot].rectangle + 6u) = (uint16_t)height;
+}
+
+void recomp_runner_sprite_cell(unsigned slot, uint32_t texture, int left, int top, int right, int bottom)
+{
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t rectangle = slot_rectangle(slot);
+    const int16_t rect[4] = {(int16_t)left, (int16_t)top, (int16_t)right, (int16_t)bottom};
+    memcpy(recomp_memory(rectangle, 8u), rect, 8u);
+    *recomp_memory_u16(rectangle + 8u) = (uint16_t)(texture & 0xffffu);
+    *recomp_memory_u16(rectangle + 10u) = (uint16_t)(texture >> 16);
+    sprites[slot].rectangle = rectangle;
+    sprites[slot].pixels = sprites[slot].width = sprites[slot].height = 0u;
 }
 
 void recomp_runner_sprite_palette(unsigned slot, uint32_t palette)

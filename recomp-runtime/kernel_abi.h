@@ -104,6 +104,9 @@ RecompFunction recomp_lookup_kernel(uint32_t guest_address);
 extern const char *recomp_disc_root_path;
 /* Host path of a D: path on the game disc; false for other devices. */
 bool recomp_kernel_disc_host_path(const char *guest_path, char *host_path, size_t host_path_size);
+/* One D: path that does not exist on the disc, served from a host file instead:
+   disc_path below D:\ in lower case with backslashes; a NULL host_path removes it. */
+void recomp_kernel_file_alias(const char *disc_path, const char *host_path);
 
 /* Each subsystem exposes one of these; kernel_dispatch.c chains them. */
 RecompFunction recomp_kernel_config(uint32_t ordinal);
@@ -149,13 +152,17 @@ size_t recomp_kernel_file_state_size(void);
 void recomp_kernel_file_state_save(void *state);
 void recomp_kernel_file_state_restore(const void *state);
 bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size);
-/* True once after a restore found a saved handle the host had closed since. */
+/* True once after a restore failed to recover a saved handle. */
 bool recomp_kernel_file_state_lost(void);
 /* True while a UDATA or TDATA handle is open: a rewind that closes it, or a
    write on a frame the other player's pads prove wrong, cannot be undone. */
 bool recomp_kernel_profile_files_open(void);
-/* False when a saved handle has been closed since, so a restore would lose it. */
+/* Prepare recently closed disc files and reject any handle we cannot recover.
+   A later refusal must call recomp_kernel_file_state_abort. */
 bool recomp_kernel_file_state_restorable(const void *state);
+/* Releases files prepared by recomp_kernel_file_state_restorable when a
+   rewind is refused before recomp_kernel_file_state_restore consumes them. */
+void recomp_kernel_file_state_abort(void);
 /* Reads finish inside the guest call instead of on a host worker, so no read
    is in flight at a frame boundary that a rewind may return to. */
 void recomp_kernel_file_set_synchronous_reads(bool enabled);

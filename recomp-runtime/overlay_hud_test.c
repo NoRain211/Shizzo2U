@@ -23,6 +23,7 @@ int main(void)
     recomp_overlay_hud_set_hidden(false);
     recomp_overlay_hud_publish_frame_data(NULL);
     recomp_overlay_hud_publish_netplay(NULL);
+    recomp_overlay_hud_publish_stage_variant(NULL);
     expect("empty initially", !recomp_overlay_hud_any_visible() && !recomp_overlay_hud_frame_data_visible() &&
         !recomp_overlay_hud_take_all(&all));
 
@@ -114,6 +115,39 @@ int main(void)
 
     recomp_overlay_hud_publish_netplay(NULL);
     expect("clearing both hides overlay", !recomp_overlay_hud_any_visible());
+
+    /* Stage variant snapshot round-trips, hides with hud_hidden, expires on staleness,
+       and never trips recomp_overlay_hud_frame_data_visible(). */
+    RecompOverlayStageVariant sv;
+    memset(&sv, 0, sizeof sv);
+    sv.visible = true;
+    sv.index = 3u;
+    sv.count = 4u;
+    sv.icon = RECOMP_STAGE_ICON_SNOW_SNOWMAN;
+    sv.input_style = 1u;
+    strcpy(sv.label, "Snowing + Snowman");
+    strcpy(sv.key_up, "Up");
+    strcpy(sv.key_down, "Down");
+    recomp_overlay_hud_publish_stage_variant(&sv);
+    expect("stage variant visible without tripping frame_data_visible",
+        recomp_overlay_hud_any_visible() && !recomp_overlay_hud_frame_data_visible());
+    expect("stage variant round-trips via take_all",
+        recomp_overlay_hud_take_all(&all) && all.stage_variant.visible &&
+        all.stage_variant.index == 3u && all.stage_variant.count == 4u &&
+        all.stage_variant.icon == RECOMP_STAGE_ICON_SNOW_SNOWMAN &&
+        strcmp(all.stage_variant.label, "Snowing + Snowman") == 0);
+    recomp_overlay_hud_set_hidden(true);
+    expect("hidden suppresses stage variant",
+        !recomp_overlay_hud_any_visible() && !recomp_overlay_hud_take_all(&all));
+    recomp_overlay_hud_set_hidden(false);
+    recomp_overlay_hud_publish_stage_variant_at(&sv, 2000.0);
+    expect("fresh stage variant visible within window",
+        recomp_overlay_hud_take_all_at(&all, 2100.0) && all.stage_variant.visible);
+    expect("stale stage variant expires",
+        !recomp_overlay_hud_take_all_at(&all, 2000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0) &&
+        !all.stage_variant.visible);
+    recomp_overlay_hud_publish_stage_variant(NULL);
+    expect("clearing stage variant hides overlay", !recomp_overlay_hud_any_visible());
 
     return failures == 0 ? 0 : 1;
 }
