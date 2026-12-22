@@ -50,6 +50,13 @@ static int SDLCALL other_thread(void *unused)
         strcmp(name, "Second Pad") == 0 && rumbled[1] == 0u;
 }
 
+static int SDLCALL stop_thread(void *unused)
+{
+    (void)unused;
+    recomp_input_host_stop_vibration();
+    return 0;
+}
+
 /* Before any sample, rumble and pad presses from a thread claim nothing. */
 static int SDLCALL early_thread(void *unused)
 {
@@ -565,7 +572,7 @@ int main(int argc, char **argv)
 
     recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
     CHECK(rumbled[1] == 0x12345678u && rumbled[0] == 0u);
-    recomp_input_host_stop_vibration();
+    recomp_input_host_set_vibration(1u, 0u, 0u);
     CHECK(rumbled[1] == 0u);
     SDL_Thread *thread = SDL_CreateThread(other_thread, "other", NULL);
     int other_ok = 0;
@@ -573,6 +580,18 @@ int main(int argc, char **argv)
     SDL_WaitThread(thread, &other_ok);
     CHECK(other_ok);
     CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x00a0u); /* the owner still samples */
+    /* Exit or the crash filter stops every pad from another thread, and the game's
+       rumble after that is ignored. */
+    recomp_input_host_set_vibration(0u, 0x0102u, 0x0304u);
+    recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
+    CHECK(rumbled[0] == 0x01020304u && rumbled[1] == 0x12345678u);
+    thread = SDL_CreateThread(stop_thread, "stop", NULL);
+    CHECK(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+    CHECK(rumbled[0] == 0u && rumbled[1] == 0u);
+    recomp_input_host_set_vibration(0u, 0x0102u, 0x0304u);
+    recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
+    CHECK(rumbled[0] == 0u && rumbled[1] == 0u);
 
     /* Each pad uses its model's set, or the shared one. West is X on both pads;
        the second pad's model (a DualSense) gives it to A, and the first's model
