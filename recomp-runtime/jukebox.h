@@ -61,8 +61,9 @@ const char *recomp_jukebox_value(unsigned row);
    lists why it is empty). NULL past the end. */
 const char *recomp_jukebox_slot_name(unsigned slot);
 const char *recomp_jukebox_track_name(unsigned track);
-/* What a slot plays: its assigned album and track (true), or DOA2U's own
-   track for it (false): the music table's entries are album 0's tracks. */
+/* What a slot plays: its assigned album and track (true), or its default
+   track (false; album >= album count when a virtual slot has no default track
+   imported). */
 bool recomp_jukebox_slot_song(unsigned slot, unsigned *album, unsigned *track);
 /* The song a slot was given, as "album - track"; NULL while it plays its own. */
 const char *recomp_jukebox_slot_text(unsigned slot);

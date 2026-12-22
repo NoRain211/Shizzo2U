@@ -66,6 +66,8 @@ enum {
 };
 
 #define BGM "doa2/bgm.afs"
+#define HITOMI_BGM_FILE "bgm_doa2_ko.adx"
+#define CHRISTIE_SLOT_ID "@christie"
 
 /* ---- Albums --------------------------------------------------------------- */
 
@@ -1551,7 +1553,8 @@ static void feed(void)
 
 /* ---- Assignments ----------------------------------------------------------- */
 
-/* What a player can give a track to: an entry of the game's music table. */
+/* What a player can give a track to: an entry of the game's music table,
+   or a virtual host-side slot (Christie, with entry -1 and default_track -1). */
 typedef struct Target {
     char file[64], name[NAME_SIZE]; /* the album's, copied: its tracks reload */
     int entry;                  /* in bgm.afs; -1 without the mod loader's slots */
@@ -1560,9 +1563,19 @@ typedef struct Target {
        file, which the album lists once, so the one target gives both. */
     int twin;
     int album, track;           /* assigned, or -1 */
+    int default_track;          /* index in albums[0] (DOA2U), or -1 for a virtual slot */
 } Target;
 
-static Target targets[MAX_MUSIC_ENTRIES];
+static bool find_christie_theme(unsigned *album_out, unsigned *track_out);
+
+static bool is_christie_target(const Target *target)
+{
+    return target != NULL && same_name(target->file, CHRISTIE_SLOT_ID);
+}
+
+/* Every music table entry, plus Christie's virtual slot. */
+enum { MAX_TARGETS = MAX_MUSIC_ENTRIES + 1 };
+static Target targets[MAX_TARGETS];
 static unsigned target_count;
 static bool assigning;          /* bgm.afs has slots: assignments work */
 static bool assignments_loaded; /* load_assignments() populated targets[]; otherwise keep file lines */
@@ -1609,13 +1622,14 @@ enum { ONLINE_THEME = 64 };
 static bool host_assignment(const Target *target, unsigned album, unsigned track)
 {
     const Track *song = &albums[album].tracks[track];
-    return song->user_id != 0u ||
+    return is_christie_target(target) || song->user_id != 0u ||
         (target->entry == ONLINE_THEME && (album != 0u || !same_name(song->file, target->file)));
 }
 
 /* The target's slot and its twin's take source (NULL: their own tracks). */
 static bool assign_target(const Target *target, const RecompModSource *source)
 {
+    if (target->entry < 0) return false;
     bool fits = recomp_mod_assign(BGM, (unsigned)target->entry, source);
     if (target->twin >= 0) fits = recomp_mod_assign(BGM, (unsigned)target->twin, source) && fits;
     return fits;
@@ -1625,6 +1639,7 @@ static bool assign_target(const Target *target, const RecompModSource *source)
    track, when it does not fit. The target itself is the caller's to change. */
 static bool apply(Target *target)
 {
+    if (is_christie_target(target)) return true;
     if (target->entry < 0) return false;
     const RecompModSource *source = NULL;
     if (target->album >= 0) {
@@ -1901,7 +1916,7 @@ void recomp_jukebox_install(bool online)
     target_count = 0u;
     /* The music table's entries are the album's own tracks: what can replace them. */
     const Album *music = &albums[0];
-    for (unsigned t = 0u; t < music->count && target_count < MAX_MUSIC_ENTRIES; ++t) {
+    for (unsigned t = 0u; t < music->count && t < MAX_MUSIC_ENTRIES; ++t) {
         Target *target = &targets[target_count++];
         snprintf(target->file, sizeof target->file, "%s", music->tracks[t].file);
         snprintf(target->name, sizeof target->name, "%s", music->tracks[t].name);
@@ -1913,6 +1928,15 @@ void recomp_jukebox_install(bool online)
             if (same_name(name, target->file)) target->twin = (int)e;
         }
         target->album = target->track = -1;
+        target->default_track = (int)t;
+        if (same_name(target->file, HITOMI_BGM_FILE) && target_count < MAX_TARGETS) {
+            Target *christie = &targets[target_count++];
+            snprintf(christie->file, sizeof christie->file, "%s", CHRISTIE_SLOT_ID);
+            snprintf(christie->name, sizeof christie->name, "Christie");
+            christie->entry = christie->twin = -1;
+            christie->album = christie->track = -1;
+            christie->default_track = -1;
+        }
     }
     if (music->count > MAX_MUSIC_ENTRIES)
         fprintf(stderr, "recomp jukebox: only the first %d of %u music can be assigned\n",
@@ -2204,10 +2228,21 @@ const char *recomp_jukebox_track_name(unsigned track)
 
 bool recomp_jukebox_slot_song(unsigned slot, unsigned *album, unsigned *track)
 {
-    const bool assigned = slot < target_count && targets[slot].album >= 0;
-    *album = assigned ? (unsigned)targets[slot].album : 0u;
-    *track = assigned ? (unsigned)targets[slot].track : slot;
-    return assigned;
+    if (slot < target_count && targets[slot].album >= 0) {
+        *album = (unsigned)targets[slot].album;
+        *track = (unsigned)targets[slot].track;
+        return true;
+    }
+    if (slot < target_count && targets[slot].default_track >= 0) {
+        *album = 0u;
+        *track = (unsigned)targets[slot].default_track;
+        return false;
+    }
+    if (slot < target_count && is_christie_target(&targets[slot]) && find_christie_theme(album, track))
+        return false;
+    *album = album_count;
+    *track = slot;
+    return false;
 }
 
 bool recomp_jukebox_previewing(unsigned track)
@@ -2317,7 +2352,7 @@ const char *recomp_jukebox_status(void)
    assigned, until the next start. */
 static void reload_albums(void)
 {
-    static struct { char tab[sizeof albums[0].tab], file[sizeof albums[0].tracks[0].file]; } kept[MAX_MUSIC_ENTRIES];
+    static struct { char tab[sizeof albums[0].tab], file[sizeof albums[0].tracks[0].file]; } kept[MAX_TARGETS];
     char tab[sizeof albums[0].tab];
     snprintf(tab, sizeof tab, "%s", albums[page.album].tab);
     for (unsigned i = 0u; i < target_count; ++i) {
@@ -2436,6 +2471,13 @@ void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
         }
     }
     if (is_cpu_christie) {
+        const int christie_target = find_target(CHRISTIE_SLOT_ID);
+        if (christie_target >= 0 && targets[christie_target].album >= 0 && targets[christie_target].track >= 0) {
+            const unsigned a = (unsigned)targets[christie_target].album;
+            const unsigned t = (unsigned)targets[christie_target].track;
+            if (a < album_count && t < albums[a].count && play_versus(a, t, dsb_handle))
+                return;
+        }
         unsigned album = 0u, track = 0u;
         if (find_christie_theme(&album, &track) && play_versus(album, track, dsb_handle))
             return;
