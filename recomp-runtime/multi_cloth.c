@@ -188,8 +188,12 @@ static bool project_out_of_sphere_biased(float p[3], const float center[3], floa
         return project_out_of_sphere(p, center, r, fallback_axis, fallback_sign);
     }
     if (r <= 1e-6f) return false;
-    float u[3] = { (p[0] - center[0]) / r, (p[1] - center[1]) / r, (p[2] - center[2]) / r };
-    if (u[0] * u[0] + u[1] * u[1] + u[2] * u[2] >= 1.0f) return false;
+    const float dx = p[0] - center[0];
+    const float dy = p[1] - center[1];
+    const float dz = p[2] - center[2];
+    if (dx * dx + dy * dy + dz * dz >= r * r) return false;
+    const float inv_r = 1.0f / r;
+    float u[3] = { dx * inv_r, dy * inv_r, dz * inv_r };
     bias_unit_outward(u, pref);
     if (!vec3_normalize(u)) {
         u[0] = pref[0]; u[1] = 0.0f; u[2] = pref[2];
@@ -200,18 +204,25 @@ static bool project_out_of_sphere_biased(float p[3], const float center[3], floa
     return true;
 }
 
-static bool collide_point_local(const McCollider *c, float p[3], const float *pref, float margin)
+typedef struct McColPrep {
+    float r;
+    float rx, ry, rz;
+    float inv_rx, inv_ry, inv_rz;
+    float a2, inv_a2, a_len;
+    bool valid;
+    bool use_pref;
+} McColPrep;
+
+static bool collide_point_local(const McCollider *c, const McColPrep *prep, float p[3], const float *pref)
 {
     if (c->type == MC_COLLIDER_SPHERE) {
-        const float r = c->radius + margin;
-        return project_out_of_sphere_biased(p, c->p0, r, pref, 1u, 1.0f);
+        return project_out_of_sphere_biased(p, c->p0, prep->r, pref, 1u, 1.0f);
     }
     if (c->type == MC_COLLIDER_CAPSULE) {
-        const float r = c->radius + margin;
+        const float r = prep->r;
         const float ax = c->p1[0], ay = c->p1[1], az = c->p1[2];
-        const float a2 = ax * ax + ay * ay + az * az;
-        float t = a2 > 1e-12f
-            ? ((p[0] - c->p0[0]) * ax + (p[1] - c->p0[1]) * ay + (p[2] - c->p0[2]) * az) / a2
+        float t = prep->a2 > 1e-12f
+            ? ((p[0] - c->p0[0]) * ax + (p[1] - c->p0[1]) * ay + (p[2] - c->p0[2]) * az) * prep->inv_a2
             : 0.0f;
         if (t < 0.0f) t = 0.0f;
         else if (t > 1.0f) t = 1.0f;
@@ -222,11 +233,11 @@ static bool collide_point_local(const McCollider *c, float p[3], const float *pr
         if (pref != NULL) {
             return project_out_of_sphere_biased(p, q, r, pref, 2u, -1.0f);
         }
-        if (d2 > 1e-12f || a2 <= 1e-12f) {
+        if (d2 > 1e-12f || prep->a2 <= 1e-12f) {
             return project_out_of_sphere(p, q, r, 2u, -1.0f);
         }
         /* Node lies on the capsule centerline: push perpendicular to the capsule axis. */
-        const float ref[3] = { fabsf(az) < 0.9f * sqrtf(a2) ? 0.0f : 1.0f, 0.0f, fabsf(az) < 0.9f * sqrtf(a2) ? 1.0f : 0.0f };
+        const float ref[3] = { fabsf(az) < 0.9f * prep->a_len ? 0.0f : 1.0f, 0.0f, fabsf(az) < 0.9f * prep->a_len ? 1.0f : 0.0f };
         float perp[3];
         vec3_cross(c->p1, ref, perp);
         if (!vec3_normalize(perp)) { perp[0] = 1.0f; perp[1] = 0.0f; perp[2] = 0.0f; }
@@ -236,9 +247,12 @@ static bool collide_point_local(const McCollider *c, float p[3], const float *pr
         return true;
     }
     if (c->type == MC_COLLIDER_ELLIPSOID) {
-        if (c->p1[0] <= 1e-6f || c->p1[1] <= 1e-6f || c->p1[2] <= 1e-6f) return false;
-        const float rx = c->p1[0] + margin, ry = c->p1[1] + margin, rz = c->p1[2] + margin;
-        float u[3] = { (p[0] - c->p0[0]) / rx, (p[1] - c->p0[1]) / ry, (p[2] - c->p0[2]) / rz };
+        const float rx = prep->rx, ry = prep->ry, rz = prep->rz;
+        float u[3] = {
+            (p[0] - c->p0[0]) * prep->inv_rx,
+            (p[1] - c->p0[1]) * prep->inv_ry,
+            (p[2] - c->p0[2]) * prep->inv_rz,
+        };
         float d2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
         if (d2 >= 1.0f) return false;
         bias_unit_outward(u, pref);
@@ -258,8 +272,7 @@ static bool collide_point_local(const McCollider *c, float p[3], const float *pr
         return true;
     }
     if (c->type == MC_COLLIDER_OBB) {
-        if (c->p2[0] <= 1e-6f || c->p2[1] <= 1e-6f || c->p2[2] <= 1e-6f) return false;
-        const float hx = c->p2[0] + margin, hy = c->p2[1] + margin, hz = c->p2[2] + margin;
+        const float hx = prep->rx, hy = prep->ry, hz = prep->rz;
         const float *bx = c->obb_x, *by = c->obb_y, *bz = c->obb_z;
 
         const float rel[3] = { p[0] - c->p0[0], p[1] - c->p0[1], p[2] - c->p0[2] };
@@ -272,7 +285,7 @@ static bool collide_point_local(const McCollider *c, float p[3], const float *pr
         if (pref != NULL) {
             const float px_dir = pref[0] * bx[0] + pref[2] * bx[2];
             const float pz_dir = pref[0] * bz[0] + pref[2] * bz[2];
-            if ((lx / hx) * px_dir + (lz / hz) * pz_dir < 0.0f) {
+            if ((lx * prep->inv_rx) * px_dir + (lz * prep->inv_rz) * pz_dir < 0.0f) {
                 if (fabsf(pz_dir) >= fabsf(px_dir)) lz = pz_dir >= 0.0f ? hz : -hz;
                 else lx = px_dir >= 0.0f ? hx : -hx;
                 pushed = true;
@@ -487,42 +500,99 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
     const float bone_inv[MC_BONE_COUNT][16], float floor_y, bool is_reset, bool last_iter)
 {
     const bool is_skirt = (l->target_bone == 2u);
-    for (uint32_t c = 0u; c < l->collider_count; ++c) {
-        const McCollider *col = &l->colliders[c];
-        const float *mf = bone_fwd[col->bone];
-        const float *mi = bone_inv[col->bone];
-        const bool use_pref = is_skirt && is_lower_body_bone(col->bone);
-        const float margin = !is_skirt ? 0.0f : (col->bone == 2u ? 0.018f : 0.012f);
-        for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
-            const uint32_t i = l->free_nodes[fi];
-            float *wp = &l->pos[i * 3u];
-            float lp[3];
-            xform_point(mi, wp, lp);
-            float pref[3];
-            const float *pref_ptr = NULL;
-            if (use_pref) {
-                const float rx = l->nodes[i].rest[0];
-                const float rz = l->nodes[i].rest[2];
-                const float rlen = hypotf(rx, rz);
-                if (rlen > 1e-4f) {
-                    pref[0] = rx / rlen;
-                    pref[1] = 0.0f;
-                    pref[2] = rz / rlen;
-                    pref_ptr = pref;
+    const uint32_t col_count = l->collider_count <= 128u ? l->collider_count : 128u;
+    if (col_count > 0u && l->free_node_count > 0u) {
+        McColPrep prep[128];
+        bool any_valid = false;
+        for (uint32_t c = 0u; c < col_count; ++c) {
+            const McCollider *col = &l->colliders[c];
+            McColPrep *cp = &prep[c];
+            memset(cp, 0, sizeof *cp);
+            cp->use_pref = is_skirt && is_lower_body_bone(col->bone);
+            const float margin = !is_skirt ? 0.0f : (col->bone == 2u ? 0.018f : 0.012f);
+            if (col->type == MC_COLLIDER_SPHERE) {
+                cp->r = col->radius + margin;
+                cp->valid = true;
+            } else if (col->type == MC_COLLIDER_CAPSULE) {
+                cp->r = col->radius + margin;
+                cp->a2 = col->p1[0] * col->p1[0] + col->p1[1] * col->p1[1] + col->p1[2] * col->p1[2];
+                if (cp->a2 > 1e-12f) {
+                    cp->inv_a2 = 1.0f / cp->a2;
+                    cp->a_len = sqrtf(cp->a2);
+                }
+                cp->valid = true;
+            } else if (col->type == MC_COLLIDER_ELLIPSOID) {
+                if (col->p1[0] > 1e-6f && col->p1[1] > 1e-6f && col->p1[2] > 1e-6f) {
+                    cp->rx = col->p1[0] + margin;
+                    cp->ry = col->p1[1] + margin;
+                    cp->rz = col->p1[2] + margin;
+                    cp->inv_rx = 1.0f / cp->rx;
+                    cp->inv_ry = 1.0f / cp->ry;
+                    cp->inv_rz = 1.0f / cp->rz;
+                    cp->valid = true;
+                }
+            } else if (col->type == MC_COLLIDER_OBB) {
+                if (col->p2[0] > 1e-6f && col->p2[1] > 1e-6f && col->p2[2] > 1e-6f) {
+                    cp->rx = col->p2[0] + margin;
+                    cp->ry = col->p2[1] + margin;
+                    cp->rz = col->p2[2] + margin;
+                    cp->inv_rx = 1.0f / cp->rx;
+                    cp->inv_rz = 1.0f / cp->rz;
+                    cp->valid = true;
                 }
             }
-            if (!collide_point_local(col, lp, pref_ptr, margin)) continue;
-            const float ox = wp[0], oy = wp[1], oz = wp[2];
-            xform_point(mf, lp, wp);
-            if (!is_reset) {
-                float *pr = &l->prev[i * 3u];
-                pr[0] += wp[0] - ox;
-                pr[1] += wp[1] - oy;
-                pr[2] += wp[2] - oz;
-                if (last_iter) {
-                    pr[0] += (wp[0] - pr[0]) * 0.18f;
-                    pr[1] += (wp[1] - pr[1]) * 0.18f;
-                    pr[2] += (wp[2] - pr[2]) * 0.18f;
+            if (cp->valid) any_valid = true;
+        }
+        if (any_valid) {
+            const float *pref_base = l->root_stiff + (size_t)l->node_count;
+            for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
+                const uint32_t i = l->free_nodes[fi];
+                float *dst_wp = &l->pos[i * 3u];
+                float wp[3] = { dst_wp[0], dst_wp[1], dst_wp[2] };
+                const float ox = wp[0], oy = wp[1], oz = wp[2];
+                const float *pref_ptr = NULL;
+                if (is_skirt) {
+                    const float *node_pref = &pref_base[i * 3u];
+                    if (node_pref[0] != 0.0f || node_pref[2] != 0.0f) pref_ptr = node_pref;
+                }
+                int last_bone = -1;
+                bool lp_dirty = false;
+                unsigned hit_count = 0u;
+                float lp[3] = { 0.0f, 0.0f, 0.0f };
+                for (uint32_t c = 0u; c < col_count; ++c) {
+                    const McColPrep *cp = &prep[c];
+                    if (!cp->valid) continue;
+                    const McCollider *col = &l->colliders[c];
+                    if ((int)col->bone != last_bone) {
+                        if (lp_dirty) {
+                            xform_point(bone_fwd[last_bone], lp, wp);
+                            lp_dirty = false;
+                        }
+                        last_bone = (int)col->bone;
+                        xform_point(bone_inv[last_bone], wp, lp);
+                    }
+                    if (collide_point_local(col, cp, lp, cp->use_pref ? pref_ptr : NULL)) {
+                        lp_dirty = true;
+                        ++hit_count;
+                    }
+                }
+                if (lp_dirty) xform_point(bone_fwd[last_bone], lp, wp);
+                if (hit_count == 0u) continue;
+                dst_wp[0] = wp[0];
+                dst_wp[1] = wp[1];
+                dst_wp[2] = wp[2];
+                if (!is_reset) {
+                    float *pr = &l->prev[i * 3u];
+                    pr[0] += wp[0] - ox;
+                    pr[1] += wp[1] - oy;
+                    pr[2] += wp[2] - oz;
+                    if (last_iter) {
+                        for (unsigned h = 0u; h < hit_count; ++h) {
+                            pr[0] += (wp[0] - pr[0]) * 0.18f;
+                            pr[1] += (wp[1] - pr[1]) * 0.18f;
+                            pr[2] += (wp[2] - pr[2]) * 0.18f;
+                        }
+                    }
                 }
             }
         }
@@ -760,6 +830,7 @@ typedef struct McSavedState {
     uint32_t slot_gen[RECOMP_MULTI_CLOTH_SLOTS];
     uint32_t cat_gen;
     size_t blob_bytes;
+    size_t blob_cap;
     uint8_t *blob;
     bool failed;
 } McSavedState;
@@ -789,18 +860,28 @@ size_t recomp_multi_cloth_state_size(void)
 void recomp_multi_cloth_state_save(void *state)
 {
     McSavedState *out = (McSavedState *)state;
-    free(out->blob);
+    uint8_t *buf = out->blob;
+    size_t cap = out->blob_cap;
     memset(out, 0, sizeof *out);
+    out->blob = buf;
+    out->blob_cap = cap;
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
         out->slot_gen[s] = mc_slots[s].generation;
     }
     out->cat_gen = g_cat_gen;
     const size_t total = current_blob_bytes();
     if (total == 0u) return;
-    uint8_t *buf = (uint8_t *)malloc(total);
-    if (buf == NULL) {
-        out->failed = true;
-        return;
+    if (total > cap) {
+        uint8_t *grown = (uint8_t *)malloc(total);
+        if (grown == NULL) {
+            out->failed = true;
+            return;
+        }
+        free(buf);
+        buf = grown;
+        cap = total;
+        out->blob = buf;
+        out->blob_cap = cap;
     }
     uint8_t *p = buf;
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
@@ -815,7 +896,6 @@ void recomp_multi_cloth_state_save(void *state)
             memcpy(p, l->norm, vec_bytes); p += vec_bytes;
         }
     }
-    out->blob = buf;
     out->blob_bytes = total;
 }
 
@@ -825,6 +905,7 @@ void recomp_multi_cloth_state_release(void *state)
     free(saved->blob);
     saved->blob = NULL;
     saved->blob_bytes = 0u;
+    saved->blob_cap = 0u;
     saved->failed = false;
 }
 

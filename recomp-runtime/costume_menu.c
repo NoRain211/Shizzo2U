@@ -516,9 +516,11 @@ void recomp_costume_menu_poll(uint32_t present)
             choose_bank(b, menu.pending[b]);
     static bool shown;
     if (recomp_free_camera_active() && !menu.modifier_held) { shown = false; return; }
+    const bool want_overlay = now < menu.overlay_until || menu.modifier_held;
+    if (!want_overlay && !shown) return;
     RecompOverlayText text;
     recomp_overlay_clear(&text);
-    if (now < menu.overlay_until || menu.modifier_held) {
+    if (want_overlay) {
         recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 closes)" : "Swimsuit");
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             char line[RECOMP_OVERLAY_LINE_SIZE];

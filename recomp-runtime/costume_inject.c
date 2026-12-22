@@ -73,6 +73,9 @@ static struct {
     float skin_material[FIGHTERS][17];
     uint32_t skin_indices[FIGHTERS], skin_present[FIGHTERS];
     uint8_t last_ch[FIGHTERS], last_costume[FIGHTERS];
+    uint32_t slot_map_present[FIGHTERS];
+    uint32_t last_lookup_present, last_model;
+    int last_slot, last_obj;
     SlotMap slot_map[FIGHTERS];
 } inject;
 
@@ -117,9 +120,13 @@ void recomp_costume_inject_install(void)
     memset(&hands, 0, sizeof hands);
     native_hands_pref = -1;
     inject.initialized = true;
+    inject.last_lookup_present = UINT32_MAX;
+    inject.last_slot = -1;
+    inject.last_obj = -1;
     for (unsigned f = 0; f < FIGHTERS; ++f) {
         inject.posed_present[f] = UINT32_MAX;
         inject.pass_present[f] = UINT32_MAX;
+        inject.slot_map_present[f] = UINT32_MAX;
         inject.slot_map[f].hand_obj[0] = inject.slot_map[f].hand_obj[1] = -1;
         reset_fighter_hands(f);
     }
@@ -205,6 +212,48 @@ static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCost
     const bool keep_head = recomp_costume_menu_keep_head();
     const int opacity = keep_head ? recomp_costume_menu_opacity(menu_team % TEAMS) : 100;
     const bool keep_hands = keep_head && native_hands_enabled();
+    /* Whitelist only the pass-level target, camera, depth, fog and lighting
+       context so no combiner/reflection/filter state from the triggering
+       DOA2U sub-mesh can leak into suit parts. */
+    RecompD3dPresenterCommand base_command;
+    memset(&base_command, 0, sizeof base_command);
+    base_command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    {
+        RecompD3dPresenterDrawCommand *bd = &base_command.data.draw;
+        bd->target = template_draw->target;
+        memcpy(bd->viewport, template_draw->viewport, sizeof bd->viewport);
+        memcpy(bd->screen_space_offset, template_draw->screen_space_offset, sizeof bd->screen_space_offset);
+        bd->has_scissor = template_draw->has_scissor;
+        memcpy(bd->scissor, template_draw->scissor, sizeof bd->scissor);
+        memcpy(bd->projection, template_draw->projection, sizeof bd->projection);
+        bd->depth = template_draw->depth;
+        bd->directional = template_draw->directional;
+        bd->fog_mode = template_draw->fog_mode;
+        bd->fog_color = template_draw->fog_color;
+        bd->fog_start = template_draw->fog_start;
+        bd->fog_end = template_draw->fog_end;
+        bd->fog_density = template_draw->fog_density;
+        memcpy(bd->fog_depth, template_draw->fog_depth, sizeof bd->fog_depth);
+        bd->vertex_stride = 32;
+        bd->fvf = 0x112u;
+        memcpy(bd->transform, view_projection, sizeof view_projection);
+        memcpy(bd->view_projection, view_projection, sizeof view_projection);
+        bd->has_transform = true;
+        bd->cull_mode = RECOMP_D3D_CULL_NONE;
+        bd->has_interp_transforms = true;
+        memcpy(bd->interp_view, view, sizeof bd->interp_view);
+        memcpy(bd->interp_world[0], identity, sizeof identity);
+        if (bd->directional.enabled) {
+            memcpy(bd->directional.world_transforms[0], identity, sizeof identity);
+            memcpy(bd->directional.normal_transforms[0], identity, sizeof identity);
+        }
+        /* Always use standard Texture * Diffuse stage-0 modulation so suit parts
+           never inherit unlit/fullbright or alpha-stripped stage state. */
+        bd->directional.stage_mode = true;
+        bd->directional.stage[1] = 1.0f;
+        bd->directional.stage[3] = 1.0f;
+        bd->blend.color_write_mask = 15;
+    }
     for (int pass = 0; pass < (opacity < 100 ? 2 : 1); ++pass)
     for (uint32_t i = 0; i < a->part_count; ++i) {
         RecompCostumePart *p = &a->parts[i];
@@ -213,59 +262,24 @@ static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCost
         if (keep_hands && p->fist) continue;
         const bool cloth = (p->flags & 16u) != 0, faded = cloth && opacity < 100;
         if (faded != (pass == 1) || (faded && opacity <= 0)) continue;
-        RecompD3dPresenterCommand command;
-        memset(&command, 0, sizeof command);
-        command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        RecompD3dPresenterCommand command = base_command;
         RecompD3dPresenterDrawCommand *d = &command.data.draw;
-        /* Whitelist only the pass-level target, camera, depth, fog and lighting
-           context so no combiner/reflection/filter state from the triggering
-           DOA2U sub-mesh can leak into suit parts. */
-        d->target = template_draw->target;
-        memcpy(d->viewport, template_draw->viewport, sizeof d->viewport);
-        memcpy(d->screen_space_offset, template_draw->screen_space_offset, sizeof d->screen_space_offset);
-        d->has_scissor = template_draw->has_scissor;
-        memcpy(d->scissor, template_draw->scissor, sizeof d->scissor);
-        memcpy(d->projection, template_draw->projection, sizeof d->projection);
-        d->depth = template_draw->depth;
-        d->directional = template_draw->directional;
-        d->fog_mode = template_draw->fog_mode;
-        d->fog_color = template_draw->fog_color;
-        d->fog_start = template_draw->fog_start;
-        d->fog_end = template_draw->fog_end;
-        d->fog_density = template_draw->fog_density;
-        memcpy(d->fog_depth, template_draw->fog_depth, sizeof d->fog_depth);
         d->primitive_type = p->primitive;
         d->index_count = p->index_count;
         d->triangle_count = recomp_d3d_draw_triangle_count(p->primitive, p->index_count);
         d->vertex_count = p->vertex_count;
-        d->vertex_stride = 32;
-        d->fvf = 0x112u;
         d->vertex_bytes = p->skinned;
         d->index_bytes = p->indices;
-        memcpy(d->transform, view_projection, sizeof view_projection);
-        memcpy(d->view_projection, view_projection, sizeof view_projection);
-        d->has_transform = true;
-        d->cull_mode = RECOMP_D3D_CULL_NONE;
-        d->has_interp_transforms = true;
-        memcpy(d->interp_view, view, sizeof d->interp_view);
-        memcpy(d->interp_world[0], identity, sizeof identity);
         d->interp_source.vertex_address = 0xd0000000u | (fighter << 16) | (i & 0xffffu);
         if (d->directional.enabled) {
-            memcpy(d->directional.world_transforms[0], identity, sizeof identity);
-            memcpy(d->directional.normal_transforms[0], identity, sizeof identity);
             const bool is_skin = recomp_costume_part_is_skin(p);
             const float *pm = is_skin && inject.skin_indices[fighter] ? inject.skin_material[fighter] :
                 p->has_material ? p->material : NULL;
             relight(&d->directional, template_material, scene_lights, pm);
         }
         d->has_texture = p->texture >= 0;
-        /* Always use standard Texture * Diffuse stage-0 modulation so suit parts
-           never inherit unlit/fullbright or alpha-stripped stage state. */
-        d->directional.stage_mode = true;
         d->directional.stage[0] = d->has_texture ? 1.0f : 0.0f;
-        d->directional.stage[1] = 1.0f;
         d->directional.stage[2] = d->has_texture ? 1.0f : 0.0f;
-        d->directional.stage[3] = 1.0f;
         if (d->has_texture) {
             const RecompCostumeTexture *t = &a->textures[p->texture];
             d->texture = t->desc;
@@ -280,7 +294,6 @@ static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCost
             d->blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
             d->blend.op = RECOMP_D3D_BLEND_OP_ADD;
         }
-        d->blend.color_write_mask = 15;
         d->depth.depth_write_enable = (p->flags & 2u) != 0 && !faded;
         if (faded) {
             d->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_MODULATE_TEXTURE;
@@ -584,9 +597,21 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const uint32_t model = *recomp_memory_u32(ADDR_G_RENDER_MODEL);
     if (model < 0x00010000u) return false;
     int slot = -1;
-    for (unsigned s = 0; s < FIGHTERS; ++s) {
-        const uint32_t xpr = *recomp_memory_u32(ADDR_SLOT_XPR_BASE + s * SLOT_XPR_STRIDE);
-        if (xpr != 0u && model >= xpr && model - xpr < SLOT_XPR_SIZE) { slot = (int)s; break; }
+    int obj = -1;
+    bool have_cached_obj = false;
+    if (inject.last_lookup_present == present && inject.last_model == model) {
+        slot = inject.last_slot;
+        obj = inject.last_obj;
+        have_cached_obj = true;
+    } else {
+        for (unsigned s = 0; s < FIGHTERS; ++s) {
+            const uint32_t xpr = *recomp_memory_u32(ADDR_SLOT_XPR_BASE + s * SLOT_XPR_STRIDE);
+            if (xpr != 0u && model >= xpr && model - xpr < SLOT_XPR_SIZE) { slot = (int)s; break; }
+        }
+        inject.last_lookup_present = present;
+        inject.last_model = model;
+        inject.last_slot = slot;
+        inject.last_obj = -1;
     }
     if (slot < 0) return false;
 
@@ -602,14 +627,21 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const uint32_t bank_addr = guest_addr_ok(bone_ptr, DOA2U_BONES * 64u) ?
         bone_ptr : (ADDR_BONE_MATRICES + f * BONE_BANK_STRIDE);
 
-    const bool slot_changed = update_slot_map(s, ch, costume);
+    bool slot_changed = false;
+    if (inject.slot_map_present[s] != present) {
+        inject.slot_map_present[s] = present;
+        slot_changed = update_slot_map(s, ch, costume);
+    }
     if (slot_changed || inject.last_ch[f] != ch || inject.last_costume[f] != costume) {
         reset_fighter_hands(f);
         inject.last_ch[f] = ch;
         inject.last_costume[f] = costume;
     }
     SlotMap *sm = &inject.slot_map[s];
-    const int obj = find_slot_object(s, sm, model);
+    if (!have_cached_obj) {
+        obj = find_slot_object(s, sm, model);
+        inject.last_obj = obj;
+    }
     const bool is_head = obj >= 0 && mask_has(sm->head_mask, (uint32_t)obj);
     const bool is_head_rigid = obj >= 0 && mask_has(sm->head_rigid_mask, (uint32_t)obj);
     const bool keep_native_hands = native_hands_enabled();

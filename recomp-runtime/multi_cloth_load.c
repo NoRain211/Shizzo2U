@@ -444,7 +444,9 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     l->pos = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
     l->prev = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
     l->norm = (float *)calloc((size_t)l->node_count * 3u, sizeof(float));
-    l->root_stiff = (float *)calloc(l->node_count, sizeof(float));
+    /* Trailing node_count * 3 floats store precomputed normalized rest_pref
+       vectors (rx/rlen, 0, rz/rlen) without altering multi_cloth_internal.h. */
+    l->root_stiff = (float *)calloc((size_t)l->node_count * 4u, sizeof(float));
 
     if (l->nodes == NULL || l->pos == NULL || l->prev == NULL || l->norm == NULL || l->root_stiff == NULL ||
         (l->pin_count && l->pins == NULL) || (l->edge_count && l->edges == NULL) ||
@@ -453,12 +455,21 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
         return false;
     }
 
+    float *pref_base = l->root_stiff + (size_t)l->node_count;
     for (uint32_t i = 0u; i < l->node_count; ++i, pos += 16u) {
         l->nodes[i].rest[0] = rd_f32(data + pos + 0u);
         l->nodes[i].rest[1] = rd_f32(data + pos + 4u);
         l->nodes[i].rest[2] = rd_f32(data + pos + 8u);
         l->nodes[i].is_free = rd_u32(data + pos + 12u) != 0u ? 1u : 0u;
         if (!finite3(l->nodes[i].rest)) return false;
+        const float rx = l->nodes[i].rest[0];
+        const float rz = l->nodes[i].rest[2];
+        const float rlen = hypotf(rx, rz);
+        if (rlen > 1e-4f) {
+            pref_base[i * 3u + 0u] = rx / rlen;
+            pref_base[i * 3u + 1u] = 0.0f;
+            pref_base[i * 3u + 2u] = rz / rlen;
+        }
     }
     for (uint32_t i = 0u; i < l->pin_count; ++i, pos += 16u) {
         l->pins[i].node = rd_u16(data + pos + 0u);

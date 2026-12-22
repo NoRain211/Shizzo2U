@@ -25,6 +25,20 @@ typedef struct RecompCostumeTexture {
     uint32_t byte_count, palette_count;
 } RecompCostumeTexture;
 
+typedef struct RecompCostumeFollowVertex {
+    uint32_t vertex;
+    float base_twist;
+    float neck;
+    float h[3];
+    float hn[3];
+} RecompCostumeFollowVertex;
+
+typedef struct RecompCostumeWrapVertex {
+    uint32_t vertex;
+    uint32_t src[3];
+    float weight[3];
+} RecompCostumeWrapVertex;
+
 typedef struct RecompCostumePart {
     uint32_t stride, fvf, primitive, vertex_count, index_count, flags, world_count;
     int32_t texture;
@@ -52,8 +66,12 @@ typedef struct RecompCostumePart {
     RecompSuitLegVertex *leg;
     bool leg_moved;
     float *follow_delta;
-    uint32_t *wrap;
-    float *wrap_w;
+    bool follow_cached;
+    bool follow_delta_dirty;
+    uint32_t follow_count;
+    RecompCostumeFollowVertex *follow_list;
+    uint32_t wrap_count;
+    RecompCostumeWrapVertex *wrap_list;
 } RecompCostumePart;
 
 typedef struct RecompCostumeAssetSkirt {

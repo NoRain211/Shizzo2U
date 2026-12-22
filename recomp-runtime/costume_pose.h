@@ -7,6 +7,7 @@
 #include "costume_asset.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct RecompCostumeFighterPose {
@@ -18,6 +19,8 @@ typedef struct RecompCostumeFighterPose {
     uint32_t skirt_serial;
     const RecompCostumeAsset *skirt_asset;
     uint32_t skirt_count, chain_count;
+    float *normal_scratch;
+    size_t normal_scratch_cap;
     /* Bone-local wrist translation (left=bone 5, right=bone 11) that seats
        DOA2U's live animated hand onto DOAXBV's posed wrist. */
     float hand_shift[2][3];
