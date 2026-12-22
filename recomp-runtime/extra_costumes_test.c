@@ -9,6 +9,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define test_mkdir(p) _mkdir(p)
+#define test_rmdir(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define test_mkdir(p) mkdir(p, 0755)
+#define test_rmdir(p) rmdir(p)
+#endif
 
 /* Synthetic fighter: 20 groups, an alternate in the first group, a gap
    in the file IDs, two valid additions (one ordinary, one oversized XPR),
@@ -174,6 +184,8 @@ void recomp_mod_note_xpr_read(uint32_t address, const char *path)
 }
 
 static bool christie_mods = false;
+static bool manifest_mods = false;
+static const char *manifest_paths[8];
 static void stub_christie_unlocked(void)
 {
     if ((uint8_t)kernel_arg(1u) == 20u) kernel_return_caller_cleanup(5u);
@@ -184,6 +196,17 @@ static void stub_fallback_read(void) { kernel_return_caller_cleanup(7u); }
 const char *recomp_mod_replacement(const char *key)
 {
     if (!mods) return NULL;
+    if (manifest_mods) {
+        if (strcmp(key, "costumes/05/00.xpr") == 0) return manifest_paths[0];
+        if (strcmp(key, "costumes/05/00.cat") == 0) return manifest_paths[1];
+        if (strcmp(key, "costumes/05/01.xpr") == 0) return manifest_paths[2];
+        if (strcmp(key, "costumes/05/01.cat") == 0) return manifest_paths[3];
+        if (strcmp(key, "costumes/05/02.xpr") == 0) return manifest_paths[4];
+        if (strcmp(key, "costumes/05/02.cat") == 0) return manifest_paths[5];
+        if (strcmp(key, "costumes/05/03.xpr") == 0) return manifest_paths[6];
+        if (strcmp(key, "costumes/05/03.cat") == 0) return manifest_paths[7];
+        return NULL;
+    }
     if (christie_mods) {
         if (strcmp(key, "costumes/20/00.xpr") == 0) return test_paths[2];
         if (strcmp(key, "costumes/20/00.cat") == 0) return test_paths[3];
@@ -533,6 +556,50 @@ int main(void)
     call(0x123e90u, 0u, STATE, 0u);
     CHECK(stub_confirmed_col == 2u && stub_confirm_preview_col == 1u);
     pad_held_override = 0u; stub_confirm = false;
+    /* Both preset paths pass the row's first ID to select_set_slot_pick.
+       Show the restored color immediately, without its held-button hair. */
+    ram[STATE + 0x13u] = 81u;
+    recomp_runtime.registers.edi = STATE;
+    WORD(STACK) = 0x11fb64u;
+    call(0x12e890u, 0u, 0u, 7u);
+    CHECK(stub_last_set_costume == 80u && ram[STATE + 0x13u] == 81u);
+    CHECK(WORD(STACK + 12u) == 7u);
+    stub_confirm = true;
+    call(0x123e90u, 0u, STATE, 0u);
+    CHECK(stub_confirmed_col == 1u && stub_confirm_preview_col == 1u);
+    stub_confirm = false;
+    recomp_runtime.registers.edi = 0u;
+    recomp_runtime.registers.esi = STATE;
+    WORD(STACK) = 0x11fe88u;
+    ram[STATE] = 1u;
+    ram[STATE + 0x13u] = 5u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 5u && ram[STATE + 0x13u] == 5u);
+    call(0x12e890u, 0u, 0u, 7u);
+    CHECK(stub_last_set_costume == 7u); /* different row */
+    call(0x12e890u, 4u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* invalid preview slot */
+    call(0x12e890u, 0u, 0u, 5u);
+    CHECK(stub_last_set_costume == 5u); /* non-zero column passthrough */
+    ram[STATE + 0x13u] = 0xffu;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* invalid saved variant ID */
+    ram[STATE + 0x13u] = 5u;
+    ram[STATE + 0x12u] = CHARACTER;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* mismatched character */
+    ram[STATE + 0x12u] = 0u;
+    recomp_runtime.registers.esi = 0u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* null state pointer */
+    recomp_runtime.registers.esi = STATE;
+    recomp_extra_costumes_set_online(true);
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u);
+    recomp_extra_costumes_set_online(false);
+    WORD(STACK) = 0u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u); /* unrelated caller */
     /* Mirror collision in merged/multi-variant groups: Zack group 1 merges stock Cos.2 (id 1) and Cos.6 (id 5). */
     memset(ram + 0x00df5898u, 0xff, 14u);
     memset(ram + 0x00855bf4u, 0xff, 14u);
@@ -641,6 +708,14 @@ int main(void)
     unlocked = 3u;
     CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
+    /* Locked merged variant (id 5) is not substituted on preset return in Earn mode. */
+    ram[STATE + 0x12u] = 0u;
+    ram[STATE + 0x13u] = 5u;
+    recomp_runtime.registers.esi = STATE;
+    WORD(STACK) = 0x11fe88u;
+    call(0x12e890u, 0u, 0u, 1u);
+    CHECK(stub_last_set_costume == 1u);
+    WORD(STACK) = 0u;
     unlocked = 20u;
 
     /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
@@ -701,6 +776,291 @@ int main(void)
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
     CHECK(recomp_runtime.registers.eax == 7u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
+
+    /* Authoritative source metadata & browser enumeration:
+       - Unmodified DOA2U stock -> DOA2U
+       - Unmodified Christie base -> DOA3
+       - Manifest-claimed DOA3 / DOA4 mods -> DOA3 / DOA4 with stem label
+       - Unlabelled mod (even in a folder named kas06) and contradictory dual-manifest mod -> UNKNOWN
+       - Preview helper updates record group/variant and enforces taken checks. */
+    {
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+#error "RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA must be defined"
+#endif
+        RecompCostumeEntry list[32];
+        /* Christie's 5 base outfits report DOA3; her 2 unlabelled extra mods report UNKNOWN. */
+        const unsigned cri_n = recomp_extra_costumes_list_entries(20u, 0u, list, 32u);
+        CHECK(cri_n == 7u);
+        CHECK(list[0].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[0].label, "COS. 1") == 0);
+        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[4].label, "COS. 5") == 0);
+        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[5].label, "COS. 6") == 0);
+        CHECK(list[6].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[6].label, "COS. 7") == 0);
+
+        /* Set up 4 mod directories: DOA3 manifest, DOA4 manifest, unlabelled "kas06", and dual-manifest conflict. */
+        test_mkdir("ec_src_test");
+        test_mkdir("ec_src_test/m_doa3");
+        test_mkdir("ec_src_test/m_doa3/costumes");
+        test_mkdir("ec_src_test/m_doa3/costumes/05");
+        test_mkdir("ec_src_test/m_doa4");
+        test_mkdir("ec_src_test/m_doa4/costumes");
+        test_mkdir("ec_src_test/m_doa4/costumes/05");
+        test_mkdir("ec_src_test/kas06");
+        test_mkdir("ec_src_test/kas06/costumes");
+        test_mkdir("ec_src_test/kas06/costumes/05");
+        test_mkdir("ec_src_test/m_both");
+        test_mkdir("ec_src_test/m_both/costumes");
+        test_mkdir("ec_src_test/m_both/costumes/05");
+
+        manifest_paths[0] = "ec_src_test/m_doa3/costumes/05/00.xpr";
+        manifest_paths[1] = "ec_src_test/m_doa3/costumes/05/00.cat";
+        manifest_paths[2] = "ec_src_test/m_doa4/costumes/05/01.xpr";
+        manifest_paths[3] = "ec_src_test/m_doa4/costumes/05/01.cat";
+        manifest_paths[4] = "ec_src_test/kas06/costumes/05/02.xpr";
+        manifest_paths[5] = "ec_src_test/kas06/costumes/05/02.cat";
+        manifest_paths[6] = "ec_src_test/m_both/costumes/05/03.xpr";
+        manifest_paths[7] = "ec_src_test/m_both/costumes/05/03.cat";
+        for (unsigned k = 0u; k < 4u; ++k) {
+            write_file(manifest_paths[k * 2u], xpr0, sizeof xpr0, sizeof xpr0, 1u);
+            write_file(manifest_paths[k * 2u + 1u], cat0, sizeof cat0, sizeof cat0, 2u);
+        }
+        {
+            FILE *mf = fopen("ec_src_test/m_doa3/costumes/._doa3_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs("{\"stems\": {\"kasa2\": \"costumes/05/00\"}}\n", mf); fclose(mf); }
+            mf = fopen("ec_src_test/m_doa4/costumes/._doa4_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) {
+                fputs("{\"version\": 1, \"ok\": true, \"nil\": null, \"arr\": [false, -3.5e+1], "
+                      "\"stems\": {\"kas06\": \"costumes/05/01\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
+                fclose(mf);
+            }
+            mf = fopen("ec_src_test/m_both/costumes/._doa3_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs("{\"stems\": {\"x3\": \"costumes/05/03\"}}\n", mf); fclose(mf); }
+            mf = fopen("ec_src_test/m_both/costumes/._doa4_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs("{\"stems\": {\"x4\": \"costumes/05/03\"}}\n", mf); fclose(mf); }
+        }
+
+        /* Restore Kasumi's stock pointers and reinstall with manifest mods. */
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        unlocked = 2u;
+        christie_mods = false;
+        manifest_mods = true;
+        mods = true;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        const unsigned kas_n = recomp_extra_costumes_list_entries(5u, 0u, list, 32u);
+        CHECK(kas_n == 6u);
+        CHECK(list[0].source == RECOMP_COSTUME_SOURCE_DOA2U && list[0].group == 0u);
+        CHECK(list[1].source == RECOMP_COSTUME_SOURCE_DOA2U && list[1].group == 1u);
+        CHECK(list[2].source == RECOMP_COSTUME_SOURCE_DOA3 && strstr(list[2].label, "kasa2") != NULL);
+        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
+        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[4].label, "kas06") == NULL);
+        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN);
+
+        /* Mixed ownership: a later mod overrides only the CAT while the winning
+           XPR stays in the manifest mod's directory. Both resolved files must
+           belong to the same mod, so attribution falls back to UNKNOWN. */
+        test_mkdir("ec_src_test/m_cat_override");
+        test_mkdir("ec_src_test/m_cat_override/costumes");
+        test_mkdir("ec_src_test/m_cat_override/costumes/05");
+        write_file("ec_src_test/m_cat_override/costumes/05/01.cat", cat0, sizeof cat0, sizeof cat0, 2u);
+        const char *doa4_cat = manifest_paths[3];
+        manifest_paths[3] = "ec_src_test/m_cat_override/costumes/05/01.cat";
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
+        /* Restore the same-mod pair before the remaining checks. */
+        manifest_paths[3] = doa4_cat;
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
+
+        /* Live preview switch updates record group and calls DOA2U preview loaders. */
+        const uint32_t st = 0x00df56b0u;
+        memset(ram + st, 0, 0x40u);
+        ram[st + 0x12u] = 5u;
+        ram[st + 0x14u] = 0u;
+        ram[st + 0x18u] = 0u;
+        memset(ram + 0x00df5898u, 0xff, 14u);
+        stub_online = false;
+        stub_load_calls = 0u;
+        CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 3u, 0u, true, false));
+        CHECK(ram[st] == 3u && stub_load_calls == 1u && recomp_extra_costumes_selected_variant(0u) == 0u);
+        /* Rejects out-of-range group. */
+        CHECK(!recomp_extra_costumes_preview_entry(0x1234u, st, 99u, 0u, true, false));
+
+        /* Malformed manifests (truncated, trailing garbage, invalid skipped values) must be rejected as UNKNOWN. */
+        static const char *bad_manifests[] = {
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"}} trailing",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\"}, \"extra\": nope}",
+            "{\"extra\": 01, \"stems\":{\"kas06\":\"costumes/05/01\"}}",
+            "{\"stems\":{\"kas06\":\"costumes/05/01\", \"bad\": 123}}",
+        };
+        for (unsigned b = 0u; b < sizeof bad_manifests / sizeof bad_manifests[0]; ++b) {
+            FILE *mf = fopen("ec_src_test/m_doa4/costumes/._doa4_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs(bad_manifests[b], mf); fclose(mf); }
+            WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+            ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+            recomp_extra_costumes_install();
+            recomp_extra_costumes_set_online(false);
+            CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+            CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
+        }
+
+        /* Stock-only preview must reset selected_var[side] after a nonzero modded variant on the same side. */
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+        ram[0x6e0ee8u] = 8u; ram[0x6e0f08u] = 8u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS; WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS; WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        ram[0x6e0ee8u + 20u] = 5u; ram[0x6e0f08u + 20u] = 5u;
+        unlocked = 8u;
+        manifest_mods = false;
+        christie_mods = false;
+        mods = true;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        ram[st + 0x12u] = 0u; /* Zack (modded: merged group 1 has variant 1) */
+        ram[st + 0x14u] = 0u;
+        ram[st + 0x18u] = 0u;
+        CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 1u, 1u, true, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 1u);
+        ram[st + 0x12u] = 20u; /* Christie (stock-only with christie_mods=false) */
+        CHECK(!recomp_extra_costumes_preview_entry(0x1234u, st, 0u, 0u, true, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 1u);
+        CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 0u, 0u, false, false));
+        CHECK(recomp_extra_costumes_selected_variant(0u) == 0u);
+
+        for (unsigned k = 0u; k < 8u; ++k) remove(manifest_paths[k]);
+        remove("ec_src_test/m_cat_override/costumes/05/01.cat");
+        remove("ec_src_test/m_doa3/costumes/._doa3_manifest.json");
+        remove("ec_src_test/m_doa4/costumes/._doa4_manifest.json");
+        remove("ec_src_test/m_both/costumes/._doa3_manifest.json");
+        remove("ec_src_test/m_both/costumes/._doa4_manifest.json");
+        test_rmdir("ec_src_test/m_cat_override/costumes/05");
+        test_rmdir("ec_src_test/m_cat_override/costumes");
+        test_rmdir("ec_src_test/m_cat_override");
+        test_rmdir("ec_src_test/m_doa3/costumes/05");
+        test_rmdir("ec_src_test/m_doa3/costumes");
+        test_rmdir("ec_src_test/m_doa3");
+        test_rmdir("ec_src_test/m_doa4/costumes/05");
+        test_rmdir("ec_src_test/m_doa4/costumes");
+        test_rmdir("ec_src_test/m_doa4");
+        test_rmdir("ec_src_test/kas06/costumes/05");
+        test_rmdir("ec_src_test/kas06/costumes");
+        test_rmdir("ec_src_test/kas06");
+        test_rmdir("ec_src_test/m_both/costumes/05");
+        test_rmdir("ec_src_test/m_both/costumes");
+        test_rmdir("ec_src_test/m_both");
+        test_rmdir("ec_src_test");
+    }
+
+    /* Kasumi (5, 20 stock groups, 80 IDs) folds stock groups 1->0, 3->2, 5->4.
+       Verify recomp_extra_costume_stock_id returns the original unfolded stock IDs
+       even while IDS/WIDTHS are folded (both Unlock All and Earn mode). */
+    {
+        enum {
+            KAS_IDS = 0x200000u, KAS_WIDTHS = 0x200100u, KAS_PAIRS = 0x200200u, KAS_VALUES = 0x200400u
+        };
+        WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+        ram[0x6e0ee8u] = 8u; ram[0x6e0f08u] = 8u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS; WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS; WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        ram[0x6e0ee8u + 20u] = 5u; ram[0x6e0f08u + 20u] = 5u;
+        WORD(0x6e0f28u + 5u * 4u) = KAS_IDS;
+        WORD(0x6e0fa0u + 5u * 4u) = KAS_WIDTHS;
+        WORD(0x693b54u + 5u * 8u) = KAS_PAIRS;
+        WORD(0x6b2870u + 5u * 4u) = KAS_VALUES;
+        ram[0x6e0ee8u + 5u] = 80u;
+        ram[0x6e0f08u + 5u] = 20u;
+        memset(ram + KAS_WIDTHS, 4, 20u);
+        for (unsigned i = 0u; i < 80u; ++i) {
+            ram[KAS_IDS + i] = (uint8_t)i;
+            WORD(KAS_PAIRS + i * 4u) = (0x1000u + 2u * i) | ((0x1001u + 2u * i) << 16);
+            ram[KAS_VALUES + i] = 1u;
+        }
+        mods = true;
+        manifest_mods = false;
+        christie_mods = false;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        unlocked = 20u;
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 16u); /* 14 folded stock rows + 2 extra groups */
+        uint8_t sid = 0xffu;
+        CHECK(recomp_extra_costume_stock_id(5u, 0u, 0u, &sid) == 1 && sid == 0u);
+        CHECK(recomp_extra_costume_stock_id(5u, 1u, 0u, &sid) == 1 && sid == 4u);
+        CHECK(recomp_extra_costume_stock_id(5u, 2u, 0u, &sid) == 1 && sid == 8u);
+        CHECK(recomp_extra_costume_stock_id(5u, 4u, 0u, &sid) == 1 && sid == 16u);
+        /* Folded row 1 col 0 is stock group 2 (id 8); folded row 2 col 0 is stock group 4 (id 16). */
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u]] == 8u);
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u] + ram[WORD(0x6e0fa0u + 5u * 4u) + 1u]] == 16u);
+        /* Earn mode (unlocked = 2): folded row 1 shifts to extra costume 80, yet stock_id stays 4. */
+        unlocked = 2u;
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 3u); /* 1 merged stock row + 2 extra groups */
+        CHECK(ram[WORD(0x6e0f28u + 5u * 4u) + ram[WORD(0x6e0fa0u + 5u * 4u) + 0u]] == 80u);
+        CHECK(recomp_extra_costume_stock_id(5u, 1u, 0u, &sid) == 1 && sid == 4u);
+        /* Out-of-range group/col on active row returns 0; unmodded fighter returns -1. */
+        CHECK(recomp_extra_costume_stock_id(5u, 20u, 0u, &sid) == 0);
+        CHECK(recomp_extra_costume_stock_id(5u, 0u, 4u, &sid) == 0);
+        CHECK(recomp_extra_costume_stock_id(1u, 0u, 0u, &sid) == -1);
+
+        /* Kasumi Story manual path (0xc6f28 / 0xc6f3f / 0xc6f50 / shared 0xc7010):
+           test both Earn mode (unlocked=2) and Unlock All (unlocked=20). */
+        const unsigned kas_unlocks[2] = { 2u, 20u };
+        for (unsigned ui = 0u; ui < 2u; ++ui) {
+            unlocked = kas_unlocks[ui];
+            call(0x11e410u, 5u, 0u, 0u);
+            /* Clone lookup (5,2,0,0) from 0xc6f28 returns original stock id 8. */
+            WORD(STACK) = 0x000c6f28u;
+            CHECK(call(0x11e570u, 5u, 2u, 0u) == 8u);
+            /* Shared return 0xc7010 preserves (5,3,0,0) -> original stock id 12. */
+            WORD(STACK) = 0x000c7010u;
+            CHECK(call(0x11e570u, 5u, 3u, 0u) == 12u);
+            /* Mirror comparisons (0xc6f3f / 0xc6f50) use original stock groups:
+               stock group 2 (ids 8..11) matches; stock group 3 (id 12) and extra 80 do not. */
+            WORD(STACK) = 0x000c6f3fu;
+            CHECK(call(0x11e490u, 5u, 8u, 0x90u) == 2u && ram[0x90] == 0u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 10u, 0x90u) == 2u && ram[0x90] == 2u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 12u, 0x90u) == 3u && ram[0x90] == 0u);
+            WORD(STACK) = 0x000c6f50u;
+            CHECK(call(0x11e490u, 5u, 80u, 0x90u) == 20u && ram[0x90] == 0u);
+        }
+        /* Non-story / shared-return / ordinary select isolation (with unlocked=20): */
+        unlocked = 20u;
+        call(0x11e410u, 5u, 0u, 0u);
+        /* Ordinary caller on 0x11e570 still delegates to sub_0011E570 (stub returns 80). */
+        WORD(STACK) = 0x00123456u;
+        CHECK(call(0x11e570u, 5u, 2u, 0u) == 80u);
+        /* Shared return 0xc7010 with plain group 1, other char, or other group still delegates. */
+        WORD(STACK) = 0x000c7010u;
+        CHECK(call(0x11e570u, 5u, 1u, 0u) == 80u);
+        CHECK(call(0x11e570u, 0u, 3u, 0u) == 80u);
+        CHECK(call(0x11e570u, 5u, 4u, 0u) == 80u);
+        /* Ordinary caller on 0x11e490 still returns folded row 1 col 4 for stock id 12. */
+        WORD(STACK) = 0x00123456u;
+        CHECK(call(0x11e490u, 5u, 12u, 0x90u) == 1u && ram[0x90] == 4u);
+        /* Non-Kasumi char at 0xc6f3f / 0xc6f50 still uses folded row (Zack id 5 -> row 1 col 1). */
+        WORD(STACK) = 0x000c6f3fu;
+        CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
+        WORD(STACK) = 0x000c6f50u;
+        CHECK(call(0x11e490u, 0u, 5u, 0x90u) == 1u && ram[0x90] == 1u);
+        WORD(STACK) = 0u;
+    }
+
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;

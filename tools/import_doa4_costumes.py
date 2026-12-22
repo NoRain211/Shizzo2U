@@ -36,6 +36,7 @@ from costume_format import (
     allocate_primary_slot,
     extra_pair_counts_in,
     find_mod_primary_slots,
+    find_mod_stock_slots,
     next_slots_in,
     occupied_slots_in,
     publish_mod_files,
@@ -139,6 +140,7 @@ def plan_doa4_layout(
     existing_pair_counts=None,
     existing_mod_slots=None,
     preserve_primary_slots=None,
+    preserve_stock_slots=None,
     existing_active_keys=None,
     include_christie=False,
 ):
@@ -161,15 +163,25 @@ def plan_doa4_layout(
         pair_counts = {c: len(slots) for c, slots in occupied.items()}
     mod_slots = {k.lower(): v for k, v in (existing_mod_slots or {}).items()}
     preserve = {k.lower(): v for k, v in (preserve_primary_slots or {}).items()}
+    preserve_stock = {k.lower(): v for k, v in (preserve_stock_slots or {}).items()}
     active_keys = set(existing_active_keys or ())
     # A hairstyle in another pack would attach to our variant even if its base is missing.
     stock_keys = {(c, stem.partition("h")[0]) for c, stem in active_keys if stem.startswith("s")}
-    # Keep preferred columns free for other DOA4 variants even during --only imports.
-    reserved = {
-        (FIGHTERS[name[:3]][0], f"s{group:02d}_{col}")
-        for name, (group, col) in STOCK_VARIANT_OF.items()
-    }
     other_primaries = set(mod_slots.values())
+    # Keep preferred columns free only for variants without a usable installed column.
+    selected = {name for name, _ in playable}
+    reserved = set()
+    preserved_stock = {}
+    for name, (stock_group, col) in sorted(STOCK_VARIANT_OF.items()):
+        char_id = FIGHTERS[name[:3]][0]
+        kept = preserve_stock.get(name)
+        if kept and kept[:2] == (char_id, stock_group) and 0 <= kept[2] < MAX_STOCK_EXTRAS:
+            key = (char_id, f"s{stock_group:02d}_{kept[2]}")
+            if name not in selected or key not in stock_keys:
+                stock_keys.add(key)
+                preserved_stock[name] = kept[2]
+                continue
+        reserved.add((char_id, f"s{stock_group:02d}_{col}"))
 
     def reserve_pair(host, char_id):
         used = pair_counts.get(char_id, 0)
@@ -220,15 +232,18 @@ def plan_doa4_layout(
         char_id, _ = ALL_FIGHTERS[host]
         if name in STOCK_VARIANT_OF:
             stock_group, col = STOCK_VARIANT_OF[name]
-            # Lower columns are reserved for DOA3 Booster Pack or earlier DOA4 variants.
-            for candidate in range(col, MAX_STOCK_EXTRAS):
-                target_stem = f"s{stock_group:02d}_{candidate}"
-                key = (char_id, target_stem)
-                if key not in stock_keys and (candidate == col or key not in reserved):
-                    stock_keys.add(key)
-                    break
+            if name in preserved_stock:
+                target_stem = f"s{stock_group:02d}_{preserved_stock[name]}"
             else:
-                raise ValueError(f"{name}: no free variant column on {host} stock group {stock_group}")
+                # Lower columns are reserved for DOA3 Booster Pack or earlier DOA4 variants.
+                for candidate in range(col, MAX_STOCK_EXTRAS):
+                    target_stem = f"s{stock_group:02d}_{candidate}"
+                    key = (char_id, target_stem)
+                    if key not in stock_keys and (candidate == col or key not in reserved):
+                        stock_keys.add(key)
+                        break
+                else:
+                    raise ValueError(f"{name}: no free variant column on {host} stock group {stock_group}")
             reserve_pair(host, char_id)
             planned.append((name, host, Path("costumes", f"{char_id:02d}", target_stem)))
         elif name in VARIANT_OF:
@@ -369,12 +384,21 @@ def _primary_installed(out_dir, parent_name, parent_rel_stem):
     return dst.with_suffix(".xpr").is_file() and dst.with_suffix(".cat").is_file()
 
 
+# Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
+MANIFEST_REL = Path("costumes", "._doa4_manifest.json")
+
+
+def _manifest_bytes(stems_map):
+    return (json.dumps({"stems": dict(sorted(stems_map.items()))}, indent=2) + "\n").encode("utf-8")
+
+
 def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
     """Stage and swap one DOA4 costume mod's files into `out_dir/name`."""
     mod_dir = safe_mod_dir(out_dir, name)
     new_files = {
         rel_stem.with_suffix(".xpr"): xpr,
         rel_stem.with_suffix(".cat"): cat,
+        MANIFEST_REL: _manifest_bytes({name.lower(): rel_stem.as_posix()}),
     }
     if mcl:
         new_files[rel_stem.with_suffix(".mcl")] = mcl
@@ -446,6 +470,8 @@ def _remove_stale_costumes(out_dir, name):
         for p in sorted(costumes_dir.rglob("*"))
         if p.is_file() and p.suffix.lower() in (".xpr", ".cat", ".mcl")
     ]
+    if (mod_dir / MANIFEST_REL).is_file():
+        stale.append(MANIFEST_REL)
     if stale:
         publish_mod_files(out_dir, name, {}, remove_paths=stale)
 
@@ -461,6 +487,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     include_christie = christie_skeleton is not None
 
     all_primary = find_mod_primary_slots(out_dir)
+    all_stock = find_mod_stock_slots(out_dir)
 
     def _has_valid_installed_primary(parent_name, expected_char):
         inst = all_primary.get(parent_name)
@@ -509,6 +536,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
         existing_pair_counts=existing_pairs,
         existing_mod_slots=installed_primaries,
         preserve_primary_slots=preserve_primaries,
+        preserve_stock_slots=all_stock,
         existing_active_keys=existing_keys,
         include_christie=include_christie,
     )
@@ -522,9 +550,19 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
-    effect_packs = load_stock_effect_packs(disc_dir, templates)
+    effect_packs, effect_errors = {}, {}
+    for tmpl_host in sorted(stock_hosts):
+        try:
+            effect_packs.update(load_stock_effect_packs(disc_dir, {tmpl_host: templates[tmpl_host]}))
+        except Exception:
+            effect_errors[tmpl_host] = traceback.format_exc()
     tasks = []
+    by_name = {}
     for name, host, _rel_stem in planned:
+        tmpl_host = "kor" if host == "cri" else host
+        if tmpl_host in effect_errors:
+            by_name[name] = (None, None, None, None, effect_errors[tmpl_host])
+            continue
         body_tpr, body_cat = bodies[name]
         default_head = f"{name[:3]}aa"
         head_stem = HELENA_HEAD_CAT.get(name, default_head)
@@ -533,7 +571,6 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
         if head_pair is None:
             head_pair = heads.get(default_head)
             head_bow_override = head_stem == default_head
-        tmpl_host = "kor" if host == "cri" else host
         tasks.append((
             name,
             body_tpr,
@@ -548,7 +585,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             head_bow_override,
         ))
 
-    by_name = {r[0]: r[1:] for r in run_parallel(_convert_worker, tasks, jobs)}
+    by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
 
     written, failed = 0, 0
     failed_names = set()

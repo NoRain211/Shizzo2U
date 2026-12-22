@@ -304,12 +304,14 @@ current 60 Hz packets. Matched draws then:
 
 - TRS/quaternion-slerp cameras and rigid or skinned bone transforms, snapping on
   cuts and teleports, and recompute lighting normals and reflection matrices;
-- lerp CPU-deformed fixed-topology 3D vertex buffers (positions and
-  renormalized normals, guarded against particle wraps);
+- lerp CPU-deformed fixed-topology 3D vertex buffers with a particle wrap guard.
+  Normal length interpolates separately from direction so snow imprints retain
+  their shading between game frames;
 - interpolate the six boot programmable vertex shaders' transform, eye and
   projection constants (water, floor mirror, stage bump and effects);
-- slide 2D UI and menu quads, hashing texcoords so changing digits and glyphs
-  never morph, and excluding offscreen and render-target post-process passes.
+- slide 2D UI and menu quads, hashing texcoords so changing sprites never
+  morph, pinning stationary UI quads before bucket assignment, and excluding
+  `A8` font glyphs, offscreen passes and render-target post-process passes.
 
 Intermediate sub-frames skip visibility queries, `GetBackBuffer(-1)` copies
 and live target reconfigurations.
@@ -414,6 +416,22 @@ verified 720x480 linear BGRA8/D24S8 mode (including the 2x horizontal
 supersample type `0x2021`) and two caller-provided color headers plus depth. It
 validates their storage before creating the host device and publishes the
 static guest device only after host creation succeeds.
+
+When the driver removes the Direct3D 11 device (a reset after a GPU hang,
+`DXGI_ERROR_DEVICE_HUNG`, or a driver update), the presenter makes a new
+device and swap chain for the same window and drops its GPU caches. The
+command that finds the loss is dropped and the next frame draws on the new
+device; a `VISIBILITY_BEGIN` that finds it is retried. Textures upload again
+from guest memory, render targets hold nothing until the game draws them
+again, and occlusion counts that were open or waiting when the device was lost
+resolve as 0 pixels. A coverage probe that finds the loss reports covered true
+without measuring. It never falls back to WARP and stops after five tries a
+second apart; after that, commands fail rather than use released resources.
+`testDeviceRecovery` forces the rebuild and skips WARP. Presenter test runs on
+an RTX 4070 SUPER also hit real `DXGI_ERROR_DEVICE_HUNG` resets and kept
+running; a reset during a game session is untested, and a recovery between
+`PersistDisplay` and its `CopyRects` restore leaves the saved front buffer
+empty. The SDL_GPU presenter still stops on a lost device.
 
 On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
 through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
@@ -1075,18 +1093,31 @@ The same Up/Down pair on The Aerial Gardens row steps its id between 15
 `0x03ff0c68`, so the game's stage table is not written and rollback restores
 the pick; a copy is seeded from the retail table the first time anything reads
 it, so a lookup before the grid opens (a remembered stage restored at boot)
-still sees the row's retail ids. These rows step only offline (while
-`frontend_online_select_enabled` is false): the peer's per-player pad block
-holds local pads, and these rows do not broadcast a step as Miyama's does. The White Storm toggle is offline only
-too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
-at all. That row toggles the flag at `0x6fe9d0`, the same u32 its own confirm
-sets from X; the choice lives at `0x03ff0c40`, and the game's A/Start confirm
-is re-applied afterward so it keeps the Up/Down choice instead of clearing it
-(X stays the game's storm pick). The Koku An snowman that sometimes appears
-on The White Storm is a random stage object, not a game variant the row can
-select, so it stays random. The alt ids, the White Storm flag and the
-offline-only block were exercised by the stage-select unit test; they were not
-played through in game.
+still sees the row's retail ids. All four variant rows work online as well as
+offline: online grid setup resets Aerial Gardens, Great Opera and White Storm
+to their retail defaults so offline picks never leak into online sync, both
+fighters run `0x1357f0` in lockstep during `0x1318e0`, and `0x293f00` packs
+White Storm's two-bit variant into bits 8..9 of the 32-bit stage word sent in
+msg08 subtype `0xc` so spectators (`0x132520`) unpack it via `0x135580` and
+mask it back to stage 0 in `0x12f360`. That row steps four combinations of the
+storm flag at `0x6fe9d0`, the same u32 its own confirm sets from X, and the
+Koku An snowman that stage 0's init (`0x1a9720`) otherwise rolls at 1/16
+through `0x6ffa0c` (`-1` random, `0` none, `1` snowman, `2` broken): bit 0 of
+the choice byte is snowing and bit 1 is the snowman. The choice lives at
+`0x03ff0c40` (with an online-active flag at `0x03ff0c41`), and the game's
+A/Start confirm is re-applied afterward so it keeps the Up/Down choice instead
+of clearing it (X sets the snowing, no-snowman choice). Stage 0 keeps its stage
+id when stepped, so `stage_preview_load` never reloads it for the new weather
+or snowman; the step also writes stage 0's live storm flag at `0x6fe9d8` (the
+value its init, `0x1a3eb0`, derives from `0x6fe9d0`) and its live object mode
+at `0xe28658` (the value `0x1a9720` derives from `0x6ffa0c`) so the running
+preview's fog, snowfall and snowman follow the choice. Online, `0x1a3eb0` and
+`0x1a9720` apply the confirmed choice whenever `0x03ff0c41` is set, including
+after spectator/replay rewind calls from `0x1a9f00`, while leaving Random online
+matches clear with no snowman so `_rand()` is never consulted online. Opening
+the grid or moving to another row clears `0x03ff0c41` and restores `0x6ffa0c`
+to `-1`. The alt ids, White Storm flags, online broadcast/spectator unpacking,
+and stage 0 init overrides are covered by `stage_select_test.c`.
 
 When PC SETTINGS' **Remember Picks** row is enabled (off by default, saved as
 `rememberPicks` in `private/launcher.json`), Character Select starts each pad on
@@ -1215,8 +1246,15 @@ lacks that side (for Team Battle's CPU team) before calling `0x137530` to
 re-roll Random-flagged slots (`0xe0c664`). Wrapping `0x121580` to restore
 `0x8783a8` to 1 and temporarily set `0x87cfb0 = 3` is meant to match two-player
 Versus so fixed picks stay, Random picks re-roll, and the fight setup stays on
-Versus's path without calling `0xc6690`. Tag still needs two
-pads, as Sparring's tag select picks three fighters. The menu's help line for
+Versus's path without calling `0xc6690`. Tag (issue #509) confirms as
+Watch instead (frontend mode 8, game mode 12), because Sparring's tag select
+picks three fighters (`select_init_new_match`, `0x1203f0`, limits 2 and 1 for
+game mode 10) and Watch's lets one pad pick all four (limits 2 and 2; the pad
+is done at their sum, `0x1202f0`). `frontend_selection_copy_to_side_setup`
+(`0x136370`) clears both human flags for frontend mode 8, so the hand-off sets
+the flag again for each side a pad joined (`0x8a56d4`). The Tag path is checked
+only by the synthetic `vs_cpu` test and static reading; it has not been played.
+The menu's help line for
 Versus is the runner's own (`menu_quit.c`). Played with one scripted pad
 (before the `0x121580` rematch wrap): the menu, Normal, both picks, stage
 select, CPU fights, AGAIN, CHARACTER, Back to the main menu, and Sparring
@@ -1602,14 +1640,27 @@ state as before; the runner scopes pad rebinds to active fights
 (`recomp_input_host_set_pad_rebind_predicate` -> `recomp_game_in_fight()` in
 `game_state.h`, excluding free camera and the quit prompt), masking any held
 rebound button across menu/fight transitions until released so menus keep the
-standard 1:1 pad buttons while keyboard bindings stay global.
+standard 1:1 pad buttons while keyboard bindings stay global. The one
+exception is the keyboard's A and B: outside a fight (the same predicate) they
+come from the menu Confirm and Cancel keys (`recomp_input_host_menu_key`,
+saved as `confirm` and `cancel`), which override other bindings on the same
+keys. Keys that change meaning stay masked until released.
 The per-pad lookups live in host memory, and the sets persist
 in the controller file. The Rebind device list is the game's five-row list (a
 pad type other than 4), which is as tall as it gets: its items are the
 keyboard, All Controllers (the shared set) and each connected controller by
 name, and with four controllers the six items scroll through the five rows as
 the cursor leaves them (`move_list`). The names are in a draw buffer that holds
-them only while the list draws. The controller file keeps the shared set at the
+them only while the list draws. Beside the list, the bindings are one
+scrolling list of fourteen buttons and Default, nine rows at a time
+(`draw_rows`). The rows replace the game's plates, icons and lines to the pad:
+each is cut from the game's plate texture (0x19a0000) to any width and drawn
+through `ui_draw_sprite` (0xb1060) for flips and tints. The F, P and K
+bubbles, arrows, keycaps, scroll bar and PlayStation symbols are greyscale
+pieces drawn at start into one runner sprite atlas (`rebind_art.c`) and
+tinted as they are drawn. The Sparring art (group 0x1a2) is not loaded on
+this screen. The pad picture moves under the list at 0.55 of its size.
+The controller file keeps the shared set at the
 top and the models' under `"controllers"`; an older runner skips that key with
 a log line. A model's set starts as a copy of the shared set and is saved
 whole, so later shared changes do not reach it.

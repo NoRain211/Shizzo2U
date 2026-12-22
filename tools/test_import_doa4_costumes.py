@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
+import io
 import json
 import math
 from pathlib import Path
@@ -340,6 +342,143 @@ class Doa4LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no free variant column"):
             import_doa4_costumes.plan_doa4_layout(["kas00"], existing_active_keys=occupied)
 
+    def test_installed_sibling_releases_its_preferred_column(self):
+        occupied = {(5, f"s00_{i}") for i in (0, 3, 4, 5, 6, 7)}
+        for names in (["kas00"], ["kas00", "kas06"]):
+            planned = import_doa4_costumes.plan_doa4_layout(
+                names, existing_active_keys=occupied if "kas06" in names else occupied | {(5, "s00_2")},
+                preserve_stock_slots={"kas06": (5, 0, 2)},
+            )
+            self.assertEqual(planned[0][2].name, "s00_1")
+
+    def test_installed_stock_variants_keep_columns_against_reuse_and_occupancy(self):
+        # Occupied Kasumi s00_0/s00_1 from other packs, with kas06 installed at
+        # s00_2: reimporting both keeps kas06 on s00_2 and gives kas00 s00_3.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas00", "kas06"],
+            existing_active_keys={(5, "s00_0"), (5, "s00_1")},
+            preserve_stock_slots={"kas06": (5, 0, 2)},
+        )
+        self.assertEqual(
+            {name: path.name for name, _, path in planned},
+            {"kas00": "s00_3", "kas06": "s00_2"},
+        )
+        # Preferred columns freeing up do not move an installed stock variant.
+        planned = import_doa4_costumes.plan_doa4_layout(
+            ["kas06"],
+            preserve_stock_slots={"kas06": (5, 0, 2)},
+        )
+        self.assertEqual(planned[0][2].name, "s00_2")
+        # A preserved column currently occupied by another mod is skipped,
+        # including its hairstyle stems, so the variant falls back safely.
+        for occupied in ("s00_2", "s00_2h1"):
+            planned = import_doa4_costumes.plan_doa4_layout(
+                ["kas06"],
+                existing_active_keys={(5, occupied)},
+                preserve_stock_slots={"kas06": (5, 0, 2)},
+            )
+            self.assertEqual(planned[0][2].name, "s00_1")
+
+    def test_find_mod_stock_slots_requires_complete_canonical_base_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            def put(mod, rel, data):
+                p = mods / mod / "costumes" / "05" / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            for ext in (".xpr", ".cat"):
+                put("kas00", f"s00_0{ext}", b"P")
+                put("kas06", f"s00_2h1{ext}", b"H")
+            put("kas01", "s00_1.xpr", b"X")  # incomplete pair
+            put("kas02", "s00_3.xpr", b"X")
+            put("kas02", "s00_3.cat", b"C")
+            put("kas03", "s99_0.xpr", b"X")
+            put("kas03", "s99_0.cat", b"C")
+            self.assertEqual(
+                costume_format.find_mod_stock_slots(mods),
+                {"kas00": (5, 0, 0), "kas02": (5, 0, 3)},
+            )
+
+    def test_import_doa4_full_reimport_keeps_installed_stock_columns(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            for mod, stem in (("other0", "s00_0"), ("other1", "s00_1"), ("kas06", "s00_2")):
+                d = mods / mod / "costumes" / "05"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"{stem}.xpr").write_bytes(f"OLD_{mod}".encode())
+                (d / f"{stem}.cat").write_bytes(b"OLD_C")
+            bodies = {"kas00": (b"t", cat), "kas06": (b"t", cat)}
+
+            def fake_parallel(_fn, tasks, _jobs):
+                return [(t[0], b"NEW_" + t[0].encode(), b"NEW_C", b"", [], None) for t in tasks]
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"NEW_kas06")
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"NEW_kas00")
+            self.assertFalse((mods / "kas00" / "costumes" / "05" / "s00_2.xpr").exists())
+            self.assertEqual((mods / "other0" / "costumes" / "05" / "s00_0.xpr").read_bytes(), b"OLD_other0")
+            self.assertEqual((mods / "other1" / "costumes" / "05" / "s00_1.xpr").read_bytes(), b"OLD_other1")
+
+            # Removing the other packs must not move either installed variant back
+            # to earlier columns (saved m:s00_2 / m:s00_3 picks stay valid).
+            for mod in ("other0", "other1"):
+                for p in list((mods / mod).rglob("*")):
+                    if p.is_file():
+                        p.unlink()
+            def fake_again(_fn, tasks, _jobs):
+                return [(t[0], b"AGAIN_" + t[0].encode(), b"AGAIN_C", b"", [], None) for t in tasks]
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_again):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"AGAIN_kas06")
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"AGAIN_kas00")
+            for mod in ("kas00", "kas06"):
+                for stem in ("s00_0", "s00_1"):
+                    self.assertFalse((mods / mod / "costumes" / "05" / f"{stem}.xpr").exists())
+
+    def test_import_doa4_failed_stock_variant_keeps_old_column_unclaimed(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            for mod, stem in (("other0", "s00_0"), ("other1", "s00_1"), ("kas06", "s00_2")):
+                d = mods / mod / "costumes" / "05"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"{stem}.xpr").write_bytes(f"OLD_{mod}".encode())
+                (d / f"{stem}.cat").write_bytes(b"OLD_C")
+            bodies = {"kas00": (b"t", cat), "kas06": (b"t", cat)}
+
+            def fake_parallel(_fn, tasks, _jobs):
+                out = []
+                for task in tasks:
+                    if task[0] == "kas06":
+                        out.append(("kas06", None, None, None, None, "boom"))
+                    else:
+                        out.append((task[0], b"NEW_X", b"NEW_C", b"", [], None))
+                return out
+
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "kas00" / "costumes" / "05" / "s00_3.xpr").read_bytes(), b"NEW_X")
+            self.assertEqual((mods / "kas06" / "costumes" / "05" / "s00_2.xpr").read_bytes(), b"OLD_kas06")
+            self.assertFalse((mods / "kas00" / "costumes" / "05" / "s00_2.xpr").exists())
+            self.assertEqual(
+                costume_format.active_costume_keys_in(mods),
+                {(5, "s00_0"), (5, "s00_1"), (5, "s00_2"), (5, "s00_3")},
+            )
+
     def test_layout_offsets_primary_slots_past_existing_mods(self):
         planned = import_doa4_costumes.plan_doa4_layout(
             ["gen02", "kor02", "kor05", "kas00", "kas06"],
@@ -448,6 +587,36 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_chain_root_uses_anchor_object_vertex_layout(self):
+        # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
+        src = bytearray(136)
+        struct.pack_into(">4B", src, 0, 1, 0, 2, 1)
+        struct.pack_into(">I", src, 0x44, (1 << 24) | 48)
+        struct.pack_into(">II", src, 0x50, 100, 132)
+        struct.pack_into(">f", src, 116, 999)
+        model = SimpleNamespace(entries=[(1, 0, 3, src, 65535)], cats=[], notes=[],
+                                local=set(), shift=None, base=4)
+
+        def indices(_model, obj, refs):
+            if obj == 3:
+                return refs
+            self.assertEqual(obj, 2)
+            self.assertEqual(refs.tolist(), [(1 << 24) | 48])
+            return costume_format.np.array([7])
+
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=indices):
+            out = costume_doa4_cloth.physics_section(model)
+        record, = struct.unpack_from("<I", out, 4)
+        self.assertEqual(struct.unpack_from("<I", out, record + 0x44)[0], 7 * 32)
+
+        # A nonzero reference following an empty declaration can flatten to
+        # vertex zero, which the game treats as no vertex attachment.
+        struct.pack_into(">I", src, 0x44, 1 << 24)
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", return_value=costume_format.np.array([0])):
+            with self.assertRaisesRegex(ValueError, "reserved offset zero"):
+                costume_doa4_cloth.physics_section(model)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_kind2_angle_table_copies_all_rows_not_columns(self):
         # A kind-2 grid with rows=6 > cols=2 must copy all 6 angle_table entries
         # (matching DOA2.xbe 0x4cad0's rows loop), not truncate to cols=2.
@@ -536,6 +705,8 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((old_dir / "s00_0.xpr").read_bytes(), b"NEW_X")
             self.assertEqual((old_dir / "s00_0.cat").read_bytes(), b"NEW_C")
             self.assertEqual((old_dir / "s00_0.mcl").read_bytes(), b"NEW_M")
+            manifest = json.loads((mods / "kas00" / "costumes" / "._doa4_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest, {"stems": {"kas00": "costumes/05/s00_0"}})
 
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
@@ -589,6 +760,29 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
             self.assertFalse((mods / "kas02").exists())
+
+    def test_import_doa4_invalid_stock_effect_table_fails_only_affected_host(self):
+        ok_cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        # The effect table starts past the end of this synthetic CAT.
+        bad_tng = struct.pack("<5I", 0x20, 20, 28, 28, 28) + struct.pack("<2I", 64, 16)
+        bodies = {"gen02": (b"t", ok_cat), "tng00": (b"t", ok_cat)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mods = root / "mods"
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources", return_value=(bodies, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({"gen": b"tc", "tng": bad_tng}, {"gen": {}, "tng": {}})), \
+                 mock.patch.object(import_doa4_costumes, "convert_doa4_costume", return_value=(b"X", b"C", b"", [])):
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    rc = import_doa4_costumes.import_doa4(root / "doa4.iso", root, mods, jobs=1)
+            self.assertEqual(rc, 1)
+            self.assertEqual((mods / "gen02" / "costumes" / "06" / "00.xpr").read_bytes(), b"X")
+            self.assertFalse((mods / "tng00").exists())
+            self.assertFalse((mods / import_doa4_costumes.RECEIPT_NAME).exists())
+            self.assertIn("tng00: ERROR", errors.getvalue())
+            self.assertIn("truncated tag-0x10 effect table in CAT", errors.getvalue())
 
     def test_publish_mod_dir_preserves_old_pair_on_write_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -768,6 +962,276 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(sets[1][0], 11 | 0x80000000)
         self.assertTrue(np.allclose(sets[1][2][0, 0], [-2.0, 3.0, 4.0, -0.5, 0.0, 0.0]))
 
+    def test_pose_tables_reads_zero_source_and_fixed_stride_transition_chains(self):
+        # Build a minimal DOA2U 0x20 CAT with an APA block whose table 0 has:
+        # - src_shape = 0 (previously skipped because src_shape was read as count=0)
+        # - a 1-in-between entry (5, 1, 6, 0) followed by five 2-in-between entries
+        #   (previously misaligned by stepping 2+1=3 and truncated at 4).
+        sec_a = bytearray(0x18)
+        apa_off = len(sec_a)
+        struct.pack_into("<2I", sec_a, 0, apa_off, 6)
+        sec_a += b"apa\0" + struct.pack("<II", 1, 0)  # placeholder table ptr
+        pairs_off = len(sec_a)
+        pairs = [(0, 0), (1, 1), (6, 5), (3, 7), (13, 10), (14, 13), (16, 16)]
+        for c, s in pairs:
+            sec_a += bytes((c, s))
+        sec_a += bytes(-len(sec_a) % 4)
+        trans_rows_off = len(sec_a)
+        rows = [
+            (1, 2, 2, 3),
+            (5, 1, 6, 0),
+            (7, 2, 8, 9),
+            (10, 2, 11, 12),
+            (13, 2, 14, 15),
+            (16, 2, 17, 18),
+        ]
+        for row in rows:
+            sec_a += bytes(row)
+        sec_a += b"\xff\x00\x00\x00"
+        trans_hdr_off = len(sec_a)
+        sec_a += struct.pack("<2I", 0, trans_rows_off)  # src_shape=0!
+        tab_off = len(sec_a)
+        sec_a += struct.pack("<5I", len(pairs), pairs_off, 1, trans_hdr_off, 0)
+        struct.pack_into("<I", sec_a, apa_off + 8, tab_off)
+        cat = struct.pack("<5I", 0x20, 0x14, 0x14 + len(sec_a), 0, 0x14 + len(sec_a)) + bytes(sec_a)
+        parsed_pairs, parsed_chains = costume_format.pose_tables(cat)[0]
+        self.assertEqual(parsed_pairs, pairs)
+        self.assertEqual(parsed_chains, {
+            1: [2, 3], 5: [6], 7: [8, 9], 10: [11, 12], 13: [14, 15], 16: [17, 18],
+        })
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_pose_keys_uses_doa4_apa_and_thumb_aware_fallback(self):
+        np = costume_format.np
+        # Build a synthetic DOA4 body_cat with APA[0]:
+        # code 0->0, code 1->1 (fist, chain 2,3), code 6->4 (chop, chain 5,6),
+        # code 10->7 (splayed, chain 8,9), code 14->10 (thumbs up, chain 11,12).
+        # Give the missing code a raised thumb. Fingertips alone would tie and select fist (1).
+        buf = bytearray(b"CAT\0" + bytes(20))
+        apa_start = len(buf)
+        buf += b"\x00apa" + struct.pack(">II", 1, 0)
+        pairs_off = len(buf)
+        doa4_pairs = [(0, 0), (1, 1), (6, 4), (10, 7), (14, 10)]
+        for c, s in doa4_pairs:
+            buf += bytes((c, s))
+        buf += bytes(-len(buf) % 4)
+        rows_off = len(buf)
+        for row in [(1, 2, 2, 3), (4, 2, 5, 6), (7, 2, 8, 9), (10, 2, 11, 12)]:
+            buf += bytes(row)
+        buf += b"\xff\x00\x00\x00"
+        thdr_off = len(buf)
+        buf += struct.pack(">2I", 0, rows_off)
+        tab_off = len(buf)
+        buf += struct.pack(">4I", len(doa4_pairs), pairs_off, 1, thdr_off)
+        struct.pack_into(">I", buf, apa_start + 8, tab_off)
+
+        # Synthetic hand vertices: wrist, 4 fingertips at x=-0.20, thumb at x=-0.10 z=+0.08.
+        rest = np.array([
+            [-0.02, 0.0, 0.0],
+            [-0.10, 0.0, -0.04],
+            [-0.10, 0.0, +0.08],  # thumb
+            [-0.20, 0.0, -0.04],
+            [-0.20, 0.0, -0.01],
+            [-0.20, 0.0, +0.02],
+            [-0.20, 0.0, +0.05],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.09  # curl fingertips
+        fist[2, 2] -= 0.03   # tuck thumb
+        thumbs_up = rest.copy()
+        thumbs_up[3:, 0] += 0.09  # same curled fingertips as fist
+        thumbs_up[2, 2] += 0.06   # thumb sticking straight out!
+        chop = rest.copy()
+        chop[3:, 0] -= 0.01
+        splayed = rest.copy()
+        splayed[2, 2] += 0.04
+
+        doa4_poses = np.stack([rest] * 13)
+        doa4_poses[1] = fist
+        doa4_poses[4] = chop
+        doa4_poses[7] = splayed
+        doa4_poses[10] = thumbs_up
+
+        # Template has codes: 0->0, 1->1 (chain 2,3), 10->4, 6->5 (chain 6), 8->7 (missing)
+        tmpl_table = [(0, 0), (1, 1), (10, 4), (6, 5), (8, 7)]
+        tmpl_chains = {1: [2, 3], 5: [6]}
+        stock_poses = [rest, fist, rest, rest, splayed, chop, rest, thumbs_up]
+
+        model = SimpleNamespace(name="test", body_cat=bytes(buf))
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(None, 0, 0, 0, 13)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses)):
+            keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        self.assertEqual(keys, [0, 1, 2, 3, 7, 4, 5, 10])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_sets_shares_positions_across_normal_seams_and_weld_per_object(self):
+        np = costume_format.np
+        # Two vertices at the exact same 3D position with opposite normals (hard seam),
+        # plus one fallback normal mismatch on pose 1: positions must still align and share.
+        rposes = np.array([
+            [[-0.1, 0.0, 0.0, 0.0, 1.0, 0.0], [-0.1, 0.0, 0.0, 0.0, -1.0, 0.0]],
+            [[-0.2, 0.1, 0.0, 1.0, 0.0, 0.0], [-0.2, 0.1, 0.0, 0.0, -1.0, 0.0]],
+        ], dtype=np.float32)
+        lposes = np.array([
+            [[0.1, 0.0, 0.0, 0.0, -1.0, 0.0], [0.1, 0.0, 0.0, 0.0, 1.0, 0.0]],
+            [[0.2, 0.1, 0.0, 0.0, -1.0, 0.0], [0.2, 0.1, 0.0, 1.0, 0.0, 0.0]],  # fallback +X normal
+        ], dtype=np.float32)
+        model = SimpleNamespace(high={11: 10, 5: 11})
+
+        def fake_mpp(_m, slot):
+            return (np.array([0, 1]), np.array([0, 1]), rposes if slot == 0 else lposes)
+
+        with mock.patch.object(costume_doa4, "mpp", side_effect=fake_mpp):
+            out = list(costume_doa4.hand_sets(model, [0, 1]))
+        # Positions match byte-for-byte after alignment; differing pose-1 normals stay distinct.
+        np.testing.assert_array_equal(out[0][2][:, :, :3], out[1][2][:, :, :3])
+        self.assertFalse(np.allclose(out[0][2][:, :, 3:], out[1][2][:, :, 3:]))
+
+        # Per-object welding: a valid MULTI_CLOTH layer on obj 5 still allows welding unprotected obj 3.
+        mc_off = 32
+        layer_off = 64
+        wr_off = 128
+        cat = bytearray(256)
+        struct.pack_into(">I", cat, 20, mc_off)
+        cat[mc_off:mc_off + 11] = b"MULTI_CLOTH"
+        struct.pack_into(">2I", cat, mc_off + 24, 1, 32)  # cnt=1, tbl=32 -> mc_off+32 = 64
+        struct.pack_into(">I", cat, mc_off + 32, layer_off)  # layer at mc_off+64 = 96
+        struct.pack_into(">I", cat, mc_off + layer_off + 24 + 6 * 4, wr_off - layer_off)
+        struct.pack_into(">6I", cat, mc_off + wr_off + 24, 5, 0, 0, 1, 0, 0)  # targets obj 5
+
+        verts3 = np.zeros((3, 8), dtype=np.float32)
+        verts3[2, 0] = 1.0
+        verts5 = np.zeros((3, 8), dtype=np.float32)
+        mats = {i: SimpleNamespace(indices=np.array([0, 1, 2])) for i in range(6)}
+        wmodel = SimpleNamespace(
+            cats=[(bytes(cat), 0)],
+            entries=[],
+            joint={},
+            base=6,
+            vertices=[np.zeros((1, 8), np.float32)] * 3 + [verts3, np.zeros((1, 8), np.float32), verts5],
+            mesh=[SimpleNamespace(materials=[mats[i]]) for i in range(6)],
+        )
+        poses = np.zeros((2, 2, 3), dtype=np.float32)
+        wsets = [
+            (3, np.array([0, 1]), poses.copy()),
+            (5, np.array([0, 1]), poses.copy()),
+        ]
+        removed = costume_doa4._weld_morph_vertices(wmodel, wsets)
+        self.assertEqual(removed, 1)  # obj 3 welded (2 -> 1), obj 5 protected by MULTI_CLOTH
+        self.assertEqual(len(wsets[0][1]), 1)
+        self.assertEqual(len(wsets[1][1]), 2)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_fit_morphs_keeps_thumb_pose_distinct_when_merging_after_pruning(self):
+        np = costume_format.np
+        # Wrist (0) and palm (1) are static and stripped first by _fit_morphs;
+        # without unpruned hand_refs, thumb (2) falls outside the normalized x band
+        # so thumbs_up (4) ties fist (1) at distance 0.0 and gets merged away.
+        rest = np.array([
+            [-0.02, 0.0,  0.00],  # wrist (static)
+            [-0.10, 0.0, -0.04],  # palm (static)
+            [-0.10, 0.0,  0.08],  # thumb
+            [-0.20, 0.0, -0.04],
+            [-0.20, 0.0, -0.01],
+            [-0.20, 0.0,  0.02],
+            [-0.20, 0.0,  0.05],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.09
+        fist[2, 2] -= 0.02
+        fist_mid = 0.25 * rest + 0.75 * fist
+        open_h = rest.copy()
+        open_h[3:, 0] -= 0.06
+        thumbs_up = rest.copy()
+        thumbs_up[3:, 0] += 0.09
+        thumbs_up[2, 2] += 0.06
+        poses = np.stack([rest, fist, fist_mid, open_h, thumbs_up])
+        vi = np.arange(len(rest))
+        # Build sets with 5 poses plus dummy eyes/mouth sets (as in real DOA4 costumes);
+        # pick room just below 5 distinct poses so exactly 1 merge runs.
+        face_dummy = np.zeros((5, 1, 3), dtype=np.float32)
+        full_sets = [
+            (0, vi, poses.copy()),
+            (1 | 0x80000000, vi, poses.copy()),
+            (2, np.array([0]), face_dummy.copy()),
+            (3, np.array([0]), face_dummy.copy()),
+        ]
+        moving = np.array([2, 3, 4, 5, 6])
+        pruned_sets = [
+            (0, moving, poses[:, moving].copy()),
+            (1 | 0x80000000, moving, poses[:, moving].copy()),
+            (2, np.array([0]), face_dummy.copy()),
+            (3, np.array([0]), face_dummy.copy()),
+        ]
+        room = len(costume_doa4._pack_doa4_apv(pruned_sets)) - 1
+        notes = []
+        with mock.patch.object(costume_doa4, "pose_tables", return_value=[([], {})]):
+            apv = costume_doa4._fit_morphs(full_sets, b"", room, notes)
+        self.assertIn("1 hand poses merged", notes)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20 + len(apv)) + apv
+        parsed = costume_format.apv_sets(cat)
+        merged_r = parsed[0][3]
+        merged_l = parsed[1][3]
+        # fist_mid (2) merges into fist (1); thumbs_up (4) stays distinct from fist (1).
+        self.assertFalse(np.array_equal(merged_r[4], merged_r[1]))
+        self.assertTrue(np.array_equal(merged_r[2], merged_r[1]))
+        for s in range(5):
+            np.testing.assert_array_equal(merged_r[s], merged_l[s])
+
+        # Second check: verify drop_hand_pose updates refs when gone < to across consecutive merges.
+        order = [0, 3, 2, 1, 4]  # 0=rest, 1=open, 2=fist_mid, 3=fist, 4=thumbs_up
+        r_ord = poses[order].copy()
+        r_ord[1, 3:, 0] = rest[3:, 0] - 0.03  # dist(rest, open)=0.333 < dist(fist, thumbs_up)=0.444
+        refs_ord = (r_ord.copy(), r_ord.copy())
+        sets_ord = [(0, moving, r_ord[:, moving].copy()), (1 | 0x80000000, moving, r_ord[:, moving].copy())]
+        self.assertTrue(costume_doa4.drop_hand_pose(sets_ord, refs=refs_ord))
+        self.assertTrue(costume_doa4.drop_hand_pose(sets_ord, refs=refs_ord))
+        # After 2 merges (5 -> 3 unique poses), thumbs_up (4) remains distinct from fist (3).
+        self.assertFalse(np.array_equal(sets_ord[0][2][4], sets_ord[0][2][3]))
+        np.testing.assert_array_equal(sets_ord[0][2], sets_ord[1][2])
+        # Every pose sharing bytes in sets_ord also shares the same ref geometry.
+        for s in range(5):
+            for t in range(s + 1, 5):
+                if np.array_equal(sets_ord[0][2][s], sets_ord[0][2][t]):
+                    np.testing.assert_array_equal(refs_ord[0][s], refs_ord[0][t])
+
+        # Third check: shared hand in-betweens must sync hand_refs when chain index < dst.
+        # Pose 1 is an in-between of dst=3 (fist) placed near rest; without syncing
+        # hand_refs[k][1] = hand_refs[k][3], group [1, 3] is measured by old pose 1
+        # and mistakenly merges fist (3) into rest (0) instead of merging fist_mid (2) into fist (3).
+        near_rest = 0.9 * rest + 0.1 * open_h
+        chain_poses = np.stack([rest, near_rest, fist_mid, fist, open_h, thumbs_up])
+        chain_face = np.zeros((6, 1, 3), dtype=np.float32)
+        chain_sets = [
+            (0, vi, chain_poses.copy()),
+            (1 | 0x80000000, vi, chain_poses.copy()),
+            (2, np.array([0]), chain_face.copy()),
+            (3, np.array([0]), chain_face.copy()),
+        ]
+        # Room just below 5 distinct poses (after pose 1 is collapsed onto dst=3) forces 1 merge.
+        post_chain = chain_poses.copy()
+        post_chain[1] = post_chain[3]
+        post_chain_sets = [
+            (0, moving, post_chain[:, moving].copy()),
+            (1 | 0x80000000, moving, post_chain[:, moving].copy()),
+            (2, np.array([0]), chain_face.copy()),
+            (3, np.array([0]), chain_face.copy()),
+        ]
+        chain_room = len(costume_doa4._pack_doa4_apv(post_chain_sets)) - 1
+        chain_notes = []
+        with mock.patch.object(costume_doa4, "pose_tables", return_value=[([], {3: [1]})]):
+            chain_apv = costume_doa4._fit_morphs(chain_sets, b"", chain_room, chain_notes)
+        self.assertIn("shared hand in-betweens", chain_notes)
+        self.assertIn("1 hand poses merged", chain_notes)
+        chain_cat = struct.pack("<5I", 0x20, 20, 20, 20, 20 + len(chain_apv)) + chain_apv
+        chain_r = costume_format.apv_sets(chain_cat)[0][3]
+        self.assertTrue(np.array_equal(chain_r[1], chain_r[3]))
+        self.assertTrue(np.array_equal(chain_r[2], chain_r[3]))
+        self.assertFalse(np.array_equal(chain_r[3], chain_r[0]))
+        self.assertFalse(np.array_equal(chain_r[5], chain_r[3]))
+
     def test_preserved_rows_reserved_first_mismatched_parent_rejected_and_trailing_restart_skipped(self):
         # kor02 preserved at 21/00 + new kor00 (sorts first): kor02 keeps 00, kor00 gets 01.
         planned = import_doa4_costumes.plan_doa4_layout(
@@ -886,11 +1350,11 @@ class Doa4LayoutTests(unittest.TestCase):
 
         if costume_format.np is not None:
             np = costume_format.np
-            # Sparse hand with only 2 vertices still produces a finite 12-float descriptor.
+            # Sparse hand with only 2 vertices still produces a finite 15-float descriptor.
             rest = np.array([[0.1, 0.0, 0.0], [0.2, 0.0, 0.05]], dtype=np.float32)
             pose = np.array([[0.1, 0.02, 0.0], [0.2, 0.04, 0.05]], dtype=np.float32)
             desc = costume_doa4.hand_motion(pose, rest)
-            self.assertEqual(desc.shape, (12,))
+            self.assertEqual(desc.shape, (15,))
             self.assertTrue(np.isfinite(desc).all())
 
             # Two 6-channel hand MPPs matching in position but differing in pose-1 normals do NOT share APV values.

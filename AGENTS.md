@@ -87,5 +87,5 @@ Run the public checks in `docs/development.md` before committing or pushing. Kee
 diff scoped, preserve existing source style, and use LF for new text files.
 Use `type(scope): message` commit subjects under 72 characters.
 Publishing and merging require an explicit user request. The public remote
-and issue tracker are `NoRain211/doa2u-re`; package releases with
+and issue tracker are `NoRain211/Shizzo2U`; package releases with
 `tools/package_test.py` as described in `docs/development.md`.

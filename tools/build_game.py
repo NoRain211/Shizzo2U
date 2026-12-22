@@ -17,6 +17,19 @@ import threading
 import time
 import uuid
 
+from optional_discs import (
+    OPTIONAL_DISCS,
+    disc_partially_imported,
+    discover_discs,
+    ensure_numpy,
+    import_optional_assets,
+    plan_optional_discs,
+    prompt_missing_discs,
+    remember_discs,
+    remembered_discs,
+    run_costume_import,
+    saved_game_source,
+)
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
 from game_process import refuse_if_running
@@ -26,7 +39,6 @@ LIFTER = ROOT / "tools/xboxrecomp"
 XBE_SHA256 = "30d5bd3ff363afb72ea4d5058537013e284df0930f1921d345aeaf44af288a0c"
 CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
-NUMPY = "2.2.0"    # minimum; tools/import_doa3_costumes.py and import_doa4_costumes.py use it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
 PROGRAM_SHA256 = "6d0ca72586b794644fbdf865b67f75ccef5801d2ebed6fbdc696a00bea6c3b27"
@@ -539,14 +551,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
-        try:
-            import numpy  # noqa: F401
-        except ImportError:
-            # NumPy powers the optional DOA3 / DOA4 costume importers; do not abort the build without a wheel.
-            if subprocess.call([sys.executable, "-m", "pip", "install", "--only-binary", "numpy",
-                                f"numpy>={NUMPY}"]):
-                print("Could not install NumPy, so DOA3/DOA4 costume imports will be skipped. Check the pip error"
-                      " above; a new Python version may have no prebuilt NumPy wheel yet.")
+        if sys.platform != "darwin":
+            ensure_numpy(subprocess.call)
     if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
@@ -693,6 +699,65 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             background_pool.shutdown(wait=True)
 
 
+def resolve_optional_discs(args):
+    """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
+    if args.lift_only:
+        return {}
+    explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
+    has_explicit = any(path is not None for path in explicit.values())
+    if args.update and not args.no_optional_discs:
+        plan = plan_optional_discs(ROOT, explicit=explicit, auto_search=False)
+        selected = {}
+        missing_by_id = {}
+        for entry in plan:
+            if entry["imported"]:
+                continue
+            missing_by_id[entry["id"]] = entry["missing"]
+            if entry["found"]:
+                selected[entry["id"]] = Path(entry["found"])
+        needed = [disc_id for disc_id in missing_by_id if disc_id not in selected]
+        if needed:
+            for disc_id, resolved in remembered_discs(ROOT, needed=needed).items():
+                selected[disc_id] = resolved
+            # For upgrades from older installs that already imported part of a disc
+            # (e.g. DOA3 music or Christie before DOA3 disc costumes existed), locate
+            # that disc non-interactively without auto-importing unrelated optional discs.
+            partial_needed = [
+                spec["id"] for spec in OPTIONAL_DISCS
+                if spec["id"] in missing_by_id
+                and spec["id"] not in selected
+                and disc_partially_imported(ROOT, spec["id"])
+            ]
+            if partial_needed:
+                ref_iso = saved_game_source(ROOT)
+                for disc_id, resolved in discover_discs(
+                    ROOT, reference_iso=ref_iso, needed=partial_needed
+                ).items():
+                    selected[disc_id] = resolved
+                    print(f"Found {disc_id.upper()} disc: {resolved}", flush=True)
+        return selected
+    auto_search = (
+        args.iso is not None
+        and not args.no_optional_discs
+        and not args.build_only
+        and not args.update
+    )
+    if not has_explicit and not auto_search:
+        return {}
+    plan = plan_optional_discs(ROOT, reference_iso=args.iso, explicit=explicit, auto_search=auto_search)
+    if auto_search and sys.stdin.isatty() and sys.stdout.isatty():
+        selected = prompt_missing_discs(plan)
+    else:
+        selected = {}
+        for entry in plan:
+            if entry["imported"] or not entry["found"]:
+                continue
+            selected[entry["id"]] = Path(entry["found"])
+            if entry["source"] == "found":
+                print(f"Found {entry['title']} disc: {entry['found']}", flush=True)
+    return selected
+
+
 def soundtrack(args, warning):
     """Run tools/import_soundtrack.py. Its albums are optional for playing, so a failure only warns."""
     result = subprocess.call([sys.executable, str(ROOT / "tools" / "import_soundtrack.py"), *map(str, args)])
@@ -715,24 +780,30 @@ def update_soundtrack():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
+_BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+
+
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
-    Runs once per install (skipped once any doa3-* manifest is present); failures warn and
-    never stop the game from playing.
+    Runs once per install (skipped once any Booster Pack doa3-<stem> manifest is present);
+    failures warn and never stop the game from playing.
     """
     script = ROOT / "tools" / "import_doa3_costumes.py"
     if not script.is_file():
         return
     mods = ROOT / "mods"
-    if mods.is_dir() and any(mods.glob("doa3-*/costumes/._doa3_manifest.json")):
+    if mods.is_dir() and any(
+        _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
+        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
+    ):
         return
     disc = extracted_disc(ROOT / "private/imported-disc")
     if not (disc / "DOA2" / "datadvd.afs").is_file():
         return
     print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
-    result = subprocess.call([
-        sys.executable, str(script), "--disc", str(disc), "--out", str(mods),
+    result = run_costume_import(ROOT, subprocess.call, [
+        str(script), "--disc", str(disc), "--out", str(mods),
     ])
     if result:
         print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
@@ -751,17 +822,33 @@ def main():
     modes.add_argument("--update", action="store_true",
                        help="Rebuild from private/play-disc after an update, checked like an ISO build")
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
+    parser.add_argument("--doa3", type=Path, help="Optional Dead or Alive 3 ISO or extracted disc folder to import")
+    parser.add_argument("--doa4", type=Path, help="Optional Dead or Alive 4 ISO or extracted disc folder to import")
+    parser.add_argument("--doaxbv", "--doax", type=Path, help="Optional Xtreme Beach Volleyball ISO or extracted folder")
+    parser.add_argument("--doad", type=Path, help="Optional Dimensions decrypted .cci/.3ds or extracted RomFS folder")
+    parser.add_argument("--no-optional-discs", action="store_true",
+                        help="Skip auto-searching and prompting for optional game images and folders")
     args = parser.parse_args()
     if not args.lift_only and refuse_if_running(ROOT):
         return 1
     try:
+        optional_selected = resolve_optional_discs(args)
         with build_lock():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
+            if optional_selected:
+                remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1
     # A lift-only run builds no recomp_adx_encode, so its soundtrack steps would only half work.
     if not args.lift_only:
+        if optional_selected:
+            import_optional_assets(
+                ROOT,
+                optional_selected,
+                run=subprocess.call,
+                enable_voices=not args.update or args.doa4 is not None,
+            )
         update_soundtrack()
         update_booster_costumes()
     if args.iso is not None:
