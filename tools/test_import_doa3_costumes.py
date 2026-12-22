@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import io
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -862,6 +863,353 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual(costume_format.active_costume_pairs_in(mods), {5: {"00"}})
             self.assertEqual(costume_format.active_costume_keys_in(mods), {(5, "00")})
             self.assertEqual(costume_format.find_mod_primary_slots(mods), {"mixedpack": (5, 0)})
+
+    def test_booster_include_duplicates_maps_kasumi_sailors_to_stock_variants(self):
+        planned = import_doa3_costumes.plan_booster_layout(
+            ["kasa0", "kasa1", "kora0"],
+            include_duplicates=True,
+            existing_active_keys={(5, "s04_0"), (5, "s05_0")},
+        )
+        by_name = {mod: (host, rel.as_posix()) for mod, host, rel, _raw in planned}
+        self.assertEqual(by_name["doa3-kasa0"], ("kas", "costumes/05/s05_1"))
+        self.assertEqual(by_name["doa3-kasa1"], ("kas", "costumes/05/s04_1"))
+        self.assertEqual(by_name["doa3-kora0"], ("kor", "costumes/21/00"))
+
+    def test_disc_layout_default_catalog_groups_variants_hairstyles_and_stock_rows(self):
+        # Full Japan 3.1 / Europe 3.2 loadfile.afs stems (including story-only & booster dupes).
+        jp_stems = [
+            "aya00", "aya01", "aya02", "aya03", "aya04",
+            "bas00", "bas01", "bas02", "bas03", "bas04",
+            "bay01", "bay02", "bay03", "bay04", "bay05",
+            "kas00", "kas01", "kas02", "kas03", "kas04", "kas05",
+            "kas06", "kas07", "kas08", "kas10",
+            "kas11", "kas12", "kas13", "kas14", "kas15", "kas16",
+            "kor00", "kor02", "kor04", "kor05", "kor09",
+            "kte00", "kte01", "kte02",
+            "nin00", "nin01", "nin02", "nin03",
+            "tin00", "tin01", "tin02", "tin03",
+            "gok00", "sui00",
+        ]
+        planned = import_doa3_costumes.plan_doa3_disc_layout(jp_stems)
+        by_stem = {stem: (host, rel.as_posix()) for stem, host, rel in planned}
+        self.assertEqual(by_stem, {
+            "kas08": ("kas", "costumes/05/00"),
+            "kas07": ("kas", "costumes/05/00h1"),
+            "kas06": ("kas", "costumes/05/00h2"),
+            "tin01": ("tin", "costumes/01/00"),
+            "tin02": ("tin", "costumes/01/00_1"),
+            "aya02": ("aya", "costumes/13/00"),
+            "aya00": ("aya", "costumes/13/s01_0"),
+            "aya01": ("aya", "costumes/13/s01_1"),
+            "kte00": ("ein", "costumes/03/00"),
+        })
+        # Dependency order: parents precede variants and hairstyles in ascending hair index.
+        order = [stem for stem, _h, _r in planned]
+        self.assertLess(order.index("tin01"), order.index("tin02"))
+        self.assertLess(order.index("kas08"), order.index("kas07"))
+        self.assertLess(order.index("kas07"), order.index("kas06"))
+
+        # USA 3.0 disc (no kas11..kas16, no Booster dupes) yields the exact same default catalog.
+        usa_stems = [s for s in jp_stems if s not in ("aya03", "aya04", "tin03", "kas11", "kas12", "kas13", "kas14", "kas15", "kas16")]
+        self.assertEqual(import_doa3_costumes.plan_doa3_disc_layout(usa_stems), planned)
+
+    def test_disc_layout_include_duplicates_handles_usa_vs_jp_and_shares_stock_rows(self):
+        usa_stems = [
+            "aya00", "aya01", "aya02", "kte00", "tin01", "tin02",
+            "kas00", "kas01", "kas02", "kas03", "kas04", "kas05", "kas06", "kas07", "kas08", "kas10",
+        ]
+        jp_stems = usa_stems + ["kas11", "kas12", "kas13", "kas14", "kas15", "kas16"]
+
+        # Simulate DOA4 + community pack occupying Ayane s01_0..1 and Kasumi s00_0..4, s01_0, s04_0, s05_0.
+        occupied_keys = {
+            (13, "s01_0"), (13, "s01_1"),
+            (5, "s00_0"), (5, "s00_1"), (5, "s00_1h1"), (5, "s00_2"), (5, "s00_3"), (5, "s00_4"),
+            (5, "s01_0"), (5, "s04_0"), (5, "s05_0"),
+        }
+        planned_usa = import_doa3_costumes.plan_doa3_disc_layout(
+            usa_stems, include_duplicates=True, existing_active_keys=occupied_keys
+        )
+        by_usa = {s: r.as_posix() for s, _h, r in planned_usa}
+        self.assertEqual(by_usa["aya00"], "costumes/13/s01_2")
+        self.assertEqual(by_usa["aya01"], "costumes/13/s01_3")
+        self.assertEqual(by_usa["kas03"], "costumes/05/s00_5")
+        self.assertEqual(by_usa["kas02"], "costumes/05/s00_5h1")
+        self.assertEqual(by_usa["kas00"], "costumes/05/s00_5h2")
+        self.assertEqual(by_usa["kas05"], "costumes/05/s01_1")
+        self.assertEqual(by_usa["kas04"], "costumes/05/s01_1h1")
+        self.assertEqual(by_usa["kas01"], "costumes/05/s01_1h2")
+        self.assertNotIn("kas10", by_usa)
+        self.assertNotIn("kas12", by_usa)
+
+        planned_jp = import_doa3_costumes.plan_doa3_disc_layout(
+            jp_stems, include_duplicates=True, existing_active_keys=occupied_keys
+        )
+        by_jp = {s: r.as_posix() for s, _h, r in planned_jp}
+        self.assertEqual(by_jp["kas12"], "costumes/05/s05_1")
+        self.assertEqual(by_jp["kas13"], "costumes/05/s05_1h1")
+        self.assertEqual(by_jp["kas11"], "costumes/05/s05_1h2")
+        self.assertEqual(by_jp["kas15"], "costumes/05/s04_1")
+        self.assertEqual(by_jp["kas16"], "costumes/05/s04_1h1")
+        self.assertEqual(by_jp["kas14"], "costumes/05/s04_1h2")
+
+    def test_disc_stock_variants_disjoint_from_booster_and_doa4(self):
+        import import_doa4_costumes
+
+        seen = {}
+        for name, (sg, col) in import_doa3_costumes.BOOSTER_STOCK_VARIANTS.items():
+            host = costume_format.host_of_doa3(name.removeprefix("doa3-"))
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, name)
+            self.assertTrue(0 <= col < 8, name)
+            seen[(cid, sg, col)] = name
+        for name, (sg, col) in import_doa4_costumes.STOCK_VARIANT_OF.items():
+            host = import_doa4_costumes.host_of_doa4(name)
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            seen[(cid, sg, col)] = f"doa4:{name}"
+        for stem, (sg, col) in import_doa3_costumes.DISC_STOCK_VARIANTS.items():
+            host = costume_format.host_of_doa3(stem)
+            self.assertIsNotNone(host, stem)
+            cid, stock_groups = costume_format.FIGHTERS[host]
+            self.assertTrue(0 <= sg < stock_groups, stem)
+            self.assertTrue(0 <= col < 8, stem)
+            key = (cid, sg, col)
+            self.assertNotIn(key, seen, f"doa3-disc:{stem} collides with {seen.get(key)} at {key}")
+            seen[key] = f"doa3-disc:{stem}"
+
+    def _make_disc_dir(self, folder, stems):
+        folder.mkdir()
+        (folder / "bgm.afs").write_bytes(b"AFS\0")
+        (folder / "voice.afs").write_bytes(b"AFS\0")
+        entries = []
+        for stem in stems:
+            entries.append((f"{stem}.xpr", f"X_{stem}".encode()))
+            entries.append((f"{stem}.cat", f"C_{stem}".encode()))
+        (folder / "loadfile.afs").write_bytes(_make_afs(entries))
+
+    def _write_legacy_mod(self, mods, stems_map):
+        mod_dir = mods / "doa3-disc"
+        for rel in stems_map.values():
+            p = mod_dir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.with_suffix(".xpr").write_bytes(b"OLD_X")
+            p.with_suffix(".cat").write_bytes(b"OLD_C")
+        (mod_dir / "costumes" / "._doa3_manifest.json").write_text(
+            json.dumps({"stems": stems_map}) + "\n", encoding="utf-8"
+        )
+
+    def _fake_disc_convert(self, seen):
+        def fake_parallel(_fn, tasks, _jobs):
+            seen.clear()
+            seen.extend(t[0] for t in tasks)
+            return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+        return fake_parallel
+
+    def test_disc_only_refresh_migrates_legacy_flat_hair_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            legacy = {
+                "kas08": "costumes/05/00",
+                "kas07": "costumes/05/01",
+                "kas06": "costumes/05/02",
+            }
+            self._write_legacy_mod(mods, legacy)
+            mod_dir = mods / "doa3-disc"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            receipt.write_text(json.dumps({"layout": import_doa3_costumes.DOA3_DISC_LAYOUT + 1}) + "\n")
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            # Valid base kas08 stays in place; misplaced kas07 is pulled to group under it.
+            self.assertEqual(seen, ["kas07", "kas06"])
+            self.assertFalse(receipt.exists())
+            self.assertEqual((mod_dir / "costumes/05/00.xpr").read_bytes(), b"OLD_X")
+            self.assertEqual((mod_dir / "costumes/05/00h1.xpr").read_bytes(), b"OX_kas07")
+            self.assertEqual((mod_dir / "costumes/05/00h2.xpr").read_bytes(), b"OX_kas06")
+            self.assertFalse((mod_dir / "costumes/05/01.xpr").exists())
+            self.assertFalse((mod_dir / "costumes/05/02.xpr").exists())
+            manifest = json.loads((mod_dir / "costumes/._doa3_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["stems"], {
+                "kas08": "costumes/05/00",
+                "kas07": "costumes/05/00h1",
+                "kas06": "costumes/05/00h2",
+            })
+
+            # Correctly grouped predecessors are retained without re-conversion.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas06"])
+
+    def test_disc_only_refresh_migrates_legacy_stock_parent_and_hairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas03", "kas02", "kas00"))
+            mods = Path(tmp) / "mods"
+            legacy = {
+                "kas03": "costumes/05/00",
+                "kas02": "costumes/05/01",
+                "kas00": "costumes/05/02",
+            }
+            self._write_legacy_mod(mods, legacy)
+            mod_dir = mods / "doa3-disc"
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas00"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas03", "kas02", "kas00"])
+            self.assertEqual((mod_dir / "costumes/05/s00_2.xpr").read_bytes(), b"OX_kas03")
+            self.assertEqual((mod_dir / "costumes/05/s00_2h1.xpr").read_bytes(), b"OX_kas02")
+            self.assertEqual((mod_dir / "costumes/05/s00_2h2.xpr").read_bytes(), b"OX_kas00")
+            for old in ("00", "01", "02"):
+                self.assertFalse((mod_dir / f"costumes/05/{old}.xpr").exists())
+            manifest = json.loads((mod_dir / "costumes/._doa3_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["stems"], {
+                "kas03": "costumes/05/s00_2",
+                "kas02": "costumes/05/s00_2h1",
+                "kas00": "costumes/05/s00_2h2",
+            })
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas00"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas00"])
+
+    def test_disc_full_refresh_rejects_dependency_missing_from_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            complete_dir = Path(tmp) / "complete"
+            self._make_disc_dir(complete_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            seen = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                rc = import_doa3_costumes.import_doa3_disc(complete_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            mod_dir = mods / "doa3-disc"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            saved_receipt = receipt.read_text(encoding="utf-8")
+
+            # A full refresh without kas07 must not rely on the installed kas07 that publication removes.
+            incomplete_dir = Path(tmp) / "incomplete"
+            self._make_disc_dir(incomplete_dir, ("kas08", "kas06"))
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert(seen)):
+                with self.assertRaisesRegex(ValueError, "requires hairstyle kas07"):
+                    import_doa3_costumes.import_doa3_disc(incomplete_dir, tmp, mods, jobs=1)
+            for rel in ("00", "00h1", "00h2"):
+                self.assertTrue((mod_dir / f"costumes/05/{rel}.xpr").is_file())
+                self.assertTrue((mod_dir / f"costumes/05/{rel}.cat").is_file())
+            self.assertEqual(receipt.read_text(encoding="utf-8"), saved_receipt)
+
+    def test_disc_full_refresh_rolls_back_if_receipt_swap_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas08", "kas07", "kas06"))
+            mods = Path(tmp) / "mods"
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            self._write_legacy_mod(mods, {"kas08": "costumes/05/00"})
+            receipt.write_bytes(b"old receipt")
+            mod = mods / "doa3-disc"
+            manifest = mod / "costumes/._doa3_manifest.json"
+            previous = manifest.read_bytes()
+            replace = costume_format.os.replace
+
+            def deny_receipt(src, dst):
+                if dst == receipt and src.parent.name.startswith(".staging-"):
+                    raise OSError("receipt denied")
+                return replace(src, dst)
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert([])), \
+                 mock.patch.object(costume_format.os, "replace", side_effect=deny_receipt):
+                with self.assertRaisesRegex(OSError, "receipt denied"):
+                    import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(receipt.read_bytes(), b"old receipt")
+            self.assertEqual(manifest.read_bytes(), previous)
+            self.assertEqual((mod / "costumes/05/00.xpr").read_bytes(), b"OLD_X")
+            self.assertFalse((mod / "costumes/05/00h2.xpr").exists())
+
+    def test_import_doa3_disc_only_pulls_predecessors_preserves_slots_and_writes_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            doa3_dir.mkdir()
+            (doa3_dir / "bgm.afs").write_bytes(b"AFS\0")
+            (doa3_dir / "voice.afs").write_bytes(b"AFS\0")
+            entries = []
+            for s in ("aya00", "aya01", "aya02", "kas06", "kas07", "kas08", "kte00", "tin01", "tin02"):
+                entries.append((f"{s}.xpr", f"X_{s}".encode()))
+                entries.append((f"{s}.cat", f"C_{s}".encode()))
+            (doa3_dir / "loadfile.afs").write_bytes(_make_afs(entries))
+            mods = Path(tmp) / "mods"
+
+            # --only kas06 on clean mods/ auto-pulls kas08 and kas07 so h2 is never orphaned.
+            seen = []
+
+            def fake_parallel(_fn, tasks, _jobs):
+                seen.clear()
+                seen.extend(t[0] for t in tasks)
+                return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas06"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, ["kas08", "kas07", "kas06"])
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OX_kas08")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h1.xpr").read_bytes(), b"OX_kas07")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00h2.xpr").read_bytes(), b"OX_kas06")
+            self.assertFalse((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).exists())
+
+            # Partial refresh of primary kas08 keeps slot 05/00 in place despite 00h1/00h2 existing.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("kas08", b"V2_X", b"V2_C", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas08"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"V2_X")
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "05" / "01.xpr").exists())
+
+            # Full import converts all 9 curated costumes, preserves 05/00, and writes the receipt.
+            tmpls = {h: (b"tx", b"tc") for h in ("aya", "ein", "kas", "tin")}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=fake_parallel):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "00.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_0.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "13" / "s01_1.xpr").is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "03" / "00.xpr").is_file())
+            receipt = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            self.assertTrue(receipt.is_file())
+            self.assertIn(f'"layout": {import_doa3_costumes.DOA3_DISC_LAYOUT}', receipt.read_text(encoding="utf-8"))
+
+            # Partial refresh of primary tin01 keeps 01/00 in place while 01/00_1 stays intact.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"tin": (b"tx", b"tc")}), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", return_value=[("tin01", b"T1_V2", b"T1_C2", None)]):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["tin01"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "01" / "00.xpr").read_bytes(), b"T1_V2")
+            self.assertTrue(receipt.is_file())
+            self.assertTrue((mods / "doa3-disc" / "costumes" / "01" / "00_1.xpr").is_file())
+            self.assertFalse((mods / "doa3-disc" / "costumes" / "01" / "01.xpr").exists())
 
 
 if __name__ == "__main__":
