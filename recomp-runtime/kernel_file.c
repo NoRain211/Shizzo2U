@@ -1012,6 +1012,26 @@ static bool append_partition(char *path, size_t size, const char *partition)
     return append_segment(path, size, partition);
 }
 
+static bool path_prefix_matches(const char *path, const char *root, size_t length)
+{
+    for (size_t i = 0u; i < length; ++i) {
+        const unsigned char a = (unsigned char)path[i];
+        const unsigned char b = (unsigned char)root[i];
+        if (a == '\0') {
+            return false;
+        }
+        if ((a == '\\' || a == '/') && (b == '\\' || b == '/')) {
+            continue;
+        }
+        const unsigned char al = (a >= 'A' && a <= 'Z') ? (unsigned char)(a + ('a' - 'A')) : a;
+        const unsigned char bl = (b >= 'A' && b <= 'Z') ? (unsigned char)(b + ('a' - 'A')) : b;
+        if (al != bl) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* True for host storage under the disc root, which a rewind cannot restore. */
 static bool is_storage_backing_path(const char *path)
 {
@@ -1021,7 +1041,7 @@ static bool is_storage_backing_path(const char *path)
     }
     copy_root(root, sizeof root);
     size_t length = strlen(root);
-    if (length == 0u || _strnicmp(path, root, length) != 0) {
+    if (length == 0u || !path_prefix_matches(path, root, length)) {
         return false;
     }
     const bool root_has_sep = root[length - 1u] == '\\' || root[length - 1u] == '/';

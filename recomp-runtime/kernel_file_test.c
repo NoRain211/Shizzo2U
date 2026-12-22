@@ -179,6 +179,30 @@ static int test_disc_rewind(void *open, void *again)
                 recomp_kernel_file_state_lost());
         }
         recomp_kernel_file_alias("alias_backing.bin", NULL);
+#ifdef _WIN32
+        char mixed_host[MAX_PATH + 64];
+        snprintf(mixed_host, sizeof mixed_host, "%s", backing_host);
+        for (char *p = mixed_host; *p != '\0'; ++p) {
+            if (*p == '\\') {
+                *p = '/';
+            }
+        }
+        recomp_kernel_file_alias("alias_mixed.bin", mixed_host);
+        const uint32_t mixed_backing = open_guest_file(
+            "d:\\alias_mixed.bin", GENERIC_READ, 1u);
+        passed &= check("mixed-sep storage backing opens", mixed_backing != 0u);
+        if (mixed_backing != 0u) {
+            recomp_kernel_file_state_save(again);
+            passed &= check("mixed-sep storage backing closes",
+                recomp_kernel_close_file(mixed_backing, 0u) == 0u);
+            passed &= check("mixed-sep storage backing rejected",
+                !recomp_kernel_file_state_restorable(again));
+            recomp_kernel_file_state_restore(again);
+            passed &= check("mixed-sep storage backing reports lost",
+                recomp_kernel_file_state_lost());
+        }
+        recomp_kernel_file_alias("alias_mixed.bin", NULL);
+#endif
     }
     recomp_disc_root_path = root;
     passed &= check("remove backing file", remove(path) == 0);
