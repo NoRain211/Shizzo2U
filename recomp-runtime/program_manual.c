@@ -215,7 +215,20 @@ static void movie_scene_tick(void)
 
 extern void sub_002A6BD0(void);
 extern void sub_000C8240(void);
+extern void sub_000C89D0(void);
 extern void sub_000F8F30(void);
+
+static bool guest_u8(uint32_t address, uint8_t *out)
+{
+    const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
+    const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
+    if (address == 0u ||
+        (window != 0u && window != RECOMP_XBOX_CACHED_ALIAS && window != RECOMP_XBOX_PHYSICAL_ALIAS) ||
+        offset > RECOMP_XBOX_RAM_SIZE - 1u)
+        return false;
+    *out = *recomp_memory(address, 1u);
+    return true;
+}
 
 static bool guest_u32(uint32_t address, uint32_t *out)
 {
@@ -229,13 +242,51 @@ static bool guest_u32(uint32_t address, uint32_t *out)
     return true;
 }
 
-/* Read-only observer for Versus/Online Versus BGM rotation selection (0xc8240)
-   and ADX music player start (0xf8f30). Leaves guest memory and registers
-   untouched so rollback stays identical; host-side Jukebox rotation follows. */
+/* Read-only observers for Versus/Online Versus BGM rotation selection
+   (0xc8240), fight BGM selection (0xc89d0), and ADX music player start
+   (0xf8f30). Leave guest memory and registers untouched so rollback stays
+   identical; host-side Jukebox rotation and Christie's CPU theme follow. */
 static void observe_versus_bgm_select(void)
 {
     sub_000C8240();
     recomp_jukebox_versus_select_bgm((uint8_t)(recomp_runtime.registers.eax & 0xffu));
+}
+
+static void observe_battle_bgm_select(void)
+{
+    sub_000C89D0();
+    const uint8_t bgm_id = (uint8_t)(recomp_runtime.registers.eax & 0xffu);
+    uint8_t mode = 0u, players = 0u, stage_slot = 0u, stage = 0u;
+    uint8_t side0_human = 0u, cpu_char = 0xffu, story_char = 0xffu, opp_index = 0u;
+    uint8_t online_active = 0u;
+    uint32_t frontend_mode = 0u;
+    if (!recomp_christie_enabled() ||
+        !guest_u8(0x0087cfa0u, &mode) || !guest_u8(0x008783a8u, &players) ||
+        !guest_u8(0x008783a9u, &stage_slot) || stage_slot >= 4u ||
+        !guest_u8(0x0087cfa4u + stage_slot, &stage) ||
+        !guest_u8(0x0087ae30u, &side0_human) ||
+        !guest_u32(0x00df57b4u, &frontend_mode) || !guest_u8(0x00f252a4u, &online_active)) {
+        recomp_jukebox_cpu_opponent_select_bgm(bgm_id, 0xffu);
+        return;
+    }
+    /* Mirror 0xc89d0's 1P vs CPU branch: skip online, fixed-music stages
+       (The L's Castle 0x28, The Burai Zenin 0x29/0x2a), Training/Demo/2P/Watch,
+       and Story's two player-theme rival bouts (Ryu bout 2, Jann Lee bout 3). */
+    const bool online_select = frontend_mode == 0x12u && online_active != 0u;
+    const bool fixed_stage = stage == 0x28u || stage == 0x29u || stage == 0x2au;
+    const bool cpu_mode = !online_select && !fixed_stage && players == 0u &&
+        mode != 1u && mode != 9u && mode != 10u && mode != 0xbu && mode != 0xcu;
+    bool story_player_override = false;
+    if (cpu_mode && mode == 3u &&
+        guest_u8(0x008a3829u, &story_char) && guest_u8(0x008783ecu, &opp_index)) {
+        story_player_override = (story_char == 4u && opp_index == 2u) ||
+            (story_char == 2u && opp_index == 3u);
+    }
+    const uint32_t cpu_side = side0_human != 0u ? 1u : 0u;
+    if (cpu_mode && !story_player_override && guest_u8(0x0087ae31u + cpu_side * 0x94u, &cpu_char))
+        recomp_jukebox_cpu_opponent_select_bgm(bgm_id, cpu_char);
+    else
+        recomp_jukebox_cpu_opponent_select_bgm(bgm_id, 0xffu);
 }
 
 static void observe_music_player_start(void)
@@ -385,6 +436,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;
     if (guest_address == 0x000c8240u) return observe_versus_bgm_select;
+    if (guest_address == 0x000c89d0u) return observe_battle_bgm_select;
     if (guest_address == 0x000f8f30u) return observe_music_player_start;
     if (guest_address == 0x000d92c0u) return skip_startup_legal;
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;

@@ -27,11 +27,19 @@ static float nine_sixteenths = 0.5625f, seen_shape; /* 0x3c2cec */
 static float back_buffer_shape = 1.5f, seen_reflection; /* 0x877ea0 */
 static uint32_t video_flags;
 static float screen_aspect = 16.0f / 9.0f;
+static uint8_t bgm_mode, bgm_players, bgm_stage_slot, bgm_stage_ids[4];
+static uint8_t bgm_side0_human, bgm_side0_char, bgm_side1_char;
+static uint8_t bgm_story_char, bgm_opp_index, bgm_online_active;
+static uint32_t bgm_frontend_mode, bgm_ret_eax;
+static bool stub_christie_enabled;
+static unsigned cpu_bgm_calls;
+static uint8_t last_cpu_bgm_id, last_cpu_bgm_char;
 uint32_t *recomp_memory_u32_checked(uint32_t address)
 {
     if (address == XBOX_KERNEL_DATA_BASE + 0x40u) return &tick;
     if (address == 0x00a94454u) return &aix_handle;
     if (address == 0x3100u) return &launch_reason;
+    if (address == 0x00df57b4u) return &bgm_frontend_mode;
     if (address >= 0xfc0u && address < 0xfc0u + sizeof guest_stack && address % 4u == 0u)
         return &guest_stack[(address - 0xfc0u) / 4u];
     abort();
@@ -43,6 +51,17 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x4000u && address + width <= 0x4000u + sizeof aix) return &aix[address - 0x4000u];
     if (address == 0x003c2cecu && width == sizeof nine_sixteenths) return (uint8_t *)(void *)&nine_sixteenths;
     if (address == 0x00877ea0u && width == sizeof back_buffer_shape) return (uint8_t *)(void *)&back_buffer_shape;
+    if (address == 0x0087cfa0u && width == 1u) return &bgm_mode;
+    if (address == 0x008783a8u && width == 1u) return &bgm_players;
+    if (address == 0x008783a9u && width == 1u) return &bgm_stage_slot;
+    if (address >= 0x0087cfa4u && address + width <= 0x0087cfa8u && width == 1u)
+        return &bgm_stage_ids[address - 0x0087cfa4u];
+    if (address == 0x0087ae30u && width == 1u) return &bgm_side0_human;
+    if (address == 0x0087ae31u && width == 1u) return &bgm_side0_char;
+    if (address == 0x0087aec5u && width == 1u) return &bgm_side1_char;
+    if (address == 0x008a3829u && width == 1u) return &bgm_story_char;
+    if (address == 0x008783ecu && width == 1u) return &bgm_opp_index;
+    if (address == 0x00f252a4u && width == 1u) return &bgm_online_active;
     if (address < 0x2000u || address + width > 0x2000u + sizeof scene) abort();
     return &scene[address - 0x2000u];
 }
@@ -58,9 +77,17 @@ void recomp_stop(int fallback_code, const char *format, ...)
 void recomp_kernel_poll(void) { ++polls; }
 uint64_t recomp_xapi_performance_counter(void) { return UINT64_C(123456789000); }
 void sub_000C8240(void) {}
+void sub_000C89D0(void) { recomp_runtime.registers.eax = bgm_ret_eax; }
 void sub_000F8F30(void) {}
 void recomp_jukebox_versus_select_bgm(uint8_t bgm_id) { (void)bgm_id; }
+void recomp_jukebox_cpu_opponent_select_bgm(uint8_t bgm_id, uint8_t character)
+{
+    ++cpu_bgm_calls;
+    last_cpu_bgm_id = bgm_id;
+    last_cpu_bgm_char = character;
+}
 void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle) { (void)bgm_id; (void)dsb_handle; }
+bool recomp_christie_enabled(void) { return stub_christie_enabled; }
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
 {
@@ -627,6 +654,109 @@ static int test_launch_new_image(void)
     return 1;
 }
 
+static int test_observe_battle_bgm_select(void)
+{
+    RecompFunction fn = recomp_lookup_manual(0x000c89d0u);
+    if (fn == NULL) return 0;
+    int ok = 1;
+
+    /* 1P (side 0 human) vs CPU Christie (side 1) in Time Attack on a normal stage. */
+    stub_christie_enabled = true;
+    bgm_mode = 4u;
+    bgm_players = 0u;
+    bgm_stage_slot = 0u;
+    bgm_stage_ids[0] = 9u;
+    bgm_side0_human = 1u;
+    bgm_side0_char = 5u;
+    bgm_side1_char = 0x14u;
+    bgm_story_char = 0u;
+    bgm_opp_index = 0u;
+    bgm_frontend_mode = 1u;
+    bgm_online_active = 0u;
+    bgm_ret_eax = 5u;
+    cpu_bgm_calls = 0u;
+    fn();
+    ok &= recomp_runtime.registers.eax == 5u && cpu_bgm_calls == 1u &&
+        last_cpu_bgm_id == 5u && last_cpu_bgm_char == 0x14u;
+
+    /* 1P on side 1 (side0_human == 0) reads CPU from side 0. */
+    bgm_side0_human = 0u;
+    bgm_side0_char = 0x14u;
+    bgm_side1_char = 5u;
+    bgm_ret_eax = 3u;
+    fn();
+    ok &= recomp_runtime.registers.eax == 3u && last_cpu_bgm_id == 3u && last_cpu_bgm_char == 0x14u;
+
+    /* Christie disabled: reports no opponent override. */
+    stub_christie_enabled = false;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    stub_christie_enabled = true;
+
+    /* Other CPU opponents (e.g. Hitomi 0x15) pass their own ID. */
+    bgm_side0_human = 1u;
+    bgm_side1_char = 0x15u;
+    bgm_ret_eax = 14u;
+    fn();
+    ok &= last_cpu_bgm_id == 14u && last_cpu_bgm_char == 0x15u;
+
+    /* Fixed-music stages (The L's Castle 0x28, The Burai Zenin 0x29/0x2a) suppress override. */
+    bgm_side1_char = 0x14u;
+    bgm_stage_ids[0] = 0x28u;
+    bgm_ret_eax = 0x2du;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_stage_ids[0] = 0x29u;
+    bgm_ret_eax = 0x2cu;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_stage_ids[0] = 0x2au;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_stage_ids[0] = 0x33u; /* The Ray House still selects CPU opponent theme */
+    bgm_ret_eax = 5u;
+    fn();
+    ok &= last_cpu_bgm_char == 0x14u;
+
+    /* Sparring/Training (9, 10), Demo (1, 0xb, 0xc), 2P/Watch (players != 0), Online suppress override. */
+    bgm_stage_ids[0] = 9u;
+    const uint8_t non_cpu_modes[] = {1u, 9u, 10u, 0xbu, 0xcu};
+    for (size_t i = 0u; i < sizeof non_cpu_modes / sizeof non_cpu_modes[0]; ++i) {
+        bgm_mode = non_cpu_modes[i];
+        fn();
+        ok &= last_cpu_bgm_char == 0xffu;
+    }
+    bgm_mode = 4u;
+    bgm_players = 1u;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_players = 0u;
+    bgm_frontend_mode = 0x12u;
+    bgm_online_active = 1u;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_frontend_mode = 1u;
+    bgm_online_active = 0u;
+
+    /* Story mode (3): normal random bout uses CPU opponent; Ryu bout 2 and Jann Lee bout 3 use player theme. */
+    bgm_mode = 3u;
+    bgm_story_char = 5u;
+    bgm_opp_index = 2u;
+    fn();
+    ok &= last_cpu_bgm_char == 0x14u;
+    bgm_story_char = 4u;
+    bgm_opp_index = 2u;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+    bgm_story_char = 2u;
+    bgm_opp_index = 3u;
+    fn();
+    ok &= last_cpu_bgm_char == 0xffu;
+
+    stub_christie_enabled = false;
+    return ok;
+}
+
 static int test_fighter_render_task_multi_cloth(void)
 {
     int ok = 1;
@@ -703,7 +833,8 @@ int main(void)
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
-        !test_fighter_render_task_multi_cloth() || !test_extra_costumes_christie_chaining()) return 1;
+        !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
+        !test_extra_costumes_christie_chaining()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;
