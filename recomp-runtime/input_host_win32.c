@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Protects cross-thread host pad metadata, owner thread id and keyboard port. */
+/* Protects cross-thread pad handles/metadata, vibration stop, owner thread id and keyboard port. */
 #ifdef _WIN32
 static SRWLOCK host_lock = SRWLOCK_INIT;
 #define lock_host() AcquireSRWLockExclusive(&host_lock)
@@ -32,7 +32,8 @@ enum {
     RUMBLE_DURATION_MS = 1000u,
 };
 
-static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT];
+static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT]; /* written by owner under lock_host */
+static bool vibration_stopped; /* under lock_host */
 static uint8_t keyboard[RECOMP_INPUT_KEY_COUNT];
 static uint32_t keyboard_port;
 static bool last_input_keyboard;
@@ -354,9 +355,10 @@ static void pad_identity(SDL_Gamepad *pad, SDL_JoystickID joystick, char id[RECO
     snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "guid:%s", guid);
 }
 
-static void set_pad_id(uint32_t port, const char *id, const char *name)
+static void set_pad_slot(uint32_t port, SDL_Gamepad *pad, const char *id, const char *name)
 {
     lock_host();
+    pads[port] = pad;
     strcpy(pad_ids[port], id);
     snprintf(pad_names[port], RECOMP_INPUT_PAD_NAME_MAX, "%s", name);
     unlock_host();
@@ -379,9 +381,9 @@ static void update_pads(void)
     SDL_UpdateGamepads();
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
         if (pads[port] != NULL && !SDL_GamepadConnected(pads[port])) {
-            SDL_CloseGamepad(pads[port]);
-            pads[port] = NULL;
-            set_pad_id(port, "", "");
+            SDL_Gamepad *closed = pads[port];
+            set_pad_slot(port, NULL, "", "");
+            SDL_CloseGamepad(closed);
             memset(&pad_transitions[port], 0, sizeof pad_transitions[port]);
         }
     }
@@ -398,12 +400,12 @@ static void update_pads(void)
             }
         }
         if (!open && free_port < RECOMP_INPUT_PORT_COUNT) {
-            pads[free_port] = SDL_OpenGamepad(ids[i]);
-            if (pads[free_port] != NULL) {
+            SDL_Gamepad *opened = SDL_OpenGamepad(ids[i]);
+            if (opened != NULL) {
                 char pad_id[RECOMP_INPUT_PAD_ID_MAX];
-                pad_identity(pads[free_port], ids[i], pad_id);
-                const char *name = SDL_GetGamepadName(pads[free_port]);
-                set_pad_id(free_port, pad_id, name != NULL ? name : "");
+                pad_identity(opened, ids[i], pad_id);
+                const char *name = SDL_GetGamepadName(opened);
+                set_pad_slot(free_port, opened, pad_id, name != NULL ? name : "");
                 fprintf(stderr, "recomp input: gamepad '%s' (%s) on port=%u\n",
                     name != NULL ? name : "", pad_id, (unsigned)free_port);
             }
@@ -423,8 +425,12 @@ void recomp_input_host_set_vibration(
     if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner(false) || pads[port] == NULL) {
         return;
     }
-    /* SDL sends only changed values and keeps a held value alive. */
-    bool sent = SDL_RumbleGamepad(pads[port], left_motor, right_motor, RUMBLE_DURATION_MS);
+    /* SDL sends only changed values and keeps a held value alive. lock_host
+       orders this against a stop on another thread. */
+    lock_host();
+    bool sent = !vibration_stopped &&
+        SDL_RumbleGamepad(pads[port], left_motor, right_motor, RUMBLE_DURATION_MS);
+    unlock_host();
     if (trace_enabled() && traced[port] != motors) {
         traced[port] = motors;
         fprintf(stderr, "recomp input: vibration port=%u left=%u right=%u sent=%u\n",
@@ -432,11 +438,21 @@ void recomp_input_host_set_vibration(
     }
 }
 
+/* Exit and the crash filter may run on any thread, while the game's goes on
+   rumbling, so this stops every pad for good under lock_host, which also holds
+   off SDL_CloseGamepad on the owner thread. */
 void recomp_input_host_stop_vibration(void)
 {
+    bool sent = false;
+    lock_host();
+    vibration_stopped = true;
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-        recomp_input_host_set_vibration(port, 0u, 0u);
+        if (pads[port] != NULL) sent = SDL_RumbleGamepad(pads[port], 0u, 0u, 0u) || sent;
     }
+    unlock_host();
+    /* shortcut: SDL's HIDAPI pads (DualSense) write rumble from a queue thread with
+       no flush call, so give it time; replace if SDL adds a flush. */
+    if (sent) SDL_Delay(100u);
 }
 
 static void trace_sample(
@@ -547,7 +563,7 @@ static bool sample_keyboard(void)
     const bool text_wanted = recomp_input_keyboard_text_wanted();
     sync_text_swallow(text_wanted, false);
     if (text_wanted) return true;
-    recomp_input_bindings_apply_keyboard(pressed, &keyboard_buttons);
+    recomp_input_bindings_apply_keyboard(pressed, pad_rebind_active(), &keyboard_buttons);
     if (pad_has_input(&keyboard_buttons)) last_input_keyboard = true;
     return true;
 }

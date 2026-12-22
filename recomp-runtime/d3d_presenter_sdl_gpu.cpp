@@ -10,6 +10,7 @@
    only. */
 #include "d3d_presenter_backend.h"
 #include "d3d_presenter_common.h"
+#include "runtime.h"
 #include "d3d_ao.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
@@ -3608,7 +3609,9 @@ RecompD3dPresenterError d3d_backend_release_memory(
 {
     const RecompD3dPresenterError owner = checkOwner(presenter);
     if (owner != RECOMP_D3D_PRESENTER_OK) return owner;
-    if (base >= 0x80000000u && base < 0x84000000u) base -= 0x80000000u;
+    if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
+        base -= RECOMP_XBOX_CACHED_ALIAS;
+    }
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     // Queued draws may still bind what is released here.

@@ -22,12 +22,18 @@
    trigger picks reach the others only from 64. 27 is left out (and X with it):
    it showed a black void in game. The same pair of presses steps The Aerial
    Gardens (15, day, and 1, night) and The Great Opera (10, on fire, and 11,
-   calm) through their alternate stage ids, and toggles The White Storm's storm
-   flag (0x6fe9d0, the value its own X confirm sets). These three steps are
-   offline only: the other grid gets a stage id only when the cursor changes row, and
-   the storm flag cannot travel at all. The Koku An snowman that
-   sometimes appears on The White Storm is a random stage object, not a game
-   variant, so it stays random. */
+   calm) through their alternate stage ids, and steps The White Storm through its
+   four combinations of storm (0x6fe9d0, the value its own X confirm sets) and
+   the Koku An snowman it sometimes shows. The White Storm keeps one stage id, so
+   its preview never reloads on a step; the step also sets stage 0's live storm
+   flag (0x6fe9d8, which 0x1a3eb0 copies from 0x6fe9d0 at stage init) and its
+   live object mode (0xe28658, which 0x1a9720 sets from 0x6ffa0c at stage init),
+   letting the running preview show the snowing weather and the snowman. All
+   four rows step offline and online: both fighters run 0x1357f0 in lockstep on
+   0x1318e0, 0x293f00 packs White Storm's two-bit variant in bits 8..9 of the
+   32-bit stage word sent to spectators (whose 0x132520 unpacks it through
+   0x135580 and 0x12f360), and 0x1a3eb0 / 0x1a9720 apply the confirmed online
+   choice instead of forcing clear / no-snowman when online_session_active. */
 enum {
     STAGE_AERIAL_DAY = 15u,
     STAGE_AERIAL_NIGHT = 1u,
@@ -35,6 +41,12 @@ enum {
     STAGE_OPERA_CALM = 11u,
     STAGE_WHITE_STORM = 0u,
     WHITE_STORM_STORM = 0x006fe9d0u, /* u32: 0 clear, 1 snowing */
+    WHITE_STORM_LIVE = 0x006fe9d8u, /* u32: stage 0's active storm flag */
+    WHITE_STORM_SNOWMAN_FORCE = 0x006ffa0cu, /* u32: stage 0 init mode, -1 random */
+    WHITE_STORM_SNOWMAN_MODE = 0x00e28658u, /* u32: stage 0's active object mode */
+    ONLINE_LOCAL_XUID_LO = 0x00f191f4u,
+    ONLINE_LOCAL_XUID_HI = 0x00f191f8u,
+    ONLINE_SESSION_PLAYER_COUNT = 0x00f099ecu,
     STAGE_ENTRIES = 0x006e22b0u,
     STAGE_ENTRY_SIZE = 0x18u,
     STAGE_MODES = 0x006e22a4u, /* per list: first entry, entry count */
@@ -68,17 +80,24 @@ enum {
 };
 #define MIYAMA_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc00u)
 #define WHITE_STORM_VARIANT_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc40u)
+#define WHITE_STORM_ONLINE_ACTIVE_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc41u)
 #define AERIAL_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc50u)
 #define OPERA_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc68u)
+#define ONLINE_STAGE_MSG_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc80u)
 
 /* Opening the grid, confirming on a row, committing a side's stage, playing a
-   sound, and the 0x1354a0 grid's stage broadcast to the session's other players. */
+   sound, stage 0's weather/snowman inits, and the 0x1354a0 grid's stage
+   broadcast to the session's other players. */
 extern void sub_000FED70(void);
 extern void sub_0012F360(void);
 extern void sub_001357A0(void);
 extern void sub_001357F0(void);
+extern void sub_001A3EB0(void);
+extern void sub_001A9720(void);
 extern void sub_00293F00(void);
 extern void sub_00298F70(void);
+extern void sub_0029F790(void);
+extern void sub_002A2BE0(void);
 
 /* One stage group (0x693370) holds these and 27 with identical descriptors. */
 static const uint8_t MIYAMA_STAGES[4] = {MIYAMA_STAGE, 64u, 63u, 65u};
@@ -134,20 +153,29 @@ static bool frontend_online_select_enabled(void)
         guest_byte(ONLINE_SELECT_FLAG) != 0u;
 }
 
-/* The storm choice is a flag, not a stage id, so it persists in the kernel page
-   like Miyama's entry. */
-static void white_storm_apply(void)
+/* The storm and snowman choices are flags, not stage ids, so they persist in
+   the kernel page like Miyama's entry: bit 0 is snowing, bit 1 is the snowman.
+   Stage 0's preview does not reload for the same id, so apply them to its live
+   flags directly. Only a confirmed offline pick may force the next stage
+   load, since backing out of a preview need not visit another row. */
+static void white_storm_apply(bool confirmed)
 {
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
-    if (*variant > 1u) *variant = 0u;
-    *recomp_memory_u32(WHITE_STORM_STORM) = *variant != 0u;
+    if (*variant > 3u) *variant = 0u;
+    const uint32_t storm = (*variant & 1u) != 0u;
+    const uint32_t snowman = (*variant & 2u) != 0u ? 1u : 0u;
+    *recomp_memory_u32(WHITE_STORM_STORM) = storm;
+    *recomp_memory_u32(WHITE_STORM_LIVE) = storm;
+    if (confirmed) *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = snowman;
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_MODE) = snowman;
 }
 
-static void white_storm_step(void)
+/* steps is 1 forward or 3 back through the four combinations. */
+static void white_storm_step(unsigned steps)
 {
     uint8_t *variant = recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u);
-    *variant = *variant == 0u ? 1u : 0u;
-    white_storm_apply();
+    if (*variant > 3u) *variant = 0u;
+    *variant = (uint8_t)((*variant + steps) & 3u);
 }
 
 /* Keep the alt rows' ids in the kernel page, which rollback restores, instead
@@ -238,6 +266,7 @@ void recomp_stage_select_show_stage(uint8_t stage)
 
 static RecompStageOpenHook open_hook;
 static RecompStageConfirmHook confirm_hook;
+static RecompStageVariantHook variant_hook;
 
 void recomp_stage_select_set_open_hook(RecompStageOpenHook hook)
 {
@@ -247,6 +276,99 @@ void recomp_stage_select_set_open_hook(RecompStageOpenHook hook)
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)
 {
     confirm_hook = hook;
+}
+
+void recomp_stage_select_set_variant_hook(RecompStageVariantHook hook)
+{
+    variant_hook = hook;
+}
+
+static uint8_t stage_row_entry(uint32_t row);
+
+static uint8_t read_alt_stage_readonly(uint8_t entry, uint32_t address)
+{
+    if (stage_alt_entry_seeded(entry, address)) return guest_byte(address + 1u);
+    return guest_byte(STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE + 1u);
+}
+
+bool recomp_stage_select_current_variant(RecompStageVariantState *out)
+{
+    RecompStageVariantState state;
+    memset(&state, 0, sizeof state);
+    if (out != NULL) *out = state;
+    if (guest_byte(STAGE_ROW_COUNT) == 0u) return false;
+    const uint8_t row_entry = stage_row_entry(guest_byte(STAGE_CURSOR));
+    if (row_entry == STAGE_RANDOM_ENTRY) return false;
+    const bool online = frontend_online_select_enabled();
+    const bool confirming = stage_confirming();
+    if (row_entry == MIYAMA_ENTRY) {
+        const uint8_t id = guest_byte(MIYAMA_ENTRY_ADDRESS + 1u);
+        uint8_t idx = 0u;
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            if (id == MIYAMA_STAGES[i]) {
+                idx = i;
+                break;
+            }
+        }
+        state.kind = RECOMP_STAGE_VARIANT_MIYAMA;
+        state.index = idx;
+        state.count = 4u;
+        state.stage_id = MIYAMA_STAGES[idx];
+        state.online = online;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    if (row_entry == AERIAL_ENTRY) {
+        const uint8_t id = read_alt_stage_readonly(AERIAL_ENTRY, AERIAL_ENTRY_ADDRESS);
+        const uint8_t idx = id == STAGE_AERIAL_NIGHT ? 1u : 0u;
+        state.kind = RECOMP_STAGE_VARIANT_AERIAL_GARDENS;
+        state.index = idx;
+        state.count = 2u;
+        state.stage_id = AERIAL_STAGES[idx];
+        state.online = online;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    if (row_entry == OPERA_ENTRY) {
+        const uint8_t id = read_alt_stage_readonly(OPERA_ENTRY, OPERA_ENTRY_ADDRESS);
+        const uint8_t idx = id == STAGE_OPERA_CALM ? 1u : 0u;
+        state.kind = RECOMP_STAGE_VARIANT_GREAT_OPERA;
+        state.index = idx;
+        state.count = 2u;
+        state.stage_id = OPERA_STAGES[idx];
+        state.online = online;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    const uint8_t retail_id = guest_byte(STAGE_ENTRIES + row_entry * STAGE_ENTRY_SIZE + 1u);
+    if (retail_id == STAGE_WHITE_STORM) {
+        uint8_t variant = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+        if (variant > 3u) variant = 0u;
+        state.kind = RECOMP_STAGE_VARIANT_WHITE_STORM;
+        state.index = variant;
+        state.count = 4u;
+        state.stage_id = STAGE_WHITE_STORM;
+        state.online = online;
+        state.confirming = confirming;
+        if (out != NULL) *out = state;
+        return true;
+    }
+    return false;
+}
+
+static void notify_variant(bool force_confirming)
+{
+    if (variant_hook == NULL) return;
+    RecompStageVariantState state;
+    if (recomp_stage_select_current_variant(&state)) {
+        if (force_confirming) state.confirming = true;
+        variant_hook(&state);
+    } else {
+        variant_hook(NULL);
+    }
 }
 
 static uint8_t stage_row_entry(uint32_t row)
@@ -264,6 +386,10 @@ static void stage_select_build_rows(void)
     const bool online = frontend_online_select_enabled();
     stage_alt_entry_init(AERIAL_ENTRY, AERIAL_ENTRY_ADDRESS, !online);
     stage_alt_entry_init(OPERA_ENTRY, OPERA_ENTRY_ADDRESS, !online);
+    if (online) {
+        *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 0u;
+        *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 0u;
+    }
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
@@ -294,10 +420,57 @@ static void stage_select_row_stage(void)
     kernel_return(0u, guest_byte(stage_entry(stage_row_entry(row < 0 ? 0u : (uint32_t)row)) + 1u + variant));
 }
 
+static void stage_broadcast_stage_id_word(uint32_t stage_word)
+{
+    /* Retail 0x293f00 truncates its argument to a byte (MOVZX EDX, byte ptr).
+       Delegate directly when bits 8..31 are clear; when White Storm carries a
+       non-zero variant in bits 8..9, send the same 13-byte msg08 subtype 0xc
+       record via sub_002A2BE0 so spectators receive the full 32-bit word. */
+    if ((stage_word & ~0xffu) == 0u) {
+        kernel_call_lifted(sub_00293F00, &stage_word, 1u);
+        return;
+    }
+    const uint32_t count = *recomp_memory_u32(ONLINE_SESSION_PLAYER_COUNT);
+    if (count <= 2u) return;
+    uint8_t *msg = recomp_memory(ONLINE_STAGE_MSG_ADDRESS, 13u);
+    msg[0] = 0x0cu;
+    const uint32_t xuid_lo = *recomp_memory_u32(ONLINE_LOCAL_XUID_LO);
+    const uint32_t xuid_hi = *recomp_memory_u32(ONLINE_LOCAL_XUID_HI);
+    memcpy(msg + 1u, &xuid_lo, 4u);
+    memcpy(msg + 5u, &xuid_hi, 4u);
+    memcpy(msg + 9u, &stage_word, 4u);
+    for (uint32_t slot = 2u; slot < count; ++slot) {
+        const uint32_t args[2] = {ONLINE_STAGE_MSG_ADDRESS, slot};
+        kernel_call_lifted(sub_002A2BE0, args, 2u);
+    }
+}
+
+static void stage_select_broadcast_stage_id(void)
+{
+    uint32_t stage = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    if (stage == STAGE_WHITE_STORM) {
+        const uint8_t variant = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+        if (variant <= 3u) stage |= ((uint32_t)variant << 8);
+    }
+    stage_broadcast_stage_id_word(stage);
+    kernel_return(0u, 0u);
+}
+
 static void stage_select_find_stage(void)
 {
-    const uint8_t stage = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    const uint32_t raw_stage = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint8_t stage = (uint8_t)(raw_stage & 0xffu);
     const uint32_t variant_out = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    if (frontend_online_select_enabled()) {
+        if (stage == STAGE_WHITE_STORM) {
+            const uint8_t ws_variant = (uint8_t)((raw_stage >> 8) & 3u);
+            *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = ws_variant;
+            *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 1u;
+            white_storm_apply(true);
+        } else {
+            *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 0u;
+        }
+    }
     const uint32_t count = guest_byte(STAGE_ROW_COUNT);
     for (uint32_t row = 0u; row < count; ++row) {
         const uint32_t entry = stage_entry(guest_byte(STAGE_ROWS + row));
@@ -339,6 +512,11 @@ static void stage_select_find_stage(void)
 static void stage_select_open_grid(void)
 {
     *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 0u;
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
+    *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 0u;
+    if (frontend_online_select_enabled())
+        *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 0u;
+    if (variant_hook != NULL) variant_hook(NULL);
     uint32_t row = stage_random_row();
     if (open_hook != NULL) row = open_hook((uint8_t)row);
     kernel_return(0u, kernel_call_lifted(sub_001357A0, &row, 1u));
@@ -352,38 +530,29 @@ static void stage_select_open_grid(void)
    0xff loads, and mark Random confirmed only on the online retry timeout
    (which unlike 0x1318e0 forgets 0xdf5812). Match its return address, not
    0xdf57ce: a second player's interactive enter still runs once the first
-   side confirms. */
+   side confirms. Also mask off White Storm's packed variant bits before
+   forwarding to sub_0012F360, which passes the 32-bit word to stage_find_slot. */
 static void stage_preview_request(void)
 {
     const uint32_t from = *recomp_memory_u32(recomp_runtime.registers.esp);
     const uint32_t enable = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    const uint8_t stage = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
+    const uint32_t raw_stage = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    const uint8_t stage = (uint8_t)(raw_stage & 0xffu);
     if (enable != 0u && stage == 0xffu) {
         if (from == ONLINE_RETRY_TIMEOUT_PREVIEW) *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
         kernel_return(0u, 0u);
         return;
     }
+    if (enable != 0u && stage == STAGE_WHITE_STORM && (raw_stage >> 8) != 0u)
+        *recomp_memory_u32(recomp_runtime.registers.esp + 8u) = STAGE_WHITE_STORM;
     sub_0012F360();
 }
 
-/* 0x1357f0 (pad slot): on the Miyama row, Up steps the entry to its next
-   variant and Down to its previous one, reloading the preview; that is the
-   only way to reach the other three, and X does nothing. The Aerial Gardens and
-   Great Opera rows step their stage id the same way, and The White Storm row
-   toggles the storm flag its own X confirm uses (the Koku An snowman is a
-   random object, not a game variant, so it is not a step). The three new rows
-   step offline only: the pad block at 0x87d268 holds local pads, and a peer's
-   grid takes a stage id only when the cursor changes row, so a stepped variant
-   would never reach it. Every other row, press and frame is the game's own
-   handler, whose hidden Y and Left trigger picks below 64 stay.
-
-   A stage's id reaches the session's other players on a row change (0x1393b0
-   calls 0x293f00) and on the online scene's post-confirm countdown; the
-   fallback match scene the joining side runs (0x132520) applies it through
-   find-stage. Up and Down change the id without moving the row, so before
-   that countdown a peer keeps the variant the cursor landed on and fights a
-   different season; Miyama's row, the only one that steps online, broadcasts
-   the new id here. */
+/* 0x1357f0 (pad slot): Up/Down steps Miyama (18, 64, 63, 65), The Aerial
+   Gardens (15/1), The Great Opera (10/11), and The White Storm (4 storm +
+   snowman combinations) both offline and online, reloading the preview and
+   broadcasting to spectators online. Both fighters run 0x1357f0 in lockstep
+   during online Stage Select (0x1318e0) with identical pad edges at 0x87d268. */
 static void stage_select_confirm_input(void)
 {
     const uint32_t pad_slot = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
@@ -394,19 +563,24 @@ static void stage_select_confirm_input(void)
     const uint8_t pad = guest_byte(STAGE_PAD_SLOTS + pad_slot * 8u);
     const uint32_t pressed = *recomp_memory_u32(STAGE_PAD_PRESSED + pad * STAGE_PAD_STRIDE);
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
-    const bool white_storm_x = !online && white_storm && (pressed & STAGE_PAD_X) != 0u;
+    const bool white_storm_x = white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
     const bool confirming = stage_confirming();
+    if (!white_storm || !confirming) {
+        *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
+        if (!white_storm && !confirming)
+            *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 0u;
+    }
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
-    if ((!online || entry == MIYAMA_ENTRY_ADDRESS) && !confirming && (up || down)) {
+    if (!confirming && (up || down)) {
         unsigned count = 0u;
         const uint8_t *ids = stage_alt_ids(shown, &count);
         uint8_t id = shown;
         bool handled = true;
         if (entry == MIYAMA_ENTRY_ADDRESS) id = miyama_step_stage(shown, up ? 1u : 3u);
         else if (ids != NULL) id = stage_group_step(ids, count, shown, up ? 1u : count - 1u);
-        else if (white_storm) white_storm_step();
+        else if (white_storm) white_storm_step(up ? 1u : 3u);
         else handled = false;
         if (handled) {
             if (ids != NULL) {
@@ -420,30 +594,88 @@ static void stage_select_confirm_input(void)
             const uint32_t commit[4] = {1u, id, STAGE_LOAD_SLOT_DATA, 0xffffffffu};
             kernel_call_lifted(sub_000FED70, &sfx, 1u);
             kernel_call_lifted(sub_0012F360, commit, 4u);
-            if (white_storm) white_storm_apply(); /* the preview commit leaves the flag alone */
-            /* Only Miyama steps online. The row change path's own guard: a local side. */
+            if (white_storm) white_storm_apply(false);
             if (online && kernel_call_lifted(sub_00298F70, NULL, 0u) != 0xffffffffu) {
-                const uint32_t stage = id;
-                kernel_call_lifted(sub_00293F00, &stage, 1u);
+                uint32_t stage_word = id;
+                if (white_storm) {
+                    const uint8_t v = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+                    if (v <= 3u) stage_word |= ((uint32_t)v << 8);
+                }
+                stage_broadcast_stage_id_word(stage_word);
             }
+            notify_variant(false);
             kernel_return(0u, 0u);
             return;
         }
     }
     if (entry == MIYAMA_ENTRY_ADDRESS && (pressed & STAGE_PAD_X) != 0u) {
+        notify_variant(false);
         kernel_return(0u, 0u);
         return;
     }
     const uint32_t confirmed = kernel_call_lifted(sub_001357F0, &pad_slot, 1u);
-    /* The game's White Storm confirm sets the flag from A/Start or X; keep the
-       row's Up/Down choice for A/Start, and make X's storm pick the choice. */
+    /* Keep the kernel-page copy in sync when retail X-confirm picks Aerial
+       Night (1) or Great Opera Calm (11), so HUD and spectator broadcast agree. */
+    if (confirmed != 0u && (pressed & STAGE_PAD_X) != 0u) {
+        if (entry == AERIAL_ENTRY_ADDRESS && shown == STAGE_AERIAL_DAY) {
+            uint8_t *alt = recomp_memory(entry, STAGE_ENTRY_SIZE);
+            alt[1] = alt[2] = alt[3] = STAGE_AERIAL_NIGHT;
+        } else if (entry == OPERA_ENTRY_ADDRESS && shown == STAGE_OPERA_FIRE) {
+            uint8_t *alt = recomp_memory(entry, STAGE_ENTRY_SIZE);
+            alt[1] = alt[2] = alt[3] = STAGE_OPERA_CALM;
+        }
+    }
+    /* The game's White Storm confirm sets the storm flag from A/Start or X; keep
+       the row's Up/Down choice for A/Start, and make X's snowing pick the choice. */
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
-    if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
+    if (white_storm) {
+        white_storm_apply(confirmed != 0u || confirming);
+        if (online && (confirmed != 0u || confirming)) {
+            *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 1u;
+            if (white_storm_x && confirmed != 0u &&
+                kernel_call_lifted(sub_00298F70, NULL, 0u) != 0xffffffffu)
+                stage_broadcast_stage_id_word(STAGE_WHITE_STORM | (1u << 8));
+        }
+    }
+    notify_variant(confirmed != 0u);
     const uint8_t committed = guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u);
     if (confirmed != 0u && confirm_hook != NULL && committed != 0xffu) /* Random's row is no pick */
         confirm_hook(committed);
     kernel_return(0u, confirmed);
+}
+
+/* 0x1a3eb0 (stage 0 weather init): retail forces DAT_006fe9d8 = 0 whenever
+   online_session_active() != 0. Apply the explicitly chosen online White Storm
+   weather instead, while leaving Random/default online stages clear (no _rand). */
+static void stage_white_storm_weather_init(void)
+{
+    sub_001A3EB0();
+    const RecompRegisters saved = recomp_runtime.registers;
+    const uint32_t flags = recomp_runtime.arithmetic_flags;
+    const bool in_online = kernel_call_lifted(sub_0029F790, NULL, 0u) != 0u;
+    recomp_runtime.registers = saved;
+    recomp_runtime.arithmetic_flags = flags;
+    if (!in_online || guest_byte(WHITE_STORM_ONLINE_ACTIVE_ADDRESS) == 0u) return;
+    const uint8_t variant = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+    *recomp_memory_u32(WHITE_STORM_LIVE) = (variant <= 3u && (variant & 1u) != 0u) ? 1u : 0u;
+}
+
+/* 0x1a9720 (stage 0 snowman init): retail forces DAT_00e28658 = 0 online and
+   calls FUN_001a7420 (which does not read DAT_00e28658). Apply the explicitly
+   chosen online snowman state after every init, including spectator/replay
+   rewind calls from FUN_001a9f00 whose retail reset would clear it. */
+static void stage_white_storm_snowman_init(void)
+{
+    sub_001A9720();
+    const RecompRegisters saved = recomp_runtime.registers;
+    const uint32_t flags = recomp_runtime.arithmetic_flags;
+    const bool in_online = kernel_call_lifted(sub_0029F790, NULL, 0u) != 0u;
+    recomp_runtime.registers = saved;
+    recomp_runtime.arithmetic_flags = flags;
+    if (!in_online || guest_byte(WHITE_STORM_ONLINE_ACTIVE_ADDRESS) == 0u) return;
+    const uint8_t variant = guest_byte(WHITE_STORM_VARIANT_ADDRESS);
+    *recomp_memory_u32(WHITE_STORM_SNOWMAN_MODE) = (variant <= 3u && (variant & 2u) != 0u) ? 1u : 0u;
 }
 
 /* Modes that pick stages without Stage Select read fixed lists: Time Attack
@@ -621,6 +853,9 @@ RecompFunction recomp_stage_select_lookup_manual(uint32_t guest_address)
     case 0x00135580u: return stage_select_find_stage;
     case 0x001357a0u: return stage_select_open_grid;
     case 0x001357f0u: return stage_select_confirm_input;
+    case 0x001a3eb0u: return stage_white_storm_weather_init;
+    case 0x001a9720u: return stage_white_storm_snowman_init;
+    case 0x00293f00u: return stage_select_broadcast_stage_id;
     case 0x000c4410u: return stage_random_below;
     case 0x000c60b0u: return stage_reset_rotations;
     case 0x000c7c80u: return stage_pick_next;

@@ -522,6 +522,10 @@ static bool testPrecompileBootShaders()
     return passed;
 }
 
+#ifdef RECOMP_TEST_D3D11
+#include "d3d_presenter_device_test.h"
+#endif
+
 static bool testMipSampler()
 {
     char folder[MAX_PATH], path[MAX_PATH];
@@ -4948,6 +4952,10 @@ int main(int argc, char **argv)
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
 #ifndef RECOMP_TEST_D3D11
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
+#endif
+#ifdef RECOMP_TEST_D3D11
+        // Last: an extra test earlier in the run makes visibility flaky on main too.
+        {"device_recovery", [] { return testDeviceRecovery(); }, false},
 #endif
     };
 
