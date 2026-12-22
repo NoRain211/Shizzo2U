@@ -700,9 +700,11 @@ static void testRoundStartClearsPadsBeforeSession()
         0x0087d260u,                      // player 0's pad copy
         0x0087d260u + 3u * 0x30u + 0x2fu, // player 3's pad copy
         0x0087a948u, 0x00878310u, 0x00877f00u, 0x0087ad80u, // hurtbox slots
+        0x0087d320u, 0x0087d342u, 0x0087d35bu,              // attack hitbox slot tables
         0x00875c10u,                      // g_spectator_view_mode
     };
     for (const std::uint32_t at : marks) ram[at] = 0xa5u;
+    ram[0x0087d35cu] = 0x5au;
 
     // No route: the game keeps its lockstep and its pads.
     bindOk = false;
@@ -713,10 +715,14 @@ static void testRoundStartClearsPadsBeforeSession()
     recomp_live_round_started(opponentIna);
     CHECK(!recomp_live_rollback_active());
     for (const std::uint32_t at : marks) CHECK(ram[at] == 0u);
+    CHECK(ram[0x0087d35cu] == 0x5au);
 
+    // A move loaded by the first fight step survives the session boundary.
+    ram[0x0087d342u] = 1u;
     peer.know(30u);
     peer.send();
     CHECK(runFrame().ran);
+    CHECK(ram[0x0087d342u] == 1u);
     peer.goodbye();
     CHECK(!runFrame().ran);
     ends();

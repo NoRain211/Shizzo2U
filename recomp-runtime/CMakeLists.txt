@@ -15,26 +15,56 @@ if(MINGW)
     add_link_options(-static)
 endif()
 
-# Official SDL3 VC build for the Windows input host; SDL3.dll is copied beside
-# each target that uses it. macOS and Linux render, play audio and read input
-# through SDL3 (docs/building.md).
+# Windows builds SDL3 from its source release, with sdl3_d3d12_patch.cmake's
+# fix to the Direct3D 12 backend; SDL3.dll is copied beside each target that
+# uses it. macOS and Linux render, play audio and read input through SDL3
+# (docs/building.md).
 if(WIN32)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
+    # Restoring archive file times fails on some player drives; FetchContent skips them too (CMP0135).
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        set(_archive_touch TOUCH)
+    endif()
     include(FetchContent)
-    set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-VC.zip")
+    set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.16.tar.gz")
     if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
         file(DOWNLOAD
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
             "${_sdl3_archive}"
-            EXPECTED_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+            EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
     endif()
+    # Always populate from source so the D3D12 patch below lands on the built tree.
+    if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+        set(_sdl3_saved_find_mode "${FETCHCONTENT_TRY_FIND_PACKAGE_MODE}")
+    endif()
+    set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
     FetchContent_Declare(SDL3
         URL "${_sdl3_archive}"
-        URL_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+        URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(SDL3)
-    find_package(SDL3 3.4 CONFIG REQUIRED PATHS "${sdl3_SOURCE_DIR}/cmake" NO_DEFAULT_PATH)
+    if(DEFINED _sdl3_saved_find_mode)
+        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "${_sdl3_saved_find_mode}")
+        unset(_sdl3_saved_find_mode)
+    else()
+        unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+    endif()
+    # Patched from a saved pristine copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
+    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+        set(_sdl3_d3d12 "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+        if(NOT sdl3_SOURCE_DIR OR NOT EXISTS "${_sdl3_d3d12}")
+            message(FATAL_ERROR "SDL3 source tree was not populated (${_sdl3_d3d12} missing)")
+        endif()
+        include("${CMAKE_CURRENT_SOURCE_DIR}/sdl3_d3d12_patch.cmake")
+        recomp_patch_sdl3_d3d12("${_sdl3_d3d12}")
+    endif()
     function(recomp_use_sdl3 target)
         target_link_libraries(${target} PRIVATE SDL3::SDL3)
         add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
@@ -46,12 +76,8 @@ if(WIN32)
     file(DOWNLOAD https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar
         "${_shaderc_jar}"
         EXPECTED_HASH SHA256=e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc)
-    # Restoring the jar's file times fails on some player drives; SDL3 above skips them too (CMP0135).
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
-        set(_shaderc_touch TOUCH)
-    endif()
     file(ARCHIVE_EXTRACT INPUT "${_shaderc_jar}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/shaderc"
-        PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll ${_shaderc_touch})
+        PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll ${_archive_touch})
     set(RECOMP_SHADERC_DLL "${CMAKE_CURRENT_BINARY_DIR}/shaderc/windows/x64/org/lwjgl/shaderc/shaderc.dll")
     # SDL_shadercross (zlib; see NOTICE) turns the presenter's SPIR-V into DXIL
     # for SDL_GPU's Direct3D 12 backend, through Microsoft's DXC. Both are
@@ -65,7 +91,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=60aae35ff71bd1d5f85b363e9d077a86bb27dd36333c42685e56c2fd541174d2)
     if(NOT EXISTS "${_shadercross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross.tar.gz"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross" ${_shaderc_touch})
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sdl_shadercross" ${_archive_touch})
     endif()
     # shadercross's SPIR-V to HLSL step is SPIRV-Cross's C API, at the revision
     # shadercross pins (Apache-2.0; see NOTICE).
@@ -77,7 +103,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=0f295b214b164e42a1d21537c8da7b44569806c16220dda9798558edfaacd11e)
     if(NOT EXISTS "${_spirv_cross_root}/CMakeLists.txt")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross.tar.gz"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross" ${_shaderc_touch})
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/spirv_cross" ${_archive_touch})
     endif()
     # shadercross looks for the prebuilt DXC in external/DirectXShaderCompiler-binaries.
     set(_dxc_dir "${_shadercross_root}/external/DirectXShaderCompiler-binaries/windows")
@@ -87,7 +113,7 @@ if(WIN32)
         EXPECTED_HASH SHA256=a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e)
     if(NOT EXISTS "${_dxc_dir}/bin/x64/dxcompiler.dll")
         file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_BINARY_DIR}/dxc_2026_02_20.zip" DESTINATION "${_dxc_dir}"
-            ${_shaderc_touch})
+            ${_archive_touch})
     endif()
     set(RECOMP_DXC_DLLS "${_dxc_dir}/bin/x64/dxcompiler.dll" "${_dxc_dir}/bin/x64/dxil.dll")
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
@@ -459,6 +485,8 @@ add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_executable(recomp_stage_variant_hud_test stage_variant_hud.c overlay_hud.c stage_variant_hud_test.c)
+add_test(NAME recomp-runtime-stage-variant-hud COMMAND recomp_stage_variant_hud_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
@@ -471,7 +499,7 @@ add_executable(recomp_christie_test
     christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
     christie_test.c christie_test_combat.c christie_test_records.c)
 add_test(NAME recomp-runtime-christie COMMAND recomp_christie_test)
-add_executable(recomp_pc_settings_test pc_settings.c pc_settings_text.c button_config.c controller_names.c runner_assets.c d3d_texture_model.c
+add_executable(recomp_pc_settings_test pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c runner_assets.c d3d_texture_model.c
     pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
 add_executable(recomp_controller_names_test controller_names.c controller_names_test.c)
@@ -484,10 +512,22 @@ add_executable(recomp_menu_categories_test menu_categories.c menu_quit.c quit_ic
 add_test(NAME recomp-runtime-menu-categories COMMAND recomp_menu_categories_test)
 add_executable(recomp_fight_menu_test fight_menu.c runner_assets.c d3d_texture_model.c fight_menu_test.c)
 add_test(NAME recomp-runtime-fight-menu COMMAND recomp_fight_menu_test)
-add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
+add_executable(recomp_hit_voice_test hit_voice.c dsound_hrtf.c hit_voice_test.c)
 add_test(NAME recomp-runtime-hit-voice COMMAND recomp_hit_voice_test)
+if(NOT MSVC)
+    target_link_libraries(recomp_hit_voice_test PRIVATE m)
+endif()
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
+add_executable(recomp_big_xpr_test big_xpr.c big_xpr_test.c)
+add_test(NAME recomp-runtime-big-xpr COMMAND recomp_big_xpr_test)
+add_executable(recomp_extra_costumes_test extra_costumes.c extra_costumes_test.c)
+add_test(NAME recomp-runtime-extra-costumes COMMAND recomp_extra_costumes_test)
+add_executable(recomp_multi_cloth_test multi_cloth.c multi_cloth_load.c multi_cloth_test.c)
+if(UNIX)
+    target_link_libraries(recomp_multi_cloth_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-multi-cloth COMMAND recomp_multi_cloth_test)
 add_executable(recomp_combo_hud_test combo_hud.c frame_data.c frame_data_view.c frame_meter.c overlay_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
 add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
@@ -667,6 +707,9 @@ if(TEST recomp-runtime-input-host-sdl)
     set_tests_properties(recomp-runtime-input-host-keymap PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
     add_test(NAME recomp-runtime-input-host-pad-sets COMMAND recomp_input_host_test sets)
+    add_test(NAME recomp-runtime-input-host-menu-keys COMMAND recomp_input_host_test menus)
+    set_tests_properties(recomp-runtime-input-host-menu-keys PROPERTIES
+        ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
 endif()
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp
@@ -1217,12 +1260,12 @@ if(RECOMP_PROGRAM_DIR)
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
-        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
+        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
-        game_hud_text.c
+        synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
+        game_hud_text.c extra_costumes.c multi_cloth.c multi_cloth_load.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
-        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c controller_names.c select_memory.cpp
+        unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
         story_roster.c vs_cpu.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c

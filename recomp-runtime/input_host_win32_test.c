@@ -1,4 +1,5 @@
 #include "input_host_win32.h"
+#include "input_bindings.h"
 #include "input_pulse_source.h"
 #include "input_keyboard_win32.h"
 #include "rebind.h"
@@ -48,6 +49,13 @@ static int SDLCALL other_thread(void *unused)
     return !recomp_input_host_sample(1u, &pad) && recomp_input_host_take_press_on(1u) < 0 &&
         recomp_input_host_pad_connected(1u) && recomp_input_host_pad_name(1u, name) &&
         strcmp(name, "Second Pad") == 0 && rumbled[1] == 0u;
+}
+
+static int SDLCALL stop_thread(void *unused)
+{
+    (void)unused;
+    recomp_input_host_stop_vibration();
+    return 0;
 }
 
 /* Before any sample, rumble and pad presses from a thread claim nothing. */
@@ -339,6 +347,94 @@ static int pad_sets(void)
 static bool fight_rebind_flag = true;
 static bool fight_rebind_predicate(void) { return fight_rebind_flag; }
 
+/* The keyboard's menu keys: A and B outside fights, from the file or from A's and B's keys. */
+static int menu_keys(void)
+{
+    RecompInputGamepad pad;
+    const char *keyboard = "input-host-menus-keyboard.json", *controller = "input-host-menus-controller.json";
+    load_settings_file("RECOMP_CONTROLLER_SETTINGS", controller, "{}");
+    /* A file from before the menu keys gives them A's and B's keys. */
+    load_settings_file("RECOMP_KEYBOARD_SETTINGS", keyboard, "{\"a\": \"D\"}");
+    recomp_rebind_load();
+    CHECK(recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM) == 'D' &&
+          recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL) == 'X');
+    /* A newer file names them; the menus' Confirm may be a fight's Kick. */
+    load_settings_file("RECOMP_KEYBOARD_SETTINGS", keyboard, "{\"a\": \"D\", \"confirm\": \"X\", \"cancel\": \"Esc\"}");
+    recomp_rebind_load();
+    CHECK(recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM) == 'X' &&
+          recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL) == 0x1b &&
+          recomp_input_host_bound(RECOMP_INPUT_BIND_B, false) == 'X' && recomp_input_bindings_key_bound(0x1b));
+    recomp_input_host_set_pad_rebind_predicate(fight_rebind_predicate);
+    /* In menus A's key D does nothing; X confirms and Esc cancels. */
+    fight_rebind_flag = false;
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_event('D', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_event('X', true);
+    recomp_input_keyboard_event(0x1b, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu);
+    /* In a fight the bindings apply: D is F+P (A) and X is Kick (B); X, held across the
+       change, presses nothing until released. */
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_event('X', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    fight_rebind_flag = true;
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    recomp_input_keyboard_event('D', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    recomp_input_keyboard_event('X', false);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    recomp_input_keyboard_event('X', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu);
+    /* Saving writes them; the keyboard's Default gives them Z and X again. */
+    recomp_rebind_reset(0u);
+    recomp_rebind_filter(0u, &pad);
+    CHECK(recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM) == 'Z' &&
+          recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL) == 'X');
+    recomp_rebind_save();
+    CHECK(strstr(read_whole(keyboard), "\"confirm\": \"Z\"") != NULL &&
+          strstr(read_whole(keyboard), "\"cancel\": \"X\"") != NULL);
+    /* Enter and A normally press Start and X. In a menu those would
+       also start or refresh while trying to confirm or cancel. */
+    recomp_input_host_bind_menu_key(RECOMP_INPUT_MENU_CONFIRM, 0x0d);
+    recomp_input_host_bind_menu_key(RECOMP_INPUT_MENU_CANCEL, 'A');
+    recomp_input_keyboard_reset();
+    fight_rebind_flag = false;
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_input_keyboard_event('A', true);
+    recomp_input_keyboard_event(0x0d, true);
+    recomp_input_keyboard_event('S', true); /* unrelated Y stays live */
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu && (pad.buttons & 0x0010u) == 0u);
+    fight_rebind_flag = true;
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu && (pad.buttons & 0x0010u) == 0u);
+    recomp_input_keyboard_event('A', false);
+    recomp_input_keyboard_event(0x0d, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_input_keyboard_event('A', true);
+    recomp_input_keyboard_event(0x0d, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu &&
+          (pad.buttons & 0x0010u) != 0u);
+    fight_rebind_flag = false;
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu);
+    /* Pads have no menu keys to listen for. */
+    recomp_rebind_listen(RECOMP_REBIND_MENU, 1u);
+    CHECK(recomp_rebind_name(RECOMP_REBIND_MENU, 1u) == NULL);
+    recomp_input_host_set_pad_rebind_predicate(NULL);
+    recomp_input_keyboard_reset();
+    remove(keyboard);
+    remove(controller);
+    puts("input host menu keys: ok");
+    return 0;
+}
+
 static void disable_physical_pads(void)
 {
     /* Only virtual gamepads may be visible to the tests. */
@@ -351,7 +447,7 @@ static void disable_physical_pads(void)
 int main(int argc, char **argv)
 {
     disable_physical_pads();
-    if (argc > 1) return strcmp(argv[1], "sets") == 0 ? pad_sets() : keymap();
+    if (argc > 1) return strcmp(argv[1], "sets") == 0 ? pad_sets() : strcmp(argv[1], "menus") == 0 ? menu_keys() : keymap();
     uint8_t keys[RECOMP_INPUT_KEY_COUNT];
     recomp_input_keyboard_reset();
     recomp_input_keyboard_event('Z', true);
@@ -565,7 +661,7 @@ int main(int argc, char **argv)
 
     recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
     CHECK(rumbled[1] == 0x12345678u && rumbled[0] == 0u);
-    recomp_input_host_stop_vibration();
+    recomp_input_host_set_vibration(1u, 0u, 0u);
     CHECK(rumbled[1] == 0u);
     SDL_Thread *thread = SDL_CreateThread(other_thread, "other", NULL);
     int other_ok = 0;
@@ -573,6 +669,18 @@ int main(int argc, char **argv)
     SDL_WaitThread(thread, &other_ok);
     CHECK(other_ok);
     CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x00a0u); /* the owner still samples */
+    /* Exit or the crash filter stops every pad from another thread, and the game's
+       rumble after that is ignored. */
+    recomp_input_host_set_vibration(0u, 0x0102u, 0x0304u);
+    recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
+    CHECK(rumbled[0] == 0x01020304u && rumbled[1] == 0x12345678u);
+    thread = SDL_CreateThread(stop_thread, "stop", NULL);
+    CHECK(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+    CHECK(rumbled[0] == 0u && rumbled[1] == 0u);
+    recomp_input_host_set_vibration(0u, 0x0102u, 0x0304u);
+    recomp_input_host_set_vibration(1u, 0x1234u, 0x5678u);
+    CHECK(rumbled[0] == 0u && rumbled[1] == 0u);
 
     /* Each pad uses its model's set, or the shared one. West is X on both pads;
        the second pad's model (a DualSense) gives it to A, and the first's model

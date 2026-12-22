@@ -10,6 +10,7 @@
 #include "host_time.h"
 #include "input_keyboard_win32.h"
 #include "live_client.h"
+#include "live_chat.h"
 #include "xvoice_adapter.h"
 #include "live_voice.h"
 #include "voice_capture.h"
@@ -25,11 +26,15 @@
 #include "jukebox_toast.h"
 #include "mod_loader.h"
 #include "ko_replay.h"
+#include "big_xpr.h"
 #include "cpu_costume.h"
+#include "extra_costumes.h"
+#include "multi_cloth.h"
 #include "christie.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "select_memory.h"
+#include "stage_variant_hud.h"
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_categories.h"
@@ -138,6 +143,8 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
     recomp_rebind_filter(port, gamepad);
 }
 
+static bool padRebindActive();
+
 static void updateButtonPrompts()
 {
     const RecompInputPromptMode mode = recomp_input_host_prompt_mode();
@@ -151,6 +158,11 @@ static void updateButtonPrompts()
         const char *labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
         for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
             labels[i] = recomp_input_host_source_name(false, recomp_input_host_bound(kPromptBindings[i], false));
+        // Outside fights the menu keys press A and B (input_host_win32.h).
+        if (!padRebindActive()) {
+            labels[0] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM));
+            labels[1] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL));
+        }
         recomp_playstation_buttons_set_keyboard_labels(labels);
     }
 }
@@ -248,6 +260,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_VOICE_CHAT: recomp_voice_capture_set_chat(choice); break;
+    case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -397,6 +410,7 @@ static void installPcSettings(bool online)
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
     recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);
+    recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
         recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName};
@@ -625,6 +639,7 @@ static void setOnlineMode(bool online)
     // A Live fight needs both players' guest state to agree.
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
+    recomp_extra_costumes_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
@@ -662,6 +677,17 @@ static void onSwap(std::uint32_t frame)
 {
     applyOnlineSwitch();
     recomp_ko_replay_frame(); // steers the replay before hit_voice listens to it
+    {
+        int32_t mixVolumeDb = -1000;
+        float mixWetSend = 0.45f;
+        bool mixMuted = false;
+        recomp_dsound_buffer_mix_hint(&mixVolumeDb, &mixWetSend, &mixMuted);
+        recomp_hit_voice_set_mix_hint(mixVolumeDb, mixWetSend, mixMuted);
+        RecompDsoundSpatialHint spatialHint{};
+        recomp_dsound_buffer_spatial_hint(&spatialHint);
+        recomp_hit_voice_set_spatial_hint(&spatialHint.hrtf, spatialHint.dry, spatialHint.wet,
+            spatialHint.speakers, spatialHint.valid);
+    }
     recomp_hit_voice_frame();
     recomp_jukebox_pump();
     recomp_unlock_profile_frame(unlockAll);
@@ -673,6 +699,7 @@ static void onSwap(std::uint32_t frame)
     recomp_live_voice_pump(voice_now);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
+    recomp_stage_variant_hud_on_frame();
     if (!cardPending) return;
     cardPending = false;
     showCard();
@@ -935,7 +962,9 @@ static void bootGuest()
     if (recomp_synctest_enabled() || rollbackEnabled) {
         const char *clock = std::getenv("RECOMP_FRAME_CLOCK");
         frameClockWanted = clock == nullptr || std::strcmp(clock, "0") != 0;
-        recomp_synctest_set_guest_ram(guestRam, RECOMP_XBOX_RAM_SIZE, guestRamWriteWatch);
+        // Page snapshots cover the game's 64 MB. The big_xpr module restores
+        // displaced models above it from copies shared by saved frames.
+        recomp_synctest_set_guest_ram(guestRam, XBOX_MOD_RAM_BASE, guestRamWriteWatch);
         recomp_synctest_install_default_modules();
         if (!rollbackEnabled) {
             recomp_synctest_set_extra_state(sizeof inputPulses, saveInputPulses, restoreInputPulses);
@@ -966,11 +995,15 @@ static void bootGuest()
     /* Christie plays once tools/import_christie.py has put her files in private/christie (installMods). */
     recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
+    recomp_stage_variant_hud_install(true);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
+    recomp_big_xpr_reset();
+    recomp_multi_cloth_reset();
     recomp_christie_install_assets();
+    recomp_extra_costumes_install();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
     recomp_hold_feedback_install();
