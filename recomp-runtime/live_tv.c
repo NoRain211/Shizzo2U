@@ -16,6 +16,7 @@ enum {
     TV_LOBBY_STATE_MS = 2000u,
     TV_SCORE_MS = 1000u,
     TV_LIST_REFRESH_MS = 4000u,
+    TV_LEAVE_RETRY_MS = 5000u,
     TV_NOTICE_MS = 4500u,
     TV_END_STEP_MS = 5000u, /* a step of a watched fight's end goes on without the game after this */
     TV_VIEWER_JOIN_NOTICE_MS = 3000u,
@@ -44,12 +45,14 @@ static struct {
 
     /* Active watch / shadow host state. */
     uint8_t watch_kid[8];
+    bool watch_confirmed;
     RecompLiveSession watch_session;
     bool has_watch_session;
     RecompLiveRequest watch_find_req;
     RecompLiveTvState watch_state;
     bool has_watch_state;
     RecompLiveRequest watch_req;
+    uint64_t retry_leave_ms;
     uint8_t watch_action_pending;
     uint8_t watch_viewers;
     uint8_t watch_max;
@@ -197,6 +200,11 @@ static bool send_tv_watch(const uint8_t kid[8], uint8_t action)
     release_req(&tv.watch_req);
     tv.watch_action_pending = action;
     tv.watch_req = tv.backend->tv_watch(tv.backend->self, kid, action);
+    /* Live heartbeats can keep a stale spectator subscribed after packet loss. */
+    if (action == RECOMP_LIVE_TV_ACTION_LEAVE)
+        tv.retry_leave_ms = tv.now_ms + TV_LEAVE_RETRY_MS;
+    else if (tv.watch_req != 0u)
+        tv.retry_leave_ms = 0u;
     return tv.watch_req != 0u;
 }
 
@@ -746,6 +754,18 @@ void recomp_live_tv_attach_backend(const RecompLiveBackend *backend)
 bool recomp_live_tv_spectating(void) { return tv.mode == RECOMP_LIVE_TV_WATCHING; }
 RecompLiveTvMode recomp_live_tv_mode(void) { return tv.mode; }
 
+bool recomp_live_tv_chat_kid(uint8_t kid[8])
+{
+    if (tv.mode != RECOMP_LIVE_TV_WATCHING || !tv.watch_confirmed) return false;
+    if (tv.backend != NULL && tv.backend->account_online != NULL &&
+        !tv.backend->account_online(tv.backend->self)) {
+        tv.watch_confirmed = false;
+        return false;
+    }
+    if (kid != NULL) memcpy(kid, tv.watch_kid, 8u);
+    return true;
+}
+
 uint8_t recomp_live_tv_viewer_count(void)
 {
     return tv.mode == RECOMP_LIVE_TV_WATCHING ? tv.watch_viewers : tv.lobby_viewers;
@@ -802,6 +822,7 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
     if (tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(tv.watch_kid, kid, 8u) != 0) close_shadow_session();
     release_req(&tv.watch_find_req);
     memcpy(tv.watch_kid, kid, 8u);
+    tv.watch_confirmed = false;
     const RecompLiveTvRow *row = find_row_by_kid(kid);
     if (row != NULL) {
         tv.watch_session = row->session;
@@ -969,6 +990,11 @@ static void poll_requests(void)
                 tv.backend->tv_status(tv.backend->self, tv.watch_req, &status);
             const uint8_t action = tv.watch_action_pending;
             release_req(&tv.watch_req);
+            if (got && action == RECOMP_LIVE_TV_ACTION_LEAVE && memcmp(status.kid, tv.watch_kid, 8u) == 0)
+                tv.retry_leave_ms = 0u;
+            if (got && action != RECOMP_LIVE_TV_ACTION_LEAVE &&
+                tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(status.kid, tv.watch_kid, 8u) == 0)
+                tv.watch_confirmed = true;
             if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
                 if (got) {
                     tv.watch_viewers = status.spectator_count;
@@ -992,6 +1018,9 @@ static void poll_requests(void)
             }
         }
     }
+
+    if (tv.watch_req == 0u && tv.retry_leave_ms != 0u && tv.now_ms >= tv.retry_leave_ms)
+        send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
 
     if (tv.watch_find_req != 0u) {
         const RecompLiveStatus st = tv.backend->poll(tv.backend->self, tv.watch_find_req, &hr);
