@@ -1668,6 +1668,10 @@ class Matchmaker:
             # Entering a real session leaves any slotless DOA TV watch cleanly without
             # advancing the waitlist until the host's SESSION_PUT updates open slots.
             pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
+            if not was_online or not (old_state & PRESENCE_SESSION) or old_kid != kid:
+                session = self.sessions.get(kid)
+                if session is not None:
+                    pushes.extend(self.tv.sync_member_viewers(session, account, now))
         elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
             # Another process or build at this account cannot reuse an earlier DOA TV watch.
             pushes.extend(self.tv.unwatch(account.xuid, now))
@@ -1697,9 +1701,14 @@ class Matchmaker:
         me = self.online_at(sender, now)
         if me is None or me.xuid != xuid or me.nonce != nonce:
             return [(LOGGED_HEAD + nonce + LOGGED_BODY.pack(req, E_ACCESSDENIED, 0, 0, bytes(15)), sender)]
+        old_state, old_kid = me.state, me.kid
         me.seen = now
         me.state, me.kid = state, kid
         pushes = self.tv.unwatch(me.xuid, now, advance=False) if state & PRESENCE_SESSION else []
+        if (state & PRESENCE_SESSION) and (not (old_state & PRESENCE_SESSION) or old_kid != kid):
+            session = self.sessions.get(kid)
+            if session is not None:
+                pushes.extend(self.tv.sync_member_viewers(session, me, now))
         self.keep_pair(me, now)
         return [(LOGGED_HEAD + nonce + LOGGED_BODY.pack(req, HRESULT_OK, ina_bytes(me.ina), len(me.gamertag),
                                                         padded(me.gamertag, 15)), sender)] + pushes

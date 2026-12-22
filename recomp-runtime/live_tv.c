@@ -1049,6 +1049,8 @@ static void poll_requests(void)
                         tv.shadow_join_pending = false;
                         clear_waitlist_offer();
                         tv.join_after_match = false;
+                        if (kid_zero(tv.leave_retry_kid) && (status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) == 0u)
+                            send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
                         tv_set_notice((status.flags & RECOMP_LIVE_TV_STATUS_CLOSED) != 0u
                             ? "Lobby closed" : "Could not spectate lobby (full or unavailable)");
                         if (had_shadow || on_lobby) {
@@ -1157,8 +1159,6 @@ void recomp_live_tv_tick(uint64_t now_ms)
     if (recomp_live_rollback_active() && recomp_live_rollback_hidden()) return;
     sync_backend();
     tv.now_ms = now_ms;
-    poll_requests();
-    (void)recomp_live_tv_enforce_fighter_isolation();
     const uint32_t logon_gen = recomp_live_client_logon_generation();
     if (logon_gen != tv.logon_generation) {
         tv.logon_generation = logon_gen;
@@ -1169,6 +1169,8 @@ void recomp_live_tv_tick(uint64_t now_ms)
                 send_tv_watch_req(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WATCH, true);
         }
     }
+    poll_requests();
+    (void)recomp_live_tv_enforce_fighter_isolation();
 
     if (tv.notice_until_ms != 0u && now_ms >= tv.notice_until_ms) tv_set_notice(NULL);
 

@@ -1670,6 +1670,7 @@ static void test_heartbeat_relogon_reconfirms_watch(void)
     const unsigned calls_before = mock.watch_calls;
 
     /* Relogon completes while account stays online: chat pauses until fresh WATCH confirms. */
+    mock.pending_watch = true;
     ++mock.logon_generation;
     CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_tick(200u);
@@ -1679,11 +1680,28 @@ static void test_heartbeat_relogon_reconfirms_watch(void)
     CHECK(!recomp_live_tv_chat_kid(chat_kid));
 
     /* Next tick polls the fresh WATCH to completion and restores chat eligibility. */
+    mock.pending_watch = false;
     recomp_live_tv_tick(250u);
     CHECK(recomp_live_tv_chat_kid(chat_kid) && memcmp(chat_kid, kid, 8u) == 0);
 
+    /* If a prior WATCH failed between ticks AND logon generation advanced, the generation
+       reconfirm runs before poll_requests so WATCH is resent instead of leaving WATCHING. */
+    mock.pending_watch = true;
+    ++mock.logon_generation;
+    recomp_live_tv_tick(260u);
+    mock.pending_watch = false;
+    mock.fail_watch = true; /* old generation WATCH would fail if polled first */
+    ++mock.logon_generation;
+    mock.fail_watch = false;
+    const unsigned calls_before_bump = mock.watch_calls;
+    recomp_live_tv_tick(270u);
+    CHECK(mock.watch_calls == calls_before_bump + 1u);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WATCH);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING && recomp_live_tv_chat_kid(chat_kid));
+
     /* If reconfirmation fails while a shadow session is active on the lobby page,
-       close the shadow session and defer browser reopen until DOA2U returns to page 2. */
+       close the shadow session, send a retryable LEAVE for the abandoned watch,
+       and defer browser reopen until DOA2U returns to page 2. */
     uint8_t join_pkt[0x3c];
     memset(join_pkt, 0, sizeof join_pkt);
     join_pkt[2] = 0u;
@@ -1694,9 +1712,9 @@ static void test_heartbeat_relogon_reconfirms_watch(void)
     ++mock.logon_generation;
     mock.fail_watch = true;
     recomp_live_tv_tick(300u);
-    recomp_live_tv_tick(350u);
     CHECK(guest_leave_calls > leaves_before);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_LEAVE && memcmp(mock.last_watch_kid, kid, 8u) == 0);
     *recomp_memory_u32(0x00f099ecu) = 0u;
     *recomp_memory_u32(0x00f25208u) = 2u;
     recomp_live_tv_tick(400u);

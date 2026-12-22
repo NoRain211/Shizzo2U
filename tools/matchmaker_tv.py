@@ -200,6 +200,11 @@ class MatchmakerTv:
             body += self.padded(tag, 16)
         return [(self.header(TV_NOTIFY) + target.nonce + body, target.endpoint)]
 
+    def _can_publish(self, session, account, now):
+        return (account is not None and self.online(account, now) and
+                account.digest == session.digest and self.mm.session_member(session, account) and
+                (account.xuid == session.host.xuid or account.xuid in session.members))
+
     def pick_publisher(self, session, now, exclude=None):
         tv = session.tv
         if not tv.spectators:
@@ -207,8 +212,7 @@ class MatchmakerTv:
             return 0
         cur = tv.publisher_xuid
         cur_acc = self.mm.accounts.get(cur) if cur is not None else None
-        if (cur is not None and cur != exclude and cur_acc is not None and self.online(cur_acc, now) and
-                cur_acc.digest == session.digest and self.mm.session_member(session, cur_acc) and
+        if (cur is not None and cur != exclude and self._can_publish(session, cur_acc, now) and
                 (tv.publisher_seen == 0.0 or now - tv.publisher_seen <= TV_PUBLISHER_SILENT)):
             return cur
         candidates = []
@@ -222,13 +226,20 @@ class MatchmakerTv:
         ordered = [x for x in candidates if x != exclude] + ([exclude] if exclude in candidates else [])
         for xuid in ordered:
             account = self.mm.accounts.get(xuid)
-            if (account is not None and self.online(account, now) and
-                    account.digest == session.digest and self.mm.session_member(session, account)):
+            if self._can_publish(session, account, now):
                 tv.publisher_xuid = xuid
                 tv.publisher_seen = now
                 return xuid
         tv.publisher_xuid = None
         return 0
+
+    def sync_member_viewers(self, session, member, now):
+        tv = session.tv
+        if not tv.spectators or member.digest != session.digest or not self.mm.session_member(session, member):
+            return []
+        publisher = self.pick_publisher(session, now)
+        return self.notify_one(member.xuid, session.kid, TV_EVENT_VIEWERS,
+                               len(tv.spectators), TV_VIEWERS_SYNC, publisher, now)
 
     def notify_lobby_viewers(self, session, now, exclude_publisher=None, joined_tag=b""):
         tv = session.tv
@@ -563,8 +574,8 @@ class MatchmakerTv:
             return refused
         me = self.mm.online_at(sender, now)
         session = self.mm.sessions.get(kid)
-        if (me is None or session is None or not session.public_session or not session.tv.spectators or
-                (me.xuid != session.host.xuid and me.xuid not in session.members)):
+        if (session is None or not session.public_session or not session.tv.spectators or
+                not self._can_publish(session, me, now)):
             return refresh
         tv = session.tv
         cur = tv.publisher_xuid
