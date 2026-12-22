@@ -1633,16 +1633,19 @@ importer fits 88 per-move rumble profiles (`rumble.bin`) from DOA2U fighters
 and `christie.c` searches them before falling back to the common rumble list.
 
 The post-match panel (`0xbd740`, with CHARACTER, AGAIN and MAIN MENU) shows
-each side's face through `0xbd240`, an 80 x 48 sprite of group `0x2a`
-(`spvs.xpr`) chosen by stat index, so hers was Zack's. `spvs.xpr` has her
-face as well, in the first cell of textures 11 and 14 (one per bit 0 of
-`g_video_mode_flags`, `0xe65a98`), which no sprite names. `christie.c`
-copies the group's rect table (`0x683628`, `0x83` rows) to runner memory
-with a row for each and answers her in `0xbd240` with those ids
-(`0x2a0083`, `0x2a0084`). A row is `{s16 left, top, right, bottom; u16
-texture, group}`; a row with group 0 draws from group 0's textures, the
-font's. The results and ranking screens use two 52×24 portraits cropped
-from the imported HUD faces at boot.
+each side's face through `0xbd240` (Single, 80 x 48) and `0xbd120` (Tag,
+60 x 48), sprites of group `0x2a` (`spvs.xpr`) chosen by stat index, so hers
+was Zack's. `spvs.xpr` has her face in the first cell of textures 11 and 14
+(Single) and textures 5 and 8 (Tag) — one per bit 0 of `g_video_mode_flags`
+(`0xe65a98`) — which no sprite names. `christie.c` copies the group's rect
+table (`0x683628`, `0x83` rows) to runner memory with four rows for her and
+answers her in `0xbd240` (`0x2a0083`, `0x2a0084`) and `0xbd120` (`0x2a0085`,
+`0x2a0086`). A row is `{s16 left, top, right, bottom; u16 texture, group}`;
+a row with group 0 draws from group 0's textures, the font's. The results
+and ranking screens use two 52×24 portraits cropped from the imported HUD
+faces at boot. `match_intro_move_select` (`0x110b70`) temporarily marks
+`g_character_is_female[0x14]` (`0x6ac5d0`) so Bass picks his female-opponent
+intro (`0xdb` instead of `0xa7`) against her without changing `0x10a710`.
 
 Her CPU AI is in section 29 of her BIN, which section 9 points at
 (`cpu_ai_side_reset` `0x141e0`): move tables by situation, weighted lists

@@ -612,6 +612,10 @@ void test_combat_and_subtitles(const char *folder)
     *b(victim + 1u) = CHRISTIE;
     call(0x000c6750u, 0u, 0u, 0u, 0u);
     expect("off: continue delegates", continue_orig_calls == 2u && sfx_queue_calls == 1u && continue_sub_calls == 0u);
+    *b(SIDE_CHARACTER) = BASS;
+    *b(SIDE_CHARACTER + 0x94u) = CHRISTIE;
+    expect("off: tag panel and intro delegate", call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0018u &&
+        call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xa7u && *b(FEMALE_TABLE + CHRISTIE) == 0u);
     uint8_t tag_c = 0xffu;
     call(0x000ca010u, 0u, 0u, 0u, 0u);
     call(0x000c3f70u, 0u, 0u, 0u, 0u);
