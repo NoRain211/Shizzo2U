@@ -232,6 +232,58 @@ $source = $type.GetField('gameSource', $instance).GetValue($form)
             self.assertEqual(saved["game_source"], str(iso))
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
+    def test_launcher_keyboard_and_gamepad_cancel_active_plan_and_stale_token_bails(self):
+        script = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$assembly = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
+$instance = [Reflection.BindingFlags]'NonPublic, Instance'
+$static = [Reflection.BindingFlags]'NonPublic, Static'
+$game = $assembly.GetType('Game')
+$game.GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
+$game.GetField('python', $static).SetValue($null, [string[]]@())
+$game.GetField('pythonFound', $static).SetValue($null, $true)
+$type = $assembly.GetType('LauncherForm')
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+$keyDown = $type.GetMethod('OnKeyDown', $instance)
+$press = $type.GetMethod('Press', $instance)
+$useDisc = $type.GetMethod('UseDisc', $instance)
+$planOptional = $type.GetMethod('PlanOptionalDiscs', $instance)
+$ctrlC = [Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::C -bor [Windows.Forms.Keys]::Control)
+# Idle Ctrl+C does not leave the page or set a cancel notice.
+$keyDown.Invoke($form, @($ctrlC)) | Out-Null
+$idleState = "$($type.GetField('inPage', $instance).GetValue($form))|$($type.GetField('notice', $instance).GetValue($form))"
+# Ctrl+C cancels an active optional-disc plan without needing the pointer.
+$useDisc.Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO)) | Out-Null
+$keyDown.Invoke($form, @($ctrlC)) | Out-Null
+$afterKeyCancel = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('notice', $instance).GetValue($form))"
+# Gamepad West (X/Square -> Keys.Cancel) cancels an active optional-disc plan too.
+$useDisc.Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO)) | Out-Null
+$press.Invoke($form, @([Windows.Forms.Keys]::Cancel, [Windows.Forms.Keys]::None, $true)) | Out-Null
+$afterPadCancel = "$($type.GetField('detecting', $instance).GetValue($form))/$($type.GetField('planningOptional', $instance).GetValue($form))/$($type.GetField('planToken', $instance).GetValue($form))/$($type.GetField('notice', $instance).GetValue($form))"
+# PlanOptionalDiscs with a stale token returns null before calling StartPython (which would throw on empty python[]).
+$stalePlan = $planOptional.Invoke($form, @($env:RECOMP_LAUNCHER_TEST_ISO, 1))
+"$idleState`n$afterKeyCancel`n$afterPadCancel`n$($stalePlan -eq $null)"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build_launchers(root)
+            (root / "private").mkdir()
+            iso = root / "private/synthetic.iso"
+            iso.write_bytes(b"synthetic disc")
+            env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                       RECOMP_LAUNCHER_TEST_ROOT=str(root), RECOMP_LAUNCHER_TEST_ISO=str(iso))
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                                     "-ExecutionPolicy", "Bypass", "-Command", script],
+                                    env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            idle_state, after_key, after_pad, stale_is_null = result.stdout.strip().splitlines()
+            self.assertEqual(idle_state, "True|")
+            self.assertEqual(after_key, "False/False/2/Build cancelled")
+            self.assertEqual(after_pad, "False/False/4/Build cancelled")
+            self.assertEqual(stale_is_null, "True")
+
+    @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_logs_show_the_home_folder_and_user_as_tilde(self):
         script = r'''
 $ErrorActionPreference = 'Stop'

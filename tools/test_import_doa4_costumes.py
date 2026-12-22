@@ -1754,6 +1754,32 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(x360.material_overrides(self._make_mat_override_cat([(0x004D001A, tuple(bad))])), {})
         self.assertEqual(x360.material_overrides(b"NOTC" + bytes(128)), {})
 
+    def test_material_overrides_skips_rejected_chains_without_rescanning_and_recovers_shifted_table(self):
+        vals = (0.2, 0.3, 0.4, 0.0, 0.5, 0.6, 0.7, 0.0, 0.8, 0.9, 1.0, 0.0, 4.0)
+        bad_vals = (float("nan"), *vals[1:])
+        rec = struct.pack(">HHIHH13f", 3, 3, 0x00112233, 0xFFFF, 15, *vals)
+        bad_rec = struct.pack(">HHIHH13f", 3, 3, 0x00112233, 0xFFFF, 15, *bad_vals)
+
+        # Long unterminated chain before a real table: each failed 0x40 record is visited once.
+        unterminated_prefix = rec * 200 + bytes(4)
+        cat = self._make_mat_override_cat([(0x004D001A, vals)], prefix=unterminated_prefix)
+        with mock.patch.object(x360, "u32s", wraps=x360.u32s) as spy:
+            parsed = x360.material_overrides(cat)
+        self.assertEqual(set(parsed), {0x004D001A})
+        self.assertEqual(spy.call_count, 1 + 200 + 1)
+
+        # Chain ending in a non-finite record: every visited 0x40 record is rejected once.
+        nan_prefix = rec * 99 + bad_rec + bytes(4)
+        nan_cat = self._make_mat_override_cat([], prefix=nan_prefix, terminator=0)
+        with mock.patch.object(x360, "u32s", wraps=x360.u32s) as spy:
+            self.assertEqual(x360.material_overrides(nan_cat), {})
+        self.assertEqual(spy.call_count, 1 + 100)
+
+        # A false 0x00030003 marker 4 bytes before the real table (inside the first candidate's
+        # 0x40 span) must still recover because search advances by 4 rather than jumping to q.
+        shifted_cat = self._make_mat_override_cat([(0x004D001A, vals)], prefix=b"\x00\x03\x00\x03")
+        self.assertEqual(set(x360.material_overrides(shifted_cat)), {0x004D001A})
+
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_helena_bow_material_override_is_isolated_to_bow(self):
         np = costume_format.np

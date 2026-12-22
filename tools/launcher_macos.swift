@@ -376,6 +376,7 @@ final class LauncherView: NSView {
 
     var rows: [Row] { pages[tab].rows }
     var hasTaskBar: Bool { buildProcess != nil || installing || planningOptional }
+    var canCancelTask: Bool { buildProcess != nil || planningOptional }
     var listStartY: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameListTopY : LauncherView.listTopY }
     var listBottom: CGFloat { hasTaskBar ? LauncherView.taskBarY - 6 : LauncherView.footerY - 8 }
     var currentRowH: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameRowH : LauncherView.rowH }
@@ -1051,6 +1052,7 @@ final class LauncherView: NSView {
             if pad.rightShoulder.isPressed { buttons |= 0x200 }
             if pad.buttonA.isPressed { buttons |= 0x1000 }
             if pad.buttonB.isPressed { buttons |= 0x2000 }
+            if pad.buttonX.isPressed { buttons |= 0x4000 }
         }
         if ps != playstationPad { playstationPad = ps; if gamepadMode { needsDisplay = true } }
         guard NSApp.isActive else {
@@ -1066,6 +1068,7 @@ final class LauncherView: NSView {
         if (pressed & 0x1000) != 0 { onPad(); accept() }
         if (pressed & 0x10) != 0 { onPad(); startGame() }
         if (pressed & 0x2000) != 0 { onPad(); back(canClose: true) }
+        if (pressed & 0x4000) != 0 { onPad(); if canCancelTask { cancelBuild() } }
         if (pressed & 0x100) != 0 { onPad(); switchPage(-1) }
         if (pressed & 0x200) != 0 { onPad(); switchPage(1) }
 
@@ -1108,6 +1111,12 @@ final class LauncherView: NSView {
         // F5 (96) or Cmd/Ctrl+Return starts the game from any page.
         if event.keyCode == 96 || ((event.keyCode == 36 || event.keyCode == 76) && (mods.contains(.command) || mods.contains(.control))) {
             startGame(); needsDisplay = true; return
+        }
+        // Ctrl+C (keyCode 8) cancels an active build, import, or optional-disc check.
+        if event.keyCode == 8 && mods.contains(.control) && !mods.contains(.command) && !mods.contains(.option) {
+            if canCancelTask { cancelBuild() }
+            needsDisplay = true
+            return
         }
         // Tab / Shift+Tab switches pages.
         if event.keyCode == 48 && noMod {
@@ -1500,7 +1509,7 @@ final class LauncherView: NSView {
             rgb(229, 181, 123, 28).setFill(); sp.fill()
             rgb(229, 181, 123, 85).setStroke(); sp.lineWidth = 1; sp.stroke()
             var textRight = strip.maxX - 10
-            if buildProcess != nil || planningOptional {
+            if canCancelTask {
                 let cw = max(68, width("Cancel", ctrlFont) + 22)
                 cancelRect = NSRect(x: strip.maxX - cw - 4, y: strip.minY + 3, width: cw, height: strip.height - 6)
                 (hoverCancel ? dangerHover : danger).setFill()
@@ -1520,9 +1529,13 @@ final class LauncherView: NSView {
 
         let infoRow = hoverRow >= 0 && hoverRow < rows.count ? hoverRow : row
         let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count ? rows[infoRow].info : page.info)
-        let hint = gamepadMode
-            ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play")
-            : "Q/E Tab  \u{00B7}  Arrows Adjust  \u{00B7}  F5 Play"
+        let hint = canCancelTask
+            ? (gamepadMode
+                ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Square Cancel" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  X Cancel")
+                : "Q/E Tab  \u{00B7}  Arrows Adjust  \u{00B7}  Ctrl+C Cancel")
+            : (gamepadMode
+                ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play")
+                : "Q/E Tab  \u{00B7}  Arrows Adjust  \u{00B7}  F5 Play")
         let hintW = width(hint, smallFont) + 8
         text(hint, smallFont, muted, NSRect(x: contentRight - hintW, y: footerY, width: hintW, height: footerH), .right)
         let style = NSMutableParagraphStyle()

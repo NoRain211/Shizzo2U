@@ -167,6 +167,7 @@ def material_overrides(cat):
         return {}
     apa = cat.find(b"\x00apa", 24, limit)
     search = apa + 4 if apa >= 0 else 24
+    rejected = set()
     while search < limit:
         pos = cat.find(b"\x00\x03\x00\x03", search, limit)
         if pos < 0:
@@ -174,10 +175,14 @@ def material_overrides(cat):
         if pos & 3:
             search = pos + 1
             continue
+        if pos in rejected:
+            search = pos + 4
+            continue
         out = {}
         q = pos
         valid = True
         while q + 0x40 <= limit and struct.unpack_from(">HH", cat, q) == (3, 3):
+            rejected.add(q)
             tag = u32s(cat, q + 4, 1)[0] & 0x00FFFFFF
             floats = struct.unpack_from(">13f", cat, q + 12)
             if not all(math.isfinite(x) for x in floats):
