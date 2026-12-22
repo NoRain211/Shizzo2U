@@ -557,7 +557,7 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
                 }
                 int last_bone = -1;
                 bool lp_dirty = false;
-                bool any_hit = false;
+                unsigned hit_count = 0u;
                 float lp[3] = { 0.0f, 0.0f, 0.0f };
                 for (uint32_t c = 0u; c < col_count; ++c) {
                     const McColPrep *cp = &prep[c];
@@ -573,11 +573,11 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
                     }
                     if (collide_point_local(col, cp, lp, cp->use_pref ? pref_ptr : NULL)) {
                         lp_dirty = true;
-                        any_hit = true;
+                        ++hit_count;
                     }
                 }
                 if (lp_dirty) xform_point(bone_fwd[last_bone], lp, wp);
-                if (!any_hit) continue;
+                if (hit_count == 0u) continue;
                 dst_wp[0] = wp[0];
                 dst_wp[1] = wp[1];
                 dst_wp[2] = wp[2];
@@ -587,9 +587,11 @@ static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT
                     pr[1] += wp[1] - oy;
                     pr[2] += wp[2] - oz;
                     if (last_iter) {
-                        pr[0] += (wp[0] - pr[0]) * 0.18f;
-                        pr[1] += (wp[1] - pr[1]) * 0.18f;
-                        pr[2] += (wp[2] - pr[2]) * 0.18f;
+                        for (unsigned h = 0u; h < hit_count; ++h) {
+                            pr[0] += (wp[0] - pr[0]) * 0.18f;
+                            pr[1] += (wp[1] - pr[1]) * 0.18f;
+                            pr[2] += (wp[2] - pr[2]) * 0.18f;
+                        }
                     }
                 }
             }
