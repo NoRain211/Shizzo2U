@@ -142,10 +142,10 @@ enum {
     MATERIAL_CULL_TABLE = 0x007b0278u,  /* g_material_cull_modes */
     /* Shadows of the render states those flags drive. */
     DEFERRED_FOG_ENABLE = 0x003553d0u,  /* D3DRS_FogEnable */
-    DEFERRED_NORMALIZE_NORMALS = 0x00355360u,
+    DEFERRED_Z_WRITE_ENABLE = 0x00355360u,
     DEFERRED_LIGHTING = 0x003553f8u,    /* g_deferred_lighting */
     DEFERRED_SPECULAR = 0x003553fcu,    /* g_deferred_specular */
-    RENDER_STATE_NORMALIZE_NORMALS = 0x4035cu,
+    RENDER_STATE_DEPTH_MASK = 0x4035cu,
 };
 
 /* The mesh a chunk belongs to. */
@@ -474,8 +474,8 @@ static void bind_material_stages(void)
 
 /* Guest 0x00286c00(stack = material): binds a material and the render states
    its flags select. The two flag words are compared with the ones the last
-   bind left, so only a changed bit reaches the SDK: bit 2 is fog, bit 3 is
-   normalize normals, bits 0-1 pick a cull mode from a table, and the second
+   bind left, so only a changed bit reaches the SDK: bit 2 disables fog, bit 3
+   disables depth writes, bits 0-1 pick a cull mode from a table, and the second
    word's bits 0 and 1 are lighting and specular. The material itself is sent
    whole; while the object fades, its specular power is scaled for the call
    and put back afterwards so the record its owner holds never changes. */
@@ -493,10 +493,10 @@ void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
         if ((changed & 0x80000008u) != 0u) {
             const uint32_t value = (~(flags >> 3u)) & 1u;
 
-            recomp_runtime.registers.ecx = RENDER_STATE_NORMALIZE_NORMALS;
+            recomp_runtime.registers.ecx = RENDER_STATE_DEPTH_MASK;
             recomp_runtime.registers.edx = value;
             kernel_call_guest_at(0x00286c54u, SDK_SET_RENDER_STATE_SIMPLE, NULL, 0u);
-            *recomp_memory_u32(DEFERRED_NORMALIZE_NORMALS) = value;
+            *recomp_memory_u32(DEFERRED_Z_WRITE_ENABLE) = value;
         }
         if ((changed & 0x80000003u) != 0u) {
             const uint32_t arguments[1] = {

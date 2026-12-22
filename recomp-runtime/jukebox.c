@@ -58,7 +58,7 @@ enum {
     FADE_MS = 4000,        /* Play All and Shuffle fade a looping track out */
     PASSES = 2,            /* ... after it has looped this many times */
     MAX_ALBUMS = 16,
-    ROW_ALBUM = 0, ROW_TRACK, ROW_MODE, ROW_TARGET, ROW_ASSIGNED, ROW_IMPORT,
+    ROW_ALBUM = 0, ROW_TRACK, ROW_MODE, ROW_TARGET, ROW_ASSIGNED, ROW_IMPORT, ROW_VERSUS,
 };
 
 #define BGM "doa2/bgm.afs"
@@ -67,6 +67,7 @@ enum {
 
 typedef struct Track {
     char name[NAME_SIZE];
+    const char *display;        /* stage or fighter replacing a generated name */
     char file[64];              /* its name in tracks.txt, or in bgm.afs for DOA2U's */
     char path[PATH_SIZE];
     uint32_t offset, size;      /* in the file: an AFS entry, or all of it (size 0) */
@@ -74,7 +75,7 @@ typedef struct Track {
 } Track;
 
 typedef struct Album {
-    char tab[16];               /* DOA2U, DOA3, DOA4, DOAX */
+    char tab[16];               /* DOA2U, DOA3, DOA4, DOAX, DOAD */
     char title[NAME_SIZE];
     Track *tracks;
     unsigned count;
@@ -329,14 +330,69 @@ static void lines_close(Lines *lines)
 }
 
 /* names.txt beside an album's tracks: "file = name" lines a player edits to
-   rename tracks, and "album = title". A rewrite keeps every line the player
-   already has and adds the ones for tracks it lacks, so each track is listed. */
+   rename tracks, and "album = title". A rewrite keeps player edits, updates
+   old stage defaults and lists any missing tracks. */
 static char *trim(char *text)
 {
     while (*text == ' ' || *text == '\t') ++text;
     size_t length = strlen(text);
     while (length > 0u && (text[length - 1u] == ' ' || text[length - 1u] == '\t')) text[--length] = '\0';
     return text;
+}
+
+/* The fight music selector (0xc89d0) fixes entries 44 and 45 by stage.
+   On stage 51, 0xc5440 switches to the remix table at 0x692c04. Keep the
+   fighter as a qualifier so those 15 slots remain distinguishable. Other
+   battle themes depend on the fighter or mode, not a particular stage. */
+static const char *doa2u_music_stage(unsigned id)
+{
+    if (id == 44u) return "The Burai Zenin";
+    if (id == 45u) return "The L's Castle";
+    if (id >= 49u && id <= 63u) return "The Ray House";
+    return NULL;
+}
+
+/* The importer names a DOA4 remix cue after its fighters, joined for a shared remix:
+   "Kasumi / Alpha-152 (Remix)". Only such a generated name is the stage label to upgrade;
+   a player's own title that happens to end in " (Remix)" is left alone. */
+static bool doa4_remix_name(const char *name)
+{
+    static const char *const fighters[] = {
+        "Alpha-152", "Ayane", "Bass", "Bayman", "Brad Wong", "Christie", "Ein", "Eliot", "Gen Fu",
+        "Hayate", "Helena", "Hitomi", "Jann Lee", "Kasumi", "Kokoro", "La Mariposa", "Leifang",
+        "Leon", "Ryu Hayabusa", "Spartan-458", "Tengu", "Tina", "Zack",
+    };
+    static const char remix[] = " (Remix)";
+    const size_t length = strlen(name), tail = sizeof remix - 1u;
+    if (length <= tail || strcmp(name + length - tail, remix) != 0) return false;
+    size_t at = 0u;
+    while (at < length - tail) {
+        bool known = false;
+        for (size_t i = 0u; i < sizeof fighters / sizeof fighters[0]; ++i) {
+            const size_t size = strlen(fighters[i]);
+            if (at + size <= length - tail && strncmp(name + at, fighters[i], size) == 0) {
+                at += size;
+                known = true;
+                break;
+            }
+        }
+        if (!known) return false;
+        if (at == length - tail) return true;
+        if (strncmp(name + at, " / ", 3u) != 0) return false;
+        at += 3u;
+    }
+    return false;
+}
+
+static void use_display_name(Track *track)
+{
+    if (track->display == NULL) return;
+    const char *remix = strstr(track->name, " (Remix)");
+    if (remix != NULL) {
+        char label[NAME_SIZE];
+        snprintf(label, sizeof label, "%s - %.*s", track->display, (int)(remix - track->name), track->name);
+        snprintf(track->name, sizeof track->name, "%s", label);
+    } else snprintf(track->name, sizeof track->name, "%s", track->display);
 }
 
 static void apply_names(Album *album, const char *folder)
@@ -349,10 +405,9 @@ static void apply_names(Album *album, const char *folder)
     snprintf(path, sizeof path, "%s/%s/names.txt", jukebox_root, folder);
     bool *listed = calloc(album->count, sizeof *listed);
     if (listed == NULL) return;
-    /* Every line the player has stays as it is; only the missing ones are added. */
     Lines lines;
     lines_open(&lines, path);
-    bool titled = false;
+    bool titled = false, updated = false;
     while (lines_next(&lines) && lines_keep(&lines)) {
         char *text = lines.text;
         text[strcspn(text, "\r\n")] = '\0';
@@ -368,14 +423,31 @@ static void apply_names(Album *album, const char *folder)
             titled = true;
             continue;
         }
-        for (unsigned t = 0u; t < album->count; ++t)
-            if (strcmp(album->tracks[t].file, key) == 0) {
-                snprintf(album->tracks[t].name, sizeof album->tracks[t].name, "%s", name);
-                listed[t] = true;
-            }
+        for (unsigned t = 0u; t < album->count; ++t) {
+            Track *track = &album->tracks[t];
+            if (strcmp(track->file, key) != 0) continue;
+            if (!listed[t] && track->display != NULL && strcmp(name, track->name) == 0) {
+                /* Upgrade an old default in place. The editor takes its order from this file. */
+                use_display_name(track);
+                lines_drop(&lines);
+                const int n = snprintf(lines.text, lines.room, "%s = %s\n", track->file, track->name);
+                if (n < 0 || (size_t)n >= lines.room) lines.intact = false;
+                else {
+                    lines.size = (size_t)n;
+                    lines_keep(&lines);
+                }
+                updated = true;
+            } else snprintf(track->name, sizeof track->name, "%s", name);
+            listed[t] = true;
+            break;
+        }
     }
-    bool complete = titled;
-    for (unsigned t = 0u; t < album->count; ++t) complete = complete && listed[t];
+    bool complete = titled && !updated;
+    for (unsigned t = 0u; t < album->count; ++t) {
+        if (listed[t]) continue;
+        use_display_name(&album->tracks[t]);
+        complete = false;
+    }
     const bool rewrite = lines.intact && !complete; /* a file not read whole would lose lines */
     FILE *file = rewrite ? recomp_atomic_open(path, temporary, sizeof temporary) : NULL;
     if (rewrite && file == NULL) fprintf(stderr, "recomp jukebox: cannot write %s\n", path);
@@ -480,6 +552,7 @@ static void load_doa2u(Album *album)
             continue;
         }
         Track track = {0};
+        track.display = doa2u_music_stage(n);
         snprintf(track.name, sizeof track.name, "%s", readable);
         snprintf(track.file, sizeof track.file, "%.32s", (const char *)names + 48u * at);
         snprintf(track.path, sizeof track.path, "%s", path);
@@ -584,6 +657,47 @@ static void load_doa1u(Album *album)
     apply_names(album, "doa1u");
 }
 
+/* Match the original Dimensions titles, including albums imported before
+   stage labels were added. A player's own titles still take precedence. */
+static const char *dimensions_label(const char *title)
+{
+    static const struct { const char *title, *label; } themes[] = {
+        {"Tehu Tehu ~Dimensions Remix~", "Ayane"},
+        {"YES or YES ~Dimensions Remix~", "Bass"},
+        {"Knifepoint", "Bayman"},
+        {"Cracker", "Brad Wong"},
+        {"Monster", "Christie"},
+        {"Vigaku", "Ein"},
+        {"Successor", "Eliot"},
+        {"Break the Age ~Dimensions Remix~", "Gen Fu"},
+        {"Karma", "Genra"},
+        {"Reincarnate", "Hayate"},
+        {"Blood Tie ~Dimensions Cut~", "Helena"},
+        {"Turn on the Lights", "Hitomi"},
+        {"Natural High ~Dimensions Remix~", "Jann Lee"},
+        {"Hitohira ~Dimensions Remix~", "Kasumi"},
+        {"Kasumi Alpha Theme", "Kasumi Alpha"},
+        {"Ketsui no Toki", "Shiden / Raidou (Story)"},
+        {"Moonlit Lady", "Kokoro"},
+        {"Grand Style ~Dimensions Remix~", "Leifang"},
+        {"Red Moon", "Leon"},
+        {"Tribal Beats", "La Mariposa"},
+        {"DEAD OR ALIVE", "Raidou"},
+        {"Vs. Ridley (Metroid Other M)", "Geothermal Power Plant"},
+        {"The Shooted ~Dimensions Remix~", "Ryu Hayabusa"},
+        {"Look Ahead", "Ryu Hayabusa (DOA3)"},
+        {"Shiden Theme", "Shiden"},
+        {"D.O.A. ~Dimensions Remix~", "Menu"},
+        {"Jintsuriki", "Tengu"},
+        {"You Are Under My Control ~Dimensions Remix~", "Tina"},
+        {"Dimensions Training", "Training"},
+        {"B-Boy no B ~Dimensions Remix~", "Zack"},
+    };
+    for (size_t i = 0; i < sizeof themes / sizeof themes[0]; ++i)
+        if (strcmp(title, themes[i].title) == 0) return themes[i].label;
+    return NULL;
+}
+
 /* tracks.txt: "#title<TAB>name", then file<TAB>loop start<TAB>loop end<TAB>name. */
 static void load_folder(Album *album, const char *folder, const char *tab)
 {
@@ -614,6 +728,10 @@ static void load_folder(Album *album, const char *folder, const char *tab)
         Track track = {0};
         snprintf(track.name, sizeof track.name, "%s", field[3]);
         snprintf(track.file, sizeof track.file, "%s", field[0]);
+        /* Use cue names for DOA4 so earlier imports keep their track order and assignments. */
+        if (strcmp(tab, "DOA4") == 0 && strstr(track.file, "_rmx_") && doa4_remix_name(track.name))
+            track.display = "Crash Club";
+        if (strcmp(tab, "DOAD") == 0) track.display = dimensions_label(track.name);
         snprintf(track.path, sizeof track.path, "%s/%s/%s", jukebox_root, folder, field[0]);
         track.loop_start = strtoll(field[1], NULL, 10);
         track.loop_end = strtoll(field[2], NULL, 10);
@@ -659,7 +777,7 @@ static void load_library(void)
     load_doa2u(&albums[album_count++]);
     load_doa1u(&albums[album_count++]);
     static const struct { const char *folder, *tab; } KNOWN[] = {
-        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAX"}};
+        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAX"}, {"doad", "DOAD"}};
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
         album->missing = "Import its disc below";
@@ -689,7 +807,8 @@ static void load_library(void)
             snprintf(lower_name, sizeof lower_name, "%s", name);
             for (char *c = lower_name; *c != '\0'; ++c) *c = (char)tolower((unsigned char)*c);
             if (strcmp(lower_name, "doa3") == 0 || strcmp(lower_name, "doa4") == 0 ||
-                strcmp(lower_name, "doaxbv") == 0 || strcmp(lower_name, "doa1u") == 0 || !folder_exists(name))
+                strcmp(lower_name, "doaxbv") == 0 || strcmp(lower_name, "doad") == 0 ||
+                strcmp(lower_name, "doa1u") == 0 || !folder_exists(name))
                 continue;
             if (album_count == MAX_ALBUMS) {
                 if (!warned) {
@@ -730,8 +849,41 @@ static uint64_t track_size(const Track *track)
 typedef enum Mode { MODE_REPEAT, MODE_ALBUM, MODE_SHUFFLE, MODES } Mode;
 static const char *const MODE_NAMES[MODES] = {"Repeat One", "Play All", "Shuffle"};
 
+typedef enum VersusMode { VERSUS_ORIGINAL, VERSUS_ROTATE, VERSUS_SHUFFLE, VERSUS_MODES } VersusMode;
+static const char *const VERSUS_NAMES[VERSUS_MODES] = {"Original", "All Games", "Shuffle"};
+
+typedef struct TrackRef {
+    unsigned album, track;
+} TrackRef;
+
+typedef struct VersusPool {
+    unsigned album_order[MAX_ALBUMS];
+    unsigned album_offset[MAX_ALBUMS];
+    unsigned album_count[MAX_ALBUMS];
+    unsigned active_albums;
+    unsigned track_cursor[MAX_ALBUMS];
+    unsigned album_cursor;
+    TrackRef *tracks;
+    unsigned total;
+    TrackRef *deck;
+    unsigned deck_count, deck_at;
+    bool has_last;
+    TrackRef last;
+    bool seeded;
+} VersusPool;
+
+static VersusMode versus_mode = VERSUS_ORIGINAL;
+static VersusPool versus_pool;
+static bool versus_pending;
+static uint8_t versus_pending_bgm;
+static bool rollback_replaying;
+
 typedef struct Player {
     bool playing;
+    bool versus;                        /* Versus rotation override over the muted BGM buffer */
+    bool versus_seen_playing;           /* muted BGM buffer has begun playing */
+    bool versus_paused;                 /* muted BGM buffer paused/stopped */
+    int32_t versus_volume;              /* last live BGM volume, held across rollback replay */
     unsigned album, track;
     uint8_t *data;
     uint32_t size, data_start, at;      /* the file, its first frame, the next frame */
@@ -754,6 +906,176 @@ static uint32_t random_state = 0x9e3779b9u;
 
 static double now_ms(void) { return recomp_host_monotonic_ms(); }
 
+/* ---- Versus battle theme rotation ----------------------------------------- */
+
+static bool is_code_in(const char *code, size_t len, const char *const *list, size_t count)
+{
+    for (size_t i = 0u; i < count; ++i) {
+        if (strlen(list[i]) != len) continue;
+        bool match = true;
+        for (size_t j = 0u; j < len; ++j)
+            if (tolower((unsigned char)code[j]) != (unsigned char)list[i][j]) { match = false; break; }
+        if (match) return true;
+    }
+    return false;
+}
+
+static bool has_adx_ext(const char *p) { return same_name(p, ".adx"); }
+
+/* Whether a track is a character battle theme eligible for Versus/Online
+   Versus rotation: DOA2U fighter themes + remixes, DOA1U fighter themes
+   (*_sng.adx), DOA3 fighter themes (01..17.adx), and DOA4 fighter themes +
+   remixes (<NN>_bgm_<fighter>*.adx, <NN>_rmx_<fighter>*.adx). Menu, ending,
+   story, movie, licensed and DOAX tracks stay out of the fight rotation. */
+static bool is_battle_theme(const Album *album, const Track *track)
+{
+    static const char *const DOA2U_FIGHTERS[] = {
+        "ks", "ln", "gn", "zk", "tg", "le", "jn", "tn", "ba", "ry", "ay", "he", "ei", "by", "ko",
+    };
+    static const char *const DOA1U_FIGHTERS[] = {
+        "ks", "lu", "le", "km", "gy", "fa", "kl", "tn", "rd",
+    };
+    static const char *const DOA4_FIGHTERS[] = {
+        "alp", "aya", "bas", "bay", "boy", "bra", "cri", "ein", "gen", "hak", "hel", "hyt",
+        "jan", "kas", "kor", "lei", "leo", "lis", "ryu", "spa", "tin", "tng", "zac",
+    };
+    const char *file = track->file;
+    if (same_name(album->tab, "DOA2U")) {
+        if (strlen(file) == 15u &&
+            tolower((unsigned char)file[0]) == 'b' && tolower((unsigned char)file[1]) == 'g' &&
+            tolower((unsigned char)file[2]) == 'm' && file[3] == '_' &&
+            tolower((unsigned char)file[4]) == 'd' && tolower((unsigned char)file[5]) == 'o' &&
+            tolower((unsigned char)file[6]) == 'a' && file[7] == '2' && file[8] == '_' &&
+            has_adx_ext(file + 11))
+            return is_code_in(file + 9, 2u, DOA2U_FIGHTERS, sizeof DOA2U_FIGHTERS / sizeof DOA2U_FIGHTERS[0]);
+        if (strlen(file) == 10u &&
+            tolower((unsigned char)file[0]) == 'r' && tolower((unsigned char)file[1]) == 'm' &&
+            tolower((unsigned char)file[2]) == 'x' && file[3] == '_' &&
+            has_adx_ext(file + 6))
+            return is_code_in(file + 4, 2u, DOA2U_FIGHTERS, sizeof DOA2U_FIGHTERS / sizeof DOA2U_FIGHTERS[0]);
+        return false;
+    }
+    if (same_name(album->tab, "DOA1U")) {
+        if (strlen(file) == 10u && file[2] == '_' &&
+            tolower((unsigned char)file[3]) == 's' && tolower((unsigned char)file[4]) == 'n' &&
+            tolower((unsigned char)file[5]) == 'g' && has_adx_ext(file + 6))
+            return is_code_in(file, 2u, DOA1U_FIGHTERS, sizeof DOA1U_FIGHTERS / sizeof DOA1U_FIGHTERS[0]);
+        return false;
+    }
+    if (same_name(album->tab, "DOA3")) {
+        if (strlen(file) == 6u && isdigit((unsigned char)file[0]) && isdigit((unsigned char)file[1]) &&
+            has_adx_ext(file + 2)) {
+            const unsigned n = (unsigned)(file[0] - '0') * 10u + (unsigned)(file[1] - '0');
+            return n >= 1u && n <= 17u;
+        }
+        return false;
+    }
+    if (same_name(album->tab, "DOA4")) {
+        const char *p = file;
+        while (isdigit((unsigned char)*p)) ++p;
+        if (p == file || *p != '_') return false;
+        ++p;
+        const bool is_bgm = tolower((unsigned char)p[0]) == 'b' && tolower((unsigned char)p[1]) == 'g' &&
+            tolower((unsigned char)p[2]) == 'm' && p[3] == '_';
+        const bool is_rmx = tolower((unsigned char)p[0]) == 'r' && tolower((unsigned char)p[1]) == 'm' &&
+            tolower((unsigned char)p[2]) == 'x' && p[3] == '_';
+        if (!is_bgm && !is_rmx) return false;
+        p += 4;
+        const size_t rest = strlen(p);
+        if (rest < 7u || !has_adx_ext(p + rest - 4u)) return false;
+        if (p[3] != '_' && rest != 7u) return false;
+        return is_code_in(p, 3u, DOA4_FIGHTERS, sizeof DOA4_FIGHTERS / sizeof DOA4_FIGHTERS[0]);
+    }
+    return false;
+}
+
+static uint32_t versus_rand(void)
+{
+    if (!versus_pool.seeded) {
+        versus_pool.seeded = true;
+        random_state ^= (uint32_t)now_ms() * 2654435761u;
+    }
+    random_state = random_state * 1664525u + 1013904223u;
+    return random_state >> 8;
+}
+
+static void rebuild_versus_pool(void)
+{
+    free(versus_pool.tracks);
+    free(versus_pool.deck);
+    const bool seeded = versus_pool.seeded;
+    memset(&versus_pool, 0, sizeof versus_pool);
+    versus_pool.seeded = seeded;
+    unsigned total = 0u;
+    for (unsigned a = 0u; a < album_count; ++a)
+        for (unsigned t = 0u; t < albums[a].count; ++t)
+            if (is_battle_theme(&albums[a], &albums[a].tracks[t])) ++total;
+    if (total == 0u) return;
+    versus_pool.tracks = malloc(total * sizeof *versus_pool.tracks);
+    versus_pool.deck = malloc(total * sizeof *versus_pool.deck);
+    if (versus_pool.tracks == NULL || versus_pool.deck == NULL) {
+        free(versus_pool.tracks);
+        free(versus_pool.deck);
+        versus_pool.tracks = versus_pool.deck = NULL;
+        return;
+    }
+    unsigned at = 0u;
+    for (unsigned a = 0u; a < album_count; ++a) {
+        const unsigned start = at;
+        for (unsigned t = 0u; t < albums[a].count; ++t)
+            if (is_battle_theme(&albums[a], &albums[a].tracks[t]))
+                versus_pool.tracks[at++] = (TrackRef){a, t};
+        if (at > start) {
+            const unsigned slot = versus_pool.active_albums++;
+            versus_pool.album_order[slot] = a;
+            versus_pool.album_offset[slot] = start;
+            versus_pool.album_count[slot] = at - start;
+        }
+    }
+    versus_pool.total = at;
+}
+
+static bool pick_versus_track(unsigned *album_out, unsigned *track_out)
+{
+    if (versus_pool.total == 0u || versus_pool.active_albums == 0u) return false;
+    TrackRef pick = {0u, 0u};
+    if (versus_mode == VERSUS_ROTATE) {
+        const unsigned slot = versus_pool.album_cursor % versus_pool.active_albums;
+        const unsigned within = versus_pool.track_cursor[slot] % versus_pool.album_count[slot];
+        pick = versus_pool.tracks[versus_pool.album_offset[slot] + within];
+        ++versus_pool.track_cursor[slot];
+        ++versus_pool.album_cursor;
+    } else if (versus_mode == VERSUS_SHUFFLE) {
+        if (versus_pool.deck_at >= versus_pool.deck_count) {
+            memcpy(versus_pool.deck, versus_pool.tracks, versus_pool.total * sizeof *versus_pool.deck);
+            versus_pool.deck_count = versus_pool.total;
+            for (unsigned i = versus_pool.deck_count - 1u; i > 0u; --i) {
+                const unsigned j = versus_rand() % (i + 1u);
+                const TrackRef tmp = versus_pool.deck[i];
+                versus_pool.deck[i] = versus_pool.deck[j];
+                versus_pool.deck[j] = tmp;
+            }
+            if (versus_pool.has_last && versus_pool.deck_count > 1u &&
+                versus_pool.deck[0].album == versus_pool.last.album &&
+                versus_pool.deck[0].track == versus_pool.last.track) {
+                const unsigned swap = 1u + versus_rand() % (versus_pool.deck_count - 1u);
+                const TrackRef tmp = versus_pool.deck[0];
+                versus_pool.deck[0] = versus_pool.deck[swap];
+                versus_pool.deck[swap] = tmp;
+            }
+            versus_pool.deck_at = 0u;
+        }
+        pick = versus_pool.deck[versus_pool.deck_at++];
+    } else {
+        return false;
+    }
+    versus_pool.has_last = true;
+    versus_pool.last = pick;
+    *album_out = pick.album;
+    *track_out = pick.track;
+    return true;
+}
+
 /* Ends the track but leaves the game's sound as it is. */
 static void release(void)
 {
@@ -765,8 +1087,10 @@ static void release(void)
 static void stop(void)
 {
     const bool was_playing = player.playing;
+    const bool was_versus = player.versus;
     release();
-    if (was_playing) recomp_dsound_buffer_set_output_muted(false);
+    if (was_versus) recomp_dsound_buffer_set_music_mute(0u);
+    else if (was_playing) recomp_dsound_buffer_set_output_muted(false);
 }
 
 static bool load(const Track *track)
@@ -818,9 +1142,11 @@ static void play(unsigned album, unsigned track)
 {
     /* The game stays muted while the next track loads, so it never plays in between. */
     const bool was_playing = player.playing;
+    const bool was_versus = player.versus;
     release();
+    if (was_versus) recomp_dsound_buffer_set_music_mute(0u);
     if (album >= album_count || track >= albums[album].count || !load(&albums[album].tracks[track])) {
-        if (was_playing) recomp_dsound_buffer_set_output_muted(false);
+        if (was_playing && !was_versus) recomp_dsound_buffer_set_output_muted(false);
         return;
     }
     player.playing = true;
@@ -831,6 +1157,30 @@ static void play(unsigned album, unsigned track)
     /* The game's own sound waits while a track plays. */
     recomp_dsound_buffer_set_output_muted(true);
     fprintf(stderr, "recomp jukebox: playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
+    recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
+    lock_library();
+    last_start.entry = -1;
+    unlock_library();
+}
+
+/* Starts a Versus rotation battle theme on the host voice while muting only
+   the game's active BGM DirectSound buffer (leaving SFX, voices and guest RAM
+   untouched, so it works identically offline and in online rollback). */
+static void play_versus(unsigned album, unsigned track, uint32_t dsb_handle)
+{
+    stop();
+    if (dsb_handle == 0u || album >= album_count || track >= albums[album].count ||
+        !load(&albums[album].tracks[track]))
+        return;
+    player.playing = true;
+    player.versus = true;
+    player.versus_volume = -1590;
+    player.album = album;
+    player.track = track;
+    player.start_ms = now_ms();
+    player.fade_from = -1.0;
+    recomp_dsound_buffer_set_music_mute(dsb_handle);
+    fprintf(stderr, "recomp jukebox: versus playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
     recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
     lock_library();
     last_start.entry = -1;
@@ -892,6 +1242,32 @@ static void advance(void)
 static void feed(void)
 {
     if (!player.playing || player.data == NULL) return;
+    int32_t submit_volume = -1590;
+    if (player.versus) {
+        if (rollback_replaying) {
+            if (!player.versus_seen_playing || player.versus_paused) return;
+            submit_volume = player.versus_volume;
+        } else {
+            const bool bgm_playing = recomp_dsound_buffer_music_mute_status(&submit_volume);
+            if (submit_volume < -10000) submit_volume = -10000;
+            if (submit_volume > 0) submit_volume = 0;
+            player.versus_volume = submit_volume;
+            if (!player.versus_seen_playing) {
+                if (!bgm_playing) return;
+                player.versus_seen_playing = true;
+                player.start_ms = now_ms();
+            } else if (!bgm_playing) {
+                if (!player.versus_paused) {
+                    player.versus_paused = true;
+                    recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT);
+                }
+                return;
+            } else if (player.versus_paused) {
+                player.versus_paused = false;
+                player.start_ms = now_ms() - (double)player.sent * 1000.0 / player.decoder.sample_rate;
+            }
+        }
+    }
     const uint32_t rate = player.decoder.sample_rate;
     const double now = now_ms();
     const double played = (now - player.start_ms) * rate / 1000.0;
@@ -903,7 +1279,19 @@ static void feed(void)
     }
     if (player.finished) {
         if (played > (double)player.sent + rate / 4.0) {
-            if (mode == MODE_REPEAT) play(player.album, player.track);
+            if (player.versus) {
+                /* Non-looping track in Versus: restart from sample 0. */
+                player.at = player.data_start;
+                player.decoder.decoded = 0u;
+                player.decoder.ended = false;
+                memset(player.decoder.history, 0, sizeof player.decoder.history);
+                player.skip = 0u;
+                player.carry_count = player.carry_used = 0u;
+                player.position = 0u;
+                player.finished = false;
+                player.start_ms = now;
+                player.sent = 0u;
+            } else if (mode == MODE_REPEAT) play(player.album, player.track);
             else advance();
         }
         return;
@@ -913,8 +1301,8 @@ static void feed(void)
     static int16_t pcm[2 * 40000];
     uint32_t frames = 0u;
     const uint32_t want = (uint32_t)(target - player.sent) < 40000u ? (uint32_t)(target - player.sent) : 40000u;
-    /* Play All and Shuffle move on after two passes of a loop, fading out. */
-    if (mode != MODE_REPEAT && player.loop_end > 0 && player.passes >= PASSES && player.fade_from < 0.0)
+    /* Play All and Shuffle move on after two passes of a loop, fading out; Versus loops indefinitely. */
+    if (!player.versus && mode != MODE_REPEAT && player.loop_end > 0 && player.passes >= PASSES && player.fade_from < 0.0)
         player.fade_from = (double)player.sent;
     const double fade_length = (double)rate * FADE_MS / 1000.0;
     while (frames < want) {
@@ -933,11 +1321,10 @@ static void feed(void)
     /* The game's own music: its two 44.1 kHz stereo stream buffers play at
        -15.9 dB (the buffer headroom's 6 and the game's 9.9), and every album
        is levelled to DOA2U's music files, so a preview at that volume matches
-       it. shortcut: fixed at the game's default music volume; read the
-       stream buffer's volume if the game's own setting turns out to move it. */
+       it. Versus rotation tracks follow the muted BGM buffer's live volume. */
     if (frames > 0u)
         recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT, (const uint8_t *)pcm, frames * 4u, rate, 2u, 16u,
-            -1590);
+            submit_volume);
     player.sent += frames;
 }
 
@@ -957,6 +1344,7 @@ typedef struct Target {
 static Target targets[MAX_MUSIC_ENTRIES];
 static unsigned target_count;
 static bool assigning;          /* bgm.afs has slots: assignments work */
+static bool assignments_loaded; /* load_assignments() populated targets[]; otherwise keep file lines */
 static bool installed_online;   /* this boot was online from the start: its slots stay off */
 static bool online_now;         /* no previews over the game */
 
@@ -1061,6 +1449,36 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
 static const char ASSIGNMENT_HEADER[] =
     "# The Jukebox's assignments: the game's music<TAB>album<TAB>track file. Set in game.\n";
 
+static const char *versus_mode_token(VersusMode m)
+{
+    return m == VERSUS_ROTATE ? "rotate" : m == VERSUS_SHUFFLE ? "shuffle" : "original";
+}
+
+static bool parse_versus_line(const char *line, VersusMode *out)
+{
+    if (strncmp(line, "@versus\t", 8u) != 0) return false;
+    const char *val = line + 8;
+    char buf[32];
+    snprintf(buf, sizeof buf, "%s", val);
+    buf[strcspn(buf, "\r\n")] = '\0';
+    if (same_name(buf, "rotate")) *out = VERSUS_ROTATE;
+    else if (same_name(buf, "shuffle")) *out = VERSUS_SHUFFLE;
+    else *out = VERSUS_ORIGINAL;
+    return true;
+}
+
+static void load_versus_setting(void)
+{
+    char path[PATH_SIZE];
+    snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
+    Lines lines;
+    lines_open(&lines, path);
+    versus_mode = VERSUS_ORIGINAL;
+    while (lines_next(&lines))
+        parse_versus_line(lines.text, &versus_mode);
+    lines_close(&lines);
+}
+
 /* A save rewrites the assignments it holds and keeps every line it does not:
    an album that is missing for now, a music entry this build does not list,
    a track the game's table has yet to name, or a player's own comment.
@@ -1074,21 +1492,26 @@ static void save_assignments(void)
     while (lines_next(&lines) && lines_keep(&lines)) {
         /* Only the header is the save's: every other '#' line is the player's. */
         if (strncmp(lines.text, ASSIGNMENT_HEADER, sizeof ASSIGNMENT_HEADER - 1u) == 0) { lines_drop(&lines); continue; }
+        if (strncmp(lines.text, "@versus\t", 8u) == 0) { lines_drop(&lines); continue; }
         char *album = strchr(lines.text, '\t'), *track = album != NULL ? strchr(album + 1, '\t') : NULL;
         if (lines.text[0] == '#' || track == NULL) continue;
         *album++ = '\0';
         *track++ = '\0';
         track[strcspn(track, "\r\n")] = '\0';
-        const int i = find_target(lines.text);
-        int a, t;
-        /* An assignment this build places: the save writes that one again itself. */
-        if (i >= 0 && (targets[i].album >= 0 || find_saved(album, track, &a, &t))) lines_drop(&lines);
+        if (assignments_loaded) {
+            const int i = find_target(lines.text);
+            int a, t;
+            /* An assignment this build places: the save writes that one again itself. */
+            if (i >= 0 && (targets[i].album >= 0 || find_saved(album, track, &a, &t))) lines_drop(&lines);
+        }
     }
     FILE *file = lines.intact ? recomp_atomic_open(path, temporary, sizeof temporary) : NULL;
     if (lines.intact && file == NULL) fprintf(stderr, "recomp jukebox: cannot write %s\n", path);
     if (file != NULL) {
         bool written = fprintf(file, "%s", ASSIGNMENT_HEADER) > 0;
-        for (unsigned i = 0u; written && i < target_count; ++i) {
+        if (written && versus_mode != VERSUS_ORIGINAL)
+            written = fprintf(file, "@versus\t%s\n", versus_mode_token(versus_mode)) > 0;
+        for (unsigned i = 0u; written && assignments_loaded && i < target_count; ++i) {
             if (targets[i].album < 0) continue;
             written = fprintf(file, "%s\t%s\t%s\n", targets[i].file, albums[targets[i].album].tab,
                 albums[targets[i].album].tracks[targets[i].track].file) > 0;
@@ -1106,8 +1529,10 @@ static void load_assignments(void)
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     Lines lines;
     lines_open(&lines, path);
+    versus_mode = VERSUS_ORIGINAL;
     while (lines_next(&lines)) {
         if (lines.text[0] == '#') continue;
+        if (parse_versus_line(lines.text, &versus_mode)) continue;
         char *album = strchr(lines.text, '\t'), *track = album != NULL ? strchr(album + 1, '\t') : NULL;
         if (track == NULL) continue;
         *album++ = '\0';
@@ -1127,6 +1552,7 @@ static void load_assignments(void)
         else
             targets[i].album = targets[i].track = -1;
     }
+    assignments_loaded = lines.intact;
     lines_close(&lines);
 }
 
@@ -1168,6 +1594,7 @@ uint64_t recomp_jukebox_prepare(const char *disc, const char *private_dir)
         else snprintf(jukebox_root, sizeof jukebox_root, "%s", old_root);
     }
     load_library();
+    rebuild_versus_pool();
     uint64_t largest = 0u;
     for (unsigned a = 0u; a < album_count; ++a)
         for (unsigned t = 0u; t < albums[a].count; ++t) {
@@ -1180,6 +1607,7 @@ uint64_t recomp_jukebox_prepare(const char *disc, const char *private_dir)
 void recomp_jukebox_install(bool online)
 {
     stop();
+    versus_pending = false;
     recomp_jukebox_toast_reset();
     installed_online = online_now = online;
     const unsigned album = page.album, track = page.track, target = page.target;
@@ -1207,16 +1635,22 @@ void recomp_jukebox_install(bool online)
         fprintf(stderr, "recomp jukebox: only the first %d of %u music can be assigned\n",
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
+    assignments_loaded = false;
     assigning = target_count > 0u && targets[0].entry >= 0;
     /* A toast names the assigned track as the game starts its entry. */
     recomp_mod_entry_start = assigning ? entry_start : NULL;
     if (!assigning) {
         fprintf(stderr, "recomp jukebox: bgm.afs has no slots; tracks cannot be assigned\n");
+        load_versus_setting();
         return;
     }
-    /* Online both games must sound alike: the game's own music there. */
+    /* Online both games must sound alike in guest memory: mod slots stay off,
+       while host-side Versus music rotation still honours the saved setting. */
     if (!online) load_assignments();
-    else for (unsigned i = 0u; i < target_count; ++i) assign_target(&targets[i], NULL);
+    else {
+        load_versus_setting();
+        for (unsigned i = 0u; i < target_count; ++i) assign_target(&targets[i], NULL);
+    }
     if (online) assigning = false;
 }
 
@@ -1261,6 +1695,7 @@ void recomp_jukebox_page_opened(void)
     stop(); /* Album indexes can change while the library is reloaded. */
     lock_library();
     load_library(); /* an album imported since shows */
+    rebuild_versus_pool();
     bool was_assigned[sizeof targets / sizeof targets[0]];
     for (unsigned i = 0u; i < target_count; ++i) {
         was_assigned[i] = targets[i].album >= 0;
@@ -1270,6 +1705,8 @@ void recomp_jukebox_page_opened(void)
         load_assignments();
         /* A target the file no longer names plays its own music again. */
         restore_slots(was_assigned);
+    } else {
+        load_versus_setting();
     }
     unlock_library();
     if (page.album >= album_count) page.album = 0u;
@@ -1288,7 +1725,7 @@ void recomp_jukebox_page_closed(void)
 const char *recomp_jukebox_label(unsigned row)
 {
     static const char *const LABELS[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS",
-        "IMPORT DISC"};
+        "IMPORT DISC", "VERSUS MUSIC"};
     return row < RECOMP_JUKEBOX_ROWS ? LABELS[row] : "";
 }
 
@@ -1299,6 +1736,7 @@ unsigned recomp_jukebox_choices(unsigned row)
     case ROW_TRACK: return albums[page.album].count > 0u ? albums[page.album].count : 1u;
     case ROW_MODE: return MODES;
     case ROW_TARGET: return target_count > 0u ? target_count : 1u;
+    case ROW_VERSUS: return VERSUS_MODES;
     default: return 1u;
     }
 }
@@ -1310,6 +1748,7 @@ unsigned recomp_jukebox_choice(unsigned row)
     case ROW_TRACK: return page.track;
     case ROW_MODE: return (unsigned)mode;
     case ROW_TARGET: return page.target;
+    case ROW_VERSUS: return (unsigned)versus_mode;
     default: return 0u;
     }
 }
@@ -1328,6 +1767,16 @@ void recomp_jukebox_choose(unsigned row, unsigned choice)
     case ROW_TRACK: page.track = choice; break;
     case ROW_MODE: mode = (Mode)choice; break;
     case ROW_TARGET: page.target = choice; break;
+    case ROW_VERSUS:
+        if ((VersusMode)choice != versus_mode) {
+            versus_mode = (VersusMode)choice;
+            versus_pool.album_cursor = 0u;
+            memset(versus_pool.track_cursor, 0, sizeof versus_pool.track_cursor);
+            versus_pool.deck_count = versus_pool.deck_at = 0u;
+            make_folder(jukebox_root);
+            save_assignments();
+        }
+        break;
     default: break;
     }
 }
@@ -1378,7 +1827,7 @@ void recomp_jukebox_confirm(unsigned row)
             snprintf(page.note, sizeof page.note, "Start the game from the launcher to import a disc here.");
         else if (recomp_jukebox_import_start(jukebox_root)) {
             import_result[0] = '\0';
-            snprintf(page.note, sizeof page.note, "Choose your DOA3, DOA4 or DOAX disc image.");
+            snprintf(page.note, sizeof page.note, "Choose your DOA3, DOA4, DOAX or DOA Dimensions disc image.");
         } else
             snprintf(page.note, sizeof page.note, "Wait for the import to finish.");
         break;
@@ -1448,6 +1897,7 @@ const char *recomp_jukebox_value(unsigned row)
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING) return fit(out, size, import_line[0] ? import_line : "Importing...");
         if (import_result[0] != '\0') return fit(out, size, import_ok ? "Imported" : "Not imported");
         return fit(out, size, "Choose a disc image");
+    case ROW_VERSUS: return fit(out, size, VERSUS_NAMES[versus_mode]);
     default: return "";
     }
 }
@@ -1460,7 +1910,7 @@ const char *recomp_jukebox_help(unsigned row)
     const char *confirm = recomp_input_host_binding_label(RECOMP_INPUT_BIND_A);
     if (confirm == NULL) confirm = "A";
     switch (row) {
-    case ROW_ALBUM: return "Pick DOA2U music, or DOA3/DOA4/DOAX music imported from your discs.";
+    case ROW_ALBUM: return "Pick DOA2U music, or DOA3/DOA4/DOAX/DOAD music imported from your discs.";
     case ROW_TRACK:
         if (album->count == 0u) return "Import this game's disc with IMPORT DISC to add its music.";
         snprintf(help, sizeof help, "Track %u of %u. Press %s to preview or stop; pick a slot below to assign.",
@@ -1482,9 +1932,15 @@ const char *recomp_jukebox_help(unsigned row)
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
             return "Importing in the background; you can leave this page.";
         if (import_result[0] != '\0') return import_result;
-        snprintf(help, sizeof help, "Press %s to choose a DOA3, DOA4 or DOAX disc image and add its soundtrack.",
+        snprintf(help, sizeof help, "Press %s to choose a DOA3, DOA4, DOAX or DOA Dimensions disc image and add its soundtrack.",
             confirm);
         return help;
+    case ROW_VERSUS:
+        if (versus_mode == VERSUS_ROTATE)
+            return "Versus and Online rotate character themes across all imported games.";
+        if (versus_mode == VERSUS_SHUFFLE)
+            return "Versus and Online shuffle character themes from all imported games.";
+        return "Versus and Online use DOA2U's normal music order. Switch to include imported games.";
     default: return "";
     }
 }
@@ -1507,6 +1963,7 @@ static void reload_albums(void)
     stop();
     lock_library();
     load_library();
+    rebuild_versus_pool();
     const int album = find_album(tab);
     page.album = album >= 0 ? (unsigned)album : 0u;
     if (page.track >= albums[page.album].count) page.track = 0u;
@@ -1531,4 +1988,33 @@ void recomp_jukebox_pump(void)
     if (import_ok) reload_albums();
     snprintf(import_result, sizeof import_result, import_ok ? "Imported. %s" : "Not imported: %s", import_line);
     snprintf(page.note, sizeof page.note, "%s", import_result);
+}
+
+void recomp_jukebox_set_rollback_replaying(bool replaying)
+{
+    rollback_replaying = replaying;
+}
+
+void recomp_jukebox_versus_select_bgm(uint8_t bgm_id)
+{
+    if (rollback_replaying) return;
+    versus_pending = true;
+    versus_pending_bgm = bgm_id;
+}
+
+void recomp_jukebox_music_start(int32_t bgm_id, uint32_t dsb_handle)
+{
+    if (rollback_replaying) return;
+    const bool is_versus = versus_pending && bgm_id >= 0 && (uint32_t)bgm_id == versus_pending_bgm;
+    versus_pending = false;
+    if (bgm_id < 0 || !is_versus || versus_mode == VERSUS_ORIGINAL || dsb_handle == 0u) {
+        if (player.versus) stop();
+        return;
+    }
+    unsigned album = 0u, track = 0u;
+    if (!pick_versus_track(&album, &track)) {
+        if (player.versus) stop();
+        return;
+    }
+    play_versus(album, track, dsb_handle);
 }

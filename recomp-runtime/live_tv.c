@@ -14,10 +14,21 @@
 
 enum {
     TV_LOBBY_STATE_MS = 2000u,
+    TV_SCORE_MS = 1000u,
     TV_LIST_REFRESH_MS = 4000u,
     TV_NOTICE_MS = 4500u,
+    TV_END_STEP_MS = 5000u, /* a step of a watched fight's end goes on without the game after this */
+    TV_VIEWER_JOIN_NOTICE_MS = 3000u,
     TV_GAME_SFX_PLAY_EX = 0x000fe450u,
 };
+
+/* A watched fight can still be unwinding after the account logs off. */
+typedef struct {
+    uint8_t step;       /* TV_END_* */
+    bool leave;         /* leave the shadow session once the fight ends */
+    uint64_t deadline_ms;
+    uint64_t host_xuid; /* slot 0 still has to match if cleanup drops role 1 */
+} ShadowEnd;
 
 static struct {
     const RecompLiveBackend *backend;
@@ -54,6 +65,7 @@ static struct {
     bool shadow_join_pending;
     bool shadow_want_first_frame;
     uint32_t shadow_closing_ina; /* non-zero while DOA2U tears down a shadow lobby */
+    ShadowEnd end;
     uint32_t shadow_msg08_seq;
     uint8_t cached_header[RECOMP_LIVE_TV_MAX_PAYLOAD];
     uint16_t cached_header_size;
@@ -68,8 +80,10 @@ static struct {
     /* Publisher state (when playing in a real lobby). */
     uint8_t real_kid[8];
     uint8_t lobby_viewers;
+    bool lobby_viewers_seen;
     uint64_t lobby_publisher_xuid;
     uint64_t last_lobby_state_ms;
+    uint64_t last_score_ms;
     uint32_t last_lobby_hash;
     bool header_published;
     uint32_t header_published_seq;
@@ -92,7 +106,7 @@ static void sync_backend(void)
     if (cur != tv.backend) recomp_live_tv_attach_backend(cur);
 }
 
-static void tv_set_notice(const char *message)
+static void tv_set_notice_for(const char *message, uint64_t duration_ms)
 {
     if (message == NULL) {
         tv.notice[0] = '\0';
@@ -100,7 +114,12 @@ static void tv_set_notice(const char *message)
         return;
     }
     snprintf(tv.notice, sizeof tv.notice, "%s", message);
-    tv.notice_until_ms = tv.now_ms + TV_NOTICE_MS;
+    tv.notice_until_ms = tv.now_ms + duration_ms;
+}
+
+static void tv_set_notice(const char *message)
+{
+    tv_set_notice_for(message, TV_NOTICE_MS);
 }
 
 static void local_user_or_zero(RecompLiveUser *out)
@@ -125,27 +144,24 @@ static bool guest_on_lobby_page(void)
     return screen.live_page == TV_PAGE_SESSION_LOBBY;
 }
 
+enum { TV_END_NONE, TV_END_ABORT, TV_END_LOBBY };
+
+static void end_shadow_fight(bool then_leave);
+static void drop_shadow_end(bool guest_ready);
+
 static void close_shadow_session(void)
 {
     if (!tv.shadow_joined && !guest_on_lobby_page()) return;
-    const uint32_t old_ina = recomp_live_tv_shadow_host_ina();
+    tv.shadow_closing_ina = recomp_live_tv_shadow_host_ina();
     if (tv.shadow_joined) {
-        if ((tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u) ||
-            (recomp_live_tv_guest_ready() && recomp_game_round_live())) {
-            uint8_t end_rec[0x19];
-            const uint16_t end_sz = recomp_live_tv_build_msg10_end(end_rec);
-            uint8_t pkt[3u + 0x19u];
-            const size_t n16 = recomp_live_tv_wrap_msg10(pkt, sizeof pkt, end_rec, end_sz,
-                shadow_slot0_xuid(), false);
-            if (n16 != 0u) recomp_live_transport_inject_guest(old_ina, pkt, n16);
-            uint8_t role_pkt[20];
-            const size_t n8 = recomp_live_tv_build_msg08_role(role_pkt, sizeof role_pkt, 4u,
-                shadow_slot0_xuid(), TV_MATCH_ROLE_LOBBY, ++tv.shadow_msg08_seq);
-            if (n8 != 0u) recomp_live_transport_inject_guest(old_ina, role_pkt, n8);
-        }
         tv.shadow_joined = false;
+        /* Taking the session away under a watched fight strands the game on it. */
+        if (recomp_live_tv_guest_ready() && recomp_game_in_fight()) {
+            end_shadow_fight(true);
+            return;
+        }
     }
-    tv.shadow_closing_ina = old_ina;
+    drop_shadow_end(recomp_live_tv_guest_ready());
     recomp_live_tv_leave_guest_session();
 }
 
@@ -228,12 +244,17 @@ static void shadow_inject_type10_and_settings(void)
     if (nr != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), roster_pkt, nr);
 }
 
-static void shadow_inject_role(uint32_t match_role, uint8_t subtype)
+static void shadow_inject_role_from(uint64_t host_xuid, uint32_t match_role, uint8_t subtype)
 {
     uint8_t buf[20];
     const size_t n = recomp_live_tv_build_msg08_role(buf, sizeof buf, subtype,
-        shadow_slot0_xuid(), match_role, ++tv.shadow_msg08_seq);
+        host_xuid, match_role, ++tv.shadow_msg08_seq);
     if (n != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
+}
+
+static void shadow_inject_role(uint32_t match_role, uint8_t subtype)
+{
+    shadow_inject_role_from(shadow_slot0_xuid(), match_role, subtype);
 }
 
 static bool valid_relayed_msg10(uint8_t stream_kind, const uint8_t *record, uint16_t size)
@@ -280,7 +301,7 @@ static bool tv_guest_send_interceptor(uint32_t virtual_ina, const uint8_t *data,
     if (type == 0u || type == 1u) {
         shadow_inject_type2();
         if (tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u)
-            shadow_inject_role(TV_MATCH_ROLE_FIGHT, 2u);
+            shadow_inject_role(TV_MATCH_ROLE_ACTIVE, 2u);
         return true;
     }
     if (type == 5u) {
@@ -292,7 +313,7 @@ static bool tv_guest_send_interceptor(uint32_t virtual_ina, const uint8_t *data,
     if (type == 8u && size >= 4u) {
         if (data[3] == 3u) {
             const uint32_t role = (tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u)
-                ? TV_MATCH_ROLE_FIGHT : TV_MATCH_ROLE_LOBBY;
+                ? TV_MATCH_ROLE_ACTIVE : TV_MATCH_ROLE_LOBBY;
             shadow_inject_role(role, 2u);
         }
         return true;
@@ -307,6 +328,75 @@ static bool tv_guest_send_interceptor(uint32_t virtual_ina, const uint8_t *data,
 }
 
 /* ---- Backend push callbacks -------------------------------------------- */
+
+/* Nothing a host sends ends a watched fight for sure: the game takes a msg10 END
+   only in match role 5 with the stream running (0x2998b8), and role 5 counts down
+   into the next match. Its battle task (0xdb030) ends the fight on the abort flag
+   instead, at a match's end and mid-round alike, and role 1 puts the lobby page
+   behind it. A viewer who is leaving loses its session once that page is back.
+   Both are sent here, while the shadow host's identity is still this lobby's. */
+static void end_shadow_fight(bool then_leave)
+{
+    tv.end.leave = tv.end.leave || then_leave;
+    if (tv.end.step != TV_END_NONE) return;
+    tv.end.host_xuid = shadow_slot0_xuid();
+    shadow_inject_role_from(tv.end.host_xuid, TV_MATCH_ROLE_LOBBY, 4u);
+    *recomp_memory_u32(TV_BATTLE_ABORT) = 1u;
+    tv.end.step = TV_END_ABORT;
+    tv.end.deadline_ms = tv.now_ms + TV_END_STEP_MS;
+}
+
+/* The watched lobby stopped fighting. */
+static void shadow_back_to_lobby(void)
+{
+    if (recomp_live_tv_guest_ready() && recomp_game_in_fight()) end_shadow_fight(false);
+    else if (tv.end.step == TV_END_NONE) shadow_inject_role(TV_MATCH_ROLE_LOBBY, 4u);
+}
+
+static void drop_shadow_end(bool guest_ready)
+{
+    /* The flag never stays for a later fight. */
+    if (tv.end.step == TV_END_ABORT && guest_ready) *recomp_memory_u32(TV_BATTLE_ABORT) = 0u;
+    memset(&tv.end, 0, sizeof tv.end);
+}
+
+static void tick_shadow_end(uint64_t now_ms, bool guest_ready, bool session_empty, bool on_lobby_page)
+{
+    if (session_empty) drop_shadow_end(guest_ready); /* nothing left to end or leave */
+    if (tv.end.step == TV_END_NONE) return;
+    const bool late = !guest_ready || now_ms >= tv.end.deadline_ms;
+    if (tv.end.step == TV_END_ABORT) {
+        if (guest_ready) {
+            /* A game still waiting for the fight's header (2) or first frame (4)
+               goes on to its battle task only when that state changes (0xd0cf0).
+               Even on a late first tick, clear the wait and give the battle task
+               one step window to consume TV_BATTLE_ABORT before dropping it. */
+            uint32_t *state = recomp_memory_u32(TV_MSG10_STATE);
+            if (*state == 2u || *state == 4u) {
+                *state = 0u;
+                if (late) {
+                    tv.end.deadline_ms = now_ms + TV_END_STEP_MS;
+                    return;
+                }
+            }
+        }
+        if (!late && (*recomp_memory_u32(TV_BATTLE_ABORT) != 0u || recomp_game_in_fight())) return;
+        if (tv.end.leave) {
+            if (guest_ready) *recomp_memory_u32(TV_BATTLE_ABORT) = 0u;
+            tv.end.step = TV_END_LOBBY;
+            tv.end.deadline_ms = now_ms + TV_END_STEP_MS;
+            return;
+        }
+        drop_shadow_end(guest_ready);
+        if (tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u) {
+            shadow_inject_role(TV_MATCH_ROLE_ACTIVE, 4u); /* the lobby went into its next match meanwhile */
+        }
+        return;
+    }
+    if (!late && !on_lobby_page) return;
+    drop_shadow_end(guest_ready);
+    recomp_live_tv_leave_guest_session();
+}
 
 static void on_tv_state(const RecompLiveTvState *state, void *user)
 {
@@ -338,8 +428,9 @@ static void on_tv_state(const RecompLiveTvState *state, void *user)
     if (!now_fighting) tv.cached_header_size = 0u;
     if (tv.shadow_joined) {
         shadow_inject_type10_and_settings();
-        if (was_fighting != now_fighting)
-            shadow_inject_role(now_fighting ? TV_MATCH_ROLE_FIGHT : TV_MATCH_ROLE_LOBBY, 4u);
+        if (was_fighting && !now_fighting) shadow_back_to_lobby();
+        else if (now_fighting && !was_fighting && tv.end.step == TV_END_NONE)
+            shadow_inject_role(TV_MATCH_ROLE_ACTIVE, 4u);
     }
     if (was_fighting && !now_fighting && tv.join_after_match) {
         tv.join_after_match = false;
@@ -361,12 +452,11 @@ static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
         return;
     }
     if (frame->stream_kind == RECOMP_LIVE_TV_STREAM_END) {
+        /* Older fighters also send an END as a fight starts, before its header. */
+        if (tv.cached_header_size == 0u) return;
         tv.cached_header_size = 0u;
         tv.watch_state.flags &= (uint8_t)~RECOMP_LIVE_TV_FLAG_IN_FIGHT;
-        if (tv.shadow_joined) {
-            shadow_inject_msg10(frame->data, frame->size, false);
-            shadow_inject_role(TV_MATCH_ROLE_LOBBY, 4u);
-        }
+        if (tv.shadow_joined) shadow_back_to_lobby();
         if (tv.join_after_match) {
             tv.join_after_match = false;
             recomp_live_tv_request_join();
@@ -403,10 +493,25 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
         if (watching_this) {
             tv.watch_viewers = notify->value;
         } else if (!kid_zero(tv.real_kid) && memcmp(notify->kid, tv.real_kid, 8u) == 0) {
-            const bool became_watched = tv.lobby_viewers == 0u && notify->value > 0u;
+            const uint8_t prev_viewers = tv.lobby_viewers;
+            const bool had_viewers_sync = tv.lobby_viewers_seen;
+            const bool became_watched = prev_viewers == 0u && notify->value > 0u;
             tv.lobby_viewers = notify->value;
+            tv.lobby_viewers_seen = true;
             tv.lobby_publisher_xuid = notify->xuid;
             if (became_watched) tv.header_published = false;
+            if (notify->extra == RECOMP_LIVE_TV_VIEWERS_JOINED) {
+                if (notify->gamertag[0] != '\0') {
+                    char msg[sizeof tv.notice];
+                    snprintf(msg, sizeof msg, "%.*s has joined DOA TV",
+                        (int)sizeof notify->gamertag, notify->gamertag);
+                    tv_set_notice_for(msg, TV_VIEWER_JOIN_NOTICE_MS);
+                } else {
+                    tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+                }
+            } else if (notify->extra == 0u && had_viewers_sync && notify->value > prev_viewers) {
+                tv_set_notice_for("A viewer has joined DOA TV", TV_VIEWER_JOIN_NOTICE_MS);
+            }
         }
         break;
     case RECOMP_LIVE_TV_EVENT_CLOSED:
@@ -483,7 +588,7 @@ void recomp_live_tv_on_msg10_end(void)
 
 /* ---- Public lifecycle & control API ------------------------------------ */
 
-void recomp_live_tv_reset(void)
+static void reset_tv(bool keep_end)
 {
     release_req(&tv.list_req);
     release_req(&tv.watch_req);
@@ -491,9 +596,14 @@ void recomp_live_tv_reset(void)
     release_req(&tv.join_find_req);
     const RecompLiveBackend *backend = tv.backend;
     const bool native_ui = tv.native_ui;
+    if (!keep_end) drop_shadow_end(recomp_live_tv_guest_ready());
+    const ShadowEnd end = tv.end;
+    const uint32_t seq = tv.shadow_msg08_seq;
     memset(&tv, 0, sizeof tv);
     tv.backend = backend;
     tv.native_ui = native_ui;
+    tv.end = end;
+    if (end.step != TV_END_NONE) tv.shadow_msg08_seq = seq;
     recomp_live_tv_input_reset();
     recomp_live_transport_set_guest_send_interceptor(backend != NULL ? tv_guest_send_interceptor : NULL);
     RecompOverlayText empty;
@@ -501,10 +611,21 @@ void recomp_live_tv_reset(void)
     recomp_overlay_publish(RECOMP_OVERLAY_SPECTATOR, &empty);
 }
 
+void recomp_live_tv_reset(void)
+{
+    reset_tv(false);
+}
+
 void recomp_live_tv_on_logoff(void)
 {
+    const bool was_ending = tv.end.step != TV_END_NONE;
     if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
-    recomp_live_tv_reset();
+    /* Task close and cleanup each clear the queue before calling us. If the
+       guest has not applied an earlier role change, send it again. */
+    if (was_ending && tv.end.step != TV_END_NONE && recomp_live_tv_guest_ready() &&
+        *recomp_memory_u32(TV_SESSION_PLAYER_COUNT) != 0u && *recomp_memory_u32(TV_MATCH_ROLE) > TV_MATCH_ROLE_LOBBY)
+        shadow_inject_role_from(tv.end.host_xuid, TV_MATCH_ROLE_LOBBY, 4u);
+    reset_tv(true);
 }
 
 void recomp_live_tv_set_native_ui(bool enabled)
@@ -521,11 +642,13 @@ static bool active_real_fighter(void)
 }
 
 /* Single source of truth for whether DOA2U is sitting idle on a DOA ONLINE
-   frontend menu (positive allowlist: g_game_mode == 21, no fight/rollback,
-   no Live overlay page, and match_role <= lobby). */
+   frontend menu (positive allowlist: g_game_mode == 21 or the Live scene, no
+   fight/rollback, no Live overlay page, and match_role <= lobby). A lobby's
+   first fight, played or watched, sets g_game_mode to its battle mode
+   (0x2a8ab0) and nothing sets 21 again, so the scene tells the frontend then. */
 static bool live_tv_frontend_idle_screen(const RecompGameLiveScreen *screen)
 {
-    return screen->game_mode == TV_GAME_MODE_LIVE &&
+    return (screen->game_mode == TV_GAME_MODE_LIVE || screen->scene == TV_SCENE_LIVE) &&
         screen->live_overlay < 0 &&
         screen->match_role <= TV_MATCH_ROLE_LOBBY &&
         !recomp_game_in_fight() &&
@@ -772,13 +895,17 @@ bool recomp_live_tv_menu_shortcuts_allowed(void)
     return live_tv_frontend_idle_screen(&screen) && screen.session_players == 0u;
 }
 
-bool recomp_live_tv_can_step_back_now(void)
+bool recomp_live_tv_in_session_lobby_idle(void)
 {
-    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active() || recomp_game_live_is_host())
-        return false;
+    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active()) return false;
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
     return live_tv_frontend_idle_screen(&screen) && screen.live_page == TV_PAGE_SESSION_LOBBY;
+}
+
+bool recomp_live_tv_can_step_back_now(void)
+{
+    return !recomp_game_live_is_host() && recomp_live_tv_in_session_lobby_idle();
 }
 
 bool recomp_live_tv_request_step_back(void)
@@ -912,11 +1039,13 @@ static void tick_real_lobby_host(uint64_t now_ms)
     if (memcmp(tv.real_kid, cur_kid, 8u) != 0) {
         memcpy(tv.real_kid, cur_kid, 8u);
         tv.lobby_viewers = 0u;
+        tv.lobby_viewers_seen = false;
         tv.lobby_publisher_xuid = 0u;
         tv.header_published = false;
         tv.step_back_after_match = false;
         tv.last_lobby_hash = 0u;
         tv.last_lobby_state_ms = 0u;
+        tv.last_score_ms = 0u;
     }
     if (kid_zero(tv.real_kid)) return;
 
@@ -934,6 +1063,13 @@ static void tick_real_lobby_host(uint64_t now_ms)
         tv.last_lobby_state_ms = now_ms;
         tv.backend->tv_lobby_state(tv.backend->self, &st);
     }
+    if ((st.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u && recomp_game_in_fight() &&
+        tv.backend->tv_score != NULL && now_ms >= tv.last_score_ms + TV_SCORE_MS) {
+        tv.last_score_ms = now_ms;
+        RecompLiveTvScore score;
+        recomp_live_tv_read_score(&score);
+        tv.backend->tv_score(tv.backend->self, tv.real_kid, &score);
+    }
 }
 
 void recomp_live_tv_tick(uint64_t now_ms)
@@ -943,6 +1079,8 @@ void recomp_live_tv_tick(uint64_t now_ms)
     tv.now_ms = now_ms;
     poll_requests();
     (void)recomp_live_tv_enforce_fighter_isolation();
+
+    if (tv.notice_until_ms != 0u && now_ms >= tv.notice_until_ms) tv_set_notice(NULL);
 
     if (tv.offer_seconds != 0u && tv.offer_deadline_ms != 0u) {
         if (now_ms >= tv.offer_deadline_ms) tv.offer_seconds = 0u;
@@ -958,12 +1096,19 @@ void recomp_live_tv_tick(uint64_t now_ms)
     if (guest_ready) recomp_game_live_screen(&screen);
     const bool session_empty = guest_ready && *recomp_memory_u32(TV_SESSION_PLAYER_COUNT) == 0u;
     const bool on_lobby_page = guest_ready && screen.live_page == TV_PAGE_SESSION_LOBBY;
+    tick_shadow_end(now_ms, guest_ready, session_empty, on_lobby_page);
+    /* A viewer comes back to a lobby page that never opened: the grade it last showed is stale,
+       and the game would announce the difference as a grade the viewer just won or lost. */
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && guest_ready && !on_lobby_page)
+        *recomp_memory_u32(TV_LOBBY_GRADE_SEEN) = *recomp_memory_u32(TV_GRADE);
     const bool on_nav_page = guest_ready &&
         (screen.live_page == TV_PAGE_MAIN_MENU || screen.live_page == TV_PAGE_SEARCH_RESULTS ||
          screen.live_page == TV_PAGE_FRIEND_LIST);
 
     if (tv.shadow_closing_ina != 0u && (!guest_ready || (session_empty && !on_lobby_page)))
         tv.shadow_closing_ina = 0u;
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && tv.shadow_joined && tv.has_watch_state)
+        recomp_live_tv_write_roster_grades(&tv.watch_state);
 
     /* Wait until both the session roster is cleared AND session_lobby has exited
        case 4 so online_session_join never overwrites g_online_state == 6. */
@@ -1027,7 +1172,6 @@ bool recomp_live_tv_has_backend(void) { return tv.backend != NULL; }
 void recomp_live_tv_set_now_ms(uint64_t now_ms) { tv.now_ms = now_ms; }
 bool recomp_live_tv_native_ui_enabled(void) { return tv.native_ui; }
 bool recomp_live_tv_real_kid_active(void) { return !kid_zero(tv.real_kid); }
-bool recomp_live_tv_step_back_queued(void) { return tv.step_back_after_match; }
 
 void recomp_live_tv_play_ui_sfx(uint32_t sfx_id)
 {

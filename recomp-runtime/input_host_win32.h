@@ -22,6 +22,13 @@ bool recomp_input_host_pad_connected(uint32_t port);
    for no pad. Safe from any thread. */
 enum { RECOMP_INPUT_PAD_NAME_MAX = 64 };
 bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_MAX]);
+/* Optional hook on each pad sample. Called with gamepad == NULL when a port is
+   disconnected so pad-local menu state can reset. While it is set the stick
+   clicks (L3, R3) never reach the game; when it returns true (a combo or menu)
+   the face buttons, shoulder buttons, triggers, d-pad, Start and sticks are
+   kept from the game too. */
+typedef bool (*RecompInputComboHook)(uint32_t port, const RecompInputGamepad *gamepad);
+void recomp_input_host_set_combo_hook(RecompInputComboHook hook);
 /* Sees every finished sample (pad and keyboard) and may change it: the free
    camera reads its controls here and hands the game a still pad. While it is
    set the right stick's click never reaches the game; stick_clicks holds it
@@ -65,12 +72,27 @@ const char *recomp_input_host_source_name(bool pad, int source);
 const char *recomp_input_host_source_label(bool pad, int source);
 /* The same for the pad on one port, named by that pad's own type. */
 const char *recomp_input_host_port_source_label(uint32_t port, int source);
+/* The keyboard's menu keys: what confirms (presses A) and cancels (presses B)
+   while the pad rebind predicate below says no fight is on. Then the keys
+   bound to A and B press nothing, so a fight's F+P and Kick can sit on other
+   keys than the menus' Confirm and Cancel; in fights the bindings apply. They
+   default to Z and X, A's and B's keys. private/keyboard.json names them
+   "confirm" and "cancel" (rebind.h). */
+enum { RECOMP_INPUT_MENU_CONFIRM, RECOMP_INPUT_MENU_CANCEL, RECOMP_INPUT_MENU_COUNT };
+/* Its name in the JSON file: "confirm" or "cancel"; NULL past the last. */
+const char *recomp_input_host_menu_name(unsigned menu);
+/* Its virtual-key code; -1 past the last. */
+int recomp_input_host_menu_key(unsigned menu);
+/* Gives key (-1: its default) to a menu key; the other menu key, if it had
+   key, takes the old one. A key the bindings cannot take changes nothing. */
+void recomp_input_host_bind_menu_key(unsigned menu, int key);
 /* What presses a binding in menus on the active pad (always the default pad
    button, since controller rebinds apply only during fights); NULL if invalid. */
 const char *recomp_input_host_binding_label(unsigned binding);
-/* Predicate checked when sampling a controller: while it returns false, host
-   pad bindings fall back to the default 1:1 Xbox pad layout so menus stay
-   navigable; keyboard bindings always apply. NULL enables pad rebinds always. */
+/* Predicate checked when sampling: while it returns false, host pad bindings
+   fall back to the default 1:1 Xbox pad layout so menus stay navigable, and
+   the keyboard's menu keys press A and B and override any other binding on
+   the same key. NULL enables pad rebinds and the keyboard's fight bindings. */
 typedef bool (*RecompInputPadRebindPredicate)(void);
 void recomp_input_host_set_pad_rebind_predicate(RecompInputPadRebindPredicate predicate);
 /* True when the pad the menus speak for (port 0's, else the first connected)
@@ -91,7 +113,8 @@ RecompInputPromptMode recomp_input_host_prompt_mode(void);
 int recomp_input_host_source(bool pad, const char *name);
 /* A bindings file's entries: each given binding takes its source (-1 for
    nothing), and a source given to one leaves the binding that had it by
-   default. Call before pads are sampled. */
+   default. A keyboard file's A and B keys also become the menu keys, which
+   its own "confirm" and "cancel" then override. Call before pads are sampled. */
 void recomp_input_host_load_bindings(bool pad, const int sources[RECOMP_INPUT_BIND_COUNT],
     const bool given[RECOMP_INPUT_BIND_COUNT]);
 /* The first bindable key, or host pad button on any pad, pressed since the
@@ -160,6 +183,13 @@ typedef enum RecompInputHostKey {
     RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET,
     RECOMP_INPUT_HOST_KEY_MINUS,
     RECOMP_INPUT_HOST_KEY_EQUALS,
+    /* Swimsuit overlay controls (costume_inject.c). */
+    RECOMP_INPUT_HOST_KEY_1,
+    RECOMP_INPUT_HOST_KEY_2,
+    RECOMP_INPUT_HOST_KEY_F6,
+    RECOMP_INPUT_HOST_KEY_F,
+    RECOMP_INPUT_HOST_KEY_G,
+    RECOMP_INPUT_HOST_KEY_TAB,
     RECOMP_INPUT_HOST_KEY_COUNT
 } RecompInputHostKey;
 
@@ -177,6 +207,8 @@ void recomp_input_host_set_vibration(
     uint32_t port,
     uint16_t left_motor,
     uint16_t right_motor);
+/* Stops every pad's motors and ignores later vibration, from any thread; for
+   exit and the crash filter. When a stop is sent, waits 100 ms for SDL to flush it. */
 void recomp_input_host_stop_vibration(void);
 
 #ifdef __cplusplus

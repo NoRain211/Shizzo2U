@@ -677,7 +677,9 @@ int main()
         {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}));
     recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT, pcm, sizeof pcm, 8000, 1, 16, 0);
     check(voices[RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT].source->matrices[master] ==
-        std::vector<float>({1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f}));
+        std::vector<float>({1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f}) &&
+        voices[RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT].source->queued.size() == 1 &&
+        voices[RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT].source->ratio == 1.0f);
     recomp_audio_output_shutdown();
     check(!engine && !reverb_voice && effect_balance == 0 && allocations.empty());
     fake_surround = "0";

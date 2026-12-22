@@ -62,10 +62,9 @@ HUD is hidden, and a small strip of the controls stays over the picture. Take
 it with **F1**, **`** or a right-stick click, or, offline in a fight, choose
 **PHOTO MODE** above QUIT in the game's own pause menu; the pad of whoever
 paused then flies it. **B** or **Escape** leaves photo mode, and from the
-pause menu it goes back to the pause menu. On the keyboard B is **X** (unless
-you rebind it), so in photo mode X leaves instead of zooming out; the strip
-names the key. The
-strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
+pause menu it goes back to the pause menu. The keyboard uses the menu **Cancel**
+key (**X** by default) to leave. If Cancel is **X** or **Z**, only the other
+key controls zoom. The strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
 right) never has them. The rest of the controls are the free camera's: **P**
 freezes and resumes the scene, **H** shows or hides the HUD, and everything in
 the table above flies.
@@ -132,14 +131,11 @@ up to **16×** for exploring large stages.
 
 While flying, the adapter also tightens the game's near clip plane
 (`0x00879C00`, `g_camera_near_plane`) from `0.3` (~30 cm) to `0.03` (~3 cm),
-re-applying it after `camera_setup_view_cone` (`0x00034E10`) resets it, and
-suppresses the stage camera-occlusion fade tests (`0x0014B4D0`, `0x0014B5E0`,
-`0x0014B690`) so fighters, walls and pillars do not clip or fade away when the
-camera approaches or orbits behind them. Leaving the camera restores the game's
-near plane and occlusion tests. This is tested only against mocked guest state
-in `free_camera_test.c`; the occlusion tests' return values and the cylinder
-entry layout (alpha at +0x18, flag at +0x1C, 0x20 bytes apart) come from static
-analysis, and the effect has not yet been observed in a run.
+re-applying it after `camera_setup_view_cone` (`0x00034E10`) resets it, so
+close-ups do not clip fighters. The game's stage camera-occlusion fades are
+left active so foreground stage boundaries still fade out between the camera
+and the fighters. Leaving the camera restores the game's near plane. The near
+plane change is tested against mocked guest state in `free_camera_test.c`.
 
 **Turn to the next fighter** faces each fighter's hips in turn. Each fighter
 keeps a bank of 32 bone matrices (64 bytes, row-vector, world space) from
