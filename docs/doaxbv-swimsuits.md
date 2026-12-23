@@ -23,14 +23,15 @@ Volleyball_ (Xbox) disc.
    - a disc image (`.iso`) dumped from your disc; or
    - its extracted folder, the one holding `datahdd.afs` and `datadvd.afs`.
 2. **Show the game where it is:**
-   - **Windows:** open **Gameplay** > **DOAXBV Disc** in the launcher and
-     choose it. Dropping an `.iso` on the Windows launcher window still
-     imports its soundtrack, not the swimsuits;
-   - **macOS:** **Gameplay** > **DOAXBV Disc** in the launcher;
-   - **Linux and Steam Deck:** put the `.iso` (with _xtreme_, _doax_ or
-     _beach_ in its name) in `private/`, or write its path on the first line of
-     `private/doaxbv-path.txt`;
-   - **any platform:** set `RECOMP_DOAXBV_DISC` to the `.iso` or folder.
+   - **Windows, macOS, Linux, and Steam Deck:** open **Gameplay** > **Import
+     Costumes** in the launcher and choose your DOAXBV `.iso` (or `datahdd.afs`
+     in its extracted folder, or the folder itself on macOS). Dropping an `.iso`
+     on the Windows/macOS launcher window still imports its soundtrack, not the
+     swimsuits;
+   - **or automatically on any platform:** put the `.iso` (with _xtreme_, _doax_
+     or _beach_ in its name) in `private/`, write its path on the first line of
+     `private/doaxbv-path.txt`, or set `RECOMP_DOAXBV_DISC` to the `.iso` or
+     folder.
 
    A found disc is remembered in `private/doaxbv-path.txt`.
 3. **Leave Swimsuits on** in the launcher (**Gameplay** page; it is on by

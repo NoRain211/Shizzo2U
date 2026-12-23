@@ -52,7 +52,7 @@ const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES, MUSIC_FOLDER,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
+    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, PLAY, CHRISTIE,
     ITEM_COUNT
@@ -76,8 +76,9 @@ const Row kRows[] = {
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
-    {"Swimsuits", 2, true, nullptr, "L3 in fight. Disc: private/doaxbv-path.txt"},
+    {"Swimsuits", 2, true, nullptr, "L3 in fight. Set DOAXBV disc via Import Costumes"},
     {"Start In Favorite", 2, true, nullptr, "Start in first favorite (L3 + X/B; LB/RB)"},
+    {"Import Costumes", 1, false, nullptr, ""}, // shows saved DOAXBV disc when set
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes textures once to textures/dumps for editing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
@@ -97,7 +98,7 @@ const Page kPages[] = {
     {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
         {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
     {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -488,12 +489,13 @@ struct Launcher {
     // Two-press confirmation for Reset Defaults so a single misclick never wipes settings.
     int reset_armed_page = -1;
     Uint64 reset_armed_until = 0;
-    // Builds and Christie imports share a single child process slot and separate logs under private/.
+    // Builds and imports share a single child process slot and separate logs under private/.
     // task_progress sits in its own banner so row descriptions stay visible on every page during builds.
     std::string game_source, notice, task_progress;
     SDL_Process *build = nullptr;
-    bool importing = false;
-    enum class Disc { None, Game, Doa3, Doa4 };
+    enum class TaskKind { Build, Christie, Costumes };
+    TaskKind task_kind = TaskKind::Build;
+    enum class Disc { None, Game, Doa3, Doa4, Costumes };
     Disc picking = Disc::None;
     std::string doa3;
     SDL_Process *optional_plan = nullptr;
@@ -619,6 +621,7 @@ struct Launcher {
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
         if (item == CHOOSE_ISO || item == CHRISTIE) return "Choose ISO";
+        if (item == IMPORT_COSTUMES) return "Choose Disc";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
     }
@@ -650,10 +653,27 @@ struct Launcher {
         return kRows[UPDATE].info;
     }
 
+    std::string costumeImportInfo() const
+    {
+        std::ifstream file(root + "/private/doaxbv-path.txt");
+        std::string line;
+        if (std::getline(file, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            while (!line.empty() && (line.back() == '/' || line.back() == '\\')) line.pop_back();
+            if (!line.empty()) {
+                const size_t slash = line.find_last_of("/\\");
+                const std::string name = slash == std::string::npos ? line : line.substr(slash + 1);
+                return "DOA3, DOA4, or DOAXBV disc (DOAXBV: " + name + ")";
+            }
+        }
+        return "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits";
+    }
+
     std::string rowInfo(int item) const
     {
         if (item == CHOOSE_ISO) return buildStatus();
         if (item == UPDATE) return updateStatus();
+        if (item == IMPORT_COSTUMES) return costumeImportInfo();
         return kRows[item].info;
     }
 
@@ -736,7 +756,7 @@ struct Launcher {
 
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == MUSIC_FOLDER;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == IMPORT_COSTUMES || item == MUSIC_FOLDER;
     }
 
     void resetCurrentPage()
@@ -763,6 +783,7 @@ struct Launcher {
             else chooseDisc(Disc::Doa3);
             return -1;
         }
+        if (item == IMPORT_COSTUMES) { chooseDisc(Disc::Costumes); return -1; }
         if (item == CHOOSE_ISO) { chooseDisc(); return -1; }
         if (item == UPDATE) { startUpdate(false); return -1; }
         if (item == MUSIC_FOLDER) {
@@ -850,12 +871,16 @@ struct Launcher {
         if (picking != Disc::None) return;
         if (build != nullptr || installing || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
         static SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
+        static SDL_DialogFileFilter costume_disc[] = {{"DOA3 / DOA4 / DOAXBV disc", "iso;xiso;afs"}, {"All files", "*"}};
         picking = disc;
         const SDL_PropertiesID props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, iso);
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, disc == Disc::Costumes ? costume_disc : iso);
         SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
-        if (disc != Disc::Game)
+        if (disc == Disc::Costumes)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                "Choose a DOA3, DOA4, or DOAXBV disc (.iso, or datahdd.afs in an extracted DOAXBV folder)");
+        else if (disc != Disc::Game)
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, disc == Disc::Doa3
                 ? "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)"
                 : "Choose your Dead or Alive 4 ISO for Christie's slope throws");
@@ -870,6 +895,12 @@ struct Launcher {
         if (!path || disc == Disc::None) return;
         if (disc == Disc::Game) { useDisc(path); return; }
         if (hasTaskBar()) { notice = "Wait for the current task to finish"; return; }
+        if (disc == Disc::Costumes) {
+            const std::string python = pythonExecutable();
+            const std::string script = root + "/tools/optional_discs.py";
+            startTask({python.c_str(), script.c_str(), "--import-costumes", path}, TaskKind::Costumes);
+            return;
+        }
         if (!built) { notice = "Build the game first, then import Christie"; return; }
         if (disc == Disc::Doa3) {
             doa3 = path;
@@ -887,7 +918,7 @@ struct Launcher {
         const std::string script = root + "/tools/import_christie.py";
         std::vector<const char *> args{python.c_str(), script.c_str(), doa3.c_str()};
         if (disc == Disc::Doa4) args.insert(args.end(), {"--doa4", path});
-        startTask(args, true);
+        startTask(args, TaskKind::Christie);
     }
 
     static bool onSteamOS()
@@ -1076,7 +1107,7 @@ struct Launcher {
         for (const std::string &flag : flags) command.push_back(flag.c_str());
         optional_discs.clear();
         update_build = false;
-        startTask(command, false);
+        startTask(command, TaskKind::Build);
     }
 
     void startUpdateBuild()
@@ -1085,7 +1116,7 @@ struct Launcher {
         if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
         const std::string script = root + (onSteamOS() ? "/build_steamdeck.sh" : "/build_game.sh");
         update_build = true;
-        startTask({script.c_str(), "--update"}, false);
+        startTask({script.c_str(), "--update"}, TaskKind::Build);
         if (build == nullptr) {
             update_build = false;
             return;
@@ -1095,10 +1126,12 @@ struct Launcher {
         notice = "Updated to " + (version.empty() ? std::string("a new version") : version) + ": rebuilding the game...";
     }
 
-    void startTask(const std::vector<const char *> &command, bool christie)
+    void startTask(const std::vector<const char *> &command, TaskKind kind)
     {
         SDL_CreateDirectory((root + "/private").c_str());
-        const std::string log = root + (christie ? "/private/christie-import.log" : "/private/build.log");
+        const std::string log = root + (kind == TaskKind::Christie ? "/private/christie-import.log"
+            : kind == TaskKind::Costumes ? "/private/costume-import.log"
+            : "/private/build.log");
         const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
                             "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
                             "exec \"$@\" >\"$log\" 2>&1 </dev/null";
@@ -1107,24 +1140,28 @@ struct Launcher {
         args.push_back(nullptr);
         build = SDL_CreateProcess(args.data(), false);
         if (build == nullptr) {
-            notice = std::string(christie ? "Cannot start Christie import: " : "Cannot start the build: ") + SDL_GetError();
+            notice = std::string(kind == TaskKind::Christie ? "Cannot start Christie import: "
+                : kind == TaskKind::Costumes ? "Cannot start costume import: "
+                : "Cannot start the build: ") + SDL_GetError();
             return;
         }
-        if (!christie) {
+        if (kind == TaskKind::Build) {
             voice_receipt_before_build = readVoiceReceiptStamp();
             hit_voices_at_build_start = choice[HIT_VOICES];
         }
         build_pid = static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(build), SDL_PROP_PROCESS_PID_NUMBER, 0));
         build_start = SDL_GetTicks();
         stop_armed = false;
-        importing = christie;
-        task_progress = importing ? "Importing Christie..." : "BUILDING 00:00 Starting...";
+        task_kind = kind;
+        task_progress = kind == TaskKind::Christie ? "Importing Christie..."
+            : kind == TaskKind::Costumes ? "Importing costumes..."
+            : "BUILDING 00:00 Starting...";
         notice.clear();
     }
 
-    std::string logTail() const
+    std::string logTail(const char *rel = "/private/build.log") const
     {
-        std::ifstream file(root + "/private/build.log", std::ios::binary | std::ios::ate);
+        std::ifstream file(root + rel, std::ios::binary | std::ios::ate);
         if (!file) return "";
         const std::streamoff size = file.tellg();
         file.seekg(std::max<std::streamoff>(0, size - 4096));
@@ -1145,7 +1182,7 @@ struct Launcher {
         if (!SDL_WaitProcess(build, false, &code)) {
             const Uint64 now = SDL_GetTicks();
             if (stop_armed && now >= stop_deadline) stop_armed = false;
-            if (!importing && now >= next_log) {
+            if (task_kind == TaskKind::Build && now >= next_log) {
                 next_log = now + 500;
                 const Uint64 seconds = (now - build_start) / 1000;
                 char clock[16];
@@ -1158,10 +1195,21 @@ struct Launcher {
         build = nullptr;
         task_progress.clear();
         stop_armed = false;
-        if (importing) {
-            importing = false;
+        const TaskKind finished = task_kind;
+        task_kind = TaskKind::Build;
+        if (finished == TaskKind::Christie) {
             notice = code == 0 ? "Christie imported. Pick her at the end of the second row on Character Select"
                                : "Christie import failed; see private/christie-import.log";
+            return;
+        }
+        if (finished == TaskKind::Costumes) {
+            const std::string tail = logTail("/private/costume-import.log");
+            if (code == 0) {
+                notice = tail.empty() ? "Costumes imported." : utf8Truncate(tail, 72);
+            } else {
+                const std::string head = tail.empty() ? "Costume import failed" : "Costume import failed: " + tail;
+                notice = utf8Truncate(head, 48) + " (see private/costume-import.log)";
+            }
             return;
         }
         update_build = false;
@@ -1214,8 +1262,10 @@ struct Launcher {
         task_progress.clear();
         stop_armed = false;
         update_build = false;
-        notice = importing ? "Christie import cancelled" : "Build cancelled";
-        importing = false;
+        notice = task_kind == TaskKind::Christie ? "Christie import cancelled"
+            : task_kind == TaskKind::Costumes ? "Costume import cancelled"
+            : "Build cancelled";
+        task_kind = TaskKind::Build;
     }
 
     int exitRequested()
@@ -1226,7 +1276,9 @@ struct Launcher {
             if (stop_armed && now < stop_deadline) return 1;
             stop_armed = true;
             stop_deadline = now + 4000;
-            notice = importing ? "Exit again or click Cancel to stop importing Christie" : "A build is running. Exit again (or click Cancel) to stop it";
+            notice = task_kind == TaskKind::Christie ? "Exit again or click Cancel to stop importing Christie"
+                : task_kind == TaskKind::Costumes ? "Exit again or click Cancel to stop importing costumes"
+                : "A build is running. Exit again (or click Cancel) to stop it";
             return -1;
         }
         return 1;
@@ -1369,7 +1421,8 @@ struct Launcher {
         const bool primary_gold = can_play || ((!built || needs_rebuild) && !building && !installing);
         fill(play_rect, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite, primary_gold ? 255 : (hover_play ? 28 : 16));
         if (!primary_gold) outline(play_rect, kWhite, 42);
-        const std::string cta = building ? (update_build ? "Rebuilding..." : "Building...")
+        const std::string cta = (build != nullptr && task_kind != TaskKind::Build) ? "Working..."
+            : building ? (update_build ? "Rebuilding..." : "Building...")
             : needs_rebuild ? "Rebuild"
             : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
         text(play_rect.x + (play_rect.w - cta.size() * 8.0f) / 2.0f, play_rect.y + 11, cta, primary_gold ? kDark : kWhite);

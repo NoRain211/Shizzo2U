@@ -13,6 +13,7 @@ import uuid
 from build_game import (ROOT, installed_version, on_steamos, program_manifest, runner_path,
                         selected_xbe, shader_cache)
 import dedication_card as card_builder
+from disc_source import resolve_disc_file
 from extract_iso import redact_private, sha256
 import optional_discs
 
@@ -329,7 +330,7 @@ def sync_pending_doa3_costumes(disc):
         return
     if optional_discs._has_doa3_costumes(ROOT):
         return
-    if not (disc / "DOA2" / "datahdd2.afs").is_file():
+    if resolve_disc_file(disc, "DOA2/datahdd2.afs") is None:
         return
     saved = optional_discs.remembered_discs(ROOT, needed=("doa3",)).get("doa3")
     if saved is None:

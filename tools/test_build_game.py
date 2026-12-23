@@ -613,12 +613,26 @@ class SoundtrackTests(unittest.TestCase):
             "--out", str(self.root / "mods"),
         ], commands)
 
-        # Failure warns without aborting the build.
+        # Failure warns without aborting the build, and notes matchmaking impact.
         fail_call = Mock(return_value=2)
         result, output = self.run_main([], fail_call)
         self.assertEqual(result, 0)
         self.assertIn("DOA3 Booster Pack costumes", output)
         self.assertIn("exited with 2", output)
+        self.assertIn("matchmaking", output)
+
+        # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
+        from disc_source import resolve_disc_file
+        with tempfile.TemporaryDirectory() as case_dir:
+            root = Path(case_dir)
+            (root / "doa2").mkdir()
+            target = root / "doa2" / "DATADVD.AFS"
+            target.write_bytes(b"AFS\0")
+            found = resolve_disc_file(root, "DOA2/datadvd.afs")
+            self.assertIsNotNone(found)
+            self.assertTrue(found.is_file())
+            self.assertEqual(found.read_bytes(), b"AFS\0")
+            self.assertIsNone(resolve_disc_file(root, "DOA2/missing.afs"))
 
         # A DOA3 disc costume manifest (mods/doa3-disc) must NOT suppress the Booster Pack import.
         disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"

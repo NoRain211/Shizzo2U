@@ -282,11 +282,11 @@ DOA2U's animated head, face, hair physics and live animated hands.
   back), **F** favorite (**Shift+F** for P2), **G** favorites-only. In Free
   Camera, **D-Pad Left** selects the next fighter and **LB + D-Pad Left/Right**
   browses that selected fighter's suit.
-- **Setup.** **Gameplay > DOAXBV Disc** in the Windows and macOS launchers; on
-  Linux and Steam Deck, put the ISO in `private/` or its path in
-  `private/doaxbv-path.txt`. `--swimsuits` / `--no-swimsuits` on
-  `tools/run_game.py`; `swimsuits` and `swimsuit_start_favorite` in
-  `private/launcher.json`.
+- **Setup.** **Gameplay > Import Costumes** in the Windows, macOS, and Linux
+  launchers (also imports DOA3 and DOA4 costumes); or put a DOAXBV ISO in
+  `private/` or its path in `private/doaxbv-path.txt`. `--swimsuits` /
+  `--no-swimsuits` on `tools/run_game.py`; `swimsuits` and
+  `swimsuit_start_favorite` in `private/launcher.json`.
 
 ---
 
@@ -475,9 +475,8 @@ saved `private/launcher.json` settings.
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
-  Swimsuits, Start In Favorite, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
-- **Windows and macOS:** **Gameplay > DOAXBV Disc** picker (Linux and Steam Deck
-  read a DOAXBV `.iso` in `private/` or `private/doaxbv-path.txt`).
+  Swimsuits, Start In Favorite, Import Costumes, Texture Dump, Keyboard Player,
+  Import DOA3 Christie), and **Updates** (Release Check, Check at Startup).
 - **Windows extras:** **Video > Advanced** (Renderer and VRR), **Audio**
   (Import DOA4 Voices, Voice Editor), **Gameplay** (Key Bindings editor), and
   the **Jukebox** page (Import Disc, Track Editor).

@@ -30,6 +30,7 @@ from optional_discs import (
     run_costume_import,
     saved_game_source,
 )
+from disc_source import resolve_disc_file
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
 from game_process import refuse_if_running
@@ -773,7 +774,7 @@ def update_soundtrack():
     disc = extracted_disc(ROOT / "private/imported-disc")
     doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
     movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
-    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
+    if not (movies.is_file() and doa1.is_file()) and resolve_disc_file(disc, "DOA2/bgm.afs") is not None:
         soundtrack([disc], "so the movies' music is missing; the game still plays.")
     # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
     if (ROOT / "jukebox").is_dir():
@@ -799,15 +800,18 @@ def update_booster_costumes():
     ):
         return
     disc = extracted_disc(ROOT / "private/imported-disc")
-    if not (disc / "DOA2" / "datadvd.afs").is_file():
+    if resolve_disc_file(disc, "DOA2/datadvd.afs") is None:
         return
     print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
     result = run_costume_import(ROOT, subprocess.call, [
         str(script), "--disc", str(disc), "--out", str(mods),
     ])
     if result:
+        retry = ("tools\\build_game.py --update" if sys.platform == "win32"
+                 else "./build_game.sh --update")
         print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
-              " the game still plays.")
+              " the game still plays, but online matchmaking will not see players who have them."
+              f" Run {retry} to retry.")
 
 
 def main():

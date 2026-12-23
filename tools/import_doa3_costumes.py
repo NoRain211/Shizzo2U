@@ -29,6 +29,7 @@ import traceback
 
 from costume_doa3 import convert_doa3_pair
 from costume_doa4_rig import load_stock_host_data
+from disc_source import resolve_disc_file
 from costume_format import (
     AfsReader,
     FIGHTERS,
@@ -648,9 +649,9 @@ def plan_doa3_disc_layout(
 
 def load_stock_templates(disc_dir, hosts):
     """Read and decrypt `<host>00.{xpr,cat}` templates from DOA2U's datahdd2.afs."""
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
-        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    hdd2 = resolve_disc_file(disc_dir, "DOA2/datahdd2.afs")
+    if hdd2 is None:
+        raise FileNotFoundError(f"{Path(disc_dir) / 'DOA2' / 'datahdd2.afs'} not found; build the DOA2U game first")
     templates = {}
     with AfsReader.open_file(hdd2) as afs:
         for host in sorted(set(hosts)):
@@ -665,8 +666,7 @@ def load_stock_templates(disc_dir, hosts):
 
 def _load_stock_offsets(disc_dir, hosts):
     """Load full 14-joint stock offsets per host when datahdd2.afs is available."""
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
+    if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
         return {}
     offsets = {}
     for host in sorted(set(hosts)):
@@ -698,9 +698,9 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     require_numpy()
     disc_dir = Path(disc_dir)
     out_dir = Path(out_dir)
-    dvd = disc_dir / "DOA2" / "datadvd.afs"
-    if not dvd.is_file():
-        raise FileNotFoundError(f"{dvd} not found; build the DOA2U game first")
+    dvd = resolve_disc_file(disc_dir, "DOA2/datadvd.afs")
+    if dvd is None:
+        raise FileNotFoundError(f"{disc_dir / 'DOA2' / 'datadvd.afs'} not found; build the DOA2U game first")
 
     with AfsReader.open_file(dvd) as afs:
         raw_pairs = {
