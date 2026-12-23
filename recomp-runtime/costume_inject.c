@@ -36,6 +36,10 @@ enum {
     SLOT_PHYSICS_STRIDE = 0xf994u,
     ADDR_CUR_SLOT = 0x0085034cu,       /* u8: fighter_render_task active model slot */
     ADDR_CUR_FIGHTER = 0x008504f0u,    /* u8: fighter_render_task active fighter index */
+    ADDR_TAG_ACTOR = 0x008a8c78u,      /* tag partner pose actor, side at +5 */
+    ADDR_TAG_ACTOR_ALT = 0x008a8498u,  /* alternate tag actor (select preview) */
+    ADDR_TAG_ACTOR_SLOT = 0x008a9730u, /* u32: 0 uses ADDR_TAG_ACTOR, 1 the alternate */
+    TAG_ACTOR_SIDE_OFFSET = 5u,
     ADDR_BONE_MATRICES = 0x00875c20u,  /* 4 x 32 x 4x4 row-vector matrices (0x800 bytes/fighter) */
     BONE_BANK_STRIDE = 0x800u,
     ADDR_BATTLE_GAME_MODE = 0x0087cfa0u,  /* u8: 3 = Story */
@@ -529,14 +533,30 @@ static uint64_t pass_key(const RecompD3dPresenterDrawCommand *draw, const float 
     return h;
 }
 
+/* Tag Battle intro/outro draws the partner pose actor as fighter index 2
+   regardless of its side (fight_task_main 0x5c3e0 calls fighter_draw(2,0) at
+   0x5c42b; tag_partner_pose_spawn 0x1102a0 stores side at g_tag_actor+5), so
+   that draw's bone bank is 2 while the actor record names side 1 for P2's
+   partner (P4). Map it to bank 3 so P4 stays on team 1 instead of being
+   routed to P1's partner bank (2). */
+static unsigned tag_actor_bank(unsigned bank)
+{
+    if (bank == 2u) {
+        const uint32_t actor =
+            *recomp_memory_u32(ADDR_TAG_ACTOR_SLOT) == 1u ? ADDR_TAG_ACTOR_ALT : ADDR_TAG_ACTOR;
+        if (*recomp_memory(actor + TAG_ACTOR_SIDE_OFFSET, 1u) == 1u) return 3u;
+    }
+    return bank;
+}
+
 static unsigned fighter_for_slot(unsigned s, uint32_t bone_ptr)
 {
     if (bone_ptr >= ADDR_BONE_MATRICES && bone_ptr < ADDR_BONE_MATRICES + FIGHTERS * BONE_BANK_STRIDE &&
         ((bone_ptr - ADDR_BONE_MATRICES) % BONE_BANK_STRIDE) == 0u) {
-        return (bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE;
+        return tag_actor_bank((bone_ptr - ADDR_BONE_MATRICES) / BONE_BANK_STRIDE);
     }
     if (*recomp_memory(ADDR_CUR_SLOT, 1u) == s && *recomp_memory(ADDR_CUR_FIGHTER, 1u) < FIGHTERS)
-        return *recomp_memory(ADDR_CUR_FIGHTER, 1u);
+        return tag_actor_bank(*recomp_memory(ADDR_CUR_FIGHTER, 1u));
     return s;
 }
 
