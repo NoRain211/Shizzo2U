@@ -614,6 +614,27 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(seen[0][0], 2)
         self.assertEqual(seen[1], (1, [(1 << 24) | 48]))
 
+        # Head-range target (pruned OBJ 3 = original OBJ 6) anchors to local head OBJ 1
+        # (original OBJ 7 = pruned OBJ 4), using orig_base rather than post-prune base.
+        head_src = bytearray(136)
+        struct.pack_into(">4B", head_src, 0, 1, 0, 1, 1)  # local head OBJ 1 -> orig OBJ 7
+        struct.pack_into(">I", head_src, 0x44, (1 << 24) | 48)
+        struct.pack_into(">II", head_src, 0x50, 100, 132)
+        struct.pack_into(">f", head_src, 116, 999)
+        head_model = SimpleNamespace(
+            entries=[(1, 0, 3, head_src, 65535)],
+            cats=[], notes=[], local=set(), shortened=[], shift=None,
+            base=3, orig_base=6,
+            obj_map=[None, None, 0, None, 1, 2, 3, 4],
+            obj_source=[(0, 2), (0, 4), (0, 5), (1, 0), (1, 1)],
+        )
+        seen.clear()
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=indices):
+            head_out = costume_doa4_cloth.physics_section(head_model)
+        head_rec, = struct.unpack_from("<I", head_out, 4)
+        self.assertEqual(head_out[head_rec + 2], 4)
+        self.assertEqual(seen[1], (4, [(1 << 24) | 48]))
+
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
@@ -1008,6 +1029,23 @@ class Doa4LayoutTests(unittest.TestCase):
         with mock.patch.object(costume_doa4, "low_maps", return_value=[]), \
              mock.patch.object(costume_doa4, "mcl_objects", return_value=None):
             self.assertEqual(costume_doa4.prune_unused_objects(unknown), 0)
+
+        # MPP-only morph targets are retained even when no draw/physics/MCL list names them.
+        mpp_only = SimpleNamespace(
+            mesh=[f"m{i}" for i in range(4)],
+            vertices=[f"v{i}" for i in range(4)],
+            world=[f"w{i}" for i in range(4)],
+            high={0: 0}, low={0: 0}, shadow={0: 0}, joint={},
+            extra={1: [], 9: []}, bone={0: 0}, local=set(), entries=[],
+            cats=[(b"fake", 0)], base=4, notes=[],
+        )
+        with mock.patch.object(costume_doa4, "low_maps", return_value=[]), \
+             mock.patch.object(costume_doa4, "mcl_objects", return_value=set()), \
+             mock.patch.object(costume_doa4, "mpp_info",
+                               side_effect=lambda _m, s: (b"fake", 0, 2, 0, 1) if s == 0 else None):
+            self.assertEqual(costume_doa4.prune_unused_objects(mpp_only), 2)
+        self.assertEqual(mpp_only.mesh, ["m0", "m2"])
+        self.assertEqual(mpp_only.obj_map, [0, None, 1, None])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_weld_morph_vertices_preserves_draws_and_every_pose(self):

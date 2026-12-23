@@ -198,6 +198,11 @@ def prune_unused_objects(model):
     if mcl is None:
         return 0
     refs.update(mcl)
+    if getattr(model, "cats", None):
+        for slot in range(5):
+            info = mpp_info(model, slot)
+            if info:
+                refs.add(info[2])
     keep = [i for i in range(total) if i in refs]
     removed = total - len(keep)
     if not removed:
