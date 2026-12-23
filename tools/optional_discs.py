@@ -1009,6 +1009,10 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
 
     resolved = target.resolve()
     if disc_id == "doaxbv":
+        # Start Game rejects a folder without both archives, so do not replace a working path with one.
+        if resolved.is_dir() and not _is_doaxbv_folder(resolved):
+            print(f"{resolved.name} is missing datahdd.afs or datadvd.afs.", file=out, flush=True)
+            return 1
         path_file = root / "private" / "doaxbv-path.txt"
         path_file.parent.mkdir(parents=True, exist_ok=True)
         tmp_name = None

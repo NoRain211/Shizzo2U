@@ -646,6 +646,19 @@ class SoundtrackTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("Importing DOA3 Booster Pack costumes", output)
 
+        # Costume files whose manifest vanished stop the retry instead of gaining a second copy.
+        partial_manifest.unlink(missing_ok=True)
+        orphan = self.root / "mods/doa3-ayaa0/costumes/13/s03_0.xpr"
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(b"X")
+        receipt = self.root / "mods" / ".doa3-booster-costumes.json"
+        receipt.write_text('{"complete": true, "manifests": ["doa3-ayaa0/costumes/._doa3_manifest.json"]}\n')
+        orphan_call = Mock(return_value=0)
+        result, output = self.run_main([], orphan_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Skipped DOA3 Booster Pack costumes: doa3-ayaa0", output)
+        self.assertFalse(any("import_doa3_costumes.py" in str(c) for c in orphan_call.call_args_list))
+
         # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
         from disc_source import resolve_disc_file
         with tempfile.TemporaryDirectory() as case_dir:

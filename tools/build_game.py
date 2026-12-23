@@ -795,6 +795,16 @@ def _booster_manifests(mods):
     )
 
 
+def _unowned_booster_mods(mods):
+    """Booster Pack mod folders that hold costumes but lost their importer manifest."""
+    return sorted(
+        d.name for d in mods.glob("doa3-*")
+        if _BOOSTER_MOD_RE.fullmatch(d.name.lower())
+        and not (d / "costumes/._doa3_manifest.json").is_file()
+        and any(d.glob("costumes/*/*.*"))
+    )
+
+
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
@@ -820,6 +830,12 @@ def update_booster_costumes():
                 return
     disc = extracted_disc(ROOT / "private/imported-disc")
     if resolve_disc_file(disc, "DOA2/datadvd.afs") is None:
+        return
+    unowned = _unowned_booster_mods(mods)
+    if unowned:
+        # The importer protects unowned files, so a retry would install second copies beside them.
+        print(f"Skipped DOA3 Booster Pack costumes: {', '.join(unowned)} in mods/ lost the importer's record."
+              " Delete those folders and rebuild to import them again.")
         return
     print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
     result = run_costume_import(ROOT, subprocess.call, [

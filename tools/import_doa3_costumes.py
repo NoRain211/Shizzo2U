@@ -745,12 +745,15 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     else:
         selected_stems = set(raw_pairs.keys())
 
+    # A default run never plans stock duplicates, so installed ones were opted into: keep them.
+    kept = set() if only or include_duplicates else BOOSTER_STOCK_DUPES & owned_by_booster.keys()
+
     # Only exclude manifest-proven files for the booster mods being planned;
     # manifestless folders with matching names stay counted and protected.
     selected_mods = {f"doa3-{s}" for s in selected_stems}
     ignore_rel = {
         m: rels for m, rels in owned_by_booster.items()
-        if (not only) or (m in selected_mods)
+        if m not in kept and ((not only) or (m in selected_mods))
     }
     existing_next = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
@@ -778,7 +781,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
 
     if not planned:
         if not only:
-            for mod_name in booster_mod_names:
+            for mod_name in booster_mod_names - kept:
                 _remove_owned_mod_files(out_dir, mod_name)
         print("No matching DOA3 Booster Pack costumes to import.")
         return 0
@@ -848,7 +851,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         written += 1
         print(f"{mod_name}: {host} -> {new_rel_posix} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
     if not only and failed == 0:
-        for mod_name in booster_mod_names - planned_names:
+        for mod_name in booster_mod_names - planned_names - kept:
             _remove_owned_mod_files(out_dir, mod_name)
     print(f"Imported {written} DOA3 Booster Pack costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0

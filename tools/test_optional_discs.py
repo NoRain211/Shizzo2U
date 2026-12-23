@@ -636,6 +636,16 @@ class ImportAndCliTests(unittest.TestCase):
         (doax_dir / "datadvd.afs").write_bytes(b"AFS\0")
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doax_dir / "datahdd.afs", output=out), 0)
+
+        # A folder identified as DOAXBV but missing an archive keeps the working path.
+        path_file = self.root / "private" / "doaxbv-path.txt"
+        saved = path_file.read_text(encoding="utf-8")
+        partial = self.base / "partial-doax"
+        partial.mkdir()
+        (partial / "datahdd.afs").write_bytes(b"AFS\0")
+        with patch.object(optional_discs, "probe_disc", return_value="doaxbv"):
+            self.assertEqual(optional_discs.import_costumes(self.root, partial, output=out), 1)
+        self.assertEqual(path_file.read_text(encoding="utf-8"), saved)
         self.assertEqual(
             (self.root / "private/doaxbv-path.txt").read_text(encoding="utf-8").strip(),
             str(doax_dir.resolve()),
