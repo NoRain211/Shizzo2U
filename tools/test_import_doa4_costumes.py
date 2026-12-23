@@ -856,6 +856,34 @@ class Doa4LayoutTests(unittest.TestCase):
             manifest = json.loads((mods / "kas00" / "costumes" / "._doa4_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest, {"stems": {"kas00": "costumes/05/s00_0"}})
 
+    def test_import_doa4_partial_source_keeps_the_old_receipt(self):
+        def run(mods, names):
+            hosts = {n[:3] for n in names}
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources",
+                                   return_value=({n: (b"t", b"c") for n in names}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({h: b"tc" for h in hosts}, {h: {} for h in hosts})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel",
+                                   return_value=[(n, b"X", b"C", b"", [], None) for n in names]):
+                self.assertEqual(import_doa4_costumes.import_doa4(mods, mods, mods, jobs=1), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            receipt = mods / import_doa4_costumes.RECEIPT_NAME
+            # Christie cannot be converted without her base costume, so her old mod never blocks a receipt.
+            manifest = mods / "cri00" / import_doa4_costumes.MANIFEST_REL
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("{}", encoding="utf-8")
+            run(mods, ["kas00", "kor02"])
+            old = json.dumps({"christie": False, "layout": import_doa4_costumes.RECEIPT_LAYOUT - 1})
+            receipt.write_text(old, encoding="utf-8")
+            run(mods, ["kas00"])
+            self.assertEqual(receipt.read_text(encoding="utf-8"), old)
+            run(mods, ["kas00", "kor02"])
+            self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["layout"],
+                             import_doa4_costumes.RECEIPT_LAYOUT)
+
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
         bodies = {"kor02": (b"t", cat), "kor05": (b"t", cat)}

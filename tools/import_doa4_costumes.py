@@ -630,12 +630,20 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     if not only and failed == 0:
         for name in all_names - planned_names:
             _remove_stale_costumes(out_dir, name)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / RECEIPT_NAME).write_text(
-            json.dumps({"christie": include_christie, "layout": RECEIPT_LAYOUT}) + "\n",
-            encoding="utf-8",
-            newline="\n",
+        # A folder can hold fewer costumes than are installed; the rest keep their old layout.
+        installed = {p.parent.parent.name.lower() for p in out_dir.glob(f"*/{MANIFEST_REL.as_posix()}")}
+        untouched = sorted(
+            n for n in installed - all_names if host_of_doa4(n, include_christie=include_christie) is not None
         )
+        if untouched:
+            print(f"Not refreshed, because the source does not include them: {', '.join(untouched)}")
+        else:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / RECEIPT_NAME).write_text(
+                json.dumps({"christie": include_christie, "layout": RECEIPT_LAYOUT}) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
     print(f"Imported {written} DOA4 costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
