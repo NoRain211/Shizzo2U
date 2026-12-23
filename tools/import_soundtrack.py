@@ -1096,7 +1096,60 @@ def _sync_doa4(source_path):
                       "soundtrack was still imported.", flush=True)
 
 
-def _sync_doaxbv(source_path):
+_NO_SNAPSHOT = object()
+_UNREADABLE = object()
+
+
+def _read_doaxbv_path_state(root):
+    """Raw contents of private/doaxbv-path.txt, None if missing, or _UNREADABLE on error."""
+    path_file = Path(root) / "private" / "doaxbv-path.txt"
+    try:
+        return path_file.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNREADABLE
+
+
+def _valid_afs_archive(source, name):
+    """Match suit_recipe.c:read_archive_table without loading archive payloads."""
+    found = source.find(name)
+    if found is None or found[1] < 8:
+        return False
+    if hasattr(source, "read_at"):
+        head = source.read_at(name, 0, 8)
+    else:
+        data = source.read(name)
+        head = data[:8] if data is not None else None
+    if not head or len(head) != 8 or head[:3] != b"AFS":
+        return False
+    count, = struct.unpack_from("<I", head, 4)
+    if count > (1 << 20):
+        return False
+    table_size = count * 8
+    if found[1] < 8 + table_size:
+        return False
+    if table_size == 0:
+        return True
+    if hasattr(source, "read_at"):
+        table = source.read_at(name, 8, table_size)
+    else:
+        data = source.read(name)
+        table = data[8:8 + table_size] if data is not None else None
+    return table is not None and len(table) == table_size
+
+
+def _has_doaxbv_suit_archives(source):
+    """Whether source holds both readable DOAXBV swimsuit archives (and is not DOA2U)."""
+    try:
+        if source.find("datahdd2.afs") is not None:
+            return False
+        return _valid_afs_archive(source, "datahdd.afs") and _valid_afs_archive(source, "datadvd.afs")
+    except (OSError, ValueError, struct.error):
+        return False
+
+
+def _sync_doaxbv(source_path, *, before_path_state=_NO_SNAPSHOT, swimsuit_disc_ok=None):
     """Remember a DOAXBV disc added via Jukebox and point the swimsuit switch at it."""
     root = Path(ROOT)
     disc_path = Path(source_path).resolve()
@@ -1104,6 +1157,18 @@ def _sync_doaxbv(source_path):
     disc = _doaxbv_disc_path(disc_path)
     if disc is None:
         return
+    if swimsuit_disc_ok is False:
+        print("DOAXBV soundtrack imported (music only); disc is missing readable swimsuit archives.",
+              flush=True)
+        return
+    if before_path_state is _UNREADABLE:
+        print("DOAXBV soundtrack imported; kept the existing DOAXBV disc choice.", flush=True)
+        return
+    if before_path_state is not _NO_SNAPSHOT:
+        current = _read_doaxbv_path_state(root)
+        if current is _UNREADABLE or current != before_path_state:
+            print("DOAXBV soundtrack imported; kept the newer DOAXBV disc choice.", flush=True)
+            return
     path_file = root / "private" / "doaxbv-path.txt"
     path_file.parent.mkdir(parents=True, exist_ok=True)
     atomic_text(str(path_file), str(disc))
@@ -1174,6 +1239,8 @@ def main():
     sync_doa3 = False
     sync_doa4 = False
     sync_doaxbv = False
+    before_doaxbv_path = _NO_SNAPSHOT
+    doaxbv_suits_ok = None
     try:
         game = detect(source)
         if args.detect:
@@ -1184,9 +1251,12 @@ def main():
             sync_doa3 = (not args.soundtrack_only and source.find("loadfile.afs") is not None
                          and _is_install_jukebox_out(args.out))
         elif game == "doaxbv":
+            before_doaxbv_path = _read_doaxbv_path_state(ROOT)
             import_doax(source, args.out, find_encoder(args.adx_encoder))
             sync_doaxbv = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
                            and _is_disc_or_folder_source(args.source))
+            if sync_doaxbv:
+                doaxbv_suits_ok = _has_doaxbv_suit_archives(source)
         elif game == "doa4":
             ffmpeg = resolve_ffmpeg(args.ffmpeg)
             import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
@@ -1217,7 +1287,8 @@ def main():
             print(f"Warning: DOA4 extras import failed ({error}); soundtrack was still imported.", flush=True)
     if sync_doaxbv:
         try:
-            _sync_doaxbv(args.source)
+            _sync_doaxbv(args.source, before_path_state=before_doaxbv_path,
+                         swimsuit_disc_ok=doaxbv_suits_ok)
         except OSError as error:
             print(f"Warning: DOAXBV disc path could not be saved ({error}); soundtrack was still imported.",
                   flush=True)

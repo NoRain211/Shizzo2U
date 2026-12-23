@@ -921,6 +921,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 return 0
 
             with patch("run_game.ROOT", root), \
+                    patch("game_process.game_running", return_value=False), \
                     patch("run_game.subprocess.call", side_effect=fake_call) as call:
                 sync_pending_doa4_extras(disc)
                 self.assertEqual(call.call_count, 2)
@@ -933,6 +934,14 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 # Second launch skips once both DOA4 costume receipt and edges.bin exist.
                 sync_pending_doa4_extras(disc)
                 self.assertEqual(call.call_count, 2)
+
+            # A running sibling instance prevents writing mods/ or private/christie/.
+            (christie / "edges.bin").unlink()
+            with patch("run_game.ROOT", root), \
+                    patch("game_process.game_running", return_value=True), \
+                    patch("run_game.subprocess.call") as call:
+                sync_pending_doa4_extras(disc)
+                call.assert_not_called()
 
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -319,6 +319,20 @@ def rebuild_after_update(receipt_path):
                              " in the launcher; if that fails too, report its last line")
 
 
+def _can_write_pending_mods(label):
+    try:
+        import game_process
+    except ImportError as error:
+        print(f"{label} skipped: could not check if the game is running ({error}); the game still plays.",
+              file=sys.stderr, flush=True)
+        return False
+    if game_process.game_running(ROOT):
+        print(f"{label} skipped while another DOA2U instance is running; the game still plays.",
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 def sync_pending_doa3_costumes(disc):
     """Import missing DOA3 disc costumes from a remembered DOA3 source before boot.
 
@@ -333,6 +347,8 @@ def sync_pending_doa3_costumes(disc):
         return
     saved = optional_discs.remembered_discs(ROOT, needed=("doa3",)).get("doa3")
     if saved is None:
+        return
+    if not _can_write_pending_mods("DOA3 costumes"):
         return
     print(f"Importing DOA3 costumes from {saved.name}...", flush=True)
     try:
@@ -359,6 +375,8 @@ def sync_pending_doa4_extras(disc):
         return
     saved = optional_discs.remembered_discs(ROOT, needed=("doa4",)).get("doa4")
     if saved is None:
+        return
+    if not _can_write_pending_mods("DOA4 extras"):
         return
     if costumes_needed:
         print(f"Importing DOA4 costumes from {saved.name}...", flush=True)

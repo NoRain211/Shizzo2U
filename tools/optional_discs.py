@@ -89,7 +89,8 @@ _CHRISTIE_PAIR_THROW_FILES = ("tag_ch.mot", "tag_hc.mot", "helena_cameras.bin")
 
 def _has_christie_core(root):
     out = Path(root) / "private" / "christie"
-    return all((out / name).is_file() for name in _CHRISTIE_CORE_FILES)
+    return (not (out / ".installing").exists()
+            and all((out / name).is_file() for name in _CHRISTIE_CORE_FILES))
 
 
 def _has_christie(root):
@@ -366,14 +367,20 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run_costume_import(root, run, [
+    resolved_disc = Path(disc_dir) if disc_dir is not None else _christie_disc_dir(root)
+    christie_dir = Path(root) / "private" / "christie"
+    args = [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
         "--disc",
-        str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
+        str(resolved_disc),
         "--out",
         str(mods),
-    ])
+    ]
+    # Retained extractions under private/imported-disc/disc do not sit beside private/christie/.
+    if christie_dir.resolve() != (resolved_disc.parent / "christie").resolve():
+        args.extend(["--christie-dir", str(christie_dir)])
+    code = run_costume_import(root, run, args)
     if code == 0:
         mods.mkdir(parents=True, exist_ok=True)
         receipt = mods / DOA4_COSTUMES_RECEIPT

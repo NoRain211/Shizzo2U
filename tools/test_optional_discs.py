@@ -468,6 +468,27 @@ class ImportAndCliTests(unittest.TestCase):
         run2 = Mock(return_value=0)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
+
+        # Retained extractions under private/imported-disc/disc still use private/christie.
+        retained = self.root / "private" / "imported-disc" / "disc"
+        run3 = Mock(return_value=0)
+        self.assertEqual(optional_discs._import_doa4_costumes(self.root, doa4, run3, disc_dir=retained), 0)
+        self.assertEqual(
+            run3.call_args.args[0][1:],
+            [str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
+             "--disc", str(retained),
+             "--out", str(self.root / "mods"),
+             "--christie-dir", str(self.root / "private" / "christie")],
+        )
+
+        # An interrupted Christie publish (.installing) makes core incomplete and defers slope throws.
+        christie = self.root / "private" / "christie"
+        for name in optional_discs._CHRISTIE_CORE_FILES:
+            (christie / name).write_bytes(b"ok")
+        self.assertTrue(optional_discs._has_christie_core(self.root))
+        (christie / ".installing").write_bytes(b"")
+        self.assertFalse(optional_discs._has_christie_core(self.root))
+        self.assertTrue(optional_discs._has_christie_slope_throws(self.root))
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
         # Older v1-v3 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4).

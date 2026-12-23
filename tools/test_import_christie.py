@@ -866,6 +866,34 @@ class ImporterTests(unittest.TestCase):
             with open(os.path.join(out, "edges.bin"), "rb") as file:
                 self.assertEqual(file.read(), b"old-edge")
 
+    def test_write_outputs_keeps_marker_when_rollback_fails(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "a.bin"), "wb") as file:
+                file.write(b"old-a")
+            with open(os.path.join(out, "b.bin"), "wb") as file:
+                file.write(b"old-b")
+            real_replace = os.replace
+
+            def fail_publish_and_rollback(src, dst):
+                if os.path.basename(dst) == "b.bin" and os.path.basename(src).endswith(".tmp"):
+                    raise PermissionError("locked during swap")
+                if os.path.basename(dst) == "a.bin" and os.path.basename(src).endswith(".bak"):
+                    raise PermissionError("rollback failed")
+                return real_replace(src, dst)
+
+            with mock.patch("os.replace", side_effect=fail_publish_and_rollback):
+                with self.assertRaises(PermissionError):
+                    importer.write_outputs(out, {"a.bin": b"new-a", "b.bin": b"new-b"})
+            self.assertTrue(os.path.isfile(os.path.join(out, importer.INSTALL_MARKER)))
+
+    def test_main_refuses_install_output_when_game_is_running(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "private", "christie")
+            with mock.patch.object(importer, "ROOT", root), \
+                    mock.patch("game_process.refuse_if_running", return_value=True) as refuse:
+                self.assertEqual(importer.main(["doa3.iso", "--out", out]), 1)
+            refuse.assert_called_once_with(root)
+
     def test_another_executable_is_refused(self):
         loaded = importer.image(xbe_image({0: b"table"}, base=0x10000))
         self.assertEqual(loaded[0x10400:0x10405], b"table")

@@ -433,6 +433,9 @@ def convert(doa3, doa2u, doa4=None):
     return dict(zip(expected, files)), tables.notes
 
 
+INSTALL_MARKER = ".installing"
+
+
 def write_outputs(out_dir, files, remove_stale=()):
     """Stage all outputs beside out_dir, verify every destination is writable, then swap."""
     os.makedirs(out_dir, exist_ok=True)
@@ -442,6 +445,7 @@ def write_outputs(out_dir, files, remove_stale=()):
         if os.path.isfile(dst):
             with open(dst, "r+b"):
                 pass
+    marker = os.path.join(out_dir, INSTALL_MARKER)
     staged = []
     backups = []
     try:
@@ -450,6 +454,8 @@ def write_outputs(out_dir, files, remove_stale=()):
             staged.append((name, tmp, os.path.join(out_dir, name)))
             with os.fdopen(fd, "wb") as file:
                 file.write(data)
+        with open(marker, "wb") as file:
+            file.flush()
         for name, tmp, dst in staged:
             bak = None
             if os.path.exists(dst):
@@ -483,24 +489,31 @@ def write_outputs(out_dir, files, remove_stale=()):
                         pass
                     raise
                 backups.append((stale, bak))
+        os.remove(marker)
     except OSError:
+        rollback_ok = True
         for dst, bak in reversed(backups):
             if bak is not None:
                 try:
                     os.replace(bak, dst)
                 except OSError:
-                    pass
+                    rollback_ok = False
             elif os.path.exists(dst):
                 try:
                     os.remove(dst)
                 except OSError:
-                    pass
+                    rollback_ok = False
         for _name, tmp, _dst in staged:
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
+        if rollback_ok and os.path.exists(marker):
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
         raise
     for _dst, bak in backups:
         if bak is not None and os.path.exists(bak):
@@ -527,6 +540,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.doa4 is not None and args.doa4_pos is not None:
         parser.error("pass the DOA4 disc either as the second argument or with --doa4, not both")
+    if _is_install_christie_out(args.out):
+        from game_process import refuse_if_running
+        if refuse_if_running(ROOT):
+            return 1
     doa4_source = args.doa4 if args.doa4 is not None else args.doa4_pos
     if not os.path.isfile(os.path.join(args.disc, "DOA2.xbe")):
         sys.exit(f"{args.disc} has no DOA2U disc; build the game first")
