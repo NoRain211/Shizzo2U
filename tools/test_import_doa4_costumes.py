@@ -587,6 +587,72 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_stock_shadow_prisms_extracts_exact_host_meshes(self):
+        np = costume_format.np
+        # Minimal 0x20 CAT carrying a 15-bone tag-5 table pointing to OBJ 0 for all bones.
+        cat = bytearray(0x28 + 17)
+        struct.pack_into("<I", cat, 0, 0x20)
+        struct.pack_into("<2I", cat, 0x14, 0x14, 5)
+        cat[0x28:0x28 + 17] = bytes([0xF0] + [0] * 15 + [0xFE])
+        verts = np.array([
+            [-0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 1.02, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2], dtype=np.uint16)
+        fake_mat = SimpleNamespace(tex=[], tail=(32, 0, 1, 2))
+        fake_obj = SimpleNamespace(compact=False, mats=[fake_mat], slots=[(3, 0, 3, verts.nbytes)])
+        xpr = verts.tobytes() + indices.tobytes()
+        with mock.patch.object(costume_doa4, "parse_xpr", return_value=(None, 0, 0, [fake_obj])):
+            prisms = costume_doa4.stock_shadow_prisms(bytes(cat), xpr)
+        self.assertEqual(set(prisms), set(range(15)))
+        for bone in range(15):
+            mesh, out_verts = prisms[bone]
+            np.testing.assert_array_equal(out_verts, verts)
+            self.assertEqual(mesh.materials[0].indices.tolist(), [0, 1, 2])
+            self.assertIsNone(mesh.materials[0].texture)
+            self.assertFalse(mesh.materials[0].blend)
+            self.assertFalse(mesh.materials[0].cull)
+        self.assertIsNone(costume_doa4.stock_shadow_prisms(b"not-a-cat", xpr))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_replace_shadow_prisms_reuses_dedicated_slots_and_preserves_shared_meshes(self):
+        np = costume_format.np
+        sentinel = np.full((1, 8), 42.0, dtype=np.float32)
+        neg_world = np.diag([-1.0, 1.0, 1.0, 1.0]).astype(np.float32)
+        prisms = {
+            b: (SimpleNamespace(materials=[]), np.full((2, 8), float(b), dtype=np.float32))
+            for b in range(15)
+        }
+        # Objects 0..1 are shared high/low meshes; objects 2..14 are dedicated DOA4 shadows.
+        model = SimpleNamespace(
+            high={0: 0},
+            low={1: 1},
+            joint={},
+            extra={1: [], 9: []},
+            entries=[],
+            cats=[],
+            origins={8: np.array([0.145, 0.2, 0.0]), 14: np.array([-0.145, 0.2, 0.0])},
+            shadow={0: 0, 1: 1, **{b: b for b in range(2, 15)}},
+            bone={i: i for i in range(15)},
+            mesh=[SimpleNamespace(materials=[]) for _ in range(15)],
+            vertices=[sentinel.copy() for _ in range(15)],
+            world=[neg_world.copy() for _ in range(15)],
+        )
+        costume_doa4.replace_shadow_prisms(model, prisms)
+        # Shared high/low meshes (0 and 1) must NOT be clobbered; 2 new prism slots are appended.
+        self.assertEqual(len(model.mesh), 17)
+        np.testing.assert_array_equal(model.vertices[0], sentinel)
+        np.testing.assert_array_equal(model.vertices[1], sentinel)
+        # Dedicated shadow slots 2..14 are reused in-place with identity world matrices and exact vertices.
+        for b in range(2, 15):
+            self.assertEqual(model.shadow[b], b)
+            np.testing.assert_array_equal(model.world[b], np.eye(4, dtype=np.float32))
+            np.testing.assert_array_equal(model.vertices[b], prisms[b][1])
+        self.assertEqual({model.shadow[0], model.shadow[1]}, {15, 16})
+        self.assertEqual(len(set(model.shadow.values())), 15)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
         src = bytearray(136)
