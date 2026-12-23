@@ -1009,7 +1009,7 @@ endif()
 # build fetches it at one revision and patches out PPSSPP's own config header.
 set(_xbrz_url https://raw.githubusercontent.com/hrydgard/ppsspp/9f286ee4ca1093ba7ad3541d9c66b68fbeda0f23/ext/xbrz)
 set(_xbrz_dir "${CMAKE_CURRENT_BINARY_DIR}/xbrz")
-recomp_download_verified("${_xbrz_url}/xbrz.cpp" "${_xbrz_dir}/xbrz.cpp"
+recomp_download_verified("${_xbrz_url}/xbrz.cpp" "${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.cpp"
     "35283301d48ff518c8394c674195d086325697a51bf4d72213e636f1df213c7e")
 recomp_download_verified("${_xbrz_url}/config.h" "${_xbrz_dir}/config.h"
     "bbb7d3ab1c25851673a71c126188cc1f02dc483819f04af8a8241dac71e9fe1a")
@@ -1017,6 +1017,7 @@ recomp_download_verified("${_xbrz_url}/xbrz.h" "${CMAKE_CURRENT_BINARY_DIR}/xbrz
     "f0c59293edf8268abe7e749f017fe84c9ae38303aef2afc3244b2fdba9aeb69c")
 include("${CMAKE_CURRENT_SOURCE_DIR}/xbrz_patch.cmake")
 recomp_patch_xbrz("${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.h" "${_xbrz_dir}/xbrz.h")
+recomp_patch_xbrz_cpp("${CMAKE_CURRENT_BINARY_DIR}/xbrz_upstream.cpp" "${_xbrz_dir}/xbrz.cpp")
 # One copy serves both renderers (Windows links the Direct3D 11 and Vulkan ones together).
 add_library(recomp_texture_upscale STATIC texture_upscale.cpp "${_xbrz_dir}/xbrz.cpp")
 target_include_directories(recomp_texture_upscale PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
