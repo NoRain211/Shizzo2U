@@ -895,13 +895,14 @@ final class LauncherView: NSView {
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || $0.contains("costumes and slope throws") }) { failed.append("slope throws") }
-                    notice = failed.isEmpty
+                    var message = failed.isEmpty
                         ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
                         : "Soundtrack imported, but DOA4 " + failed.joined(separator: " and ") + " failed; see private/import.log"
-                    if let doa4Status { notice += ". " + doa4Status }
+                    if let doa4Status = doa4Status { message += ". " + doa4Status }
+                    notice = message
                 } else if tail.hasPrefix("DOA3 soundtrack") {
                     notice = tail
-                } else if let doa4Status {
+                } else if let doa4Status = doa4Status {
                     notice = doa4Status
                 } else {
                     var extras: [String] = []
