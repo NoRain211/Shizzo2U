@@ -142,7 +142,7 @@
     {
       "path": "tools/xboxrecomp",
       "url": "https://github.com/NoRain211/xboxrecomp.git",
-      "commit": "5d352592be9bf12f5583b7d21e71df25fcc416b4"
+      "commit": "132957208900e1efa8a68441de6ccc5e00a453b5"
     }
   ],
   "forbidden_extensions": [
