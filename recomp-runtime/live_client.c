@@ -890,8 +890,8 @@ static void handle_nonce(LiveRequestState *slot, const uint8_t *body, size_t siz
             "(or %s cannot be read). Its proof was withheld to protect the account. If that server lost its "
             "accounts, remove the line \"%s\" from that file to register again\n",
             live.server, live.identity.servers, live.server);
-        if (slot->owned) sign_out();
         finish_request(slot, LIVE_HRESULT_ACCESSDENIED);
+        if (slot->owned) sign_out();
         return;
     }
     if (!build_logon(packet, slot->id, registered, body + 5u)) {
@@ -986,7 +986,7 @@ static void bump_logon_generation(void)
 
 static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
-    if (size < LIVE_LOGGED_BYTES || get32be(body) != slot->id) return;
+    if (slot->status != RECOMP_LIVE_PENDING || size < LIVE_LOGGED_BYTES || get32be(body) != slot->id) return;
     const uint32_t hresult = get32be(body + 4u);
     if (hresult == 0u && (slot->packet[5] == LIVE_ED_LOGON || slot->packet[5] == LIVE_ED_UPGRADE)) {
         pin_server_key(slot->server_key);
@@ -1258,7 +1258,7 @@ static void handle_lpeer(const uint8_t *body, size_t size)
 
 static void handle_lpeer6(const uint8_t *body, size_t size)
 {
-    if (size < LIVE_LPEER6_BYTES) return;
+    if (!live.logged_on || size < LIVE_LPEER6_BYTES) return;
     RecompLivePeerIntro intro;
     memset(&intro, 0, sizeof intro);
     memcpy(&intro.virtual_ina, body, 4u);
@@ -1282,6 +1282,22 @@ static void sign_out(void)
     /* No peer or route outlives the account that introduced it. */
     recomp_live_transport_forget(0u);
     memset(live.connects, 0, sizeof live.connects);
+    /* Fail or drop pending requests so nothing resends or completes after sign-out. */
+    for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
+        LiveRequestState *slot = &live.requests[i];
+        if (slot->id == 0u || slot->status != RECOMP_LIVE_PENDING) continue;
+        if (slot->owned) {
+            friends_ask_ended(slot);
+            clear_request(slot);
+        } else if (slot->sub_count != 0u) {
+            slot->own_done = true;
+            slot->own_hresult = LIVE_HRESULT_FAIL;
+            settle_group(i);
+        } else {
+            finish_request(slot, LIVE_HRESULT_FAIL);
+            if (slot->head != 0u) settle_group(slot->head - 1u);
+        }
+    }
 }
 
 /* The LOGGED of a heartbeat, or of a logon the client started itself: a new
@@ -1416,6 +1432,7 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     if (size < 4u) return;
     LiveRequestState *slot = find_request(get32be(body));
     if (slot == NULL) return; /* a late answer for a request the game already dropped */
+    if (slot->status != RECOMP_LIVE_PENDING) return; /* already finished or failed (e.g. by logoff or timeout) */
     switch (kind) {
     case LIVE_NONCE: handle_nonce(slot, body, size); break;
     case LIVE_ED_NONCE: handle_ed_nonce(slot, body, size); break;

@@ -1075,15 +1075,39 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     check("an LPEER6 on the relay names no endpoint", last_intro.relay && last_intro.public_endpoint.family == 0u &&
         last_intro.public_endpoint.port == 0u && last_intro.lan_endpoint.family == 0u);
 
-    /* A late LPEER arriving after logoff is ignored: it must neither introduce
-       a peer with local_ina == 0 nor send a CONNECT back. */
+    /* A late LPEER or LPEER6 arriving after logoff is ignored, and any pending
+       request is failed so it stops resending and ignores late replies. */
+    captured_count = 0u;
+    const RecompLiveRequest pending_before_logoff = backend->search(backend->self, 1u, NULL, 0u);
+    uint32_t pending_hr = 0u;
+    check("request starts pending before logoff",
+        pending_before_logoff != 0u && captured_count == 1u &&
+        backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_PENDING);
+    const uint32_t pending_id = read32be(captured[0] + MATCH_ASKED);
     backend->logoff(backend->self);
+    check("logoff fails pending request",
+        backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_FAILED);
+    uint8_t late_result[10];
+    memset(late_result, 0, sizeof late_result);
+    put32be(late_result, pending_id);
+    feed_body(LIVE_RESULT, late_result, sizeof late_result);
+    check("late reply does not overwrite failed request",
+        backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_FAILED);
+    captured_count = 0u;
+    recomp_live_client_tick(10000u);
+    check("failed request does not resend after logoff", captured_count == 0u);
+    backend->release(backend->self, pending_before_logoff);
     const unsigned intros_after_logoff = intro_count;
     captured_count = 0u;
     memset(body, 0, sizeof body);
     put32be(body, 0x0a010005u);
     feed_body(LIVE_LPEER, body, 25u);
     check("a late LPEER while logged off is ignored",
+        intro_count == intros_after_logoff && captured_kind(LIVE_CONNECT) == 0u);
+    memset(body6, 0, sizeof body6);
+    put32be(body6, 0x0a010006u);
+    feed_body(LIVE_LPEER6, body6, sizeof body6);
+    check("a late LPEER6 while logged off is ignored",
         intro_count == intros_after_logoff && captured_kind(LIVE_CONNECT) == 0u);
 
     /* Log back on so the detach-while-logged-on check still runs. */
