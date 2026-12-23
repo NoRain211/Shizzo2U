@@ -871,13 +871,21 @@ final class LauncherView: NSView {
                 let lines = logText.split(whereSeparator: \.isNewline)
                     .map { String($0).trimmingCharacters(in: .whitespaces) }
                 let voicesImported = logText.contains("DOA4 hit voices imported.")
+                var voiceSaveNotice: String?
                 if voicesImported && hitVoices.index == 0 {
                     if !hitVoicesEditedDuringTask {
                         hitVoices.index = hitVoices.defaultIndex
                     } else if var latest = readSettings() {
                         latest["hitVoices"] = false
-                        try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        try? JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
+                        do {
+                            try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            let data = try JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys])
+                            try data.write(to: settingsURL, options: .atomic)
+                        } catch {
+                            voiceSaveNotice = "Could not save Hit Voices Off: \(error.localizedDescription)"
+                        }
+                    } else {
+                        voiceSaveNotice = "Could not read private/launcher.json to save Hit Voices Off"
                     }
                 }
                 let doa4Status = lines.last(where: {
@@ -894,7 +902,7 @@ final class LauncherView: NSView {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
-                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || $0.contains("costumes and slope throws") }) { failed.append("slope throws") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || ($0.contains("Warning: DOA4") && $0.contains("costumes and slope throws")) }) { failed.append("slope throws") }
                     var message = failed.isEmpty
                         ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
                         : "Soundtrack imported, but DOA4 " + failed.joined(separator: " and ") + " failed; see private/import.log"
@@ -913,6 +921,7 @@ final class LauncherView: NSView {
                         ? "Soundtrack imported. Open the Jukebox in-game to play it"
                         : "DOA4 soundtrack imported with " + extras.joined(separator: ", ") + ". Open the Jukebox in-game to play it"
                 }
+                if let voiceSaveNotice = voiceSaveNotice { notice = voiceSaveNotice }
             } else {
                 let tail = logTail(root.appendingPathComponent("private/import.log"))
                 notice = "Import failed" + (tail.isEmpty ? "" : ": " + tail) + " (see private/import.log)"
@@ -933,6 +942,7 @@ final class LauncherView: NSView {
                 if let after = voiceReceiptAfter,
                     after != voiceReceiptBeforeBuild,
                     hitVoicesAtBuildStart == 0,
+                    !hitVoicesEditedDuringTask,
                     hitVoices.index == 0,
                     (latest["hitVoices"] as? Bool) == true {
                     let vol = latest["hitVoiceVolume"] as? String ?? "normal"

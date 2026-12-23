@@ -1841,7 +1841,7 @@ class LauncherForm : Form
                         var failed = new List<string>();
                         if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
                         if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
-                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || l.Contains("costumes and slope throws"))) failed.Add("slope throws");
+                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || (l.Contains("Warning: DOA4") && l.Contains("costumes and slope throws")))) failed.Add("slope throws");
                         notice = failed.Count > 0
                             ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
                             : @"Soundtrack imported, but a DOA4 extra failed; see private\import.log";
@@ -1879,7 +1879,7 @@ class LauncherForm : Form
             if (readable)
             {
                 string voiceReceiptAfter = ReadVoiceReceiptStamp();
-                if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
+                if (voiceReceiptAfter != null && voiceReceiptAfter != voiceReceiptBeforeBuild && hitVoicesAtBuildStart == 0 && !hitVoicesEditedDuringTask && voiceSetting.Index == 0 && Game.Bool(latest, "hitVoices", false))
                 {
                     string vol = Game.Str(latest, "hitVoiceVolume", "normal");
                     voiceSetting.Index = vol == "quiet" ? 1 : vol == "loud" ? 3 : voiceSetting.Default;
