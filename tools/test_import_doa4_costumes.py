@@ -2024,7 +2024,7 @@ class Doa4LayoutTests(unittest.TestCase):
             notes=[],
             shortened=[],
         )
-        tmpl = Doa4MeshPhysicsTests._template_cat([])
+        tmpl = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(4)  # no section D joints
         with mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
              mock.patch.object(costume_doa4, "physics_section", return_value=b"\0\0\0\0"), \
              mock.patch.object(costume_doa4, "physics_pool_bytes", return_value=0), \
