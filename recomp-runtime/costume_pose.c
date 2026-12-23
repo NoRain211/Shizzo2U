@@ -206,6 +206,20 @@ static void doax_bank(const RecompCostumeAsset *a,
             else extra = (int)i;
         }
         if (relative >= 0) {
+            if (extra < 0 && parent == 0u && (bone == 16u || bone == 20u)) {
+                /* DOA2U's 15-bone palette omits clavicles (16, 20), and the
+                   recipe's relative matrices capture arbitrary idle-frame tilts
+                   while part offsets are pure translations. Keep each clavicle
+                   aligned to the chest so shoulders do not drop or yaw across
+                   suits and girls, and chest/clavicle seams stay aligned. */
+                const float *t = a->relative[relative] + 12, *pm = b[parent];
+                for (unsigned r = 0; r < 3; ++r)
+                    memcpy(b[bone] + r * 4, pm + r * 4, 3 * sizeof(float));
+                for (unsigned c = 0; c < 3; ++c)
+                    b[bone][12 + c] = t[0] * pm[c] + t[1] * pm[4 + c] + t[2] * pm[8 + c] + pm[12 + c];
+                b[bone][15] = 1.0f;
+                continue;
+            }
             recomp_costume_mat_mul(a->relative[relative], b[parent], b[bone]);
             static int neck = -1;
             if (neck < 0) { const char *t = getenv("RECOMP_COSTUME_NECK"); neck = t ? atoi(t) : 50; }
