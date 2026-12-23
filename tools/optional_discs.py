@@ -188,16 +188,7 @@ def _has_doa4_costumes(root):
         except (OSError, ValueError):
             pass
         return False
-    # Christie support shipped with receipts. A failed conversion can leave only
-    # some of her costumes on disk, so those files alone cannot prove completion.
-    if need_christie:
-        return False
-    # Legacy complete imports before the receipt existed (re-import if old rNN replacements remain).
-    if not any(mods.glob("*/costumes/*/*.mcl")):
-        return False
-    if any(mods.glob("*/costumes/*/r[0-9][0-9].xpr")):
-        return False
-    return True
+    return False
 
 
 def _has_doa4_voices(root):

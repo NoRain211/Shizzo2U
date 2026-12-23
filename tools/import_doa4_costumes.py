@@ -24,7 +24,7 @@ import struct
 import sys
 import traceback
 
-from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, tag8_skeleton
+from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, load_stock_shadow_prisms, tag8_skeleton
 from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
@@ -427,6 +427,7 @@ def _convert_worker(task):
         effect_pack,
         joint_template,
         head_bow_override,
+        shadow_prisms,
     ) = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
@@ -447,6 +448,7 @@ def _convert_worker(task):
             stock_offsets,
             christie_skeleton=christie_skeleton,
             effect_pack=effect_pack,
+            shadow_prisms=shadow_prisms,
             joint_template=joint_template,
             head_bow_override=head_bow_override,
         )
@@ -550,6 +552,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
+    shadow_prisms = load_stock_shadow_prisms(disc_dir, templates)
     effect_packs, effect_errors = {}, {}
     for tmpl_host in sorted(stock_hosts):
         try:
@@ -583,6 +586,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             effect_packs.get(tmpl_host),
             christie_cat_bytes if host == "cri" else None,
             head_bow_override,
+            shadow_prisms.get(tmpl_host),
         ))
 
     by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
