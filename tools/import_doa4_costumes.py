@@ -52,7 +52,7 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-RECEIPT_LAYOUT = 4
+RECEIPT_LAYOUT = 5
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 pairs five Helena head CATs (helAA..helAE) with one shared helAA.tpr in

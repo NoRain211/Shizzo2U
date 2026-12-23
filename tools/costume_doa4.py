@@ -68,6 +68,167 @@ def shadow_normals(mesh):
     return normal
 
 
+# Stock DOA2U tag-5 extruded-prism bounds (x_min, x_max, y_min, y_max) measured
+# from kas00.xpr; Z always extrudes from 0.0 (top) to -1.0 (bottom).
+# Segment bones (0, 4, 6, 7, 8, 10, 12, 13, 14) use normalized Y along the bone
+# segment (stretched at runtime by fighter_shadow_project 0x62920); point bones
+# (1, 2, 3, 5, 9, 11) use model-meter X/Y around the bone origin.
+SHADOW_PRISM_BOUNDS = (
+    (-0.125, 0.125, -0.177, 1.205),  # 0: chest
+    (-0.092, 0.092, 0.017, 0.275),   # 1: head
+    (-0.137, 0.137, -0.042, 0.189),  # 2: pelvis
+    (-0.063, 0.063, -0.027, 0.104),  # 3: L foot
+    (-0.043, 0.043, -0.079, 1.008),  # 4: L forearm
+    (-0.032, 0.035, -0.014, 0.160),  # 5: L hand
+    (-0.083, 0.083, -0.141, 1.018),  # 6: L thigh
+    (-0.066, 0.066, -0.091, 1.030),  # 7: L calf
+    (-0.091, 0.073, -0.077, 1.080),  # 8: L upper arm
+    (-0.063, 0.063, -0.027, 0.104),  # 9: R foot
+    (-0.043, 0.043, -0.079, 1.008),  # 10: R forearm
+    (-0.035, 0.032, -0.014, 0.160),  # 11: R hand
+    (-0.083, 0.083, -0.141, 1.018),  # 12: R thigh
+    (-0.066, 0.066, -0.091, 1.030),  # 13: R calf
+    (-0.073, 0.091, -0.077, 1.080),  # 14: R upper arm
+)
+SHADOW_SEGMENT_BONES = frozenset((0, 4, 6, 7, 8, 10, 12, 13, 14))
+
+
+def shadow_prism_mesh(bone, *, width_scale=1.0, sides=12):
+    """Build a closed, CCW-outward DOA2U tag-5 extruded shadow prism for `bone` (0..14)."""
+    require_numpy()
+    x0, x1, y0, y1 = SHADOW_PRISM_BOUNDS[bone]
+    if bone == 1:
+        sx, sy = 1.0, 1.0
+    elif bone in SHADOW_SEGMENT_BONES:
+        sx, sy = width_scale, 1.0
+    else:
+        sx, sy = width_scale, 1.0 + 0.5 * (width_scale - 1.0)
+    cx, cy = 0.5 * (x0 + x1) * sx, 0.5 * (y0 + y1) * sy
+    rx, ry = 0.5 * (x1 - x0) * sx, 0.5 * (y1 - y0) * sy
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    cos_a, sin_a = np.cos(angles), np.sin(angles)
+    px, py = cx + rx * cos_a, cy + ry * sin_a
+    nx, ny = cos_a / rx, sin_a / ry
+    nlen = np.hypot(nx, ny)
+    nx, ny = nx / nlen, ny / nlen
+
+    verts = np.zeros((sides * 4, 8), dtype=np.float32)
+    # 0..sides-1: top cap (z=0, normal +Z)
+    verts[0:sides, 0] = px
+    verts[0:sides, 1] = py
+    verts[0:sides, 5] = 1.0
+    # sides..2*sides-1: bottom cap (z=-1, normal -Z)
+    verts[sides:2 * sides, 0] = px
+    verts[sides:2 * sides, 1] = py
+    verts[sides:2 * sides, 2] = -1.0
+    verts[sides:2 * sides, 5] = -1.0
+    # 2*sides..3*sides-1: side top ring (z=0, outward radial normal)
+    verts[2 * sides:3 * sides, 0] = px
+    verts[2 * sides:3 * sides, 1] = py
+    verts[2 * sides:3 * sides, 3] = nx
+    verts[2 * sides:3 * sides, 4] = ny
+    # 3*sides..4*sides-1: side bottom ring (z=-1, outward radial normal)
+    verts[3 * sides:4 * sides, 0] = px
+    verts[3 * sides:4 * sides, 1] = py
+    verts[3 * sides:4 * sides, 2] = -1.0
+    verts[3 * sides:4 * sides, 3] = nx
+    verts[3 * sides:4 * sides, 4] = ny
+
+    # Zig-zag strip across convex polygon: CCW (+Z) on top, CW (-Z) on bottom.
+    top_strip = [0]
+    lo, hi = 1, sides - 1
+    while lo <= hi:
+        top_strip.append(lo)
+        if lo != hi:
+            top_strip.append(hi)
+        lo += 1
+        hi -= 1
+    bot_strip = [sides + 1, sides]
+    lo, hi = 2, sides - 1
+    while lo <= hi:
+        bot_strip.append(sides + lo)
+        if lo != hi:
+            bot_strip.append(sides + hi)
+        lo += 1
+        hi -= 1
+    side_strip = []
+    for k in range(sides + 1):
+        j = k % sides
+        side_strip.extend((2 * sides + j, 3 * sides + j))
+    indices = np.array(top_strip + [-1] + bot_strip + [-1] + side_strip, dtype=np.int32)
+    mat = x360.Material(
+        indices=indices,
+        texture=None,
+        colors=(1.0,) * 12 + (50.0,),
+        blend=False,
+        cull=False,
+    )
+    return x360.Mesh(vertices=verts, weights=None, palette=(), materials=[mat]), verts
+
+
+def replace_shadow_prisms(model):
+    """Replace DOA4 3D shadow-map meshes in `model.shadow` with DOA2U tag-5 prisms.
+
+    Reuses dedicated DOA4 shadow object slots in place whenever they are not
+    referenced by visible geometry, physics, or morphs; appends new prism objects
+    only for bones whose shadow entry fell back to a shared high/low mesh.
+    """
+    require_numpy()
+    used_non_shadow = (
+        set(model.high.values())
+        | set(model.low.values())
+        | set(model.joint.values())
+        | {obj for lst in model.extra.values() for _b, obj in lst}
+        | {entry[2] for entry in model.entries}
+    )
+    for slot in range(4):
+        info = mpp_info(model, slot)
+        if info is not None:
+            used_non_shadow.add(info[2])
+
+    width_scale = 1.0
+    if 8 in model.origins and 14 in model.origins:
+        shoulder_half = 0.5 * abs(float(model.origins[8][0] - model.origins[14][0]))
+        if shoulder_half > 1e-4:
+            width_scale = max(0.85, min(1.85, shoulder_half / 0.145))
+
+    old_shadow = dict(model.shadow)
+    spare_slots = [
+        oi for oi in dict.fromkeys(old_shadow.values())
+        if oi not in used_non_shadow
+    ]
+    targets = {}
+    assigned = set()
+    # First keep each bone's own dedicated shadow slot in place.
+    for bone in range(15):
+        oi = old_shadow.get(bone)
+        if oi is not None and oi not in used_non_shadow and oi not in assigned:
+            targets[bone] = oi
+            assigned.add(oi)
+    # Assign any remaining bones (shared fallbacks) to unused spare slots or append.
+    for bone in range(15):
+        if bone in targets:
+            continue
+        free = next((s for s in spare_slots if s not in assigned), None)
+        if free is not None:
+            targets[bone] = free
+            assigned.add(free)
+        else:
+            targets[bone] = len(model.mesh)
+            model.mesh.append(None)
+            model.vertices.append(None)
+            model.world.append(None)
+            assigned.add(targets[bone])
+    for bone in range(15):
+        prism_mesh, prism_verts = shadow_prism_mesh(bone, width_scale=width_scale)
+        target = targets[bone]
+        model.mesh[target] = prism_mesh
+        model.vertices[target] = prism_verts
+        model.world[target] = np.eye(4, dtype=np.float32)
+        model.bone[target] = bone
+        model.shadow[bone] = target
+
+
 class Costume:
     def __init__(self, body, body_cat, head=None, head_cat=None, *, head_bow_override=True):
         self.name = body.name
@@ -1324,6 +1485,7 @@ def convert_doa4_costume(
         err_after = max(np.linalg.norm(v) for v in compare_skeleton(model, stock_offsets).values())
         if err_after >= 0.000101:
             raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
+    replace_shadow_prisms(model)
     fit_textures(model)
     # CAT fitting can weld duplicate vertices and remap the XPR draw indices.
     cat = make_cat(model, template_cat, joint_template=joint_template)

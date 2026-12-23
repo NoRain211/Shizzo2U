@@ -587,6 +587,67 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shadow_prism_mesh_is_closed_ccw_and_untextured(self):
+        np = costume_format.np
+        for bone in range(15):
+            mesh, verts = costume_doa4.shadow_prism_mesh(bone, width_scale=1.25)
+            self.assertEqual(len(mesh.materials), 1)
+            mat = mesh.materials[0]
+            self.assertIsNone(mat.texture)
+            self.assertFalse(mat.blend)
+            self.assertFalse(mat.cull)
+            # Z must strictly lie on the top (0.0) and bottom (-1.0) extrusion planes.
+            self.assertEqual(sorted(set(np.round(verts[:, 2], 6).tolist())), [-1.0, 0.0])
+            stitched = costume_doa4.stitch(verts, mat.indices)
+            tris = costume_doa4.triangles(stitched)
+            self.assertGreater(len(tris), 20)
+            vol = 0.0
+            dots = []
+            for a, b, c in tris:
+                pa, pb, pc = verts[a, :3], verts[b, :3], verts[c, :3]
+                vol += float(np.dot(pa, np.cross(pb, pc))) / 6.0
+                fn = np.cross(pb - pa, pc - pa)
+                fn /= np.linalg.norm(fn)
+                d = float(np.dot(fn, verts[a, 3:6]))
+                self.assertGreater(d, 0.0)
+                dots.append(d)
+            # Positive signed volume and high mean normal alignment prove closed CCW-outward orientation.
+            self.assertGreater(vol, 0.0)
+            self.assertGreater(sum(dots) / len(dots), 0.9)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_replace_shadow_prisms_reuses_dedicated_slots_and_preserves_shared_meshes(self):
+        np = costume_format.np
+        sentinel = np.full((1, 8), 42.0, dtype=np.float32)
+        neg_world = np.diag([-1.0, 1.0, 1.0, 1.0]).astype(np.float32)
+        # Objects 0..1 are shared high/low meshes; objects 2..14 are dedicated DOA4 shadows.
+        model = SimpleNamespace(
+            high={0: 0},
+            low={1: 1},
+            joint={},
+            extra={1: [], 9: []},
+            entries=[],
+            cats=[],
+            origins={8: np.array([0.145, 0.2, 0.0]), 14: np.array([-0.145, 0.2, 0.0])},
+            shadow={0: 0, 1: 1, **{b: b for b in range(2, 15)}},
+            bone={i: i for i in range(15)},
+            mesh=[SimpleNamespace(materials=[]) for _ in range(15)],
+            vertices=[sentinel.copy() for _ in range(15)],
+            world=[neg_world.copy() for _ in range(15)],
+        )
+        costume_doa4.replace_shadow_prisms(model)
+        # Shared high/low meshes (0 and 1) must NOT be clobbered; 2 new prism slots are appended.
+        self.assertEqual(len(model.mesh), 17)
+        np.testing.assert_array_equal(model.vertices[0], sentinel)
+        np.testing.assert_array_equal(model.vertices[1], sentinel)
+        # Dedicated shadow slots 2..14 are reused in-place with identity world matrices.
+        for b in range(2, 15):
+            self.assertEqual(model.shadow[b], b)
+            np.testing.assert_array_equal(model.world[b], np.eye(4, dtype=np.float32))
+        self.assertEqual({model.shadow[0], model.shadow[1]}, {15, 16})
+        self.assertEqual(len(set(model.shadow.values())), 15)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
         src = bytearray(136)
