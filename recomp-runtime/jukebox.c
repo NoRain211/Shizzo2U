@@ -2118,6 +2118,15 @@ void recomp_jukebox_confirm(unsigned row)
             snprintf(page.note, sizeof page.note, "Tracks cannot be assigned here.");
             break;
         }
+        if (!assignments_loaded) {
+            lock_library();
+            load_assignments(true);
+            unlock_library();
+            if (!assignments_loaded) {
+                snprintf(page.note, sizeof page.note, "Could not read assignments; try again.");
+                break;
+            }
+        }
         Target *target = &targets[page.target];
         const int previous_album = target->album, previous_track = target->track;
         lock_library();
@@ -2151,6 +2160,20 @@ void recomp_jukebox_confirm(unsigned row)
         break;
     case ROW_ASSIGNED:
         if (page.target < target_count && targets[page.target].album >= 0) {
+            if (!assigning) {
+                snprintf(page.note, sizeof page.note, "Tracks cannot be assigned here.");
+                break;
+            }
+            if (!assignments_loaded) {
+                lock_library();
+                load_assignments(true);
+                unlock_library();
+                if (!assignments_loaded) {
+                    snprintf(page.note, sizeof page.note, "Could not read assignments; try again.");
+                    break;
+                }
+            }
+            if (targets[page.target].album < 0) break;
             lock_library();
             targets[page.target].album = targets[page.target].track = -1;
             apply(&targets[page.target]);

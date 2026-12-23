@@ -640,7 +640,7 @@ int main(void)
     }
 
     {
-        /* A failed capture open must retry on a subsequent pump instead of latching open. */
+        /* A failed capture open must retry while output stays enabled. */
         const uint32_t fmt = 0x31000u;
         const uint32_t out = 0x31020u;
         const uint32_t args[7] = {0x003b8594u, 0u, 2u, fmt, 0x002c2a22u, 0xdeadbeefu, out};
@@ -657,16 +657,26 @@ int main(void)
             call_fn(recomp_xvoice_lookup_manual(0x003c123eu), args, 7u) == 0u);
         check("failed open does not latch capture open",
             capture_open_calls == 1u && !capture_opened);
-        capture_close_calls = 0u;
-        ram[0x007fa4d5u] = 2u; /* VOICE OUTPUT OFF cancels retained request even after open failure */
-        recomp_xvoice_pump(500u);
-        check("VOICE OUTPUT OFF closes retained capture request after failed open",
-            capture_close_calls == 1u);
-        ram[0x007fa4d5u] = 0u;
         capture_fail_open = false;
         recomp_xvoice_pump(1000u);
-        check("capture retries and opens on next pump",
+        check("capture retries and opens while continuously enabled",
             capture_open_calls == 2u && capture_opened);
+        recomp_xvoice_reset();
+
+        /* Separately, VOICE OUTPUT OFF still closes a retained request after a failed open. */
+        capture_opened = false;
+        capture_fail_open = true;
+        capture_open_calls = 0u;
+        capture_close_calls = 0u;
+        ram[0x007fa4d5u] = 0u;
+        check("mic XMO creates despite second failed open",
+            call_fn(recomp_xvoice_lookup_manual(0x003c123eu), args, 7u) == 0u);
+        check("second failed open leaves capture closed",
+            capture_open_calls == 1u && !capture_opened);
+        ram[0x007fa4d5u] = 2u;
+        recomp_xvoice_pump(1500u);
+        check("VOICE OUTPUT OFF closes retained capture request after failed open",
+            capture_close_calls == 1u);
         recomp_xvoice_reset();
     }
 
