@@ -175,6 +175,27 @@ class CostumeFormatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             costume_format.check_physics_limits(bytes(asym))
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_object_frames_does_not_rotate_shadow_prisms(self):
+        # Build a minimal DOA3 section-A .cat with HIGH (0xFE), LOW (0xF9), and SHADOW (0xF8)
+        # lists using distinct object indices (0..14, 15..29, 30..44).
+        high = bytes([costume_doa3.HIGH]) + bytes(range(0, 15))
+        low = bytes([costume_doa3.LOW]) + bytes(range(15, 30))
+        shadow = bytes([costume_doa3.SHADOW]) + bytes(range(30, 45))
+        body = high + low + shadow + b"\xff"
+        sec_a = bytearray(0x20)
+        struct.pack_into("<6I", sec_a, 0, 0, 0, 0x20, 1, 0, 0)
+        sec_a += body
+        cat = struct.pack("<5I", 1, 0x14, 0, 0, 0) + bytes(sec_a)
+        frames, W, groups = costume_doa3.object_frames(cat)
+        self.assertEqual(groups[costume_doa3.SHADOW], list(range(30, 45)))
+        # HIGH and LOW limbs receive W[bone], while dedicated SHADOW prisms stay unrotated.
+        for bone in (4, 6, 7, 8, 10, 12, 13, 14):
+            self.assertIn(bone, frames)
+            self.assertIn(15 + bone, frames)
+            self.assertNotIn(30 + bone, frames)
+            self.assertFalse(costume_format.np.allclose(W[bone], costume_format.np.eye(3)))
+
     def test_resolve_material_colors_ordered_kinds_and_unaffected_objects(self):
         from types import SimpleNamespace
 

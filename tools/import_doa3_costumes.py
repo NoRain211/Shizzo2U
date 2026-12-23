@@ -56,7 +56,7 @@ BOOSTER_PATTERN = re.compile(r"^[a-z]{3}a[012]$")
 # Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
 MANIFEST_REL = Path("costumes", "._doa3_manifest.json")
 DOA3_DISC_RECEIPT = ".doa3-costumes.json"
-DOA3_DISC_LAYOUT = 4
+DOA3_DISC_LAYOUT = 5
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA3 Booster Pack costumes already present in stock DOA2U.
