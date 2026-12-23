@@ -382,15 +382,16 @@ in-game music.
   folder.
 - **Import later** using any of these options:
   - **Start** (Import Disc) inside the in-game Jukebox (imports in the background),
-  - **Jukebox > Import Disc** or drag and drop an image on the Windows launcher, or
+  - **Jukebox > Import Disc** or drag and drop an image on the Windows, macOS or
+    Linux launcher, or
   - `python tools/import_soundtrack.py <image or extracted folder>`.
   Build the game first so the importer can use `recomp_adx_encode` for
   Dimensions and match each album's volume to DOA2U. Windows fetches ffmpeg
   automatically when decoding DOA4.
 - **User music (`user_music/`):** Drop MP3, WAV or FLAC files in the
   `user_music` folder beside `jukebox/` (or set `RECOMP_USER_MUSIC` to another
-  folder). The launcher's **Music Folder** button (Windows Jukebox page; Audio
-  page on Linux and macOS) opens it. Files are read where they are, without
+  folder). The launcher's **Music Folder** button (Windows and Linux Jukebox
+  page; Audio page on macOS) opens it. Files are read where they are, without
   conversion or a cache, and appear as the **USER** album after a restart.
   Windows loads Media Foundation at runtime. Windows N editions without the
   Media Feature Pack skip user music. macOS and Linux use miniaudio.
@@ -437,10 +438,11 @@ in-game music.
 DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
 4*, you can import hit grunts and KO cries for all 16 fighters (including Christie):
 
-- **Import:** Drag your DOA4 ISO onto the Windows launcher, choose **Audio >
-  Import DOA4 Voices**, or run
+- **Import:** Drag your DOA4 ISO onto the Windows or Linux launcher, choose
+  **Audio > Import DOA4 Voices** (Linux and Windows), or run
   `python tools/import_doa4_voices.py <DOA4 ISO, folder or snd.afs>`. (Dropping
-  a DOA4 ISO on the launcher imports its Jukebox music first, then its voices.)
+  a DOA4 ISO on the Windows or Linux launcher imports its Jukebox music first,
+  then its voices.)
   Clips decode to `private/doa4-voice-all/<fighter>` and populate each
   fighter's `selections` folder from `tools/doa4_voice_selections.json` (which
   holds clip mappings only, never audio).
@@ -477,9 +479,14 @@ saved `private/launcher.json` settings.
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
   Swimsuits, Start In Favorite, Import Costumes, Texture Dump, Keyboard Player,
   Import DOA3 Christie), and **Updates** (Release Check, Check at Startup).
-- **Windows extras:** **Video > Advanced** (Renderer and VRR), **Audio**
-  (Import DOA4 Voices, Voice Editor), **Gameplay** (Key Bindings editor), and
-  the **Jukebox** page (Import Disc, Track Editor).
+- **Linux parity:** the SDL launcher mirrors the Windows pages and adds
+  **Video > VRR**, **Audio > Import DOA4 Voices**, **Gameplay > Key Bindings**,
+  and the **Jukebox** page (Import Disc, Music Folder); dropped Disc 2, DOA3,
+  DOA4, DOAXBV and Dimensions images are detected and sent to the build or
+  soundtrack/voice importer automatically.
+- **Windows extras:** **Video > Advanced** adds the graphics **Renderer**
+  choice (Direct3D 11, Vulkan or Direct3D 12), and the standalone **Voice
+  Editor** and **Jukebox > Track Editor** apps.
 
 ### In-game PC Settings and Quick Settings
 
@@ -652,8 +659,8 @@ applies outside fights.
   its menu **Confirm** and **Cancel** keys. Pick a row, press **A**, then press
   the new key or button (pressing the other device type cancels). **Default**
   resets the selected device.
-- **Launcher (Windows):** **Gameplay > Key Bindings** lets you view and edit
-  keyboard bindings before launching.
+- **Launcher (Windows and Linux):** **Gameplay > Key Bindings** lets you view
+  and edit keyboard bindings before launching.
 - **Fight-only controller scope:** Controller rebinds apply during active
   fights; menus, pause screens, photo mode and the quit prompt keep standard
   button navigation. Keyboard bindings apply everywhere, except that menus

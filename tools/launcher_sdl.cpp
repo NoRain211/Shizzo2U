@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Linux launcher: pick resolution, display mode, anti-aliasing, widescreen, 5.1 surround,
-// hit voices, the free camera, the intro skip, the staff-roll dedication card and texture
-// dumping, remember them in private/launcher.json, then exit 0 so run_game.py starts the
-// game. Mirrors tools/launcher.cs, including the GAME page, with MSAA up to SDL_GPU's 8x.
-// Adapted from committed DOA3 tools/launcher_sdl.cpp at ce393e4.
+// Linux launcher: build the game from your Disc 2 ISO and pick resolution,
+// display mode, anti-aliasing, SMAA, sharpening, ambient occlusion, lighting,
+// widescreen, frame rate, VRR, 5.1 surround, DOA4 hit voices, the intro skip,
+// unlocks, costumes, swimsuits, the free camera, texture dumping, keyboard
+// bindings, updates and the Jukebox's Import Disc, then exit 0 so run_game.py
+// starts the game. Mirrors tools/launcher.cs, with crisp TrueType text drawn on
+// a 960x540 canvas and scaled to the window/HiDPI output.
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
 // Exits 1 when closed without Play.
 #include <SDL3/SDL.h>
 
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,22 +26,23 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace {
 
-// Everything is laid out on a 640x400 canvas and scaled by whole numbers,
-// so SDL's 8x8 debug font stays sharp: 2x on the Steam Deck's 1280x800.
-constexpr int kWidth = 640, kHeight = 400;
-// Sidebar rail + grouped workspace layout, mirroring tools/launcher.cs and tools/launcher_macos.swift.
-constexpr float kTopH = 26, kRailW = 136;
-constexpr float kContentX = kRailW + 16, kContentRight = kWidth - 16, kContentW = kContentRight - kContentX;
-constexpr float kHeaderY = kTopH + 8, kListTopY = kTopH + 46;
-constexpr float kGameHeroH = 134, kGameListTopY = kHeaderY + kGameHeroH + 12;
-constexpr float kFooterY = kHeight - 38, kFooterH = 38;
-constexpr float kTaskBarH = 22, kTaskBarY = kFooterY - kTaskBarH - 6;
-constexpr float kRowH = 24, kRowGap = 2, kGameRowH = 30, kSectionH = 16, kSectionGap = 8;
+// Logical scene on a 960x540 canvas, matching tools/launcher.cs and
+// tools/launcher_macos.swift. Text glyphs rasterize at the physical output
+// scale so they stay sharp in HiDPI and fullscreen Game Mode.
+constexpr int kWidth = 960, kHeight = 540;
+constexpr float kTopH = 38, kRailW = 208;
+constexpr float kContentX = kRailW + 28, kContentRight = kWidth - 28, kContentW = kContentRight - kContentX;
+constexpr float kHeaderY = kTopH + 14, kListTopY = kTopH + 62;
+constexpr float kGameHeroH = 196, kGameListTopY = kTopH + 14 + kGameHeroH + 16;
+constexpr float kFooterY = kHeight - 52, kFooterH = 52;
+constexpr float kTaskBarH = 30, kTaskBarY = kFooterY - kTaskBarH - 8;
+constexpr float kRowH = 32, kRowGap = 2, kGameRowH = 42, kSectionH = 18, kSectionGap = 6;
 constexpr const char *kDiscordUrl = "https://discord.gg/56TGGxZnE3";
 
 const int kHeights[] = {480, 720, 1080, 1440, 2160};
@@ -50,58 +59,66 @@ const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
-    SURROUND, HIT_VOICES, MUSIC_FOLDER,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS, VRR,
+    SURROUND, HIT_VOICES, IMPORT_VOICES,
+    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES,
+    DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE,
+    IMPORT_DISC, MUSIC_FOLDER,
     UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, PLAY, CHRISTIE,
+    CHOOSE_ISO, PLAY,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
 struct Row { const char *label; int count; bool is_toggle; const char *section; const char *info; };
 const Row kRows[] = {
-    {"Resolution", static_cast<int>(std::size(kHeights)), false, "Display", "Sets the render height; width follows the aspect ratio"},
-    {"Display Mode", static_cast<int>(std::size(kDisplayModes)), false, nullptr, "Windowed, borderless fullscreen, or exclusive fullscreen"},
-    {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges, up to SDL_GPU's 8x"},
+    {"Resolution", static_cast<int>(std::size(kHeights)), false, "Display", "Sets the render height; width follows the chosen aspect ratio"},
+    {"Display Mode", static_cast<int>(std::size(kDisplayModes)), false, nullptr, "Windowed, borderless fullscreen over the monitor, or exclusive fullscreen"},
+    {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges; falls back to the GPU's highest supported sample count"},
     {"SMAA", 2, true, nullptr, "Applies SMAA Ultra post-process anti-aliasing after MSAA"},
-    {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS"},
-    {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves original look"},
+    {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing"},
+    {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves the picture as originally rendered"},
     {"Lighting", 2, false, nullptr, "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting"},
-    {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the camera; 16:9 menus keep their shape"},
+    {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
+    {"VRR", 2, true, nullptr, "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights"},
-    {"Music Folder", 1, false, "User Music", "Open user_music for MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
+    {"Import DOA4 Voices", 1, false, nullptr, "Choose your Dead or Alive 4 ISO; existing clip selections are kept"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
-    {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
-    {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
+    {"Unlocks", 2, false, nullptr, "Earn offers only profile-earned items; Everything never overwrites your save"},
+    {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume; offline only"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
-    {"Swimsuits", 2, true, nullptr, "L3 in fight. Set DOAXBV disc via Import Costumes"},
-    {"Start In Favorite", 2, true, nullptr, "Start in first favorite (L3 + X/B; LB/RB)"},
+    {"Swimsuits", 2, true, nullptr, "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc"},
+    {"Start In Favorite", 2, true, nullptr, "Each fighter starts in her first favorite swimsuit (L3 + X / B)"},
     {"Import Costumes", 1, false, nullptr, ""}, // shows saved DOAXBV disc when set
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
-    {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes textures once to textures/dumps for editing"},
+    {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes each texture once to textures/dumps for editing; may stutter while writing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
+    {"Key Bindings", 1, false, nullptr, "View and change the keyboard keys bound to each controller button"},
+    {"Import DOA3 Christie", 1, false, nullptr, "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws; build the game first"},
+    {"Import Disc", 1, false, "Custom Soundtracks", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices"},
+    {"Music Folder", 1, false, nullptr, "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
-    {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
+    {"Check at Startup", 2, true, nullptr, "Looks for a newer release automatically when the launcher opens"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
-    {"Start Game", 1, false, nullptr, "Saves settings and launches the game (F5 or Start)"},
-    {"Import DOA3 Christie", 1, false, nullptr, "DOA3 (Japan or Europe), optional DOA4 for slope throws"},
+    {"Start Game", 1, false, nullptr, "Saves your settings and launches the game (F5 or Start from any page)"},
 };
 static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
     {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
-    {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
-    {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
-        {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
+    {"Video", "Display, frame rate, anti-aliasing, post-processing, aspect ratio, and variable refresh rate", true,
+        {RESOLUTION, DISPLAY_MODE, VRR, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
+    {"Audio", "Surround output, DOA4 hit voice volume, and DOA4 voice import", true,
+        {SURROUND, HIT_VOICES, IMPORT_VOICES}},
+    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and controls", true,
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE}},
+    {"Jukebox", "", false, {IMPORT_DISC, MUSIC_FOLDER}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
-constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
+constexpr int kPageCount = static_cast<int>(std::size(kPages));
+constexpr int kGamePage = 0, kVideoPage = 1, kAudioPage = 2, kGameplayPage = 3, kJukeboxPage = 4, kUpdatePage = 5;
 // The GAME page's rows.
 constexpr int kPlayRow = 0, kDiscRow = 1;
 
@@ -115,6 +132,7 @@ struct Settings {
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
     int fps = 60; // 60, 120, 180 or 240
+    bool vrr = false; // "vrr"
     bool surround = false;
     bool hit_voices = true;
     std::string hit_voice_volume = "normal"; // "quiet", "normal" or "loud"
@@ -137,6 +155,45 @@ constexpr Color kMuted{158, 147, 137}, kGold{229, 181, 123}, kGoldHover{240, 198
 constexpr Color kBar{14, 12, 11}, kRail{18, 15, 14}, kReady{107, 203, 139};
 constexpr Color kDanger{201, 77, 69}, kDangerHover{222, 95, 86};
 
+enum class TextFace { Regular, Bold };
+struct TextStyle { TextFace face; float size; };
+constexpr TextStyle kTitleStyle{TextFace::Bold, 20.0f};
+constexpr TextStyle kSectionStyle{TextFace::Bold, 11.5f};
+constexpr TextStyle kNavStyle{TextFace::Bold, 13.5f};
+constexpr TextStyle kRowStyle{TextFace::Regular, 13.5f};
+constexpr TextStyle kRowBoldStyle{TextFace::Bold, 13.5f};
+constexpr TextStyle kCtrlStyle{TextFace::Bold, 12.0f};
+constexpr TextStyle kMetaStyle{TextFace::Regular, 12.0f};
+constexpr TextStyle kCtaStyle{TextFace::Bold, 14.0f};
+constexpr TextStyle kSmallStyle{TextFace::Bold, 11.0f};
+constexpr TextStyle kLogoStyle{TextFace::Bold, 24.0f};
+constexpr TextStyle kBigLogoStyle{TextFace::Bold, 44.0f};
+constexpr TextStyle kUltimateStyle{TextFace::Bold, 17.0f};
+enum TextAlign { AlignLeft = 0, AlignCenter = 1, AlignRight = 2 };
+
+struct BindingSpec { const char *json_key, *label, *default_key; };
+constexpr BindingSpec kBindingSpecs[] = {
+    {"a", "A", "Z"},
+    {"b", "B", "X"},
+    {"x", "X", "A"},
+    {"y", "Y", "S"},
+    {"white", "White", "Q"},
+    {"black", "Black", "W"},
+    {"ltrig", "L Trigger", "E"},
+    {"rtrig", "R Trigger", "R"},
+    {"up", "D-Pad Up", "Up"},
+    {"down", "D-Pad Down", "Down"},
+    {"left", "D-Pad Left", "Left"},
+    {"right", "D-Pad Right", "Right"},
+    {"start", "Start", "Enter"},
+    {"back", "Back", "Backspace"},
+    // The menus' Confirm and Cancel: A and B outside fights, so they may share keys with the buttons.
+    {"confirm", "Confirm", "Z"},
+    {"cancel", "Cancel", "X"},
+};
+constexpr int kBindingCount = static_cast<int>(std::size(kBindingSpecs));
+constexpr int kFirstMenuKey = 14;
+
 int wrapIndex(int value, int count)
 {
     return count <= 0 ? 0 : (value % count + count) % count;
@@ -149,6 +206,77 @@ std::string utf8Truncate(const std::string &text, size_t max_bytes)
     size_t cut = max_bytes;
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
     return text.substr(0, cut);
+}
+
+// Splits UTF-8 into raw byte sequences, one per codepoint (or one per invalid byte).
+std::vector<std::string> utf8Units(const std::string &text)
+{
+    std::vector<std::string> units;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        size_t len = 1;
+        if ((lead & 0xE0) == 0xC0) len = 2;
+        else if ((lead & 0xF0) == 0xE0) len = 3;
+        else if ((lead & 0xF8) == 0xF0) len = 4;
+        if (i + len > text.size()) len = 1;
+        for (size_t k = 1; k < len; ++k)
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) { len = 1; break; }
+        units.push_back(text.substr(i, len));
+        i += len;
+    }
+    return units;
+}
+
+std::vector<int> decodeUtf8(const std::string &text)
+{
+    std::vector<int> codepoints;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        int cp = 0;
+        size_t len = 1;
+        if (c < 0x80) { cp = c; }
+        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
+        else { cp = 0xFFFD; }
+        bool valid = i + len <= text.size();
+        for (size_t k = 1; valid && k < len; ++k) {
+            const unsigned char next = static_cast<unsigned char>(text[i + k]);
+            if ((next & 0xC0) != 0x80) valid = false;
+            else cp = (cp << 6) | (next & 0x3F);
+        }
+        if (!valid) { cp = 0xFFFD; len = 1; }
+        codepoints.push_back(cp);
+        i += len;
+    }
+    return codepoints;
+}
+
+void trimLastCodepoint(std::string &text)
+{
+    size_t cut = text.size();
+    if (cut == 0) return;
+    --cut;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    text.resize(cut);
+}
+
+std::string baseName(const std::string &path)
+{
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string lowerAscii(std::string text)
+{
+    for (char &c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+bool endsWithIgnoreCase(const std::string &text, const char *suffix)
+{
+    const size_t len = std::strlen(suffix);
+    return text.size() >= len && SDL_strcasecmp(text.c_str() + text.size() - len, suffix) == 0;
 }
 
 // True when any open gamepad is a PlayStation one: the top bar's prompts then show its button glyphs.
@@ -195,6 +323,7 @@ bool jsonString(const std::string &text, size_t &at)
 // verbatim, so nested objects and arrays survive; false means malformed.
 bool jsonEntries(const std::string &text, std::vector<std::pair<std::string, std::string>> &entries)
 {
+    entries.clear();
     size_t at = text.find_first_not_of(" \t\r\n");
     if (at == std::string::npos || text[at] != '{') return false;
     ++at;
@@ -252,6 +381,18 @@ bool jsonDecodeString(const std::string &raw, std::string &out)
         out += raw[i];
     }
     return true;
+}
+
+// Escapes a value for a JSON string body.
+std::string jsonEscape(const std::string &value)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (const char c : value) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out;
 }
 
 const std::string *findEntry(const std::vector<std::pair<std::string, std::string>> &entries, const char *key)
@@ -331,6 +472,7 @@ Settings loadSettings(const std::string &path)
     // Settings saved before 16:10 hold only a widescreen flag.
     settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
     settings.fps = entryInt(entries, "fps", 60);
+    settings.vrr = entryBool(entries, "vrr", false);
     settings.surround = entryBool(entries, "surround", false);
     settings.hit_voices = entryBool(entries, "hitVoices", true);
     settings.hit_voice_volume = entryStr(entries, "hitVoiceVolume", "normal");
@@ -379,6 +521,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
     put("fps", std::to_string(settings.fps));
+    put("vrr", settings.vrr ? "true" : "false");
     put("skipIntro", settings.skip_intro ? "true" : "false");
     put("checkUpdates", settings.check_updates ? "true" : "false");
     put("unlockAll", settings.unlock_all ? "true" : "false");
@@ -394,14 +537,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
     put("keyboardPort", std::to_string(settings.keyboard_port & 3));
-    if (!settings.game_source.empty()) {
-        std::string quoted = "\"";
-        for (const char c : settings.game_source) {
-            if (c == '"' || c == '\\') quoted += '\\';
-            quoted += c;
-        }
-        put("game_source", quoted + '"');
-    }
+    if (!settings.game_source.empty()) put("game_source", "\"" + jsonEscape(settings.game_source) + "\"");
     const std::string temp = path + ".tmp";
     {
         std::ofstream file(temp, std::ios::trunc);
@@ -426,37 +562,84 @@ bool pointInRect(float x, float y, const SDL_FRect &r)
     return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-// Word-wraps text into the footer area's two lines; anything longer ends in "...".
-std::vector<std::string> wrap(const std::string &value, float max_px)
-{
-    const size_t width = max_px > 40.0f ? static_cast<size_t>(max_px / 8.0f) : 5;
-    std::vector<std::string> lines;
-    size_t at = 0;
-    while (lines.size() < 2) {
-        at = std::min(value.find_first_not_of(' ', at), value.size());
-        if (at == value.size()) break;
-        if (value.size() - at <= width) { lines.push_back(value.substr(at)); at = value.size(); break; }
-        size_t cut = value.rfind(' ', at + width);
-        if (cut == std::string::npos || cut <= at) cut = at + width;
-        lines.push_back(value.substr(at, cut - at));
-        at = cut;
-    }
-    if (value.find_first_not_of(' ', at) != std::string::npos && !lines.empty()) {
-        std::string &last = lines.back();
-        if (last.size() > width - 3) last = utf8Truncate(last, width - 3);
-        const size_t non_space = last.find_last_not_of(' ');
-        if (non_space != std::string::npos) last.erase(non_space + 1);
-        else last.clear();
-        last += "...";
-    }
-    return lines;
-}
-
 bool isIsoExtension(const std::string &path)
 {
-    if (path.size() > 4 && SDL_strcasecmp(path.c_str() + path.size() - 4, ".iso") == 0) return true;
-    if (path.size() > 5 && SDL_strcasecmp(path.c_str() + path.size() - 5, ".xiso") == 0) return true;
+    return endsWithIgnoreCase(path, ".iso") || endsWithIgnoreCase(path, ".xiso");
+}
+
+bool isCardImageExtension(const std::string &path)
+{
+    return endsWithIgnoreCase(path, ".cci") || endsWithIgnoreCase(path, ".3ds");
+}
+
+// Same canonical names private/keyboard.json uses (recomp-runtime/input_bindings.c).
+bool canonicalKeyName(const std::string &name, std::string &canonical)
+{
+    if (name.empty()) { canonical.clear(); return true; }
+    if (name.size() == 1) {
+        const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            canonical = std::string(1, c);
+            return true;
+        }
+        return false;
+    }
+    static const char *const named[] = {
+        "Backspace", "Tab", "Enter", "Shift", "Ctrl", "Esc", "Space",
+        "Left", "Up", "Right", "Down",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F12"
+    };
+    for (const char *each : named) {
+        if (SDL_strcasecmp(name.c_str(), each) == 0) {
+            canonical = each;
+            return true;
+        }
+    }
     return false;
+}
+
+bool keyNameFromSdl(SDL_Keycode key, std::string &name)
+{
+    if (key >= SDLK_A && key <= SDLK_Z) {
+        name = std::string(1, static_cast<char>('A' + (key - SDLK_A)));
+        return true;
+    }
+    if (key >= SDLK_0 && key <= SDLK_9) {
+        name = std::string(1, static_cast<char>('0' + (key - SDLK_0)));
+        return true;
+    }
+    switch (key) {
+    case SDLK_BACKSPACE: name = "Backspace"; return true;
+    case SDLK_TAB: name = "Tab"; return true;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER: name = "Enter"; return true;
+    case SDLK_LSHIFT:
+    case SDLK_RSHIFT: name = "Shift"; return true;
+    case SDLK_LCTRL:
+    case SDLK_RCTRL: name = "Ctrl"; return true;
+    case SDLK_ESCAPE: name = "Esc"; return true;
+    case SDLK_SPACE: name = "Space"; return true;
+    case SDLK_LEFT: name = "Left"; return true;
+    case SDLK_UP: name = "Up"; return true;
+    case SDLK_RIGHT: name = "Right"; return true;
+    case SDLK_DOWN: name = "Down"; return true;
+    case SDLK_F1: name = "F1"; return true;
+    case SDLK_F2: name = "F2"; return true;
+    case SDLK_F3: name = "F3"; return true;
+    case SDLK_F4: name = "F4"; return true;
+    case SDLK_F5: name = "F5"; return true;
+    case SDLK_F6: name = "F6"; return true;
+    case SDLK_F7: name = "F7"; return true;
+    case SDLK_F8: name = "F8"; return true;
+    case SDLK_F9: name = "F9"; return true;
+    case SDLK_F12: name = "F12"; return true;
+    default: return false;
+    }
+}
+
+bool sameBindingKind(int i, int j)
+{
+    return (i >= kFirstMenuKey) == (j >= kFirstMenuKey);
 }
 
 struct OptionalDisc {
@@ -467,9 +650,46 @@ struct OptionalDisc {
     std::string found;
 };
 
+struct FontFace {
+    std::vector<unsigned char> data;
+    stbtt_fontinfo info{};
+    bool ready = false;
+};
+
+struct TextCacheEntry {
+    SDL_Texture *texture = nullptr;
+    float width = 0, height = 0;
+};
+
+// Loads a TrueType font from the first existing candidate path.
+bool readBytes(const std::string &path, std::vector<unsigned char> &out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    if (size <= 0 || size > 64 * 1024 * 1024) return false;
+    file.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(size));
+    return static_cast<bool>(file.read(reinterpret_cast<char *>(out.data()), size));
+}
+
+bool loadFontFace(const std::string &path, FontFace &face)
+{
+    if (!readBytes(path, face.data)) { face.data.clear(); return false; }
+    const int offset = stbtt_GetFontOffsetForIndex(face.data.data(), 0);
+    if (offset < 0 || !stbtt_InitFont(&face.info, face.data.data(), offset)) {
+        face.data.clear();
+        return false;
+    }
+    face.ready = true;
+    return true;
+}
+
 struct Launcher {
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *background = nullptr;
+    SDL_Texture *hero_shade = nullptr;
     SDL_Texture *cross = nullptr, *circle = nullptr, *l1 = nullptr, *r1 = nullptr;
     SDL_Cursor *arrow_cursor = nullptr, *hand_cursor = nullptr;
     bool using_hand = false;
@@ -493,9 +713,9 @@ struct Launcher {
     // task_progress sits in its own banner so row descriptions stay visible on every page during builds.
     std::string game_source, notice, task_progress;
     SDL_Process *build = nullptr;
-    enum class TaskKind { Build, Christie, Costumes };
+    enum class TaskKind { Build, Christie, Costumes, Soundtrack, Voices };
     TaskKind task_kind = TaskKind::Build;
-    enum class Disc { None, Game, Doa3, Doa4, Costumes };
+    enum class Disc { None, Game, Doa3, Doa4, ImportDisc, Voices, Costumes };
     Disc picking = Disc::None;
     std::string doa3;
     SDL_Process *optional_plan = nullptr;
@@ -505,6 +725,11 @@ struct Launcher {
     std::string voice_receipt_before_build;
     int hit_voices_at_build_start = 0;
     std::string optional_last_error;
+    // Disc detection via tools/import_soundtrack.py --detect, and the DOA4 ISO to chain voices after its music.
+    SDL_Process *detect = nullptr;
+    std::string detect_path;
+    bool detect_fallback_build = false;
+    std::string voices_next;
 
     std::string readVoiceReceiptStamp() const
     {
@@ -529,12 +754,40 @@ struct Launcher {
     std::vector<SDL_FRect> row_rects;
     std::vector<std::vector<SDL_FRect>> seg_rects;
 
+    // Crisp TrueType text: system sans-serif fonts rasterized through stb_truetype at the
+    // physical output scale, with rounded-rect masks for anti-aliased panels and controls.
+    FontFace regular_font, bold_font;
+    bool bold_faux = false;
+    float phys_scale = 1.0f;
+    std::unordered_map<std::string, TextCacheEntry> text_cache;
+    std::unordered_map<uint64_t, SDL_Texture *> round_cache;
+
+    // In-launcher Key Bindings editor (Gameplay > Key Bindings).
+    bool bindings_open = false;
+    std::array<std::string, kBindingCount> binding_values{};
+    int binding_selected = 0;
+    int binding_listening = -1;
+    std::string bindings_hint;
+    std::array<SDL_FRect, kBindingCount> binding_button_rects{};
+    SDL_FRect bind_panel_rect{0, 0, 0, 0}, bind_defaults_rect{0, 0, 0, 0}, bind_cancel_rect{0, 0, 0, 0}, bind_save_rect{0, 0, 0, 0};
+    int hover_binding = -1;
+    bool hover_bind_defaults = false, hover_bind_cancel = false, hover_bind_save = false;
+
     const std::vector<int> &rows() const { return kPages[menu].rows; }
-    bool hasTaskBar() const { return build != nullptr || installing || optional_plan != nullptr || waiting_optional_file; }
-    bool canCancelTask() const { return build != nullptr || optional_plan != nullptr; }
+    bool hasTask() const { return build != nullptr || optional_plan != nullptr || waiting_optional_file || detect != nullptr; }
+    bool hasTaskBar() const { return hasTask() || installing; }
+    bool canCancelTask() const { return build != nullptr || optional_plan != nullptr || detect != nullptr; }
     float listStartY() const { return menu == kGamePage ? kGameListTopY : kListTopY; }
-    float listBottom() const { return hasTaskBar() ? kTaskBarY - 4 : kFooterY - 6; }
+    float listBottom() const { return hasTaskBar() ? kTaskBarY - 6 : kFooterY - 4; }
     float currentRowH() const { return menu == kGamePage ? kGameRowH : kRowH; }
+
+    int rowIndexOf(int item) const
+    {
+        const auto &r = rows();
+        for (size_t i = 0; i < r.size(); ++i)
+            if (r[i] == item) return static_cast<int>(i);
+        return 0;
+    }
 
     void computeRowLayout(std::vector<float> &y_tops, float &total_h) const
     {
@@ -561,7 +814,7 @@ struct Launcher {
         std::vector<float> y_tops;
         float total_h = 0;
         computeRowLayout(y_tops, total_h);
-        const float view_h = std::max(30.0f, listBottom() - listStartY());
+        const float view_h = std::max(40.0f, listBottom() - listStartY());
         max_scroll_px = std::max(0.0f, total_h - view_h);
         float row_top = y_tops[row];
         if (kRows[r[row]].section != nullptr) row_top = std::max(0.0f, row_top - kSectionH);
@@ -620,8 +873,10 @@ struct Launcher {
     std::string valueText(int item) const
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
-        if (item == CHOOSE_ISO || item == CHRISTIE) return "Choose ISO";
+        if (item == CHOOSE_ISO || item == CHRISTIE || item == IMPORT_DISC || item == IMPORT_VOICES) return "Choose ISO";
         if (item == IMPORT_COSTUMES) return "Choose Disc";
+        if (item == MUSIC_FOLDER) return "Open";
+        if (item == KEY_BINDINGS) return "Open Editor";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
     }
@@ -630,8 +885,7 @@ struct Launcher {
     {
         if (item == CHOOSE_ISO) {
             if (game_source.empty()) return "No ISO selected";
-            const size_t slash = game_source.find_last_of('/');
-            return slash == std::string::npos ? game_source : game_source.substr(slash + 1);
+            return baseName(game_source);
         }
         if (item == UPDATE) {
             if (!pending.empty()) return "v" + pending + " available";
@@ -661,12 +915,39 @@ struct Launcher {
             while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
             while (!line.empty() && (line.back() == '/' || line.back() == '\\')) line.pop_back();
             if (!line.empty()) {
-                const size_t slash = line.find_last_of("/\\");
-                const std::string name = slash == std::string::npos ? line : line.substr(slash + 1);
+                const std::string name = baseName(line);
                 return "DOA3, DOA4, or DOAXBV disc (DOAXBV: " + name + ")";
             }
         }
         return "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits";
+    }
+
+    // The albums tools/import_soundtrack.py has put in jukebox/ for the game's Jukebox.
+    std::string jukeboxStatus() const
+    {
+        std::vector<std::string> albums;
+        for (const char *id : {"doa3", "doa4", "doaxbv", "doad"}) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(root + "/jukebox/" + id + "/tracks.txt", ec)) {
+                std::string label = id;
+                if (label == "doaxbv") label = "DOAX";
+                else for (char &c : label) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                albums.push_back(label);
+            }
+        }
+        if (!albums.empty()) {
+            std::string text = "In the Jukebox: DOA2U";
+            for (const std::string &album : albums) text += ", " + album;
+            return text + ". Import another disc to add its soundtrack";
+        }
+        return "Import your DOA3, DOA4, DOAXBV or DOA Dimensions disc to add its soundtrack to the in-game Jukebox";
+    }
+
+    std::string pageInfo() const
+    {
+        if (menu == kUpdatePage) return updateStatus();
+        if (menu == kJukeboxPage) return jukeboxStatus();
+        return kPages[menu].info;
     }
 
     std::string rowInfo(int item) const
@@ -690,11 +971,410 @@ struct Launcher {
         return python;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // TrueType font decoding, rasterization and text caches
+    // ---------------------------------------------------------------------------------------
+    void loadFonts()
+    {
+        static const char *const regular_paths[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/gnu-free/FreeSans.ttf",
+        };
+        static const char *const bold_paths[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/gnu-free/FreeSansBold.ttf",
+        };
+        for (const char *path : regular_paths)
+            if (loadFontFace(path, regular_font)) break;
+        if (!regular_font.ready) {
+            // Distribution fallback: find a sans-serif TTF under the standard font folders.
+            std::vector<std::string> found;
+            std::error_code ec;
+            for (const char *dir : {"/usr/share/fonts", "/usr/local/share/fonts"}) {
+                if (!std::filesystem::is_directory(dir, ec)) continue;
+                for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                    std::error_code file_ec;
+                    if (!it->is_regular_file(file_ec)) continue;
+                    const std::string path = it->path().string();
+                    const std::string lower = lowerAscii(path);
+                    if (endsWithIgnoreCase(lower, ".ttf") && lower.find("sans") != std::string::npos &&
+                        lower.find("mono") == std::string::npos && lower.find("serif") == std::string::npos)
+                        found.push_back(path);
+                }
+                if (!found.empty()) break;
+            }
+            std::sort(found.begin(), found.end());
+            for (const std::string &path : found)
+                if (loadFontFace(path, regular_font)) break;
+        }
+        for (const char *path : bold_paths)
+            if (loadFontFace(path, bold_font)) break;
+        if (!bold_font.ready) {
+            std::error_code ec;
+            for (const char *dir : {"/usr/share/fonts", "/usr/local/share/fonts"}) {
+                if (!std::filesystem::is_directory(dir, ec)) continue;
+                std::vector<std::string> found;
+                for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                    std::error_code file_ec;
+                    if (!it->is_regular_file(file_ec)) continue;
+                    const std::string path = it->path().string();
+                    const std::string lower = lowerAscii(path);
+                    if (endsWithIgnoreCase(lower, ".ttf") && lower.find("sans") != std::string::npos &&
+                        lower.find("bold") != std::string::npos && lower.find("mono") == std::string::npos &&
+                        lower.find("serif") == std::string::npos)
+                        found.push_back(path);
+                }
+                std::sort(found.begin(), found.end());
+                for (const std::string &path : found)
+                    if (loadFontFace(path, bold_font)) break;
+                if (bold_font.ready) break;
+            }
+        }
+        bold_faux = regular_font.ready && !bold_font.ready;
+    }
+
+    const stbtt_fontinfo *fontFor(TextFace face, bool &faux) const
+    {
+        faux = false;
+        if (!regular_font.ready) return nullptr;
+        if (face == TextFace::Bold && bold_font.ready) return &bold_font.info;
+        if (face == TextFace::Bold) faux = true;
+        return &regular_font.info;
+    }
+
+    void clearTextures()
+    {
+        for (auto &entry : text_cache)
+            if (entry.second.texture != nullptr) SDL_DestroyTexture(entry.second.texture);
+        text_cache.clear();
+        for (auto &entry : round_cache)
+            if (entry.second != nullptr) SDL_DestroyTexture(entry.second);
+        round_cache.clear();
+    }
+
+    void updateRenderScale()
+    {
+        int ow = 0, oh = 0;
+        SDL_GetCurrentRenderOutputSize(renderer, &ow, &oh);
+        float scale = (ow > 0 && oh > 0) ? std::min(static_cast<float>(ow) / kWidth, static_cast<float>(oh) / kHeight) : 1.0f;
+        if (scale < 0.25f) scale = 0.25f;
+        if (std::fabs(scale - phys_scale) > 0.01f) {
+            phys_scale = scale;
+            clearTextures();
+        }
+    }
+
+    float textWidth(const std::string &value, TextStyle style) const
+    {
+        if (value.empty()) return 0;
+        bool faux = false;
+        const stbtt_fontinfo *font = fontFor(style.face, faux);
+        if (font == nullptr) {
+            const std::vector<std::string> units = utf8Units(value);
+            return static_cast<float>(units.size()) * 8.0f;
+        }
+        const float scale = stbtt_ScaleForPixelHeight(font, style.size);
+        float width = 0;
+        int previous = 0;
+        for (const int cp : decodeUtf8(value)) {
+            int advance = 0, lsb = 0;
+            stbtt_GetCodepointHMetrics(font, cp, &advance, &lsb);
+            width += advance * scale;
+            if (previous != 0) width += stbtt_GetCodepointKernAdvance(font, previous, cp) * scale;
+            previous = cp;
+        }
+        return width;
+    }
+
+    std::string fitText(const std::string &value, TextStyle style, float max_px) const
+    {
+        if (textWidth(value, style) <= max_px) return value;
+        std::string cut = value;
+        while (!cut.empty() && textWidth(cut + "...", style) > max_px) trimLastCodepoint(cut);
+        return cut + "...";
+    }
+
+    std::vector<std::string> wrapText(const std::string &value, TextStyle style, float max_px, int max_lines) const
+    {
+        std::vector<std::string> lines;
+        if (value.empty()) return lines;
+        const std::vector<std::string> units = utf8Units(value);
+        size_t start = 0;
+        while (start < units.size()) {
+            while (start < units.size() && units[start] == " ") ++start;
+            if (start >= units.size()) break;
+            std::string line;
+            size_t break_at = std::string::npos;
+            size_t i = start;
+            while (i < units.size()) {
+                if (units[i] == "\n") { ++i; break; }
+                std::string candidate = line + units[i];
+                if (!line.empty() && textWidth(candidate, style) > max_px) break;
+                if (line.empty() && textWidth(candidate, style) > max_px) {
+                    line = std::move(candidate);
+                    ++i;
+                    break;
+                }
+                line = std::move(candidate);
+                if (units[i] == " ") break_at = i + 1;
+                ++i;
+            }
+            if (i < units.size() && break_at != std::string::npos && break_at > start && break_at <= i) {
+                while (!line.empty() && line.back() == ' ') line.pop_back();
+                if (!line.empty()) lines.push_back(line);
+                start = break_at;
+            } else {
+                while (!line.empty() && line.back() == ' ') line.pop_back();
+                if (!line.empty()) lines.push_back(line);
+                start = i > start ? i : start + 1;
+            }
+        }
+        if (lines.empty()) lines.push_back("");
+        if (static_cast<int>(lines.size()) > max_lines) {
+            lines.resize(static_cast<size_t>(max_lines));
+            std::string &last = lines.back();
+            while (!last.empty() && textWidth(last + "...", style) > max_px) trimLastCodepoint(last);
+            last += "...";
+        }
+        return lines;
+    }
+
+    TextCacheEntry *getTextTexture(const std::string &value, TextStyle style)
+    {
+        bool faux = false;
+        const stbtt_fontinfo *font = fontFor(style.face, faux);
+        if (font == nullptr) return nullptr;
+        const bool bold_key = style.face == TextFace::Bold;
+        const char *face_key = bold_key ? (bold_font.ready ? "B" : "b") : "R";
+        const std::string key = std::string(face_key) + ":" + std::to_string(static_cast<int>(std::lround(style.size * 100.0f))) +
+            ":" + std::to_string(static_cast<int>(std::lround(phys_scale * 1000.0f))) + ":" + value;
+        const auto found = text_cache.find(key);
+        if (found != text_cache.end()) return &found->second;
+
+        const float logical_scale = stbtt_ScaleForPixelHeight(font, style.size);
+        float advance_logical = 0;
+        int previous = 0;
+        const std::vector<int> codepoints = decodeUtf8(value);
+        for (const int cp : codepoints) {
+            int advance = 0, lsb = 0;
+            stbtt_GetCodepointHMetrics(font, cp, &advance, &lsb);
+            advance_logical += advance * logical_scale;
+            if (previous != 0) advance_logical += stbtt_GetCodepointKernAdvance(font, previous, cp) * logical_scale;
+            previous = cp;
+        }
+
+        const float raster_scale = stbtt_ScaleForPixelHeight(font, style.size * phys_scale);
+        int ascent_units = 0, descent_units = 0, line_gap = 0;
+        stbtt_GetFontVMetrics(font, &ascent_units, &descent_units, &line_gap);
+        const int ascent_px = static_cast<int>(std::ceil(std::max(0, ascent_units) * raster_scale));
+        const int descent_px = static_cast<int>(std::ceil(std::max(0, -descent_units) * raster_scale));
+        const int tex_w = std::max(1, static_cast<int>(std::ceil(advance_logical * phys_scale)) + 2 + (faux ? 1 : 0));
+        const int tex_h = std::max(1, ascent_px + descent_px + 2);
+        const int baseline = 1 + ascent_px;
+        std::vector<unsigned char> coverage(static_cast<size_t>(tex_w) * tex_h, 0);
+
+        float pen_x = 1.0f;
+        previous = 0;
+        for (const int cp : codepoints) {
+            int glyph_w = 0, glyph_h = 0, x_offset = 0, y_offset = 0;
+            unsigned char *bitmap = stbtt_GetCodepointBitmapSubpixel(font, raster_scale, raster_scale, 0.0f, 0.0f,
+                cp, &glyph_w, &glyph_h, &x_offset, &y_offset);
+            if (bitmap != nullptr && glyph_w > 0 && glyph_h > 0) {
+                const int gx = static_cast<int>(std::floor(pen_x)) + x_offset;
+                const int gy = baseline + y_offset;
+                const int faux_shift = faux ? 1 : 0;
+                for (int y = 0; y < glyph_h; ++y) {
+                    const int dy = gy + y;
+                    if (dy < 0 || dy >= tex_h) continue;
+                    for (int x = 0; x < glyph_w; ++x) {
+                        const int dx = gx + x;
+                        const unsigned char value_byte = bitmap[y * glyph_w + x];
+                        if (value_byte == 0) continue;
+                        for (int shift = 0; shift <= faux_shift; ++shift) {
+                            const int sx = dx + shift;
+                            if (sx < 0 || sx >= tex_w) continue;
+                            unsigned char &dest = coverage[static_cast<size_t>(dy) * tex_w + sx];
+                            dest = std::max(dest, value_byte);
+                        }
+                    }
+                }
+                stbtt_FreeBitmap(bitmap, nullptr);
+            }
+            int advance = 0, lsb = 0;
+            stbtt_GetCodepointHMetrics(font, cp, &advance, &lsb);
+            pen_x += advance * raster_scale;
+            if (previous != 0) pen_x += stbtt_GetCodepointKernAdvance(font, previous, cp) * raster_scale;
+            previous = cp;
+        }
+
+        std::vector<unsigned char> pixels(static_cast<size_t>(tex_w) * tex_h * 4);
+        for (size_t i = 0; i < coverage.size(); ++i) {
+            pixels[i * 4 + 0] = 255;
+            pixels[i * 4 + 1] = 255;
+            pixels[i * 4 + 2] = 255;
+            pixels[i * 4 + 3] = coverage[i];
+        }
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, tex_w, tex_h);
+        if (texture == nullptr) return nullptr;
+        SDL_UpdateTexture(texture, nullptr, pixels.data(), tex_w * 4);
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+        TextCacheEntry entry;
+        entry.texture = texture;
+        entry.width = static_cast<float>(tex_w) / phys_scale;
+        entry.height = static_cast<float>(tex_h) / phys_scale;
+        auto [inserted, ok] = text_cache.emplace(key, entry);
+        if (!ok) { SDL_DestroyTexture(texture); return &inserted->second; }
+        return &inserted->second;
+    }
+
+    void drawTextIn(const SDL_FRect &rect, const std::string &value, TextStyle style, Color color,
+        Uint8 alpha = 255, int align = AlignLeft, bool ellipsis = true)
+    {
+        if (value.empty() || rect.w <= 0) return;
+        if (!regular_font.ready) {
+            // Graceful fallback when no system TTF exists: SDL's built-in 8x8 font.
+            std::string text = value;
+            const size_t units = utf8Units(text).size();
+            if (ellipsis && static_cast<float>(units) * 8.0f > rect.w) {
+                const size_t keep = rect.w > 24.0f ? static_cast<size_t>((rect.w - 24.0f) / 8.0f) : 1;
+                text = utf8Truncate(text, keep) + "...";
+            }
+            const float width = static_cast<float>(utf8Units(text).size()) * 8.0f;
+            float x = rect.x;
+            if (align == AlignCenter) x = rect.x + (rect.w - width) * 0.5f;
+            else if (align == AlignRight) x = rect.x + rect.w - width;
+            const float y = rect.y + (rect.h - 8.0f) * 0.5f;
+            SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, alpha);
+            SDL_RenderDebugText(renderer, x, y, text.c_str());
+            return;
+        }
+        std::string text = value;
+        if (ellipsis && textWidth(text, style) > rect.w) text = fitText(text, style, rect.w);
+        TextCacheEntry *entry = getTextTexture(text, style);
+        if (entry == nullptr || entry->texture == nullptr) return;
+        float x = rect.x;
+        if (align == AlignCenter) x = rect.x + (rect.w - entry->width) * 0.5f;
+        else if (align == AlignRight) x = rect.x + rect.w - entry->width;
+        const float y = rect.y + (rect.h - entry->height) * 0.5f;
+        const SDL_FRect dst{x, y, entry->width, entry->height};
+        SDL_SetTextureColorMod(entry->texture, color.r, color.g, color.b);
+        SDL_SetTextureAlphaMod(entry->texture, alpha);
+        SDL_RenderTexture(renderer, entry->texture, nullptr, &dst);
+    }
+
+    void drawTextShadowed(const SDL_FRect &rect, const std::string &value, TextStyle style, Color color, int align)
+    {
+        const SDL_FRect shadow{rect.x + 2, rect.y + 2, rect.w, rect.h};
+        drawTextIn(shadow, value, style, {20, 14, 10}, 230, align);
+        drawTextIn(rect, value, style, color, 255, align);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // SDL drawing primitives
+    // ---------------------------------------------------------------------------------------
+    void fill(const SDL_FRect &rect, Color color, Uint8 alpha = 255)
+    {
+        if (rect.w <= 0 || rect.h <= 0) return;
+        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, alpha);
+        SDL_RenderFillRect(renderer, &rect);
+    }
+
+    SDL_Texture *roundedMask(int w, int h, int radius, int border_width, bool border)
+    {
+        const uint64_t key = (static_cast<uint64_t>(w) << 48) | (static_cast<uint64_t>(h) << 32) |
+            (static_cast<uint64_t>(radius) << 16) | static_cast<uint64_t>(border_width) | (border ? (1ull << 63) : 0);
+        const auto found = round_cache.find(key);
+        if (found != round_cache.end()) return found->second;
+
+        std::vector<unsigned char> pixels(static_cast<size_t>(w) * h * 4, 0);
+        const float half_w = w * 0.5f, half_h = h * 0.5f;
+        const float r = static_cast<float>(std::clamp(radius, 0, std::min(w, h) / 2));
+        const float bw = static_cast<float>(std::max(0, border_width));
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const float px = x + 0.5f, py = y + 0.5f;
+                const float qx = std::fabs(px - half_w) - (half_w - r);
+                const float qy = std::fabs(py - half_h) - (half_h - r);
+                const float ax = std::max(qx, 0.0f), ay = std::max(qy, 0.0f);
+                const float d = std::sqrt(ax * ax + ay * ay) + std::min(std::max(qx, qy), 0.0f) - r;
+                const float outer = std::clamp(0.5f - d, 0.0f, 1.0f);
+                float coverage = outer;
+                if (border) {
+                    const float inner = std::clamp(0.5f - (d + bw), 0.0f, 1.0f);
+                    coverage = std::max(0.0f, outer - inner);
+                }
+                const size_t at = (static_cast<size_t>(y) * w + x) * 4;
+                pixels[at + 0] = 255;
+                pixels[at + 1] = 255;
+                pixels[at + 2] = 255;
+                pixels[at + 3] = static_cast<unsigned char>(std::lround(coverage * 255.0f));
+            }
+        }
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (texture == nullptr) return nullptr;
+        SDL_UpdateTexture(texture, nullptr, pixels.data(), w * 4);
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+        round_cache.emplace(key, texture);
+        return texture;
+    }
+
+    void rounded(const SDL_FRect &rect, float radius, Color color, Uint8 alpha = 255)
+    {
+        if (rect.w <= 0 || rect.h <= 0 || alpha == 0) return;
+        const int wp = std::max(1, static_cast<int>(std::lround(rect.w * phys_scale)));
+        const int hp = std::max(1, static_cast<int>(std::lround(rect.h * phys_scale)));
+        const int rp = static_cast<int>(std::lround(std::max(0.0f, radius) * phys_scale));
+        SDL_Texture *texture = roundedMask(wp, hp, rp, 0, false);
+        if (texture == nullptr) return;
+        SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
+        SDL_SetTextureAlphaMod(texture, alpha);
+        const SDL_FRect dst{rect.x, rect.y, static_cast<float>(wp) / phys_scale, static_cast<float>(hp) / phys_scale};
+        SDL_RenderTexture(renderer, texture, nullptr, &dst);
+    }
+
+    void roundedOutline(const SDL_FRect &rect, float radius, Color color, Uint8 alpha = 255, float width = 1.0f)
+    {
+        if (rect.w <= 0 || rect.h <= 0 || alpha == 0) return;
+        const int wp = std::max(1, static_cast<int>(std::lround(rect.w * phys_scale)));
+        const int hp = std::max(1, static_cast<int>(std::lround(rect.h * phys_scale)));
+        const int rp = static_cast<int>(std::lround(std::max(0.0f, radius) * phys_scale));
+        const int bwp = std::max(1, static_cast<int>(std::lround(width * phys_scale)));
+        SDL_Texture *texture = roundedMask(wp, hp, rp, bwp, true);
+        if (texture == nullptr) return;
+        SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
+        SDL_SetTextureAlphaMod(texture, alpha);
+        const SDL_FRect dst{rect.x, rect.y, static_cast<float>(wp) / phys_scale, static_cast<float>(hp) / phys_scale};
+        SDL_RenderTexture(renderer, texture, nullptr, &dst);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Updates
+    // ---------------------------------------------------------------------------------------
     void startUpdate(bool quietly)
     {
         if (update != nullptr) return;
         if (!updater_available) { if (!quietly) notice = updateStatus(); return; }
-        if (!pending.empty() && (build != nullptr || optional_plan != nullptr || waiting_optional_file)) { notice = "Wait for the current task to finish"; return; }
+        if (!pending.empty() && hasTask()) { notice = "Wait for the current task to finish"; return; }
         const bool will_install = !pending.empty();
         quiet = quietly;
         const std::string script = root + "/tools/update.py";
@@ -719,7 +1399,7 @@ struct Launcher {
         update = nullptr;
         const bool was_installing = installing;
         installing = false;
-        if (build == nullptr && optional_plan == nullptr && !waiting_optional_file) task_progress.clear();
+        if (build == nullptr && optional_plan == nullptr && detect == nullptr && !waiting_optional_file) task_progress.clear();
         std::string output(data != nullptr ? data : "");
         SDL_free(data);
         const size_t end = output.find_last_not_of(" \r\n");
@@ -738,7 +1418,7 @@ struct Launcher {
             status = pending.empty() ? "You have the latest version" : "Version " + pending + " is available. Choose Install";
             if (!quiet) notice = status;
         } else if (!quiet) {
-            status = output.empty() ? "Update failed (exit " + std::to_string(code) + ")" : utf8Truncate(output, 72);
+            status = output.empty() ? "Update failed (exit " + std::to_string(code) + ")" : utf8Truncate(output, 90);
             notice = status;
         }
     }
@@ -754,9 +1434,13 @@ struct Launcher {
         return true;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Row actions, disc detection and imports
+    // ---------------------------------------------------------------------------------------
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == IMPORT_COSTUMES || item == MUSIC_FOLDER;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == IMPORT_COSTUMES ||
+            item == MUSIC_FOLDER || item == IMPORT_DISC || item == IMPORT_VOICES || item == KEY_BINDINGS;
     }
 
     void resetCurrentPage()
@@ -774,6 +1458,23 @@ struct Launcher {
         }
     }
 
+    void openMusicFolder()
+    {
+        std::error_code error;
+        const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
+        if (folder.empty()) return;
+        std::filesystem::create_directories(folder, error);
+        std::string url = "file://";
+        for (unsigned char c : folder.string()) {
+            if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
+            else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
+        }
+        if (SDL_OpenURL(url.c_str()))
+            notice = "Put MP3, WAV or FLAC songs in user_music; they appear in the Jukebox as USER";
+        else
+            notice = "Open " + folder.string() + " for your own songs";
+    }
+
     int activate(int item)
     {
         if (!isButton(item)) { change(item, 1); return -1; }
@@ -784,28 +1485,19 @@ struct Launcher {
             return -1;
         }
         if (item == IMPORT_COSTUMES) { chooseDisc(Disc::Costumes); return -1; }
-        if (item == CHOOSE_ISO) { chooseDisc(); return -1; }
+        if (item == CHOOSE_ISO) { chooseDisc(Disc::Game); return -1; }
+        if (item == IMPORT_DISC) { chooseDisc(Disc::ImportDisc); return -1; }
+        if (item == IMPORT_VOICES) { chooseDisc(Disc::Voices); return -1; }
+        if (item == KEY_BINDINGS) { openBindings(); return -1; }
         if (item == UPDATE) { startUpdate(false); return -1; }
-        if (item == MUSIC_FOLDER) {
-            std::error_code error;
-            const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
-            if (folder.empty()) return -1;
-            std::filesystem::create_directories(folder, error);
-            std::string url = "file://";
-            for (unsigned char c : folder.string()) {
-                if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
-                else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
-            }
-            SDL_OpenURL(url.c_str());
-            return -1;
-        }
+        if (item == MUSIC_FOLDER) { openMusicFolder(); return -1; }
         return -1;
     }
 
     int pressPrimaryCta()
     {
         if (waitForInstall()) return -1;
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return -1; }
+        if (hasTask()) { notice = "Wait for the current task to finish"; return -1; }
         if (built) return play();
         menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
         chooseDisc();
@@ -822,14 +1514,13 @@ struct Launcher {
             const std::string version = installedVersion(root);
             return "Updated to " + (version.empty() ? std::string("a new version") : version) + ". Choose Play to rebuild";
         }
-        const size_t slash = game_source.find_last_of('/');
-        return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + game_source.substr(slash == std::string::npos ? 0 : slash + 1) + ". ")
+        return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + baseName(game_source) + ". ")
             + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
     }
 
     void useDisc(const std::string &path)
     {
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
+        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
         if (installing) { notice = "Wait for the update to finish"; return; }
         SDL_PathInfo path_info;
         if (!isIsoExtension(path) || !SDL_GetPathInfo(path.c_str(), &path_info) || path_info.type != SDL_PATHTYPE_FILE) {
@@ -869,23 +1560,133 @@ struct Launcher {
     void chooseDisc(Disc disc = Disc::Game)
     {
         if (picking != Disc::None) return;
-        if (build != nullptr || installing || optional_plan != nullptr || waiting_optional_file) { notice = "Wait for the current task to finish"; return; }
+        if (hasTask() || installing) { notice = "Wait for the current task to finish"; return; }
         static SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
         static SDL_DialogFileFilter costume_disc[] = {{"DOA3 / DOA4 / DOAXBV disc", "iso;xiso;afs"}, {"All files", "*"}};
+        static SDL_DialogFileFilter import_disc[] = {{"Dead or Alive disc image", "iso;xiso;cci;3ds"}, {"All files", "*"}};
+        static SDL_DialogFileFilter voice_disc[] = {{"Xbox 360 disc image", "iso;xiso"}, {"All files", "*"}};
         picking = disc;
         const SDL_PropertiesID props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, disc == Disc::Costumes ? costume_disc : iso);
+        SDL_DialogFileFilter *filters = iso;
+        if (disc == Disc::Costumes) filters = costume_disc;
+        else if (disc == Disc::ImportDisc) filters = import_disc;
+        else if (disc == Disc::Voices) filters = voice_disc;
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, filters);
         SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
-        if (disc == Disc::Costumes)
+        if (disc == Disc::Game)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Dead or Alive Ultimate Disc 2 ISO");
+        else if (disc == Disc::Costumes)
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
                 "Choose a DOA3, DOA4, or DOAXBV disc (.iso, or datahdd.afs in an extracted DOAXBV folder)");
-        else if (disc != Disc::Game)
-            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, disc == Disc::Doa3
-                ? "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)"
-                : "Choose your Dead or Alive 4 ISO for Christie's slope throws");
+        else if (disc == Disc::Doa3)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)");
+        else if (disc == Disc::Doa4)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                "Choose your Dead or Alive 4 ISO for Christie's slope throws");
+        else if (disc == Disc::ImportDisc)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                "Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc image");
+        else if (disc == Disc::Voices)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                "Import voices from your Dead or Alive 4 ISO");
         SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
         SDL_DestroyProperties(props);
+    }
+
+    void startDetect(const std::string &path, bool fallback_build)
+    {
+        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
+        if (installing) { notice = "Wait for the update to finish"; return; }
+        const std::string python = pythonExecutable();
+        const std::string script = root + "/tools/import_soundtrack.py";
+        const char *args[] = {python.c_str(), script.c_str(), "--detect", path.c_str(), nullptr};
+        detect = SDL_CreateProcess(args, true);
+        if (detect == nullptr) {
+            notice = std::string("Cannot check disc: ") + SDL_GetError();
+            return;
+        }
+        detect_path = path;
+        detect_fallback_build = fallback_build;
+        task_progress = "Checking disc: " + baseName(path) + "...";
+        notice.clear();
+    }
+
+    void pollDetect()
+    {
+        if (detect == nullptr) return;
+        int code = 0;
+        if (!SDL_WaitProcess(detect, false, &code)) return;
+        char *data = static_cast<char *>(SDL_ReadProcess(detect, nullptr, nullptr));
+        SDL_DestroyProcess(detect);
+        detect = nullptr;
+        const std::string path = detect_path;
+        const bool fallback = detect_fallback_build;
+        detect_path.clear();
+        task_progress.clear();
+        std::string output(data != nullptr ? data : "");
+        SDL_free(data);
+        std::string last;
+        std::istringstream lines(output);
+        for (std::string line; std::getline(lines, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            const size_t start = line.find_first_not_of(" \t");
+            if (start == std::string::npos) continue;
+            last = line.substr(start);
+        }
+        const std::string name = baseName(path);
+        if (code != 0) {
+            std::string text = "Cannot check " + name;
+            if (!last.empty()) text += ": " + utf8Truncate(last, 80);
+            if (fallback) text += ". To build, choose Disc 2 ISO on the Game page";
+            notice = text;
+            return;
+        }
+        if (last == "doa3" || last == "doa4" || last == "doaxbv" || last == "doad") {
+            startDiscImport(path, last == "doa4");
+        } else if (last == "doa2u" && fallback) {
+            useDisc(path);
+        } else if (isCardImageExtension(path)) {
+            notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
+        } else if (last == "doa2u") {
+            notice = "That is your Disc 2 ISO; choose it on the Game page to build the game.";
+        } else if (fallback) {
+            notice = name + " is not Disc 2 or a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc.";
+        } else {
+            notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import.";
+        }
+    }
+
+    void startDiscImport(const std::string &path, bool chain_voices)
+    {
+        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
+        if (installing) { notice = "Wait for the update to finish"; return; }
+        voices_next = chain_voices ? path : "";
+        const std::string python = pythonExecutable();
+        const std::string script = root + "/tools/import_soundtrack.py";
+        const std::vector<const char *> args{python.c_str(), script.c_str(), path.c_str()};
+        startTask(args, TaskKind::Soundtrack);
+        if (build == nullptr) { voices_next.clear(); return; }
+        menu = kJukeboxPage;
+        in_page = true;
+        row = rowIndexOf(IMPORT_DISC);
+        scroll_px = 0;
+    }
+
+    void startVoicesImport(const std::string &path)
+    {
+        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
+        if (installing) { notice = "Wait for the update to finish"; return; }
+        const std::string python = pythonExecutable();
+        const std::string script = root + "/tools/import_doa4_voices.py";
+        const std::vector<const char *> args{python.c_str(), script.c_str(), path.c_str()};
+        startTask(args, TaskKind::Voices);
+        if (build == nullptr) return;
+        menu = kAudioPage;
+        in_page = true;
+        row = rowIndexOf(IMPORT_VOICES);
+        scroll_px = 0;
     }
 
     void discPicked(const char *path)
@@ -894,11 +1695,20 @@ struct Launcher {
         picking = Disc::None;
         if (!path || disc == Disc::None) return;
         if (disc == Disc::Game) { useDisc(path); return; }
-        if (hasTaskBar()) { notice = "Wait for the current task to finish"; return; }
+        if (disc == Disc::ImportDisc) { startDetect(path, false); return; }
+        if (disc == Disc::Voices) { startVoicesImport(path); return; }
+        if (hasTask() || installing) { notice = "Wait for the current task to finish"; return; }
         if (disc == Disc::Costumes) {
             const std::string python = pythonExecutable();
             const std::string script = root + "/tools/optional_discs.py";
-            startTask({python.c_str(), script.c_str(), "--import-costumes", path}, TaskKind::Costumes);
+            const std::vector<const char *> args{python.c_str(), script.c_str(), "--import-costumes", path};
+            startTask(args, TaskKind::Costumes);
+            if (build != nullptr) {
+                menu = kGameplayPage;
+                in_page = true;
+                row = rowIndexOf(IMPORT_COSTUMES);
+                scroll_px = 0;
+            }
             return;
         }
         if (!built) { notice = "Build the game first, then import Christie"; return; }
@@ -919,6 +1729,32 @@ struct Launcher {
         std::vector<const char *> args{python.c_str(), script.c_str(), doa3.c_str()};
         if (disc == Disc::Doa4) args.insert(args.end(), {"--doa4", path});
         startTask(args, TaskKind::Christie);
+        if (build != nullptr) {
+            menu = kGameplayPage;
+            in_page = true;
+            row = rowIndexOf(CHRISTIE);
+            scroll_px = 0;
+        }
+    }
+
+    // Drops are checked the same way as choosing Import Disc or the macOS/Windows launchers.
+    void handleDrop(const char *data)
+    {
+        if (data == nullptr || data[0] == '\0') return;
+        if (bindings_open) { notice = "Close the Key Bindings editor first"; return; }
+        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
+        if (installing) { notice = "Wait for the update to finish"; return; }
+        const std::string path = data;
+        if (!isIsoExtension(path) && !isCardImageExtension(path)) {
+            notice = "Drop a Disc 2 .iso/.xiso, a DOA3/DOA4/DOAXBV disc image, or a decrypted Dimensions .cci/.3ds";
+            return;
+        }
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE) {
+            notice = "Drop a Dead or Alive disc image file";
+            return;
+        }
+        startDetect(path, true);
     }
 
     static bool onSteamOS()
@@ -931,8 +1767,8 @@ struct Launcher {
 
     void startBuild()
     {
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) return;
-        if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
+        if (hasTask()) return;
+        if (installing) { notice = "Wait for the update to finish"; return; }
         if (game_source.empty()) { notice = "Choose your Disc 2 ISO first"; return; }
         optional_discs.clear();
         optional_prompt_index = 0;
@@ -1112,7 +1948,7 @@ struct Launcher {
 
     void startUpdateBuild()
     {
-        if (build != nullptr || optional_plan != nullptr || waiting_optional_file) return;
+        if (hasTask()) return;
         if (update != nullptr && installing) { notice = "Wait for the update to finish"; return; }
         const std::string script = root + (onSteamOS() ? "/build_steamdeck.sh" : "/build_game.sh");
         update_build = true;
@@ -1126,12 +1962,21 @@ struct Launcher {
         notice = "Updated to " + (version.empty() ? std::string("a new version") : version) + ": rebuilding the game...";
     }
 
+    static const char *taskLogPath(TaskKind kind)
+    {
+        switch (kind) {
+        case TaskKind::Christie: return "/private/christie-import.log";
+        case TaskKind::Costumes: return "/private/costume-import.log";
+        case TaskKind::Soundtrack: return "/private/import.log";
+        case TaskKind::Voices: return "/private/voice-import.log";
+        default: return "/private/build.log";
+        }
+    }
+
     void startTask(const std::vector<const char *> &command, TaskKind kind)
     {
         SDL_CreateDirectory((root + "/private").c_str());
-        const std::string log = root + (kind == TaskKind::Christie ? "/private/christie-import.log"
-            : kind == TaskKind::Costumes ? "/private/costume-import.log"
-            : "/private/build.log");
+        const std::string log = root + taskLogPath(kind);
         const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
                             "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
                             "exec \"$@\" >\"$log\" 2>&1 </dev/null";
@@ -1142,6 +1987,8 @@ struct Launcher {
         if (build == nullptr) {
             notice = std::string(kind == TaskKind::Christie ? "Cannot start Christie import: "
                 : kind == TaskKind::Costumes ? "Cannot start costume import: "
+                : kind == TaskKind::Soundtrack ? "Cannot start soundtrack import: "
+                : kind == TaskKind::Voices ? "Cannot start voice import: "
                 : "Cannot start the build: ") + SDL_GetError();
             return;
         }
@@ -1151,11 +1998,14 @@ struct Launcher {
         }
         build_pid = static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(build), SDL_PROP_PROCESS_PID_NUMBER, 0));
         build_start = SDL_GetTicks();
+        next_log = 0;
         stop_armed = false;
         task_kind = kind;
         task_progress = kind == TaskKind::Christie ? "Importing Christie..."
             : kind == TaskKind::Costumes ? "Importing costumes..."
-            : "BUILDING 00:00 Starting...";
+            : kind == TaskKind::Soundtrack ? "Importing soundtrack..."
+            : kind == TaskKind::Voices ? "Importing DOA4 voices..."
+            : (update_build ? "REBUILDING 00:00 Starting..." : "BUILDING 00:00 Starting...");
         notice.clear();
     }
 
@@ -1175,6 +2025,14 @@ struct Launcher {
         return text;
     }
 
+    bool logContains(const char *rel, const std::string &needle) const
+    {
+        std::ifstream file(root + rel, std::ios::binary);
+        if (!file) return false;
+        std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        return text.find(needle) != std::string::npos;
+    }
+
     void pollBuild()
     {
         if (build == nullptr) return;
@@ -1182,12 +2040,18 @@ struct Launcher {
         if (!SDL_WaitProcess(build, false, &code)) {
             const Uint64 now = SDL_GetTicks();
             if (stop_armed && now >= stop_deadline) stop_armed = false;
-            if (task_kind == TaskKind::Build && now >= next_log) {
+            if (now >= next_log) {
                 next_log = now + 500;
                 const Uint64 seconds = (now - build_start) / 1000;
                 char clock[16];
                 std::snprintf(clock, sizeof clock, "%02d:%02d ", static_cast<int>(seconds / 60), static_cast<int>(seconds % 60));
-                task_progress = utf8Truncate(std::string(update_build ? "REBUILDING " : "BUILDING ") + clock + logTail(), 60);
+                const char *label = task_kind == TaskKind::Build ? (update_build ? "REBUILDING " : "BUILDING ")
+                    : task_kind == TaskKind::Christie ? "IMPORTING CHRISTIE "
+                    : task_kind == TaskKind::Costumes ? "IMPORTING COSTUMES "
+                    : task_kind == TaskKind::Soundtrack ? "IMPORTING "
+                    : "IMPORTING VOICES ";
+                const std::string tail = logTail(taskLogPath(task_kind));
+                task_progress = utf8Truncate(std::string(label) + clock + (tail.empty() ? std::string("...") : tail), 120);
             }
             return;
         }
@@ -1205,10 +2069,54 @@ struct Launcher {
         if (finished == TaskKind::Costumes) {
             const std::string tail = logTail("/private/costume-import.log");
             if (code == 0) {
-                notice = tail.empty() ? "Costumes imported." : utf8Truncate(tail, 72);
+                notice = tail.empty() ? "Costumes imported." : utf8Truncate(tail, 140);
             } else {
                 const std::string head = tail.empty() ? "Costume import failed" : "Costume import failed: " + tail;
-                notice = utf8Truncate(head, 48) + " (see private/costume-import.log)";
+                notice = utf8Truncate(head, 140) + " (see private/costume-import.log)";
+            }
+            return;
+        }
+        if (finished == TaskKind::Soundtrack) {
+            const std::string chain_iso = voices_next;
+            voices_next.clear();
+            if (code == 0 && !chain_iso.empty()) {
+                startVoicesImport(chain_iso);
+                return;
+            }
+            if (code == 0) {
+                if (logContains("/private/import.log", "Warning: DOA3 costumes")) {
+                    notice = "Soundtrack imported, but DOA3 costumes failed; see private/import.log";
+                } else {
+                    const std::string tail = logTail("/private/import.log");
+                    if (tail.rfind("DOA3 soundtrack and costumes imported.", 0) == 0)
+                        notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                    else if (tail.rfind("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", 0) == 0)
+                        notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
+                    else if (tail.rfind("DOA3 soundtrack", 0) == 0)
+                        notice = utf8Truncate(tail, 140);
+                    else
+                        notice = "Imported. Open JUKEBOX in the game's main menu";
+                }
+            } else {
+                const std::string tail = logTail("/private/import.log");
+                const std::string head = tail.empty() ? "Import failed" : "Import failed: " + tail;
+                notice = utf8Truncate(head, 140) + " (see private/import.log)";
+            }
+            return;
+        }
+        if (finished == TaskKind::Voices) {
+            const std::string tail = logTail("/private/voice-import.log");
+            if (code == 0) {
+                bool enabled = false;
+                if (choice[HIT_VOICES] == 0) {
+                    choice[HIT_VOICES] = defaults[HIT_VOICES];
+                    enabled = true;
+                }
+                notice = enabled ? "Voices imported. Hit Voices is on; adjust its volume on the Audio page"
+                                 : "Voices imported. Existing clip selections are kept";
+            } else {
+                const std::string head = tail.empty() ? "Voice import failed" : "Voice import failed: " + tail;
+                notice = utf8Truncate(head, 140) + " (see private/voice-import.log)";
             }
             return;
         }
@@ -1229,13 +2137,22 @@ struct Launcher {
         } else {
             const std::string tail = logTail();
             const std::string head = tail.rfind("Build failed", 0) == 0 ? tail : "Build failed: " + tail;
-            notice = utf8Truncate(head, 48) + " (see private/build.log)";
+            notice = utf8Truncate(head, 120) + " (see private/build.log)";
             if (menu == kGamePage) { in_page = true; row = kDiscRow; scroll_px = 0; }
         }
     }
 
     void stopBuild()
     {
+        if (detect != nullptr) {
+            SDL_KillProcess(detect, true);
+            SDL_WaitProcess(detect, true, nullptr);
+            SDL_DestroyProcess(detect);
+            detect = nullptr;
+            detect_path.clear();
+            task_progress.clear();
+            notice = "Disc check cancelled";
+        }
         if (optional_plan != nullptr) {
             SDL_KillProcess(optional_plan, true);
             SDL_WaitProcess(optional_plan, true, nullptr);
@@ -1259,11 +2176,14 @@ struct Launcher {
         SDL_WaitProcess(build, true, nullptr);
         SDL_DestroyProcess(build);
         build = nullptr;
+        voices_next.clear();
         task_progress.clear();
         stop_armed = false;
         update_build = false;
         notice = task_kind == TaskKind::Christie ? "Christie import cancelled"
             : task_kind == TaskKind::Costumes ? "Costume import cancelled"
+            : task_kind == TaskKind::Soundtrack ? "Disc import cancelled"
+            : task_kind == TaskKind::Voices ? "Voice import cancelled"
             : "Build cancelled";
         task_kind = TaskKind::Build;
     }
@@ -1278,6 +2198,8 @@ struct Launcher {
             stop_deadline = now + 4000;
             notice = task_kind == TaskKind::Christie ? "Exit again or click Cancel to stop importing Christie"
                 : task_kind == TaskKind::Costumes ? "Exit again or click Cancel to stop importing costumes"
+                : task_kind == TaskKind::Soundtrack ? "Exit again or click Cancel to stop importing the soundtrack"
+                : task_kind == TaskKind::Voices ? "Exit again or click Cancel to stop importing voices"
                 : "A build is running. Exit again (or click Cancel) to stop it";
             return -1;
         }
@@ -1287,13 +2209,14 @@ struct Launcher {
     int play()
     {
         if (waitForInstall()) return -1;
-        const bool busy = build != nullptr || optional_plan != nullptr || waiting_optional_file;
-        if (busy || !built) {
-            menu = kGamePage;
-            in_page = true;
-            row = kDiscRow;
-            scroll_px = 0;
-            notice = busy ? "Wait for the current task to finish" : "Choose or drop your Disc 2 ISO to build the game";
+        if (hasTask()) {
+            menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
+            notice = "Wait for the current task to finish";
+            return -1;
+        }
+        if (!built) {
+            menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
+            notice = "Choose or drop your Disc 2 ISO to build the game";
             return -1;
         }
         if (needs_rebuild || needsUpdateRebuild(root)) {
@@ -1306,18 +2229,21 @@ struct Launcher {
 
     int accept()
     {
+        if (bindings_open) return -1;
         if (!in_page) { in_page = true; row = 0; clampScroll(); return -1; }
         return activate(rows()[row]);
     }
 
     int back(bool can_close)
     {
+        if (bindings_open) { closeBindings(); return -1; }
         if (in_page) { in_page = false; return -1; }
         return can_close ? exitRequested() : -1;
     }
 
     void move(int dx, int dy)
     {
+        if (bindings_open) return;
         if (!in_page) {
             if (dy != 0) switchPage(dy);
             else if (dx > 0) accept();
@@ -1332,6 +2258,7 @@ struct Launcher {
 
     void switchPage(int step)
     {
+        if (bindings_open) return;
         menu = wrapIndex(menu + step, kPageCount);
         row = 0;
         scroll_px = 0;
@@ -1348,148 +2275,533 @@ struct Launcher {
         if (target != nullptr) SDL_SetCursor(target);
     }
 
-    void fill(const SDL_FRect &rect, Color color, Uint8 alpha = 255)
+    // ---------------------------------------------------------------------------------------
+    // Key Bindings editor (mirrors KeyBindingsDialog in tools/launcher.cs)
+    // ---------------------------------------------------------------------------------------
+    void loadBindingValues(std::array<std::string, kBindingCount> &out) const
     {
-        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, alpha);
-        SDL_RenderFillRect(renderer, &rect);
+        for (int i = 0; i < kBindingCount; ++i) out[i] = kBindingSpecs[i].default_key;
+        std::ifstream file(root + "/private/keyboard.json", std::ios::binary);
+        if (!file) return;
+        const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        std::vector<std::pair<std::string, std::string>> entries;
+        if (!jsonEntries(text, entries)) return;
+        std::array<bool, kBindingCount> given{};
+        for (int i = 0; i < kBindingCount; ++i) {
+            const std::string *raw = findEntry(entries, kBindingSpecs[i].json_key);
+            std::string decoded, canonical;
+            if (raw != nullptr && jsonDecodeString(*raw, decoded) &&
+                (decoded.empty() || canonicalKeyName(decoded, canonical))) {
+                out[i] = decoded.empty() ? std::string() : canonical;
+                given[i] = true;
+            }
+        }
+        // Replay the game's menu keys: A's and B's keys from a file before them, then "confirm" and
+        // "cancel" in file order, each swapping with the other menu key that held it.
+        std::array<std::string, 2> menu_keys{
+            kBindingSpecs[kFirstMenuKey].default_key,
+            kBindingSpecs[kFirstMenuKey + 1].default_key
+        };
+        const auto setMenuKey = [&menu_keys](int m, const std::string &key) {
+            for (int k = 0; k < 2; ++k)
+                if (SDL_strcasecmp(menu_keys[k].c_str(), key.c_str()) == 0) menu_keys[k] = menu_keys[m];
+            menu_keys[m] = key;
+        };
+        for (int m = 0; m < 2; ++m)
+            if (given[m] && !out[m].empty()) setMenuKey(m, out[m]);
+        for (const auto &entry : entries)
+            for (int m = 0; m < 2; ++m)
+                if (entry.first == kBindingSpecs[kFirstMenuKey + m].json_key &&
+                    given[kFirstMenuKey + m] && !out[kFirstMenuKey + m].empty())
+                    setMenuKey(m, out[kFirstMenuKey + m]);
+        for (int m = 0; m < 2; ++m) {
+            out[kFirstMenuKey + m] = menu_keys[m];
+            given[kFirstMenuKey + m] = true;
+        }
+        for (int i = 0; i < kBindingCount; ++i)
+            for (int j = 0; j < kBindingCount; ++j)
+                if (!given[i] && given[j] && sameBindingKind(i, j) && !out[i].empty() &&
+                    SDL_strcasecmp(out[i].c_str(), out[j].c_str()) == 0)
+                    out[i].clear();
     }
 
-    void outline(const SDL_FRect &rect, Color color, Uint8 alpha = 255)
+    bool saveBindingValues(const std::array<std::string, kBindingCount> &values, std::string &error) const
     {
-        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, alpha);
-        SDL_RenderRect(renderer, &rect);
+        const std::string path = root + "/private/keyboard.json";
+        std::vector<std::pair<std::string, std::string>> entries;
+        std::ifstream existing(path, std::ios::binary);
+        if (existing.is_open()) {
+            const std::string text{std::istreambuf_iterator<char>(existing), std::istreambuf_iterator<char>()};
+            existing.close();
+            if (text.find_first_not_of(" \t\r\n") != std::string::npos && !jsonEntries(text, entries)) {
+                error = "Cannot read private/keyboard.json";
+                return false;
+            }
+        } else {
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec) || ec) {
+                error = "Cannot read private/keyboard.json";
+                return false;
+            }
+        }
+        const auto put = [&entries](const std::string &key, const std::string &value) {
+            for (auto &entry : entries)
+                if (entry.first == key) { entry.second = value; return; }
+            entries.emplace_back(key, value);
+        };
+        for (int i = 0; i < kBindingCount; ++i) {
+            // The game refuses an empty Confirm or Cancel, so write the default instead.
+            std::string key = values[i];
+            if (key.empty() && i >= kFirstMenuKey) key = kBindingSpecs[i].default_key;
+            put(kBindingSpecs[i].json_key, "\"" + jsonEscape(key) + "\"");
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(root + "/private", ec);
+        const std::string temp = path + ".tmp";
+        {
+            std::ofstream file(temp, std::ios::trunc);
+            file << "{\n";
+            for (size_t i = 0; i < entries.size(); ++i)
+                file << (i == 0 ? "  \"" : ",\n  \"") << entries[i].first << "\": " << entries[i].second;
+            file << "\n}\n";
+            file.close();
+            if (!file) {
+                std::remove(temp.c_str());
+                error = "Cannot write private/keyboard.json";
+                return false;
+            }
+        }
+        std::filesystem::rename(temp, path, ec);
+        if (ec) {
+            std::remove(temp.c_str());
+            error = "Cannot write private/keyboard.json";
+            return false;
+        }
+        return true;
     }
 
-    void text(float x, float y, const std::string &value, Color color, float scale = 1)
+    void openBindings()
     {
-        SDL_SetRenderScale(renderer, scale, scale);
-        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
-        SDL_RenderDebugText(renderer, x / scale, y / scale, value.c_str());
-        SDL_SetRenderScale(renderer, 1, 1);
+        loadBindingValues(binding_values);
+        binding_selected = 0;
+        binding_listening = -1;
+        bindings_hint = "Click a key to rebind it. Click it again to cancel.";
+        hover_binding = -1;
+        hover_bind_defaults = hover_bind_cancel = hover_bind_save = false;
+        bindings_open = true;
     }
 
-    void chrome(float x, float y, const std::string &value, float scale)
+    void closeBindings()
     {
-        text(x + scale, y + scale, value, kDark, scale);
-        text(x, y, value, {214, 216, 217}, scale);
+        bindings_open = false;
+        binding_listening = -1;
+        hover_binding = -1;
+        hover_bind_defaults = hover_bind_cancel = hover_bind_save = false;
+    }
+
+    void resetBindings()
+    {
+        binding_listening = -1;
+        for (int i = 0; i < kBindingCount; ++i) binding_values[i] = kBindingSpecs[i].default_key;
+        bindings_hint = "Defaults restored. Click Save to keep them.";
+    }
+
+    void toggleBindingListen(int index)
+    {
+        if (index < 0 || index >= kBindingCount) return;
+        if (binding_listening == index) {
+            binding_listening = -1;
+            bindings_hint = "Click a key to rebind it. Click it again to cancel.";
+        } else {
+            binding_listening = index;
+            binding_selected = index;
+            bindings_hint = std::string("Press the new key for ") + kBindingSpecs[index].label + "...";
+        }
+    }
+
+    void saveBindingsAndClose()
+    {
+        std::string error;
+        if (!saveBindingValues(binding_values, error)) {
+            bindings_hint = error.empty() ? "Cannot save private/keyboard.json" : error;
+            return;
+        }
+        bindings_open = false;
+        binding_listening = -1;
+        notice = "Key bindings saved to private/keyboard.json";
+    }
+
+    void handleBindingsKey(SDL_Keycode key)
+    {
+        if (binding_listening >= 0) {
+            std::string name;
+            if (keyNameFromSdl(key, name)) {
+                const int listening = binding_listening;
+                for (int i = 0; i < kBindingCount; ++i)
+                    if (i != listening && sameBindingKind(i, listening) &&
+                        SDL_strcasecmp(binding_values[i].c_str(), name.c_str()) == 0)
+                        binding_values[i] = binding_values[listening];
+                binding_values[listening] = name;
+                binding_listening = -1;
+                bindings_hint = "Click a key to rebind it. Click it again to cancel.";
+            }
+            return;
+        }
+        if (key == SDLK_ESCAPE) { closeBindings(); return; }
+        if (key == SDLK_UP || key == SDLK_W) { moveBindings(0, -1); return; }
+        if (key == SDLK_DOWN || key == SDLK_S) { moveBindings(0, 1); return; }
+        if (key == SDLK_LEFT || key == SDLK_A) { moveBindings(-1, 0); return; }
+        if (key == SDLK_RIGHT || key == SDLK_D) { moveBindings(1, 0); return; }
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
+            toggleBindingListen(binding_selected);
+            return;
+        }
+    }
+
+    void moveBindings(int dx, int dy)
+    {
+        if (binding_listening >= 0) return;
+        if (dx != 0) binding_selected = ((binding_selected / 8) ^ 1) * 8 + (binding_selected % 8);
+        if (dy != 0) {
+            const int column = binding_selected / 8;
+            const int row_idx = wrapIndex(binding_selected % 8 + dy, 8);
+            binding_selected = column * 8 + row_idx;
+        }
+    }
+
+    void updateBindingsHover(float x, float y)
+    {
+        hover_binding = -1;
+        for (int i = 0; i < kBindingCount; ++i)
+            if (pointInRect(x, y, binding_button_rects[i])) { hover_binding = i; break; }
+        hover_bind_defaults = pointInRect(x, y, bind_defaults_rect);
+        hover_bind_cancel = pointInRect(x, y, bind_cancel_rect);
+        hover_bind_save = pointInRect(x, y, bind_save_rect);
+        setHandCursor(hover_binding >= 0 || hover_bind_defaults || hover_bind_cancel || hover_bind_save);
+    }
+
+    void handleBindingsClick(float x, float y)
+    {
+        for (int i = 0; i < kBindingCount; ++i) {
+            if (pointInRect(x, y, binding_button_rects[i])) {
+                toggleBindingListen(i);
+                return;
+            }
+        }
+        if (pointInRect(x, y, bind_defaults_rect)) resetBindings();
+        else if (pointInRect(x, y, bind_cancel_rect)) closeBindings();
+        else if (pointInRect(x, y, bind_save_rect)) saveBindingsAndClose();
+    }
+
+    void updateHover(float x, float y)
+    {
+        if (bindings_open) {
+            updateBindingsHover(x, y);
+            return;
+        }
+        const int m = hitTab(x, y);
+        const int i = hitRow(x, y);
+        const int seg = hitSeg(i, x, y);
+        const bool over_cancel = pointInRect(x, y, cancel_rect);
+        const bool over_play = pointInRect(x, y, play_rect);
+        const bool over_reset = pointInRect(x, y, reset_rect);
+        const bool over_discord = pointInRect(x, y, discord_rect);
+        hover_tab = m;
+        hover_row = i;
+        hover_seg = seg;
+        hover_cancel = over_cancel;
+        hover_play = over_play;
+        hover_reset = over_reset;
+        hover_discord = over_discord;
+        if (i >= 0) { in_page = true; row = i; }
+        setHandCursor(m >= 0 || i >= 0 || over_cancel || over_play || over_reset || over_discord);
+    }
+
+    void clearHover()
+    {
+        hover_tab = -1;
+        hover_row = -1;
+        hover_seg = -1;
+        hover_cancel = hover_play = hover_reset = hover_discord = false;
+        hover_binding = -1;
+        hover_bind_defaults = hover_bind_cancel = hover_bind_save = false;
+        setHandCursor(false);
+    }
+
+    int click(float x, float y)
+    {
+        if (bindings_open) {
+            handleBindingsClick(x, y);
+            return -1;
+        }
+        if (pointInRect(x, y, discord_rect)) {
+            SDL_OpenURL(kDiscordUrl);
+            return -1;
+        }
+        if (pointInRect(x, y, play_rect)) return pressPrimaryCta();
+        if (pointInRect(x, y, reset_rect)) {
+            resetCurrentPage();
+            return -1;
+        }
+        if (pointInRect(x, y, cancel_rect)) {
+            stopBuild();
+            return -1;
+        }
+        const int m = hitTab(x, y);
+        if (m >= 0) {
+            if (m != menu) {
+                menu = m;
+                row = 0;
+                scroll_px = 0;
+                hover_row = -1;
+                hover_seg = -1;
+                reset_armed_page = -1;
+            }
+            in_page = true;
+            return -1;
+        }
+        const int i = hitRow(x, y);
+        if (i < 0) return -1;
+        in_page = true;
+        row = i;
+        const int item = rows()[i];
+        if (isButton(item)) return activate(item);
+        if (kRows[item].is_toggle) {
+            change(item, 1);
+        } else {
+            const int seg = hitSeg(i, x, y);
+            if (seg >= 0 && seg < kRows[item].count) choice[item] = seg;
+            else change(item, 1);
+        }
+        return -1;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Scene and modal painting
+    // ---------------------------------------------------------------------------------------
+    void drawDiscordLogo(float x, float y, float size, Color color, Uint8 alpha)
+    {
+        // A simple game-controller silhouette approximating the Discord mark without extra assets.
+        rounded({x, y + size * 0.12f, size, size * 0.78f}, size * 0.34f, color, alpha);
+        fill({x + size * 0.26f, y + size * 0.38f, size * 0.16f, size * 0.18f}, kRail, 235);
+        fill({x + size * 0.58f, y + size * 0.38f, size * 0.16f, size * 0.18f}, kRail, 235);
+    }
+
+    void drawBindingsModal()
+    {
+        fill({0, 0, static_cast<float>(kWidth), static_cast<float>(kHeight)}, {8, 6, 5}, 180);
+        bind_panel_rect = {170, 40, 620, 460};
+        rounded(bind_panel_rect, 12, {24, 20, 18}, 250);
+        roundedOutline(bind_panel_rect, 12, kWhite, 42, 1.0f);
+        drawTextIn({bind_panel_rect.x + 24, bind_panel_rect.y + 12, bind_panel_rect.w - 48, 30},
+            "Key Bindings", kTitleStyle, kWhite);
+
+        const float grid_top = bind_panel_rect.y + 58;
+        const float col_w = (bind_panel_rect.w - 48 - 16) / 2;
+        const float label_w = 104, button_w = col_w - label_w - 8;
+        for (int i = 0; i < kBindingCount; ++i) {
+            const int col = i / 8, grid_r = i % 8;
+            const float x = bind_panel_rect.x + 24 + col * (col_w + 16);
+            const float y = grid_top + grid_r * 36;
+            drawTextIn({x, y, label_w, 28}, kBindingSpecs[i].label, kCtrlStyle, {228, 218, 208});
+            const SDL_FRect button{x + label_w + 8, y, button_w, 28};
+            binding_button_rects[i] = button;
+            const bool active = i == binding_listening;
+            const bool hovered = i == hover_binding;
+            const bool focused = gamepad_mode && i == binding_selected && !active;
+            rounded(button, 5, active ? Color{164, 58, 36} : (hovered ? Color{62, 50, 44} : Color{44, 36, 32}));
+            roundedOutline(button, 5, focused ? kGold : (active ? kGoldHover : Color{110, 92, 80}),
+                focused || active ? 230 : 200, 1.0f);
+            const std::string label = active ? "Press a key..." : (binding_values[i].empty() ? "-" : binding_values[i]);
+            drawTextIn({button.x + 4, button.y, button.w - 8, button.h}, label, kCtrlStyle, {248, 240, 230}, 255, AlignCenter);
+        }
+
+        drawTextIn({bind_panel_rect.x + 24, bind_panel_rect.y + bind_panel_rect.h - 92, bind_panel_rect.w - 48, 22},
+            bindings_hint, kMetaStyle, {196, 180, 166});
+
+        const float button_y = bind_panel_rect.y + bind_panel_rect.h - 58;
+        bind_defaults_rect = {bind_panel_rect.x + 24, button_y, 120, 32};
+        bind_save_rect = {bind_panel_rect.x + bind_panel_rect.w - 24 - 110, button_y, 110, 32};
+        bind_cancel_rect = {bind_save_rect.x - 10 - 96, button_y, 96, 32};
+        const auto actionButton = [this](const SDL_FRect &rect, const char *label, bool hovered, bool primary) {
+            rounded(rect, 5, primary ? (hovered ? Color{186, 74, 52} : Color{164, 58, 36})
+                                     : (hovered ? Color{72, 58, 50} : Color{52, 42, 38}));
+            roundedOutline(rect, 5, primary ? Color{206, 114, 86} : Color{120, 98, 84}, 255, 1.0f);
+            drawTextIn({rect.x + 4, rect.y, rect.w - 8, rect.h}, label, kCtrlStyle, {248, 240, 230}, 255, AlignCenter);
+        };
+        actionButton(bind_defaults_rect, "Defaults", hover_bind_defaults, false);
+        actionButton(bind_cancel_rect, "Cancel", hover_bind_cancel, false);
+        actionButton(bind_save_rect, "Save", hover_bind_save, true);
     }
 
     void draw()
     {
+        updateRenderScale();
         SDL_SetRenderDrawColor(renderer, 16, 13, 12, 255);
         SDL_RenderClear(renderer);
-        if (background != nullptr) SDL_RenderTexture(renderer, background, nullptr, nullptr);
-        // Soft dark scrim across right workspace so text stays crisp over the backdrop.
-        fill({kRailW, kTopH, kWidth - kRailW, kHeight - kTopH}, {16, 13, 12}, 228);
+
+        // Backdrop, center-cropped to the 16:9 scene.
+        if (background != nullptr) {
+            float bw = 0, bh = 0;
+            SDL_GetTextureSize(background, &bw, &bh);
+            SDL_FRect src{0, 0, bw, bh};
+            const float target_ratio = static_cast<float>(kWidth) / kHeight;
+            if (bw > 0 && bh > 0) {
+                if (bw / bh > target_ratio) {
+                    src.w = bh * target_ratio;
+                    src.x = (bw - src.w) * 0.5f;
+                } else {
+                    src.h = bw / target_ratio;
+                    src.y = (bh - src.h) * 0.45f;
+                }
+            }
+            SDL_RenderTexture(renderer, background, &src, nullptr);
+        }
+
+        // Soft dark scrim across the right workspace so text stays crisp over the backdrop.
+        const float scrim_x = kRailW, scrim_w = kWidth - kRailW;
+        const int scrim_steps = 16;
+        for (int i = 0; i < scrim_steps; ++i) {
+            const float t = static_cast<float>(i) / (scrim_steps - 1);
+            const Uint8 alpha = static_cast<Uint8>(std::lround(236.0f + (212.0f - 236.0f) * t));
+            fill({scrim_x + scrim_w * i / scrim_steps, kTopH, scrim_w / scrim_steps + 1, kHeight - kTopH}, {16, 13, 12}, alpha);
+        }
 
         // Left navigation rail.
         fill({0, kTopH, kRailW, kHeight - kTopH}, kRail, 248);
-        fill({kRailW, kTopH, 1, kHeight - kTopH}, kWhite, 22);
+        fill({kRailW, kTopH, 1, kHeight - kTopH}, kWhite, 20);
 
         // Slim top status bar.
-        fill({0, 0, kWidth, kTopH}, kBar, 250);
-        fill({0, kTopH, kWidth, 1}, kWhite, 22);
-        text(12, (kTopH - 8) / 2, "DEAD OR ALIVE 2 ULTIMATE", kSoft);
-        const float dot_x = 12 + 24 * 8 + 12;
-        fill({dot_x, kTopH / 2 - 3, 6, 6}, !pending.empty() || needs_rebuild || update_build || !built ? kGold : kReady);
-        const std::string top_status = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed" : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
-        text(dot_x + 10, (kTopH - 8) / 2, top_status, kMuted);
+        fill({0, 0, kWidth, kTopH}, kBar, 248);
+        fill({0, kTopH, kWidth, 1}, kWhite, 20);
+        drawTextIn({18, 0, 250, kTopH}, "DEAD OR ALIVE 2 ULTIMATE", kSmallStyle, kSoft);
+        const float brand_w = textWidth("DEAD OR ALIVE 2 ULTIMATE", kSmallStyle);
+        const float dot_x = 18 + brand_w + 14;
+        const bool status_gold = !pending.empty() || needs_rebuild || update_build || !built;
+        rounded({dot_x, kTopH * 0.5f - 3.5f, 7, 7}, 3.5f, status_gold ? kGold : kReady);
+        const char *status_label = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed"
+            : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
+        drawTextIn({dot_x + 12, 0, 260, kTopH}, status_label, kMetaStyle, kMuted);
 
         // Left navigation items.
-        float ny = kTopH + 12;
+        float ny = kTopH + 16;
         for (int m = 0; m < kPageCount; ++m) {
-            const SDL_FRect nr{8, ny, kRailW - 16, 26};
+            const SDL_FRect nr{12, ny, kRailW - 24, 38};
             tab_rects[m] = nr;
             const bool active = m == menu, hovered = m == hover_tab;
             if (active) {
-                fill(nr, kGold, in_page ? 30 : 58);
-                outline(nr, kGold, in_page ? 90 : 230);
+                rounded(nr, 7, kGold, in_page ? 28 : 52);
+                roundedOutline(nr, 7, kGold, in_page ? 75 : 255, 1.25f);
             } else if (hovered) {
-                fill(nr, kWhite, 16);
+                rounded(nr, 7, kWhite, 14);
             }
-            text(nr.x + 10, nr.y + 9, kPages[m].name, active || hovered ? kWhite : kSoft);
-            if (active || (m == kUpdatePage && !pending.empty()))
-                fill({nr.x + nr.w - 12, nr.y + nr.h / 2 - 2, 4, 4}, kGold);
-            ny += 30;
+            drawTextIn({nr.x + 14, nr.y, nr.w - 36, nr.h}, kPages[m].name,
+                active ? kNavStyle : kRowStyle, active ? kWhite : (hovered ? kWhite : kSoft));
+            if (active) rounded({nr.x + nr.w - 18, nr.y + nr.h * 0.5f - 3, 6, 6}, 3, kGold);
+            else if (m == kUpdatePage && !pending.empty())
+                rounded({nr.x + nr.w - 18, nr.y + nr.h * 0.5f - 3, 6, 6}, 3, kGold);
+            ny += 42;
         }
 
         // Bottom pinned Play CTA + quiet Discord link.
-        fill({10, kHeight - 76, kRailW - 20, 1}, kWhite, 20);
-        play_rect = {8, kHeight - 68, kRailW - 16, 30};
-        const bool building = build != nullptr || optional_plan != nullptr || waiting_optional_file;
-        const bool can_play = built && !needs_rebuild && !building && !installing;
-        const bool primary_gold = can_play || ((!built || needs_rebuild) && !building && !installing);
-        fill(play_rect, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite, primary_gold ? 255 : (hover_play ? 28 : 16));
-        if (!primary_gold) outline(play_rect, kWhite, 42);
-        const std::string cta = (build != nullptr && task_kind != TaskKind::Build) ? "Working..."
-            : building ? (update_build ? "Rebuilding..." : "Building...")
-            : needs_rebuild ? "Rebuild"
-            : built ? (gamepad_mode ? "PLAY" : "PLAY (F5)") : "Choose ISO";
-        text(play_rect.x + (play_rect.w - cta.size() * 8.0f) / 2.0f, play_rect.y + 11, cta, primary_gold ? kDark : kWhite);
+        fill({16, kHeight - 118, kRailW - 32, 1}, kWhite, 18);
+        play_rect = {14, kHeight - 104, kRailW - 28, 42};
+        const bool planning = optional_plan != nullptr || waiting_optional_file;
+        const bool importing = build != nullptr && task_kind != TaskKind::Build;
+        const bool busy = hasTask() || installing;
+        const bool can_play = built && !needs_rebuild && !busy;
+        const bool primary_gold = can_play || ((!built || needs_rebuild) && !busy);
+        rounded(play_rect, 8, primary_gold ? (hover_play ? kGoldHover : kGold) : kWhite,
+            primary_gold ? 255 : (hover_play ? 28 : 16));
+        if (!primary_gold) roundedOutline(play_rect, 8, kWhite, 36, 1.0f);
+        std::string cta;
+        if ((build != nullptr && task_kind == TaskKind::Build) || planning)
+            cta = update_build ? "Rebuilding..." : "Building...";
+        else if (importing || detect != nullptr || installing)
+            cta = "Working...";
+        else if (needs_rebuild)
+            cta = "Rebuild";
+        else if (built)
+            cta = "Play";
+        else
+            cta = "Choose ISO";
+        drawTextIn({play_rect.x + 6, play_rect.y, play_rect.w - 12, play_rect.h}, cta,
+            kCtaStyle, primary_gold ? kDark : kWhite, 255, AlignCenter);
+        if (can_play) {
+            const std::string key_tag = gamepad_mode ? "START" : "F5";
+            drawTextIn({play_rect.x, play_rect.y, play_rect.w - 12, play_rect.h}, key_tag,
+                kSmallStyle, kDark, 150, AlignRight);
+        }
 
-        discord_rect = {8, kHeight - 32, kRailW - 16, 22};
-        if (hover_discord) fill(discord_rect, {88, 101, 242}, 52);
-        text(discord_rect.x + 10, discord_rect.y + 7, "Join Discord", hover_discord ? kWhite : kMuted);
+        discord_rect = {14, kHeight - 50, kRailW - 28, 32};
+        if (hover_discord) rounded(discord_rect, 6, {88, 101, 242}, 48);
+        drawDiscordLogo(discord_rect.x + 12, discord_rect.y + 7, 16, hover_discord ? Color{148, 160, 255} : kMuted, 255);
+        drawTextIn({discord_rect.x + 36, discord_rect.y, discord_rect.w - 42, discord_rect.h}, "Join Discord",
+            kMetaStyle, hover_discord ? kWhite : kMuted);
 
         // Right workspace header or Game hero banner.
         const Page &page = kPages[menu];
         reset_rect = {0, 0, 0, 0};
         if (menu == kGamePage) {
             const SDL_FRect hero{kContentX, kHeaderY, kContentW, kGameHeroH};
-            const SDL_Rect hero_clip{static_cast<int>(hero.x), static_cast<int>(hero.y), static_cast<int>(hero.w), static_cast<int>(hero.h)};
+            const SDL_Rect hero_clip{static_cast<int>(hero.x), static_cast<int>(hero.y),
+                                     static_cast<int>(hero.w), static_cast<int>(hero.h)};
+            rounded(hero, 10, {14, 11, 10}, 255);
             SDL_SetRenderClipRect(renderer, &hero_clip);
             if (background != nullptr) {
                 float bw = 0, bh = 0;
                 SDL_GetTextureSize(background, &bw, &bh);
-                const SDL_FRect src{bw * 0.25f, bh * 0.05f, bw * 0.75f, bh * 0.52f};
+                const SDL_FRect src{bw * 0.25f, bh * 0.052f, bw * 0.75f, bh * 0.5f};
                 SDL_RenderTexture(renderer, background, &src, &hero);
             }
-            for (float y = hero.y; y < hero.y + hero.h; y += 2) {
-                const float t = (y - hero.y) / hero.h;
-                const Uint8 a = static_cast<Uint8>(t < 0.5f ? 24 + t * 120 : 84 + (t - 0.5f) * 310);
-                fill({hero.x, y, hero.w, 2}, {14, 11, 10}, a);
-            }
-            // Iconic brushed-silver title emblem in upper-right of the hero banner.
-            const float logo_right = hero.x + hero.w - 14;
-            chrome(logo_right - 24 - 8 - 13 * 12, hero.y + 18, "DEAD OR ALIVE", 1.5f);
-            chrome(logo_right - 24, hero.y + 10, "2", 3.0f);
-            chrome(logo_right - 8 * 12, hero.y + 38, "ULTIMATE", 1.5f);
-
-            const std::string hero_title = built ? "Ready to Fight" : "Build Required";
-            const std::string summary = choiceText(RESOLUTION, choice[RESOLUTION]) + " - "
-                + choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + " - "
-                + choiceText(WIDESCREEN, choice[WIDESCREEN]) + " - "
-                + choiceText(SURROUND, choice[SURROUND]);
-            text(hero.x + 14, hero.y + hero.h - 36, hero_title, kWhite, 1.5f);
-            text(hero.x + 14, hero.y + hero.h - 18, built ? summary : utf8Truncate(buildStatus(), 55), kSoft);
+            if (hero_shade != nullptr) SDL_RenderTexture(renderer, hero_shade, nullptr, &hero);
             SDL_SetRenderClipRect(renderer, nullptr);
-            outline(hero, kWhite, 34);
+            // Iconic brushed-silver title emblem in the upper-right of the hero card.
+            const float logo_right = hero.x + hero.w - 22;
+            const float two_w = textWidth("2", kBigLogoStyle) + 2;
+            drawTextShadowed({hero.x, hero.y + 8, logo_right - hero.x, 58}, "2", kBigLogoStyle, {236, 238, 239}, AlignRight);
+            drawTextShadowed({hero.x, hero.y + 24, logo_right - hero.x - two_w - 8, 36}, "DEAD OR ALIVE",
+                kLogoStyle, {230, 233, 234}, AlignRight);
+            drawTextShadowed({hero.x, hero.y + 64, logo_right - hero.x, 24}, "ULTIMATE",
+                kUltimateStyle, {218, 222, 223}, AlignRight);
+            const std::string hero_title = built ? "Ready to Fight" : "Build Required";
+            const std::string summary = choiceText(RESOLUTION, choice[RESOLUTION]) + "  ·  " +
+                choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + "  ·  " +
+                choiceText(WIDESCREEN, choice[WIDESCREEN]) + "  ·  " +
+                choiceText(SURROUND, choice[SURROUND]);
+            drawTextIn({hero.x + 20, hero.y + hero.h - 56, hero.w - 40, 26}, hero_title, kTitleStyle, kWhite);
+            drawTextIn({hero.x + 20, hero.y + hero.h - 28, hero.w - 40, 20},
+                built ? summary : buildStatus(), kMetaStyle, kSoft);
+            roundedOutline(hero, 10, kWhite, 30, 1.0f);
         } else {
-            text(kContentX, kHeaderY, page.name, kWhite, 2.0f);
-            const std::string sub = menu == kUpdatePage ? updateStatus() : page.info;
-            const size_t max_sub = static_cast<size_t>((page.has_defaults ? kContentW - 126 : kContentW) / 8.0f);
-            text(kContentX, kHeaderY + 20, utf8Truncate(sub, max_sub), kMuted);
+            const std::string sub = pageInfo();
+            const float head_w = page.has_defaults ? kContentW - 140 : kContentW;
+            drawTextIn({kContentX, kHeaderY - 2, head_w, 28}, page.name, kTitleStyle, kWhite);
+            drawTextIn({kContentX, kHeaderY + 25, head_w, 18}, sub, kMetaStyle, kMuted);
             if (page.has_defaults) {
                 const bool armed = reset_armed_page == menu && SDL_GetTicks() < reset_armed_until;
                 const std::string rlabel = armed ? "Confirm Reset?" : "Reset Defaults";
-                const float rw = static_cast<float>(rlabel.size() * 8 + 16);
-                reset_rect = {kContentRight - rw, kHeaderY + 2, rw, 20};
-                fill(reset_rect, armed ? kGold : kWhite, armed ? 56 : (hover_reset ? 26 : 14));
-                outline(reset_rect, armed ? kGold : kWhite, armed ? 220 : (hover_reset ? 64 : 28));
-                text(reset_rect.x + 8, reset_rect.y + 6, rlabel, armed ? kGold : (hover_reset ? kWhite : kSoft));
+                const float rw = textWidth(rlabel, kCtrlStyle) + 24;
+                reset_rect = {kContentRight - rw, kHeaderY + 4, rw, 28};
+                rounded(reset_rect, 6, armed ? kGold : kWhite,
+                    armed ? 56 : (hover_reset ? 24 : 12));
+                roundedOutline(reset_rect, 6, armed ? kGold : kWhite,
+                    armed ? 255 : (hover_reset ? 50 : 24), 1.0f);
+                drawTextIn({reset_rect.x + 4, reset_rect.y, reset_rect.w - 8, reset_rect.h}, rlabel,
+                    kCtrlStyle, armed ? kGold : (hover_reset ? kWhite : kSoft), 255, AlignCenter);
             }
-            fill({kContentX, kListTopY - 4, kContentW, 1}, kWhite, 22);
+            fill({kContentX, kListTopY - 8, kContentW, 1}, kWhite, 18);
         }
 
         // Scrollable grouped rows list.
         clampScroll();
-        const auto &r = rows();
         std::vector<float> y_tops;
         float total_h = 0;
         computeRowLayout(y_tops, total_h);
+        const auto &r = rows();
         const float list_top = listStartY(), list_bot = listBottom(), rh = currentRowH();
         const bool has_scroll = max_scroll_px > 1.0f;
-        const float list_right = has_scroll ? kContentRight - 10 : kContentRight;
+        const float list_right = has_scroll ? kContentRight - 14 : kContentRight;
         row_rects.assign(r.size(), {0, 0, 0, 0});
         seg_rects.assign(r.size(), {});
 
@@ -1499,13 +2811,16 @@ struct Launcher {
         for (size_t i = 0; i < r.size(); ++i) {
             const int item = r[i];
             const float ry = list_top + y_tops[i] - scroll_px;
-            if (kRows[item].section != nullptr) {
+            const Row &row_def = kRows[item];
+            if (row_def.section != nullptr) {
                 const float sy = ry - kSectionH;
                 if (sy + kSectionH >= list_top && sy <= list_bot) {
-                    const char *sec = kRows[item].section;
-                    const float sw = static_cast<float>(SDL_strlen(sec) * 8);
-                    text(kContentX + 2, sy + 4, sec, kMuted);
-                    fill({kContentX + sw + 10, sy + 8, std::max(0.0f, list_right - (kContentX + sw + 10)), 1}, kWhite, 20);
+                    const float sw = textWidth(row_def.section, kSectionStyle);
+                    drawTextIn({kContentX + 2, sy, std::max(20.0f, sw + 8), kSectionH},
+                        row_def.section, kSectionStyle, kMuted);
+                    const float line_x = kContentX + sw + 14;
+                    if (list_right > line_x)
+                        fill({line_x, sy + kSectionH * 0.5f + 1, list_right - line_x, 1}, kWhite, 18);
                 }
             }
             if (ry + rh < list_top || ry > list_bot) continue;
@@ -1514,117 +2829,130 @@ struct Launcher {
             row_rects[i] = rr;
             const bool selected = in_page && static_cast<int>(i) == row;
             const bool hovered = static_cast<int>(i) == hover_row;
-            if (selected) {
-                fill(rr, kGold, 26);
-                outline(rr, kGold, 80);
-            } else if (hovered) {
-                fill(rr, kWhite, 12);
+            if (selected || hovered) {
+                rounded(rr, 6, selected ? kGold : kWhite, selected ? 24 : 11);
+                if (selected) roundedOutline(rr, 6, kGold, 72, 1.0f);
             }
 
-            text(rr.x + 8, rr.y + (rr.h - 8) / 2.0f, kRows[item].label, selected ? kWhite : kSoft);
-
             if (isButton(item)) {
+                drawTextIn({rr.x + 12, rr.y, 230, rr.h}, row_def.label,
+                    selected ? kRowBoldStyle : kRowStyle, selected ? kWhite : kSoft);
                 const std::string verb = valueText(item);
-                const float bw = std::max(72.0f, static_cast<float>(verb.size() * 8 + 16));
-                const SDL_FRect btn{rr.x + rr.w - bw - 6, rr.y + (rr.h - 18) / 2.0f, bw, 18};
+                const float bw = std::max(88.0f, textWidth(verb, kCtrlStyle) + 26.0f);
+                const SDL_FRect btn{rr.x + rr.w - bw - 8, rr.y + (rr.h - 26) * 0.5f, bw, 26};
                 seg_rects[i] = {btn};
-                fill(btn, hovered ? kGold : kWhite, hovered ? 44 : (selected ? 28 : 16));
-                outline(btn, hovered ? kGold : kWhite, hovered ? 160 : 38);
-                text(btn.x + (btn.w - verb.size() * 8.0f) / 2.0f, btn.y + 5, verb, kWhite);
+                rounded(btn, 6, hovered ? kGold : kWhite, hovered ? 44 : (selected ? 26 : 16));
+                roundedOutline(btn, 6, hovered ? kGold : kWhite, hovered ? 150 : 34, 1.0f);
+                drawTextIn({btn.x + 4, btn.y, btn.w - 8, btn.h}, verb, kCtrlStyle, kWhite, 255, AlignCenter);
                 const std::string detail = rowDetail(item);
                 if (!detail.empty()) {
-                    const float avail = std::max(0.0f, btn.x - (rr.x + 128) - 10);
-                    const std::string shown = utf8Truncate(detail, static_cast<size_t>(avail / 8.0f));
-                    text(btn.x - shown.size() * 8.0f - 10, rr.y + (rr.h - 8) / 2.0f, shown, kMuted);
+                    const float dx = rr.x + 190;
+                    const float dw = std::max(20.0f, btn.x - 14 - dx);
+                    drawTextIn({dx, rr.y, dw, rr.h}, detail, kMetaStyle, kMuted, 255, AlignRight);
                 }
-            } else if (kRows[item].is_toggle) {
+            } else if (row_def.is_toggle) {
                 const bool on = choice[item] != 0;
-                const SDL_FRect track{rr.x + rr.w - 38, rr.y + (rr.h - 14) / 2.0f, 32, 14};
+                const SDL_FRect track{rr.x + rr.w - 42 - 10, rr.y + (rr.h - 22) * 0.5f, 42, 22};
                 seg_rects[i] = {track};
-                const char *lbl = on ? "On" : "Off";
-                text(track.x - SDL_strlen(lbl) * 8 - 8, rr.y + (rr.h - 8) / 2.0f, lbl, on ? kGold : kMuted);
-                fill(track, on ? kGold : kWhite, on ? 255 : 22);
-                outline(track, on ? kGold : kWhite, on ? 255 : 50);
-                const float kx = on ? track.x + track.w - 12 : track.x + 2;
-                fill({kx, track.y + 2, 10, 10}, on ? kDark : kWhite);
+                drawTextIn({track.x - 46, rr.y, 38, rr.h}, on ? "On" : "Off", kMetaStyle, on ? kGold : kMuted, 255, AlignRight);
+                drawTextIn({rr.x + 12, rr.y, std::max(60.0f, track.x - 46 - 8 - (rr.x + 12)), rr.h}, row_def.label,
+                    selected ? kRowBoldStyle : kRowStyle, selected ? kWhite : kSoft);
+                rounded(track, 11, on ? kGold : kWhite, on ? 255 : 20);
+                roundedOutline(track, 11, on ? kGold : kWhite, on ? 255 : 42, 1.0f);
+                const float knob = 16;
+                const float kx = on ? track.x + track.w - knob - 3 : track.x + 3;
+                rounded({kx, track.y + 3, knob, knob}, knob * 0.5f, on ? kDark : kWhite);
             } else {
-                const int n = kRows[item].count;
-                std::vector<float> sws(n);
+                const int n = row_def.count;
+                std::vector<float> sws(static_cast<size_t>(n));
                 float total_w = 0;
                 for (int s = 0; s < n; ++s) {
                     const std::string label = choiceText(item, s);
-                    sws[s] = std::max(34.0f, static_cast<float>(label.size() * 8 + 10));
+                    sws[s] = std::max(46.0f, textWidth(label, kCtrlStyle) + 20.0f);
                     total_w += sws[s];
                 }
-                const float tray_h = 18, tray_x = rr.x + rr.w - total_w - 6, tray_y = rr.y + (rr.h - tray_h) / 2.0f;
+                const float tray_h = 26, tray_x = rr.x + rr.w - total_w - 8, tray_y = rr.y + (rr.h - tray_h) * 0.5f;
                 const SDL_FRect tray{tray_x, tray_y, total_w, tray_h};
-                fill(tray, kWhite, 12);
-                seg_rects[i].resize(n);
+                drawTextIn({rr.x + 12, rr.y, std::max(60.0f, tray_x - 8 - (rr.x + 12)), rr.h}, row_def.label,
+                    selected ? kRowBoldStyle : kRowStyle, selected ? kWhite : kSoft);
+                rounded(tray, 6, kWhite, 11);
+                seg_rects[i].resize(static_cast<size_t>(n));
                 float sx = tray_x;
                 for (int s = 0; s < n; ++s) {
                     const SDL_FRect sr{sx, tray_y, sws[s], tray_h};
                     seg_rects[i][s] = sr;
                     const bool active = s == choice[item];
                     const bool seg_hot = hovered && hover_seg == s;
-                    if (active) fill({sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2}, selected || seg_hot ? kGoldHover : kGold);
-                    else if (seg_hot) fill({sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2}, kWhite, 26);
+                    const SDL_FRect inner{sr.x + 1.5f, sr.y + 1.5f, sr.w - 3, sr.h - 3};
+                    if (active) rounded(inner, 4.5f, selected || seg_hot ? kGoldHover : kGold);
+                    else if (seg_hot) rounded(inner, 4.5f, kWhite, 22);
                     const std::string label = choiceText(item, s);
-                    text(sr.x + (sr.w - label.size() * 8.0f) / 2.0f, sr.y + 5, label, active ? kDark : (seg_hot ? kWhite : kSoft));
+                    drawTextIn({sr.x + 3, sr.y, sr.w - 6, sr.h}, label, kCtrlStyle,
+                        active ? kDark : (seg_hot ? kWhite : kSoft), 255, AlignCenter);
                     sx += sws[s];
                 }
-                outline(tray, kWhite, 28);
+                roundedOutline(tray, 6, kWhite, 24, 1.0f);
             }
         }
         SDL_SetRenderClipRect(renderer, nullptr);
 
         if (has_scroll) {
-            const float track_x = kContentRight - 4;
-            const float view_h = std::max(30.0f, list_bot - list_top);
-            const float thumb_h = std::max(20.0f, view_h * view_h / std::max(view_h, total_h));
+            const float track_x = kContentRight - 5;
+            const float view_h = std::max(40.0f, list_bot - list_top);
+            const float thumb_h = std::max(28.0f, view_h * view_h / std::max(view_h, total_h));
             const float thumb_y = list_top + (view_h - thumb_h) * (scroll_px / max_scroll_px);
-            fill({track_x, list_top, 3, view_h}, kWhite, 22);
-            fill({track_x, thumb_y, 3, thumb_h}, kGold, 160);
+            rounded({track_x, list_top, 4, view_h}, 2, kWhite, 20);
+            rounded({track_x, thumb_y, 4, thumb_h}, 2, kGold, 150);
         }
 
-        // Dedicated task strip above the footer during builds/updates.
+        // Dedicated task strip above the footer during builds/imports/updates.
         cancel_rect = {0, 0, 0, 0};
         if (hasTaskBar()) {
             const SDL_FRect strip{kContentX, kTaskBarY, kContentW, kTaskBarH};
-            fill(strip, kGold, 30);
-            outline(strip, kGold, 90);
-            float text_right = strip.x + strip.w - 8;
+            rounded(strip, 6, kGold, 28);
+            roundedOutline(strip, 6, kGold, 85, 1.0f);
+            float text_right = strip.x + strip.w - 10;
             if (canCancelTask()) {
-                cancel_rect = {strip.x + strip.w - 60, strip.y + 3, 56, strip.h - 6};
-                fill(cancel_rect, hover_cancel ? kDangerHover : kDanger);
-                text(cancel_rect.x + 4, cancel_rect.y + 4, "Cancel", kWhite);
-                text_right = cancel_rect.x - 6;
+                const float cw = std::max(68.0f, textWidth("Cancel", kCtrlStyle) + 22.0f);
+                cancel_rect = {strip.x + strip.w - cw - 4, strip.y + 3, cw, strip.h - 6};
+                rounded(cancel_rect, 5, hover_cancel ? kDangerHover : kDanger);
+                drawTextIn({cancel_rect.x + 4, cancel_rect.y, cancel_rect.w - 8, cancel_rect.h}, "Cancel",
+                    kCtrlStyle, kWhite, 255, AlignCenter);
+                text_right = cancel_rect.x - 8;
             }
-            const size_t max_bar = text_right > strip.x + 8 ? static_cast<size_t>((text_right - (strip.x + 8)) / 8.0f) : 0;
-            const std::string bar = task_progress.empty() ? "Working..." : utf8Truncate(task_progress, max_bar);
-            text(strip.x + 8, strip.y + 7, bar, kGold);
+            const std::string bar = task_progress.empty() ? "Working..." : task_progress;
+            drawTextIn({strip.x + 12, strip.y, std::max(40.0f, text_right - (strip.x + 12)), strip.h},
+                bar, kCtrlStyle, kGold);
         }
 
-        // Calm footer: description on the left, subtle adaptive hints on the right.
-        fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, kFooterH}, kBar, 244);
-        fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, 1}, kWhite, 22);
+        // Calm footer: description of hovered/selected row on the left, adaptive hints on the right.
+        fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, kFooterH}, {14, 12, 11}, 238);
+        fill({kRailW + 1, kFooterY, kWidth - kRailW - 1, 1}, kWhite, 18);
         const bool ps = gamepad_mode && playstationPad();
         const std::string hint = canCancelTask()
             ? (gamepad_mode
-                ? (ps ? "L1/R1 Tab - D-Pad - Square Cancel" : "LB/RB Tab - D-Pad - X Cancel")
-                : "Q/E Tab - Arrows - Ctrl+C Cancel")
+                ? (ps ? "L1/R1 Tab  ·  D-Pad Adjust  ·  Square Cancel" : "LB/RB Tab  ·  D-Pad Adjust  ·  X Cancel")
+                : "Q/E Tab  ·  Arrows Adjust  ·  Ctrl+C Cancel")
             : (gamepad_mode
-                ? (ps ? "L1/R1 Tab - D-Pad - Start Play" : "LB/RB Tab - D-Pad - Start Play")
-                : "Q/E Tab - Arrows - F5 Play");
-        const float hint_w = notice.size() > 50 ? 0 : static_cast<float>(hint.size() * 8);
-        if (hint_w > 0) text(kContentRight - hint_w, kFooterY + 15, hint, kMuted);
-
+                ? (ps ? "L1/R1 Tab  ·  D-Pad Adjust  ·  Start Play" : "LB/RB Tab  ·  D-Pad Adjust  ·  Start Play")
+                : "Q/E Tab  ·  Arrows Adjust  ·  F5 Play");
+        const float hint_w = textWidth(hint, kSmallStyle) + 10;
+        drawTextIn({kContentRight - hint_w, kFooterY, hint_w, kFooterH}, hint, kSmallStyle, kMuted, 255, AlignRight);
         const int info_row = hover_row >= 0 && hover_row < static_cast<int>(r.size()) ? hover_row : row;
         const std::string info = !notice.empty() ? notice
             : in_page && info_row >= 0 && info_row < static_cast<int>(r.size()) ? rowInfo(r[info_row])
-            : menu == kUpdatePage ? updateStatus() : page.info;
-        const std::vector<std::string> lines = wrap(info, std::max(80.0f, kContentRight - hint_w - kContentX - 14));
-        const float start_y = lines.size() == 1 ? kFooterY + 15 : kFooterY + 9;
-        for (size_t i = 0; i < lines.size(); ++i) text(kContentX, start_y + i * 12, lines[i], !notice.empty() ? kGold : kSoft);
+            : pageInfo();
+        const float info_w = std::max(120.0f, kContentRight - hint_w - kContentX - 18);
+        const std::vector<std::string> lines = wrapText(info, kMetaStyle, info_w, 2);
+        if (lines.size() <= 1) {
+            drawTextIn({kContentX, kFooterY + 4, info_w, kFooterH - 8}, lines.empty() ? std::string() : lines[0],
+                kMetaStyle, !notice.empty() ? kGold : kSoft);
+        } else {
+            drawTextIn({kContentX, kFooterY + 4, info_w, 22}, lines[0], kMetaStyle, !notice.empty() ? kGold : kSoft);
+            drawTextIn({kContentX, kFooterY + 22, info_w, 22}, lines[1], kMetaStyle, !notice.empty() ? kGold : kSoft);
+        }
+
+        if (bindings_open) drawBindingsModal();
         SDL_RenderPresent(renderer);
     }
 };
@@ -1665,6 +2993,15 @@ int main(int argc, char **argv)
     const std::string root = argc > 1 ? argv[1] : ".";
     const std::string settings_path = root + "/private/launcher.json";
     Settings settings = loadSettings(settings_path);
+    // Older builds kept Jukebox albums in private/jukebox; tools/import_soundtrack.py writes jukebox/.
+    {
+        std::error_code ec;
+        const std::filesystem::path jukebox = std::filesystem::path(root) / "jukebox";
+        const std::filesystem::path old_jukebox = std::filesystem::path(root) / "private" / "jukebox";
+        if (!std::filesystem::exists(jukebox, ec) && std::filesystem::exists(old_jukebox, ec))
+            std::filesystem::rename(old_jukebox, jukebox, ec);
+    }
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "launcher: SDL_Init failed: %s\n", SDL_GetError());
@@ -1685,8 +3022,16 @@ int main(int argc, char **argv)
     launcher.gamepad_mode = steam_mode;
     launcher.root = root;
     launcher.game_source = settings.game_source;
-    if (!SDL_CreateWindowAndRenderer("Dead or Alive 2 Ultimate", kWidth * 2, kHeight * 2,
-            fullscreen ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_RESIZABLE, &window, &launcher.renderer)) {
+
+    SDL_Rect usable{0, 0, kWidth, kHeight};
+    if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) || usable.w <= 0 || usable.h <= 0)
+        usable = {0, 0, kWidth, kHeight};
+    const float fit = std::clamp(std::min(usable.w * 0.92f / kWidth, usable.h * 0.92f / kHeight), 0.5f, 3.0f);
+    const int window_w = std::max(1, static_cast<int>(std::lround(kWidth * fit)));
+    const int window_h = std::max(1, static_cast<int>(std::lround(kHeight * fit)));
+    const SDL_WindowFlags window_flags = (fullscreen ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_RESIZABLE) | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (!SDL_CreateWindowAndRenderer("Dead or Alive 2 Ultimate", window_w, window_h, window_flags,
+            &window, &launcher.renderer)) {
         std::fprintf(stderr, "launcher: cannot open a window: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
@@ -1698,14 +3043,35 @@ int main(int argc, char **argv)
         SDL_SetWindowIcon(window, icon);
         SDL_DestroySurface(icon);
     }
-    SDL_SetRenderLogicalPresentation(launcher.renderer, kWidth, kHeight, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    SDL_SetRenderLogicalPresentation(launcher.renderer, kWidth, kHeight, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderVSync(launcher.renderer, 1);
     SDL_SetRenderDrawBlendMode(launcher.renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetDefaultTextureScaleMode(launcher.renderer, SDL_SCALEMODE_LINEAR);
+    launcher.loadFonts();
     for (const char *path : {"/private/launcher-background.png", "/tools/launcher-background.png"}) {
         if (SDL_Surface *picture = SDL_LoadPNG((root + path).c_str())) {
             launcher.background = SDL_CreateTextureFromSurface(launcher.renderer, picture);
             SDL_DestroySurface(picture);
             break;
+        }
+    }
+    {
+        std::vector<unsigned char> pixels(256 * 4);
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(i) / 255.0f;
+            const float alpha = t < 0.55f ? 20.0f + (90.0f - 20.0f) * (t / 0.55f)
+                                          : 90.0f + (238.0f - 90.0f) * ((t - 0.55f) / 0.45f);
+            pixels[i * 4 + 0] = 14;
+            pixels[i * 4 + 1] = 11;
+            pixels[i * 4 + 2] = 10;
+            pixels[i * 4 + 3] = static_cast<unsigned char>(std::lround(alpha));
+        }
+        launcher.hero_shade = SDL_CreateTexture(launcher.renderer, SDL_PIXELFORMAT_RGBA32,
+            SDL_TEXTUREACCESS_STATIC, 1, 256);
+        if (launcher.hero_shade != nullptr) {
+            SDL_UpdateTexture(launcher.hero_shade, nullptr, pixels.data(), 4);
+            SDL_SetTextureBlendMode(launcher.hero_shade, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(launcher.hero_shade, SDL_SCALEMODE_LINEAR);
         }
     }
     launcher.cross = loadGlyph(launcher.renderer, root, "playstation_button_color_cross");
@@ -1726,6 +3092,7 @@ int main(int argc, char **argv)
     launcher.defaults[LIGHTING] = 0;
     launcher.defaults[WIDESCREEN] = 1; // 16:9
     launcher.defaults[FPS] = 0; // 60 fps
+    launcher.defaults[VRR] = 0; // off
     launcher.defaults[SURROUND] = 0;
     launcher.defaults[HIT_VOICES] = 2; // normal
     launcher.defaults[SKIP_INTRO] = 0;
@@ -1753,6 +3120,7 @@ int main(int argc, char **argv)
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
     for (int i = 0; i < static_cast<int>(std::size(kFpsValues)); ++i)
         if (settings.fps == kFpsValues[i]) launcher.choice[FPS] = i;
+    launcher.choice[VRR] = settings.vrr ? 1 : 0;
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[HIT_VOICES] = !settings.hit_voices ? 0
         : settings.hit_voice_volume == "quiet" ? 1 : settings.hit_voice_volume == "loud" ? 3 : 2;
@@ -1792,7 +3160,7 @@ int main(int argc, char **argv)
                 SDL_free(event.user.data1);
                 break;
             case SDL_EVENT_DROP_FILE:
-                launcher.useDisc(event.drop.data);
+                launcher.handleDrop(event.drop.data);
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
                 SDL_OpenGamepad(event.gdevice.which);
@@ -1803,6 +3171,21 @@ int main(int argc, char **argv)
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
                 if (!focused) break;
                 launcher.gamepad_mode = true;
+                if (launcher.bindings_open) {
+                    const Uint8 button = event.gbutton.button;
+                    if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
+                        launcher.toggleBindingListen(launcher.binding_listening >= 0 ? launcher.binding_listening : launcher.binding_selected);
+                    } else if (button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_BACK) {
+                        if (launcher.binding_listening >= 0) launcher.toggleBindingListen(launcher.binding_listening);
+                        else launcher.closeBindings();
+                    } else if (button == SDL_GAMEPAD_BUTTON_START) {
+                        if (launcher.binding_listening >= 0) launcher.toggleBindingListen(launcher.binding_listening);
+                        else launcher.saveBindingsAndClose();
+                    } else if (button == SDL_GAMEPAD_BUTTON_WEST) {
+                        if (launcher.binding_listening < 0) launcher.resetBindings();
+                    }
+                    break;
+                }
                 launcher.clearNotice();
                 if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) result = launcher.accept();
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START) result = launcher.play();
@@ -1816,6 +3199,10 @@ int main(int argc, char **argv)
                 break;
             case SDL_EVENT_KEY_DOWN: {
                 launcher.gamepad_mode = false;
+                if (launcher.bindings_open) {
+                    launcher.handleBindingsKey(event.key.key);
+                    break;
+                }
                 launcher.clearNotice();
                 const SDL_Keymod mods = event.key.mod;
                 const bool no_mod = (mods & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
@@ -1858,91 +3245,26 @@ int main(int argc, char **argv)
                 break;
             }
             case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-                launcher.hover_tab = -1;
-                launcher.hover_row = -1;
-                launcher.hover_seg = -1;
-                launcher.hover_cancel = false;
-                launcher.hover_play = false;
-                launcher.hover_reset = false;
-                launcher.hover_discord = false;
-                launcher.setHandCursor(false);
+                launcher.clearHover();
                 break;
-            case SDL_EVENT_MOUSE_MOTION: {
-                const float mx = event.motion.x, my = event.motion.y;
-                const int m = launcher.hitTab(mx, my);
-                const int i = launcher.hitRow(mx, my);
-                const int seg = launcher.hitSeg(i, mx, my);
-                const bool over_cancel = pointInRect(mx, my, launcher.cancel_rect);
-                const bool over_play = pointInRect(mx, my, launcher.play_rect);
-                const bool over_reset = pointInRect(mx, my, launcher.reset_rect);
-                const bool over_discord = pointInRect(mx, my, launcher.discord_rect);
-                launcher.hover_tab = m;
-                launcher.hover_row = i;
-                launcher.hover_seg = seg;
-                launcher.hover_cancel = over_cancel;
-                launcher.hover_play = over_play;
-                launcher.hover_reset = over_reset;
-                launcher.hover_discord = over_discord;
-                if (i >= 0) { launcher.in_page = true; launcher.row = i; }
-                launcher.setHandCursor(m >= 0 || i >= 0 || over_cancel || over_play || over_reset || over_discord);
+            case SDL_EVENT_MOUSE_MOTION:
+                launcher.updateHover(event.motion.x, event.motion.y);
                 break;
-            }
-            case SDL_EVENT_MOUSE_WHEEL: {
-                if (launcher.max_scroll_px > 0.5f) {
-                    launcher.scroll_px = std::clamp(launcher.scroll_px + (event.wheel.y > 0 ? -36.0f : 36.0f), 0.0f, launcher.max_scroll_px);
-                }
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (!launcher.bindings_open && launcher.max_scroll_px > 0.5f)
+                    launcher.scroll_px = std::clamp(launcher.scroll_px + (event.wheel.y > 0 ? -38.0f : 38.0f), 0.0f, launcher.max_scroll_px);
                 break;
-            }
-            case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (event.button.button != SDL_BUTTON_LEFT) break; // Right-click never closes the launcher.
                 launcher.gamepad_mode = false;
                 launcher.clearNotice();
-                const float x = event.button.x, y = event.button.y;
-                if (pointInRect(x, y, launcher.discord_rect)) {
-                    SDL_OpenURL(kDiscordUrl);
-                    break;
-                }
-                if (pointInRect(x, y, launcher.play_rect)) {
-                    result = launcher.pressPrimaryCta();
-                    break;
-                }
-                if (pointInRect(x, y, launcher.reset_rect)) {
-                    launcher.resetCurrentPage();
-                    break;
-                }
-                if (pointInRect(x, y, launcher.cancel_rect)) {
-                    launcher.stopBuild();
-                    break;
-                }
-                const int m = launcher.hitTab(x, y);
-                if (m >= 0) {
-                    if (m != launcher.menu) {
-                        launcher.menu = m;
-                        launcher.row = 0;
-                        launcher.scroll_px = 0;
-                        launcher.hover_row = -1;
-                        launcher.hover_seg = -1;
-                        launcher.reset_armed_page = -1;
-                    }
-                    launcher.in_page = true;
-                    break;
-                }
-                const int i = launcher.hitRow(x, y);
-                if (i < 0) break;
-                launcher.in_page = true;
-                launcher.row = i;
-                const int item = launcher.rows()[i];
-                if (Launcher::isButton(item)) {
-                    result = launcher.activate(item);
-                } else if (kRows[item].is_toggle) {
-                    launcher.change(item, 1);
-                } else {
-                    const int seg = launcher.hitSeg(i, x, y);
-                    if (seg >= 0 && seg < kRows[item].count) launcher.choice[item] = seg;
-                    else launcher.change(item, 1);
-                }
+                result = launcher.click(event.button.x, event.button.y);
                 break;
-            }
+            case SDL_EVENT_FINGER_DOWN:
+                launcher.gamepad_mode = false;
+                launcher.clearNotice();
+                result = launcher.click(event.tfinger.x, event.tfinger.y);
+                break;
             default:
                 break;
             }
@@ -1959,15 +3281,18 @@ int main(int argc, char **argv)
             next_repeat = now + 350;
             if (dx || dy) {
                 launcher.gamepad_mode = true;
-                launcher.clearNotice();
-                launcher.move(dx, dy);
+                if (!launcher.bindings_open) launcher.clearNotice();
+                if (launcher.bindings_open) launcher.moveBindings(dx, dy);
+                else launcher.move(dx, dy);
             }
         } else if ((dx || dy) && now >= next_repeat) {
             next_repeat = now + 120;
             launcher.gamepad_mode = true;
-            launcher.move(dx, dy);
+            if (launcher.bindings_open) launcher.moveBindings(dx, dy);
+            else launcher.move(dx, dy);
         }
         launcher.pollUpdate();
+        launcher.pollDetect();
         launcher.pollOptionalPlan();
         launcher.pollBuild();
         if (result < 0) launcher.draw();
@@ -1988,6 +3313,7 @@ int main(int argc, char **argv)
             settings.screen = mode != nullptr && mode->w * 9 > mode->h * 16 && mode->w < mode->h * 3
                 ? std::to_string(mode->w) + ":" + std::to_string(mode->h) : "64:27";
         }
+        settings.vrr = launcher.choice[VRR] != 0;
         settings.surround = launcher.choice[SURROUND] != 0;
         settings.hit_voices = launcher.choice[HIT_VOICES] != 0;
         if (settings.hit_voices) {
@@ -2016,8 +3342,10 @@ int main(int argc, char **argv)
     if (launcher.arrow_cursor != nullptr) SDL_DestroyCursor(launcher.arrow_cursor);
     if (launcher.hand_cursor != nullptr) SDL_DestroyCursor(launcher.hand_cursor);
     SDL_DestroyTexture(launcher.background);
+    SDL_DestroyTexture(launcher.hero_shade);
     for (SDL_Texture *glyph : {launcher.cross, launcher.circle, launcher.l1, launcher.r1})
         if (glyph != nullptr) SDL_DestroyTexture(glyph);
+    launcher.clearTextures();
     launcher.stopBuild();
     if (launcher.optional_plan != nullptr) {
         SDL_KillProcess(launcher.optional_plan, true);

@@ -63,10 +63,16 @@ Extract this ZIP under your home folder and, in Desktop Mode, either run
 To play in Game Mode, add launcher.sh with "Add a Non-Steam Game" in Desktop
 Mode. If one controller drives two players, turn Steam Input off for it.
 
-Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
-ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
-5.1 on AUDIO and the unlocks and free camera on GAMEPLAY, then choose START
-GAME on the GAME page.
+Play: ./launcher.sh opens a menu mirroring the Windows launcher: resolution,
+display mode, VRR, aspect ratio, frame rate, MSAA, SMAA, sharpening, ambient
+occlusion and lighting on VIDEO; stereo or 5.1, Hit Voices and Import DOA4
+Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, free
+camera, swimsuits, Import Costumes, texture dump, keyboard player, Key
+Bindings and Import DOA3 Christie on GAMEPLAY; and Import Disc and Music
+Folder on JUKEBOX. Disc images can also be dropped on the window: Disc 2
+builds the game, and DOA3, DOA4, DOAXBV or Dimensions images import their
+soundtracks (DOA4 also imports its hit voices). Choose START GAME on the GAME
+page.
 A controller, the mouse or touch work; on the keyboard, arrows move and
 change values, Q and E switch pages, Enter selects and Esc goes back. It saves the choices
 and starts the game.
