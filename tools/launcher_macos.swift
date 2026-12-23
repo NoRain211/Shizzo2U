@@ -902,7 +902,7 @@ final class LauncherView: NSView {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
-                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || ($0.contains("Warning: DOA4") && $0.contains("costumes and slope throws")) }) { failed.append("slope throws") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || $0.contains("Warning: DOA4 costumes and slope throws") }) { failed.append("slope throws") }
                     var message = failed.isEmpty
                         ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
                         : "Soundtrack imported, but DOA4 " + failed.joined(separator: " and ") + " failed; see private/import.log"
@@ -932,9 +932,10 @@ final class LauncherView: NSView {
         built = isBuilt()
         showGame()
         reloadDoaxbvPath()
+        var buildNotice = "Build complete. Choose Play (or press F5) to start"
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
-               let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+               var latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
                     if let val = latest[key] { settings[key] = val }
                 }
@@ -942,14 +943,24 @@ final class LauncherView: NSView {
                 if let after = voiceReceiptAfter,
                     after != voiceReceiptBeforeBuild,
                     hitVoicesAtBuildStart == 0,
-                    !hitVoicesEditedDuringTask,
                     hitVoices.index == 0,
                     (latest["hitVoices"] as? Bool) == true {
-                    let vol = latest["hitVoiceVolume"] as? String ?? "normal"
-                    hitVoices.index = vol == "quiet" ? 1 : vol == "loud" ? 3 : hitVoices.defaultIndex
+                    if !hitVoicesEditedDuringTask {
+                        let vol = latest["hitVoiceVolume"] as? String ?? "normal"
+                        hitVoices.index = vol == "quiet" ? 1 : vol == "loud" ? 3 : hitVoices.defaultIndex
+                    } else {
+                        latest["hitVoices"] = false
+                        do {
+                            try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            let outData = try JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys])
+                            try outData.write(to: settingsURL, options: .atomic)
+                        } catch {
+                            buildNotice = "Build complete, but could not save Hit Voices Off: \(error.localizedDescription)"
+                        }
+                    }
                 }
             }
-            notice = "Build complete. Choose Play (or press F5) to start"
+            notice = buildNotice
             if tab == LauncherView.gamePage { inPage = true; row = 0; scrollPx = 0 }
         } else {
             let tail = logTail()
