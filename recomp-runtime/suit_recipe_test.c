@@ -194,12 +194,13 @@ static void check_soft_capture_residual(const char *disc_path)
        2: rigid part with the same near-identity A -> A applied. */
     const unsigned flags[3] = {0x16u, 0x16u, 0x12u};
     const float mats[3][16] = {
-        {1,0,0,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
-        {1,0,0,0, 0,1,0,0,          0,0,1,0,            0,0.07f,0.12f,1},
-        {1,0,0,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
+        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
+        {1,0,0,0,                0,1,0,0,           0,0,1,0,           0,0.07f,0.12f,1},
+        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
     };
-    const float expect_x[3] = {1.0f, 1.0f, 1.0f};
-    const float expect_z[3] = {0.0f, 0.12f, -0.0005f};
+    const float expect_x[3] = {1.0f, 1.0f, 0.995f};
+    const float expect_y[3] = {0.0f, 0.07f, 0.006f};
+    const float expect_z[3] = {0.0f, 0.12f, -0.0105f};
     for (int k = 0; k < 3; ++k) {
         Buf rec = {0};
         put(&rec, "DXR1", 4); u32(&rec, 1); u32(&rec, 4); put(&rec, "HEAD", 4); u32(&rec, 0); u32(&rec, 1);
@@ -223,6 +224,7 @@ static void check_soft_capture_residual(const char *disc_path)
             const size_t at = 4 + 32 + 68 + 72 + 12 + soft_bytes + 32;
             float v1[8]; memcpy(v1, img + at, sizeof v1);
             CHECK(fabsf(v1[0] - expect_x[k]) < 1e-5f);
+            CHECK(fabsf(v1[1] - expect_y[k]) < 1e-5f);
             CHECK(fabsf(v1[2] - expect_z[k]) < 1e-5f);
             free(img);
         }
