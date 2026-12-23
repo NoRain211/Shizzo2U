@@ -886,6 +886,16 @@ class ImporterTests(unittest.TestCase):
                     importer.write_outputs(out, {"a.bin": b"new-a", "b.bin": b"new-b"})
             self.assertTrue(os.path.isfile(os.path.join(out, importer.INSTALL_MARKER)))
 
+    def test_write_outputs_preserves_preexisting_marker_on_staging_failure(self):
+        with tempfile.TemporaryDirectory() as out:
+            marker = os.path.join(out, importer.INSTALL_MARKER)
+            with open(marker, "wb"):
+                pass
+            with mock.patch("tempfile.mkstemp", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    importer.write_outputs(out, {"a.bin": b"new-a"})
+            self.assertTrue(os.path.isfile(marker))
+
     def test_main_refuses_install_output_when_game_is_running(self):
         with tempfile.TemporaryDirectory() as root:
             out = os.path.join(root, "private", "christie")

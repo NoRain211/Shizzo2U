@@ -466,6 +466,7 @@ final class LauncherView: NSView {
     }
 
     func chooseDisc() {
+        guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
         let panel = NSOpenPanel()
         panel.message = "Choose your DOAXBV disc image (.iso) or its extracted folder"
         panel.canChooseFiles = true

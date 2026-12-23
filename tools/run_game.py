@@ -322,11 +322,12 @@ def rebuild_after_update(receipt_path):
 def _can_write_pending_mods(label):
     try:
         import game_process
-    except ImportError as error:
+        running = game_process.game_running(ROOT)
+    except (ImportError, OSError) as error:
         print(f"{label} skipped: could not check if the game is running ({error}); the game still plays.",
               file=sys.stderr, flush=True)
         return False
-    if game_process.game_running(ROOT):
+    if running:
         print(f"{label} skipped while another DOA2U instance is running; the game still plays.",
               file=sys.stderr, flush=True)
         return False

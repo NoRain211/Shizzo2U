@@ -481,14 +481,15 @@ class ImportAndCliTests(unittest.TestCase):
              "--christie-dir", str(self.root / "private" / "christie")],
         )
 
-        # An interrupted Christie publish (.installing) makes core incomplete and defers slope throws.
+        # An interrupted Christie publish (.installing) marks core incomplete and requests repair.
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n", encoding="utf-8")
         christie = self.root / "private" / "christie"
         for name in optional_discs._CHRISTIE_CORE_FILES:
             (christie / name).write_bytes(b"ok")
         self.assertTrue(optional_discs._has_christie_core(self.root))
         (christie / ".installing").write_bytes(b"")
         self.assertFalse(optional_discs._has_christie_core(self.root))
-        self.assertTrue(optional_discs._has_christie_slope_throws(self.root))
+        self.assertFalse(optional_discs._has_christie_slope_throws(self.root))
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
         # Older v1-v3 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4).

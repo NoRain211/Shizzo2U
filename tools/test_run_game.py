@@ -943,6 +943,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 sync_pending_doa4_extras(disc)
                 call.assert_not_called()
 
+            # A process-check OSError skips writes instead of aborting Play.
+            with patch("run_game.ROOT", root), \
+                    patch("game_process.game_running", side_effect=OSError("enum failed")), \
+                    patch("run_game.subprocess.call") as call:
+                sync_pending_doa4_extras(disc)
+                call.assert_not_called()
+
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

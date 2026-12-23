@@ -101,7 +101,11 @@ def _has_christie(root):
 
 
 def _has_christie_slope_throws(root):
-    if not _christie_available(root) or not _has_christie_core(root):
+    if not _christie_available(root):
+        return True
+    if (Path(root) / "private" / "christie" / ".installing").exists():
+        return False
+    if not _has_christie_core(root):
         return True
     return (Path(root) / "private" / "christie" / "edges.bin").is_file()
 

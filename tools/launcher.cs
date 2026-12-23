@@ -2047,6 +2047,7 @@ class LauncherForm : Form
         }
         else if (r.Action == "swimsuit-disc")
         {
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
             using (var dialog = new OpenFileDialog { Title = "DOAXBV disc image (.iso), or datahdd.afs in its extracted folder", Filter = "DOAXBV disc|*.iso;datahdd.afs|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {

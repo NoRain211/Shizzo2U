@@ -446,6 +446,7 @@ def write_outputs(out_dir, files, remove_stale=()):
             with open(dst, "r+b"):
                 pass
     marker = os.path.join(out_dir, INSTALL_MARKER)
+    marker_existed = os.path.exists(marker)
     staged = []
     backups = []
     try:
@@ -509,7 +510,7 @@ def write_outputs(out_dir, files, remove_stale=()):
                     os.remove(tmp)
                 except OSError:
                     pass
-        if rollback_ok and os.path.exists(marker):
+        if rollback_ok and not marker_existed and os.path.exists(marker):
             try:
                 os.remove(marker)
             except OSError:
