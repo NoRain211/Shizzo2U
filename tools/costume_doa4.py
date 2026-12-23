@@ -202,6 +202,31 @@ def stitch(vertices, indices, *, flip=False):
 
 
 HELENA_BOW_TAG = 0xFF4D001A
+# DOA2U's runtime fighter material override table (0x5cfa0 -> 0x64c9c0) matches
+# standard female skin on truncated specular tag 0xFF191926 (0.15, 0.10, 0.10).
+_DOA2U_SKIN_SPEC_KEY = 0xFF191926
+_DOA2U_SKIN_COLORS = (
+    1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0,
+    0.15, 0.1, 0.1, 1.0,
+    0.0, 0.0, 0.0, 0.0,
+    10.0,
+)
+_DOA2U_SKIN_HOSTS = frozenset({"aya", "hel", "kas", "kor", "lei", "tin"})
+
+
+def _doa4_skin_spec(model):
+    """Return raw specular RGB of bone 1's first untinted opaque skin material."""
+    head_obj = getattr(model, "high", {}).get(1)
+    if head_obj is None or head_obj >= len(model.mesh):
+        return None
+    for mat in model.mesh[head_obj].materials:
+        if mat.blend or mat.texture is None or not mat.colors[12]:
+            continue
+        if all(abs(c - 1.0) <= 1e-4 for c in mat.colors[0:3]):
+            return tuple(mat.colors[8:11])
+        return None
+    return None
 
 
 def _trunc_rgba8(color):
@@ -260,6 +285,15 @@ def object_data(model, i, at, vo, tex_ids):
             and spec_key == 0xFF00004C
         )
         rounded_tag = rgba8(colors[8:11]) | 0xFF000000
+        skin_spec = getattr(model, "skin_spec", None)
+        skin_match = bool(
+            tex
+            and not blend
+            and skin_spec is not None
+            and mat.colors[12]
+            and all(abs(c - 1.0) <= 1e-4 for c in mat.colors[0:3])
+            and tuple(mat.colors[8:11]) == skin_spec
+        )
         # DOA4 stores Helena's bow color as a per-costume section-A material
         # override (tag 0x004d001a) inside helAA..helAE.cat (and hel06.cat for
         # its embedded head), keeping the shared blue bow texture unchanged.
@@ -267,7 +301,9 @@ def object_data(model, i, at, vo, tex_ids):
         # ambient (0.9, 0.9, 0.0) and hel02/hel05 dim ambient (0.3) so the blue
         # bow texture does not bleed through in shadow.
         helena_bow_ov = getattr(model, "helena_bow_override", None)
-        if (
+        if skin_match:
+            colors = list(_DOA2U_SKIN_COLORS)
+        elif (
             tex
             and helena_bow_ov is not None
             and model.bone.get(i) == 1
@@ -287,7 +323,7 @@ def object_data(model, i, at, vo, tex_ids):
             ]
         cull = int(mat.cull or (jann_hair and _is_back_to_back_sheets(v, seq)))
         render_flags = 3 if tex and (not blend or jann_hair) else 1
-        mat_tag = spec_key if jann_hair else rounded_tag
+        mat_tag = _DOA2U_SKIN_SPEC_KEY if skin_match else (spec_key if jann_hair else rounded_tag)
         mats += struct.pack("<4I", 0x80000000 | blend, 0x80 + len(tex), 0, cull)
         mats += sphere(v[seq, :3])
         mats += struct.pack("<17f3I", *colors, len(tex) // 16, render_flags, mat_tag)
@@ -1310,6 +1346,8 @@ def convert_doa4_costume(
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
     model = Costume(body, body_cat, head, head_cat, head_bow_override=head_bow_override)
     model.effect_pack = effect_pack
+    if host in _DOA2U_SKIN_HOSTS:
+        model.skin_spec = _doa4_skin_spec(model)
     if host == "cri":
         if christie_skeleton is None or len(christie_skeleton) != 0x180:
             raise ValueError("Christie conversion requires a 0x180-byte tag-8 skeleton from private/christie/cos00.cat")
