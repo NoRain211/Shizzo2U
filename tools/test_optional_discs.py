@@ -71,8 +71,6 @@ def fake_doa3_costume_import(cmd):
 
 
 def fake_doa4_costume_import(cmd):
-    if "--out" not in cmd:  # the NumPy install that can precede the import
-        return 0
     mods = Path(cmd[cmd.index("--out") + 1])
     christie = Path(cmd[cmd.index("--christie-dir") + 1]) / "cos00.cat"
     mods.mkdir(parents=True, exist_ok=True)
@@ -518,11 +516,12 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         for game in ("doa3", "doa4"):
             (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        fake_doa4_costume_import(["--christie-dir", str(self.root), "--out", str(self.root / "mods")])
         venv = self.root / "private/venv"
         python = str(venv / "bin/python3")
         with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
                 patch("sys.executable", python), patch.dict("sys.modules", {"numpy": None}):
-            run = Mock(side_effect=fake_doa4_costume_import)
+            run = Mock(return_value=0)
             self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
             self.assertEqual(run.call_args_list[0].args[0],
                              [python, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"])
@@ -536,7 +535,7 @@ class ImportAndCliTests(unittest.TestCase):
             self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
             with patch.dict("sys.modules", {"numpy": Mock()}):
-                ready = Mock(side_effect=fake_doa4_costume_import)
+                ready = Mock(return_value=0)
                 self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
                 self.assertEqual(ready.call_count, 1)
 
