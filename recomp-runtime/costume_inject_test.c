@@ -63,6 +63,7 @@ static struct {
     unsigned calls;
     bool keep_head;
     bool keep_native_hands;
+    float bone0_tx;
     float fist[2];
     float flat[2];
     float set_shift[2][3];
@@ -161,10 +162,11 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
     bool keep_head, bool keep_native_hands,
     const float hand_fist[2], const float hand_flat[2])
 {
-    (void)a; (void)game_bones; (void)present;
+    (void)a; (void)present;
     ++pose_log.calls;
     pose_log.keep_head = keep_head;
     pose_log.keep_native_hands = keep_native_hands;
+    pose_log.bone0_tx = game_bones ? game_bones[0][12] : 0.0f;
     pose_log.fist[0] = hand_fist ? hand_fist[0] : -1.0f;
     pose_log.fist[1] = hand_fist ? hand_fist[1] : -1.0f;
     pose_log.flat[0] = hand_flat ? hand_flat[0] : -1.0f;
@@ -454,9 +456,10 @@ static int test_tag_partner_actor_side_mapping(void)
     stub_team_assets[1] = &suit;
 
     /* Tag intro/outro draws the partner pose actor as fighter index 2 even
-       for side 1 (P4): bone bank 2 with the actor record naming side 1.
+       for side 1 (P4): bone bank 2 with the active actor record naming side 1.
        It must resolve to fight/menu bank 3 (team 1) and draw P4's suit,
        not bank 2 (team 0, where Ayane is unset and stock wins). */
+    *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 1u;
     *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 1u;
     *recomp_memory(ADDR_CUR_SLOT, 1u) = 3u;
     *recomp_memory(ADDR_CUR_FIGHTER, 1u) = 2u;
@@ -469,9 +472,34 @@ static int test_tag_partner_actor_side_mapping(void)
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
     CHECK(last_menu_bank == 3u);
     CHECK(submitted.count == 1u);
+    /* Free Camera aims at physical bone bank 2 and must browse menu bank 3. */
+    CHECK(recomp_costume_inject_menu_bank(2u) == 3u);
+
+    /* Fallback matrix lookup when bone_ptr is invalid still reads physical
+       bank 2 rather than remapped bank 3 while selecting menu bank 3. */
+    {
+        float marker2 = 22.0f, marker3 = 33.0f;
+        memcpy(recomp_memory(ADDR_BONE_MATRICES + 2u * 0x800u + 12u * 4u, 4u), &marker2, 4u);
+        memcpy(recomp_memory(ADDR_BONE_MATRICES + 3u * 0x800u + 12u * 4u, 4u), &marker3, 4u);
+        *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + 3u * 0x44u + 0x28u) = 0u;
+        stub_swap_counter = 44u;
+        pose_log.bone0_tx = 0.0f;
+        last_menu_bank = 99u;
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+        CHECK(last_menu_bank == 3u);
+        CHECK(pose_log.bone0_tx == 22.0f);
+        *recomp_memory_u32_checked(ADDR_SLOT_DRAW_CTX + 3u * 0x44u + 0x28u) =
+            ADDR_BONE_MATRICES + 2u * 0x800u;
+    }
+
+    /* Inactive tag actor (cleared +4) with stale side 1 does not remap bank 2. */
+    *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 0u;
+    *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(2u) == 2u);
 
     /* Side-0 partner (P3) on the same bone bank 2 stays on bank 2. */
     stub_team_assets[0] = &suit;
+    *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 1u;
     *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 0u;
     *recomp_memory(ADDR_CUR_SLOT, 1u) = 2u;
     *recomp_memory(ADDR_CUR_FIGHTER, 1u) = 2u;
@@ -484,9 +512,11 @@ static int test_tag_partner_actor_side_mapping(void)
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
     CHECK(last_menu_bank == 2u);
     CHECK(submitted.count == 1u);
+    CHECK(recomp_costume_inject_menu_bank(2u) == 2u);
 
     /* The alternate tag actor selected by TAG_ACTOR_SLOT reports side 1 too. */
     *recomp_memory_u32_checked(ADDR_TAG_ACTOR_SLOT) = 1u;
+    *recomp_memory(ADDR_TAG_ACTOR_ALT + 4u, 1u) = 1u;
     *recomp_memory(ADDR_TAG_ACTOR_ALT + 5u, 1u) = 1u;
     *recomp_memory(ADDR_CUR_SLOT, 1u) = 3u;
     *recomp_memory(ADDR_CUR_FIGHTER, 1u) = 2u;
@@ -499,6 +529,7 @@ static int test_tag_partner_actor_side_mapping(void)
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
     CHECK(last_menu_bank == 3u);
     CHECK(submitted.count == 1u);
+    CHECK(recomp_costume_inject_menu_bank(2u) == 3u);
 
     /* Normal active side-1 P2 draws (bone bank 1) are untouched. */
     *recomp_memory_u32_checked(ADDR_TAG_ACTOR_SLOT) = 0u;
