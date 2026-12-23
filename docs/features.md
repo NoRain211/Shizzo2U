@@ -267,7 +267,10 @@ Every woman DOA2U shares with _Dead or Alive Xtreme Beach Volleyball_ (Kasumi,
 Tina, Helena, Lei Fang, Ayane and Hitomi, plus Christie when present) can wear
 any of her 307 DOAXBV swimsuits, built on the fly from your own DOAXBV Xbox
 disc (an `.iso` or its extracted `datahdd.afs` / `datadvd.afs`). Each keeps
-DOA2U's animated head, face, hair physics and live animated hands.
+DOA2U's animated head, face and hair physics; Tina, Lei Fang and Christie keep
+its live animated hands, while Kasumi, Helena, Ayane and Hitomi use the suit's
+own morph-driven bare hands so stock gloves, hand armor and wrist bands do not
+show.
 
 - **Offline Character Select.** Press **Down** from the last costume or
   **Up** from the first to open the swimsuit list. Use **Up / Down** to

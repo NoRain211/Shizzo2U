@@ -69,8 +69,10 @@ handling, and the `costume_inject.c` menu, favorites and injector patterns
 follow the same commit. `costume_inject.c` is rebound to DOA2U's own fighter
 slot state, XPR banks, draw lists, physics root-bone tables and bone matrix
 palette, with host-side drawing only and no guest RAM writes. DOA2U keeps its
-own animated hands (re-seated onto the DOAXBV wrist) and its Free Camera suit
-browsing (`LB` + D-pad). No DOA3 guest addresses are reused for the overlay.
+own animated head and, where the first stock costume is bare-handed, its live
+hands (re-seated onto the DOAXBV wrist); the other girls use the suit's
+morph-driven hands. It also keeps its Free Camera suit browsing (`LB` + D-pad).
+No DOA3 guest addresses are reused for the overlay.
 
 The frame-buffer correction follows committed DOA3 fixes `bb479cf` and
 `c10423f`: constant-alpha blend decoding and the shared host-frame flag with

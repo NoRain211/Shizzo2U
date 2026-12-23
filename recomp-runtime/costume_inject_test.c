@@ -373,8 +373,9 @@ static int test_native_hands_and_stock_restore(void)
     recomp_costume_inject_install();
     CHECK(installed_intercept == recomp_costume_inject_draw);
 
-    /* Kasumi COS. 1 (ch 0x05, costume 0): hand_obj[0]=24, hand_obj[1]=37. */
-    setup_slot0(0x05u, 0u, 1u, 2u, 24u, 37u);
+    /* Tina COS. 1 (ch 0x01, costume 0): her first stock costume has bare
+       hands, so she keeps DOA2U's live animated hands by default. */
+    setup_slot0(0x01u, 0u, 1u, 2u, 8u, 9u);
 
     RecompCostumePart parts[2];
     float dummy_fist[9] = {0};
@@ -403,7 +404,7 @@ static int test_native_hands_and_stock_restore(void)
     CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &head_draw, NULL, NULL));
 
     /* Native hand draw triggers DOAXBV body (skipping p->fist part 1) + seated native hand. */
-    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(24u);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL, NULL));
     CHECK(pose_log.keep_native_hands);
     CHECK(submitted.count == 2u);
@@ -418,9 +419,126 @@ static int test_native_hands_and_stock_restore(void)
     stub_swap_counter = 11u;
     *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(1u);
     CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, NULL, NULL));
-    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(24u);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
     CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL, NULL));
     CHECK(submitted.count == 0u);
+    return 0;
+}
+
+static int check_default_hand_mode(uint8_t ch, bool expected_native, uint32_t present)
+{
+    RecompCostumePart parts[2];
+    float dummy_fist[9] = {0};
+    float dummy_skinned[24] = {0};
+    uint16_t dummy_idx[3] = {0, 1, 2};
+    RecompCostumeAsset asset = make_suit_asset(parts, dummy_fist, dummy_skinned, dummy_idx);
+    const float verts[9] = {0.0f, 0.12f, 0.0f, 0.05f, 0.15f, 0.0f, -0.05f, 0.15f, 0.0f};
+    const RecompD3dPresenterDrawCommand hand_draw = make_draw(verts, 3u, dummy_idx, 3u);
+
+    setup_slot0(ch, 0u, 1u, 2u, 8u, 9u);
+    stub_asset = &asset;
+    stub_swap_counter = present;
+    submitted.count = 0u;
+    memset(&pose_log, 0, sizeof pose_log);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &hand_draw, NULL, NULL));
+    CHECK(pose_log.keep_native_hands == expected_native);
+    CHECK(submitted.count == 2u);
+    CHECK(submitted.draws[0].interp_source.vertex_address == 0xd0000000u);
+    /* Suit hand parts are submitted instead of the stock DOA2U hand draw. */
+    CHECK((submitted.draws[1].interp_source.vertex_address == 0xd0000001u) != expected_native);
+    return 0;
+}
+
+static int test_default_hand_mode(void)
+{
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "");
+    recomp_costume_inject_install();
+
+    CHECK(check_default_hand_mode(0x01u, true, 40u) == 0);  /* Tina */
+    CHECK(check_default_hand_mode(0x0cu, true, 41u) == 0);  /* Lei Fang */
+    CHECK(check_default_hand_mode(0x14u, true, 42u) == 0);  /* Christie */
+    CHECK(check_default_hand_mode(0x05u, false, 43u) == 0); /* Kasumi */
+    CHECK(check_default_hand_mode(0x07u, false, 44u) == 0); /* Helena */
+    CHECK(check_default_hand_mode(0x0du, false, 45u) == 0); /* Ayane */
+    CHECK(check_default_hand_mode(0x0eu, false, 46u) == 0); /* Hitomi alias */
+    CHECK(check_default_hand_mode(0x15u, false, 47u) == 0); /* Hitomi */
+
+    /* Environment overrides still force either hand source for every girl. */
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "0");
+    recomp_costume_inject_install();
+    CHECK(check_default_hand_mode(0x01u, false, 48u) == 0);
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "1");
+    recomp_costume_inject_install();
+    CHECK(check_default_hand_mode(0x05u, true, 49u) == 0);
+    return 0;
+}
+
+static int test_hidden_head_piece_keeps_bow_hides_collar(void)
+{
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "");
+    recomp_costume_inject_install();
+
+    setup_slot0(0x07u, 0u, 1u, 2u, 8u, 9u); /* Helena COS. 1 */
+    RecompCostumePart parts[2];
+    float dummy_fist[9] = {0};
+    float dummy_skinned[24] = {0};
+    uint16_t dummy_idx[3] = {0, 1, 2};
+    RecompCostumeAsset asset = make_suit_asset(parts, dummy_fist, dummy_skinned, dummy_idx);
+    stub_asset = &asset;
+    stub_swap_counter = 50u;
+    submitted.count = 0u;
+
+    const float face_verts[3 * 3] = {
+        0.0f, 0.14f, 0.0f, 0.05f, 0.16f, 0.0f, -0.05f, 0.16f, 0.0f,
+    };
+    RecompD3dPresenterDrawCommand face_draw = make_draw(face_verts, 3u, dummy_idx, 3u);
+    face_draw.has_texture = true;
+    face_draw.directional.enabled = true;
+    const float face_mat[17] = {
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+        0.15f, 0.1f, 0.1f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 10.0f,
+    };
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(1u);
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &face_draw, face_mat, NULL));
+
+    /* Helena's bow shares the head mesh but reaches high above the jaw; its
+       color override must not make it look like neckwear. */
+    const float bow_verts[4 * 3] = {
+        0.15f, -0.055f, -0.125f, -0.15f, -0.055f, -0.125f,
+        0.14f, 0.151f, -0.120f, -0.14f, 0.151f, -0.120f,
+    };
+    const uint16_t quad_idx[6] = {0u, 1u, 2u, 1u, 3u, 2u};
+    RecompD3dPresenterDrawCommand bow_draw = make_draw(bow_verts, 4u, quad_idx, 6u);
+    bow_draw.has_texture = true;
+    const float bow_mat[17] = {
+        2.0f, 0.0f, 0.0f, 1.0f, 2.0f, 1.0f, 0.0f, 1.0f,
+        4.1f, 1.0f, 1.3f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 10.0f,
+    };
+    CHECK(!recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &bow_draw, bow_mat, NULL));
+    CHECK(submitted.count == 0u);
+
+    /* A low collar with a different material is hidden. */
+    const float collar_verts[4 * 3] = {
+        0.12f, -0.05f, 0.0f, -0.12f, -0.05f, 0.0f,
+        0.10f, 0.02f, 0.0f, -0.10f, 0.02f, 0.0f,
+    };
+    RecompD3dPresenterDrawCommand collar_draw = make_draw(collar_verts, 4u, quad_idx, 6u);
+    collar_draw.has_texture = true;
+    const float collar_mat[17] = {
+        0.8f, 0.5f, 0.25f, 1.0f, 0.6f, 0.4f, 0.2f, 1.0f,
+        0.8f, 0.5f, 0.25f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 10.0f,
+    };
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &collar_draw, collar_mat, NULL));
+
+    /* Face-material neck skin wholly below the jaw is hidden too. */
+    const float neck_verts[3 * 3] = {
+        0.12f, 0.0f, 0.0f, 0.10f, 0.04f, 0.0f, 0.14f, 0.04f, 0.0f,
+    };
+    RecompD3dPresenterDrawCommand neck_draw = make_draw(neck_verts, 3u, dummy_idx, 3u);
+    neck_draw.has_texture = true;
+    neck_draw.directional.enabled = true;
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &neck_draw, face_mat, NULL));
     return 0;
 }
 
@@ -712,6 +830,8 @@ int main(void)
     CHECK(guest_ram != NULL);
     if (test_bare_hands_multi_material_and_reset() != 0) { free(guest_ram); return 1; }
     if (test_native_hands_and_stock_restore() != 0) { free(guest_ram); return 1; }
+    if (test_default_hand_mode() != 0) { free(guest_ram); return 1; }
+    if (test_hidden_head_piece_keeps_bow_hides_collar() != 0) { free(guest_ram); return 1; }
     if (test_story_cutscene_slot_mapping() != 0) { free(guest_ram); return 1; }
     if (test_story_menu_bank_lookup_by_bone_bank() != 0) { free(guest_ram); return 1; }
     if (test_relight_consistent_across_trigger_materials() != 0) { free(guest_ram); return 1; }
