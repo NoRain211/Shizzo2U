@@ -332,7 +332,7 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         "--out",
         str(mods),
     ])
-    # Only the importer knows whether every installed costume was refreshed.
+    # Only the importer knows whether the installed set is complete.
     if code == 0 and not _has_doa4_costumes(root):
         return 1
     return code

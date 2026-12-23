@@ -460,7 +460,7 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa4"]["missing"], ["costumes"])
         self.assertIn("DOA4 costumes", plan["doa4"]["summary"])
 
-        # The importer exits 0 without a receipt when the source misses installed costumes; keep offering the import.
+        # An importer exit of 0 without a receipt is not a finished import; keep offering it.
         out = io.StringIO()
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=Mock(return_value=0), output=out)
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))

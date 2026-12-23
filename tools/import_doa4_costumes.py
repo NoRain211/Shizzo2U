@@ -279,6 +279,12 @@ def _body_needs_head(body_cat):
         return True
 
 
+def _is_loose_folder(path):
+    """True for a plain folder of .tpr/.cat files (e.g. manually extracted costumes)."""
+    path = Path(path)
+    return path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file()
+
+
 def collect_doa4_sources(source_path, *, include_christie=False, only=None):
     """Load playable DOA4 costume bodies and needed heads as {stem: (tpr_bytes, cat_bytes)}.
 
@@ -288,8 +294,7 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
     """
     wanted = {n.lower() for n in only} if only is not None else None
     path = Path(source_path)
-    # Plain folder of .tpr/.cat files (e.g. manually extracted costumes).
-    if path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file():
+    if _is_loose_folder(path):
         bodies, heads, head_paths, head_cat_paths = {}, {}, {}, {}
         for tpr in sorted(path.glob("*.tpr"), key=lambda p: p.stem.lower()):
             cat = tpr.with_suffix(".cat")
@@ -630,10 +635,14 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     if not only and failed == 0:
         for name in all_names - planned_names:
             _remove_stale_costumes(out_dir, name)
-        # A folder can hold fewer costumes than are installed; the rest keep their old layout.
-        installed = {p.parent.parent.name.lower() for p in out_dir.glob(f"*/{MANIFEST_REL.as_posix()}")}
+        # A loose folder can hold fewer costumes than are installed; the rest keep their old layout.
+        # A disc always carries the full set, so costumes it lacks must not block its receipt.
+        installed = set()
+        if _is_loose_folder(source_path):
+            installed = {p.parents[2].name.lower() for p in out_dir.glob("*/costumes/*/*.xpr")}
         untouched = sorted(
-            n for n in installed - all_names if host_of_doa4(n, include_christie=include_christie) is not None
+            n for n in installed - all_names
+            if COSTUME_STEM.fullmatch(n) and host_of_doa4(n, include_christie=include_christie) is not None
         )
         if untouched:
             print(f"Not refreshed, because the source does not include them: {', '.join(untouched)}")
