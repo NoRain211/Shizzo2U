@@ -861,7 +861,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     mod_dir = safe_mod_dir(out_dir, mod_name)
     if not pairs:
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
-        return 0
+        return 0 if partial else 1
 
     seen_stems = set()
     for stem, *_ in pairs:
@@ -1103,7 +1103,7 @@ def import_doa3_disc(
 
     if not pairs:
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
-        return 0
+        return 0 if partial else 1
 
     pair_by_stem = {stem.lower(): (host, xpr, cat) for stem, host, xpr, cat in pairs}
     selected_stems = set(pair_by_stem.keys())

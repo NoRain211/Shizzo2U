@@ -1011,7 +1011,24 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
     if disc_id == "doaxbv":
         path_file = root / "private" / "doaxbv-path.txt"
         path_file.parent.mkdir(parents=True, exist_ok=True)
-        path_file.write_text(f"{resolved}\n", encoding="utf-8", newline="\n")
+        tmp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", dir=path_file.parent, prefix=".doaxbv-path.", suffix=".tmp",
+                delete=False, encoding="utf-8", newline="\n",
+            ) as tmp:
+                tmp_name = tmp.name
+                tmp.write(f"{resolved}\n")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_name, path_file)
+            tmp_name = None
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
         remember_discs(root, {"doaxbv": resolved})
         print(f"DOAXBV swimsuits disc set to {resolved.name}.", file=out, flush=True)
         return 0

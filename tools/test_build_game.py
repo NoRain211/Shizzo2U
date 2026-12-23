@@ -602,24 +602,42 @@ class SoundtrackTests(unittest.TestCase):
         (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
         (self.root / "private/play-disc/DOA2/datadvd.afs").write_bytes(b"AFS\0")
 
-        call = Mock(return_value=0)
-        result, output = self.run_main([], call)
-        self.assertEqual(result, 0)
-        self.assertIn("Importing DOA3 Booster Pack costumes", output)
-        commands = [called.args[0][1:] for called in call.call_args_list]
-        self.assertIn([
-            str(self.root / "tools/import_doa3_costumes.py"),
-            "--disc", str(self.root / "private/play-disc"),
-            "--out", str(self.root / "mods"),
-        ], commands)
-
-        # Failure warns without aborting the build, and notes matchmaking impact.
+        # Failure warns without aborting the build, notes matchmaking impact, and leaves no completion marker.
         fail_call = Mock(return_value=2)
         result, output = self.run_main([], fail_call)
         self.assertEqual(result, 0)
         self.assertIn("DOA3 Booster Pack costumes", output)
         self.assertIn("exited with 2", output)
         self.assertIn("matchmaking", output)
+        self.assertFalse((self.root / "mods" / ".doa3-booster-costumes.json").exists())
+
+        # A DOA3 disc costume manifest (mods/doa3-disc) or partial Booster Pack manifest
+        # must NOT suppress the Booster Pack retry until the completion marker is written.
+        disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"
+        disc_manifest.parent.mkdir(parents=True)
+        disc_manifest.write_text('{"stems": {}}\n')
+        partial_manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
+        partial_manifest.parent.mkdir(parents=True)
+        partial_manifest.write_text('{"stems": {}}\n')
+        retry_call = Mock(return_value=0)
+        result, output = self.run_main([], retry_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+        commands = [called.args[0][1:] for called in retry_call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        self.assertTrue((self.root / "mods" / ".doa3-booster-costumes.json").is_file())
+
+        # Once the completion marker exists, rebuilds skip re-importing.
+        skip_call = Mock(return_value=0)
+        result, output = self.run_main([], skip_call)
+        self.assertEqual(result, 0)
+        self.assertNotIn("Booster Pack", output)
+        self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
+                         [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
 
         # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
         from disc_source import resolve_disc_file
@@ -633,26 +651,6 @@ class SoundtrackTests(unittest.TestCase):
             self.assertTrue(found.is_file())
             self.assertEqual(found.read_bytes(), b"AFS\0")
             self.assertIsNone(resolve_disc_file(root, "DOA2/missing.afs"))
-
-        # A DOA3 disc costume manifest (mods/doa3-disc) must NOT suppress the Booster Pack import.
-        disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"
-        disc_manifest.parent.mkdir(parents=True)
-        disc_manifest.write_text('{"stems": {}}\n')
-        disc_call = Mock(return_value=0)
-        result, output = self.run_main([], disc_call)
-        self.assertEqual(result, 0)
-        self.assertIn("Importing DOA3 Booster Pack costumes", output)
-
-        # Once a Booster Pack manifest exists, rebuilds skip re-importing.
-        manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text('{"stems": {}}\n')
-        skip_call = Mock(return_value=0)
-        result, output = self.run_main([], skip_call)
-        self.assertEqual(result, 0)
-        self.assertNotIn("Booster Pack", output)
-        self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
-                         [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
 
 
 class ParallelLiftTests(unittest.TestCase):

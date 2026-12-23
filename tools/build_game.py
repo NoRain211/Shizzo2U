@@ -781,23 +781,21 @@ def update_soundtrack():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
-_BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+_BOOSTER_RECEIPT = ".doa3-booster-costumes.json"
 
 
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
-    Runs once per install (skipped once any Booster Pack doa3-<stem> manifest is present);
-    failures warn and never stop the game from playing.
+    Runs once per successful install (tracked by mods/.doa3-booster-costumes.json);
+    partial or failed runs retry on the next build without stopping the game from playing.
     """
     script = ROOT / "tools" / "import_doa3_costumes.py"
     if not script.is_file():
         return
     mods = ROOT / "mods"
-    if mods.is_dir() and any(
-        _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
-        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
-    ):
+    receipt = mods / _BOOSTER_RECEIPT
+    if receipt.is_file():
         return
     disc = extracted_disc(ROOT / "private/imported-disc")
     if resolve_disc_file(disc, "DOA2/datadvd.afs") is None:
@@ -806,12 +804,19 @@ def update_booster_costumes():
     result = run_costume_import(ROOT, subprocess.call, [
         str(script), "--disc", str(disc), "--out", str(mods),
     ])
-    if result:
-        retry = ("tools\\build_game.py --update" if sys.platform == "win32"
-                 else "./build_game.sh --update")
-        print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
-              " the game still plays, but online matchmaking will not see players who have them."
-              f" Run {retry} to retry.")
+    if result == 0:
+        mods.mkdir(parents=True, exist_ok=True)
+        receipt.write_text('{"complete": true}\n', encoding="utf-8", newline="\n")
+        return
+    if sys.platform == "win32":
+        bundled = ROOT / "tools" / "python" / "python.exe"
+        retry = (r"tools\python\python.exe tools\build_game.py --update" if bundled.is_file()
+                 else r"python tools\build_game.py --update")
+    else:
+        retry = "./build_game.sh --update"
+    print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
+          " the game still plays, but online matchmaking will not see players who have them."
+          f" Run {retry} to retry.")
 
 
 def main():

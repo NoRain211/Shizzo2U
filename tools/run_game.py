@@ -143,8 +143,9 @@ def doaxbv_disc():
     def suit_folder(path):
         # Ultimate's DOA2 folder has both archive names, plus a second HDD
         # archive. Older launches may already have remembered that folder.
-        return ((path / "datahdd.afs").is_file() and (path / "datadvd.afs").is_file()
-                and not (path / "datahdd2.afs").is_file())
+        return (resolve_disc_file(path, "datahdd.afs") is not None
+                and resolve_disc_file(path, "datadvd.afs") is not None
+                and resolve_disc_file(path, "datahdd2.afs") is None)
 
     named = os.environ.get("RECOMP_DOAXBV_DISC")
     if named:
