@@ -1345,7 +1345,11 @@ class BoosterLayoutTests(unittest.TestCase):
                 self.assertIn("doa3-kasa0/costumes/05/s05_1.xpr", before)
                 self.assertTrue(any(f.startswith("doa3-kora0/") for f in before))
                 self.assertEqual(import_doa3_costumes.import_booster(disc, mods, jobs=1), 0)
-            self.assertEqual(files(), before)
+                self.assertEqual(files(), before)
+                # A broken duplicate is cleaned up instead of failing the install check forever.
+                (mods / "doa3-kasa0/costumes/05/s05_1.cat").unlink()
+                self.assertEqual(import_doa3_costumes.import_booster(disc, mods, jobs=1), 0)
+            self.assertEqual(files(), {f for f in before if not f.startswith("doa3-kasa0/")})
 
     def test_split_mod_pair_count_non_leon_leo03_manifest_primary_and_interrupt_during_restore(self):
         with tempfile.TemporaryDirectory() as tmp:

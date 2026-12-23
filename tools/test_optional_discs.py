@@ -638,6 +638,10 @@ class ImportAndCliTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doax_dir / "datahdd.afs", output=out), 0)
 
+        # That swimsuit-only folder has no soundtrack, so the saved soundtrack disc stays.
+        settings = json.loads((self.root / "private/launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["doaxbv_source"], str(doax_iso.resolve()))
+
         # A folder or image identified as DOAXBV but missing an archive keeps the working path.
         path_file = self.root / "private" / "doaxbv-path.txt"
         saved = path_file.read_text(encoding="utf-8")

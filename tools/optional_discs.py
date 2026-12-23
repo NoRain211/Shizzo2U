@@ -1049,7 +1049,9 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
                     os.unlink(tmp_name)
                 except OSError:
                     pass
-        remember_discs(root, {"doaxbv": resolved})
+        # A swimsuit-only folder cannot supply the soundtrack, so keep the disc saved for that.
+        if probe_disc(resolved) == "doaxbv":
+            remember_discs(root, {"doaxbv": resolved})
         print(f"DOAXBV swimsuits disc set to {resolved.name}.", file=out, flush=True)
         return 0
 

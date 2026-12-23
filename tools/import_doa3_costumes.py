@@ -745,8 +745,12 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     else:
         selected_stems = set(raw_pairs.keys())
 
-    # A default run never plans stock duplicates, so installed ones were opted into: keep them.
-    kept = set() if only or include_duplicates else BOOSTER_STOCK_DUPES & owned_by_booster.keys()
+    # A default run never plans stock duplicates, so installed ones were opted into: keep whole ones.
+    # It cannot restore a broken one, and keeping that would make every rebuild retry.
+    kept = set() if only or include_duplicates else {
+        m for m in BOOSTER_STOCK_DUPES & owned_by_booster.keys()
+        if all(_primary_installed(out_dir, m, rel) for rel in owned_by_booster[m])
+    }
 
     # Only exclude manifest-proven files for the booster mods being planned;
     # manifestless folders with matching names stay counted and protected.

@@ -618,7 +618,11 @@ class SoundtrackTests(unittest.TestCase):
         disc_manifest.write_text('{"stems": {}}\n')
         partial_manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
         partial_manifest.parent.mkdir(parents=True)
-        partial_manifest.write_text('{"stems": {}}\n')
+        partial_manifest.write_text('{"stems": {"ayaa0": "costumes/13/s03_0"}}\n')
+        payload = [partial_manifest.parent / "13" / f"s03_0.{ext}" for ext in ("xpr", "cat")]
+        payload[0].parent.mkdir()
+        for file in payload:
+            file.write_bytes(b"X")
         retry_call = Mock(return_value=0)
         result, output = self.run_main([], retry_call)
         self.assertEqual(result, 0)
@@ -639,7 +643,14 @@ class SoundtrackTests(unittest.TestCase):
         self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
                          [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
 
-        # Deleting a recorded Booster manifest invalidates the receipt and triggers a rerun.
+        # A missing costume file invalidates the receipt although its manifest remains.
+        payload[1].unlink()
+        result, output = self.run_main([], Mock(return_value=0))
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
+        # So does deleting the recorded costume altogether.
+        payload[0].unlink()
         partial_manifest.unlink()
         rerun_call = Mock(return_value=0)
         result, output = self.run_main([], rerun_call)
@@ -649,7 +660,7 @@ class SoundtrackTests(unittest.TestCase):
         # Costume files whose manifest vanished stop the retry instead of gaining a second copy.
         partial_manifest.unlink(missing_ok=True)
         orphan = self.root / "mods/doa3-ayaa0/costumes/13/s03_0.xpr"
-        orphan.parent.mkdir(parents=True)
+        orphan.parent.mkdir(parents=True, exist_ok=True)
         orphan.write_bytes(b"X")
         receipt = self.root / "mods" / ".doa3-booster-costumes.json"
         receipt.write_text('{"complete": true, "manifests": ["doa3-ayaa0/costumes/._doa3_manifest.json"]}\n')

@@ -795,6 +795,15 @@ def _booster_manifests(mods):
     )
 
 
+def _booster_installed(mods, manifest):
+    """True when a recorded manifest is readable and every costume it owns is still whole."""
+    from import_doa3_costumes import _load_manifest, _pair_files
+
+    mod = (mods / manifest).parent.parent
+    owned = _load_manifest(mod)
+    return bool(owned) and all((mod / file).is_file() for stem in owned.values() for file in _pair_files(stem))
+
+
 def _unowned_booster_mods(mods):
     """Booster Pack mod folders that hold costumes but no readable importer manifest."""
     from import_doa3_costumes import _load_manifest
@@ -827,7 +836,7 @@ def update_booster_costumes():
         if isinstance(data, dict) and data.get("complete") is True:
             recorded = data.get("manifests")
             if recorded and isinstance(recorded, list) and all(
-                isinstance(rel, str) and (mods / rel).is_file() for rel in recorded
+                isinstance(rel, str) and _booster_installed(mods, rel) for rel in recorded
             ):
                 return
     disc = extracted_disc(ROOT / "private/imported-disc")
