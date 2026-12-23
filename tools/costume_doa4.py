@@ -226,7 +226,37 @@ def _is_back_to_back_sheets(vertices, indices):
     return paired >= 0.9 * len(uv)
 
 
-def object_data(model, i, at, vo, tex_ids):
+# DOA2U hardware vertex-blend palette slots (0x64C8B0): child/parent leg pairs
+# drawn via tag-1 op=2 (model_draw_flags, D3DFVF_XYZB1) instead of section D's
+# 16-tag quadratic spline solver (0x63630).
+LEG_BLEND_PALETTE = {6: 6, 12: 7, 7: 8, 13: 9}
+
+
+def leg_blend_objects(model):
+    """Map promoted leg bone -> OBJ index for joints eligible for XYZB1 blending."""
+    joints = getattr(model, "joint", None)
+    if not joints:
+        return {}
+    out = {}
+    for bone in sorted(LEG_BLEND_PALETTE):
+        obj = joints.get(bone)
+        if obj is None:
+            continue
+        weights = getattr(model.mesh[obj], "weights", None)
+        if weights is not None and weights.ndim == 2 and weights.shape[1] >= 2:
+            out[bone] = obj
+    return out
+
+
+def leg_blend_own_weight(weights):
+    """Continuous own-bone blend weight for DOA2U XYZB1 (1 - parent fraction)."""
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    total = w.sum(1)
+    parent = np.divide(w[:, 1] + 0.5 * w[:, 2:].sum(1), total, out=np.zeros(len(w)), where=total > 0)
+    return np.clip(1.0 - parent, 0.0, 1.0).astype(np.float32)
+
+
+def object_data(model, i, at, vo, tex_ids, *, nw=0):
     v = model.vertices[i]
     flip = bool(np.linalg.det(model.world[i][:3, :3]) < 0)
     mats, indices = bytearray(), []
@@ -296,7 +326,7 @@ def object_data(model, i, at, vo, tex_ids):
     if len(v) >= 65536:
         raise ValueError(f"OBJ {i} vertex count {len(v)} exceeds 16-bit index limit")
     head = bytearray(0xA0)
-    struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, len(indices))
+    struct.pack_into("<4s3I", head, 0, b"OBJ\0", nw, 4, len(indices))
     head[16:32] = sphere(v[:, :3])
     struct.pack_into("<4I", head, 32, len(v), vo, len(indices), at + len(head) + len(mats) + 8)
     return head + mats + struct.pack("<II", 0, 0x12345678) + np.asarray(indices, "<u2").tobytes()
@@ -306,6 +336,7 @@ def make_xpr(model):
     effect_pack = getattr(model, "effect_pack", None)
     effect_objects = effect_pack.objects if effect_pack is not None else ()
     effect_textures = effect_pack.textures if effect_pack is not None else ()
+    leg_objs = {obj: bone for bone, obj in leg_blend_objects(model).items()}
     n = len(model.mesh) + len(effect_objects)
     tex_ids = {key: k for k, key in enumerate(model.textures)}
     total_tex = len(tex_ids) + len(effect_textures)
@@ -317,9 +348,18 @@ def make_xpr(model):
     for i, v in enumerate(model.vertices):
         struct.pack_into("<I", blob, 0x28 + 4 * i, len(blob))
         fix.append(len(blob) + 0x24)
-        blob += object_data(model, i, len(blob), len(data), tex_ids)
+        nw = 1 if i in leg_objs else 0
+        blob += object_data(model, i, len(blob), len(data), tex_ids, nw=nw)
         directory += struct.pack("<3I", 0x800001, len(data), 0)
-        data += v.astype("<f4").tobytes()
+        if nw:
+            # DOA2U D3DFVF_XYZB1 layout: [pos3, own_weight, norm3, uv2] (36 bytes).
+            v_out = np.empty((len(v), 9), dtype="<f4")
+            v_out[:, :3] = v[:, :3]
+            v_out[:, 3] = leg_blend_own_weight(model.mesh[i].weights)
+            v_out[:, 4:9] = v[:, 3:8]
+            data += v_out.tobytes()
+        else:
+            data += v.astype("<f4").tobytes()
     base_tex = len(tex_ids)
     for k, eobj in enumerate(effect_objects):
         obj_at = len(blob)
@@ -746,7 +786,8 @@ SHOULDER_JOINTS = (8, 14)
 def joint_section(model, template):
     anchors = {(a, b): template[f + 96:f + 160]
                for r, f, _, _, a, b in read_joints(template) if r != u32(template, 16) + 1}
-    pairs = [(a, b) for a, b in PARENT.items() if a in model.joint]
+    leg_bones = leg_blend_objects(model)
+    pairs = [(a, b) for a, b in PARENT.items() if a in model.joint and a not in leg_bones]
     out = bytearray(4 * (len(pairs) + 1))
     for j, (a, parent) in enumerate(pairs):
         i, b = model.joint[a], WRIST.get(a, parent)
@@ -798,8 +839,13 @@ def make_cat(model, template, *, joint_template=None):
         pairs.append((len(section), kind))
         section.extend(data)
 
+    leg_bones = leg_blend_objects(model)
+
     def draws_bytes(objects, key):
-        return b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key]) + b"\0"
+        out = b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key])
+        if key == 1:
+            out += b"".join(bytes((2, LEG_BLEND_PALETTE[b], obj)) for b, obj in sorted(leg_bones.items()))
+        return out + b"\0"
 
     add(3, b"\xff" + bytes(79))
     add(6, apa_block(template, len(section)))
@@ -972,7 +1018,8 @@ def fit_textures(model):
     effect_pack = getattr(model, "effect_pack", None)
 
     def total_data():
-        total = sum(v.nbytes for v in model.vertices)
+        leg_objs = set(leg_blend_objects(model).values())
+        total = sum(v.nbytes + (4 * len(v) if i in leg_objs else 0) for i, v in enumerate(model.vertices))
         if effect_pack is not None:
             for eobj in effect_pack.objects:
                 for _s, nv, _ni, _io, vb_bytes in eobj.slots:
@@ -1024,14 +1071,28 @@ def verify_converted(model, template, xpr, cat):
         if (start % 128 != 0 or u32(xpr, p + 12) != fmt_word or u32(xpr, p + 16) != size_word
                 or xpr[start:start + len(raw)] != raw):
             raise ValueError("effect texture payload alignment or readback mismatch")
+    leg_bones = leg_blend_objects(model)
+    leg_objs = {obj: bone for bone, obj in leg_bones.items()}
     for i in range(len(model.mesh)):
         obj = objects[i]
         n, at, count, p = obj.slots[0]
+        nw = 1 if i in leg_objs else 0
+        if obj.nw != nw:
+            raise ValueError(f"OBJ {i} blend weight count {obj.nw} != {nw}")
         if n != len(model.vertices[i]) or at < header or p + count * 2 > header:
             raise ValueError(f"invalid slot bounds on OBJ {i}")
-        v = np.frombuffer(xpr, "<f4", n * 8, at).reshape(n, 8)
-        if not np.isfinite(v).all() or not np.array_equal(v, model.vertices[i]):
-            raise ValueError(f"vertex readback mismatch on OBJ {i}")
+        if nw:
+            v9 = np.frombuffer(xpr, "<f4", n * 9, at).reshape(n, 9)
+            expected_w = leg_blend_own_weight(model.mesh[i].weights)
+            if (not np.isfinite(v9).all()
+                    or not np.array_equal(v9[:, 3], expected_w)
+                    or not np.array_equal(v9[:, :3], model.vertices[i][:, :3])
+                    or not np.array_equal(v9[:, 4:9], model.vertices[i][:, 3:8])):
+                raise ValueError(f"vertex readback mismatch on OBJ {i}")
+        else:
+            v = np.frombuffer(xpr, "<f4", n * 8, at).reshape(n, 8)
+            if not np.isfinite(v).all() or not np.array_equal(v, model.vertices[i]):
+                raise ValueError(f"vertex readback mismatch on OBJ {i}")
         ix = np.frombuffer(xpr, "<u2", count, p)
         if ix.size and ix.max() >= n:
             raise ValueError(f"index out of range on OBJ {i}")
@@ -1065,6 +1126,10 @@ def verify_converted(model, template, xpr, cat):
     dlists = draws(cat)
     if max(dlists[5]) >= len(objects) or not all(i < len(objects) for k in (1, 9) for _, _b, i in dlists[k]):
         raise ValueError("draw list references invalid OBJ index")
+    expected_op2 = [(2, LEG_BLEND_PALETTE[b], obj) for b, obj in sorted(leg_bones.items())]
+    got_op2 = [entry for entry in dlists[1] if entry[0] == 2]
+    if got_op2 != expected_op2:
+        raise ValueError(f"tag 1 op=2 leg blend mismatch: {got_op2} != {expected_op2}")
     got_tag10 = tag10_objects(cat)
     if effect_pack is None:
         if got_tag10 is not None:
@@ -1085,6 +1150,8 @@ def verify_converted(model, template, xpr, cat):
         if len(ni) and (max(ni) >= len(model.vertices[mesh]) or not np.isfinite(ns).all()):
             raise ValueError(f"APV set {k} normals invalid")
     for _r, fb, ib, obj, a, _b in read_joints(cat):
+        if a in leg_bones:
+            raise ValueError(f"leg bone {a} should use tag-1 op=2, not section D")
         if model.joint[a] != obj:
             raise ValueError(f"joint bone {a} object mismatch")
         rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
