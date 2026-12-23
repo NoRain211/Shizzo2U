@@ -472,6 +472,43 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             self.assertTrue(np.allclose(piv[2], [*o_a, 1.0], atol=1e-6))
             self.assertTrue(np.allclose(piv[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6))
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_mesh_boundary_excludes_unused_vertices_and_flattens_2d_inverse(self):
+        np = costume_format.np
+        # Triangle [0, 1, 2] has weight 8; vertices 3 and 4 are unused duplicates at
+        # drawn corners with weights 0 and 16. Vertex 5 is a drawn UV-seam duplicate of 0.
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 1.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],  # unused copy of corner 0
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],  # unused copy of corner 1
+        ], dtype=np.float32)
+        mesh = SimpleNamespace(materials=[SimpleNamespace(indices=np.array([0, 1, 2], dtype=np.int32))])
+        mask = costume_doa4._mesh_boundary(verts, mesh)
+        self.assertEqual(mask.tolist(), [True, True, True, False, False])
+        weights = np.array([8, 8, 8, 0, 16], dtype=np.int64)
+        self.assertIsNone(costume_doa4._shoulder_pivot(verts, weights, mesh, np.zeros(3)))
+
+        # Referenced UV-seam duplicate sharing a boundary position stays in the mask.
+        verts_seam = np.vstack([verts[:3], [[1.0, 1.0, 0.0, 0, 1, 0, 0, 0]], [[0.0, 0.0, 0.0, 0, 1, 0, 1, 0]]])
+        mesh_seam = SimpleNamespace(materials=[
+            SimpleNamespace(indices=np.array([0, 1, 2, -1, 4, 2, 3], dtype=np.int32))
+        ])
+        seam_mask = costume_doa4._mesh_boundary(verts_seam, mesh_seam)
+        self.assertTrue(seam_mask[4])
+
+        # NumPy 2.0.0 returned shape (N, 1) from np.unique(..., axis=0, return_inverse=True).
+        real_unique = np.unique
+        def unique_2d(ar, *args, **kwargs):
+            out = real_unique(ar, *args, **kwargs)
+            if kwargs.get("return_inverse") and kwargs.get("axis") == 0:
+                return out[0], out[1].reshape(-1, 1)
+            return out
+        with mock.patch.object(np, "unique", side_effect=unique_2d):
+            mask_2d = costume_doa4._mesh_boundary(verts, mesh)
+        self.assertEqual(mask_2d.tolist(), [True, True, True, False, False])
+
 
 class Doa4LayoutTests(unittest.TestCase):
     def test_host_mapping(self):
