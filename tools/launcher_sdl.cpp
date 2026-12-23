@@ -674,11 +674,70 @@ bool readBytes(const std::string &path, std::vector<unsigned char> &out)
     return static_cast<bool>(file.read(reinterpret_cast<char *>(out.data()), size));
 }
 
+bool validateFontData(const std::vector<unsigned char> &data, int offset)
+{
+    const auto readU16 = [&](size_t at) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(data[at]) << 8) | data[at + 1]);
+    };
+    const auto readU32 = [&](size_t at) -> uint32_t {
+        return (static_cast<uint32_t>(data[at]) << 24) | (static_cast<uint32_t>(data[at + 1]) << 16) |
+            (static_cast<uint32_t>(data[at + 2]) << 8) | static_cast<uint32_t>(data[at + 3]);
+    };
+    if (offset < 0) return false;
+    const size_t base = static_cast<size_t>(offset);
+    if (base > data.size() || data.size() - base < 12) return false;
+    const size_t num_tables = readU16(base + 4);
+    if (num_tables > (data.size() - base - 12) / 16) return false;
+    size_t cmap = 0, cmap_len = 0;
+    for (size_t i = 0; i < num_tables; ++i) {
+        const size_t rec = base + 12 + i * 16;
+        const uint32_t tbl_off = readU32(rec + 8);
+        const uint32_t tbl_len = readU32(rec + 12);
+        if (tbl_off > data.size() || tbl_len > data.size() - tbl_off) return false;
+        if (data[rec] == 'c' && data[rec + 1] == 'm' && data[rec + 2] == 'a' && data[rec + 3] == 'p') {
+            cmap = tbl_off;
+            cmap_len = tbl_len;
+        }
+    }
+    if (cmap_len >= 4) {
+        const size_t enc_count = readU16(cmap + 2);
+        if (enc_count > (cmap_len - 4) / 8) return false;
+        for (size_t i = 0; i < enc_count; ++i) {
+            const size_t rec = cmap + 4 + i * 8;
+            const uint32_t sub_rel = readU32(rec + 4);
+            if (sub_rel > cmap_len || cmap_len - sub_rel < 2) return false;
+            const size_t sub = cmap + sub_rel;
+            const uint16_t format = readU16(sub);
+            if (format == 4) {
+                if (cmap_len - sub_rel < 14) return false;
+                const uint16_t sub_len = readU16(sub + 2);
+                const uint16_t seg_count_x2 = readU16(sub + 6);
+                if (sub_len < 16 || sub_len > cmap_len - sub_rel || (seg_count_x2 & 1u) != 0) return false;
+                const size_t seg_count = seg_count_x2 / 2;
+                if (seg_count == 0 || 16 + seg_count * 8 > sub_len) return false;
+                const size_t id_range_pos = 16 + seg_count * 6;
+                for (size_t s = 0; s < seg_count; ++s) {
+                    const uint16_t start = readU16(sub + 16 + seg_count * 2 + s * 2);
+                    const uint16_t end = readU16(sub + 14 + s * 2);
+                    if (end < start) return false;
+                    const uint16_t range_off = readU16(sub + id_range_pos + s * 2);
+                    if (range_off != 0) {
+                        const size_t first = id_range_pos + s * 2 + range_off;
+                        const size_t bytes = static_cast<size_t>(end - start + 1) * 2;
+                        if (first > sub_len || bytes > sub_len - first) return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool loadFontFace(const std::string &path, FontFace &face)
 {
-    if (!readBytes(path, face.data)) { face.data.clear(); return false; }
+    if (!readBytes(path, face.data) || face.data.size() < 12) { face.data.clear(); return false; }
     const int offset = stbtt_GetFontOffsetForIndex(face.data.data(), 0);
-    if (offset < 0 || !stbtt_InitFont(&face.info, face.data.data(), offset)) {
+    if (!validateFontData(face.data, offset) || !stbtt_InitFont(&face.info, face.data.data(), offset)) {
         face.data.clear();
         return false;
     }
@@ -1138,6 +1197,8 @@ struct Launcher {
                 ++i;
             }
             if (i < units.size() && break_at != std::string::npos && break_at > start && break_at <= i) {
+                line.clear();
+                for (size_t k = start; k < break_at; ++k) line += units[k];
                 while (!line.empty() && line.back() == ' ') line.pop_back();
                 if (!line.empty()) lines.push_back(line);
                 start = break_at;
@@ -1194,6 +1255,7 @@ struct Launcher {
         float pen_x = 1.0f;
         previous = 0;
         for (const int cp : codepoints) {
+            if (previous != 0) pen_x += stbtt_GetCodepointKernAdvance(font, previous, cp) * raster_scale;
             int glyph_w = 0, glyph_h = 0, x_offset = 0, y_offset = 0;
             unsigned char *bitmap = stbtt_GetCodepointBitmapSubpixel(font, raster_scale, raster_scale, 0.0f, 0.0f,
                 cp, &glyph_w, &glyph_h, &x_offset, &y_offset);
@@ -1221,7 +1283,6 @@ struct Launcher {
             int advance = 0, lsb = 0;
             stbtt_GetCodepointHMetrics(font, cp, &advance, &lsb);
             pen_x += advance * raster_scale;
-            if (previous != 0) pen_x += stbtt_GetCodepointKernAdvance(font, previous, cp) * raster_scale;
             previous = cp;
         }
 
@@ -1241,6 +1302,11 @@ struct Launcher {
         entry.texture = texture;
         entry.width = static_cast<float>(tex_w) / phys_scale;
         entry.height = static_cast<float>(tex_h) / phys_scale;
+        if (text_cache.size() >= 512) {
+            for (auto &old : text_cache)
+                if (old.second.texture != nullptr) SDL_DestroyTexture(old.second.texture);
+            text_cache.clear();
+        }
         auto [inserted, ok] = text_cache.emplace(key, entry);
         if (!ok) { SDL_DestroyTexture(texture); return &inserted->second; }
         return &inserted->second;
@@ -2431,7 +2497,7 @@ struct Launcher {
         notice = "Key bindings saved to private/keyboard.json";
     }
 
-    void handleBindingsKey(SDL_Keycode key)
+    void handleBindingsKey(SDL_Keycode key, SDL_Keymod mods = SDL_KMOD_NONE)
     {
         if (binding_listening >= 0) {
             std::string name;
@@ -2447,6 +2513,10 @@ struct Launcher {
             }
             return;
         }
+        const bool ctrl = (mods & SDL_KMOD_CTRL) != 0 && (mods & (SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
+        if (ctrl && key == SDLK_S) { saveBindingsAndClose(); return; }
+        if (ctrl && key == SDLK_R) { resetBindings(); return; }
+        if (key == SDLK_F5) { saveBindingsAndClose(); return; }
         if (key == SDLK_ESCAPE) { closeBindings(); return; }
         if (key == SDLK_UP || key == SDLK_W) { moveBindings(0, -1); return; }
         if (key == SDLK_DOWN || key == SDLK_S) { moveBindings(0, 1); return; }
@@ -3200,7 +3270,7 @@ int main(int argc, char **argv)
             case SDL_EVENT_KEY_DOWN: {
                 launcher.gamepad_mode = false;
                 if (launcher.bindings_open) {
-                    launcher.handleBindingsKey(event.key.key);
+                    launcher.handleBindingsKey(event.key.key, event.key.mod);
                     break;
                 }
                 launcher.clearNotice();

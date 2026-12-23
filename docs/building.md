@@ -200,7 +200,8 @@ Bindings, JUKEBOX with Import Disc and Music Folder, and UPDATES), then starts
 the game; `./run_game.sh` starts the game with the saved choices. Disc images
 dropped on the launcher are detected with `tools/import_soundtrack.py --detect`:
 Disc 2 starts a build, and DOA3, DOA4, DOAXBV or Dimensions imports its
-soundtrack (DOA4 also its hit voices). The launcher draws crisp TrueType text
+soundtrack (DOA4 also its hit voices; DOA4 imports on Linux require `ffmpeg`
+with the `xma1` decoder installed on the system running the launcher). The launcher draws crisp TrueType text
 with the system sans-serif font through `tools/stb_truetype.h`, falling back
 to SDL's built-in font when none is installed.
 
