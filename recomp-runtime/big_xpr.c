@@ -20,12 +20,14 @@
    load replays onto the same bytes; frames that load no model do no I/O. */
 enum {
     BANK_LOAD = 0x0028a080u,
+    BANK_FIXUP_MODELS = 0x00289e90u,
     SLOT_BYTES = RECOMP_BIG_XPR_SLOT_BYTES,
     MAX_LOADED = RECOMP_BIG_XPR_MAX_LOADED,
     BLOCK_BYTES = RECOMP_BIG_XPR_MAX_DATA,
 };
 
 extern void sub_0028A080(void);
+extern void sub_00289E90(void);
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -162,6 +164,21 @@ static void bank_load(void)
     if (slot >= 0) loaded[slot].value = *recomp_memory_u32(loaded[slot].check);
 }
 
+/* xpr_bank_fixup_models writes one OBJ pointer per MDL object into the bank's
+   fixed table (0x289ec8: MOV [EDI], ECX), whose capacity is at +0x38. Fighter
+   slots share one u32[4][128] table at 0xeb34a0, so a model over that count
+   would spill into the next fighter slot. Stop before the write loop. */
+static void bank_fixup_models(void)
+{
+    const uint32_t bank = recomp_runtime.registers.eax;
+    const uint32_t mdl = *recomp_memory_u32(bank + 0x24u);
+    const uint32_t count = *recomp_memory_u32(mdl + 4u);
+    const uint32_t capacity = *recomp_memory_u32(bank + 0x38u);
+    if (capacity != 0u && count > capacity)
+        recomp_stop(2, "big-xpr:objects:%u/%u", count, capacity);
+    sub_00289E90();
+}
+
 size_t recomp_big_xpr_state_size(void)
 {
     return sizeof(Saved) + recomp_mod_xpr_notes_state_size();
@@ -236,5 +253,7 @@ void recomp_big_xpr_state_restore(const void *state)
 
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t guest_address)
 {
-    return guest_address == BANK_LOAD ? bank_load : NULL;
+    if (guest_address == BANK_LOAD) return bank_load;
+    if (guest_address == BANK_FIXUP_MODELS) return bank_fixup_models;
+    return NULL;
 }
