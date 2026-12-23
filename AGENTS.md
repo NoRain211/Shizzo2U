@@ -65,7 +65,7 @@ ask the user to save the program (Ctrl+S) after naming.
 
 ## Lifter and shared source
 
-`tools/xboxrecomp` is pinned to `5d352592be9bf12f5583b7d21e71df25fcc416b4`
+`tools/xboxrecomp` is pinned to `132957208900e1efa8a68441de6ccc5e00a453b5`
 on `NoRain211/xboxrecomp`'s `codex/doa2u-recipe` branch. This is an initial
 tooling baseline, not a validated DOA2U recipe. Use its upstream interfaces
 (`--manual-functions`, `--coalesce-functions`). Update its gitlink and the
