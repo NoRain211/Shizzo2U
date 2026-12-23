@@ -680,7 +680,14 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(doa3_run.call_args.args[0][1], str(self.root / "tools/import_doa3_costumes.py"))
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa3",)).get("doa3"), doa3_iso.resolve())
 
-        doa4_run = Mock(return_value=0)
+        def doa4_import(_cmd):
+            receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(json.dumps({"christie": False, "layout": optional_discs.DOA4_COSTUMES_LAYOUT}),
+                               encoding="utf-8")
+            return 0
+
+        doa4_run = Mock(side_effect=doa4_import)
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doa4_iso, run=doa4_run, output=out), 0)
         self.assertIn("DOA4 costumes imported.", out.getvalue())
