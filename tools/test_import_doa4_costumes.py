@@ -509,6 +509,23 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             mask_2d = costume_doa4._mesh_boundary(verts, mesh)
         self.assertEqual(mask_2d.tolist(), [True, True, True, False, False])
 
+        # Collapsed seam triangles (v3 == v0) must not inflate boundary edge counts.
+        verts_col = np.array([
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 1.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 0.0, 0.0, 0, 1, 0, 1, 0],  # seam duplicate of v0
+        ], dtype=np.float32)
+        mesh_col = SimpleNamespace(materials=[SimpleNamespace(
+            indices=np.array([0, 1, 2, -1, 0, 3, 1, -1, 0, 3, 2], dtype=np.int32)
+        )])
+        col_mask = costume_doa4._mesh_boundary(verts_col, mesh_col)
+        self.assertTrue(col_mask[0])
+        self.assertTrue(col_mask[1])
+        self.assertTrue(col_mask[2])
+        weights_col = np.array([0, 16, 16, 0], dtype=np.int64)
+        self.assertIsNotNone(costume_doa4._shoulder_pivot(verts_col, weights_col, mesh_col, np.zeros(3)))
+
 
 class Doa4LayoutTests(unittest.TestCase):
     def test_host_mapping(self):

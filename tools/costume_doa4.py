@@ -760,11 +760,11 @@ def _mesh_boundary(vertices, mesh):
     _, weld = np.unique(np.round(vertices[:, :3], 6), axis=0, return_inverse=True)
     weld = weld.reshape(-1)
     t = weld[tri_idx]
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
+    if not len(t):
+        return None
     edges = np.concatenate((t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]))
     edges.sort(axis=1)
-    edges = edges[edges[:, 0] != edges[:, 1]]
-    if not len(edges):
-        return None
     unique, counts = np.unique(edges, axis=0, return_counts=True)
     used = np.zeros(len(vertices), dtype=bool)
     used[tri_idx.reshape(-1)] = True
