@@ -782,13 +782,25 @@ def update_soundtrack():
 
 
 _BOOSTER_RECEIPT = ".doa3-booster-costumes.json"
+_BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+
+
+def _booster_manifests(mods):
+    if not mods.is_dir():
+        return []
+    return sorted(
+        p.relative_to(mods).as_posix()
+        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
+        if _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
+    )
 
 
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
-    Runs once per successful install (tracked by mods/.doa3-booster-costumes.json);
-    partial or failed runs retry on the next build without stopping the game from playing.
+    Runs once per successful install (tracked by mods/.doa3-booster-costumes.json with
+    the installed manifest list); partial, failed, or deleted runs retry on the next build
+    without stopping the game from playing.
     """
     script = ROOT / "tools" / "import_doa3_costumes.py"
     if not script.is_file():
@@ -796,7 +808,16 @@ def update_booster_costumes():
     mods = ROOT / "mods"
     receipt = mods / _BOOSTER_RECEIPT
     if receipt.is_file():
-        return
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get("complete") is True:
+            recorded = data.get("manifests")
+            if isinstance(recorded, list) and all(
+                isinstance(rel, str) and (mods / rel).is_file() for rel in recorded
+            ):
+                return
     disc = extracted_disc(ROOT / "private/imported-disc")
     if resolve_disc_file(disc, "DOA2/datadvd.afs") is None:
         return
@@ -806,7 +827,8 @@ def update_booster_costumes():
     ])
     if result == 0:
         mods.mkdir(parents=True, exist_ok=True)
-        receipt.write_text('{"complete": true}\n', encoding="utf-8", newline="\n")
+        payload = {"complete": True, "manifests": _booster_manifests(mods)}
+        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
         return
     if sys.platform == "win32":
         bundled = ROOT / "tools" / "python" / "python.exe"

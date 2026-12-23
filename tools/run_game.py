@@ -174,11 +174,16 @@ def doaxbv_disc():
             remember(image)
             return image
     sister = ROOT.parent / "doaxbv-re" / "private" / "disc"
-    for afs in [*sorted((ROOT / "private").glob("*/datahdd.afs")), *sorted((ROOT / "private").glob("*/*/datahdd.afs")),
-                sister / "datahdd.afs", *sorted(sister.glob("*/datahdd.afs"))]:
-        if suit_folder(afs.parent):
-            remember(afs.parent)
-            return afs.parent
+    candidates = [
+        *sorted((ROOT / "private").glob("*")),
+        *sorted((ROOT / "private").glob("*/*")),
+        sister,
+        *sorted(sister.glob("*")),
+    ]
+    for candidate in candidates:
+        if candidate.is_dir() and suit_folder(candidate):
+            remember(candidate)
+            return candidate
     return None
 
 

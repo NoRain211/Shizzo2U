@@ -631,13 +631,20 @@ class SoundtrackTests(unittest.TestCase):
         ], commands)
         self.assertTrue((self.root / "mods" / ".doa3-booster-costumes.json").is_file())
 
-        # Once the completion marker exists, rebuilds skip re-importing.
+        # Once the completion marker exists and its recorded manifests remain, rebuilds skip.
         skip_call = Mock(return_value=0)
         result, output = self.run_main([], skip_call)
         self.assertEqual(result, 0)
         self.assertNotIn("Booster Pack", output)
         self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
                          [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
+
+        # Deleting a recorded Booster manifest invalidates the receipt and triggers a rerun.
+        partial_manifest.unlink()
+        rerun_call = Mock(return_value=0)
+        result, output = self.run_main([], rerun_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
 
         # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
         from disc_source import resolve_disc_file
