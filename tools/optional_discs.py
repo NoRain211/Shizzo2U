@@ -227,7 +227,12 @@ def _has_doa4_voices(root):
 
 
 def _import_soundtrack(root, disc_path, run, _all_discs=None):
-    return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
+    return run([
+        sys.executable,
+        str(Path(root) / "tools" / "import_soundtrack.py"),
+        "--soundtrack-only",
+        str(disc_path),
+    ])
 
 
 def _import_christie(root, disc_path, run, all_discs=None):
@@ -264,7 +269,7 @@ def _import_doa4_voices(root, disc_path, run, _all_discs=None, *, enable_voices=
     return code
 
 
-def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
+def _import_christie_slope_throws(root, disc_path, run, all_discs=None, *, disc_dir=None):
     if not _christie_available(root) or _has_christie_slope_throws(root):
         return 0
     doa3 = (all_discs or {}).get("doa3")
@@ -282,7 +287,7 @@ def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
         "--doa4",
         str(disc_path),
         "--disc",
-        str(_christie_disc_dir(root)),
+        str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
     ])
 
 
@@ -357,7 +362,7 @@ def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
     return code
 
 
-def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
+def _import_doa4_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
@@ -365,7 +370,7 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
         "--disc",
-        str(_christie_disc_dir(root)),
+        str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
         "--out",
         str(mods),
     ])
@@ -972,42 +977,44 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
             continue
         valid_discs[disc_id] = disc_path
 
-    for spec in OPTIONAL_DISCS:
-        disc_id = spec["id"]
-        disc_path = valid_discs.get(disc_id)
-        if not disc_path:
-            continue
-        for key, label, present, importer in spec["assets"]:
-            if present(root):
+    try:
+        for spec in OPTIONAL_DISCS:
+            disc_id = spec["id"]
+            disc_path = valid_discs.get(disc_id)
+            if not disc_path:
                 continue
-            print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
-            try:
-                if key == "voices":
-                    code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
-                else:
-                    code = importer(root, disc_path, run, valid_discs)
-            except OSError as error:
-                print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
-                continue
-            if code:
-                print(
-                    f"Warning: {label} import exited with {code}; the game still plays.",
-                    file=out, flush=True,
-                )
-    if preserved_voices is not None:
-        def restore_voices(settings):
-            changed = False
-            for key, (present, value) in preserved_voices.items():
-                if present:
-                    if settings.get(key) != value:
-                        settings[key] = value
+            for key, label, present, importer in spec["assets"]:
+                if present(root):
+                    continue
+                print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
+                try:
+                    if key == "voices":
+                        code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
+                    else:
+                        code = importer(root, disc_path, run, valid_discs)
+                except OSError as error:
+                    print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
+                    continue
+                if code:
+                    print(
+                        f"Warning: {label} import exited with {code}; the game still plays.",
+                        file=out, flush=True,
+                    )
+    finally:
+        if preserved_voices is not None:
+            def restore_voices(settings):
+                changed = False
+                for key, (present, value) in preserved_voices.items():
+                    if present:
+                        if settings.get(key) != value:
+                            settings[key] = value
+                            changed = True
+                    elif key in settings:
+                        settings.pop(key, None)
                         changed = True
-                elif key in settings:
-                    settings.pop(key, None)
-                    changed = True
-            return changed
+                return changed
 
-        _update_settings(root, restore_voices)
+            _update_settings(root, restore_voices)
     if valid_discs:
         remember_discs(root, valid_discs)
 

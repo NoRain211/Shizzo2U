@@ -1446,6 +1446,45 @@ class JukeboxSyncTests(unittest.TestCase):
         run_main(["import_soundtrack.py", str(doa4), "--out", str(self.base / "other_jukebox")])
         self.assertFalse((root / "private" / "launcher.json").exists())
 
+        # --soundtrack-only skips extras sync (used by optional_discs.import_optional_assets).
+        run_main(["import_soundtrack.py", "--soundtrack-only", str(doa4), "--out", str(root / "jukebox")])
+        self.assertFalse((root / "private" / "launcher.json").exists())
+
+    def test_doa4_sync_warns_when_slope_throws_skip_without_doa3_source(self):
+        import contextlib
+        import io
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+        self.make_christie_core()
+        # Pre-mark voices and costumes present so only Christie slope throws are needed,
+        # without any remembered doa3_source.
+        voices = root / "private" / "doa4-voice-all"
+        (voices / "kas" / "selections").mkdir(parents=True)
+        (voices / "kas" / "selections" / "kas_HIT_LV1_01.wav").write_bytes(b"RIFF")
+        (voices / soundtrack.optional_discs.DOA4_VOICES_RECEIPT).write_text(
+            json.dumps({"fighters": list(soundtrack.optional_discs._expected_doa4_fighters(root))}),
+            encoding="utf-8",
+        )
+        (root / "mods").mkdir(parents=True, exist_ok=True)
+        (root / "mods" / soundtrack.optional_discs.DOA4_COSTUMES_RECEIPT).write_text(
+            json.dumps({"layout": soundtrack.optional_discs.DOA4_COSTUMES_LAYOUT, "christie": True}),
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(soundtrack, "import_doa4", return_value=1), \
+                mock.patch.dict(soundtrack.sys.modules,
+                                {"game_process": SimpleNamespace(game_running=lambda _root: False)}), \
+                mock.patch.object(soundtrack.sys, "argv",
+                                 ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertNotIn("Christie DOA4 slope throws imported.", buf.getvalue())
+        self.assertIn("Warning: DOA4 slope throws need a DOA3 disc", buf.getvalue())
+
     def test_doaxbv_jukebox_import_remembers_disc_and_writes_swimsuit_path(self):
         import contextlib
         import io

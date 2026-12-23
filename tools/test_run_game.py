@@ -14,7 +14,7 @@ from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
 from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
                       seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
-                      sync_pending_doa3_costumes)
+                      sync_pending_doa3_costumes, sync_pending_doa4_extras)
 
 
 def runner(code, output=()):
@@ -891,6 +891,48 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 # Second launch skips once receipt and files exist.
                 sync_pending_doa3_costumes(disc)
                 self.assertEqual(call.call_count, 1)
+
+    def test_sync_pending_doa4_extras_imports_from_remembered_disc_once(self):
+        from test_optional_discs import make_doa3_iso, make_doa4_iso
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doa4_costumes.py").write_text("# stub\n", encoding="utf-8")
+            (root / "tools" / "import_christie.py").write_text("# stub\n", encoding="utf-8")
+            disc = root / "private" / "play-disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2" / "datahdd2.afs").write_bytes(b"AFS\0")
+            christie = root / "private" / "christie"
+            christie.mkdir(parents=True)
+            for name in ("christie.bin", "voice.afs", "cos00.cat", "cos00.xpr"):
+                (christie / name).write_bytes(b"data")
+            doa3 = root / "doa3.iso"
+            doa4 = root / "doa4.iso"
+            make_doa3_iso(doa3)
+            make_doa4_iso(doa4)
+            (root / "private" / "launcher.json").write_text(
+                json.dumps({"doa3_source": str(doa3), "doa4_source": str(doa4)}) + "\n",
+                encoding="utf-8",
+            )
+
+            def fake_call(cmd):
+                if Path(cmd[1]).name == "import_christie.py":
+                    (christie / "edges.bin").write_bytes(b"edges")
+                return 0
+
+            with patch("run_game.ROOT", root), \
+                    patch("run_game.subprocess.call", side_effect=fake_call) as call:
+                sync_pending_doa4_extras(disc)
+                self.assertEqual(call.call_count, 2)
+                self.assertEqual([c.args[0][1:] for c in call.call_args_list], [
+                    [str(root / "tools" / "import_doa4_costumes.py"), str(doa4.resolve()),
+                     "--disc", str(disc), "--out", str(root / "mods")],
+                    [str(root / "tools" / "import_christie.py"), str(doa3.resolve()),
+                     "--doa4", str(doa4.resolve()), "--disc", str(disc)],
+                ])
+                # Second launch skips once both DOA4 costume receipt and edges.bin exist.
+                sync_pending_doa4_extras(disc)
+                self.assertEqual(call.call_count, 2)
 
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:

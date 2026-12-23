@@ -511,6 +511,7 @@ class LauncherForm : Form
     string startupDisc;
     string voiceReceiptBeforeBuild;
     int hitVoicesAtBuildStart;
+    bool hitVoicesEditedDuringTask;
     static readonly string VoiceReceiptPath = Path.Combine(Game.Private("doa4-voice-all"), ".import-complete");
     static string ReadVoiceReceiptStamp()
     {
@@ -1558,7 +1559,9 @@ class LauncherForm : Form
         if (!TrySaveSettings(false, extra)) return;
         voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
         hitVoicesAtBuildStart = voiceSetting.Index;
+        hitVoicesEditedDuringTask = false;
         lock (buildLines) buildLines.Clear();
+        hitVoicesEditedDuringTask = false;
         buildStart = DateTime.Now;
         build = Game.StartPython(@"tools\build_game.py", args.ToString(), line => { lock (buildLines) buildLines.Add(line); });
         task = "build";
@@ -1717,6 +1720,7 @@ class LauncherForm : Form
         // tools\import_christie.py reads the built disc.
         if (kind == "christie" && !built) { notice = "Build the game first, then import Christie"; return; }
         lock (buildLines) buildLines.Clear();
+        hitVoicesEditedDuringTask = false;
         buildStart = DateTime.Now;
         string script = kind == "voices" ? @"tools\import_doa4_voices.py" : kind == "christie" ? @"tools\import_christie.py" : @"tools\import_soundtrack.py";
         string args = extraArgs != null ? Game.QuoteArg(iso) + " " + extraArgs : Game.QuoteArg(iso);
@@ -1817,7 +1821,7 @@ class LauncherForm : Form
                 pages[JukeboxPage].Info = JukeboxStatus();
                 chooseSwimsuitDisc.Info = SwimsuitDiscName();
                 bool doa4Voices = lines.Any(l => l.Trim() == "DOA4 hit voices imported.");
-                if (code == 0 && (voices || (kind == "import" && doa4Voices)) && voiceSetting.Index == 0)
+                if (code == 0 && (voices || (kind == "import" && doa4Voices)) && !hitVoicesEditedDuringTask && voiceSetting.Index == 0)
                 {
                     // The player imported voices to hear them: turn Hit Voices on.
                     voiceSetting.Index = voiceSetting.Default;
@@ -1827,6 +1831,7 @@ class LauncherForm : Form
                 {
                     if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
                     else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
+                    else if (lines.Any(l => l.Contains("Warning: DOAXBV disc path could not be saved"))) notice = @"Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private\import.log";
                     else if (lines.Any(l => l.Contains("Warning: DOA4")))
                     {
                         var failed = new List<string>();
@@ -1952,7 +1957,11 @@ class LauncherForm : Form
         if (!page.HasDefaults) return;
         if (resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil)
         {
-            foreach (Row each in page.Rows) if (each.Names != null) each.Index = each.Default;
+            foreach (Row each in page.Rows) if (each.Names != null)
+            {
+                each.Index = each.Default;
+                if (each == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
+            }
             resetArmedPage = -1;
             notice = "Defaults restored on " + page.Name;
         }
@@ -1979,6 +1988,7 @@ class LauncherForm : Form
         if (r.Names != null && r.Names.Length > 0)
         {
             r.Index = Wrap(r.Index + delta, r.Names.Length);
+            if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
             return true;
         }
         return false;
@@ -2490,7 +2500,11 @@ class LauncherForm : Form
         if (r.Action != null) { Accept(); Invalidate(); return; }
         if (r.IsToggle) { ChangeValue(1); Invalidate(); return; }
         int seg = HitSegment(i, p.X, p.Y);
-        if (seg >= 0 && seg < r.Names.Length) r.Index = seg;
+        if (seg >= 0 && seg < r.Names.Length)
+        {
+            r.Index = seg;
+            if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
+        }
         else ChangeValue(1);
         Invalidate();
     }

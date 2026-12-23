@@ -1086,10 +1086,13 @@ def _sync_doa4(source_path):
             print(f"Warning: DOA4 slope throws import failed ({error}); "
                   "soundtrack was still imported.", flush=True)
         else:
-            if code == 0:
+            if code != 0:
+                print(f"Warning: DOA4 slope throws import exited with {code}; "
+                      "soundtrack was still imported.", flush=True)
+            elif optional_discs._has_christie_slope_throws(root):
                 print("Christie DOA4 slope throws imported.", flush=True)
             else:
-                print(f"Warning: DOA4 slope throws import exited with {code}; "
+                print("Warning: DOA4 slope throws need a DOA3 disc; "
                       "soundtrack was still imported.", flush=True)
 
 
@@ -1148,6 +1151,7 @@ def main():
     parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv or doad and stop")
     parser.add_argument("--level", action="store_true",
                         help="level the loudness of every album already imported (no disc needed)")
+    parser.add_argument("--soundtrack-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.level:
         encoder = find_encoder(args.adx_encoder)
@@ -1177,14 +1181,17 @@ def main():
             return 0
         if game == "doa3":
             import_doa3(source, args.out, find_encoder(args.adx_encoder))
-            sync_doa3 = source.find("loadfile.afs") is not None and _is_install_jukebox_out(args.out)
+            sync_doa3 = (not args.soundtrack_only and source.find("loadfile.afs") is not None
+                         and _is_install_jukebox_out(args.out))
         elif game == "doaxbv":
             import_doax(source, args.out, find_encoder(args.adx_encoder))
-            sync_doaxbv = _is_install_jukebox_out(args.out) and _is_disc_or_folder_source(args.source)
+            sync_doaxbv = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
+                           and _is_disc_or_folder_source(args.source))
         elif game == "doa4":
             ffmpeg = resolve_ffmpeg(args.ffmpeg)
             import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
-            sync_doa4 = _is_install_jukebox_out(args.out) and _is_disc_or_folder_source(args.source)
+            sync_doa4 = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
+                         and _is_disc_or_folder_source(args.source))
         elif game == "doa2u":
             import_doa2u(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doad":

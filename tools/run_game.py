@@ -344,6 +344,44 @@ def sync_pending_doa3_costumes(disc):
         print(f"DOA3 costumes import exited with {code}; the game still plays.", file=sys.stderr, flush=True)
 
 
+def sync_pending_doa4_extras(disc):
+    """Import missing DOA4 costumes and Christie slope throws from a remembered DOA4 source before boot.
+
+    Covers DOA4 discs added via the in-game Jukebox (where mods/ and private/christie/
+    cannot be updated while the runner is live) as well as invalidated DOA4 costume receipts.
+    """
+    costumes_needed = (optional_discs._doa4_costumes_available(ROOT)
+                       and not optional_discs._has_doa4_costumes(ROOT))
+    slopes_needed = not optional_discs._has_christie_slope_throws(ROOT)
+    if not costumes_needed and not slopes_needed:
+        return
+    if not (disc / "DOA2" / "datahdd2.afs").is_file():
+        return
+    saved = optional_discs.remembered_discs(ROOT, needed=("doa4",)).get("doa4")
+    if saved is None:
+        return
+    if costumes_needed:
+        print(f"Importing DOA4 costumes from {saved.name}...", flush=True)
+        try:
+            code = optional_discs._import_doa4_costumes(ROOT, saved, subprocess.call, disc_dir=disc)
+        except OSError as error:
+            print(f"DOA4 costumes skipped: {error}", file=sys.stderr, flush=True)
+        else:
+            if code:
+                print(f"DOA4 costumes import exited with {code}; the game still plays.",
+                      file=sys.stderr, flush=True)
+    if slopes_needed:
+        print(f"Importing Christie DOA4 slope throws from {saved.name}...", flush=True)
+        try:
+            code = optional_discs._import_christie_slope_throws(ROOT, saved, subprocess.call, disc_dir=disc)
+        except OSError as error:
+            print(f"DOA4 slope throws skipped: {error}", file=sys.stderr, flush=True)
+        else:
+            if code:
+                print(f"DOA4 slope throws import exited with {code}; the game still plays.",
+                      file=sys.stderr, flush=True)
+
+
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
@@ -465,6 +503,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             while code == RELAUNCH:
                 if not isolated:
                     sync_pending_doa3_costumes(disc)
+                    sync_pending_doa4_extras(disc)
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))

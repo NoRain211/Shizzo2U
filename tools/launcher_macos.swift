@@ -324,6 +324,7 @@ final class LauncherView: NSView {
     var updating = false, installing = false, planningOptional = false
     var voiceReceiptBeforeBuild: String?
     var hitVoicesAtBuildStart = 0
+    var hitVoicesEditedDuringTask = false
     let voiceReceiptURL = root.appendingPathComponent("private/doa4-voice-all/.import-complete")
 
     func readVoiceReceiptStamp() -> String? {
@@ -808,6 +809,7 @@ final class LauncherView: NSView {
             return
         }
         taskKind = kind
+        hitVoicesEditedDuringTask = false
         if kind == .build {
             voiceReceiptBeforeBuild = readVoiceReceiptStamp()
             hitVoicesAtBuildStart = hitVoices.index
@@ -868,11 +870,13 @@ final class LauncherView: NSView {
                 let lines = logText.split(whereSeparator: \.isNewline)
                     .map { String($0).trimmingCharacters(in: .whitespaces) }
                 let voicesImported = logText.contains("DOA4 hit voices imported.")
-                if voicesImported && hitVoices.index == 0 {
+                if voicesImported && !hitVoicesEditedDuringTask && hitVoices.index == 0 {
                     hitVoices.index = hitVoices.defaultIndex
                 }
                 if logText.contains("Warning: DOA3 costumes") {
                     notice = "Soundtrack imported, but DOA3 costumes failed; see private/import.log"
+                } else if logText.contains("Warning: DOAXBV disc path could not be saved") {
+                    notice = "Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private/import.log"
                 } else if lines.contains(where: { $0.contains("Warning: DOA4") }) {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
@@ -999,7 +1003,10 @@ final class LauncherView: NSView {
         guard pages[tab].hasDefaults else { return }
         let now = Date()
         if resetArmedPage == tab && now < resetArmedUntil {
-            for r in rows where r.action == nil { r.index = r.defaultIndex }
+            for r in rows where r.action == nil {
+                r.index = r.defaultIndex
+                if r === hitVoices && buildProcess != nil { hitVoicesEditedDuringTask = true }
+            }
             resetArmedPage = -1
             notice = "Defaults restored on \(pages[tab].name)"
         } else {
@@ -1014,6 +1021,7 @@ final class LauncherView: NSView {
         let r = rows[row]
         guard r.action == nil else { return false }
         r.index = wrapIndex(r.index + delta, r.names.count)
+        if r === hitVoices && buildProcess != nil { hitVoicesEditedDuringTask = true }
         return true
     }
 
@@ -1265,7 +1273,10 @@ final class LauncherView: NSView {
         else if r.isToggle { change(1) }
         else {
             let seg = hitSeg(i, p)
-            if seg >= 0 && seg < r.names.count { r.index = seg }
+            if seg >= 0 && seg < r.names.count {
+                r.index = seg
+                if r === hitVoices && buildProcess != nil { hitVoicesEditedDuringTask = true }
+            }
             else { change(1) }
         }
     }

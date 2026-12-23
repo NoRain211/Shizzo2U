@@ -324,8 +324,8 @@ class ImportAndCliTests(unittest.TestCase):
 
         calls = [c.args[0][1:] for c in run.call_args_list]
         self.assertEqual(calls, [
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa3)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa4)],
             [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
         ])
         raw_settings = (self.root / "private" / "launcher.json").read_text(encoding="utf-8")
@@ -389,10 +389,10 @@ class ImportAndCliTests(unittest.TestCase):
         optional_discs.import_optional_assets(self.root, {"doa3": doa3, "doa4": doa4}, run=run, output=io.StringIO())
         calls = [c.args[0][1:] for c in run.call_args_list]
         self.assertEqual(calls, [
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa3)],
             [str(self.root / "tools" / "import_christie.py"), str(doa3),
              "--disc", str(self.root / "private" / "play-disc"), "--doa4", str(doa4)],
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa4)],
             [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
         ])
 
@@ -582,6 +582,21 @@ class ImportAndCliTests(unittest.TestCase):
         optional_discs.import_optional_assets(
             self.root, {"doa4": doa4}, run=run, output=io.StringIO(), enable_voices=False,
         )
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+        self.assertEqual(settings["hitVoiceVolume"], "quiet")
+
+        # KeyboardInterrupt during a later step still restores voice preferences via finally.
+        def interrupted(_cmd):
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            settings["hitVoices"] = True
+            settings_path.write_text(json.dumps(settings) + "\n", encoding="utf-8")
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            optional_discs.import_optional_assets(
+                self.root, {"doa4": doa4}, run=interrupted, output=io.StringIO(), enable_voices=False,
+            )
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         self.assertFalse(settings["hitVoices"])
         self.assertEqual(settings["hitVoiceVolume"], "quiet")
