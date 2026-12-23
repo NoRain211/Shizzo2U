@@ -70,6 +70,19 @@ def fake_doa3_costume_import(cmd):
     return 0
 
 
+def fake_doa4_costume_import(cmd):
+    if "--out" not in cmd:  # the NumPy install that can precede the import
+        return 0
+    mods = Path(cmd[cmd.index("--out") + 1])
+    christie = Path(cmd[cmd.index("--christie-dir") + 1]) / "cos00.cat"
+    mods.mkdir(parents=True, exist_ok=True)
+    (mods / optional_discs.DOA4_COSTUMES_RECEIPT).write_text(
+        json.dumps({"christie": christie.is_file(), "layout": optional_discs.DOA4_COSTUMES_LAYOUT}) + "\n",
+        encoding="utf-8",
+    )
+    return 0
+
+
 def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
@@ -449,12 +462,19 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa4"]["missing"], ["costumes"])
         self.assertIn("DOA4 costumes", plan["doa4"]["summary"])
 
-        run = Mock(return_value=0)
+        # The importer exits 0 without a receipt when the source misses installed costumes; keep offering the import.
+        out = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=Mock(return_value=0), output=out)
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        self.assertIn("Warning: DOA4 costumes", out.getvalue())
+
+        run = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
             [[str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
               "--disc", str(self.root / "private" / "play-disc"),
+              "--christie-dir", str(self.root / "private" / "christie"),
               "--out", str(self.root / "mods")]],
         )
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
@@ -464,7 +484,7 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "private" / "christie" / "cos00.cat").write_bytes(b"cat")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
-        run2 = Mock(return_value=0)
+        run2 = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
@@ -502,7 +522,7 @@ class ImportAndCliTests(unittest.TestCase):
         python = str(venv / "bin/python3")
         with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
                 patch("sys.executable", python), patch.dict("sys.modules", {"numpy": None}):
-            run = Mock(return_value=0)
+            run = Mock(side_effect=fake_doa4_costume_import)
             self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
             self.assertEqual(run.call_args_list[0].args[0],
                              [python, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"])
@@ -516,7 +536,7 @@ class ImportAndCliTests(unittest.TestCase):
             self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
             with patch.dict("sys.modules", {"numpy": Mock()}):
-                ready = Mock(return_value=0)
+                ready = Mock(side_effect=fake_doa4_costume_import)
                 self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
                 self.assertEqual(ready.call_count, 1)
 

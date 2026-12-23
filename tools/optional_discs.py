@@ -327,14 +327,14 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         str(disc_path),
         "--disc",
         str(_christie_disc_dir(root)),
+        "--christie-dir",
+        str(Path(root) / "private" / "christie"),
         "--out",
         str(mods),
     ])
-    if code == 0:
-        mods.mkdir(parents=True, exist_ok=True)
-        receipt = mods / DOA4_COSTUMES_RECEIPT
-        payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+    # Only the importer knows whether every installed costume was refreshed.
+    if code == 0 and not _has_doa4_costumes(root):
+        return 1
     return code
 
 
