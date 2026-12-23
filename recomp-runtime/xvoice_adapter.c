@@ -75,10 +75,15 @@ typedef struct XvoiceObject {
     RecompXmoQueue queue;
 } XvoiceObject;
 
+enum { MIC_RETRY_INTERVAL_MS = 1000u };
+
 static XvoiceObject objects[XVOICE_MAX_OBJECTS];
 static unsigned active_mics;
 static bool mic_capture_open;
 static bool mic_capture_requested;
+static bool mic_retry_pending;
+static uint64_t mic_retry_at_ms;
+static uint64_t last_pump_ms;
 static bool mute_key_was_down;
 
 bool recomp_voice_output_off(void)
@@ -94,16 +99,26 @@ static void sync_mic_capture(void)
         if (!mic_capture_requested && !mic_capture_open) return;
         mic_capture_requested = false;
         mic_capture_open = false;
+        mic_retry_pending = false;
+        mic_retry_at_ms = 0u;
         recomp_voice_capture_close();
         return;
     }
     if (mic_capture_open) return;
+    if (mic_retry_pending && last_pump_ms < mic_retry_at_ms) return;
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
         const XvoiceObject *obj = &objects[i];
         if (!obj->active || !obj->is_mic) continue;
         mic_capture_requested = true;
         mic_capture_open = recomp_voice_capture_open(
             obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample);
+        if (mic_capture_open) {
+            mic_retry_pending = false;
+            mic_retry_at_ms = 0u;
+        } else {
+            mic_retry_pending = true;
+            mic_retry_at_ms = last_pump_ms + MIC_RETRY_INTERVAL_MS;
+        }
         return;
     }
 }
@@ -308,6 +323,7 @@ static void fill_mic_packet(const RecompXmoPacket *pkt, void *user)
 
 void recomp_xvoice_pump(uint64_t now_ms)
 {
+    last_pump_ms = now_ms;
     sync_mic_capture(); /* Voice Output or Voice Chat may have changed */
     bool mic_pending = false;
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
@@ -337,6 +353,9 @@ void recomp_xvoice_reset(void)
     active_mics = 0u;
     mic_capture_open = false;
     mic_capture_requested = false;
+    mic_retry_pending = false;
+    mic_retry_at_ms = 0u;
+    last_pump_ms = 0u;
     mute_key_was_down = false;
     recomp_voice_capture_close();
 }

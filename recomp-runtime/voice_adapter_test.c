@@ -658,6 +658,9 @@ int main(void)
         check("failed open does not latch capture open",
             capture_open_calls == 1u && !capture_opened);
         capture_fail_open = false;
+        recomp_xvoice_pump(500u);
+        check("capture does not hammer open before retry interval",
+            capture_open_calls == 1u && !capture_opened);
         recomp_xvoice_pump(1000u);
         check("capture retries and opens while continuously enabled",
             capture_open_calls == 2u && capture_opened);

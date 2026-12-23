@@ -1812,6 +1812,11 @@ static void load_assignments(bool include_slots)
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     Lines lines;
     lines_open(&lines, path);
+    if (!lines.intact) {
+        assignments_loaded = false;
+        lines_close(&lines);
+        return;
+    }
     versus_mode = VERSUS_ORIGINAL;
     stage_mode = STAGE_ORIGINAL;
     while (lines_next(&lines)) {
@@ -1958,6 +1963,17 @@ void recomp_jukebox_install(bool online)
     if (online) assigning = false;
 }
 
+static bool assignment_file_readable(void)
+{
+    char path[PATH_SIZE];
+    snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
+    Lines probe;
+    lines_open(&probe, path);
+    const bool readable = probe.intact;
+    lines_close(&probe);
+    return readable;
+}
+
 void recomp_jukebox_set_online(bool online)
 {
     /* Logoff restores the slots unless the game opened the original archive
@@ -1969,7 +1985,7 @@ void recomp_jukebox_set_online(bool online)
     if (online && !player.online_theme) stop();
     const bool slots_off = online || installed_online;
     assigning = !slots_off && target_count > 0u && targets[0].entry >= 0;
-    if (assigning && slots_stale) {
+    if (assigning && slots_stale && assignment_file_readable()) {
         lock_library();
         for (unsigned i = 0u; i < target_count; ++i)
             targets[i].album = targets[i].track = -1;
