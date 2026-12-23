@@ -1839,7 +1839,7 @@ static void load_assignments(bool include_slots)
             targets[i].album = targets[i].track = -1;
     }
     assignments_loaded = include_slots && lines.intact;
-    if (include_slots) slots_stale = false;
+    if (include_slots && lines.intact) slots_stale = false;
     lines_close(&lines);
 }
 
@@ -1968,7 +1968,6 @@ void recomp_jukebox_set_online(bool online)
     unlock_library();
     if (online && !player.online_theme) stop();
     const bool slots_off = online || installed_online;
-    recomp_mod_loader_enable_slots(!slots_off);
     assigning = !slots_off && target_count > 0u && targets[0].entry >= 0;
     if (assigning && slots_stale) {
         lock_library();
@@ -1979,6 +1978,7 @@ void recomp_jukebox_set_online(bool online)
             if (targets[i].album < 0 && targets[i].entry >= 0) assign_target(&targets[i], NULL);
         unlock_library();
     }
+    recomp_mod_loader_enable_slots(!slots_off);
 }
 
 void recomp_jukebox_request_page(void) { page.requested = true; }

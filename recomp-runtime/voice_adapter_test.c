@@ -122,6 +122,7 @@ static bool capture_enabled = true;
 static bool capture_opened;
 static bool capture_fail_open;
 static unsigned capture_open_calls;
+static unsigned capture_close_calls;
 static bool capture_muted;
 static uint8_t capture_fill = 0x5au;
 
@@ -134,7 +135,7 @@ bool recomp_voice_capture_open(uint32_t r, uint32_t c, uint32_t b)
     capture_opened = true;
     return true;
 }
-void recomp_voice_capture_close(void) { capture_opened = false; }
+void recomp_voice_capture_close(void) { ++capture_close_calls; capture_opened = false; }
 uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes)
 {
     if (capture_muted) { memset(out, 0, bytes); return 0u; }
@@ -656,6 +657,12 @@ int main(void)
             call_fn(recomp_xvoice_lookup_manual(0x003c123eu), args, 7u) == 0u);
         check("failed open does not latch capture open",
             capture_open_calls == 1u && !capture_opened);
+        capture_close_calls = 0u;
+        ram[0x007fa4d5u] = 2u; /* VOICE OUTPUT OFF cancels retained request even after open failure */
+        recomp_xvoice_pump(500u);
+        check("VOICE OUTPUT OFF closes retained capture request after failed open",
+            capture_close_calls == 1u);
+        ram[0x007fa4d5u] = 0u;
         capture_fail_open = false;
         recomp_xvoice_pump(1000u);
         check("capture retries and opens on next pump",

@@ -149,6 +149,7 @@ PresenterThread &replayThread(void *context)
 void execute(PresenterThread &thread, RecompD3dPresenter *backend,
     const D3dCapturePacket &packet)
 {
+    if (status(thread) != RECOMP_D3D_PRESENTER_OK) return;
     thread.interp.syncMode();
     thread.interp_active.store(thread.interp.active(), std::memory_order_relaxed);
     BackendReplayContext ctx{backend, &thread};

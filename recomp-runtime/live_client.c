@@ -1432,6 +1432,7 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     if (size < 4u) return;
     LiveRequestState *slot = find_request(get32be(body));
     if (slot == NULL) return; /* a late answer for a request the game already dropped */
+    if (slot->status != RECOMP_LIVE_PENDING) return; /* already finished or failed (e.g. by logoff or timeout) */
     switch (kind) {
     case LIVE_NONCE: handle_nonce(slot, body, size); break;
     case LIVE_ED_NONCE: handle_ed_nonce(slot, body, size); break;

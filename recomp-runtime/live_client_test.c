@@ -1076,14 +1076,22 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
         last_intro.public_endpoint.port == 0u && last_intro.lan_endpoint.family == 0u);
 
     /* A late LPEER or LPEER6 arriving after logoff is ignored, and any pending
-       request is failed so it stops resending. */
+       request is failed so it stops resending and ignores late replies. */
+    captured_count = 0u;
     const RecompLiveRequest pending_before_logoff = backend->search(backend->self, 1u, NULL, 0u);
     uint32_t pending_hr = 0u;
     check("request starts pending before logoff",
-        pending_before_logoff != 0u &&
+        pending_before_logoff != 0u && captured_count == 1u &&
         backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_PENDING);
+    const uint32_t pending_id = read32be(captured[0] + MATCH_ASKED);
     backend->logoff(backend->self);
     check("logoff fails pending request",
+        backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_FAILED);
+    uint8_t late_result[10];
+    memset(late_result, 0, sizeof late_result);
+    put32be(late_result, pending_id);
+    feed_body(LIVE_RESULT, late_result, sizeof late_result);
+    check("late reply does not overwrite failed request",
         backend->poll(backend->self, pending_before_logoff, &pending_hr) == RECOMP_LIVE_FAILED);
     captured_count = 0u;
     recomp_live_client_tick(10000u);

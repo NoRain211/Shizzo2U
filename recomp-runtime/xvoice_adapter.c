@@ -78,6 +78,7 @@ typedef struct XvoiceObject {
 static XvoiceObject objects[XVOICE_MAX_OBJECTS];
 static unsigned active_mics;
 static bool mic_capture_open;
+static bool mic_capture_requested;
 static bool mute_key_was_down;
 
 bool recomp_voice_output_off(void)
@@ -89,15 +90,18 @@ bool recomp_voice_output_off(void)
 static void sync_mic_capture(void)
 {
     const bool want = active_mics > 0u && !recomp_voice_output_off();
-    if (want == mic_capture_open) return;
     if (!want) {
+        if (!mic_capture_requested && !mic_capture_open) return;
+        mic_capture_requested = false;
         mic_capture_open = false;
         recomp_voice_capture_close();
         return;
     }
+    if (mic_capture_open) return;
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
         const XvoiceObject *obj = &objects[i];
         if (!obj->active || !obj->is_mic) continue;
+        mic_capture_requested = true;
         mic_capture_open = recomp_voice_capture_open(
             obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample);
         return;
@@ -332,6 +336,7 @@ void recomp_xvoice_reset(void)
     }
     active_mics = 0u;
     mic_capture_open = false;
+    mic_capture_requested = false;
     mute_key_was_down = false;
     recomp_voice_capture_close();
 }
