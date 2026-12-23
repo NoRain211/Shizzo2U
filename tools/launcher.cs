@@ -1821,45 +1821,44 @@ class LauncherForm : Form
                 pages[JukeboxPage].Info = JukeboxStatus();
                 chooseSwimsuitDisc.Info = SwimsuitDiscName();
                 bool doa4Voices = lines.Any(l => l.Trim() == "DOA4 hit voices imported.");
-                if (code == 0 && (voices || (kind == "import" && doa4Voices)) && !hitVoicesEditedDuringTask && voiceSetting.Index == 0)
+                if (code == 0 && (voices || (kind == "import" && doa4Voices)) && voiceSetting.Index == 0)
                 {
-                    // The player imported voices to hear them: turn Hit Voices on.
-                    voiceSetting.Index = voiceSetting.Default;
+                    // Turn Hit Voices on after import unless the player switched it off mid-task; save either way.
+                    if (!hitVoicesEditedDuringTask) voiceSetting.Index = voiceSetting.Default;
                     TrySaveSettings(false);
                 }
                 if (code == 0)
                 {
+                    string doa4Status = lines.Select(l => l.Trim()).FirstOrDefault(l =>
+                        l.StartsWith("DOA4 soundtrack imported; restart the game") ||
+                        l.StartsWith("DOA4 soundtrack imported; build the game"));
                     if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
                     else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
                     else if (lines.Any(l => l.Contains("Warning: DOAXBV disc path could not be saved"))) notice = @"Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private\import.log";
+                    else if (lines.Any(l => l.Contains("DOAXBV soundtrack imported (music only)"))) notice = "DOAXBV soundtrack imported (music only); disc is missing readable swimsuit archives";
                     else if (lines.Any(l => l.Contains("Warning: DOA4")))
                     {
                         var failed = new List<string>();
                         if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
                         if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
-                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws"))) failed.Add("slope throws");
+                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || l.Contains("costumes and slope throws"))) failed.Add("slope throws");
                         notice = failed.Count > 0
                             ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
                             : @"Soundtrack imported, but a DOA4 extra failed; see private\import.log";
+                        if (doa4Status != null) notice += ". " + doa4Status;
                     }
                     else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
                     else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
+                    else if (doa4Status != null) notice = doa4Status;
                     else
                     {
-                        string doa4Status = lines.Select(l => l.Trim()).FirstOrDefault(l =>
-                            l.StartsWith("DOA4 soundtrack imported; restart the game") ||
-                            l.StartsWith("DOA4 soundtrack imported; build the game"));
-                        if (doa4Status != null) notice = doa4Status;
-                        else
-                        {
-                            var extras = new List<string>();
-                            if (doa4Voices) extras.Add("hit voices");
-                            if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
-                            if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
-                            notice = extras.Count > 0
-                                ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray()) + ". Open JUKEBOX in the game's main menu"
-                                : "Imported. Open JUKEBOX in the game's main menu";
-                        }
+                        var extras = new List<string>();
+                        if (doa4Voices) extras.Add("hit voices");
+                        if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
+                        if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
+                        notice = extras.Count > 0
+                            ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray()) + ". Open JUKEBOX in the game's main menu"
+                            : "Imported. Open JUKEBOX in the game's main menu";
                     }
                     return;
                 }

@@ -871,24 +871,37 @@ final class LauncherView: NSView {
                 let lines = logText.split(whereSeparator: \.isNewline)
                     .map { String($0).trimmingCharacters(in: .whitespaces) }
                 let voicesImported = logText.contains("DOA4 hit voices imported.")
-                if voicesImported && !hitVoicesEditedDuringTask && hitVoices.index == 0 {
-                    hitVoices.index = hitVoices.defaultIndex
+                if voicesImported && hitVoices.index == 0 {
+                    if !hitVoicesEditedDuringTask {
+                        hitVoices.index = hitVoices.defaultIndex
+                    } else if var latest = readSettings() {
+                        latest["hitVoices"] = false
+                        try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try? JSONSerialization.data(withJSONObject: latest, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: .atomic)
+                    }
                 }
+                let doa4Status = lines.last(where: {
+                    $0.hasPrefix("DOA4 soundtrack imported; restart the game") ||
+                    $0.hasPrefix("DOA4 soundtrack imported; build the game")
+                })
                 if logText.contains("Warning: DOA3 costumes") {
                     notice = "Soundtrack imported, but DOA3 costumes failed; see private/import.log"
                 } else if logText.contains("Warning: DOAXBV disc path could not be saved") {
                     notice = "Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private/import.log"
+                } else if logText.contains("DOAXBV soundtrack imported (music only)") {
+                    notice = "DOAXBV soundtrack imported (music only); disc is missing readable swimsuit archives"
                 } else if lines.contains(where: { $0.contains("Warning: DOA4") }) {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
-                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") }) { failed.append("slope throws") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || $0.contains("costumes and slope throws") }) { failed.append("slope throws") }
                     notice = failed.isEmpty
                         ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
                         : "Soundtrack imported, but DOA4 " + failed.joined(separator: " and ") + " failed; see private/import.log"
+                    if let doa4Status { notice += ". " + doa4Status }
                 } else if tail.hasPrefix("DOA3 soundtrack") {
                     notice = tail
-                } else if let doa4Status = lines.last(where: { $0.hasPrefix("DOA4 soundtrack imported;") }) {
+                } else if let doa4Status {
                     notice = doa4Status
                 } else {
                     var extras: [String] = []
