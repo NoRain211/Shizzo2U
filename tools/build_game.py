@@ -796,11 +796,13 @@ def _booster_manifests(mods):
 
 
 def _unowned_booster_mods(mods):
-    """Booster Pack mod folders that hold costumes but lost their importer manifest."""
+    """Booster Pack mod folders that hold costumes but no readable importer manifest."""
+    from import_doa3_costumes import _load_manifest
+
     return sorted(
         d.name for d in mods.glob("doa3-*")
         if _BOOSTER_MOD_RE.fullmatch(d.name.lower())
-        and not (d / "costumes/._doa3_manifest.json").is_file()
+        and not _load_manifest(d)
         and any(d.glob("costumes/*/*.*"))
     )
 
@@ -824,7 +826,7 @@ def update_booster_costumes():
             data = None
         if isinstance(data, dict) and data.get("complete") is True:
             recorded = data.get("manifests")
-            if isinstance(recorded, list) and all(
+            if recorded and isinstance(recorded, list) and all(
                 isinstance(rel, str) and (mods / rel).is_file() for rel in recorded
             ):
                 return
@@ -842,9 +844,10 @@ def update_booster_costumes():
         str(script), "--disc", str(disc), "--out", str(mods),
     ])
     if result == 0:
-        mods.mkdir(parents=True, exist_ok=True)
-        payload = {"complete": True, "manifests": _booster_manifests(mods)}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+        manifests = _booster_manifests(mods)
+        if manifests:  # an import that installed nothing must not block later ones
+            payload = {"complete": True, "manifests": manifests}
+            receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
         return
     if sys.platform == "win32":
         bundled = ROOT / "tools" / "python" / "python.exe"

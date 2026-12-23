@@ -974,6 +974,22 @@ def _is_doaxbv_folder(path):
     )
 
 
+def _has_swimsuit_archives(path):
+    """True when a DOAXBV image or folder holds both archives Start Game needs."""
+    if path.is_dir():
+        return _is_doaxbv_folder(path)
+    try:
+        source = open_source(str(path))
+    except (OSError, ValueError):
+        return False
+    try:
+        return all(source.find(name) for name in ("datahdd.afs", "datadvd.afs"))
+    except (OSError, ValueError):
+        return False
+    finally:
+        source.close()
+
+
 def import_costumes(root, path, *, run=subprocess.call, output=None):
     """Import DOA3 or DOA4 costumes, or save a DOAXBV disc for swimsuits."""
     root = Path(root)
@@ -1009,8 +1025,8 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
 
     resolved = target.resolve()
     if disc_id == "doaxbv":
-        # Start Game rejects a folder without both archives, so do not replace a working path with one.
-        if resolved.is_dir() and not _is_doaxbv_folder(resolved):
+        # Start Game rejects a disc without both archives, so do not replace a working path with one.
+        if not _has_swimsuit_archives(resolved):
             print(f"{resolved.name} is missing datahdd.afs or datadvd.afs.", file=out, flush=True)
             return 1
         path_file = root / "private" / "doaxbv-path.txt"

@@ -75,7 +75,8 @@ def make_doa4_iso(path):
 
 
 def make_doax_iso(path):
-    make_xdvdfs(path, {"bgm.afs": b"AFS\0", "xtalkamp.bin": b"x", "voice.afs": b"AFS\0"})
+    make_xdvdfs(path, {"bgm.afs": b"AFS\0", "xtalkamp.bin": b"x", "voice.afs": b"AFS\0",
+                       "datahdd.afs": b"AFS\0", "datadvd.afs": b"AFS\0"})
 
 
 def make_doad_image(path, **kwargs):
@@ -637,7 +638,7 @@ class ImportAndCliTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doax_dir / "datahdd.afs", output=out), 0)
 
-        # A folder identified as DOAXBV but missing an archive keeps the working path.
+        # A folder or image identified as DOAXBV but missing an archive keeps the working path.
         path_file = self.root / "private" / "doaxbv-path.txt"
         saved = path_file.read_text(encoding="utf-8")
         partial = self.base / "partial-doax"
@@ -645,6 +646,10 @@ class ImportAndCliTests(unittest.TestCase):
         (partial / "datahdd.afs").write_bytes(b"AFS\0")
         with patch.object(optional_discs, "probe_disc", return_value="doaxbv"):
             self.assertEqual(optional_discs.import_costumes(self.root, partial, output=out), 1)
+        partial_iso = self.base / "partial-doax.iso"
+        make_xdvdfs(partial_iso, {"bgm.afs": b"AFS\0", "xtalkamp.bin": b"x", "datahdd.afs": b"AFS\0"})
+        self.assertEqual(optional_discs.probe_disc(partial_iso), "doaxbv")
+        self.assertEqual(optional_discs.import_costumes(self.root, partial_iso, output=out), 1)
         self.assertEqual(path_file.read_text(encoding="utf-8"), saved)
         self.assertEqual(
             (self.root / "private/doaxbv-path.txt").read_text(encoding="utf-8").strip(),

@@ -659,6 +659,24 @@ class SoundtrackTests(unittest.TestCase):
         self.assertIn("Skipped DOA3 Booster Pack costumes: doa3-ayaa0", output)
         self.assertFalse(any("import_doa3_costumes.py" in str(c) for c in orphan_call.call_args_list))
 
+        # An unreadable manifest is as lost as a missing one, with or without a receipt.
+        receipt.unlink()
+        partial_manifest.write_text("{broken")
+        result, output = self.run_main([], orphan_call)
+        self.assertIn("Skipped DOA3 Booster Pack costumes: doa3-ayaa0", output)
+        self.assertFalse(receipt.exists())
+
+        # An import that installed nothing leaves no receipt, and an empty one does not count.
+        partial_manifest.unlink()
+        orphan.unlink()
+        for _ in range(2):
+            result, output = self.run_main([], Mock(return_value=0))
+            self.assertIn("Importing DOA3 Booster Pack costumes", output)
+            self.assertFalse(receipt.exists())
+        receipt.write_text('{"complete": true, "manifests": []}\n')
+        result, output = self.run_main([], Mock(return_value=0))
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
         # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
         from disc_source import resolve_disc_file
         with tempfile.TemporaryDirectory() as case_dir:
