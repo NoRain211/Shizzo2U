@@ -604,6 +604,10 @@ int main(void)
         *recomp_memory_u16(texts[12].text) == 'Q' && texts[12].x == 0x1060 && texts[12].y == (334 + 6) * 16 &&
         texts[13].y == 0x1aa0);
     expect("sparring: clear of PRESS START", plate_args[8][1] + 24 < 397 && plate_args[13][1] + 24 < 397);
+    expect("sparring: header restored after draw", *recomp_memory_u16(0x00220006u) == 0x2b0u);
+    expect("sparring: title position restored after draw", *recomp_memory_u32(0x00220044u) == 0x040310e8u);
+    expect("sparring: value label restored after draw", *recomp_memory_u16(0x0022008au) == 0x860u);
+    expect("sparring: input glyph restored after draw", *recomp_memory_u16(0x00eb85d2u) == 0x850u);
 
     /* Tag match skips row 4 in the actions draw, so extras sit at slots 7 and 8 and QUIT at slot 9. */
     *recomp_memory(TAG_MATCH, 1u) = 1u;
@@ -641,7 +645,7 @@ int main(void)
     plates = 0u;
     rect_y_seen = 0u;
     hook(0x00291900u, &none, 0u);
-    expect("sparring: command list untouched", rect_y_seen == 0x2b0u && plate_args[0][1] == 100);
+    expect("sparring: command list untouched", rect_y_seen == 0x2b0u && plate_args[0][1] == 100 && plates == 12u);
     *recomp_memory(S_POPUP, 1u) = 0u;
     *recomp_memory(S_ROW, 1u) = 9u;
 

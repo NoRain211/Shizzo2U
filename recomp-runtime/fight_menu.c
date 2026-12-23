@@ -902,7 +902,7 @@ static void sparring_hud(void)
     sub_00291900();
     sparring_drawing = false;
     if (selected >= 0) set_u8(SPARRING_PROMPT, prompt);
-    if (!open || *recomp_memory(SPARRING_COMMANDS, 1u) != 0u ||
+    if (!open || commands || *recomp_memory(SPARRING_COMMANDS, 1u) != 0u ||
         *recomp_memory(SPARRING_POPUP, 1u) > 2u || extras == 0u)
         return;
     const uint32_t origin[2] = {0x348u, 0xd8u}, opaque = 0x3f800000u;
