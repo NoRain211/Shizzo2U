@@ -184,35 +184,267 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
         self.assertIsNone(seen_tasks[0][8])
         self.assertEqual(seen_tasks[0][9], bytes(cat))
 
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_shoulder_joints_use_bone_origin_pivots_while_keeping_other_anchors(self):
+    @staticmethod
+    def _template_cat(pivots):
         np = costume_format.np
-        # Build a minimal template CAT whose shoulder (8->0, 14->0) and neck (1->0)
-        # joints all carry shifted DOA2U/DOA3 spline pivots in rows 6..9.
-        def make_template_cat(pivots):
-            sec = bytearray(4 * (len(pivots) + 1))
-            for idx, (a, b, rows6_9) in enumerate(pivots):
-                rec = len(sec)
-                struct.pack_into("<I", sec, 4 * idx, rec)
-                sec += bytes(12) + bytes(-len(sec) % 16)
-                fb = len(sec)
-                sec += np.eye(3, 4, dtype="<f4").repeat(2, axis=0).tobytes()
-                sec += struct.pack("<16f", *rows6_9)
-                ib = len(sec)
-                sec += bytes(4)
-                struct.pack_into("<2I4B", sec, rec, ib, fb, idx, a, b, 1)
-            return struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        sec = bytearray(4 * (len(pivots) + 1))
+        for idx, (a, b, rows6_9) in enumerate(pivots):
+            rec = len(sec)
+            struct.pack_into("<I", sec, 4 * idx, rec)
+            sec += bytes(12) + bytes(-len(sec) % 16)
+            fb = len(sec)
+            sec += np.eye(3, 4, dtype="<f4").repeat(2, axis=0).tobytes()
+            sec += struct.pack("<16f", *rows6_9)
+            ib = len(sec)
+            sec += bytes(4)
+            struct.pack_into("<2I4B", sec, rec, ib, fb, idx, a, b, 1)
+        return struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
 
+    @staticmethod
+    def _grid_shoulder(sign=1.0, scale=1.0):
+        """Triangle-soup shoulder patch with weight 0..16 columns and interior 0/16 vertices."""
+        np = costume_format.np
+        cols_w = (0, 0, *range(1, 16), 16, 16)
+        xs = np.linspace(0.0, 0.09, len(cols_w)) * scale
+        ys = np.array([0.0, 0.04, 0.08])
+        coords = {}
+        for r, y in enumerate(ys):
+            for c, x in enumerate(xs):
+                coords[(r, c)] = np.array([sign * x, y, 0.01 * ((r + c) % 3)])
+        verts, raw = [], []
+        n = len(xs)
+
+        def emit(i):
+            r, c = divmod(i, n)
+            pos = coords[(r, c)]
+            verts.append([*pos, 0.0, 0.0, 1.0, 0.0, 0.0])
+            w = cols_w[c] / 16.0
+            raw.append([1.0 - w, w])
+
+        for r in range(len(ys) - 1):
+            for c in range(n - 1):
+                a, b = r * n + c, r * n + c + 1
+                d, e = (r + 1) * n + c, (r + 1) * n + c + 1
+                for tri in ((a, b, e), (a, e, d)):
+                    for i in tri:
+                        emit(i)
+        indices = []
+        for k in range(0, len(verts), 3):
+            indices += [k, k + 1, k + 2, -1]
+
+        def boundary_mean(target):
+            pts = [
+                coords[(r, c)] for r in range(len(ys)) for c in range(n)
+                if (r in (0, len(ys) - 1) or c in (0, n - 1)) and cols_w[c] == target
+            ]
+            return np.unique(np.round(pts, 6), axis=0).mean(0)
+
+        return (
+            np.array(verts, dtype=np.float32),
+            np.array(raw, dtype=np.float32),
+            np.array(indices, dtype=np.int32),
+            boundary_mean(0),
+            boundary_mean(16),
+            coords,
+        )
+
+    @staticmethod
+    def _doa2_shoulder_pose(points, weights, pivot, offset_a, rot_a):
+        """Exact DOA2.xbe section-D joint bend for a single shoulder pose."""
+        np = costume_format.np
+        r6, r7, r8, r9 = [pivot[i, :3].astype(float) for i in range(4)]
+        R = rot_a.T
+        t = -(offset_a @ R)
+        out = np.asarray(points, dtype=float).copy()
+        for k, (p, w) in enumerate(zip(points, weights)):
+            if w == 16:
+                out[k] = (p + offset_a) @ R + t
+                continue
+            if w == 0:
+                continue
+            s = w / 16.0
+            w0, w1, w2 = (1 - s) * (1 - 2 * s), s * (2 * s - 1), 4 * s * (1 - s)
+            A = np.zeros((3, 3))
+            for i in range(3):
+                a = np.eye(3)[i]
+                b = R[i]
+                mid = a + b
+                length = np.linalg.norm(mid)
+                if length:
+                    mid /= length
+                A[i] = w0 * a + w1 * b + w2 * mid
+
+            def unit(x):
+                length = np.linalg.norm(x)
+                return x / length if length else x
+
+            def reject(a, b):
+                bb = b @ b
+                return a - b * ((a @ b) / bb) if bb and (a @ b) else a
+
+            A[2] = unit(A[2])
+            A[1] = unit(reject(A[1], A[2]))
+            A[0] = unit(reject(reject(A[0], A[2]), A[1]))
+            origin = w0 * r6 + w1 * (r7 @ R + t) + w2 * 0.5 * ((r8 @ R + t) + r9)
+            rest_offset = (1 - s) * r6 + s * (r7 - offset_a)
+            out[k] = (p - rest_offset) @ A + origin
+        return out
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_joints_use_stock_boundary_centroid_pivots(self):
+        np = costume_format.np
+        neck_piv = (0.0, 0.014, 0.012, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.014, 0.012, 1.0)
+        # Deliberately unrelated stock-template anchors: shoulders must ignore them.
+        rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
+                   0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
+        lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
+                   -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
+        tmpl = self._template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
+
+        origins = {
+            0: np.array([0.0, 0.0, 0.0]),
+            1: np.array([0.0, 0.31, -0.03]),
+            8: np.array([0.145, 0.2367, -0.0413]),
+            14: np.array([-0.145, 0.2367, -0.0413]),
+        }
+        neck_v = np.array([
+            [0.025, 0.030, 0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.005, 0.035, -0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.025, 0.032, 0.002, 0.0, 1.0, 0.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        neck_w = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        rgrid = self._grid_shoulder(1.0, 1.0)
+        lgrid = self._grid_shoulder(-1.0, 1.0)
+        model = SimpleNamespace(
+            joint={1: 0, 8: 1, 14: 2},
+            origins=origins,
+            vertices=[neck_v, rgrid[0], lgrid[0]],
+            mesh=[
+                SimpleNamespace(weights=neck_w),
+                SimpleNamespace(weights=rgrid[1], materials=[SimpleNamespace(indices=rgrid[2])]),
+                SimpleNamespace(weights=lgrid[1], materials=[SimpleNamespace(indices=lgrid[2])]),
+            ],
+        )
+        sec = costume_doa4.joint_section(model, tmpl)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        joints = {a: (fb, ib, obj) for _r, fb, ib, obj, a, _b in costume_format.read_joints(cat)}
+
+        # Neck (non-shoulder) keeps the template's spline anchor.
+        neck_rows = np.frombuffer(cat, "<f4", 16, joints[1][0] + 96)
+        self.assertTrue(np.allclose(neck_rows, neck_piv, atol=1e-6))
+
+        for bone, grid in ((8, rgrid), (14, lgrid)):
+            fb, ib, obj = joints[bone]
+            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
+            pivot = rows[6:10]
+            p0, p1 = grid[3].astype(float), grid[4].astype(float)
+            delta = origins[0] - origins[bone]
+            span = 0.2 * (p0 - p1)
+            expected = np.vstack([p0, p1 - delta, p1 - delta + span, p0 - span])
+            self.assertTrue(np.allclose(pivot[:, :3], expected, atol=1e-6))
+            self.assertTrue(np.allclose(pivot[:, 3], 1.0, atol=1e-7))
+            # DOA2U invariant: rest pose stays exact for the frame's rows 6..9.
+            self.assertTrue(np.allclose(pivot[0, :3] + pivot[1, :3], pivot[2, :3] + pivot[3, :3], atol=1e-6))
+            self.assertTrue(np.allclose(pivot[2, :3] - pivot[1, :3], span, atol=1e-6))
+            self.assertTrue(np.allclose(pivot[0, :3] - pivot[3, :3], span, atol=1e-6))
+            # Every ring row reconstructs the source vertex through DOA2.xbe's rest math.
+            p = ib
+            row = 10
+            while costume_format.u32(cat, p):
+                w = costume_format.u32(cat, p)
+                p += 4
+                while costume_format.u32(cat, p) != 0xFFFFFFFF:
+                    ids = []
+                    while costume_format.u32(cat, p) != 0xFFFFFFFF:
+                        ids.append(costume_format.u32(cat, p) // 32)
+                        p += 4
+                    t = w / 16
+                    for idx in ids:
+                        xyz = rows[row, :3] + t * delta
+                        if w < 16:
+                            xyz = xyz + (1 - t) * rows[6, :3] + t * rows[7, :3]
+                        self.assertTrue(np.allclose(xyz, model.vertices[obj][idx, :3], atol=1e-5))
+                    row += 2
+                    p += 4
+                p += 4
+            self.assertEqual(row, len(rows))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_pivots_adapt_to_bare_and_sleeved_meshes_and_protect_caps(self):
+        np = costume_format.np
         neck_piv = (0.0, 0.014, 0.012, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.014, 0.012, 1.0)
         rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
                    0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
         lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
                    -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
-        tmpl = make_template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
-
+        tmpl = self._template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
         origins = {
             0: np.array([0.0, 0.0, 0.0]),
             1: np.array([0.0, 0.31, -0.03]),
+            8: np.array([0.145, 0.2367, -0.0413]),
+            14: np.array([-0.145, 0.2367, -0.0413]),
+        }
+        neck_w = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        neck_v = np.zeros((3, 8), dtype=np.float32)
+
+        results = {}
+        for label, scale in (("bare", 0.6), ("sleeved", 1.4)):
+            rgrid = self._grid_shoulder(1.0, scale)
+            lgrid = self._grid_shoulder(-1.0, scale)
+            model = SimpleNamespace(
+                joint={1: 0, 8: 1, 14: 2},
+                origins=origins,
+                vertices=[neck_v, rgrid[0], lgrid[0]],
+                mesh=[
+                    SimpleNamespace(weights=neck_w),
+                    SimpleNamespace(weights=rgrid[1], materials=[SimpleNamespace(indices=rgrid[2])]),
+                    SimpleNamespace(weights=lgrid[1], materials=[SimpleNamespace(indices=lgrid[2])]),
+                ],
+            )
+            cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(costume_doa4.joint_section(model, tmpl))
+            joints = {a: (fb, ib) for _r, fb, ib, _obj, a, _b in costume_format.read_joints(cat)}
+            fb, ib = joints[8]
+            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
+            pivot = rows[6:10, :3].astype(float)
+            self.assertTrue(np.allclose(pivot[0], rgrid[3], atol=1e-6))
+            self.assertTrue(np.allclose(pivot[1] + (origins[0] - origins[8]), rgrid[4], atol=1e-6))
+            self.assertFalse(np.allclose(pivot[:2], np.array(rsh_piv).reshape(4, 4)[:2, :3]))
+            results[label] = (rgrid, pivot)
+        # The mesh-derived span follows the shoulder width instead of a fixed anchor.
+        self.assertLess(
+            np.linalg.norm(results["bare"][1][0] - results["bare"][1][1]),
+            np.linalg.norm(results["sleeved"][1][0] - results["sleeved"][1][1]),
+        )
+
+        # PR #623's Christie C7/C8 case: a bad far-out stock template anchor
+        # pulled the bare shoulder cap down when the arm lowered. The boundary
+        # centroid pivot stays with the mesh and keeps the cap from sagging.
+        rgrid, pivot = results["bare"]
+        cap_pos = rgrid[5][(2, 9)]  # top-center weight-8 vertex (column 9)
+        offset_a = origins[8] - origins[0]
+        rot = np.array([[np.cos(np.radians(-70)), np.sin(np.radians(-70)), 0.0],
+                        [-np.sin(np.radians(-70)), np.cos(np.radians(-70)), 0.0],
+                        [0.0, 0.0, 1.0]])
+        template_pivot = np.array(rsh_piv).reshape(4, 4)[:, :3]
+        origin_pivot = np.vstack([np.zeros(3), offset_a, offset_a, np.zeros(3)])
+        cap = np.asarray([cap_pos], float)
+        cap_formula = self._doa2_shoulder_pose(cap, [8], pivot, offset_a, rot)[0]
+        cap_template = self._doa2_shoulder_pose(cap, [8], template_pivot, offset_a, rot)[0]
+        cap_origin = self._doa2_shoulder_pose(cap, [8], origin_pivot, offset_a, rot)[0]
+        self.assertGreater(cap_formula[1], cap_template[1])
+        self.assertLess(cap_formula[1], cap_origin[1])
+        self.assertGreater(cap_formula[1] - cap_template[1], 0.005)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_pivot_falls_back_to_bone_origin_without_boundary_rings(self):
+        np = costume_format.np
+        rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
+                   0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
+        lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
+                   -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
+        tmpl = self._template_cat([(8, 0, rsh_piv), (14, 0, lsh_piv)])
+        origins = {
+            0: np.array([0.0, 0.0, 0.0]),
             8: np.array([0.145, 0.2367, -0.0413]),
             14: np.array([-0.145, 0.2367, -0.0413]),
         }
@@ -221,23 +453,16 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             [-0.005, 0.035, -0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
             [-0.025, 0.032, 0.002, 0.0, 1.0, 0.0, 0.0, 0.0],
         ], dtype=np.float32)
-        weights = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        # Only weight-8 vertices (no weight-0/16 boundary rings to build pivots from).
+        weights = np.full((3, 2), [0.5, 0.5], dtype=np.float32)
         model = SimpleNamespace(
-            joint={1: 0, 8: 1, 14: 2},
+            joint={8: 0, 14: 1},
             origins=origins,
-            vertices=[verts.copy(), verts.copy(), verts.copy()],
-            mesh=[SimpleNamespace(weights=weights)] * 3,
+            vertices=[verts.copy(), verts.copy()],
+            mesh=[SimpleNamespace(weights=weights), SimpleNamespace(weights=weights)],
         )
-        sec = costume_doa4.joint_section(model, tmpl)
-        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(costume_doa4.joint_section(model, tmpl))
         joints = {a: (fb, ib) for _r, fb, ib, _obj, a, _b in costume_format.read_joints(cat)}
-
-        # Neck (non-shoulder) keeps the template's spline pivot.
-        neck_rows = np.frombuffer(cat, "<f4", 16, joints[1][0] + 96)
-        self.assertTrue(np.allclose(neck_rows, neck_piv, atol=1e-6))
-
-        # Both shoulders (8->0, 14->0) use bone-origin pivots (r6=r9=0, r7=r8=O_a)
-        # so partial-weight rows stay centered on the shoulder bone origin.
         for bone in (8, 14):
             fb, ib = joints[bone]
             piv = np.frombuffer(cat, "<f4", 16, fb + 96).reshape(4, 4)
@@ -246,9 +471,6 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             self.assertTrue(np.allclose(piv[1], [*o_a, 1.0], atol=1e-6))
             self.assertTrue(np.allclose(piv[2], [*o_a, 1.0], atol=1e-6))
             self.assertTrue(np.allclose(piv[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6))
-            # The w=8 vertex (row 12, after w=16 at row 10) stores its exact bone-a rest xyz.
-            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
-            self.assertTrue(np.allclose(rows[12, :3], verts[1, :3], atol=1e-6))
 
 
 class Doa4LayoutTests(unittest.TestCase):
