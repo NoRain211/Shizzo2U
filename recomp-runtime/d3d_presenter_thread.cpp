@@ -200,8 +200,18 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
         }
         fail(t, error);
     };
-    (void)thread.interp.executePacket(packet,
-        recomp_d3d_replay_immediate_present.load(std::memory_order_relaxed), host);
+    try {
+        (void)thread.interp.executePacket(packet,
+            recomp_d3d_replay_immediate_present.load(std::memory_order_relaxed), host);
+    } catch (const std::bad_alloc &) {
+        fail(thread, RECOMP_D3D_PRESENTER_OUT_OF_MEMORY);
+    } catch (const std::exception &exception) {
+        std::fprintf(stderr, "recomp d3d presenter: host exception: %s\n", exception.what());
+        fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
+    } catch (...) {
+        std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type\n");
+        fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
+    }
 }
 
 // Publishes every resolved query; returns true while one is still pending.

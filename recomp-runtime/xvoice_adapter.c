@@ -90,15 +90,16 @@ static void sync_mic_capture(void)
 {
     const bool want = active_mics > 0u && !recomp_voice_output_off();
     if (want == mic_capture_open) return;
-    mic_capture_open = want;
     if (!want) {
+        mic_capture_open = false;
         recomp_voice_capture_close();
         return;
     }
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
         const XvoiceObject *obj = &objects[i];
         if (!obj->active || !obj->is_mic) continue;
-        (void)recomp_voice_capture_open(obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample);
+        mic_capture_open = recomp_voice_capture_open(
+            obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample);
         return;
     }
 }

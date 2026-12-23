@@ -1588,6 +1588,7 @@ static Target targets[MAX_TARGETS];
 static unsigned target_count;
 static bool assigning;          /* bgm.afs has slots: assignments work */
 static bool assignments_loaded; /* load_assignments() populated targets[]; otherwise keep file lines */
+static bool slots_stale;        /* page opened while assigning was off; reload on logoff */
 static bool installed_online;   /* this boot was online from the start: its slots stay off */
 static bool online_now;         /* no previews over the game */
 
@@ -1838,6 +1839,7 @@ static void load_assignments(bool include_slots)
             targets[i].album = targets[i].track = -1;
     }
     assignments_loaded = include_slots && lines.intact;
+    if (include_slots) slots_stale = false;
     lines_close(&lines);
 }
 
@@ -1937,6 +1939,7 @@ void recomp_jukebox_install(bool online)
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
     assignments_loaded = false;
+    slots_stale = false;
     assigning = target_count > 0u && targets[0].entry >= 0;
     /* A toast names the assigned track as the game starts its entry. */
     recomp_mod_entry_start = assigning ? entry_start : NULL;
@@ -1967,6 +1970,15 @@ void recomp_jukebox_set_online(bool online)
     const bool slots_off = online || installed_online;
     recomp_mod_loader_enable_slots(!slots_off);
     assigning = !slots_off && target_count > 0u && targets[0].entry >= 0;
+    if (assigning && slots_stale) {
+        lock_library();
+        for (unsigned i = 0u; i < target_count; ++i)
+            targets[i].album = targets[i].track = -1;
+        load_assignments(true);
+        for (unsigned i = 0u; i < target_count; ++i)
+            if (targets[i].album < 0 && targets[i].entry >= 0) assign_target(&targets[i], NULL);
+        unlock_library();
+    }
 }
 
 void recomp_jukebox_request_page(void) { page.requested = true; }
@@ -2001,6 +2013,7 @@ void recomp_jukebox_page_opened(void)
         /* A target the file no longer names plays its own music again. */
         restore_slots(was_assigned);
     } else {
+        slots_stale = true;
         load_assignments(false);
     }
     unlock_library();
