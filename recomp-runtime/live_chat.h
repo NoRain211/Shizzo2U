@@ -61,6 +61,9 @@ void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv);
    or messages rejected by the client-side slur filter). */
 void recomp_live_chat_receive(const uint8_t kid[8], uint64_t xuid, const char *gamertag,
     const char *text, uint64_t now_ms);
+/* A local system notice, seen only here. False outside a session, where the
+   overlay does not draw; the caller may try again. */
+bool recomp_live_chat_notice(const char *text, uint64_t now_ms);
 /* Submits a local chat line; runs the slur filter first and shows a local
    notice when blocked. Returns true when handed to the sender. */
 bool recomp_live_chat_submit(const char *text, uint64_t now_ms);

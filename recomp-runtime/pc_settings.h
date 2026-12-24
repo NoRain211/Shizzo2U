@@ -115,6 +115,10 @@ typedef struct RecompPcSettingsHost {
     /* The host's name for the controller on a player port, or NULL for none;
        the Controllers category shows it. Read as the page draws. */
     const char *(*pad_name)(unsigned port, void *context);
+    /* Gameplay's Costumes & Christie row: confirm imports a disc, and the help
+       line shows how that went ("" for nothing to say). */
+    void (*import_extras)(void);
+    const char *(*import_status)(void);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts

@@ -377,6 +377,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     # The Jukebox page's IMPORT DISC runs the launcher's importer with this Python.
     env["RECOMP_PYTHON"] = sys.executable
     env["RECOMP_SOUNDTRACK_IMPORT"] = str(ROOT / "tools/import_soundtrack.py")
+    env["RECOMP_EXTRAS_IMPORT"] = str(ROOT / "tools/optional_discs.py")
     # The Jukebox reads the player's own MP3/WAV/FLAC files from user_music/.
     env.setdefault("RECOMP_USER_MUSIC", str(ROOT / "user_music"))
     # Both presenters keep compiled draw shaders here and load them at the next start.
@@ -464,6 +465,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
                 if not isolated:
+                    optional_discs.import_queued_extras(ROOT)
                     sync_pending_doa3_costumes(disc)
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:

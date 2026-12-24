@@ -50,6 +50,7 @@ enum {
     PORTS = RECOMP_INPUT_PORT_COUNT,
     PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
     REBIND_ROW_PC = PORT_ROW + PORTS, /* opens Button Config from PC SETTINGS -> Controllers */
+    IMPORT_ROW_PC,                 /* Gameplay: costumes and Christie from a disc */
     PORT_TEXT = 32,                /* UTF-16 units per controller row label or value buffer */
     SHOWN = 8,                     /* the most settings a category holds */
     CATEGORY_X = 0x24,             /* the category bars' x; the settings' are at 0x10a */
@@ -208,7 +209,7 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
      RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, RECOMP_PC_VOICE_CHAT, -1},
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
-     RECOMP_PC_DEDICATION, RECOMP_PC_REMEMBER_PICKS, -1},
+     RECOMP_PC_DEDICATION, RECOMP_PC_REMEMBER_PICKS, IMPORT_ROW_PC},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, RECOMP_PC_FRAME_DATA,
      RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_NETPLAY_DELAY, RECOMP_PC_TEXT_CHAT, RECOMP_PC_SPARRING_DUMMY},
     {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, -1, -1},
@@ -224,7 +225,7 @@ enum {
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
-    MSG_DEVICES = MSG_CATEGORY_HELP + CATEGORIES, MSG_COUNT = MSG_DEVICES + 3,
+    MSG_DEVICES = MSG_CATEGORY_HELP + CATEGORIES, MSG_IMPORT = MSG_DEVICES + 3, MSG_COUNT = MSG_IMPORT + 2,
     MSG_SETTING_HELP = MSG_COUNT
 };
 _Static_assert(RECOMP_RUNNER_TEXT_PC + MSG_SETTING_HELP < RECOMP_RUNNER_TEXT_BUTTON_CONFIG, "PC text stays below the next module's");
@@ -269,7 +270,8 @@ static const recomp_utf16 *message_text(const RecompPcLanguage *text, unsigned m
     }
     if (message < MSG_CATEGORY_HELP) return text->categories[message - MSG_CATEGORIES];
     if (message < MSG_DEVICES) return text->category_help[message - MSG_CATEGORY_HELP];
-    return text->devices[message - MSG_DEVICES];
+    if (message < MSG_IMPORT) return text->devices[message - MSG_DEVICES];
+    return text->import_row[message - MSG_IMPORT];
 }
 
 /* ---- State -------------------------------------------------------- */
@@ -325,6 +327,7 @@ static uint32_t text_in(unsigned language, unsigned message)
 static uint32_t text_for(unsigned message) { return text_in(game_language(), message); }
 
 static uint32_t put_text(uint32_t buffer, unsigned size, const char *text);
+static uint32_t put_cut(uint32_t buffer, unsigned max, const char *text);
 
 /* The profile byte behind one of the game's volumes, or 0 before a profile. */
 static uint32_t volume_byte(int which)
@@ -373,13 +376,20 @@ static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
 
 /* A setting's help line, written into pc_help: what it does, then when a
    change takes effect unless that is at once. A controller row tells what it
-   shows. Returns 0 when setting is not a setting or controller port row. */
+   shows, and the import row how its last import went. Returns 0 for the rest. */
 static uint32_t format_setting_help(unsigned language, int setting)
 {
-    if (setting < 0 || setting >= PORT_ROW + PORTS) return 0u;
+    if (setting == IMPORT_ROW_PC) {
+        const char *status = host.import_status != NULL ? host.import_status() : "";
+        if (*status != '\0') return put_cut(pc_help, PC_HELP - 1u, status);
+    } else if (setting < 0 || setting >= PORT_ROW + PORTS) {
+        return 0u;
+    }
     const RecompPcLanguage *text = recomp_pc_settings_language(language);
     const recomp_utf16 *parts[2] = {NULL, NULL};
-    if (setting >= PORT_ROW) {
+    if (setting == IMPORT_ROW_PC) {
+        parts[0] = text->import_help;
+    } else if (setting >= PORT_ROW) {
         parts[0] = text->port_help;
     } else {
         parts[0] = setting == RECOMP_PC_LIFE_BAR && recomp_pc_settings_choice(RECOMP_PC_LIFE_BAR) == RECOMP_LIFE_BAR_CUSTOM
@@ -410,7 +420,7 @@ static unsigned category_rows(unsigned which)
 {
     unsigned rows = 0u;
     while (rows < SHOWN && CATEGORY_SETTINGS[which][rows] >= 0) {
-        if (quick && CATEGORY_SETTINGS[which][rows] == REBIND_ROW_PC) break;
+        if (quick && CATEGORY_SETTINGS[which][rows] >= REBIND_ROW_PC) break;
         ++rows;
     }
     return rows;
@@ -823,6 +833,8 @@ static void pc_input(void)
         if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) recomp_button_config_open_from_pc();
         return;
     }
+    if (setting == IMPORT_ROW_PC && host.import_extras != NULL && (call1(sub_0011BDA0, 1u) & 0xffu) != 0u)
+        host.import_extras();
     if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
     sync_volumes();
     const uint32_t value = values + 2u * (unsigned)setting;
@@ -1149,6 +1161,10 @@ static void page_text(void)
             if (key == PC_PAGE)
                 recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_BUTTON_CONFIG, game_language(), &text);
             kernel_return_caller_cleanup(text);
+            return;
+        }
+        if (setting == IMPORT_ROW_PC && (key == PC_PAGE || (key >= VALUE_KIND && key < VALUE_KIND + SHOWN))) {
+            kernel_return_caller_cleanup(text_for(MSG_IMPORT + (key == PC_PAGE ? 0u : 1u)));
             return;
         }
         if (setting >= PORT_ROW && setting < PORT_ROW + PORTS && (key == PC_PAGE || (key >= VALUE_KIND && key < VALUE_KIND + SHOWN))) {

@@ -31,6 +31,15 @@ bool recomp_jukebox_import_start(const char *out);
 /* Once a frame: the import's state, and its last line of output. */
 RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size);
 
+/* PC SETTINGS' Costumes & Christie row: the same picker, then
+   tools/optional_discs.py (RECOMP_EXTRAS_IMPORT) checks the disc and notes it
+   for the next start. The game reads costumes and Christie as it starts, so
+   nothing changes under it. Confirm once per press, pump once a frame; status
+   is "" until there is something to say. */
+void recomp_extras_import_confirm(void);
+void recomp_extras_import_pump(void);
+const char *recomp_extras_import_status(void);
+
 #ifdef __cplusplus
 }
 #endif

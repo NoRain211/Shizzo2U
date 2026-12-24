@@ -49,6 +49,9 @@ bool recomp_game_in_active_fight(void);
    tell the local one, or gives both the same address (neither side could
    order the two players); the caller then keeps the game's own lockstep. */
 bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent);
+/* The same two, lower address first, whoever this player is: a spectator gets
+   them too. False when they cannot be named. */
+bool recomp_game_live_fighters(uint32_t pair[2]);
 
 /* Where the game is, for the Live log: g_game_mode (0x878392), the frontend
    scene (g_frontend_scene_current 0xdf5dd8, an index into the table at

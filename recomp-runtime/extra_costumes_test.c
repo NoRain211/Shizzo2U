@@ -73,6 +73,11 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
     return at;
 }
 void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "%s\n", format); exit(code); }
+void sub_0005C240(void) /* a stock CAT that blends both joints */
+{
+    *recomp_memory_u32(0x00850710u + 4u * kernel_arg(1u)) = 0x0101u;
+    kernel_return_caller_cleanup(0u);
+}
 void sub_000C5490(void) { ++stub_native_match_calls; kernel_return_caller_cleanup(0u); }
 void sub_000D8F00(void)
 {
@@ -254,6 +259,15 @@ const char *recomp_mod_replacement(const char *key)
     return NULL;
 }
 
+uint64_t recomp_mod_replacement_hash(const char *key)
+{
+    const char *path = recomp_mod_replacement(key);
+    uint64_t hash = 7u;
+    for (; path != NULL && *path != '\0'; ++path) hash = hash * 31u + (uint8_t)*path;
+    return hash;
+}
+uint32_t recomp_mod_cat_bones(const char *path) { (void)path; return 0u; }
+
 static void put32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
@@ -287,6 +301,104 @@ static uint32_t call(uint32_t address, uint32_t arg1, uint32_t arg2, uint32_t ar
     fn();
     CHECK(recomp_runtime.registers.esp == STACK + 4u);
     return recomp_runtime.registers.eax;
+}
+
+static bool taken(uint32_t state, unsigned side, unsigned group)
+{
+    ram[state + 0x18u] = (uint8_t)side;
+    recomp_runtime.registers.edi = state;
+    stub_native_taken_calls = 0u;
+    const bool skipped = call(0x121300u, group, 0u, 0u) == 1u;
+    return skipped && stub_native_taken_calls == 0u; /* skipped for want of the outfit */
+}
+
+/* Two players with different outfits: the same list on both machines, each
+   side picking only its own player's, and stock files for what is missing.
+   Kasumi here has 00 (3 hairstyles) and 03 (5 colors). */
+static void test_share(void)
+{
+    enum { STATE = 0x700u, KEEP = 0x8a3facu, BANK = 0x8a3f92u, LIST = 64u };
+    const uint32_t own_ids = WORD(IDS_AT);
+    const RecompCostumeUnit *mine;
+    const unsigned count = recomp_extra_costumes_units(&mine);
+    CHECK(count == 3u);
+    const RecompCostumeUnit *shared = NULL;
+    for (unsigned i = 0u; i < count; ++i)
+        if (mine[i].character == CHARACTER && mine[i].variants == 5u) shared = &mine[i];
+    CHECK(shared != NULL && shared->group == RECOMP_COSTUME_STANDALONE && shared->hairs == 0u);
+    if (shared == NULL) return;
+    const RecompCostumeUnit theirs[] = {
+        *shared,
+        {.hash = 11u, .character = CHARACTER, .group = RECOMP_COSTUME_STANDALONE, .variants = 1u},
+        {.hash = 12u, .character = CHARACTER, .group = 2u, .variants = 1u, .hairs = 1u},   /* 2 hairstyles on Cos. 3 */
+        {.hash = 13u, .character = CHARACTER, .group = RECOMP_COSTUME_STANDALONE, .variants = 1u, .bones = 5u},
+        {.hash = 14u, .character = 20u, .group = RECOMP_COSTUME_STANDALONE, .variants = 1u},
+        {.hash = 15u, .character = 99u, .group = RECOMP_COSTUME_STANDALONE, .variants = 1u},
+        {.hash = 16u, .character = CHARACTER, .group = 21u, .variants = 1u},               /* no such line */
+        {.hash = 17u, .character = CHARACTER, .group = RECOMP_COSTUME_STANDALONE, .variants = 200u},
+    };
+    enum { THEIRS = sizeof theirs / sizeof theirs[0] };
+    uint8_t ids[2][LIST];
+    unlocked = 20u;
+    memset(ram + 0x00df5898u, 0xff, 14u);
+    ram[0x00df5d00u] = CHARACTER; ram[0x00df5d04u] = 83u;   /* the last pick: 03's first color */
+    ram[KEEP] = 0xffu; ram[KEEP + 2u] = CHARACTER; ram[KEEP + 3u] = 83u;
+    ram[KEEP + 5u] = CHARACTER; ram[KEEP + 6u] = 20u;
+    ram[BANK] = 0u; ram[BANK + 2u] = CHARACTER; ram[BANK + 3u] = 83u; /* a load under way */
+    for (int local = 0; local < 2; ++local) {
+        /* This machine, then the other's view of the same two lists. */
+        const RecompCostumeShare share = {.units = {mine, theirs}, .count = {count, THEIRS}, .local = local};
+        recomp_extra_costumes_share(&share);
+        /* 20 stock lines, then 00, 03 and the other player's own line. */
+        CHECK(call(0x11e410u, CHARACTER, 0u, 0u) == 23u && ram[COUNT_AT] == 21u + 8u + 3u);
+        memcpy(ids[local], ram + WORD(IDS_AT), LIST);
+        CHECK(ram[WORD(WIDTHS_AT) + 2u] == 3u && ram[WORD(WIDTHS_AT) + 22u] == 1u);
+        const uint8_t line = 22u;
+        stub_p0_side = 0u; stub_local_slot = 1u; /* this player on side 0 */
+        ram[STATE + 0x12u] = CHARACTER;
+        CHECK(taken(STATE, local == 0 ? 0u : 1u, line) && !taken(STATE, local == 0 ? 1u : 0u, line));
+        CHECK(taken(STATE, local == 0 ? 1u : 0u, 20u) && !taken(STATE, local == 0 ? 0u : 1u, 20u)); /* 00 */
+        CHECK(!taken(STATE, 0u, 21u) && !taken(STATE, 1u, 21u)); /* 03, which both have */
+        /* Their outfits have no file here: a new line shows the first stock one, a stock line its own. */
+        const uint32_t pairs = WORD(PAIRS_AT);
+        uint8_t group = 0u, col = 0u;
+        CHECK(recomp_extra_costume_position(CHARACTER, ram[WORD(IDS_AT) + 4u], 20u, &group, &col) && group == 2u);
+        const uint8_t alone = ram[WORD(IDS_AT) + ram[COUNT_AT] - 1u], joined = ram[WORD(IDS_AT) + 4u];
+        CHECK(alone >= 80u && WORD(pairs + alone * 4u) == WORD(PAIRS + ram[IDS] * 4u));
+        CHECK(joined >= 80u && WORD(pairs + joined * 4u) == WORD(PAIRS + ram[IDS + 3u] * 4u));
+        CHECK(WORD(pairs + 127u * 4u) == WORD(PAIRS + ram[IDS] * 4u)); /* an ID nobody has */
+        /* Its stand-in's joints match the outfit's own on the other machine; others keep theirs. */
+        const uint8_t both = ram[0x00df5d04u];
+        (void)call(0x5c240u, 1u, CHARACTER, alone);
+        CHECK(WORD(0x00850714u) == 0u);
+        (void)call(0x5c240u, 1u, CHARACTER, both);
+        CHECK(both >= 80u && WORD(0x00850714u) == 0x0101u);
+        (void)call(0x5c240u, 1u, CHARACTER, 3u);
+        CHECK(WORD(0x00850714u) == 0x0101u);
+    }
+    CHECK(memcmp(ids[0], ids[1], LIST) == 0);
+    /* 03 kept its files, and the pick, but a loaded model by its old ID is forgotten if the ID moved. */
+    uint8_t group = 0u, col = 0u;
+    const uint8_t pick = ram[0x00df5d04u];
+    CHECK(recomp_extra_costume_position(CHARACTER, pick, 20u, &group, &col) && group == 21u && col == 0u);
+    CHECK(ram[KEEP + 3u] == (pick == 83u ? 83u : 0xfeu) && ram[KEEP + 6u] == 20u && ram[BANK + 3u] == 83u);
+    /* A DOA TV viewer: only the named outfit, at the fighters' ID. */
+    RecompCostumePin pin;
+    CHECK(recomp_extra_costumes_pin(CHARACTER, pick, &pin) && pin.unit.hash == shared->hash);
+    CHECK(!recomp_extra_costumes_pin(CHARACTER, 3u, &pin));
+    CHECK(recomp_extra_costumes_pin(CHARACTER, pick, &pin));
+    const uint32_t shared_pair = WORD(WORD(PAIRS_AT) + pick * 4u);
+    pin.first = 40u;
+    const RecompCostumePin pins[2] = {pin, {.unit = {.character = CHARACTER, .group = 2u, .variants = 1u}, .first = 47u}};
+    recomp_extra_costumes_show_pins(pins, 2u, false);
+    CHECK(WORD(WORD(PAIRS_AT) + (80u + 40u) * 4u) == shared_pair);
+    CHECK(call(0x11e490u, CHARACTER, 127u, 0x90u) == 2u && call(0x11e490u, CHARACTER, 120u, 0x90u) == 20u);
+    /* Nothing shared: the game's own lists. */
+    recomp_extra_costumes_share(&(RecompCostumeShare){.local = -1});
+    CHECK(WORD(IDS_AT) == IDS && WORD(WIDTHS_AT) == WIDTHS && ram[COUNT_AT] == 21u);
+    CHECK(ram[0x00df5d04u] < 80u);
+    recomp_extra_costumes_unshare(false);
+    CHECK(WORD(IDS_AT) == own_ids && ram[COUNT_AT] == 29u && !taken(STATE, 1u, 20u));
 }
 
 int main(void)
@@ -730,6 +842,8 @@ int main(void)
     WORD(STACK) = 0u;
     unlocked = 20u;
 
+    test_share();
+
     /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
        stay untouched on the stock tables rather than folding down to 6 rows. */
     WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES; ram[COUNT_AT] = 21u;
@@ -738,7 +852,7 @@ int main(void)
     mods = false;
     recomp_extra_costumes_install();
     recomp_extra_costumes_set_online(false);
-    CHECK(recomp_extra_costumes_lookup_manual(0x11e410u) == NULL);
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == unlocked);
     CHECK(WORD(IDS_AT) == IDS && WORD(0x6e0fa0u) == ZACK_WIDTHS && ram[0x6e0f08u] == 8u);
     /* Saved stock identity "s:5" still resolves to native stock group 5, col 0 once unmodded. */
     CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 8u, &g_pos, &c_pos) == 1 && g_pos == 5u && c_pos == 0u);

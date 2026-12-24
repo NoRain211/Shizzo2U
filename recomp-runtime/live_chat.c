@@ -150,6 +150,18 @@ void recomp_live_chat_receive(const uint8_t kid[8], uint64_t xuid, const char *g
     unlock();
 }
 
+bool recomp_live_chat_notice(const char *text, uint64_t now_ms)
+{
+    lock();
+    const bool active = chat.active;
+    RecompLiveChatMessage *last = chat.count == 0u ? NULL
+        : &chat.messages[(chat.head + chat.count - 1u) % RECOMP_LIVE_CHAT_HISTORY];
+    if (last != NULL && last->xuid == 0u && strcmp(last->text, text) == 0) last->time_ms = now_ms;
+    else if (active) push_message_locked(0u, "GAME", text, now_ms);
+    unlock();
+    return active;
+}
+
 bool recomp_live_chat_submit(const char *text, uint64_t now_ms)
 {
     char clean[RECOMP_LIVE_CHAT_TEXT_MAX + 1];

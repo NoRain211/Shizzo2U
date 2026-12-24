@@ -10,6 +10,7 @@ enum { PATH_SIZE = 1024, LINE_SIZE = 160 };
 
 static struct {
     RecompJukeboxImport state;
+    bool extras;              /* costumes and Christie, not an album */
     char out[PATH_SIZE];
     char line[LINE_SIZE];     /* the importer's last whole line */
     char partial[LINE_SIZE];  /* the line it is writing */
@@ -55,23 +56,37 @@ static void end_import(void)
 }
 
 static const char *python(void) { return getenv("RECOMP_PYTHON"); }
-static const char *importer(void) { return getenv("RECOMP_SOUNDTRACK_IMPORT"); }
+static const char *importer(void) { return getenv(import.extras ? "RECOMP_EXTRAS_IMPORT" : "RECOMP_SOUNDTRACK_IMPORT"); }
 
-bool recomp_jukebox_import_available(void)
+static bool busy(void)
 {
-    return python() != NULL && *python() != '\0' && importer() != NULL && *importer() != '\0';
+    return import.state == RECOMP_JUKEBOX_IMPORT_PICKING || import.state == RECOMP_JUKEBOX_IMPORT_RUNNING;
 }
 
-bool recomp_jukebox_import_start(const char *out)
+static bool available(bool extras)
 {
-    if (!recomp_jukebox_import_available() || out == NULL || strlen(out) >= sizeof import.out) return false;
-    if (import.state == RECOMP_JUKEBOX_IMPORT_PICKING || import.state == RECOMP_JUKEBOX_IMPORT_RUNNING) return false;
-    snprintf(import.out, sizeof import.out, "%s", out);
+    const char *script = getenv(extras ? "RECOMP_EXTRAS_IMPORT" : "RECOMP_SOUNDTRACK_IMPORT");
+    return python() != NULL && *python() != '\0' && script != NULL && *script != '\0';
+}
+
+bool recomp_jukebox_import_available(void) { return available(false); }
+
+static void pick(bool extras)
+{
+    import.extras = extras;
     import.line[0] = '\0';
     SDL_SetAtomicInt(&answered, 0);
     import.state = RECOMP_JUKEBOX_IMPORT_PICKING;
     static const SDL_DialogFileFilter FILTERS[] = {{"Disc images", "iso;xiso;cci;3ds"}, {"All files", "*"}};
     SDL_ShowOpenFileDialog(on_picked, NULL, NULL, FILTERS, 2, NULL, false);
+}
+
+bool recomp_jukebox_import_start(const char *out)
+{
+    if (!recomp_jukebox_import_available() || out == NULL || strlen(out) >= sizeof import.out) return false;
+    if (busy()) return false;
+    snprintf(import.out, sizeof import.out, "%s", out);
+    pick(false);
     return true;
 }
 
@@ -106,7 +121,9 @@ static void read_output(void)
 
 static RecompJukeboxImport launch(void)
 {
-    const char *args[] = {python(), "-u", importer(), picked, "--out", import.out, NULL};
+    const char *album[] = {python(), "-u", importer(), picked, "--out", import.out, NULL};
+    const char *extras[] = {python(), "-u", importer(), "--queue-extras", picked, NULL};
+    const char **args = import.extras ? extras : album;
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
@@ -126,7 +143,7 @@ static RecompJukeboxImport launch(void)
     return RECOMP_JUKEBOX_IMPORT_RUNNING;
 }
 
-RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
+static RecompJukeboxImport poll(char *line, size_t size)
 {
     switch (import.state) {
     case RECOMP_JUKEBOX_IMPORT_PICKING: {
@@ -162,3 +179,35 @@ RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
     if (state == RECOMP_JUKEBOX_IMPORT_DONE || state == RECOMP_JUKEBOX_IMPORT_FAILED) import.state = RECOMP_JUKEBOX_IMPORT_IDLE;
     return state;
 }
+
+RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
+{
+    return import.extras ? RECOMP_JUKEBOX_IMPORT_IDLE : poll(line, size);
+}
+
+static char extras_status[LINE_SIZE];
+
+void recomp_extras_import_confirm(void)
+{
+    if (!available(true)) {
+        snprintf(extras_status, sizeof extras_status, "Start the game from the launcher to import a disc here.");
+    } else if (busy()) {
+        snprintf(extras_status, sizeof extras_status, "Wait for the import to finish.");
+    } else {
+        pick(true);
+        snprintf(extras_status, sizeof extras_status, "Choose your DOA3 or DOA4 disc image.");
+    }
+}
+
+void recomp_extras_import_pump(void)
+{
+    if (!import.extras) return;
+    const bool picking = import.state == RECOMP_JUKEBOX_IMPORT_PICKING;
+    char line[LINE_SIZE];
+    const RecompJukeboxImport state = poll(line, sizeof line);
+    if (state == RECOMP_JUKEBOX_IMPORT_DONE || state == RECOMP_JUKEBOX_IMPORT_FAILED)
+        memcpy(extras_status, line, sizeof extras_status);
+    else if (picking && state == RECOMP_JUKEBOX_IMPORT_IDLE) extras_status[0] = '\0'; /* the picker was closed */
+}
+
+const char *recomp_extras_import_status(void) { return extras_status; }

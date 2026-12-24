@@ -27,6 +27,7 @@ enum {
     COSTUMES_MATCH = 0x000c5490u, COSTUME_TAKEN = 0x00121300u,
     APPLY_CURSOR = 0x001214b0u, APPLY_COSTUME = 0x00121540u, SET_SLOT_PICK = 0x0012e890u,
     SELECT_COLUMN = 0x001235e0u, CHOOSE_COSTUME = 0x00123e90u, START_READ = 0x000d6f60u,
+    MODEL_SETUP = 0x0005c240u, JOINT_BLENDS = 0x00850710u,
     STORY_KASUMI = 5u,
     RET_KASUMI_CLONE = 0x000c6f28u, RET_KASUMI_CLONE_GROUP = 0x000c6f3fu,
     RET_KASUMI_PLAYER_GROUP = 0x000c6f50u, RET_STORY_FALLBACK_COSTUME = 0x000c7010u,
@@ -38,6 +39,11 @@ enum {
     ONLINE_PICK_CHAR0 = 0x006e2098u, ONLINE_PICK_CHAR1 = 0x006e2099u,
     ONLINE_PICK_COSTUME0 = 0x006e209au, ONLINE_PICK_COSTUME1 = 0x006e209bu,
     ONLINE_PICK_TIMER = 0x00df5cd4u,
+    SELECTED_CHARACTERS = 0x00df5d00u, SELECTED_COSTUMES = 0x00df5d04u, /* g_frontend_selected_*: one a side */
+    /* What each fighter slot holds, by character and costume ID (fighter_bank_load_step
+       0xd36f0, fighter_model_slot_select 0xd54d0): state 0xff is idle. */
+    BANK_SLOTS = 0x008a3f92u, BANK_SLOT_BYTES = 6u, MODEL_SLOTS = 0x008a3facu, MODEL_SLOT_BYTES = 0x10u,
+    FIGHTER_SLOTS = 4u, SLOT_IDLE = 0xffu, NO_COSTUME = 0xfeu, /* 0xff matches any costume */
     MAX_SIDES = 4u,
     /* Stock IDs end at 79. Stay below the signed byte boundary. */
     FIRST_EXTRA = RECOMP_EXTRA_COSTUME_FIRST, SLOTS = RECOMP_EXTRA_COSTUME_SLOTS, FIRST_FILE = 0x4000u,
@@ -51,6 +57,7 @@ enum {
     COMPLETE = 3u, /* outside the three async slots */
 };
 
+extern void sub_0005C240(void);
 extern void sub_000C5490(void);
 extern void sub_000D8F00(void);
 extern void sub_0011E410(void);
@@ -111,14 +118,29 @@ typedef struct CostumeRow {
     uint8_t stock_rep_source[FIRST_EXTRA];
     char stock_rep_orig_stem[FIRST_EXTRA][20];
     ExtraGroup extra_groups[SLOTS];
-    HairGroup stock_extra[MAX_STOCK_GROUPS][MAX_STOCK_EXTRAS];
+    HairGroup stock_extra[MAX_STOCK_GROUPS][SLOTS];
     uint8_t stock_extra_count[MAX_STOCK_GROUPS];
     uint8_t stock_merge_parent[MAX_STOCK_GROUPS];
+    /* The outfits above as the units players compare (RecompCostumeUnit), and
+       for each extra ID: its content, who has it (bit 0 and 1, the shared
+       list's players), the file here and the stock outfit shown without it. */
+    RecompCostumeUnit units[SLOTS];
+    uint8_t unit_first[SLOTS], unit_count;
+    uint64_t id_hash[SLOTS];
+    uint8_t owners[SLOTS], file[SLOTS], fallback[SLOTS];
     uint8_t vis_var_count[MAX_GROUPS];
     VariantSpan vis_vars[MAX_GROUPS][MAX_VARIANTS];
 } CostumeRow;
 
+enum { NO_FILE = 0xffu, BOTH_OWN = 3u };
+
 static CostumeRow rows[CHARACTERS];
+static CostumeRow local_rows[CHARACTERS]; /* as installed, for when no list is shared */
+static CostumeRow next_rows[CHARACTERS];  /* a list being built */
+static RecompCostumeUnit local_units[CHARACTERS * SLOTS];
+static uint8_t local_unit_files[CHARACTERS * SLOTS]; /* each one's first file, of its fighter's SLOTS */
+static unsigned local_unit_count;
+static int shared_local = -1; /* which of a shared list's players this is; -1 for neither */
 static CostumeFile files[2u * CHARACTERS * SLOTS];
 static CostumeFile stock_files[2u * MAX_STOCK_REPLACEMENTS];
 static unsigned stock_file_count;
@@ -213,7 +235,21 @@ static bool id_at_group_col(const CostumeRow *row, unsigned group, unsigned col,
     return true;
 }
 
-/* Variants of (c, group) already confirmed by the opposite team (0x11edb0). */
+/* Whether the player on this side has the costume. The Live menus run both
+   sides from the same pads on both machines, so each skips what its own player
+   lacks, wherever that player sits. */
+static bool side_owns(const CostumeRow *row, unsigned side, uint8_t id)
+{
+    if (shared_local < 0 || id < FIRST_EXTRA || row->owners[id - FIRST_EXTRA] == BOTH_OWN) return true;
+    const uint32_t slot = kernel_call_lifted(sub_00298F70, NULL, 0u);
+    if (slot > 1u) return true;
+    const unsigned local_side = (kernel_call_lifted(sub_00299FA0, NULL, 0u) ^ slot ^ 1u) & 1u;
+    const unsigned player = (side & 1u) == local_side ? (unsigned)shared_local : 1u - (unsigned)shared_local;
+    return (row->owners[id - FIRST_EXTRA] >> player & 1u) != 0u;
+}
+
+/* Variants of (c, group) this side cannot pick: its player lacks them, or the
+   opposite team confirmed them (0x11edb0). */
 static uint64_t confirmed_taken_variants_mask(uint32_t state, unsigned c, unsigned group, const CostumeRow *row)
 {
     uint64_t mask = 0u;
@@ -230,6 +266,12 @@ static uint64_t confirmed_taken_variants_mask(uint32_t state, unsigned c, unsign
         } else if (confirmed_groups[i] == (uint8_t)group) {
             mask |= 1ULL;
         }
+    }
+    const unsigned side = *recomp_memory(state + 0x18u, 1u);
+    for (unsigned v = 0u; v < row->vis_var_count[group] && v < 64u; ++v) {
+        uint8_t id = 0u;
+        if (id_at_group_col(row, group, row->vis_vars[group][v].base, &id) && !side_owns(row, side, id))
+            mask |= 1ULL << v;
     }
     return mask;
 }
@@ -751,7 +793,69 @@ static RecompCostumeSource detect_manifest_source(const char *xpr_path, const ch
     return is_doa3 ? RECOMP_COSTUME_SOURCE_DOA3 : RECOMP_COSTUME_SOURCE_DOA4;
 }
 
-static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uint8_t *id_out)
+static uint64_t mix(uint64_t hash, uint64_t value)
+{
+    for (unsigned i = 0u; i < 8u; ++i) hash = (hash ^ (value >> 8u * i & 0xffu)) * 0x100000001b3ull;
+    return hash;
+}
+
+static unsigned variant_hairs(const RecompCostumeUnit *unit, unsigned variant)
+{
+    return (unit->hairs >> 2u * variant & 3u) + 1u;
+}
+
+static unsigned unit_ids(const RecompCostumeUnit *unit)
+{
+    unsigned ids = 0u;
+    for (unsigned v = 0u; v < unit->variants; ++v) ids += variant_hairs(unit, v);
+    return ids;
+}
+
+static bool same_unit(const RecompCostumeUnit *a, const RecompCostumeUnit *b)
+{
+    return a->hash == b->hash && a->character == b->character && a->group == b->group &&
+        a->variants == b->variants && a->hairs == b->hairs;
+}
+
+/* A unit another player named may hold anything. */
+static bool unit_fits(const RecompCostumeUnit *unit, const CostumeRow *row, unsigned first)
+{
+    const bool standalone = unit->group == RECOMP_COSTUME_STANDALONE;
+    return row->pairs != 0u && (standalone || (unit->group < row->stock_groups && unit->group < MAX_STOCK_GROUPS)) &&
+        unit->variants >= 1u && unit->variants <= (standalone ? MAX_COLS : 1u) && first + unit_ids(unit) <= SLOTS;
+}
+
+/* Adds an outfit to a row: on its stock line, or a line of its own. */
+static void place_unit(CostumeRow *row, const RecompCostumeUnit *unit, unsigned first, uint8_t owners, uint8_t file)
+{
+    unsigned index = first, fallback = 0u;
+    if (unit->group != RECOMP_COSTUME_STANDALONE) {
+        HairGroup *hg = &row->stock_extra[unit->group][row->stock_extra_count[unit->group]++];
+        hg->count = (uint8_t)unit_ids(unit);
+        for (unsigned h = 0u; h < hg->count; ++h) hg->ids[h] = (uint8_t)(FIRST_EXTRA + first + h);
+        const uint8_t *widths = recomp_memory(row->stock_widths, row->stock_groups);
+        for (unsigned g = 0u; g < unit->group; ++g) fallback += widths[g];
+    } else {
+        ExtraGroup *group = &row->extra_groups[row->added_groups++];
+        group->var_count = unit->variants;
+        for (unsigned v = 0u; v < unit->variants; ++v) group->var_hairs[v] = (uint8_t)variant_hairs(unit, v);
+        group->width = (uint8_t)unit_ids(unit);
+        for (unsigned i = 0u; i < group->width; ++i)
+            row->extra[row->standalone_added++] = (uint8_t)(FIRST_EXTRA + first + i);
+    }
+    const uint8_t stock = *recomp_memory(row->stock_ids + (fallback < row->stock_count ? fallback : 0u), 1u);
+    for (unsigned k = 0u; k < unit_ids(unit); ++k, ++index) {
+        row->id_hash[index] = mix(unit->hash, (uint64_t)unit->hairs << 16u | (uint64_t)unit->group << 8u | k);
+        row->owners[index] = owners;
+        row->file[index] = file == NO_FILE ? NO_FILE : (uint8_t)(file + k);
+        row->fallback[index] = stock;
+    }
+    row->unit_first[row->unit_count] = (uint8_t)first;
+    row->units[row->unit_count++] = *unit;
+}
+
+/* Loads one hairstyle of an outfit into the fighter's next file. */
+static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, RecompCostumeUnit *unit)
 {
     const unsigned raw_idx = row->added;
     CostumeFile *pair = &files[(c * SLOTS + raw_idx) * 2u];
@@ -759,9 +863,48 @@ static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uin
     snprintf(row->extra_stem[raw_idx], sizeof row->extra_stem[raw_idx], "%s", stem);
     row->extra_source[raw_idx] = (uint8_t)detect_manifest_source(pair[0].path, pair[1].path, c, stem,
         row->extra_orig_stem[raw_idx], sizeof row->extra_orig_stem[raw_idx]);
-    *id_out = (uint8_t)(FIRST_EXTRA + raw_idx);
+    if (unit->hash == 0u) {
+        unit->hash = 0xcbf29ce484222325ull;
+        unit->source = row->extra_source[raw_idx];
+        unit->bones = recomp_mod_cat_bones(pair[1].path);
+    } else if (unit->bones != recomp_mod_cat_bones(pair[1].path)) {
+        unit->bones = UINT32_MAX; /* no stock outfit matches both */
+    }
+    static const char *const KINDS[2] = {"xpr", "cat"};
+    for (unsigned k = 0u; k < 2u; ++k) {
+        char key[48];
+        snprintf(key, sizeof key, "costumes/%02u/%s.%s", c, stem, KINDS[k]);
+        unit->hash = mix(unit->hash, recomp_mod_replacement_hash(key));
+    }
     ++row->added;
     return true;
+}
+
+static void add_local_unit(CostumeRow *row, const RecompCostumeUnit *unit, unsigned first)
+{
+    place_unit(row, unit, first, BOTH_OWN, (uint8_t)first);
+    local_units[local_unit_count] = *unit;
+    local_unit_files[local_unit_count++] = (uint8_t)first;
+}
+
+/* Points the game's tables at a row: longer menu lists only when it adds
+   something, the file pairs always, so an ID nobody here knows still loads. */
+static void publish_row(unsigned c)
+{
+    CostumeRow *row = &rows[c];
+    uint32_t *pairs = recomp_memory_u32(row->pairs);
+    for (unsigned i = 0u; i < SLOTS; ++i) {
+        const unsigned file = FIRST_FILE + (c * SLOTS + row->file[i]) * 2u;
+        pairs[FIRST_EXTRA + i] = row->file[i] != NO_FILE ? file | (file + 1u) << 16 : pairs[row->fallback[i]];
+    }
+    const bool lists = row_active(row);
+    *recomp_memory_u32(IDS + c * 4u) = lists ? row->ids : row->stock_ids;
+    *recomp_memory_u32(WIDTHS + c * 4u) = lists ? row->widths : row->stock_widths;
+    *recomp_memory_u32(FILE_PAIRS + c * 8u) = row->pairs;
+    *recomp_memory_u32(COSTUME_VALUES + c * 4u) = row->values;
+    row->visible = 0xffu;
+    if (lists) show_groups(c, row->stock_groups);
+    else *recomp_memory(ID_COUNT + c, 1u) = row->stock_count;
 }
 
 static void install_row(unsigned c)
@@ -774,54 +917,53 @@ static void install_row(unsigned c)
     row->stock_pairs = *recomp_memory_u32(FILE_PAIRS + c * 8u);
     row->stock_values = *recomp_memory_u32(COSTUME_VALUES + c * 4u);
 
+    memset(row->file, NO_FILE, sizeof row->file);
+    if (row->stock_count != 0u)
+        memset(row->fallback, *recomp_memory(row->stock_ids, 1u), sizeof row->fallback);
+
     /* Mod variants attached to stock rows: costumes/<cc>/s<stock_group>_<col>[h<h>]. */
     const unsigned sg_limit = row->stock_groups < MAX_STOCK_GROUPS ? row->stock_groups : MAX_STOCK_GROUPS;
     for (unsigned g = 0u; g < sg_limit && row->added < SLOTS; ++g) {
         for (unsigned col = 0u; col < MAX_STOCK_EXTRAS && row->added < SLOTS; ++col) {
             char stem[20];
             snprintf(stem, sizeof stem, "s%02u_%u", g, col);
-            uint8_t id = 0u;
-            if (!load_costume_pair(c, row, stem, &id)) continue;
-            HairGroup *hg = &row->stock_extra[g][row->stock_extra_count[g]++];
-            hg->ids[0] = id;
-            hg->count = 1u;
+            RecompCostumeUnit unit = {.character = (uint8_t)c, .group = (uint8_t)g, .variants = 1u};
+            const unsigned first = row->added;
+            if (!load_costume_pair(c, row, stem, &unit)) continue;
             for (unsigned h = 1u; h < MAX_HAIRS && row->added < SLOTS; ++h) {
                 snprintf(stem, sizeof stem, "s%02u_%uh%u", g, col, h);
-                if (!load_costume_pair(c, row, stem, &id)) break;
-                hg->ids[hg->count++] = id;
+                if (!load_costume_pair(c, row, stem, &unit)) break;
+                ++unit.hairs;
             }
+            add_local_unit(row, &unit, first);
         }
     }
 
     /* Standalone extra rows: costumes/<cc>/<slot>[_<col>][h<h>]. */
     for (unsigned slot = 0u; slot < SLOTS && row->added < SLOTS; ++slot) {
-        ExtraGroup grp = {0};
+        RecompCostumeUnit unit = {.character = (uint8_t)c, .group = RECOMP_COSTUME_STANDALONE};
+        const unsigned first = row->added;
         for (unsigned col = 0u; col < MAX_COLS && row->added < SLOTS; ++col) {
             char stem[20];
             if (col == 0u) snprintf(stem, sizeof stem, "%02u", slot);
             else snprintf(stem, sizeof stem, "%02u_%u", slot, col);
-            uint8_t id = 0u;
-            if (!load_costume_pair(c, row, stem, &id)) {
+            if (!load_costume_pair(c, row, stem, &unit)) {
                 if (col == 0u) break;
                 continue;
             }
-            row->extra[row->standalone_added++] = id;
-            uint8_t hairs = 1u;
             for (unsigned h = 1u; h < MAX_HAIRS && row->added < SLOTS; ++h) {
                 if (col == 0u) snprintf(stem, sizeof stem, "%02uh%u", slot, h);
                 else snprintf(stem, sizeof stem, "%02u_%uh%u", slot, col, h);
-                if (!load_costume_pair(c, row, stem, &id)) break;
-                row->extra[row->standalone_added++] = id;
-                ++hairs;
+                if (!load_costume_pair(c, row, stem, &unit)) break;
+                unit.hairs = (uint16_t)(unit.hairs + (1u << 2u * unit.variants));
             }
-            grp.var_hairs[grp.var_count++] = hairs;
-            grp.width = (uint8_t)(grp.width + hairs);
+            ++unit.variants;
         }
-        if (grp.width > 0u) row->extra_groups[row->added_groups++] = grp;
+        if (unit.variants != 0u) add_local_unit(row, &unit, first);
     }
 
     /* Stock costume replacements: costumes/<cc>/r<raw_id>.{xpr,cat}.
-       Overwrites row->pairs[raw_id] (offline and online, matched via mod digest). */
+       Overwrites row->pairs[raw_id], here only: an opponent sees the stock outfit. */
     const uint8_t *ids = recomp_memory(row->stock_ids, row->stock_count);
     unsigned span = 0u;
     for (unsigned i = 0u; i < row->stock_count; ++i)
@@ -842,21 +984,21 @@ static void install_row(unsigned c)
             row->stock_rep_orig_stem[raw_id], sizeof row->stock_rep_orig_stem[raw_id]);
         ++row->stock_replaced;
     }
-    if (!row_active(row)) return;
+    if (!span || span > FIRST_EXTRA) {
+        if (row_active(row)) recomp_stop(2, "extra-costumes:ids");
+        return;
+    }
     init_stock_merges(c, row);
 
-    const unsigned width_alloc = row->stock_groups + row->added_groups > 0x15u
-        ? (unsigned)(row->stock_groups + row->added_groups) : 0x15u;
-    row->ids = recomp_runner_alloc(row->stock_count + row->added, 1u);
-    row->widths = recomp_runner_alloc(width_alloc, 1u);
+    /* Room for any list an opponent may share, so every fighter has a row. */
+    row->ids = recomp_runner_alloc(row->stock_count + SLOTS, 1u);
+    row->widths = recomp_runner_alloc(row->stock_groups + SLOTS, 1u);
     row->pairs = recomp_runner_alloc((FIRST_EXTRA + SLOTS) * 4u, 4u);
     row->values = recomp_runner_alloc(FIRST_EXTRA + SLOTS, 1u);
-    row->visible = 0xffu;
 
     /* These two tables use the raw ID, including gaps and story-only
        costumes. Preserve every original index. Added outfits borrow the
        first selectable outfit's value for the battle calculation. */
-    if (!span || span > FIRST_EXTRA) recomp_stop(2, "extra-costumes:ids");
     memcpy(recomp_memory(row->pairs, span * 4u), recomp_memory(row->stock_pairs, span * 4u), span * 4u);
     if (row->stock_values != 0u)
         memcpy(recomp_memory(row->values, span), recomp_memory(row->stock_values, span), span);
@@ -867,19 +1009,10 @@ static void install_row(unsigned c)
         const unsigned file = stock_rep_file[raw_id];
         *recomp_memory_u32(row->pairs + raw_id * 4u) = file | ((file + 1u) << 16);
     }
-    for (unsigned i = 0u; i < row->added; ++i) {
-        const unsigned id = FIRST_EXTRA + i;
-        const unsigned file = FIRST_FILE + (c * SLOTS + i) * 2u;
-        *recomp_memory_u32(row->pairs + id * 4u) = file | ((file + 1u) << 16);
-        *recomp_memory(row->values + id, 1u) = row->stock_values != 0u
-            ? *recomp_memory(row->stock_values + ids[0], 1u) : 0u;
-    }
-    *recomp_memory_u32(IDS + c * 4u) = row->ids;
-    *recomp_memory_u32(WIDTHS + c * 4u) = row->widths;
-    *recomp_memory_u32(FILE_PAIRS + c * 8u) = row->pairs;
-    *recomp_memory_u32(COSTUME_VALUES + c * 4u) = row->values;
-    show_groups(c, row->stock_groups);
-    installed = true;
+    memset(recomp_memory(row->values + FIRST_EXTRA, SLOTS), row->stock_values != 0u
+        ? *recomp_memory(row->stock_values + ids[0], 1u) : 0u, SLOTS);
+    publish_row(c);
+    if (!row_active(row)) return;
     fprintf(stderr, "recomp mods: fighter %02u: %u stock groups (%u replaced) + %u extra groups (%u extra costumes)\n",
         c, row->stock_groups, row->stock_replaced, row->added_groups, row->added);
 }
@@ -980,7 +1113,9 @@ void recomp_extra_costumes_install(void)
     memset(files, 0, sizeof files);
     memset(stock_files, 0, sizeof stock_files);
     stock_file_count = 0u;
-    installed = false;
+    local_unit_count = 0u;
+    shared_local = -1;
+    installed = true;
     session_online = false;
     unlocked_base_fn = NULL;
     reset_variant_state();
@@ -997,6 +1132,159 @@ void recomp_extra_costumes_install(void)
         *recomp_memory_u32(FILE_PAIRS + CHRISTIE * 8u) != 0u) {
         install_row(CHRISTIE);
     }
+    memcpy(local_rows, rows, sizeof local_rows);
+}
+
+unsigned recomp_extra_costumes_units(const RecompCostumeUnit **units)
+{
+    *units = local_units;
+    return local_unit_count;
+}
+
+static int find_unit(const RecompCostumeUnit *units, unsigned count, const RecompCostumeUnit *unit)
+{
+    for (unsigned i = 0u; i < count; ++i)
+        if (same_unit(&units[i], unit)) return (int)i;
+    return -1;
+}
+
+static uint8_t local_file(const RecompCostumeUnit *unit)
+{
+    const int at = find_unit(local_units, local_unit_count, unit);
+    return at >= 0 ? local_unit_files[at] : NO_FILE;
+}
+
+/* The installed rows without their outfits. A replaced stock outfit
+   (r<id>) keeps showing here, but no longer folds this menu alone. */
+static void start_next_rows(void)
+{
+    memcpy(next_rows, local_rows, sizeof next_rows);
+    for (unsigned c = 0u; c < CHARACTERS; ++c) {
+        CostumeRow *row = &next_rows[c];
+        row->added = row->added_groups = row->standalone_added = row->stock_replaced = row->unit_count = 0u;
+        memset(row->extra_stem, 0, sizeof row->extra_stem);
+        memset(row->extra_source, 0, sizeof row->extra_source);
+        memset(row->extra_orig_stem, 0, sizeof row->extra_orig_stem);
+        memset(row->stock_extra_count, 0, sizeof row->stock_extra_count);
+        memset(row->id_hash, 0, sizeof row->id_hash);
+        memset(row->file, NO_FILE, sizeof row->file);
+        if (row->pairs != 0u) memset(row->fallback, *recomp_memory(row->stock_ids, 1u), sizeof row->fallback);
+    }
+}
+
+/* An extra ID that names another outfit now: the same outfit's new ID, or the
+   stock one it fell back to. */
+static void renumber(uint32_t character_at, uint32_t costume_at)
+{
+    const unsigned c = *recomp_memory(character_at, 1u);
+    uint8_t *id = recomp_memory(costume_at, 1u);
+    if (c >= CHARACTERS || *id < FIRST_EXTRA || *id >= FIRST_EXTRA + SLOTS || rows[c].pairs == 0u) return;
+    const unsigned was = *id - FIRST_EXTRA;
+    if (rows[c].id_hash[was] == next_rows[c].id_hash[was]) return;
+    *id = rows[c].fallback[was];
+    for (unsigned i = 0u; i < SLOTS; ++i)
+        if (next_rows[c].id_hash[i] != 0u && next_rows[c].id_hash[i] == rows[c].id_hash[was]) {
+            *id = (uint8_t)(FIRST_EXTRA + i);
+            break;
+        }
+}
+
+/* Idle fighter slots find what they hold by ID: one whose outfit changed must
+   not serve the old model. A load under way checks its files itself. */
+static void forget_slot(uint32_t slot, unsigned character, unsigned costume)
+{
+    const unsigned c = *recomp_memory(slot + character, 1u);
+    uint8_t *id = recomp_memory(slot + costume, 1u);
+    if (c >= CHARACTERS || *id < FIRST_EXTRA || *id >= FIRST_EXTRA + SLOTS) return;
+    const unsigned extra = *id - FIRST_EXTRA;
+    if (rows[c].id_hash[extra] != next_rows[c].id_hash[extra] ||
+        (rows[c].owners[extra] == BOTH_OWN) != (next_rows[c].owners[extra] == BOTH_OWN)) /* model_setup */
+        *id = NO_COSTUME;
+}
+
+static void use_next_rows(bool christie)
+{
+    for (unsigned side = 0u; side < 2u; ++side) {
+        renumber(SELECTED_CHARACTERS + side, SELECTED_COSTUMES + side);
+        for (unsigned i = 0u; i < 7u; ++i) renumber(PLAYER_PICKS + side * 7u + i, CONFIRMED_COSTUMES + side * 7u + i);
+    }
+    renumber(ONLINE_PICK_CHAR0, ONLINE_PICK_COSTUME0);
+    renumber(ONLINE_PICK_CHAR1, ONLINE_PICK_COSTUME1);
+    for (unsigned i = 0u; i < FIGHTER_SLOTS; ++i) {
+        const uint32_t bank = BANK_SLOTS + i * BANK_SLOT_BYTES, model = MODEL_SLOTS + i * MODEL_SLOT_BYTES;
+        if (*recomp_memory(bank, 1u) == SLOT_IDLE) {
+            forget_slot(bank, 2u, 3u);
+            forget_slot(bank, 4u, 5u);
+        }
+        if (*recomp_memory(model, 1u) == SLOT_IDLE) {
+            forget_slot(model, 2u, 3u);
+            forget_slot(model, 5u, 6u);
+        }
+    }
+    memcpy(rows, next_rows, sizeof rows);
+    for (unsigned c = 0u; c < CHARACTERS; ++c)
+        if (rows[c].pairs != 0u && (c != CHRISTIE || christie)) publish_row(c);
+    reset_variant_state();
+}
+
+void recomp_extra_costumes_share(const RecompCostumeShare *share)
+{
+    start_next_rows();
+    for (unsigned player = 0u; player < 2u; ++player) {
+        const unsigned other = 1u - player;
+        for (unsigned i = 0u; i < share->count[player]; ++i) {
+            const RecompCostumeUnit *unit = &share->units[player][i];
+            if (unit->character >= CHARACTERS || (unit->character == CHRISTIE && !share->christie)) continue;
+            const bool both = find_unit(share->units[other], share->count[other], unit) >= 0;
+            if (both && player == 1u) continue; /* placed with the first player's */
+            CostumeRow *row = &next_rows[unit->character];
+            if (!unit_fits(unit, row, row->added)) continue;
+            /* Its bones move the fight: without the files, the stock outfit's must be the same. */
+            if (!both && unit->bones != (unit->character == CHRISTIE ? share->christie_bones : 0u)) continue;
+            place_unit(row, unit, row->added, both ? BOTH_OWN : (uint8_t)(1u << player), local_file(unit));
+            row->added = (uint8_t)(row->added + unit_ids(unit));
+        }
+    }
+    use_next_rows(share->christie);
+    shared_local = share->local;
+}
+
+void recomp_extra_costumes_unshare(bool christie)
+{
+    memcpy(next_rows, local_rows, sizeof next_rows);
+    use_next_rows(christie);
+    shared_local = -1;
+}
+
+bool recomp_extra_costumes_pin(unsigned character, unsigned id, RecompCostumePin *pin)
+{
+    const CostumeRow *row = active_row(character);
+    if (row == NULL || id < FIRST_EXTRA) return false;
+    for (unsigned i = 0u; i < row->unit_count; ++i) {
+        const unsigned first = row->unit_first[i];
+        if (id - FIRST_EXTRA < first || id - FIRST_EXTRA >= first + unit_ids(&row->units[i])) continue;
+        *pin = (RecompCostumePin){row->units[i], (uint8_t)first};
+        return true;
+    }
+    return false;
+}
+
+void recomp_extra_costumes_show_pins(const RecompCostumePin *pins, unsigned count, bool christie)
+{
+    start_next_rows();
+    for (unsigned i = 0u; i < count; ++i) {
+        const RecompCostumeUnit *unit = &pins[i].unit;
+        if (unit->character >= CHARACTERS || (unit->character == CHRISTIE && !christie)) continue;
+        CostumeRow *row = &next_rows[unit->character];
+        bool free_ids = unit_fits(unit, row, pins[i].first);
+        for (unsigned k = 0u; free_ids && k < unit_ids(unit); ++k) free_ids = row->id_hash[pins[i].first + k] == 0u;
+        if (!free_ids) continue;
+        const uint8_t file = local_file(unit);
+        place_unit(row, unit, pins[i].first, file != NO_FILE ? BOTH_OWN : 0u, file);
+        row->added = (uint8_t)(row->added + unit_ids(unit));
+    }
+    use_next_rows(christie);
+    shared_local = -1;
 }
 
 /* Both cdecl (character, side) entries reach the same body. The draw path
@@ -1127,11 +1415,16 @@ static void costume_group_taken(void)
     const uint8_t group = (uint8_t)kernel_arg(1u);
     const uint8_t c = *recomp_memory(state + 0x12u, 1u);
     const CostumeRow *row = active_row(c);
+    const RecompRegisters saved = recomp_runtime.registers;
     if (row == NULL || group >= row->total_groups || row->vis_var_count[group] <= 1u) {
-        sub_00121300();
+        uint8_t id = 0u;
+        const bool lacks = row != NULL && id_at_group_col(row, group, 0u, &id) &&
+            !side_owns(row, *recomp_memory(state + 0x18u, 1u), id);
+        recomp_runtime.registers = saved;
+        if (lacks) kernel_return_caller_cleanup(1u);
+        else sub_00121300();
         return;
     }
-    const RecompRegisters saved = recomp_runtime.registers;
     const uint64_t taken = taken_variants_mask(state, c, group, row);
     const bool has_free = first_free_variant(row->vis_var_count[group], taken, NULL);
     recomp_runtime.registers = saved;
@@ -1650,6 +1943,19 @@ bool recomp_extra_costumes_preview_entry(uint32_t menu, uint32_t state,
     return true;
 }
 
+/* fighter_slot_model_setup (slot, character, costume). A CAT's tag 10 turns two
+   joints' matrices 30% toward the root's (fighter_bone_matrices_update, 0xeb880)
+   and the fight's desync check reads those. A quarter of the stock outfits have
+   it, so one standing in for an outfit goes without, on both machines. */
+static void model_setup(void)
+{
+    const unsigned slot = kernel_arg(1u) & 0xffu, c = kernel_arg(2u) & 0xffu, id = kernel_arg(3u) & 0xffu;
+    sub_0005C240();
+    if (slot < FIGHTER_SLOTS && c < CHARACTERS && id >= FIRST_EXTRA && id < FIRST_EXTRA + SLOTS &&
+        rows[c].owners[id - FIRST_EXTRA] != BOTH_OWN)
+        *recomp_memory_u32(JOINT_BLENDS + slot * 4u) = 0u;
+}
+
 RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
 {
     if (!installed) return NULL;
@@ -1667,6 +1973,7 @@ RecompFunction recomp_extra_costumes_lookup_manual(uint32_t address)
     case SELECT_COLUMN: return select_column;
     case CHOOSE_COSTUME: return costume_menu_tick;
     case START_READ: return start_read;
+    case MODEL_SETUP: return model_setup;
     default: return NULL;
     }
 }

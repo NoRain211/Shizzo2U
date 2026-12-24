@@ -63,9 +63,21 @@ void recomp_christie_set_random_hint_hook(RecompSelectRandomHintHook hook)
     random_hint_hook = hook;
 }
 
+static RecompSelectGridHook grid_hook;
+
+void recomp_christie_set_grid_hook(RecompSelectGridHook hook)
+{
+    grid_hook = hook;
+}
+
 static void build_grid(void)
 {
     const uint32_t mode = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    if (grid_hook != NULL) {
+        const RecompRegisters saved = recomp_runtime.registers;
+        grid_hook(mode);
+        recomp_runtime.registers = saved;
+    }
     christie.grid_mode = mode;
     christie.extra_slot = false;
     christie.has_random_row = false;
