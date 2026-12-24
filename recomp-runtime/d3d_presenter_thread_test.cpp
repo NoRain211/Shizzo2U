@@ -3683,10 +3683,12 @@ static bool testSharpen(bool ramp, bool live)
         std::fseek(file, static_cast<long>(54u + row.size() * 120u), SEEK_SET);
         passed &= std::fread(row.data(), row.size(), 1, file) == 1;
         std::fclose(file);
-        dark = row[80u * 3u];
-        dark_rim = row[159u * 3u];
-        light_rim = row[160u * 3u];
-        light = row[240u * 3u];
+        if (passed) {
+            dark = row[80u * 3u];
+            dark_rim = row[159u * 3u];
+            light_rim = row[160u * 3u];
+            light = row[240u * 3u];
+        }
     } else passed = false;
     const auto within1 = [](unsigned value, unsigned want) { return value + 1u >= want && value <= want + 1u; };
     // An inverting ramp swaps which side is dark; the rims still overshoot outwards.
