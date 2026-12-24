@@ -391,6 +391,8 @@ int main(void)
     const unsigned before_preload = submits[1];
     hit(1u, 200u, 40u, 40u);
     expect("bank preloaded when enabled", submits[1] > before_preload);
+    /* Put back: the bank reloads if the folder's whole-second time moved. */
+    write_wav("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav", 24000u);
 
     /* Live mix hint: volume tracks in-game 3D level, mute silences, routing
        applies stereo pan + stage reverb wet send, 5.1 center, and dry fallback. */
@@ -485,6 +487,7 @@ int main(void)
     spectate(1u, 20u);
     expect("spectator first frame after a new stream silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
+    remove("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav");
 
     /* Load-time clip conditioning: leading silence trim, 10.5 kHz low-pass,
        and active-RMS normalization with -1 dBFS peak ceiling. */
