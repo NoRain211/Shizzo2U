@@ -20,6 +20,7 @@ extern "C" {
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "live_client.h"
+#include "live_costumes.h"
 
 // netplay_wire.h declares it but carries winsock; the Live pump runs on its clock.
 extern "C" std::uint64_t netplay_now_ms(void);
@@ -1543,6 +1544,7 @@ void recomp_netplay_session_on_swap()
     recomp_live_tv_set_now_ms(now);
     recomp_live_transport_pump(now);
     recomp_live_pump(now);
+    recomp_live_costumes_tick(now);
     logLiveScreen();
 }
 

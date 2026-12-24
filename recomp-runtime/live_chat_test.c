@@ -81,6 +81,11 @@ int main(void)
     /* Auto-fade after RECOMP_LIVE_CHAT_FADE_MS when not typing. */
     check("faded after window", !recomp_live_chat_should_draw(1250u + RECOMP_LIVE_CHAT_FADE_MS));
 
+    /* The same notice again keeps the one line up. */
+    check("notice shown", recomp_live_chat_notice("Costumes differ", 15000u) && recomp_live_chat_notice("Costumes differ", 19000u));
+    check("notice refreshed, not repeated", recomp_live_chat_snapshot(&snap, 19000u) && snap.count == 1u &&
+        strcmp(snap.messages[0].text, "Costumes differ") == 0 && recomp_live_chat_should_draw(28000u));
+
     /* F8 hides and unhides chat, including cancelling an open input box. */
     recomp_live_chat_receive(kid_a, 43u, "Kasumi", "rematch?", 20000u);
     check("visible before hide", recomp_live_chat_should_draw(20050u));

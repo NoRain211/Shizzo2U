@@ -9,9 +9,48 @@ extern "C" {
 #endif
 
 /* Each complete costumes/CC/NN.xpr + .cat pair adds one group after character
-   CC's unlocked groups (both offline and online, matched via the mod digest).
-   Both numbers are decimal. */
+   CC's unlocked groups. Both numbers are decimal. */
 void recomp_extra_costumes_install(void);
+
+/* One installed outfit with its colors and hairstyles, as two players compare
+   it: equal hash and shape is the same outfit, whatever its file name. */
+enum { RECOMP_COSTUME_STANDALONE = 0xffu };
+typedef struct RecompCostumeUnit {
+    uint64_t hash;     /* of its files' contents */
+    uint32_t bones;    /* recomp_mod_cat_bones */
+    uint16_t hairs;    /* each color's extra hairstyles, 2 bits each */
+    uint8_t character;
+    uint8_t group;     /* the stock line it joins, or RECOMP_COSTUME_STANDALONE */
+    uint8_t variants;  /* its colors */
+    uint8_t source;    /* RecompCostumeSource */
+} RecompCostumeUnit;
+
+/* What this player has installed. */
+unsigned recomp_extra_costumes_units(const RecompCostumeUnit **units);
+
+/* A Live match: both machines run both menus, and hash the costume IDs, so
+   both build the same list from both players' outfits, in the same order. An
+   outfit only its owner can pick shows as the stock one where it is missing;
+   one with its own bones needs both. christie: she is playable in the match. */
+typedef struct RecompCostumeShare {
+    const RecompCostumeUnit *units[2];
+    unsigned count[2];
+    int local;                /* 0 or 1, or -1 for a spectator */
+    bool christie;
+    uint32_t christie_bones;  /* her first outfit's */
+} RecompCostumeShare;
+void recomp_extra_costumes_share(const RecompCostumeShare *share);
+/* Back to this player's own list. */
+void recomp_extra_costumes_unshare(bool christie);
+
+/* A DOA TV viewer has no list to build from: the outfits a fight uses, each at
+   its IDs (from RECOMP_EXTRA_COSTUME_FIRST + first). */
+typedef struct RecompCostumePin {
+    RecompCostumeUnit unit;
+    uint8_t first;
+} RecompCostumePin;
+bool recomp_extra_costumes_pin(unsigned character, unsigned id, RecompCostumePin *pin);
+void recomp_extra_costumes_show_pins(const RecompCostumePin *pins, unsigned count, bool christie);
 /* Resets transient Character Select variant state across online/offline transitions. */
 void recomp_extra_costumes_set_online(bool online);
 /* Remember Picks persists extra costumes by stem and stock outfits by raw ID,

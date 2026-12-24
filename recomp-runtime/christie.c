@@ -831,13 +831,32 @@ void recomp_christie_set_enabled(bool on)
     *recomp_memory_u32(ROW_SIZES + CHRISTIE * 4u) = SIZE_LIST;
 }
 
+void recomp_christie_set_matched(bool on)
+{
+    recomp_christie_set_enabled(on);
+    christie_write_lists();
+}
+
+bool recomp_christie_first_cat(char *path, size_t size)
+{
+    return christie.costumes != 0u && snprintf(path, size, "%s/cos00.cat", christie.folder) < (int)size;
+}
+
+/* The common motions and scripts are the disc's with hers added past the end,
+   and the game keeps them loaded across matches: they stay hers while she is
+   installed, whichever way recomp_christie_set_matched has her. */
+static bool serves(uint16_t id)
+{
+    return christie.enabled || (christie.costumes != 0u && (id == COMMON_MOTIONS_ID || id == COMMON_SCRIPTS_ID));
+}
+
 static void start_read(void)
 {
     const uint32_t esp = recomp_runtime.registers.esp;
     const uint16_t id = christie_get_u16(esp + 4u);
     char path[1100];
     uint32_t room;
-    if (!christie.enabled || !file_of(id, path, sizeof path, &room) ||
+    if (!serves(id) || !file_of(id, path, sizeof path, &room) ||
         ((id == HELENA_BIN_ID || id == HELENA_MOT_ID) && !christie.assets.helena_poses) ||
         (id == COMMON_MOTIONS_ID && !christie.common_motions) ||
         (id == COMMON_SCRIPTS_ID && (!christie.common_scripts || !christie.common_motions))) {
@@ -864,7 +883,7 @@ static void start_read(void)
 static void bank_alloc(void)
 {
     sub_000D8500();
-    if (!christie.enabled || !christie.common_motions) return;
+    if (christie.costumes == 0u || !christie.common_motions) return;
     uint32_t *data = recomp_memory_u32(COMMON_MOTION_DATA);
     if (xbox_HeapCheckpoint() == *data + DISC_COMMON_ROOM &&
         xbox_HeapAlloc(COMMON_ROOM - DISC_COMMON_ROOM, 4u) == *data + DISC_COMMON_ROOM)

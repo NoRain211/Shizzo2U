@@ -816,9 +816,10 @@ static void test_big_xpr_data(const char *root)
     write_file(path, buf, total_size);
 
     CHECK(recomp_mod_loader_install(mods, disc));
-    /* Extra costumes play online too, so costumes/ files count toward the online netplay digest. */
+    /* A costume changes only looks: it has a hash of its own and does not split players. */
     CHECK(recomp_mod_replacement("costumes/05/00.xpr") != NULL);
-    CHECK(recomp_mod_loader_count() == 1u && recomp_mod_loader_digest() != 0u);
+    CHECK(recomp_mod_replacement_hash("costumes/05/00.xpr") != 0u);
+    CHECK(recomp_mod_loader_count() == 1u && recomp_mod_loader_digest() == 0u);
     CHECK(recomp_mod_xpr_data(0x80200000u, buf, header_size, total_size, NULL, NULL) == 1);
     uint8_t *out = calloc(1u, data_size);
     int index = -1;
@@ -901,6 +902,40 @@ static void test_big_xpr_shared_header(const char *root)
     recomp_mod_loader_shutdown();
 }
 
+/* A stock outfit replaced with its own bone lengths (CAT tag 8) changes the
+   fight, so it alone among costumes/ files splits players. */
+static void test_costume_bones(const char *root)
+{
+    char disc[512], mods[512], path[600];
+    snprintf(disc, sizeof disc, "%s/bones-disc", root); make_dir(disc);
+    snprintf(mods, sizeof mods, "%s/bones-mods", root); make_dir(mods);
+    snprintf(path, sizeof path, "%s/m1", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes/05", mods); make_dir(path);
+    uint8_t cat[0x200] = {0};
+    put32(cat, 0x20u);
+    put32(cat + 4u, 0x14u);
+    put32(cat + 0x14u, 0x40u); put32(cat + 0x18u, 3u);
+    put32(cat + 0x1cu, 0x20u); put32(cat + 0x20u, 8u);
+    cat[0x34u] = 7u; /* the block's first byte */
+    static const char *const NAMES[] = {"00.cat", "r02.cat"};
+    for (unsigned i = 0u; i < 2u; ++i) {
+        snprintf(path, sizeof path, "%s/m1/costumes/05/%s", mods, NAMES[i]);
+        write_file(path, cat, sizeof cat);
+        const uint32_t bones = recomp_mod_cat_bones(path);
+        CHECK(bones != 0u);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        CHECK((recomp_mod_loader_digest() != 0u) == (i == 1u));
+        cat[0x34u] ^= 1u;
+        write_file(path, cat, sizeof cat);
+        CHECK(recomp_mod_cat_bones(path) != bones);
+    }
+    put32(cat + 0x20u, 9u); /* no tag 8 */
+    write_file(path, cat, sizeof cat);
+    CHECK(recomp_mod_cat_bones(path) == 0u && recomp_mod_loader_install(mods, disc) && recomp_mod_loader_digest() == 0u);
+    recomp_mod_loader_shutdown();
+}
+
 int main(void)
 {
     char root[512];
@@ -926,6 +961,7 @@ int main(void)
     test_wav();
     test_atomic_file(root);
     test_cache_recovery(root);
+    test_costume_bones(root);
     test_big_xpr_data(root);
     test_big_xpr_shared_header(root);
     if (failures == 0) printf("mod loader: ok\n");

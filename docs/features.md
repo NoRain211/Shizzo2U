@@ -517,6 +517,7 @@ profile).
 | | Intro Movies | Play, Skip | Next launch |
 | | Dedication | Show, Hide | Immediately |
 | | Remember Picks | Off, On | Immediately offline (after DOA ONLINE if online) |
+| | Costumes & Christie | Import Disc: pick your DOA3 or DOA4 disc image (Christie needs a Japanese or European DOA3 disc) | Next launch, which imports them first |
 | **HUD** | Life Bar | Default, 16 colours, Custom | Immediately |
 | | Fight HUD | Original, Damage, Stun Meter, Both | Immediately |
 | | Netplay Stats | Off, On | Immediately |
@@ -551,8 +552,10 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   Zack, `01` Tina, `02` Jann Lee, `03` Ein, `04` Hayabusa, `05` Kasumi, `06`
   Gen Fu, `07` Helena, `08` Leon, `09` Bass, `12` Lei Fang, `13` Ayane, `17`
   Tengu, `20` Christie (when imported), `21` Hitomi, `24` Bayman. Extra costumes
-  work both offline and online (netplay hashes `costumes/` into the mod digest
-  so players pair only when their costume sets match). A costume model, added or
+  work both offline and online, and two players need not have the same ones: a
+  costume the other player lacks shows to them as a stock one, and a message
+  says which you are missing (see [matchmaking](matchmaking.md)). Only an
+  `r<id>.cat` replacement with its own bone lengths still has to match. A costume model, added or
   replaced, may carry up to 8 MB of vertex and texture data beyond the game's
   2 MiB costume slot.
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the

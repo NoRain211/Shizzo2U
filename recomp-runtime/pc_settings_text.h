@@ -24,6 +24,8 @@ typedef struct RecompPcLanguage {
     const recomp_utf16 *row_help[RECOMP_PC_SETTING_COUNT]; /* what each setting does */
     const recomp_utf16 *life_bar_custom_help; /* Life Bar on Custom */
     const recomp_utf16 *port_help; /* a controller row */
+    const recomp_utf16 *import_row[2]; /* Gameplay's import row: its label and value */
+    const recomp_utf16 *import_help;
 } RecompPcLanguage;
 
 /* The game's language (0x212e0): Japanese, English, French, German, Italian, Spanish.

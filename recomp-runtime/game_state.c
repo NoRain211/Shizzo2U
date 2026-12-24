@@ -317,6 +317,24 @@ RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina)
     return action;
 }
 
+bool recomp_game_live_fighters(uint32_t pair[2])
+{
+    uint32_t at[2] = {0u, 0u};
+    if ((*recomp_memory(LOCKSTEP_FLAGS, 1u) & 1u) != 0u) {
+        at[0] = session_player_address(read_xuid(LOCKSTEP_PLAYER0));
+        at[1] = session_player_address(read_xuid(LOCKSTEP_PLAYER1));
+    } else {
+        for (uint32_t slot = 0u; slot < FIGHTER_SLOTS; ++slot) {
+            const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
+            if (member != 0u) at[slot] = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
+        }
+    }
+    if (at[0] == 0u || at[1] == 0u || at[0] == at[1]) return false;
+    pair[0] = at[0] < at[1] ? at[0] : at[1];
+    pair[1] = at[0] < at[1] ? at[1] : at[0];
+    return true;
+}
+
 bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)
 {
     bool flagged = false;

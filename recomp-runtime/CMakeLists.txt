@@ -913,6 +913,9 @@ add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_sna
 add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_dump_test)
 
 # DOA TV: slotless public lobby spectating, shadow-host datagrams, waitlist and publisher gating.
+# Which costumes and which Christie two Live players share, over a faked other runner.
+add_executable(recomp_live_costumes_test live_costumes.c live_costumes_test.c)
+add_test(NAME recomp-runtime-live-costumes COMMAND recomp_live_costumes_test)
 add_executable(recomp_live_tv_test live_tv.c live_tv_input.c live_tv_shadow.c live_game_datagram.c live_backend.c
     game_state.c overlay_text.c live_tv_test.c)
 add_test(NAME recomp-runtime-live-tv COMMAND recomp_live_tv_test)
@@ -1485,5 +1488,5 @@ if(RECOMP_PROGRAM_DIR)
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
     target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c
-        live_transport.c live_game_datagram.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
+        live_transport.c live_game_datagram.c live_costumes.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
 endif()

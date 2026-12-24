@@ -136,6 +136,17 @@ one before it (older `VERSION`-keyed releases cannot pair with a `NETPLAY`
 release), while a runtime, executable reader, lifter, program-manifest or mod
 change splits them ([development.md](development.md)).
 
+Added costumes and Christie are not in the digest (a stock replacement with its
+own bone lengths, `r<id>.cat`, is). The two players of a session send each other
+hashes of theirs, never the files, over the voice datagram (kind 4, first byte
+2), before character select builds its list (`live_costumes.c`). A player's
+cursor skips costumes only the other one has, and a costume the viewer lacks
+draws as a stock one of that fighter. Costumes with their own bone lengths need
+both players to have them, since bones move the hit boxes; so does Christie,
+with the same files. A stand-in also drops the joint blending some stock costumes
+ask for (CAT tag 10), which the desync check would see. A DOA TV viewer without the players' Christie leaves the
+match with a message.
+
 | Kind | From | Body | Answer |
 | --- | --- | --- | --- |
 | 9 RELAY | server | a paired player's body, up to 1,200 bytes | — |

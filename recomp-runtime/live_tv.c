@@ -5,6 +5,7 @@
 #include "game_state.h"
 #include "kernel_abi.h"
 #include "live_client.h"
+#include "live_costumes.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv_shadow.h"
@@ -464,16 +465,23 @@ static void on_tv_state(const RecompLiveTvState *state, void *user)
     }
 }
 
+static bool header_shown(const RecompLiveTvFrame *frame);
+
 static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
 {
     (void)user;
     if (frame == NULL || tv.mode != RECOMP_LIVE_TV_WATCHING) return;
     if (memcmp(frame->kid, tv.watch_kid, 8u) != 0) return;
-    if (!valid_relayed_msg10(frame->stream_kind, frame->data, frame->size)) return;
+    /* A header's record is followed by the note on its costumes. */
+    uint16_t size = frame->size;
+    if (frame->stream_kind == RECOMP_LIVE_TV_STREAM_HEADER && size >= 0x18u && get32(frame->data + 0x14u) < size)
+        size = (uint16_t)get32(frame->data + 0x14u);
+    if (!valid_relayed_msg10(frame->stream_kind, frame->data, size)) return;
 
     if (frame->stream_kind == RECOMP_LIVE_TV_STREAM_HEADER) {
-        memcpy(tv.cached_header, frame->data, frame->size);
-        tv.cached_header_size = frame->size;
+        if (!header_shown(frame)) return;
+        memcpy(tv.cached_header, frame->data, size);
+        tv.cached_header_size = size;
         if (tv.shadow_joined) shadow_inject_msg10(tv.cached_header, tv.cached_header_size, false);
         return;
     }
@@ -498,6 +506,28 @@ static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
 }
 
 static bool active_real_fighter(void);
+static void return_to_browser_after_watch(bool on_lobby);
+
+/* A header's (character, costume) pairs, and how many. */
+static unsigned header_picks(const uint8_t *record, const uint8_t **picks)
+{
+    *picks = record + 0x18u;
+    return (get32(record + 0x10u) & 0x7fffffffu) == 3u ? 4u : 2u;
+}
+
+/* The fight is on the discs this viewer has, or the watch ends here. */
+static bool header_shown(const RecompLiveTvFrame *frame)
+{
+    const uint8_t *picks;
+    const uint32_t record = get32(frame->data + 0x14u);
+    const unsigned fighters = header_picks(frame->data, &picks);
+    if (recomp_live_costumes_tv_show(picks, fighters, frame->data + record, frame->size - record)) return true;
+    const bool on_lobby = guest_on_lobby_page();
+    recomp_live_tv_leave();
+    tv_set_notice("You need the same Christie to watch this");
+    return_to_browser_after_watch(on_lobby);
+    return false;
+}
 
 static void return_to_browser_after_watch(bool on_lobby)
 {
@@ -587,10 +617,13 @@ static uint32_t hash_tv_state(const RecompLiveTvState *st)
 static void publish_msg10_header_if_needed(void)
 {
     if (!recomp_live_tv_should_publish() || tv.backend == NULL || tv.backend->tv_publish == NULL) return;
-    uint8_t rec[0x24];
+    uint8_t rec[0x24 + RECOMP_LIVE_COSTUMES_NOTE];
     uint32_t seq = 0u;
-    const uint16_t rec_size = recomp_live_tv_build_msg10_header(rec, &seq);
+    uint16_t rec_size = recomp_live_tv_build_msg10_header(rec, &seq);
     if (rec_size == 0u || (tv.header_published && tv.header_published_seq == seq)) return;
+    const uint8_t *picks;
+    const unsigned fighters = header_picks(rec, &picks);
+    rec_size = (uint16_t)(rec_size + recomp_live_costumes_tv_note(picks, fighters, rec + rec_size));
     tv.backend->tv_publish(tv.backend->self, tv.real_kid, RECOMP_LIVE_TV_STREAM_HEADER, rec, rec_size);
     tv.header_published = true;
     tv.header_published_seq = seq;

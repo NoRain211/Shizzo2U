@@ -233,6 +233,7 @@ const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { 
 void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
 void recomp_live_pump(std::uint64_t) {}
+extern "C" void recomp_live_costumes_tick(std::uint64_t) {}
 extern "C" void recomp_live_tv_set_now_ms(std::uint64_t) {}
 static std::vector<std::uint32_t> xapiRewinds;
 void recomp_live_xapi_rollback_rewind(std::uint32_t first_replayed_frame)

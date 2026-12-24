@@ -10,6 +10,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -961,16 +962,97 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
         remember_discs(root, valid_discs)
 
 
+QUEUED_EXTRAS = "private/queued-extras.json"
+EXTRA_ASSETS = {"doa3": ("christie", "costumes"), "doa4": ("christie-slopes", "costumes")}
+
+
+def _queued_extras(root):
+    try:
+        data = json.loads((Path(root) / QUEUED_EXTRAS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {disc_id: path for disc_id, path in data.items() if disc_id in EXTRA_ASSETS and isinstance(path, str)}
+
+
+def _disc_has_christie(path):
+    """Only the Japanese and European DOA3 discs work for her."""
+    import import_christie
+    source = open_source(str(path))
+    try:
+        import_christie.doa3_tables(import_christie.image(source.read("default.xbe")))
+        return True
+    except (OSError, ValueError, struct.error):
+        return False
+    finally:
+        source.close()
+
+
+def queue_extras(root, path):
+    """Note a disc for the game's next start, which imports its costumes and Christie.
+
+    The running game has read mods/ and private/christie, so neither may change under it."""
+    disc_id = probe_disc(path)
+    if disc_id not in EXTRA_ASSETS:
+        raise ValueError("Choose a Dead or Alive 3 or Dead or Alive 4 disc image")
+    queued = {**_queued_extras(root), disc_id: str(validate_disc(disc_id, path))}
+    target = Path(root) / QUEUED_EXTRAS
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(queued) + "\n", encoding="utf-8", newline="\n")
+    if disc_id == "doa4":
+        return "Restart the game to add DOA4 costumes."
+    if _disc_has_christie(path):
+        return "Restart the game to add DOA3 costumes and Christie."
+    return "Restart the game to add DOA3 costumes. Christie needs a Japanese or European DOA3 disc."
+
+
+def import_queued_extras(root, run=subprocess.call):
+    """Import what queue_extras noted, again if it is already there. Failures warn; the game still starts."""
+    queued = _queued_extras(root)
+    # Once: a disc that fails must not hold up every start after this one.
+    (Path(root) / QUEUED_EXTRAS).unlink(missing_ok=True)
+    discs = {disc_id: Path(path) for disc_id, path in queued.items() if probe_disc(path) == disc_id}
+    for disc_id in queued.keys() - discs.keys():
+        print(f"Warning: the queued {disc_id.upper()} disc is gone; choose it again.", flush=True)
+    if not discs:
+        return
+    # Christie imports from both discs at once, so a queued DOA3 disc keeps the saved DOA4 one's throws.
+    known = {**remembered_discs(root, needed=EXTRA_ASSETS), **discs}
+    for disc_id in (key for key in EXTRA_ASSETS if key in known):
+        for key, label, present, importer in DISCS_BY_ID[disc_id]["assets"]:
+            # A newly added Christie can leave the saved DOA4 disc's costumes without hers.
+            if key not in EXTRA_ASSETS[disc_id] or (disc_id not in discs and present(root)):
+                continue
+            print(f"Importing {label} from {known[disc_id].name}; this takes a few minutes...", flush=True)
+            try:
+                code = importer(root, known[disc_id], run, known)
+            except OSError as error:
+                code = error
+            if code:
+                print(f"Warning: {label} import failed ({code}); the game still plays.", flush=True)
+    remember_discs(root, discs)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect or validate optional game images and folders.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan", action="store_true", help="Report imported, auto-found, and missing optional discs")
     group.add_argument("--check", nargs=2, metavar=("DISC_ID", "PATH"), help="Validate PATH as DISC_ID (doa3, doa4, doaxbv or doad)")
+    group.add_argument("--queue-extras", metavar="PATH", help="Import PATH's costumes and Christie when the game next starts")
     parser.add_argument("--iso", type=Path, help="Reference Disc 2 ISO to search beside")
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="Print plan as JSON")
     fmt.add_argument("--tsv", action="store_true", help="Print plan as tab-separated rows")
     args = parser.parse_args(argv)
+
+    if args.queue_extras:
+        try:
+            print(queue_extras(ROOT, args.queue_extras))
+        except (OSError, ValueError) as error:
+            print(str(error))
+            return 1
+        return 0
 
     if args.check:
         disc_id, path = args.check

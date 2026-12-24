@@ -87,6 +87,18 @@ bool recomp_live_transport_peer_opus(uint32_t virtual_ina);
 bool recomp_live_transport_voice_send(uint32_t virtual_ina, const uint8_t *data, size_t size);
 int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, size_t capacity);
 
+/* What runners tell each other about installed content (live_costumes.c). It
+   travels as kind 4 too, told from voice by its first byte, since the
+   matchmaker relays no later kind. The handler gets the bytes after it, in
+   the pump. Send drops what a peer without a path would not get. */
+enum { RECOMP_LIVE_CONTENT_BYTES = 1184u };
+typedef void (*RecompLiveContentHandler)(uint32_t virtual_ina, const uint8_t *data, size_t size);
+void recomp_live_transport_set_content_handler(RecompLiveContentHandler handler);
+bool recomp_live_transport_content_send(uint32_t virtual_ina, const uint8_t *data, size_t size);
+/* The players introduced to this one; returns how many. */
+unsigned recomp_live_transport_peers(uint32_t *virtual_inas, unsigned capacity);
+uint32_t recomp_live_transport_local(void);
+
 /* QoS: the game's XNetQosLookup on the same socket. live_xapi.c starts one
    request per guest handle (slot 0..RECOMP_LIVE_QOS_SLOTS-1); the transport
    probes each address's peer on the route its game datagrams use, so a
@@ -161,6 +173,9 @@ void recomp_live_transport_notify_host_player_left(uint32_t target_ina, uint64_t
 typedef bool (*RecompLiveGuestSendInterceptor)(uint32_t virtual_ina, const uint8_t *data, size_t size);
 void recomp_live_transport_set_guest_send_interceptor(RecompLiveGuestSendInterceptor interceptor);
 void recomp_live_transport_inject_guest(uint32_t virtual_ina, const uint8_t *data, size_t size);
+/* Sees each well-formed game datagram before the game; false drops it. */
+typedef bool (*RecompLiveGuestFilter)(uint32_t virtual_ina, const uint8_t *data, size_t size);
+void recomp_live_transport_set_guest_filter(RecompLiveGuestFilter filter);
 
 #ifdef __cplusplus
 }

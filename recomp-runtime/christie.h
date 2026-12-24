@@ -24,6 +24,15 @@ bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume);
 /* A hash of her installed files, 0 without them: netplay pairs only games
    with the same import. */
 uint64_t recomp_christie_digest(void);
+/* The path of her first outfit's CAT; false without her. */
+bool recomp_christie_first_cat(char *path, size_t size);
+/* On or off between matches, with the game's tables: a Live match has her only
+   when both players do. Rewrites her costume tables, so the caller publishes
+   extra_costumes' again. */
+void recomp_christie_set_matched(bool on);
+/* Called with the select mode as each Character Select grid is about to be built. */
+typedef void (*RecompSelectGridHook)(uint32_t mode);
+void recomp_christie_set_grid_hook(RecompSelectGridHook hook);
 /* Her life-bar faces as runner sprites and her knock-back rows in runner
    memory: at each boot, after recomp_runner_assets_reset. */
 void recomp_christie_install_assets(void);

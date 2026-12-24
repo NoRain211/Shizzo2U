@@ -142,6 +142,7 @@ enum {
        that tells the other runner this one plays Opus voice. */
     GUEST_VOICE = 4u,
     GUEST_VOICE_HEAD = 3u,
+    GUEST_CONTENT = 2u, /* a kind-4 body's first byte for content, where voice has its version */
     GUEST_HEADER = 4u + 1u + 4u + 2u,
     /* The largest guest datagram the relay can carry: the server allows a
        whole request of LIVE_MATCH_BYTES, and the addressee and this header
@@ -378,6 +379,9 @@ static bool replaying(void)
 {
     return recomp_live_rollback_active() && recomp_live_rollback_hidden();
 }
+
+static RecompLiveContentHandler content_handler;
+static RecompLiveGuestFilter guest_filter;
 
 static LivePeer *peer_find(uint32_t virtual_ina)
 {
@@ -858,6 +862,11 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
     if (peer == NULL || peer->state != PEER_INTRODUCED) return;
     const uint8_t *payload = raw + GUEST_HEADER;
     const size_t payload_size = size - GUEST_HEADER;
+    if (raw[4] == GUEST_VOICE && payload_size > 1u && payload[0] == GUEST_CONTENT) {
+        if (content_handler != NULL && (relayed || on_path(peer, from)))
+            content_handler(virtual_ina, payload + 1u, payload_size - 1u);
+        return;
+    }
     if (raw[4] == GUEST_VOICE) {
         /* Host audio only: it needs the path or the relay like a game
            datagram, but proves nothing about the route and keeps no peer alive. */
@@ -1749,6 +1758,32 @@ int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, si
     return (int)copied;
 }
 
+void recomp_live_transport_set_content_handler(RecompLiveContentHandler handler) { content_handler = handler; }
+void recomp_live_transport_set_guest_filter(RecompLiveGuestFilter filter) { guest_filter = filter; }
+uint32_t recomp_live_transport_local(void) { return live.local_ina; }
+
+bool recomp_live_transport_content_send(uint32_t virtual_ina, const uint8_t *data, size_t size)
+{
+    _Static_assert(RECOMP_LIVE_CONTENT_BYTES + 1u <= LIVE_RELAY_BYTES, "content fits the relay");
+    uint8_t body[1u + RECOMP_LIVE_CONTENT_BYTES];
+    LivePeer *peer = peer_find(virtual_ina);
+    if (!live.open || replaying() || peer == NULL || peer->state != PEER_INTRODUCED ||
+        !(peer->relay || peer->connected) || size == 0u || size > RECOMP_LIVE_CONTENT_BYTES)
+        return false;
+    body[0] = GUEST_CONTENT;
+    memcpy(body + 1u, data, size);
+    peer_send_kind(peer, live.guest_port, GUEST_VOICE, body, size + 1u);
+    return true;
+}
+
+unsigned recomp_live_transport_peers(uint32_t *virtual_inas, unsigned capacity)
+{
+    unsigned count = 0u;
+    for (unsigned i = 0u; i < LIVE_PEERS && count < capacity; ++i)
+        if (live.peers[i].state == PEER_INTRODUCED) virtual_inas[count++] = live.peers[i].virtual_ina;
+    return count;
+}
+
 int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size)
 {
     if (!live.open || virtual_ina == 0u) return -1;
@@ -2084,7 +2119,9 @@ static void live_recvfrom(void)
     /* A frame run again after a rewind receives the same datagrams, so it
        drops the same ones. */
     while ((size = recomp_live_transport_guest_receive(data, sizeof data, &virtual_ina, &port)) >= 0 &&
-        !recomp_live_game_datagram_ok(data, (size_t)size)) {
+        (!recomp_live_game_datagram_ok(data, (size_t)size) ||
+            (guest_filter != NULL && !guest_filter(virtual_ina, data, (size_t)size)))) {
+        if (recomp_live_game_datagram_ok(data, (size_t)size)) continue; /* the filter's choice */
         /* The game's own empty replies come every second; keep the line for real rejections. */
         if (recomp_live_game_datagram_expected_drop(data, (size_t)size)) continue;
         static uint32_t said; /* one line per type */

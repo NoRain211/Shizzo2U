@@ -294,7 +294,7 @@ static HostFile **files;
 static unsigned file_count;
 static RecompModOverlay **overlays;
 static unsigned overlay_count;
-static struct { char key[PATH_SIZE]; char path[PATH_SIZE]; unsigned mod_index; } *replacements;
+static struct { char key[PATH_SIZE]; char path[PATH_SIZE]; unsigned mod_index; uint64_t hash; } *replacements;
 static unsigned replacement_count;
 /* A mod file served as its header alone, with its sizes. Its place in the
    registry is the identity a loaded model keeps in its rollback state. */
@@ -900,6 +900,43 @@ static uint64_t digest_file(uint64_t hash, const char *key, const char *entry, c
     return fnv(hash, &whole, sizeof whole);
 }
 
+uint32_t recomp_mod_cat_bones(const char *path)
+{
+    enum { TAG_BONES = 8, BONES_BYTES = 0x180, MAX_TAGS = 64 };
+    FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+    if (f == NULL) return 0u;
+    uint8_t head[8], block[BONES_BYTES];
+    uint32_t hash = 0u;
+    if (fread(head, 1u, sizeof head, f) == sizeof head) {
+        const uint32_t section = le32(head + 4u);
+        for (uint32_t i = 0u; i < MAX_TAGS && section <= INT32_MAX - 8u * MAX_TAGS; ++i) {
+            if (fseek(f, (long)(section + 8u * i), SEEK_SET) != 0 || fread(head, 1u, sizeof head, f) != sizeof head) break;
+            const uint32_t value = le32(head), tag = le32(head + 4u);
+            if (tag == 0u && value == 0u) break;
+            if (tag != TAG_BONES || value > INT32_MAX - section) continue;
+            if (fseek(f, (long)(section + value), SEEK_SET) != 0 ||
+                fread(block, 1u, sizeof block, f) != sizeof block) break;
+            hash = 2166136261u;
+            for (unsigned b = 0u; b < sizeof block; ++b) hash = (hash ^ block[b]) * 16777619u;
+            hash |= 1u; /* 0 is a CAT with no bones of its own */
+            break;
+        }
+    }
+    fclose(f);
+    return hash;
+}
+
+/* costumes/ files only change how a fighter looks, and live_costumes.c settles
+   who has which, so they do not split players. The exception replaces a stock
+   outfit (r<id>.cat) and sets its own bone lengths, which the fight reads. */
+static bool pairs_players(const char *key, const char *path)
+{
+    if (strncmp(key, "costumes/", 9u) != 0) return true;
+    const char *name = strrchr(key, '/') + 1;
+    const char *dot = strrchr(name, '.');
+    return name[0] == 'r' && dot != NULL && strcmp(dot, ".cat") == 0 && recomp_mod_cat_bones(path) != 0u;
+}
+
 bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
 {
     recomp_mod_loader_shutdown();
@@ -937,7 +974,8 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     }
 
     /* Whole files: the last mod's wins. */
-    digest = 0xcbf29ce484222325ull;
+    static const uint64_t basis = 0xcbf29ce484222325ull;
+    digest = basis;
     for (unsigned c = 0u; c < change_count; ++c) {
         if (changes[c].entry[0] != '\0') continue;
         unsigned r = 0u;
@@ -969,11 +1007,12 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
             --replacement_count;
             continue;
         }
-        /* Extra costumes play online too, so hash them into the netplay digest
-           and mod count; extra_costumes.c logs a per-fighter summary instead of
-           one line per costume file. */
+        /* extra_costumes.c logs a per-fighter summary instead of one line per
+           costume file, and offers each outfit online by its hash. */
         const bool costume_file = strncmp(replacements[r].key, "costumes/", 9u) == 0;
-        digest = digest_file(digest, replacements[r].key, "", &file);
+        if (costume_file) replacements[r].hash = digest_file(basis, "", "", &file);
+        if (pairs_players(replacements[r].key, replacements[r].path))
+            digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
         if (!costume_file) fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
@@ -1019,7 +1058,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         digest = 0u;
         return false;
     }
-    if (mods_on == 0u) digest = 0u;
+    if (mods_on == 0u || digest == basis) digest = 0u; /* nothing a player must share */
     if (mods_on != 0u) fprintf(stderr, "recomp mods: %u mods on, digest %016llx\n", mods_on, (unsigned long long)digest);
     return true;
 }
@@ -1060,6 +1099,13 @@ const char *recomp_mod_replacement(const char *key)
     for (unsigned r = 0u; key != NULL && r < replacement_count; ++r)
         if (strcmp(replacements[r].key, key) == 0) return replacements[r].path;
     return NULL;
+}
+
+uint64_t recomp_mod_replacement_hash(const char *key)
+{
+    for (unsigned r = 0u; key != NULL && r < replacement_count; ++r)
+        if (strcmp(replacements[r].key, key) == 0) return replacements[r].hash;
+    return 0u;
 }
 
 const RecompModOverlay *recomp_mod_overlay(const char *key, uint64_t real_size)

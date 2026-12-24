@@ -608,6 +608,51 @@ class ImportAndCliTests(unittest.TestCase):
             self.assertEqual(optional_discs.main(["--check", "doa4", str(doa3)]), 1)
         self.assertIn("not Dead or Alive 4", err.getvalue())
 
+    def test_queued_extras_import_once_at_the_next_start(self):
+        doa3, doa4, doax = (self.base / name for name in ("doa3.iso", "doa4.iso", "doax.iso"))
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+        make_doax_iso(doax)
+        (self.root / "tools").mkdir(parents=True, exist_ok=True)
+        for name in ("import_christie.py", "import_doa3_costumes.py", "import_doa4_costumes.py"):
+            (self.root / "tools" / name).write_text("# stub\n", encoding="utf-8")
+        optional_discs.remember_discs(self.root, {"doa4": doa4})
+        queued = self.root / optional_discs.QUEUED_EXTRAS
+
+        out = io.StringIO()
+        with patch("optional_discs.ROOT", self.root), contextlib.redirect_stdout(out):
+            self.assertEqual(optional_discs.main(["--queue-extras", str(doax)]), 1)
+            self.assertFalse(queued.exists())
+            self.assertEqual(optional_discs.main(["--queue-extras", str(doa3)]), 0)
+            self.assertIn("Christie needs a Japanese or European DOA3 disc", out.getvalue())
+            with patch("optional_discs._disc_has_christie", return_value=True):
+                self.assertEqual(optional_discs.main(["--queue-extras", str(doa3)]), 0)
+        self.assertIn("Restart the game to add DOA3 costumes and Christie", out.getvalue())
+
+        calls = []
+
+        def run(cmd):
+            calls.append([Path(cmd[1]).name, *cmd[2:]])
+            if calls[-1][0] == "import_christie.py":
+                christie = self.root / "private/christie"
+                christie.mkdir(parents=True)
+                for name in ("christie.bin", "voice.afs", "cos00.xpr", "cos00.cat", "edges.bin"):
+                    (christie / name).write_bytes(b"x")
+                return 0
+            return 1  # a failed import is not tried at every start
+
+        with contextlib.redirect_stdout(out):
+            optional_discs.import_queued_extras(self.root, run)
+        # The saved DOA4 disc gives Christie her throws, and its costumes again now that she is here.
+        self.assertEqual([call[0] for call in calls],
+                         ["import_christie.py", "import_doa3_costumes.py", "import_doa4_costumes.py"])
+        self.assertIn(str(doa4.resolve()), calls[0])
+        self.assertIn("DOA3 costumes import failed", out.getvalue())
+        self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa3",)), {"doa3": doa3.resolve()})
+        self.assertFalse(queued.exists())
+        optional_discs.import_queued_extras(self.root, run)
+        self.assertEqual(len(calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
