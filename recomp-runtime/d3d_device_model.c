@@ -46,9 +46,7 @@ bool recomp_d3d_create_request_supported(
          presentation->back_buffer_width == 640u) &&
         presentation->back_buffer_height == 480u &&
         (presentation->back_buffer_format == 0x12u ||
-         presentation->back_buffer_format == 0x06u ||
-         presentation->back_buffer_format == 0x07u ||
-         presentation->back_buffer_format == 0x1eu) &&
+         presentation->back_buffer_format == 0x06u) &&
         presentation->back_buffer_count == 1u &&
         (presentation->multi_sample_type == 0x11u ||
          presentation->multi_sample_type == 0x2021u) &&
