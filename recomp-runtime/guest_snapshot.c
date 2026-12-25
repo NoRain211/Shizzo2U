@@ -82,10 +82,9 @@ static struct sigaction prev_bus;
 static _Atomic int prev_bus_valid;
 #endif
 static bool force_mprotect_test;
-/* Faults in a row at one address whose page was open already. A thread that lost a race
-   gets a few; more mean the fault is no write (guest RAM run as code). */
+/* Faults in a row whose page was open already. Threads that lost a race get a few;
+   more mean the fault is no write (guest RAM run as code). */
 enum { STUCK_FAULTS = 1000 };
-static _Atomic uintptr_t stuck_addr;
 static _Atomic unsigned stuck_count;
 
 /* Internal hook for guest_snapshot_test.c so ctest exercises mprotect even on Linux 6.7+. */
@@ -161,11 +160,11 @@ static void chain_signal(int sig, siginfo_t *info, void *ucontext)
 }
 
 /* The page is open: true to retry the write, false once retrying has not helped. */
-static bool open_page_fault(uintptr_t addr)
+static bool open_page_fault(void)
 {
-    if (atomic_exchange_explicit(&stuck_addr, addr, memory_order_acq_rel) != addr)
-        atomic_store_explicit(&stuck_count, 0u, memory_order_release);
-    return atomic_fetch_add_explicit(&stuck_count, 1u, memory_order_acq_rel) < STUCK_FAULTS;
+    if (atomic_fetch_add_explicit(&stuck_count, 1u, memory_order_acq_rel) < STUCK_FAULTS) return true;
+    atomic_store_explicit(&stuck_count, 0u, memory_order_release);
+    return false;
 }
 
 static void fault_handler(int sig, siginfo_t *info, void *ucontext)
@@ -192,14 +191,14 @@ static void fault_handler(int sig, siginfo_t *info, void *ucontext)
             bool handled = false;
             if (base == 0u || addr - base >= tsize) {
                 /* Unarmed slot (or past tracked prefix): page is open now, retry the write. */
-                handled = open_page_fault(addr);
+                handled = open_page_fault();
             } else {
                 const size_t hp = (addr - base) / slot->host_page;
                 const uintptr_t page_addr = base + hp * slot->host_page;
                 if (mprotect((void *)page_addr, slot->host_page, PROT_READ | PROT_WRITE) == 0) {
                     if (atomic_exchange_explicit(&slot->page_state[hp], PAGE_WRITABLE,
                             memory_order_acq_rel) != PAGE_PROTECTED) {
-                        handled = open_page_fault(addr);
+                        handled = open_page_fault();
                     } else {
                         handled = true;
                         atomic_store_explicit(&stuck_count, 0u, memory_order_release);
