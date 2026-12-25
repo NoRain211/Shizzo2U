@@ -401,6 +401,12 @@ static int draw_tests(void)
     invoke(0x348240u, 6u, 4u, VERTICES, 24u);
     CHECK(submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE &&
         submitted.data.draw.material_alpha == 1.0f);
+    /* World-space unlit white vertices (e.g. DOA1U stage quads, FVF 0x102) also select white diffuse alpha. */
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x102u;
+    invoke(0x348240u, 6u, 4u, VERTICES, 20u);
+    CHECK(submitted.data.draw.fvf == 0x102u &&
+        submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE &&
+        submitted.data.draw.material_alpha == 1.0f);
     *recomp_memory_u32(STAGES + 64u) = 4u;
     *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
     const uint32_t before = submits;
@@ -2124,7 +2130,14 @@ static int depth_bias_tests(void)
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }
     CHECK(strncmp(stop_reason, "d3d8:draw-depth-bias", 20u) == 0);
     CHECK(recomp_d3d8_state_set_simple(0x40384u, 0u));
-    const uint32_t invalid_units[] = {0x3f000000u, 0x7f800000u, 0x4f000000u};
+    /* DOA1U computes continuous float polygon offset units from camera distance. */
+    CHECK(recomp_d3d8_state_set_simple(0x40388u, 0x3f000000u)); /* +0.5f -> +1 */
+    invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+    CHECK(submitted.data.draw.depth_bias == 1 && submitted.data.draw.slope_scaled_depth_bias == 0.0f);
+    CHECK(recomp_d3d8_state_set_simple(0x40388u, 0xc6720180u)); /* -15488.375f -> -15488 */
+    invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+    CHECK(submitted.data.draw.depth_bias == -15488 && submitted.data.draw.slope_scaled_depth_bias == 0.0f);
+    const uint32_t invalid_units[] = {0x7f800000u, 0x4f000000u};
     for (unsigned i = 0; i < sizeof invalid_units / sizeof invalid_units[0]; ++i) {
         CHECK(recomp_d3d8_state_set_simple(0x40388u, invalid_units[i]));
         if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }

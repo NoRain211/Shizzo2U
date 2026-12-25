@@ -394,8 +394,10 @@ Polygon offset now survives the simple-state model, captured draw and native
 rasterizer. The 5849 `ZBias(1)` receiver state is slope `-0.25`, D24 units
 `-1`, with fill offset enabled; resetting it restores zero bias. The reflection
 and floor-mirror receivers both use this state to separate their polygons
-from the floor. Active nonfinite parameters or fractional/out-of-range constant
-units stop explicitly. Disabled offset does not consume those parameters.
+from the floor. Active nonfinite parameters or out-of-range constant units stop explicitly;
+finite fractional constant units (used by DOA1U's camera-distance polygon
+offset) round to the nearest D24 integer. Disabled offset does not consume
+those parameters.
 The native rasterizer uses the [D3D11 depth-bias equation](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-output-merger-stage-depth-bias)
 with the existing D24 depth surfaces. Scaled main targets reconstruct slope
 per guest pixel in the receiver pixel shader, independently for X and Y, after
