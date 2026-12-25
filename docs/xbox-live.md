@@ -289,13 +289,26 @@ game's own lockstep works.
 ## Dead or Alive 1 Ultimate
 
 DOA1U's own Live pages run on the same adapter, matchmaker and accounts. Its
-entry points are in `doa1u_sdk_config.c` (`.live`), and `live_game_datagram.c`
-holds its packet rules, which differ from DOA2U's in message types 8, 15, 16
-(subtype 4) and 21. Two scripted runners on one machine have logged on, met
-through Quick Match, chatted, and played a match and a rematch.
+entry points are in `doa1u_sdk_config.c` (`.live`, `.xvoice`, `.voice`),
+`doa1u_rollback_config.c` holds its fight-state and snapshot layout, and
+`live_game_datagram.c` holds its packet rules, which differ from DOA2U's in
+message types 8, 15, 16 (subtype 4) and 21. Two scripted runners on one machine
+have logged on, met through Quick Match, chatted, and played a match and a
+rematch with added latency.
 
-- Fights run on the game's own lockstep netcode. Rollback, DOA TV and voice
-  chat are DOA2U only.
+- Online fights run on the same rollback session (`netplay_session.cpp`,
+  `doa1u_live_fight.c`) after the game's first-round lockstep handshake in
+  `0x00032d20`, handing back to the game's Live code at match end or on a
+  timeout/desync. Start opens the game's online pause menu; the rollback window
+  closes to lockstep while that overlay is open so quit/save actions stay
+  confirmed.
+- Voice chat uses the same native XVoice adapter and 48 kHz Opus voice path as
+  DOA2U (`xvoice_adapter.c`, `live_voice.c`), starting muted with **F7** to
+  mute/unmute and obeying `RECOMP_VOICE`, `RECOMP_VOICE_CODEC`,
+  `RECOMP_VOICE_VOLUME` and `RECOMP_VOICE_MIC`. DOA1U does not patch an extra
+  VOICE OUTPUT OFF choice into Online Settings or rewrite the local lobby mute
+  icon. Live two-machine microphone audio has not been tested yet.
+- DOA TV remains DOA2U only.
 - Both games have title ID `54430006`. Their builds differ, and the matchmaker
   keeps players on different builds out of each other's searches, sessions,
   invites, chat and DOA TV; a friend in the other game shows as online only.
