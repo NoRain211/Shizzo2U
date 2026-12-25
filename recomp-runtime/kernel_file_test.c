@@ -45,6 +45,80 @@ static bool read_pair(uint32_t handle, const char *expected)
     return recomp_runtime.registers.eax == 0u && memcmp(recomp_memory(buffer, 2u), expected, 2u) == 0;
 }
 
+static uint32_t query_directory(uint32_t handle, const char *pattern, uint32_t restart,
+    char *out_name, size_t out_name_size)
+{
+    const uint32_t stack = 0x2c000080u, iosb = 0x2c000180u, info = 0x2c000200u;
+    const uint32_t pat_str = 0x2c000320u, pat_ansi = 0x2c000360u;
+    uint32_t file_name = 0u;
+    if (pattern != NULL) {
+        const uint32_t len = (uint32_t)strlen(pattern);
+        memcpy(recomp_memory(pat_str, len + 1u), pattern, len + 1u);
+        *recomp_memory_u32(pat_ansi) = len | (len << 16u);
+        *recomp_memory_u32(pat_ansi + 4u) = pat_str;
+        file_name = pat_ansi;
+    }
+    memset(recomp_memory(info, 0x100u), 0, 0x100u);
+    const uint32_t args[] = {0u, handle, 0u, 0u, 0u, iosb, info, 0x100u, 1u, file_name, restart};
+    memcpy(recomp_memory(stack, sizeof args), args, sizeof args);
+    recomp_runtime.registers.esp = stack;
+    recomp_kernel_file(207u)(); /* NtQueryDirectoryFile */
+    if (recomp_runtime.registers.eax == 0u && out_name != NULL && out_name_size != 0u) {
+        const uint32_t len = *recomp_memory_u32(info + 0x3cu);
+        const size_t copy = len < out_name_size - 1u ? len : out_name_size - 1u;
+        memcpy(out_name, recomp_memory(info + 0x40u, copy), copy);
+        out_name[copy] = '\0';
+    }
+    return recomp_runtime.registers.eax;
+}
+
+static int test_directory_rewind(const char *root, void *fresh, void *mid)
+{
+    char path_a[MAX_PATH + 64], path_b[MAX_PATH + 64];
+    snprintf(path_a, sizeof path_a, "%s/alpha.bin", root);
+    snprintf(path_b, sizeof path_b, "%s/beta.bin", root);
+    FILE *fa = fopen(path_a, "wb"), *fb = fopen(path_b, "wb");
+    int passed = check("dir fixtures", fa != NULL && fb != NULL);
+    if (fa != NULL) passed &= check("dir fixture a closed", fclose(fa) == 0);
+    if (fb != NULL) passed &= check("dir fixture b closed", fclose(fb) == 0);
+    if (!passed) goto cleanup;
+
+    const uint32_t dir = open_guest_file("d:\\", GENERIC_READ, 1u);
+    passed &= check("dir open", dir != 0u);
+    if (dir == 0u) goto cleanup;
+
+    /* Before any query, directory_queried is 0: an unmatched search returns
+       STATUS_NO_SUCH_FILE (0xc000000f), while a subsequent one returns
+       STATUS_NO_MORE_FILES (0x80000006). Rewinding to fresh must restore 0. */
+    recomp_kernel_file_state_save(fresh);
+    passed &= check("first empty query is NO_SUCH_FILE",
+        query_directory(dir, "*.none", 0u, NULL, 0u) == 0xc000000fu);
+    passed &= check("second empty query is NO_MORE_FILES",
+        query_directory(dir, NULL, 0u, NULL, 0u) == 0x80000006u);
+    recomp_kernel_file_state_restore(fresh);
+    passed &= check("restored directory_queried returns NO_SUCH_FILE",
+        query_directory(dir, "*.none", 1u, NULL, 0u) == 0xc000000fu);
+
+    /* Advance directory cursor past the first .bin file, save mid, exhaust,
+       restore mid, and verify the cursor resumes at the second .bin file. */
+    char first_name[64] = {0}, second_name[64] = {0}, replay_name[64] = {0};
+    passed &= check("first dir entry", query_directory(dir, "*.bin", 1u, first_name, sizeof first_name) == 0u);
+    recomp_kernel_file_state_save(mid);
+    passed &= check("second dir entry", query_directory(dir, NULL, 0u, second_name, sizeof second_name) == 0u);
+    passed &= check("two distinct entries", strcmp(first_name, second_name) != 0);
+    passed &= check("dir exhausted", query_directory(dir, NULL, 0u, NULL, 0u) == 0x80000006u);
+    recomp_kernel_file_state_restore(mid);
+    passed &= check("restored dir cursor resumes at second entry",
+        query_directory(dir, NULL, 0u, replay_name, sizeof replay_name) == 0u &&
+        strcmp(replay_name, second_name) == 0);
+    passed &= check("dir close", recomp_kernel_close_file(dir, 0u) == 0u);
+
+cleanup:
+    remove(path_a);
+    remove(path_b);
+    return passed;
+}
+
 static int test_disc_rewind(void *open, void *again)
 {
     char temp[MAX_PATH], root[MAX_PATH], path[MAX_PATH + 64];
@@ -240,6 +314,7 @@ static int test_disc_rewind(void *open, void *again)
         remove(solo_path);
     }
 
+    passed &= test_directory_rewind(root, open, again);
     recomp_kernel_file_reset();
     recomp_disc_root_path = saved_root;
     recomp_kernel_file_set_synchronous_reads(false);

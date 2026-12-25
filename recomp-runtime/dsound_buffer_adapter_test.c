@@ -923,12 +923,103 @@ static void test_music_mute(void)
     CHECK(CALL(0x363641, bgm) == 0 && CALL(0x363641, sfx) == 0);
 }
 
+/* Exercises buffer state save/restore over live slots, handle_table,
+   playing_mask, dirty_3d_mask, and HRTF voice state. */
+static void test_state_restore_coverage(void)
+{
+    uint8_t *saved = malloc(recomp_dsound_buffer_state_size());
+    CHECK(saved);
+
+    /* 1. Active playing buffer: save, stop & release (clearing handle_table,
+       active_mask, playing_mask), create an extra buffer, then restore. */
+    fixture(1, 1, 0);
+    uint32_t h1 = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, (uint16_t)(100u + i));
+    CHECK(CALL(0x365793, h1, DATA, 400) == 0 && CALL(0x364802, h1, 0, 0, 1) == 0);
+    now = 20; recomp_dsound_buffers_pump();
+    CHECK(output_calls == 1u);
+    /* Snapshot guest header & pool bookkeeping beside buffer state, as rollback does. */
+    uint8_t saved_hdr[0x40];
+    memcpy(saved_hdr, recomp_memory(h1 - 0x1cu, sizeof saved_hdr), sizeof saved_hdr);
+    struct Allocation saved_allocs[8];
+    memcpy(saved_allocs, allocations, sizeof saved_allocs);
+    const uint32_t saved_allocated = allocated, saved_freed = freed, saved_owners = owners;
+    recomp_dsound_buffer_state_save(saved);
+
+    /* Scramble: create and play a second buffer in slot 1, then stop and release h1 in slot 0. */
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t h_extra = read32(OUTPUT);
+    CHECK(CALL(0x365793, h_extra, DATA, 400) == 0 && CALL(0x364802, h_extra, 0, 0, 1) == 0);
+    CHECK(CALL(0x364826, h1) == 0 && CALL(0x363641, h1) == 0);
+
+    memcpy(recomp_memory(h1 - 0x1cu, sizeof saved_hdr), saved_hdr, sizeof saved_hdr);
+    memcpy(allocations, saved_allocs, sizeof saved_allocs);
+    allocated = saved_allocated; freed = saved_freed; owners = saved_owners;
+    recomp_dsound_buffer_state_restore(saved);
+    /* h1 must still be lookable via handle_table and report PLAYING, and pump must emit audio. */
+    CHECK(CALL(0x364882, h1, OUTPUT) == 0 && read32(OUTPUT) == 5u);
+    uint32_t calls = output_calls;
+    now = 40; recomp_dsound_buffers_pump();
+    CHECK(output_calls == calls + 1u);
+    /* h_extra (created after the save) must have been cleared on restore. */
+    expect_stop(0x364882, h_extra, "dsound:buffer-handle-invalid");
+    /* Restore saved again when h1 is already stopped (playing_mask clear, active_mask set)
+       so sync_playing_slot must re-arm playing_mask even without handle_table changes. */
+    CHECK(CALL(0x364826, h1) == 0);
+    recomp_dsound_buffer_state_restore(saved);
+    calls = output_calls;
+    now = 60; recomp_dsound_buffers_pump();
+    CHECK(output_calls == calls + 1u);
+    CHECK(CALL(0x363641, h1) == 0);
+
+    /* 2. 3D buffer: dirty_3d_mask re-arm and HRTF voice state round-trip. */
+    memset(recomp_memory(0x36de70, 0x115c0 + 0xec6), 0, 0x115c0 + 0xec6);
+    *recomp_memory_i8(0x36de70) = 0x40; *recomp_memory_i8(0x36de90) = 0x40;
+    for (uint32_t i = 0; i < 45; ++i) { write32(0x36dd00 + 4 * i, fbits(.5f)); write32(0x36ddb8 + 4 * i, fbits(.5f)); }
+    memset(listener, 0, sizeof listener);
+    fixture(1, 1, 0); write32(DESC + 4, 0x40010);
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t h3d = read32(OUTPUT);
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, 1000);
+    CHECK(CALL(0x365793, h3d, DATA, 4000) == 0 && CALL(0x364802, h3d, 0, 0, 1) == 0);
+    CHECK(CALL(0x3651a1, h3d, fbits(10), 0, 0, 0) == 0); /* populates buffer->hrtf.filter */
+    now = 20; recomp_dsound_buffers_pump();
+    /* Queue a deferred 3D update so dirty_3d == true and dirty_3d_mask is armed, then save. */
+    CHECK(CALL(0x3651a1, h3d, fbits(5), 0, 0, 1) == 0);
+    recomp_dsound_buffer_state_save(saved);
+    /* Flush clears dirty_3d_mask; restore must re-arm it so flush routes again. */
+    recomp_dsound_buffers_flush_dirty_3d();
+    /* Play other samples, so the restore has to bring the HRTF voice's history back. */
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, 2000);
+    now = 30; recomp_dsound_buffers_pump();
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, 1000);
+    const size_t state_size = recomp_dsound_buffer_state_size();
+    uint8_t *moved = malloc(state_size);
+    CHECK(moved != NULL);
+    recomp_dsound_buffer_state_save(moved);
+    CHECK(!recomp_dsound_buffer_state_equal(saved, moved, state_size));
+    recomp_dsound_buffer_state_restore(saved);
+    recomp_dsound_buffer_state_save(moved);
+    CHECK(recomp_dsound_buffer_state_equal(saved, moved, state_size));
+    free(moved);
+    /* Pump BEFORE flushing: buffer->hrtf must have survived save/restore and render non-zero ears. */
+    now = 40; recomp_dsound_buffers_pump();
+    const float *ears = (const float *)(const void *)output.pcm;
+    CHECK(output.channels == 3u && fabsf(ears[2400]) > 0.0005f && ears[2400] == ears[2401]);
+    /* Flush now must see dirty_3d_mask re-armed and re-apply routing. */
+    const uint32_t routes_before = route_calls;
+    recomp_dsound_buffers_flush_dirty_3d();
+    CHECK(route_calls == routes_before + 1u);
+    CHECK(CALL(0x363641, h3d) == 0);
+    free(saved);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
     test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
-    test_music_mute();
+    test_music_mute(); test_state_restore_coverage();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;
