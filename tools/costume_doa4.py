@@ -541,18 +541,27 @@ def _hand_pose_keys(model, template, size, count):
             if sub < size and keys[sub] is None:
                 keys[sub] = ch4[min(idx, len(ch4) - 1)] if ch4 else src
 
+    stock = apv_sets(template)[0][3]
+    poses = mpp(model, 0)[2]
+    ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
+    sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
+    dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
+    have = [hand_motion(p, poses[0], dref) for p in poses]
+
     for code, dst in table:
         if dst < size and code in m4 and keys[dst] is None:
-            keys[dst] = m4[code]
-            assign_chain(dst, m4[code])
+            src = m4[code]
+            hs = hand_motion(stock[dst], stock[0], sref)
+            dists = [float(np.linalg.norm(hs - h)) for h in have]
+            best = int(np.argmin(dists))
+            # Reject an authored APA code when DOA4 repurposed it to a far different pose
+            # (e.g. code 10 is flat/splayed in DOA4 vs relaxed/curled in DOA2U).
+            if dists[src] - dists[best] > 0.15 and dists[src] > 1.5 * dists[best]:
+                src = best
+            keys[dst] = src
+            assign_chain(dst, src)
 
     if any(k is None for k in keys):
-        stock = apv_sets(template)[0][3]
-        poses = mpp(model, 0)[2]
-        ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
-        sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
-        dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
-        have = [hand_motion(p, poses[0], dref) for p in poses]
         endpoints = sorted({s for _, s in doa4_pairs if s < count}) or list(range(count))
         for _code, dst in table:
             if dst < size and keys[dst] is None:

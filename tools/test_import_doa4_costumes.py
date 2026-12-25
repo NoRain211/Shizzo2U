@@ -1148,6 +1148,82 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(keys, [0, 1, 2, 3, 7, 4, 5, 10])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_pose_keys_rejects_mismatched_authored_apa_code(self):
+        np = costume_format.np
+        # DOA4 APA[0] has code 0->0, code 1->1 (fist, chain 2,3), code 10->4 (flat/splayed,
+        # chain 5,6), code 6->7 (chop, chain 8,9), and code 13->10 (authored special pose).
+        buf = bytearray(b"CAT\0" + bytes(20))
+        apa_start = len(buf)
+        buf += b"\x00apa" + struct.pack(">II", 1, 0)
+        pairs_off = len(buf)
+        doa4_pairs = [(0, 0), (1, 1), (10, 4), (6, 7), (13, 10)]
+        for c, s in doa4_pairs:
+            buf += bytes((c, s))
+        buf += bytes(-len(buf) % 4)
+        rows_off = len(buf)
+        for row in [(1, 2, 2, 3), (4, 2, 5, 6), (7, 2, 8, 9)]:
+            buf += bytes(row)
+        buf += b"\xff\x00\x00\x00"
+        thdr_off = len(buf)
+        buf += struct.pack(">2I", 0, rows_off)
+        tab_off = len(buf)
+        buf += struct.pack(">4I", len(doa4_pairs), pairs_off, 1, thdr_off)
+        struct.pack_into(">I", buf, apa_start + 8, tab_off)
+
+        rest = np.array([
+            [-0.02, 0.0, 0.0],
+            [-0.10, 0.0, -0.04],
+            [-0.10, 0.0, +0.05],   # thumb
+            [-0.16, 0.0, -0.02],
+            [-0.16, 0.0, -0.005],
+            [-0.16, 0.0, +0.01],
+            [-0.16, 0.0, +0.025],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.08
+        fist[3:, 1] -= 0.01
+        fist[2, 2] -= 0.02
+        relaxed_curl = rest.copy()
+        relaxed_curl[3:, 0] += 0.025
+        relaxed_curl[3:, 1] -= 0.025
+        splayed = rest.copy()
+        splayed[3:, 0] -= 0.01
+        splayed[3:, 1] += 0.015
+        splayed[3:, 2] += np.array([-0.02, -0.005, +0.01, +0.025], dtype=np.float32)
+        splayed[2, 2] += 0.04
+        chop = rest.copy()
+        chop[3:, 0] -= 0.01
+        chop[3:, 1] += 0.01
+        # Slightly different authored pose (small delta) must keep its APA code.
+        special_stock = chop.copy()
+        special_stock[3:, 1] += 0.003
+        special_doa4 = chop.copy()
+        special_doa4[3:, 1] += 0.008
+
+        doa4_poses = np.stack([rest] * 11)
+        doa4_poses[1] = fist
+        doa4_poses[2] = relaxed_curl  # fist in-between matches DOA2U relaxed code 10
+        doa4_poses[3] = 0.5 * (relaxed_curl + fist)
+        doa4_poses[4] = splayed       # DOA4 re-authored code 10 to flat/splayed
+        doa4_poses[7] = chop
+        doa4_poses[10] = special_doa4
+
+        # Template: 0->0, 1->1 (chain 2,3), 10->4 (relaxed curl), 6->5 (chain 6), 13->7.
+        tmpl_table = [(0, 0), (1, 1), (10, 4), (6, 5), (13, 7)]
+        tmpl_chains = {1: [2, 3], 5: [6]}
+        stock_poses = [rest, fist, relaxed_curl, 0.5 * (relaxed_curl + fist), relaxed_curl, chop, rest, special_stock]
+
+        model = SimpleNamespace(name="kor00", body_cat=bytes(buf))
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(None, 0, 0, 0, 11)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses)):
+            keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        # Code 10 (dst=4) rejects DOA4's splayed pose 4 and picks relaxed pose 2;
+        # fist (1), chop (7), and slightly shifted authored code 13 (10) stay on their APA codes.
+        self.assertEqual(keys, [0, 1, 2, 3, 2, 7, 8, 10])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_hand_sets_shares_positions_across_normal_seams_and_weld_per_object(self):
         np = costume_format.np
         # Two vertices at the exact same 3D position with opposite normals (hard seam),
