@@ -1204,7 +1204,10 @@ class Matchmaker:
         return self.tv.handle_score(body, sender, now)
 
     def session_member(self, session, account):
-        """True when account hosts session or is present in it as a listed member or paired joiner."""
+        """True when account hosts session or is present in it as a listed member or paired joiner.
+        An account that logs on again with another build leaves the sessions of its old one."""
+        if account.digest != session.digest:
+            return False
         if session.host is account:
             return True
         return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
@@ -2110,7 +2113,7 @@ class Matchmaker:
             self.invites[(me.xuid, xuid)] = Invite(kid, None, now)
             self.dirty = True
             self.emit(LOG_INFO, f"invite {self.label(me)} -> {self.label(other)} kid={kid.hex()}")
-            pushes = self.push(xuid, 2, me.xuid, kid, now) if other.digest == me.digest else []
+            pushes = self.push(xuid, 2, me.xuid, kid, now) if other.digest == session.digest else []
         elif op == 5:  # revoke an invite
             invite = self.invites.get((me.xuid, xuid))
             if invite is None or invite.answer is not None:
