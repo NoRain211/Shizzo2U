@@ -641,6 +641,18 @@ static void test_render_state(void)
     cull_fn();
     check(recomp_runtime.registers.eax == 0u, "sphere outside X plane culled");
 
+    /* A whole-fighter draw skips the test for model draws only. */
+    game_render_draw_offscreen = true;
+    const uint32_t callers[] = {0x00288aabu, 0x00053fbau};  /* model_draw, a thrown accessory */
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        write_u32(sp0, callers[i]);
+        recomp_runtime.registers.ecx = kSphere;
+        recomp_runtime.registers.esp = sp0;
+        cull_fn();
+        check(recomp_runtime.registers.eax == 1u - i, "offscreen override reaches model draws only");
+    }
+    game_render_draw_offscreen = false;
+
     /* 2. bind_material (0x286c00): updates changed flags and fades specular power */
     reset_state();
     const uint32_t kMat = 0x00103100u;

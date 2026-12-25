@@ -295,16 +295,26 @@ int main()
     }
 
     {
+        uint8_t bytes[100] = {};
+        const uint64_t clean = recomp_shadow_hash(bytes, sizeof bytes);
+        for (uint8_t &byte : bytes) {
+            byte = 1u;
+            if (recomp_shadow_hash(bytes, sizeof bytes) == clean) return 72;
+            byte = 0u;
+        }
+    }
+
+    {
         RecompShadowScene moving;
         auto fighter = make_fighter(skinned_at_origin);
         auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
         stage.interp_source.index_address = 0x80200000u;
         const RecompShadowPacketDraw pair[] = {{&stage, layout}, {&fighter, blended_layout}};
         for (int i = 0; i < 5; ++i) {
-            stage.interp_world[0][12] = static_cast<float>(i);
+            stage.interp_world[0][12] = 0.4f * static_cast<float>(i);
             recomp_shadow_collect_casters(moving, pair, 2u);
             if (moving.indices.size() != 9u || moving.stage_cache.size() != 1u ||
-                moving.vertices[9] != static_cast<float>(i)) return 48;
+                moving.vertices[9] != stage.interp_world[0][12]) return 48;
         }
         auto other = stage;
         other.interp_world[0][12] = 7.0f;
@@ -315,6 +325,27 @@ int main()
         // Only the second instance is on screen. The first must still cast.
         recomp_shadow_collect_casters(moving, instances + 1, 2u);
         if (moving.indices.size() != 15u || moving.stage_cache.size() != 2u) return 56;
+
+        // Koku An's pillars are one mesh. Turning from one copy to another must
+        // not drop the first. A prop that shows each pose once leaves none behind.
+        RecompShadowScene pillars, prop_flight;
+        auto pillar = stage;
+        const RecompShadowPacketDraw seen[] = {{&pillar, layout}, {&fighter, blended_layout}};
+        for (float x : {5.0f, 9.0f, 13.0f}) {
+            pillar.interp_world[0][12] = x;
+            for (int frame = 0; frame < 3; ++frame) recomp_shadow_collect_casters(pillars, seen, 2u);
+            recomp_shadow_collect_casters(prop_flight, seen, 2u);
+        }
+        if (pillars.stage_cache.size() != 3u || prop_flight.stage_cache.size() != 1u) return 71;
+        // A prop that rested still leaves nothing behind when it takes a short step.
+        pillar.interp_world[0][12] = 13.4f;
+        recomp_shadow_collect_casters(pillars, seen, 2u);
+        if (pillars.stage_cache.size() != 3u || pillars.stage_cache[2].bmin[0] != 13.4f) return 80;
+        // An unlit fighter part moves with her and is never kept.
+        RecompShadowScene accessory;
+        pillar.fighter = RECOMP_D3D_FIGHTER_DRAW;
+        recomp_shadow_collect_casters(accessory, seen, 2u);
+        if (accessory.indices.size() != 9u || !accessory.stage_cache.empty()) return 81;
 
         const uint16_t alternate[] = {0, 1, 3, 1, 2, 3};
         other = stage;
@@ -450,12 +481,54 @@ int main()
             if (room.stage_cache.size() != 1u || room.indices.size() != 15u ||
                 !room.has_focus || room.focus_max[0] != 4.0f) return 67;
         }
-        prop.directional.world_transforms[0][12] = 4.0f;
+        prop.directional.world_transforms[0][12] = 3.4f;
         recomp_shadow_collect_casters(room, draws, 3u);
-        if (room.indices.size() != 15u || room.stage_cache[0].bmin[0] != 4.0f) return 68;
+        if (room.indices.size() != 15u || room.stage_cache[0].bmin[0] != 3.4f) return 68;
         room.stage_lit_draws = 0u;
         recomp_shadow_collect_casters(room, draws + 2, 1u);
-        if (room.indices.size() != 9u || room.vertices[9] != 4.0f) return 69;
+        if (room.indices.size() != 9u || room.vertices[9] != 3.4f) return 69;
+
+        // The guest marks its fighter draws, so a prop drawn after them is a
+        // prop too, and the stage ends at the first marked draw.
+        RecompShadowScene marked;
+        auto marked_rigid = rigid, marked_fighter = fighter;
+        marked_rigid.fighter = marked_fighter.fighter = RECOMP_D3D_FIGHTER_DRAW;
+        marked.packet_draws = {{&prop, layout}, {&marked_rigid, layout}, {&marked_fighter, blended_layout}, {&prop, layout}};
+        recomp_shadow_find_fighters(marked);
+        if (marked.stage_lit_draws != 1u) return 73;
+        recomp_shadow_collect_casters(marked, marked.packet_draws.data() + 1, 3u);
+        if (marked.stage_cache.size() != 1u || marked.indices.size() != 15u) return 74;
+        recomp_shadow_collect_casters(marked, marked.packet_draws.data() + 1, 2u);
+        if (marked.indices.size() != 15u) return 75;
+        // A brighter light on a prop coming into view does not turn the shadows.
+        marked_rigid.directional.count = 0u;
+        marked_fighter.directional.count = prop.directional.count = 1u;
+        const float overhead[3] = {0.0f, 1.0f, 0.0f}, low[3] = {0.8f, 0.6f, 0.0f};
+        std::memcpy(marked_fighter.directional.directions[0], overhead, sizeof overhead);
+        std::memcpy(prop.directional.directions[0], low, sizeof low);
+        marked_fighter.directional.colors[0][1] = 0.5f;
+        prop.directional.colors[0][1] = 1.0f;
+        recomp_shadow_collect_casters(marked, marked.packet_draws.data(), 4u);
+        if (!marked.has_sun || marked.sun_dir[1] != 1.0f) return 76;
+        // Skinned scenery is not a fighter: it must not pull the map's centre.
+        auto plant = fighter;
+        plant.directional.world_transforms[0][12] = plant.directional.world_transforms[1][12] = 30.0f;
+        const RecompShadowPacketDraw scenery[] = {{&marked_fighter, blended_layout}, {&plant, blended_layout}};
+        recomp_shadow_collect_casters(marked, scenery, 2u);
+        if (marked.skinned_max[0] > 10.0f) return 78;
+        plant.fighter = RECOMP_D3D_FIGHTER_QUEUE;
+        recomp_shadow_collect_casters(marked, scenery, 2u);
+        if (marked.skinned_max[0] > 10.0f) return 79;
+        // The queue flush after the fighters: her parts cast, the stage's do not.
+        auto queued = rigid, glass = rigid, lamp = rigid;
+        queued.fighter = glass.fighter = lamp.fighter = RECOMP_D3D_FIGHTER_QUEUE;
+        queued.directional.world_transforms[0][12] = 0.5f;
+        lamp.directional.world_transforms[0][12] = 9.0f;
+        const RecompShadowPacketDraw flush[] = {
+            {&marked_fighter, blended_layout}, {&queued, layout}, {&glass, layout}, {&lamp, layout}};
+        RecompShadowScene queue;
+        recomp_shadow_collect_casters(queue, flush, 4u);
+        if (queue.indices.size() != 9u || !queue.stage_cache.empty()) return 77;
 
         // Two copies of a gear share the mesh. Rotating one in place
         // replaces its own pose, not the other gear outside the view.

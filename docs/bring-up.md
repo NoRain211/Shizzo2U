@@ -268,6 +268,11 @@ at `0x854de0` on hidden rollback draws and while a replacement shadow is
 available. The Live session test replays the same delayed inputs under both
 settings and compares the confirmed frame 30 hashes. It uses an in-memory
 peer and a stub for the guest draw body.
+While a map is up, `fighter_draw` (`0x5b490`, `program_manual.c`) draws body
+parts the camera culls, so a fighter's shadow stays whole at the edge of the
+screen. Only the model draws skip the view-cone test: a thrown accessory uses
+the same test to come to rest, which is fight state. The hook also marks the
+fighters' draws; every other caster is stage and stays cached off screen.
 Interpolated frames reuse 60 Hz shadow and GI results. Hardware RTGI needs
 Windows Direct3D 11 and DXR 1.1. Other configurations use SSGI.
 See [development.md](development.md) for settings and diagnostics.

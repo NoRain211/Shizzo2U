@@ -118,9 +118,11 @@ bool ensureShadow(RecompD3dPresenter *presenter)
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
         info.rasterizer_state.enable_depth_bias = true;
-        info.rasterizer_state.depth_bias_constant_factor = 16.0f;
-        info.rasterizer_state.depth_bias_clamp = 0.01f;
-        info.rasterizer_state.depth_bias_slope_factor = 3.5f;
+        // A D16 step is 256 times as large.
+        info.rasterizer_state.depth_bias_constant_factor =
+            kRecompShadowDepthBias / (map_format == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? 256.0f : 1.0f);
+        info.rasterizer_state.depth_bias_clamp = kRecompShadowBiasClamp;
+        info.rasterizer_state.depth_bias_slope_factor = kRecompShadowSlopeBias;
         info.depth_stencil_state.enable_depth_test = true;
         info.depth_stencil_state.enable_depth_write = true;
         info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;

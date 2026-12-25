@@ -153,6 +153,10 @@ typedef struct RecompD3dInterpSource {
     uint32_t index_address;
 } RecompD3dInterpSource;
 
+/* Drawn by fighter_draw, or by the queue flush after it, which holds the
+   fighters' translucent parts and also the stage's. */
+enum { RECOMP_D3D_FIGHTER_DRAW = 1, RECOMP_D3D_FIGHTER_QUEUE = 2 };
+
 typedef struct RecompD3dPresenterDrawCommand {
     RecompD3dCullMode cull_mode;
     /* D24 depth-buffer units and slope factor, resolved by the adapter. */
@@ -202,6 +206,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     float blend_transforms[3][16];
     uint32_t blend_weight_count;
     bool has_transform;
+    /* RECOMP_D3D_FIGHTER_*, or 0 for the stage and everything else. */
+    uint8_t fighter;
     /* Depth, stencil, and alpha-test state for this draw, already decoded by
        the render-state model so the presenter never sees a method number. */
     RecompD3dDepthState depth;

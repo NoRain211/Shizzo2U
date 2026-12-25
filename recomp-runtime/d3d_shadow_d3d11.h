@@ -155,9 +155,9 @@ bool ensureShadow(RecompD3dPresenter *presenter)
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode = D3D11_FILL_SOLID;
         rs.CullMode = D3D11_CULL_NONE;
-        rs.DepthBias = 16000;
-        rs.DepthBiasClamp = 0.01f;
-        rs.SlopeScaledDepthBias = 3.5f;
+        rs.DepthBias = kRecompShadowDepthBias;
+        rs.DepthBiasClamp = kRecompShadowBiasClamp;
+        rs.SlopeScaledDepthBias = kRecompShadowSlopeBias;
         rs.DepthClipEnable = FALSE;
         result = presenter->device->CreateRasterizerState(&rs, &presenter->shadow_caster_raster);
     }

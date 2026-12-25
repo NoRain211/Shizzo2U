@@ -21,6 +21,7 @@
 #include "free_camera_adapter.h"
 #include "game_decomp.h"
 #include "game_hud_text.h"
+#include "game_render_state.h"
 #include "input_adapter.h"
 #include "jukebox.h"
 #include "kernel_abi.h"
@@ -190,6 +191,32 @@ static void floor_mirror_camera(void) { with_mirror_shape(sub_00279D60); }
 static void floor_mirror_camera_at(void) { with_mirror_shape(sub_0027A070); }
 static void floor_mirror_render(void) { with_mirror_shape(sub_0027A430); }
 static void plane_mirror_camera(void) { with_mirror_shape(sub_00280460); }
+
+/* fighter_draw (0x5b490, cdecl RET) culls each body part against the camera,
+   so the shadow of a fighter leaving the screen lost its limbs. Draw whole
+   fighters while a shadow map is up. Mirror passes reach the body through
+   0x5b9c0 instead and keep their culling. Its translucent parts wait for
+   render_flush_frame_queues (0x288a00). */
+extern void sub_0005B490(void);
+extern void sub_00288A00(void);
+static bool fighter_parts_queued;
+static void fighter_draw(void)
+{
+    game_render_draw_offscreen = recomp_d3d_presenter_shadow_active();
+    recomp_d3d8_drawing_fighter = RECOMP_D3D_FIGHTER_DRAW;
+    sub_0005B490();
+    recomp_d3d8_drawing_fighter = 0u;
+    game_render_draw_offscreen = false;
+    fighter_parts_queued = true;
+}
+static void flush_frame_queues(void)
+{
+    const RecompFunction flush = recomp_game_decomp_lookup_manual(0x00288a00u);
+    if (fighter_parts_queued) recomp_d3d8_drawing_fighter = RECOMP_D3D_FIGHTER_QUEUE;
+    (flush != NULL ? flush : sub_00288A00)();
+    recomp_d3d8_drawing_fighter = 0u;
+    fighter_parts_queued = false;
+}
 
 static void movie_scene_tick(void)
 {
@@ -437,6 +464,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (stage != NULL) return stage;
     stage = recomp_tag_stage_lookup_manual(guest_address);
     if (stage != NULL) return stage;
+    if (guest_address == 0x00288a00u) return flush_frame_queues;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;
     if (guest_address == 0x000c8240u) return observe_versus_bgm_select;
@@ -455,6 +483,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (guest_address == 0x002b8a24u) return get_tick_count;
     if (guest_address == 0x00381331u) return xnet_startup;
     if (guest_address == 0x00034280u) return build_projection;
+    if (guest_address == 0x0005b490u) return fighter_draw;
     if (guest_address == 0x00034e10u) return camera_setup;
     if (guest_address == 0x00036490u) return camera_query;
     if (guest_address == 0x0026c2e0u) return water_mirror_camera;
