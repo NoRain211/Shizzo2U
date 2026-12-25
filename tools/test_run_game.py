@@ -348,7 +348,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_args.args[0], [
                     str(runner_path(root)),
                     "--xbe", str(disc / "GAME.input"), "--disc-root", str(disc)])
+                if not (disc / selected.name).exists():  # On a case-sensitive disk the exact name wins.
+                    for name in ("Game.input", "gAME.input", "game.INPUT", "gaMe.input", selected.name):
+                        (disc / name).write_bytes(b"synthetic input")
                 self.assertEqual(run(None, skip_intro=True), 0)
+                self.assertEqual(Path(execute.call_args.args[0][2]).name,
+                                 selected.name if len(os.listdir(disc)) > 2 else "GAME.input")
                 self.assertEqual(execute.call_args.args[0][-1], "--skip-intro")
                 self.assertEqual(run(None, unlock_all=False), 0)
                 self.assertEqual(execute.call_args.args[0][-1], "--no-unlock-all")

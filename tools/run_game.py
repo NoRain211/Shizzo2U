@@ -440,8 +440,9 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     prepare_disc(selected.parent, disc)
     if game == "doa2u":
         seed_hdd_cache(disc)
-    # A play disc from another dump can spell the name in another case, which Linux tells apart.
-    xbe = next((path for path in disc.iterdir() if path.name.lower() == selected.name.lower()), disc / selected.name)
+    # A play disc from another dump can spell the name in another case, which Linux tells apart. The exact name wins.
+    xbe = min((path for path in disc.iterdir() if path.name.lower() == selected.name.lower()),
+              key=lambda path: path.name != selected.name, default=disc / selected.name)
     if sha256(xbe) != sha256(selected):
         raise ValueError("Play disc belongs to a different game import")
     if game == "doa2u":

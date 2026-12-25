@@ -38,7 +38,7 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
 - **Up to 4K and widescreen**, including 21:9 and 32:9 ultrawide, with
   anti-aliasing and sharpening.
 - **Online play** through the game's own Xbox Live menus, with rollback
-  netcode. See [Xbox Live](docs/xbox-live.md).
+  netcode in **DOA2 Ultimate**. See [Xbox Live](docs/xbox-live.md).
 - **Any controller**: Xbox, PlayStation and others, or the keyboard. Rebind
   buttons from the game's Options menu.
 - **Everything unlocked** from the start, or earn it yourself if you prefer.
