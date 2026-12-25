@@ -22,6 +22,7 @@
 #include <direct.h>
 #else
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <strings.h>
 #include <unistd.h>
@@ -87,10 +88,16 @@ static bool host_read(const HostFile *file, uint64_t offset, void *buffer, uint3
     if (!ReadFile(file->handle, buffer, length, &got, &at) && GetLastError() != ERROR_HANDLE_EOF) return false;
     *read = got;
 #else
+    uint8_t bounce[16384];
     while (*read < length) {
-        const ssize_t got = pread(file->fd, (char *)buffer + *read, length - *read, (off_t)(offset + *read));
+        uint32_t step = length - *read;
+        if (step > (uint32_t)sizeof bounce) step = (uint32_t)sizeof bounce;
+        const ssize_t got = pread(file->fd, bounce, step, (off_t)(offset + *read));
+        if (got < 0 && errno == EINTR) continue;
         if (got < 0) return false;
         if (got == 0) break;
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy((uint8_t *)buffer + *read, bounce, (size_t)got);
         *read += (uint32_t)got;
     }
 #endif

@@ -177,6 +177,22 @@ uint64_t recomp_christie_digest(void)
     return hash;
 }
 
+/* Reads into guest RAM via a stack bounce buffer so large POSIX fread calls
+   cannot issue read() straight into an mprotect-tracked page (EFAULT). */
+static bool fread_guest(uint8_t *dst, size_t size, FILE *file)
+{
+    uint8_t bounce[16384];
+    size_t done = 0u;
+    while (done < size) {
+        const size_t step = size - done < sizeof bounce ? size - done : sizeof bounce;
+        const size_t got = fread(bounce, 1u, step, file);
+        if (got == 0u) return false;
+        memcpy(dst + done, bounce, got);
+        done += got;
+    }
+    return true;
+}
+
 /* Reads an exact-sized file into newly allocated guest runner memory; checks
    length before allocating so wrong-sized files never leak runner pool bytes. */
 static uint32_t install_table(const char *name, uint32_t size)
@@ -191,7 +207,7 @@ static uint32_t install_table(const char *name, uint32_t size)
         return 0u;
     }
     const uint32_t table = recomp_runner_alloc(size, 4u);
-    const bool ok = table && fread(recomp_memory(table, size), 1u, size, file) == size;
+    const bool ok = table && fread_guest(recomp_memory(table, size), size, file);
     fclose(file);
     return ok ? table : 0u;
 }
@@ -848,7 +864,7 @@ static void start_read(void)
     const uint32_t size = file_size(id), sectors = (size + SECTOR - 1u) / SECTOR * SECTOR;
     FILE *file = size != 0u ? fopen(path, "rb") : NULL;
     uint8_t *target = sectors != 0u ? recomp_memory(buffer, sectors) : NULL;
-    const bool ok = file != NULL && target != NULL && fread(target, 1u, size, file) == size;
+    const bool ok = file != NULL && target != NULL && fread_guest(target, size, file);
     if (file != NULL) fclose(file);
     if (!ok) {
         fprintf(stderr, "recomp christie: cannot read %s\n", path);

@@ -34,7 +34,7 @@ enum {
     RECOMP_NETPLAY_CHECKS = 8u,
     RECOMP_NETPLAY_CHECK_INTERVAL = 30u,
     /* Per-span hashes of a desync check frame, sent once a side finds a desync. */
-    RECOMP_NETPLAY_SPANS = 4u,
+    RECOMP_NETPLAY_SPANS = 6u,
     RECOMP_NETPLAY_SPANS_BYTES = 12u + 8u * RECOMP_NETPLAY_SPANS,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
     RECOMP_NETPLAY_DEFAULT_BUDGET = 2u,
