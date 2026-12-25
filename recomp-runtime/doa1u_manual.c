@@ -6,7 +6,9 @@
 #include "d3d8_draw_adapter.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
+#include "hit_voice.h"
 #include "input_adapter.h"
+#include "jukebox.h"
 #include "kernel_abi.h"
 #include "live_fight.h"
 #include "live_session.h"
@@ -21,13 +23,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* DOA1U does not link DOA2U-only scene freeze, live TV, or voice modules. */
+/* DOA1U does not link DOA2U-only scene freeze, hit voice, jukebox, live TV, or voice modules. */
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
-bool recomp_live_rollback_active(void) { return false; }
-bool recomp_live_rollback_hidden(void) { return false; }
-bool recomp_live_skip_hidden_draw(void) { return false; }
-bool recomp_netplay_session_enabled(void) { return false; }
-uint32_t recomp_live_rollback_frame(void) { return 0u; }
+void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying) { (void)frame; (void)replaying; }
+void recomp_jukebox_set_rollback_replaying(bool replaying) { (void)replaying; }
 bool recomp_live_voice_preview_active(void) { return false; }
 bool recomp_voice_output_off(void) { return false; }
 void recomp_live_tv_on_logoff(void) {}

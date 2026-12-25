@@ -18,13 +18,17 @@
 #include "live_backend.h"
 #include "live_chat.h"
 #include "live_client.h"
+#include "live_session.h"
 #include "live_transport.h"
 #include "live_xapi.h"
 #include "netplay.h"
+#include "netplay_session.h"
+#include "netplay_stats.h"
 #include "perf_overlay.h"
 #include "playstation_buttons.h"
 #include "quit_prompt.h"
 #include "rebind.h"
+#include "rollback.h"
 #include "runner_load.h"
 #include "save_transaction.h"
 #include "sha.h"
@@ -42,6 +46,7 @@ extern "C" {
 RecompFunction recomp_program_lookup(std::uint32_t address);
 }
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -66,7 +71,10 @@ static RecompInputPulseSource port2Pulses;
 static bool port2Scripted;
 static bool scriptedInputOnly;
 static bool precompileShaders;
-static bool liveOn;
+static std::atomic<bool> onlineRequested{false};
+static bool onlineApplied;
+static bool liveSwitchable;
+static bool frameClockWanted;
 static bool guestRamWriteWatch;
 static std::uint8_t *guestRam;
 static const doaxbv::XbeParseResult *xbe;
@@ -103,6 +111,11 @@ static void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
 
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
+    bool present = false;
+    if (recomp_netplay_session_pad(port, gamepad, &present)) {
+        if (!present) recomp_rebind_release(port);
+        return present;
+    }
     if (port == 1u && port2Scripted) {
         port2Pulses.sample_count = inputPulses.sample_count > 0u ? inputPulses.sample_count - 1u : 0u;
         const bool sampled = recomp_input_pulse_source_sample(&port2Pulses, gamepad);
@@ -125,21 +138,31 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
     return sampled;
 }
 
-static void startLive(const std::filesystem::path &discPath)
+static void requestOnline(bool online)
 {
-    if (recomp_synctest_enabled()) return;
-    const char *on = std::getenv("RECOMP_LIVE");
-    if (on != nullptr && std::strcmp(on, "0") == 0) return;
-    const std::string storage = (discPath / ".recomp-storage").string();
-    const RecompLiveBackend *backend = recomp_live_client_start(storage.c_str(), RECOMP_NETPLAY_BUILD);
-    if (backend == nullptr) {
-        std::fprintf(stderr, "recomp live: could not start; Xbox Live stays offline\n");
-        return;
+    onlineRequested.store(online, std::memory_order_relaxed);
+}
+
+static void setOnlineMode(bool online)
+{
+    onlineApplied = online;
+    const bool frameClock = frameClockWanted && online;
+    if (frameClock != recomp_xapi_frame_clock_enabled()) {
+        recomp_xapi_frame_clock_set_enabled(frameClock);
+        recomp_d3d_vblank_reset();
     }
-    recomp_live_backend_set(backend);
-    liveOn = true;
-    std::atexit(recomp_live_client_stop);
-    std::fprintf(stderr, "recomp live: on (build %.16s)\n", RECOMP_NETPLAY_BUILD);
+    recomp_kernel_file_set_synchronous_reads(online);
+    recomp_dsound_buffer_set_frame_clock(online);
+}
+
+static void applyOnlineSwitch()
+{
+    if (!liveSwitchable || recomp_live_rollback_active()) return;
+    const bool online = onlineRequested.load(std::memory_order_relaxed);
+    if (online == onlineApplied) return;
+    setOnlineMode(online);
+    std::fprintf(stderr, "recomp runner: %s\n",
+        online ? "logged on to DOA ONLINE: online mode on" : "left DOA ONLINE: online mode off");
 }
 
 struct SyncTestInputState {
@@ -173,14 +196,11 @@ static void onFrameBoundary(std::uint32_t frame)
 
 static void onSwap(std::uint32_t presentCount)
 {
-    const std::uint64_t now = liveOn ? netplay_now_ms() : 0u;
-    if (liveOn) {
-        recomp_live_transport_pump(now);
-        recomp_live_pump(now);
-    }
+    applyOnlineSwitch();
+    recomp_netplay_session_on_swap();
     recomp_dsound_streams_pump(recomp_host_monotonic_ms_u64());
     recomp_live_chat_frame();
-    if (liveOn && !scriptedChats.empty()) {
+    if (recomp_netplay_session_live() && !scriptedChats.empty()) {
         const std::uint64_t chatNow = recomp_host_monotonic_ms_u64();
         for (ScriptedChat &chat : scriptedChats) {
             if (!chat.sent && presentCount >= chat.at && recomp_live_chat_submit(chat.text.c_str(), chatNow)) {
@@ -403,6 +423,10 @@ int main(int argc, char **argv)
         return 1;
     }
     recomp_disc_root_path = discRoot.c_str();
+    const bool useGeneratedFightInput = scriptedInputOnly && inputPulses.repeat_count == 0u;
+    recomp_netplay_session_init({discPath, RECOMP_NETPLAY_BUILD, &inputPulses, useGeneratedFightInput, guestRam,
+        discPath / ".recomp-storage" / "play-logs"});
+    recomp_netplay_session_start_live();
 
     if (!recomp_save_initialize(recomp_disc_root_path)) {
         std::cerr << "recomp runner: save recovery failed; guest not started\n";
@@ -412,28 +436,44 @@ int main(int argc, char **argv)
     region = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
     recomp_runtime_init(&region, 1u, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
+    if (!recomp_netplay_session_read_env()) {
+        std::cerr << "recomp runner: RECOMP_ROLLBACK must be loopback, with decimal frame counts and "
+                  << "a lag of at most " << RECOMP_ROLLBACK_WINDOW << " frames\n";
+        return 1;
+    }
     const bool syncTest = recomp_synctest_enabled();
-    const char *clockEnv = std::getenv("RECOMP_FRAME_CLOCK");
-    const bool frameClock = syncTest && (clockEnv == nullptr || std::strcmp(clockEnv, "0") != 0);
+    const bool rollbackEnabled = recomp_netplay_session_enabled();
+    const bool live = recomp_netplay_session_live();
     recomp_d3d_frame_boundary_hook = nullptr;
-    recomp_xapi_frame_clock_set_enabled(frameClock);
-    recomp_kernel_file_set_synchronous_reads(syncTest);
-    recomp_dsound_buffer_set_frame_clock(syncTest);
+    recomp_kernel_profile_mutation_hook = nullptr;
+    recomp_xapi_frame_clock_set_enabled(false);
+    recomp_kernel_file_set_synchronous_reads(false);
+    recomp_dsound_buffer_set_frame_clock(false);
     recomp_xapi_frame_clock_reset();
-    if (syncTest) {
+    if (syncTest || rollbackEnabled) {
+        const char *clockEnv = std::getenv("RECOMP_FRAME_CLOCK");
+        frameClockWanted = clockEnv == nullptr || std::strcmp(clockEnv, "0") != 0;
         recomp_synctest_set_guest_ram(guestRam, RECOMP_XBOX_RAM_SIZE, guestRamWriteWatch);
         recomp_synctest_install_core_modules(nullptr, 0u);
-        recomp_synctest_set_extra_state(sizeof(SyncTestInputState), saveInputPulses, restoreInputPulses);
-        recomp_d3d_frame_boundary_hook = onFrameBoundary;
+        if (!rollbackEnabled) {
+            recomp_synctest_set_extra_state(sizeof(SyncTestInputState), saveInputPulses, restoreInputPulses);
+            recomp_d3d_frame_boundary_hook = onFrameBoundary;
+        }
     }
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
-    if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_input_host_set_vibration);
-    startLive(discPath);
+    if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_netplay_session_set_vibration);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {
         recomp_perf_overlay(target, recomp_d3d_presenter_output_fps());
     };
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = recomp_netplay_stats_overlay;
+    recomp_netplay_session_install();
+    liveSwitchable = live;
+    const bool online = (rollbackEnabled || syncTest) && !live;
+    if (liveSwitchable) recomp_live_online_hook = requestOnline;
+    onlineRequested.store(online, std::memory_order_relaxed);
+    setOnlineMode(online);
 
 #ifdef _WIN32
     timeBeginPeriod(1u);
@@ -444,6 +484,7 @@ int main(int argc, char **argv)
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof throttling);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
+    std::atexit(recomp_netplay_session_exit);
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_d3d8_shutdown);
     std::atexit(recomp_dsound_api_shutdown);

@@ -914,6 +914,10 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c game_rollback_config.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
+add_executable(recomp_doa1u_live_fight_test live_fight_rules.c doa1u_live_fight.c game_state.c
+    game_rollback_config.c doa1u_rollback_config.c guest_snapshot.c doa1u_live_fight_test.c)
+add_test(NAME recomp-runtime-doa1u-live-fight COMMAND recomp_doa1u_live_fight_test)
+
 add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_snapshot.c live_fight_rules.c
     game_rollback_config.c netplay_desync_dump_test.cpp)
 add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_dump_test)
@@ -1532,7 +1536,8 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         game_state.c live_fight_rules.c synctest.c synctest_modules.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
         d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
-        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c overlay.c overlay_text.c
+        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
+        overlay.c overlay_hud.c overlay_text.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xmo_queue.c dsound_stream_adapter.c xbox_adpcm.c
@@ -1541,7 +1546,7 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
         live_xapi.c live_xapi_stats.c live_backend.c live_transport.c live_game_datagram.c
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
-        netplay_profile.cpp netplay.c rollback.c)
+        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp netplay.c rollback.c)
     target_compile_definitions(recomp_doa1u_runner_objects PRIVATE
         RECOMP_XBE_SHA256="${_doa1u_xbe_sha256}" RECOMP_PORTABLE_MATH)
     set_source_files_properties(doa1u_runner.cpp PROPERTIES COMPILE_DEFINITIONS
