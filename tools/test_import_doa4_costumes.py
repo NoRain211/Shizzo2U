@@ -668,6 +668,40 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_ayane_shared_head_draws_rear_hair_before_fringe(self):
+        np = costume_format.np
+        # Centroid depths measured on ayaaa, in source order: skin, lashes, three
+        # fringe cards, inner then outer rear hair, headband.
+        depths = (0.09, 0.094, 0.068, 0.094, 0.114, 0.011, -0.014, 0.026)
+        blends = (False, True, True, True, True, True, True, False)
+
+        def order(name, separate_head=True):
+            verts = np.zeros((3 * len(depths), 8), dtype=np.float32)
+            verts[:, 2] = np.repeat(depths, 3)
+            mats = [
+                x360.Material(np.array([3 * k, 3 * k + 1, -1, 3 * k + 2]), None, (k,), blend, False)
+                for k, blend in enumerate(blends)
+            ]
+            mesh = SimpleNamespace(vertices=verts, materials=mats)
+            body = SimpleNamespace(vertices=np.zeros((1, 8)), materials=[])
+            meshes = [[body], [mesh]] if separate_head else [[mesh]]
+            lists = [({}, {1: 0}, {}, {}), ({1: 0}, {}, {}, {})] if separate_head else [({1: 0}, {}, {}, {})]
+            with mock.patch.object(x360, "meshes", side_effect=meshes), \
+                 mock.patch.object(x360, "world_matrices", return_value=[np.eye(4)]), \
+                 mock.patch.object(x360, "lists", side_effect=lists), \
+                 mock.patch.object(x360, "commands", return_value=[]), \
+                 mock.patch.object(x360, "hierarchy", return_value=[]), \
+                 mock.patch.object(costume_doa4, "records", return_value=[]):
+                head = SimpleNamespace(name=f"{name[:3]}aa") if separate_head else None
+                costume_doa4.Costume(SimpleNamespace(name=name), b"", head, b"")
+            return [mat.colors[0] for mat in mesh.materials]
+
+        source = list(range(len(depths)))
+        self.assertEqual(order("aya00"), [0, 5, 6, 7, 1, 2, 3, 4])
+        self.assertEqual(order("aya05", separate_head=False), source)
+        self.assertEqual(order("kas00"), source)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_back_to_back_sheets_counts_only_opposing_vertices(self):
         np = costume_format.np
         # Three paired +/-Z positions (6 paired verts) plus 2 unpaired +X verts sharing
