@@ -77,11 +77,14 @@ void recomp_rollback_run(RecompRollbackSession *s,
 {
     const uint32_t frame = s->frame++;
     *local = s->local[frame % HISTORY];
-    if (frame < s->remote_count)
+    if (frame < s->remote_count) {
         *remote = s->remote[frame % HISTORY];
-    else if (s->remote_count != 0u)
+    } else if (s->remote_count != 0u) {
         *remote = s->remote[(s->remote_count - 1u) % HISTORY];
-    else
+        /* Never predict the one-shot stop bit onto later frames. */
+        remote->buttons &= (uint16_t)~RECOMP_ROLLBACK_STOP_BUTTON;
+    } else {
         memset(remote, 0, sizeof *remote);
+    }
     s->used[frame % HISTORY] = *remote;
 }

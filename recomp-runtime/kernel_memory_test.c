@@ -182,6 +182,12 @@ int recomp_kernel_memory_test(void)
         recomp_kernel_memory_state_save(again);
         check("restored state saves back equal",
             recomp_kernel_memory_state_equal(saved, again, state_size), 1u);
+        /* A fresh (non-reused) allocation after restore must take the cleared
+           tail slot instead of leaving `extra` live below the raised mark. */
+        const uint32_t after_restore = CALL(14u, 0x8000u);
+        check("allocation after restore", after_restore != 0u, 1u);
+        check("abandoned allocation cleared", CALL(23u, extra), 0u);
+        CALL(17u, after_restore);
         CALL(17u, keep);
     }
     free(saved);

@@ -20,12 +20,14 @@ extern "C" {
    the presenter's ImGui HUD (overlay_hud.h): no guest memory, no input and no
    network traffic. PC SETTINGS' Netplay Stats row turns it on. */
 
-/* Why a Live fight left rollback and returned to the game's own lockstep while
-   both players remained in the match (netplay_session.cpp). */
+/* Alert/fallback state shown on the netplay card (overlay_hud.h): DESYNC marks
+   an active rollback session whose desync check mismatched (rollback keeps
+   running); FALLBACK marks lockstep handback after a failed rewind,
+   mispredicted save or peer-ended session. Values match overlay_hud_netplay.cpp. */
 typedef enum RecompNetplayStatsFallback {
     RECOMP_NETPLAY_STATS_NONE = 0,
-    RECOMP_NETPLAY_STATS_FALLBACK = 1, /* rewind, save or peer-ended handback */
-    RECOMP_NETPLAY_STATS_DESYNC = 2,   /* desync check mismatch */
+    RECOMP_NETPLAY_STATS_DESYNC = 1,   /* desync check mismatch; rollback keeps running */
+    RECOMP_NETPLAY_STATS_FALLBACK = 2, /* rewind, save or peer-ended lockstep handback */
 } RecompNetplayStatsFallback;
 
 /* One shown frame of a session, as netplay_session.cpp reports it. */

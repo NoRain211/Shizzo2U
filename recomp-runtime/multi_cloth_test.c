@@ -464,11 +464,25 @@ int main(void)
             recomp_multi_cloth_state_release(st0);
             recomp_multi_cloth_state_release(st1);
 
-            /* Load a slot, chain render_task_with_base, snapshot, advance 5 frames, rewind, and replay. */
+            /* Load a slot, save BEFORE the first step (initialized == false), step so
+               initialized becomes true, then restore and verify initialized rewound to false. */
             size_t fsz = build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f);
             ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, fsz), "load slot for rollback test");
             set_identity_bones(0u);
+            recomp_multi_cloth_state_save(st0);
+            recomp_multi_cloth_step_slot(0u, 0u, false);
+            recomp_multi_cloth_state_save(st1);
+            ok &= check(!recomp_multi_cloth_state_equal(st0, st1, st_size), "first step sets initialized");
+            recomp_multi_cloth_state_restore(st0);
+            recomp_multi_cloth_state_save(st2);
+            ok &= check(recomp_multi_cloth_state_equal(st0, st2, st_size), "restore clears initialized flag");
+            /* Stepping with force_reset=false after restoring uninitialized must give a forced reset's pose.
+               Node 1 hangs free; node 0 is pinned and never moves. */
+            recomp_multi_cloth_step_slot(0u, 0u, false);
+            const float restored_y = ((float *)recomp_memory(vb_data, 64u))[9];
             recomp_multi_cloth_step_slot(0u, 0u, true);
+            ok &= check(restored_y == ((float *)recomp_memory(vb_data, 64u))[9],
+                "uninitialized restore resets to rest pose on next step");
 
             /* Chained render_task_with_base runs base hook AND steps multi-cloth. */
             stub_base_render_calls = 0u;
