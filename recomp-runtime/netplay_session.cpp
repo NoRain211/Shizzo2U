@@ -419,7 +419,10 @@ static std::uint32_t awaitFrontier(bool last)
             }
         }
         const bool ready = last
-            ? s.remote_count >= rollback.cur.stop && (!udp || rollback.net.peer_ack >= rollback.cur.stop || rollback.net.peer_ended)
+            ? s.remote_count >= rollback.cur.stop && (!udp || rollback.net.peer_ack >= rollback.cur.stop ||
+                /* This side needs nothing more. A connection that dropped here must not freeze it for
+                   15 s: the transport repeats its last pads to a peer that comes back for them. */
+                rollback.net.peer_ended || checked - began > std::chrono::seconds(2))
             : started && recomp_rollback_can_run(&s) && (!udp || rollback.net.peer_seen);
         if (ready) {
             resumed(began);
@@ -654,10 +657,12 @@ static bool liveOpponentEnded()
     }
     if (rollback.net.peer_ended) {
         /* No reason byte: the other side finished at its stop frame, so it sent every pad up to
-           there. This side runs those frames too and finishes at the same stop frame. */
+           there. This side runs those frames too and finishes at the same stop frame, which a
+           rewind still due may be about to show it. */
         const RecompRollbackSession &s = rollback.cur.session;
         if (rollback.net.peer_end_reason == 0u &&
-            (s.frame < s.remote_count || (s.frame == s.remote_count && s.frame == rollback.cur.stop)))
+            (s.rewind_to != RECOMP_ROLLBACK_NONE || s.frame < s.remote_count ||
+                (s.frame == s.remote_count && s.frame == rollback.cur.stop)))
             return false;
         std::fprintf(stderr, "recomp live: the other player's session ended at frame %u (%s)\n",
             rollback.cur.session.frame, recomp_live_end_reason_id(rollback.net.peer_end_reason));

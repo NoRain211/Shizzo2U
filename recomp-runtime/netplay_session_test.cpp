@@ -1619,6 +1619,49 @@ static void testPeerFinishedFirst()
     ends();
 }
 
+// The connection drops as the match ends, so the other side's last ack never comes. This side
+// has every pad it needs: it finishes after 2 s, and the connected opponent stays in the lobby.
+static void testDropoutAtStopFrame()
+{
+    resetWorld();
+    peer.know(14u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u);
+    recomp_live_request_stop();
+    runFrame(); // frame 13 carries the stop: the session stops at 14
+    const auto began = std::chrono::steady_clock::now();
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    const auto waited = std::chrono::steady_clock::now() - began;
+    CHECK(waited > std::chrono::milliseconds(1900) && waited < std::chrono::seconds(4));
+    CHECK(recomp_live_rollback_frame() == 14u && stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    CHECK(playerLeaves.empty() && hostNotifies.empty() && goodbyesSent() == 0u);
+    ends();
+}
+
+// After a stall the other side's stop pad and its normal end arrive together, while this side
+// has guessed past the stop: it rewinds to the stop frame first.
+static void testPeerEndWaitsForRewind()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(20u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 24u) runFrame();
+    remoteChanges[20u] = static_cast<std::uint16_t>(neutral | RECOMP_LIVE_STOP_BUTTON);
+    peer.know(21u);
+    peer.acks = sentPads();
+    peer.send();
+    peer.goodbye(ENDED_MAGIC, 0u);
+    const Frame rerun = runFrame();
+    CHECK(rerun.ran && rerun.hidden && rerun.number == 20u && lockstepStops == 1u);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 21u && stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    CHECK(dumpsWritten().empty());
+    ends();
+}
+
 static void testPeerLeft()
 {
     resetWorld();
@@ -2491,6 +2534,8 @@ int main()
     run("a session-start desync only reports", testSessionStartDesyncReportsOnly);
     run("the other side's failed session writes desync spans", testPeerEndedWritesDump);
     run("the other side finished first", testPeerFinishedFirst);
+    run("a dropout at the stop frame ends gently", testDropoutAtStopFrame);
+    run("the other side's end waits for a due rewind", testPeerEndWaitsForRewind);
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
     run("fight left tells the peer", testFightLeftTellsPeer);

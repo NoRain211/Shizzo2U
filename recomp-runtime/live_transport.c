@@ -92,6 +92,8 @@ enum {
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
+    /* How long a finished session still answers; the opponent waits as long. */
+    LIVE_ENDED_MS = 15000u,
     /* Retry inside the silence window. Two idle peers can each take another
        four seconds to send their first unanswered or first relayed packet. */
     LIVE_REPUNCH_MS = LIVE_SILENT_MS - LIVE_PUNCH_GIVE_UP_MS,
@@ -320,6 +322,12 @@ static struct {
     uint16_t rollback_head;
     uint16_t rollback_count;
     LiveRollbackPacket rollback[LIVE_ROLLBACK_QUEUE];
+    /* The last session's newest pads and goodbye, kept after it unbinds (answer_ended). */
+    uint32_t ended_ina;
+    uint64_t ended_until_ms;
+    uint64_t ended_next_ms;
+    LiveRollbackPacket ended_pads;
+    LiveRollbackPacket ended_goodbye;
     /* QoS probes, one request per guest handle. clock_ms is the pump's now,
        which stamps each probe and its answer so a reply's RTT is the time
        between them even when a caller drives the pump with its own clock. */
@@ -833,6 +841,22 @@ static bool direct_stale(const LivePeer *peer)
         peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
 }
 
+/* This side's session is over, but the opponent's still sends: the connection dropped as the
+   match ended, and the tail's packets were lost. Say the last pads and the goodbye again, or
+   the opponent waits out its timeout and removes a player who is still connected. */
+static void answer_ended(LivePeer *peer, const uint8_t *payload, size_t size)
+{
+    const uint64_t now = netplay_now_ms();
+    if (live.rollback_bound || peer->virtual_ina != live.ended_ina || live.ended_goodbye.size == 0u ||
+        size < RECOMP_NETPLAY_HEADER_BYTES || get32(payload) != MAGIC ||
+        get32(payload + 34) != get32(live.ended_goodbye.data + 4) ||
+        now >= live.ended_until_ms || now < live.ended_next_ms)
+        return;
+    live.ended_next_ms = now + 100u;
+    if (live.ended_pads.size != 0u) peer_send(peer, live.guest_port, live.ended_pads.data, live.ended_pads.size);
+    peer_send(peer, live.guest_port, live.ended_goodbye.data, live.ended_goodbye.size);
+}
+
 /* One guest datagram, from a direct source when from is set, or unwrapped from
    the server's relay when relayed. The header names the sender, but only a
    LPEER introduction grants it a slot: a datagram for an unknown address is
@@ -976,6 +1000,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         peer_heard(peer); /* activity on the peer's own path */
         peer->last_direct_ms = peer->last_ms;
     }
+    answer_ended(peer, payload, payload_size);
     /* A session's packets belong to the bound session, and to no one else: a goodbye
        can arrive just after one side ended and unbound, and the game must not read it
        as one of its own datagrams. */
@@ -1849,6 +1874,12 @@ static void rollback_send(const RecompNetplay *net, const uint8_t *packet, size_
 {
     (void)net;
     if (!live.rollback_bound || size > RECOMP_NETPLAY_MAX_PACKET) return;
+    live.ended_until_ms = netplay_now_ms() + LIVE_ENDED_MS;
+    if (size >= 4u && get32(packet) != SPANS_MAGIC) {
+        LiveRollbackPacket *kept = get32(packet) == MAGIC ? &live.ended_pads : &live.ended_goodbye;
+        memcpy(kept->data, packet, size);
+        kept->size = (uint16_t)size;
+    }
     LivePeer *peer = peer_for_send(live.rollback_ina);
     if (peer == NULL) return;
     peer_note_send(peer);
@@ -1888,6 +1919,8 @@ bool recomp_live_transport_bind_rollback(uint32_t opponent_ina, RecompNetplay *n
        existing checks hold unchanged on the new path. */
     net->peer = recomp_net_addr_from_ipv4(opponent_ina, htons(LIVE_GUEST_PORT));
     live.rollback_bound = true;
+    live.ended_ina = opponent_ina;
+    live.ended_pads.size = live.ended_goodbye.size = 0u;
     live.rollback_ina = opponent_ina;
     live.rollback_net = net;
     live.rollback_head = 0u;
