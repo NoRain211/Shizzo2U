@@ -344,6 +344,40 @@ typedef struct RecompXdk5849Config {
         uint32_t xnet_qos_lookup;
         uint32_t xnet_qos_release;
     } live;
+
+    struct {
+        /* xvoice_adapter.c (XDK 5849 XVoice Media Object entry points) */
+        uint32_t create;
+        uint32_t create_ex;
+        uint32_t vtable;
+        uint32_t addref;
+        uint32_t release;
+        uint32_t getinfo;
+        uint32_t getstatus;
+        uint32_t process;
+        uint32_t discontinuity;
+        uint32_t flush;
+        uint32_t type_mic;
+        uint32_t type_headphone;
+        uint32_t type_hifi_mic;
+        /* The profile's VOICE OUTPUT byte; 2 is the OFF that DOA2U's Online Settings adds. */
+        uint32_t voice_output_profile;
+    } xvoice;
+
+    struct {
+        /* live_voice.c (read-only guest XHV talker/session globals; 0 disables). */
+        uint32_t xhv_engine;
+        uint32_t loopback_mode;
+        uint32_t voice_mask;
+        uint32_t active_port;
+        uint32_t local_talkers;
+        uint32_t remote_talkers;
+        uint32_t loopback_talker;
+        uint32_t session_players;
+        uint32_t session_player_count;
+        uint32_t online_logon_users;
+        uint32_t online_user_index;
+    } voice;
 } RecompXdk5849Config;
 
 extern const RecompXdk5849Config recomp_xdk5849_doa2u;

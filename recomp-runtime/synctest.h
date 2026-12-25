@@ -42,9 +42,11 @@ enum { RECOMP_SYNCTEST_MAX_MODULES = 32u };
 
 /* More than RECOMP_SYNCTEST_MAX_MODULES modules is fatal. */
 void recomp_synctest_set_modules(const RecompSyncTestModule *modules, size_t count);
-size_t recomp_synctest_module_count(void);
-/* The runtime's real state table; defined beside the runtime, not the core. */
+/* Installs the shared runtime's state table, then a title's own modules. */
+void recomp_synctest_install_core_modules(const RecompSyncTestModule *extra, size_t extra_count);
+/* DOA2U's table: the core one and its overlays, costumes and cloth (synctest_modules_doa2u.c). */
 void recomp_synctest_install_default_modules(void);
+size_t recomp_synctest_module_count(void);
 /* Extra state the runner owns (its scripted input schedule). */
 void recomp_synctest_set_extra_state(
     size_t size, void (*save)(void *), void (*restore)(const void *));

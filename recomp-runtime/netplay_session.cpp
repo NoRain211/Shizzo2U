@@ -5,6 +5,7 @@
 #include "d3d_vblank.h"
 #include "dsound_buffer_adapter.h"
 #include "fiber_adapter.h"
+#include "game_rollback_config.h"
 #include "game_state.h"
 #include "input_host_win32.h"
 #include "netplay.h"
@@ -166,7 +167,7 @@ static bool networked()
 
 static bool inMatchState()
 {
-    return *recomp_memory(0x008a56d0u, 1u) == 5u;
+    return recomp_game_in_fight();
 }
 
 // The Live client started; the frame pump then serves the matchmaker and the game.
@@ -677,38 +678,20 @@ static bool liveSessionEnded()
     return true;
 }
 
-/* Both sides, at the round start and again at the session's start: the pad
-   records still hold this side's last pad before the session (the A that
-   picked the rematch) and its edges, and frame 0 would turn them into a press
-   on one side only. Clear the ports'
-   and the session slots' records in g_pad_state (0xa94a70, 0x30 each: buttons,
-   held, pressed, released, repeated presses, analog buttons and sticks, at
-   +0x24 the D-pad as two axes, then at +0x28 the key-repeat latch, the last
-   new press, and at +0x2c its hold count; input_update_pad_state writes them
-   all) and the four
-   players' copies in g_player_pads (0x87d260). Left set, the latch keeps each
-   side's last frontend press, such as the stage chooser's last direction
-   against the other side's A. fighter_hit_shape_slot_load (0xe9c90) fills each
-   fighter's 16 move slots as moves start, by the slot's type at 0x87d4a0:
-   type 1 a vector (0x87a948, 0x10 each) and a float (0x878310), type 3 two
-   vectors (0x877f00, 0x20 each) and a float (0x87ad80). The slots the last
-   match's unsynced end (win poses, results) left differ per side, so both
-   sides start clear. */
+static void clearRanges(const RecompRamRange *ranges, std::size_t count)
+{
+    for (std::size_t i = 0u; i < count; ++i) {
+        if (ranges[i].stop > ranges[i].start) {
+            std::memset(recomp_memory(static_cast<std::uint32_t>(ranges[i].start), ranges[i].stop - ranges[i].start),
+                0, ranges[i].stop - ranges[i].start);
+        }
+    }
+}
+
 static void clearSessionPads()
 {
-    for (const std::uint32_t slot : {0u, 1u, 2u, 3u, 5u, 6u})
-        std::memset(recomp_memory(0x00a94a70u + slot * 0x30u, 0x30u), 0, 0x30u);
-    for (std::uint32_t player = 0u; player < 4u; ++player)
-        std::memset(recomp_memory(0x0087d260u + player * 0x30u, 0x30u), 0, 0x30u);
-    std::memset(recomp_memory(0x0087a948u, 0x200u), 0, 0x200u);
-    std::memset(recomp_memory(0x00878310u, 0x80u), 0, 0x80u);
-    std::memset(recomp_memory(0x00877f00u, 0x400u), 0, 0x400u);
-    std::memset(recomp_memory(0x0087ad80u, 0x80u), 0, 0x80u);
-    /* g_spectator_view_mode: a spectator copies the host's broadcast view mode
-       here (spectator_apply_host_state, 0x100970) and only the watch state
-       zeroes it, so a fighter who last watched starts with the last one, and
-       the fight's draw and bone code branch on it. */
-    *recomp_memory(0x00875c10u, 1u) = 0u;
+    const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
+    clearRanges(cfg->fight.session_clear_ranges, cfg->fight.session_clear_range_count);
 }
 
 /* The RNG reseed's inputs (game_mode_match_update), so two players' logs show at once
@@ -1254,8 +1237,9 @@ static void onRollbackFrame(std::uint32_t swap)
                 confirmCheck();
                 compareChecks();
             }
-            if (rollback.cur.flip != 0u && s.frame == rollback.cur.flip) {
-                *recomp_memory(0x0087ae54u, 1u) ^= 1u; // fighter 1's life, which persists
+            const std::uint32_t flipAddr = recomp_game_rollback_config()->fight.test_flip_address;
+            if (rollback.cur.flip != 0u && s.frame == rollback.cur.flip && flipAddr != 0u) {
+                *recomp_memory(flipAddr, 1u) ^= 1u; // persistent fight byte, e.g. fighter 1's life
                 std::fprintf(stderr, "recomp rollback: test flip of guest RAM at frame %u\n", s.frame);
             }
             saved = saveFrame();
@@ -1355,26 +1339,27 @@ void recomp_netplay_session_set_live(bool on)
    exit, and a synctest's rewinds would resend Live traffic. The run is
    offline until the game logs on in DOA ONLINE; the runner then switches it
    online (frame clock, synchronous reads, no mods that change the fight). */
-void recomp_netplay_session_start_live()
+bool recomp_netplay_session_start_live()
 {
     const char *on = std::getenv("RECOMP_LIVE");
-    if (on != nullptr && std::strcmp(on, "0") == 0) return;
+    if (on != nullptr && std::strcmp(on, "0") == 0) return true;
     if (const char *test = std::getenv("RECOMP_ROLLBACK"); test != nullptr && *test != '\0' &&
         std::strcmp(test, "0") != 0)
-        return;
-    if (recomp_synctest_enabled()) return;
+        return true;
+    if (recomp_synctest_enabled()) return true;
     const std::string storage = (host.disc / ".recomp-storage").string();
     const RecompLiveBackend *backend = recomp_live_client_start(storage.c_str(), host.digest.c_str());
     if (backend == nullptr) {
         std::fprintf(stderr, "recomp live: could not start; Xbox Live stays offline\n");
-        return;
+        return false;
     }
     recomp_live_backend_set(backend);
     recomp_netplay_session_set_live(true);
-    if (!recomp_netplay_session_live()) return;
+    if (!recomp_netplay_session_live()) return true;
     liveOn = true;
     std::atexit(recomp_live_client_stop);
     std::fprintf(stderr, "recomp live: on\n");
+    return true;
 }
 
 bool recomp_netplay_session_live()
@@ -1467,15 +1452,13 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
         std::fprintf(stderr, "recomp live: no route to the opponent; the game keeps its own lockstep\n");
         return;
     }
-    /* The handshake's last act (0xd1205) resumed the frozen fight tasks, which run one
-       step later in this scheduler pass, before the frame boundary that starts the
-       session; nothing writes the pads in between. Clear them now so that step reads
-       the same neutral pads on both sides, not each side's last lockstep pads. */
+    /* The handshake's last act (0xd1205 in DOA2U) resumed the frozen fight tasks, which run
+       one step later in this scheduler pass, before the frame boundary that starts the
+       session; nothing writes the pads in between. Clear them now so that step reads the
+       same neutral pads on both sides, not each side's last lockstep pads. */
     clearSessionPads();
-    /* A demo can leave attack slots active. Clear both fighters' 15 flag/index
-       pairs before fighter_hitbox_test runs. By the next frame boundary the
-       fight may already have loaded its own slots. */
-    std::memset(recomp_memory(0x0087d320u, 0x3cu), 0, 0x3cu);
+    const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
+    clearRanges(cfg->fight.round_start_clear_ranges, cfg->fight.round_start_clear_range_count);
     rollback.cur.phase = LivePhase::Pending;
 }
 
