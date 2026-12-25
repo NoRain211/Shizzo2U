@@ -107,6 +107,15 @@ typedef struct Bank {
     Clip hit[LEVELS + 1u][CLIPS], ko[CLIPS];
 } Bank;
 
+typedef struct ClipId {
+    bool active;
+    uint8_t character;
+    uint8_t level;           /* 0 = KO cry, 1..3 = hit level */
+    uint8_t clip;
+    long long stamp;         /* bank stamp when picked */
+    uint32_t origin;         /* rollback_frame when triggered; 0 outside a session */
+} ClipId;
+
 typedef struct Voice {
     const Clip *clip;
     const Bank *bank;
@@ -115,6 +124,10 @@ typedef struct Voice {
     uint32_t meter, threshold;
     bool crying;
     int last_hit[LEVELS + 1u], last_ko;
+    ClipId logical;          /* active clip in the current simulation timeline */
+    ClipId playing;          /* last clip started on host output */
+    uint32_t started_origins[16]; /* rollback_frame origins already started on host output */
+    unsigned started_next;
     RecompHrtfVoice hrtf;
     float dry[18], wet[6];
     uint32_t speakers;
@@ -416,6 +429,9 @@ static void free_bank(Bank *bank)
             voices[side].clip = NULL;
             voices[side].bank = NULL;
             voices[side].crying = false;
+            voices[side].logical.active = false;
+            memset(&voices[side].playing, 0, sizeof voices[side].playing);
+            memset(voices[side].started_origins, 0, sizeof voices[side].started_origins);
         }
     for (unsigned level = 0u; level <= LEVELS; ++level)
         for (unsigned i = 0u; i < bank->hits[level]; ++i) free(bank->hit[level][i].pcm);
@@ -482,11 +498,19 @@ static Bank *bank_for(uint8_t character)
     return bank->hits[1] + bank->hits[2] + bank->hits[3] + bank->kos > 0u ? bank : NULL;
 }
 
-static void stop(unsigned side)
+static void stop_host(unsigned side)
 {
     if (voices[side].clip != NULL) recomp_audio_output_reset_voice(RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT + side);
     voices[side].clip = NULL;
+}
+
+static void stop(unsigned side)
+{
+    stop_host(side);
     voices[side].crying = false;
+    voices[side].logical.active = false;
+    memset(&voices[side].playing, 0, sizeof voices[side].playing);
+    memset(voices[side].started_origins, 0, sizeof voices[side].started_origins);
 }
 
 bool recomp_hit_voice_wants_hints(void)
@@ -565,8 +589,14 @@ static bool apply_hit_voice_routing(unsigned side, float *applied_wet)
     return false;
 }
 
+static bool rollback_replaying; /* a netplay rollback is running frames again */
+static bool rollback_pending_sync; /* state restored; reconcile host voices on next visible frame */
+static uint32_t rollback_frame;   /* the session frame + 1; 0 outside a session */
+static double session_base_ms;    /* host monotonic ms anchored to session frame 0 */
+
 void recomp_hit_voice_pump(void)
 {
+    if (rollback_replaying) return;
     static float ears[3u * 12000u];
     const double now = now_ms();
     for (unsigned side = 0u; side < 2u; ++side) {
@@ -630,13 +660,14 @@ void recomp_hit_voice_pump(void)
         if (voice->sent == voice->clip->frames && played > voice->clip->frames + RATE / 4u) {
             voice->clip = NULL;
             voice->crying = false;
+            voice->logical.active = false;
         }
     }
 }
 
 static void play(unsigned side, const Bank *bank, const Clip *clip, bool cry)
 {
-    stop(side);
+    stop_host(side);
     Voice *voice = &voices[side];
     voice->clip = clip;
     voice->bank = bank;
@@ -656,31 +687,134 @@ static unsigned level_with_clips(const Bank *bank, unsigned level)
     return 0u;
 }
 
-static void cry(unsigned side, Bank *bank);
+static void cry(unsigned side, uint8_t character, Bank *bank);
 static void note_event(unsigned side, const Bank *bank, unsigned level, unsigned clip);
 
-static bool rollback_replaying; /* a netplay rollback is running frames again */
-static uint32_t rollback_frame;   /* the session frame + 1; 0 outside a session */
-static uint32_t voiced[2][16];    /* each side's last voiced frames + 1, past the 8-frame window */
-static unsigned voiced_next[2];
-
-/* A rollback runs frames it already showed and heard; a hit voiced then must
-   not sound a second time, and its meter must stay as the shown frame left it.
-   A hit the corrected pads first land in a re-run frame is still voiced. */
-void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying)
+static bool clip_id_equal(const ClipId *a, const ClipId *b)
 {
-    rollback_frame = frame + 1u; /* UINT32_MAX ends the session: 0 */
-    rollback_replaying = replaying;
-    if (rollback_frame == 0u) memset(voiced, 0, sizeof voiced);
+    return a->active == b->active && a->character == b->character && a->level == b->level &&
+        a->clip == b->clip && a->stamp == b->stamp && a->origin == b->origin;
 }
 
-static bool first_voicing(unsigned side)
+static const Clip *resolve_clip(const ClipId *id, const Bank **out_bank)
 {
-    if (rollback_frame == 0u) return true;
+    if (!id->active || id->character >= CHARACTERS) return NULL;
+    const Bank *bank = &banks[id->character];
+    if (!bank->loaded || bank->stamp != id->stamp) return NULL;
+    *out_bank = bank;
+    if (id->level == 0u) return id->clip < bank->kos ? &bank->ko[id->clip] : NULL;
+    if (id->level <= LEVELS && id->clip < bank->hits[id->level]) return &bank->hit[id->level][id->clip];
+    return NULL;
+}
+
+static bool origin_started(const Voice *voice, uint32_t origin)
+{
+    if (origin == 0u) return false;
     for (unsigned i = 0u; i < 16u; ++i)
-        if (voiced[side][i] == rollback_frame) return false;
-    voiced[side][voiced_next[side]++ % 16u] = rollback_frame;
-    return true;
+        if (voice->started_origins[i] == origin) return true;
+    return false;
+}
+
+static void note_origin_started(Voice *voice, uint32_t origin)
+{
+    if (origin == 0u || origin_started(voice, origin)) return;
+    voice->started_origins[voice->started_next++ % 16u] = origin;
+}
+
+static void forget_origin_started(Voice *voice, uint32_t origin)
+{
+    if (origin == 0u) return;
+    for (unsigned i = 0u; i < 16u; ++i)
+        if (voice->started_origins[i] == origin) voice->started_origins[i] = 0u;
+}
+
+/* The rewound state says a clip plays that has already ended on the host. */
+static void end_logical(Voice *voice)
+{
+    voice->logical.active = false;
+    voice->crying = false;
+}
+
+/* Reconciles host audio output with the post-rewind logical timeline: stops
+   phantom clips from removed frames, keeps surviving clips playing smoothly,
+   and starts any new clip produced by corrected rerun frames. */
+static void sync_host_voice(unsigned side)
+{
+    Voice *voice = &voices[side];
+    if (!voice->logical.active) {
+        if (voice->clip != NULL) {
+            stop_host(side);
+            forget_origin_started(voice, voice->playing.origin);
+        }
+        memset(&voice->playing, 0, sizeof voice->playing);
+        return;
+    }
+    if (clip_id_equal(&voice->logical, &voice->playing)) {
+        if (voice->clip == NULL) end_logical(voice);
+        return;
+    }
+    if (voice->clip != NULL) {
+        stop_host(side);
+        forget_origin_started(voice, voice->playing.origin);
+    }
+    if (origin_started(voice, voice->logical.origin)) {
+        memset(&voice->playing, 0, sizeof voice->playing);
+        end_logical(voice);
+        return;
+    }
+    const Bank *bank = NULL;
+    const Clip *clip = resolve_clip(&voice->logical, &bank);
+    if (clip == NULL) {
+        memset(&voice->playing, 0, sizeof voice->playing);
+        end_logical(voice);
+        return;
+    }
+    play(side, bank, clip, voice->logical.level == 0u);
+    voice->playing = voice->logical;
+    note_origin_started(voice, voice->logical.origin);
+}
+
+static double voice_time_ms(void)
+{
+    if (rollback_frame != 0u)
+        return session_base_ms + clock_offset + (double)(rollback_frame - 1u) * (1000.0 / 60.0);
+    return now_ms();
+}
+
+/* Tracks the active rollback session frame. Hidden rerun frames update only
+   the rewound logical state; returning to a visible frame reconciles host
+   audio output so phantom grunts stop and surviving ones continue smoothly. */
+void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying)
+{
+    const bool was_replaying = rollback_replaying;
+    const uint32_t previous = rollback_frame;
+    if (frame == UINT32_MAX) {
+        if (was_replaying || rollback_pending_sync) {
+            rollback_replaying = false;
+            rollback_pending_sync = false;
+            sync_host_voice(0u);
+            sync_host_voice(1u);
+            recomp_hit_voice_pump();
+        }
+        rollback_frame = 0u;
+        rollback_replaying = false;
+        rollback_pending_sync = false;
+        memset(&voices[0].playing, 0, sizeof voices[0].playing);
+        memset(&voices[1].playing, 0, sizeof voices[1].playing);
+        memset(voices[0].started_origins, 0, sizeof voices[0].started_origins);
+        memset(voices[1].started_origins, 0, sizeof voices[1].started_origins);
+        return;
+    }
+    if (previous == 0u)
+        session_base_ms = recomp_host_monotonic_ms() - (double)frame * (1000.0 / 60.0);
+    rollback_frame = frame + 1u;
+    rollback_replaying = replaying;
+    if (!replaying && (was_replaying || rollback_pending_sync)) {
+        rollback_pending_sync = false;
+        sync_host_voice(0u);
+        sync_host_voice(1u);
+        recomp_hit_voice_pump();
+    }
 }
 
 /* life: the side's life before the hit; after: once it landed; base: the
@@ -688,12 +822,12 @@ static bool first_voicing(unsigned side)
 
 static void voice_hit(unsigned side, uint32_t base, uint16_t life, uint16_t after)
 {
-    if (!first_voicing(side)) return;
-    Bank *bank = bank_for(*recomp_memory(SIDE_CHARACTER + side * SIDE_STRIDE, 1u));
+    const uint8_t character = *recomp_memory(SIDE_CHARACTER + side * SIDE_STRIDE, 1u);
+    Bank *bank = bank_for(character);
     if (bank == NULL) return;
     const RecompHitVoiceTuning *tuning = &bank->tuning;
     Voice *voice = &voices[side];
-    const double now = now_ms();
+    const double now = voice_time_ms();
     if (voice->threshold < tuning->meter_low || voice->threshold > tuning->meter_high)
         voice->threshold = draw_threshold(tuning);
     if (now - voice->last_hit_time >= HIT_MEMORY_MS) {
@@ -703,7 +837,7 @@ static void voice_hit(unsigned side, uint32_t base, uint16_t life, uint16_t afte
     voice->last_hit_time = now;
     if (life == 0u || voice->crying) return; /* down already, or crying */
     if (after == 0u) {
-        cry(side, bank);
+        cry(side, character, bank);
         return;
     }
     voice->meter += base;
@@ -716,19 +850,30 @@ static void voice_hit(unsigned side, uint32_t base, uint16_t life, uint16_t afte
     voice->last_grunt = now;
     voice->meter = 0u;
     voice->threshold = draw_threshold(tuning);
-    play(side, bank, &bank->hit[level][pick], false);
+    voice->logical = (ClipId){true, character, (uint8_t)level, (uint8_t)pick, bank->stamp, rollback_frame};
     note_event(side, bank, level, pick);
+    if (!rollback_replaying) {
+        play(side, bank, &bank->hit[level][pick], false);
+        voice->playing = voice->logical;
+        note_origin_started(voice, voice->logical.origin);
+    }
 }
 
-static void cry(unsigned side, Bank *bank)
+static void cry(unsigned side, uint8_t character, Bank *bank)
 {
     Voice *voice = &voices[side];
     voice->meter = 0u;
     if (bank->kos == 0u) return;
     const unsigned pick = recomp_hit_voice_pick(bank->kos, next_random(), voice->last_ko);
     voice->last_ko = (int)pick;
-    play(side, bank, &bank->ko[pick], true);
+    voice->crying = true;
+    voice->logical = (ClipId){true, character, 0u, (uint8_t)pick, bank->stamp, rollback_frame};
     note_event(side, bank, 0u, pick);
+    if (!rollback_replaying) {
+        play(side, bank, &bank->ko[pick], true);
+        voice->playing = voice->logical;
+        note_origin_started(voice, voice->logical.origin);
+    }
 }
 
 /* ---- DOA2U's replay ----------------------------------------------------
@@ -787,12 +932,6 @@ void recomp_hit_voice_frame(void)
     /* Any frame outside a match ends a spectated stream: the next one's first
        frame must not read the guest's old life as a fall. */
     if (*recomp_memory(GAME_MODE_STATE, 1u) != 5u) last_character[0] = last_character[1] = 0xffu;
-    /* A re-run frame moves the game's replay ring backwards; watching it would
-       drop every clip noted before the rewind. */
-    if (rollback_replaying) {
-        recomp_hit_voice_pump();
-        return;
-    }
     const uint16_t write = *recomp_memory_u16(RING_WRITE);
     const uint16_t shown = *recomp_memory_u16(REPLAY_FRAME);
     const uint16_t length = *recomp_memory_u16(RING_LENGTH);
@@ -801,7 +940,7 @@ void recomp_hit_voice_frame(void)
     else if (length != 0u) ring_frames += (uint32_t)((write + length - last_write) % length);
     /* The replay runs while the ring stands still and the shown frame steps on. */
     const bool replaying = write == last_write && shown > last_shown && shown - last_shown <= 3;
-    if (replaying && choice != 0u && length != 0u) {
+    if (!rollback_replaying && replaying && choice != 0u && length != 0u) {
         for (unsigned i = 0u; i < event_count; ++i) {
             const Event *event = &events[i];
             if (ring_frames - event->frame >= length) continue; /* no longer in the ring */
@@ -818,7 +957,7 @@ void recomp_hit_voice_frame(void)
     last_write = write;
     last_shown = shown;
     last_held = held;
-    recomp_hit_voice_pump();
+    if (!rollback_replaying) recomp_hit_voice_pump();
 }
 
 /* 0x10ce60(side): the base damage of the hit side takes (in al). */
@@ -904,6 +1043,12 @@ void recomp_hit_voice_install(const char *directory)
     seed = ((uint32_t)t.tv_sec * 2654435761u ^ (uint32_t)t.tv_nsec) | 1u;
     base_damage[0] = base_damage[1] = 0u;
     last_character[0] = last_character[1] = 0xffu;
+    event_count = 0u;
+    ring_frames = 0u;
+    last_write = last_shown = last_held = 0u;
+    rollback_replaying = false;
+    rollback_pending_sync = false;
+    rollback_frame = 0u;
     mix_game_volume_db = DEFAULT_GAME_VOLUME_DB;
     mix_wet_send = DEFAULT_WET_SEND;
     mix_muted = false;
@@ -915,10 +1060,90 @@ void recomp_hit_voice_install(const char *directory)
         voice->last_grunt = voice->last_hit_time = -1e9;
         voice->meter = voice->threshold = 0u;
         voice->last_ko = -1;
+        memset(&voice->logical, 0, sizeof voice->logical);
+        memset(&voice->playing, 0, sizeof voice->playing);
+        memset(voice->started_origins, 0, sizeof voice->started_origins);
+        voice->started_next = 0u;
         for (unsigned level = 0u; level <= LEVELS; ++level) voice->last_hit[level] = -1;
     }
     for (unsigned character = 0u; character < CHARACTERS; ++character) free_bank(&banks[character]);
     preload_banks();
+}
+
+typedef struct HitVoiceSideState {
+    double last_grunt, last_hit_time;
+    uint32_t meter, threshold;
+    bool crying;
+    int last_hit[LEVELS + 1u], last_ko;
+    ClipId logical;
+} HitVoiceSideState;
+
+typedef struct HitVoiceState {
+    HitVoiceSideState side[2];
+    uint32_t seed;
+    uint32_t base_damage[2];
+    uint8_t last_character[2];
+    Event events[EVENTS];
+    unsigned event_count;
+    uint32_t ring_frames;
+    uint16_t last_write, last_shown, last_held;
+} HitVoiceState;
+
+size_t recomp_hit_voice_state_size(void) { return sizeof(HitVoiceState); }
+
+void recomp_hit_voice_state_save(void *saved)
+{
+    HitVoiceState *out = saved;
+    memset(out, 0, sizeof *out);
+    for (unsigned s = 0u; s < 2u; ++s) {
+        out->side[s].last_grunt = voices[s].last_grunt;
+        out->side[s].last_hit_time = voices[s].last_hit_time;
+        out->side[s].meter = voices[s].meter;
+        out->side[s].threshold = voices[s].threshold;
+        out->side[s].crying = voices[s].crying;
+        memcpy(out->side[s].last_hit, voices[s].last_hit, sizeof voices[s].last_hit);
+        out->side[s].last_ko = voices[s].last_ko;
+        out->side[s].logical = voices[s].logical;
+    }
+    out->seed = seed;
+    memcpy(out->base_damage, base_damage, sizeof base_damage);
+    memcpy(out->last_character, last_character, sizeof last_character);
+    memcpy(out->events, events, sizeof events);
+    out->event_count = event_count;
+    out->ring_frames = ring_frames;
+    out->last_write = last_write;
+    out->last_shown = last_shown;
+    out->last_held = last_held;
+}
+
+void recomp_hit_voice_state_restore(const void *saved)
+{
+    const HitVoiceState *in = saved;
+    for (unsigned s = 0u; s < 2u; ++s) {
+        voices[s].last_grunt = in->side[s].last_grunt;
+        voices[s].last_hit_time = in->side[s].last_hit_time;
+        voices[s].meter = in->side[s].meter;
+        voices[s].threshold = in->side[s].threshold;
+        voices[s].crying = in->side[s].crying;
+        memcpy(voices[s].last_hit, in->side[s].last_hit, sizeof voices[s].last_hit);
+        voices[s].last_ko = in->side[s].last_ko;
+        voices[s].logical = in->side[s].logical;
+    }
+    seed = in->seed;
+    memcpy(base_damage, in->base_damage, sizeof base_damage);
+    memcpy(last_character, in->last_character, sizeof last_character);
+    memcpy(events, in->events, sizeof events);
+    event_count = in->event_count;
+    ring_frames = in->ring_frames;
+    last_write = in->last_write;
+    last_shown = in->last_shown;
+    last_held = in->last_held;
+    if (rollback_frame != 0u) {
+        rollback_pending_sync = true;
+    } else {
+        sync_host_voice(0u);
+        sync_host_voice(1u);
+    }
 }
 
 RecompFunction recomp_hit_voice_lookup_manual(uint32_t guest_address)

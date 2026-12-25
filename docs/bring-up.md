@@ -2475,10 +2475,12 @@ and vblank marks with each thread's last refresh, XAPI fibers, guest
 threads, file positions and the handle table, kernel allocations, the guest
 heap cursors, input, the D3D8 device, frame and render-state models with
 completed visibility counts, the resource adapter's table of owned
-resources, and the
-DirectSound device, buffers and effects. Guest RAM rewinds through
+resources, the DirectSound device, buffers and effects, the frame data,
+combo and hold trackers, the hit voices, and the add-on costumes' maps and
+cloth. Guest RAM rewinds through
 `guest_snapshot.c`. The compare skips host-scheduled ranges: audio worker
-counters, QPC bookkeeping, XAPI fiber and guest thread stacks, and the whole
+counters, QPC bookkeeping, the lens flare's visibility counts
+(`0xe5d728`-`0xe5d768`), XAPI fiber and guest thread stacks, and the whole
 reserved final MiB (`0x03f00000`-`0x04000000`): the startup thread's stack,
 kernel data and the PCR page.
 

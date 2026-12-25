@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-enum { MAX_MODULES = 20u };
+enum { MAX_MODULES = RECOMP_SYNCTEST_MAX_MODULES };
 
 struct RecompSyncTestState {
     void *block[MAX_MODULES];
@@ -121,6 +121,11 @@ void recomp_synctest_configure(bool on, unsigned frames, bool loop)
     phase = PHASE_IDLE;
     settle_retries = 0u;
     from_settle = false;
+}
+
+size_t recomp_synctest_module_count(void)
+{
+    return module_count;
 }
 
 void recomp_synctest_set_modules(const RecompSyncTestModule *table, size_t count)

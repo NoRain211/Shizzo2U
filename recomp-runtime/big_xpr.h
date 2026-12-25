@@ -33,6 +33,8 @@ RecompFunction recomp_big_xpr_lookup_manual(uint32_t guest_address);
 size_t recomp_big_xpr_state_size(void);
 void recomp_big_xpr_state_save(void *state);
 void recomp_big_xpr_state_release(void *state);
+/* False for a save that ran out of memory for a model's copy. */
+bool recomp_big_xpr_state_restorable(const void *state, size_t size);
 void recomp_big_xpr_state_restore(const void *state);
 bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size);
 
