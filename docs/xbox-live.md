@@ -225,6 +225,12 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   random loss with each batch sent once, and 0.6% sent twice. Loss in bursts
   takes both copies when a burst lasts a frame: 1% lost in 10 ms bursts
   stalls 5%, and in 40 ms bursts 14%. Two runners have not played it yet.
+- The side that reaches a round's rollback session first still answers the
+  other side's requests for lockstep batches (`peer_answer_batch`), because
+  its game no longer runs the lockstep. That includes the host's first batch,
+  which the game sends only when asked. Without these answers a DOA1U match
+  could stop at the round start when a packet was lost, or with none lost at a
+  190 ms round trip, where the lockstep delay is 7 batches.
 
 ## Fights
 
@@ -303,11 +309,15 @@ rematch with added latency.
   closes to lockstep while that overlay is open so quit/save actions stay
   confirmed.
 - Voice chat uses the same native XVoice adapter and 48 kHz Opus voice path as
-  DOA2U (`xvoice_adapter.c`, `live_voice.c`), starting muted with **F7** to
-  mute/unmute and obeying `RECOMP_VOICE`, `RECOMP_VOICE_CODEC`,
-  `RECOMP_VOICE_VOLUME` and `RECOMP_VOICE_MIC`. DOA1U does not patch an extra
-  VOICE OUTPUT OFF choice into Online Settings or rewrite the local lobby mute
-  icon. Live two-machine microphone audio has not been tested yet.
+  DOA2U (`xvoice_adapter.c`, `live_voice.c`), with **F7** to mute and unmute and
+  the same `RECOMP_VOICE*` variables. Voice Chat, Text Chat, Input Delay and
+  Netplay Stats come from the shared `private/launcher.json`; DOA2U's PC SETTINGS
+  page is the place to change them. Live two-machine microphone audio has not
+  been tested yet.
+- **VOICE OUTPUT** is saved in the shared profile, so the OFF that DOA2U adds
+  also silences DOA1U. DOA1U's own row cannot choose OFF, and shows the wrong
+  label (ONLINE) while it is saved. Its lobby icon does not show a muted
+  microphone.
 - DOA TV remains DOA2U only.
 - Both games have title ID `54430006`. Their builds differ, and the matchmaker
   keeps players on different builds out of each other's searches, sessions,
@@ -315,8 +325,13 @@ rematch with added latency.
 - Both games open and save the same profile (`ups.dat`), encrypted under the
   account's MAC. With `RECOMP_LIVE=0` there is no such MAC, so either game calls a
   profile made with Live on damaged and offers to delete it. Answer No.
+
 ## Limits
 
+- A lost packet can end a DOA1U online session between two matches. The game
+  sends some of its own type-8 replies once and then ignores the repeated
+  question, so both sides wait until the game drops one of them. This happened
+  twice in about 50 matches at 5-12% packet loss.
 - Voice chat has only run in unit tests so far; live two-machine audio and
   voice-mask sessions have not been tested yet, for the game's XHV voice and
   for Opus voice. The host Voice Mask is a semantic replacement for the XHV
