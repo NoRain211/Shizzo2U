@@ -60,6 +60,19 @@ static void voice_is_talking(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+extern void sub_00084070(void);
+
+/* Applies the profile's VOICE OUTPUT (0x00084070, cdecl value). Both games share
+   that profile, and DOA2U can save OFF (2, xvoice_menu_doa2u.c) in it. This game
+   only knows 0 and 1, so OFF goes in as SPEAKER and the host silences all voice
+   (recomp_voice_output_off). */
+static void voice_set_output(void)
+{
+    uint32_t *value = recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    if (*value == 2u) *value = 1u;
+    sub_00084070();
+}
+
 static void host_kernel_init_segment(void)
 {
     /* XAPI 5849's void/ret-0 kernel compatibility entry patches old kernels
@@ -127,6 +140,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
     if (live_fight != NULL) return live_fight;
     if (guest_address == 0x00084210u) return voice_is_talking;
+    if (guest_address == 0x00084070u) return voice_set_output;
     if (guest_address == 0x000aa099u) return launch_new_image;
     if (guest_address == 0x000d85a0u) return voice_codec_cpu_check;
     if (guest_address == 0x000d273bu) return voice_cpu_has_sse;

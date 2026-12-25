@@ -20,7 +20,7 @@
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 
-static uint8_t ram[0x800000u]; /* up to the profile's VOICE OUTPUT byte, 0x7fa4d5 */
+static uint8_t ram[0x950000u]; /* up to the profile's VOICE OUTPUT byte, 0x7fa4d5 (DOA1U 0x94114d) */
 static uint32_t pool_cursor = 0x20000u;
 static bool rollback_hidden;
 static int failures;
@@ -691,8 +691,11 @@ int main(void)
         check("DOA1U XVoice create_ex resolves and DOA2U create_ex does not",
             recomp_xvoice_lookup_manual(0x0022b867u) != NULL &&
             recomp_xvoice_lookup_manual(0x003c123eu) == NULL);
-        check("DOA1U voice_output_off follows Voice Chat only (no DOA2U profile byte)",
-            !recomp_voice_output_off());
+        ram[0x0094114du] = 1u;
+        check("DOA1U voice is on with SPEAKER", !recomp_voice_output_off());
+        ram[0x0094114du] = 2u;
+        check("the VOICE OUTPUT OFF that DOA2U saved turns DOA1U voice off", recomp_voice_output_off());
+        ram[0x0094114du] = 0u;
         const uint32_t fmt = 0x32000u;
         const uint32_t out = 0x32020u;
         const uint32_t args[7] = {0x00222794u, 0u, 2u, fmt, 0x00083e00u, 0x12345678u, out};

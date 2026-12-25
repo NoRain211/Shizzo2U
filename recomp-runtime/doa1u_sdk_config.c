@@ -323,7 +323,7 @@ const RecompXdk5849Config recomp_xdk5849_doa1u = {
         .type_mic = 0x00222794u,
         .type_headphone = 0x002227a0u,
         .type_hifi_mic = 0x002227acu,
-        .voice_output_profile = 0u,
+        .voice_output_profile = 0x0094114du, /* 0x936558 + 0xabf5, the byte DOA2U saves in the shared profile */
     },
     .voice = {
         .xhv_engine = 0x0091e258u,

@@ -360,7 +360,7 @@ typedef struct RecompXdk5849Config {
         uint32_t type_mic;
         uint32_t type_headphone;
         uint32_t type_hifi_mic;
-        /* Optional profile VOICE OUTPUT byte (DOA2U Online Settings OFF choice; 0 disables). */
+        /* The profile's VOICE OUTPUT byte; 2 is the OFF that DOA2U's Online Settings adds. */
         uint32_t voice_output_profile;
     } xvoice;
 

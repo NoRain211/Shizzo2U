@@ -66,6 +66,12 @@ static void dummy_mwply(void) {}
 static void dummy_xvoice(void) {}
 static void dummy_transport(void) {}
 void sub_000A4CF0(void) {}
+static uint32_t applied_output;
+void sub_00084070(void)
+{
+    applied_output = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    recomp_runtime.registers.esp += 4u;
+}
 void sub_00084210(void) { recomp_runtime.registers.eax = 0u; recomp_runtime.registers.esp += 4u; }
 
 RecompFunction recomp_d3d8_resource_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.set_texture ? dummy_d3d8 : NULL; }
@@ -142,6 +148,15 @@ int main(void)
     recomp_lookup_manual(0x00084210u)();
     if (recomp_runtime.registers.eax != 0u || recomp_runtime.registers.esp != 0x00100804u)
         fail("voice_is_talking fallback");
+
+    /* The shared profile's VOICE OUTPUT: 0 and 1 pass, DOA2U's OFF (2) goes in as SPEAKER. */
+    for (uint32_t value = 0u; value < 3u; ++value) {
+        recomp_runtime.registers.esp = 0x00100800u;
+        *recomp_memory_u32(0x00100804u) = value;
+        recomp_lookup_manual(0x00084070u)();
+        if (applied_output != (value == 0u ? 0u : 1u) || recomp_runtime.registers.esp != 0x00100804u)
+            fail("voice_set_output");
+    }
 
     /* Exercise get_tick_count: writes KeTickCount and returns ms. */
     recomp_runtime.registers.esp = 0x00100800u;
