@@ -174,8 +174,12 @@ class ReleaseSelectionTest(unittest.TestCase):
                 p.write_text(f"// {rel}\n", encoding="utf-8")
             git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
                        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+            # The lifter is a checkout of its own, as the submodule is.
+            for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lifter"]):
+                subprocess.run(["git", *command], cwd=repo / "tools/xboxrecomp", check=True, env=git_env)
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=git_env)
-            subprocess.run(["git", "add", "recomp-runtime", "xbe", "tools"], cwd=repo, check=True, env=git_env)
+            subprocess.run(["git", "add", "recomp-runtime", "xbe", "tools"], cwd=repo, check=True, env=git_env,
+                           capture_output=True)
             subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, env=git_env)
             trees = subprocess.check_output(
                 ["git", "rev-parse", *(f"HEAD:{t}" for t in package_test.NETPLAY_TREES)],
@@ -224,6 +228,48 @@ class ReleaseSelectionTest(unittest.TestCase):
             r_back = run_build(build_dir)
             self.assertEqual(read_digest(exe), expected_clean)
             self.assertNotIn("uncommitted or untracked", r_back.stdout + r_back.stderr)
+
+            # So does an edit to the lifter, until it is taken back.
+            (repo / "tools/xboxrecomp/c.py").write_text("# edited\n", encoding="utf-8")
+            r_lifter = run_build(build_dir)
+            self.assertNotIn(read_digest(exe), (expected_clean, dirty_digest, untracked_digest))
+            self.assertIn("uncommitted or untracked", r_lifter.stdout + r_lifter.stderr)
+            (repo / "tools/xboxrecomp/c.py").write_text("// tools/xboxrecomp/c.py\n", encoding="utf-8")
+            run_build(build_dir)
+            self.assertEqual(read_digest(exe), expected_clean)
+
+            # The digest follows what the files hold, not how Git is set up or what is staged.
+            (repo / "xbe/n\u00e9w.c").write_text("// new\n", encoding="utf-8")
+            subprocess.run(["git", "config", "diff.external", "true"], cwd=repo, check=True)
+            r_named = run_build(build_dir)
+            named_digest = read_digest(exe)
+            self.assertNotIn(named_digest, (expected_clean, untracked_digest))
+            self.assertIn("uncommitted or untracked", r_named.stdout + r_named.stderr)
+            subprocess.run(["git", "add", "xbe"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "core.abbrev", "12"], cwd=repo, check=True)
+            run_build(build_dir)
+            self.assertEqual(read_digest(exe), named_digest)
+            (repo / "recomp-runtime/a.c").write_text("// modified\n", encoding="utf-8")
+            run_build(build_dir)
+            self.assertNotIn(read_digest(exe), (expected_clean, named_digest, dirty_digest))
+            (repo / "recomp-runtime/a.c").write_text("// recomp-runtime/a.c\n", encoding="utf-8")
+            subprocess.run(["git", "rm", "-q", "-f", "--cached", "xbe/n\u00e9w.c"], cwd=repo, check=True)
+            (repo / "xbe/n\u00e9w.c").unlink()
+            run_build(build_dir)
+            self.assertEqual(read_digest(exe), expected_clean)
+            # The build leaves the checkout's own index and objects alone.
+            self.assertEqual(subprocess.check_output(["git", "status", "--porcelain", "--", "recomp-runtime", "xbe"],
+                                                     cwd=repo, text=True), "")
+
+            # A copy of the source inside a checkout must not take that checkout's version.
+            copy = repo / "copy"
+            shutil.copytree(repo / "recomp-runtime", copy / "recomp-runtime")
+            refused = subprocess.run(
+                [cmake, f"-DREPO_ROOT={copy.as_posix()}", "-DNETPLAY_VERSION=", f"-DMANIFEST_SHA256={manifest_sha}",
+                 f"-DXBE_SHA256={xbe_sha}", f"-DOUTPUT_FILE={(Path(tmp) / 'copy.c').as_posix()}", "-P", str(script)],
+                capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("Netplay needs a NETPLAY file", refused.stderr)
 
             # Release ZIP layout: NETPLAY file and no .git directory works cleanly.
             rel_dir = Path(tmp) / "release"

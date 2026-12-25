@@ -5,45 +5,52 @@
 # (tools/package_test.py NETPLAY_TREES), so a hotfix to tools or launchers
 # alone still pairs with the release before it.
 
-function(_recomp_hash_untracked _root _prefix _out_var)
-    set(_paths ${ARGN})
-    execute_process(
-        COMMAND git -c core.quotepath=false ls-files --others --exclude-standard -- ${_paths}
-        WORKING_DIRECTORY "${_root}"
-        RESULT_VARIABLE _ls_result
-        OUTPUT_VARIABLE _raw
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_VARIABLE _ls_err)
-    if(_ls_result)
-        message(FATAL_ERROR "git ls-files failed while computing netplay build digest: ${_ls_err}")
-    endif()
-    set(_acc "")
-    if(NOT _raw STREQUAL "")
-        string(REPLACE "\r\n" "\n" _raw "${_raw}")
-        string(REPLACE "\n" ";" _files "${_raw}")
-        list(SORT _files COMPARE STRING)
-        foreach(_rel IN LISTS _files)
-            if(EXISTS "${_root}/${_rel}" AND NOT IS_DIRECTORY "${_root}/${_rel}")
-                file(SHA256 "${_root}/${_rel}" _sha)
-                string(APPEND _acc "${_prefix}${_rel}\n${_sha}\n")
-            endif()
-        endforeach()
-    endif()
-    set(${_out_var} "${_acc}" PARENT_SCOPE)
+# The Git tree IDs of the given folders as they are on disk: committed, edited and new files
+# alike, and the same for the same content whatever the Git settings. A copied index and an
+# object folder of its own leave the checkout's alone.
+function(_recomp_disk_trees _root _scratch _out_var)
+    execute_process(COMMAND git rev-parse --git-path index --git-path objects WORKING_DIRECTORY "${_root}"
+        OUTPUT_VARIABLE _paths OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX REPLACE "[\r\n]+" ";" _paths "${_paths}")
+    list(GET _paths 0 _index)
+    list(GET _paths 1 _objects)
+    get_filename_component(_index "${_index}" ABSOLUTE BASE_DIR "${_root}")
+    get_filename_component(_objects "${_objects}" ABSOLUTE BASE_DIR "${_root}")
+    file(MAKE_DIRECTORY "${_scratch}/objects")
+    file(REMOVE "${_scratch}/index") # COPY skips a file whose time matches, even another checkout's
+    file(COPY "${_index}" DESTINATION "${_scratch}") # keeps its time, which Git compares with the files'
+    set(ENV{GIT_INDEX_FILE} "${_scratch}/index")
+    set(ENV{GIT_OBJECT_DIRECTORY} "${_scratch}/objects")
+    set(ENV{GIT_ALTERNATE_OBJECT_DIRECTORIES} "${_objects}")
+    execute_process(COMMAND git add -A -- ${ARGN} WORKING_DIRECTORY "${_root}"
+        ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND git write-tree WORKING_DIRECTORY "${_root}"
+        OUTPUT_VARIABLE _tree OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    list(TRANSFORM ARGN PREPEND "${_tree}:" OUTPUT_VARIABLE _folders)
+    execute_process(COMMAND git rev-parse ${_folders} WORKING_DIRECTORY "${_root}"
+        OUTPUT_VARIABLE _ids OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    unset(ENV{GIT_INDEX_FILE})
+    unset(ENV{GIT_OBJECT_DIRECTORY})
+    unset(ENV{GIT_ALTERNATE_OBJECT_DIRECTORIES})
+    string(REGEX REPLACE "[\r\n]+" ";" _ids "${_ids}")
+    set(${_out_var} "${_ids}" PARENT_SCOPE)
 endfunction()
 
 function(recomp_compute_netplay_build _repo_root _version_override _manifest_sha256 _xbe_sha256 _output_file)
     set(_netplay_version "${_version_override}")
     set(_use_git FALSE)
+    set(_dirty FALSE)
     if(NOT _netplay_version AND EXISTS "${_repo_root}/NETPLAY")
         file(STRINGS "${_repo_root}/NETPLAY" _netplay_version LIMIT_COUNT 1)
     elseif(NOT _netplay_version)
         set(_use_git TRUE)
-        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
+        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp --show-prefix
             WORKING_DIRECTORY "${_repo_root}" RESULT_VARIABLE _git_result
             OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
-        if(_git_result)
+        string(REGEX REPLACE "[\r\n]+" ";" _netplay_version "${_netplay_version}")
+        list(LENGTH _netplay_version _lines)
+        # A fourth line is a path: a copy of the source inside another checkout is not that checkout.
+        if(_git_result OR NOT _lines EQUAL 3)
             set(_netplay_version "")
         endif()
     endif()
@@ -51,48 +58,31 @@ function(recomp_compute_netplay_build _repo_root _version_override _manifest_sha
         message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
     endif()
 
-    set(_dirty FALSE)
-    set(_dirty_sha "")
     if(_use_git)
-        execute_process(
-            COMMAND git diff --binary HEAD -- recomp-runtime xbe tools/xboxrecomp
-            WORKING_DIRECTORY "${_repo_root}"
-            RESULT_VARIABLE _diff_result
-            OUTPUT_VARIABLE _git_diff
-            ERROR_VARIABLE _diff_err)
-        if(_diff_result)
-            message(FATAL_ERROR "git diff failed while computing netplay build digest: ${_diff_err}")
-        endif()
-        _recomp_hash_untracked("${_repo_root}" "" _untracked_hashes recomp-runtime xbe)
-
-        set(_sub_diff "")
-        set(_sub_untracked "")
+        # What this build compiles, committed or not.
+        _recomp_disk_trees("${_repo_root}" "${_output_file}.git" _built recomp-runtime xbe)
+        list(GET _netplay_version 2 _lifter)
         if(EXISTS "${_repo_root}/tools/xboxrecomp/.git")
-            execute_process(
-                COMMAND git diff --binary HEAD
+            execute_process(COMMAND git rev-parse HEAD "HEAD^{tree}"
                 WORKING_DIRECTORY "${_repo_root}/tools/xboxrecomp"
-                RESULT_VARIABLE _sub_diff_result
-                OUTPUT_VARIABLE _sub_diff
-                ERROR_QUIET)
-            if(_sub_diff_result)
-                set(_sub_diff "")
+                OUTPUT_VARIABLE _lifter_head OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+            string(REGEX REPLACE "[\r\n]+" ";" _lifter_head "${_lifter_head}")
+            list(GET _lifter_head 0 _lifter)
+            list(GET _lifter_head 1 _lifter_tree)
+            _recomp_disk_trees("${_repo_root}/tools/xboxrecomp" "${_output_file}.git" _lifter_built ./)
+            if(NOT _lifter_built STREQUAL _lifter_tree)
+                set(_lifter "${_lifter_built}")
             endif()
-            _recomp_hash_untracked("${_repo_root}/tools/xboxrecomp" "tools/xboxrecomp/" _sub_untracked .)
         endif()
-
-        if(NOT _git_diff STREQUAL "" OR NOT _untracked_hashes STREQUAL "" OR
-           NOT _sub_diff STREQUAL "" OR NOT _sub_untracked STREQUAL "")
+        list(APPEND _built "${_lifter}")
+        if(NOT _built STREQUAL _netplay_version)
             set(_dirty TRUE)
-            string(SHA256 _dirty_sha
-                "${_git_diff}\n---\n${_untracked_hashes}\n---\n${_sub_diff}\n---\n${_sub_untracked}\n")
         endif()
+        list(JOIN _built " " _netplay_version)
     endif()
-
+    string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
     if(_dirty)
-        string(SHA256 _netplay_build "${_netplay_version} dirty:${_dirty_sha}\n${_manifest_sha256}\n${_xbe_sha256}\n")
         message(WARNING "Netplay build ${_netplay_build}: uncommitted or untracked changes under recomp-runtime/, xbe/ or tools/xboxrecomp/; will not pair with clean builds")
-    else()
-        string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
     endif()
 
     set(_content "/* Generated by netplay_build.cmake; do not edit. */\nconst char recomp_netplay_build[] = \"${_netplay_build}\";\n")
