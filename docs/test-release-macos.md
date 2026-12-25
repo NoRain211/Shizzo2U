@@ -60,8 +60,8 @@ GAME on the GAME page. Settings that apply only to DOA2 Ultimate are hidden
 while DOA1 Ultimate is selected.
 Arrow keys move and change values, Q and E switch pages, Return or Space
 selects and Esc goes back; the mouse works too. It saves the choices and starts the chosen game.
-./run_game.sh plays again with the saved choices (or pass --game doa1u /
---game doa2u). The
+./run_game.sh plays again with the saved choices (add --play --saved --game doa1u
+or --play --saved --game doa2u to pick one). The
 first launch copies about 700 MB of the game's disc archives into its
 hard-disk cache, which takes a few seconds. Saves and the cache live in
 private/play-disc. Start + Back + both triggers resets the game.

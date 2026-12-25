@@ -68,7 +68,8 @@ Steam Deck, follow [building on macOS and Linux](docs/building.md) instead.
    extract it to a short path, such as `C:\Shizzo2U`.
 2. Open `Launcher.exe` and drag your ISO onto it. Setup takes about 10
    minutes, builds both **DOA2 Ultimate** and **DOA1 Ultimate** from the same
-   disc, and needs nothing else installed.
+   disc, and needs nothing else installed. If **DOA1 Ultimate** cannot be built,
+   setup says so and still builds **DOA2 Ultimate**.
 3. Choose **DOA2 Ultimate** or **DOA1 Ultimate** in **Title** on the **GAME**
    page, pick your settings, and press **Start Game**.
 

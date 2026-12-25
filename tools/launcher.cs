@@ -2038,7 +2038,9 @@ class LauncherForm : Form
                     voiceSetting.Index = vol == "quiet" ? 1 : vol == "loud" ? 3 : voiceSetting.Default;
                 }
             }
-            notice = "Build complete. Choose Start Game (or press F5) to play";
+            // A DOA1U lift failure does not fail the build.
+            notice = built && !needsRebuild ? "Build complete. Choose Start Game (or press F5) to play"
+                                            : @"Built without DOA1 Ultimate; see private\build.log";
             // Only move the cursor if the player is still on the GAME page; never yank them out of settings.
             if (menu == GamePage) { inPage = true; row = 0; ClampScroll(); }
             return;

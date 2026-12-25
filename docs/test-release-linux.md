@@ -72,8 +72,8 @@ while DOA1 Ultimate is selected.
 A controller, the mouse or touch work; on the keyboard, arrows move and
 change values, Q and E switch pages, Enter selects and Esc goes back. It saves the choices
 and starts the chosen game.
-./run_game.sh plays again with the saved choices (or pass --game doa1u /
---game doa2u). The
+./run_game.sh plays again with the saved choices (add --play --saved --game doa1u
+or --play --saved --game doa2u to pick one). The
 first launch copies about 700 MB of the game's disc archives into its
 hard-disk cache, which takes a few seconds. Saves and the cache live in
 private/play-disc. Start + Back + both triggers resets the game.

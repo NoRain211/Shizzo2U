@@ -479,7 +479,8 @@ def import_disc(iso, extractor=None):
             bundled = ROOT / "tools/artifacts/extract-xiso.exe"
             try:
                 extract(iso, staging, extractor or (bundled if bundled.is_file() else extract_xiso(ROOT)))
-                if not any(sha256(xbe) == XBE_SHA256 for xbe in (staging / "disc").glob("*.xbe")):
+                if not any(sha256(xbe) == XBE_SHA256 for xbe in (staging / "disc").iterdir()
+                           if xbe.is_file() and xbe.suffix.lower() == ".xbe"):
                     raise ValueError("This build supports only Dead or Alive Ultimate (Xbox, USA) Disc 2")
                 shutil.rmtree(imported)
                 staging.rename(imported)
