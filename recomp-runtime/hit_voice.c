@@ -141,7 +141,8 @@ static Bank banks[CHARACTERS];
 static Voice voices[2];
 static char root[1024];
 static unsigned choice = 2u;
-static uint32_t seed = 1u;
+/* One per side: a hit a rewind takes from one fighter must not change the other's clip. */
+static uint32_t seeds[2] = {1u, 2u};
 static uint32_t base_damage[2];  /* this frame's, from 0x10ce60 */
 static int32_t mix_game_volume_db = -1000;
 static float mix_wet_send = 0.45f;
@@ -246,12 +247,13 @@ unsigned recomp_hit_voice_kind(const char *name)
     return 0u;
 }
 
-static uint32_t next_random(void)
+static uint32_t next_random(unsigned side)
 {
+    uint32_t seed = seeds[side];
     seed ^= seed << 13;
     seed ^= seed >> 17;
     seed ^= seed << 5;
-    return seed;
+    return seeds[side] = seed;
 }
 
 static double clock_offset;
@@ -260,9 +262,9 @@ void recomp_hit_voice_advance_clock(double ms) { clock_offset += ms; }
 
 static double now_ms(void) { return recomp_host_monotonic_ms() + clock_offset; }
 
-static uint32_t draw_threshold(const RecompHitVoiceTuning *tuning)
+static uint32_t draw_threshold(unsigned side, const RecompHitVoiceTuning *tuning)
 {
-    return tuning->meter_low + next_random() % (tuning->meter_high - tuning->meter_low + 1u);
+    return tuning->meter_low + next_random(side) % (tuning->meter_high - tuning->meter_low + 1u);
 }
 
 static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
@@ -747,6 +749,7 @@ static void sync_host_voice(unsigned side)
             forget_origin_started(voice, voice->playing.origin);
         }
         memset(&voice->playing, 0, sizeof voice->playing);
+        voice->crying = false; /* a cry the KO replay played has no logical clip */
         return;
     }
     if (clip_id_equal(&voice->logical, &voice->playing)) {
@@ -829,10 +832,10 @@ static void voice_hit(unsigned side, uint32_t base, uint16_t life, uint16_t afte
     Voice *voice = &voices[side];
     const double now = voice_time_ms();
     if (voice->threshold < tuning->meter_low || voice->threshold > tuning->meter_high)
-        voice->threshold = draw_threshold(tuning);
+        voice->threshold = draw_threshold(side, tuning);
     if (now - voice->last_hit_time >= HIT_MEMORY_MS) {
         /* A fresh exchange: the meter starts partly full, so its first hit may grunt. */
-        voice->meter = next_random() % (voice->threshold + 1u);
+        voice->meter = next_random(side) % (voice->threshold + 1u);
     }
     voice->last_hit_time = now;
     if (life == 0u || voice->crying) return; /* down already, or crying */
@@ -845,11 +848,11 @@ static void voice_hit(unsigned side, uint32_t base, uint16_t life, uint16_t afte
     if (!recomp_hit_voice_should_grunt(tuning, voice->meter, voice->threshold, asked, now - voice->last_grunt)) return;
     const unsigned level = level_with_clips(bank, asked);
     if (level == 0u) return;
-    const unsigned pick = recomp_hit_voice_pick(bank->hits[level], next_random(), voice->last_hit[level]);
+    const unsigned pick = recomp_hit_voice_pick(bank->hits[level], next_random(side), voice->last_hit[level]);
     voice->last_hit[level] = (int)pick;
     voice->last_grunt = now;
     voice->meter = 0u;
-    voice->threshold = draw_threshold(tuning);
+    voice->threshold = draw_threshold(side, tuning);
     voice->logical = (ClipId){true, character, (uint8_t)level, (uint8_t)pick, bank->stamp, rollback_frame};
     note_event(side, bank, level, pick);
     if (!rollback_replaying) {
@@ -864,7 +867,7 @@ static void cry(unsigned side, uint8_t character, Bank *bank)
     Voice *voice = &voices[side];
     voice->meter = 0u;
     if (bank->kos == 0u) return;
-    const unsigned pick = recomp_hit_voice_pick(bank->kos, next_random(), voice->last_ko);
+    const unsigned pick = recomp_hit_voice_pick(bank->kos, next_random(side), voice->last_ko);
     voice->last_ko = (int)pick;
     voice->crying = true;
     voice->logical = (ClipId){true, character, 0u, (uint8_t)pick, bank->stamp, rollback_frame};
@@ -1040,7 +1043,8 @@ void recomp_hit_voice_install(const char *directory)
     snprintf(root, sizeof root, "%s", directory != NULL ? directory : "");
     struct timespec t;
     timespec_get(&t, TIME_UTC);
-    seed = ((uint32_t)t.tv_sec * 2654435761u ^ (uint32_t)t.tv_nsec) | 1u;
+    seeds[0] = ((uint32_t)t.tv_sec * 2654435761u ^ (uint32_t)t.tv_nsec) | 1u;
+    seeds[1] = seeds[0] * 2654435761u;
     base_damage[0] = base_damage[1] = 0u;
     last_character[0] = last_character[1] = 0xffu;
     event_count = 0u;
@@ -1080,7 +1084,7 @@ typedef struct HitVoiceSideState {
 
 typedef struct HitVoiceState {
     HitVoiceSideState side[2];
-    uint32_t seed;
+    uint32_t seeds[2];
     uint32_t base_damage[2];
     uint8_t last_character[2];
     Event events[EVENTS];
@@ -1105,7 +1109,7 @@ void recomp_hit_voice_state_save(void *saved)
         out->side[s].last_ko = voices[s].last_ko;
         out->side[s].logical = voices[s].logical;
     }
-    out->seed = seed;
+    memcpy(out->seeds, seeds, sizeof seeds);
     memcpy(out->base_damage, base_damage, sizeof base_damage);
     memcpy(out->last_character, last_character, sizeof last_character);
     memcpy(out->events, events, sizeof events);
@@ -1129,7 +1133,7 @@ void recomp_hit_voice_state_restore(const void *saved)
         voices[s].last_ko = in->side[s].last_ko;
         voices[s].logical = in->side[s].logical;
     }
-    seed = in->seed;
+    memcpy(seeds, in->seeds, sizeof seeds);
     memcpy(base_damage, in->base_damage, sizeof base_damage);
     memcpy(last_character, in->last_character, sizeof last_character);
     memcpy(events, in->events, sizeof events);

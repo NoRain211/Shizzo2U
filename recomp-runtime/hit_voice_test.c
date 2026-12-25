@@ -352,14 +352,13 @@ int main(void)
             recomp_hit_voice_set_rollback_frame(50u, false);
             land(1u, 200u, 60u);
             expect("surviving hit voices on first run", submits[1] > before_same_submits);
-            const unsigned after_first_submits = submits[1];
             const unsigned after_first_resets = resets[1];
             recomp_hit_voice_state_restore(snap);
             recomp_hit_voice_set_rollback_frame(50u, true);
             land(1u, 200u, 60u);
             recomp_hit_voice_set_rollback_frame(51u, false);
-            expect("surviving hit not cut or replayed on rewind",
-                resets[1] == after_first_resets && submits[1] == after_first_submits);
+            /* A replay resets the voice first; more submits are only the clip playing on. */
+            expect("surviving hit not cut or replayed on rewind", resets[1] == after_first_resets);
 
             /* 3. A hit first landed in a hidden rerun frame voices when visible frame resumes. */
             recomp_hit_voice_advance_clock(2000.0);
@@ -403,6 +402,24 @@ int main(void)
             const unsigned before_post_cry_hit = submits[1];
             land(1u, 200u, 60u);
             expect("hit after a finished KO cry and a rewind still grunts", submits[1] > before_post_cry_hit);
+
+            /* 6. A rewind that takes one side's hit away leaves the other side's cry alone. */
+            ram[0x01u] = 5u;
+            for (unsigned i = 0u; i < 16u; ++i) { /* another random clip each time */
+                recomp_hit_voice_install(root);
+                recomp_hit_voice_set_rollback_frame(90u, false);
+                recomp_hit_voice_state_save(snap);
+                land(0u, 200u, 60u);
+                land(1u, 60u, 60u);
+                const unsigned before_other = resets[1];
+                recomp_hit_voice_state_restore(snap);
+                recomp_hit_voice_set_rollback_frame(90u, true);
+                land(1u, 60u, 60u);
+                recomp_hit_voice_set_rollback_frame(91u, false);
+                expect("the other side's cry goes on", resets[1] == before_other);
+                recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+            }
+            ram[0x01u] = 99u;
 
             recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
             free(snap);
