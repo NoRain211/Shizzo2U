@@ -860,7 +860,7 @@ add_executable(recomp_d3d_motion_test d3d_motion_test.cpp)
 add_test(NAME recomp-runtime-d3d-motion COMMAND recomp_d3d_motion_test)
 add_executable(recomp_xapi_clock_test xapi_clock.cpp xapi_clock_test.cpp)
 add_test(NAME recomp-runtime-xapi-clock COMMAND recomp_xapi_clock_test)
-add_executable(recomp_synctest_test synctest.c guest_snapshot.c synctest_test.c)
+add_executable(recomp_synctest_test synctest.c synctest_modules.c guest_snapshot.c synctest_test.c)
 add_test(NAME recomp-runtime-synctest COMMAND recomp_synctest_test)
 add_executable(recomp_rollback_test rollback.c rollback_test.c)
 add_test(NAME recomp-runtime-rollback COMMAND recomp_rollback_test)
@@ -1088,6 +1088,12 @@ if(WIN32)
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
+    add_executable(recomp_d3d_presenter_queue_test d3d_presenter_queue_test.cpp
+        d3d_presenter_thread.cpp d3d_presenter_capture.cpp d3d_draw_model.c d3d_interp.cpp d3d_interp_math.cpp
+        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c)
+    target_include_directories(recomp_d3d_presenter_queue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(recomp_d3d_presenter_queue_test PRIVATE user32 shell32 ole32 uuid)
+    add_test(NAME recomp-runtime-d3d-presenter-queue COMMAND recomp_d3d_presenter_queue_test)
 endif()
 
 if(WIN32 OR SDL3_FOUND)
@@ -1166,6 +1172,9 @@ endif()
         target_sources(recomp_kernel PRIVATE win32_compat.c ${RECOMP_FIBER_ASM})
         target_link_libraries(recomp_kernel PUBLIC m)
     endif()
+    add_executable(recomp_synctest_modules_test synctest.c synctest_modules.c synctest_modules_test.c)
+    target_link_libraries(recomp_synctest_modules_test PRIVATE recomp_kernel)
+    add_test(NAME recomp-runtime-synctest-modules COMMAND recomp_synctest_modules_test)
     add_executable(recomp_kernel_test kernel_test.c kernel_device_test.c kernel_crypto_test.c
         kernel_file_test.c kernel_memory_test.c kernel_rtl_test.c kernel_thread_test.c kernel_video_test.c
         flag_macro_test.c sse_semantics_test.c)
@@ -1399,39 +1408,10 @@ if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
     # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
     # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
     # hotfix to tools or launchers alone still pairs with the release before it.
+    # Computed at build time (netplay_build.cmake) so uncommitted and untracked edits under
+    # those folders change the digest without reconfiguring, while unchanged trees skip rebuilds.
     set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
-    set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
-    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-    elseif(NOT _netplay_version)
-        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
-            OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
-        if(_git_result)
-            set(_netplay_version "")
-        endif()
-        # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
-        execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        if(NOT _git_branch)
-            set(_git_branch HEAD)
-        endif()
-        execute_process(COMMAND git rev-parse --git-path HEAD --git-path logs/HEAD --git-path "${_git_branch}"
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_head_files OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REPLACE "\n" ";" _git_head_files "${_git_head_files}")
-        foreach(_git_head_file IN LISTS _git_head_files)
-            get_filename_component(_git_head_file "${_git_head_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-            if(EXISTS "${_git_head_file}")
-                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head_file}")
-            endif()
-        endforeach()
-    endif()
-    if(NOT _netplay_version)
-        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
-    endif()
+    include("${CMAKE_CURRENT_SOURCE_DIR}/netplay_build.cmake")
 
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
@@ -1477,8 +1457,17 @@ if(RECOMP_PROGRAM_DIR)
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)
-    string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
-    message(STATUS "Netplay build ${_netplay_build} (${_netplay_version})")
+    set(_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_netplay_build.c")
+    recomp_add_netplay_build(
+        TARGET recomp_netplay_build_gen
+        OUTPUT_FILE "${_netplay_build_source}"
+        REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        VERSION "${RECOMP_NETPLAY_VERSION}"
+        MANIFEST_SHA256 "${_manifest_sha256}"
+        XBE_SHA256 "${_xbe_sha256}"
+    )
+    target_sources(recomp_runner_objects PRIVATE "${_netplay_build_source}")
+    add_dependencies(recomp_runner_objects recomp_netplay_build_gen)
     # RECOMP_PORTABLE_MATH gives every host the same transcendentals.
     target_compile_definitions(recomp_runner_objects PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
     if(MSVC)
@@ -1486,8 +1475,6 @@ if(RECOMP_PROGRAM_DIR)
     else()
         target_compile_options(recomp_runner_objects PRIVATE -Werror=implicit-function-declaration)
     endif()
-    # Only runner.cpp reads it, so a new commit does not recompile the generated program.
-    set_source_files_properties(runner.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_NETPLAY_BUILD="${_netplay_build}")
     if(NOT MSVC)
         target_compile_options(recomp_runner_objects PRIVATE -fno-math-errno)
     endif()
@@ -1524,8 +1511,6 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         "${RECOMP_DOA1U_PROGRAM_DIR}" "${RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256}"
         "${RECOMP_DOA1U_XBE_SHA256}" "${RECOMP_DOA1U_PROGRAM_EBP_EXPECTED}"
         recomp_doa1u_program_objects _doa1u_derived_dir _doa1u_manifest_sha256 _doa1u_xbe_sha256)
-    string(SHA256 _doa1u_netplay_build "${_netplay_version}\n${_doa1u_manifest_sha256}\n${_doa1u_xbe_sha256}\n")
-    message(STATUS "DOA1U netplay build ${_doa1u_netplay_build} (${_netplay_version})")
     add_library(recomp_doa1u_runner_objects OBJECT
         doa1u_runner.cpp program_adapters.c doa1u_manual.c doa1u_sdk_config.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
@@ -1542,8 +1527,17 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         netplay_profile.cpp netplay.c rollback.c)
     target_compile_definitions(recomp_doa1u_runner_objects PRIVATE
         RECOMP_XBE_SHA256="${_doa1u_xbe_sha256}" RECOMP_PORTABLE_MATH)
-    set_source_files_properties(doa1u_runner.cpp PROPERTIES COMPILE_DEFINITIONS
-        RECOMP_NETPLAY_BUILD="${_doa1u_netplay_build}")
+    set(_doa1u_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_doa1u_netplay_build.c")
+    recomp_add_netplay_build(
+        TARGET recomp_doa1u_netplay_build_gen
+        OUTPUT_FILE "${_doa1u_netplay_build_source}"
+        REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        VERSION "${RECOMP_NETPLAY_VERSION}"
+        MANIFEST_SHA256 "${_doa1u_manifest_sha256}"
+        XBE_SHA256 "${_doa1u_xbe_sha256}"
+    )
+    target_sources(recomp_doa1u_runner_objects PRIVATE "${_doa1u_netplay_build_source}")
+    add_dependencies(recomp_doa1u_runner_objects recomp_doa1u_netplay_build_gen)
     if(MSVC)
         target_compile_options(recomp_doa1u_runner_objects PRIVATE /we4013 /MP)
     else()

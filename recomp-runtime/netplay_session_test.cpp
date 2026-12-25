@@ -123,7 +123,7 @@ static RecompFiberModel fiberModel;
 const RecompFiberModel *recomp_fiber_adapter_model(void) { return &fiberModel; }
 
 void (*recomp_d3d_frame_boundary_hook)(std::uint32_t);
-void (*recomp_kernel_profile_mutation_hook)(void);
+bool (*recomp_kernel_profile_mutation_hook)(void);
 bool recomp_kernel_file_state_lost(void) { return false; }
 static bool profileFilesOpen;
 bool recomp_kernel_profile_files_open(void) { return profileFilesOpen; }
@@ -157,14 +157,21 @@ void recomp_d3d_sleep_until(long long)
 
 static bool frameClock;
 bool recomp_xapi_frame_clock_enabled(void) { return frameClock; }
+static bool frameLate;
+void recomp_xapi_frame_clock_set_late(bool late) { frameLate = late; }
 
 void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
 {
     ++overlays;
     draw(nullptr);
 }
+static std::vector<std::string> overlayTexts;
 void recomp_overlay_rect(float, float, float, float, std::uint32_t) {}
-float recomp_overlay_text(float, float, float, std::uint32_t, const char *) { return 0.0f; }
+float recomp_overlay_text(float, float, float, std::uint32_t, const char *text)
+{
+    if (text != nullptr) overlayTexts.emplace_back(text);
+    return 0.0f;
+}
 float recomp_overlay_text_width(const char *, float) { return 0.0f; }
 void recomp_overlay_submit(const RecompD3dPresenterTarget *, float) {}
 float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
@@ -224,6 +231,8 @@ const char *recomp_game_live_page_name(std::int32_t) { return "none"; }
 
 static unsigned lockstepStops;
 void recomp_live_stop_lockstep(void) { ++lockstepStops; }
+static unsigned lockstepStopRequests;
+void recomp_live_send_lockstep_stop(void) { ++lockstepStopRequests; }
 static unsigned batchResets;
 void recomp_live_reset_lockstep_batch(void) { ++batchResets; }
 RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs{}; }
@@ -232,7 +241,8 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
 void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
-void recomp_live_pump(std::uint64_t) {}
+static unsigned livePumps;
+void recomp_live_pump(std::uint64_t) { ++livePumps; }
 extern "C" void recomp_live_tv_set_now_ms(std::uint64_t) {}
 static std::vector<std::uint32_t> xapiRewinds;
 void recomp_live_xapi_rollback_rewind(std::uint32_t first_replayed_frame)
@@ -259,15 +269,19 @@ static std::vector<PlayerLeave> playerLeaves;
 static std::vector<PlayerLeave> hostNotifies;
 
 /* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
-   first when set, so a test can have the other player's packet arrive mid-wait. */
+   first when set (and after `arrivalAt` when set), so a test can have the other player's
+   packet arrive mid-wait. */
 static unsigned waitReadableCalls;
 static void (*arrival)();
+static std::chrono::steady_clock::time_point arrivalAt{};
 bool recomp_live_transport_wait_readable(unsigned)
 {
     ++waitReadableCalls;
-    if (arrival != nullptr) {
+    if (arrival != nullptr &&
+        (arrivalAt == std::chrono::steady_clock::time_point{} || std::chrono::steady_clock::now() >= arrivalAt)) {
         void (*arrive)() = arrival;
         arrival = nullptr;
+        arrivalAt = {};
         arrive();
     }
     return !inbox.empty();
@@ -525,6 +539,7 @@ static void resetWorld()
     presentSuppressed = gpuSuppressed = outputSuppressed = false;
     inbox.clear();
     outbox.clear();
+    overlayTexts.clear();
     vibrations.clear();
     playerLeaves.clear();
     hostNotifies.clear();
@@ -533,10 +548,12 @@ static void resetWorld()
     peer.reset();
     stops = 0u;
     lockstepStops = 0u;
+    lockstepStopRequests = 0u;
     batchResets = 0u;
     binds = unbinds = sessionBegins = sessionEnds = 0u;
     pairCalls = 0u;
     arrival = nullptr;
+    arrivalAt = {};
 }
 
 // A round start naming opponent 10.0.0.2: this side (10.0.0.1) is player 0.
@@ -888,18 +905,19 @@ static void testSaveOnMispredictedFrameHandsBack()
     while (recomp_live_rollback_frame() < 16u) runFrame();
     CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
 
-    // The real pads arrive while the save waits; the frame was wrong, so no runner stop, only a hand-back.
+    // The real pads arrive while the save waits; the frame was wrong, so the write is refused
+    // and the session hands back at the next frame boundary without stopping the runner.
     peer.know(60u);
     peer.send();
     const unsigned endsBefore = sessionEnds;
-    recomp_kernel_profile_mutation_hook();
+    CHECK(!recomp_kernel_profile_mutation_hook());
     CHECK(stops == 0u);
     CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
     const unsigned endedNotices = endedSent();
     CHECK(endedNotices >= 1u && goodbyesSent() == 0u);
     CHECK(endedReason() == 1u + RECOMP_LIVE_END_SAVE);
-    // A second write in the same frame neither waits nor tells the other player again.
-    recomp_kernel_profile_mutation_hook();
+    // A second write in the same frame is still refused without waiting or telling again.
+    CHECK(!recomp_kernel_profile_mutation_hook());
     CHECK(stops == 0u && endedSent() == endedNotices && goodbyesSent() == 0u);
 
     const Frame ended = runFrame();
@@ -927,7 +945,7 @@ static void testSaveOnConfirmedFrameGoesAhead()
     while (recomp_live_rollback_frame() < 16u) runFrame();
     peer.know(60u);
     peer.send();
-    recomp_kernel_profile_mutation_hook();
+    CHECK(recomp_kernel_profile_mutation_hook());
     CHECK(stops == 0u && goodbyesSent() == 0u);
     CHECK(recomp_live_rollback_active());
     runFrame();
@@ -1252,11 +1270,16 @@ static void testStopBitHandshake()
 
     // The session ends at the next frontier, once the other player holds every pad through the stop frame.
     CHECK(sentPads() == 14u);
-    peer.acks = 14u;
+    peer.acks = 13u;
     peer.send();
+    arrivalAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
+    arrival = [] {
+        peer.acks = 14u;
+        peer.send();
+    };
     const unsigned before = sessionEnds;
     const Frame last = runFrame();
-    CHECK(!last.ran);
+    CHECK(!last.ran && arrival == nullptr); // it waited for the ack of the pad that carries the stop
     CHECK(!recomp_live_rollback_active() && !stats().active && stats().fallback == RECOMP_NETPLAY_STATS_NONE);
     CHECK(sessionEnds == before + 1u);
     CHECK(playerLeaves.empty() && goodbyesSent() == 0u && stops == 0u);
@@ -1268,7 +1291,17 @@ static void testStopBitHandshake()
     const std::size_t sentBefore = outbox.size();
     recomp_netplay_session_on_swap();
     CHECK(outbox.size() > sentBefore);
-    CHECK(unbinds == 0u);
+    CHECK(endedSent() == 0u && unbinds == 0u);
+    // Every normal end sends D2EN behind the 500 ms tail before unbinding.
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    recomp_netplay_session_on_swap();
+    CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 0u);
+    // The notice repeats for another half second, since one burst can be lost whole.
+    for (int i = 0; i < 40 && unbinds == 0u; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        recomp_netplay_session_on_swap();
+    }
+    CHECK(endedSent() == 18u && goodbyesSent() == 0u && unbinds == 1u);
     // A stop request outside a session is ignored.
     recomp_live_request_stop();
     ends();
@@ -1326,68 +1359,90 @@ static std::string captureStderr(Fn &&fn)
     return text;
 }
 
-static void testDesyncHandsBack()
+// A failed desync check reports once per session (log, dump, D2SP, netplay card
+// mark), keeps rollback running, and keeps later checks quiet.
+static void testDesyncReportsOnceAndKeepsRollingBack()
 {
     resetWorld();
     collectDumps();
     // Non-zero bytes inside own[] must be zeroed in the dumped spans so the file matches what was hashed.
     ram[0x00878390u] = 0x5au;
     ram[0x0087ae02u] = 0xa5u;
-    peer.know(60u);
+    peer.know(50u);
     peer.send();
     CHECK(startSession());
     while (recomp_live_rollback_frame() < 31u) runFrame();
     const std::uint64_t mine = frames[30].hash;
     // The other player's hash for frame 30 differs from this side's.
+    peer.acks = sentPads();
+    peer.know(80u);
     peer.send(30u, mine ^ 1u);
-    const unsigned before = sessionEnds;
-    const Frame ended = runFrame();
-    CHECK(!ended.ran);
-    // The runner lives and the game's own Live code continues: both sides were told, nothing stopped.
-    CHECK(stops == 0u);
-    CHECK(!recomp_live_rollback_active());
-    CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
-    // This side's per-span hashes of frame 30 went out, so the other side's log names the spans.
+    Frame cont{};
+    const std::string firstLog = captureStderr([&] { cont = runFrame(); });
+    CHECK(cont.ran && stops == 0u);
+    CHECK(recomp_live_rollback_active());
+    CHECK(endedSent() == 0u && goodbyesSent() == 0u && playerLeaves.empty() && sessionEnds == 0u);
+    CHECK(firstLog.find("desync at frame 30") != std::string::npos);
+    // One D2SP burst (3 packets) for frame 30.
     std::uint32_t spanFrame = 0u;
     CHECK(spansSent(&spanFrame) == 3u && spanFrame == 30u);
-    CHECK(endedReason() == 1u + RECOMP_LIVE_END_DESYNC);
-    CHECK(playerLeaves.empty()); // the other player is still connected
-    CHECK(sessionEnds == before + 1u);
-    CHECK(!stats().active);
-    // Frames 1 and 30 recorded beside the two hashes that differed.
+    // One dump written with frames 1 and 30.
     const DumpHeader dump = checkOneDump(2u);
     CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 30u && dump.peerFrame == 30u);
     CHECK(dump.local == mine && dump.peerHash == (mine ^ 1u) && dump.current == 31u);
-    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_DESYNC && stats().window == 0u);
+    // Netplay card marks DESYNC while rollback stays active with its live window.
+    CHECK(stats().active && stats().fallback == RECOMP_NETPLAY_STATS_DESYNC &&
+        stats().window == RECOMP_ROLLBACK_WINDOW);
     {
         RecompNetplayStatsSample s{};
-        CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
+        CHECK(recomp_netplay_session_stats(&s) && s.active && s.fallback == RECOMP_NETPLAY_STATS_DESYNC &&
+            s.window == RECOMP_ROLLBACK_WINDOW);
     }
-    ends();
-    // The tail then keeps the route for the other player's last packets, including late D2SP spans.
-    CHECK(unbinds == 0u);
+
+    // Peer's D2SP for frame 30 arrives while the session is still running: logged once.
     {
-        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u};
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u, 55u, 66u};
         Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
         packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
         inbox.push_back(std::move(packet));
     }
-    const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    const std::string spanLog = captureStderr([] { runFrame(); });
     CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 11u && boundNet->peer_spans[3] == 44u);
     const std::string spansLine = "the other player's span hashes at frame 30:";
-    const std::size_t spansAt = tailLog.find(spansLine);
-    CHECK(spansAt != std::string::npos && tailLog.find(spansLine, spansAt + 1u) == std::string::npos);
+    const std::size_t spansAt = spanLog.find(spansLine);
+    CHECK(spansAt != std::string::npos && spanLog.find(spansLine, spansAt + 1u) == std::string::npos);
     // None of the made-up peer spans match this side's hashes.
-    CHECK(tailLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
-    // A subsequent tail swap does not log the same frame's peer spans a second time.
-    const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
-    CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
-    // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
-    ram[modeAddress] = 0u;
-    recomp_netplay_session_on_swap();
-    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
-    ram[modeAddress] = 5u;
-    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    CHECK(spanLog.find("; differing here: [0] [1] [2] [3] [4] [5]\n") != std::string::npos);
+
+    // Later checks (frame 60 mismatch, frame 90 mismatch) stay quiet: no log, no dump, no second D2SP.
+    collectDumps();
+    while (recomp_live_rollback_active() && recomp_live_rollback_frame() < 61u) runFrame();
+    peer.acks = sentPads();
+    peer.know(110u);
+    if (frames.size() > 60u) peer.send(60u, frames[60].hash ^ 1u);
+    const std::string laterLog = captureStderr([&] {
+        if (recomp_live_rollback_active()) runFrame();
+        while (recomp_live_rollback_active() && recomp_live_rollback_frame() < 91u) runFrame();
+        if (frames.size() > 90u) peer.send(90u, frames[90].hash ^ 1u);
+        if (recomp_live_rollback_active()) runFrame();
+    });
+    CHECK(recomp_live_rollback_active());
+    CHECK(laterLog.find("desync at frame") == std::string::npos);
+    CHECK(spansSent() == 3u);
+    CHECK(dumpsWritten().empty());
+    CHECK(stats().active && stats().fallback == RECOMP_NETPLAY_STATS_DESYNC);
+
+    // Rollback still runs the same pads and rewinds normally after a false desync.
+    CHECK(acc() == expectedAcc(92u));
+
+    // Normal end clears the card mark.
+    recomp_live_request_stop();
+    runFrame();
+    peer.acks = sentPads();
+    peer.send();
+    CHECK(!runFrame().ran);
+    CHECK(!stats().active && stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    ends();
 }
 
 // Frame 1's check only reports: the fight goes on to frame 30's, which decides.
@@ -1418,7 +1473,7 @@ static void testSessionStartDesyncReportsOnly()
     peer.send(30u, frames[30].hash);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
-    peer.goodbye(ENDED_MAGIC);
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
     CHECK(!runFrame().ran && stops == 0u);
     std::vector<std::filesystem::path> files = dumpsWritten();
     std::sort(files.begin(), files.end());
@@ -1453,6 +1508,84 @@ static void testPeerEndedWritesDump()
     CHECK(boundNet != nullptr && boundNet->peer_end_reason == 1u + RECOMP_LIVE_END_REWIND);
     const DumpHeader dump = checkOneDump(2u, 1u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
+    ends();
+}
+
+// A side late to its stop frame hears the other side's normal end first: it still runs the
+// frames it has pads for and finishes at the stop frame, without a fallback card or a dump.
+static void testPeerFinishedFirst()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(14u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u);
+    recomp_live_request_stop();
+    runFrame(); // frame 13 carries the stop: the session stops at 14
+    CHECK(recomp_live_rollback_frame() == 14u && recomp_live_rollback_active());
+    // The ack of the last pad was lost; the other side's end stands in for it.
+    peer.goodbye(ENDED_MAGIC, 0u);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 14u && stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    ends();
+
+    // The other side's stop, still some frames ahead.
+    resetWorld();
+    collectDumps();
+    peer.know(21u);
+    peer.session.local[20u].buttons |= RECOMP_LIVE_STOP_BUTTON;
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u);
+    peer.goodbye(ENDED_MAGIC, 0u);
+    unsigned ran = 0u;
+    while (ran < 30u && runFrame().ran) ++ran;
+    CHECK(recomp_live_rollback_frame() == 21u && !recomp_live_rollback_active());
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    ends();
+}
+
+// The connection drops as the match ends, so the other side's last ack never comes. This side
+// has every pad it needs: it finishes after 2 s, and the connected opponent stays in the lobby.
+static void testDropoutAtStopFrame()
+{
+    resetWorld();
+    peer.know(14u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u);
+    recomp_live_request_stop();
+    runFrame(); // frame 13 carries the stop: the session stops at 14
+    const auto began = std::chrono::steady_clock::now();
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    const auto waited = std::chrono::steady_clock::now() - began;
+    CHECK(waited > std::chrono::milliseconds(1900) && waited < std::chrono::seconds(4));
+    CHECK(recomp_live_rollback_frame() == 14u && stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    CHECK(playerLeaves.empty() && hostNotifies.empty() && goodbyesSent() == 0u);
+    ends();
+}
+
+// After a stall the other side's stop pad and its normal end arrive together, while this side
+// has guessed past the stop: it rewinds to the stop frame first.
+static void testPeerEndWaitsForRewind()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(20u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 24u) runFrame();
+    remoteChanges[20u] = static_cast<std::uint16_t>(neutral | RECOMP_LIVE_STOP_BUTTON);
+    peer.know(21u);
+    peer.acks = sentPads();
+    peer.send();
+    peer.goodbye(ENDED_MAGIC, 0u);
+    const Frame rerun = runFrame();
+    CHECK(rerun.ran && rerun.hidden && rerun.number == 20u && lockstepStops == 1u);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 21u && stats().fallback == RECOMP_NETPLAY_STATS_NONE && stops == 0u);
+    CHECK(dumpsWritten().empty());
     ends();
 }
 
@@ -1542,7 +1675,13 @@ static void testFightLeftTellsPeer()
     // Wait out finishLiveSession's 500 ms wall-clock tail so pumpLiveTail emits the ended notice and unbinds.
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     recomp_netplay_session_on_swap();
-    CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 1u);
+    CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 0u);
+    // The notice repeats for another half second, since one burst can be lost whole.
+    for (int i = 0; i < 40 && unbinds == 0u; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        recomp_netplay_session_on_swap();
+    }
+    CHECK(endedSent() == 18u && goodbyesSent() == 0u && unbinds == 1u);
     ends();
 }
 
@@ -1608,11 +1747,13 @@ static void testRematchResetsSession()
     CHECK(sessionBegins == 1u && binds == 1u && batchResets == 1u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
-    // The last match's final comparison was of frame 30 too; this match's still compares and finds the desync.
+    // The last match's final comparison was of frame 30 too; this match's still compares and reports once.
     peer.send(30u, frames.back().hash ^ 1u);
-    const Frame ended = runFrame();
-    CHECK(!ended.ran && stops == 0u);
-    CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
+    const Frame cont = runFrame();
+    CHECK(cont.ran && stops == 0u && recomp_live_rollback_active());
+    CHECK(spansSent() == 3u && stats().fallback == RECOMP_NETPLAY_STATS_DESYNC);
+    peer.goodbye();
+    runFrame();
     ends();
 }
 
@@ -1660,6 +1801,34 @@ static void testSocketWakeup()
     ends();
 }
 
+// While awaitFrontier waits on a stalled opponent (e.g. NAT rebind), the Live client keeps pumping so
+// heartbeats and relogon still run.
+static void testWaitPumpsLiveClient()
+{
+    resetWorld();
+    livePumps = 0u;
+    static std::chrono::steady_clock::time_point waitStart;
+    waitStart = std::chrono::steady_clock::now();
+    static void (*deliver)();
+    deliver = [] {
+        // Not on a clock of its own: a slow start could use that up before the wait begins.
+        if (livePumps != 0u || std::chrono::steady_clock::now() - waitStart >= std::chrono::seconds(3)) {
+            peer.know(60u);
+            peer.send();
+            return;
+        }
+        recomp_d3d_sleep_until(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (std::chrono::steady_clock::now() + std::chrono::milliseconds(20)).time_since_epoch()).count());
+        arrival = deliver;
+    };
+    arrival = deliver;
+    CHECK(startSession());
+    CHECK(livePumps >= 1u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 // A session to its window, with PC SETTINGS' choice and RECOMP_ROLLBACK_DELAY set; returns the stats it shows there.
 static RecompNetplayStatsSample sessionAtWindow(unsigned choice, const char *env)
 {
@@ -1689,8 +1858,31 @@ static void testOnlinePagesPaced()
     CHECK(sleepCalls == sleeps); // offline the free-running clock paces the guest
     frameClock = true;
     runFrame();
-    frameClock = false;
     CHECK(sleepCalls == sleeps + 1u && !recomp_live_rollback_active());
+    // The presenter hears whether the game keeps the grid: here it starts behind, then catches up.
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    frameClock = false;
+}
+
+// A fight's frame that starts late tells the presenter so, until the game is back on its grid.
+static void testLateFrameReported()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(10u);
+    CHECK(!frameLate);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    runFrame();
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    peer.goodbye();
+    runFrame();
+    ends();
 }
 
 static void testInputDelayChoice()
@@ -1716,6 +1908,222 @@ static void testNetplayStats()
     relayOn = false;
     peer.goodbye();
     runFrame();
+    ends();
+}
+
+// After a real desync, the other side sees the last KO first and asks for
+// the stop while this side's round is still live and predicted ahead. This side rewinds to
+// the stop frame, resets its lockstep, and ends right after it with no freeze and no leave.
+static void testRealDesyncStopLearnedByRewind()
+{
+    resetWorld();
+    peer.know(40u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    // Real desync at frame 30: reported once, session stays running.
+    peer.send(30u, frames[30].hash ^ 1u);
+    CHECK(runFrame().ran && recomp_live_rollback_active());
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_DESYNC);
+
+    // This side's round is still live (window == 8) and predicts frames 40..43.
+    while (recomp_live_rollback_active() && recomp_live_rollback_frame() < 44u) runFrame();
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    // The peer saw the last KO on its screen and sent the stop on frame 40, stopping at 41
+    // (never sending pads past 40).
+    remoteChanges[40u] = static_cast<std::uint16_t>(neutral | RECOMP_LIVE_STOP_BUTTON);
+    peer.know(41u);
+    peer.acks = sentPads();
+    peer.send();
+
+    // First frame rewinds to 40 and runs it hidden with the stop bit; lockstep resets once.
+    const Frame rerun = runFrame();
+    CHECK(rerun.ran && rerun.hidden && rerun.number == 40u);
+    CHECK(lockstepStops == 1u);
+    // Next frame ends immediately at 41 instead of replaying 41..43 or hanging for pads 41+.
+    const Frame stopped = runFrame();
+    CHECK(!stopped.ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 41u);
+    CHECK(lockstepStops == 1u && playerLeaves.empty() && goodbyesSent() == 0u && stops == 0u);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    ends();
+}
+
+// A 2.3 s stall with a closed window (between rounds) past frame 60 must survive
+// inside the 15 s grace and show a truthful countdown instead of ending silently at 2 s.
+static void testClosedWindowStallUsesFullGrace()
+{
+    resetWorld();
+    roundLive = false;
+    peer.know(50u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 40u) runFrame();
+    peer.acks = sentPads();
+    peer.know(70u);
+    peer.send();
+    while (recomp_live_rollback_frame() < 70u) runFrame();
+    CHECK(stats().window == 0u);
+
+    // Resume after 2.3 s (past the old 2 s cutoff, inside the 15 s grace).
+    arrivalAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(2300);
+    arrival = [] {
+        peer.know(80u);
+        peer.acks = sentPads();
+        peer.send();
+    };
+    const Frame resumedFrame = runFrame();
+    CHECK(resumedFrame.ran && resumedFrame.number == 70u && recomp_live_rollback_active());
+    CHECK(endedSent() == 0u && goodbyesSent() == 0u && playerLeaves.empty());
+    bool sawCountdown = false;
+    for (const std::string &t : overlayTexts)
+        if (t.find("ENDING THE SESSION IN 14 S") != std::string::npos ||
+            t.find("ENDING THE SESSION IN 13 S") != std::string::npos)
+            sawCountdown = true;
+    CHECK(sawCountdown);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+// The stop frame is hashed and confirmed before the session ends, and checks
+// arriving during the half-second tail are still compared.
+static void testStopFrameHashedAndComparedInTail()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    peer.send(30u, frames[30].hash);
+    runFrame(); // frame 31: frame 30 matched
+    // Forced divergence at frame 32, after the last periodic check (frame 30).
+    ram[0x0087ae54u] ^= 1u;
+    runFrames(2u); // frames 32 and 33
+    CHECK(recomp_live_rollback_frame() == 34u);
+    recomp_live_request_stop();
+    runFrame(); // frame 34 carries the stop -> session stops at 35
+    peer.acks = sentPads();
+    peer.send();
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 35u);
+    // Frame 35 was hashed and confirmed before finishLiveSession.
+    const std::uint32_t newestSlot = (boundNet->check_count + RECOMP_NETPLAY_CHECKS - 1u) % RECOMP_NETPLAY_CHECKS;
+    CHECK(boundNet->check_count >= 3u && boundNet->check_frames[newestSlot] == 35u);
+    const std::uint64_t mine35 = boundNet->check_hashes[newestSlot];
+    CHECK(mine35 != 0u);
+
+    // Peer's mismatched hash for stop frame 35 arrives during the 500 ms tail.
+    peer.send(35u, mine35 ^ 1u);
+    const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(tailLog.find("desync at frame 35") != std::string::npos);
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 35u);
+    const DumpHeader dump = checkOneDump(3u); // frames 1, 30, 35
+    CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 35u && dump.peerFrame == 35u);
+    // Later tail swaps stay quiet.
+    const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(repeatLog.find("desync at frame 35") == std::string::npos);
+    CHECK(spansSent() == 3u);
+    ends();
+}
+
+// After a rewind that fails, s.frame stays at the frontier (where RAM still is)
+// instead of counting from the older rewind target.
+static bool refuseRewindModule;
+static void dummyModuleSave(void *) {}
+static void dummyModuleRestore(const void *) {}
+static bool dummyModuleRestorable(const void *, std::size_t) { return !refuseRewindModule; }
+
+static void testFailedRewindKeepsFrontierFrame()
+{
+    resetWorld();
+    refuseRewindModule = false;
+    const RecompSyncTestModule mod{"test_refuse", 1u, dummyModuleSave, dummyModuleRestore, nullptr,
+        dummyModuleRestorable, false, nullptr, nullptr};
+    recomp_synctest_set_modules(&mod, 1u);
+
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+
+    refuseRewindModule = true;
+    peer.know(60u);
+    peer.send();
+    Frame failed{};
+    const std::string log = captureStderr([&] { failed = runFrame(); });
+    CHECK(!failed.ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 16u);
+    CHECK(log.find("frame 16 reached") != std::string::npos);
+    CHECK(log.find("frame 12 reached") == std::string::npos);
+    CHECK(endedReason() == 1u + RECOMP_LIVE_END_REWIND);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_FALLBACK);
+    // Tail packet reports frame 16, not 12.
+    outbox.clear();
+    recomp_netplay_session_on_swap();
+    std::uint32_t tailFrame = 0u;
+    for (const Packet &p : outbox)
+        if (p.size() >= RECOMP_NETPLAY_HEADER_BYTES && get32(p.data()) == MAGIC) tailFrame = get32(p.data() + 4);
+    CHECK(tailFrame == 16u);
+
+    refuseRewindModule = false;
+    recomp_synctest_set_modules(nullptr, 0u);
+    ends();
+}
+
+// If the game asked to stop its lockstep and the session ends before the stop
+// frame runs (even after stopPending was already cleared onto a queued pad), finishLiveSession
+// calls the game's own request (0x293980) and never 0x2936a0.
+static void testStopRequestDeliveredWhenSessionEndsEarly()
+{
+    // Case 1: stop request was already stamped onto a future pad (delay > 0 cleared stopPending),
+    // then the peer ends the session before that stop frame executes.
+    resetWorld();
+    setRollbackDelayEnv("2");
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 11u) runFrame(); // window opens at 10 -> chooseDelay picks 2
+    roundLive = false;
+    runFrame(); // frame 11: window closes while delay 2 stays active
+    CHECK(recomp_live_rollback_frame() == 12u && stats().delay == 2u);
+    recomp_live_request_stop();
+    runFrame(); // frame 12: stamps RECOMP_LIVE_STOP_BUTTON onto pad 14 and clears stopPending
+    std::uint16_t pad14 = 0u;
+    CHECK(sentPad(14u, &pad14) && (pad14 & RECOMP_LIVE_STOP_BUTTON) != 0u);
+    CHECK(lockstepStops == 0u && lockstepStopRequests == 0u);
+    // Session ends at frame 13 before frame 14 runs.
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(lockstepStopRequests == 1u && lockstepStops == 0u);
+    setRollbackDelayEnv("0");
+    ends();
+
+    // Case 2: stop request still pending (not even stamped on a pad yet) when session ends early.
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(5u);
+    recomp_live_request_stop();
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(lockstepStopRequests == 1u && lockstepStops == 0u);
+    ends();
+
+    // Case 3: when no stop was requested, an early end does NOT call 0x293980.
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(5u);
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(lockstepStopRequests == 0u && lockstepStops == 0u);
     ends();
 }
 
@@ -1777,9 +2185,17 @@ int main()
     run("non-zero active pad routing and rumble", testActivePadNonZero);
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
     run("stop bit handshake", testStopBitHandshake);
-    run("desync hands the fight back", testDesyncHandsBack);
+    run("desync reports once and keeps rolling back", testDesyncReportsOnceAndKeepsRollingBack);
+    run("real desync stop learned by rewind", testRealDesyncStopLearnedByRewind);
+    run("closed window stall uses full 15s grace", testClosedWindowStallUsesFullGrace);
+    run("stop frame hashed and compared in tail", testStopFrameHashedAndComparedInTail);
+    run("stop request delivered when session ends early", testStopRequestDeliveredWhenSessionEndsEarly);
+    run("failed rewind keeps frontier frame", testFailedRewindKeepsFrontierFrame);
     run("a session-start desync only reports", testSessionStartDesyncReportsOnly);
     run("the other side's failed session writes desync spans", testPeerEndedWritesDump);
+    run("the other side finished first", testPeerFinishedFirst);
+    run("a dropout at the stop frame ends gently", testDropoutAtStopFrame);
+    run("the other side's end waits for a due rewind", testPeerEndWaitsForRewind);
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
     run("fight left tells the peer", testFightLeftTellsPeer);
@@ -1787,7 +2203,9 @@ int main()
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
+    run("the frontier wait keeps pumping the Live client", testWaitPumpsLiveClient);
     run("online pages outside a fight are paced", testOnlinePagesPaced);
+    run("a late frame is reported to the presenter", testLateFrameReported);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);
     run("skip hidden draw in Live mode", testSkipHiddenDrawLive);

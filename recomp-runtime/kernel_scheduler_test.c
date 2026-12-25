@@ -5,10 +5,12 @@
 #include "xapi_time_adapter.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { WORKER = 0x123400u, APC = 0x123410u, HOST_PEER = 0x123420u, HOST_SPINNER = 0x123430u,
-    SLEEPER = 0x123440u, VBLANK_SERVER = 0x123450u, STATE = 0x2000u, LOCK = 0x2100u, INTERVAL = 0x2200u, MAIN_ESP = 0x8000u };
+    SLEEPER = 0x123440u, VBLANK_SERVER = 0x123450u, STATE_PROBE = 0x123460u,
+    STATE = 0x2000u, LOCK = 0x2100u, INTERVAL = 0x2200u, MAIN_ESP = 0x8000u };
 static uint32_t events[2], handles[2], turns[2], apcs[2];
 static int passed = 1;
 
@@ -192,8 +194,98 @@ static void check_compare_memory_ulong(void)
     check("compare no match", KERNEL(269u, block, 16u, 1u), 0u);
 }
 
+/* Runs on a worker thread so current_thread != 0, then verifies restore puts
+   current_thread back to the snapshot's thread before restoring itself to exit. */
+static void *probe_main_state;
+static int probe_ran;
+
+static void state_probe_worker(void)
+{
+    const size_t size = recomp_kernel_thread_state_size();
+    void *self_state = malloc(size);
+    check("probe alloc", self_state != NULL, 1u);
+    if (self_state != NULL) {
+        const uint32_t self_id = recomp_kernel_current_thread_id();
+        check("probe runs off main thread", self_id != 1u, 1u);
+        recomp_kernel_thread_state_save(self_state);
+        recomp_kernel_thread_state_restore(probe_main_state);
+        check("restore updates current_thread", recomp_kernel_current_thread_id(), 1u);
+        recomp_kernel_thread_state_restore(self_state);
+        check("restore back to worker", recomp_kernel_current_thread_id(), self_id);
+        free(self_state);
+    }
+    probe_ran = 1;
+    kernel_return(2u, 0u);
+}
+
+/* Exercises thread-state restore over events, next_event_handle, current_thread,
+   newly created threads and thread_high_water. */
+static void check_thread_state_restore(void)
+{
+    const size_t size = recomp_kernel_thread_state_size();
+    void *before = malloc(size), *after = malloc(size);
+    check("state restore buffers", before != NULL && after != NULL, 1u);
+    if (before == NULL || after == NULL) {
+        free(before);
+        free(after);
+        return;
+    }
+
+    check("base event", KERNEL(189u, STATE, 0u, 1u, 1u), 0u);
+    const uint32_t base_event = *recomp_memory_u32(STATE);
+    RecompGuestStackRange stacks[32];
+    const size_t stacks_before = recomp_kernel_thread_stack_ranges(stacks, 32u);
+    recomp_kernel_thread_state_save(before);
+
+    /* Create an event and a suspended thread after the save. */
+    check("later event", KERNEL(189u, STATE, 0u, 1u, 0u), 0u);
+    const uint32_t later_event = *recomp_memory_u32(STATE);
+    check("later thread", KERNEL(255u, STATE, 0u, 0x4000u, 0x40u, 0u,
+        STATE_PROBE, 0u, 1u, 0u, 0u), 0u);
+    const uint32_t later_thread = *recomp_memory_u32(STATE);
+    check("later thread visible", KERNEL(246u, later_thread, 0u, STATE + 4u), 0u);
+    check("stack ranges grew", recomp_kernel_thread_stack_ranges(stacks, 32u), stacks_before + 1u);
+    recomp_kernel_thread_state_save(after);
+
+    /* Restoring `before` must drop later_event, rewind next_event_handle,
+       and clear the slot of later_thread so a fresh create reuses its handle. */
+    recomp_kernel_thread_state_restore(before);
+    check("base event survives restore", KERNEL(246u, base_event, 0u, STATE + 4u), 0u);
+    check("later event dropped by restore", KERNEL(246u, later_event, 0u, STATE + 4u), 0xc0000008u);
+    check("recreate event", KERNEL(189u, STATE, 0u, 1u, 0u), 0u);
+    check("next_event_handle restored", *recomp_memory_u32(STATE), later_event);
+    check("later thread hidden after restore", KERNEL(246u, later_thread, 0u, STATE + 4u), 0xc0000008u);
+    check("stack ranges shrunk", recomp_kernel_thread_stack_ranges(stacks, 32u), stacks_before);
+
+    /* Restoring `after` from lower thread_high_water must raise thread_high_water back. */
+    recomp_kernel_thread_state_restore(after);
+    check("thread_high_water raised on restore", KERNEL(246u, later_thread, 0u, STATE + 4u), 0u);
+    check("stack ranges restored", recomp_kernel_thread_stack_ranges(stacks, 32u), stacks_before + 1u);
+
+    /* Restore `before` again and create a new thread: if restore left the later
+       thread slot uncleared, this create would skip it and return a higher handle. */
+    recomp_kernel_thread_state_restore(before);
+    check("recreate thread", KERNEL(255u, STATE, 0u, 0x4000u, 0x40u, 0u,
+        STATE_PROBE, 0u, 1u, 0u, 0u), 0u);
+    const uint32_t reused_thread = *recomp_memory_u32(STATE);
+    check("cleared thread slot reused", reused_thread, later_thread);
+
+    /* Save main-thread state with reused_thread present, then run it to test current_thread restore. */
+    recomp_kernel_thread_state_save(after);
+    probe_main_state = after;
+    probe_ran = 0;
+    check("resume probe thread", KERNEL(224u, reused_thread, 0u), 0u);
+    check("join probe thread", KERNEL(234u, reused_thread, 1u, 0u, 0u), 0u);
+    check("probe thread ran", probe_ran, 1u);
+    probe_main_state = NULL;
+
+    free(before);
+    free(after);
+}
+
 static RecompFunction lookup(uint32_t address)
 {
+    if (address == STATE_PROBE) return state_probe_worker;
     if (address == VBLANK_SERVER) return vblank_server;
     if (address == SLEEPER) return sleeper;
     if (address == WORKER) return worker;
@@ -283,5 +375,6 @@ int main(void)
     check_vblank_servers("vblank server work per frame, refresh at the frame's end", 0u);
     check_vblank_servers("vblank server work per frame, refresh 5 ms later", UINT64_C(5000000));
     recomp_xapi_frame_clock_set_enabled(false);
+    check_thread_state_restore();
     return passed ? 0 : 1;
 }
