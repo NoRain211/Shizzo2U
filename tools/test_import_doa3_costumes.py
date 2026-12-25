@@ -1888,6 +1888,84 @@ class BoosterLayoutTests(unittest.TestCase):
             import json
             receipt = json.loads((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).read_text(encoding="utf-8"))
             self.assertEqual(receipt["layout"], import_doa3_costumes.DOA3_DISC_LAYOUT)
+            self.assertNotIn("include_duplicates", receipt)
+
+    def test_disc_include_duplicates_recorded_in_receipt_and_serialized_across_writers(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            doa3_dir = Path(tmp) / "doa3"
+            self._make_disc_dir(doa3_dir, ("kas08", "kas07", "kas06", "kas03", "kas02", "kas00"))
+            mods = Path(tmp) / "mods"
+            tmpls = {"kas": (b"tx", b"tc")}
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert([])):
+                rc = import_doa3_costumes.import_doa3_disc(
+                    doa3_dir, tmp, mods, jobs=1, include_duplicates=True
+                )
+            self.assertEqual(rc, 0)
+            receipt_path = mods / import_doa3_costumes.DOA3_DISC_RECEIPT
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(receipt, {"layout": import_doa3_costumes.DOA3_DISC_LAYOUT, "include_duplicates": True})
+
+            # A partial --only refresh on a current layout-5 --include-duplicates install keeps the receipt.
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert([])):
+                rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, only=["kas08"], jobs=1)
+            self.assertEqual(rc, 0)
+            self.assertTrue(receipt_path.is_file())
+
+            # Concurrent writers serialize via _mod_write_lock so a second import cannot
+            # read a stale manifest and leave orphaned duplicate files on disk.
+            entered = threading.Event()
+            release = threading.Event()
+            events = []
+
+            def locked_parallel(_fn, tasks, _jobs):
+                stems = [t[0] for t in tasks]
+                events.append(("start", len(stems)))
+                if len(events) == 1:
+                    entered.set()
+                    release.wait(timeout=5.0)
+                events.append(("end", len(stems)))
+                return [(t[0], f"OX_{t[0]}".encode(), f"OC_{t[0]}".encode(), None) for t in tasks]
+
+            results = []
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=locked_parallel):
+                t1 = threading.Thread(
+                    target=lambda: results.append(
+                        import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1, include_duplicates=True)
+                    )
+                )
+                t2 = threading.Thread(
+                    target=lambda: results.append(
+                        import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1, include_duplicates=False)
+                    )
+                )
+                t1.start()
+                self.assertTrue(entered.wait(timeout=5.0))
+                t2.start()
+                # t2 must block on _mod_write_lock until t1 releases and finishes publishing.
+                self.assertEqual(len(events), 1)
+                release.set()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+            self.assertEqual(results, [0, 0])
+            self.assertEqual(events[0][0], "start")
+            self.assertEqual(events[1][0], "end")
+            self.assertEqual(events[2][0], "start")
+            self.assertEqual(events[3][0], "end")
+            # Final default-only writer saw t1's manifest and cleaned up every duplicate file.
+            mod_dir = mods / "doa3-disc"
+            manifest = json.loads((mod_dir / "costumes/._doa3_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(manifest["stems"]), {"kas08", "kas07", "kas06"})
+            self.assertFalse((mod_dir / "costumes/05/s00_2.xpr").exists())
+            self.assertFalse((mod_dir / "costumes/05/s00_2h1.xpr").exists())
+            self.assertFalse((mod_dir / "costumes/05/s00_2h2.xpr").exists())
 
 
 if __name__ == "__main__":
