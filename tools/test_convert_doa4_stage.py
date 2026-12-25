@@ -46,7 +46,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
 
     def test_manifest(self) -> None:
-        stage = conv.build_manifest("POL", None, [(0, 1, 0, 1, 0, 1)] * 3)
+        stage = conv.build_manifest("POL", None, [{(0, 0, 0), (1, 1, 1)}] * 3)
         self.assertEqual([m["model_index"] for m in stage["models"]], [0, 1, 2])
         self.assertEqual(stage["lighting"]["fog"], {"mode": 0})
         area = stage["areas"][0]
@@ -56,23 +56,61 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertNotIn("effects", stage)
 
     def test_room_walls_hide_together(self) -> None:
-        # West wall, its door behind it, the floor, a lamp, a low table. The arena is x -2..3, z -3.5..2.5.
+        # West wall, its door behind it, the floor, a lamp, a low table, the next room's floor, a corner
+        # pillar. The arena is x -2..3, z -3.5..2.5.
         bounds = [(-2.2, -2.04, 0, 3, -1.5, 6.8), (-3.8, -2.1, 0, 3, -1.5, 12), (-2.1, 3.1, -0.1, 0, -3.6, 2.6),
-                  (0.2, 0.6, 2.0, 3.0, -0.7, -0.3), (0.4, 2.3, 0, 0.5, -3.2, -1.4)]
-        pieces = conv.build_manifest("KYR", None, bounds)["effects"]["fade"]["pieces"]
-        self.assertEqual([p["model_index"] for p in pieces], [0, 1, 3])
+                  (0.2, 0.6, 2.0, 3.0, -0.7, -0.3), (0.4, 2.3, 0, 0.5, -3.2, -1.4),
+                  (-4, -2, -0.1, 0, -2, 2), (-3, -2.5, 0, 3, 2.6, 3.1)]
+        shapes = [{(x, y, z) for x in b[:2] for y in b[2:4] for z in b[4:]} for b in bounds]
+        pieces = conv.build_manifest("KYR", None, shapes)["effects"]["fade"]["pieces"]
+        self.assertEqual([p["model_index"] for p in pieces], [0, 1, 3, 6])
         self.assertEqual(pieces[0]["vertices"], pieces[1]["vertices"])
         self.assertEqual({v[0] for v in pieces[0]["vertices"]}, {-2})
         self.assertEqual({v[1] for v in pieces[2]["vertices"]}, {2.0, 3.0})
+        self.assertEqual(len(pieces[3]["triangles"]), 4)  # the west wall and the north one
         for piece in pieces:
             self.assertLess(max(max(t) for t in piece["triangles"]), len(piece["vertices"]))
+
+    def test_a_room_in_one_object_is_cut_into_walls(self) -> None:
+        # Kyoto Room's arena, x -2..3, z -3.5..2.5: one strip is the floor, then the west wall, then the east one.
+        points = [(-2, 0, -3), (-2, 0, 2), (3, 0, -3), (3, 0, 2), (-2, 3, -3), (-2, 3, 2), (3, 3, -3), (3, 3, 2)]
+        vb = b"".join(struct.pack("<8f", *point, *[0] * 5) for point in points)
+        strips = [[0, 1, 2, 3], [0, 4, 1, 5], [2, 3, 6, 7]]
+        ib = conv._stitch_strips(strips)
+        room = [vb, ib, [conv._Submesh(0, len(ib) // 2 - 2, 9, 0, -1, None)], conv._vb_bounds(vb), 0]
+        outline = conv.ARENAS["KYR"]
+
+        def triangles(cand):
+            indices, found = struct.unpack(f"<{len(cand[1]) // 2}H", cand[1]), []
+            for part in cand[2]:
+                for i in range(part.start, part.start + part.count):
+                    tri = [struct.unpack_from("<3f", cand[0], n * 32) for n in indices[i : i + 3]]
+                    if len(set(tri)) == 3:
+                        if (i - part.start) % 2:
+                            tri.reverse()
+                        turn = tri.index(min(tri))  # the same order means the same side faces out
+                        found.append(tuple(tri[turn:] + tri[:turn]))
+            return found
+
+        cut = conv._split_walls([room], outline)
+        self.assertEqual([len(triangles(cand)) for cand in cut], [2, 2, 2])
+        self.assertEqual(sorted(t for cand in cut for t in triangles(cand)), sorted(triangles(room)))
+        self.assertEqual([part.diffuse for cand in cut for part in cand[2]], [9] * 3)
+        shapes = [{point for tri in triangles(cand) for point in tri} for cand in cut]
+        pieces = conv._fade_effects(shapes, outline)["fade"]["pieces"]
+        self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2), (2, 3)])
+        # The same parts of a second object join the first one's walls. A prop stays whole.
+        prop = [struct.pack("<24f", *[0] * 24), struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 9, 0, -1, None)], (0,) * 6, 0]
+        again = conv._split_walls([room, room, prop], outline)
+        self.assertEqual([len(triangles(cand)) for cand in again[:4]], [2, 4, 4, 2])
+        self.assertEqual(again[4], prop)
 
     def test_convert_synthetic_xpr2_to_xpr0(self) -> None:
         hdr_only = inspect_tests._make_synthetic_xpr2()
         # Include the complete 512x256 DXT5 base level at offset 0x2000.
-        # Put 1 vertex at VBUF offset 0x4000 (FLOAT3 pos=(1,2,3), DEC3N, FLOAT16_2 uv=(0.5, 0.25))
+        # Put 1 vertex at VBUF offset 0x4000 (FLOAT3 pos=(11,2,3), DEC3N, FLOAT16_2 uv=(0.5, 0.25))
         data_sec = bytearray(0x22000)
-        struct.pack_into(">3fI2e", data_sec, 0x4000, 1.0, 2.0, 3.0, 1023 << 11, 0.5, 0.25)
+        struct.pack_into(">3fI2e", data_sec, 0x4000, 11.0, 2.0, 3.0, 1023 << 11, 0.5, 0.25)
         struct.pack_into(">3H", data_sec, 0x5000, 0, 1, 2)
         tp_buf = hdr_only + bytes(data_sec)
 
@@ -96,16 +134,22 @@ class TestConvertDoa4Stage(unittest.TestCase):
 
         # Verify first converted vertex at data section start (hdr_sz)
         v0 = struct.unpack_from("<8f", xpr0, hdr_sz)
-        self.assertAlmostEqual(v0[0], 1.0, places=3)
+        self.assertAlmostEqual(v0[0], 11.0, places=3)
         self.assertAlmostEqual(v0[1], 2.0, places=3)
         self.assertAlmostEqual(v0[2], 3.0, places=3)
         self.assertAlmostEqual(v0[4], 1.0, places=3)
         self.assertAlmostEqual(v0[6], 0.5, places=3)
         self.assertAlmostEqual(v0[7], 0.25, places=3)
 
+        # A stage whose fight is not at its origin moves under the arena.
+        moved, stats = conv.convert_xpr2_to_doa2u_xpr0(tp_buf, stage_code="CP")
+        x, y, z = struct.unpack_from("<3f", moved, stats["xpr0_header_size"])
+        self.assertEqual((round(x, 3), round(y, 3), round(z, 3)), (6.6, 1.9, 3.0))
+
     def test_floor_diffuse_uv_alpha_and_mip(self) -> None:
         header = inspect_tests._make_synthetic_xpr2(floor=True)
         data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
         struct.pack_into(">2e", data, 0x4010, 0.75, 0.25)
         struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
         struct.pack_into(">H", data, 0x18000, 0x1234)
@@ -122,19 +166,64 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual((struct.unpack_from("<I", xpr, texture + 12)[0] >> 16) & 15, 2)
         self.assertEqual(struct.unpack_from("<H", xpr, vb + 64 * 32 + 0x10000)[0], 0x1234)
 
-        # Only the first authored mip fits, so sampling the black base would fail.
-        small, _ = conv.convert_xpr2_to_doa2u_xpr0(tp, max_xpr_bytes=0x5000)
-        self.assertEqual(len(small), 0x5000)
-        self.assertEqual(struct.unpack_from("<H", small, vb + 64 * 32)[0], 0x1234)
-        with self.assertRaises(ValueError):
-            conv.convert_xpr2_to_doa2u_xpr0(tp, max_xpr_bytes=0x800)
         with self.assertRaises(ValueError):
             conv.convert_xpr2_to_doa2u_xpr0(tp[:len(header) + 0x7000])
+
+    def test_scenery_is_placed_and_actors_dropped(self) -> None:
+        # Object 2 stands alone, moved and turned a quarter about Y; 0 and 1 are an actor's joints.
+        turned = (0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 5, 6, 7, 1)
+        nodes = [(conv.IDENTITY, 0, -1, 1), (conv.IDENTITY, 1, 0, 0), (turned, 2, -1, 0)]
+        hie = bytearray(0x30 + 12 + len(nodes) * 0x50)
+        hie[:3] = b"Hie"
+        struct.pack_into(">I", hie, 0x14, len(nodes))
+        struct.pack_into(">I", hie, 0x20, 0x30)
+        for i, (matrix, *links) in enumerate(nodes):
+            struct.pack_into(">I", hie, 0x30 + i * 4, 0x3C + i * 0x50)
+            struct.pack_into(">16f3h", hie, 0x3C + i * 0x50, *matrix, *links)
+        placed = conv._placed_objects(b"XPR2" + hie)
+        self.assertEqual(placed, {2: turned})
+        moved = conv._place_vertices(struct.pack("<8f", 1, 2, 3, 1, 0, 0, 0.5, 0.25), 32, True, placed[2])
+        self.assertEqual(struct.unpack("<8f", moved), (8, 8, 6, 0, 0, -1, 0.5, 0.25))
+
+    def test_glows_are_left_out(self) -> None:
+        def record(destination_factor):
+            draw = bytearray(0x100)
+            struct.pack_into(">4I", draw, 0x10, destination_factor, 3, 1, 0xC0)
+            struct.pack_into(">3I", draw, 0x50, 1, 6, destination_factor)
+            return draw
+
+        obj = bytearray(0x40)
+        obj[:6] = b"ObjGeo"
+        struct.pack_into(">I", obj, 0x14, 2)
+        struct.pack_into(">I", obj, 0x20, 0x30)
+        struct.pack_into(">2I", obj, 0x30, 0x40, 0x140)
+        mdl = bytearray(0x40)
+        mdl[:6] = b"MdlGeo"
+        struct.pack_into(">I", mdl, 0x14, 1)
+        struct.pack_into(">I", mdl, 0x20, 0x30)
+        struct.pack_into(">I", mdl, 0x30, 0x40)
+        mdl += obj + record(1) + record(7)
+        header = struct.pack(">4s3I4s3I", b"XPR2", 0, 0, 1, b"USER", 0x14, len(mdl), 0)
+        parts = conv._extract_mdlgeo_submeshes(header + mdl)[0, 0]
+        self.assertEqual([(part.start, part.blend) for part in parts], [(7, True)])
+
+    def test_props_on_the_start_spot_are_loose(self) -> None:
+        def stream(*points):
+            # The last vertex is at the origin, and the strip does not use it.
+            vertices = b"".join(struct.pack("<8f", *point, *[0] * 5) for point in (*points, (0, 0, 0)))
+            return [(vertices, struct.pack("<3H", 0, 1, 2), 32)]
+
+        self.assertTrue(conv._is_loose_prop(stream((-1, 0, 0), (1, 0.01, 0.5), (0, 0, 1))))  # debris
+        self.assertTrue(conv._is_loose_prop(stream((-3, -3, -3), (3, 3, 3), (3, -3, 3))))  # a hollow globe
+        self.assertTrue(conv._is_loose_prop(stream((0, 0, 0), (0, 8, 0), (0, 8, -8))))  # a standing sprite
+        self.assertFalse(conv._is_loose_prop(stream((-9, 0, -5), (9, 0, 5), (5, 3, 9))))  # floor and wall
+        self.assertFalse(conv._is_loose_prop(stream((-0.5, 3, 0), (0.5, 4, 0), (0, 3, 1))))  # a lamp overhead
 
     def test_prelit_color_and_lightmap(self) -> None:
         for floor in (False, True):
             header = inspect_tests._make_synthetic_xpr2(floor=floor, lightmap=True)
             data = bytearray(0x22000)
+            struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
             struct.pack_into(">I4e", data, 0x400C, 0xFF684321, 0.25, 0.5, 0.75, 1)
             struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
             xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)
@@ -158,6 +247,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         struct.pack_into(">HHIBBBB", header, decl + 0x7C, 0, 12, 0x002A2190, 0, 3, 0, 0)
         header[decl + 0x88 + 10] = 0
         data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
         struct.pack_into(">I4e", data, 0x400C, 1023 << 11, 0.25, 0.5, 0.75, 1)
         struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
         xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)

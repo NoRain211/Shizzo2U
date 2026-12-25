@@ -37,6 +37,11 @@ X360_TO_XBOX_D3DFMT: Dict[int, Tuple[int, int, int]] = {
     0x06: (XBOX_D3DFMT_A8R8G8B8, 1, 4),
 }
 
+X360_FMT_8_8 = 0x0A
+
+# The dojo's wooden floor names a placeholder where DOA4 puts the mirrored room; the wood is in slot one.
+MIRROR_FLOORS = {("NY", 698): 695}
+
 
 def align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) & ~(alignment - 1)
@@ -243,8 +248,11 @@ def convert_index_buffer(raw_ib: bytes, max_vertex: Optional[int] = None) -> byt
     if len(cur) >= 3:
         strips.append(cur)
 
-    if not strips:
-        return b""
+    return _stitch_strips(strips)
+
+
+def _stitch_strips(strips: List[List[int]]) -> bytes:
+    """Join strips into one LE strip."""
     stitched: List[int] = []
     for strip in strips:
         if stitched:
@@ -265,6 +273,11 @@ ARENAS = {
     "KYR": ((-2, -3.5), (-2, 2.5), (3, 2.5), (3, -3.5)),
     "POL": ((-5.5, -5.65), (-4.55, -0.5), (-3.85, 0.5), (-2.25, 1.25),
             (2.25, 1.25), (3.85, 0.5), (4.55, -0.5), (5.5, -5.65)),
+    "CP": ((-3.2, -6.5), (-3.2, 6.5), (3.0, 6.5), (3.0, -6.5)),
+    "NY": ((-4.3, -3.9), (-4.3, 1.9), (7.1, 1.9), (7.1, -3.9)),
+    # Six sides, so that each of the lab's curved rails lies behind one.
+    "RAY": tuple((-5.6 * math.cos(i * math.pi / 3), 5.6 * math.sin(i * math.pi / 3)) for i in range(6)),
+    "TS2": ((-3.1, -6.6), (-6.95, 2.6), (-2.9, 4.7), (2.9, 4.7), (6.95, 2.6), (3.1, -6.6)),
 }
 
 
@@ -368,12 +381,16 @@ def _extract_mdlgeo_submeshes(tp_buf: bytes) -> Dict[Tuple[int, int], List[_Subm
             if lightmap in (-1, 0xFFFFFFFF):
                 lightmap, light_uv = -1, None
             material = ()
-            blend = cutout = cull = 0
+            blend = add = cutout = cull = 0
             if tex_tbl_off >= 0xB4 and abs_s + 0xB4 <= len(mdl_geo):
                 material = struct.unpack_from(">13f", mdl_geo, abs_s + 0x80)
                 if not all(math.isfinite(value) for value in material):
                     raise ValueError("Non-finite stage material")
-                blend, cutout, cull = (struct.unpack_from(">I", mdl_geo, abs_s + n)[0] for n in (0x50, 0x60, 0x70))
+                blend, add, cutout, cull = struct.unpack_from(">I4xI4xI12xI", mdl_geo, abs_s + 0x50)
+            # shortcut: glows add to the frame (destination factor 1). DOA2U's blocks only blend by
+            # alpha, which draws their black parts, so leave them out until a hook sets the factor.
+            if blend and add == 1:
+                continue
             # The cloud layer modulates the lit relief. Baked lightmaps already include shading.
             lit = light_uv is None or shader == 42
             # shortcut: one opacity for the opera floor, the mean of its mask (198..255);
@@ -474,31 +491,72 @@ def _used_vertices(le_vb: bytes, le_ib: bytes, stride: int) -> Tuple[bytes, byte
             struct.pack(f"<{len(indices)}H", *(place[i] for i in indices)))
 
 
-DOA2U_STAGE_XPR_MAX_BYTES = 0x600000  # 6 MB: exact DOA2U stage slot XPR buffer
+# The custom stage runtime's limits (custom_stage_bundle.h): the game's .xpr slot holds the
+# header, and memory above the console's holds the vertices and textures.
+MAX_XPR_HEADER_BYTES = 0x600000
+MAX_XPR_DATA_BYTES = 0x3000000
 
 
-def _downscale_texture_2x(
-    data: bytes, width: int, height: int, block_dim: int, bpb: int
-) -> Tuple[bytes, int, int]:
-    """Halve a linear texture's dimensions (2x box/block subsample) to fit DOA2U's 6 MB slot."""
-    new_w = max(block_dim, width // 2)
-    new_h = max(block_dim, height // 2)
-    if new_w == width and new_h == height:
-        return data, width, height
-    bw = max(1, (width + block_dim - 1) // block_dim)
-    bh = max(1, (height + block_dim - 1) // block_dim)
-    nbw = max(1, (new_w + block_dim - 1) // block_dim)
-    nbh = max(1, (new_h + block_dim - 1) // block_dim)
-    out = bytearray(nbw * nbh * bpb)
-    for y in range(nbh):
-        sy = min(bh - 1, y * 2)
-        for x in range(nbw):
-            sx = min(bw - 1, x * 2)
-            src_off = (sy * bw + sx) * bpb
-            dst_off = (y * nbw + x) * bpb
-            if src_off + bpb <= len(data):
-                out[dst_off : dst_off + bpb] = data[src_off : src_off + bpb]
-    return bytes(out), new_w, new_h
+IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def _placed_objects(tp_buf: bytes) -> Dict[int, Tuple[float, ...]]:
+    """Each scenery object's 4x4 matrix (row vectors), by object index.
+
+    A node with a parent or children is a joint of an actor (an animal, a spectator) that
+    DOA4's code moves. Without its motion the parts would lie at the middle of the arena.
+    The matrices only turn and move, so normals keep their length.
+    """
+    at = tp_buf.find(b"Hie\0")
+    if at < 0:
+        return {}
+    count, table = (struct.unpack_from(">I", tp_buf, at + n)[0] for n in (0x14, 0x20))
+    placed = {}
+    for i in range(count):
+        node = at + struct.unpack_from(">I", tp_buf, at + table + i * 4)[0]
+        index, parent, children = struct.unpack_from(">3h", tp_buf, node + 0x40)
+        if parent < 0 and children == 0:
+            placed[index] = struct.unpack_from(">16f", tp_buf, node)
+    return placed
+
+
+def _place_vertices(le_vb: bytes, stride: int, normals: bool, m: Tuple[float, ...]) -> bytes:
+    """Move positions (and turn normals) of a LE vertex buffer by a node's matrix."""
+    out = bytearray(le_vb)
+    for at in range(0, len(out), stride):
+        for n, w in ((0, 1.0), (12, 0.0))[: 1 + normals]:
+            x, y, z = struct.unpack_from("<3f", out, at + n)
+            struct.pack_into("<3f", out, at + n, *(x * m[a] + y * m[4 + a] + z * m[8 + a] + w * m[12 + a] for a in range(3)))
+    return bytes(out)
+
+
+def _is_loose_prop(strips: List[Tuple[bytes, bytes, int]]) -> bool:
+    """Whether an object (its strips: vertices, indices, stride) lies where the fight starts, so DOA4's code must place it elsewhere.
+
+    Breakables, their debris, effect sprites and vehicles are modelled around the origin.
+    """
+    meshes = [[struct.unpack_from("<3f", vb, i * stride) for i in struct.unpack(f"<{len(ib) // 2}H", ib)]
+              for vb, ib, stride in strips]
+    (x0, x1), (y0, y1), (z0, z1) = ((min(axis), max(axis)) for axis in zip(*(p for strip in meshes for p in strip)))
+    half = max(-x0, x1, -z0, z1)
+    if y0 > 1.7 or (x0 > 1 or x1 < -1 or z0 > 1 or z1 < -1):
+        return False
+    if half < 1.5 and y1 > -1.5 or half < 4.6 and y1 > 0.2 and abs(x0 + x1) < 1 and abs(z0 + z1) < 1:
+        return True
+    if y1 < 0.2 or half > 10:
+        return False
+    # Nothing else of a prop's size may have a triangle edge through the fighters' space.
+    for strip in meshes:
+        for tri in zip(strip, strip[1:], strip[2:]):
+            if len(set(tri)) < 3:
+                continue
+            for i in range(3):
+                a, b = tri[i - 1], tri[i]
+                for t in (0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875):
+                    x, y, z = (p + (q - p) * t for p, q in zip(a, b))
+                    if 0.2 < y < 1.7 and x * x + z * z < 1:
+                        return True
+    return False
 
 
 def _vb_bounds(le_vb: bytes, stride: int = 32) -> Tuple[float, float, float, float, float, float]:
@@ -535,23 +593,31 @@ def _shift_vb_y(le_vb: bytes, dy: float, stride: int) -> bytes:
     return bytes(out)
 
 
-def convert_xpr2_to_doa2u_xpr0(
-    tp_buf: bytes, max_xpr_bytes: int = DOA2U_STAGE_XPR_MAX_BYTES, *, stage_code: str = ""
-) -> Tuple[bytes, Dict[str, object]]:
+def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[bytes, Dict[str, object]]:
     """Convert a DOA4 XPR2 stage_<CODE>.tp into a DOA2U XPR0 stage.xpr binary."""
     info = inspector.parse_xpr2(tp_buf)
     data_base = info.data_base
     submesh_map = _extract_mdlgeo_submeshes(tp_buf)
+    placed = _placed_objects(tp_buf)
 
     # 1. Convert geometry: one object per vertex stream and pair of texture coordinates.
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     for obj_idx, obj in enumerate(info.obj_geos):
+        if placed and obj_idx not in placed:
+            continue
+        # An object with two-channel bump maps only carries the frames of a water effect.
+        if any(0 <= part.diffuse < len(info.textures) and info.textures[part.diffuse].format_code == X360_FMT_8_8
+               for (index, _), parts in submesh_map.items() if index == obj_idx for part in parts):
+            continue
+        own: List[List[object]] = []
         for local_gd_idx, gd in enumerate(obj.geodecls):
             groups: List[List[_Submesh]] = []
             for part in submesh_map.get((obj_idx, local_gd_idx), []):
                 if part.count < 3 or part.diffuse == 0xFFFFFFFF:
                     continue
+                if (stage_code, part.diffuse) in MIRROR_FLOORS:
+                    part = part._replace(diffuse=MIRROR_FLOORS[stage_code, part.diffuse], uv=1)
                 if part.diffuse >= len(info.textures) or part.lightmap >= len(info.textures):
                     raise ValueError("Invalid stage diffuse or lightmap index")
                 for group in groups:
@@ -580,6 +646,8 @@ def convert_xpr2_to_doa2u_xpr0(
                 stride = _VERTEX_STRIDE[binding]
                 opacity = min(part.opacity for part in group)
                 le_vb = convert_vertex_buffer(raw_vb, gd, group[0].uv, light_uv, binding, opacity)
+                if placed.get(obj_idx, IDENTITY) != IDENTITY:
+                    le_vb = _place_vertices(le_vb, stride, binding != 3, placed[obj_idx])
 
                 bounds = _vb_bounds(le_vb, stride)
                 # Skip flat Z=0 origin overlay/curtain/billboard templates (e.g. POL Obj[0..9], Obj[15]).
@@ -604,7 +672,10 @@ def convert_xpr2_to_doa2u_xpr0(
                     continue
                 if len(groups) > 1:
                     le_vb, le_ib = _used_vertices(le_vb, le_ib, stride)
-                candidates.append([le_vb, le_ib, subblocks, bounds, binding])
+                own.append([le_vb, le_ib, subblocks, bounds, binding])
+        if own and not _is_loose_prop([(vb, ib[part.start * 2 : (part.start + part.count + 2) * 2], _VERTEX_STRIDE[binding])
+                                       for vb, ib, parts, _, binding in own for part in parts]):
+            candidates.extend(own)
 
     # Offset flat Y=0 base planes slightly downward when a detailed 3D relief floor
     # overlaps the same XZ bounds (prevents Z-fighting on stages like DOA4 AQU).
@@ -644,6 +715,14 @@ def convert_xpr2_to_doa2u_xpr0(
             for x, u in ((-20, 0), (20, 1))
         )
         candidates.append([ceiling, struct.pack("<6H", *range(6)), [_Submesh(0, 4, 54, 0, -1, None)], _vb_bounds(ceiling), 0])
+
+    ox, oy, oz = DOA4_STAGE_META.get(stage_code, {}).get("origin", (0, 0, 0))
+    if (ox, oy, oz) != (0, 0, 0):
+        for cand in candidates:
+            cand[0] = _place_vertices(cand[0], _VERTEX_STRIDE[cand[4]], False, (*IDENTITY[:12], -ox, -oy, -oz, 1.0))
+
+    if DOA4_STAGE_META.get(stage_code, {}).get("fade_walls"):
+        candidates = _split_walls(candidates, ARENAS[stage_code])
 
     # 2. Only textures bound by retained draws consume slot space.
     used = sorted({tex for _, _, parts, _, _ in candidates for part in parts for tex in (part.diffuse, part.lightmap) if tex >= 0})
@@ -689,20 +768,12 @@ def convert_xpr2_to_doa2u_xpr0(
     while len(mdl_buf) % 4 != 0:
         mdl_buf.append(0)
 
-    # Fit textures into DOA2U's 6 MB (0x600000) stage slot budget by progressively
-    # halving the largest textures when total XPR0 size would exceed max_xpr_bytes.
-    res_section_len = len(converted_vbs) * 12 + tex_cnt * 20 + 4
-    header_size = align_up(12 + 8 + len(mdl_buf) + res_section_len, 0x800)
-    vb_data_bytes = sum(align_up(len(vb), 128) for vb in converted_vbs)
-    tex_budget = max_xpr_bytes - header_size - vb_data_bytes
-    if used and used[-1] >= len(info.textures):
-        raise ValueError("Missing stage texture")
-    textures = [info.textures[i] for i in used]
-    levels = [0] * len(textures)
-    sizes = []
-    chains = []
-    for tex in textures:
-        _, block, bpb = X360_TO_XBOX_D3DFMT[tex.format_code]
+    converted_texs: List[Tuple[int, bytes]] = []
+    for i in used:
+        if i >= len(info.textures):
+            raise ValueError("Missing stage texture")
+        tex = info.textures[i]
+        xfmt, block, bpb = X360_TO_XBOX_D3DFMT[tex.format_code]
         tw, th = tex.width, tex.height
         chain = [(tw, th, tex.data_offset)]
         # Xbox 360 levels are padded to macro tiles. Stop before the packed mip tail.
@@ -711,23 +782,6 @@ def convert_xpr2_to_doa2u_xpr0(
             tw, th = tw // 2, th // 2
             chain.append((tw, th, offset))
             offset += align_up(tw // block, 32) * align_up(th // block, 32) * bpb
-        chains.append(chain)
-        sizes.append(sum(max(1, w // block) * max(1, h // block) * bpb for w, h, _ in chain))
-    while max_xpr_bytes > 0 and sum(align_up(n, 128) for n in sizes) > tex_budget:
-        if not sizes or max(sizes) <= 256:
-            raise ValueError("Stage geometry and textures exceed the XPR slot")
-        i = sizes.index(max(sizes))
-        _, block, bpb = X360_TO_XBOX_D3DFMT[textures[i].format_code]
-        if len(chains[i]) > 1:
-            w, h, _ = chains[i].pop(0)
-            sizes[i] -= (w // block) * (h // block) * bpb
-        else:
-            levels[i] += 1
-            sizes[i] //= 4
-
-    converted_texs: List[Tuple[int, bytes]] = []
-    for tex, chain, level in zip(textures, chains, levels):
-        xfmt, block, bpb = X360_TO_XBOX_D3DFMT[tex.format_code]
         mips = []
         for tw, th, offset in chain:
             bw, bh = max(1, tw // block), max(1, th // block)
@@ -738,8 +792,6 @@ def convert_xpr2_to_doa2u_xpr0(
                 raise ValueError("Stage texture exceeds the data section")
             linear = untile_x360_2d(raw, tw, th, block, bpb) if tex.tiled else raw
             tdata = swap_x360_endian(linear, tex.endian)
-            for _ in range(level):
-                tdata, tw, th = _downscale_texture_2x(tdata, tw, th, block, bpb)
             if xfmt == XBOX_D3DFMT_A8R8G8B8:
                 tdata = _morton_swizzle_2d(tdata, tw, th, 4)
             if not mips:
@@ -772,8 +824,8 @@ def convert_xpr2_to_doa2u_xpr0(
     header_size = align_up(header_unpadded_len, 0x800)
     total_size = align_up(header_size + len(data_section), 0x800)
 
-    if max_xpr_bytes > 0 and total_size > max_xpr_bytes:
-        raise ValueError("Converted stage exceeds the XPR slot")
+    if header_size > MAX_XPR_HEADER_BYTES or total_size - header_size > MAX_XPR_DATA_BYTES:
+        raise ValueError(f"Stage too big: {header_size:,} B header, {total_size - header_size:,} B data")
     out = bytearray(total_size)
     struct.pack_into("<4sII", out, 0, b"XPR0", total_size, header_size)
     struct.pack_into("<II", out, 12, 0x80000000, len(mdl_buf))
@@ -791,7 +843,8 @@ def convert_xpr2_to_doa2u_xpr0(
         "total_indices": total_indices,
         "xpr0_header_size": header_size,
         "xpr0_total_size": total_size,
-        "bounds": [cand[3] for cand in candidates],
+        "shapes": [{struct.unpack_from("<3f", cand[0], i * _VERTEX_STRIDE[cand[4]])
+                    for i in set(struct.unpack(f"<{len(cand[1]) // 2}H", cand[1]))} for cand in candidates],
     }
     return bytes(out), stats
 
@@ -810,28 +863,118 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
         "ambient": (0.34, 0.31, 0.27), "lights": [_sun(5632, (0.95, 0.85, 0.7)), _sun(52736, (0.35, 0.3, 0.25))]}},
     "POL": {"name": "DOA4 Opera House", "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10, "lighting": {
         "ambient": (0.3, 0.29, 0.25), "lights": [_sun(4096, (1.1, 1.0, 0.85)), _sun(52736, (0.45, 0.35, 0.3))]}},
+    # The origin is on the median. The fight is in the lane beside it.
+    "CP": {"name": "DOA4 Casino Street", "origin": (4.4, 0.1, 0.0), "fade_walls": True},
+    "NY": {"name": "DOA4 Dojo", "fade_walls": True},
+    "RAY": {"name": "DOA4 Laboratory", "fade_walls": True},
+    "TS2": {"name": "DOA4 Temple Hall", "fade_walls": True},
 }
 
 
-def _fade_effects(bounds, outline) -> Dict[str, object]:
-    """Hide what stands between the camera and a fighter, for a room no larger than its arena.
+def _behind(points, outline) -> List[int]:
+    """The sides of the arena that all the points are behind."""
+    sides = []
+    for side, ((ax, az), (bx, bz)) in enumerate(zip(outline, outline[1:] + outline[:1])):
+        length = math.hypot(bx - ax, bz - az)
+        ux, uz = (bx - ax) / length, (bz - az) / length
+        # Pillars and frames reach a little into the arena.
+        if min(ux * (z - az) - uz * (x - ax) for x, _, z in points) > -0.75:
+            sides.append(side)
+    return sides
 
-    An object outside the arena goes with its whole wall, once the camera is behind that wall.
-    One inside goes by its own box. The floor and ceiling stay, and so does low furniture.
+
+def _in_reach(points, outline) -> bool:
+    """Whether the points come near enough to the arena to stand before the camera."""
+    (x0, x1), (y0, _), (z0, z1) = ((min(axis), max(axis)) for axis in zip(*points))
+    xs, zs = zip(*outline)
+    return x0 < max(xs) + 5 and x1 > min(xs) - 5 and z0 < max(zs) + 5 and z1 > min(zs) - 5 and y0 < 4
+
+
+def _is_floor(a, b, c) -> bool:
+    """Whether a triangle lies low and flat."""
+    u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
+    normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    return max(a[1], b[1], c[1]) < 0.6 and abs(normal[1]) > 0.7 * math.hypot(*normal)
+
+
+def _split_walls(candidates: List[List[object]], outline) -> List[List[object]]:
+    """Cut out what stands behind each side of the arena, so that the side can hide on its own.
+
+    DOA4 has whole rooms and streets in one object. Each side's parts join into a few objects.
+    Floors stay, and an object of a prop's size stays whole.
+    """
+    kept: List[List[object]] = []
+    walls: Dict[Tuple[object, ...], List[object]] = {}
+    for le_vb, le_ib, parts, bounds, binding in candidates:
+        stride = _VERTEX_STRIDE[binding]
+        points = [struct.unpack_from("<3f", le_vb, at) for at in range(0, len(le_vb), stride)]
+        indices = struct.unpack(f"<{len(le_ib) // 2}H", le_ib)
+        used = [points[n] for n in set(indices)]
+        if max(max(axis) - min(axis) for axis in list(zip(*used))[::2]) <= 3:
+            kept.append([le_vb, le_ib, parts, bounds, binding])
+            continue
+        split: Dict[Tuple[int, ...], List[Tuple[_Submesh, List[List[int]]]]] = {}
+        for part in parts:
+            runs: Dict[Tuple[int, ...], List[List[int]]] = {}
+            last = None
+            for i in range(part.count):
+                tri = indices[part.start + i : part.start + i + 3]
+                if len(set(tri)) < 3:
+                    last = None
+                    continue
+                corners = [points[n] for n in tri]
+                stays = not _in_reach(corners, outline) or _is_floor(*corners)
+                sides = () if stays else tuple(_behind(corners, outline))
+                if sides == last:
+                    runs[sides][-1].append(tri[2])
+                else:  # an odd triangle of a strip turns the other way
+                    runs.setdefault(sides, []).append([tri[0]] * (i % 2) + list(tri))
+                last = sides
+            for sides, strips in runs.items():
+                split.setdefault(sides, []).append((part, strips))
+        for sides, pieces in split.items():
+            new_ib, new_parts = b"", []
+            for part, strips in pieces:
+                strip = _stitch_strips(strips)
+                new_parts.append(part._replace(start=len(new_ib) // 2, count=len(strip) // 2 - 2))
+                new_ib += strip
+            vb, ib = _used_vertices(le_vb, new_ib, stride)
+            if not sides:
+                kept.append([vb, ib, new_parts, bounds, binding])
+                continue
+            wall = walls.get((sides, binding))
+            if wall is None or (len(wall[0]) + len(vb)) // stride > 0xFFFF:
+                wall = walls[sides, binding] = [b"", b"", [], bounds, binding]
+                kept.append(wall)
+            base, first = len(wall[0]) // stride, len(wall[1]) // 2
+            wall[0] += vb
+            wall[1] += struct.pack(f"<{len(ib) // 2}H", *(n + base for n in struct.unpack(f"<{len(ib) // 2}H", ib)))
+            wall[2] += [part._replace(start=part.start + first) for part in new_parts]
+    return kept
+
+
+def _fade_effects(shapes, outline) -> Dict[str, object]:
+    """Hide what stands between the camera and a fighter, for a stage with walls near its arena.
+
+    An object outside the arena goes with its whole wall, once the camera is behind that wall;
+    one at a corner goes with either wall. A small one inside goes by its own box. What surrounds
+    the arena stays, and so do floors, low furniture and what lies beyond the camera's reach.
     """
     pieces = []
-    for index, (x0, x1, y0, y1, z0, z1) in enumerate(bounds):
-        for (ax, az), (bx, bz) in zip(outline, outline[1:] + outline[:1]):
+    for index, points in enumerate(shapes):
+        (x0, x1), (y0, y1), (z0, z1) = ((min(axis), max(axis)) for axis in zip(*points))
+        if y1 < 0.6 or not _in_reach(points, outline):
+            continue
+        vertices, triangles = [], []
+        for side in _behind(points, outline):
+            (ax, az), (bx, bz) = outline[side], outline[(side + 1) % len(outline)]
             length = math.hypot(bx - ax, bz - az)
             ux, uz = (bx - ax) / length, (bz - az) / length
-            if min(ux * (z - az) - uz * (x - ax) for x in (x0, x1) for z in (z0, z1)) > -0.06:
-                ends = ((ax - ux, az - uz), (bx + ux, bz + uz))
-                vertices = [(x, y, z) for x, z in ends for y in (-1.0, 4.0)]
-                triangles = [(0, 1, 2), (1, 3, 2)]
-                break
-        else:
-            xs, zs = zip(*outline)
-            if y1 < 0.6 or (x0 <= min(xs) and x1 >= max(xs) and z0 <= min(zs) and z1 >= max(zs)):
+            n = len(vertices)
+            vertices += [(x, y, z) for x, z in ((ax - ux, az - uz), (bx + ux, bz + uz)) for y in (-1.0, 4.0)]
+            triangles += [(n, n + 1, n + 2), (n + 1, n + 3, n + 2)]
+        if not vertices:
+            if max(x1 - x0, z1 - z0) > 3:
                 continue
             vertices = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
             triangles = [(0, 1, 2), (1, 3, 2), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
@@ -844,7 +987,7 @@ def _fade_effects(bounds, outline) -> Dict[str, object]:
     return {"fade": {"reach": 0.0, "rate": 1.0, "pieces": pieces}}
 
 
-def build_manifest(code: str, name: Optional[str], bounds) -> Dict[str, object]:
+def build_manifest(code: str, name: Optional[str], shapes) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
     lighting = dict(meta.get("lighting", _DEFAULT_LIGHTING), fog={"mode": 0})
@@ -856,14 +999,14 @@ def build_manifest(code: str, name: Optional[str], bounds) -> Dict[str, object]:
         "thumbnail_stage_id": meta.get("thumbnail_stage_id", 18),
         "shadow_intensity": 0.25,
         "lighting": lighting,
-        "models": [{"model_index": i} for i in range(len(bounds))],
+        "models": [{"model_index": i} for i in range(len(shapes))],
         "areas": [{
             "subarea_index": 0, "grid_w": 83, "grid_h": 83, "cell_size": 0.25, "height_scale": 1024.0, "base_y": 0.0,
             "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25, "wall_count": len(outline), "allow_fall": False,
         }],
     }
     if meta.get("fade_walls"):
-        manifest["effects"] = _fade_effects(bounds, outline)
+        manifest["effects"] = _fade_effects(shapes, outline)
     return manifest
 
 
@@ -886,7 +1029,7 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
     (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(outline))
-    manifest = build_manifest(code, name, stats["bounds"])
+    manifest = build_manifest(code, name, stats["shapes"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats
 

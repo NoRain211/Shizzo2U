@@ -369,7 +369,7 @@ Each custom stage lives in a self-contained folder under `mods/<mod>/stages/<slu
 ```text
 mods/<mod>/stages/<slug>/
   stage.json            # manifest: metadata, lighting, fog, spawns, areas, transitions
-  stage.xpr             # unencrypted XPR0 (kitbashed from existing assets or compiled from glTF)
+  stage.xpr             # unencrypted XPR0: up to 6 MB of header, 48 MB of vertices and textures
   collision.bin         # compiled heightmap/zone grids + wall vertices + wall segments
   thumb_4x3.png         # Stage Select 4:3 preview (or fallback ID)
   thumb_16x9.png        # Stage Select 16:9 preview (or fallback ID)
@@ -434,8 +434,9 @@ alongside `stage_select.c` and `mod_loader.c`:
 3. **Host-backed loader (`stage_slot_load_step` `0x000d42c0` & `FUN_000d46f0`):**
    - When the requested stage ID is a custom stage, bypass the AFS file-ID
      lookup, read `stage.xpr` and `collision.bin` directly from the mod folder
-     into the active slot buffer (or a dedicated larger guest-heap buffer if the
-     stage exceeds the Xbox's 6 MB `.xpr` / 512 KB `_dat.bin` limits), run
+     into the active slot buffer (implemented: the `.xpr` header goes there, and
+     its data section to a 48 MB block per slot at `XBOX_STAGE_DATA_BASE`,
+     above guest RAM, with the resources' offsets moved to match), run
      `xpr_bank_load`, and fire `custom_stage_callback2(slot, 1)`.
    - Forward `FUN_000d46f0` (SFX bank) and `FUN_0014a0f0` (reverb) to the
      manifest's `sfx_bank_stage_id` and `reverb_preset`.
@@ -621,24 +622,44 @@ to preserve clean-room custody):
 
 `tools/convert_doa4_stage.py <doa4.iso> --stage POL --out
 mods/doa4-stages/stages/doa4-pol` writes a custom stage folder (section 2.1).
-`tools/inspect_doa4_stage.py` prints what a stage file holds. Opera House
-(`POL`), Kyoto Room (`KYR`) and Tatami (`AQU`) have walls fitted to their floors
-and have been played; other stages get a small default arena.
+`tools/inspect_doa4_stage.py` prints what a stage file holds. All 24 stage files
+convert with their full textures. Seven have an arena fitted to their floor and
+have been played; the others get a small default arena:
 
-- **Draw states.** A DOA4 draw carries blend (`+0x50`), alpha test (`+0x60`) and
-  cull (`+0x70`) flags. Blended draws become type `3` blocks sorted by their own
-  sphere. Blended draws without an alpha test leave depth unwritten.
+| Code | Name | Code | Name |
+| --- | --- | --- | --- |
+| `AQU` | Tatami | `POL` | Opera House |
+| `CP` | Casino Street | `RAY` | Laboratory |
+| `KYR` | Kyoto Room | `TS2` | Temple Hall |
+| `NY` | Dojo | | |
+
+To fit another, add its outline to `ARENAS` (convex, clockwise from above) and
+its name to `DOA4_STAGE_META`. The floor must be flat. `origin` moves a stage
+whose fight is not at its origin.
+
+- **Draw states.** A DOA4 draw carries blend (`+0x50`, factors at `+0x54` and
+  `+0x58`), alpha test (`+0x60`) and cull (`+0x70`) flags. Blended draws become
+  type `3` blocks sorted by their own sphere. Blended draws without an alpha
+  test leave depth unwritten. Glows, which add to the frame (destination factor
+  `1`), are left out: DOA2U's blocks can only blend by alpha.
 - **Buffers.** A vertex declaration's third dword is its index buffer. Its vertex
   buffer is in the stream record after the elements. They differ on most stages.
 - **Lightmaps.** Baked light is a second texture on UV set 1. Texture stage mode 9
   modulates it over the first, and texcoord mode `5`, which retail data never
   uses, selects UV set 1 (`recomp-runtime/game_render_state.c`).
+- **Hierarchy.** The `Hie` block places each object. A node alone in its tree is
+  scenery and takes its matrix. Trees of several nodes are the joints of animals,
+  spectators and vehicles, which DOA4 animates in code; they are left out.
+- **Loose props.** Breakables, debris and effect sprites are modelled around the
+  origin and placed by code. An object that would stand where the fight starts
+  is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
 - **Opera floor.** DOA4 draws mirrored statues under a floor that is about 91%
   opaque. The floor is a type `1` block, so the fighters' shadows, which draw
   later, stay on top of it.
-- **Small rooms.** Kyoto Room is no larger than its arena, so the camera stands
-  outside it. Each wall hides, with everything on it, while the camera is behind
-  it (`effects.fade`, section 2.6).
+- **Rooms.** The camera often stands behind a wall, since most arenas reach to
+  the walls. DOA4 can have a whole room in one object, so what stands behind each
+  side of the arena is cut out and joined into its own objects. A side hides
+  while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
 - **Not converted.** The camera is DOA2U's, not DOA4's. Lights are matched by eye:
   DOA4 keeps its own in its executable. DOA4's collision files do not fit these
   stages (`AQU` and `POL` ship the same test arena), so the walls are measured.
