@@ -1804,6 +1804,7 @@ int main(void)
 
         check("bind rollback for START repeat", recomp_live_transport_bind_rollback(ina_b, &net));
         recomp_live_transport_session_begin();
+        recomp_netplay_reset_session(&net);
         rollback_active = true;
         rollback_hidden = false;
         rollback_frame = 0u;
@@ -1822,10 +1823,24 @@ int main(void)
             parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload, &payload_size) &&
             payload_size == sizeof start_msg && memcmp(payload, start_msg, sizeof start_msg) == 0);
 
-        /* Opponent's first session packet stops START repeats immediately. */
-        size = (int)guest_wire(packet, ina_b, port_1000, data, peer_packet);
+        /* A late packet from the last match does not: it acknowledges pads this session never sent. */
+        const size_t first_packet = recomp_netplay_encode(&peer_net, &peer_session, 0, data);
+        const uint32_t acked = get32(data + 8);
+        put32(data + 8, 5000u);
+        size = (int)guest_wire(packet, ina_b, port_1000, data, first_packet);
+        put32(data + 8, acked);
         send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
-        recomp_live_transport_pump(s0 + 360u);
+        recomp_live_transport_pump(s0 + 330u);
+        recomp_netplay_receive(&net, &session);
+        recomp_live_transport_pump(s0 + 350u);
+        check("the last match's packet leaves START repeating",
+            read_guest_kind(peer_socket, 1u, sizeof start_msg, (const char *)start_msg));
+
+        /* Opponent's first session packet stops START repeats immediately. */
+        size = (int)guest_wire(packet, ina_b, port_1000, data, first_packet);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(s0 + 370u);
+        recomp_netplay_receive(&net, &session);
         recomp_live_transport_pump(s0 + 500u);
         check("first session packet stops START repeats",
             read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
@@ -2038,6 +2053,57 @@ int main(void)
         }
         if (rebind_old != INVALID_SOCKET) closesocket(rebind_old);
         if (rebind_new != INVALID_SOCKET) closesocket(rebind_new);
+    }
+
+    /* --- An opponent whose address changes at frame 0 may still miss the START --- */
+    {
+        SOCKET moved_socket = INVALID_SOCKET;
+        struct sockaddr_in moved_addr;
+        const uint32_t ina_m = net_ina(0x0a00004du);
+        uint8_t start_msg[0xfu + 20u];
+        memset(start_msg, 0, sizeof start_msg);
+        start_msg[0] = (uint8_t)(sizeof start_msg - 2u);
+        start_msg[2] = 9u;
+        memcpy(start_msg + 3u, "MOVEDSTA", 8u);
+        memset(start_msg + 3u + 8u, 0xff, 4u);
+        start_msg[3u + 0x10u] = 1u;
+        start_msg[3u + 0x11u] = 3u;
+        if (!bind_loopback(&moved_socket, &moved_addr)) {
+            check("moved peer's socket", false);
+        } else {
+            memset(&intro, 0, sizeof intro);
+            intro.virtual_ina = ina_m;
+            intro.public_endpoint = recomp_net_addr_from_ipv4(moved_addr.sin_addr.s_addr, moved_addr.sin_port);
+            memcpy(intro.token, "MOVEDTOK", sizeof intro.token);
+            recomp_live_transport_peer(&intro);
+            send_punch_from(moved_socket, &client_endpoint, ina_m, port_1000, intro.token, false);
+            recomp_live_transport_pump(netplay_now_ms());
+            (void)recomp_live_transport_guest_send(ina_m, port_1000, start_msg, sizeof start_msg);
+            drain_socket(moved_socket); /* the first START is lost */
+            check("bind the moved peer's fight", recomp_live_transport_bind_rollback(ina_m, &net));
+            recomp_live_transport_session_begin();
+            recomp_netplay_reset_session(&net);
+            rollback_active = true;
+            rollback_frame = 0u;
+            intro.lan_endpoint = recomp_net_addr_from_ipv4(moved_addr.sin_addr.s_addr, port_1000);
+            recomp_live_transport_peer(&intro);
+            send_punch_from(moved_socket, &client_endpoint, ina_m, port_1000, intro.token, false);
+            recomp_live_transport_pump(netplay_now_ms() + 200u);
+            check("a changed address keeps the START repeating",
+                read_guest_kind(moved_socket, 1u, sizeof start_msg, (const char *)start_msg));
+            intro.token[0] ^= 1u;
+            recomp_live_transport_peer(&intro);
+            send_punch_from(moved_socket, &client_endpoint, ina_m, port_1000, intro.token, false);
+            recomp_live_transport_pump(netplay_now_ms() + 400u);
+            check("another pairing drops it",
+                !read_guest_kind(moved_socket, 1u, sizeof start_msg, (const char *)start_msg));
+            recomp_live_transport_session_end();
+            recomp_live_transport_unbind_rollback();
+            rollback_active = false;
+            recomp_live_transport_forget(ina_m);
+            closesocket(moved_socket);
+            drain_socket(server_socket);
+        }
     }
 
     /* A session that ended under the game queues the game's own type-6 player-left
@@ -2510,13 +2576,6 @@ int main(void)
         size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale1", 6u);
         send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms());
-        /* Send stale2 as a relayed datagram right before logoff: relayed packets skip
-           the direct-punch connected check, so without discard_socket() reintroducing
-           slow_ina would deliver stale2 immediately on the next pump. */
-        size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale2", 6u);
-        size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
-        send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
-        spin_ms(10u);
         /* Logoff (forget 0) clears any saved START so reconnecting never repeats an old match's START. */
         {
             uint8_t old_start[0xfu + 20u];
@@ -2533,6 +2592,13 @@ int main(void)
             rollback_active = true;
             rollback_frame = 0u;
         }
+        /* Send stale2 as a relayed datagram right before logoff: relayed packets skip
+           the direct-punch connected check, so without discard_socket() reintroducing
+           slow_ina would deliver stale2 immediately on the next pump. */
+        size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale2", 6u);
+        size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
+        send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
+        spin_ms(10u);
         recomp_live_transport_forget(0u);
         /* Reintroducing the peer must not receive either pre-logoff datagram or repeat the old START. */
         recomp_live_transport_peer(&intro);

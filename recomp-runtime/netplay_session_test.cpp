@@ -1671,7 +1671,8 @@ static void testWaitPumpsLiveClient()
     waitStart = std::chrono::steady_clock::now();
     static void (*deliver)();
     deliver = [] {
-        if (std::chrono::steady_clock::now() - waitStart >= std::chrono::milliseconds(160)) {
+        // Not on a clock of its own: a slow start could use that up before the wait begins.
+        if (livePumps != 0u || std::chrono::steady_clock::now() - waitStart >= std::chrono::seconds(3)) {
             peer.know(60u);
             peer.send();
             return;

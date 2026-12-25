@@ -330,7 +330,6 @@ static struct {
     RecompLiveGuestSendInterceptor guest_send_interceptor;
     /* The rollback session of a Live fight, and its opponent's datagrams. */
     bool rollback_bound;
-    bool draining_rollback; /* true while session_begin() drains stale packets */
     uint32_t rollback_ina;
     RecompNetplay *rollback_net;
     uint16_t rollback_head;
@@ -1009,7 +1008,6 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
        as one of its own datagrams. */
     if (rollback_packet(payload, payload_size)) {
         if (live.rollback_bound && virtual_ina == live.rollback_ina) {
-            if (!live.draining_rollback && session_frame() != UINT32_MAX) peer->start.size = 0u;
             queue_rollback(virtual_ina, port, payload, payload_size);
         }
         return;
@@ -1137,9 +1135,10 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         recomp_live_rollback_active();
     /* Host's match START (type 9, batch 0xffffffff): repeat the same bytes
        about every 100 ms while the session is still at frame 0 and has not
-       heard a session packet from this opponent yet. */
+       heard this session from the opponent yet; the session itself drops a late
+       packet from the last match. */
     if (peer->start.size != 0u && fight_peer) {
-        if (session_frame() != 0u) {
+        if (session_frame() != 0u || live.rollback_net->peer_seen) {
             peer->start.size = 0u;
         } else if (now >= peer->start_ms) {
             if (peer->state == PEER_INTRODUCED && (peer->relay || peer->connected)) {
@@ -1678,6 +1677,8 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         return;
     }
     const uint64_t now = netplay_now_ms();
+    /* Another pairing's START is over; an opponent whose address alone changed may still miss it. */
+    if (known && memcmp(peer->token, intro->token, sizeof peer->token) != 0) peer->start.size = 0u;
     peer->state = PEER_INTRODUCED;
     peer->address[0] = intro->public_endpoint;
     peer->address[1] = intro->lan_endpoint;
@@ -1687,7 +1688,6 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         /* Another pairing, or other endpoints: the old route is dead, so forget
            it and let punching or the relay start over. */
         peer->again.size = 0u; /* The previous pairing already got its first send. */
-        peer->start.size = 0u;
         peer->heard = false;
         peer->connected = false;
         peer->relay = false;
@@ -2028,11 +2028,7 @@ void recomp_live_transport_session_begin(void)
     /* The last match's pads, acks and goodbye may still be in the socket; read
        them now so the clear drops them instead of the new session's first pump
        queueing them. */
-    if (live.open) {
-        live.draining_rollback = true;
-        receive_all();
-        live.draining_rollback = false;
-    }
+    if (live.open) receive_all();
     clear_log();
     clear_rollback();
 }
