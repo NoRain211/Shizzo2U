@@ -13,9 +13,9 @@ from pathlib import Path
 import struct
 import sys
 
-# RecompDesyncLog::writeDump's format v1: magic, version, reason, player, current frame, compared frame,
-# local hash, peer frame, peer hash, rollbacks, build digest, kept count, own count, record count.
-HEADER = struct.Struct("<4sIIIIIQIQI64sIII")
+# RecompDesyncLog::writeDump's format v2: magic, version, session_id, reason, player, current frame,
+# compared frame, local hash, peer frame, peer hash, rollbacks, build digest, kept count, own count, record count.
+HEADER = struct.Struct("<4sIIIIIIQIQI64sIII")
 REASONS = ("desync", "timeout", "rewind", "peer left", "peer ended", "save")
 MAX_RUNS = 64  # per span and frame; a wholly different span would otherwise print thousands
 SHOWN_BYTES = 16
@@ -26,10 +26,10 @@ def load(path):
     data = Path(path).read_bytes()
     if len(data) < HEADER.size:
         raise ValueError(f"{path}: too short for a desync dump")
-    (magic, version, reason, player, current, compared, local, peer_frame, peer_hash, rollbacks,
+    (magic, version, session_id, reason, player, current, compared, local, peer_frame, peer_hash, rollbacks,
      digest, kept_count, own_count, record_count) = HEADER.unpack_from(data)
-    if magic != b"D2DS" or version != 1:
-        raise ValueError(f"{path}: not a version 1 desync dump")
+    if magic != b"D2DS" or version != 2:
+        raise ValueError(f"{path}: not a version 2 desync dump")
     at = HEADER.size
     spans = struct.unpack_from(f"<{2 * (kept_count + own_count)}I", data, at)
     at += 8 * (kept_count + own_count)
@@ -51,10 +51,10 @@ def load(path):
         records[frame] = (combined, span_hashes, raw)
     if at != len(data):
         raise ValueError(f"{path}: {len(data) - at} bytes after the last record")
-    return {"reason": reason, "player": player, "current": current, "compared": compared, "local": local,
-            "peer_frame": peer_frame, "peer_hash": peer_hash, "rollbacks": rollbacks,
-            "digest": digest.rstrip(b"\0").decode("ascii", "replace"), "kept": kept, "own": own,
-            "records": records}
+    return {"session_id": session_id, "reason": reason, "player": player, "current": current,
+            "compared": compared, "local": local, "peer_frame": peer_frame, "peer_hash": peer_hash,
+            "rollbacks": rollbacks, "digest": digest.rstrip(b"\0").decode("ascii", "replace"),
+            "kept": kept, "own": own, "records": records}
 
 
 def runs(a, b, base):
@@ -75,12 +75,15 @@ def diff(mine, theirs, out=print):
     """Prints the shared check frames' differences; returns how many frames differ, or None with none shared."""
     if mine["digest"] != theirs["digest"]:
         raise ValueError(f"different builds: {mine['digest'] or '(none)'} and {theirs['digest'] or '(none)'}")
+    if mine["session_id"] != theirs["session_id"]:
+        raise ValueError(f"different matches: session {mine['session_id']:08x} and {theirs['session_id']:08x}")
     if mine["kept"] != theirs["kept"] or mine["own"] != theirs["own"]:
         raise ValueError("different span tables: the builds hash different guest RAM")
     for name, dump in (("mine", mine), ("theirs", theirs)):
         reason = REASONS[dump["reason"]] if dump["reason"] < len(REASONS) else str(dump["reason"])
-        out(f"{name}: player {dump['player']}, {reason} at frame {dump['current']}, compared frame "
-            f"{dump['compared']}, {dump['rollbacks']} rewinds, frames {sorted(dump['records'])}")
+        out(f"{name}: player {dump['player']}, session {dump['session_id']:08x}, {reason} at frame "
+            f"{dump['current']}, compared frame {dump['compared']}, {dump['rollbacks']} rewinds, "
+            f"frames {sorted(dump['records'])}")
     shared = sorted(set(mine["records"]) & set(theirs["records"]))
     if not shared:
         out("no check frame is in both dumps")

@@ -1718,7 +1718,7 @@ int main(void)
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_netplay_receive(&net, &session);
     check("the session receives the peer's pads", session.remote_count == 1u && session.remote[0].buttons == 9u);
-    const uint8_t goodbye[4] = {'D', '2', 'B', 'Y'};
+    const uint8_t goodbye[RECOMP_NETPLAY_GOODBYE_BYTES] = {'D', '2', 'B', 'Y', 0u, 0u, 0u, 0u};
     /* A goodbye from a source that is not the path is not the peer's, even when
        it names the bound opponent. */
     size = (int)guest_wire(packet, ina_b, port_1000, goodbye, sizeof goodbye);
@@ -1737,7 +1737,7 @@ int main(void)
     recomp_netplay_receive(&net, &session);
     check("a new session drops the last one's goodbye still in the socket", !net.peer_left);
     /* A failed session's goodbye takes the same route, and never reaches the game. */
-    const uint8_t ended[5] = {'D', '2', 'E', 'N', 4u};
+    const uint8_t ended[RECOMP_NETPLAY_ENDED_BYTES] = {'D', '2', 'E', 'N', 0u, 0u, 0u, 0u, 4u};
     size = (int)guest_wire(packet, ina_b, port_1000, ended, sizeof ended);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_netplay_receive(&net, &session);

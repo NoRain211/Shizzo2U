@@ -183,6 +183,71 @@ int main(void)
     check("arrived non-stop pad matches prediction",
         recomp_rollback_take_rewind(&s) == RECOMP_ROLLBACK_NONE);
 
+    /* After delay falls (e.g. 4 -> 1 at frame 10), newly pressed
+       digital and face buttons in the skipped frames merge into the next queued
+       pad; already-held buttons released in the gap do not, and sticks/triggers
+       use the newest value. */
+    {
+        recomp_rollback_init(&s, 0u);
+        for (uint32_t f = 0u; f < 10u; ++f) {
+            if (recomp_rollback_local_due(&s, 4u)) {
+                RecompInputGamepad held = pad(0x0001u); /* D-pad up already held before gap */
+                held.analog_buttons[1] = 0xffu;         /* B already held before gap */
+                recomp_rollback_add_local(&s, &held);
+            }
+            recomp_rollback_add_remote(&s, &one);
+            recomp_rollback_run(&s, &local, &remote);
+        }
+        /* local_count == 14, frame == 10. Delay drops to 1 -> frames 10, 11, 12 are skipped. */
+        check("delay drop creates gap at frame 10", !recomp_rollback_local_due(&s, 1u));
+        RecompInputGamepad gap10 = pad(0x0004u); /* newly pressed D-pad left; released held up */
+        gap10.analog_buttons[0] = 0x90u;         /* newly pressed A */
+        gap10.analog_buttons[1] = 0x00u;         /* released previously held B */
+        gap10.analog_buttons[6] = 0xffu;         /* L trigger in gap (must NOT latch) */
+        gap10.thumb_lx = 0x7000;                 /* stick in gap (must NOT latch) */
+        recomp_rollback_note_local(&s, &gap10);
+        recomp_rollback_add_remote(&s, &one);
+        recomp_rollback_run(&s, &local, &remote); /* frame 10 -> 11 */
+
+        check("still in gap at frame 11", !recomp_rollback_local_due(&s, 1u));
+        RecompInputGamepad gap11 = pad(0x0000u); /* everything released in frame 11 */
+        gap11.analog_buttons[0] = 0xc0u;         /* stronger A press while still down */
+        recomp_rollback_note_local(&s, &gap11);
+        recomp_rollback_add_remote(&s, &one);
+        recomp_rollback_run(&s, &local, &remote); /* frame 11 -> 12 */
+
+        check("still in gap at frame 12", !recomp_rollback_local_due(&s, 1u));
+        RecompInputGamepad gap12 = pad(0x0000u); /* everything released; B tapped again */
+        gap12.analog_buttons[1] = 0x80u;         /* B was released on 10, newly pressed on 12 */
+        recomp_rollback_note_local(&s, &gap12);
+        recomp_rollback_add_remote(&s, &one);
+        recomp_rollback_run(&s, &local, &remote); /* frame 12 -> 13 */
+
+        /* Frame 13: local_count (14) == frame (13) + delay (1) -> due! */
+        check("next pad due at frame 13", recomp_rollback_local_due(&s, 1u));
+        RecompInputGamepad fresh = pad(0x0008u); /* newest pad: right + newest stick/trigger */
+        fresh.analog_buttons[6] = 0x00u;
+        fresh.thumb_lx = -0x4000;
+        recomp_rollback_add_local(&s, &fresh);
+        const RecompInputGamepad queued = s.local[14u % RECOMP_ROLLBACK_HISTORY];
+        check("newly pressed digital button latched, released held button not",
+            queued.buttons == (0x0004u | 0x0008u));
+        check("newly pressed face buttons latched with peak pressure",
+            queued.analog_buttons[0] == 0xc0u && queued.analog_buttons[1] == 0x80u);
+        check("sticks and triggers use newest value",
+            queued.analog_buttons[6] == 0u && queued.thumb_lx == -0x4000);
+
+        /* Latch is cleared after merging once. */
+        recomp_rollback_add_remote(&s, &one);
+        recomp_rollback_run(&s, &local, &remote); /* frame 13 -> 14 */
+        check("next frame due at 14", recomp_rollback_local_due(&s, 1u));
+        const RecompInputGamepad empty = pad(0u);
+        recomp_rollback_add_local(&s, &empty);
+        const RecompInputGamepad after = s.local[15u % RECOMP_ROLLBACK_HISTORY];
+        check("gap latch clears after first queued pad",
+            after.buttons == 0u && after.analog_buttons[0] == 0u && after.analog_buttons[1] == 0u);
+    }
+
     if (failures != 0) return 1;
     puts("PASS rollback predicts remote pads and rewinds to the first miss");
     return 0;

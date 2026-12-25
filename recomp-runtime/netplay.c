@@ -31,12 +31,28 @@ static void get_pad(const uint8_t *in, RecompInputGamepad *pad)
 }
 
 /* Bumped when the packet layout changes, so builds that disagree drop each
-   other's packets. 2: pads travel as runs of identical ones. */
-enum { NETPLAY_VERSION = 2u };
+   other's packets. 2: pads travel as runs of identical ones. 3: every session
+   packet carries a 32-bit session_id and D2R2 carries the sender's hidden-frame
+   budget byte. */
+enum { NETPLAY_VERSION = 3u };
+
+uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq)
+{
+    const uint32_t words[4] = {key0, key1, token, match_seq};
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        for (unsigned b = 0u; b < 4u; ++b) {
+            h ^= (words[i] >> (8u * b)) & 0xffu;
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
 
 /* Layout: magic, sender's next frame, pads it holds from us, its advantage,
    first pad's frame, pad count, its newest desync check's frame and hash,
-   version, then runs of (length, pad) that add up to the pad count. */
+   version, session_id, sender's hidden-frame budget, then runs of (length, pad)
+   that add up to the pad count. */
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *s,
     int32_t advantage, uint8_t *packet)
 {
@@ -56,6 +72,9 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     put32(packet + 21, checked ? net->check_frames[newest] : 0u);
     put64(packet + 25, checked ? net->check_hashes[newest] : 0u);
     packet[33] = NETPLAY_VERSION;
+    put32(packet + 34, net->session_id);
+    packet[38] = (net->local_budget >= 1u && net->local_budget <= 4u)
+        ? net->local_budget : (uint8_t)RECOMP_NETPLAY_DEFAULT_BUDGET;
     size_t size = RECOMP_NETPLAY_HEADER_BYTES;
     uint32_t written = 0u;
     while (written < count && size + RECOMP_NETPLAY_RUN_BYTES <= RECOMP_NETPLAY_MAX_PACKET) {
@@ -77,38 +96,46 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     return size;
 }
 
-size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS], uint8_t *packet)
+size_t recomp_netplay_encode_spans(uint32_t session_id, uint32_t frame,
+    const uint64_t spans[RECOMP_NETPLAY_SPANS], uint8_t *packet)
 {
     put32(packet, SPANS_MAGIC);
-    put32(packet + 4, frame);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) put64(packet + 8u + 8u * i, spans[i]);
+    put32(packet + 4, session_id);
+    put32(packet + 8, frame);
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) put64(packet + 12u + 8u * i, spans[i]);
     return RECOMP_NETPLAY_SPANS_BYTES;
 }
 
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint8_t *packet, size_t size)
 {
-    if (size == 4u && get32(packet) == GOODBYE_MAGIC) {
+    if (size == RECOMP_NETPLAY_GOODBYE_BYTES && get32(packet) == GOODBYE_MAGIC) {
+        if (get32(packet + 4) != net->session_id) return false;
         net->peer_left = true;
         return true;
     }
-    if ((size == 4u || size == 5u) && get32(packet) == ENDED_MAGIC) {
+    if (size == RECOMP_NETPLAY_ENDED_BYTES && get32(packet) == ENDED_MAGIC) {
+        if (get32(packet + 4) != net->session_id) return false;
         net->peer_ended = true;
-        /* The 4-byte copy that follows the reason must not clear it. */
-        if (size == 5u) net->peer_end_reason = packet[4];
+        if (packet[8] != 0u) net->peer_end_reason = packet[8];
         return true;
     }
     if (size == RECOMP_NETPLAY_SPANS_BYTES && get32(packet) == SPANS_MAGIC) {
-        const uint32_t frame = get32(packet + 4);
-        if (frame == 0u) return false;
+        if (get32(packet + 4) != net->session_id) return false;
+        const uint32_t frame = get32(packet + 8);
+        if (frame == 0u || (frame > s->local_count && frame - s->local_count > RECOMP_ROLLBACK_WINDOW))
+            return false;
         net->peer_span_frame = frame;
-        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) net->peer_spans[i] = get64(packet + 8u + 8u * i);
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) net->peer_spans[i] = get64(packet + 12u + 8u * i);
         return true;
     }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
         return false;
     const uint32_t count = packet[20];
-    if (packet[33] != NETPLAY_VERSION || count > RECOMP_NETPLAY_MAX_PADS) return false;
+    const uint8_t budget = packet[38];
+    if (packet[33] != NETPLAY_VERSION || get32(packet + 34) != net->session_id ||
+        budget < 1u || budget > 4u || count > RECOMP_NETPLAY_MAX_PADS)
+        return false;
     /* The runs must add up to the count and fill the packet exactly. */
     size_t at = RECOMP_NETPLAY_HEADER_BYTES;
     for (uint32_t decoded = 0u; decoded < count; at += RECOMP_NETPLAY_RUN_BYTES) {
@@ -121,31 +148,49 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     if (ack > s->local_count) return false;
     const uint32_t first = get32(packet + 16);
     const uint32_t frame = get32(packet + 4);
-    const int32_t advantage = (int32_t)get32(packet + 12);
+    /* An honest peer's frame is at most its remote_count + window <= our local_count + window. */
+    if (frame > s->local_count && frame - s->local_count > RECOMP_ROLLBACK_WINDOW) return false;
+    const uint32_t check_frame = get32(packet + 21);
+    /* Checks occur at frame 1, multiples of 30, or the final stop frame (where check_frame == frame). */
+    if (check_frame != 0u && (check_frame > frame ||
+        (check_frame != 1u && check_frame % RECOMP_NETPLAY_CHECK_INTERVAL != 0u && check_frame != frame)))
+        return false;
+    int32_t advantage = (int32_t)get32(packet + 12);
+    const int32_t max_adv = (int32_t)RECOMP_ROLLBACK_WINDOW;
+    if (advantage > max_adv) advantage = max_adv;
+    else if (advantage < -max_adv) advantage = -max_adv;
     if (!net->peer_seen) net->contact_ms = netplay_now_ms();
     if (!net->peer_seen || frame > net->peer_frame)
         net->peer_samples[net->peer_count++ % RECOMP_NETPLAY_SYNC_FRAMES] = advantage;
     /* Packets can arrive out of order; only newer state moves forward. */
-    if (!net->peer_seen || frame >= net->peer_frame) net->peer_frame = frame;
+    if (!net->peer_seen || frame >= net->peer_frame) {
+        net->peer_frame = frame;
+        net->peer_budget = budget;
+    }
     if (ack > net->peer_ack) {
         /* The newest pad the peer holds was sent once, when it was stamped. */
         const uint64_t sent = net->pad_sent_ms[(ack - 1u) % RECOMP_NETPLAY_MAX_PADS];
         if (ack <= net->pads_stamped && ack + RECOMP_NETPLAY_MAX_PADS > net->pads_stamped &&
             sent >= net->contact_ms) {
             const uint64_t sample = netplay_now_ms() - sent;
+            /* In 1/64 ms: whole ms round down each time, which hid jitter under about 7 ms. */
+            const uint64_t fine = sample * 64u;
             if (net->rtt_known) {
-                const uint64_t diff = sample > net->rtt_ms ? sample - net->rtt_ms : net->rtt_ms - sample;
-                net->rtt_jitter_ms = (uint32_t)(((uint64_t)net->rtt_jitter_ms * 7u + diff) / 8u);
+                const uint64_t diff = fine > net->rtt_64 ? fine - net->rtt_64 : net->rtt_64 - fine;
+                net->rtt_jitter_64 = (net->rtt_jitter_64 * 7u + diff) / 8u;
+                net->rtt_64 = (net->rtt_64 * 7u + fine) / 8u;
             } else {
-                net->rtt_jitter_ms = 0u;
+                net->rtt_jitter_64 = 0u;
+                net->rtt_64 = fine;
             }
-            net->rtt_ms = net->rtt_known ? (uint32_t)(((uint64_t)net->rtt_ms * 7u + sample) / 8u) : (uint32_t)sample;
+            net->rtt_ms = (uint32_t)((net->rtt_64 + 32u) / 64u);
+            net->rtt_jitter_ms = (uint32_t)((net->rtt_jitter_64 + 32u) / 64u);
+            ++net->rtt_samples;
             net->rtt_known = true;
         }
         net->peer_ack = ack;
     }
     net->peer_seen = true;
-    const uint32_t check_frame = get32(packet + 21);
     if (check_frame > net->peer_check_frame) {
         net->peer_check_frame = check_frame;
         net->peer_check_hash = get64(packet + 25);
@@ -399,19 +444,18 @@ void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int
 
 void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving, uint8_t reason)
 {
-    uint8_t packet[5];
+    uint8_t packet[RECOMP_NETPLAY_ENDED_BYTES];
     put32(packet, leaving ? GOODBYE_MAGIC : ENDED_MAGIC);
-    packet[4] = reason;
-    for (int i = 0; i < 3; ++i) {
-        if (!leaving && reason != 0u) send_session(net, packet, 5u);
-        send_session(net, packet, 4u);
-    }
+    put32(packet + 4, net->session_id);
+    packet[8] = reason;
+    const size_t size = leaving ? RECOMP_NETPLAY_GOODBYE_BYTES : RECOMP_NETPLAY_ENDED_BYTES;
+    for (int i = 0; i < 3; ++i) send_session(net, packet, size);
 }
 
 void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS])
 {
     uint8_t packet[RECOMP_NETPLAY_SPANS_BYTES];
-    const size_t size = recomp_netplay_encode_spans(frame, spans, packet);
+    const size_t size = recomp_netplay_encode_spans(net->session_id, frame, spans, packet);
     for (int i = 0; i < 3; ++i) send_session(net, packet, size);
 }
 

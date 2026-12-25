@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""tools/desync_diff.py on synthetic dumps in writeDesyncSpans' format v1."""
+"""tools/desync_diff.py on synthetic dumps in writeDesyncSpans' format v2."""
 import os
 import struct
 import tempfile
@@ -11,9 +11,9 @@ KEPT = [(0x1000, 0x1010), (0x2000, 0x2008)]
 OWN = [(0x1004, 0x1008)]
 
 
-def dump(records, digest=b"ab" * 32, player=0, kept=KEPT, own=OWN):
+def dump(records, digest=b"ab" * 32, player=0, kept=KEPT, own=OWN, session_id=0x12345678):
     """A dump's bytes; records maps a check frame to its raw kept bytes."""
-    data = desync_diff.HEADER.pack(b"D2DS", 1, 0, player, 31, 30, 7, 30, 8, 2, digest,
+    data = desync_diff.HEADER.pack(b"D2DS", 2, session_id, 0, player, 31, 30, 7, 30, 8, 2, digest,
                                    len(kept), len(own), len(records))
     for start, stop in kept + own:
         data += struct.pack("<II", start, stop)
@@ -67,11 +67,13 @@ class DesyncDiffTest(unittest.TestCase):
         raw = bytes(24)
         with self.assertRaisesRegex(ValueError, "different builds"):
             self.compare(dump({30: raw}), dump({30: raw}, digest=b"cd" * 32))
+        with self.assertRaisesRegex(ValueError, "different matches"):
+            self.compare(dump({30: raw}, session_id=1), dump({30: raw}, session_id=2))
         with self.assertRaisesRegex(ValueError, "different span tables"):
             self.compare(dump({30: raw}), dump({30: raw}, own=[]))
 
     def test_refuses_damaged_dumps(self):
-        with self.assertRaisesRegex(ValueError, "not a version 1"):
+        with self.assertRaisesRegex(ValueError, "not a version 2"):
             desync_diff.load(self.write("bad.bin", b"XXXX" + dump({30: bytes(24)})[4:]))
         with self.assertRaisesRegex(ValueError, "truncated"):
             desync_diff.load(self.write("short.bin", dump({30: bytes(24)})[:-1]))

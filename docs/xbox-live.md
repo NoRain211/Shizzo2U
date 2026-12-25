@@ -281,7 +281,7 @@ save the game writes mid-fight still waits for the other player's input; if
 that input proves a frame before the save mispredicted, the write is refused,
 the session ends as `rollback:save-mispredicted` and, like a failed rewind, hands the fight back
 to the game's own Live code without stopping the runner (the other player gets
-a non-leaving session-ended notice, whose 5th byte names the end so its log
+a non-leaving session-ended notice, whose last byte names the end so its log
 shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
 runner on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.

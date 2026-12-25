@@ -2,7 +2,7 @@
 #ifndef DOA2U_RECOMP_NETPLAY_DESYNC_DUMP_H
 #define DOA2U_RECOMP_NETPLAY_DESYNC_DUMP_H
 
-/* Confirmed desync-check capture ring and D2DS v1 dump writer for tools/desync_diff.py.
+/* Confirmed desync-check capture ring and D2DS v2 dump writer for tools/desync_diff.py.
    Keeps each confirmed check's combined hash, per-span hashes, and kept-span bytes
    (own spans zeroed) across sessions without reallocating per match. */
 
@@ -20,6 +20,7 @@ extern "C" {
 
 struct RecompDesyncDumpMeta {
     RecompLiveEnd reason = RECOMP_LIVE_END_DESYNC;
+    std::uint32_t sessionId = 0u;
     std::uint32_t session = 0u;
     std::uint32_t player = 0u;
     std::uint32_t currentFrame = 0u;
@@ -42,7 +43,7 @@ public:
        capacities so matches allocate nothing. Does not reset the per-boot dump cap. */
     void resetSession();
     /* Hashes the fight's kept spans and stages the masked bytes for frame.
-       Returns false if hashing fails (caller stops with rollback:hash). */
+       Returns false if hashing fails (the caller skips that check). */
     bool capture(std::uint32_t frame, const std::uint8_t *guestRam, std::size_t ramSize,
         const RecompRamRange *kept, std::size_t keptCount,
         const RecompRamRange *own, std::size_t ownCount, double *elapsedMs = nullptr);
@@ -54,7 +55,7 @@ public:
     bool confirm(std::uint32_t remoteCount, std::uint32_t *frameOut, std::uint64_t *hashOut);
     /* Copies frame's per-span hashes (zero past its span count); false when the ring no longer holds it. */
     bool spanHashes(std::uint32_t frame, std::uint64_t out[maxSpans]) const;
-    /* Writes the confirmed ring as D2DS v1 to <logs>/desync-<unix>-s<session>-f<frame>-p<player>-d<dump>.bin.
+    /* Writes the confirmed ring as D2DS v2 to <logs>/desync-<unix>-s<session>-f<frame>-p<player>-d<dump>.bin.
        Diagnostics only: returns whether a file was written; errors are logged and play goes on. */
     bool writeDump(const std::filesystem::path &logs, const RecompDesyncDumpMeta &meta,
         const RecompRamRange *kept, std::size_t keptCount,

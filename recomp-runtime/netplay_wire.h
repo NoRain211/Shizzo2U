@@ -25,10 +25,10 @@ typedef socklen_t SocketLength;
 #endif
 
 enum {
-    MAGIC = 0x32523244u,       /* "D2R2" (v2 run-length pad layout; v1 used "D2RB") */
-    GOODBYE_MAGIC = 0x59423244u, /* "D2BY", the whole packet: the sender quit or timed out */
-    ENDED_MAGIC = 0x4e453244u,   /* "D2EN": the sender's session failed; a 5th byte may say why */
-    SPANS_MAGIC = 0x50533244u,   /* "D2SP": a desync check frame's per-span hashes */
+    MAGIC = 0x32523244u,         /* "D2R2" (v3: RLE pads + 32-bit session id + hidden budget) */
+    GOODBYE_MAGIC = 0x59423244u, /* "D2BY" + u32 session_id: the sender quit or timed out */
+    ENDED_MAGIC = 0x4e453244u,   /* "D2EN" + u32 session_id + u8 reason: session ended, staying in match */
+    SPANS_MAGIC = 0x50533244u,   /* "D2SP" + u32 session_id + u32 frame + spans: desync per-span hashes */
 };
 
 static inline void put32(uint8_t *out, uint32_t value)
