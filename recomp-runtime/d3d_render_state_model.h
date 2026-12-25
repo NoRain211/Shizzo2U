@@ -174,8 +174,8 @@ void recomp_d3d_depth_state(
 RecompD3dCullMode recomp_d3d_cull_state(const RecompD3dRenderStateModel *model);
 
 /* Polygon offset in D24 storage units. Disabled offset ignores its parameters.
-   Finite fractional units round to the nearest integer; out-of-range units and
-   nonfinite active values are unsupported. */
+   Fractional units snap to a coarse integer step (within about 3%);
+   out-of-range units and nonfinite active values are unsupported. */
 bool recomp_d3d_polygon_offset(
     const RecompD3dRenderStateModel *model, int32_t *units, float *slope);
 

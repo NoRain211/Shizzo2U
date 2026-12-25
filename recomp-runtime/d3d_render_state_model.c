@@ -231,9 +231,13 @@ bool recomp_d3d_polygon_offset(
     memcpy(&factor, &factor_bits, sizeof factor);
     memcpy(&bias, &units_bits, sizeof bias);
     if (!isfinite(factor) || !isfinite(bias)) return false;
-    /* NV2A polygon offset bias is a float in D24 units (DOA1U computes it
-       continuously from camera distance); D3D11 DepthBias is int32_t. */
-    bias = roundf(bias);
+    /* DOA1U derives the bias from the camera distance, and SDL_GPU needs a
+       pipeline per value: snap fractional units to 16 steps per power of two. */
+    if (truncf(bias) != bias) {
+        int exponent;
+        const float mantissa = frexpf(bias, &exponent);
+        bias = roundf(ldexpf(roundf(mantissa * 32.0f), exponent - 5));
+    }
     if (bias < -2147483648.0f || bias >= 2147483648.0f) return false;
     *units = (int32_t)bias;
     *slope = factor;

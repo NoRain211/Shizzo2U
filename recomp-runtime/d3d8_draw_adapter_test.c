@@ -2134,9 +2134,17 @@ static int depth_bias_tests(void)
     CHECK(recomp_d3d8_state_set_simple(0x40388u, 0x3f000000u)); /* +0.5f -> +1 */
     invoke(0x348240u, 5u, 3u, VERTICES, 28u);
     CHECK(submitted.data.draw.depth_bias == 1 && submitted.data.draw.slope_scaled_depth_bias == 0.0f);
-    CHECK(recomp_d3d8_state_set_simple(0x40388u, 0xc6720180u)); /* -15488.375f -> -15488 */
-    invoke(0x348240u, 5u, 3u, VERTICES, 28u);
-    CHECK(submitted.data.draw.depth_bias == -15488 && submitted.data.draw.slope_scaled_depth_bias == 0.0f);
+    /* Nearby fractional units share one value; whole units stay exact. */
+    const struct { uint32_t bits; int32_t units; } snapped[] = {
+        {0xc6720180u, -15360},  /* -15488.375f */
+        {0xc670a200u, -15360},  /* -15400.5f */
+        {0xc6720000u, -15488},  /* -15488.0f */
+    };
+    for (unsigned i = 0; i < sizeof snapped / sizeof snapped[0]; ++i) {
+        CHECK(recomp_d3d8_state_set_simple(0x40388u, snapped[i].bits));
+        invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+        CHECK(submitted.data.draw.depth_bias == snapped[i].units);
+    }
     const uint32_t invalid_units[] = {0x7f800000u, 0x4f000000u};
     for (unsigned i = 0; i < sizeof invalid_units / sizeof invalid_units[0]; ++i) {
         CHECK(recomp_d3d8_state_set_simple(0x40388u, invalid_units[i]));
