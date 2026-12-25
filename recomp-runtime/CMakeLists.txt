@@ -1545,7 +1545,7 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c xbox_adpcm.c
         mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
+        rebind.cpp pc_settings_store.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
         live_xapi.c live_xapi_stats.c live_backend.c live_transport.c live_game_datagram.c
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp netplay.c rollback.c)

@@ -26,6 +26,7 @@
 #include "netplay.h"
 #include "netplay_session.h"
 #include "netplay_stats.h"
+#include "pc_settings_store.h"
 #include "perf_overlay.h"
 #include "playstation_buttons.h"
 #include "quit_prompt.h"
@@ -471,7 +472,15 @@ int main(int argc, char **argv)
             recomp_d3d_frame_boundary_hook = onFrameBoundary;
         }
     }
-    recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_MUTED);
+    /* The online rows of DOA2U's PC SETTINGS page. Both games share private/launcher.json,
+       so a player who turned voice or text chat off there gets neither here. */
+    const char *launcherSettings = std::getenv("RECOMP_LAUNCHER_SETTINGS");
+    std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
+    recomp_pc_settings_read(launcherSettings != nullptr ? launcherSettings : "", {}, choices);
+    recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);
+    recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
+    recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
+    recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
     if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_netplay_session_set_vibration);
