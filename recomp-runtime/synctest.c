@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-enum { MAX_MODULES = 20u };
+enum { MAX_MODULES = RECOMP_SYNCTEST_MAX_MODULES };
 
 struct RecompSyncTestState {
     void *block[MAX_MODULES];
@@ -123,6 +123,11 @@ void recomp_synctest_configure(bool on, unsigned frames, bool loop)
     from_settle = false;
 }
 
+size_t recomp_synctest_module_count(void)
+{
+    return module_count;
+}
+
 void recomp_synctest_set_modules(const RecompSyncTestModule *table, size_t count)
 {
     if (count > MAX_MODULES) {
@@ -164,18 +169,15 @@ static void *allocate(size_t size)
 {
     /* Zeroed: modules that save field by field leave struct padding unwritten. */
     void *block = calloc(1u, size == 0u ? 1u : size);
-    if (block == NULL) {
-        fprintf(stderr, "recomp synctest: out of memory for %zu bytes\n", size);
-        exit(2);
-    }
+    if (block == NULL) fprintf(stderr, "recomp synctest: out of memory for %zu bytes\n", size);
     return block;
 }
 
-static void allocate_snapshot(Snapshot *snapshot)
+static bool allocate_snapshot(Snapshot *snapshot)
 {
     for (size_t i = 0u; i < module_count; ++i)
-        snapshot->block[i] = allocate(modules[i].size);
-    snapshot->extra = extra_size != 0u ? allocate(extra_size) : NULL;
+        if ((snapshot->block[i] = allocate(modules[i].size)) == NULL) return false;
+    return extra_size == 0u || (snapshot->extra = allocate(extra_size)) != NULL;
 }
 
 static void discard_snapshot(Snapshot *snapshot)
@@ -201,9 +203,7 @@ static void ensure_allocated(void)
     free_snapshot(&baseline);
     free_snapshot(&reference);
     free_snapshot(&current);
-    allocate_snapshot(&baseline);
-    allocate_snapshot(&reference);
-    allocate_snapshot(&current);
+    if (!allocate_snapshot(&baseline) || !allocate_snapshot(&reference) || !allocate_snapshot(&current)) exit(2);
     if (ram_live != NULL) {
         recomp_snapshots_free(&ram);
         free(ram_reference);
@@ -211,7 +211,7 @@ static void ensure_allocated(void)
             fprintf(stderr, "recomp synctest: guest RAM snapshots unavailable\n");
             exit(2);
         }
-        ram_reference = allocate(ram_size);
+        if ((ram_reference = allocate(ram_size)) == NULL) exit(2);
     }
     allocated = true;
 }
@@ -361,6 +361,10 @@ static RecompGuestSnapshots ring_ram;
 bool recomp_rollback_ring_init(size_t frames)
 {
     if (frames == 0u || frames == SIZE_MAX) return false;
+    if (ram_live != NULL && !ram_write_watch) {
+        fprintf(stderr, "recomp rollback: guest RAM write tracking is unavailable; "
+            "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
+    }
     /* A rematch has the same frames and RAM, so it keeps the last session's
        blocks and 64 MB shadow instead of allocating and faulting them in again. */
     if (ring != NULL && ring_size == frames + 1u && !ring_layout_changed &&
@@ -377,7 +381,13 @@ bool recomp_rollback_ring_init(size_t frames)
     ring_size = frames + 1u;
     ring = calloc(ring_size, sizeof *ring);
     if (ring == NULL) return false;
-    for (size_t i = 0u; i < ring_size; ++i) allocate_snapshot(&ring[i]);
+    for (size_t i = 0u; i < ring_size; ++i) {
+        if (allocate_snapshot(&ring[i])) continue;
+        for (size_t j = 0u; j <= i; ++j) free_snapshot(&ring[j]);
+        free(ring);
+        ring = NULL;
+        return false;
+    }
     recomp_snapshots_free(&ring_ram);
     ring_newest = ring_count = 0u;
     ring_layout_changed = ring_ram_reset_due = false;
@@ -390,6 +400,10 @@ bool recomp_rollback_ring_save(uint32_t frame)
     if (ram_live != NULL) {
         if (ring_ram.ram == NULL) {
             saved = recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u);
+            if (saved && ram_write_watch && !ring_ram.write_watch) {
+                fprintf(stderr, "recomp rollback: guest RAM write tracking failed to arm; "
+                    "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
+            }
         } else if (ring_ram_reset_due) {
             recomp_snapshots_reset(&ring_ram); /* the first save point, as init takes it */
             ring_ram_reset_due = false;
@@ -445,6 +459,14 @@ bool recomp_rollback_ring_load(uint32_t frame)
     return true;
 }
 
+void recomp_rollback_ring_end(void)
+{
+    if (ring_ram.ram != NULL) {
+        recomp_snapshots_pause(&ring_ram);
+        ring_ram_reset_due = true;
+    }
+}
+
 RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
 {
     read_env();
@@ -480,6 +502,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
             reference = swap;
             if (!loop_mode) {
                 phase = PHASE_DONE;
+                if (ram_live != NULL) recomp_snapshots_pause(&ram);
                 return RECOMP_SYNCTEST_SKIP;
             }
             start_frame = swap_counter + SETTLE_FRAMES;
@@ -515,6 +538,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
                 countdown = interval;
             } else {
                 phase = PHASE_DONE;
+                if (ram_live != NULL) recomp_snapshots_pause(&ram);
             }
             return RECOMP_SYNCTEST_MATCH;
         }
@@ -528,6 +552,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
         }
         fprintf(stderr, "recomp synctest: frame %u MISMATCH\n", swap_counter);
         phase = PHASE_DONE;
+        if (ram_live != NULL) recomp_snapshots_pause(&ram);
         return RECOMP_SYNCTEST_MISMATCH;
     case PHASE_DONE:
     default:

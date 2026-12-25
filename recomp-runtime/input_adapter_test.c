@@ -5,6 +5,7 @@
 #include "runtime.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool recomp_voice_capture_enabled(void) { return true; }
@@ -197,6 +198,56 @@ int main(void)
         "SetState right motor", model->ports[0].right_motor, 0x5678u);
     passed &= expect_u32("SetState sink port", feedback_port, 0u);
     passed &= expect_u32("SetState sink motors", feedback_motors, 0x12345678u);
+
+    /* Save/restore must rewind both the gamepad input_model and voice_last_mask. */
+    {
+        const size_t state_size = recomp_input_adapter_state_size();
+        void *saved = malloc(state_size);
+        passed &= expect_u32("input state buffer", saved != NULL, 1u);
+        if (saved != NULL) {
+            recomp_input_adapter_set_voice_mask(1u);
+            args[0] = 0x003b8594u; /* XAPI_VOICE_MIC_DEVICE_TYPE */
+            prepare_call(1u, args);
+            recomp_input_lookup_manual(0x003b9913u)(); /* XGetDevices sets voice_last_mask[0] = 1 */
+            passed &= expect_u32("voice initial mask", recomp_runtime.registers.eax, 1u);
+
+            recomp_input_adapter_state_save(saved);
+
+            /* Scramble both input_model (close port 0, open port 1) and voice_last_mask (drop to 0). */
+            args[0] = handle;
+            prepare_call(1u, args);
+            recomp_input_lookup_manual(0x003b9e68u)();
+            source_ports = 0x3u;
+            args[0] = TEST_GAMEPAD_TYPE;
+            args[1] = 1u; args[2] = 0u; args[3] = 0u;
+            prepare_call(4u, args);
+            recomp_input_lookup_manual(0x003b9e12u)();
+            recomp_input_adapter_set_voice_mask(0u);
+            args[0] = 0x003b8594u;
+            args[1] = TEST_OUTPUT + 0x100u;
+            args[2] = TEST_OUTPUT + 0x104u;
+            prepare_call(3u, args);
+            recomp_input_lookup_manual(0x003b9935u)();
+            passed &= expect_u32("voice drop noticed", recomp_runtime.registers.eax, 1u);
+
+            recomp_input_adapter_state_restore(saved);
+            /* input_model: port 0 open with saved motors, port 1 closed. */
+            passed &= expect_u32("restored port 0 open", model->ports[0].open, 1u);
+            passed &= expect_u32("restored port 1 closed", model->ports[1].open, 0u);
+            passed &= expect_u32("restored left motor", model->ports[0].left_motor, 0x1234u);
+            /* voice_last_mask: restored to 1 while live voice_mask is 0, so GetDeviceChanges sees a removal again. */
+            args[0] = 0x003b8594u;
+            args[1] = TEST_OUTPUT + 0x100u;
+            args[2] = TEST_OUTPUT + 0x104u;
+            prepare_call(3u, args);
+            recomp_input_lookup_manual(0x003b9935u)();
+            passed &= expect_u32("restored voice_last_mask change", recomp_runtime.registers.eax, 1u);
+            passed &= expect_u32("restored voice_last_mask removal", *recomp_memory_u32(args[2]), 1u);
+            source_ports = 1u;
+            recomp_input_adapter_set_voice_mask(1u);
+            free(saved);
+        }
+    }
 
     args[0] = TEST_GAMEPAD_TYPE;
     args[1] = TEST_OUTPUT + 0x100u;
