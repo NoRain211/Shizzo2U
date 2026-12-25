@@ -2336,9 +2336,19 @@ static void testSlowRerunsLowerSentBudget()
     while (recomp_live_rollback_frame() < 12u) runFrame();
     const unsigned before = sentBudget();
     CHECK(before == 4u); // the tests before this one ran cheap reruns
+    // One long stall in a rewind (the PC slept) is not this machine's speed.
+    runFrames(4u);
+    remoteChanges[12u] = 0x8u;
+    peer.acks = sentPads();
+    std::uint32_t known = recomp_live_rollback_frame();
+    peer.know(known);
+    peer.send();
+    CHECK(runFrame().hidden);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    while (runFrame().hidden) {}
+    CHECK(sentBudget() == 4u);
     const std::string log = captureStderr([&] {
         const auto began = std::chrono::steady_clock::now();
-        std::uint32_t known = 12u;
         // At least one whole second; a busy PC needs longer to rewind often enough.
         for (;;) {
             const auto elapsed = std::chrono::steady_clock::now() - began;

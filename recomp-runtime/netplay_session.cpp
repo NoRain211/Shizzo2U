@@ -853,6 +853,8 @@ static std::uint32_t hiddenBudget()
 // One rewind's cost: its load, then the frames run again. Averages over about 16 rewinds, so an early spike fades.
 static void noteRerunCost(double loadMs, double simMs, std::uint32_t frames)
 {
+    // A stall (the PC slept, a debugger held it) says nothing about this PC's speed.
+    if (loadMs > 50.0 || simMs / frames > 50.0) return;
     rollback.measuredRerunFrames += frames;
     if (rollback.measuredRewinds < 16u) ++rollback.measuredRewinds;
     rollback.rerunLoadMs += (loadMs - rollback.rerunLoadMs) / rollback.measuredRewinds;
