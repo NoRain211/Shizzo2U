@@ -395,8 +395,6 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if len(analog_polls) > 1024 or any(poll <= 0 or poll > 2**64 - 1 or index < 0 or index > 7
                                       for poll, index in analog_polls):
         raise ValueError("Analog polls require positive uint64 polls and indices 0..7, at most 1024")
-    if game == "doa1u" and (buttons_polls or analog_polls):
-        raise ValueError("Dead or Alive 1 Ultimate takes only Start and A pulses")
     program_dir = ROOT / ("private/program-doa1u" if game == "doa1u" else "private/program")
     receipt_path = program_dir / "receipt.json"
     if not receipt_path.is_file():

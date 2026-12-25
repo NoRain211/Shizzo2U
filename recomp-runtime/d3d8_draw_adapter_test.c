@@ -401,6 +401,12 @@ static int draw_tests(void)
     invoke(0x348240u, 6u, 4u, VERTICES, 24u);
     CHECK(submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE &&
         submitted.data.draw.material_alpha == 1.0f);
+    /* World-space unlit white vertices (e.g. DOA1U stage quads, FVF 0x102) also select white diffuse alpha. */
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x102u;
+    invoke(0x348240u, 6u, 4u, VERTICES, 20u);
+    CHECK(submitted.data.draw.fvf == 0x102u &&
+        submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE &&
+        submitted.data.draw.material_alpha == 1.0f);
     *recomp_memory_u32(STAGES + 64u) = 4u;
     *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
     const uint32_t before = submits;
@@ -780,6 +786,12 @@ static int lighting_tests(void)
     CHECK(lit->normal_transforms[0][0] == 0.5f && lit->normal_transforms[0][10] == 0.25f);
     CHECK(lit->world_transforms[0][12] == 5.0f && lit->view[2] == -1.0f && lit->view[3] == 16.0f);
     CHECK(lit->stage[0] == 1.0f && lit->stage[1] == 1.0f && lit->stage[2] == 1.0f && lit->stage[3] == 1.0f);
+    /* SELECTARG2(DIFFUSE) alpha is the lit material alpha, not white. */
+    *recomp_memory_u32(STAGES + 64u) = 3u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(lit->enabled && lit->material_diffuse[3] == 0.25f && lit->stage[2] == 0.0f && lit->stage[3] == 1.0f &&
+        submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE);
+    *recomp_memory_u32(STAGES + 64u) = 4u;
     /* SDK 0x34ff80 uploads direction, not position, for a directional light. */
     directional.desc.position[0] = NAN;
     recomp_guest_store(lights, &directional, sizeof directional);
@@ -2124,7 +2136,22 @@ static int depth_bias_tests(void)
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }
     CHECK(strncmp(stop_reason, "d3d8:draw-depth-bias", 20u) == 0);
     CHECK(recomp_d3d8_state_set_simple(0x40384u, 0u));
-    const uint32_t invalid_units[] = {0x3f000000u, 0x7f800000u, 0x4f000000u};
+    /* DOA1U computes continuous float polygon offset units from camera distance. */
+    CHECK(recomp_d3d8_state_set_simple(0x40388u, 0x3f000000u)); /* +0.5f -> +1 */
+    invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+    CHECK(submitted.data.draw.depth_bias == 1 && submitted.data.draw.slope_scaled_depth_bias == 0.0f);
+    /* Nearby fractional units share one value; whole units stay exact. */
+    const struct { uint32_t bits; int32_t units; } snapped[] = {
+        {0xc6720180u, -15360},  /* -15488.375f */
+        {0xc670a200u, -15360},  /* -15400.5f */
+        {0xc6720000u, -15488},  /* -15488.0f */
+    };
+    for (unsigned i = 0; i < sizeof snapped / sizeof snapped[0]; ++i) {
+        CHECK(recomp_d3d8_state_set_simple(0x40388u, snapped[i].bits));
+        invoke(0x348240u, 5u, 3u, VERTICES, 28u);
+        CHECK(submitted.data.draw.depth_bias == snapped[i].units);
+    }
+    const uint32_t invalid_units[] = {0x7f800000u, 0x4f000000u};
     for (unsigned i = 0; i < sizeof invalid_units / sizeof invalid_units[0]; ++i) {
         CHECK(recomp_d3d8_state_set_simple(0x40388u, invalid_units[i]));
         if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }

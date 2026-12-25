@@ -4897,9 +4897,12 @@ void beginDrawLogIfRequested(RecompD3dPresenter *presenter)
 RecompD3dPresenterError reportFirstPresent(RecompD3dPresenter *presenter, HRESULT present_result)
 {
     if (presenter->first_present_reported) return RECOMP_D3D_PRESENTER_OK;
-    ShowWindow(presenter->window, SW_SHOW);
-    SetForegroundWindow(presenter->window); // take the focus from the launcher
-    UpdateWindow(presenter->window);
+    const bool headless = recompD3dEnvFlag("RECOMP_HEADLESS", false);
+    if (!headless) {
+        ShowWindow(presenter->window, SW_SHOW);
+        SetForegroundWindow(presenter->window); // take the focus from the launcher
+        UpdateWindow(presenter->window);
+    }
     if (quitPending()) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
@@ -4911,7 +4914,7 @@ RecompD3dPresenterError reportFirstPresent(RecompD3dPresenter *presenter, HRESUL
     }
     RECT client_rect{};
     if (!GetClientRect(presenter->window, &client_rect) ||
-        !IsWindowVisible(presenter->window)) {
+        (!headless && !IsWindowVisible(presenter->window))) {
         std::fprintf(stderr,
             "recomp d3d presenter: first present window not visible\n");
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
@@ -4919,11 +4922,12 @@ RecompD3dPresenterError reportFirstPresent(RecompD3dPresenter *presenter, HRESUL
     std::fprintf(
         stderr,
         "recomp d3d presenter: creation/first-present hwnd=%p "
-        "client=%ldx%ld visible=1 driver=%s create_hr=0x%08lX "
+        "client=%ldx%ld visible=%d driver=%s create_hr=0x%08lX "
         "present_hr=0x%08lX count=%u\n",
         static_cast<void *>(presenter->window),
         client_rect.right - client_rect.left,
         client_rect.bottom - client_rect.top,
+        headless ? 0 : 1,
         presenter->driver_name,
         static_cast<unsigned long>(presenter->create_result),
         static_cast<unsigned long>(present_result),

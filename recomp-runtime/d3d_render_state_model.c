@@ -230,8 +230,15 @@ bool recomp_d3d_polygon_offset(
     recomp_d3d_get_simple_render_state(model, D3D_METHOD_POLYGON_OFFSET_UNITS, &units_bits);
     memcpy(&factor, &factor_bits, sizeof factor);
     memcpy(&bias, &units_bits, sizeof bias);
-    if (!isfinite(factor) || !isfinite(bias) || bias < -2147483648.0f ||
-        bias >= 2147483648.0f || truncf(bias) != bias) return false;
+    if (!isfinite(factor) || !isfinite(bias)) return false;
+    /* DOA1U derives the bias from the camera distance, and SDL_GPU needs a
+       pipeline per value: snap fractional units to 16 steps per power of two. */
+    if (truncf(bias) != bias) {
+        int exponent;
+        const float mantissa = frexpf(bias, &exponent);
+        bias = roundf(ldexpf(roundf(mantissa * 32.0f), exponent - 5));
+    }
+    if (bias < -2147483648.0f || bias >= 2147483648.0f) return false;
     *units = (int32_t)bias;
     *slope = factor;
     return true;
