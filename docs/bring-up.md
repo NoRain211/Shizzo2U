@@ -2449,7 +2449,8 @@ Rollback replays frames, so a replayed frame must reproduce the first pass
 exactly. `RECOMP_FRAME_CLOCK=1` replaces the host clock with a frame-locked
 guest clock: every read inside a frame returns the frame's end, plus a 1 us
 tick per read (`RECOMP_FRAME_CLOCK_TICK_NS`) so loops that poll the counter
-reach their deadline. Each Swap advances 1/60 s. A real Present is held to a
+reach their deadline. Live ignores both variables: each changes guest time, so
+two players with different values would play different fights. Each Swap advances 1/60 s. A real Present is held to a
 1/60 s host grid, so a display that accepts presents faster than 60 Hz does
 not run the guest fast. A skipped wait (a vblank wait, or the scheduler
 idling until the next timer) jumps the counter to its deadline; a wait that

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #ifdef _WIN32
@@ -27,7 +28,11 @@ std::atomic<uint64_t> frame_clock_frame{0};
    progress; it is discarded at Swap so frame time stays reproducible. A
    coarser quantum keeps those loops from spending a whole frame's worth of
    host time per vblank: 1 us reaches a 60 Hz deadline in a few thousand reads. */
-std::atomic<uint64_t> frame_clock_tick_ns{1000};
+constexpr uint64_t default_tick_ns = 1000u;
+std::atomic<uint64_t> frame_clock_tick_ns{default_tick_ns};
+std::atomic<bool> live_mode{false};
+std::atomic<bool> logged_clock_ignored{false};
+std::atomic<bool> logged_tick_ignored{false};
 std::atomic<unsigned long long> frame_clock_host_thread{0};
 /* The guest has read the real clock: enabling the frame clock later must
    start it there, not at zero. A boot that enables it before the guest runs
@@ -49,18 +54,25 @@ unsigned long long host_thread_id(void)
 #endif
 }
 
+void load_tick_env(void)
+{
+    uint64_t next = default_tick_ns;
+    const char *tick = std::getenv("RECOMP_FRAME_CLOCK_TICK_NS");
+    if (tick != nullptr && *tick != '\0') {
+        char *end = nullptr;
+        const unsigned long long parsed = std::strtoull(tick, &end, 10);
+        if (*end == '\0') next = parsed;
+    }
+    frame_clock_tick_ns.store(next, std::memory_order_relaxed);
+}
+
 struct FrameClockEnv {
     FrameClockEnv()
     {
         const char *value = std::getenv("RECOMP_FRAME_CLOCK");
         if (value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0)
             frame_clock_enabled.store(true, std::memory_order_relaxed);
-        const char *tick = std::getenv("RECOMP_FRAME_CLOCK_TICK_NS");
-        if (tick != nullptr && *tick != '\0') {
-            char *end = nullptr;
-            const unsigned long long parsed = std::strtoull(tick, &end, 10);
-            if (*end == '\0') frame_clock_tick_ns.store(parsed, std::memory_order_relaxed);
-        }
+        load_tick_env();
     }
 };
 const FrameClockEnv frame_clock_env;
@@ -98,7 +110,9 @@ bool (*recomp_xapi_fast_forward)(void) = nullptr;
 uint64_t recomp_xapi_performance_counter(void)
 {
     if (frame_clock_enabled.load(std::memory_order_relaxed)) {
-        const uint64_t tick = frame_clock_tick_ns.load(std::memory_order_relaxed);
+        const uint64_t tick = live_mode.load(std::memory_order_relaxed)
+            ? default_tick_ns
+            : frame_clock_tick_ns.load(std::memory_order_relaxed);
         if (tick != 0u && frame_clock_host_thread.load(std::memory_order_relaxed) == host_thread_id())
             frame_clock_offset.fetch_add(tick, std::memory_order_relaxed);
         return frame_clock_displayed();
@@ -111,6 +125,34 @@ uint64_t recomp_xapi_performance_counter(void)
 bool recomp_xapi_frame_clock_enabled(void)
 {
     return frame_clock_enabled.load(std::memory_order_relaxed);
+}
+
+void recomp_xapi_frame_clock_set_live(bool live)
+{
+    live_mode.store(live, std::memory_order_relaxed);
+    if (!live) return;
+    const char *clock = std::getenv("RECOMP_FRAME_CLOCK");
+    if (clock != nullptr && std::strcmp(clock, "0") == 0 &&
+        !logged_clock_ignored.exchange(true, std::memory_order_relaxed)) {
+        std::fprintf(stderr, "recomp clock: ignoring RECOMP_FRAME_CLOCK=0 while Live is on\n");
+    }
+    const char *tick = std::getenv("RECOMP_FRAME_CLOCK_TICK_NS");
+    if (tick != nullptr && *tick != '\0' &&
+        !logged_tick_ignored.exchange(true, std::memory_order_relaxed)) {
+        std::fprintf(stderr, "recomp clock: ignoring RECOMP_FRAME_CLOCK_TICK_NS while Live is on\n");
+    }
+}
+
+bool recomp_xapi_frame_clock_wanted(void)
+{
+    const char *clock = std::getenv("RECOMP_FRAME_CLOCK");
+    if (clock == nullptr || std::strcmp(clock, "0") != 0) return true;
+    if (live_mode.load(std::memory_order_relaxed)) {
+        if (!logged_clock_ignored.exchange(true, std::memory_order_relaxed))
+            std::fprintf(stderr, "recomp clock: ignoring RECOMP_FRAME_CLOCK=0 while Live is on\n");
+        return true;
+    }
+    return false;
 }
 
 /* Enabling after the guest has read the real clock starts the frame clock
@@ -170,6 +212,7 @@ void recomp_xapi_frame_clock_reset(void)
     frame_clock_frame.store(0, std::memory_order_relaxed);
     frame_clock_host_thread.store(0, std::memory_order_relaxed);
     frame_clock_utc_offset.store(0, std::memory_order_relaxed);
+    load_tick_env();
 }
 
 void recomp_xapi_frame_clock_advance(void)
