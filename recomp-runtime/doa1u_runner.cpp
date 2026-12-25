@@ -122,20 +122,25 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
     return sampled;
 }
 
-static void startLive(const std::filesystem::path &discPath)
+/* False when Live is on but cannot start. The shared profile is encrypted under
+   the account's MAC, so without the account the game would call an intact
+   profile damaged and offer to delete it. */
+static bool startLive(const std::filesystem::path &discPath)
 {
     const char *on = std::getenv("RECOMP_LIVE");
-    if (on != nullptr && std::strcmp(on, "0") == 0) return;
+    if (on != nullptr && std::strcmp(on, "0") == 0) return true;
     const std::string storage = (discPath / ".recomp-storage").string();
     const RecompLiveBackend *backend = recomp_live_client_start(storage.c_str(), RECOMP_NETPLAY_BUILD);
     if (backend == nullptr) {
-        std::fprintf(stderr, "recomp live: could not start; Xbox Live stays offline\n");
-        return;
+        std::fprintf(stderr, "recomp runner: Xbox Live could not start, so the saved profile cannot be opened;"
+            " guest not started\n");
+        return false;
     }
     recomp_live_backend_set(backend);
     liveOn = true;
     std::atexit(recomp_live_client_stop);
     std::fprintf(stderr, "recomp live: on (build %.16s)\n", RECOMP_NETPLAY_BUILD);
+    return true;
 }
 
 static void onSwap(std::uint32_t presentCount)
@@ -388,7 +393,7 @@ int main(int argc, char **argv)
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
     if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_input_host_set_vibration);
-    startLive(discPath);
+    if (!startLive(discPath)) return 2;
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {
         recomp_perf_overlay(target, recomp_d3d_presenter_output_fps());
