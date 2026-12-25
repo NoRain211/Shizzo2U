@@ -203,13 +203,19 @@ void recomp_hit_voice_pump(void) {}
 static bool rollback_active;
 bool recomp_live_rollback_active(void) { return rollback_active; }
 
+static bool label_sprites_ready;
+static unsigned damage_label_writes;
+
 /* The label needs the fight's loaded pages, which a synthetic test has not. */
 bool recomp_game_sprite(uint32_t id, int height, RecompGameSprite *sprite)
 {
     (void)id;
-    (void)height;
-    (void)sprite;
-    return false;
+    if (!label_sprites_ready) return false;
+    memset(sprite, 0, sizeof *sprite);
+    sprite->colours = MOVE_TABLE;
+    sprite->right = 80;
+    sprite->bottom = height;
+    return true;
 }
 uint8_t recomp_game_sprite_index(const RecompGameSprite *sprite, int x, int y)
 {
@@ -249,8 +255,8 @@ void recomp_runner_sprite_size(unsigned slot, int width, int height)
 }
 void recomp_runner_sprite_pixels(unsigned slot, const uint8_t *pixels)
 {
-    (void)slot;
     (void)pixels;
+    if (slot == RECOMP_RUNNER_SPRITE_DAMAGE_LABEL) ++damage_label_writes;
 }
 bool recomp_d3d_texture_resolve_cpu_address(uint32_t locked_address, uint32_t *cpu_address)
 {
@@ -1756,6 +1762,59 @@ int main(void)
     for (unsigned i = 1u; i < RECOMP_LIFE_BAR_CUSTOM; ++i)
         if (colours[i].name == NULL || colours[i].name[0] == '\0' || colours[i].rgb == 0u) colours_ok = false;
     expect("life bar palette entries all have name and rgb", colours_ok);
+
+    /* Rollback rewind: combo damage counters and DAMAGE label must rewind as if
+       removed frames never ran. */
+    {
+        unsigned char *snap = calloc(1u, recomp_combo_hud_state_size());
+        unsigned char *snap_combo = calloc(1u, recomp_combo_hud_state_size());
+        expect("combo hud rollback buffers allocated", snap != NULL && snap_combo != NULL);
+        if (snap != NULL && snap_combo != NULL) {
+            label_sprites_ready = true;
+            damage_label_writes = 0u;
+            begin(false);
+            put_u32(MOVE_TABLE, 0xffffffffu);
+            *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 8u;
+            recomp_combo_hud_state_save(snap);
+
+            /* Predicted lone hit builds damage (15) and draws the DAMAGE label once. */
+            hit(1u, 15u);
+            frame();
+            expect("predicted hit shows 15 and writes DAMAGE label",
+                digit_at(48u, ROW) == 1 && digit_at(67u, ROW) == 5 && damage_label_writes == 1u);
+
+            /* Rewind removes the predicted hit: no phantom damage popup remains. */
+            recomp_combo_hud_state_restore(snap);
+            frame();
+            expect("rewound lone hit leaves no phantom damage", digit_draws() == 0u);
+
+            /* Rewind then same hit re-runs: damage stays 15 (not doubled to 30)
+               and the DAMAGE label is redrawn into guest RAM. */
+            recomp_combo_hud_state_restore(snap);
+            hit(1u, 15u);
+            frame();
+            expect("rerun hit does not double damage",
+                digit_at(48u, ROW) == 1 && digit_at(67u, ROW) == 5 && digit_draws() == 2u);
+            expect("rewind over first combo redraws DAMAGE label", damage_label_writes == 2u);
+
+            /* Latched multi-hit combo damage also rewinds cleanly. */
+            recomp_combo_hud_state_save(snap_combo);
+            set_hits(0u, 2u);
+            set_timer(0u, 40u);
+            set_combo_damage(0u, 42u);
+            frame();
+            expect("predicted combo latches 42",
+                digit_at(48u, ROW + LINE) == 4 && digit_at(67u, ROW + LINE) == 2);
+            recomp_combo_hud_state_restore(snap_combo);
+            set_combo_damage(0u, 0u);
+            frame();
+            expect("rewound combo drops stale latched damage", digit_draws() == 0u);
+
+            label_sprites_ready = false;
+        }
+        free(snap);
+        free(snap_combo);
+    }
 #undef CONTACT_AND_HIT
 #undef CONTACT
 #undef CONTACT_AT
