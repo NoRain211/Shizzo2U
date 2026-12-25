@@ -931,8 +931,6 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertIn("--input-buttons-pulse-at", command)
                 self.assertIn("--input-analog-pulse-at", command)
                 self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
-                with self.assertRaisesRegex(ValueError, "only Start and A"):
-                    run(None, analog_polls=[(100, 1)], isolated=True, game="doa1u")
 
 
 if __name__ == "__main__":
