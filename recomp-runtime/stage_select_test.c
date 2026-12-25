@@ -2,6 +2,7 @@
 #include "stage_select.h"
 #include "christie.h"
 #include "overlay_stage_select.h"
+#include "game_hud_text.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,8 @@ bool recomp_custom_stage_tag_allowed(uint8_t id)
         if (stub_custom_ids[i] == id) return stub_custom_tag[i];
     return false;
 }
+const char *recomp_custom_stage_name(uint8_t id) { return id == 66u ? "Test Arena" : NULL; }
+uint8_t recomp_custom_stage_thumbnail(uint8_t id) { return id == 66u ? 10u : 18u; }
 static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
 static uint32_t white_storm_live;                  /* at 0x6fe9d8 */
 static uint32_t white_storm_snowman_force;         /* at 0x6ffa0c */
@@ -146,6 +149,29 @@ static uint32_t call_cdecl(uint32_t address, uint32_t a, uint32_t b)
     *recomp_memory_u32(0x1008u) = b;
     function();
     return recomp_runtime.registers.esp == 0x1004u ? recomp_runtime.registers.eax : 0xbeefu;
+}
+
+static RecompHudTextDrawFn name_draw;
+static const char *drawn_name;
+static unsigned name_sprites;
+bool recomp_hud_text_add_draw(RecompHudTextDrawFn draw) { name_draw = draw; return true; }
+bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone, const RecompHudTextStyle *style)
+{
+    (void)x; (void)y; (void)tone; (void)style;
+    drawn_name = text;
+    return true;
+}
+void sub_00075A50(void)
+{
+    ++name_sprites;
+    recomp_runtime.registers.esp += 4u;
+}
+static void draw_name_sprite(uint32_t entry, uint32_t return_address)
+{
+    recomp_runtime.registers.esp = 0x1000u;
+    recomp_runtime.registers.edi = entry;
+    *recomp_memory_u32(0x1000u) = return_address;
+    recomp_stage_select_lookup_manual(0x00075a50u)();
 }
 
 /* The lifted functions the confirm and open hooks call, as the game would run them. */
@@ -1434,6 +1460,25 @@ static int test_custom_stages_rows(void)
     else if (call_cdecl(0x00135580u, 67u, 0x3000u) != 23u) failed = "find custom stage";
     else if (recomp_stage_select_row_for_stage(66u) != 22u || recomp_stage_select_row_for_stage(67u) != 23u)
         failed = "row_for_stage regular";
+
+    /* A custom row borrows its thumbnail stage's pictures and draws its name as text;
+       other sprites, and a custom stage without a name, stay the game's. */
+    const uint32_t entry = XBOX_KERNEL_DATA_BASE + 0xf20u;
+    unsigned opera = 0u;
+    while (opera < 21u && *recomp_memory(0x6e22b0u + opera * 0x18u + 1u, 1u) != 10u) ++opera;
+    if (failed == NULL && (opera == 21u ||
+        memcmp(recomp_memory(entry + 8u, 8u), recomp_memory(0x6e22b0u + opera * 0x18u + 8u, 8u), 8u) != 0 ||
+        *recomp_memory(entry + 0x18u + 8u, 1u) != 14u))
+        failed = "custom thumbnails";
+    name_sprites = 0u;
+    draw_name_sprite(entry, 0x0012caadu);
+    if (failed == NULL && (name_sprites != 0u || name_draw == NULL)) failed = "custom name replaces the sprite";
+    if (name_draw != NULL) name_draw();
+    if (failed == NULL && (drawn_name == NULL || strcmp(drawn_name, "Test Arena") != 0)) failed = "custom name text";
+    draw_name_sprite(entry, 0x1234u);
+    draw_name_sprite(entry + 0x18u, 0x0012caadu);
+    draw_name_sprite(0x6e22b0u, 0x0012caadu);
+    if (failed == NULL && name_sprites != 3u) failed = "retail sprites";
 
     /* Open grid starts on the shifted Random row (24). */
     open_calls = 0u;

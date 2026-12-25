@@ -29,7 +29,7 @@ enum {
     CUSTOM_LIGHT_WORDS = 20,
     CUSTOM_FOG_WORDS = 8,
     /* "effects" (docs/stages.md, section 2.6) */
-    CUSTOM_FADE_MAX = 32,
+    CUSTOM_FADE_MAX = 64,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
     CUSTOM_FLIPBOOK_MAX = 4,
@@ -141,6 +141,7 @@ typedef struct CustomStage {
     char xpr_path[CUSTOM_PATH_SIZE];
     bool tag_allowed;
     uint8_t sfx_bank;
+    uint8_t thumbnail; /* the retail stage whose Stage Select picture it shows */
     float shadow;
     /* "lighting": rows in the layout of the game's per-stage tables
        (docs/stages.md, section 1.4): four 20-dword light rows and one fog row. */

@@ -34,6 +34,8 @@ uint8_t recomp_custom_stage_id(unsigned index);
 /* The manifest's name, or NULL for a retail stage id. */
 const char *recomp_custom_stage_name(uint8_t stage_id);
 bool recomp_custom_stage_tag_allowed(uint8_t stage_id);
+/* The retail stage whose Stage Select picture it shows, or 0xff for a retail id. */
+uint8_t recomp_custom_stage_thumbnail(uint8_t stage_id);
 /* A digest of every bundle's id and files (0 with none), for netplay pairing. */
 uint64_t recomp_custom_stages_digest(void);
 /* The stage loader, collision, render, transition, SFX, shadow, light and fog

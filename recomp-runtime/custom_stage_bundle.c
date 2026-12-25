@@ -22,6 +22,7 @@
 enum {
     JSON_LIMIT = 0x100000,
     SFX_BANK_DEFAULT = 18,
+    THUMBNAIL_DEFAULT = 18,
 };
 
 /* ---- Host files ------------------------------------------------------------ */
@@ -638,7 +639,7 @@ static const char *parse_fade(Json *j, CustomEffects *e)
         else if (strcmp(key, "near") == 0) e->fade_near = (float)json_number(j);
         else if (strcmp(key, "pieces") == 0) {
             while (json_element(j, &each)) {
-                if (e->fade_count == CUSTOM_FADE_MAX) return "more than 32 fade pieces";
+                if (e->fade_count == CUSTOM_FADE_MAX) return "more than 64 fade pieces";
                 const char *why = parse_fade_piece(j, e, &e->fades[e->fade_count++]);
                 if (why != NULL) return why;
             }
@@ -1097,6 +1098,7 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s)
     char key[64];
     bool first = true;
     s->sfx_bank = SFX_BANK_DEFAULT;
+    s->thumbnail = THUMBNAIL_DEFAULT;
     s->shadow = 0.5f;
     while (json_member(j, &first, key, sizeof key)) {
         bool each = true;
@@ -1104,6 +1106,8 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s)
         else if (strcmp(key, "tag_mode_allowed") == 0) s->tag_allowed = json_bool(j);
         else if (strcmp(key, "sfx_bank_stage_id") == 0)
             s->sfx_bank = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
+        else if (strcmp(key, "thumbnail_stage_id") == 0)
+            s->thumbnail = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
         else if (strcmp(key, "shadow_intensity") == 0) s->shadow = (float)json_number(j);
         else if (strcmp(key, "lighting") == 0) {
             const char *why = parse_lighting(j, s);

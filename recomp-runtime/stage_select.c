@@ -5,6 +5,7 @@
 #include "stage_select_voronoi.h"
 #include "host_time.h"
 #include "custom_stages.h"
+#include "game_hud_text.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 
@@ -110,9 +111,10 @@ _Static_assert(CUSTOM_STAGE_ENTRY_BASE + CUSTOM_STAGE_MAX * STAGE_ENTRY_SIZE <=
     XBOX_KERNEL_DATA_BASE + XBOX_KERNEL_DATA_SIZE,
     "custom stage entries exceed the reserved kernel page");
 
-/* Opening the grid, confirming on a row, committing a side's stage, playing a
+/* Drawing a sprite, opening the grid, confirming on a row, committing a side's stage, playing a
    sound, stage 0's weather/snowman inits, and the 0x1354a0 grid's stage
    broadcast to the session's other players. */
+extern void sub_00075A50(void);
 extern void sub_000FED70(void);
 extern void sub_0012F360(void);
 extern void sub_001357A0(void);
@@ -451,13 +453,16 @@ static uint8_t stage_row_entry(uint32_t row)
     return guest_byte(STAGE_ROWS + (row < count ? row : count - 1u));
 }
 
-static void init_stage_entry(uint32_t address, uint8_t id)
+static void init_stage_entry(uint32_t address, uint8_t id, uint8_t thumbnail)
 {
     uint8_t *dst = recomp_memory(address, STAGE_ENTRY_SIZE);
     memcpy(dst, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
     dst[1] = dst[2] = dst[3] = id;
     const uint16_t labels[3] = {61u, 14u, 36u};
     for (unsigned i = 0u; i < 3u; ++i) memcpy(dst + 4u + i * 4u, &labels[i], 2u);
+    for (uint32_t entry = STAGE_ENTRIES; entry < STAGE_ENTRIES + STAGE_RANDOM_ENTRY * STAGE_ENTRY_SIZE;
+         entry += STAGE_ENTRY_SIZE)
+        if (guest_byte(entry + 1u) == thumbnail) memcpy(dst + 8u, recomp_memory(entry + 8u, 8u), 8u);
 }
 
 static void stage_select_build_rows(void)
@@ -479,13 +484,13 @@ static void stage_select_build_rows(void)
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
     if (list == STAGE_REGULAR_LIST) {
         const uint8_t selected = guest_byte(MIYAMA_ENTRY_ADDRESS + 1u);
-        init_stage_entry(MIYAMA_ENTRY_ADDRESS, miyama_stage(selected) ? selected : MIYAMA_STAGE);
+        init_stage_entry(MIYAMA_ENTRY_ADDRESS, miyama_stage(selected) ? selected : MIYAMA_STAGE, MIYAMA_STAGE);
         rows[row++] = MIYAMA_ENTRY;
         const unsigned custom_count = recomp_custom_stages_count();
         for (unsigned i = 0u; i < custom_count && i < CUSTOM_STAGE_MAX; ++i) {
             const uint8_t id = recomp_custom_stage_id(i);
             if (id == 0xffu || !custom_stage_visible(tag_list, id) || row >= STAGE_ROWS_MAX - 1u) continue;
-            init_stage_entry(CUSTOM_STAGE_ENTRY_BASE + i * STAGE_ENTRY_SIZE, id);
+            init_stage_entry(CUSTOM_STAGE_ENTRY_BASE + i * STAGE_ENTRY_SIZE, id, recomp_custom_stage_thumbnail(id));
             rows[row++] = (uint8_t)(CUSTOM_STAGE_ENTRY_FIRST + i);
         }
     }
@@ -1166,11 +1171,43 @@ static void stage_select_draw_2d(void)
     kernel_return(0u, 0u);
 }
 
+/* The highlighted stage's name is a sprite, drawn at 0x12caad with its entry
+   in EDI. A custom stage has no such sprite, so its name is drawn as text. */
+static const char *custom_name;
+
+static void draw_custom_name(void)
+{
+    if (custom_name == NULL) return;
+    const RecompHudTextStyle style = {
+        .label = 0xffffffffu, .align = RECOMP_HUD_TEXT_RIGHT,
+        .anchor_x = RECOMP_HUD_TEXT_ANCHOR_RIGHT, .valign = RECOMP_HUD_TEXT_BOTTOM,
+        .scale = 1.0f, .layer = 5u,
+    };
+    recomp_hud_text_draw(custom_name, 50, 315, RECOMP_HUD_TEXT_LABEL, &style);
+    custom_name = NULL;
+}
+
+static void stage_name_sprite(void)
+{
+    const uint32_t entry = recomp_runtime.registers.edi;
+    if (*recomp_memory_u32(recomp_runtime.registers.esp) == 0x0012caadu &&
+        entry - CUSTOM_STAGE_ENTRY_BASE < CUSTOM_STAGE_MAX * STAGE_ENTRY_SIZE) {
+        const char *name = recomp_custom_stage_name(guest_byte(entry + 1u));
+        if (name != NULL && recomp_hud_text_add_draw(draw_custom_name)) {
+            custom_name = name;
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
+    }
+    sub_00075A50();
+}
+
 RecompFunction recomp_stage_select_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
     case 0x0012a480u: return stage_select_grid_input;
     case 0x0012c880u: return stage_select_draw_2d;
+    case 0x00075a50u: return recomp_custom_stages_count() != 0u ? stage_name_sprite : NULL;
     case 0x0012f360u: return stage_preview_request;
     case 0x00135410u: return stage_select_row_entry;
     case 0x001354a0u: return stage_select_build_rows;

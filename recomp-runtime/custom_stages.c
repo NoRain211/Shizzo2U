@@ -123,6 +123,12 @@ bool recomp_custom_stage_tag_allowed(uint8_t stage_id)
     return s != NULL && s->tag_allowed;
 }
 
+uint8_t recomp_custom_stage_thumbnail(uint8_t stage_id)
+{
+    const CustomStage *s = find_stage(stage_id);
+    return s != NULL ? s->thumbnail : 0xffu;
+}
+
 /* ---- Hooks ----------------------------------------------------------------- */
 
 static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }

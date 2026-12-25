@@ -218,7 +218,7 @@ static void build_collision(void)
 static const char ARENA_JSON[] =
     "{\n"
     "  \"name\": \"Test Arena\", \"author\": \"tester\", \"tag_mode_allowed\": true,\n"
-    "  \"sfx_bank_stage_id\": 5, \"reverb_preset\": 3, \"shadow_intensity\": 1.5,\n"
+    "  \"thumbnail_stage_id\": 10, \"sfx_bank_stage_id\": 5, \"reverb_preset\": 3, \"shadow_intensity\": 1.5,\n"
     "  \"future\": {\"nested\": [1, 2.5e1, {\"x\": null}], \"s\": \"a\\\"b\"},\n"
     "  \"lighting\": {\"ambient\": [0.25, 0.5, 0.75],\n"
     "    \"lights\": [{\"type\": \"directional\", \"diffuse\": [1, 0.5, 2], \"pitch\": 1024, \"yaw\": 65535},\n"
@@ -331,6 +331,8 @@ static void test_discovery(const char *mods)
     static const uint8_t ids[8] = {66u, 67u, 68u, 69u, 70u, 4u, 6u, 22u};
     for (unsigned i = 0u; i < 8u; ++i) CHECK(recomp_custom_stage_id(i) == ids[i] && recomp_custom_stage_is_custom(ids[i]));
     CHECK(recomp_custom_stage_id(8u) == 0xffu);
+    CHECK(recomp_custom_stage_thumbnail(67u) == 10u && recomp_custom_stage_thumbnail(68u) == 18u &&
+        recomp_custom_stage_thumbnail(1u) == 0xffu);
     CHECK(strcmp(recomp_custom_stage_name(68u), "s0") == 0 && strcmp(recomp_custom_stage_name(22u), "s5") == 0);
     CHECK(!recomp_custom_stage_is_custom(18u) && !recomp_custom_stage_is_custom(0u));
     CHECK(recomp_custom_stage_tag_allowed(67u) && !recomp_custom_stage_tag_allowed(66u) &&
