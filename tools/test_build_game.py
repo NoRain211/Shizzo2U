@@ -1020,6 +1020,15 @@ class Doa1uBuildTests(unittest.TestCase):
                         self.assertIn("recomp_doa1u_runner", cmake_calls[2])
                         doa1_receipt = json.loads(doa1_receipt_path.read_text(encoding="utf-8"))
                         self.assertEqual(doa1_receipt["version"], "0.9.0")
+                        # A damaged Doa1.xbe is given as the reason, not reported as a missing one.
+                        target = json.loads((root / "private/target.json").read_text(encoding="utf-8"))
+                        (root / "private/target.json").write_text(json.dumps(dict(
+                            target, doa1u_xbe_path="private/play-disc/Doa1.xbe", doa1u_xbe_sha256="stale")),
+                            encoding="utf-8")
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(build(update=True), {"doa2u"})
+                        self.assertIn("skipped (Selected executable differs", output.getvalue())
+                        (root / "private/target.json").write_text(json.dumps(target), encoding="utf-8")
                         # --build-only reports generated sources it rejects.
                         doa1_receipt_path.write_text(json.dumps(dict(recipe={})), encoding="utf-8")
                         with self.assertRaises(ValueError):
