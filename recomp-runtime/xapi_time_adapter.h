@@ -23,6 +23,10 @@ typedef struct RecompFrameClockState {
 } RecompFrameClockState;
 bool recomp_xapi_frame_clock_enabled(void);
 void recomp_xapi_frame_clock_set_enabled(bool enabled);
+/* While Live is on, RECOMP_FRAME_CLOCK=0 and RECOMP_FRAME_CLOCK_TICK_NS are
+   ignored so both peers advance guest time identically. */
+void recomp_xapi_frame_clock_set_live(bool live);
+bool recomp_xapi_frame_clock_wanted(void);
 void recomp_xapi_frame_clock_reset(void);
 void recomp_xapi_frame_clock_advance(void);
 void recomp_xapi_frame_clock_save(RecompFrameClockState *state);

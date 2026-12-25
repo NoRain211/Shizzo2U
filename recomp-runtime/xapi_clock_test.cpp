@@ -2,11 +2,22 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 constexpr uint64_t frame_ns = UINT64_C(1000000000) / 60u;
 
 int failures;
+
+void set_env_var(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value != nullptr && value[0] != '\0') setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
 
 void check(const char *name, bool passed)
 {
@@ -102,6 +113,36 @@ int main()
     recomp_xapi_frame_clock_set_enabled(true);
     check("boot starts at one frame", recomp_xapi_performance_counter() == 1000000000ull / 60u);
     recomp_xapi_frame_clock_set_enabled(false);
+
+    // Offline/non-Live honors RECOMP_FRAME_CLOCK=0 and RECOMP_FRAME_CLOCK_TICK_NS;
+    // Live ignores both so peers stay on identical guest time.
+    set_env_var("RECOMP_FRAME_CLOCK", "0");
+    set_env_var("RECOMP_FRAME_CLOCK_TICK_NS", "50000");
+    recomp_xapi_frame_clock_set_live(false);
+    recomp_xapi_frame_clock_reset();
+    check("non-Live honors RECOMP_FRAME_CLOCK=0", !recomp_xapi_frame_clock_wanted());
+    recomp_xapi_frame_clock_set_enabled(true);
+    recomp_xapi_frame_clock_advance(); // binds host thread for read ticks
+    (void)recomp_xapi_performance_counter();
+    RecompFrameClockState tick_state;
+    recomp_xapi_frame_clock_save(&tick_state);
+    check("non-Live honors RECOMP_FRAME_CLOCK_TICK_NS", tick_state.offset_ns == 50000u);
+    recomp_xapi_frame_clock_set_enabled(false);
+
+    recomp_xapi_frame_clock_set_live(true);
+    recomp_xapi_frame_clock_reset();
+    check("Live ignores RECOMP_FRAME_CLOCK=0", recomp_xapi_frame_clock_wanted());
+    recomp_xapi_frame_clock_set_enabled(recomp_xapi_frame_clock_wanted());
+    check("Live keeps frame clock enabled", recomp_xapi_frame_clock_enabled());
+    recomp_xapi_frame_clock_advance();
+    (void)recomp_xapi_performance_counter();
+    recomp_xapi_frame_clock_save(&tick_state);
+    check("Live ignores RECOMP_FRAME_CLOCK_TICK_NS", tick_state.offset_ns == 1000u);
+    recomp_xapi_frame_clock_set_enabled(false);
+    recomp_xapi_frame_clock_set_live(false);
+    set_env_var("RECOMP_FRAME_CLOCK", "");
+    set_env_var("RECOMP_FRAME_CLOCK_TICK_NS", "");
+    recomp_xapi_frame_clock_reset();
 
     if (failures != 0) return 1;
     std::puts("PASS frame clock locks guest time to frame boundaries");

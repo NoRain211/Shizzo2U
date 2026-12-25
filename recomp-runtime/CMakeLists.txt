@@ -1384,41 +1384,21 @@ if(RECOMP_PROGRAM_DIR)
     # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
     # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
     # hotfix to tools or launchers alone still pairs with the release before it.
+    # Computed at build time (netplay_build.cmake) so uncommitted and untracked edits under
+    # those folders change the digest without reconfiguring, while unchanged trees skip rebuilds.
     set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
-    set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
-    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-    elseif(NOT _netplay_version)
-        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
-            OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
-        if(_git_result)
-            set(_netplay_version "")
-        endif()
-        # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
-        execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        if(NOT _git_branch)
-            set(_git_branch HEAD)
-        endif()
-        execute_process(COMMAND git rev-parse --git-path HEAD --git-path logs/HEAD --git-path "${_git_branch}"
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_head_files OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REPLACE "\n" ";" _git_head_files "${_git_head_files}")
-        foreach(_git_head_file IN LISTS _git_head_files)
-            get_filename_component(_git_head_file "${_git_head_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-            if(EXISTS "${_git_head_file}")
-                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head_file}")
-            endif()
-        endforeach()
-    endif()
-    if(NOT _netplay_version)
-        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
-    endif()
-    string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
-    message(STATUS "Netplay build ${_netplay_build} (${_netplay_version})")
+    set(_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_netplay_build.c")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/netplay_build.cmake")
+    recomp_add_netplay_build(
+        TARGET recomp_netplay_build_gen
+        OUTPUT_FILE "${_netplay_build_source}"
+        REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        VERSION "${RECOMP_NETPLAY_VERSION}"
+        MANIFEST_SHA256 "${_manifest_sha256}"
+        XBE_SHA256 "${_xbe_sha256}"
+    )
+    target_sources(recomp_runner_objects PRIVATE "${_netplay_build_source}")
+    add_dependencies(recomp_runner_objects recomp_netplay_build_gen)
     # RECOMP_PORTABLE_MATH gives every host the same transcendentals.
     foreach(_target recomp_runner_objects recomp_program_objects)
         target_compile_definitions(${_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
@@ -1429,8 +1409,6 @@ if(RECOMP_PROGRAM_DIR)
             target_compile_options(${_target} PRIVATE -Werror=implicit-function-declaration)
         endif()
     endforeach()
-    # Only runner.cpp reads it, so a new commit does not recompile the generated program.
-    set_source_files_properties(runner.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_NETPLAY_BUILD="${_netplay_build}")
     if(NOT MSVC)
         # The lifter writes conditions as if ((a == b)); clang would warn on every one.
         # Generated chunks use global/TLS registers and huge CFGs: -O2 -fno-inline-functions
