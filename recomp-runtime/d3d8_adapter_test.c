@@ -64,9 +64,11 @@ bool recomp_d3d8_state_read_gamma(uint8_t out[3][256])
     memcpy(out, recomp_memory(device + 0x1e04u + bank * 0x300u, 3u * 256u), 3u * 256u);
     return true;
 }
+static uint32_t describe_calls;
 void recomp_d3d8_resource_reset(void) {}
 bool recomp_d3d8_resource_describe(uint32_t resource, RecompD3dTextureDesc *out)
 {
+    ++describe_calls;
     const uint32_t *header = recomp_memory_u32(resource);
     const uint32_t format = (header[3] >> 8u) & 255u;
     if ((header[0] & 0x70000u) != 0x50000u) return false;
@@ -575,6 +577,37 @@ static int state_save_restore_tests(void)
                 submitted.data.gamma[0][255] == 255u);
             free(no_gamma);
         }
+        /* Restore must invalidate target_cache (exercised when recomp_fast_ram is set). */
+        recomp_d3d8_state_restore(a);
+        recomp_fast_ram = (uint8_t *)(void *)memory;
+        RecompD3dPresenterTarget target;
+        uint32_t describes = describe_calls;
+        recomp_d3d8_target(&target);
+        passed &= expect("first target resolve populates cache", describe_calls > describes);
+        describes = describe_calls;
+        recomp_d3d8_target(&target);
+        passed &= expect("second target resolve hits cache", describe_calls == describes);
+        recomp_d3d8_state_restore(a);
+        describes = describe_calls;
+        recomp_d3d8_target(&target);
+        passed &= expect("restore invalidates target_cache", describe_calls > describes);
+        recomp_fast_ram = NULL;
+
+        /* Restore must put display_mode_pending back so the next Swap frees a saved display. */
+        uint32_t reset_arg = PARAMETERS;
+        passed &= call(0x344720u, &reset_arg, 1u, NULL);
+        recomp_d3d8_state_save(a);
+        uint32_t swap_arg = 0u;
+        passed &= call(0x34af80u, &swap_arg, 1u, NULL);
+        recomp_d3d8_state_restore(a);
+        recomp_d3d8_state_save(b);
+        passed &= expect("display_mode_pending restored in snapshot",
+            recomp_d3d8_state_equal(a, b, size));
+        saved_display = 0x7e0000u;
+        freed_display = 0u;
+        passed &= call(0x34af80u, &swap_arg, 1u, NULL);
+        passed &= expect("restored display_mode_pending frees saved display on Swap",
+            saved_display == 0u && freed_display == 0x7e0000u);
     }
     free(a);
     free(b);
