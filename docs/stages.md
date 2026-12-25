@@ -130,6 +130,12 @@ texture data offsets are relative to the bulk data base (`base + header_size`):
   - `+0x04`: `uint32_t byte_size` (used when skipping a culled block; on the
     default draw path `model_draw` advances by `0x70 + tex_count * 16 + 16`, so
     both must match).
+    In `model_draw` types `1`, `3` and `4` queue the block for the end of the
+    frame, blended: `1` in draw order, `3` sorted back to front, `4` last. The
+    sort uses the model's sphere, or the block's own with bit `8` (`0x100`).
+  - `+0x0c`: render states (`apply_block_material` `0x00286c00`): bits `0..1`
+    cull (`0` draws both sides, `1` culls), bit `2` turns fog off, bit `3`
+    leaves the depth buffer unwritten.
   - `+0x10`: per-block bounding sphere; `+0x20..+0x63`: material parameters
     (`apply_block_material`).
   - `+0x64`: `int32_t tex_count`.
@@ -203,7 +209,9 @@ struct StageCollisionSubArea {
    - `stage_object_pick` filters by query mode: fighter collision and outer
      boundary modes (`0`, `1`, `3`) test `wall_type >= 0x0f && wall_type != 0xfe`
      (skipping `0..14` and `0xfe`); camera collision mode (`2`) skips types
-     listed in `FUN_00033bc0` (`< 0x0f` plus pass-through wall types).
+     listed in `FUN_00033bc0` (`< 0x0f` plus `0x10`, `0x12`, `0x14`, `0x16`,
+     `0x17`, `0x1a`, `0x1c`, `0x1f`, `0x21` and `0x22`). An arena wall of any
+     other type, such as `0x13`, also holds the camera inside the arena.
    - Note that `grid_w`, `grid_h`, world bounds, scale, and `wall_count`
      (`DAT_00e0d65c`) are **not stored in `_dat.bin`** — they are hardcoded in
      the per-stage functions under `FUN_00143b10`.
@@ -371,7 +379,8 @@ Suggested `stage.json` schema (tiered by milestone):
 
 - **Metadata:** `name`, `author`, `version`, `tags`, `tag_mode_allowed`,
   `bgm_track` (optional Jukebox/BGM ID), `reverb_preset`, `sfx_bank_stage_id`
-  (borrow footsteps/ambient SFX from an existing stage ID).
+  (borrow footsteps/ambient SFX from an existing stage ID), `thumbnail_stage_id`
+  (the retail stage whose Stage Select pictures it shows; Miyama's without it).
 - **Scene (Milestone 1–2):**
   - `skybox`: model index + optional slow rotation / tint, or borrowed skybox.
   - `models[]`: list of `{model_index, pos, rot, scale, pass, cull, anim}` (so
@@ -607,3 +616,29 @@ to preserve clean-room custody):
    data-driven multi-tier shifts and breakables), which unlocks both
    community-made stages and the bulk of DOA3's multi-tier roster at the same
    time.
+
+## 4. Converting stages from DOA4
+
+`tools/convert_doa4_stage.py <doa4.iso> --stage POL --out
+mods/doa4-stages/stages/doa4-pol` writes a custom stage folder (section 2.1).
+`tools/inspect_doa4_stage.py` prints what a stage file holds. Opera House
+(`POL`), Kyoto Room (`KYR`) and Tatami (`AQU`) have walls fitted to their floors
+and have been played; other stages get a small default arena.
+
+- **Draw states.** A DOA4 draw carries blend (`+0x50`), alpha test (`+0x60`) and
+  cull (`+0x70`) flags. Blended draws become type `3` blocks sorted by their own
+  sphere. Blended draws without an alpha test leave depth unwritten.
+- **Buffers.** A vertex declaration's third dword is its index buffer. Its vertex
+  buffer is in the stream record after the elements. They differ on most stages.
+- **Lightmaps.** Baked light is a second texture on UV set 1. Texture stage mode 9
+  modulates it over the first, and texcoord mode `5`, which retail data never
+  uses, selects UV set 1 (`recomp-runtime/game_render_state.c`).
+- **Opera floor.** DOA4 draws mirrored statues under a floor that is about 91%
+  opaque. The floor is a type `1` block, so the fighters' shadows, which draw
+  later, stay on top of it.
+- **Small rooms.** Kyoto Room is no larger than its arena, so the camera stands
+  outside it. Each wall hides, with everything on it, while the camera is behind
+  it (`effects.fade`, section 2.6).
+- **Not converted.** The camera is DOA2U's, not DOA4's. Lights are matched by eye:
+  DOA4 keeps its own in its executable. DOA4's collision files do not fit these
+  stages (`AQU` and `POL` ship the same test arena), so the walls are measured.
