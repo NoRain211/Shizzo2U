@@ -267,6 +267,13 @@ static void test_default_table_and_profile_guard(void)
         remove(root) == 0 && CreateDirectoryA(root, NULL)) {
         const char *saved_root = recomp_disc_root_path;
         recomp_disc_root_path = root;
+        /* Profile creates need an existing parent, as on the console. */
+        static const char *const dirs[] = {"", "/partition1", "/partition1/UDATA",
+            "/partition1/UDATA/54430006"};
+        for (unsigned i = 0u; i < sizeof dirs / sizeof *dirs; ++i) {
+            snprintf(path, sizeof path, "%s/.recomp-storage%s", root, dirs[i]);
+            check("profile folder created", CreateDirectoryA(path, NULL) != 0);
+        }
         check("save before profile write", recomp_rollback_ring_save(1u));
         const uint32_t prof = guest_create_file(
             "\\Device\\Harddisk0\\partition1\\UDATA\\54430006\\prof.bin",
