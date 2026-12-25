@@ -526,6 +526,11 @@ static void live_request_stop(void)
     kernel_return_caller_cleanup(0u);
 }
 
+void recomp_live_send_lockstep_stop(void)
+{
+    kernel_call_guest(0x00293980u, NULL, 0u);
+}
+
 /* The game's seed is the lockstep token plus the session key plus
    g_lockstep_batch. The token and key are shared by both peers, but the batch
    is how many exchanges this side had run when the scene reached the call; it

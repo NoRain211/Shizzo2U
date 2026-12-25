@@ -6,7 +6,8 @@ back; the game's pages and its menus run in lockstep. `RECOMP_ROLLBACK=loopback`
 plays the same session against a generated peer for a determinism test. A
 frame-locked clock and SyncTest (`docs/bring-up.md`, Determinism checks) save,
 replay and compare whole frames, with guest RAM in page snapshots
-(`guest_snapshot.c`). Spectating is not built.
+(`guest_snapshot.c`). Watching a fight uses the game's own state stream, not
+rollback ([Xbox Live](xbox-live.md)).
 Game addresses below come from static analysis of `/DOA2.xbe` in Ghidra
 unless a section says otherwise.
 
@@ -60,7 +61,9 @@ session therefore zeroes the batch where it starts
 (`recomp_live_reset_lockstep_batch`), and each session frame adds one on
 both sides, so the reseed waits for session frame 10 on both.
 
-A stall does not freeze the fight. This was traced statically before the Live
+On the Xbox, a stall does not freeze the fight. In the PC port it does: the
+lifted lockstep waits inside the frame for the missing batch. The rest of this
+paragraph is the static trace of the Xbox code, made before the Live
 adapter could reach the online match scene (XNetStartup used to fail and
 there was no XOnline logon). Game logic runs in task fibers resumed by
 `task_fiber_scheduler` (`0xfa440`); the only pause is a per-slot suspend
@@ -175,8 +178,8 @@ The runner drives the session from the Swap boundary. At the newest frame it
 adds the pads that arrived, then either loads the earliest mispredicted
 frame or saves the frame about to run. A rewind only ever goes back to a
 frame that started before the other player's pad for it arrived, so only
-those frames save, plus every desync check frame, whose hash reads the
-newest save. Lockstep frames and frames whose pad came in time skip the
+those frames save. A desync check hashes live RAM and needs no save.
+Lockstep frames and frames whose pad came in time skip the
 save, and their RAM changes fold into the next one. In a localhost fight of
 2,400 frames the two sides made 79 and 106 saves. The frame's pads become the input
 adapter's sample source, so every XInputGetState in that frame reads the
@@ -244,11 +247,17 @@ The player index comes from the two fighters' virtual addresses, which both
 sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
-runs on the game's own Live messages, unsynced. A desync, a timeout, a
-failed rewind or a profile save on a mispredicted frame hands the fight back
-to the game's Live code without stopping the runner. The window closes to
-lockstep while a Live page that writes the profile (voice or volume
-settings) is open over the fight, so that save runs on confirmed pads. See
+runs on the game's own Live messages, unsynced. A timeout, a failed rewind,
+a profile save on a mispredicted frame or too little memory for the saves
+hands the fight back to the game's Live code without stopping the runner. A
+desync only reports (see "Desync checks"): the game's own lockstep cannot
+continue one fight from two different states, so ending the session made the
+two fights drift apart for good. The window closes to lockstep while a Live
+page that writes the profile (voice or volume settings) is open over the
+fight, so that save runs on confirmed pads. A write that finds itself on a
+mispredicted frame is refused before it reaches the disk. A session that ends
+before the frame carrying the stop bit sends the game's own stop request, since
+a lost one left both players stuck at the end of the match. See
 [Xbox Live](xbox-live.md).
 
 Survival, and Team Battle with more than one fighter on a team, run on the
@@ -317,7 +326,8 @@ and lifted above the Frame Data bar when both are visible:
   ping and does not measure a stall.
 - `DELAY`: the active local input delay and the frames this side may run ahead
   of the other's pads (`WIN nF`, at most `RECOMP_ROLLBACK_WINDOW`), or
-  `LOCKSTEP` while the window is closed (a Live round's first 10 frames). A
+  `LOCKSTEP` while the window is closed (a Live round's first 10 frames, and
+  from its KO to the next round). A red `DESYNC` mark says a check failed. A
   Loopback run shows its full window; its generated peer's lateness is
   `RECOMP_ROLLBACK_LAG`.
 - `ROLLBACK`: the frames the newest rewind ran again, and the deepest rewind in
@@ -356,7 +366,7 @@ returning to a visible frame (or when the session ends). Runs with
 While the session is outside its window, the newest frame
 waits on socket readability (`recomp_live_transport_wait_readable`, waking as
 soon as a datagram arrives) and sends every 4 ms directly (or every 16 ms
-through the relay), for up to 15 s. After 1 s of waiting, the runner presents its last frame again
+through the relay), for up to 15 s, between rounds too. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
@@ -513,14 +523,21 @@ and both advantages were back to 0 by frame 420.
 
 Limits of the transport:
 
-- IPv4 only. There is no close handshake: a finished side repeats its last
-  packet for half a second.
+- There is no acknowledged close. A finished side repeats its last packet for
+  half a second, then sends `D2EN` (the session ended, the player stays in the
+  match) or `D2BY` (the player leaves) six times over half a second. A side that
+  gets a normal `D2EN` before its own stop frame still runs up to it on the pads
+  it holds, and does not wait there for the last ack. When neither the ack nor a
+  `D2EN` comes, a side holding every pad finishes after 2 s. For 15 s after a
+  session ends, the transport answers an opponent that still sends with this
+  side's last pads and goodbye (`answer_ended` in `live_transport.c`), so a
+  connection that drops as the match ends removes nobody from the lobby.
 - The grid assumes the 60 Hz progressive mode. With a display slower than
   60 Hz the guest would wait in the presenter queue instead; that is untested.
 
 ## Desync checks
 
-Frame 1 and every 30th frame of a Live session, each runner hashes guest RAM as the
+Frame 1, every 30th frame and the stop frame of a Live session, each runner hashes guest RAM as the
 frame starts, directly over the fight ranges listed below
 (`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
 `RecompDesyncLog::capture` in `netplay_desync_dump.cpp`, without needing a save on
@@ -543,9 +560,9 @@ three times and before any goodbye, so the other side's log prints them beside
 its own and names the spans that differ (one log is enough, even when this
 side ends first); writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
-few frames after the checked one), sends this side's hash again so the other
-side finds the desync too, and ends the rollback session, which hands the
-fight back to the game's own Live code (`rollback:desync`). Loopback runs
+few frames after the checked one); and marks the netplay card with `DESYNC`.
+The session goes on with rollback, and later checks of that match stay quiet.
+So a false alarm costs a log line and a dump, not the match. Loopback runs
 make no desync checks. A side stalled on the other still compares. Every 20 matching checks
 the log says so, with the slowest check.
 
@@ -562,8 +579,8 @@ players' lines: equal span hashes before frame 0 with a frame-1 mismatch
 mean frame 0 itself diverged; different ones mean guest RAM differed before
 the session.
 
-Every mismatch, and a session the other runner ended (its own check or
-rewind failed), also writes a compact dump to
+A mismatch at frame 1, the first later mismatch, and a session the other runner
+ended early also write a compact dump to
 `private/play-logs/desync-<unix seconds>-s<session>-f<frame>-p<player>-d<dump>.bin`,
 at most one report-only session-start dump and four session-ending dumps per
 run (with collision suffixes if two launches share the same second): each
@@ -700,7 +717,7 @@ ignored ranges.
 `RECOMP_ROLLBACK_FLIP=<frame>` is a test hook that flips the low bit of
 fighter 1's life (`0x87ae54`) on that side alone at that frame. With it on
 the joiner at frame 2,000 of a live round, both sides found the desync at
-the next check, frame 2,010, and ended the rollback session.
+the next check, frame 2,010.
 
 Limits of the checks:
 

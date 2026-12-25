@@ -17,6 +17,8 @@ enum {
     /* Frames the local side may run past the last remote pad. */
     RECOMP_ROLLBACK_WINDOW = 8u,
     RECOMP_ROLLBACK_HISTORY = 64u,
+    /* One-shot session stop bit (matches RECOMP_LIVE_STOP_BUTTON); never predicted. */
+    RECOMP_ROLLBACK_STOP_BUTTON = 0x8000u,
 };
 #define RECOMP_ROLLBACK_NONE UINT32_MAX
 

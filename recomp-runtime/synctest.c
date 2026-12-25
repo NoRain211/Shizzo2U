@@ -169,18 +169,15 @@ static void *allocate(size_t size)
 {
     /* Zeroed: modules that save field by field leave struct padding unwritten. */
     void *block = calloc(1u, size == 0u ? 1u : size);
-    if (block == NULL) {
-        fprintf(stderr, "recomp synctest: out of memory for %zu bytes\n", size);
-        exit(2);
-    }
+    if (block == NULL) fprintf(stderr, "recomp synctest: out of memory for %zu bytes\n", size);
     return block;
 }
 
-static void allocate_snapshot(Snapshot *snapshot)
+static bool allocate_snapshot(Snapshot *snapshot)
 {
     for (size_t i = 0u; i < module_count; ++i)
-        snapshot->block[i] = allocate(modules[i].size);
-    snapshot->extra = extra_size != 0u ? allocate(extra_size) : NULL;
+        if ((snapshot->block[i] = allocate(modules[i].size)) == NULL) return false;
+    return extra_size == 0u || (snapshot->extra = allocate(extra_size)) != NULL;
 }
 
 static void discard_snapshot(Snapshot *snapshot)
@@ -206,9 +203,7 @@ static void ensure_allocated(void)
     free_snapshot(&baseline);
     free_snapshot(&reference);
     free_snapshot(&current);
-    allocate_snapshot(&baseline);
-    allocate_snapshot(&reference);
-    allocate_snapshot(&current);
+    if (!allocate_snapshot(&baseline) || !allocate_snapshot(&reference) || !allocate_snapshot(&current)) exit(2);
     if (ram_live != NULL) {
         recomp_snapshots_free(&ram);
         free(ram_reference);
@@ -216,7 +211,7 @@ static void ensure_allocated(void)
             fprintf(stderr, "recomp synctest: guest RAM snapshots unavailable\n");
             exit(2);
         }
-        ram_reference = allocate(ram_size);
+        if ((ram_reference = allocate(ram_size)) == NULL) exit(2);
     }
     allocated = true;
 }
@@ -386,7 +381,13 @@ bool recomp_rollback_ring_init(size_t frames)
     ring_size = frames + 1u;
     ring = calloc(ring_size, sizeof *ring);
     if (ring == NULL) return false;
-    for (size_t i = 0u; i < ring_size; ++i) allocate_snapshot(&ring[i]);
+    for (size_t i = 0u; i < ring_size; ++i) {
+        if (allocate_snapshot(&ring[i])) continue;
+        for (size_t j = 0u; j <= i; ++j) free_snapshot(&ring[j]);
+        free(ring);
+        ring = NULL;
+        return false;
+    }
     recomp_snapshots_free(&ring_ram);
     ring_newest = ring_count = 0u;
     ring_layout_changed = ring_ram_reset_due = false;

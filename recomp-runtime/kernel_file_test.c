@@ -328,6 +328,77 @@ static int test_disc_rewind(void *open, void *again)
     return passed;
 }
 
+static bool refuse_profile_mutation_hook(void)
+{
+    return false;
+}
+
+static int test_refused_profile_mutation(void)
+{
+    char temp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH + 64], path[MAX_PATH + 64];
+    DWORD length = GetTempPathA(MAX_PATH, temp);
+    if (length == 0u || length >= MAX_PATH || !GetTempFileNameA(temp, "rkp", 0u, root) ||
+        remove(root) != 0 || !CreateDirectoryA(root, NULL)) return check("temp profile root", false);
+    static uint8_t guest[0x400];
+    const RecompMemoryRegion region = {0x2c000000u, sizeof guest, guest};
+    const char *saved_root = recomp_disc_root_path;
+    recomp_runtime_init(&region, 1u, NULL, 0u, NULL, 0u);
+    recomp_kernel_file_reset();
+    recomp_disc_root_path = root;
+
+    /* Create a pre-existing profile file to test NtOpenFile refusal too. */
+    snprintf(dir, sizeof dir, "%s/.recomp-storage", root);
+    CreateDirectoryA(dir, NULL);
+    snprintf(dir, sizeof dir, "%s/.recomp-storage/partition1", root);
+    CreateDirectoryA(dir, NULL);
+    snprintf(dir, sizeof dir, "%s/.recomp-storage/partition1/UDATA", root);
+    CreateDirectoryA(dir, NULL);
+    snprintf(path, sizeof path, "%s/.recomp-storage/partition1/UDATA/existing.dat", root);
+    FILE *f = fopen(path, "wb");
+    int passed = check("existing profile fixture", f != NULL && fputs("OLD", f) >= 0 && fclose(f) == 0);
+
+    recomp_kernel_profile_mutation_hook = refuse_profile_mutation_hook;
+    /* NtCreateFile on a new profile path must fail with STATUS_ACCESS_DENIED and create no file. */
+    const uint32_t created = open_guest_file(
+        "\\Device\\Harddisk0\\partition1\\UDATA\\new_profile.dat", GENERIC_WRITE, 5u);
+    passed &= check("refused NtCreateFile returns no handle",
+        created == 0u && recomp_runtime.registers.eax == 0xc0000022u);
+    char created_host[MAX_PATH + 64];
+    snprintf(created_host, sizeof created_host, "%s/.recomp-storage/partition1/UDATA/new_profile.dat", root);
+    passed &= check("refused NtCreateFile creates no host file",
+        GetFileAttributesA(created_host) == INVALID_FILE_ATTRIBUTES);
+
+    /* NtOpenFile with write access on an existing profile must fail with STATUS_ACCESS_DENIED. */
+    const char *exist_guest = "\\Device\\Harddisk0\\partition1\\UDATA\\existing.dat";
+    const uint32_t stack = 0x2c000080u, str = 0x2c000100u, ansi = 0x2c000140u;
+    const uint32_t attributes = 0x2c000160u, iosb = 0x2c000180u, out = 0x2c0001a0u;
+    const uint32_t len = (uint32_t)strlen(exist_guest);
+    memcpy(recomp_memory(str, len + 1u), exist_guest, len + 1u);
+    *recomp_memory_u32(ansi) = len | (len << 16u);
+    *recomp_memory_u32(ansi + 4u) = str;
+    *recomp_memory_u32(attributes + 4u) = ansi;
+    const uint32_t open_args[] = {0u, out, GENERIC_WRITE, attributes, iosb, 3u, 0u};
+    memcpy(recomp_memory(stack, sizeof open_args), open_args, sizeof open_args);
+    recomp_runtime.registers.esp = stack;
+    recomp_kernel_file(202u)(); /* NtOpenFile */
+    passed &= check("refused NtOpenFile fails with ACCESS_DENIED",
+        recomp_runtime.registers.eax == 0xc0000022u && *recomp_memory_u32(out) == 0u);
+
+    recomp_kernel_profile_mutation_hook = NULL;
+    recomp_kernel_file_reset();
+    recomp_disc_root_path = saved_root;
+    remove(created_host);
+    remove(path);
+    snprintf(dir, sizeof dir, "%s/.recomp-storage/partition1/UDATA", root);
+    RemoveDirectoryA(dir);
+    snprintf(dir, sizeof dir, "%s/.recomp-storage/partition1", root);
+    RemoveDirectoryA(dir);
+    snprintf(dir, sizeof dir, "%s/.recomp-storage", root);
+    RemoveDirectoryA(dir);
+    RemoveDirectoryA(root);
+    return passed;
+}
+
 /* A pathless host handle cannot be reopened. Report its loss only once. */
 int recomp_kernel_file_test(void)
 {
@@ -399,6 +470,7 @@ int recomp_kernel_file_test(void)
     recomp_kernel_file_state_restore(empty);
     passed &= check("flag survived a clean restore", !recomp_kernel_file_state_lost());
     passed &= test_disc_rewind(open, again);
+    passed &= test_refused_profile_mutation();
 
 done:
     free(empty);

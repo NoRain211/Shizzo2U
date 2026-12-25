@@ -1776,6 +1776,39 @@ int main(void)
     size = (int)guest_wire(packet, ina_b, port_1000, goodbye, sizeof goodbye);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     check("a late goodbye is not handed to the game", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* This side finished, but the connection dropped before the peer heard it: the peer still
+       sends its pads, and gets this side's last pads and its goodbye again. */
+    check("bind a session that will end", recomp_live_transport_bind_rollback(ina_b, &net));
+    recomp_netplay_send(&net, &session, 0);
+    recomp_netplay_send_goodbye(&net, false, 2u);
+    recomp_live_transport_unbind_rollback();
+    drain_socket(peer_socket);
+    const uint32_t peer_frame = peer_session.frame;
+    peer_session.frame = 14u;
+    size = (int)guest_wire(packet, ina_b, port_1000, data, recomp_netplay_encode(&peer_net, &peer_session, 0, data));
+    for (int i = 0; i < 2; ++i) send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    spin_ms(20u);
+    recomp_live_transport_pump(netplay_now_ms());
+    {
+        unsigned pads_said = 0u, ends_said = 0u;
+        uint8_t answer[RECOMP_NETPLAY_MAX_PACKET + 64u];
+        while ((size = read_socket(peer_socket, answer, sizeof answer, &source, 50u)) > 0) {
+            if (!parse_guest(answer, (size_t)size, &from_ina, &from_port, &payload, &payload_size) || payload_size < 4u)
+                continue;
+            if (memcmp(payload, "D2R2", 4u) == 0) ++pads_said;
+            if (memcmp(payload, "D2EN", 4u) == 0 && payload_size == 5u && payload[4] == 2u) ++ends_said;
+        }
+        check("an ended session answers with its last pads and goodbye, once per 100 ms",
+            pads_said == 1u && ends_said == 1u);
+    }
+    peer_session.frame = 0u;
+    size = (int)guest_wire(packet, ina_b, port_1000, data, recomp_netplay_encode(&peer_net, &peer_session, 0, data));
+    peer_session.frame = peer_frame;
+    spin_ms(110u);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    spin_ms(20u);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("the opponent's next session gets no answer", !read_guest_kind(peer_socket, 1u, 5u, NULL));
     check("no session without an opponent", !recomp_live_transport_bind_rollback(ina_b, NULL));
     check("no session without a net", !recomp_live_transport_bind_rollback(0u, &net));
 
