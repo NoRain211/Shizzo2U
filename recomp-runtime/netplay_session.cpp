@@ -290,6 +290,13 @@ static void stalled(std::chrono::steady_clock::time_point began)
         return;
     }
     const auto now = steady_clock::now();
+    // Keep the matchmaker client (heartbeats, relogon, CONNECT retries) running while a fight waits.
+    static steady_clock::time_point livePumped{};
+    if (rollback.mode == RollbackMode::Live && now - began >= milliseconds(100) &&
+        (livePumped == steady_clock::time_point{} || now - livePumped >= milliseconds(100))) {
+        livePumped = now;
+        recomp_live_pump(netplay_now_ms());
+    }
     const bool heard = rollback.net.peer_seen;
     if (heard && rollback.cur.contact == steady_clock::time_point{}) rollback.cur.contact = now;
     const seconds grace(15);
