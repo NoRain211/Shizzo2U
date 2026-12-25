@@ -40,7 +40,7 @@ enum {
     REMOTE_PAD_SLOT = 8u,
     GAME_MODE = 0x003139cbu,            /* g_game_mode: 1 = Xbox Live Online */
     BATTLE_STATE = 0x0033227cu,         /* g_battle_state: 0 = Intro, 5 = Setup, 6 = Spectator */
-    LOCKSTEP_FLAGS = 0x00903cd4u,       /* g_online_lockstep_flags (bit 31 = error/disconnect) */
+    LOCKSTEP_FLAGS = 0x00903cd4u,       /* g_online_lockstep_flags (bit 0 = rival lost, bit 31 = error/disconnect) */
     LOCKSTEP_STALLED = 0x00903cccu,     /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00903cf0u,       /* g_lockstep_batch */
     LOCKSTEP_TOKEN = 0x00903300u,       /* g_lockstep_token (8 bytes; low 32 bits seed srand) */
@@ -126,7 +126,9 @@ static void live_battle_state_update(void)
     if (!entering_setup) return;
     if (*recomp_memory(GAME_MODE, 1u) != 1u || *recomp_memory_u32(BATTLE_STATE) != 0u) return;
     if (!recomp_game_in_fight()) return;
-    if ((*recomp_memory_u32(LOCKSTEP_FLAGS) & 0x80000000u) != 0u) return;
+    /* The setup also ends when the rival is lost (bit 0) while it waits for the
+       lockstep: there is no one to roll back with, as in live_fight.c. */
+    if ((*recomp_memory_u32(LOCKSTEP_FLAGS) & 0x80000001u) != 0u) return;
     uint32_t local = 0u, opponent = 0u;
     if (recomp_game_live_fight_pair(&local, &opponent)) {
         recomp_live_round_started(opponent);

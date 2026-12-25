@@ -159,20 +159,22 @@ static void test_hash_ranges_and_equivalence(void)
     const RecompRamRange *kept, *own;
     size_t kept_count, own_count;
     recomp_live_hash_spans(&kept, &kept_count, &own, &own_count);
-    CHECK(kept_count == 3u && own_count > 10u);
+    CHECK(kept_count > 20u && own_count == 0u);
 
-    /* Kept, own and ignored ranges must all be strictly sorted and non-overlapping. */
+    /* Kept and ignored ranges must all be strictly sorted and non-overlapping. */
     for (size_t i = 0u; i < kept_count; ++i) {
         CHECK(kept[i].stop > kept[i].start);
         if (i > 0u) CHECK(kept[i].start > kept[i - 1u].stop);
     }
-    for (size_t i = 0u; i < own_count; ++i) {
-        CHECK(own[i].stop > own[i].start);
-        if (i > 0u) CHECK(own[i].start >= own[i - 1u].stop);
-    }
     for (size_t i = 0u; i < count; ++i) {
         CHECK(ignored[i].stop > ignored[i].start);
         if (i > 0u) CHECK(ignored[i].start >= ignored[i - 1u].stop);
+    }
+
+    const RecompRamRange *const clear = recomp_game_rollback_doa1u.fight.session_clear_ranges;
+    for (size_t i = 0u; i < recomp_game_rollback_doa1u.fight.session_clear_range_count; ++i) {
+        CHECK(clear[i].stop > clear[i].start);
+        if (i > 0u) CHECK(clear[i].start >= clear[i - 1u].stop);
     }
 
     /* Fast range hash must equal whole-RAM hash with ignored ranges zeroed. */
@@ -190,41 +192,39 @@ static void test_hash_ranges_and_equivalence(void)
     CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast));
     CHECK(slow == fast);
 
-    /* Excluded host-local bytes must not affect the hash; fight bytes must. */
-    recomp_fast_ram[0x002f2758u] ^= 1u; /* sub_0009EA00 UI box border vertex buffer start */
-    recomp_fast_ram[0x002f277fu] ^= 1u; /* sub_0009EA00 UI box border vertex buffer end */
-    recomp_fast_ram[0x002f53b8u] ^= 1u; /* CXHVEngine KTIMER DueTime */
-    recomp_fast_ram[0x0030f9b4u] ^= 1u; /* g_player_pad_index[0] */
-    recomp_fast_ram[0x00331520u] ^= 1u; /* Live UI prompt UTF-16 buffer */
-    recomp_fast_ram[0x003321e0u] ^= 1u; /* g_local_fighter_side */
-    recomp_fast_ram[0x00900000u] ^= 1u; /* outside kept spans */
+    /* What each PC keeps from before the match must not affect the hash; the fight must. */
+    static const uint32_t local[] = {
+        0x002bf294u, /* stage tile animation */
+        0x002c6a0cu, /* title screen logo tiles, random on each PC */
+        0x002cef0cu, /* hair and cloth angles in the model trees */
+        0x00301fb0u, /* computer opponent state from an offline fight */
+        0x003047f8u, /* camera */
+        0x0030d8e9u, 0x0030d8ebu, /* either side of the round timer */
+        0x0030f9b4u, /* g_player_pad_index */
+        0x003321e0u, /* g_local_fighter_side */
+        0x006ea960u, /* effect particles */
+        0x00900000u, /* the Live layer */
+    };
+    for (size_t i = 0u; i < sizeof local / sizeof *local; ++i) recomp_fast_ram[local[i]] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
 
-    recomp_fast_ram[0x002f2757u] ^= 1u; /* byte immediately before sub_0009EA00 vertex buffer stays hashed */
-    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-    recomp_fast_ram[0x002f2757u] ^= 1u;
-
-    recomp_fast_ram[0x002f2780u] ^= 1u; /* byte immediately after sub_0009EA00 vertex buffer stays hashed */
-    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-    recomp_fast_ram[0x002f2780u] ^= 1u;
-
-    recomp_fast_ram[0x0030d9c0u] ^= 1u; /* g_fighters[0].life */
-    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-    recomp_fast_ram[0x0030d9c0u] ^= 1u;
-
-    recomp_fast_ram[0x00331b10u] ^= 1u; /* live byte between 0x331910..0x331b10 and 0x331b18..0x331f18 */
-    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-    recomp_fast_ram[0x00331b10u] ^= 1u;
-
-    recomp_fast_ram[0x0033759bu] ^= 1u; /* KO replay buffer stays hashed */
-    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-
+    static const uint32_t fight[] = {
+        0x00301e78u, /* input history */
+        0x0030ae18u, /* g_fight_phase */
+        0x0030d8eau, /* g_round_timer_seconds */
+        0x0030d9c0u, 0x0030da18u, /* both fighters' life */
+        0x0030c258u, /* bone positions */
+        0x0033227cu, /* g_battle_state */
+        0x0033759bu, /* KO replay ring */
+        0x00348900u, 0x00348960u, /* active attack hitboxes */
+    };
+    for (size_t i = 0u; i < sizeof fight / sizeof *fight; ++i) {
+        recomp_fast_ram[fight[i]] ^= 1u;
+        CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+            fast != slow);
+        recomp_fast_ram[fight[i]] ^= 1u;
+    }
     recomp_snapshots_free(&snapshots);
 }
 
@@ -282,7 +282,7 @@ static void test_game_state_predicates(void)
     put64(0x0091298cu, p0_xuid);
     put64(0x00902da8u, p0_xuid);
     put64(0x00902db0u, p1_xuid);
-    put32(0x00903cd4u, 1u); /* lockstep active */
+    put32(0x00903cd4u, 1u); /* the rival left: the lockstep's ids name the pair */
     put32(0x009150ccu, 0x1234u); /* host task active */
 
     uint32_t local = 0u, opponent = 0u;
@@ -350,7 +350,7 @@ static void test_fight_hooks(void)
     put64(0x0091298cu, p0_xuid);
     put64(0x00902da8u, p0_xuid);
     put64(0x00902db0u, p1_xuid);
-    put32(0x00903cd4u, 1u); /* lockstep active */
+    *recomp_memory(0x00902e68u + 0x2cu, 1u) = 1u; /* slot 0 is this console's */
     *recomp_memory(0x003139cbu, 1u) = 1u; /* g_game_mode = Online */
     *recomp_memory(0x0030c680u, 1u) = 1u; /* g_scene_mode = Battle */
 
@@ -359,6 +359,15 @@ static void test_fight_hooks(void)
     recomp_runtime.registers.esp = 0x00010000u;
     recomp_live_fight_lookup(0x00033800u)();
     CHECK(round_starts == 0u);
+
+    /* The setup gave up because the rival left: no session waits for them. */
+    put32(0x0033227cu, 5u);
+    put32(0x00903cd4u, 1u);
+    battle_state_next_value = 0u;
+    recomp_runtime.registers.esp = 0x00010000u;
+    recomp_live_fight_lookup(0x00033800u)();
+    CHECK(round_starts == 0u);
+    put32(0x00903cd4u, 0u);
 
     put32(0x0033227cu, 5u);
     battle_state_next_value = 0u; /* fighter */
