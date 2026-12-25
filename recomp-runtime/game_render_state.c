@@ -192,6 +192,7 @@ enum {
     D3DTOP_DISABLED_STATE = 1u,  /* D3DTOP_DISABLE as the deferred state stores it */
     D3DTA_TFACTOR = 3u,
     TEXCOORD_MODE_UNUPLOADED = 4u,
+    TEXCOORD_MODE_UV1 = 5u,       /* converted stage lightmaps, beyond the retail table */
 };
 
 /* Guest 0x00ea66a8 (g_render_material_fade): the material's opacity, 1.0
@@ -482,13 +483,14 @@ void game_render_bind_material_stages(
 
         if ((uint32_t)cache->texcoord != texcoord) {
             const uint32_t record = TEXCOORD_MODES + (uint32_t)texcoord * TEXCOORD_MODE_STRIDE;
-            const uint32_t value = *recomp_memory_u32(record + TEXCOORD_MODE_SDK);
+            const bool uv1 = texcoord == TEXCOORD_MODE_UV1;
+            const uint32_t value = uv1 ? 1u : *recomp_memory_u32(record + TEXCOORD_MODE_SDK);
 
             cache->texcoord = texcoord;
             if ((uint32_t)texcoord != TEXCOORD_MODE_UNUPLOADED) {
                 *dirty |= DIRTY_TEXCOORD_INDEX;
                 *recomp_memory_u32(state + STAGE_TEXCOORD_INDEX) =
-                    *recomp_memory_u32(record + TEXCOORD_MODE_STAGE);
+                    uv1 ? 0u : *recomp_memory_u32(record + TEXCOORD_MODE_STAGE);
                 set_texcoord_index(0x00286ed1u, index, value);
             }
         }

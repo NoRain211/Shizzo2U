@@ -1084,7 +1084,8 @@ static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, co
     if (!read_texture(device, 1u, draw->fvf, &mask)) return;
     /* Leon's Story ending (0x1aa820) reads its mask at UV0 through TEXTURE1, COUNT2,
        without ALPHAKILL; the shader's transformed mode does not discard. */
-    const bool transformed = !kill_only && stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u &&
+    const bool transformed = !kill_only && stage[1][RECOMP_D3D_TSS_COLOROP] != 4u &&
+        stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u &&
         stage[1][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u &&
         layout->texcoord_count != 0u && !layout->pretransformed;
     if ((kill_only ? layout->texcoord_count == 0u || stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] != 0u
@@ -1113,6 +1114,7 @@ static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, co
     set_reflection_texture(draw, &mask, stage[1][RECOMP_D3D_TSS_MIPFILTER] == 1u,
         lod_bias(stage[1][RECOMP_D3D_TSS_MIPMAPLODBIAS]));
     draw->stage1_alpha_mask = true;
+    draw->stage1_modulate_rgb = stage[1][RECOMP_D3D_TSS_COLOROP] == 4u;
     draw->stage1_alpha_kill = stage[1][RECOMP_D3D_TSS_ALPHAKILL] == 4u;
     draw->stage1_kill_only = kill_only;
 }
@@ -1366,12 +1368,14 @@ static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layo
         s1[RECOMP_D3D_TSS_ALPHAOP], s1[RECOMP_D3D_TSS_ALPHAARG1], s1[RECOMP_D3D_TSS_ALPHAARG2]};
     draw->modulate_texture_factor =
         recomp_d3d_texture_factor_modulate_selected(final, stage[2][RECOMP_D3D_TSS_COLOROP]);
-    /* Stage 1 keeps CURRENT color, through SELECTARG1 or SELECTARG2, and
+    /* Stage 1 keeps CURRENT color or modulates it with a UV1 lightmap, and
        modulates its alpha by TFACTOR or by its own texture (distortion_effect_draw_objects 0x27be10,
        distortion_effect_draw_quad 0x27c400, stage25_draw_uv_scroll_layers 0x1aa820). */
     const bool stage1_alpha = !draw->has_reflection &&
         ((s1[RECOMP_D3D_TSS_COLOROP] == 2u && s1[RECOMP_D3D_TSS_COLORARG1] == 1u) ||
-         (s1[RECOMP_D3D_TSS_COLOROP] == 3u && s1[RECOMP_D3D_TSS_COLORARG2] == 1u)) &&
+         (s1[RECOMP_D3D_TSS_COLOROP] == 3u && s1[RECOMP_D3D_TSS_COLORARG2] == 1u) ||
+         (s1[RECOMP_D3D_TSS_COLOROP] == 4u && s1[RECOMP_D3D_TSS_COLORARG1] == 2u &&
+          s1[RECOMP_D3D_TSS_COLORARG2] == 1u && s1[RECOMP_D3D_TSS_ALPHAARG1] == 2u)) &&
         s1[RECOMP_D3D_TSS_ALPHAOP] == 4u && s1[RECOMP_D3D_TSS_ALPHAARG2] == 1u && stage[2][RECOMP_D3D_TSS_COLOROP] == 1u &&
         ((s1[RECOMP_D3D_TSS_ALPHAARG1] == 3u && !alpha_tfactor &&
           (s1[RECOMP_D3D_TSS_ALPHAKILL] == 0u || s1[RECOMP_D3D_TSS_ALPHAKILL] == 4u)) ||
@@ -2334,6 +2338,9 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     if (!program && *recomp_memory_u32(device + 0xf88u) == 0u &&
         recomp_d3d_fvf_layout(draw->fvf, &layout) && layout.stride > stride)
         draw->fvf &= ~0xf00u;
+    /* Mesh bindings 2 and 3 declare TEX3 but store two UV pairs. */
+    if ((draw->fvf == 0x342u && stride == 32u) || (draw->fvf == 0x312u && stride == 40u))
+        draw->fvf = recomp_d3d_fvf_for_stream(draw->fvf, stride);
     if ((draw->fvf & 1u) != 0u || !recomp_d3d_fvf_layout(draw->fvf, &layout) ||
         (draw->fvf & ~0xfdfu) != 0u)
         recomp_stop(2, "d3d8:draw-vertex-layout:%08x:%u:raw=%08x:program=%u:ret=%08x:prim=%u:n=%u", draw->fvf, stride,

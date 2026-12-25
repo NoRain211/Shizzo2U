@@ -1794,6 +1794,20 @@ static int effect_tests(void)
     set_stage(1u, 28u, 0u);
     if (setjmp(stopped) == 0) { invoke(0x348240u, 6u, 4u, VERTICES, 36u); return 1; }
     CHECK(submits == 4u && strncmp(stop_reason, "d3d8:stage1-mask:", 17) == 0);
+    /* Converted mesh binding 3: modulate texture and current in both channels. */
+    set_stage(0u, 12u, 4u); set_stage(0u, 15u, 0u);
+    set_stage(0u, 18u, 2u); set_stage(0u, 19u, 0u);
+    set_stage(1u, 11u, 0u); set_stage(1u, 12u, 4u);
+    set_stage(1u, 14u, 2u); set_stage(1u, 15u, 1u); set_stage(1u, 28u, 1u);
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x342u;
+    if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected stop: %s\n", stop_reason); return 1; }
+    invoke(0x348240u, 6u, 4u, VERTICES, 32u);
+    CHECK(submits == 5u && draw->fvf == 0x242u && draw->vertex_stride == 32u &&
+        draw->stage1_alpha_mask && draw->stage1_modulate_rgb && !draw->stage1_alpha_kill);
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x312u;
+    invoke(0x348240u, 6u, 4u, VERTICES, 40u);
+    CHECK(submits == 6u && draw->fvf == 0x212u && draw->vertex_stride == 40u &&
+        draw->stage1_modulate_rgb);
     return 0;
 }
 

@@ -1815,10 +1815,10 @@ static bool testStageEffect()
         const uint16_t indices[] = {0, 1, 2, 3};
         const uint32_t green = 0xff00ff00u;
         // Pass 2 is distortion_effect_draw_objects (0x27be10)'s kill-only mask over UV0 (FVF 0x144).
-        const uint32_t masks[3][2] = {{0xff000000u, 0x80000000u}, {0xff000000u, 0x00000000u},
-            {0x80000000u, 0x00000000u}};
+        const uint32_t masks[4][2] = {{0xff000000u, 0x80000000u}, {0xff000000u, 0x00000000u},
+            {0x80000000u, 0x00000000u}, {0xff004000u, 0xff00c000u}};
         struct Screen { float x, y, z, rhw; uint32_t diffuse; float u0, v0, u1, v1; };
-        for (unsigned pass = 0; pass < 3 && passed; ++pass) {
+        for (unsigned pass = 0; pass < 4 && passed; ++pass) {
             Screen quad[4];
             for (unsigned i = 0; i < 4; ++i)
                 quad[i] = {20.0f + pass * 60 + (i & 1) * 40, 20.0f + (i >> 1) * 40, 0, 1, 0xffff0000u,
@@ -1833,7 +1833,7 @@ static bool testStageEffect()
             draw.vertex_bytes = quad;
             draw.index_bytes = indices;
             draw.blend.color_write_mask = 15;
-            draw.blend.blend_enable = pass != 1;
+            draw.blend.blend_enable = pass == 0 || pass == 2;
             draw.blend.src_factor = RECOMP_D3D_BLEND_SRC_ALPHA;
             draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
             draw.blend.op = RECOMP_D3D_BLEND_OP_ADD;
@@ -1856,7 +1856,9 @@ static bool testStageEffect()
             draw.directional.stage[0] = draw.directional.stage[3] = 1;
             draw.texture_factor = 0x80ffffffu;
             draw.modulate_texture_factor_alpha = true;
-            draw.stage1_alpha_mask = draw.stage1_alpha_kill = true;
+            draw.stage1_alpha_mask = true;
+            draw.stage1_alpha_kill = pass != 3;
+            draw.stage1_modulate_rgb = pass == 3;
             draw.stage1_kill_only = pass == 2;
             passed &= expect("masked overlay draw", d3d_backend_submit(presenter, &command));
         }
@@ -1960,7 +1962,8 @@ static bool testStageEffect()
             // the projected quad reads red at s/q 0.31 (s 0.63 would be green), green at 0.69,
             // plus its ADD stages, saturating red.
             const int pixels[][4] = {{25, 40, 0, 128}, {55, 40, 0, 64}, {85, 40, 0, 255}, {115, 40, 0, 0},
-                {145, 40, 0, 128}, {175, 40, 0, 0}, {100, 200, 255, 64}, {220, 200, 80, 255},
+                {145, 40, 0, 128}, {175, 40, 0, 0}, {205, 25, 0, 64}, {235, 25, 0, 192},
+                {100, 200, 255, 64}, {220, 200, 80, 255},
                 {240, 60, 255, 0}, {280, 60, 0, 255}, {40, 90, 0, 64}};
             for (const auto &pixel : pixels) {
                 unsigned char bgr[3]{};

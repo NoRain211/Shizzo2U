@@ -713,6 +713,18 @@ static void test_render_state(void)
     }
     check(saw_tfactor, "bind_material_stages uploaded tfactor");
 
+    /* Converted lightmaps read UV1. A following single-texture draw restores UV0. */
+    write_u8(kStages + 0x1fu, 5u);
+    for (int count = 2; count >= 1; --count) {
+        reset_calls();
+        game_render_bind_material_stages(kStages, count, 0u);
+        const unsigned last = call_count - 1u;
+        check(call_count > 0u && call_log[last].address == 0x00346ab0u &&
+            call_log[last].args[0] == 1u && call_log[last].args[1] == (uint32_t)(count - 1),
+            "stage 1 selects then resets the second UV set");
+        check(read_u32(0x00355060u + 128u + 0x54u) == 0u, "stage 1 transform disabled");
+    }
+
     /* 4. draw_mesh_chunk (0x287000): rebinds on id change, skips rebind on hit */
     reset_state();
     const uint32_t kStreamTable = 0x00103400u;

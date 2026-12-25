@@ -233,15 +233,16 @@ int buildDrawShaderSource(
         "    }\n"
         /* Projected ADD stages (0x257ee0) precede the final combiner's specular. */
         "%s"
+        /* A stage-1 mask; z 2 adds its ALPHAKILL, z 3 only kills, and z 4
+           multiplies at transformed UV0. Modes 5/6 also modulate RGB. */
+        "    if (reflection_flags.z > 0.5f) {\n"
+        "        float4 mask = alpha_mask.SampleBias(mask_sampler, %s, reflection_flags.w);\n"
+        "%s"
+        "        if (reflection_flags.z != 3.0f) shaded.a *= mask.a;\n"
+        "        if (reflection_flags.z > 4.5f) shaded.rgb *= mask.rgb;\n"
+        "    }\n"
         /* Fixed function adds specular after the texture stages, textured or not. */
         "%s"
-        /* A stage-1 mask; z 2 adds its ALPHAKILL, z 3 only kills, and z 4
-           multiplies at transformed UV0. */
-        "    if (reflection_flags.z > 0.5f) {\n"
-        "        float mask = alpha_mask.SampleBias(mask_sampler, %s, reflection_flags.w).a;\n"
-        "%s"
-        "        if (reflection_flags.z < 2.5f || reflection_flags.z > 3.5f) shaded.a *= mask;\n"
-        "    }\n"
         /* Table fog per pixel: x 1 linear, 2 exp, 3 exp2; y end or density, z 1/(end - start). */
         "%s"
         /* NV2A compares rounded 8-bit alpha. Function values follow
@@ -284,9 +285,9 @@ int buildDrawShaderSource(
         has_refl ? "    output.reflection_coord = float2(0, 0);\n" : "",
         /* z 3: a kill-only stage-1 mask reads UV0; z 4 reads UV0 through TEXTURE1 (COUNT2). */
         layout.texcoord_count == 2u
-            ? "    if (reflection_flags.z > 0.5f) output.reflection_coord = reflection_flags.z > 3.5f\n"
+            ? "    if (reflection_flags.z > 0.5f) output.reflection_coord = reflection_flags.z == 4.0f\n"
               "        ? mul(float4(input.texcoord, 1, 0), reflection_transform1).xy\n"
-              "        : reflection_flags.z > 2.5f ? input.texcoord : input.texcoord1;\n"
+              "        : reflection_flags.z == 3.0f ? input.texcoord : input.texcoord1;\n"
             : has_texcoord ? "    if (reflection_flags.z > 2.5f) output.reflection_coord = reflection_flags.z > 3.5f\n"
                              "        ? mul(float4(input.texcoord, 1, 0), reflection_transform1).xy : input.texcoord;\n" : "",
         has_texgen
@@ -473,9 +474,9 @@ int buildDrawShaderSource(
               "        }\n"
               "    }\n"
             : "",
-        has_lit ? "    if (directional_flags.w > 0.5f) shaded.rgb += input.lit_specular;\n" : "",
         has_refl ? "input.reflection_coord" : "float2(0, 0)",
-        alpha_discard ? "        if (reflection_flags.z > 1.5f && reflection_flags.z < 3.5f && mask == 0.0f) discard;\n" : "",
+        alpha_discard ? "        if ((reflection_flags.z == 2.0f || reflection_flags.z == 3.0f || reflection_flags.z == 6.0f) && mask.a == 0.0f) discard;\n" : "",
+        has_lit ? "    if (directional_flags.w > 0.5f) shaded.rgb += input.lit_specular;\n" : "",
         has_table_fog
             ? "    if (table_fog.x > 0.5f) {\n"
               "        float d = max(input.table_fog, 0.0f);\n"
@@ -1021,7 +1022,8 @@ bool recomp_d3d_draw_constants(
         fog[7] = draw.fog_depth[1];
     }
     if (draw.stage1_alpha_mask)
-        core[90] = draw.stage1_mask_transform ? 4.0f
+        core[90] = draw.stage1_modulate_rgb ? (draw.stage1_alpha_kill ? 6.0f : 5.0f)
+            : draw.stage1_mask_transform ? 4.0f
             : draw.stage1_kill_only ? 3.0f : draw.stage1_alpha_kill ? 2.0f : 1.0f;
     if (draw.stage1_mask_transform)
         std::memcpy(out.extra + 48, draw.reflection_stage1_transform, 64u);

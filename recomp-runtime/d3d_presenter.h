@@ -303,6 +303,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* Stage 1 MODULATE(TEXTURE, CURRENT) alpha: reflection_texture at UV1
        multiplies alpha; with ALPHAKILL a zero texel alpha discards. */
     bool stage1_alpha_mask;
+    /* MODULATE(TEXTURE, CURRENT) also applies the UV1 texture to RGB. */
+    bool stage1_modulate_rgb;
     bool stage1_alpha_kill;
     /* The stage-1 texture only applies its ALPHAKILL, at UV0; alpha is not multiplied. */
     bool stage1_kill_only;
