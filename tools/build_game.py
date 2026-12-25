@@ -653,10 +653,13 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                     selected_games.append(("doa1u", doa1u_xbe, doa1u_work, DOA1U_FUNCTIONS,
                                            ROOT / "tools/doa1u/seed_functions.json", "Dead or Alive 1 Ultimate", False))
 
+        def stops_build(game_id):
+            # Only a full build of both games goes on without DOA1U; --build-only and --lift-only report its failure.
+            return game_id == "doa2u" or not doa2u or build_only or lift_only
+
         planned = []
         plan_steps = []
         for game_id, xbe, work, funcs_dir, seed_path, title, validate_pin in selected_games:
-            work.mkdir(parents=True, exist_ok=True)
             generated, disasm, functions = work / "generated", work / "disasm", work / "functions.json"
             receipt_path = work / "receipt.json"
 
@@ -665,26 +668,27 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                             functions_sha256=sha256(funcs_path), split=PROGRAM_SPLIT)
 
             reuse = recipe = None
-            if not (build_only or lift_only or disassemble):
-                try:
+            try:
+                work.mkdir(parents=True, exist_ok=True)
+                if not (build_only or lift_only or disassemble):
                     merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
                     recipe = make_recipe()
                     reuse = reusable_program(receipt_path, generated, recipe, validate_pin)
-                except (OSError, ValueError, KeyError) as error:
-                    if not (game_id == "doa1u" and doa2u):
-                        raise
-                    print(f"Warning: {title} skipped ({error}); continuing with Dead or Alive 2 Ultimate.",
-                          flush=True)
-                    continue
-                if reuse:
-                    print(f"The generated {title} program already matches this executable and lifter; skipping the lift.",
-                          flush=True)
+            except (OSError, ValueError, KeyError) as error:
+                if stops_build(game_id):
+                    raise
+                print(f"Warning: {title} skipped ({error}); continuing with Dead or Alive 2 Ultimate.",
+                      flush=True)
+                continue
+            if reuse:
+                print(f"The generated {title} program already matches this executable and lifter; skipping the lift.",
+                      flush=True)
             lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
             plan_steps.extend(lift)
             planned.append((game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
                             generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, len(lift)))
 
-        progress = Progress(plan_steps + ([] if lift_only else ["configure", "build"]))
+        progress = Progress(plan_steps + ([] if lift_only else ["configure"] + ["build"] * len(planned)))
         built = {}
         for (game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
              generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, lift_count) in planned:
@@ -722,11 +726,12 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                     receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
                     write_receipt(receipt_path, receipt)
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-                if not (game_id == "doa1u" and doa2u):
+                if stops_build(game_id):
                     raise
                 print(f"Warning: {title} lift failed ({error}); continuing with Dead or Alive 2 Ultimate.",
                       flush=True)
                 progress.finished = steps_before + lift_count
+                progress.plan.remove("build")
                 continue
             built[game_id] = (generated, receipt_path, recipe, receipt)
         if lift_only:
@@ -770,9 +775,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 f"-DRECOMP_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
                 f"-DRECOMP_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}",
             ]
-            targets.append("recomp_program_runner")
-            if windows:
-                targets.append("recomp_program_runner_vulkan")
         else:  # an earlier configure's cached paths would fail authentication after a new lift
             cmake_defs.append("-URECOMP_PROGRAM_*")
         if "doa1u" in built:
@@ -783,9 +785,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 f"-DRECOMP_DOA1U_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
                 f"-DRECOMP_DOA1U_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}",
             ]
-            targets.append("recomp_doa1u_runner")
-            if windows:
-                targets.append("recomp_doa1u_runner_vulkan")
         else:
             cmake_defs.append("-URECOMP_DOA1U_*")
         progress.run(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator, *cmake_defs],
@@ -793,13 +792,24 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
         # Generated chunks are large; outside Windows, size the jobs to the free memory.
         jobs = (os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL")
                 or (str(os.cpu_count() or 4) if windows else str(build_jobs(clang, memory=available_memory()))))
-        progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
-                      "--target", *targets], logs / "build.log")
         version = installed_version()
-        for game_id, (_, receipt_path, _, receipt) in built.items():
-            receipt["runner_sha256"] = sha256(runner_path(game=game_id))
+        # One game at a time, DOA2U first, so it can be played even when DOA1U does not compile.
+        for game_id, (_, receipt_path, _, receipt) in list(built.items()):
+            runners = [runner_path(vulkan=vulkan, game=game_id) for vulkan in ((False, True) if windows else (False,))]
+            try:
+                progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
+                              "--target", *targets, *(runner.stem for runner in runners)],
+                             logs / ("build.log" if game_id == "doa2u" else f"build-{game_id}.log"))
+            except subprocess.CalledProcessError as error:
+                if stops_build(game_id):
+                    raise
+                print("Warning: Dead or Alive 1 Ultimate did not compile"
+                      f" (exit code {error.returncode}); Dead or Alive 2 Ultimate is ready.", flush=True)
+                del built[game_id]
+                continue
+            receipt["runner_sha256"] = sha256(runners[0])
             if windows:
-                receipt["vulkan_runner_sha256"] = sha256(runner_path(vulkan=True, game=game_id))
+                receipt["vulkan_runner_sha256"] = sha256(runners[1])
             # run_game.py builds again when an update changes the release ZIP's VERSION.
             receipt["version"] = version
             write_receipt(receipt_path, receipt)
@@ -953,6 +963,9 @@ def main():
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
+            # A game can have started while this build waited for another one.
+            if not args.lift_only and refuse_if_running(ROOT):
+                return 1
             built = build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update,
                           doa2u=not args.doa1u_only, doa1u=not args.doa2u_only)
             if optional_selected:

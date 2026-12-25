@@ -933,10 +933,10 @@ class Doa1uBuildTests(unittest.TestCase):
             self.assertNotIn("doa1u_xbe_path", target)
             self.assertNotIn("doa1u_xbe_sha256", target)
 
-    def test_update_build_reaches_doa1u_and_survives_doa1u_lift_failure(self):
+    def test_update_build_reaches_doa1u_and_survives_its_failure(self):
         import subprocess
-        for doa1u_fails in (False, True):
-            with self.subTest(doa1u_fails=doa1u_fails), tempfile.TemporaryDirectory() as folder:
+        for failure in (None, "folder", "lift", "compile"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 disc = root / "private/play-disc"
                 disc.mkdir(parents=True)
@@ -960,6 +960,9 @@ class Doa1uBuildTests(unittest.TestCase):
                 build_dir.mkdir(parents=True)
                 for name in ("recomp_program_runner", "recomp_doa1u_runner"):
                     (build_dir / name).write_bytes(name.encode())
+                doa1_receipt_path = root / "private/program-doa1u/receipt.json"
+                if failure == "folder":
+                    doa1_receipt_path.parent.write_bytes(b"a file where the folder goes")
 
                 cmake_calls = []
 
@@ -971,7 +974,7 @@ class Doa1uBuildTests(unittest.TestCase):
                     def run(self, args, log_path, cwd=None):
                         if any("lift_parallel.py" in str(a) for a in args):
                             xbe_arg = Path(args[3])
-                            if doa1u_fails and xbe_arg.name == "Doa1.xbe":
+                            if failure == "lift" and xbe_arg.name == "Doa1.xbe":
                                 raise subprocess.CalledProcessError(1, args)
                             gen_dir = Path(args[args.index("--gen-dir") + 1])
                             gen_dir.mkdir(parents=True, exist_ok=True)
@@ -980,6 +983,8 @@ class Doa1uBuildTests(unittest.TestCase):
                             (gen_dir / "recomp_funcs.h").write_text("void f(void);\n", encoding="utf-8")
                         elif args and args[0] == "cmake":
                             cmake_calls.append([str(a) for a in args])
+                            if failure == "compile" and "recomp_doa1u_runner" in args:
+                                raise subprocess.CalledProcessError(1, args)
                         self.finished += 1
 
                 capstone = types.SimpleNamespace(__version__=CAPSTONE)
@@ -1004,23 +1009,35 @@ class Doa1uBuildTests(unittest.TestCase):
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
                         built = build(update=True)
-                    self.assertEqual(built, {"doa2u"} if doa1u_fails else {"doa2u", "doa1u"})
+                    self.assertEqual(built, {"doa2u"} if failure else {"doa2u", "doa1u"})
                     doa2_receipt = json.loads((root / "private/program/receipt.json").read_text(encoding="utf-8"))
                     self.assertEqual(doa2_receipt["version"], "0.9.0")
-                    configure_cmd, build_cmd = cmake_calls[0], cmake_calls[1]
-                    self.assertIn("recomp_program_runner", build_cmd)
-                    if doa1u_fails:
-                        self.assertIn("continuing with Dead or Alive 2 Ultimate", output.getvalue())
-                        self.assertIn("-URECOMP_DOA1U_*", configure_cmd)
-                        self.assertNotIn("recomp_doa1u_runner", build_cmd)
-                        self.assertFalse((root / "private/program-doa1u/receipt.json").exists())
-                        # Explicit --doa1u-only still fails when DOA1U cannot lift.
-                        with self.assertRaises(subprocess.CalledProcessError):
-                            build(doa2u=False, doa1u=True)
-                    else:
-                        self.assertIn("recomp_doa1u_runner", build_cmd)
-                        doa1_receipt = json.loads((root / "private/program-doa1u/receipt.json").read_text(encoding="utf-8"))
+                    self.assertEqual(doa2_receipt["runner_sha256"], sha256(build_dir / "recomp_program_runner"))
+                    configure_cmd, doa2_build_cmd = cmake_calls[0], cmake_calls[1]
+                    self.assertIn("recomp_program_runner", doa2_build_cmd)
+                    self.assertNotIn("recomp_doa1u_runner", doa2_build_cmd)
+                    if failure is None:
+                        self.assertIn("recomp_doa1u_runner", cmake_calls[2])
+                        doa1_receipt = json.loads(doa1_receipt_path.read_text(encoding="utf-8"))
                         self.assertEqual(doa1_receipt["version"], "0.9.0")
+                        # --build-only reports generated sources it rejects.
+                        doa1_receipt_path.write_text(json.dumps(dict(recipe={})), encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            build(build_only=True)
+                        continue
+                    self.assertIn("Warning: Dead or Alive 1 Ultimate", output.getvalue())
+                    if failure == "compile":
+                        self.assertNotIn("runner_sha256", doa1_receipt_path.read_text(encoding="utf-8"))
+                    else:
+                        self.assertIn("-URECOMP_DOA1U_*", configure_cmd)
+                        self.assertEqual(len(cmake_calls), 2)
+                        self.assertFalse(doa1_receipt_path.exists())
+                    # A run for DOA1U alone, or for one step, still reports the failure.
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises((OSError, subprocess.CalledProcessError)):
+                            build(doa2u=False)
+                        with self.assertRaises((OSError, subprocess.CalledProcessError)):
+                            build(build_only=failure == "compile", lift_only=failure != "compile")
 
 
 if __name__ == "__main__":
