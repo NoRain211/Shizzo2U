@@ -332,7 +332,7 @@ int recomp_kernel_file_test(void)
         if (GetTempPathA(MAX_PATH, disc_dir) != 0u) {
             strcat(disc_dir, "recomp_kernel_doa2_flag_test");
             CreateDirectoryA(disc_dir, NULL);
-            snprintf(flag_file, sizeof flag_file, "%s\\doa2.txt", disc_dir);
+            snprintf(flag_file, sizeof flag_file, "%s/doa2.txt", disc_dir);
             FILE *ff = fopen(flag_file, "wb");
             if (ff != NULL) {
                 fputs("1", ff);
