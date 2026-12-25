@@ -420,7 +420,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if sha256(runner) != expected:
         raise ValueError("Runner differs from its successful build receipt")
     # A finale run clears Story, so it keeps its unlocks out of the player's saves.
-    disc = ROOT / ("private/probe-disc" if isolated or story_finale else "private/play-disc")
+    disc = ROOT / ("private/probe-disc" if isolated or (story_finale and game == "doa2u")
+                   else "private/play-disc")
     prepare_disc(selected.parent, disc)
     if game == "doa2u":
         seed_hdd_cache(disc)
