@@ -777,6 +777,7 @@ static void scheduleFrame()
     const std::uint64_t step = recomp_netplay_micro_slew_step(&rollback.cur.slew, rollback.cur.waitNs, frameIntervalNs);
     rollback.cur.waitNs = 0u;
     if (step != 0u) rollback.cur.next_frame = std::max(rollback.cur.next_frame, now) + nanoseconds(step);
+    recomp_xapi_frame_clock_set_late(rollback.cur.next_frame <= now);
 }
 
 /* Online, guest time is one frame per Swap, so the Live pages, lobby and
@@ -789,7 +790,9 @@ static void paceOnlineFrame()
     static steady_clock::time_point next;
     if (!recomp_xapi_frame_clock_enabled()) return;
     constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
-    next = std::max(next + interval, steady_clock::now() - 2 * interval);
+    const steady_clock::time_point now = steady_clock::now();
+    next = std::max(next + interval, now - 2 * interval);
+    recomp_xapi_frame_clock_set_late(next <= now);
     recomp_d3d_sleep_until(duration_cast<nanoseconds>(next.time_since_epoch()).count());
 }
 
