@@ -247,6 +247,14 @@ int main(void)
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
 
+    // No memory for the saves: the ring refuses, and the next session with room works.
+    RecompSyncTestModule huge = modules[0];
+    huge.size = SIZE_MAX / 2u;
+    recomp_synctest_set_modules(&huge, 1u);
+    check("a ring without memory refuses", !recomp_rollback_ring_init(3u));
+    recomp_synctest_set_modules(modules, 1u);
+    check("a ring after a refused one", recomp_rollback_ring_init(3u) && recomp_rollback_ring_save(40u));
+
     const RecompSyncTestModule owned = {
         "owned", sizeof world, world_save, world_restore, NULL, NULL, false, world_release};
     recomp_synctest_set_modules(&owned, 1u);

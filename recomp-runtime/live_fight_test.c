@@ -85,6 +85,7 @@ static bool fight_zero(uint32_t start, uint32_t stop)
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
+static unsigned lockstep_stop_requests;
 static unsigned unloaded_slots; /* one bit per slot fighter_bank_unload was called for */
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
@@ -210,6 +211,9 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
         ++lockstep_resets;
         *recomp_memory_u32(0x00f0a734u) = 3u;
         *recomp_memory_u32(0x00f09a54u) = 1u;
+    }
+    if (address == 0x00293980u) { /* online_lockstep_request_stop */
+        ++lockstep_stop_requests;
     }
 }
 
@@ -946,6 +950,14 @@ static void test_request_stop(void)
     recomp_runtime.registers.esp = 0x1004u;
     stop();
     CHECK(stop_requests == 2u);
+
+    /* recomp_live_send_lockstep_stop calls 0x293980 (never 0x2936a0). */
+    lockstep_resets = 0u;
+    lockstep_stop_requests = 0u;
+    recomp_runtime.registers.esp = 0x1004u;
+    recomp_live_send_lockstep_stop();
+    CHECK(lockstep_stop_requests == 1u && lockstep_resets == 0u);
+    CHECK(recomp_runtime.registers.esp == 0x1004u);
 }
 
 static void test_stop_lockstep(void)

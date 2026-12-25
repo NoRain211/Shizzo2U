@@ -298,36 +298,55 @@ int main(void)
     snap = take_netplay();
     expect("disabling clears published snapshot immediately", !snap.visible);
 
-    /* Lockstep fallback after desync or other mid-fight handback keeps the readout visible. */
-    s.active = false;
+    /* Active rollback after a desync check mismatch keeps the window, rewinds and stalls live
+       while marking the card with DESYNC (value 1, matching overlay_hud_netplay.cpp). */
+    s.active = true;
     s.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+    s.ping_known = true;
+    s.ping_ms = 42u;
+    s.jitter_ms = 3u;
+    s.window = 8u;
+    s.rewinds = 6u;
+    s.rewound = 3u;
+    s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+    s.relay = false;
+    snap = shown(&meter, &s, 2955.0);
+    expect("active desync marks card as value 1 and keeps window",
+        snap.visible && snap.fallback == 1u && snap.fallback == RECOMP_NETPLAY_STATS_DESYNC &&
+        snap.window == 8u && snap.stalled);
+    expect_rollback("active desync still tracks rewinds", &snap, 3u, 3u);
+    s.blocked_ms = 0.0;
+
+    /* Lockstep fallback after rewind/save handback keeps the readout visible with window 0. */
+    s.active = false;
+    s.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
     s.ping_known = true;
     s.ping_ms = 42u;
     s.jitter_ms = 3u;
     s.window = 0u;
     s.relay = false;
     snap = shown(&meter, &s, 2960.0);
-    expect("desync fallback shows the readout on P2P", snap.visible && snap.fallback == RECOMP_NETPLAY_STATS_DESYNC &&
+    expect("fallback shows the readout on P2P as value 2",
+        snap.visible && snap.fallback == 2u && snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK &&
         !snap.relay && snap.ping_ms == 42u && snap.jitter_ms == 3u && snap.window == 0u);
     s.relay = true;
     snap = shown(&meter, &s, 2970.0);
-    expect("desync fallback on relay names the route", snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_DESYNC);
-    s.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
-    snap = shown(&meter, &s, 2980.0);
     expect("fallback on relay names the route", snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK);
     s.relay = false;
-    snap = shown(&meter, &s, 2990.0);
-    expect("non-desync fallback on P2P", !snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK);
 
-    /* Overlay publishes DESYNC and FALLBACK snapshots while active is false. */
+    /* Overlay publishes active DESYNC and inactive FALLBACK snapshots. */
     sample = s;
+    sample.active = true;
+    sample.window = 8u;
     sample.fallback = RECOMP_NETPLAY_STATS_DESYNC;
     sample_valid = true;
     recomp_netplay_stats_set_enabled(true);
     recomp_netplay_stats_overlay(NULL);
     snap = take_netplay();
-    expect("desync fallback publishes visible snapshot", snap.visible &&
-        snap.fallback == RECOMP_NETPLAY_STATS_DESYNC && snap.window == 0u);
+    expect("active desync publishes visible snapshot with window", snap.visible &&
+        snap.fallback == RECOMP_NETPLAY_STATS_DESYNC && snap.window == 8u);
+    sample.active = false;
+    sample.window = 0u;
     sample.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
     recomp_netplay_stats_overlay(NULL);
     snap = take_netplay();
