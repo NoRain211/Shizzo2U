@@ -310,9 +310,9 @@ rematch with added latency.
 - Online fights run on the same rollback session (`netplay_session.cpp`,
   `doa1u_live_fight.c`) after the game's first-round lockstep handshake in
   `0x00032d20`, handing back to the game's Live code at match end or on a
-  timeout/desync. Start opens the game's online pause menu; the rollback window
-  closes to lockstep while that overlay is open so quit/save actions stay
-  confirmed.
+  timeout. A desync is reported and the match goes on with rollback, as in
+  DOA2U. Start opens the game's online pause menu; the rollback window closes to
+  lockstep while that overlay is open so quit/save actions stay confirmed.
 - Voice chat uses the same native XVoice adapter and 48 kHz Opus voice path as
   DOA2U (`xvoice_adapter.c`, `live_voice.c`), with **F7** to mute and unmute and
   the same `RECOMP_VOICE*` variables. Voice Chat, Text Chat, Input Delay and
