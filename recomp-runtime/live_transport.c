@@ -43,6 +43,7 @@
 #include "live_session.h"
 #include "matchmaker_wire.h"
 #include "netplay_wire.h"
+#include "xdk5849_config.h"
 
 /* live_xapi.h declares this with the rest of the guest's thunks; it is
    declared beside its definition so the shared Live headers stay unchanged. */
@@ -2147,17 +2148,17 @@ static void live_inaddr_to_xnaddr(void)
 
 RecompFunction recomp_live_transport_lookup(uint32_t guest_address)
 {
-    switch (guest_address) {
-    case 0x00381019u: return live_socket;
-    case 0x00381054u: return live_bind;
-    case 0x0038103au: return live_ioctlsocket;
-    case 0x00381024u: return live_closesocket;
-    case 0x0038102fu: return live_shutdown;
-    case 0x003810a2u: return live_recvfrom;
-    case 0x003810c0u: return live_sendto;
-    case 0x003814d3u: return live_wsa_last_error;
-    case 0x00380f9fu: return live_xnaddr_to_inaddr;
-    case 0x00381109u: return live_inaddr_to_xnaddr;
-    default: return NULL;
-    }
+    if (guest_address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (guest_address == cfg->live.wsa_socket) return live_socket;
+    if (guest_address == cfg->live.wsa_bind) return live_bind;
+    if (guest_address == cfg->live.wsa_ioctlsocket) return live_ioctlsocket;
+    if (guest_address == cfg->live.wsa_closesocket) return live_closesocket;
+    if (guest_address == cfg->live.wsa_shutdown) return live_shutdown;
+    if (guest_address == cfg->live.wsa_recvfrom) return live_recvfrom;
+    if (guest_address == cfg->live.wsa_sendto) return live_sendto;
+    if (guest_address == cfg->live.wsa_get_last_error) return live_wsa_last_error;
+    if (guest_address == cfg->live.xnet_xnaddr_to_inaddr) return live_xnaddr_to_inaddr;
+    if (guest_address == cfg->live.xnet_inaddr_to_xnaddr) return live_inaddr_to_xnaddr;
+    return NULL;
 }

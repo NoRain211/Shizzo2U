@@ -435,6 +435,9 @@ static unsigned decrypt_calls;
 static int wrong_pad_passes;
 static int retry_fails; /* the second call fails its pad check, as a wrong key usually does */
 
+void sub_000216E0(void);
+void recomp_live_save_blob_decrypt_orig(void) { sub_000216E0(); }
+
 void sub_000216E0(void)
 {
     ++decrypt_calls;

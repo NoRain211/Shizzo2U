@@ -18,6 +18,11 @@ typedef struct RecompXdk5849BootProgram {
     bool depth_bias;
 } RecompXdk5849BootProgram;
 
+typedef enum RecompLiveDatagramSchema {
+    RECOMP_LIVE_DATAGRAMS_DOA2U = 0,
+    RECOMP_LIVE_DATAGRAMS_DOA1U = 1,
+} RecompLiveDatagramSchema;
+
 /* Per-title XDK 5849 entry points and data addresses for the shared adapters.
    Zero in any optional entry-point field disables that binding. */
 typedef struct RecompXdk5849Config {
@@ -250,6 +255,95 @@ typedef struct RecompXdk5849Config {
         uint32_t set_subtitle_channel;
         uint32_t get_subtitle;
     } mwply;
+
+    struct {
+        /* Optional runtime seams (0 disables). */
+        uint32_t profile_xuid;
+        uint32_t session_players;
+        uint32_t session_player_count;
+        uint32_t save_blob_decrypt;
+        uint32_t title_mac;
+        uint32_t title_mac_valid;
+        uint32_t save_blob_trailer;
+        /* First byte of g_presence_state_blob (1 in DOA2U, 0 in DOA1U). */
+        uint8_t friend_self_presence;
+        RecompLiveDatagramSchema datagrams;
+
+        /* live_transport.c (XNet/Winsock entry points) */
+        uint32_t wsa_socket;
+        uint32_t wsa_bind;
+        uint32_t wsa_ioctlsocket;
+        uint32_t wsa_closesocket;
+        uint32_t wsa_shutdown;
+        uint32_t wsa_recvfrom;
+        uint32_t wsa_sendto;
+        uint32_t wsa_get_last_error;
+        uint32_t xnet_xnaddr_to_inaddr;
+        uint32_t xnet_inaddr_to_xnaddr;
+
+        /* live_xapi.c (XNet/XOnline entry points) */
+        uint32_t xnet_startup;
+        uint32_t wsa_startup;
+        uint32_t xonline_startup;
+        uint32_t xonline_cleanup;
+        uint32_t xnet_cleanup;
+        uint32_t wsa_cleanup;
+        uint32_t xnet_link_status;
+        uint32_t xnet_title_xnaddr;
+        uint32_t xnet_random;
+
+        uint32_t xonline_get_users;
+        uint32_t xonline_logon;
+        uint32_t xonline_logon_results;
+        uint32_t xonline_get_logon_users;
+        uint32_t xonline_get_service_info;
+        uint32_t xonline_task_continue;
+        uint32_t xonline_task_close;
+        uint32_t xonline_string_verify;
+
+        uint32_t xonline_mutelist_get;
+        uint32_t xonline_mutelist_startup;
+        uint32_t xonline_notification_set_state;
+        uint32_t xonline_notification_context;
+
+        uint32_t xonline_friends_startup;
+        uint32_t xonline_friends_enumerate;
+        uint32_t xonline_friends_get_latest;
+        uint32_t xonline_friends_enumerate_finish;
+        uint32_t xonline_friends_get_title_name;
+        uint32_t xonline_friends_remove;
+        uint32_t xonline_friends_request;
+        uint32_t xonline_friends_game_invite;
+        uint32_t xonline_friends_revoke_game_invite;
+        uint32_t xonline_friends_answer_request;
+        uint32_t xonline_friends_answer_game_invite;
+        uint32_t xonline_friends_join_game;
+        uint32_t xonline_friends_accepted_invite;
+        uint32_t xonline_title_id_is_same;
+
+        uint32_t xonline_match_session_create;
+        uint32_t xonline_match_session_update;
+        uint32_t xonline_match_session_get_info;
+        uint32_t xonline_match_session_delete;
+        uint32_t xonline_match_session_find;
+        uint32_t xonline_match_search;
+        uint32_t xonline_match_search_results;
+        uint32_t xonline_match_search_parse;
+        uint32_t xonline_match_search_results_len;
+
+        uint32_t xonline_feedback_send;
+        uint32_t xonline_stat_write;
+        uint32_t xonline_stat_read;
+        uint32_t xonline_stat_read_results;
+        uint32_t xonline_stat_leader_enumerate;
+        uint32_t xonline_stat_leader_results;
+
+        uint32_t xnet_register_key;
+        uint32_t xnet_unregister_key;
+        uint32_t xnet_qos_listen;
+        uint32_t xnet_qos_lookup;
+        uint32_t xnet_qos_release;
+    } live;
 } RecompXdk5849Config;
 
 extern const RecompXdk5849Config recomp_xdk5849_doa2u;

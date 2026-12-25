@@ -8,6 +8,7 @@
 #include "kernel_abi.h"
 #include "platform_random.h"
 #include "rollback.h"
+#include "xdk5849_config.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -18,7 +19,7 @@
    logon. A failed logon the game then closes counts as leaving. */
 void (*recomp_live_online_hook)(bool online) = NULL;
 
-static const void *live_logon_task; /* the task of the newest logon */
+static LiveTask *live_logon_task; /* the task of the newest logon */
 
 static void live_online_changed(bool online)
 {
@@ -68,10 +69,8 @@ enum {
     LIVE_FRIEND_PRESENCE_LENGTH = 0x34,
     LIVE_FRIEND_PRESENCE = 0x35,
     LIVE_FRIEND_PRESENCE_BYTES = 2, /* what the game sends for itself (0x7bfdf0) */
-    /* g_presence_state_blob (0x7bfdf0), the first of those two bytes: the XBE
-       data section initializes it to 1 and nothing writes it. The same byte is
-       the game number in friend_title_name's L"DEAD OR ALIVE %d ULTIMATE". */
-    LIVE_FRIEND_SELF_PRESENCE = 1,
+    /* First byte of g_presence_state_blob (1 in DOA2U at 0x7bfdf0, 0 in DOA1U
+       at 0x91e238): read from recomp_xdk5849_config()->live.friend_self_presence. */
 
     LIVE_MUTE_RECORD_BYTES = 0x10,
 
@@ -97,13 +96,6 @@ enum {
     LIVE_TASK_SLOTS = 16,
     LIVE_DETACHED_REQUESTS = 8,
 };
-
-/* Profile binding seam (temporary): a save keeps the XUID it
-   was created with at 0x7ef8e0 + 0xabe8. A profile made under another account
-   makes the account page say the account cannot be found, so the user query
-   writes the logged-on player's XUID over it in memory. The save itself still
-   carries the old value; the seam goes when profiles learn the account. */
-enum { LIVE_PROFILE_XUID = 0x007ef8e0u + 0xabe8u };
 
 /* The title this executable is. XOnlineStartup's initializer FUN_00393e99
    copies it from *(XBE certificate + 8) into the library singleton and
@@ -251,12 +243,19 @@ static void live_write_user(uint32_t address, const RecompLiveUser *user)
     live_xapi_store(address, record, sizeof record);
 }
 
+/* Profile binding seam (temporary): a save keeps the XUID it
+   was created with (live.profile_xuid). A profile made under another account
+   makes the account page say the account cannot be found, so the user query
+   writes the logged-on player's XUID over it in memory. The save itself still
+   carries the old value; the seam goes when profiles learn the account. */
 static void live_bind_profile_xuid(uint64_t xuid)
 {
+    const uint32_t addr = recomp_xdk5849_config()->live.profile_xuid;
+    if (addr == 0u) return;
     uint64_t saved;
-    live_xapi_load(&saved, LIVE_PROFILE_XUID, sizeof saved);
+    live_xapi_load(&saved, addr, sizeof saved);
     if (saved == xuid) return;
-    live_xapi_store(LIVE_PROFILE_XUID, &xuid, sizeof xuid);
+    live_xapi_store(addr, &xuid, sizeof xuid);
 }
 
 /* --- task model --- */
@@ -842,10 +841,8 @@ static void live_string_verify(void)
    session_remove_player (0x29cd60) takes one out, so the host's table is its
    session's membership, which the matchmaker cannot see for itself. */
 enum {
-    SESSION_PLAYERS = 0x00f096f8u,
     SESSION_PLAYER_BYTES = 0x5eu,
     SESSION_PLAYER_XUID = 0x24u,
-    SESSION_PLAYER_COUNT = 0x00f099ecu,
     SESSION_PLAYER_SLOTS = 8u,
     PRESENCE_IN_SESSION = 0x10u, /* XONLINE_NOTIFICATION's in-a-session bit */
 };
@@ -853,14 +850,16 @@ enum {
 static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
 {
     if (recomp_live_tv_spectating()) return;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (cfg->live.session_players == 0u || cfg->live.session_player_count == 0u) return;
     uint64_t xuids[SESSION_PLAYER_SLOTS];
     uint32_t count = 0u;
     if ((state & PRESENCE_IN_SESSION) != 0u) {
-        uint32_t players = live_xapi_u32(SESSION_PLAYER_COUNT);
+        uint32_t players = live_xapi_u32(cfg->live.session_player_count);
         if (players > SESSION_PLAYER_SLOTS) players = SESSION_PLAYER_SLOTS;
         for (uint32_t i = 0u; i < players; ++i) {
             uint64_t xuid;
-            live_xapi_load(&xuid, SESSION_PLAYERS + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
+            live_xapi_load(&xuid, cfg->live.session_players + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
             if (xuid != 0u) xuids[count++] = xuid;
         }
     }
@@ -979,7 +978,7 @@ static void live_write_friend(uint32_t address, const RecompLiveFriend *friend)
        holds. */
     if ((flags & RECOMP_LIVE_FRIEND_ONLINE) != 0u) {
         record[LIVE_FRIEND_PRESENCE_LENGTH] = LIVE_FRIEND_PRESENCE_BYTES;
-        record[LIVE_FRIEND_PRESENCE] = LIVE_FRIEND_SELF_PRESENCE;
+        record[LIVE_FRIEND_PRESENCE] = recomp_xdk5849_config()->live.friend_self_presence;
     }
     live_xapi_store(address, record, sizeof record);
 }
@@ -1950,28 +1949,26 @@ static void live_title_xnaddr(void)
    when the pad length deciphers to 0, and save_game_read (0x21c50) then fails
    the save on its trailer (0x20610), so a decrypt counts only with that
    trailer: the last 0x17 bytes, as at 0x3c1e00. */
-extern void sub_000216E0(void);
+extern void recomp_live_save_blob_decrypt_orig(void);
 enum {
-    SAVE_BLOB_DECRYPT = 0x000216e0u,
-    TITLE_MAC = 0x007cac5cu,
-    TITLE_MAC_VALID = 0x007cac62u,
     SAVE_BLOB_MAX_BYTES = 0x20000u, /* ups.dat is 0x12148 */
     SAVE_BLOB_ARGS_BYTES = 12u,
-    SAVE_BLOB_TRAILER = 0x003c1e00u,
     SAVE_BLOB_TRAILER_BYTES = 0x17u,
 };
 
 static bool live_save_blob_decrypted(uint32_t data_at, uint32_t size_at)
 {
+    const uint32_t trailer = recomp_xdk5849_config()->live.save_blob_trailer;
     const uint32_t size = live_xapi_u32(size_at);
-    return recomp_runtime.registers.eax == 0u && size >= SAVE_BLOB_TRAILER_BYTES &&
+    return recomp_runtime.registers.eax == 0u && trailer != 0u && size >= SAVE_BLOB_TRAILER_BYTES &&
         memcmp(recomp_memory(live_xapi_u32(data_at) + size - SAVE_BLOB_TRAILER_BYTES, SAVE_BLOB_TRAILER_BYTES),
-            recomp_memory(SAVE_BLOB_TRAILER, SAVE_BLOB_TRAILER_BYTES), SAVE_BLOB_TRAILER_BYTES) == 0;
+            recomp_memory(trailer, SAVE_BLOB_TRAILER_BYTES), SAVE_BLOB_TRAILER_BYTES) == 0;
 }
 
 static void live_save_blob_decrypt(void)
 {
     static const uint8_t no_mac[6];
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
     const uint32_t esp = recomp_runtime.registers.esp;
     const uint32_t data_at = live_xapi_u32(esp + 4u), size_at = live_xapi_u32(esp + 8u);
     const bool roamable = (live_xapi_u32(esp + 12u) & 0xffu) != 0u;
@@ -1986,9 +1983,9 @@ static void live_save_blob_decrypt(void)
         (copy = malloc(size != 0u ? size : 1u)) != NULL) {
         memcpy(copy, recomp_memory(data, size), size);
     }
-    sub_000216E0();
+    recomp_live_save_blob_decrypt_orig();
     uint8_t mac[8];
-    memcpy(mac, recomp_memory(TITLE_MAC, sizeof mac), sizeof mac);
+    memcpy(mac, recomp_memory(cfg->live.title_mac, sizeof mac), sizeof mac);
     /* The first pass's result, put back when the retry does not read the save, so a
        decrypt that passed its pad check is never replaced by a failed retry. With no
        room to keep it, the retry is skipped. */
@@ -2005,12 +2002,12 @@ static void live_save_blob_decrypt(void)
         memcpy(recomp_memory(esp + 4u, sizeof args), args, sizeof args);
         *recomp_memory_u32(data_at) = data;
         *recomp_memory_u32(size_at) = size;
-        memcpy(recomp_memory(TITLE_MAC, 6u), user.former_mac, 6u);
-        *recomp_memory(TITLE_MAC_VALID, 1u) = 1u;
+        memcpy(recomp_memory(cfg->live.title_mac, 6u), user.former_mac, 6u);
+        *recomp_memory(cfg->live.title_mac_valid, 1u) = 1u;
         recomp_runtime.registers.esp = esp;
-        sub_000216E0();
+        recomp_live_save_blob_decrypt_orig();
         recomp_runtime.registers.esp = after;
-        memcpy(recomp_memory(TITLE_MAC, sizeof mac), mac, sizeof mac);
+        memcpy(recomp_memory(cfg->live.title_mac, sizeof mac), mac, sizeof mac);
         if (live_save_blob_decrypted(data_at, size_at)) {
             fprintf(stderr, "recomp live: read a profile saved by 0.7.2; its next save keeps it readable\n");
         } else {
@@ -2076,86 +2073,78 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
 {
     /* Live is on only while a backend is installed; without one the game keeps
        its own library and no network, as before. */
-    if (live_xapi_backend() == NULL) return NULL;
-    switch (guest_address) {
+    if (live_xapi_backend() == NULL || guest_address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
     /* The guest winsock/XNet transport group: one UDP socket carries the
        matchmaker, every peer and the rollback session (live_transport.c). */
-    case 0x00381019u: /* socket */
-    case 0x00381054u: /* bind */
-    case 0x0038103au: /* ioctlsocket */
-    case 0x00381024u: /* closesocket */
-    case 0x0038102fu: /* shutdown */
-    case 0x003810a2u: /* recvfrom */
-    case 0x003810c0u: /* sendto */
-    case 0x003814d3u: /* WSAGetLastError */
-    case 0x00380f9fu: /* XNetXnAddrToInAddr */
-    case 0x00381109u: /* XNetInAddrToXnAddr */
+    if (guest_address == cfg->live.wsa_socket || guest_address == cfg->live.wsa_bind ||
+        guest_address == cfg->live.wsa_ioctlsocket || guest_address == cfg->live.wsa_closesocket ||
+        guest_address == cfg->live.wsa_shutdown || guest_address == cfg->live.wsa_recvfrom ||
+        guest_address == cfg->live.wsa_sendto || guest_address == cfg->live.wsa_get_last_error ||
+        guest_address == cfg->live.xnet_xnaddr_to_inaddr || guest_address == cfg->live.xnet_inaddr_to_xnaddr)
         return recomp_live_transport_lookup(guest_address);
 
-    case 0x00381331u: return live_xnet_startup;
-    case 0x00381348u: return live_wsa_startup;
-    case 0x003941ceu: return live_xonline_startup;
-    case 0x003942cbu: return live_xonline_cleanup;
-    case 0x00381436u: return live_xnet_cleanup;
-    case 0x00381443u: return live_wsa_cleanup;
-    case 0x002f9e3du: return live_link_status;
-    case 0x0038100eu: return live_title_xnaddr;
-    case SAVE_BLOB_DECRYPT: return live_save_blob_decrypt;
-    case 0x00380f7eu: return live_xnet_random;
+    if (guest_address == cfg->live.xnet_startup) return live_xnet_startup;
+    if (guest_address == cfg->live.wsa_startup) return live_wsa_startup;
+    if (guest_address == cfg->live.xonline_startup) return live_xonline_startup;
+    if (guest_address == cfg->live.xonline_cleanup) return live_xonline_cleanup;
+    if (guest_address == cfg->live.xnet_cleanup) return live_xnet_cleanup;
+    if (guest_address == cfg->live.wsa_cleanup) return live_wsa_cleanup;
+    if (guest_address == cfg->live.xnet_link_status) return live_link_status;
+    if (guest_address == cfg->live.xnet_title_xnaddr) return live_title_xnaddr;
+    if (guest_address == cfg->live.save_blob_decrypt) return live_save_blob_decrypt;
+    if (guest_address == cfg->live.xnet_random) return live_xnet_random;
 
-    case 0x00393b96u: return live_get_users;
-    case 0x00393ba1u: return live_logon;
-    case 0x00393bb0u: return live_logon_results;
-    case 0x00393bbbu: return live_logon_users_query;
-    case 0x00393bc6u: return live_service_info;
-    case 0x00393b80u: return live_task_continue;
-    case 0x00393b8bu: return live_task_close;
-    case 0x00397394u: return live_string_verify;
+    if (guest_address == cfg->live.xonline_get_users) return live_get_users;
+    if (guest_address == cfg->live.xonline_logon) return live_logon;
+    if (guest_address == cfg->live.xonline_logon_results) return live_logon_results;
+    if (guest_address == cfg->live.xonline_get_logon_users) return live_logon_users_query;
+    if (guest_address == cfg->live.xonline_get_service_info) return live_service_info;
+    if (guest_address == cfg->live.xonline_task_continue) return live_task_continue;
+    if (guest_address == cfg->live.xonline_task_close) return live_task_close;
+    if (guest_address == cfg->live.xonline_string_verify) return live_string_verify;
 
-    case 0x00393da9u: return live_mutelist_get;
-    case 0x00393db8u: return live_mutelist_startup;
-    case 0x00393ca8u: return live_notification;
-    /* Not an export: the retail notification context online_invite_message_context_create 0x2a1040 starts
-       before it hands friend invites/requests to the library internals. */
-    case 0x00395bb4u: return live_notification_context;
+    if (guest_address == cfg->live.xonline_mutelist_get) return live_mutelist_get;
+    if (guest_address == cfg->live.xonline_mutelist_startup) return live_mutelist_startup;
+    if (guest_address == cfg->live.xonline_notification_set_state) return live_notification;
+    if (guest_address == cfg->live.xonline_notification_context) return live_notification_context;
 
-    case 0x00393cd7u: return live_friends_startup;
-    case 0x00393ce2u: return live_friends_enumerate;
-    case 0x00393cf8u: return live_friends_latest;
-    case 0x00393cedu: return live_friends_enumerate_finish;
-    case 0x00393d03u: return live_friends_title_name;
-    case 0x00393d0eu: return live_friends_remove;
-    case 0x00393d19u: return live_friends_request;
-    case 0x00393d3bu: return live_friends_game_invite;
-    case 0x00393d5cu: return live_friends_revoke_game_invite;
-    case 0x00393d7du: return live_friends_answer_request;
-    case 0x00393d88u: return live_friends_answer_game_invite;
-    case 0x00393d93u: return live_friends_join_game;
-    case 0x00393d9eu: return live_friends_accepted_invite;
-    case 0x00393c9du: return live_title_id_is_same;
+    if (guest_address == cfg->live.xonline_friends_startup) return live_friends_startup;
+    if (guest_address == cfg->live.xonline_friends_enumerate) return live_friends_enumerate;
+    if (guest_address == cfg->live.xonline_friends_get_latest) return live_friends_latest;
+    if (guest_address == cfg->live.xonline_friends_enumerate_finish) return live_friends_enumerate_finish;
+    if (guest_address == cfg->live.xonline_friends_get_title_name) return live_friends_title_name;
+    if (guest_address == cfg->live.xonline_friends_remove) return live_friends_remove;
+    if (guest_address == cfg->live.xonline_friends_request) return live_friends_request;
+    if (guest_address == cfg->live.xonline_friends_game_invite) return live_friends_game_invite;
+    if (guest_address == cfg->live.xonline_friends_revoke_game_invite) return live_friends_revoke_game_invite;
+    if (guest_address == cfg->live.xonline_friends_answer_request) return live_friends_answer_request;
+    if (guest_address == cfg->live.xonline_friends_answer_game_invite) return live_friends_answer_game_invite;
+    if (guest_address == cfg->live.xonline_friends_join_game) return live_friends_join_game;
+    if (guest_address == cfg->live.xonline_friends_accepted_invite) return live_friends_accepted_invite;
+    if (guest_address == cfg->live.xonline_title_id_is_same) return live_title_id_is_same;
 
-    case 0x00393be7u: return live_session_create;
-    case 0x00393bf6u: return live_session_update;
-    case 0x00393c26u: return live_session_info;
-    case 0x00393c31u: return live_session_delete;
-    case 0x00393c4fu: return live_session_find;
-    case 0x00393c6du: return live_search;
-    case 0x00393c7cu: return live_search_results;
-    case 0x00393c87u: return live_search_parse;
-    case 0x00393c92u: return live_search_results_len;
+    if (guest_address == cfg->live.xonline_match_session_create) return live_session_create;
+    if (guest_address == cfg->live.xonline_match_session_update) return live_session_update;
+    if (guest_address == cfg->live.xonline_match_session_get_info) return live_session_info;
+    if (guest_address == cfg->live.xonline_match_session_delete) return live_session_delete;
+    if (guest_address == cfg->live.xonline_match_session_find) return live_session_find;
+    if (guest_address == cfg->live.xonline_match_search) return live_search;
+    if (guest_address == cfg->live.xonline_match_search_results) return live_search_results;
+    if (guest_address == cfg->live.xonline_match_search_parse) return live_search_parse;
+    if (guest_address == cfg->live.xonline_match_search_results_len) return live_search_results_len;
 
-    case 0x00393e07u: return live_feedback;
-    case 0x00393e37u: return live_xapi_stat_write;
-    case 0x00393e42u: return live_xapi_stat_read;
-    case 0x00393e4du: return live_xapi_stat_read_results;
-    case 0x00393e5cu: return live_xapi_stat_leader_enumerate;
-    case 0x00393e6bu: return live_xapi_stat_leader_results;
+    if (guest_address == cfg->live.xonline_feedback_send) return live_feedback;
+    if (guest_address == cfg->live.xonline_stat_write) return live_xapi_stat_write;
+    if (guest_address == cfg->live.xonline_stat_read) return live_xapi_stat_read;
+    if (guest_address == cfg->live.xonline_stat_read_results) return live_xapi_stat_read_results;
+    if (guest_address == cfg->live.xonline_stat_leader_enumerate) return live_xapi_stat_leader_enumerate;
+    if (guest_address == cfg->live.xonline_stat_leader_results) return live_xapi_stat_leader_results;
 
-    case 0x00380f89u: return live_register_key;
-    case 0x00380f94u: return live_unregister_key;
-    case 0x00380fd8u: return live_qos_listen;
-    case 0x00380fe7u: return live_qos_lookup;
-    case 0x00381003u: return live_qos_release;
-    default: return NULL;
-    }
+    if (guest_address == cfg->live.xnet_register_key) return live_register_key;
+    if (guest_address == cfg->live.xnet_unregister_key) return live_unregister_key;
+    if (guest_address == cfg->live.xnet_qos_listen) return live_qos_listen;
+    if (guest_address == cfg->live.xnet_qos_lookup) return live_qos_lookup;
+    if (guest_address == cfg->live.xnet_qos_release) return live_qos_release;
+    return NULL;
 }

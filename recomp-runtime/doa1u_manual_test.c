@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "doa1u_sdk_config.h"
+#include "live_backend.h"
+#include "live_transport.h"
+#include "live_xapi.h"
 #include "program_manual.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
@@ -60,6 +63,7 @@ static void dummy_dsound(void) {}
 static void dummy_fiber(void) {}
 static void dummy_input(void) {}
 static void dummy_mwply(void) {}
+static void dummy_transport(void) {}
 
 RecompFunction recomp_d3d8_resource_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.set_texture ? dummy_d3d8 : NULL; }
 RecompFunction recomp_d3d8_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.create_device ? dummy_d3d8 : NULL; }
@@ -69,6 +73,12 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t a) { return a == recomp_
 RecompFunction recomp_fiber_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->fiber.create_fiber ? dummy_fiber : NULL; }
 RecompFunction recomp_input_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->input.xinput_get_state ? dummy_input : NULL; }
 RecompFunction recomp_mwply_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->mwply.create ? dummy_mwply : NULL; }
+RecompFunction recomp_live_transport_lookup(uint32_t a) { (void)a; return dummy_transport; }
+void recomp_live_transport_forget(uint32_t ina) { (void)ina; }
+bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *inas, uint32_t count) { (void)slot; (void)inas; (void)count; return true; }
+uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *out, uint32_t capacity, bool *done) { (void)slot; (void)out; (void)capacity; if (done) *done = true; return 0u; }
+void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
+uint32_t recomp_kernel_allocate_pool(uint32_t bytes, uint32_t alignment) { (void)bytes; (void)alignment; return 0u; }
 
 static void fail(const char *msg)
 {
@@ -90,6 +100,8 @@ int main(void)
 
     /* Verify DOA1U manual entry points resolve and DOA2U addresses do not. */
     if (recomp_lookup_manual(0x000aa099u) == NULL) fail("launch_new_image missing");
+    if (recomp_lookup_manual(0x000d85a0u) == NULL) fail("voice_codec_cpu_check missing");
+    if (recomp_lookup_manual(0x000d273bu) == NULL) fail("voice_cpu_has_sse missing");
     if (recomp_lookup_manual(0x000b08e3u) == NULL) fail("host_kernel_init_segment missing");
     if (recomp_lookup_manual(0x000a9694u) == NULL) fail("get_tick_count missing");
     if (recomp_lookup_manual(0x001cf6eeu) == NULL) fail("xnet_startup missing");
@@ -107,6 +119,34 @@ int main(void)
     recomp_lookup_manual(0x001cf6eeu)();
     if (recomp_runtime.registers.eax != 10091u) fail("xnet_startup eax");
     if (recomp_runtime.registers.esp != 0x00100808u) fail("xnet_startup esp");
+
+    /* With a Live backend installed, DOA1U XNet/XOnline entry points resolve and DOA2U ones do not. */
+    if (recomp_xdk5849_config()->live.session_players != 0x00902e68u) fail("doa1u session_players");
+    if (recomp_xdk5849_config()->live.session_player_count != 0x0090315cu) fail("doa1u session_player_count");
+    if (recomp_xdk5849_config()->live.friend_self_presence != 0u) fail("doa1u friend_self_presence");
+    if (recomp_xdk5849_config()->live.datagrams != RECOMP_LIVE_DATAGRAMS_DOA1U) fail("doa1u datagrams");
+    static const RecompLiveBackend dummy_backend = {0};
+    recomp_live_backend_set(&dummy_backend);
+    if (recomp_lookup_manual(0x001cefceu) != dummy_transport) fail("doa1u socket transport");
+    if (recomp_lookup_manual(0x001cf0d5u) != dummy_transport) fail("doa1u sendto transport");
+    if (recomp_lookup_manual(0x001cf8e0u) != dummy_transport) fail("doa1u WSAGetLastError transport");
+    if (recomp_lookup_manual(0x001e56a6u) == NULL) fail("doa1u XOnlineStartup missing");
+    if (recomp_lookup_manual(0x001e3e21u) == NULL) fail("doa1u XOnlineLogon missing");
+    if (recomp_lookup_manual(0x001e3ffcu) == NULL) fail("doa1u XOnlineMatchSessionCreate missing");
+    if (recomp_lookup_manual(0x001e409du) == NULL) fail("doa1u XOnlineMatchSearch missing");
+    if (recomp_lookup_manual(0x001048bdu) == NULL) fail("doa1u XNetGetEthernetLinkStatus missing");
+    if (recomp_lookup_manual(0x001cef8bu) == NULL) fail("doa1u XNetGetTitleXnAddr missing");
+    if (recomp_lookup_manual(0x001cef80u) == NULL) fail("doa1u XNetQosRelease missing");
+    if (recomp_lookup_manual(0x001cef96u) != NULL) fail("doa1u XNetGetDebugXnAddr must not bind");
+    if (recomp_lookup_manual(0x001cefa1u) != NULL) fail("doa1u XNetGetOpt must not bind");
+    if (recomp_lookup_manual(0x00381019u) != NULL) fail("doa2u socket leaked");
+    if (recomp_lookup_manual(0x003941ceu) != NULL) fail("doa2u XOnlineStartup leaked");
+    if (recomp_lookup_manual(0x000216e0u) != NULL) fail("doa2u save_blob_decrypt leaked");
+    /* XNetStartup returns 0 (success) when Live backend is active. */
+    recomp_runtime.registers.esp = 0x00100800u;
+    recomp_lookup_manual(0x001cf6eeu)();
+    if (recomp_runtime.registers.eax != 0u) fail("doa1u live xnet_startup eax");
+    recomp_live_backend_set(NULL);
 
     /* Exercise launch_new_image("D:\\Doa1.xbe") -> relaunch stop code 4. */
     strcpy((char *)string_mem, "D:\\Doa1.xbe");

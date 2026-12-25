@@ -13,6 +13,12 @@
 #include "input_adapter.h"
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
+#include "live_backend.h"
+#include "live_chat.h"
+#include "live_client.h"
+#include "live_transport.h"
+#include "live_xapi.h"
+#include "netplay.h"
 #include "perf_overlay.h"
 #include "playstation_buttons.h"
 #include "quit_prompt.h"
@@ -26,6 +32,7 @@
 
 extern "C" {
 #include "kernel_abi.h"
+#include "netplay_wire.h"
 #include "overlay_text.h"
 #include "program_manual.h"
 #include "stop_report.h"
@@ -56,9 +63,17 @@ static RecompInputPulseSource port2Pulses;
 static bool port2Scripted;
 static bool scriptedInputOnly;
 static bool precompileShaders;
+static bool liveOn;
 static bool guestRamWriteWatch;
 static std::uint8_t *guestRam;
 static const doaxbv::XbeParseResult *xbe;
+
+struct ScriptedChat {
+    std::uint32_t at = 0u;
+    std::string text;
+    bool sent = false;
+};
+static std::vector<ScriptedChat> scriptedChats;
 
 static void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
 {
@@ -107,9 +122,49 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
     return sampled;
 }
 
-static void onSwap(std::uint32_t)
+static void startLive(const std::filesystem::path &discPath)
 {
+    const char *on = std::getenv("RECOMP_LIVE");
+    if (on != nullptr && std::strcmp(on, "0") == 0) return;
+    const std::string storage = (discPath / ".recomp-storage").string();
+    const RecompLiveBackend *backend = recomp_live_client_start(storage.c_str(), RECOMP_NETPLAY_BUILD);
+    if (backend == nullptr) {
+        std::fprintf(stderr, "recomp live: could not start; Xbox Live stays offline\n");
+        return;
+    }
+    recomp_live_backend_set(backend);
+    liveOn = true;
+    std::atexit(recomp_live_client_stop);
+    std::fprintf(stderr, "recomp live: on (build %.16s)\n", RECOMP_NETPLAY_BUILD);
+}
+
+static void onSwap(std::uint32_t presentCount)
+{
+    const std::uint64_t now = liveOn ? netplay_now_ms() : 0u;
+    if (liveOn) {
+        recomp_live_transport_pump(now);
+        recomp_live_pump(now);
+    }
     recomp_dsound_streams_pump(recomp_host_monotonic_ms_u64());
+    recomp_live_chat_frame();
+    if (liveOn && !scriptedChats.empty()) {
+        const std::uint64_t chatNow = recomp_host_monotonic_ms_u64();
+        for (ScriptedChat &chat : scriptedChats) {
+            if (!chat.sent && presentCount >= chat.at && recomp_live_chat_submit(chat.text.c_str(), chatNow)) {
+                chat.sent = true;
+                std::fprintf(stderr, "recomp live: scripted chat sent at present %u\n", presentCount);
+            }
+        }
+        static std::uint32_t loggedChatCount = 0u;
+        RecompLiveChatSnapshot snap;
+        if (recomp_live_chat_snapshot(&snap, chatNow)) {
+            if (snap.count < loggedChatCount) loggedChatCount = 0u;
+            while (loggedChatCount < snap.count) {
+                const RecompLiveChatMessage &m = snap.messages[loggedChatCount++];
+                std::fprintf(stderr, "recomp live: chat received [%s]: %s\n", m.gamertag, m.text);
+            }
+        }
+    }
 }
 
 static bool loadImage()
@@ -250,6 +305,17 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        if (argument == "--live-chat-at" && i + 2 < argc) {
+            const std::string atValue = argv[++i], text = argv[++i];
+            std::uint32_t at = 0u;
+            const auto parsed = std::from_chars(atValue.data(), atValue.data() + atValue.size(), at);
+            if (parsed.ec != std::errc() || parsed.ptr != atValue.data() + atValue.size() || text.empty()) {
+                std::cerr << "recomp runner: invalid live chat schedule\n";
+                return 64;
+            }
+            scriptedChats.push_back({at, text, false});
+            continue;
+        }
         if ((argument != "--xbe" && argument != "--disc-root" &&
              argument != "--expect-stop" && argument != "--milestone-log") || i + 1 >= argc) {
             std::cerr << "usage: recomp_doa1u_runner --xbe <path> [--disc-root <path>]"
@@ -260,6 +326,7 @@ int main(int argc, char **argv)
                 " [--input-analog-pulse-every <first-poll> <period> <last-poll> <button-index>]"
                 " [--input-port2-connected] [--input-port2-buttons-pulse-at <poll> <decimal-mask>]"
                 " [--input-port2-analog-pulse-at <poll> <button-index>]"
+                " [--live-chat-at <present> <text>]"
                 " [--input-script-only] [--precompile-shaders]\n";
             return 64;
         }
@@ -318,6 +385,7 @@ int main(int argc, char **argv)
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
     if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_input_host_set_vibration);
+    startLive(discPath);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {
         recomp_perf_overlay(target, recomp_d3d_presenter_output_fps());

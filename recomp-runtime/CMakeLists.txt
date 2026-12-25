@@ -490,7 +490,11 @@ add_test(NAME recomp-runtime-models COMMAND recomp_model_test)
 
 add_executable(recomp_manual_test program_manual.c program_manual_test.c)
 add_test(NAME recomp-runtime-unbound-lookups COMMAND recomp_manual_test)
-add_executable(recomp_doa1u_manual_test doa1u_manual.c doa1u_sdk_config.c xdk5849_config.c doa1u_manual_test.c)
+add_executable(recomp_doa1u_manual_test doa1u_manual.c doa1u_sdk_config.c xdk5849_config.c
+    live_xapi.c live_xapi_stats.c live_backend.c doa1u_manual_test.c)
+if(WIN32)
+    target_link_libraries(recomp_doa1u_manual_test PRIVATE bcrypt)
+endif()
 add_test(NAME recomp-runtime-doa1u-manual COMMAND recomp_doa1u_manual_test)
 set(RECOMP_GAME_DECOMP_SOURCES
     game_decomp.c
@@ -532,7 +536,7 @@ add_test(NAME recomp-runtime-game-render-decomp COMMAND recomp_game_render_decom
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.
 add_executable(recomp_live_xapi_test live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
-    live_xapi_test.c)
+    xdk5849_config.c live_xapi_test.c)
 add_test(NAME recomp-runtime-live-xapi COMMAND recomp_live_xapi_test)
 if(WIN32)
     # XNetRandom asks BCryptGenRandom for OS entropy, as live_identity.c does.
@@ -542,7 +546,7 @@ endif()
 # program_manual.c binds the Live guest API first, so the unbound-lookup test
 # links the same sources; its stubs for the kernel host's pool allocator and the
 # transport, rollback and TV seams live in program_manual_test.c.
-target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c)
+target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c xdk5849_config.c)
 
 add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp xdk5849_config.c
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
@@ -872,7 +876,7 @@ add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test
 # Native Xbox Live's transport: the game's socket, the matchmaker and every
 # peer share one socket, and a bound rollback session rides the same route.
 add_executable(recomp_live_transport_test netplay.c rollback.c live_transport.c live_game_datagram.c
-    live_transport_test.c)
+    xdk5849_config.c doa1u_sdk_config.c live_transport_test.c)
 if(WIN32)
     target_link_libraries(recomp_live_transport_test PRIVATE ws2_32 bcrypt)
 endif()
@@ -916,7 +920,7 @@ add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_d
 
 # DOA TV: slotless public lobby spectating, shadow-host datagrams, waitlist and publisher gating.
 add_executable(recomp_live_tv_test live_tv.c live_tv_input.c live_tv_shadow.c live_game_datagram.c live_backend.c
-    game_state.c overlay_text.c live_tv_test.c)
+    xdk5849_config.c game_state.c overlay_text.c live_tv_test.c)
 add_test(NAME recomp-runtime-live-tv COMMAND recomp_live_tv_test)
 
 # WP4, rollback for Live fights: the session itself (netplay_session.cpp) over a
@@ -1391,6 +1395,44 @@ if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
     recomp_patch_pl_mpeg("${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h" "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg/pl_mpeg.h")
     set_source_files_properties(sfd_movie.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg")
 
+    # Netplay pairs runners whose runtime, executable reader and lifter trees match and that
+    # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
+    # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
+    # hotfix to tools or launchers alone still pairs with the release before it.
+    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
+    set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
+    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
+    elseif(NOT _netplay_version)
+        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
+            OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
+        if(_git_result)
+            set(_netplay_version "")
+        endif()
+        # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
+        execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(NOT _git_branch)
+            set(_git_branch HEAD)
+        endif()
+        execute_process(COMMAND git rev-parse --git-path HEAD --git-path logs/HEAD --git-path "${_git_branch}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _git_head_files OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        string(REPLACE "\n" ";" _git_head_files "${_git_head_files}")
+        foreach(_git_head_file IN LISTS _git_head_files)
+            get_filename_component(_git_head_file "${_git_head_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+            if(EXISTS "${_git_head_file}")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head_file}")
+            endif()
+        endforeach()
+    endif()
+    if(NOT _netplay_version)
+        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
+    endif()
+
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
         list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
@@ -1435,43 +1477,6 @@ if(RECOMP_PROGRAM_DIR)
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)
-    # Netplay pairs runners whose runtime, executable reader and lifter trees match and that
-    # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
-    # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
-    # hotfix to tools or launchers alone still pairs with the release before it.
-    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
-    set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
-    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
-    elseif(NOT _netplay_version)
-        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
-            OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
-        if(_git_result)
-            set(_netplay_version "")
-        endif()
-        # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
-        execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        if(NOT _git_branch)
-            set(_git_branch HEAD)
-        endif()
-        execute_process(COMMAND git rev-parse --git-path HEAD --git-path logs/HEAD --git-path "${_git_branch}"
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _git_head_files OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        string(REPLACE "\n" ";" _git_head_files "${_git_head_files}")
-        foreach(_git_head_file IN LISTS _git_head_files)
-            get_filename_component(_git_head_file "${_git_head_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-            if(EXISTS "${_git_head_file}")
-                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head_file}")
-            endif()
-        endforeach()
-    endif()
-    if(NOT _netplay_version)
-        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
-    endif()
     string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
     message(STATUS "Netplay build ${_netplay_build} (${_netplay_version})")
     # RECOMP_PORTABLE_MATH gives every host the same transcendentals.
@@ -1519,6 +1524,8 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         "${RECOMP_DOA1U_PROGRAM_DIR}" "${RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256}"
         "${RECOMP_DOA1U_XBE_SHA256}" "${RECOMP_DOA1U_PROGRAM_EBP_EXPECTED}"
         recomp_doa1u_program_objects _doa1u_derived_dir _doa1u_manifest_sha256 _doa1u_xbe_sha256)
+    string(SHA256 _doa1u_netplay_build "${_netplay_version}\n${_doa1u_manifest_sha256}\n${_doa1u_xbe_sha256}\n")
+    message(STATUS "DOA1U netplay build ${_doa1u_netplay_build} (${_netplay_version})")
     add_library(recomp_doa1u_runner_objects OBJECT
         doa1u_runner.cpp program_adapters.c doa1u_manual.c doa1u_sdk_config.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
@@ -1529,9 +1536,14 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         xmo_queue.c dsound_stream_adapter.c xbox_adpcm.c
         mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp)
+        rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
+        live_xapi.c live_xapi_stats.c live_backend.c live_transport.c live_game_datagram.c
+        live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
+        netplay_profile.cpp netplay.c rollback.c)
     target_compile_definitions(recomp_doa1u_runner_objects PRIVATE
         RECOMP_XBE_SHA256="${_doa1u_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    set_source_files_properties(doa1u_runner.cpp PROPERTIES COMPILE_DEFINITIONS
+        RECOMP_NETPLAY_BUILD="${_doa1u_netplay_build}")
     if(MSVC)
         target_compile_options(recomp_doa1u_runner_objects PRIVATE /we4013 /MP)
     else()

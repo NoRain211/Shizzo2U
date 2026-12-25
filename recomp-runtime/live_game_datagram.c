@@ -5,20 +5,22 @@
 #include <string.h>
 
 #include "netplay_wire.h"
+#include "xdk5849_config.h"
 
 /* What the game may receive (live_transport.h)
 
-   The game's receive loop (online_receive_datagrams, 0x2a4b90) trusts its
-   peers as Xbox Live's signed consoles were trusted: no handler is told the
-   datagram's length, counts and string lengths come from the datagram, and
-   type 15 calls through a table indexed by it. So only datagrams shaped as the
-   game's own senders build them reach it. Offsets are from the datagram's
-   start; byte 2 is the type and the body starts at 3. */
+   Both DOA2U (online_receive_datagrams, 0x2a4b90) and DOA1U (0x00081d10)
+   trust their peers as Xbox Live's signed consoles were trusted: no handler
+   is told the datagram's length, counts and string lengths come from the
+   datagram, and type 15 calls through a table indexed by it. So only
+   datagrams shaped as the active title's own senders build them reach it.
+   Offsets are from the datagram's start; byte 2 is the type and the body
+   starts at 3. */
 enum {
     GAME_RECV_BYTES = 0x329,  /* the game's recvfrom buffer */
     GAME_PLAYERS = 8,         /* g_session_players' slots */
     GAME_PLAYER_BYTES = 0x5e, /* one slot: XNADDR, XUID, name, wide name */
-    GAME_MSG0F_HANDLERS = 12, /* g_online_msg0f_handlers (0x7bfacc) */
+    GAME_MSG0F_HANDLERS = 12, /* DOA2U g_online_msg0f_handlers (0x7bfacc) */
 };
 
 /* A NUL within bytes [at, at + size): lstrcpyA copies until one. */
@@ -52,16 +54,17 @@ static bool game_players_ok(const uint8_t *datagram, size_t size, size_t count_a
     return true;
 }
 
-/* A type-16 record's size by subtype, as online_msg10_record_size (0x294bb0)
-   gives it to the sender. online_receive_msg10 (0x2999f0) never reads the
-   length; it reads the subtype's fields, and 0x294c40 copies 4's and 5's
-   whole, so a shorter record would be filled from the last datagram. */
-static uint32_t game_msg10_record_bytes(uint32_t subtype)
+/* A type-16 record's size by subtype, as online_msg10_record_size gives it to
+   the sender (DOA2U 0x294bb0, DOA1U 0x00071ba0). The receiver (DOA2U 0x2999f0,
+   DOA1U 0x000770c0) never reads the length; it reads the subtype's fields, and
+   copies 4's and 5's whole, so a shorter record would be filled from the last
+   datagram. Subtype 4 is 0x1a2 in DOA1U and 0x170 in DOA2U. */
+static uint32_t game_msg10_record_bytes(uint32_t subtype, bool doa1u)
 {
     switch (subtype) {
     case 2u: return 0x1du;
     case 3u: return 0x21u;
-    case 4u: return 0x170u;
+    case 4u: return doa1u ? 0x1a2u : 0x170u;
     case 5u: return 0x19du;
     case 0u: case 1u: case 6u: case 7u: case 8u: case 9u: case 10u: return 0x19u;
     default: return 0x18u;
@@ -71,6 +74,7 @@ static uint32_t game_msg10_record_bytes(uint32_t subtype)
 bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
 {
     if (datagram == NULL || size < 3u || size > GAME_RECV_BYTES) return false;
+    const bool doa1u = recomp_xdk5849_config()->live.datagrams == RECOMP_LIVE_DATAGRAMS_DOA1U;
     switch (datagram[2]) {
     case 0u: /* a join (online_session_join): name, wide name, XUID */
     case 1u:
@@ -83,14 +87,14 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
         return size == 11u;
     case 7u: /* a count, then that many 10-byte records */
         return size >= 4u && size == 4u + datagram[3] * 10u;
-    case 8u:
-        return size == 20u;
+    case 8u: /* match control: 0x1c bytes in DOA1U (0x7cff0/0x7e1c0), 20 in DOA2U */
+        return size == (doa1u ? 0x1cu : 20u);
     case 9u: { /* lockstep: id, batch, then batch_frames 20-byte pads */
         if (size < 0xfu + 20u || (size - 0xfu) % 20u != 0u || (size - 0xfu) / 20u > 4u) return false;
         /* The batch that starts lockstep carries the frames per batch and the
            delay, which online_lockstep_receive takes as they come and copies
            frames * 20 bytes into an 84-byte local. The host clamps them to
-           1-4 and 2-7 (0x293a90, 0x293a60). */
+           1-4 and 2-7 (DOA2U 0x293a90/0x293a60, DOA1U 0x70860/0x70830). */
         if (get32(datagram + 3u + 8u) != 0xffffffffu) return true;
         const uint8_t frames = datagram[3u + 0x10u], delay = datagram[3u + 0x11u];
         return frames >= 1u && frames <= 4u && delay >= 2u && delay <= 7u;
@@ -107,7 +111,17 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
         if (size < 0x15u) return false;
         const uint32_t handler = get32(datagram + 3u);
         const uint16_t payload = get16(datagram + 0x13u);
-        if (handler >= GAME_MSG0F_HANDLERS || size != 0x15u + payload) return false;
+        if (size != 0x15u + payload) return false;
+        if (doa1u) {
+            /* DOA1U's 4-entry handler table (0x002e641c) puts receivers at
+               0 (0x24940, built with 0x1c bytes by 0x24510) and 1 (0x24850,
+               built with 0x15 bytes by 0x246d0). Indexes 2-3 are the builders
+               called locally by 0x76cd0 and never appear on the wire. */
+            if (handler == 0u) return payload == 0x1cu;
+            if (handler == 1u) return payload == 0x15u;
+            return false;
+        }
+        if (handler >= GAME_MSG0F_HANDLERS) return false;
         /* Character select: 0x130f90 and 0x130ef0 copy a 0x14-byte record
            without its length. The empty reply a sender makes before it has
            chosen (0x130d30, 0x130e10) would copy the last datagram's bytes
@@ -133,14 +147,18 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
     case 16u: { /* a record from byte 3: its subtype at 0x13, its own length at 0x17 */
         if (size < 3u + 0x18u) return false;
         const uint32_t record = get32(datagram + 0x17u);
-        return record == size - 3u && record == game_msg10_record_bytes(get32(datagram + 0x13u) & 0x7fffffffu);
+        return record == size - 3u &&
+            record == game_msg10_record_bytes(get32(datagram + 0x13u) & 0x7fffffffu, doa1u);
     }
     case 19u:
         return size == 0x78u;
     case 20u:
         return size == 200u;
-    case 21u: /* a recent player's record: a name, a wide name */
-        return size == 0x60u && game_text_ends(datagram, 0x0bu, 0x27u) && game_wide_ends(datagram, 0x32u, 16u);
+    case 21u: /* recent player's card: DOA2U carries ASCII + wide names; DOA1U
+                 (0x7ea20/0x75af0) puts binary stats at +0x0b..+0x31 and a
+                 16-unit wide name at +0x32..+0x51. */
+        return size == 0x60u && (doa1u || game_text_ends(datagram, 0x0bu, 0x27u)) &&
+            game_wide_ends(datagram, 0x32u, 16u);
     default: /* 4, 18 and above 21 have no handler */
         return false;
     }
@@ -148,6 +166,7 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
 
 bool recomp_live_game_datagram_expected_drop(const uint8_t *datagram, size_t size)
 {
+    if (recomp_xdk5849_config()->live.datagrams == RECOMP_LIVE_DATAGRAMS_DOA1U) return false;
     if (datagram == NULL || size != 0x15u || datagram[2] != 15u || get16(datagram + 0x13u) != 0u) return false;
     const uint32_t handler = get32(datagram + 3u);
     return handler <= 3u || handler == 5u;
