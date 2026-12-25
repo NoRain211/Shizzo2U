@@ -31,6 +31,13 @@ bool depthCopyPending(const RecompD3dPresenter *p)
         (recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF && !p->ssgi_done && !p->ssgi_failed);
 }
 
+// Whether the settings have draws write the depth copy at all.
+bool depthCopyWanted(const RecompD3dPresenter *presenter)
+{
+    return presenter->msaa_count > 1u && (presenter->motion.vectors ||
+        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP || recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF);
+}
+
 // Whether the main target's draws with MSAA also write the depth copy.
 bool msaaDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
 {
@@ -117,13 +124,25 @@ void restartPrecompile(RecompD3dPresenter *presenter)
     presenter->precompile_stop = true;
     if (presenter->precompile.joinable()) presenter->precompile.join();
     presenter->precompile_stop = false;
+    presenter->depth_copy_wanted = depthCopyWanted(presenter);
     try {
         presenter->precompile = std::thread(precompileDrawShaders, presenter,
             presenter->scale != 1.0f && !presenter->native_depth_bias,
-            presenter->msaa_count, presenter->motion.vectors && presenter->msaa_count > 1u);
+            presenter->msaa_count, presenter->depth_copy_wanted);
     } catch (const std::system_error &) {
         // They then compile on first use.
     }
+}
+
+/* Shadows and GI switch live, between frames: compile the depth copy's shaders when
+   something starts to read it, and free it when nothing does. */
+void updateMsaaDepthCopy(RecompD3dPresenter *presenter)
+{
+    if (depthCopyWanted(presenter) == presenter->depth_copy_wanted) return;
+    if (!presenter->depth_copy_wanted) return restartPrecompile(presenter);
+    presenter->depth_copy_wanted = false;
+    flushAllSegments(presenter);
+    releaseMsaaDepthCopy(presenter);
 }
 
 /* The draw shader's color as usual and, in a second target, the depth it writes.

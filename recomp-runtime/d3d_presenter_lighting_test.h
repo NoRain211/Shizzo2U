@@ -106,11 +106,74 @@ static bool testPerPixelLighting()
     return passed;
 }
 
+#ifndef RECOMP_TEST_D3D11
+#include "d3d_presenter_sdl_gpu_test.h"
+
+/* With MSAA, shadows read a depth copy: its draw shaders compile ahead of the
+   first frame that needs them, and it is freed once shadows are off again. */
+static bool testDepthCopyFollowsSettings()
+{
+    _putenv_s("RECOMP_D3D_MSAA", "4");
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create without depth copy", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        const auto frame = [&] {
+            auto clear = clearCommand();
+            clear.data.clear.clear_depth = true;
+            clear.data.clear.z = 1.0f;
+            struct Vertex { float x, y, z, rhw; uint32_t color; };
+            const Vertex quad[] = {{0, 0, 0.5f, 1, 0xffffffffu}, {99, 0, 0.5f, 1, 0xffffffffu},
+                {0, 99, 0.5f, 1, 0xffffffffu}, {99, 99, 0.5f, 1, 0xffffffffu}};
+            const uint16_t indices[] = {0, 1, 2, 3};
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x44u;
+            draw.vertex_bytes = quad;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = 15u;
+            draw.depth.depth_test_enable = draw.depth.depth_write_enable = true;
+            draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+            RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+            present.data.present = {5u, 1u};
+            return d3d_backend_submit(presenter, &clear) == RECOMP_D3D_PRESENTER_OK &&
+                d3d_backend_submit(presenter, &command) == RECOMP_D3D_PRESENTER_OK &&
+                d3d_backend_submit(presenter, &present) == RECOMP_D3D_PRESENTER_OK;
+        };
+        const unsigned plain = d3d_backend_draw_shader_count(presenter);
+        passed &= frame() && !d3d_backend_has_depth_copy(presenter);
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= frame() && d3d_backend_has_depth_copy(presenter);
+        const unsigned switched = d3d_backend_draw_shader_count(presenter);
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+        passed &= frame() && !d3d_backend_has_depth_copy(presenter);
+        if (!passed) std::fprintf(stderr, "FAIL the depth copy did not follow the shadow setting\n");
+        passed &= expect("destroy without depth copy", d3d_backend_destroy(&presenter));
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= expect("create with depth copy", d3d_backend_create(&config, &presenter));
+        const unsigned started = presenter != nullptr ? d3d_backend_draw_shader_count(presenter) : 0u;
+        if (started <= plain || switched < started) {
+            std::fprintf(stderr, "FAIL depth copy shaders: %u without, %u switched on, %u started with\n",
+                plain, switched, started);
+            passed = false;
+        }
+        passed &= expect("destroy with depth copy", d3d_backend_destroy(&presenter));
+    }
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    _putenv_s("RECOMP_D3D_MSAA", "");
+    if (passed) std::puts("PASS the MSAA depth copy compiles ahead and follows the shadow setting");
+    return passed;
+}
+#endif
+
 /* Exercises Realistic lighting, 16x anisotropy, dynamic directional shadow map,
    cross-platform SSGI, and DXR RTGI (or automatic fallback to SSGI) on the
    active presenter backend. Verifies the shadow map actually darkens the floor
    under an elevated caster relative to an unshadowed floor pixel. */
-static bool testRealisticLightingShadowsAndGi()
+static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
 {
     char folder[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "rgi", 0, path)) return false;
@@ -295,6 +358,7 @@ static bool testRealisticLightingShadowsAndGi()
     // These synthetic frames arrive faster than the 60 Hz RTGI limiter.
     _putenv_s("RECOMP_D3D_RTGI_HZ", "0");
     _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "4");
+    _putenv_s("RECOMP_D3D_MSAA", std::to_string(msaa).c_str());
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     recomp_d3d_presenter_set_anisotropy(16u);
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
@@ -403,6 +467,12 @@ static bool testRealisticLightingShadowsAndGi()
                 passed = false;
             }
         }
+#ifdef RECOMP_TEST_D3D11
+        if (!d3d_backend_uses_rtgi(presenter)) {
+            std::puts("SKIP RTGI: this build or GPU has no DXR 1.1, so SSGI drew its frames");
+            ++skipped_tests;
+        }
+#endif
         passed &= expect("destroy realistic+shadow+gi presenter", d3d_backend_destroy(&presenter));
     }
 
@@ -415,6 +485,7 @@ static bool testRealisticLightingShadowsAndGi()
     DeleteFileA(path);
     _putenv_s("RECOMP_D3D_RTGI_HZ", "");
     _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "");
+    _putenv_s("RECOMP_D3D_MSAA", "");
     deleteDumpFrames(path, 9u);
     if (passed) std::puts("PASS realistic lighting, 16x AF, dynamic shadow map, SSGI and RTGI/fallback");
     return passed;

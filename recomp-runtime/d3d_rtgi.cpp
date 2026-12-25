@@ -726,6 +726,7 @@ static void traceAndComposite(D3dRtgi &r, ID3D11DeviceContext *context, ID3D11Re
     check(r.device12->GetDeviceRemovedReason(), "D3D12 frame execution");
     check(r.device11->GetDeviceRemovedReason(), "D3D11 frame execution");
     r.previousCamera = r.camera;
+    r.previousOpenCamera = r.openCamera;
     r.historyValid = true;
     r.lastTrace = r.captureStart;
     if (r.timing) {

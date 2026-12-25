@@ -509,8 +509,8 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *main_resolve = nullptr;  // main_color itself without MSAA
     SDL_GPUTexture *main_depth = nullptr;
     bool main_resolved = true;
-    bool back_buffer_copy_dirty = true;         // a depth-writing draw, clear or pass start since the copy
-    bool back_buffer_copy_sprite_dirty = false;  // only depth-write-off draws since the copy; heat haze keeps it
+    bool back_buffer_copy_dirty = true;        // a draw other than heat haze, clear or pass start since the copy
+    bool back_buffer_copy_haze_dirty = false;  // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     struct PendingColorClear {
@@ -619,6 +619,7 @@ struct RecompD3dPresenter {
     SDL_GPUTextureFormat msaa_depth_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
     bool msaa_depth_copy_reversed = false;
     bool msaa_depth_copy_failed = false;
+    bool depth_copy_wanted = false;  // depthCopyWanted when last acted on (updateMsaaDepthCopy)
     DepthCopyState depth_copy_state = DepthCopyState::Discarded;  // msaa_depth_copy's
     float last_depth_clear = 1.0f;
     /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h).
@@ -1138,20 +1139,16 @@ void markWritten(RecompD3dPresenter *presenter, const BoundTarget &bound)
     else markMainWritten(presenter);
 }
 
-/* markWritten for a draw. Heat-haze and bump-env draws on the main target share one
-   resolved snapshot per pass, even between flame sprites: only a depth-writing draw
-   (or a clear, by markWritten) makes the next of them copy again. A sprite without
-   depth writes lets only other draws re-copy, and haze draws leave the snapshot alone. */
+/* markWritten for a draw. Any draw makes the next back buffer reader copy again, but heat
+   haze after heat haze shares one snapshot. */
 void markDrawWritten(RecompD3dPresenter *presenter, const BoundTarget &bound,
     const RecompD3dPresenterDrawCommand &draw)
 {
-    const bool haze = recompD3dHazeDraw(draw);
-    if (bound.entry != nullptr || (!haze && recompD3dDrawWritesDepth(draw)))
-        return markWritten(presenter, bound);
+    if (bound.entry != nullptr || !recompD3dSharesSnapshot(draw)) return markWritten(presenter, bound);
     const bool copy_dirty = presenter->back_buffer_copy_dirty;
     markMainWritten(presenter);  // the main target still needs resolving for its next sample
     presenter->back_buffer_copy_dirty = copy_dirty;
-    if (!haze) presenter->back_buffer_copy_sprite_dirty = true;
+    presenter->back_buffer_copy_haze_dirty = true;
 }
 
 SDL_GPUSamplerAddressMode hostAddressMode(uint32_t mode)
@@ -1370,7 +1367,7 @@ SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
         return copy;
     }
     if (!previous_frame && !created && !presenter->back_buffer_copy_dirty &&
-        (haze || !presenter->back_buffer_copy_sprite_dirty)) {
+        (haze || !presenter->back_buffer_copy_haze_dirty)) {
         if (presenter->copy_mips && want_mips && !mips_valid) {
             SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), copy);
             mips_valid = true;
@@ -1381,7 +1378,7 @@ SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
     if (presenter->segment.color == presenter->main_color && !presenter->segment.draws.empty())
         flushSegment(presenter);
     copyGuestBuffer(presenter, copy, want_mips);
-    if (!previous_frame) presenter->back_buffer_copy_dirty = presenter->back_buffer_copy_sprite_dirty = false;
+    if (!previous_frame) presenter->back_buffer_copy_dirty = presenter->back_buffer_copy_haze_dirty = false;
     mips_valid = want_mips && presenter->copy_mips;
     return copy;
 }
@@ -2998,6 +2995,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (!present.pacing.intermediate) {
         updateFramesInFlight(presenter);
         applyQuality(presenter);
+        updateMsaaDepthCopy(presenter);
         applyDisplayMode(presenter);
         if (presenter->hdr.changed) updateHdr(presenter);
         applyPresentMode(presenter);

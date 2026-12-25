@@ -385,26 +385,40 @@ bool runRtgiOrFallback(RecompD3dPresenter *presenter)
     return false;
 }
 
-// Adds a submitted draw to the DXR scene, creating the tracer on the first one.
+/* Creates the DXR tracer when RTGI is on. That takes half a second or more, so the
+   presenter does it at startup; after a live change the next draw does. */
+void prepareRtgi(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_RTGI || presenter->rtgi_failed ||
+        presenter->rtgi != nullptr || presenter->device == nullptr) return;
+    presenter->rtgi = d3d_rtgi_create(presenter->device, mainWidth(presenter), mainHeight(presenter),
+        presenter->performance_counter);
+    if (presenter->rtgi == nullptr) {
+        presenter->rtgi_failed = true;
+        std::fprintf(stderr,
+            "recomp d3d presenter: DXR 1.1 RTGI unavailable on this GPU/driver; falling back to SSGI\n");
+    }
+#else
+    (void)presenter;
+#endif
+}
+
+// Adds a submitted draw to the DXR scene.
 void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     bool coverage_only, ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask)
 {
 #ifdef RECOMP_RTGI
     if (!coverage_only && recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI &&
         !presenter->rtgi_failed && !presenter->ssgi_done) {  // GI already ran: nothing would trace these
-        if (presenter->rtgi == nullptr && presenter->device != nullptr) {
-            presenter->rtgi = d3d_rtgi_create(presenter->device, mainWidth(presenter), mainHeight(presenter),
-                presenter->performance_counter);
-            if (presenter->rtgi == nullptr) {
-                presenter->rtgi_failed = true;
-                std::fprintf(stderr,
-                    "recomp d3d presenter: DXR 1.1 RTGI unavailable on this GPU/driver; falling back to SSGI\n");
-            }
-        }
+        prepareRtgi(presenter);
         if (presenter->rtgi != nullptr) {
             const bool plain = !draw.program_count && !draw.has_reflection && !draw.four_tap_filter &&
                 !draw.bright_pass && !draw.luminance_tint && !draw.distortion && !draw.bump_env &&
                 !draw.texgen_reflection && !draw.texgen_projected;
+            // RTGI caches texture content, so it must not see what this frame renders.
+            if (draw.texture_is_backbuffer || findRenderTarget(presenter, draw.texture) != nullptr) texture = nullptr;
+            if (draw.has_alpha_mask && findRenderTarget(presenter, draw.alpha_mask) != nullptr) mask = nullptr;
             if (d3d_rtgi_add_draw(presenter->rtgi, draw, texture, mask, plain, presenter->shadow_reuse_map))
                 presenter->rtgi_has_draws = true;
         }

@@ -423,7 +423,7 @@ struct RecompD3dPresenter {
     ID3D11Texture2D *previous_frame = nullptr;
     ID3D11ShaderResourceView *previous_frame_sample = nullptr;
     bool main_dirty = true;
-    bool main_sprite_dirty = false; // only depth-write-off draws since the copy; heat haze keeps it
+    bool main_haze_dirty = false; // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     BoundState bound{};
@@ -2978,7 +2978,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
         }
         return sample;
     }
-    if (!previous_frame && !created && !presenter->main_dirty && (distortion || !presenter->main_sprite_dirty)) {
+    if (!previous_frame && !created && !presenter->main_dirty && (distortion || !presenter->main_haze_dirty)) {
         if (mips && want_mips && !mips_valid) {
             unbindSrv(presenter, sample);
             presenter->context->GenerateMips(sample);
@@ -2990,7 +2990,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
        preceding draw sampled an older copy. Keep the copy outside the FIFO. */
     unbindSrv(presenter, sample);
     copyGuestBuffer(presenter, copy);
-    if (!previous_frame) presenter->main_dirty = presenter->main_sprite_dirty = false;
+    if (!previous_frame) presenter->main_dirty = presenter->main_haze_dirty = false;
     if (mips && want_mips) {
         presenter->context->GenerateMips(sample);
         mips_valid = true;
@@ -4017,11 +4017,10 @@ RecompD3dPresenterError submitDraw(
     if (sub_viewport) setViewport(presenter, whole);
     if (coverage_only) return RECOMP_D3D_PRESENTER_OK;
     if (presenter->visibility_active != nullptr) presenter->visibility_drew = true;
-    /* Heat-haze / bump-env draws share one resolved backbuffer snapshot per pass, even
-       between flame sprites; only a draw that writes depth makes them resolve again.
-       D3D11 writes none with the depth test off, whatever ZWRITEENABLE says. */
-    if (!draw.target.offscreen && !recompD3dHazeDraw(draw))
-        (recompD3dDrawWritesDepth(draw) ? presenter->main_dirty : presenter->main_sprite_dirty) = true;
+    /* Any draw makes the next backbuffer reader resolve again, but heat haze after
+       heat haze shares one snapshot. */
+    if (!draw.target.offscreen)
+        (recompD3dSharesSnapshot(draw) ? presenter->main_haze_dirty : presenter->main_dirty) = true;
     ++presenter->draw_count;
     // Present reports device removal; checking per draw costs a kernel call each.
     return RECOMP_D3D_PRESENTER_OK;
@@ -5300,6 +5299,7 @@ RecompD3dPresenterError d3d_backend_create(
         // Shaders then compile on first use, as before.
     }
 
+    prepareRtgi(created);
     active_presenter = created;
     *presenter = created;
     return RECOMP_D3D_PRESENTER_OK;
@@ -5464,6 +5464,11 @@ bool d3d_backend_recover_device(RecompD3dPresenter *presenter)
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter)
 {
     return presenter != nullptr && std::strcmp(presenter->driver_name, "warp") == 0;
+}
+
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter)
+{
+    return presenter->rtgi != nullptr && !presenter->rtgi_failed;
 }
 
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)

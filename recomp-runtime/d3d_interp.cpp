@@ -1106,6 +1106,7 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
     const float (*const worlds)[16] = any_world_moved ? world_interp : curr.interp_world;
 
     recompD3dCopyDrawCommandForSubmit(out, curr);
+    std::memcpy(out.interp_view, view_interp, sizeof out.interp_view);
     std::memcpy(out.projection, proj_interp, sizeof out.projection);
     std::memcpy(out.view_projection, vp_interp, sizeof out.view_projection);
     // Consecutive draws often share a world (identity for rain and particles) under one camera.

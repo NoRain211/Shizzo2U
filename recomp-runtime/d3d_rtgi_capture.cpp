@@ -46,14 +46,13 @@ static uint32_t textureSlice(D3dRtgi &r, ID3D11ShaderResourceView *source, bool 
     if (color && view.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
         view.Format != DXGI_FORMAT_B8G8R8A8_UNORM && view.Format != DXGI_FORMAT_B8G8R8X8_UNORM &&
         view.Format != DXGI_FORMAT_BC1_UNORM && view.Format != DXGI_FORMAT_BC2_UNORM &&
-        view.Format != DXGI_FORMAT_BC3_UNORM) return opaqueMaterial;
+        view.Format != DXGI_FORMAT_BC3_UNORM && view.Format != DXGI_FORMAT_BC7_UNORM) return opaqueMaterial;
     ComPtr<ID3D11Resource> resource;
     ComPtr<ID3D11Texture2D> texture;
     source->GetResource(&resource);
     if (FAILED(resource.As(&texture))) return opaqueMaterial;
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    if (desc.BindFlags & D3D11_BIND_RENDER_TARGET) return opaqueMaterial;
     if (oldest == alphaSlices) {
         bool &logged = color ? r.colorFullLogged : r.alphaFullLogged;
         if (!logged) std::fprintf(stderr, "recomp rtgi: %s cache full; excess draws use %s\n",
@@ -65,7 +64,9 @@ static uint32_t textureSlice(D3dRtgi &r, ID3D11ShaderResourceView *source, bool 
     slice.source = source;
     slice.used = r.capture;
     slice.dirty = true;
-    slice.mutableSource = desc.Usage != D3D11_USAGE_IMMUTABLE;
+    // A texture pack image with generated mips is a DEFAULT render target, but never changes.
+    slice.mutableSource = desc.Usage != D3D11_USAGE_IMMUTABLE &&
+        !(desc.MiscFlags & D3D11_RESOURCE_MISC_GENERATE_MIPS);
     return oldest;
 }
 
@@ -100,7 +101,11 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
     if (!r->captureOpen) {
         r->captureOpen = true;
         QueryPerformanceCounter(&r->captureStart);
-        r->reuse = r->historyValid && (forceReuse || (r->reuseMs > 0 && elapsedMs(r->lastTrace) < r->reuseMs));
+        std::memcpy(&r->openCamera, draw.view_projection, sizeof r->openCamera);
+        Float4x4 inverse;
+        r->reuse = r->historyValid && (forceReuse || (r->reuseMs > 0 && elapsedMs(r->lastTrace) < r->reuseMs)) &&
+            matrixInverse(r->openCamera, inverse) &&
+            cameraContinues(inverse * r->previousOpenCamera, draw.projection[10], draw.projection[14]);
     }
     if (r->reuse) {
         // Only the camera is needed.
@@ -108,22 +113,34 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         ++r->reuseDraws;
         return true;
     }
-    // Indexed draws often use a small range near the end of a shared vertex buffer.
-    // Do not skin or upload the unrelated prefix for every draw using that buffer.
     auto indexAt = [&](uint32_t i) {
         uint16_t index;
         std::memcpy(&index, static_cast<const unsigned char *>(draw.index_bytes) + size_t(i) * 2, 2);
         return uint32_t(index);
     };
-    uint32_t firstVertex = draw.vertex_count, lastVertex = 0;
+    /* Stage draws index a few vertices scattered over a large shared buffer. Skin and
+       upload only those, in buffer order; usedHash tells which they were, as they
+       pair up with the last frame's by position in the mesh. */
+    uint64_t marks[65536 / 64];
+    const uint32_t markWords = (std::min(draw.vertex_count, 65536u) + 63) / 64;
+    std::memset(marks, 0, markWords * sizeof marks[0]);
     for (uint32_t i = 0; i < draw.index_count; ++i) {
         const uint32_t index = indexAt(i);
-        if (index >= draw.vertex_count) continue;
-        firstVertex = std::min(firstVertex, index);
-        lastVertex = std::max(lastVertex, index);
+        if (index < draw.vertex_count) marks[index / 64] |= 1ull << (index % 64);
     }
-    if (firstVertex > lastVertex) return false;
-    const uint32_t vertexCount = lastVertex - firstVertex + 1;
+    uint64_t usedHash = 14695981039346656037ull;
+    uint32_t vertexCount = 0;
+    for (uint32_t w = 0; w < markWords; ++w) {
+        usedHash = (usedHash ^ marks[w]) * 1099511628211ull;
+        for (uint64_t bits = marks[w]; bits != 0; bits &= bits - 1) {
+            unsigned long bit;
+            _BitScanForward64(&bit, bits);
+            const uint32_t index = w * 64 + uint32_t(bit);
+            r->vertexRemap[index] = uint16_t(vertexCount);
+            r->usedVertices[vertexCount++] = uint16_t(index);
+        }
+    }
+    if (vertexCount == 0) return false;
     const size_t base = r->positions.size(), firstIndex = r->indices.size(), firstMaterial = r->materials.size();
     const auto rollback = [&] {
         r->positions.resize(base);
@@ -180,9 +197,10 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         const bool hasNormal = normalOffset != RECOMP_D3D_FVF_ABSENT && uint64_t(normalOffset) + 12 <= stride;
         float world[4][16];
         std::memcpy(world, srcWorld, (weightCount + 1) * sizeof world[0]);
-        const auto *vertexBytes = static_cast<const unsigned char *>(draw.vertex_bytes) + size_t(firstVertex) * stride;
+        const auto *vertexBytes = static_cast<const unsigned char *>(draw.vertex_bytes);
+        const uint16_t *const used = r->usedVertices, *const remap = r->vertexRemap;
         for (uint32_t v = 0; v < vertexCount; ++v) {
-            const auto *bytes = vertexBytes + size_t(v) * stride;
+            const auto *bytes = vertexBytes + size_t(used[v]) * stride;
             float p[3], weights[3]{};
             std::memcpy(p, bytes, sizeof p);
             // Fixed-size copies inline; a variable-length memcpy is a CRT call per vertex.
@@ -302,7 +320,7 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
             } else { a = indexAt(0); b = indexAt(t + 1); c = indexAt(t + 2); }
             if (a >= draw.vertex_count || b >= draw.vertex_count || c >= draw.vertex_count ||
                 a == b || b == c || a == c) continue;
-            a -= firstVertex; b -= firstVertex; c -= firstVertex;
+            a = remap[a]; b = remap[b]; c = remap[c];
             /* Keep zero-area triangles: DXR never intersects them, and dropping them
                would change the triangle list whenever skinning flattens one, which
                prevents refitting the last BLAS. */
@@ -327,7 +345,8 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         const size_t contributed = (r->indices.size() - firstIndex) / 3;
         if (!contributed) rollback();
         if (contributed && draw.interp_source.vertex_address) {
-            D3dRtgi::MeshKey key{draw.interp_source.vertex_address, vertexCount, draw.vertex_stride, firstVertex, 0};
+            D3dRtgi::MeshKey key{draw.interp_source.vertex_address, vertexCount, draw.vertex_stride,
+                uint32_t(usedHash ^ usedHash >> 32), 0};
             while (r->meshes.count(key)) ++std::get<4>(key);
             r->meshes[key] = base;
             r->motions.resize(r->positions.size());

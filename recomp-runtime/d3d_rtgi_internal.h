@@ -117,10 +117,11 @@ struct D3dRtgi {
     std::vector<Float3> positions;
     std::vector<Float3> normals;  // skinned vertex normals; zero when the draw has none
     // World motion since the previous frame, so moving meshes keep their GI history.
-    // A mesh is its guest vertex buffer, shape and order among same-buffer draws.
+    // A mesh is its guest vertex buffer, the vertices it uses and order among same-buffer draws.
     using MeshKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
     std::vector<Float3> motions, previousPositions;
     std::map<MeshKey, size_t> meshes, previousMeshes;
+    uint16_t usedVertices[65536], vertexRemap[65536];  // of the draw being added, each other's inverse
     std::vector<uint32_t> indices;
     // A frame whose triangles match the last traced frame's refits that BLAS.
     std::vector<uint32_t> previousIndices;
@@ -131,6 +132,9 @@ struct D3dRtgi {
     std::vector<uint32_t> triangles;
     std::vector<RtgiMaterial> materials;
     Float4x4 camera{}, previousCamera{};
+    // The first draw's camera in this capture and in the last traced one: a cut shows in
+    // it before the capture chooses between reusing and tracing.
+    Float4x4 openCamera{}, previousOpenCamera{};
     size_t cameraTriangles = 0;
     UINT width = 0, height = 0, scale = 2, traceWidth = 0, traceHeight = 0;
     UINT64 frame = 0, readyValue = 0, doneValue = 0;

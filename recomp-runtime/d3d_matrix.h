@@ -63,4 +63,14 @@ inline bool matrixInverse(const Float4x4 &matrix, Float4x4 &inverse)
     return matrixInverse(&matrix.m[0][0], &inverse.m[0][0]);
 }
 
+/* Whether GI traced from a past camera can be reprojected: a point five metres ahead
+   should stay near the centre, at a comparable depth. A cut needs a fresh trace, even
+   mid-tick. previous_clip maps this camera's clip space to the past one's; depth_scale
+   and depth_offset are this projection's P22 and P32. */
+inline bool cameraContinues(const Float4x4 &previous_clip, float depth_scale, float depth_offset)
+{
+    const Float4 p = Float4{0, 0, 5.0f * depth_scale + depth_offset, 5.0f} * previous_clip;
+    return p.w > 2.5f && p.w < 10.0f && std::fabs(p.x) < 0.5f * p.w && std::fabs(p.y) < 0.5f * p.w;
+}
+
 #endif

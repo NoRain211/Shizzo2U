@@ -72,6 +72,11 @@ bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_
     return read;
 }
 
+bool d3d_backend_has_depth_copy(const RecompD3dPresenter *presenter)
+{
+    return presenter->msaa_depth_copy != nullptr;
+}
+
 void d3d_backend_replay_counts(uint64_t counts[5])
 {
     static_assert(kReplayCounts == 5u, "d3d_backend_replay_counts reports the five replay counters");

@@ -63,11 +63,7 @@ struct RecompSsgiHistory {
         Float4x4 inverse;
         if (!valid || !matrixInverse(vp, &inverse.m[0][0])) return false;
         c.previous_clip = inverse * camera;
-        // A point five metres ahead should stay near the centre, at a
-        // comparable depth. A cut needs a fresh trace, even mid-tick.
-        const Float4 p = Float4{0, 0, 5.0f * c.proj[2] + 1.0f / c.proj[3], 5.0f} * c.previous_clip;
-        if (!(p.w > 2.5f && p.w < 10.0f && std::fabs(p.x) < 0.5f * p.w && std::fabs(p.y) < 0.5f * p.w))
-            return false;
+        if (!cameraContinues(c.previous_clip, c.proj[2], 1.0f / c.proj[3])) return false;
         c.blur_step[2] = 1.0f;
         return true;
     }

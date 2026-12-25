@@ -1021,6 +1021,12 @@ if(WIN32)
         target_include_directories(recomp_d3d_presenter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_compile_definitions(recomp_d3d_presenter PRIVATE RECOMP_RTGI)
         target_link_libraries(recomp_d3d_presenter PUBLIC d3d12)
+        add_executable(recomp_d3d_rtgi_test d3d_rtgi_test.cpp d3d_rtgi.cpp d3d_rtgi_capture.cpp d3d_draw_model.c)
+        add_dependencies(recomp_d3d_rtgi_test recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_rtgi_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(recomp_d3d_rtgi_test PRIVATE d3d11 d3d12 d3dcompiler dxgi)
+        add_test(NAME recomp-runtime-d3d-rtgi COMMAND recomp_d3d_rtgi_test)
+        set_tests_properties(recomp-runtime-d3d-rtgi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endif()
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid

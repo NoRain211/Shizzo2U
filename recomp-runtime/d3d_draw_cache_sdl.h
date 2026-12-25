@@ -175,7 +175,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
     PackSidecars sidecars{};
     bool first_sample = draw.has_texture;
-    // Heat haze and bump-env draws share one backbuffer snapshot per pass (markDrawWritten).
+    // Consecutive heat-haze and bump-env draws share one backbuffer snapshot (markDrawWritten).
     const bool haze = recompD3dHazeDraw(draw) && !draw.target.offscreen;
     const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
         draw, layout,

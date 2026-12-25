@@ -754,7 +754,7 @@ bool commitReusesPrepareHashes()
 
 // Consecutive draws sharing world[0] reuse the cached world * vp product, and the submit copy
 // leaves only interp_view/interp_world out: each output matches a fresh interpolator's for that
-// draw alone, byte for byte.
+// draw alone, byte for byte, and carries the interpolated view.
 bool transformCacheAndSubmitCopy()
 {
     float view0[16], view1[16], proj[16], id[16], moved0[16], moved1[16], bone0[16], bone1[16];
@@ -804,9 +804,11 @@ bool transformCacheAndSubmitCopy()
             fresh.prepare(c1);
             CHECK(fresh.tryInterpolateDraw(i, curr, alpha, want));
             CHECK(std::memcmp(&got, &want, sizeof got) == 0);
-            // Only the interp slices are left out of the copy.
-            CHECK(std::memcmp(curr.interp_view, zero, 64u) != 0);
-            CHECK(std::memcmp(got.interp_view, zero, 64u) == 0 && std::memcmp(got.interp_world[0], zero, 64u) == 0);
+            // The worlds are left out of the copy; the view is the interpolated camera's, for the eye.
+            float view[16], proj_mid[16];
+            CHECK(recomp_interp_camera(view0, proj, view1, proj, alpha, view, proj_mid));
+            CHECK(std::memcmp(got.interp_view, view, 64u) == 0 && std::memcmp(view, curr.interp_view, 64u) != 0);
+            CHECK(std::memcmp(got.interp_world[0], zero, 64u) == 0);
         }
     }
     // The submit copy equals the full copy outside interp_view/interp_world.

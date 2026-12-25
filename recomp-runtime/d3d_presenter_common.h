@@ -686,10 +686,16 @@ inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)
     }
 }
 
-/* Heat-haze and bump-env draws sample the backbuffer snapshot they share per pass. */
+/* Heat-haze and bump-env draws. Consecutive ones that sample the backbuffer share
+   one snapshot of it (recompD3dSharesSnapshot); water samples its reflection. */
 inline bool recompD3dHazeDraw(const RecompD3dPresenterDrawCommand &draw)
 {
     return draw.distortion || draw.bump_env;
+}
+
+inline bool recompD3dSharesSnapshot(const RecompD3dPresenterDrawCommand &draw)
+{
+    return recompD3dHazeDraw(draw) && draw.texture_is_backbuffer;
 }
 
 inline bool recompD3dDrawWritesDepth(const RecompD3dPresenterDrawCommand &draw)
