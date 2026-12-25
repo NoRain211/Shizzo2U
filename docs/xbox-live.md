@@ -3,8 +3,9 @@
 Status: the game's own Xbox Live pages run on the PC port against the
 project's matchmaker, and Live fights run on the rollback netcode. Two
 scripted runners on one machine have logged on, found each other with Quick
-Match, met in the game's lobby and played three Team Battle matches without
-a desync. The matchmaker pairs lobby members with each other, which the
+Match, met in the game's lobby and played full matches without a desync.
+Survival, and Team Battle with more than one fighter on a team, use the game's
+own lockstep instead of rollback ([rollback netcode](rollback-netcode.md)). The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
 fighting needs the same path. Friends, invites, rankings, voice chat, text chat
