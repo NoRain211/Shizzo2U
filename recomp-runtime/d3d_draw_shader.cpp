@@ -644,7 +644,7 @@ constexpr char kDrawPixelRelight[] =
     "            float3 t_v = dp2p * duv1.x + dp1p * duv2.x;\n"
     "            float3 b_v = dp2p * duv1.y + dp1p * duv2.y;\n"
     "            float im = max(dot(t_v, t_v), dot(b_v, b_v));\n"
-    "            if (im > 1e-10f) {\n"
+    "            if (im > 1e-30f) {\n"
     "                im = rsqrt(im);\n"
     "                float2 nxy = (pack_normal.Sample(guest_sampler, p_uv).rg * 2.0f - 1.0f) * material_flags.w;\n"
     "                float nz = sqrt(saturate(1.0f - dot(nxy, nxy)));\n"
