@@ -182,14 +182,12 @@ bool recomp_input_pulse_source_sample(
     for (unsigned i = 0u; i < source->buttons_poll_count; ++i) {
         if (source->sample_count == source->buttons_polls[i]) {
             gamepad->buttons |= source->buttons_masks[i];
-            break;
         }
     }
     for (unsigned i = 0u; i < source->analog_poll_count; ++i) {
         if (source->sample_count == source->analog_polls[i]) {
             gamepad->analog_buttons[source->analog_indices[i]] =
                 source->analog_values[i];
-            break;
         }
     }
     for (unsigned i = 0u; i < source->repeat_count; ++i) {

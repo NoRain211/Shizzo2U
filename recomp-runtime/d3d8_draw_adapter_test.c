@@ -786,6 +786,12 @@ static int lighting_tests(void)
     CHECK(lit->normal_transforms[0][0] == 0.5f && lit->normal_transforms[0][10] == 0.25f);
     CHECK(lit->world_transforms[0][12] == 5.0f && lit->view[2] == -1.0f && lit->view[3] == 16.0f);
     CHECK(lit->stage[0] == 1.0f && lit->stage[1] == 1.0f && lit->stage[2] == 1.0f && lit->stage[3] == 1.0f);
+    /* SELECTARG2(DIFFUSE) alpha is the lit material alpha, not white. */
+    *recomp_memory_u32(STAGES + 64u) = 3u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(lit->enabled && lit->material_diffuse[3] == 0.25f && lit->stage[2] == 0.0f && lit->stage[3] == 1.0f &&
+        submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE);
+    *recomp_memory_u32(STAGES + 64u) = 4u;
     /* SDK 0x34ff80 uploads direction, not position, for a directional light. */
     directional.desc.position[0] = NAN;
     recomp_guest_store(lights, &directional, sizeof directional);
