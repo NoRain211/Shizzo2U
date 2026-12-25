@@ -69,6 +69,9 @@ bool recomp_rollback_ring_save(uint32_t frame);
    nothing changed, when no kept save has that frame or it cannot be rewound;
    a guest RAM rewind that fails after the modules were restored is false too. */
 bool recomp_rollback_ring_load(uint32_t frame);
+/* Turns off active guest RAM write tracking when a rollback session ends,
+   keeping the ring and shadow buffers allocated for a rematch. */
+void recomp_rollback_ring_end(void);
 /* Zeroes the guest RAM ranges SyncTest ignores (host-scheduled state). */
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size);
 

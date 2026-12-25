@@ -467,6 +467,7 @@ static void finishRollback()
         "(%u frames run again in %.0f ms, %u waited, %u saves in %.0f ms) in %.1f s\n",
         rollback.cur.session.frame, rollback.cur.rollbacks, rollback.cur.loadMs, rollback.cur.replayed,
         rollback.cur.rerunTotalMs, rollback.cur.waited, rollback.cur.saves, rollback.cur.saveMs, seconds);
+    recomp_rollback_ring_end();
     writeDump();
     recomp_stop(0, "rollback:done");
 }
@@ -523,6 +524,7 @@ static void finishLiveSession()
     rollback.cur.frontier = 0u;
     rollback.cur.stopPending = rollback.cur.lockstepStopped = false;
     rollback.cur.pads[0] = rollback.cur.pads[1] = RecompInputGamepad{};
+    recomp_rollback_ring_end();
     recomp_live_transport_session_end();
     /* Live: the other player is gone, but nothing in the game has told it: its
        own lockstep and Live pages would wait on a player that is not coming.

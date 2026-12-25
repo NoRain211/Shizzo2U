@@ -361,6 +361,10 @@ static RecompGuestSnapshots ring_ram;
 bool recomp_rollback_ring_init(size_t frames)
 {
     if (frames == 0u || frames == SIZE_MAX) return false;
+    if (ram_live != NULL && !ram_write_watch) {
+        fprintf(stderr, "recomp rollback: guest RAM write tracking is unavailable; "
+            "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
+    }
     /* A rematch has the same frames and RAM, so it keeps the last session's
        blocks and 64 MB shadow instead of allocating and faulting them in again. */
     if (ring != NULL && ring_size == frames + 1u && !ring_layout_changed &&
@@ -390,6 +394,10 @@ bool recomp_rollback_ring_save(uint32_t frame)
     if (ram_live != NULL) {
         if (ring_ram.ram == NULL) {
             saved = recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u);
+            if (saved && ram_write_watch && !ring_ram.write_watch) {
+                fprintf(stderr, "recomp rollback: guest RAM write tracking failed to arm; "
+                    "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
+            }
         } else if (ring_ram_reset_due) {
             recomp_snapshots_reset(&ring_ram); /* the first save point, as init takes it */
             ring_ram_reset_due = false;
@@ -445,6 +453,14 @@ bool recomp_rollback_ring_load(uint32_t frame)
     return true;
 }
 
+void recomp_rollback_ring_end(void)
+{
+    if (ring_ram.ram != NULL) {
+        recomp_snapshots_pause(&ring_ram);
+        ring_ram_reset_due = true;
+    }
+}
+
 RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
 {
     read_env();
@@ -480,6 +496,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
             reference = swap;
             if (!loop_mode) {
                 phase = PHASE_DONE;
+                if (ram_live != NULL) recomp_snapshots_pause(&ram);
                 return RECOMP_SYNCTEST_SKIP;
             }
             start_frame = swap_counter + SETTLE_FRAMES;
@@ -515,6 +532,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
                 countdown = interval;
             } else {
                 phase = PHASE_DONE;
+                if (ram_live != NULL) recomp_snapshots_pause(&ram);
             }
             return RECOMP_SYNCTEST_MATCH;
         }
@@ -528,6 +546,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
         }
         fprintf(stderr, "recomp synctest: frame %u MISMATCH\n", swap_counter);
         phase = PHASE_DONE;
+        if (ram_live != NULL) recomp_snapshots_pause(&ram);
         return RECOMP_SYNCTEST_MISMATCH;
     case PHASE_DONE:
     default:
