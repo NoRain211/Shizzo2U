@@ -1014,7 +1014,9 @@ bool recomp_runtime_state_equal(const void *left, const void *right, size_t size
         a->registers.esp == b->registers.esp;
 }
 
-/* Native setjmp/longjmp pairing for lifted CRT setjmp/longjmp (e.g. D3DX8 codecs). */
+/* Native setjmp/longjmp pairing for lifted CRT setjmp/longjmp (e.g. D3DX8 codecs).
+   shortcut: returns do not retire a slot, so more than 32 buffer addresses reuse the last
+   one, and a jump to a lost buffer runs the guest's longjmp; upgrade if a title nests deeper. */
 enum { RECOMP_JMPBUF_SLOTS = 32 };
 typedef struct RecompJmpSlot {
     uint32_t buf_va;

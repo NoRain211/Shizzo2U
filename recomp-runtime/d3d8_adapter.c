@@ -791,6 +791,11 @@ static void create_device(void)
         recomp_d3d8_load_boot_programs(&config);
         const RecompD3dPresenterError host_error = recomp_d3d_presenter_create(&config, &presenter);
         if (host_error != RECOMP_D3D_PRESENTER_OK) {
+            /* The guest never sees buffers the SDK allocated, so only this path can free them. */
+            if (request.presentation.buffer_surfaces[0] == 0u) {
+                for (uint32_t i = 0u; i < 2u; ++i) recomp_kernel_free_pool(colors[i].data);
+                recomp_kernel_free_pool(depth.data);
+            }
             result = host_error == RECOMP_D3D_PRESENTER_OUT_OF_MEMORY ? RECOMP_D3D_OUT_OF_MEMORY : RECOMP_D3D_FAIL;
             goto returned;
         }
@@ -1316,7 +1321,8 @@ static void reset_device(void)
     RecompD3dSurfaceHeader colors[2], depth;
     if (parameters == 0u) recomp_stop(2, "d3d8:reset-pointer");
     load(&request.presentation, parameters, sizeof request.presentation);
-    if (!recomp_d3d_create_request_supported(&request)) {
+    /* Only CreateDevice allocates omitted buffers; Reset would read headers at address 0. */
+    if (!recomp_d3d_create_request_supported(&request) || request.presentation.buffer_surfaces[0] == 0u) {
         const uint32_t *words = (const uint32_t *)(const void *)&request.presentation;
         for (uint32_t i = 0u; i < sizeof request.presentation / sizeof *words; ++i)
             fprintf(stderr, "recomp d3d8: reset-presentation[%u]=%08x\n", i, words[i]);
