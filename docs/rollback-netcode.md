@@ -104,9 +104,12 @@ SyncTest.
   fight frame's 260 pages, so the list is cleared only once it holds more
   than twice the changed pages plus 64. Linux 6.7+ tracks written pages the
   same way with `userfaultfd` async write-protect (`UFFD_FEATURE_WP_ASYNC`)
-  and `PAGEMAP_SCAN`, falling back to comparing every page on older kernels
-  or when the kernel refuses; macOS and other hosts compare every page. Saves and loads must run while no host thread writes guest RAM, so
-  netplay makes file reads synchronous as SyncTest does.
+  and `PAGEMAP_SCAN`. Older kernels, kernels that refuse it, and macOS
+  protect the pages with `mprotect` instead: the first write to a page faults,
+  and the handler marks the page and makes it writable. If that also fails,
+  every page is compared, which is too slow to rewind inside a frame. The `mprotect`
+  path is tested on Linux only. Saves and loads must run while no host thread
+  writes guest RAM, so netplay makes file reads synchronous as SyncTest does.
 - Each XAPI fiber keeps its C continuation on a native host stack. On
   Windows, parked fibers are saved with their captured context and live
   stack (up to 64 KiB), so a rewind restores the C frames as well as the

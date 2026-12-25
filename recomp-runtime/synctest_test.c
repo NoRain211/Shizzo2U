@@ -274,6 +274,29 @@ int main(void)
         rewind_aborts == 1);
     restorable_now = 1;
 
+    // Session end pauses guest RAM tracking while keeping buffers for a rematch.
+    bool alloc_watch = false;
+    uint8_t *alloc_ram = recomp_guest_ram_allocate(sizeof guest, &alloc_watch);
+    check("alloc ram for ring end", alloc_ram != NULL);
+    if (alloc_ram != NULL) {
+        recomp_synctest_set_modules(modules, 1u);
+        recomp_synctest_set_guest_ram(alloc_ram, sizeof guest, alloc_watch);
+        check("ring end init", recomp_rollback_ring_init(2u));
+        alloc_ram[0x1000u] = 1u;
+        check("ring end save 1", recomp_rollback_ring_save(0u));
+        alloc_ram[0x1000u] = 2u;
+        check("ring end save 2", recomp_rollback_ring_save(1u));
+        recomp_rollback_ring_end();
+        alloc_ram[0x2000u] = 0x5au;
+        check("ring rematch init", recomp_rollback_ring_init(2u));
+        check("ring rematch save 1", recomp_rollback_ring_save(0u));
+        alloc_ram[0x2000u] = 0x77u;
+        check("ring rematch load", recomp_rollback_ring_load(0u) && alloc_ram[0x2000u] == 0x5au);
+        recomp_rollback_ring_end();
+        recomp_synctest_set_guest_ram(NULL, 0u, false);
+        recomp_guest_ram_free(alloc_ram);
+    }
+
     // A successful rewind leaves the preparation for restore to consume.
     recomp_synctest_configure(false, 1u, false);
     recomp_synctest_set_modules(prepared_modules, 1u);

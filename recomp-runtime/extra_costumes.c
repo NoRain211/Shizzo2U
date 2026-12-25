@@ -1471,7 +1471,16 @@ void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
     const uint32_t size = (file->size + 2047u) & ~2047u;
     uint8_t *out = recomp_memory(dest, size);
     FILE *f = file->path != NULL ? fopen(file->path, "rb") : NULL;
-    const bool ok = f != NULL && fread(out, 1u, file->size, f) == file->size;
+    bool ok = f != NULL;
+    uint8_t bounce[16384];
+    for (size_t done = 0u; ok && done < file->size;) {
+        const size_t step = file->size - done < sizeof bounce ? file->size - done : sizeof bounce;
+        const size_t got = fread(bounce, 1u, step, f);
+        if (got == 0u) { ok = false; break; }
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy(out + done, bounce, got);
+        done += got;
+    }
     if (f != NULL) fclose(f);
     if (!ok) recomp_stop(2, "extra-costumes:read:%u", file_id);
     memset(out + file->size, 0, size - file->size);
