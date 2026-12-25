@@ -24,6 +24,9 @@ struct RecompOverlayImgui {
     bool failed = false;
     uint32_t styled_height = 0u;
     double last_ms = 0.0;
+    uint64_t stage_atlas = 0u;     /* backend ImTextureID of the Stage Select thumbnails */
+    uint64_t scene = 0u;           /* backend ImTextureID of this frame's picture, for Stage Select */
+    bool scene_is_window = false;  /* scene spans the window with its black bars, not just the picture */
 };
 
 bool recomp_overlay_imgui_has_content(const RecompOverlayText *text);

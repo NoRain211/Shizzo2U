@@ -545,8 +545,18 @@ target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_bac
 add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
-add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
+add_executable(recomp_stage_select_test stage_select.c stage_select_voronoi.c overlay_stage_select.c stage_select_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_stage_select_test PRIVATE m)
+endif()
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_executable(recomp_stage_select_voronoi_test stage_select_voronoi.c stage_select_voronoi_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_stage_select_voronoi_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-stage-select-voronoi COMMAND recomp_stage_select_voronoi_test)
+add_executable(recomp_stage_select_atlas_test stage_select_atlas.cpp stage_select_atlas_test.cpp)
+add_test(NAME recomp-runtime-stage-select-atlas COMMAND recomp_stage_select_atlas_test)
 add_executable(recomp_tag_stage_test tag_stage.c tag_stage_test.c)
 add_test(NAME recomp-runtime-tag-stage COMMAND recomp_tag_stage_test)
 add_executable(recomp_stage_variant_hud_test stage_variant_hud.c overlay_hud.c stage_variant_hud_test.c)
@@ -970,6 +980,8 @@ target_link_libraries(recomp_live_chat_test PRIVATE recomp_live_chat)
 add_test(NAME recomp-runtime-live-chat COMMAND recomp_live_chat_test)
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
     overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
+    overlay_stage_select.c overlay_stage_select_draw.cpp
+    stage_select_voronoi.c stage_select_atlas.cpp
     overlay_text.c overlay_hud.c screenshot.c)
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
@@ -1112,6 +1124,8 @@ add_test(NAME recomp-runtime-overlay-hud COMMAND recomp_overlay_hud_test)
 if(TARGET recomp_imgui)
     add_executable(recomp_overlay_imgui_panel_test overlay_imgui_panel.cpp
         overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
+        overlay_stage_select.c overlay_stage_select_draw.cpp
+        stage_select_voronoi.c stage_select_atlas.cpp
         overlay_text.c overlay_hud.c overlay_imgui_panel_test.cpp)
     target_include_directories(recomp_overlay_imgui_panel_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")

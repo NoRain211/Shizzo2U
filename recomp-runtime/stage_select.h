@@ -2,6 +2,7 @@
 #ifndef DOA2U_RECOMP_STAGE_SELECT_H
 #define DOA2U_RECOMP_STAGE_SELECT_H
 
+#include "overlay_stage_select.h"
 #include "runtime.h"
 
 #include <stdint.h>
@@ -27,6 +28,8 @@ void recomp_stage_select_set_open_hook(RecompStageOpenHook hook);
 /* Called with the stage id a confirmed row commits (not for Random's 0xff). */
 typedef void (*RecompStageConfirmHook)(uint8_t stage);
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook);
+/* Picks the Stage Select layout; the game's own strip until this is called. */
+void recomp_stage_select_set_style(RecompStageSelectStyle style);
 
 typedef enum RecompStageVariantKind {
     RECOMP_STAGE_VARIANT_NONE = 0,

@@ -227,6 +227,11 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   intro/win poses with subtitles, but no pair tag throws. Her life-bar face is
   made from her Character Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**
+  - **Wide Hero layout:** One wide card shows the highlighted stage live, with
+    its neighbours at the edges and every stage in a filmstrip below. Set
+    `RECOMP_STAGE_SELECT=classic` for the game's own strip or `shattered` for
+    the glass-shard grid (offline). Offline, holding Left or Right scrolls
+    12 stages a second.
   - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
     plus **The Miyama**) is selectable in offline and online Tag and Team
     Battle, and included in Tag / Team Battle rematch rotations, Random draws,

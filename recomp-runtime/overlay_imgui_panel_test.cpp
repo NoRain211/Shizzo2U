@@ -3,12 +3,15 @@
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
 #include "overlay_imgui_panel.h"
+#include "overlay_stage_select.h"
 #include "overlay_text.h"
 
 #include "imgui.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 namespace {
 
@@ -220,6 +223,11 @@ int main()
     };
     for (const auto &sz : sizes) {
         const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
+        /* A new size rebuilds the fonts, which can outlast a snapshot on a busy PC: do that first. */
+        recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        recomp_overlay_hud_publish_frame_data(&fd);
+        recomp_overlay_hud_publish_netplay(&ns);
         ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("combined frame data + netplay renders cleanly across resolutions",
@@ -489,6 +497,68 @@ int main()
         expect("random hint pill skipped when wider than narrow HUD", dd_rh_narrow == nullptr);
     }
     recomp_overlay_hud_publish_random_hint(nullptr);
+
+
+    /* Shattered Glass Stage Select (23 stages + variant pills + online countdown) */
+    RecompOverlayStageSelect ss{};
+    ss.visible = true;
+    ss.style = RECOMP_STAGE_SELECT_SHATTERED;
+    ss.online = true;
+    ss.cursor = 4u;
+    ss.player_slot = 0u;
+    ss.input_style = RECOMP_OVERLAY_INPUT_XBOX;
+    ss.count = 23u;
+    ss.countdown_sec = 14;
+    for (uint8_t i = 0u; i < 23u; ++i) {
+        ss.entries[i].entry_id = i < 21u ? i : (i == 21u ? 22u : 21u);
+        ss.entries[i].variant_count = (i == 4u || i == 9u) ? 2u : (i == 8u || i == 21u ? 4u : 1u);
+        ss.entries[i].is_tag_arena = (i >= 16u && i <= 20u);
+    }
+    recomp_overlay_stage_select_publish(&ss);
+    expect("stage select marks overlay active", recomp_overlay_imgui_has_content(&empty_text));
+    ImDrawData *dd_ss = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
+        stubInvalidateFonts, stubNewFrame, nullptr);
+    expect("shattered glass stage select renders draw commands",
+        dd_ss != nullptr && dd_ss->CmdListsCount > 0 && dd_ss->TotalVtxCount > 300);
+
+    /* Wide Hero: every list length and screen shape stays inside the window, and
+       the card samples the scene only while the cursor row is the stage behind it. */
+    ss.style = RECOMP_STAGE_SELECT_WIDE_HERO;
+    state.scene = 0x1234u;
+    const auto sceneDraws = [&](uint32_t w, uint32_t h) {
+        const float aspect = static_cast<float>(w) / static_cast<float>(h);
+        recomp_overlay_imgui_render(state, w, h, aspect, &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(16)); /* the live scene fades in over time */
+        recomp_overlay_stage_select_publish(&ss);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, w, h, aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("wide hero renders", dd != nullptr && dd->TotalVtxCount > 300);
+        int found = 0;
+        for (int l = 0; dd != nullptr && l < dd->CmdListsCount; ++l) {
+            for (const ImDrawCmd &cmd : dd->CmdLists[l]->CmdBuffer) {
+                if (cmd.GetTexID() == static_cast<ImTextureID>(0x1234u)) ++found;
+                expect("wide hero clips to the window", cmd.ClipRect.x >= 0.0f && cmd.ClipRect.y >= 0.0f &&
+                    cmd.ClipRect.z <= static_cast<float>(w) && cmd.ClipRect.w <= static_cast<float>(h));
+            }
+        }
+        return found;
+    };
+    const uint8_t counts[4] = {23u, 7u, 6u, 1u};
+    for (const auto &sz : sizes) {
+        for (uint8_t count : counts) {
+            ss.count = count;
+            ss.cursor = static_cast<uint8_t>(count - 1u);
+            expect("no scene before the preview loads", sceneDraws(sz[0], sz[1]) == 0);
+        }
+    }
+    ss.count = 23u;
+    ss.cursor = 4u;
+    ss.preview_live = true;
+    expect("live scene fills the card", sceneDraws(1920u, 1080u) == 1);
+    ss.preview_live = false;
+    expect("no scene while a stage loads", sceneDraws(1920u, 1080u) == 0);
+    state.scene = 0u;
+    recomp_overlay_stage_select_clear();
 
     recomp_overlay_imgui_shutdown(state, stubShutdown, nullptr);
     expect("shutdown resets state", !state.ready && state.context == nullptr && state.font_body == nullptr);

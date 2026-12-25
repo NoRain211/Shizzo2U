@@ -67,9 +67,12 @@
 #include "xbox_memory_layout.h"
 extern "C" {
 #include "kernel_abi.h"
+#include "overlay_stage_select.h"
 #include "overlay_text.h"
 #include "program_manual.h"
 #include "quit_prompt.h"
+#include "stage_select.h"
+#include "stage_select_atlas.h"
 #include "stop_report.h"
 RecompFunction recomp_program_lookup(std::uint32_t address);
 }
@@ -148,6 +151,8 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 
 static bool padRebindActive();
 
+static bool classicStageSelect; // RECOMP_STAGE_SELECT=classic
+
 static RecompInputPromptMode lastPromptMode = static_cast<RecompInputPromptMode>(-1);
 static bool lastPromptLabelsValid;
 static int lastPromptKeys[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
@@ -160,6 +165,10 @@ static void updateButtonPrompts(bool forceCheck)
         lastPromptMode = mode;
         recomp_playstation_buttons_set_active(mode == RECOMP_INPUT_PROMPT_PLAYSTATION);
         recomp_playstation_buttons_set_keyboard_active(mode == RECOMP_INPUT_PROMPT_KEYBOARD);
+        recomp_overlay_stage_select_set_input_style(
+            mode == RECOMP_INPUT_PROMPT_PLAYSTATION ? RECOMP_OVERLAY_INPUT_PLAYSTATION
+            : mode == RECOMP_INPUT_PROMPT_KEYBOARD ? RECOMP_OVERLAY_INPUT_KEYBOARD
+            : RECOMP_OVERLAY_INPUT_XBOX);
     }
     if (mode != RECOMP_INPUT_PROMPT_KEYBOARD) return;
     static const unsigned kPromptBindings[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {
@@ -961,6 +970,12 @@ int main(int argc, char **argv)
         return 1;
     }
     recomp_disc_root_path = discRoot.c_str();
+    recomp_stage_select_atlas_set_disc_root(recomp_disc_root_path);
+    const char *stageStyle = std::getenv("RECOMP_STAGE_SELECT");
+    classicStageSelect = stageStyle != nullptr && std::strcmp(stageStyle, "classic") == 0;
+    recomp_stage_select_set_style(classicStageSelect ? RECOMP_STAGE_SELECT_CLASSIC
+        : stageStyle != nullptr && std::strcmp(stageStyle, "shattered") == 0 ? RECOMP_STAGE_SELECT_SHATTERED
+        : RECOMP_STAGE_SELECT_WIDE_HERO);
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
@@ -1033,7 +1048,7 @@ static void bootGuest()
     recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     recomp_language_settings_install(recomp_disc_root_path, online);
-    recomp_stage_variant_hud_install(true);
+    recomp_stage_variant_hud_install(classicStageSelect); // the other layouts list the variants
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();

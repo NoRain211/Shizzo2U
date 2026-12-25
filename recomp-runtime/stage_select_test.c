@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select.h"
+#include "overlay_stage_select.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,14 @@ static uint8_t rotation_index;                     /* at 0x8783b5 */
 static uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
 static uint8_t tag_index, team_index, battle_mode, battle_players, opponent_index, new_course, initial_stage;
 static uint32_t selected_mode;                     /* at 0xdf57b4 */
+static uint8_t selected_mode_pad[0x190];             /* stage select state block at 0xdf5698 */
+static uint8_t online_timer_on;                      /* at 0xdf5ce3 */
+static uint8_t online_timer_team;                    /* at 0xdf5ce5 */
+static uint8_t online_timer_expired;                 /* at 0xdf5ce4 */
+static uint8_t stage_preview[2] = {0xffu, 0xffu};    /* at 0xdf5c67, loaded and pending ids */
+static uint32_t online_timer_fallback;               /* at 0xdf5d0c */
+static uint8_t online_player_map[4];                 /* at 0x8a56f4 */
+static uint8_t frame_rate = 60u;                     /* at 0x87af58 */
 static uint8_t online_select_flag;                 /* at 0xf252a4 */
 
 /* The ids one stage group (0x693370) holds; Up steps through them in order. */
@@ -90,6 +99,17 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x6ffa0cu && width == 4u) return (uint8_t *)&white_storm_snowman_force;
     if (address == 0xe28658u && width == 4u) return (uint8_t *)&white_storm_snowman_mode;
     if (address == 0xdf57b4u && width == 4u) return (uint8_t *)&selected_mode;
+    if (address >= 0xdf5698u && address + width <= 0xdf5698u + sizeof selected_mode_pad)
+        return &selected_mode_pad[address - 0xdf5698u];
+    if (address == 0xdf5ce3u && width == 1u) return &online_timer_on;
+    if (address == 0xdf5ce4u && width == 1u) return &online_timer_expired;
+    if (address == 0xdf5ce5u && width == 1u) return &online_timer_team;
+    if (address >= 0xdf5c67u && address + width <= 0xdf5c67u + sizeof stage_preview)
+        return &stage_preview[address - 0xdf5c67u];
+    if (address == 0xdf5d0cu && width == 4u) return (uint8_t *)&online_timer_fallback;
+    if (address >= 0x8a56f4u && address + width <= 0x8a56f4u + sizeof online_player_map)
+        return &online_player_map[address - 0x8a56f4u];
+    if (address == 0x87af58u && width == 1u) return &frame_rate;
     if (address == 0xf252a4u && width == 1u) return &online_select_flag;
     if (address == 0xf191f4u && width == 4u) return (uint8_t *)&online_xuid_lo;
     if (address == 0xf191f8u && width == 4u) return (uint8_t *)&online_xuid_hi;
@@ -199,6 +219,26 @@ void sub_001A9720(void)
     }
     ret(0u);
 }
+
+static uint32_t stub_dir_up, stub_dir_down, stub_dir_left, stub_dir_right;
+static uint32_t strip_input_passthrough, draw_2d_passthrough;
+static uint32_t stub_online_team, stub_online_team_pick, stub_online_team_timer, stub_online_match_timer;
+
+void sub_0011B3F0(void) { ret(stub_dir_up); }
+void sub_0011B450(void) { ret(stub_dir_down); }
+void sub_0011B4B0(void) { ret(stub_dir_left); }
+void sub_0011B510(void) { ret(stub_dir_right); }
+void sub_0012A480(void)
+{
+    ++strip_input_passthrough;
+    recomp_runtime.registers.eax = 0u;
+    recomp_runtime.registers.esp += 16u; /* ret 12 */
+}
+void sub_0012C880(void) { ++draw_2d_passthrough; ret(0u); }
+void sub_00130CA0(void) { ret(stub_online_team); }
+void sub_00130CC0(void) { ret(stub_online_team_pick); }
+void sub_00130CF0(void) { ret(stub_online_team_timer); }
+void sub_00293A40(void) { ret(stub_online_match_timer); }
 
 /* Singles, Tag and Team Battle share the same rows and reverse lookups. */
 static int test_stage_select(void)
@@ -1107,10 +1147,187 @@ static int test_tag_rematch_upper_tier(void)
     return failed == NULL;
 }
 
+static uint32_t call_thiscall3(uint32_t address, uint32_t this_ptr, uint32_t a, uint32_t b, uint32_t c)
+{
+    RecompFunction function = recomp_stage_select_lookup_manual(address);
+    if (function == NULL) return 0xdeadu;
+    recomp_runtime.registers.ecx = this_ptr;
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x1004u) = a;
+    *recomp_memory_u32(0x1008u) = b;
+    *recomp_memory_u32(0x100cu) = c;
+    function();
+    return recomp_runtime.registers.esp == 0x1010u ? recomp_runtime.registers.eax : 0xbeefu;
+}
+
+static int test_shattered_glass(void)
+{
+    const char *failed = NULL;
+    uint8_t *modes = &stage_table[4];
+    modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u;
+    build_stage_entries(&stage_table[0x10]);
+    memset(kernel_page, 0, sizeof kernel_page);
+    stage_tag_match = 0u;
+    game_mode = 5u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stage_confirming[0] = stage_confirming[1] = 0u;
+    pad_slots[0] = 0u;
+    *recomp_memory_u32(0x87d268u) = 0u;
+    call_cdecl(0x001354a0u, 2u, 0u); /* builds 23 rows */
+
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_SHATTERED);
+
+    /* Non-stage strip widget (different ecx) must pass straight through to retail 0x12a480. */
+    strip_input_passthrough = 0u;
+    if (call_thiscall3(0x0012a480u, 0x00dead00u, 0x00df57c4u, 0u, 11u) != 0u ||
+        strip_input_passthrough != 1u) failed = "non-stage strip passthrough";
+
+    /* Stage strip widget (0xdf5ec8) uses 4-way Voronoi spatial navigation. */
+    stage_cursor = 11u;
+    stub_dir_up = 1u; stub_dir_down = stub_dir_left = stub_dir_right = 0u;
+    if (failed == NULL && (call_thiscall3(0x0012a480u, 0x00df5ec8u, 0x00df57c4u, 0u, 11u) != 1u ||
+        stage_cursor == 11u || stage_cursor >= 23u)) failed = "voronoi up move";
+    stub_dir_up = 0u;
+
+    /* Y cycles variants in Shattered Glass mode (Aerial Gardens 15 -> 1). */
+    stage_cursor = 4u;
+    sfx_played = 0u;
+    commit_calls = 0u;
+    *recomp_memory_u32(0x87d268u) = 0x00000800u; /* Y */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 0u, 0u) != 0u ||
+        sfx_played != 0x23u || commit_calls != 1u || commit_id != 1u)) failed = "shattered Y variant";
+
+    /* X jumps straight to Random (row 22) without confirming. */
+    stage_cursor = 4u;
+    sfx_played = 0u;
+    original_calls = 0u;
+    *recomp_memory_u32(0x87d268u) = 0x00000400u; /* X */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 0u, 0u) != 0u ||
+        stage_cursor != 22u || sfx_played != 0x23u || original_calls != 0u)) failed = "shattered X random jump";
+    *recomp_memory_u32(0x87d268u) = 0u;
+
+    /* 0x12c880 suppresses retail 2D draw when actively picking and publishes snapshot. */
+    draw_2d_passthrough = 0u;
+    stage_cursor = 4u; /* 0xdf5698 + 0x12c == 0xdf57c4 (STAGE_CURSOR) */
+    selected_mode_pad[0x183] = 0u; /* P1 */
+    if (failed == NULL && (call_cdecl(0x0012c880u, 0x00df5698u, 0u) != 0u ||
+        draw_2d_passthrough != 0u)) failed = "shattered draw suppress";
+    RecompOverlayStageSelect snap;
+    if (failed == NULL && (!recomp_overlay_stage_select_take(&snap) ||
+        !snap.visible || snap.count != 23u || snap.cursor != 4u ||
+        snap.entries[4].entry_id != 4u || snap.entries[4].variant_count != 2u ||
+        snap.entries[4].variant_index != 1u)) failed = "shattered snapshot";
+
+    /* Online spectator (not actively picking) clears overlay and falls through to retail banner. */
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    stub_online_team = 0u;
+    online_slot = 0xffffffffu;
+    if (failed == NULL && (call_cdecl(0x0012c880u, 0x00df5698u, 0u) != 0u ||
+        draw_2d_passthrough != 1u || recomp_overlay_stage_select_visible())) failed = "online spectator passthrough";
+
+    /* Online every layout keeps the game's input, or the two sides would part. */
+    online_slot = 0u;
+    for (int style = RECOMP_STAGE_SELECT_CLASSIC; failed == NULL && style <= RECOMP_STAGE_SELECT_SHATTERED; ++style) {
+        recomp_stage_select_set_style((RecompStageSelectStyle)style);
+        stub_dir_up = stub_dir_right = 1u;
+        stage_cursor = 4u;
+        strip_input_passthrough = 0u;
+        if (call_thiscall3(0x0012a480u, 0x00df5ec8u, 0x00df57c4u, 0u, 4u) != 0u || stage_cursor != 4u ||
+            strip_input_passthrough != 1u) failed = "online cursor ignores the layout";
+        stub_dir_up = stub_dir_right = 0u;
+        stage_cursor = 4u;
+        const uint8_t before = kernel_page[0x51];
+        *recomp_memory_u32(0x87d268u) = 0x00000001u; /* Up */
+        call_cdecl(0x001357f0u, 0u, 0u);
+        if (failed == NULL && kernel_page[0x51] == before) failed = "online Up steps the variant";
+        *recomp_memory_u32(0x87d268u) = 0u;
+    }
+    call_cdecl(0x0012c880u, 0x00df5698u, 0u);
+    if (failed == NULL && (!recomp_overlay_stage_select_take(&snap) ||
+        snap.style != RECOMP_STAGE_SELECT_WIDE_HERO)) failed = "online draws Wide Hero";
+
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_CLASSIC);
+    if (failed != NULL) fprintf(stderr, "FAIL stage select shattered glass: %s\n", failed);
+    return failed == NULL;
+}
+
+/* The wide layout steps the list with Left and Right; Up and Down stay the game's. */
+static int test_wide_hero(void)
+{
+    const char *failed = NULL;
+    build_stage_entries(&stage_table[0x10]);
+    memset(kernel_page, 0, sizeof kernel_page);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_WIDE_HERO);
+
+    strip_input_passthrough = 0u;
+    if (call_thiscall3(0x0012a480u, 0x00dead00u, 0x00df57c4u, 0u, 4u) != 0u ||
+        strip_input_passthrough != 1u) failed = "other strips stay the game's";
+    const struct { bool right; uint8_t from, to; } steps[] = {{true, 4u, 5u}, {true, 22u, 0u}, {false, 4u, 3u}, {false, 0u, 22u}};
+    for (unsigned i = 0u; failed == NULL && i < sizeof steps / sizeof steps[0]; ++i) {
+        stage_cursor = steps[i].from;
+        stub_dir_right = steps[i].right;
+        stub_dir_left = !steps[i].right;
+        if (call_thiscall3(0x0012a480u, 0x00df5ec8u, 0x00df57c4u, 0u, steps[i].from) != 1u ||
+            stage_cursor != steps[i].to) failed = "left and right step and wrap";
+    }
+    stub_dir_left = stub_dir_right = 0u;
+    stub_dir_up = 1u;
+    stage_cursor = 4u;
+    if (failed == NULL && (call_thiscall3(0x0012a480u, 0x00df5ec8u, 0x00df57c4u, 0u, 4u) != 0u ||
+        stage_cursor != 4u)) failed = "up does not move the row";
+    stub_dir_up = 0u;
+    stage_cursor = 4u;
+    commit_calls = 0u;
+    *recomp_memory_u32(0x87d268u) = 0x00000001u; /* Up steps The Aerial Gardens 15 -> 1 */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 0u, 0u) != 0u ||
+        commit_calls != 1u || commit_id != 1u)) failed = "up steps the variant";
+    *recomp_memory_u32(0x87d268u) = 0u;
+
+    /* The scene counts as live only once the cursor row's own id has loaded. */
+    const struct { uint8_t cursor, loaded, pending; bool live; } previews[] = {
+        {4u, 1u, 0xffu, true}, {4u, 15u, 0xffu, false}, {4u, 1u, 1u, false},
+        {22u, 0xffu, 0xffu, false}, {22u, 1u, 0xffu, false},
+    };
+    for (unsigned i = 0u; failed == NULL && i < sizeof previews / sizeof previews[0]; ++i) {
+        RecompOverlayStageSelect snap;
+        stage_cursor = previews[i].cursor;
+        stage_preview[0] = previews[i].loaded;
+        stage_preview[1] = previews[i].pending;
+        draw_2d_passthrough = 0u;
+        if (call_cdecl(0x0012c880u, 0x00df5698u, 0u) != 0u || draw_2d_passthrough != 0u ||
+            !recomp_overlay_stage_select_take(&snap) || snap.style != RECOMP_STAGE_SELECT_WIDE_HERO ||
+            snap.preview_live != previews[i].live) failed = "live preview";
+    }
+
+    /* The renderer this replaces also marks the online countdown as run out. */
+    selected_mode = 0x12u;
+    online_select_flag = online_timer_on = 1u;
+    online_slot = 0u;
+    online_timer_expired = 0u;
+    stub_online_match_timer = 1199u;
+    call_cdecl(0x0012c880u, 0x00df5698u, 0u);
+    if (failed == NULL && online_timer_expired != 0u) failed = "countdown still running";
+    stub_online_match_timer = 1200u;
+    call_cdecl(0x0012c880u, 0x00df5698u, 0u);
+    if (failed == NULL && online_timer_expired != 1u) failed = "countdown run out";
+    selected_mode = 0u;
+    online_select_flag = online_timer_on = 0u;
+
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_CLASSIC);
+    if (failed == NULL && recomp_overlay_stage_select_visible()) failed = "classic clears the overlay";
+    if (failed != NULL) fprintf(stderr, "FAIL stage select wide hero: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
         test_stage_alts() && test_stage_alts_online() && test_mode_rotations() &&
-        test_default_random() && test_variant_state_and_hook() && test_tag_rematch_upper_tier() ? 0 : 1;
+        test_default_random() && test_variant_state_and_hook() && test_tag_rematch_upper_tier() && test_shattered_glass() && test_wide_hero() ? 0 : 1;
 }

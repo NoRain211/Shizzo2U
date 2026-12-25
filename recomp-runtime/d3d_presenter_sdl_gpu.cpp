@@ -29,6 +29,7 @@
 #include "overlay_hud.h"
 #include "overlay_imgui_panel.h"
 #include "overlay_sdl_gpu.h"
+#include "overlay_stage_select.h"
 #include "screenshot.h"
 #include "playstation_buttons.h"
 #include "texture_pack.h"
@@ -2585,7 +2586,9 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             static_cast<Uint32>(width) == swap_width && static_cast<Uint32>(height) == swap_height;
         const bool hdr = hdrActive(presenter);
         const uint32_t main_w = mainWidth(presenter), main_h = mainHeight(presenter);
-        if (apply_output_pass && !hdr && presenter->gamma_enabled && !(presenter->sharpen > 0.0f) &&
+        // Stage Select shows the picture again in its card, so gamma must already be in it.
+        const bool card_needs_gamma = presenter->gamma_enabled && recomp_overlay_stage_select_visible();
+        if (apply_output_pass && !hdr && !card_needs_gamma && presenter->gamma_enabled && !(presenter->sharpen > 0.0f) &&
             ensurePresentGammaPass(presenter)) {
             const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
                 static_cast<uint32_t>(width), static_cast<uint32_t>(height));
@@ -2617,10 +2620,10 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
                 SDL_EndGPURenderPass(pass);
             }
             recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
-                swapchain, swap_width, swap_height, source_aspect, &overlay);
+                swapchain, swap_width, swap_height, source_aspect, &overlay, nullptr);
             return;
         }
-        if (apply_output_pass && !hdr &&
+        if (apply_output_pass && !hdr && !card_needs_gamma &&
             static_cast<uint32_t>(width) == main_w && static_cast<uint32_t>(height) == main_h &&
             ensurePresentOutputPass(presenter)) {
             SDL_GPUColorTargetInfo target{};
@@ -2642,8 +2645,9 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
                 SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
                 SDL_EndGPURenderPass(pass);
             }
+            const SDL_GPUTextureSamplerBinding scene{shown, presenter->filter_sampler};
             recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
-                swapchain, swap_width, swap_height, source_aspect, &overlay);
+                swapchain, swap_width, swap_height, source_aspect, &overlay, &scene);
             return;
         }
         if (apply_output_pass) shown = applyGamma(presenter, commands, shown);
@@ -2672,8 +2676,9 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
         SDL_BlitGPUTexture(commands, &blit);
         if (has_overlay) {
+            const SDL_GPUTextureSamplerBinding scene{source.texture, presenter->filter_sampler};
             recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
-                window_image, swap_width, swap_height, source_aspect, &overlay);
+                window_image, swap_width, swap_height, source_aspect, &overlay, &scene);
         }
         if (window_image != swapchain) {
             hdrPresent(presenter, commands, window_image, presenter->point_sampler, 0u, swapchain,

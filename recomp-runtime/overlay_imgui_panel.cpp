@@ -4,6 +4,8 @@
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
 #include "overlay_roboto_font.h"
+#include "overlay_stage_select.h"
+#include "overlay_stage_select_draw.h"
 
 #include "host_time.h"
 #include "imgui.h"
@@ -989,6 +991,7 @@ bool recomp_overlay_imgui_has_content(const RecompOverlayText *text)
 {
     return (text != nullptr && !recomp_overlay_empty(text)) ||
         recomp_overlay_hud_any_visible() ||
+        recomp_overlay_stage_select_visible() ||
         recomp_live_chat_should_draw(recomp_host_monotonic_ms_u64());
 }
 
@@ -1045,6 +1048,14 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
     if (new_frame != nullptr) new_frame(user);
     ImGui::NewFrame();
     const bool has_modal_text = text != nullptr && !recomp_overlay_empty(text);
+    RecompOverlayStageSelect stage_sel{};
+    if (!has_modal_text && recomp_overlay_stage_select_take(&stage_sel)) {
+        const RecompOverlayHudLayout stage_layout = recomp_overlay_hud_compute_layout(
+            io.DisplaySize.x, io.DisplaySize.y, display_aspect, false, false, false, false);
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        recomp_overlay_stage_select_draw(dl, state, stage_sel, stage_layout,
+            static_cast<ImTextureID>(state.stage_atlas), io.DeltaTime);
+    }
     RecompOverlayHudSnapshot hud{};
     /* Atomically read both fight HUDs under one lock; suppress while hidden or modal text is up. */
     if (!has_modal_text && recomp_overlay_hud_take_all(&hud)) {
