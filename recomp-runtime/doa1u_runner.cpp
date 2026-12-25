@@ -216,12 +216,15 @@ static void onSwap(std::uint32_t presentCount)
                 std::fprintf(stderr, "recomp live: scripted chat sent at present %u\n", presentCount);
             }
         }
-        static std::uint32_t loggedChatCount = 0u;
+        // By arrival time: the snapshot drops faded messages, so its count goes down again.
+        static std::uint64_t loggedChatMs = 0u;
         RecompLiveChatSnapshot snap;
         if (recomp_live_chat_snapshot(&snap, chatNow)) {
-            if (snap.count < loggedChatCount) loggedChatCount = 0u;
-            while (loggedChatCount < snap.count) {
-                const RecompLiveChatMessage &m = snap.messages[loggedChatCount++];
+            const std::uint64_t loggedBefore = loggedChatMs;
+            for (std::uint32_t i = 0u; i < snap.count; ++i) {
+                const RecompLiveChatMessage &m = snap.messages[i];
+                if (m.time_ms <= loggedBefore) continue;
+                loggedChatMs = m.time_ms;
                 std::fprintf(stderr, "recomp live: chat received [%s]: %s\n", m.gamertag, m.text);
             }
         }
