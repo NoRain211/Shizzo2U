@@ -137,6 +137,12 @@ void sub_00053680(void)
     accessory_item_options_seen = *recomp_memory_u32(0x008504ecu);
     recomp_runtime.registers.esp += 4u;
 }
+static unsigned decomp_item_calls;
+static void decomp_accessory_item(void)
+{
+    ++decomp_item_calls;
+    sub_00053680();
+}
 
 /* Stubs for the 39 hidden-draw hooks in live_fight.c. */
 static unsigned hidden_draw_body_calls;
@@ -732,6 +738,17 @@ static void test_hidden_draw_skips(void)
             render_task();
             CHECK(fighter_render_calls == 3u);
             CHECK(accessory_item_calls == 3u && accessory_item_options_seen == caller_nodraw);
+            /* The decompiled body runs in its place, with the same options. */
+            recomp_live_set_accessory_item_body(decomp_accessory_item);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = orig_options;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_options_seen == orig_options);
+            recomp_live_set_accessory_item_body(NULL);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = caller_nodraw;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_calls == 5u);
             CHECK(*recomp_memory_u32(0x1040u + 12u) == caller_nodraw);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
             fighter_render_invoke_item = false;

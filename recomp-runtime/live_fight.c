@@ -289,16 +289,23 @@ extern void sub_00053680(void); /* fighter_accessory_item_update */
    live_fighter_render_task added it so the item moves identically on hidden
    frames while model_draw suppresses drawing; keep a caller-supplied 0x8000
    (fighter_draw's warmup loop). */
+static RecompFunction accessory_item_body = sub_00053680; /* or the decompiled body */
+
+void recomp_live_set_accessory_item_body(RecompFunction body)
+{
+    accessory_item_body = body != NULL ? body : sub_00053680;
+}
+
 static void live_accessory_item_update(void)
 {
     if (!hidden_nodraw_added) {
-        sub_00053680();
+        accessory_item_body();
         return;
     }
     uint32_t *const options = recomp_memory_u32(FIGHTER_RENDER_OPTIONS);
     const uint32_t saved = *options;
     *options = saved & ~0x8000u;
-    sub_00053680();
+    accessory_item_body();
     *recomp_memory_u32(FIGHTER_RENDER_OPTIONS) = saved;
 }
 
