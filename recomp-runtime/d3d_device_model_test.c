@@ -142,6 +142,9 @@ int recomp_d3d_device_model_test(void)
     changed_request.presentation.depth_stencil_surface = 0u;
     passed &= expect("DOA1U auto-allocated request supported",
         recomp_d3d_create_request_supported(&changed_request));
+    changed_request.presentation.back_buffer_format = 0x07u;
+    passed &= expect("back buffer format no title uses rejected",
+        !recomp_d3d_create_request_supported(&changed_request));
     changed_request = request;
     changed_request.presentation.depth_stencil_surface = 0xfffffffcu;
     passed &= expect("header address overflow",
