@@ -294,6 +294,65 @@ int main()
             std::fabs(cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2] - 1.0f) > 1e-4f) return 23;
     }
 
+    /* Lightning: shadows fade out before the map changes light, then fade in; steady lights never fade. */
+    {
+        RecompShadowScene storm;
+        RecompD3dPresenterDrawCommand lights{};
+        lights.directional.enabled = true;
+        const float steady[3] = {0.59f, 0.1f, 0.8f}, flash[3] = {-0.68f, 0.29f, 0.68f};
+        std::memcpy(lights.directional.directions[0], steady, sizeof steady);
+        std::memcpy(lights.directional.directions[1], flash, sizeof flash);
+        const auto frame = [&](float steady_luma, float flash_luma, uint32_t count) {
+            for (int c = 0; c < 3; ++c) {
+                lights.directional.colors[0][c] = steady_luma;
+                lights.directional.colors[1][c] = flash_luma;
+            }
+            lights.directional.count = count;
+            float sun_true[3], cam[3];
+            storm.clearFrameCasters();
+            recomp_shadow_note_lights(storm, lights);
+            recomp_shadow_pick_sun(storm, sun_true, cam);
+            storm.has_last_map = true;
+            return sun_true[0] < 0.0f;  // the flash holds the map
+        };
+        for (int i = 0; i < 60; ++i)
+            if (frame(0.51f, 0.49f + 0.002f * static_cast<float>(i), 2u) || storm.strength != 1.0f) return 82;
+        // Frames until the other light has the map at full strength; 0 if it took the map before a full fade.
+        const auto change = [&](float steady_luma, float flash_luma) {
+            const bool from = frame(steady_luma, flash_luma, 2u);
+            bool now = from;
+            for (int i = 2; i < 100; ++i) {
+                const bool next = frame(steady_luma, flash_luma, 2u);
+                if (next != now && storm.strength != 0.0f) return 0;
+                now = next;
+                if (now != from && storm.strength == 1.0f) return i;
+            }
+            return 0;
+        };
+        const int strike = change(0.2f, 0.9f);
+        if (strike < 4 || strike > 8) return 83;
+        // A one-frame gap in the flash barely shows.
+        if (!frame(0.51f, 0.0f, 2u) || storm.strength < 0.9f || !frame(0.2f, 0.9f, 2u)) return 84;
+        if (change(0.42f, 0.3f) < 30) return 85;
+        // The guest can drop the flash before its shadows are gone: the steady light goes on from there.
+        change(0.2f, 0.9f);
+        for (int i = 0; i < 10; ++i) frame(0.42f, 0.3f, 2u);
+        if (frame(0.42f, 0.0f, 1u) || storm.strength > 0.6f) return 86;
+        // Both receivers fade together.
+        storm.strength = 0.0f;
+        float lighting[kRecompD3dDrawLightingFloats];
+        recomp_shadow_forward_constants(storm, true, lighting);
+        storm.has_scene = storm.camera.valid = true;
+        std::memcpy(storm.camera.view_projection, persp, sizeof persp);
+        RecompShadowConstants faded{};
+        if (!recomp_shadow_prepare(storm, 1920u, 1080u, true, faded) || faded.sun_dir[3] != 1.0f ||
+            lighting[kRecompD3dDrawShadowOffset + 23u] != 1.0f) return 87;
+        // A new map (a stage change) starts at full strength.
+        storm.has_last_map = false;
+        frame(0.51f, 0.0f, 1u);
+        if (storm.strength != 1.0f) return 88;
+    }
+
     {
         uint8_t bytes[100] = {};
         const uint64_t clean = recomp_shadow_hash(bytes, sizeof bytes);

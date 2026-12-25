@@ -48,6 +48,9 @@ constexpr float kRecompShadowHalfExtTiers[] = {8.0f, 12.0f, 16.0f, 24.0f};
 constexpr uint32_t kRecompShadowShrinkFrames = 30u;
 // The sun's diffuse and specular keep this much light in a fighter's shadow.
 constexpr float kRecompShadowForwardFloor = 0.22f;
+// Least shadow strength gained or lost per authentic frame while the light changes: 17 frames each
+// way, as Burai Zenin can drop a dying flash's light that soon after the steady one outshines it.
+constexpr float kRecompShadowFadeStep = 0.06f;
 // Lowest shadow camera elevation (y of the toward-light direction).
 constexpr float kRecompShadowMinElevation = 0.22f;
 // Both backends' caster vertex/index buffer floor (bytes) and caster depth bias; the
@@ -119,6 +122,7 @@ struct RecompShadowScene {
     float last_sun_dir[3]{0.35f, 0.85f, 0.39f};   // shadow camera direction (elevation clamped)
     float last_sun_true[3]{0.35f, 0.85f, 0.39f};  // the light's own direction, for forward matching
     bool has_last_sun = false;
+    float strength = 1.0f;           // below 1 only while the shadows change light (recomp_shadow_pick_sun)
     float last_focus[3]{0.0f, 0.8f, 0.0f};
     bool has_last_focus = false;
     float stage_reach = 0.0f;
@@ -346,14 +350,22 @@ inline void recomp_shadow_note_lights(RecompShadowScene &scene, const RecompD3dP
 
 /* Picks this map's light: the last one while a light within ~25 degrees of it
    is present and no above-horizon light is 1.25x brighter, otherwise the
-   brightest, and the last one on a frame without any. Writes the light's own
-   direction (forward matching) and the shadow camera's, whose elevation is
-   clamped so grazing light cannot stretch the map. */
+   brightest, and the last one on a frame without any. An outshone light keeps
+   the map until its shadows have faded out, then the new light's fade in. The
+   brighter the light, the faster: Burai Zenin's lightning takes over in a few
+   frames and its glow gives way slowly. Call once per authentic frame. Writes
+   the light's own direction (forward matching) and the shadow camera's, whose
+   elevation is clamped so grazing light cannot stretch the map. */
 inline bool recomp_shadow_pick_sun(RecompShadowScene &scene, float sun_true[3], float sun_camera[3])
 {
     if (!recomp_shadow_parse_sun_override(sun_true)) {
-        if (scene.has_last_sun && (!scene.has_sun ||
-                (scene.has_match && scene.sun_luma <= scene.match_luma * 1.25f))) {
+        const float step = std::max(kRecompShadowFadeStep, 0.5f * std::pow(scene.sun_luma, 3.0f));
+        const bool outshone = scene.has_match && scene.sun_luma > scene.match_luma * 1.25f;
+        // A light that is gone cannot fade out: switch at the strength it had.
+        scene.strength = !scene.has_last_map ? 1.0f
+            : std::clamp(scene.strength + (outshone ? -step : step), 0.0f, 1.0f);
+        if (scene.has_last_sun && (!scene.has_sun || (scene.has_match && !outshone) ||
+                (outshone && scene.has_last_map && scene.strength > 0.0f))) {
             std::memcpy(sun_true, scene.last_sun_true, 3u * sizeof(float));
         } else if (scene.has_sun) {
             std::memcpy(sun_true, scene.sun_dir, 3u * sizeof(float));
@@ -970,6 +982,12 @@ inline bool recomp_shadow_prepare_map(RecompShadowScene &scene)
     return true;
 }
 
+// The light a full shadow keeps, raised towards 1 (no shadow) while the shadows fade.
+inline float recomp_shadow_faded_floor(const RecompShadowScene &scene, float floor)
+{
+    return floor + (1.0f - floor) * (1.0f - scene.strength);
+}
+
 /* Fills draw constants lighting[336..359] for a lit draw's forward shadow:
    shadow_light_vp, shadow_params (enabled, 1/map size, world units per texel,
    1/depth span) and shadow_sun (the light's direction, sun floor). Zeroes them,
@@ -987,7 +1005,7 @@ inline void recomp_shadow_forward_constants(const RecompShadowScene &scene, bool
     dst[18] = 2.0f * scene.last_half_ext / static_cast<float>(kRecompShadowMapSize);
     dst[19] = 1.0f / (kRecompShadowFar - kRecompShadowNear);
     std::memcpy(dst + 20, scene.last_sun_true, 3u * sizeof(float));
-    dst[23] = kRecompShadowForwardFloor;
+    dst[23] = recomp_shadow_faded_floor(scene, kRecompShadowForwardFloor);
 }
 
 inline bool recomp_shadow_prepare(
@@ -1006,7 +1024,7 @@ inline bool recomp_shadow_prepare(
     out.sun_dir[0] = scene.last_sun_dir[0];
     out.sun_dir[1] = scene.last_sun_dir[1];
     out.sun_dir[2] = scene.last_sun_dir[2];
-    out.sun_dir[3] = 0.56f; // shadow floor brightness (0.56 keeps ambient light visible)
+    out.sun_dir[3] = recomp_shadow_faded_floor(scene, 0.56f); // shadow floor brightness (0.56 keeps ambient light visible)
     out.screen[2] = 1.0f / static_cast<float>(kRecompShadowMapSize);
     out.screen[3] = (2.0f * half_ext) / static_cast<float>(kRecompShadowMapSize); // world units per shadow texel
     // The depth source is main-sized, so x and y are 1 (0 for an empty target).
