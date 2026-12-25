@@ -79,7 +79,7 @@ void recomp_live_transport_forget(uint32_t ina) { (void)ina; }
 bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *inas, uint32_t count) { (void)slot; (void)inas; (void)count; return true; }
 uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *out, uint32_t capacity, bool *done) { (void)slot; (void)out; (void)capacity; if (done) *done = true; return 0u; }
 void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
-uint32_t recomp_kernel_allocate_pool(uint32_t bytes, uint32_t alignment) { (void)bytes; (void)alignment; return 0u; }
+uint32_t recomp_kernel_allocate_pool(uint32_t size) { (void)size; return 0u; }
 
 static void fail(const char *msg)
 {
