@@ -520,7 +520,10 @@ if __name__ == "__main__":
                         help="Apply SMAA Ultra after MSAA resolve")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
+    # Shortcuts made for older builds: --ao is ignored and per-pixel lighting is Original, as in saved settings.
+    parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--lighting", choices=GRAPHICS["lighting"]["values"],
+                        type=lambda value: "original" if value == "per-pixel" else value,
                         help="Realistic lights characters and stages per pixel with smooth normals and realistic shading")
     parser.add_argument("--aniso", action=argparse.BooleanOptionalAction, default=None,
                         help="Apply 16x anisotropic filtering to 3D textures")
@@ -567,6 +570,8 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", action="store_true",
                         help="Open the Linux settings screen first, then play with its choices")
     args = parser.parse_args()
+    if args.ao:
+        print("--ao was removed and is ignored; use --gi ssgi for contact shading", file=sys.stderr)
     try:
         if args.launcher and not open_launcher():
             raise SystemExit(0)

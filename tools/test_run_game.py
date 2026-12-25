@@ -728,6 +728,15 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
         self.assertIn("--swimsuits", result.stdout)
         self.assertIn("--no-swimsuits", result.stdout)
 
+    def test_command_line_accepts_removed_graphics_switches(self):
+        # A zero duration is refused before anything launches, so exit 1 means the switches parsed.
+        for switches in (["--ao"], ["--no-ao"], ["--lighting", "per-pixel"]):
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("run_game.py")),
+                                     *switches, "--seconds", "0"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Probe duration must be positive", result.stderr)
+            self.assertEqual("--ao was removed" in result.stderr, switches == ["--ao"])
+
     def test_runner_path_follows_the_build_generator(self):
         root = Path("/checkout")
         expected = ("build/recomp-program-mingw/recomp_program_runner.exe" if os.name == "nt"
