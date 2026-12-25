@@ -1082,6 +1082,12 @@ if(WIN32)
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
+    add_executable(recomp_d3d_presenter_queue_test d3d_presenter_queue_test.cpp
+        d3d_presenter_thread.cpp d3d_presenter_capture.cpp d3d_draw_model.c d3d_interp.cpp d3d_interp_math.cpp
+        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c)
+    target_include_directories(recomp_d3d_presenter_queue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(recomp_d3d_presenter_queue_test PRIVATE user32 shell32 ole32 uuid)
+    add_test(NAME recomp-runtime-d3d-presenter-queue COMMAND recomp_d3d_presenter_queue_test)
 endif()
 
 if(WIN32 OR SDL3_FOUND)

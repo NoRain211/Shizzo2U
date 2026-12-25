@@ -1959,6 +1959,14 @@ RecompD3dPresenterError submitCopyMainColor(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
+void resetFrameScene(RecompD3dPresenter *p)
+{
+    p->ao_scene = p->ao_done = false;
+    p->ao_fog = {};
+    p->motion_scene = p->motion_done = false;
+    p->motion_camera = {};
+}
+
 RecompD3dPresenterError submitClear(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterClearCommand &clear)
@@ -1969,12 +1977,7 @@ RecompD3dPresenterError submitClear(
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
     // A main-target clear starts the frame's scene again.
-    if (clear.clear_color && !clear.target.offscreen) {
-        presenter->ao_scene = presenter->ao_done = false;
-        presenter->ao_fog = {};
-        presenter->motion_scene = presenter->motion_done = false;
-        presenter->motion_camera = {};
-    }
+    if (clear.clear_color && !clear.target.offscreen) resetFrameScene(presenter);
 
     ID3D11RenderTargetView *color_view;
     ID3D11DepthStencilView *depth_view;
@@ -5723,6 +5726,14 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter)
 void d3d_backend_flush(RecompD3dPresenter *presenter)
 {
     if (presenter != nullptr && presenter->context != nullptr) presenter->context->Flush();
+}
+
+void d3d_backend_discard_present(RecompD3dPresenter *p)
+{
+    if (p == nullptr) return;
+    resetFrameScene(p);
+    p->fingerprint_memo.clear();
+    d3d_backend_flush(p);
 }
 
 void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)

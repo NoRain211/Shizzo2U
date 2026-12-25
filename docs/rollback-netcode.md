@@ -422,6 +422,14 @@ any rewind taken when the frame's slot arrives, so pacing adds no input lag
 and one rewind covers every pad that came in meanwhile. Hidden frames run
 unpaced.
 
+The frames that catch up fill the presenter's queue, and a 60 Hz display never
+drains it: every later picture would stay two refreshes old for the rest of the
+match. So under the frame clock, after 30 frames in a row that had to wait for
+the queue, one frame gives up its flip while its uploads, copies and visibility
+tests still run (`dropsFlip` in `d3d_presenter_thread.cpp`). A GPU too slow for
+60 fps loses one shown frame in 30 to this. Offline play, frame interpolation
+and the macOS presenter keep every flip.
+
 Each side also reports its advantage: its frame minus the peer's last
 reported frame, measured once per new frame and repeated unchanged while it
 stalls. The receiver keeps one sample per new peer frame. Both advantages
