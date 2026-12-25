@@ -350,6 +350,17 @@ int recomp_input_pulse_source_test(void)
         passed &= expect_pad_zero("scheduled analog release", &pad);
     }
 
+    /* Pulses scheduled for one poll all apply. */
+    recomp_input_pulse_source_init(&source, NULL, 0u);
+    passed &= recomp_input_pulse_source_add_buttons_poll(&source, 1u, 0x0001u) ? 1 : 0;
+    passed &= recomp_input_pulse_source_add_buttons_poll(&source, 1u, 0x0008u) ? 1 : 0;
+    passed &= recomp_input_pulse_source_add_analog_poll(&source, 1u, 1u, 0xffu) ? 1 : 0;
+    passed &= recomp_input_pulse_source_add_analog_poll(&source, 1u, 2u, 0xffu) ? 1 : 0;
+    passed &= recomp_input_pulse_source_sample(&source, &pad) ? 1 : 0;
+    passed &= expect_buttons("same-poll buttons", pad.buttons, 0x0009u);
+    passed &= expect_u64("same-poll analog 1", pad.analog_buttons[1], 0xffu);
+    passed &= expect_u64("same-poll analog 2", pad.analog_buttons[2], 0xffu);
+
     /* A repeat rule presses on its first poll and each period through last. */
     recomp_input_pulse_source_init(&source, NULL, 0u);
     passed &= recomp_input_pulse_source_add_analog_repeat(&source, 0u, 4u, 9u, 3u) ? 0 : 1;
