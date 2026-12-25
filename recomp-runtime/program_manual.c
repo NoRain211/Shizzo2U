@@ -424,6 +424,9 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's
            permanent cache never freezes an offline or hidden-frame target across transitions. */
         if (guest_address == 0x0005a740u) return fighter_render_task_dispatch;
+        /* The item hook runs the body RECOMP_DECOMP selects. */
+        if (guest_address == 0x00053680u)
+            recomp_live_set_accessory_item_body(recomp_game_decomp_lookup_manual(guest_address));
         return live_fight;
     }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);

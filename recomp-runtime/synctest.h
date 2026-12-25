@@ -38,10 +38,15 @@ typedef enum RecompSyncTestResult {
     RECOMP_SYNCTEST_SKIP,
 } RecompSyncTestResult;
 
-/* More than 20 modules is fatal. */
+enum { RECOMP_SYNCTEST_MAX_MODULES = 32u };
+
+/* More than RECOMP_SYNCTEST_MAX_MODULES modules is fatal. */
 void recomp_synctest_set_modules(const RecompSyncTestModule *modules, size_t count);
-/* Installs the 16 shared runtime modules plus any title-specific extra modules. */
+/* Installs the shared runtime's state table, then a title's own modules. */
 void recomp_synctest_install_core_modules(const RecompSyncTestModule *extra, size_t extra_count);
+/* DOA2U's table: the core one and its overlays, costumes and cloth (synctest_modules_doa2u.c). */
+void recomp_synctest_install_default_modules(void);
+size_t recomp_synctest_module_count(void);
 /* Extra state the runner owns (its scripted input schedule). */
 void recomp_synctest_set_extra_state(
     size_t size, void (*save)(void *), void (*restore)(const void *));
@@ -69,6 +74,9 @@ bool recomp_rollback_ring_save(uint32_t frame);
    nothing changed, when no kept save has that frame or it cannot be rewound;
    a guest RAM rewind that fails after the modules were restored is false too. */
 bool recomp_rollback_ring_load(uint32_t frame);
+/* Turns off active guest RAM write tracking when a rollback session ends,
+   keeping the ring and shadow buffers allocated for a rematch. */
+void recomp_rollback_ring_end(void);
 /* Zeroes the guest RAM ranges SyncTest ignores (host-scheduled state). */
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size);
 

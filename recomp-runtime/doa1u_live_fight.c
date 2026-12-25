@@ -47,6 +47,7 @@ enum {
     LOCKSTEP_NEXT_DELAY = 0x00903eccu,  /* next start delay in batches */
     LOCKSTEP_NEXT_FRAMES = 0x009031c4u, /* next start frames per batch */
     LOCKSTEP_RESET = 0x00070460u,       /* online_lockstep_reset */
+    LOCKSTEP_REQUEST_STOP = 0x00070730u, /* online_lockstep_request_stop */
     FIGHTER_BASE = 0x0030d9a0u,         /* g_fighters[2], stride 0x58, char_id at +1 */
     FIGHTER_STRIDE = 0x58u,
     BLINK_PERIOD_TABLE = 0x002ce30cu,   /* int16_t[char_id] blink trigger modulus */
@@ -83,6 +84,11 @@ void recomp_live_stop_lockstep(void)
     kernel_call_guest(LOCKSTEP_RESET, NULL, 0u);
     *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
     *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = frames;
+}
+
+void recomp_live_send_lockstep_stop(void)
+{
+    kernel_call_guest(LOCKSTEP_REQUEST_STOP, NULL, 0u);
 }
 
 void recomp_live_reset_lockstep_batch(void)

@@ -75,14 +75,24 @@ enum {
        each batch goes out a second time: before the next lockstep datagram,
        or at the first pump this long after it, which is the next frame's. The
        game drops a batch it has (online_lockstep_receive 0x29c1b0), as does
-       an older runner's. */
+       an older runner's. A match's lockstep START (batch 0xffffffff) goes out
+       once from battle_online_round_start (0xd1000) before the host's session
+       stalls at frame 0, so we repeat those exact bytes every
+       LIVE_LOCKSTEP_START_MS while at frame 0 until the opponent answers. */
     LIVE_LOCKSTEP_AGAIN_MS = 8u,
     /* As many batches as the lockstep's own pad ring holds: every one the
        other side can still ask for. */
     LIVE_LOCKSTEP_KEPT = 16,
+    LIVE_LOCKSTEP_START_MS = 100u,
     /* Punching: repeat to both endpoints this often, and relay after this long. */
     LIVE_PUNCH_MS = 100u,
     LIVE_PUNCH_GIVE_UP_MS = 1500u,
+    /* A running fight sends every frame: start repunching after 0.5 s of
+       unanswered packets so a NAT rebind recovers at once, and keep punching
+       for 2.5 s (3 s total) so a 2 s opponent stall stays direct instead of
+       switching to the relay. */
+    LIVE_FIGHT_REPUNCH_MS = 500u,
+    LIVE_FIGHT_PUNCH_GIVE_UP_MS = 2500u,
     /* A relayed peer punches this often for LIVE_UPGRADE_WINDOW_MS after
        falling back, then every LIVE_UPGRADE_SLOW_PUNCH_MS while traffic still
        flows, and moves back to the direct path when a checked answer comes. */
@@ -96,6 +106,8 @@ enum {
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
+    /* How long a finished session still answers; the opponent waits as long. */
+    LIVE_ENDED_MS = 15000u,
     /* Retry inside the silence window. Two idle peers can each take another
        four seconds to send their first unanswered or first relayed packet. */
     LIVE_REPUNCH_MS = LIVE_SILENT_MS - LIVE_PUNCH_GIVE_UP_MS,
@@ -273,6 +285,11 @@ typedef struct LivePeer {
     /* The last batches sent, for a side still in the lockstep once this one's
        session has begun (peer_answer_batch). */
     LiveQueued batches[LIVE_LOCKSTEP_KEPT];
+    /* The last lockstep START (type 9, batch 0xffffffff) this side sent for
+       the current match, repeated at session frame 0 until the opponent sends
+       a session packet (size 0 once answered, superseded, or cleared). */
+    uint64_t start_ms;
+    LiveQueued start;
 } LivePeer;
 
 /* The matchmaker's name lookup. getaddrinfo blocks, for seconds on a slow
@@ -327,6 +344,12 @@ static struct {
     uint16_t rollback_head;
     uint16_t rollback_count;
     LiveRollbackPacket rollback[LIVE_ROLLBACK_QUEUE];
+    /* The last session's newest pads and goodbye, kept after it unbinds (answer_ended). */
+    uint32_t ended_ina;
+    uint64_t ended_until_ms;
+    uint64_t ended_next_ms;
+    LiveRollbackPacket ended_pads;
+    LiveRollbackPacket ended_goodbye;
     /* QoS probes, one request per guest handle. clock_ms is the pump's now,
        which stamps each probe and its answer so a reply's RTT is the time
        between them even when a caller drives the pump with its own clock. */
@@ -590,12 +613,24 @@ static void peer_send(LivePeer *peer, uint16_t port, const uint8_t *data, size_t
 
 /* A lockstep batch, as recomp_live_game_datagram_ok shapes type 9: the id (8
    bytes), the batch, then 1-4 frames of 20-byte pads. A batch with its top bit
-   set is the lockstep's start, stop or request for a batch, which the game
-   repeats itself; a late second start could restart a lockstep that has
-   ended. */
+   set is the lockstep's start, stop or request: stop and requests go out once,
+   while a START (0xffffffff) is kept separately and repeated only while a
+   bound session is waiting at frame 0. */
 static bool lockstep_batch(const uint8_t *data, size_t size)
 {
     return size >= 0xfu + 20u && data[2] == 9u && (get32(data + 3u + 8u) & 0x80000000u) == 0u;
+}
+
+static bool lockstep_start(const uint8_t *data, size_t size)
+{
+    return size >= 0xfu + 20u && data[2] == 9u && get32(data + 3u + 8u) == 0xffffffffu;
+}
+
+static void clear_lockstep_starts(uint32_t keep_ina)
+{
+    for (unsigned i = 0u; i < LIVE_PEERS; ++i)
+        if (live.peers[i].state != PEER_FREE && live.peers[i].virtual_ina != keep_ina)
+            live.peers[i].start.size = 0u;
 }
 
 /* Sends the batch that waits again. A peer without a path by now loses it. */
@@ -874,6 +909,22 @@ static bool direct_stale(const LivePeer *peer)
         peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
 }
 
+/* This side's session is over, but the opponent's still sends: the connection dropped as the
+   match ended, and the tail's packets were lost. Say the last pads and the goodbye again, or
+   the opponent waits out its timeout and removes a player who is still connected. A side in
+   its next session waits at frame 0 for this one, and must not hear the old goodbye. */
+static void answer_ended(LivePeer *peer, const uint8_t *payload, size_t size)
+{
+    const uint64_t now = netplay_now_ms();
+    if (live.rollback_bound || peer->virtual_ina != live.ended_ina || live.ended_goodbye.size == 0u ||
+        size < RECOMP_NETPLAY_HEADER_BYTES || get32(payload) != MAGIC ||
+        get32(payload + 4) == 0u || now >= live.ended_until_ms || now < live.ended_next_ms)
+        return;
+    live.ended_next_ms = now + 100u;
+    if (live.ended_pads.size != 0u) peer_send(peer, live.guest_port, live.ended_pads.data, live.ended_pads.size);
+    peer_send(peer, live.guest_port, live.ended_goodbye.data, live.ended_goodbye.size);
+}
+
 /* One guest datagram, from a direct source when from is set, or unwrapped from
    the server's relay when relayed. The header names the sender, but only a
    LPEER introduction grants it a slot: a datagram for an unknown address is
@@ -1017,14 +1068,22 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         peer_heard(peer); /* activity on the peer's own path */
         peer->last_direct_ms = peer->last_ms;
     }
+    answer_ended(peer, payload, payload_size);
     /* A session's packets belong to the bound session, and to no one else: a goodbye
        can arrive just after one side ended and unbound, and the game must not read it
        as one of its own datagrams. */
     if (rollback_packet(payload, payload_size)) {
-        if (live.rollback_bound && virtual_ina == live.rollback_ina)
+        if (live.rollback_bound && virtual_ina == live.rollback_ina) {
             queue_rollback(virtual_ina, port, payload, payload_size);
+        }
         return;
     }
+    /* An incoming START means the opponent is host; any type-9 carrying our
+       START's token means the opponent already received it. */
+    if (payload_size >= 0xfu + 20u && payload[2] == 9u &&
+        (lockstep_start(payload, payload_size) ||
+            (peer->start.size != 0u && memcmp(payload + 3u, peer->start.data + 3u, 8u) == 0)))
+        peer->start.size = 0u;
     if (peer_voice_replaced(peer, payload, payload_size)) return; /* its Opus voice plays instead */
     queue_guest(virtual_ina, port, payload, payload_size);
 }
@@ -1138,6 +1197,24 @@ static bool peer_relay_active(const LivePeer *peer, uint64_t now)
 static void peer_tick(LivePeer *peer, uint64_t now)
 {
     if (now >= peer->again_ms) peer_send_again(peer);
+    const bool fight_peer = live.rollback_bound && peer->virtual_ina == live.rollback_ina &&
+        recomp_live_rollback_active();
+    /* Host's match START (type 9, batch 0xffffffff): repeat the same bytes
+       about every 100 ms while the session is still at frame 0 and has not
+       heard this session from the opponent yet; the session itself drops a late
+       packet from the last match. */
+    if (peer->start.size != 0u && fight_peer) {
+        if (session_frame() != 0u || live.rollback_net->peer_seen) {
+            peer->start.size = 0u;
+        } else if (now >= peer->start_ms) {
+            if (peer->state == PEER_INTRODUCED && (peer->relay || peer->connected)) {
+                ++peer->sent_types[log_type(peer->start.data, peer->start.size)];
+                peer_send(peer, peer->start.port, peer->start.data, peer->start.size);
+                peer_note_send(peer);
+            }
+            peer->start_ms = now + LIVE_LOCKSTEP_START_MS;
+        }
+    }
     /* The game sent and nothing checked has come back for LIVE_SILENT_MS: the
        other player may have restarted elsewhere, or an introduction was lost.
        Ask again, at most that often and only while the game still sends; a
@@ -1155,11 +1232,14 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         peer->hello_ms = now + LIVE_VOICE_HELLO_MS;
         peer_send_kind(peer, live.guest_port, GUEST_VOICE, hello, sizeof hello);
     }
+    const uint64_t repunch_ms = fight_peer ? LIVE_FIGHT_REPUNCH_MS : LIVE_REPUNCH_MS;
+    const uint64_t punch_give_up_ms = (fight_peer && peer->connected)
+        ? LIVE_FIGHT_PUNCH_GIVE_UP_MS : LIVE_PUNCH_GIVE_UP_MS;
     if (peer->connected && !peer->relay) {
         peer_flush(peer);
         /* Leave the direct path in use during the retry so a moved endpoint
            can take over. Stop retrying if the game stopped sending. */
-        if (!peer->waiting || now <= peer->waiting_ms + LIVE_REPUNCH_MS || now > peer->sent_ms + LIVE_SENDING_MS) {
+        if (!peer->waiting || now <= peer->waiting_ms + repunch_ms || now > peer->sent_ms + LIVE_SENDING_MS) {
             peer->punch_start = 0u;
             return;
         }
@@ -1186,8 +1266,10 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         peer_relay_on(peer, "matched without endpoints", now);
         return;
     }
-    if (now > peer->punch_start + LIVE_PUNCH_GIVE_UP_MS) {
-        peer_relay_on(peer, peer->connected ? "no answer on the direct path for 10 s" : "no direct path after 1.5 s",
+    if (now > peer->punch_start + punch_give_up_ms) {
+        peer_relay_on(peer, peer->connected
+            ? (fight_peer ? "no answer on the direct fight path for 3 s" : "no answer on the direct path for 10 s")
+            : "no direct path after 1.5 s",
             now);
         return;
     }
@@ -1661,6 +1743,8 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         return;
     }
     const uint64_t now = netplay_now_ms();
+    /* Another pairing's START is over; an opponent whose address alone changed may still miss it. */
+    if (known && memcmp(peer->token, intro->token, sizeof peer->token) != 0) peer->start.size = 0u;
     peer->state = PEER_INTRODUCED;
     peer->address[0] = intro->public_endpoint;
     peer->address[1] = intro->lan_endpoint;
@@ -1806,6 +1890,16 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     if (!peer->relay || size <= LIVE_RELAY_BYTES) ++peer->sent_types[log_type(data, size)];
     peer_note_send(peer);
     if (peer->relay && size > LIVE_RELAY_BYTES) return -2; /* the relay cannot carry it */
+    if (size > 2u && data[2] == 9u) {
+        if (lockstep_start(data, size)) {
+            memcpy(peer->start.data, data, size);
+            peer->start.port = port;
+            peer->start.size = (uint16_t)size;
+            peer->start_ms = peer->sent_ms + LIVE_LOCKSTEP_START_MS;
+        } else {
+            peer->start.size = 0u;
+        }
+    }
     if (!peer->relay && !peer->connected) {
         /* No path yet: the datagram waits until the peer answers a punch. */
         peer_queue(peer, port, data, size);
@@ -1892,6 +1986,15 @@ static void rollback_send(const RecompNetplay *net, const uint8_t *packet, size_
 {
     (void)net;
     if (!live.rollback_bound || size > RECOMP_NETPLAY_MAX_PACKET) return;
+    live.ended_until_ms = netplay_now_ms() + LIVE_ENDED_MS;
+    if (size >= 4u && get32(packet) != SPANS_MAGIC) {
+        const bool pads = get32(packet) == MAGIC;
+        LiveRollbackPacket *kept = pads ? &live.ended_pads : &live.ended_goodbye;
+        if (pads || size >= kept->size) { /* a D2EN's copy without its reason does not replace it */
+            memcpy(kept->data, packet, size);
+            kept->size = (uint16_t)size;
+        }
+    }
     LivePeer *peer = peer_for_send(live.rollback_ina);
     if (peer == NULL) return;
     peer_note_send(peer);
@@ -1922,15 +2025,29 @@ static int rollback_receive(RecompNetplay *net, uint8_t *packet, size_t capacity
 
 static const RecompNetplayRoute ROLLBACK_ROUTE = {rollback_send, rollback_receive};
 
+static void unbind_rollback_keep(uint32_t keep_ina)
+{
+    if (!live.rollback_bound) return;
+    (void)netplay_set_route(live.rollback_net, NULL);
+    live.rollback_bound = false;
+    live.rollback_ina = 0u;
+    live.rollback_net = NULL;
+    live.rollback_head = 0u;
+    live.rollback_count = 0u;
+    clear_lockstep_starts(keep_ina);
+}
+
 bool recomp_live_transport_bind_rollback(uint32_t opponent_ina, RecompNetplay *net)
 {
-    recomp_live_transport_unbind_rollback();
+    unbind_rollback_keep(opponent_ina);
     if (net == NULL || opponent_ina == 0u) return false;
     if (!netplay_set_route(net, &ROLLBACK_ROUTE)) return false;
     /* What netplay_from_peer and the session's logs compare against, so its
        existing checks hold unchanged on the new path. */
     net->peer = recomp_net_addr_from_ipv4(opponent_ina, htons(LIVE_GUEST_PORT));
     live.rollback_bound = true;
+    live.ended_ina = opponent_ina;
+    live.ended_pads.size = live.ended_goodbye.size = 0u;
     live.rollback_ina = opponent_ina;
     live.rollback_net = net;
     live.rollback_head = 0u;
@@ -1944,13 +2061,7 @@ bool recomp_live_transport_bind_rollback(uint32_t opponent_ina, RecompNetplay *n
 
 void recomp_live_transport_unbind_rollback(void)
 {
-    if (!live.rollback_bound) return;
-    (void)netplay_set_route(live.rollback_net, NULL);
-    live.rollback_bound = false;
-    live.rollback_ina = 0u;
-    live.rollback_net = NULL;
-    live.rollback_head = 0u;
-    live.rollback_count = 0u;
+    unbind_rollback_keep(0u);
 }
 
 /* A new session counts frames from 0 again, so the last session's datagrams
@@ -2005,6 +2116,7 @@ void recomp_live_transport_session_end(void)
 {
     clear_log();
     clear_rollback();
+    clear_lockstep_starts(0u);
 }
 
 void recomp_live_transport_set_guest_send_interceptor(RecompLiveGuestSendInterceptor interceptor)

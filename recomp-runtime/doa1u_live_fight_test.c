@@ -124,6 +124,10 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
     (void)saved_esp;
     (void)member;
     (void)line;
+    if (address == 0x00070730u) {
+        recomp_live_fight_lookup(address)();
+        return;
+    }
     if (address == 0x00070460u) {
         ++lockstep_resets;
         put32(0x00903eccu, 3u);
@@ -421,6 +425,10 @@ static void test_fight_hooks(void)
     recomp_live_stop_lockstep();
     CHECK(lockstep_resets == 1u);
     CHECK(*recomp_memory_u32(0x00903eccu) == 5u && *recomp_memory_u32(0x009031c4u) == 2u);
+
+    /* A session that ends before the stop ran sends the game's own request, not a reset. */
+    recomp_live_send_lockstep_stop();
+    CHECK(orig_request_stop_calls == 2u && lockstep_resets == 1u);
 }
 
 int main(void)

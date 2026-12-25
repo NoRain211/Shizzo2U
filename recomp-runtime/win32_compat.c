@@ -473,13 +473,24 @@ BOOL ReadFile(
             }
         }
     }
-    ssize_t ret = read(h->fd, lpBuffer, nNumberOfBytesToRead);
-    if (ret < 0) {
-        set_last_error_from_errno();
-        return FALSE;
+    uint8_t bounce[16384];
+    DWORD total = 0;
+    while (total < nNumberOfBytesToRead) {
+        DWORD step = nNumberOfBytesToRead - total;
+        if (step > (DWORD)sizeof bounce) step = (DWORD)sizeof bounce;
+        ssize_t ret = read(h->fd, bounce, step);
+        if (ret < 0 && errno == EINTR) continue;
+        if (ret < 0) {
+            set_last_error_from_errno();
+            return FALSE;
+        }
+        if (ret == 0) break;
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy((uint8_t *)lpBuffer + total, bounce, (size_t)ret);
+        total += (DWORD)ret;
     }
     if (lpNumberOfBytesRead) {
-        *lpNumberOfBytesRead = (DWORD)ret;
+        *lpNumberOfBytesRead = total;
     }
     return TRUE;
 }
@@ -500,16 +511,20 @@ BOOL recomp_win32_read_at(
         last_error = ERROR_ACCESS_DENIED;
         return FALSE;
     }
+    uint8_t bounce[16384];
     DWORD total = 0;
     while (total < nNumberOfBytesToRead) {
-        ssize_t ret = pread(h->fd, (char *)lpBuffer + total,
-            nNumberOfBytesToRead - total, (off_t)(offset + total));
+        DWORD step = nNumberOfBytesToRead - total;
+        if (step > (DWORD)sizeof bounce) step = (DWORD)sizeof bounce;
+        ssize_t ret = pread(h->fd, bounce, step, (off_t)(offset + total));
         if (ret < 0 && errno == EINTR) continue;
         if (ret < 0) {
             set_last_error_from_errno();
             return FALSE;
         }
         if (ret == 0) break;
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy((uint8_t *)lpBuffer + total, bounce, (size_t)ret);
         total += (DWORD)ret;
     }
     if (lpNumberOfBytesRead) {

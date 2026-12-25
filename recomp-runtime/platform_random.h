@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #else
 #include <errno.h>
+#include <string.h>
 #include <sys/random.h>
 #endif
 
@@ -36,14 +37,18 @@ static inline bool recomp_platform_random_bytes(uint8_t *out, size_t size)
     arc4random_buf(out, size);
     return true;
 #else
+    uint8_t bounce[256];
     size_t got = 0u;
     while (got < size) {
-        const ssize_t count = getrandom(out + got, size - got, 0);
+        const size_t step = size - got < sizeof bounce ? size - got : sizeof bounce;
+        const ssize_t count = getrandom(bounce, step, 0);
         if (count < 0) {
             if (errno == EINTR) continue;
             return false;
         }
         if (count == 0) return false;
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy(out + got, bounce, (size_t)count);
         got += (size_t)count;
     }
     return true;

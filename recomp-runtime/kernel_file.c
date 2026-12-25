@@ -482,7 +482,7 @@ static unsigned save_write_number;
    The disk is not part of a SyncTest snapshot, so a frame that makes one
    cannot be replayed. Attempts count, even rejected ones. */
 static uint32_t profile_mutation_count;
-void (*recomp_kernel_profile_mutation_hook)(void);
+bool (*recomp_kernel_profile_mutation_hook)(void);
 
 void recomp_kernel_file_reset(void)
 {
@@ -509,10 +509,10 @@ uint32_t recomp_kernel_profile_mutations(void)
     return profile_mutation_count;
 }
 
-static void note_profile_mutation(void)
+static bool note_profile_mutation(void)
 {
     ++profile_mutation_count;
-    if (recomp_kernel_profile_mutation_hook != NULL) recomp_kernel_profile_mutation_hook();
+    return recomp_kernel_profile_mutation_hook == NULL || recomp_kernel_profile_mutation_hook();
 }
 
 static unsigned save_fault_write(const char *name)
@@ -1791,7 +1791,17 @@ static void bridge_nt_open_file(void)
     bool profile_path = is_profile_path(host_path);
     bool required_save_io = requested_write ||
         (profile_path && (desired_access & (DELETE | FILE_WRITE_ATTRIBUTES)) != 0u);
-    if (required_save_io && profile_path) note_profile_mutation();
+    if (required_save_io && profile_path && !note_profile_mutation()) {
+        if (host_handle != INVALID_HANDLE_VALUE) CloseHandle(host_handle);
+        recomp_save_note_failure(save_owner);
+        if (file_handle_ptr != 0u) *recomp_memory_u32(file_handle_ptr) = 0u;
+        if (io_status_block != 0u) {
+            *recomp_memory_u32(io_status_block) = 0xc0000022u; /* STATUS_ACCESS_DENIED */
+            *recomp_memory_u32(io_status_block + 4u) = 0u;
+        }
+        kernel_return(6u, 0xc0000022u);
+        return;
+    }
     if (required_save_io && recomp_save_pending() &&
         ((profile_path && !recomp_save_active(save_owner)) ||
          (recomp_save_active(save_owner) && !profile_path))) {
@@ -1887,7 +1897,17 @@ static void bridge_nt_create_file(void)
     bool mutation = (desired_access & GENERIC_WRITE_ACCESS) != 0u ||
         (profile_path && (desired_access & (DELETE | FILE_WRITE_ATTRIBUTES)) != 0u) ||
         create_disposition != FILE_OPEN_DISPOSITION;
-    if (mutation && profile_path) note_profile_mutation();
+    if (mutation && profile_path && !note_profile_mutation()) {
+        if (host_handle != INVALID_HANDLE_VALUE) CloseHandle(host_handle);
+        if (recomp_save_active(save_owner)) recomp_save_note_failure(save_owner);
+        if (file_handle_ptr != 0u) *recomp_memory_u32(file_handle_ptr) = 0u;
+        if (io_status_block != 0u) {
+            *recomp_memory_u32(io_status_block) = 0xc0000022u; /* STATUS_ACCESS_DENIED */
+            *recomp_memory_u32(io_status_block + 4u) = 0u;
+        }
+        kernel_return(9u, 0xc0000022u);
+        return;
+    }
     if (mutation && recomp_save_pending() &&
         ((profile_path && !recomp_save_active(save_owner)) ||
          (recomp_save_active(save_owner) && !profile_path))) {

@@ -16,7 +16,7 @@
 // What a session borrows from the runner.
 struct RecompNetplaySessionHost {
     std::filesystem::path disc;          // the play folder
-    std::string digest;                  // RECOMP_NETPLAY_BUILD, so both sides simulate alike
+    std::string digest;                  // recomp_netplay_build, so both sides simulate alike
     RecompInputPulseSource *pulses;      // this player's pad or input script
     bool scriptedInput;                  // --input-script-only
     std::uint8_t *guestRam;              // for RECOMP_ROLLBACK_DUMP and desync spans

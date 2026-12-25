@@ -214,6 +214,21 @@ int main(void)
     CHECK(invoke(0x347ec0u, vertex, 0u, 0u, 0u, 0u) == 0u);
     recomp_d3d8_resource_state_save(after);
     CHECK(recomp_d3d8_resource_state_equal(saved, after, state_size));
+    /* inline_texture_active must round-trip across save/restore in both directions. */
+    invoke(0x345490u, 3u, TEXTURE, 0u, 0u, 0u);
+    recomp_runtime.registers.ecx = 0x81bc0u;
+    recomp_runtime.registers.edx = DATA + 4096u;
+    invoke(0x3443f0u, 0x02210f20u, 0u, 0u, 0u, 0u);
+    CHECK(recomp_d3d8_resource_inline_texture(3u, &desc));
+    recomp_d3d8_resource_state_save(saved);
+    invoke(0x345490u, 3u, TEXTURE, 0u, 0u, 0u);
+    CHECK(!recomp_d3d8_resource_inline_texture(3u, &desc));
+    recomp_d3d8_resource_state_save(after);
+    recomp_d3d8_resource_state_restore(saved);
+    CHECK(recomp_d3d8_resource_inline_texture(3u, &desc) && desc.data == DATA + 4096u && desc.width == 4u);
+    recomp_d3d8_resource_state_restore(after);
+    CHECK(!recomp_d3d8_resource_inline_texture(3u, &desc));
+    invoke(0x345490u, 3u, 0u, 0u, 0u, 0u);
     free(saved);
 
     texture(TEXTURE + 32u, 0x10001u, 0u, 0u);

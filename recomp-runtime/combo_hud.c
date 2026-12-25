@@ -485,6 +485,46 @@ static void sprite_draw(void)
     }
 }
 
+typedef struct ComboHudState {
+    unsigned latched_damage[2];
+    unsigned latched_hits[2];
+    unsigned attack_damage[2];
+    unsigned single_damage[2];
+    unsigned single_frames[2];
+    bool single_open[2];
+    bool hud_moved;
+    bool label_made;
+} ComboHudState;
+
+size_t recomp_combo_hud_state_size(void) { return sizeof(ComboHudState); }
+
+void recomp_combo_hud_state_save(void *saved)
+{
+    ComboHudState *out = saved;
+    memset(out, 0, sizeof *out);
+    memcpy(out->latched_damage, latched_damage, sizeof latched_damage);
+    memcpy(out->latched_hits, latched_hits, sizeof latched_hits);
+    memcpy(out->attack_damage, attack_damage, sizeof attack_damage);
+    memcpy(out->single_damage, single_damage, sizeof single_damage);
+    memcpy(out->single_frames, single_frames, sizeof single_frames);
+    memcpy(out->single_open, single_open, sizeof single_open);
+    out->hud_moved = hud_moved;
+    out->label_made = label_made;
+}
+
+void recomp_combo_hud_state_restore(const void *saved)
+{
+    const ComboHudState *in = saved;
+    memcpy(latched_damage, in->latched_damage, sizeof latched_damage);
+    memcpy(latched_hits, in->latched_hits, sizeof latched_hits);
+    memcpy(attack_damage, in->attack_damage, sizeof attack_damage);
+    memcpy(single_damage, in->single_damage, sizeof single_damage);
+    memcpy(single_frames, in->single_frames, sizeof single_frames);
+    memcpy(single_open, in->single_open, sizeof single_open);
+    hud_moved = in->hud_moved;
+    label_made = in->label_made;
+}
+
 /* ---- Frame data forwarding -------------------------------------------- */
 
 void recomp_combo_hud_set_frame_data(bool on) { recomp_frame_data_set_enabled(on); }

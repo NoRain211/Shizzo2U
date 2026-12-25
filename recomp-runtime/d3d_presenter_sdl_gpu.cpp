@@ -3700,6 +3700,24 @@ void d3d_backend_flush(RecompD3dPresenter *presenter)
     submitCommands(presenter);
 }
 
+void d3d_backend_discard_present(RecompD3dPresenter *presenter)
+{
+    if (presenter == nullptr) return;
+    flushAllSegments(presenter);
+    // The game's front buffer is this frame, shown or not (submitPresent).
+    if (presenter->previous_frame != nullptr) {
+        if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+        copyGuestBuffer(presenter, presenter->previous_frame, false);
+        presenter->previous_frame_mips_valid = false;
+    }
+    presenter->ao_scene = presenter->ao_done = false;
+    presenter->ao_fog = {};
+    presenter->motion_scene = presenter->motion_done = false;
+    presenter->motion_camera = {};
+    presenter->fingerprint_memo.clear();
+    submitCommands(presenter);
+}
+
 void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry)
 {
     if (checkOwner(presenter) != RECOMP_D3D_PRESENTER_OK) return;

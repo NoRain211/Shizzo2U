@@ -194,62 +194,65 @@ static bool host_reads_restorable(const void *state, size_t size)
     return *(const unsigned *)state == 0u && recomp_kernel_host_waits() == 0u;
 }
 
+static void append_module(RecompSyncTestModule *table, size_t *count, RecompSyncTestModule module)
+{
+    if (*count >= RECOMP_SYNCTEST_MAX_MODULES) {
+        fprintf(stderr, "recomp synctest: module %s exceeds the %u-module table\n",
+            module.name, (unsigned)RECOMP_SYNCTEST_MAX_MODULES);
+        exit(2);
+    }
+    table[(*count)++] = module;
+}
+
 void recomp_synctest_install_core_modules(const RecompSyncTestModule *extra, size_t extra_count)
 {
-    RecompSyncTestModule table[20];
+    RecompSyncTestModule table[RECOMP_SYNCTEST_MAX_MODULES];
     size_t count = 0u;
     recomp_synctest_set_ram_equal(ram_equal);
-    table[count++] = (RecompSyncTestModule){"cpu", recomp_runtime_state_size(),
+    append_module(table, &count, (RecompSyncTestModule){"cpu", recomp_runtime_state_size(),
         recomp_runtime_state_save, recomp_runtime_state_restore,
-        recomp_runtime_state_equal, NULL, false};
-    table[count++] = (RecompSyncTestModule){"clock", clock_size(), clock_save, clock_restore,
-        NULL, NULL, true};
-    table[count++] = (RecompSyncTestModule){"fibers", recomp_fiber_adapter_state_size(),
+        recomp_runtime_state_equal, NULL, false});
+    append_module(table, &count, (RecompSyncTestModule){"clock", clock_size(), clock_save, clock_restore,
+        NULL, NULL, true});
+    append_module(table, &count, (RecompSyncTestModule){"fibers", recomp_fiber_adapter_state_size(),
         recomp_fiber_adapter_state_save, recomp_fiber_adapter_state_restore,
         recomp_fiber_adapter_state_equal,
-        fibers_restorable, false};
-    table[count++] = (RecompSyncTestModule){"threads", recomp_kernel_thread_state_size(),
+        fibers_restorable, false});
+    append_module(table, &count, (RecompSyncTestModule){"threads", recomp_kernel_thread_state_size(),
         recomp_kernel_thread_state_save, recomp_kernel_thread_state_restore,
-        recomp_kernel_thread_state_equal, threads_restorable, true};
-    table[count++] = (RecompSyncTestModule){"thread_fibers",
+        recomp_kernel_thread_state_equal, threads_restorable, true});
+    append_module(table, &count, (RecompSyncTestModule){"thread_fibers",
         recomp_kernel_thread_fiber_state_size(),
         recomp_kernel_thread_fiber_state_save, recomp_kernel_thread_fiber_state_restore,
-        NULL, thread_fibers_restorable, true};
-    table[count++] = (RecompSyncTestModule){"file_positions",
+        NULL, thread_fibers_restorable, true});
+    append_module(table, &count, (RecompSyncTestModule){"file_positions",
         recomp_kernel_file_state_size(),
         recomp_kernel_file_state_save, recomp_kernel_file_state_restore,
         recomp_kernel_file_state_equal, file_positions_restorable, false, NULL,
-        recomp_kernel_file_state_abort};
-    table[count++] = (RecompSyncTestModule){"allocations", recomp_kernel_memory_state_size(),
+        recomp_kernel_file_state_abort});
+    append_module(table, &count, (RecompSyncTestModule){"allocations", recomp_kernel_memory_state_size(),
         recomp_kernel_memory_state_save, recomp_kernel_memory_state_restore,
-        recomp_kernel_memory_state_equal};
-    table[count++] = (RecompSyncTestModule){"heap", heap_size(), heap_save, heap_restore};
-    table[count++] = (RecompSyncTestModule){"input", recomp_input_adapter_state_size(),
-        recomp_input_adapter_state_save, recomp_input_adapter_state_restore};
-    table[count++] = (RecompSyncTestModule){"d3d8", recomp_d3d8_state_size(),
-        recomp_d3d8_state_save, recomp_d3d8_state_restore, recomp_d3d8_state_equal};
-    table[count++] = (RecompSyncTestModule){"d3d8_resources", recomp_d3d8_resource_state_size(),
+        recomp_kernel_memory_state_equal});
+    append_module(table, &count, (RecompSyncTestModule){"heap", heap_size(), heap_save, heap_restore});
+    append_module(table, &count, (RecompSyncTestModule){"input", recomp_input_adapter_state_size(),
+        recomp_input_adapter_state_save, recomp_input_adapter_state_restore});
+    append_module(table, &count, (RecompSyncTestModule){"d3d8", recomp_d3d8_state_size(),
+        recomp_d3d8_state_save, recomp_d3d8_state_restore, recomp_d3d8_state_equal});
+    append_module(table, &count, (RecompSyncTestModule){"d3d8_resources", recomp_d3d8_resource_state_size(),
         recomp_d3d8_resource_state_save, recomp_d3d8_resource_state_restore,
-        recomp_d3d8_resource_state_equal};
-    table[count++] = (RecompSyncTestModule){"dsound_api", recomp_dsound_api_state_size(),
-        recomp_dsound_api_state_save, recomp_dsound_api_state_restore};
-    table[count++] = (RecompSyncTestModule){"dsound_buffers", recomp_dsound_buffer_state_size(),
+        recomp_d3d8_resource_state_equal});
+    append_module(table, &count, (RecompSyncTestModule){"dsound_api", recomp_dsound_api_state_size(),
+        recomp_dsound_api_state_save, recomp_dsound_api_state_restore});
+    append_module(table, &count, (RecompSyncTestModule){"dsound_buffers", recomp_dsound_buffer_state_size(),
         recomp_dsound_buffer_state_save, recomp_dsound_buffer_state_restore,
-        recomp_dsound_buffer_state_equal};
-    table[count++] = (RecompSyncTestModule){"dsound_effects", recomp_dsound_effects_state_size(),
+        recomp_dsound_buffer_state_equal});
+    append_module(table, &count, (RecompSyncTestModule){"dsound_effects", recomp_dsound_effects_state_size(),
         recomp_dsound_effects_state_save, recomp_dsound_effects_state_restore,
-        recomp_dsound_effects_state_equal, effects_restorable};
-    table[count++] = (RecompSyncTestModule){"save_storage", sizeof(SaveStorageState),
-        save_storage_save, save_storage_restore, NULL, save_storage_restorable, true};
-    table[count++] = (RecompSyncTestModule){"host_reads", sizeof(unsigned),
-        host_reads_save, host_reads_restore, NULL, host_reads_restorable, true};
-    if (extra != NULL) {
-        if (count + extra_count > sizeof table / sizeof *table) {
-            fprintf(stderr, "recomp synctest: %zu modules exceed the %zu-module table\n",
-                count + extra_count, sizeof table / sizeof *table);
-            exit(2);
-        }
-        for (size_t i = 0u; i < extra_count; ++i) table[count++] = extra[i];
-    }
+        recomp_dsound_effects_state_equal, effects_restorable});
+    append_module(table, &count, (RecompSyncTestModule){"save_storage", sizeof(SaveStorageState),
+        save_storage_save, save_storage_restore, NULL, save_storage_restorable, true});
+    append_module(table, &count, (RecompSyncTestModule){"host_reads", sizeof(unsigned),
+        host_reads_save, host_reads_restore, NULL, host_reads_restorable, true});
+    for (size_t i = 0u; i < extra_count; ++i) append_module(table, &count, extra[i]);
     recomp_synctest_set_modules(table, count);
 }
