@@ -507,7 +507,11 @@ Limits of the transport:
   half a second, then sends `D2EN` (the session ended, the player stays in the
   match) or `D2BY` (the player leaves) six times over half a second. A side that
   gets a normal `D2EN` before its own stop frame still runs up to it on the pads
-  it holds, and does not wait there for the last ack.
+  it holds, and does not wait there for the last ack. When neither the ack nor a
+  `D2EN` comes, a side holding every pad finishes after 2 s. For 15 s after a
+  session ends, the transport answers an opponent that still sends with this
+  side's last pads and goodbye (`answer_ended` in `live_transport.c`), so a
+  connection that drops as the match ends removes nobody from the lobby.
 - The grid assumes the 60 Hz progressive mode. With a display slower than
   60 Hz the guest would wait in the presenter queue instead; that is untested.
 

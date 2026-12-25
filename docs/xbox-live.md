@@ -261,7 +261,8 @@ timer ends the fight. Type 17 is the game's join refusal, not a leave, so the
 runner never sends it. After a failed rewind or a
 mispredicted save on either side, both players stay connected and both games'
 own lockstep carries the match on. A fight waits 15 s for a silent opponent
-before it ends, between rounds too.
+before it ends, between rounds too, but only 2 s once it has every pad up to its
+last frame.
 Start opens the game's own online pause menu on the side whose player pressed
 it. Its pause poll reads the active guest port (`g_frontend_active_pad`,
 usually port 0), each console's own controller, and the opponent's pad sits on
