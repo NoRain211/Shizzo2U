@@ -918,7 +918,9 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("run_game.program_manifest", return_value=("hash", 0)), \
                     patch("run_game.sha256", return_value="hash"), \
                     patch("run_game.seed_hdd_cache") as seed, \
+                    patch.dict(os.environ), \
                     patch("run_game.subprocess.Popen") as execute:
+                os.environ.pop("RECOMP_DEDICATION_CARD", None)
                 execute.return_value = runner(0)
                 self.assertEqual(run(None, skip_intro=True, unlock_all=False, story_finale=True,
                                      buttons_polls=[(300, 2)], analog_polls=[(400, 1)], game="doa1u"), 0)
@@ -926,6 +928,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 seed.assert_not_called()
                 command = execute.call_args.args[0]
                 self.assertEqual(command[0], str(runner_path(root, game="doa1u")))
+                self.assertEqual(command[command.index("--disc-root") + 1], str(root / "private/play-disc"))
                 for flag in ("--skip-intro", "--no-unlock-all", "--story-finale"):
                     self.assertNotIn(flag, command)
                 self.assertIn("--input-buttons-pulse-at", command)

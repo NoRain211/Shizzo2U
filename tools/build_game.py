@@ -637,10 +637,12 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
         if doa1u:
             try:
                 doa1u_xbe = selected_xbe("doa1u")
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as error:
                 if not doa2u:
                     raise
                 doa1u_xbe = None
+                print(f"Warning: Dead or Alive 1 Ultimate skipped ({error});"
+                      " continuing with Dead or Alive 2 Ultimate.", flush=True)
             if doa1u_xbe is not None and doa1u_xbe != doa2u_xbe:
                 doa1u_work = ROOT / "private/program-doa1u"
                 if build_only and doa2u and not (doa1u_work / "receipt.json").is_file():
