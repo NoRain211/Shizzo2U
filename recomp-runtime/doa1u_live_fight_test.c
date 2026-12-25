@@ -191,6 +191,8 @@ static void test_hash_ranges_and_equivalence(void)
     CHECK(slow == fast);
 
     /* Excluded host-local bytes must not affect the hash; fight bytes must. */
+    recomp_fast_ram[0x002f2758u] ^= 1u; /* sub_0009EA00 UI box border vertex buffer start */
+    recomp_fast_ram[0x002f277fu] ^= 1u; /* sub_0009EA00 UI box border vertex buffer end */
     recomp_fast_ram[0x002f53b8u] ^= 1u; /* CXHVEngine KTIMER DueTime */
     recomp_fast_ram[0x0030f9b4u] ^= 1u; /* g_player_pad_index[0] */
     recomp_fast_ram[0x00331520u] ^= 1u; /* Live UI prompt UTF-16 buffer */
@@ -198,6 +200,16 @@ static void test_hash_ranges_and_equivalence(void)
     recomp_fast_ram[0x00900000u] ^= 1u; /* outside kept spans */
     CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
+
+    recomp_fast_ram[0x002f2757u] ^= 1u; /* byte immediately before sub_0009EA00 vertex buffer stays hashed */
+    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast != slow);
+    recomp_fast_ram[0x002f2757u] ^= 1u;
+
+    recomp_fast_ram[0x002f2780u] ^= 1u; /* byte immediately after sub_0009EA00 vertex buffer stays hashed */
+    CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast != slow);
+    recomp_fast_ram[0x002f2780u] ^= 1u;
 
     recomp_fast_ram[0x0030d9c0u] ^= 1u; /* g_fighters[0].life */
     CHECK(recomp_snapshots_hash_ranges(recomp_fast_ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&

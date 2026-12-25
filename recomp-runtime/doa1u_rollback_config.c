@@ -13,6 +13,7 @@ static const RecompRamRange doa1u_hash_kept[] = {
    Every range is verified against Doa1.xbe lifted code and 2-player dumps. */
 static const RecompRamRange doa1u_hash_own[] = {
     {0x002e670cu, 0x002e6710u}, /* loc_000826EF: GetTickCount() for 1s link-status poll */
+    {0x002f2758u, 0x002f2780u}, /* sub_0009EA00: static 2-vertex DrawVerticesUP(0x166270) scratch for 2D UI box borders (local pause/quit dialog; written before every draw, read only by draw) */
     {0x002f538cu, 0x002f5390u}, /* CXHVEngine (0x2f5380) +0x0c DPC/work pending flag */
     {0x002f53b8u, 0x002f53c0u}, /* CXHVEngine (0x2f5380) KTIMER 64-bit DueTime (DPC sub_000B97B7) */
     {0x002f5548u, 0x002f554cu}, /* XHV subobject (0x2f553c, vtable 0x282298) +0x0c pending flag */
@@ -51,7 +52,9 @@ static const RecompRamRange doa1u_hash_own[] = {
 /* Zeroed at session start so both peers begin with matching pads, clean scratch,
    and no post-match victory-pose leftovers from the previous match. */
 static const RecompRamRange doa1u_session_clear_ranges[] = {
+    {0x00301e50u, 0x00301e54u}, /* loc_0001690A fighter prev state-duration counter[2] (not reset between matches) */
     {0x00301f98u, 0x00301f99u}, /* sub_00016D5F input ring lag-2 slot (loc_00016568 only zeroes 0x302398) */
+    {0x0030226cu, 0x00302270u}, /* loc_0001690A fighter curr state-duration counter[2] (copied to 0x301e50 on init) */
     {0x003026d8u, 0x003026d9u}, /* sub_00016D5F input ring lag-1 slot (left over from previous match) */
     {0x003047c0u, 0x003047ccu}, /* sub_00022CB0 write-before-read camera scratch (left over from demo) */
     {0x003076f0u, 0x00307858u}, /* sub_00034830 sphere hurtbox centres A (2 x 15 x 12 B, victory leftover) */
