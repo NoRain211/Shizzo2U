@@ -23,8 +23,8 @@ extern "C" {
    stays silent. A changed folder is picked up within a second, mid-game.
 
    Call install at each boot. Each fighter's voices follow the player's PC
-   SETTINGS row, online too: they are host audio only, and a rollback's re-run
-   frames voice only hits no earlier run of that frame voiced. */
+   SETTINGS row, online too: they are host audio only, and rollback rewinds
+   their state so removed hits stop and surviving hits keep playing smoothly. */
 void recomp_hit_voice_install(const char *directory);
 /* The PC Settings row: 0 Off, 1 Quiet, 2 Normal, 3 Loud. */
 void recomp_hit_voice_set_choice(unsigned choice);
@@ -35,9 +35,15 @@ RecompFunction recomp_hit_voice_lookup_manual(uint32_t guest_address);
    the clips fed. */
 void recomp_hit_voice_frame(void);
 /* Set by netplay before each rollback session frame: its number, and whether
-   it runs again a frame already shown. A side's hit is voiced once per frame.
-   UINT32_MAX ends the session. */
+   it runs again a frame already shown. Hidden rerun frames update rewound state
+   and reconcile host audio on return to a visible frame. UINT32_MAX ends the
+   session. */
 void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying);
+/* Rollback / SyncTest state for hit-voice pain meters, replay events and active
+   logical clips so a rewind behaves as if the removed frames never ran. */
+size_t recomp_hit_voice_state_size(void);
+void recomp_hit_voice_state_save(void *saved);
+void recomp_hit_voice_state_restore(const void *saved);
 /* Live mix context from DOA2U's 3D DirectSound voices: in-game volume
    (1/100 dB), stage reverb wet send (0..1), and mute state (Jukebox).
    Sampled once per presented frame. Turning mute on immediately flushes any

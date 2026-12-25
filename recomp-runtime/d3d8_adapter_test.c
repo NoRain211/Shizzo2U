@@ -1331,6 +1331,32 @@ int main(void)
             passed &= call(0x344450u, arguments, 3u, NULL);
             passed &= expect("the next poll takes the result",
                 recomp_runtime.registers.eax == 0u && *recomp_memory_u32(OUTPUT) == 610u);
+            /* GPU visibility counts and completion timing stay out of SyncTest compares. */
+            unsigned char *vis_resolved = malloc(recomp_d3d8_state_size());
+            unsigned char *vis_other_count = malloc(recomp_d3d8_state_size());
+            passed &= expect("visibility compare buffers allocated",
+                vis_resolved != NULL && vis_other_count != NULL);
+            if (vis_resolved != NULL && vis_other_count != NULL) {
+                recomp_d3d8_state_save(vis_resolved);
+                passed &= expect("pending vs resolved visibility compares equal",
+                    recomp_d3d8_state_equal(visibility_state, vis_resolved, recomp_d3d8_state_size()));
+                passed &= call(0x3457c0u, arguments, 0u, NULL);
+                passed &= call(0x345860u, arguments, 1u, NULL);
+                visibility_pixels = 999u;
+                passed &= call(0x344450u, arguments, 3u, NULL);
+                recomp_d3d8_state_save(vis_other_count);
+                passed &= expect("different visibility pixel counts compare equal",
+                    recomp_d3d8_state_equal(vis_resolved, vis_other_count, recomp_d3d8_state_size()));
+                passed &= call(0x3457c0u, arguments, 0u, NULL); /* opens visibility_open */
+                recomp_d3d8_state_save(vis_other_count);
+                passed &= expect("non-visibility d3d8 state still compares unequal",
+                    !recomp_d3d8_state_equal(vis_resolved, vis_other_count, recomp_d3d8_state_size()));
+                passed &= call(0x345860u, arguments, 1u, NULL); /* close it back */
+                visibility_pixels = 305u;
+                passed &= call(0x344450u, arguments, 3u, NULL);
+                free(vis_resolved);
+                free(vis_other_count);
+            }
             free(visibility_state);
         }
         flush_count = saved_flush_count;
