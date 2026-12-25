@@ -540,6 +540,7 @@ def build_lock():
 
 def build(build_only=False, lift_only=False, iso=None, disassemble=False, extractor=None, update=False,
           doa2u=True, doa1u=True):
+    """Build the selected games and return the names of those built."""
     if not doa2u and not doa1u:
         raise ValueError("Select at least one game to build")
     # An ISO build and run_game.py's rebuild after an update pin Capstone and check the validated program.
@@ -642,6 +643,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 if not doa2u:
                     raise
                 doa1u_xbe = None
+                print("Warning: Dead or Alive 1 Ultimate skipped (no supported Doa1.xbe on this disc);"
+                      " continuing with Dead or Alive 2 Ultimate.", flush=True)
             if doa1u_xbe is not None and doa1u_xbe != doa2u_xbe:
                 doa1u_work = ROOT / "private/program-doa1u"
                 if build_only and doa2u and not (doa1u_work / "receipt.json").is_file():
@@ -804,6 +807,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             precompile_shaders(logs)
         if iso is not None and not build_only:
             drop_owned_extraction()
+        return set(built)
     finally:
         if ffmpeg_future is not None:
             ffmpeg_future.result()
@@ -949,8 +953,8 @@ def main():
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
-            build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update,
-                  doa2u=not args.doa1u_only, doa1u=not args.doa2u_only)
+            built = build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update,
+                          doa2u=not args.doa1u_only, doa1u=not args.doa2u_only)
             if optional_selected:
                 remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
@@ -970,6 +974,9 @@ def main():
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))
+    # The launchers read this last line, so DOA1U never goes missing silently.
+    if not args.lift_only and not args.doa2u_only and "doa1u" not in built:
+        print("Built without DOA1 Ultimate", flush=True)
     return 0
 
 

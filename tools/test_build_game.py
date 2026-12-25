@@ -553,7 +553,7 @@ class SoundtrackTests(unittest.TestCase):
         (self.root / "jukebox").mkdir()
 
     def run_main(self, argv, call):
-        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+        with patch("build_game.ROOT", self.root), patch("build_game.build", return_value={"doa2u", "doa1u"}), \
                 patch("build_game.sys.argv", ["build_game.py", *argv]), \
                 patch("build_game.subprocess.call", call):
             output = io.StringIO()
@@ -899,13 +899,18 @@ class Doa1uBuildTests(unittest.TestCase):
             root = Path(folder)
             with patch("build_game.ROOT", root), patch("build_game.build") as run_build, \
                     patch("build_game.subprocess.call", return_value=0):
-                for argv, expected_doa2u, expected_doa1u in (
-                        ([], True, True),
-                        (["--doa2u-only"], True, False),
-                        (["--doa1u-only"], False, True)):
+                for argv, expected_doa2u, expected_doa1u, built, skipped in (
+                        ([], True, True, {"doa2u", "doa1u"}, False),
+                        ([], True, True, {"doa2u"}, True),
+                        (["--doa2u-only"], True, False, {"doa2u"}, False),
+                        (["--doa1u-only"], False, True, {"doa1u"}, False)):
                     run_build.reset_mock()
-                    with patch("build_game.sys.argv", ["build_game.py", *argv]):
+                    run_build.return_value = built
+                    output = io.StringIO()
+                    with patch("build_game.sys.argv", ["build_game.py", *argv]), contextlib.redirect_stdout(output):
                         self.assertEqual(main(), 0)
+                    # The launchers read this from the last line of the log.
+                    self.assertEqual(output.getvalue().endswith("Built without DOA1 Ultimate\n"), skipped)
                     self.assertEqual(run_build.call_args.kwargs["doa2u"], expected_doa2u)
                     self.assertEqual(run_build.call_args.kwargs["doa1u"], expected_doa1u)
 
@@ -998,7 +1003,8 @@ class Doa1uBuildTests(unittest.TestCase):
                         patch.dict("sys.modules", {"capstone": capstone, "PIL": pil}):
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
-                        build(update=True)
+                        built = build(update=True)
+                    self.assertEqual(built, {"doa2u"} if doa1u_fails else {"doa2u", "doa1u"})
                     doa2_receipt = json.loads((root / "private/program/receipt.json").read_text(encoding="utf-8"))
                     self.assertEqual(doa2_receipt["version"], "0.9.0")
                     configure_cmd, build_cmd = cmake_calls[0], cmake_calls[1]

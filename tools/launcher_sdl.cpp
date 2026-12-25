@@ -1260,9 +1260,10 @@ struct Launcher {
                     choice[HIT_VOICES] = latest.hit_voice_volume == "quiet" ? 1 : latest.hit_voice_volume == "loud" ? 3 : 2;
                 }
             }
-            // A DOA1U lift failure does not fail the build.
-            notice = built && !needs_rebuild ? "Build complete. Choose Play (or press F5) to start"
-                                             : "Built without DOA1 Ultimate (see private/build.log)";
+            // A missing or failed DOA1U does not fail the build; build_game.py's last line says so.
+            notice = logTail().rfind("Built without DOA1 Ultimate", 0) == 0
+                ? "Built without DOA1 Ultimate (see private/build.log)"
+                : "Build complete. Choose Play (or press F5) to start";
             if (menu == kGamePage) { in_page = true; row = kPlayRow; scroll_px = 0; }
         } else {
             const std::string tail = logTail();

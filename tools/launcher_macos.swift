@@ -994,9 +994,10 @@ final class LauncherView: NSView {
                     hitVoices.index = vol == "quiet" ? 1 : vol == "loud" ? 3 : hitVoices.defaultIndex
                 }
             }
-            // A DOA1U lift failure does not fail the build.
-            notice = built && !needsRebuild ? "Build complete. Choose Play (or press F5) to start"
-                                            : "Built without DOA1 Ultimate (see private/build.log)"
+            // A missing or failed DOA1U does not fail the build; build_game.py's last line says so.
+            notice = logTail().hasPrefix("Built without DOA1 Ultimate")
+                ? "Built without DOA1 Ultimate (see private/build.log)"
+                : "Build complete. Choose Play (or press F5) to start"
             if tab == LauncherView.gamePage { inPage = true; row = 0; scrollPx = 0 }
         } else {
             let tail = logTail()

@@ -326,6 +326,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             save = disc / ".recomp-storage/profile"
             save.parent.mkdir(parents=True)
             save.write_text("user save")
+            # Another dump of the same disc can spell the name in another case.
+            (disc / "GAME.input").write_bytes(b"synthetic input")
             with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
                     patch("run_game.program_manifest", return_value=("hash", 0)), \
                     patch("run_game.sha256", return_value="hash"), \
@@ -345,7 +347,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
                     str(runner_path(root)),
-                    "--xbe", str(disc / selected.name), "--disc-root", str(disc)])
+                    "--xbe", str(disc / "GAME.input"), "--disc-root", str(disc)])
                 self.assertEqual(run(None, skip_intro=True), 0)
                 self.assertEqual(execute.call_args.args[0][-1], "--skip-intro")
                 self.assertEqual(run(None, unlock_all=False), 0)
