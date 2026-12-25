@@ -1223,6 +1223,19 @@ class Doa4LayoutTests(unittest.TestCase):
         # fist (1), chop (7), and slightly shifted authored code 13 (10) stay on their APA codes.
         self.assertEqual(keys, [0, 1, 2, 3, 2, 7, 8, 10])
 
+        # If the right hand has more poses than the left hand (e.g. left has 10, right has 11),
+        # candidates must stay within the shared count (< 10) so hand_sets never indexes out of range.
+        doa4_poses_asym = np.concatenate([doa4_poses, [relaxed_curl]], axis=0)  # pose 11 matches relaxed_curl
+        def asym_info(_model, slot):
+            return (None, 0, 0, 0, 12 if slot == 0 else 10)
+        with mock.patch.object(costume_doa4, "mpp_info", side_effect=asym_info), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses_asym)):
+            asym_keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        self.assertTrue(all(k < 10 for k in asym_keys), asym_keys)
+        self.assertEqual(asym_keys[4], 2)
+
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_hand_sets_shares_positions_across_normal_seams_and_weld_per_object(self):
         np = costume_format.np

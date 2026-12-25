@@ -542,7 +542,10 @@ def _hand_pose_keys(model, template, size, count):
                 keys[sub] = ch4[min(idx, len(ch4) - 1)] if ch4 else src
 
     stock = apv_sets(template)[0][3]
-    poses = mpp(model, 0)[2]
+    poses = mpp(model, 0)[2][:count]
+    if not len(poses):
+        return [0] * size
+    count = len(poses)
     ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
     sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
     dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
@@ -610,6 +613,9 @@ def pose_keys(model, template, slot, size):
     if model.name.startswith("kas") and slot in (2, 3):
         return {2: [0, 1, 1, 1, 3, 2, 1], 3: [0, 1, 4, 6, 2, 6, 7, 5, 3, 1]}[slot]
     if slot == 0:
+        left_info = mpp_info(model, 1)
+        if left_info:
+            count = min(count, left_info[4])
         return _hand_pose_keys(model, template, size, count)
     k = slot - 1
     doa4_pairs, _ = _doa4_apa_table(model.body_cat, k)
