@@ -68,7 +68,8 @@ Everything the native PC port adds or changes, in detail. See the
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
-  8-bit alpha art. Set `RECOMP_UI_UPSCALE=0` to disable.
+  8-bit alpha art. Turn off **Video > UI Upscaling** in the launcher to keep the
+  original art (`RECOMP_UI_UPSCALE=0` when starting the runner by hand).
 - **Windows HDR (Vulkan):** On a Windows HDR display, Vulkan presents through
   an scRGB swapchain at the window's SDR white level so it composes like
   Direct3D 11 and 12. Set `RECOMP_D3D_HDR=0` to disable.
@@ -190,6 +191,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   - **BONUS:** Watch, Replay, Ranking, Collection, CG Gallery, **Jukebox**
     (offline), Booster
   - **QUIT GAME:** Closes the game immediately.
+
+  Set **Gameplay > Main Menu** to **Original** in the launcher to list every mode
+  in one row as on the Xbox, followed by PC Settings, Jukebox and Quit Game.
 - **Versus against the CPU (1 controller).** Normal and Tag Versus can be
   played solo against the CPU using a single controller (at the CPU difficulty
   from Options). You pick both sides' fighters: yours first, then the CPU's.
@@ -377,7 +381,8 @@ in-game music.
 - **Albums** include DOA2U's 50 tracks, **DOA2U-MOVIES** and **DOA1U** from
   Disc 2, plus your own **USER** album. The build searches for **DOA3**,
   **DOA4**, **DOAX** (Xtreme Beach Volleyball) and **DOAD** (Dimensions).
-  Choose **Add Disc** for a missing image or **Continue** to skip it.
+  Choose **Skip** to leave out a found image, **Add Disc** for a missing one or
+  **Continue** to go on without it.
   Dimensions needs a decrypted `.cci` or `.3ds` image or an extracted RomFS
   folder.
 - **Import later** using any of these options:
@@ -473,8 +478,8 @@ saved `private/launcher.json` settings.
 - **All platforms:** **Game** (Start Game, Disc 2 ISO; choosing or dropping the
   ISO starts the build automatically), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
-  (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
+  Ambient Occlusion, Lighting, UI Upscaling), **Audio** (Output, Hit Voices), **Gameplay**
+  (Intro Movies, Main Menu, Unlocks, CPU Costumes, Dedication Card, Free Camera,
   Swimsuits, Start In Favorite, Texture Dump, Keyboard Player), and **Updates** (Release Check, Check at Startup).
 - **Windows and macOS:** **Gameplay > DOAXBV Disc** picker (Linux and Steam Deck
   read a DOAXBV `.iso` in `private/` or `private/doaxbv-path.txt`).

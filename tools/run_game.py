@@ -118,7 +118,8 @@ def saved_settings():
     for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
                         ("vrr", "vrr"), ("skipIntro", "skip_intro"),
                         ("surround", "surround"), ("unlockAll", "unlock_all"), ("vulkan", "vulkan"),
-                        ("d3d12", "d3d12"), ("freeCamera", "free_camera"), ("randomCpuCostumes", "random_cpu_costumes")):
+                        ("d3d12", "d3d12"), ("freeCamera", "free_camera"), ("randomCpuCostumes", "random_cpu_costumes"),
+                        ("uiUpscale", "ui_upscale"), ("menuCategories", "menu_categories")):
         if isinstance(saved.get(key), bool):
             options[option] = saved[key]
     # Direct3D 12 is SDL_GPU on another driver, so like the launchers it needs "vulkan" too.
@@ -237,7 +238,8 @@ def settings_env(env, cli, saved, swimsuits=None):
                          ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"), ("RECOMP_D3D_AO", "ao"),
                          ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
                          ("RECOMP_FREE_CAMERA", "free_camera"),
-                         ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes")):
+                         ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes"),
+                         ("RECOMP_UI_UPSCALE", "ui_upscale"), ("RECOMP_MENU_CATEGORIES", "menu_categories")):
         value = options.get(option)
         if value is not None:
             env[name] = value if isinstance(value, str) else str(int(value))
@@ -348,7 +350,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None):
+        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None,
+        ui_upscale=None, menu_categories=None):
     """saved: settings left as None take launcher.json's choices (settings_env)."""
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
@@ -364,7 +367,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
     cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, ao=ao, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
-               dump_textures=dump_textures, lighting=lighting, fps=fps)
+               dump_textures=dump_textures, lighting=lighting, fps=fps,
+               ui_upscale=ui_upscale, menu_categories=menu_categories)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
     if d3d12 and sys.platform == "win32":
@@ -505,6 +509,10 @@ if __name__ == "__main__":
                         help="Darkens creases and contact areas with screen-space ambient occlusion")
     parser.add_argument("--lighting", choices=("original", "per-pixel"),
                         help="Lights characters and stages per pixel instead of per vertex")
+    parser.add_argument("--ui-upscale", action=argparse.BooleanOptionalAction, default=None,
+                        help="Redraw menus, fonts and the HUD larger with xBRZ")
+    parser.add_argument("--menu-categories", action=argparse.BooleanOptionalAction, default=None,
+                        help="Group the main menu's modes; --no-menu-categories lists them in one row as on the Xbox")
     parser.add_argument("--surround", action=argparse.BooleanOptionalAction, default=None,
                         help="Output 5.1 through the game's own surround mix")
     parser.add_argument("--vrr", action=argparse.BooleanOptionalAction, default=None,
@@ -564,7 +572,8 @@ if __name__ == "__main__":
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
                              args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
-                             swimsuits=args.swimsuits))
+                             swimsuits=args.swimsuits, ui_upscale=args.ui_upscale,
+                             menu_categories=args.menu_categories))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

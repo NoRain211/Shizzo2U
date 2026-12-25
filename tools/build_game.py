@@ -22,6 +22,7 @@ from optional_discs import (
     disc_partially_imported,
     discover_discs,
     ensure_numpy,
+    forget_skipped_discs,
     import_optional_assets,
     plan_optional_discs,
     prompt_missing_discs,
@@ -837,6 +838,8 @@ def main():
             build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
             if optional_selected:
                 remember_discs(ROOT, optional_selected)
+            if args.iso is not None and not args.lift_only:
+                forget_skipped_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

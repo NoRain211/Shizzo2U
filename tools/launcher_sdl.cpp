@@ -50,9 +50,9 @@ const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES, MUSIC_FOLDER,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
+    SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, PLAY, CHRISTIE,
     ITEM_COUNT
@@ -67,12 +67,14 @@ const Row kRows[] = {
     {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS"},
     {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves original look"},
     {"Lighting", 2, false, nullptr, "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting"},
+    {"UI Upscaling", 2, true, nullptr, "Redraws menus, fonts and HUD smoother with xBRZ"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the camera; 16:9 menus keep their shape"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights"},
     {"Music Folder", 1, false, "User Music", "Open user_music for MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
+    {"Main Menu", 2, false, nullptr, "Original lists every mode in one row, ungrouped"},
     {"Unlocks", 2, false, nullptr, "Earn offers profile-earned items; Everything never saves"},
     {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
@@ -93,11 +95,11 @@ struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows;
 const Page kPages[] = {
     {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE}},
     {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
         {SURROUND, HIT_VOICES, MUSIC_FOLDER}},
     {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and keyboard", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
+        {SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -112,6 +114,8 @@ struct Settings {
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
     bool ao = false;
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
+    bool ui_upscale = true;
+    bool menu_categories = true;
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
     int fps = 60; // 60, 120, 180 or 240
     bool surround = false;
@@ -327,6 +331,8 @@ Settings loadSettings(const std::string &path)
     settings.sharpen = entryStr(entries, "sharpen", "off");
     settings.ao = entryBool(entries, "ambientOcclusion", false);
     settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
+    settings.ui_upscale = entryBool(entries, "uiUpscale", true);
+    settings.menu_categories = entryBool(entries, "menuCategories", true);
     // Settings saved before 16:10 hold only a widescreen flag.
     settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
     settings.fps = entryInt(entries, "fps", 60);
@@ -375,6 +381,8 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("sharpen", std::string("\"") + settings.sharpen + "\"");
     put("ambientOcclusion", settings.ao ? "true" : "false");
     put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
+    put("uiUpscale", settings.ui_upscale ? "true" : "false");
+    put("menuCategories", settings.menu_categories ? "true" : "false");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
     put("fps", std::to_string(settings.fps));
@@ -606,6 +614,7 @@ struct Launcher {
         case SURROUND: return value ? "5.1" : "Stereo";
         case HIT_VOICES: return kHitVoiceLabels[value];
         case SKIP_INTRO: return value ? "Skip" : "Play";
+        case MAIN_MENU: return value ? "Original" : "Grouped";
         case UNLOCKS: return value ? "Earn" : "Everything";
         case CPU_COSTUMES: return value ? "Random" : "Default";
         case DEDICATION: return value ? "Hide" : "Show";
@@ -992,20 +1001,25 @@ struct Launcher {
     {
         while (optional_prompt_index < optional_discs.size()) {
             OptionalDisc &disc = optional_discs[optional_prompt_index];
-            if (disc.imported || !disc.found.empty()) {
+            if (disc.imported) {
                 ++optional_prompt_index;
                 optional_last_error.clear();
                 continue;
             }
             std::string message;
             if (!optional_last_error.empty()) message = optional_last_error + "\n\n";
-            message += "Optional " + disc.title + " disc not found (" + disc.summary + ").\n\n"
-                "Choose Add Disc to include it in this build, or Continue without it.";
+            const bool found = !disc.found.empty();
+            if (found)
+                message += "Found " + disc.title + " disc (" + disc.summary + "):\n" + disc.found + "\n\n"
+                    "Choose Use Disc to include it in this build, or Skip to leave it out.";
+            else
+                message += "Optional " + disc.title + " disc not found (" + disc.summary + ").\n\n"
+                    "Choose Add Disc to include it in this build, or Continue without it.";
             const std::string title = "Optional " + disc.title + " Disc";
             const SDL_MessageBoxButtonData buttons[] = {
                 {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-                {0, 2, "Continue"},
-                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Add Disc"},
+                {0, 2, found ? "Skip" : "Continue"},
+                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, found ? "Use Disc" : "Add Disc"},
             };
             SDL_MessageBoxData box{};
             box.flags = SDL_MESSAGEBOX_INFORMATION;
@@ -1021,7 +1035,8 @@ struct Launcher {
                 notice = "Build cancelled";
                 return;
             }
-            if (chosen == 2) {
+            if (chosen == 2 || found) {
+                if (chosen == 2) disc.found.clear();
                 ++optional_prompt_index;
                 optional_last_error.clear();
                 continue;
@@ -1671,6 +1686,8 @@ int main(int argc, char **argv)
     launcher.defaults[SHARPEN] = 0;
     launcher.defaults[AO] = 0;
     launcher.defaults[LIGHTING] = 0;
+    launcher.defaults[UI_UPSCALE] = 1;
+    launcher.defaults[MAIN_MENU] = 0; // grouped
     launcher.defaults[WIDESCREEN] = 1; // 16:9
     launcher.defaults[FPS] = 0; // 60 fps
     launcher.defaults[SURROUND] = 0;
@@ -1691,6 +1708,8 @@ int main(int argc, char **argv)
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
         std::max(settings.msaa, 1)) - std::begin(kSamples)) - 1;
     launcher.choice[SMAA] = settings.smaa ? 1 : 0;
+    launcher.choice[UI_UPSCALE] = settings.ui_upscale ? 1 : 0;
+    launcher.choice[MAIN_MENU] = settings.menu_categories ? 0 : 1;
     launcher.choice[LIGHTING] = settings.per_pixel_lighting ? 1 : 0;
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
@@ -1929,6 +1948,8 @@ int main(int argc, char **argv)
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
         settings.ao = launcher.choice[AO] != 0;
         settings.per_pixel_lighting = launcher.choice[LIGHTING] != 0;
+        settings.ui_upscale = launcher.choice[UI_UPSCALE] != 0;
+        settings.menu_categories = launcher.choice[MAIN_MENU] == 0;
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];
         if (launcher.choice[WIDESCREEN] == 3) {
             const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());

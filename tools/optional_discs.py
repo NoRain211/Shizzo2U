@@ -519,6 +519,19 @@ def remember_discs(root, discs):
     return _update_settings(root, mutate)
 
 
+def forget_skipped_discs(root, selected):
+    """Drop the saved source of each disc a build left out, unless it is fully imported, so later starts do not import it."""
+    def mutate(settings):
+        keys = [spec["settings_key"] for spec in OPTIONAL_DISCS
+                if spec["id"] not in selected and settings.get(spec["settings_key"])
+                and not disc_imported(root, spec["id"])]
+        for key in keys:
+            del settings[key]
+        return bool(keys)
+
+    return _update_settings(root, mutate)
+
+
 def enable_hit_voices(root):
     """Turn Hit Voices on in private/launcher.json after a fresh DOA4 voice import."""
     def mutate(settings):
@@ -868,9 +881,9 @@ def _clean_user_path(raw):
 
 
 def prompt_missing_discs(plan, input_fn=input, output=None):
-    """Interactively prompt in a terminal for any optional disc not yet imported or found.
+    """Interactively prompt in a terminal for each optional disc not yet imported.
 
-    Returns {disc_id: Path} of discs ready to import (combining auto-found and newly added).
+    Returns {disc_id: Path} of discs ready to import (combining accepted auto-found and newly added).
     """
     out = sys.stdout if output is None else output
     selected = {}
@@ -878,9 +891,16 @@ def prompt_missing_discs(plan, input_fn=input, output=None):
         if entry["imported"]:
             continue
         if entry["found"]:
-            selected[entry["id"]] = Path(entry["found"])
             if entry["source"] == "found":
-                print(f"Found {entry['title']} disc: {entry['found']}", file=out, flush=True)
+                print(f"\nFound {entry['title']} disc: {entry['found']} ({entry['summary']}).", file=out, flush=True)
+                try:
+                    answer = input_fn("[U]se it or [S]kip it? [U]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print(file=out, flush=True)
+                    continue
+                if answer in ("s", "skip", "n", "no"):
+                    continue
+            selected[entry["id"]] = Path(entry["found"])
             continue
 
         print(f"\nOptional {entry['title']} disc not found ({entry['summary']}).", file=out, flush=True)
