@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DOA2U_RECOMP_CUSTOM_STAGE_BUNDLE_H
+#define DOA2U_RECOMP_CUSTOM_STAGE_BUNDLE_H
+
+#include "custom_stage_hazards.h"
+#include "custom_stage_particles.h"
+#include "custom_stage_ribbons.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Internal host-side bundle discovery, stage.json parsing, and collision.bin
+   validation for custom_stages.c. No guest memory or register dependencies. */
+
+enum {
+    CUSTOM_STAGE_MAX = 8,
+    CUSTOM_MODEL_MAX = 640,
+    CUSTOM_AREA_MAX = 16,
+    CUSTOM_TRANSITION_MAX = 16,
+    CUSTOM_MODEL_TABLE_MAX = 640,
+    CUSTOM_PATH_SIZE = 1024,
+    CUSTOM_NAME_SIZE = 64,
+    CUSTOM_XPR_LIMIT = 0x600000u,
+    CUSTOM_BIN_LIMIT = 0x80000u,
+    CUSTOM_XPR_MAGIC = 0x30525058u,
+    CUSTOM_RETAIL_STAGE_LIMIT = 0x47u,
+    CUSTOM_LIGHT_COUNT = 4,
+    CUSTOM_LIGHT_WORDS = 20,
+    CUSTOM_FOG_WORDS = 8,
+    /* "effects" (docs/stages.md, section 2.6) */
+    CUSTOM_FADE_MAX = 32,
+    CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
+    CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
+    CUSTOM_FLIPBOOK_MAX = 4,
+    CUSTOM_FLIPBOOK_FRAME_MAX = 64,
+    CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
+    CUSTOM_LIGHT_POOL_MAX = 16,
+    CUSTOM_LIGHT_RIG_MAX = 8,
+    CUSTOM_RIG_MODEL_MAX = 16,
+    CUSTOM_STRIKE_MAX = 16,
+    CUSTOM_WIND_BYTES = 52,
+};
+
+/* A piece that fades out while it hides a fighter from the camera, or sits
+   in front of the camera: its occluder is a triangle mesh in stage space. */
+typedef struct CustomFadePiece {
+    uint32_t model_index;
+    float min_alpha;
+    float sphere[4];
+    uint16_t first_vertex, vertex_count, first_triangle, triangle_count;
+} CustomFadePiece;
+
+typedef struct CustomFlipbookInstance {
+    float pos[3], scale[3];
+    uint32_t phase;
+    int32_t fade; /* the CustomFadePiece whose alpha it takes, or -1 */
+} CustomFlipbookInstance;
+
+/* Models drawn in turn as one looping animation, with a sine wobble on each
+   axis. rot_order names the rotations in the order their matrices multiply
+   after the scale, as "xyz" does for a placement's rot. */
+typedef struct CustomFlipbook {
+    uint32_t frames[CUSTOM_FLIPBOOK_FRAME_MAX];
+    unsigned frame_count, instance_count;
+    uint32_t period;
+    float rot[3];
+    float wobble[3];
+    uint32_t wobble_period[3];
+    char rot_order[4];
+    CustomFlipbookInstance instances[CUSTOM_FLIPBOOK_INSTANCE_MAX];
+} CustomFlipbook;
+
+/* Models drawn with their own four lights: each a light_pool entry, or -1 for
+   the stage's light. A storm flash swaps in flash_lights while it lasts. */
+typedef struct CustomLightRig {
+    uint32_t models[CUSTOM_RIG_MODEL_MAX];
+    unsigned model_count;
+    int8_t lights[CUSTOM_LIGHT_COUNT], flash_lights[CUSTOM_LIGHT_COUNT];
+    bool has_flash;
+} CustomLightRig;
+
+/* Lightning: a strike at random, which lights the stage from above (light 0,
+   with the others dimmed) while it lasts and moves the flash pool light to it.
+   A near strike lets the fade pieces fade out whole. */
+typedef struct CustomStorm {
+    bool enabled;
+    uint32_t delay, cooldown, duration, flash_frames, flash_fade, flash_peak;
+    uint32_t chance, far_chance; /* one in N frames, 0 never */
+    float flash_height, ambient_dim, flash_base, flash_flicker, light_dim;
+    float strikes[CUSTOM_STRIKE_MAX][3], far_strikes[CUSTOM_STRIKE_MAX][3];
+    unsigned strike_count, far_strike_count;
+    int32_t flash_light, dim_light; /* light_pool entries, or -1 */
+} CustomStorm;
+
+typedef struct CustomEffects {
+    CustomFadePiece fades[CUSTOM_FADE_MAX];
+    unsigned fade_count;
+    float fade_reach, fade_rate, fade_cut, fade_near;
+    float occluder_vertices[CUSTOM_OCCLUDER_VERTEX_MAX][3];
+    uint16_t occluder_triangles[CUSTOM_OCCLUDER_TRIANGLE_MAX][3];
+    unsigned occluder_vertex_count, occluder_triangle_count;
+    CustomFlipbook flipbooks[CUSTOM_FLIPBOOK_MAX];
+    unsigned flipbook_count;
+    uint32_t light_pool[CUSTOM_LIGHT_POOL_MAX][CUSTOM_LIGHT_WORDS];
+    unsigned light_pool_count;
+    CustomLightRig rigs[CUSTOM_LIGHT_RIG_MAX];
+    unsigned rig_count;
+    CustomStorm storm;
+    CustomArcs arcs;
+    CustomParticles particles;
+    CustomElectrocution electrocution;
+    bool has_wind;
+    uint8_t wind[CUSTOM_WIND_BYTES];
+} CustomEffects;
+
+typedef struct CustomModel {
+    uint32_t model_index;
+    float pos[3];
+    float basis[9]; /* scale, then X, Y and Z rotations */
+} CustomModel;
+
+typedef struct CustomArea {
+    uint32_t grid_w, grid_h;
+    float cell_size, height_scale, base_y, min_x, min_z, max_x, max_z;
+    uint32_t subarea_index, wall_count;
+    bool allow_fall;
+    bool danger_walls; /* a hit on a danger wall (types 0x14, 0x15, 0x26) punishes */
+} CustomArea;
+
+typedef struct CustomTransition {
+    uint32_t from_area;
+    float dx, dy, dz;
+    uint32_t yaw;
+    int32_t swap_slot, mode_override, skip_xform;
+} CustomTransition;
+
+typedef struct CustomStage {
+    uint8_t id;
+    char name[CUSTOM_NAME_SIZE];
+    char xpr_path[CUSTOM_PATH_SIZE];
+    bool tag_allowed;
+    uint8_t sfx_bank;
+    float shadow;
+    /* "lighting": rows in the layout of the game's per-stage tables
+       (docs/stages.md, section 1.4): four 20-dword light rows and one fog row. */
+    bool has_lights, has_fog;
+    uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
+    uint32_t fog[CUSTOM_FOG_WORDS];
+    CustomModel models[CUSTOM_MODEL_MAX];
+    CustomArea areas[CUSTOM_AREA_MAX];
+    CustomTransition transitions[CUSTOM_TRANSITION_MAX];
+    unsigned model_count, area_count, transition_count;
+    CustomEffects effects;
+    uint8_t *collision; /* validated at install, copied at each load */
+    size_t collision_size;
+} CustomStage;
+
+uint8_t *custom_stage_read_file(const char *path, size_t limit, size_t *size);
+uint32_t custom_stage_le32(const uint8_t *p);
+unsigned custom_stage_scan_mods(const char *mods_root, CustomStage out[CUSTOM_STAGE_MAX],
+    const uint8_t ids[CUSTOM_STAGE_MAX], uint64_t *digest_out);
+
+#endif

@@ -1,0 +1,700 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "custom_stage_effects.h"
+#include "kernel_abi.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* What the effects read and call in the game (docs/stages.md, sections 1.4
+   and 2.6). */
+enum {
+    SLOT_WORK = 0x0087d094u,        /* per slot (20-byte stride): its 256 KB work buffer */
+    SLOT_STRIDE = 20u,
+    STAGE_SUSPENDED = 0x00e0d7b8u,  /* stage_task's copy of g_game_tasks_suspended */
+    CAMERA_EYE_X = 0x0087ad6cu,     /* camera_setup_view_cone's copy of the eye */
+    CAMERA_EYE_Y = 0x0087ae20u,
+    CAMERA_EYE_Z = 0x008783e8u,
+    CAMERA_TARGET_X = 0x0087d214u,  /* and of the target */
+    CAMERA_TARGET_Y = 0x00877c24u,
+    CAMERA_TARGET_Z = 0x00877ef4u,
+    CAMERA_NEAR = 0x00879c00u,      /* g_camera_near_plane */
+    VIEW_HALF_COS_X = 0x0087d228u,  /* g_view_half_cos_x */
+    /* The point the camera follows on each fighter: camera_mode8_update (0x46b90)
+       copies it where DOA3's 0x35480 copies 0x480290, the one DOA3's fade reads. */
+    FIGHTER_POSITION = 0x008793f0u,
+    FIGHTER_STRIDE = 0x200u,
+    FIGHTER_COUNT = 2u,
+    STAGE_LIGHT_DESCS = 0x00df44a0u, /* g_stage_light_descs: four 22-dword descriptors */
+    LIGHT_DESC_SIZE = 0x58u,
+    CAMERA_MATRIX = 0x00877eb0u,
+    MATRIX_CURRENT = 0x00ea6080u,
+    MATRIX_PUSH = 0x002840d0u,      /* fastcall: ECX a matrix to load, or 0 */
+    MATRIX_POP = 0x00284140u,       /* fastcall: ECX the levels to pop */
+    MATRIX_LOAD = 0x00283ea0u,      /* fastcall: ECX the matrix */
+    MATRIX_TRANSLATE = 0x00283fc0u, /* cdecl (x, y, z) */
+    MODEL_DRAW = 0x00288aa0u,       /* fastcall: ECX the model */
+    MODEL_DRAW_FADED = 0x00288e40u, /* fastcall: ECX the model, EDX flags, then the alpha */
+    FADED_SORTED = 0x400u,          /* every block to the sorted alpha list, as retail fades do */
+    AMBIENT_SET = 0x00285d00u,      /* cdecl (r, g, b) */
+    LIGHT_SET = 0x00285be0u,        /* cdecl (index, descriptor) */
+    LIGHTS_COMMIT = 0x00285ec0u,
+    STAGE_LIGHTS_COMMIT = 0x00116bc0u,
+    WIND_GUST_CONFIGURE = 0x0026b130u, /* cdecl (record) */
+    /* The effects' own part of the work buffer. */
+    STATE_OFFSET = 0x0u,
+    RIG_DESCS_OFFSET = 0x400u,
+    WIND_OFFSET = 0x600u,
+    STATE_MAGIC = 0x58465343u,      /* "CSFX" */
+};
+
+/* Everything that changes, in guest RAM. */
+typedef struct EffectState {
+    uint32_t magic, stage_id;
+    uint32_t frames;       /* unsuspended stage updates since the load */
+    uint32_t rng;
+    int32_t strike_left;   /* updates left of a strike, -1 when none */
+    int32_t flash_left;
+    uint32_t since_strike;
+    uint8_t strike_far, strike_target, pad[2];
+    float flicker;
+    float last_eye[3], last_target[3];
+    float alpha[CUSTOM_FADE_MAX];
+} EffectState;
+
+_Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overlaps the rig descriptors");
+
+static bool has_effects(const CustomEffects *e)
+{
+    return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled;
+}
+
+static uint32_t work_buffer(uint32_t slot) { return *recomp_memory_u32(SLOT_WORK + slot * SLOT_STRIDE); }
+
+static float guest_float(uint32_t address)
+{
+    float value;
+    memcpy(&value, recomp_memory(address, 4u), 4u);
+    return value;
+}
+
+static uint32_t float_bits(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, 4u);
+    return bits;
+}
+
+/* xorshift32, kept in guest RAM so both peers and a rollback draw the same. */
+static uint32_t next_random(EffectState *st)
+{
+    uint32_t x = st->rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    st->rng = x;
+    return x;
+}
+
+/* ---- Geometry ---------------------------------------------------------------- */
+
+static void sub3(const float a[3], const float b[3], float out[3])
+{
+    for (unsigned k = 0u; k < 3u; ++k) out[k] = a[k] - b[k];
+}
+
+static float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+static void cross3(const float a[3], const float b[3], float out[3])
+{
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static float distance3(const float a[3], const float b[3])
+{
+    float d[3];
+    sub3(a, b, d);
+    return sqrtf(dot3(d, d));
+}
+
+/* As DOA3's segment test (0x271e0): the ends on opposite sides of the plane,
+   and the crossing on the inner side of each edge (where its opposite corner
+   is). */
+bool custom_effects_segment_hits_triangle(const float p[3], const float q[3], const float a[3], const float b[3],
+    const float c[3])
+{
+    float ab[3], ac[3], n[3], pa[3], qa[3];
+    sub3(b, a, ab);
+    sub3(c, a, ac);
+    cross3(ab, ac, n);
+    sub3(p, a, pa);
+    sub3(q, a, qa);
+    const float dp = dot3(pa, n), dq = dot3(qa, n);
+    if (dp * dq > 0.0f || dp == dq) return false;
+    const float t = dp / (dp - dq);
+    float x[3];
+    for (unsigned k = 0u; k < 3u; ++k) x[k] = p[k] + (q[k] - p[k]) * t;
+    const float *corner[3] = {a, b, c};
+    for (unsigned e = 0u; e < 3u; ++e) {
+        const float *v0 = corner[e], *v1 = corner[(e + 1u) % 3u], *opposite = corner[(e + 2u) % 3u];
+        float edge[3], to_x[3], to_o[3], side_x[3], side_o[3];
+        sub3(v1, v0, edge);
+        sub3(x, v0, to_x);
+        sub3(opposite, v0, to_o);
+        cross3(edge, to_x, side_x);
+        cross3(edge, to_o, side_o);
+        if (dot3(side_x, side_o) < 0.0f) return false;
+    }
+    return true;
+}
+
+/* The nearest point of a triangle (Ericson, Real-Time Collision Detection 5.1.5). */
+float custom_effects_point_triangle_distance(const float p[3], const float a[3], const float b[3], const float c[3])
+{
+    float ab[3], ac[3], ap[3], bp[3], cp[3], nearest[3];
+    sub3(b, a, ab);
+    sub3(c, a, ac);
+    sub3(p, a, ap);
+    const float d1 = dot3(ab, ap), d2 = dot3(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) return distance3(p, a);
+    sub3(p, b, bp);
+    const float d3 = dot3(ab, bp), d4 = dot3(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) return distance3(p, b);
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const float v = d1 / (d1 - d3);
+        for (unsigned k = 0u; k < 3u; ++k) nearest[k] = a[k] + v * ab[k];
+        return distance3(p, nearest);
+    }
+    sub3(p, c, cp);
+    const float d5 = dot3(ab, cp), d6 = dot3(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) return distance3(p, c);
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        const float w = d2 / (d2 - d6);
+        for (unsigned k = 0u; k < 3u; ++k) nearest[k] = a[k] + w * ac[k];
+        return distance3(p, nearest);
+    }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        for (unsigned k = 0u; k < 3u; ++k) nearest[k] = b[k] + w * (c[k] - b[k]);
+        return distance3(p, nearest);
+    }
+    const float denom = 1.0f / (va + vb + vc), v = vb * denom, w = vc * denom;
+    for (unsigned k = 0u; k < 3u; ++k) nearest[k] = a[k] + ab[k] * v + ac[k] * w;
+    return distance3(p, nearest);
+}
+
+/* The occluders sit in stage space, drawn 1.0 higher like every placement. */
+static void occluder_vertex(const CustomEffects *e, const CustomFadePiece *p, unsigned index, float out[3])
+{
+    const float *v = e->occluder_vertices[p->first_vertex + index];
+    out[0] = v[0];
+    out[1] = v[1] + 1.0f;
+    out[2] = v[2];
+}
+
+/* occluder_segment_clear (DOA3 0xdfd40): the sphere off the line, or farther
+   than the fighter, is clear; else any triangle the segment crosses hides. */
+static bool piece_blocks(const CustomEffects *e, const CustomFadePiece *p, const float eye[3], const float fighter[3])
+{
+    const float centre[3] = {p->sphere[0], p->sphere[1] + 1.0f, p->sphere[2]};
+    float d[3], to_centre[3];
+    sub3(fighter, eye, d);
+    sub3(centre, eye, to_centre);
+    const float length2 = dot3(d, d);
+    if (length2 > 0.0f) {
+        const float t = dot3(to_centre, d) / length2;
+        float foot[3];
+        for (unsigned k = 0u; k < 3u; ++k) foot[k] = eye[k] + d[k] * t;
+        if (distance3(foot, centre) > p->sphere[3]) return false;
+    }
+    if (distance3(eye, centre) > sqrtf(length2) + p->sphere[3]) return false;
+    for (unsigned t = 0u; t < p->triangle_count; ++t) {
+        const uint16_t *tri = e->occluder_triangles[p->first_triangle + t];
+        float a[3], b[3], c[3];
+        occluder_vertex(e, p, tri[0], a);
+        occluder_vertex(e, p, tri[1], b);
+        occluder_vertex(e, p, tri[2], c);
+        if (custom_effects_segment_hits_triangle(eye, fighter, a, b, c)) return true;
+    }
+    return false;
+}
+
+/* 0xdfe70: a triangle within near of the eye. */
+static bool piece_near(const CustomEffects *e, const CustomFadePiece *p, const float eye[3], float near)
+{
+    const float centre[3] = {p->sphere[0], p->sphere[1] + 1.0f, p->sphere[2]};
+    if (distance3(eye, centre) > near + p->sphere[3]) return false;
+    for (unsigned t = 0u; t < p->triangle_count; ++t) {
+        const uint16_t *tri = e->occluder_triangles[p->first_triangle + t];
+        float a[3], b[3], c[3];
+        occluder_vertex(e, p, tri[0], a);
+        occluder_vertex(e, p, tri[1], b);
+        occluder_vertex(e, p, tri[2], c);
+        if (custom_effects_point_triangle_distance(eye, a, b, c) <= near) return true;
+    }
+    return false;
+}
+
+bool custom_effects_piece_hides(const CustomEffects *e, const CustomFadePiece *p, const float eye[3],
+    const float fighters[][3], unsigned fighter_count, float near)
+{
+    for (unsigned i = 0u; i < fighter_count; ++i)
+        if (piece_blocks(e, p, eye, fighters[i])) return true;
+    return piece_near(e, p, eye, near);
+}
+
+/* ---- Flipbooks ------------------------------------------------------------------ */
+
+uint32_t custom_effects_flipbook_frame(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames)
+{
+    const uint64_t step = (in->phase + (uint64_t)frames) % f->period;
+    return f->frames[step * f->frame_count / f->period];
+}
+
+static void mul3(const float a[9], const float b[9], float out[9])
+{
+    for (unsigned r = 0u; r < 3u; ++r)
+        for (unsigned c = 0u; c < 3u; ++c)
+            out[r * 3u + c] = a[r * 3u] * b[c] + a[r * 3u + 1u] * b[3u + c] + a[r * 3u + 2u] * b[6u + c];
+}
+
+/* The same rotations as a placement's (custom_stage_bundle.c, model_basis). */
+static void rotation(char axis, float degrees, float out[9])
+{
+    const float r = degrees * (3.14159265358979f / 180.0f), c = cosf(r), s = sinf(r);
+    const float x[9] = {1.0f, 0.0f, 0.0f, 0.0f, c, s, 0.0f, -s, c};
+    const float y[9] = {c, 0.0f, -s, 0.0f, 1.0f, 0.0f, s, 0.0f, c};
+    const float z[9] = {c, s, 0.0f, -s, c, 0.0f, 0.0f, 0.0f, 1.0f};
+    memcpy(out, axis == 'x' ? x : axis == 'y' ? y : z, sizeof x);
+}
+
+void custom_effects_flipbook_basis(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames,
+    float basis[9])
+{
+    float m[9] = {in->scale[0], 0.0f, 0.0f, 0.0f, in->scale[1], 0.0f, 0.0f, 0.0f, in->scale[2]};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        const char axis = f->rot_order[i];
+        const unsigned k = (unsigned)(axis - 'x');
+        float degrees = f->rot[k];
+        if (f->wobble_period[k] != 0u) {
+            const uint64_t step = (in->phase + (uint64_t)frames) % f->wobble_period[k];
+            degrees += f->wobble[k] * sinf(6.28318530717959f * (float)step / (float)f->wobble_period[k]);
+        }
+        float r[9], next[9];
+        rotation(axis, degrees, r);
+        mul3(m, r, next);
+        memcpy(m, next, sizeof m);
+    }
+    memcpy(basis, m, sizeof m);
+}
+
+/* ---- Guest calls ------------------------------------------------------------------ */
+
+static void call_ecx(uint32_t address, uint32_t ecx)
+{
+    recomp_runtime.registers.ecx = ecx;
+    kernel_call_guest(address, NULL, 0u);
+}
+
+static void apply_basis(const float basis[9])
+{
+    float m[12], rows[12];
+    memcpy(m, recomp_memory(MATRIX_CURRENT, sizeof m), sizeof m);
+    for (unsigned r = 0u; r < 3u; ++r)
+        for (unsigned lane = 0u; lane < 4u; ++lane)
+            rows[r * 4u + lane] = basis[r * 3u] * m[lane] + basis[r * 3u + 1u] * m[4u + lane] +
+                basis[r * 3u + 2u] * m[8u + lane];
+    memcpy(recomp_memory(MATRIX_CURRENT, sizeof rows), rows, sizeof rows);
+}
+
+/* Opaque at 1, left out at 0, else faded into the sorted list. */
+static void draw_with_alpha(uint32_t model, float alpha)
+{
+    if (alpha >= 1.0f) {
+        call_ecx(MODEL_DRAW, model);
+    } else if (alpha > 0.0f) {
+        const uint32_t args[1] = {float_bits(alpha)};
+        recomp_runtime.registers.ecx = model;
+        recomp_runtime.registers.edx = FADED_SORTED;
+        kernel_call_guest(MODEL_DRAW_FADED, args, 1u);
+    }
+}
+
+/* A light row (the stage.json layout of g_stage_light_table) as a descriptor:
+   its dwords land as 0, 2..4, 6..8 and 9..21. */
+static void row_to_desc(const uint32_t row[CUSTOM_LIGHT_WORDS], uint32_t desc[LIGHT_DESC_SIZE / 4u])
+{
+    memset(desc, 0, LIGHT_DESC_SIZE);
+    for (unsigned w = 0u; w < CUSTOM_LIGHT_WORDS; ++w) desc[w == 0u ? 0u : w < 4u ? w + 1u : w + 2u] = row[w];
+}
+
+static float desc_float(const uint32_t *desc, unsigned word)
+{
+    float value;
+    memcpy(&value, &desc[word], 4u);
+    return value;
+}
+
+static void set_desc_float(uint32_t *desc, unsigned word, float value) { memcpy(&desc[word], &value, 4u); }
+
+/* Commits four descriptors as stage_lights_commit (0x116bc0) does: under the
+   camera matrix, light 0's ambient as the scene's. */
+static void commit_lights(const uint32_t descs[CUSTOM_LIGHT_COUNT])
+{
+    call_ecx(MATRIX_PUSH, 0u);
+    call_ecx(MATRIX_LOAD, CAMERA_MATRIX);
+    const uint32_t ambient[3] = {*recomp_memory_u32(descs[0] + 8u), *recomp_memory_u32(descs[0] + 12u),
+        *recomp_memory_u32(descs[0] + 16u)};
+    kernel_call_guest(AMBIENT_SET, ambient, 3u);
+    for (uint32_t k = 0u; k < CUSTOM_LIGHT_COUNT; ++k) {
+        const uint32_t args[2] = {k, descs[k]};
+        kernel_call_guest(LIGHT_SET, args, 2u);
+    }
+    kernel_call_guest(LIGHTS_COMMIT, NULL, 0u);
+    call_ecx(MATRIX_POP, 1u);
+}
+
+/* ---- State ------------------------------------------------------------------------- */
+
+static void load_state(uint32_t slot, EffectState *st)
+{
+    memcpy(st, recomp_memory(work_buffer(slot) + STATE_OFFSET, sizeof *st), sizeof *st);
+}
+
+static void store_state(uint32_t slot, const EffectState *st)
+{
+    memcpy(recomp_memory(work_buffer(slot) + STATE_OFFSET, sizeof *st), st, sizeof *st);
+}
+
+static void fresh_state(const CustomStage *s, EffectState *st)
+{
+    memset(st, 0, sizeof *st);
+    st->magic = STATE_MAGIC;
+    st->stage_id = s->id;
+    st->rng = 0x2545f491u ^ s->id;
+    st->strike_left = -1;
+    st->since_strike = 0xffffu;
+    for (unsigned i = 0u; i < CUSTOM_FADE_MAX; ++i) st->alpha[i] = 1.0f;
+}
+
+void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
+{
+    custom_stage_ribbons_reset(&s->effects.arcs, s->id, slot);
+    custom_stage_particles_reset(&s->effects.particles, s->id, slot);
+    custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
+    if (!has_effects(&s->effects)) return;
+    EffectState st;
+    fresh_state(s, &st);
+    store_state(slot, &st);
+}
+
+/* ---- Storm --------------------------------------------------------------------------- */
+
+static bool strike_due(EffectState *st, uint32_t chance)
+{
+    return chance != 0u && next_random(st) % chance == 0u;
+}
+
+/* The strike point most in front of the camera.
+   shortcut: DOA3 (0x12d320) takes the largest dot product of two vectors its
+   decompile does not name; check which in DOA3 running if strikes land wrong. */
+static uint8_t strike_target(const float points[][3], unsigned count)
+{
+    const float eye[3] = {guest_float(CAMERA_EYE_X), 0.0f, guest_float(CAMERA_EYE_Z)};
+    const float target[3] = {guest_float(CAMERA_TARGET_X), 0.0f, guest_float(CAMERA_TARGET_Z)};
+    float view[3];
+    sub3(target, eye, view);
+    uint8_t best = 0u;
+    float best_cos = -2.0f;
+    for (unsigned i = 0u; i < count; ++i) {
+        const float flat[3] = {points[i][0], 0.0f, points[i][2]};
+        float to[3];
+        sub3(flat, eye, to);
+        const float length = sqrtf(dot3(to, to) * dot3(view, view));
+        const float cosine = length > 0.0f ? dot3(to, view) / length : -1.0f;
+        if (cosine > best_cos) {
+            best_cos = cosine;
+            best = (uint8_t)i;
+        }
+    }
+    return best;
+}
+
+/* stage_pancratium_update's storm steps (DOA3 0x131e10: 0x12d320, 0x12d610,
+   0x1301a0), once per unsuspended update. */
+static void storm_step(const CustomStorm *storm, EffectState *st)
+{
+    if (st->flash_left > 0) --st->flash_left;
+    if (st->frames >= storm->delay && st->strike_left < 0 && st->since_strike >= storm->cooldown) {
+        const bool near = strike_due(st, storm->chance);
+        const bool far = !near && strike_due(st, storm->far_chance);
+        if (near || far) {
+            st->strike_left = (int32_t)storm->duration;
+            st->flash_left = (int32_t)storm->flash_frames;
+            st->since_strike = 0u;
+            st->strike_far = far;
+            st->strike_target = far ? strike_target(storm->far_strikes, storm->far_strike_count)
+                                    : strike_target(storm->strikes, storm->strike_count);
+        }
+    }
+    if (st->since_strike < 0xffffffffu) ++st->since_strike;
+    st->flicker = (float)(next_random(st) >> 8) / 16777216.0f;
+    if (st->strike_left >= 0) --st->strike_left;
+}
+
+/* stage_pancratium_flash_update (DOA3 0x130e30): while a strike lasts, light 0
+   shines straight down with a flicker and the ambient and other lights dim. */
+static void storm_flash_stage(const CustomStage *s, const EffectState *st)
+{
+    const CustomStorm *storm = &s->effects.storm;
+    if (st->strike_left < 1 || !s->has_lights) return;
+    const float t = (float)((uint32_t)st->strike_left < storm->flash_peak ? (uint32_t)st->strike_left
+                                                                        : storm->flash_peak) /
+        (float)storm->flash_peak;
+    float others = 1.0f - t;
+    others = others > 1.0f ? 1.0f : others < storm->light_dim ? storm->light_dim : others;
+    for (unsigned k = 0u; k < CUSTOM_LIGHT_COUNT; ++k) {
+        uint32_t desc[LIGHT_DESC_SIZE / 4u];
+        const uint32_t address = STAGE_LIGHT_DESCS + k * LIGHT_DESC_SIZE;
+        const uint32_t kept[2] = {*recomp_memory_u32(address + 4u), *recomp_memory_u32(address + 20u)};
+        row_to_desc(s->lights[k], desc);
+        desc[1] = kept[0];
+        desc[5] = kept[1];
+        if (k == 0u) {
+            for (unsigned c = 2u; c <= 4u; ++c) set_desc_float(desc, c, desc_float(desc, c) * (1.0f - storm->ambient_dim * t));
+            const float light = (st->flicker * storm->flash_flicker + storm->flash_base) * t;
+            for (unsigned c = 6u; c <= 8u; ++c) set_desc_float(desc, c, light);
+            desc[9] = 0x4000u; /* pitch: straight down */
+        } else {
+            for (unsigned c = 6u; c <= 8u; ++c) set_desc_float(desc, c, desc_float(desc, c) * others);
+        }
+        memcpy(recomp_memory(address, LIGHT_DESC_SIZE), desc, LIGHT_DESC_SIZE);
+    }
+    kernel_call_guest(STAGE_LIGHTS_COMMIT, NULL, 0u);
+}
+
+/* A pool light as a descriptor, with the storm's changes to it
+   (pancratium_light_rigs_update, DOA3 0x12ee20). */
+static void pool_desc(const CustomStage *s, const EffectState *st, int index, uint32_t desc[LIGHT_DESC_SIZE / 4u])
+{
+    const CustomStorm *storm = &s->effects.storm;
+    row_to_desc(s->effects.light_pool[index], desc);
+    if (!storm->enabled || st->strike_left < 0) return;
+    const float fade = (float)storm->flash_fade, left = (float)st->flash_left;
+    if (index == storm->flash_light) {
+        const float *at = st->strike_far ? storm->far_strikes[st->strike_target] : storm->strikes[st->strike_target];
+        set_desc_float(desc, 11u, at[0]);
+        set_desc_float(desc, 12u, storm->flash_height);
+        set_desc_float(desc, 13u, at[2]);
+        if (left > fade) {
+            const float f = (st->flash_left & 3) < 2 ? 1.0f : 0.5f;
+            for (unsigned c = 2u; c <= 4u; ++c) set_desc_float(desc, c, desc_float(desc, c) * f);
+            for (unsigned c = 6u; c <= 8u; ++c) set_desc_float(desc, c, desc_float(desc, c) * f);
+        } else {
+            for (unsigned c = 6u; c <= 8u; ++c) set_desc_float(desc, c, desc_float(desc, c) * left / fade);
+        }
+    } else if (index == storm->dim_light && left <= fade) {
+        const float f = (fade - left) / fade;
+        for (unsigned c = 6u; c <= 8u; ++c) set_desc_float(desc, c, desc_float(desc, c) * (f > 0.0f ? f : 0.0f));
+    }
+}
+
+/* ---- Fade -------------------------------------------------------------------------------- */
+
+static void fade_step(const CustomStage *s, EffectState *st)
+{
+    const CustomEffects *e = &s->effects;
+    const float eye[3] = {guest_float(CAMERA_EYE_X), guest_float(CAMERA_EYE_Y), guest_float(CAMERA_EYE_Z)};
+    const float target[3] = {guest_float(CAMERA_TARGET_X), guest_float(CAMERA_TARGET_Y), guest_float(CAMERA_TARGET_Z)};
+    /* A camera cut snaps the pieces instead of fading them. */
+    const float rate = distance3(eye, st->last_eye) > e->fade_cut || distance3(target, st->last_target) > e->fade_cut
+        ? 1.0f
+        : e->fade_rate;
+    memcpy(st->last_eye, eye, sizeof eye);
+    memcpy(st->last_target, target, sizeof target);
+    float fighters[FIGHTER_COUNT][3];
+    for (unsigned i = 0u; i < FIGHTER_COUNT; ++i)
+        memcpy(fighters[i], recomp_memory(FIGHTER_POSITION + i * FIGHTER_STRIDE, 12u), 12u);
+    const float cos_x = guest_float(VIEW_HALF_COS_X);
+    const float near = (cos_x > 0.0f ? guest_float(CAMERA_NEAR) / cos_x : 0.0f) + e->fade_near;
+    const bool strike_near = e->storm.enabled && st->strike_left >= 0 && !st->strike_far;
+    const bool far_out = sqrtf(dot3(eye, eye)) >= e->fade_reach;
+    for (unsigned i = 0u; i < e->fade_count; ++i) {
+        const CustomFadePiece *p = &e->fades[i];
+        float alpha = st->alpha[i];
+        if (!far_out && alpha == 1.0f) continue;
+        alpha += custom_effects_piece_hides(e, p, eye, (const float (*)[3])fighters, FIGHTER_COUNT, near) ? -rate : rate;
+        const float floor = strike_near ? 0.0f : p->min_alpha;
+        st->alpha[i] = alpha > 1.0f ? 1.0f : alpha < floor ? floor : alpha;
+    }
+}
+
+/* shortcut: a stderr line every 60 updates for diagnostic runs
+   (RECOMP_STAGE_EFFECTS_TRACE=1); drop it once the fade inputs are confirmed in play. */
+static void trace_state(const CustomEffects *e, const EffectState *st)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RECOMP_STAGE_EFFECTS_TRACE") != NULL;
+    if (!on || st->frames % 60u != 0u) return;
+    float f[FIGHTER_COUNT][3];
+    for (unsigned i = 0u; i < FIGHTER_COUNT; ++i) memcpy(f[i], recomp_memory(FIGHTER_POSITION + i * FIGHTER_STRIDE, 12u), 12u);
+    fprintf(stderr,
+        "recomp stage fx: frame %u rng %08x strike %d far %u target %u flash %d since %u eye %.2f %.2f %.2f"
+        " target %.2f %.2f %.2f fighters %.2f %.2f %.2f / %.2f %.2f %.2f alpha",
+        (unsigned)st->frames, (unsigned)st->rng, (int)st->strike_left, (unsigned)st->strike_far,
+        (unsigned)st->strike_target, (int)st->flash_left, (unsigned)st->since_strike, guest_float(CAMERA_EYE_X),
+        guest_float(CAMERA_EYE_Y), guest_float(CAMERA_EYE_Z), guest_float(CAMERA_TARGET_X),
+        guest_float(CAMERA_TARGET_Y), guest_float(CAMERA_TARGET_Z), f[0][0], f[0][1], f[0][2], f[1][0], f[1][1],
+        f[1][2]);
+    for (unsigned i = 0u; i < e->fade_count; ++i) fprintf(stderr, " %u:%.2f", (unsigned)e->fades[i].model_index, st->alpha[i]);
+    fputc('\n', stderr);
+}
+
+/* ---- Hooks ---------------------------------------------------------------------------------- */
+
+void custom_stage_effects_begin(const CustomStage *s, uint32_t slot)
+{
+    if (!has_effects(&s->effects)) return;
+    EffectState st;
+    load_state(slot, &st);
+    if (st.magic != STATE_MAGIC || st.stage_id != s->id) fresh_state(s, &st);
+    const bool stepped = *recomp_memory(STAGE_SUSPENDED, 1u) == 0u;
+    if (stepped) {
+        ++st.frames;
+        if (s->effects.storm.enabled) storm_step(&s->effects.storm, &st);
+    }
+    if (s->effects.fade_count != 0u) fade_step(s, &st);
+    if (s->effects.storm.enabled) storm_flash_stage(s, &st);
+    if (stepped) trace_state(&s->effects, &st);
+    store_state(slot, &st);
+}
+
+static float model_alpha(const CustomEffects *e, const EffectState *st, uint32_t model_index)
+{
+    for (unsigned i = 0u; i < e->fade_count; ++i)
+        if (e->fades[i].model_index == model_index) return st->alpha[i];
+    return 1.0f;
+}
+
+static const CustomLightRig *model_rig(const CustomEffects *e, uint32_t model_index)
+{
+    for (unsigned r = 0u; r < e->rig_count; ++r)
+        for (unsigned m = 0u; m < e->rigs[r].model_count; ++m)
+            if (e->rigs[r].models[m] == model_index) return &e->rigs[r];
+    return NULL;
+}
+
+void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model)
+{
+    const CustomEffects *e = &s->effects;
+    if (!has_effects(e)) {
+        call_ecx(MODEL_DRAW, model);
+        return;
+    }
+    EffectState st;
+    load_state(slot, &st);
+    const CustomLightRig *rig = model_rig(e, model_index);
+    if (rig == NULL) {
+        draw_with_alpha(model, model_alpha(e, &st, model_index));
+        return;
+    }
+    /* pancratium_draw_torches_and_sky (DOA3 0x12f160) through light_rig_apply (0x12f100). */
+    const bool flash = rig->has_flash && st.strike_left >= 0 && st.flash_left != 0;
+    const int8_t *slots = flash ? rig->flash_lights : rig->lights;
+    const uint32_t scratch = work_buffer(slot) + RIG_DESCS_OFFSET;
+    uint32_t descs[CUSTOM_LIGHT_COUNT], stage[CUSTOM_LIGHT_COUNT];
+    for (unsigned k = 0u; k < CUSTOM_LIGHT_COUNT; ++k) {
+        stage[k] = STAGE_LIGHT_DESCS + k * LIGHT_DESC_SIZE;
+        descs[k] = stage[k];
+        if (slots[k] < 0) continue;
+        uint32_t desc[LIGHT_DESC_SIZE / 4u];
+        pool_desc(s, &st, slots[k], desc);
+        descs[k] = scratch + k * LIGHT_DESC_SIZE;
+        memcpy(recomp_memory(descs[k], LIGHT_DESC_SIZE), desc, LIGHT_DESC_SIZE);
+    }
+    commit_lights(descs);
+    draw_with_alpha(model, model_alpha(e, &st, model_index));
+    commit_lights(stage);
+}
+
+/* pancratium_banners_update / pancratium_draw_banners (DOA3 0x12f340, 0x12f250): cloth banners. */
+void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
+{
+    const CustomEffects *e = &s->effects;
+    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
+    const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
+    EffectState st;
+    const bool effects_on = has_effects(e);
+    if (effects_on) load_state(slot, &st);
+    else memset(&st, 0, sizeof st);
+
+    for (unsigned f = 0u; f < e->flipbook_count; ++f) {
+        const CustomFlipbook *book = &e->flipbooks[f];
+        for (unsigned i = 0u; i < book->instance_count; ++i) {
+            const CustomFlipbookInstance *in = &book->instances[i];
+            const uint32_t index = custom_effects_flipbook_frame(book, in, st.frames);
+            if (index >= model_count) continue;
+            const uint32_t model = *recomp_memory_u32(model_table + index * 4u);
+            if (model == 0u) continue;
+            float basis[9];
+            custom_effects_flipbook_basis(book, in, st.frames, basis);
+            const float pos[3] = {in->pos[0], in->pos[1] + 1.0f, in->pos[2]};
+            uint32_t offset[3];
+            memcpy(offset, pos, sizeof offset);
+            call_ecx(MATRIX_PUSH, 0u);
+            call_ecx(MATRIX_LOAD, CAMERA_MATRIX);
+            kernel_call_guest(MATRIX_TRANSLATE, offset, 3u);
+            apply_basis(basis);
+            draw_with_alpha(model, in->fade >= 0 ? st.alpha[in->fade] : 1.0f);
+            call_ecx(MATRIX_POP, 1u);
+        }
+    }
+
+    /* Before the stage's arcs, so a shocked gap sparks this update (DOA3
+       0x12fc30). The arc models it shares were prepared by their first draw. */
+    const uint32_t shocked = custom_stage_hazards_update_and_draw(&e->electrocution, &e->arcs, s->id, slot,
+        model_table, model_count, suspended);
+
+    if (e->arcs.enabled) {
+        CustomRibbonStepContext rctx = {0};
+        rctx.suspended = suspended;
+        rctx.strike_left = effects_on && e->storm.enabled ? st.strike_left : -1;
+        rctx.strike_far = effects_on && e->storm.enabled && st.strike_far != 0u;
+        rctx.strike_target = effects_on ? st.strike_target : 0u;
+        rctx.near_strikes = e->storm.strikes;
+        rctx.near_strike_count = e->storm.strike_count;
+        rctx.far_strikes = e->storm.far_strikes;
+        rctx.far_strike_count = e->storm.far_strike_count;
+        uint32_t visible = 0xffffffffu;
+        for (unsigned g = 0u; g < e->arcs.gap_count && g < 32u; ++g) {
+            const CustomArcGap *gap = &e->arcs.gaps[g];
+            for (unsigned k = 0u; k < gap->fade_model_count; ++k) {
+                if (effects_on && model_alpha(e, &st, gap->fade_models[k]) < 1.0f) {
+                    visible &= ~(1u << g);
+                    break;
+                }
+            }
+        }
+        rctx.visible_gaps_mask = visible;
+        rctx.shock_gaps = shocked;
+        custom_stage_ribbons_update_and_draw(&e->arcs, s->id, slot, model_table, model_count, &rctx);
+    }
+
+    if (e->particles.enabled) {
+        custom_stage_particles_update_and_draw(&e->particles, s->id, slot, model_table, model_count, suspended);
+    }
+}
+
+void custom_stage_effects_wind(const CustomStage *s, uint32_t slot)
+{
+    if (!s->effects.has_wind) return;
+    const uint32_t record = work_buffer(slot) + WIND_OFFSET;
+    memcpy(recomp_memory(record, CUSTOM_WIND_BYTES), s->effects.wind, CUSTOM_WIND_BYTES);
+    kernel_call_guest(WIND_GUST_CONFIGURE, &record, 1u);
+}

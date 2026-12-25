@@ -39,6 +39,7 @@
 #include "stop_report.h"
 #include "stage_select.h"
 #include "tag_stage.h"
+#include "custom_stages.h"
 #include "spectator_stage.h"
 #include "select_memory.h"
 #include "language_settings.h"
@@ -396,6 +397,11 @@ static void file_queue_start_read(void)
     recomp_extra_costumes_start_read_with_fallback(recomp_christie_lookup_manual(0x000d6f60u));
 }
 
+static void sfx_bank_lookup(void)
+{
+    recomp_custom_stages_sfx_bank_with_fallback(recomp_christie_lookup_manual(0x000d46f0u));
+}
+
 static void unlocked_costume_groups(void)
 {
     /* Chain christie.c (which reports Christie's base DOA3 count) into
@@ -446,6 +452,14 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     RecompFunction stage = recomp_stage_select_lookup_manual(guest_address);
     if (stage != NULL) return stage;
     stage = recomp_tag_stage_lookup_manual(guest_address);
+    if (stage != NULL) return stage;
+    /* Both custom_stages.c and christie.c hook 0xd46f0 (bank_file); chain them
+       when both are active so custom stages never shadow Christie's sound bank. */
+    if (guest_address == 0x000d46f0u &&
+        recomp_custom_stages_lookup_manual(guest_address) != NULL &&
+        recomp_christie_lookup_manual(guest_address) != NULL)
+        return sfx_bank_lookup;
+    stage = recomp_custom_stages_lookup_manual(guest_address);
     if (stage != NULL) return stage;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);
     if (decomp != NULL) return decomp;

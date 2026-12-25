@@ -35,6 +35,7 @@
     "docs/test-release-macos.md",
     "docs/test-release-linux.md",
     "docs/rollback-netcode.md",
+    "docs/stages.md",
     "docs/matchmaking.md",
     "docs/xbox-live.md",
     "docs/2v2-tag-lobbies.md",

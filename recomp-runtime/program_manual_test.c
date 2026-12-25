@@ -280,11 +280,26 @@ RecompFunction recomp_language_settings_lookup_manual(uint32_t address)
 static bool stub_extra_try_read_handles;
 static unsigned stub_extra_read_calls, stub_extra_unlocked_calls;
 static unsigned stub_christie_read_calls, stub_christie_unlocked_calls;
+static bool stub_custom_stage_sfx_handles;
+static unsigned stub_custom_stage_sfx_calls, stub_christie_bank_calls;
 static bool stub_chain_hooks;
 static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
 static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
 static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
 static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
+static void dummy_custom_stage_sfx(void) { ++stub_custom_stage_sfx_calls; }
+static void dummy_christie_bank_file(void) { ++stub_christie_bank_calls; }
+
+void recomp_custom_stages_sfx_bank_with_fallback(RecompFunction fallback)
+{
+    ++stub_custom_stage_sfx_calls;
+    if (!stub_custom_stage_sfx_handles && fallback != NULL) fallback();
+}
+RecompFunction recomp_custom_stages_lookup_manual(uint32_t address)
+{
+    if (stub_chain_hooks && address == 0x000d46f0u) return dummy_custom_stage_sfx;
+    return NULL;
+}
 
 void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 {
@@ -401,6 +416,7 @@ RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
 RecompFunction recomp_christie_lookup_manual(uint32_t address)
 {
     if (!stub_chain_hooks) return NULL;
+    if (address == 0x000d46f0u) return dummy_christie_bank_file;
     if (address == 0x000d6f60u) return dummy_christie_start_read;
     if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_christie_unlocked;
     return NULL;
@@ -867,6 +883,17 @@ static int test_extra_costumes_christie_chaining(void)
     guest_stack[(0x1004u - 0xfc0u) / 4u] = 5u;
     unlocked_tail();
     ok &= stub_christie_unlocked_calls == 2u && stub_extra_unlocked_calls == 2u;
+
+    /* 0xd46f0: custom_stages tries first, then falls through to christie. */
+    stub_custom_stage_sfx_calls = stub_christie_bank_calls = 0u;
+    RecompFunction bank_fn = recomp_lookup_manual(0x000d46f0u);
+    ok &= bank_fn != NULL && bank_fn != dummy_custom_stage_sfx && bank_fn != dummy_christie_bank_file;
+    stub_custom_stage_sfx_handles = true;
+    bank_fn();
+    ok &= stub_custom_stage_sfx_calls == 1u && stub_christie_bank_calls == 0u;
+    stub_custom_stage_sfx_handles = false;
+    bank_fn();
+    ok &= stub_custom_stage_sfx_calls == 2u && stub_christie_bank_calls == 1u;
 
     stub_chain_hooks = false;
     return ok;

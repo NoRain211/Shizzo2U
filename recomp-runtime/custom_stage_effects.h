@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DOA2U_RECOMP_CUSTOM_STAGE_EFFECTS_H
+#define DOA2U_RECOMP_CUSTOM_STAGE_EFFECTS_H
+
+#include "custom_stage_bundle.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* A custom stage's "effects" (docs/stages.md, section 2.6), run from
+   custom_stages.c's stage update. Their state lives in the slot's work buffer
+   in guest RAM, so a rollback rewinds it, and time is the count of stage
+   updates the game ran unsuspended since the stage loaded. */
+
+/* At a slot load: start the effects over. */
+void custom_stage_effects_reset(const CustomStage *s, uint32_t slot);
+/* Before the placements are drawn: step the effects one update. */
+void custom_stage_effects_begin(const CustomStage *s, uint32_t slot);
+/* Draws one placement under the current matrix: faded when it is a fade
+   piece, under its own lights when a light rig names it. */
+void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model);
+/* After the placements: the flipbooks. */
+void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
+/* After wind_reset_for_stage: the stage's own wind_gust_configure record. */
+void custom_stage_effects_wind(const CustomStage *s, uint32_t slot);
+
+/* ---- Pure parts, for tests ------------------------------------------------ */
+
+/* Whether the segment p-q passes through the triangle a, b, c. */
+bool custom_effects_segment_hits_triangle(const float p[3], const float q[3], const float a[3], const float b[3],
+    const float c[3]);
+/* The distance from p to the nearest point of the triangle a, b, c. */
+float custom_effects_point_triangle_distance(const float p[3], const float a[3], const float b[3], const float c[3]);
+/* Whether a fade piece hides one of the fighters from the eye, or sits within
+   near of it (pancratium_occluder_fade_update, DOA3 0x12e130). */
+bool custom_effects_piece_hides(const CustomEffects *e, const CustomFadePiece *p, const float eye[3],
+    const float fighters[][3], unsigned fighter_count, float near);
+/* The flipbook frame (a model index) an instance shows after frames updates. */
+uint32_t custom_effects_flipbook_frame(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames);
+/* An instance's local basis (scale, then the rotations in rot_order, with the
+   wobble) after frames updates, for row vectors as the game's matrices are. */
+void custom_effects_flipbook_basis(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames,
+    float basis[9]);
+
+#endif

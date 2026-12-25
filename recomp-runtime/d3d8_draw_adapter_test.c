@@ -1389,10 +1389,23 @@ static int bright_tests(void)
     CHECK(submits == 3u && submitted.data.draw.texture_factor_modulate &&
         !submitted.data.draw.texture_factor_color_scale &&
         submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE);
+    /* Unlit non-pretransformed white mesh (FVF 0x112): SELECTARG1(TEXTURE) / SELECTARG1(DIFFUSE). */
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x112u;
+    *recomp_memory_u32(STAGES + 48u) = 2u;
+    *recomp_memory_u32(STAGES + 56u) = 2u;
+    *recomp_memory_u32(STAGES + 60u) = 1u;
+    *recomp_memory_u32(STAGES + 64u) = 2u;
+    *recomp_memory_u32(STAGES + 72u) = 0u;
+    *recomp_memory_u32(STAGES + 76u) = 1u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(submits == 4u && submitted.data.draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE &&
+        submitted.data.draw.material_alpha == 1.0f);
     *recomp_memory_u32(STAGES + 48u) = 5u;
+    *recomp_memory_u32(STAGES + 60u) = 3u;
+    *recomp_memory_u32(STAGES + 64u) = 1u;
     *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 28u); return 1; }
-    CHECK(submits == 3u && strncmp(stop_reason, "d3d8:draw-texture-combine:", 26) == 0);
+    CHECK(submits == 4u && strncmp(stop_reason, "d3d8:draw-texture-combine:", 26) == 0);
     return 0;
 }
 

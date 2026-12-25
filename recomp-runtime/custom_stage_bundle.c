@@ -1,0 +1,1252 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "custom_stage_bundle.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dirent.h>
+#endif
+
+enum {
+    JSON_LIMIT = 0x100000,
+    SFX_BANK_DEFAULT = 18,
+};
+
+/* ---- Host files ------------------------------------------------------------ */
+
+static void join(char *out, size_t size, const char *a, const char *b)
+{
+#ifdef _WIN32
+    snprintf(out, size, "%s\\%s", a, b);
+#else
+    snprintf(out, size, "%s/%s", a, b);
+#endif
+}
+
+/* The whole file, NUL-terminated, or NULL when missing, empty or past limit. */
+uint8_t *custom_stage_read_file(const char *path, size_t limit, size_t *size)
+{
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return NULL;
+    uint8_t *data = NULL;
+    long length = -1;
+    if (fseek(file, 0, SEEK_END) == 0) length = ftell(file);
+    if (length > 0 && (unsigned long)length <= limit && fseek(file, 0, SEEK_SET) == 0) {
+        data = malloc((size_t)length + 1u);
+        if (data != NULL && fread(data, 1u, (size_t)length, file) != (size_t)length) {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(file);
+    if (data != NULL) data[length] = '\0';
+    *size = data != NULL ? (size_t)length : 0u;
+    return data;
+}
+
+typedef void (*ListEntry)(void *context, const char *name, bool directory);
+static void list_directory(const char *path, ListEntry each, void *context)
+{
+#ifdef _WIN32
+    char pattern[CUSTOM_PATH_SIZE];
+    WIN32_FIND_DATAA data;
+    snprintf(pattern, sizeof pattern, "%s\\*", path);
+    HANDLE find = FindFirstFileA(pattern, &data);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) continue;
+        each(context, data.cFileName, (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    } while (FindNextFileA(find, &data));
+    FindClose(find);
+#else
+    DIR *dir = opendir(path);
+    if (dir == NULL) return;
+    for (struct dirent *entry; (entry = readdir(dir)) != NULL;) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        char full[CUSTOM_PATH_SIZE];
+        struct stat info;
+        snprintf(full, sizeof full, "%s/%s", path, entry->d_name);
+        each(context, entry->d_name, stat(full, &info) == 0 && S_ISDIR(info.st_mode));
+    }
+    closedir(dir);
+#endif
+}
+
+typedef struct NameList { char **names; unsigned count; } NameList;
+
+/* Folders that are on: not starting with '.' or '_', as in mod_loader.c. */
+static void add_folder(void *context, const char *name, bool directory)
+{
+    NameList *list = context;
+    if (!directory || name[0] == '.' || name[0] == '_') return;
+    char **grown = realloc(list->names, (list->count + 1u) * sizeof *grown);
+    char *copy = malloc(strlen(name) + 1u);
+    if (grown != NULL) list->names = grown;
+    if (grown == NULL || copy == NULL) {
+        free(copy);
+        return;
+    }
+    strcpy(copy, name);
+    list->names[list->count++] = copy;
+}
+
+static void free_names(NameList *list)
+{
+    for (unsigned i = 0u; i < list->count; ++i) free(list->names[i]);
+    free(list->names);
+    list->names = NULL;
+    list->count = 0u;
+}
+
+static int ci_cmp(const char *a, const char *b)
+{
+    for (;; ++a, ++b) {
+        const int diff = tolower((unsigned char)*a) - tolower((unsigned char)*b);
+        if (diff != 0 || *a == '\0') return diff;
+    }
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return ci_cmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* order.txt's folders first, in its order, then the rest by name: the order
+   mod_loader.c loads mods in. */
+static void order_mods(const char *mods_root, NameList *list)
+{
+    qsort(list->names, list->count, sizeof *list->names, compare_names);
+    char path[CUSTOM_PATH_SIZE];
+    join(path, sizeof path, mods_root, "order.txt");
+    FILE *file = fopen(path, "r");
+    if (file == NULL) return;
+    unsigned placed = 0u;
+    char line[512];
+    while (fgets(line, sizeof line, file) != NULL) {
+        line[strcspn(line, "\r\n")] = '\0';
+        for (unsigned i = placed; i < list->count; ++i) {
+            if (ci_cmp(list->names[i], line) != 0) continue;
+            char *name = list->names[i];
+            memmove(list->names + placed + 1u, list->names + placed, (i - placed) * sizeof *list->names);
+            list->names[placed++] = name;
+            break;
+        }
+    }
+    fclose(file);
+}
+
+static uint64_t fnv(uint64_t hash, const void *data, size_t size)
+{
+    const uint8_t *p = data;
+    for (size_t i = 0u; i < size; ++i) hash = (hash ^ p[i]) * 0x100000001b3ull;
+    return hash;
+}
+
+/* Length first, so two fields never hash like one. */
+static uint64_t fnv_field(uint64_t hash, const void *data, size_t size)
+{
+    const uint64_t length = size;
+    return fnv(fnv(hash, &length, sizeof length), data, size);
+}
+
+uint32_t custom_stage_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* ---- stage.json ------------------------------------------------------------ */
+
+typedef struct Json { const char *p, *end; bool ok; } Json;
+
+static void json_fail(Json *j)
+{
+    j->ok = false;
+    j->p = j->end;
+}
+
+static void json_space(Json *j)
+{
+    while (j->p < j->end && isspace((unsigned char)*j->p)) ++j->p;
+}
+
+static bool json_take(Json *j, char c)
+{
+    json_space(j);
+    if (j->p >= j->end || *j->p != c) return false;
+    ++j->p;
+    return true;
+}
+
+static bool json_word(Json *j, const char *word)
+{
+    const size_t length = strlen(word);
+    json_space(j);
+    if ((size_t)(j->end - j->p) < length || memcmp(j->p, word, length) != 0) return false;
+    j->p += length;
+    return true;
+}
+
+/* shortcut: a \u escape reads as '?'; raw UTF-8 passes through. Decode it if
+   names need escaped non-ASCII. */
+static void json_string(Json *j, char *out, size_t size)
+{
+    size_t n = 0u;
+    if (!json_take(j, '"')) {
+        json_fail(j);
+        return;
+    }
+    while (j->p < j->end && *j->p != '"') {
+        char c = *j->p++;
+        if (c == '\\' && j->p < j->end) {
+            c = *j->p++;
+            switch (c) {
+            case 'n': c = '\n'; break;
+            case 't': c = '\t'; break;
+            case 'r': c = '\r'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            case 'u':
+                j->p = j->end - j->p >= 4 ? j->p + 4 : j->end;
+                c = '?';
+                break;
+            default: break;
+            }
+        }
+        if (out != NULL && n + 1u < size) out[n++] = c;
+    }
+    if (out != NULL && size > 0u) out[n] = '\0';
+    if (j->p >= j->end) json_fail(j);
+    else ++j->p;
+}
+
+static double json_number(Json *j)
+{
+    char buffer[64];
+    size_t n = 0u;
+    json_space(j);
+    while (j->p < j->end && *j->p != '\0' && strchr("+-0123456789.eE", *j->p) != NULL && n + 1u < sizeof buffer)
+        buffer[n++] = *j->p++;
+    buffer[n] = '\0';
+    char *end = NULL;
+    const double value = strtod(buffer, &end);
+    if (n == 0u || *end != '\0' || !isfinite(value)) {
+        json_fail(j);
+        return 0.0;
+    }
+    return value;
+}
+
+static bool json_bool(Json *j)
+{
+    if (json_word(j, "true")) return true;
+    if (!json_word(j, "false")) json_fail(j);
+    return false;
+}
+
+static int64_t json_int_range(Json *j, int64_t low, int64_t high)
+{
+    const double value = json_number(j);
+    const int64_t iv = (int64_t)value;
+    if (value < (double)low || value > (double)high || (double)iv != value) json_fail(j);
+    return j->ok ? iv : 0;
+}
+
+static uint32_t json_uint(Json *j, uint32_t limit) { return (uint32_t)json_int_range(j, 0, limit); }
+static int32_t json_int(Json *j, int32_t low, int32_t high) { return (int32_t)json_int_range(j, low, high); }
+
+static void json_skip(Json *j, unsigned depth)
+{
+    json_space(j);
+    if (j->p >= j->end || depth > 32u) {
+        json_fail(j);
+        return;
+    }
+    const char c = *j->p;
+    if (c == '"') {
+        json_string(j, NULL, 0u);
+        return;
+    }
+    if (c == '{' || c == '[') {
+        const char close = c == '{' ? '}' : ']';
+        ++j->p;
+        if (json_take(j, close)) return;
+        do {
+            if (c == '{') {
+                json_string(j, NULL, 0u);
+                if (!json_take(j, ':')) json_fail(j);
+            }
+            json_skip(j, depth + 1u);
+        } while (j->ok && json_take(j, ','));
+        if (!json_take(j, close)) json_fail(j);
+        return;
+    }
+    if (json_word(j, "true") || json_word(j, "false") || json_word(j, "null")) return;
+    (void)json_number(j);
+}
+
+static bool json_member(Json *j, bool *first, char *key, size_t size)
+{
+    if (*first) {
+        *first = false;
+        if (!json_take(j, '{')) {
+            json_fail(j);
+            return false;
+        }
+        if (json_take(j, '}')) return false;
+    } else {
+        if (json_take(j, '}')) return false;
+        if (!json_take(j, ',')) {
+            json_fail(j);
+            return false;
+        }
+    }
+    json_string(j, key, size);
+    if (!json_take(j, ':')) json_fail(j);
+    return j->ok;
+}
+
+static bool json_element(Json *j, bool *first)
+{
+    if (*first) {
+        *first = false;
+        if (!json_take(j, '[')) {
+            json_fail(j);
+            return false;
+        }
+        return !json_take(j, ']');
+    }
+    if (json_take(j, ']')) return false;
+    if (!json_take(j, ',')) json_fail(j);
+    return j->ok;
+}
+
+static void json_vec3(Json *j, float out[3])
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        const float value = (float)json_number(j);
+        if (n < 3u) out[n] = value;
+        ++n;
+    }
+    if (n != 3u) json_fail(j);
+}
+
+static void mul3(const float a[9], const float b[9], float out[9])
+{
+    for (unsigned r = 0u; r < 3u; ++r)
+        for (unsigned c = 0u; c < 3u; ++c)
+            out[r * 3u + c] = a[r * 3u] * b[c] + a[r * 3u + 1u] * b[3u + c] + a[r * 3u + 2u] * b[6u + c];
+}
+
+/* The renderer transforms row vectors (p' = p * M), so a model's local basis
+   is scale * Rx * Ry * Rz, rotations in degrees. */
+static void model_basis(const float rot[3], const float sc[3], float basis[9])
+{
+    const float radians = 3.14159265358979f / 180.0f;
+    const float cx = cosf(rot[0] * radians), sx = sinf(rot[0] * radians);
+    const float cy = cosf(rot[1] * radians), sy = sinf(rot[1] * radians);
+    const float cz = cosf(rot[2] * radians), sz = sinf(rot[2] * radians);
+    const float scale[9] = {sc[0], 0.0f, 0.0f, 0.0f, sc[1], 0.0f, 0.0f, 0.0f, sc[2]};
+    const float rx[9] = {1.0f, 0.0f, 0.0f, 0.0f, cx, sx, 0.0f, -sx, cx};
+    const float ry[9] = {cy, 0.0f, -sy, 0.0f, 1.0f, 0.0f, sy, 0.0f, cy};
+    const float rz[9] = {cz, sz, 0.0f, -sz, cz, 0.0f, 0.0f, 0.0f, 1.0f};
+    float a[9], b[9];
+    mul3(scale, rx, a);
+    mul3(a, ry, b);
+    mul3(b, rz, basis);
+}
+
+static void parse_model(Json *j, CustomModel *m)
+{
+    char key[32];
+    bool first = true;
+    float rot[3] = {0.0f, 0.0f, 0.0f}, sc[3] = {1.0f, 1.0f, 1.0f};
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "model_index") == 0) m->model_index = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "pos") == 0) json_vec3(j, m->pos);
+        else if (strcmp(key, "rot") == 0) json_vec3(j, rot);
+        else if (strcmp(key, "scale") == 0) {
+            json_space(j);
+            if (j->p < j->end && *j->p == '[') {
+                json_vec3(j, sc);
+            } else {
+                const float s = (float)json_number(j);
+                sc[0] = sc[1] = sc[2] = s;
+            }
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    model_basis(rot, sc, m->basis);
+}
+
+static void parse_area(Json *j, CustomArea *a)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "grid_w") == 0) a->grid_w = json_uint(j, 0xffffu);
+        else if (strcmp(key, "grid_h") == 0) a->grid_h = json_uint(j, 0xffffu);
+        else if (strcmp(key, "cell_size") == 0) a->cell_size = (float)json_number(j);
+        else if (strcmp(key, "height_scale") == 0) a->height_scale = (float)json_number(j);
+        else if (strcmp(key, "base_y") == 0) a->base_y = (float)json_number(j);
+        else if (strcmp(key, "min_x") == 0) a->min_x = (float)json_number(j);
+        else if (strcmp(key, "min_z") == 0) a->min_z = (float)json_number(j);
+        else if (strcmp(key, "max_x") == 0) a->max_x = (float)json_number(j);
+        else if (strcmp(key, "max_z") == 0) a->max_z = (float)json_number(j);
+        else if (strcmp(key, "subarea_index") == 0) a->subarea_index = json_uint(j, CUSTOM_BIN_LIMIT / 4u);
+        else if (strcmp(key, "wall_count") == 0) a->wall_count = json_uint(j, CUSTOM_BIN_LIMIT / 8u);
+        else if (strcmp(key, "allow_fall") == 0) a->allow_fall = json_bool(j);
+        else if (strcmp(key, "danger_walls") == 0) a->danger_walls = json_bool(j);
+        else json_skip(j, 0u);
+    }
+}
+
+static void parse_transition(Json *j, CustomTransition *t)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "from_area") == 0) t->from_area = json_uint(j, 0xffu);
+        else if (strcmp(key, "dx") == 0) t->dx = (float)json_number(j);
+        else if (strcmp(key, "dy") == 0) t->dy = (float)json_number(j);
+        else if (strcmp(key, "dz") == 0) t->dz = (float)json_number(j);
+        else if (strcmp(key, "yaw") == 0) t->yaw = json_uint(j, 0xffffu);
+        else if (strcmp(key, "swap_slot") == 0) t->swap_slot = json_int(j, 0, 1);
+        else if (strcmp(key, "mode_override") == 0) t->mode_override = json_int(j, -128, 127);
+        else if (strcmp(key, "skip_xform") == 0) t->skip_xform = json_int(j, 0, 1);
+        else json_skip(j, 0u);
+    }
+}
+
+/* Between min and max numbers of an array into out; how many it held. */
+static unsigned json_floats(Json *j, float *out, unsigned min, unsigned max)
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        const float value = (float)json_number(j);
+        if (n < max) out[n] = value;
+        ++n;
+    }
+    if (n < min || n > max) json_fail(j);
+    return n;
+}
+
+static void json_vec3_words(Json *j, uint32_t *out)
+{
+    float v[3] = {0.0f, 0.0f, 0.0f};
+    json_floats(j, v, 3u, 3u);
+    memcpy(out, v, sizeof v);
+}
+
+static void light_defaults(uint32_t row[CUSTOM_LIGHT_WORDS])
+{
+    /* attenuation, range, falloff, theta, phi, specular: as in every retail row */
+    static const float defaults[8] = {1.0f, 0.05f, 0.001f, 100.0f, 1.0f, 0.52333337f, 1.04666674f, 0.3f};
+    memcpy(row + 12, defaults, sizeof defaults);
+}
+
+/* One g_stage_light_table row (0x6c9bf8): type (0 off, 1 directional, 2 point,
+   3 spot), ambient, diffuse, u16 pitch and yaw, position, attenuation, range,
+   falloff, theta, phi, specular. Only light 0's ambient is read (the stage's
+   ambient, "ambient" here), so a light object has none. */
+static void parse_light(Json *j, uint32_t row[CUSTOM_LIGHT_WORDS])
+{
+    static const char *const types[4] = {"off", "directional", "point", "spot"};
+    static const char *const scalars[5] = {"range", "falloff", "theta", "phi", "specular"};
+    char key[32], text[16];
+    bool first = true;
+    light_defaults(row);
+    while (json_member(j, &first, key, sizeof key)) {
+        unsigned k = 0u;
+        if (strcmp(key, "type") == 0) {
+            json_string(j, text, sizeof text);
+            while (k < 4u && strcmp(text, types[k]) != 0) ++k;
+            if (k == 4u) json_fail(j);
+            row[0] = k;
+        } else if (strcmp(key, "diffuse") == 0) json_vec3_words(j, row + 4);
+        else if (strcmp(key, "pitch") == 0) row[7] = json_uint(j, 0xffffu);
+        else if (strcmp(key, "yaw") == 0) row[8] = json_uint(j, 0xffffu);
+        else if (strcmp(key, "position") == 0) json_vec3_words(j, row + 9);
+        else if (strcmp(key, "attenuation") == 0) json_vec3_words(j, row + 12);
+        else if (strcmp(key, "ambient") == 0) json_vec3_words(j, row + 1); /* only light 0's is seen */
+        else {
+            while (k < 5u && strcmp(key, scalars[k]) != 0) ++k;
+            if (k == 5u) {
+                json_skip(j, 0u);
+                continue;
+            }
+            const float value = (float)json_number(j);
+            memcpy(row + 15 + k, &value, 4u);
+        }
+    }
+}
+
+/* g_stage_fog_table row (0x6c9318): mode (D3DFOG_*, 3 linear, 0 off), alpha,
+   color (0..255), start, end, density. Here the color is 0..1 and the range
+   near..far, as the stage editors write them. */
+static void parse_fog(Json *j, uint32_t fog[CUSTOM_FOG_WORDS])
+{
+    char key[32];
+    bool first = true;
+    float row[7] = {255.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1000.0f, 0.0f};
+    fog[0] = 3u;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "mode") == 0) fog[0] = json_uint(j, 3u);
+        else if (strcmp(key, "color") == 0) {
+            json_floats(j, row + 1, 3u, 3u);
+            for (unsigned c = 1u; c <= 3u; ++c) row[c] = (float)((double)row[c] * 255.0);
+        } else if (strcmp(key, "near") == 0) row[4] = (float)json_number(j);
+        else if (strcmp(key, "far") == 0) row[5] = (float)json_number(j);
+        else if (strcmp(key, "density") == 0) row[6] = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    memcpy(fog + 1, row, sizeof row);
+}
+
+/* The pitch and yaw a light row holds for a light shining along d: light_set
+   (0x285be0) points it at -(sin yaw cos pitch, sin pitch, cos yaw cos pitch). */
+static void sun_angles(const float d[3], uint32_t *pitch, uint32_t *yaw)
+{
+    const double length = sqrt((double)d[0] * d[0] + (double)d[1] * d[1] + (double)d[2] * d[2]);
+    const double to_u16 = 32768.0 / 3.14159265358979323846;
+    if (!(length > 0.0)) return;
+    *pitch = (uint32_t)(int32_t)lround(asin(-d[1] / length) * to_u16) & 0xffffu;
+    *yaw = (uint32_t)(int32_t)lround(atan2(-d[0], -d[2]) * to_u16) & 0xffffu;
+}
+
+/* "lighting": the stage's ambient, up to four lights (or a sun as light 0), the
+   shadow intensity and fog. */
+static const char *parse_lighting(Json *j, CustomStage *s)
+{
+    char key[32];
+    bool first = true, lights = false, sun = false;
+    float sun_dir[3] = {0.0f, -1.0f, 0.0f}, sun_color[3] = {1.0f, 1.0f, 1.0f}, ambient[4];
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "ambient") == 0) {
+            json_floats(j, ambient, 3u, 4u); /* an alpha is ignored */
+            memcpy(s->lights[0] + 1, ambient, 12u);
+            s->has_lights = true;
+        } else if (strcmp(key, "sun_dir") == 0 || strcmp(key, "sun_color") == 0) {
+            json_floats(j, key[4] == 'd' ? sun_dir : sun_color, 3u, 3u);
+            sun = true;
+        } else if (strcmp(key, "shadow") == 0) {
+            s->shadow = (float)json_number(j);
+        } else if (strcmp(key, "lights") == 0) {
+            unsigned n = 0u;
+            while (json_element(j, &each)) {
+                if (n == CUSTOM_LIGHT_COUNT) return "more than 4 lights";
+                parse_light(j, s->lights[n++]);
+            }
+            lights = true;
+        } else if (strcmp(key, "fog") == 0) {
+            parse_fog(j, s->fog);
+            s->has_fog = true;
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    if (sun && !lights) {
+        uint32_t *row = s->lights[0];
+        row[0] = 1u;
+        memcpy(row + 4, sun_color, sizeof sun_color);
+        sun_angles(sun_dir, &row[7], &row[8]);
+        light_defaults(row);
+    }
+    s->has_lights = s->has_lights || sun || lights;
+    return NULL;
+}
+
+/* ---- "effects" ------------------------------------------------------------- */
+
+/* Between min and max integers in [low, high] of an array into out; how many. */
+static unsigned json_ints(Json *j, int32_t *out, unsigned min, unsigned max, int32_t low, int32_t high)
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        const int32_t value = json_int(j, low, high);
+        if (n < max) out[n] = value;
+        ++n;
+    }
+    if (n < min || n > max) json_fail(j);
+    return n;
+}
+
+/* A fade piece's occluder lands in the stage's shared vertex and triangle pools. */
+static const char *parse_fade_piece(Json *j, CustomEffects *e, CustomFadePiece *p)
+{
+    char key[32];
+    bool first = true;
+    p->min_alpha = 0.0f;
+    p->first_vertex = (uint16_t)e->occluder_vertex_count;
+    p->first_triangle = (uint16_t)e->occluder_triangle_count;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "model_index") == 0) p->model_index = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "min_alpha") == 0) p->min_alpha = (float)json_number(j);
+        else if (strcmp(key, "sphere") == 0) json_floats(j, p->sphere, 4u, 4u);
+        else if (strcmp(key, "vertices") == 0) {
+            while (json_element(j, &each)) {
+                if (e->occluder_vertex_count == CUSTOM_OCCLUDER_VERTEX_MAX) return "more than 1024 occluder vertices";
+                json_vec3(j, e->occluder_vertices[e->occluder_vertex_count++]);
+            }
+        } else if (strcmp(key, "triangles") == 0) {
+            while (json_element(j, &each)) {
+                int32_t t[3] = {0, 0, 0};
+                if (e->occluder_triangle_count == CUSTOM_OCCLUDER_TRIANGLE_MAX) return "more than 1024 occluder triangles";
+                json_ints(j, t, 3u, 3u, 0, 0xffff);
+                for (unsigned k = 0u; k < 3u; ++k) e->occluder_triangles[e->occluder_triangle_count][k] = (uint16_t)t[k];
+                ++e->occluder_triangle_count;
+            }
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    p->vertex_count = (uint16_t)(e->occluder_vertex_count - p->first_vertex);
+    p->triangle_count = (uint16_t)(e->occluder_triangle_count - p->first_triangle);
+    for (unsigned t = p->first_triangle; t < e->occluder_triangle_count; ++t)
+        for (unsigned k = 0u; k < 3u; ++k)
+            if (e->occluder_triangles[t][k] >= p->vertex_count) return "an occluder triangle names a missing vertex";
+    return NULL;
+}
+
+static const char *parse_fade(Json *j, CustomEffects *e)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "reach") == 0) e->fade_reach = (float)json_number(j);
+        else if (strcmp(key, "rate") == 0) e->fade_rate = (float)json_number(j);
+        else if (strcmp(key, "cut") == 0) e->fade_cut = (float)json_number(j);
+        else if (strcmp(key, "near") == 0) e->fade_near = (float)json_number(j);
+        else if (strcmp(key, "pieces") == 0) {
+            while (json_element(j, &each)) {
+                if (e->fade_count == CUSTOM_FADE_MAX) return "more than 32 fade pieces";
+                const char *why = parse_fade_piece(j, e, &e->fades[e->fade_count++]);
+                if (why != NULL) return why;
+            }
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    return NULL;
+}
+
+/* An instance names the piece it fades with by model index ("fade_model"); the
+   piece list may come later in the file, so it is resolved after parsing. */
+static void parse_flipbook_instance(Json *j, CustomFlipbookInstance *in)
+{
+    char key[32];
+    bool first = true;
+    in->scale[0] = in->scale[1] = in->scale[2] = 1.0f;
+    in->fade = -1;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "pos") == 0) json_vec3(j, in->pos);
+        else if (strcmp(key, "scale") == 0) json_vec3(j, in->scale);
+        else if (strcmp(key, "phase") == 0) in->phase = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "fade_model") == 0) in->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        else json_skip(j, 0u);
+    }
+}
+
+static const char *parse_flipbook(Json *j, CustomFlipbook *f)
+{
+    char key[32];
+    bool first = true;
+    f->period = 1u;
+    strcpy(f->rot_order, "xyz");
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "frames") == 0) {
+            int32_t frames[CUSTOM_FLIPBOOK_FRAME_MAX];
+            f->frame_count = json_ints(j, frames, 1u, CUSTOM_FLIPBOOK_FRAME_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < f->frame_count && i < CUSTOM_FLIPBOOK_FRAME_MAX; ++i) f->frames[i] = (uint32_t)frames[i];
+        } else if (strcmp(key, "period") == 0) f->period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "rot") == 0) json_vec3(j, f->rot);
+        else if (strcmp(key, "wobble") == 0) json_vec3(j, f->wobble);
+        else if (strcmp(key, "wobble_period") == 0) {
+            int32_t periods[3] = {0, 0, 0};
+            json_ints(j, periods, 3u, 3u, 0, 0x7fffffff);
+            for (unsigned k = 0u; k < 3u; ++k) f->wobble_period[k] = (uint32_t)periods[k];
+        } else if (strcmp(key, "rot_order") == 0) {
+            json_string(j, f->rot_order, sizeof f->rot_order);
+            const char *o = f->rot_order;
+            if (strlen(o) != 3u || strchr(o, 'x') == NULL || strchr(o, 'y') == NULL || strchr(o, 'z') == NULL)
+                return "a flipbook's rot_order is not an order of x, y and z";
+        } else if (strcmp(key, "instances") == 0) {
+            while (json_element(j, &each)) {
+                if (f->instance_count == CUSTOM_FLIPBOOK_INSTANCE_MAX) return "more than 32 flipbook instances";
+                parse_flipbook_instance(j, &f->instances[f->instance_count++]);
+            }
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    if (f->period == 0u) return "a flipbook's period is 0";
+    return NULL;
+}
+
+static void parse_rig(Json *j, CustomLightRig *r, unsigned pool_limit)
+{
+    char key[32];
+    bool first = true;
+    memset(r->lights, -1, sizeof r->lights);
+    while (json_member(j, &first, key, sizeof key)) {
+        int32_t slots[CUSTOM_LIGHT_COUNT] = {-1, -1, -1, -1};
+        if (strcmp(key, "models") == 0) {
+            int32_t models[CUSTOM_RIG_MODEL_MAX];
+            r->model_count = json_ints(j, models, 1u, CUSTOM_RIG_MODEL_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < r->model_count && i < CUSTOM_RIG_MODEL_MAX; ++i) r->models[i] = (uint32_t)models[i];
+        } else if (strcmp(key, "lights") == 0 || strcmp(key, "flash_lights") == 0) {
+            json_ints(j, slots, CUSTOM_LIGHT_COUNT, CUSTOM_LIGHT_COUNT, -1, (int32_t)CUSTOM_LIGHT_POOL_MAX - 1);
+            for (unsigned k = 0u; k < CUSTOM_LIGHT_COUNT; ++k) {
+                if (slots[k] >= (int32_t)pool_limit) json_fail(j);
+                (key[0] == 'l' ? r->lights : r->flash_lights)[k] = (int8_t)slots[k];
+            }
+            if (key[0] == 'f') r->has_flash = true;
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+}
+
+static unsigned json_points(Json *j, float out[][3], unsigned max)
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        float p[3] = {0.0f, 0.0f, 0.0f};
+        json_vec3(j, p);
+        if (n < max) memcpy(out[n], p, sizeof p);
+        ++n;
+    }
+    if (n > max) json_fail(j);
+    return n;
+}
+
+static void parse_storm(Json *j, CustomStorm *s)
+{
+    char key[32];
+    bool first = true;
+    s->enabled = true;
+    s->flash_light = s->dim_light = -1;
+    /* stage_pancratium_flash_update (DOA3 0x130e30)'s */
+    s->flash_peak = 60u;
+    s->ambient_dim = 0.75f;
+    s->flash_base = 0.75f;
+    s->flash_flicker = 0.25f;
+    s->light_dim = 0.5f;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "delay") == 0) s->delay = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "flash_peak") == 0) s->flash_peak = json_uint(j, 0x7fffu);
+        else if (strcmp(key, "ambient_dim") == 0) s->ambient_dim = (float)json_number(j);
+        else if (strcmp(key, "flash_base") == 0) s->flash_base = (float)json_number(j);
+        else if (strcmp(key, "flash_flicker") == 0) s->flash_flicker = (float)json_number(j);
+        else if (strcmp(key, "light_dim") == 0) s->light_dim = (float)json_number(j);
+        else if (strcmp(key, "cooldown") == 0) s->cooldown = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "duration") == 0) s->duration = json_uint(j, 0x7fffu);
+        else if (strcmp(key, "flash_frames") == 0) s->flash_frames = json_uint(j, 0x7fffu);
+        else if (strcmp(key, "flash_fade") == 0) s->flash_fade = json_uint(j, 0x7fffu);
+        else if (strcmp(key, "chance") == 0) s->chance = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "far_chance") == 0) s->far_chance = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "flash_height") == 0) s->flash_height = (float)json_number(j);
+        else if (strcmp(key, "strikes") == 0) s->strike_count = json_points(j, s->strikes, CUSTOM_STRIKE_MAX);
+        else if (strcmp(key, "far_strikes") == 0) s->far_strike_count = json_points(j, s->far_strikes, CUSTOM_STRIKE_MAX);
+        else if (strcmp(key, "flash_light") == 0) s->flash_light = json_int(j, -1, CUSTOM_LIGHT_POOL_MAX - 1);
+        else if (strcmp(key, "dim_light") == 0) s->dim_light = json_int(j, -1, CUSTOM_LIGHT_POOL_MAX - 1);
+        else json_skip(j, 0u);
+    }
+}
+
+static int hex_digit(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static const char *parse_arc_gap(Json *j, CustomArcGap *g)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "pins") == 0) {
+            if (json_points(j, g->pins, 6u) != 6u) return "an arc gap must have 6 pins";
+        } else if (strcmp(key, "fade_models") == 0) {
+            int32_t ids[CUSTOM_ARC_GAP_FADE_MAX];
+            g->fade_model_count = json_ints(j, ids, 0u, CUSTOM_ARC_GAP_FADE_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < g->fade_model_count && i < CUSTOM_ARC_GAP_FADE_MAX; ++i)
+                g->fade_models[i] = (uint32_t)ids[i];
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    return NULL;
+}
+
+static void parse_arc_pylon(Json *j, CustomArcPylon *py)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "pos") == 0) json_vec3(j, py->pos);
+        else if (strcmp(key, "gap_index") == 0) py->gap_index = json_int(j, 0, CUSTOM_ARC_GAP_MAX - 1);
+        else json_skip(j, 0u);
+    }
+}
+
+static const char *parse_arcs(Json *j, CustomArcs *a)
+{
+    char key[32];
+    bool first = true;
+    custom_ribbons_config_defaults(a);
+    a->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "orb_model") == 0) a->orb_model = json_int(j, -1, CUSTOM_MODEL_TABLE_MAX - 1);
+        else if (strcmp(key, "thin_models") == 0 || strcmp(key, "thick_models") == 0) {
+            int32_t ids[CUSTOM_ARC_MODELS_PER_STYLE];
+            json_ints(j, ids, CUSTOM_ARC_MODELS_PER_STYLE, CUSTOM_ARC_MODELS_PER_STYLE, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            uint32_t *dst = key[2] == 'i' && key[3] == 'n' ? a->thin_models : a->thick_models;
+            for (unsigned i = 0u; i < CUSTOM_ARC_MODELS_PER_STYLE; ++i) dst[i] = (uint32_t)ids[i];
+        } else if (strcmp(key, "sphere_scale") == 0) a->sphere_scale = (float)json_number(j);
+        else if (strcmp(key, "gaps") == 0) {
+            while (json_element(j, &each)) {
+                if (a->gap_count == CUSTOM_ARC_GAP_MAX) return "more than 16 arc gaps";
+                const char *why = parse_arc_gap(j, &a->gaps[a->gap_count++]);
+                if (why != NULL) return why;
+            }
+        } else if (strcmp(key, "pylons") == 0) {
+            while (json_element(j, &each)) {
+                if (a->pylon_count == CUSTOM_ARC_PYLON_MAX) return "more than 16 arc pylons";
+                parse_arc_pylon(j, &a->pylons[a->pylon_count++]);
+            }
+        } else if (strcmp(key, "ambient_chance") == 0) a->ambient_chance = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "ambient_width") == 0) a->ambient_width = (float)json_number(j);
+        else if (strcmp(key, "ambient_jitter") == 0) a->ambient_jitter = (float)json_number(j);
+        else if (strcmp(key, "ambient_orb_scale") == 0) a->ambient_orb_scale = (float)json_number(j);
+        else if (strcmp(key, "ambient_sag") == 0) a->ambient_sag = (float)json_number(j);
+        else if (strcmp(key, "ambient_segments") == 0) a->ambient_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "ambient_lifetime") == 0) a->ambient_lifetime = (uint16_t)json_uint(j, 0x7fffu);
+        else if (strcmp(key, "fence_width") == 0) a->fence_width = (float)json_number(j);
+        else if (strcmp(key, "fence_jitter") == 0) a->fence_jitter = (float)json_number(j);
+        else if (strcmp(key, "fence_orb_scale") == 0) a->fence_orb_scale = (float)json_number(j);
+        else if (strcmp(key, "fence_segments") == 0) a->fence_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "fence_lifetime") == 0) a->fence_lifetime = (uint16_t)json_uint(j, 0x7fffu);
+        else if (strcmp(key, "branch_width") == 0) a->branch_width = (float)json_number(j);
+        else if (strcmp(key, "branch_jitter") == 0) a->branch_jitter = (float)json_number(j);
+        else if (strcmp(key, "branch_orb_scale") == 0) a->branch_orb_scale = (float)json_number(j);
+        else if (strcmp(key, "branch_segments") == 0) a->branch_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "branch_lifetime") == 0) a->branch_lifetime = (uint16_t)json_uint(j, 0x7fffu);
+        else if (strcmp(key, "bolt_width") == 0) a->bolt_width = (float)json_number(j);
+        else if (strcmp(key, "bolt_jitter") == 0) a->bolt_jitter = (float)json_number(j);
+        else if (strcmp(key, "bolt_orb_scale") == 0) a->bolt_orb_scale = (float)json_number(j);
+        else if (strcmp(key, "bolt_top_y") == 0) a->bolt_top_y = (float)json_number(j);
+        else if (strcmp(key, "bolt_segments") == 0) a->bolt_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "bolt_lifetime") == 0) a->bolt_lifetime = (uint16_t)json_uint(j, 0x7fffu);
+        else if (strcmp(key, "far_bolt_segments") == 0) a->far_bolt_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "far_fork_segments") == 0) a->far_fork_segments = (uint16_t)json_uint(j, 64u);
+        else if (strcmp(key, "far_fork_min") == 0) a->far_fork_min = (uint16_t)json_uint(j, 12u);
+        else if (strcmp(key, "far_fork_max") == 0) a->far_fork_max = (uint16_t)json_uint(j, 12u);
+        else json_skip(j, 0u);
+    }
+    return NULL;
+}
+
+static void parse_electrocution(Json *j, CustomElectrocution *e)
+{
+    char key[32];
+    bool first = true;
+    custom_electrocution_defaults(e);
+    e->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "arcs") == 0) e->arcs = (uint8_t)json_uint(j, CUSTOM_SHOCK_ARC_MAX);
+        else if (strcmp(key, "segments") == 0) e->segments = (uint8_t)json_int(j, 1, 64);
+        else if (strcmp(key, "life") == 0) e->life = (int16_t)json_int(j, 1, 0x7fff);
+        else if (strcmp(key, "width") == 0) e->width = (float)json_number(j);
+        else if (strcmp(key, "jitter") == 0) e->jitter = (float)json_number(j);
+        else if (strcmp(key, "orb_scale") == 0) e->orb_scale = (float)json_number(j);
+        else if (strcmp(key, "glow_scale") == 0) e->glow_scale = (float)json_number(j);
+        else if (strcmp(key, "glow_bone") == 0) e->glow_bone = (uint8_t)json_uint(j, CUSTOM_SHOCK_BONE_MAX - 1u);
+        else if (strcmp(key, "bones") == 0) {
+            int32_t ids[CUSTOM_SHOCK_BONE_MAX];
+            e->bone_count = json_ints(j, ids, 1u, CUSTOM_SHOCK_BONE_MAX, 0, CUSTOM_SHOCK_BONE_MAX - 1);
+            for (unsigned i = 0u; i < e->bone_count && i < CUSTOM_SHOCK_BONE_MAX; ++i) e->bones[i] = (uint8_t)ids[i];
+        } else json_skip(j, 0u);
+    }
+}
+
+static unsigned json_vec2s(Json *j, float out[][2], unsigned max)
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        float v[2] = {0.0f, 0.0f};
+        json_floats(j, v, 2u, 2u);
+        if (n < max) memcpy(out[n], v, sizeof v);
+        ++n;
+    }
+    if (n > max) json_fail(j);
+    return n;
+}
+
+static void parse_dust_preset(Json *j, CustomDustPreset *pr)
+{
+    char key[32];
+    bool first = true;
+    memset(pr, 0, sizeof *pr);
+    pr->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "times") == 0) {
+            int32_t t[3] = {0, 0, 0};
+            json_ints(j, t, 3u, 3u, 0, 0x7fff);
+            for (unsigned k = 0u; k < 3u; ++k) pr->t[k] = (int16_t)t[k];
+        } else if (strcmp(key, "velocities") == 0) {
+            if (json_points(j, pr->v, 3u) != 3u) json_fail(j);
+        } else if (strcmp(key, "scales") == 0) {
+            if (json_vec2s(j, pr->s, 5u) != 5u) json_fail(j);
+        } else if (strcmp(key, "alpha") == 0) pr->alpha = (float)json_number(j);
+        else if (strcmp(key, "alpha_mul") == 0) pr->alpha_mul = (float)json_number(j);
+        else if (strcmp(key, "t_grow") == 0) pr->t_grow = (int16_t)json_int(j, 0, 0x7fff);
+        else if (strcmp(key, "t_fade") == 0) pr->t_fade = (int16_t)json_int(j, 0, 0x7fff);
+        else if (strcmp(key, "life") == 0) pr->life = (int16_t)json_int(j, 1, 0x7fff);
+        else json_skip(j, 0u);
+    }
+}
+
+static void parse_dust_ambient(Json *j, CustomDustAmbient *amb)
+{
+    char key[32];
+    bool first = true;
+    memset(amb, 0, sizeof *amb);
+    amb->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "t_min") == 0 || strcmp(key, "t_max") == 0) {
+            int32_t t[3] = {0, 0, 0};
+            json_ints(j, t, 3u, 3u, 0, 0x7fff);
+            int16_t *dst = key[3] == 'i' ? amb->t_min : amb->t_max;
+            for (unsigned k = 0u; k < 3u; ++k) dst[k] = (int16_t)t[k];
+        } else if (strcmp(key, "v_min") == 0) {
+            if (json_points(j, amb->v_min, 3u) != 3u) json_fail(j);
+        } else if (strcmp(key, "v_max") == 0) {
+            if (json_points(j, amb->v_max, 3u) != 3u) json_fail(j);
+        } else if (strcmp(key, "s_min") == 0) {
+            if (json_vec2s(j, amb->s_min, 5u) != 5u) json_fail(j);
+        } else if (strcmp(key, "s_max") == 0) {
+            if (json_vec2s(j, amb->s_max, 5u) != 5u) json_fail(j);
+        } else if (strcmp(key, "alpha") == 0) {
+            float r[2] = {0.0f, 0.0f};
+            json_floats(j, r, 2u, 2u);
+            amb->alpha_min = r[0];
+            amb->alpha_max = r[1];
+        } else if (strcmp(key, "alpha_mul") == 0) {
+            float r[2] = {1.0f, 1.0f};
+            json_floats(j, r, 2u, 2u);
+            amb->alpha_mul_min = r[0];
+            amb->alpha_mul_max = r[1];
+        } else if (strcmp(key, "t_grow") == 0) {
+            int32_t r[2] = {0, 0};
+            json_ints(j, r, 2u, 2u, 0, 0x7fff);
+            amb->t_grow_min = (int16_t)r[0];
+            amb->t_grow_max = (int16_t)r[1];
+        } else if (strcmp(key, "t_fade") == 0) {
+            int32_t r[2] = {0, 0};
+            json_ints(j, r, 2u, 2u, 0, 0x7fff);
+            amb->t_fade_min = (int16_t)r[0];
+            amb->t_fade_max = (int16_t)r[1];
+        } else if (strcmp(key, "life") == 0) {
+            int32_t r[2] = {1, 1};
+            json_ints(j, r, 2u, 2u, 1, 0x7fff);
+            amb->life_min = (int16_t)r[0];
+            amb->life_max = (int16_t)r[1];
+        } else if (strcmp(key, "spawn_radius") == 0) amb->spawn_radius = (int16_t)json_int(j, 0, 0x7fff);
+        else if (strcmp(key, "spawn_rate") == 0) amb->spawn_rate = (int16_t)json_int(j, 0, 0x7fff);
+        else if (strcmp(key, "spawn_offset") == 0) json_vec3(j, amb->spawn_offset);
+        else json_skip(j, 0u);
+    }
+}
+
+static const char *parse_particles(Json *j, CustomParticles *p)
+{
+    char key[32];
+    bool first = true;
+    custom_particles_config_defaults(p);
+    p->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "frame_models") == 0) {
+            json_ints(j, p->frame_models, CUSTOM_DUST_FRAMES, CUSTOM_DUST_FRAMES, -1, CUSTOM_MODEL_TABLE_MAX - 1);
+        } else if (strcmp(key, "cloud_model") == 0) {
+            p->cloud_model = json_int(j, -1, CUSTOM_MODEL_TABLE_MAX - 1);
+        } else if (strcmp(key, "speck_models") == 0) {
+            json_ints(j, p->speck_models, CUSTOM_DUST_SPECKS, CUSTOM_DUST_SPECKS, -1, CUSTOM_MODEL_TABLE_MAX - 1);
+        } else if (strcmp(key, "scale_factor") == 0) {
+            p->scale_factor = (float)json_number(j);
+        } else if (strcmp(key, "cloud_sphere_scale") == 0) {
+            p->cloud_sphere_scale = (float)json_number(j);
+        } else if (strcmp(key, "presets") == 0) {
+            unsigned n = 0u;
+            while (json_element(j, &each)) {
+                if (n == CUSTOM_DUST_PRESETS) return "more than 7 dust presets";
+                json_space(j);
+                if (json_word(j, "null")) {
+                    ++n;
+                } else {
+                    parse_dust_preset(j, &p->presets[n++]);
+                }
+            }
+        } else if (strcmp(key, "ambient") == 0) {
+            parse_dust_ambient(j, &p->ambient);
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    return NULL;
+}
+
+static const char *parse_effects(Json *j, CustomEffects *e)
+{
+    char key[32];
+    bool first = true;
+    e->fade_reach = 7.5f;
+    e->fade_rate = 0.1f;
+    e->fade_cut = 0.8f;
+    e->fade_near = 0.1f;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        const char *why = NULL;
+        if (strcmp(key, "fade") == 0) why = parse_fade(j, e);
+        else if (strcmp(key, "flipbooks") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 4 flipbooks";
+                why = parse_flipbook(j, &e->flipbooks[e->flipbook_count++]);
+            }
+        } else if (strcmp(key, "light_pool") == 0) {
+            while (json_element(j, &each)) {
+                if (e->light_pool_count == CUSTOM_LIGHT_POOL_MAX) return "more than 16 pool lights";
+                parse_light(j, e->light_pool[e->light_pool_count++]);
+            }
+        } else if (strcmp(key, "light_rigs") == 0) {
+            /* rigs name pool lights, so the pool comes first in the file */
+            while (json_element(j, &each)) {
+                if (e->rig_count == CUSTOM_LIGHT_RIG_MAX) return "more than 8 light rigs";
+                parse_rig(j, &e->rigs[e->rig_count++], e->light_pool_count);
+            }
+        } else if (strcmp(key, "storm") == 0) {
+            parse_storm(j, &e->storm);
+        } else if (strcmp(key, "arcs") == 0) {
+            why = parse_arcs(j, &e->arcs);
+        } else if (strcmp(key, "particles") == 0) {
+            why = parse_particles(j, &e->particles);
+        } else if (strcmp(key, "electrocution") == 0) {
+            parse_electrocution(j, &e->electrocution);
+        } else if (strcmp(key, "wind") == 0) {
+            char text[2 * CUSTOM_WIND_BYTES + 2];
+            json_string(j, text, sizeof text);
+            if (strlen(text) != 2u * CUSTOM_WIND_BYTES) return "wind is not 52 bytes of hex";
+            for (unsigned i = 0u; i < CUSTOM_WIND_BYTES; ++i) {
+                const int hi = hex_digit(text[2 * i]), lo = hex_digit(text[2 * i + 1]);
+                if (hi < 0 || lo < 0) return "wind is not 52 bytes of hex";
+                e->wind[i] = (uint8_t)(hi << 4 | lo);
+            }
+            e->has_wind = true;
+        } else {
+            json_skip(j, 0u);
+        }
+        if (why != NULL) return why;
+    }
+    for (unsigned f = 0u; f < e->flipbook_count; ++f) {
+        for (unsigned i = 0u; i < e->flipbooks[f].instance_count; ++i) {
+            CustomFlipbookInstance *in = &e->flipbooks[f].instances[i];
+            if (in->fade < 0) continue;
+            unsigned p = 0u;
+            while (p < e->fade_count && e->fades[p].model_index != (uint32_t)in->fade) ++p;
+            if (p == e->fade_count) return "a flipbook instance fades with a model that is not a fade piece";
+            in->fade = (int32_t)p;
+        }
+    }
+    const CustomStorm *s = &e->storm;
+    if (s->enabled && (s->flash_light >= (int32_t)e->light_pool_count || s->dim_light >= (int32_t)e->light_pool_count))
+        return "the storm names a missing pool light";
+    if (s->enabled && (s->strike_count == 0u || s->duration == 0u || s->flash_peak == 0u || s->flash_fade == 0u))
+        return "the storm has no strikes, duration, flash peak or flash fade";
+    if (s->enabled && s->far_chance != 0u && s->far_strike_count == 0u) return "the storm has far strikes but no points";
+    if (e->electrocution.enabled && e->arcs.gap_count == 0u) return "electrocution needs arcs with gaps";
+    return NULL;
+}
+
+/* Fills stage from a manifest; NULL on success, else why it was refused. */
+static const char *parse_manifest(const char *text, size_t size, CustomStage *s)
+{
+    Json json = {text, text + size, true}, *j = &json;
+    char key[64];
+    bool first = true;
+    s->sfx_bank = SFX_BANK_DEFAULT;
+    s->shadow = 0.5f;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "name") == 0) json_string(j, s->name, sizeof s->name);
+        else if (strcmp(key, "tag_mode_allowed") == 0) s->tag_allowed = json_bool(j);
+        else if (strcmp(key, "sfx_bank_stage_id") == 0)
+            s->sfx_bank = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
+        else if (strcmp(key, "shadow_intensity") == 0) s->shadow = (float)json_number(j);
+        else if (strcmp(key, "lighting") == 0) {
+            const char *why = parse_lighting(j, s);
+            if (why != NULL) return why;
+        } else if (strcmp(key, "models") == 0) {
+            while (json_element(j, &each)) {
+                if (s->model_count == CUSTOM_MODEL_MAX) return "more than 640 models";
+                parse_model(j, &s->models[s->model_count++]);
+            }
+        } else if (strcmp(key, "areas") == 0) {
+            while (json_element(j, &each)) {
+                if (s->area_count == CUSTOM_AREA_MAX) return "more than 16 areas";
+                parse_area(j, &s->areas[s->area_count++]);
+            }
+        } else if (strcmp(key, "transitions") == 0) {
+            while (json_element(j, &each)) {
+                if (s->transition_count == CUSTOM_TRANSITION_MAX) return "more than 16 transitions";
+                parse_transition(j, &s->transitions[s->transition_count++]);
+            }
+        } else if (strcmp(key, "effects") == 0) {
+            const char *why = parse_effects(j, &s->effects);
+            if (why != NULL) return why;
+        } else {
+            json_skip(j, 0u);
+        }
+    }
+    json_space(j);
+    if (!j->ok || j->p != j->end) return "stage.json is not valid";
+    if (s->area_count == 0u) return "stage.json has no areas";
+    for (unsigned i = 0u; i < s->area_count; ++i) {
+        const CustomArea *a = &s->areas[i];
+        if (a->grid_w == 0u || a->grid_h == 0u || !(a->max_x > a->min_x) || !(a->max_z > a->min_z) ||
+            !(a->cell_size > 0.0f) || a->height_scale == 0.0f)
+            return "an area has no grid or bounds";
+    }
+    s->shadow = s->shadow > 1.0f ? 1.0f : (s->shadow >= 0.0f ? s->shadow : 0.0f);
+    return NULL;
+}
+
+/* ---- collision.bin --------------------------------------------------------- */
+
+static int64_t span(const uint8_t *bin, size_t size, int64_t base, uint32_t at, uint64_t count)
+{
+    if (base < 0 || (uint64_t)base + at + 4u > size) return -1;
+    const int64_t start = base + (int32_t)custom_stage_le32(bin + base + at);
+    return start >= 0 && (uint64_t)start + count <= size ? start : -1;
+}
+
+/* Every pointer the ground binding hands the game stays inside the file: the
+   offset table entry, the sub-area header, the heightmap, the wall segments
+   and every vertex they name. */
+static bool collision_valid(const uint8_t *bin, size_t size, const CustomArea *a)
+{
+    const int64_t sub = span(bin, size, 0, a->subarea_index * 4u, 12u);
+    if (sub < 0) return false;
+    if (span(bin, size, sub, 0u, (uint64_t)a->grid_w * a->grid_h * 2u) < 0) return false;
+    const int64_t segments = span(bin, size, sub, 8u, (uint64_t)a->wall_count * 8u);
+    if (segments < 0) return false;
+    uint32_t vertex_count = 0u;
+    for (uint32_t i = 0u; i < a->wall_count; ++i) {
+        const uint8_t *segment = bin + segments + i * 8u;
+        const uint32_t v0 = segment[0] | (uint32_t)segment[1] << 8, v1 = segment[2] | (uint32_t)segment[3] << 8;
+        if (v0 + 1u > vertex_count) vertex_count = v0 + 1u;
+        if (v1 + 1u > vertex_count) vertex_count = v1 + 1u;
+    }
+    return span(bin, size, sub, 4u, (uint64_t)vertex_count * 12u) >= 0;
+}
+
+/* ---- Discovery ------------------------------------------------------------- */
+
+static bool load_bundle(const char *folder, const char *mod, const char *slug, uint8_t id, CustomStage *s,
+    uint64_t *hash)
+{
+    char path[CUSTOM_PATH_SIZE];
+    size_t json_size = 0u, xpr_size = 0u, bin_size = 0u;
+    join(path, sizeof path, folder, "stage.json");
+    uint8_t *json = custom_stage_read_file(path, JSON_LIMIT, &json_size);
+    join(s->xpr_path, sizeof s->xpr_path, folder, "stage.xpr");
+    uint8_t *xpr = custom_stage_read_file(s->xpr_path, CUSTOM_XPR_LIMIT, &xpr_size);
+    join(path, sizeof path, folder, "collision.bin");
+    uint8_t *bin = custom_stage_read_file(path, CUSTOM_BIN_LIMIT, &bin_size);
+    const char *why = NULL;
+    if (json == NULL) why = "stage.json is missing";
+    else if (xpr == NULL) why = "stage.xpr is missing or over 6 MB";
+    else if (bin == NULL) why = "collision.bin is missing or over 512 KB";
+    else if (xpr_size < 12u || custom_stage_le32(xpr) != CUSTOM_XPR_MAGIC) why = "stage.xpr is not an unencrypted XPR0";
+    else why = parse_manifest((const char *)json, json_size, s);
+    for (unsigned i = 0u; why == NULL && i < s->area_count; ++i)
+        if (!collision_valid(bin, bin_size, &s->areas[i])) why = "collision.bin does not hold an area's data";
+    if (why == NULL) {
+        s->id = id;
+        if (s->name[0] == '\0') snprintf(s->name, sizeof s->name, "%s", slug);
+        s->collision = bin;
+        s->collision_size = bin_size;
+        bin = NULL;
+        *hash = fnv(*hash, &id, 1u);
+        *hash = fnv_field(*hash, mod, strlen(mod));
+        *hash = fnv_field(*hash, slug, strlen(slug));
+        *hash = fnv_field(*hash, json, json_size);
+        *hash = fnv_field(*hash, xpr, xpr_size);
+        *hash = fnv_field(*hash, s->collision, s->collision_size);
+        fprintf(stderr, "recomp stages: %s/%s is stage %u (%s)\n", mod, slug, (unsigned)id, s->name);
+    } else {
+        fprintf(stderr, "recomp stages: %s/%s skipped: %s\n", mod, slug, why);
+    }
+    free(json);
+    free(xpr);
+    free(bin);
+    return why == NULL;
+}
+
+unsigned custom_stage_scan_mods(const char *mods_root, CustomStage out[CUSTOM_STAGE_MAX],
+    const uint8_t ids[CUSTOM_STAGE_MAX], uint64_t *digest_out)
+{
+    if (mods_root == NULL) return 0u;
+    NameList mods = {0};
+    list_directory(mods_root, add_folder, &mods);
+    order_mods(mods_root, &mods);
+    uint64_t hash = 0xcbf29ce484222325ull;
+    unsigned count = 0u;
+    for (unsigned m = 0u; m < mods.count && count < CUSTOM_STAGE_MAX; ++m) {
+        char mod_folder[CUSTOM_PATH_SIZE], stages_folder[CUSTOM_PATH_SIZE];
+        join(mod_folder, sizeof mod_folder, mods_root, mods.names[m]);
+        join(stages_folder, sizeof stages_folder, mod_folder, "stages");
+        NameList slugs = {0};
+        list_directory(stages_folder, add_folder, &slugs);
+        qsort(slugs.names, slugs.count, sizeof *slugs.names, compare_names);
+        for (unsigned i = 0u; i < slugs.count; ++i) {
+            char folder[CUSTOM_PATH_SIZE];
+            join(folder, sizeof folder, stages_folder, slugs.names[i]);
+            if (count == CUSTOM_STAGE_MAX) {
+                fprintf(stderr, "recomp stages: %s/%s skipped: all 8 stage ids are taken\n", mods.names[m],
+                    slugs.names[i]);
+                continue;
+            }
+            CustomStage *s = &out[count];
+            memset(s, 0, sizeof *s);
+            if (load_bundle(folder, mods.names[m], slugs.names[i], ids[count], s, &hash))
+                ++count;
+        }
+        free_names(&slugs);
+    }
+    free_names(&mods);
+    *digest_out = count != 0u ? hash : 0u;
+    return count;
+}

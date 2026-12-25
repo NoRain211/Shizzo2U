@@ -1245,8 +1245,12 @@ static bool fixed_stage0_combine(const uint32_t *s0, const RecompD3dVertexLayout
          (s0[RECOMP_D3D_TSS_ALPHAOP] == 3u && s0[RECOMP_D3D_TSS_ALPHAARG2] <= 1u));
     if (vertex_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;
     /* Xbox D3D compiles stage-0 ALPHAOP DISABLE as R0.a = V0.a * 1 (0x352b1e), and
-       the final combiner reads R0.a, so it matches SELECTARG1(DIFFUSE). */
-    const bool diffuse_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 1u;
+       the final combiner reads R0.a, so it matches SELECTARG1(DIFFUSE). On a white
+       vertex layout (no vertex diffuse), SELECTARG1/2(DIFFUSE or CURRENT) likewise
+       evaluates to 1.0. */
+    const bool diffuse_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 1u ||
+        (white && ((s0[RECOMP_D3D_TSS_ALPHAOP] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG1] <= 1u) ||
+                   (s0[RECOMP_D3D_TSS_ALPHAOP] == 3u && s0[RECOMP_D3D_TSS_ALPHAARG2] <= 1u)));
     if (diffuse_alpha) {
         draw->material_alpha_mode = white ? RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE
             : RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;

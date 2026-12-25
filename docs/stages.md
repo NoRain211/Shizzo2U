@@ -1,0 +1,609 @@
+# Stages: architecture, custom stage creator, and DOA3 porting
+
+This document captures how Dead or Alive 2 Ultimate constructs, loads, collides,
+renders, and transitions stages, followed by a design for a data-driven Stage
+Creator mod and a technical feasibility analysis for porting stages from Dead or
+Alive 3.
+
+All addresses and struct layouts below come from static analysis of `/DOA2.xbe`
+and `/DOA3-default.xbe` in Ghidra, cross-referenced with the native runtime in
+`recomp-runtime/`.
+
+---
+
+## 1. How DOA2U stages are constructed
+
+DOA2U's stage engine is **code-driven, not data-driven**. Geometry, textures,
+heightmaps, and wall segments live in external files, but almost every stage's
+scene graph, lighting, collision bounds, multi-tier transitions, hazards, and
+special effects are wired directly into `/DOA2.xbe` by stage ID.
+
+### 1.1 Stage IDs and global tables
+
+The engine indexes stages with a `uint8_t` stage ID across a 71-entry table
+(`0..70`, bounded by `< 0x47` in `FUN_00149f50` / `FUN_00149f90`; `0xff` is
+reserved for Random). Each stage ID fans out across several parallel static
+tables:
+
+| Table | Address | Stride / Layout | Purpose |
+| --- | --- | --- | --- |
+| `g_stage_xpr_file_ids` | `0x00693c30` | 4 B (`int16_t xpr`, `int16_t bin`) | Archive file IDs for the stage resource package and binary data block (`-1` = none) |
+| Stage SFX bank map | `0x00693d90` | 2 B (`uint16_t`) | Stage ambient/environmental sound bank ID (`0xffff` = none), read by `FUN_000d46f0` |
+| Partner stage map | `0x00695978` | 1 B (`int8_t`) | Linked lower-tier stage ID for dual-slot multi-tier stages (`-1` = single-slot, `-2` = lower-tier partner) |
+| Stage Select entries | `0x006e22b0` | 24 B | Random flag, 3 variant stage IDs (`+1..+3`), name label (`+4`), 4:3 and 16:9 thumbnail IDs (`+8`, `+0xc`) |
+| Stage groups | `0x00693370` | 5 B (`ptr`, `u8 count`) | Groups stage variants sharing a Stage Select / Time Attack pool |
+| Shadow / ambient params | `0x006e29e8` | 20 B | Shadow light position (`shadow_light_set` `0x00062220`) and shadow intensity (`+0x10`), read by `stage_shadow_apply` (`0x0014c430`) |
+| `g_stage_light_table` | `0x006c9bf8` | 320 B (4 lights × 20 dwords) | Per-stage lights, read by `stage_light_table_load` (`0x00118570`); see section 1.4 |
+| `g_stage_fog_table` | `0x006c9318` | 32 B (8 dwords) | Per-stage fog, read every frame by `stage_fog_update` (`0x00118c90`) |
+| `g_stage_descriptors` | `0x006e2f78` | 4 B (`StageDesc*`) | Pointer to `{init, update, callback2}` function trio per stage ID |
+| Audio / reverb params | `0x006e3128` | 8 B (`u32`, `u32`) | Per-stage acoustic/reverb preset IDs passed to `FUN_0014a0f0` |
+| Interactive event hooks | `0x006e3360` | 4 B (`ptr`) | Per-stage callback table for wall/prop breakables (`FUN_0014a260` calls `entry + 0xc`) |
+| Area shift table | `0x006a7e98` | 12 B (`s8 stage`, `s8 mode`, `u16 pad`, `ShiftRec*`, `u32`) | Null-terminated (`-1`) list of 29 entries governing multi-tier coordinate shifts and slot swaps |
+
+**Unused placeholder slots:** Eight stage IDs inside the 71-entry table (`4`,
+`6`, `22`, `66`, `67`, `68`, `69`, `70`) have `xpr = -1`, `bin = -1`,
+`sfx = 0xffff`, and point at `stage_shared_update_25ee10` (`0x0025ee10`), which
+draws a cyan (`0xff0099ff`) debug wireframe floor grid.
+
+### 1.2 Dual-slot RAM pools and streaming
+
+DOA2U does not dynamically allocate stage memory per fight. At boot,
+`FUN_000d8500` (`0x000d8500`) carves **two fixed 6.75 MB stage slots** (`slot 0`
+and `slot 1`) out of a contiguous pool (`DAT_00e659b0`), addressed via a
+20-byte-per-slot descriptor array (`DAT_0087d08c` / `DAT_0087d090` /
+`DAT_0087d094` for slot 0; `DAT_0087d0a0` / `DAT_0087d0a4` / `DAT_0087d0a8` for
+slot 1):
+
+| Buffer | Slot 0 offset | Slot 1 offset | Size | Contents |
+| --- | --- | --- | --- | --- |
+| Resource package (`.xpr`) | `+0x00438000` | `+0x00af8000` | 6 MB (`0x600000`) | Xbox XPR0 textures, vertex/index buffers, model tables |
+| Binary data (`_dat.bin`) | `+0x00a38000` | `+0x010f8000` | 512 KB (`0x80000`) | Heightmap/zone grid, wall segments, stage-specific data |
+| Work / scratch buffer | `+0x00ab8000` | `+0x01178000` | 256 KB (`0x40000`) | Per-stage runtime dynamic buffers and state |
+
+The active slot index lives in `g_stage_slot` (`0x008783a9`, value `0` or `1`),
+and the stage ID currently loaded in each slot lives in `g_stage_ids[2]`
+(`0x0087cfa4`).
+
+Loading a slot runs as a 3-stage async state machine in `stage_slot_load_step`
+(`0x000d42c0`), triggered by `FUN_000d56b0`:
+
+1. **State 0 (evict & request):** If the slot holds a previous stage, calls
+   `FUN_00149f90` (`callback2(slot, 2)`) to delete that stage's vertex shaders
+   and GPU resources. Queues async `file_load_request` reads for the new stage's
+   XPR and BIN file IDs directly over the slot's fixed buffers.
+2. **State 1 (poll I/O):** Polls `FUN_000d7230` / `FUN_000d6d80` until both
+   reads finish.
+3. **State 2 (fixup & notify):** Updates `g_stage_ids[slot]`, parses the XPR
+   bank into `&g_stage_xpr_banks[slot]` via `xpr_bank_load` (`0x0028a080`), and
+   calls `FUN_00149f50` (`callback2(slot, 1)`) so the stage can parse its
+   `_dat.bin` and create shaders.
+
+### 1.3 Stage asset binary formats
+
+Every playable stage pairs two entries from the disc AFS archives:
+
+#### A. Stage resource package (XPR0)
+
+Parsed by `xpr_bank_load` (`0x0028a080`) in three passes:
+
+1. **Optional decryption (`xpr_bank_decrypt`, `0x00289e40`):** Checks the first
+   dword against the standard Xbox XPR0 magic (`0x30525058`, `"XPR0"`). **If
+   the file already starts with `"XPR0"`, decryption is skipped.** Otherwise it
+   derives `key = first_dword ^ 0x30525058` and decrypts `[+0x0c .. total_size]`
+   with `FUN_00289da0`. Custom `.xpr` files therefore do not need re-encryption.
+2. **Resource registration (`xpr_bank_register_resources`, `0x00289f80`):**
+   Walks the XPR0 header table starting at `+0x0c` (with bulk data base at
+   `base + *(u32*)(base + 8)`):
+   - Type `0x80000000` (user-data model table): stored at `bank+0x24` (pointer)
+     and `bank+0x28` (byte length).
+   - Type `0x80000001` (secondary metadata chunk): stored at `bank+0x2c`/`+0x30`.
+   - `(common & 0x70000) == 0`: vertex/index buffers, registered via
+     `D3DResource_Register` (types 3/4/5 advance 20 bytes; types 6/7/9 advance
+     12 bytes).
+   - `(common & 0x70000) == 0x40000`: textures, registered via
+     `D3DResource_Register`.
+3. **Model pointer fixup (`xpr_bank_fixup_models`, `0x00289e90` →
+   `model_fixup_buffers_and_textures`, `0x00289c80`):**
+   Reads `model_count = *(u32*)(chunk + 4)` and the array of relative offsets at
+   `chunk + 0x14`, populating `g_stage_model_table` (up to 640 models per slot).
+
+Each model consumed by `model_draw` (`0x00288aa0`) sits inside the XPR0 header's
+`0x80000000` chunk (`{type, length, bytes...}`), where model offsets and
+index-buffer offsets are relative to the file start while vertex-buffer and
+texture data offsets are relative to the bulk data base (`base + header_size`):
+
+- **Header (`0x20` bytes):** skinning variant at `+0x04` (`0` = static),
+  buffer-pair count `N` at `+0x08`, and bounding sphere (`x, y, z, r`) at
+  `+0x10` for `view_cone_cull_sphere`.
+- **Stream table (`+0x20`, `2 * N` entries of 16 bytes each):**
+  `{int32 vb_count, D3DVertexBuffer* vb, int32 ib_count, D3DIndexBuffer* ib}`.
+  `model_fixup_buffers_and_textures` binds each VB from the registered XPR
+  buffer table and synthesizes an Xbox `D3DIndexBuffer` header via
+  `XGSetIndexBufferHeader` pointing at `file_base + offset`. The stream index
+  selected by the draw descriptor also determines the vertex format (stream 0
+  is 32-byte position/normal/UV).
+- **Sub-mesh draw block stream (`+0x20 + N * 0x20`, zero-terminated):**
+  - `+0x00`: `uint32_t flags` — bits `0..2` select the render path (`1`, `3`,
+    `4` → `FUN_002871c0`; `5` → `FUN_00287440`; default → standard material +
+    `mesh_draw_indexed_strip`); bit `30` (`0x40000000`) disables per-block
+    frustum culling.
+  - `+0x04`: `uint32_t byte_size` (used when skipping a culled block; on the
+    default draw path `model_draw` advances by `0x70 + tex_count * 16 + 16`, so
+    both must match).
+  - `+0x10`: per-block bounding sphere; `+0x20..+0x63`: material parameters
+    (`apply_block_material`).
+  - `+0x64`: `int32_t tex_count`.
+  - `+0x70`: `tex_count` texture-stage entries (16 bytes each); dword 0 starts
+    as a texture index and is fixed up to a `D3DTexture*` (`< 0` or `0x888`
+    becomes `NULL`).
+  - Immediately after texture stages: 16-byte indexed-strip draw descriptor
+    passed to `mesh_draw_indexed_strip`.
+
+#### B. Stage binary data block (`_dat.bin`)
+
+The `_dat.bin` buffer starts with a table of relative `int32_t` offsets to
+sub-area collision blocks and stage-specific auxiliary chunks (cameras, prop
+curves, particle/actor tables). Each sub-area collision block (`_DAT_00e0d658`,
+bound by `stage_ground_bind_slot_data` `0x001403f0` and per-stage functions
+under `FUN_00143b10`) has a 3-dword header:
+
+```c
+struct StageCollisionSubArea {
+    int32_t heightmap_offset; // relative to this struct -> uint16_t[grid_w * grid_h]
+    int32_t vertices_offset;  // relative to this struct -> float[3] (12 B each in DOA2U)
+    int32_t segments_offset;  // relative to this struct -> StageWallSegment[wall_count]
+    int32_t segments_end;     // relative to this struct -> end of segment array
+};
+```
+
+1. **Heightmap and floor-zone grid (`g_stage_ground` at `0x00e0d690`):**
+   - `g_stage_ground` is a 10-dword struct populated by per-stage/per-area C code
+     in `FUN_00143b10`:
+     `[0]` cell size (`float`), `[1]` height divisor (`float`), `[2]` base Y
+     (`float`), `[3]` min X, `[4]` min Z, `[5]` max X, `[6]` max Z, `[7]` grid
+     width (`int`), `[8]` grid height (`int`), `[9]` data pointer. Grid points
+     are indexed as `ix * grid_h + iz`, with `max_x = min_x + (grid_w - 1) * cell_size`
+     and `max_z = min_z + (grid_h - 1) * cell_size`.
+   - Each cell is a `uint16_t`:
+     - **Low 12 bits (`cell & 0x0fff`):** quantized height, bilinearly
+       interpolated in `stage_floor_height_at` (`0x00146e90`) as
+       `interp(h) / grid[1] + grid[2] + 1.0f` (note the fixed `+1.0f` lift,
+       matching the `+1.0` Y translation in stage draw routines; tools that
+       quantize against world `base_y` must account for this offset).
+     - **High 4 bits (`cell >> 12`, read by `floor_zone_at` `0x001448c0`):**
+       surface/zone tag (`0x0..0xd` walkable surface/material/trigger, e.g.
+       `0x7` triggers floor-hazard impact checks in `fighter_hit_frame_process`
+       `0x00107170`; `0xe` marks a pit/drop-off hole where
+       `stage_floor_height_at` returns a low fallback Y; `0xf` is returned
+       whenever `(x, z)` lies outside `[min_x..max_x] x [min_z..max_z]`).
+       Zone `0xf` inside the grid marks cells where the camera tests walls:
+       `stage_zone_wall_at` (`0x00146a60`) runs `stage_object_pick` mode 0
+       only there (or off the grid), and the camera code pushes the camera's
+       look-at point back along the wall normal when it returns a wall type
+       `> 0xe`. The camera eye is held in by a ray from the look-at point
+       (`stage_camera_wall_ray` `0x00148150` → `stage_wall_ray_cast`
+       `0x00147b30`), which skips the types `camera_wall_type_passes`
+       (`0x00033bc0`) lists; see `camera_constrain_to_stage` (`0x00039390`)
+       and `camera_mode8_update` (`0x00046b90`). The eye's minimum height is
+       per stage ID (`stage_camera_floor_at` `0x000321d0`; unknown IDs get
+       −10000, so only the floor-plus-margin limit applies).
+2. **Wall and boundary segments (`stage_object_distance` `0x00144a90`,
+   `stage_object_pick` `0x00145750`):**
+   - Vertex array: packed `{float x, float y, float z}` (12 bytes per vertex).
+   - Segment array: 8 bytes per segment:
+     ```c
+     struct StageWallSegment {
+         uint16_t v0;          // index into vertex array
+         uint16_t v1;          // index into vertex array
+         uint16_t normal_yaw;  // 16-bit angle (0..65535 -> 0..2pi); (sin, cos) points into arena
+         uint8_t  wall_type;   // 0..14 skipped by fighter collision; 15..253 colliding walls; 0xfe special
+         uint8_t  flags;
+     };
+     ```
+   - `stage_object_pick` filters by query mode: fighter collision and outer
+     boundary modes (`0`, `1`, `3`) test `wall_type >= 0x0f && wall_type != 0xfe`
+     (skipping `0..14` and `0xfe`); camera collision mode (`2`) skips types
+     listed in `FUN_00033bc0` (`< 0x0f` plus pass-through wall types).
+   - Note that `grid_w`, `grid_h`, world bounds, scale, and `wall_count`
+     (`DAT_00e0d65c`) are **not stored in `_dat.bin`** — they are hardcoded in
+     the per-stage functions under `FUN_00143b10`.
+
+### 1.4 Stage task lifecycle and rendering
+
+`stage_task` (`0x0014c610`) runs once per frame inside the game's cooperative
+fiber scheduler:
+
+1. Detects slot/stage changes (`DAT_006e3108 != g_stage_slot` or
+   `DAT_006e3109 != g_stage_ids[g_stage_slot]` or `DAT_0087ad3a != 0`) and
+   invokes `FUN_0014c4a0` (`0x0014c4a0`), which:
+   - Calls the outgoing stage's `callback2(old_slot, 4)` (deactivate scene).
+   - Resets scene texture registrations (`FUN_00281e40`/`FUN_00281e50`) and
+     calls the incoming stage's `callback2(new_slot, 3)` (activate scene).
+   - Rebinds collision (`FUN_00144f70` → `FUN_00144660` → `FUN_00143b10`),
+     resets wind (`wind_reset_for_stage` `0x0026b300`), applies per-stage
+     shadow/ambient settings (`FUN_0014c430`), configures stage reverb
+     (`FUN_0014a0f0`), and calls `desc->init(stage_ctx)`.
+2. Every active frame, updates wind and calls `desc->update(stage_ctx)`.
+
+The 4 message codes passed to `desc->callback2(slot, msg)` are:
+
+| `msg` | Caller | Responsibility |
+| --- | --- | --- |
+| `1` | `FUN_00149f50` | Post-load: parse `_dat.bin` extras, allocate work-buffer state, create stage vertex shaders |
+| `2` | `FUN_00149f90` | Pre-unload: delete vertex shaders and release slot GPU state before overwriting the slot |
+| `3` | `FUN_0014c4a0` | Activate: bind active scene textures/targets when this stage becomes live |
+| `4` | `FUN_0014c4a0` | Deactivate: tear down active scene hooks when switching away from this stage |
+
+Drawing complexity varies wildly by stage: minimal stages like `stage14_update`
+(`0x00167200`) simply push a matrix, translate `+1.0` in Y, and call
+`model_draw()`, while full fighting stages draw dozens of indexed models from
+`g_stage_model_table`, run custom particle/ribbon/actor updates, configure floor
+mirror render targets (`floor_mirror_*`, `0x00279b60..0x0027aa70`), render
+stage shadow maps (`stage_shadow_map_render`, `0x00278720`), apply fog
+(`stage_fog_apply`, `0x00286000`), and drive custom bump/water/program8 shaders.
+
+#### Stage lights and fog
+
+Lights and fog are data, read by stage ID from two tables:
+
+- **Lights.** `stage_lights_update` (`0x00118a00`, from `stage_task`) calls
+  `stage_light_table_load` (`0x00118570`, cdecl `(descriptors, stage id)`),
+  which copies the stage's 4 rows of `g_stage_light_table` (`0x006c9bf8`,
+  `0x140` bytes per stage) into `g_stage_light_descs` (`0x00df44a0`, four
+  22-dword descriptors). A row is `type` (`0` off, `1` directional, `2` point,
+  `3` spot, through `0x007aff38`), ambient RGB, diffuse RGB, `u16` pitch and
+  yaw, position, attenuation 0..2, range, falloff, theta, phi and a specular
+  scale (specular = diffuse × scale). Every frame `render_frame_begin_task` →
+  `0x00119290` → `stage_lights_commit` (`0x00116bc0`) runs `ambient_set`
+  (`0x00285d00`) on light 0's ambient (the stage's ambient), `light_set`
+  (`0x00285be0`) on each light into `g_lights` (`0x00ea62e0`, `D3DLIGHT8` +
+  enable, `0x70` bytes each), then `lights_commit` (`0x00285ec0`:
+  `SetLight`/`LightEnable` for 4 lights, `D3DRS_AMBIENT`). `light_set` makes a
+  direction from the angles (`angles_to_direction` `0x00283980` of `-pitch`,
+  `yaw`; 65536 = one turn), `-(sin yaw cos pitch, sin pitch, cos yaw cos
+  pitch)`, and `lights_commit` zeroes each light's own ambient, so only light
+  0's is ever seen.
+- **Fog.** `stage_fog_update` (`0x00118c90`, every frame from `0x00119290`)
+  copies the stage's row of `g_stage_fog_table` (`0x006c9318`, 8 dwords) into
+  `g_fog` (`0x00ea64a0`) with `fog_set` (`0x00285dc0`) and applies it with
+  `fog_commit` (`0x00286160` → `stage_fog_apply`): mode (`D3DFOG_LINEAR` = 3;
+  0 turns fog off), alpha (`255.0`), color as floats 0..255, start, end,
+  density. Scene `6` with `0x008a56b0` set, or the demo flag `0x00df493c`,
+  pick another fog.
+
+The unused IDs do not have empty rows: ID 66's lights are a bright warm
+directional set (light 0 diffuse `1.6, 1.6, 1.5`, ambient `0.29, 0.28, 0.25`)
+and its fog is grey (`176, 176, 177`, `33`..`1281`), so a custom stage without
+`lighting` inherits them.
+
+### 1.5 Multi-tier transitions and RAM behavior
+
+DOA2U uses **two distinct multi-tier strategies**, controlled by `DAT_006a7e98`
+(read by `stage_area_shift_lookup` `0x00100e50`) and the partner table
+`DAT_00695978`:
+
+1. **Single-slot multi-area (`mode == 2` in `DAT_006a7e98`):**
+   All tiers live inside one 6 MB `.xpr` and one 512 KB `_dat.bin` (e.g., stages
+   10/11, 18/63/64/65, 19, 31, 50, 52, 53, 57). Falling updates the area index
+   `DAT_0087d570`, `FUN_00144660` maps it to collision sub-area `DAT_00877c20`,
+   and `FUN_00143b10` rebinds `g_stage_ground` to a different sub-area offset in
+   the same `_dat.bin`. Nothing is evicted or loaded.
+2. **Dual-slot paired stages (`mode == 0` upper / `mode == 1` lower, partner in
+   `DAT_00695978`):**
+   Upper and lower tiers are separate stage IDs (pairs `0↔3`, `1↔26`, `8↔33`,
+   `12↔13`, `15↔16`, `21↔30`, `34↔35`, `61↔62`) occupying slot 0 and slot 1.
+   - At match/round start (`FUN_000c8fb0`, `FUN_000c92c0`), the game queues the
+     partner stage into the inactive slot (`g_stage_slot ^ 1`) asynchronously,
+     evicting whatever was previously in that inactive slot (`callback2(slot, 2)`).
+     (For single-slot stages, `FUN_000c92c0` instead uses the inactive slot to
+     preload the next opponent's stage in Arcade/Story/Time Attack.)
+   - Each area has a 20-byte shift record:
+     ```c
+     struct StageAreaShift {
+         float    dx, dy, dz;   // coordinate delta between upper and lower origins
+         uint16_t yaw;          // 16-bit rotation delta
+         int8_t   swap_slot;    // +14: 1 -> flip g_stage_slot ^= 1
+         int8_t   mode_override;// +15: used when swap_slot == 0
+         int8_t   skip_xform;   // +16: 1 -> skip fighter coordinate transform
+         int8_t   pad[3];
+     };
+     ```
+   - During a fall (`stage_fall_state_update` `0x00108200` →
+     `stage_area_shift_fighters` `0x00102dc0`), if `swap_slot == 1`, the engine
+     calls `FUN_000c91e0()`. If the partner stage already finished background
+     streaming into `g_stage_slot ^ 1`, the swap happens on that frame; if it is
+     still loading, `FUN_000c91e0` suspends the fight tasks and yields until the
+     async load completes. It then flips `g_stage_slot ^= 1`, transforms both
+     fighters' positions, headings, floor heights, and position histories by
+     `(dx, dy, dz, yaw)`, and `stage_task` immediately deactivates the old
+     stage's active scene (`callback2(old, 4)`) and activates the new slot
+     (`callback2(new, 3)` → `init`). The old stage's raw slot buffer stays in
+     the inactive slot until the next stage load overwrites it.
+
+### 1.6 Audit of stage-ID dependencies in `/DOA2.xbe`
+
+Across `/DOA2.xbe`, `g_stage_ids` (`0x0087cfa4`) is referenced in **191 unique
+functions** (294 references) and `g_stage_slot` (`0x008783a9`) in **740 unique
+functions** (1,109 references). Grouping the 191 `g_stage_ids` functions by code
+region shows every subsystem that branches on stage ID:
+
+| Code range | Functions | Subsystems |
+| --- | --- | --- |
+| `0x00010000..0x0003ffff` | 17 | Camera scripts (`camera_stair_fall_script` `0x32a90`, stage camera bounds/offsets) |
+| `0x00040000..0x0006ffff` | 18 | Fighter ground clamping, cloth/accessory/costume stage overrides, shadow/light setup |
+| `0x000a0000..0x000dffff` | 33 | Mode/Story/Time Attack stage selection, pair preloading (`FUN_000c8fb0`, `FUN_000c92c0`), `stage_slot_load_step`, round start |
+| `0x000e0000..0x000fffff` | 10 | Fighter floor height queries, stage SFX bank routing (`game_sfx_id_category` `0xfbaf0`, `FUN_000fbcc0`) |
+| `0x00100000..0x0011ffff` | 36 | Multi-tier transitions (`stage_area_shift_lookup`, `stage_area_allows_fall`), `stage_boundary_constraint_update`, `stage_fall_state_update`, `ring_out_edge_check`, ledge falls, hit/hazard reactions |
+| `0x00120000..0x0013ffff` | 9 | Stage Select preview (`stage_preview_load`), online match stage sync |
+| `0x00140000..0x0014ffff` | 43 | Ground/collision binding (`FUN_00143b10`, `FUN_00144660`, `FUN_00144f70`), `stage_floor_height_at`, `stage_task`, `FUN_0014c4a0`, `FUN_0014a260`, occlusion/mesh queries |
+| `0x001d0000..0x001effff` | 10 | Stage-specific helpers (Miyama variants, dynamic props) |
+| `0x00260000..0x002affff` | 15 | Wind (`wind_reset_for_stage`), stage lighting/shaders/effects, online match role & stage broadcast |
+
+**Key takeaway:** Almost all of the 191 branches are `switch(stage_id)` blocks
+with safe `default:` fallbacks for special-case stages (ramps, stairs, snow
+storms, breakables, elephants, multi-tier falls). A new single-tier stage that
+does not opt into those special cases only needs hooks at the core dispatch
+boundaries listed in Section 2.
+
+---
+
+## 2. Stage Creator Mod architecture
+
+Because this port compiles the game to native C and routes guest functions
+through `recomp_lookup_manual()`, a **Stage Creator mod** does not need binary
+patching of `DOA2.xbe`. Instead, `recomp-runtime/` can expose a **generic,
+data-driven stage runner** that loads user-authored stage bundles from `mods/`.
+
+### 2.1 On-disk custom stage bundle format
+
+Each custom stage lives in a self-contained folder under `mods/<mod>/stages/<slug>/`:
+
+```text
+mods/<mod>/stages/<slug>/
+  stage.json            # manifest: metadata, lighting, fog, spawns, areas, transitions
+  stage.xpr             # unencrypted XPR0 (kitbashed from existing assets or compiled from glTF)
+  collision.bin         # compiled heightmap/zone grids + wall vertices + wall segments
+  thumb_4x3.png         # Stage Select 4:3 preview (or fallback ID)
+  thumb_16x9.png        # Stage Select 16:9 preview (or fallback ID)
+```
+
+Suggested `stage.json` schema (tiered by milestone):
+
+- **Metadata:** `name`, `author`, `version`, `tags`, `tag_mode_allowed`,
+  `bgm_track` (optional Jukebox/BGM ID), `reverb_preset`, `sfx_bank_stage_id`
+  (borrow footsteps/ambient SFX from an existing stage ID).
+- **Scene (Milestone 1–2):**
+  - `skybox`: model index + optional slow rotation / tint, or borrowed skybox.
+  - `models[]`: list of `{model_index, pos, rot, scale, pass, cull, anim}` (so
+    authors can place/duplicate/transform props without re-baking geometry).
+  - `lighting` (implemented, section 1.4): `ambient` RGB(A) 0..1 (alpha
+    ignored); either `sun_dir` + `sun_color` (light 0, directional) or up to 4
+    `lights` `{type: off|directional|point|spot, diffuse, pitch, yaw, position,
+    attenuation, range, falloff, theta, phi, specular}` (`pitch`/`yaw` are
+    `u16` angles, 65536 = one turn; unset fields take the values every retail
+    row shares); `shadow` (as `shadow_intensity`); `fog` `{color 0..1, near,
+    far, mode (3 linear, 0 off), density}`. The runner answers
+    `stage_light_table_load` (`0x00118570`) and `stage_fog_update`
+    (`0x00118c90`) with them; a stage without `lights`/`sun_*` or `fog` keeps
+    its unused ID's row.
+  - `wind`: now `effects.wind`, a raw `wind_gust_configure` record (section 2.6).
+  - `floor_mirror` (optional): reflection plane Y + alpha for water/polished
+    floors using the existing `floor_mirror_*` pipeline.
+- **Collision (Milestone 1):**
+  - `areas[]`: per-area `{grid_w, grid_h, cell_size, height_scale, base_y,
+    min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall}`.
+  - `spawns`: P1/P2/Tag starting positions and yaw per area.
+- **Transitions & hazards (Milestone 3):**
+  - `transitions[]`: `{from_area, to_stage_slug_or_self, to_area, dx, dy, dz,
+    yaw, trigger_zone}` — feeds `stage_area_shift_lookup` and partner slot
+    preloading.
+  - `breakables[]`: `{wall_type_or_id, intact_model, broken_model, sfx_id,
+    unlock_area}` — feeds `FUN_0014a260`.
+
+### 2.2 Required runtime hooks in `recomp-runtime/`
+
+A new module (`recomp-runtime/custom_stages.c` + `custom_stages.h`) registers
+alongside `stage_select.c` and `mod_loader.c`:
+
+1. **Dynamic stage ID allocation:**
+   - Start with the 5 contiguous unused IDs (`66..70`) for zero-risk bring-up
+     (already within `< 0x47`), then expand to `71..254` by guarding every table
+     index lookup (`FUN_00149f50`, `FUN_00149f90`, `FUN_0014c4a0`,
+     `FUN_0014c430`, `FUN_000d46f0`, `stage_task`).
+   - Assign deterministic stage IDs from sorted mod order (`mods/order.txt`) so
+     `mod_loader.c`'s existing mod-manifest match check keeps online peers in
+     sync.
+2. **Stage Select & mode integration (`recomp-runtime/stage_select.c`):**
+   - `stage_select.c` already hooks all 8 Stage Select and random/Time Attack
+     pool functions (`0x135410`, `0x1354a0`, `0x135510`, `0x135580`, `0x1357f0`,
+     `0xc4410`, `0xc7c80`, `0xc7fd0`).
+   - Generalize its single `MIYAMA_ENTRY` pattern into a dynamic list of custom
+     stage entries stored in the reserved kernel data page (so rollback
+     snapshots restore selection state automatically).
+   - Render custom stage names via `game_hud_text.c` / overlay fallback and
+     custom thumbnails via `texture_pack.cpp` or a dedicated thumbnail hook.
+3. **Host-backed loader (`stage_slot_load_step` `0x000d42c0` & `FUN_000d46f0`):**
+   - When the requested stage ID is a custom stage, bypass the AFS file-ID
+     lookup, read `stage.xpr` and `collision.bin` directly from the mod folder
+     into the active slot buffer (or a dedicated larger guest-heap buffer if the
+     stage exceeds the Xbox's 6 MB `.xpr` / 512 KB `_dat.bin` limits), run
+     `xpr_bank_load`, and fire `custom_stage_callback2(slot, 1)`.
+   - Forward `FUN_000d46f0` (SFX bank) and `FUN_0014a0f0` (reverb) to the
+     manifest's `sfx_bank_stage_id` and `reverb_preset`.
+4. **Generic stage descriptor (`stage_task` `0x0014c610`, `FUN_0014c4a0`,
+   `FUN_00149f50`, `FUN_00149f90`):**
+   - `custom_stage_init`: apply lighting, fog, wind, shadow intensity, and reset
+     breakable/animation timers (stored in guest RAM / kernel page for rollback
+     determinism).
+   - `custom_stage_update`: loop through manifest `models[]`, push/transform
+     matrix stack, and call `model_draw(g_stage_model_table[slot][idx])`;
+     optionally run skybox rotation and floor mirror pass.
+   - `custom_stage_callback2`: handle `msg 1..4` cleanly.
+5. **Data-driven ground & collision binding (`FUN_00143b10`, `FUN_00144660`):**
+   - When the active stage ID is custom, populate `g_stage_ground` (`0xe0d690`)
+     and `_DAT_00e0d658` / `DAT_00e0d65c` from the active area's manifest fields
+     instead of running a hardcoded per-stage C function.
+   - `stage_floor_height_at`, `floor_zone_at`, `stage_object_distance`, and
+     `stage_object_pick` then work unmodified out of the box.
+6. **Data-driven transitions & hazards (Milestone 3):**
+   - Hook `stage_area_shift_lookup` (`0x00100e50`), `stage_area_allows_fall`
+     (`0x00101d60`), `FUN_0014a260` (wall/prop impact callback), and partner
+     stage lookups (`DAT_00695978`) so multi-tier custom stages and breakable
+     walls require zero C code per stage.
+
+### 2.3 Authoring toolchain (two workflows)
+
+Because `xpr_bank_decrypt` accepts unencrypted `"XPR0"` files and the model and
+collision formats are compact and well-defined, two creator workflows are
+practical:
+
+1. **Kitbash workflow (fastest to ship):**
+   - A Python CLI (`tools/stage_kitbash.py`) extracts individual models and
+     textures from the user's own DOA2U disc's stage XPRs (after decrypting with
+     `FUN_00289da0`'s algorithm), repacks selected models + textures into a new
+     unencrypted `stage.xpr`, and compiles a JSON/PNG heightmap + 2D polygon
+     wall list into `collision.bin`.
+   - Zero 3D-modeling barrier: creators pick a skybox from Stage A, floor/walls
+     from Stage B, props from Stage C, paint a heightmap/wall boundary, and tune
+     lighting/fog in `stage.json`.
+2. **Full 3D / Blender workflow (for original geometry):**
+   - A glTF 2.0 → unencrypted XPR0 compiler (`tools/gltf_to_stage_xpr.py`) packs
+     meshes into Xbox D3D8 vertex/index buffers + DXT1/DXT5/A8R8G8B8 textures +
+     the `0x80000000` model table chunk, and exports collision meshes/splines
+     directly into `collision.bin` (rasterizing floor meshes to the 12-bit+4-bit
+     heightmap grid and sampling wall polylines into 8-byte `StageWallSegment`
+     records).
+   - A lightweight companion editor (or Blender add-on + hot-reload keybind in
+     the runner) lets creators iterate live with the port's existing Free Camera
+     (`docs/free-camera.md`).
+
+### 2.4 Rollback and netplay constraints
+
+- **Determinism:** Every mutable piece of custom stage state (animation frame
+  counters, breakable flags, active area) must live in guest RAM (or the
+  reserved kernel page snapshotted by `guest_snapshot.c`) and advance only from
+  `g_game_mode_frame_counter` / fight ticks, never wall-clock time.
+- **Online matching:** `mod_loader.c` already restricts netplay pairing to peers
+  with matching mods. Keeping custom stages inside `mods/` and hashing their
+  manifests + assets into the mod fingerprint ensures both peers map the same
+  stage ID to the same stage.
+
+### 2.5 Implementation milestones
+
+| Phase | Scope | Estimated effort |
+| --- | --- | --- |
+| **Phase 1: MVP runner** | Hook IDs `66..70`, generic single-area `stage.json` + unencrypted `stage.xpr` + `collision.bin`, Stage Select entry, verify flat arena fight | 1–2 weeks |
+| **Phase 2: Kitbash & glTF tools** | XPR0 unpack/repack tool, glTF → XPR0 + collision compiler, lighting/fog/wind/skybox/audio manifest fields, custom thumbnails | 2–3 weeks |
+| **Phase 3: Hazards & multi-tier** | Hook `stage_area_shift_lookup`, `stage_area_allows_fall`, partner loading, breakable walls (`FUN_0014a260`), floor reflections | 2–4 weeks |
+| **Phase 4: Creator UX** | Blender export add-on or standalone stage builder UI, live hot-reload, sharing/packaging validation | 2–4 weeks |
+
+### 2.6 Stage effects (`effects`)
+
+`stage.json`'s optional `effects` object adds the effects a stage's own code
+would run. `recomp-runtime/custom_stage_effects.c`,
+`recomp-runtime/custom_stage_ribbons.c` and
+`recomp-runtime/custom_stage_particles.c` run them from `custom_stage_update`
+(the `0x0025ee10` hook) and draw through the game's own calls: `model_draw`
+(`0x00288aa0`), `model_draw_faded` (`0x00288e40`, flags `0x400`: every block to
+the sorted alpha list, as retail fades do), `model_draw_faded_nocull`
+(`0x002890f0`, flags `0x400`), `render_set_blend_mode` (`0x00289980`:
+`SRCALPHA/ONE` for additive arcs, restored to `SRCALPHA/INVSRCALPHA`),
+`model_set_depth_and_list_mode` (`0x002864d0`), `model_scale_bounding_spheres`
+(`0x002863e0`), `light_set` (`0x00285be0`), `ambient_set` (`0x00285d00`),
+`lights_commit` (`0x00285ec0`, under the camera matrix as `stage_lights_commit`
+`0x00116bc0` does) and `wind_gust_configure` (`0x0026b130`).
+
+Time is the count of stage updates the game ran while
+`g_stage_tasks_suspended` (`0x00e0d7b8`, `stage_task`'s copy of
+`g_game_tasks_suspended`) was clear since the stage loaded. That count, the
+fade alphas, the storm state, the ribbon pool (`+0x2000`), the dust particle
+pool (`+0x8000`) and their xorshift random states live in the slot's 256 KB
+work buffer (`g_stage_slot_work_buffers` `0x0087d094`, 20-byte stride), which no
+unused stage ID uses, so a rollback rewinds them with the rest of guest RAM. A
+slot load starts them over. No host clock or host random number is read.
+
+| Key | Fields | Runtime |
+| --- | --- | --- |
+| `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
+| `flipbooks[]` | `frames` (models), `period`, `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
+| `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
+| `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
+| `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
+| `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
+| `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
+
+---
+
+## 3. Porting stages from DOA3 to DOA2U
+
+Static analysis of `/DOA3-default.xbe` confirms that **DOA2U is a direct
+evolution of the DOA3 engine** (which itself evolved from DOA2). In fact, DOA3's
+partner-stage table (`DAT_00309c68`) still holds DOA2's original stage pairs in
+slots `0..49`, with DOA3's own stages appended at IDs `0x32..0x4d` (`50..77`).
+
+### 3.1 Side-by-side comparison (`/DOA3-default.xbe` vs `/DOA2.xbe`)
+
+| Subsystem | DOA3 (`/DOA3-default.xbe`) | DOA2U (`/DOA2.xbe`) | Porting impact |
+| --- | --- | --- | --- |
+| **Files per stage** | Retail discs ship **2 files** inside the AFS archive: `.xpr` (already embedding the model chunk, VBs, and textures) + `_dat.bin` (`.tgx`/`m.tgx` strings in the XBE are unused dev/legacy paths) | **2 files**: unified `.xpr` (XPR0 textures + VBs/IBs + `0x80000000` model chunk) + `_dat.bin` | **Medium:** Offline converter repacks DOA3's embedded models (or optional `.tgx`/`m.tgx`) into a DOA2U XPR0 |
+| **Model runtime header** | Fixed 4-stream `0x60`-byte header (`FUN_00155fe0`): 4 fixed VB/IB pairs at `+0x10..+0x4c`, bounding sphere at `+0x50`, blocks at `+0x60`, `tex_count` at `+0x68`, multi-strip lists; model offsets count from chunk data `- 0x14` | Variable N-stream `0x20 + 0x20*N` header (`model_draw` `0x288aa0`): `2*N` 16 B VB/IB descriptors, blocks with `tex_count` at `+0x64` and indexed strips (`0x80 + 16*tex_count`); model offsets count from file start | **Medium:** One-time converter translates DOA3 streams/materials/strips into DOA2U's `0x80000000` chunk while keeping VB/texture payloads byte-for-byte |
+| **Textures** | Xbox D3D8 XPR0 (swizzled DXT1/DXT3/DXT5/A8R8G8B8) | Xbox D3D8 XPR0 (same NV2A texture formats) | **Low:** Texture payloads transfer byte-for-byte; re-emit XPR0 headers |
+| **Heightmap / zone grid** | `_dat.bin[0]`: `uint16_t[W*H]`, low 12 bits height, top 4 bits zone: bit 3 asks for a camera wall test, bits 0..2 are the floor material (`stage_zone_wall_at` `0xd6170`, `floor_zone_at` `0xd4410`); hardcoded bounds in `FUN_000d5700` → `FUN_000d2800..` | `_dat.bin[0]`: identical 12-bit height + 4-bit zone grid, but only zone `0xf` asks for the wall test (`stage_zone_wall_at` `0x146a60`, `floor_zone_at` `0x1448c0`) | **Very low:** Copy the heights; map zones `8..15` to `0xf` (else the camera passes walls); supply grid dimensions/bounds in `stage.json` |
+| **Wall segments** | `_dat.bin[1]` **8-byte `float2` `(x, z)`** verts (`FUN_000d44c0`/`FUN_000d45d0`) + `_dat.bin[2]` 8 B `{u16 v0, u16 v1, u16 yaw, u8 type, u8 pad}` (`FUN_000d5980`); colliding walls are `8..253` (`0..7` & `0xfe` skipped) | `_dat.bin[1]` **12-byte `float3` `(x, y, z)`** verts (`bone_segment_distance` `0x144940`/`stage_object_distance` `0x144a90`) + identical 8 B segments; colliding walls are `15..253` (`0..14` & `0xfe` skipped) | **Low:** Expand each `(x, z)` wall vertex to `(x, 0.0f, z)` and remap DOA3 `wall_type` (`8..253` → DOA2U `15..253` preserving camera pass-through classes) |
+| **Stage RAM slots** | 2 slots (`DAT_0048e611`, `DAT_00484d74[2]`), partner table `DAT_00309c68` (`0x34→0x42`, `0x35→0x3c`, `0x36→0x40`, `0x3f→0x43`, `0x49→0x4d`) | 2 slots (`g_stage_slot`, `g_stage_ids[2]`), partner table `DAT_00695978`, 6 MB XPR + 512 KB BIN per slot | **Low:** Same dual-slot design; host-backed custom loader removes the 6 MB cap if a DOA3 stage is larger |
+| **Stage dispatch** | Hardcoded `switch(stage_id)` in `FUN_000df960` (update/draw), `FUN_000dee00` (events), `FUN_000de6b0` (unload) | `g_stage_descriptors[71]` (`{init, update, callback2}`) + `PTR_PTR_006e3360` | **High for bespoke stages:** Per-stage C code cannot run as-is; must map onto the generic stage runner or be reimplemented |
+| **Stage-ID branches** | 155 functions reference `DAT_00484d74` (`g_stage_ids`), 283 reference `DAT_0048e611` (`g_stage_slot`) | 191 functions reference `g_stage_ids`, 740 reference `g_stage_slot` | **High for gimmicks:** Slopes, snow/foliage/water shaders, breakable setpieces, and stage-specific cameras differ per stage |
+
+### 3.2 How hard is porting DOA3 stages?
+
+Because the **Stage Creator Mod's generic stage runner** and a **DOA3 `.tgx` +
+`.xpr` + `_dat.bin` → custom stage bundle converter** solve the exact same
+problem, difficulty breaks cleanly into three tiers:
+
+1. **Simple / flat / enclosed DOA3 stages — Moderate (1–2 weeks for the first
+   converter, then ~1–2 days per stage)**
+   - Once a Python importer parses DOA3's `.xpr` + `.tgx` + `m.tgx` + `_dat.bin`
+     (from the user's own DOA3 disc, just like `tools/import_soundtrack.py`
+     imports DOA3 music) and emits a Stage Creator bundle:
+     - Geometry, textures, UVs, heightmap, and wall boundaries carry over
+       mechanically (with `wall_type` remapping and bounds extracted from
+       DOA3's `FUN_000d5700` ground-bind table).
+     - Lighting, fog, skybox, and basic static/looping props run through the
+       generic stage runner with minimal per-stage tuning.
+2. **Multi-tier DOA3 stages with falls or breakable walls — Moderate-to-Hard
+   (depends on Stage Creator Phase 3 + per-stage transition tuning)**
+   - DOA3's paired multi-tier stages (`0x34→0x42`, `0x35→0x3c`, `0x36→0x40`,
+     `0x3f→0x43`, `0x49→0x4d`) use the exact same dual-slot `(dx, dy, dz, yaw)`
+     shift model as DOA2U, so once Phase 3 data-drives `stage_area_shift_lookup`
+     and `stage_area_allows_fall`, standard vertical drops port cleanly.
+   - Breakable barriers/objects require hooking `FUN_0014a260` and authoring
+     intact/broken model states and hit triggers in the manifest.
+3. **Signature DOA3 gimmick stages (long snowy slopes, heavy interactive
+   foliage, multi-stage cascading slides, water/reflection/weather setpieces,
+   custom pixel/vertex shaders) — Hard (weeks per stage)**
+   - DOA3's steep/curved slope physics, deep-snow footprints/particles, custom
+     NV2A register-combiner water/ice/foliage shaders, dynamic vehicles/animals,
+     and stage-specific camera rails are hand-coded in DOA3's per-stage C
+     functions (`0x000e0000..0x00153000`).
+   - Porting those faithfully means either simplifying them to static/standard
+     DOA2U equivalents or hand-porting each stage's update/effect logic into
+     native C callbacks inside `recomp-runtime/` (keeping everything
+     deterministic for rollback).
+
+### 3.3 Recommended path forward
+
+Build the **Stage Creator Mod first**, and treat **DOA3 stage porting as an
+importer targeting the Stage Creator bundle format** (using the user's own DOA3
+disc, mirroring `tools/import_soundtrack.py` and `tools/import_doa4_voices.py`
+to preserve clean-room custody):
+
+1. Build **Stage Creator Phase 1** (generic single-area stage runner + Stage
+   Select hook + unencrypted XPR0 & `_dat.bin` loader).
+2. Write the **DOA3 asset converter** (`.xpr` + `.tgx` + `_dat.bin` → Stage
+   Creator bundle) against one simple flat DOA3 stage as the first real-world
+   stress test of the runner.
+3. Add **Phase 2–3** (kitbash/glTF tools, lighting/skybox/water/particles,
+   data-driven multi-tier shifts and breakables), which unlocks both
+   community-made stages and the bulk of DOA3's multi-tier roster at the same
+   time.

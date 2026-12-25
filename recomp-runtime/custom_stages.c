@@ -1,0 +1,422 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "custom_stages.h"
+#include "custom_stage_bundle.h"
+#include "custom_stage_effects.h"
+#include "kernel_abi.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Guest state the hooks read and write (docs/stages.md, section 1). */
+enum {
+    STAGE_SLOT = 0x008783a9u,           /* g_stage_slot: the active slot, 0 or 1 */
+    STAGE_IDS = 0x0087cfa4u,            /* g_stage_ids[2]: the stage in each slot */
+    STAGE_AREA = 0x0087d570u,           /* the fight's area (tier) index */
+    STAGE_COLLISION_AREA = 0x00877c20u, /* the collision area 0x144660 maps it to */
+    SLOT_BUFFERS = 0x0087d08cu,         /* per slot: +0 _dat.bin buffer, +4 .xpr buffer */
+    SLOT_BUFFER_STRIDE = 20u,
+    SLOT_LOADS = 0x008a3fecu,           /* per slot: state, device, wanted id, loaded id */
+    XPR_BANKS = 0x00ea6888u,            /* g_stage_xpr_banks: one bank per slot */
+    XPR_BANK_STRIDE = 0x4cu,
+    XPR_BANK_MODELS = 0x34u,            /* the bank's model pointer array */
+    XPR_BANK_MODEL_COUNT = 0x3cu,
+    GROUND = 0x00e0d690u,               /* g_stage_ground: 7 floats, grid w, grid h, heightmap */
+    GROUND_HEIGHTMAP_COPY = 0x00e0d6e8u,
+    GROUND_SUBAREA = 0x00e0d658u,
+    GROUND_WALL_COUNT = 0x00e0d65cu,
+    GROUND_VERTICES = 0x00e0d660u,
+    GROUND_SEGMENTS = 0x00e0d664u,
+    GROUND_STATE = 0x00e0d64cu,
+    GROUND_DATA = 0x00e0d708u,          /* per slot: its _dat.bin buffer, set by 0x144f70 */
+    SHADOW_LEVEL = 0x006548f8u,         /* s32 the shadow pass reads */
+    SHADOW_SCALE = 0x003c1de0u,         /* float 255 */
+    STAGE_CTX_SLOT = 0x84u,             /* the stage context's slot byte */
+    CAMERA_MATRIX = 0x00877eb0u,
+    MATRIX_CURRENT = 0x00ea6080u,
+    MATRIX_PUSH = 0x002840d0u,          /* fastcall: ECX a matrix to load, or 0 */
+    MATRIX_POP = 0x00284140u,           /* fastcall: ECX the levels to pop */
+    MATRIX_LOAD = 0x00283ea0u,          /* fastcall: ECX the matrix */
+    MATRIX_TRANSLATE = 0x00283fc0u,     /* cdecl (x, y, z) */
+    MODEL_DRAW = 0x00288aa0u,           /* fastcall: ECX the model */
+    SFX_STAGE_KIND = 1u,                /* 0xd46f0's kind for a stage bank */
+    LIGHT_DESC_STRIDE = 0x58u,          /* stage_light_table_load's 22-dword light descriptor */
+    FOG = 0x00ea64a0u,                  /* g_fog: the 8 dwords fog_commit (0x286160) applies */
+    FOG_MODE_SCENE = 0x0087ab48u,       /* stage_fog_update reads these three to pick */
+    FOG_MODE_FLAG = 0x008a56b0u,        /* another fog than the stage's row */
+    FOG_DEMO_FLAG = 0x00df493cu,
+};
+
+/* The retail ids with no files, whose descriptors already point at the
+   shared 0x25ee10 update: the five contiguous ones first. */
+static const uint8_t CUSTOM_STAGE_IDS[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 70u, 4u, 6u, 22u};
+
+/* The lifted originals each hook runs for a retail stage, and the two calls
+   the loader makes: unload a slot's stage (0x149f90) and xpr_bank_load. */
+extern void sub_000D42C0(void);
+extern void sub_000D46F0(void);
+extern void sub_00100E50(void);
+extern void sub_00101B80(void);
+extern void sub_00101D60(void);
+extern void sub_00143B10(void);
+extern void sub_00144660(void);
+extern void sub_0014C430(void);
+extern void sub_00118570(void);
+extern void sub_00118C90(void);
+extern void sub_00286160(void);
+extern void sub_0025EE10(void);
+extern void sub_00149F90(void);
+extern void sub_0028A080(void);
+extern void sub_0026B300(void);
+
+static CustomStage stages[CUSTOM_STAGE_MAX];
+static unsigned stage_count;
+static uint64_t digest;
+/* Whether the custom stage in each slot loaded; a failed load falls back to
+   the retail path of its unused id. */
+static bool slot_ready[2];
+
+/* ---- Registry -------------------------------------------------------------- */
+
+unsigned recomp_custom_stages_install(const char *mods_root)
+{
+    recomp_custom_stages_shutdown();
+    stage_count = custom_stage_scan_mods(mods_root, stages, CUSTOM_STAGE_IDS, &digest);
+    return stage_count;
+}
+
+void recomp_custom_stages_shutdown(void)
+{
+    for (unsigned i = 0u; i < stage_count; ++i) free(stages[i].collision);
+    memset(stages, 0, sizeof stages);
+    stage_count = 0u;
+    digest = 0u;
+    slot_ready[0] = slot_ready[1] = false;
+}
+
+unsigned recomp_custom_stages_count(void) { return stage_count; }
+uint64_t recomp_custom_stages_digest(void) { return digest; }
+
+static const CustomStage *find_stage(uint8_t id)
+{
+    for (unsigned i = 0u; i < stage_count; ++i)
+        if (stages[i].id == id) return &stages[i];
+    return NULL;
+}
+
+bool recomp_custom_stage_is_custom(uint8_t stage_id) { return find_stage(stage_id) != NULL; }
+
+uint8_t recomp_custom_stage_id(unsigned index)
+{
+    return index < stage_count ? stages[index].id : 0xffu;
+}
+
+const char *recomp_custom_stage_name(uint8_t stage_id)
+{
+    const CustomStage *s = find_stage(stage_id);
+    return s != NULL ? s->name : NULL;
+}
+
+bool recomp_custom_stage_tag_allowed(uint8_t stage_id)
+{
+    const CustomStage *s = find_stage(stage_id);
+    return s != NULL && s->tag_allowed;
+}
+
+/* ---- Hooks ----------------------------------------------------------------- */
+
+static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }
+
+static const CustomStage *slot_stage(uint32_t slot)
+{
+    return slot < 2u && slot_ready[slot] ? find_stage(guest_byte(STAGE_IDS + slot)) : NULL;
+}
+
+static const CustomStage *active_stage(void) { return slot_stage(guest_byte(STAGE_SLOT)); }
+
+static bool read_xpr(const CustomStage *s, uint32_t address)
+{
+    size_t size = 0u;
+    uint8_t *xpr = custom_stage_read_file(s->xpr_path, CUSTOM_XPR_LIMIT, &size);
+    const bool ok = xpr != NULL && size >= 12u && custom_stage_le32(xpr) == CUSTOM_XPR_MAGIC;
+    if (ok) memcpy(recomp_memory(address, size), xpr, size);
+    free(xpr);
+    return ok;
+}
+
+/* stage_slot_load_step (0xd42c0, cdecl (slot), true while loading). */
+static void custom_stage_slot_load_step(void)
+{
+    const uint32_t slot = guest_byte(recomp_runtime.registers.esp + 4u);
+    uint8_t *load = slot < 2u ? recomp_memory(SLOT_LOADS + slot * 4u, 4u) : NULL;
+    const CustomStage *s = load != NULL && load[0] <= 2u ? find_stage(load[2]) : NULL;
+    if (s == NULL) {
+        sub_000D42C0();
+        return;
+    }
+    if (load[3] != 0xffu) {
+        const uint32_t args[2] = {load[3], slot};
+        kernel_call_lifted(sub_00149F90, args, 2u);
+    }
+    load[3] = 0xffu;
+    const uint32_t buffers = SLOT_BUFFERS + slot * SLOT_BUFFER_STRIDE;
+    const uint32_t bin = *recomp_memory_u32(buffers), xpr = *recomp_memory_u32(buffers + 4u);
+    bool ok = read_xpr(s, xpr);
+    *recomp_memory(STAGE_IDS + slot, 1u) = s->id;
+    if (ok) {
+        memcpy(recomp_memory(bin, s->collision_size), s->collision, s->collision_size);
+        const uint32_t args[2] = {XPR_BANKS + slot * XPR_BANK_STRIDE, xpr};
+        ok = kernel_call_lifted(sub_0028A080, args, 2u) != 0u;
+    }
+    if (!ok) fprintf(stderr, "recomp stages: stage %u (%s) did not load\n", (unsigned)s->id, s->name);
+    else custom_stage_effects_reset(s, slot);
+    slot_ready[slot] = ok;
+    load[0] = 0xffu;
+    load[3] = s->id;
+    kernel_return_caller_cleanup(0u);
+}
+
+/* 0xd46f0 (cdecl (kind, id), u16 bank): borrow a retail stage's SFX bank. */
+void recomp_custom_stages_sfx_bank_with_fallback(RecompFunction fallback)
+{
+    const uint32_t kind = kernel_arg(1u), id = kernel_arg(2u);
+    const CustomStage *s = (kind & 0xffu) == SFX_STAGE_KIND && (id & 0xffffu) < 0x100u ? find_stage((uint8_t)id) : NULL;
+    if (s == NULL) {
+        if (fallback != NULL) fallback();
+        else sub_000D46F0();
+        return;
+    }
+    const uint32_t args[2] = {kind, (id & 0xffff0000u) | s->sfx_bank};
+    kernel_return_caller_cleanup(kernel_call_lifted(sub_000D46F0, args, 2u));
+}
+
+static void custom_stage_sfx_bank(void)
+{
+    recomp_custom_stages_sfx_bank_with_fallback(NULL);
+}
+
+/* 0x143b10 (void): bind g_stage_ground and wall tables from the manifest. */
+static void custom_stage_bind_ground(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_00143B10();
+        return;
+    }
+    const uint8_t index = guest_byte(STAGE_COLLISION_AREA);
+    const CustomArea *a = &s->areas[index < s->area_count ? index : s->area_count - 1u];
+    const uint32_t base = *recomp_memory_u32(GROUND_DATA + guest_byte(STAGE_SLOT) * 4u);
+    const uint32_t sub = base + *recomp_memory_u32(base + a->subarea_index * 4u);
+    const uint32_t heightmap = sub + *recomp_memory_u32(sub);
+    const float ground[7] = {a->cell_size, a->height_scale, a->base_y, a->min_x, a->min_z, a->max_x, a->max_z};
+    memcpy(recomp_memory(GROUND, sizeof ground), ground, sizeof ground);
+    *recomp_memory_u32(GROUND + 0x1cu) = a->grid_w;
+    *recomp_memory_u32(GROUND + 0x20u) = a->grid_h;
+    *recomp_memory_u32(GROUND + 0x24u) = heightmap;
+    *recomp_memory_u32(GROUND_HEIGHTMAP_COPY) = heightmap;
+    *recomp_memory_u32(GROUND_SUBAREA) = sub;
+    *recomp_memory_u32(GROUND_WALL_COUNT) = a->wall_count;
+    *recomp_memory_u32(GROUND_VERTICES) = sub + *recomp_memory_u32(sub + 4u);
+    *recomp_memory_u32(GROUND_SEGMENTS) = sub + *recomp_memory_u32(sub + 8u);
+    *recomp_memory_u32(GROUND_STATE) = 0u;
+    kernel_return_caller_cleanup(0u);
+}
+
+/* 0x144660 (void): map fight area index to collision sub-area index. */
+static void custom_stage_collision_area(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_00144660();
+        return;
+    }
+    const uint8_t area = guest_byte(STAGE_AREA);
+    *recomp_memory(STAGE_COLLISION_AREA, 1u) = (uint8_t)(area < s->area_count ? area : s->area_count - 1u);
+    kernel_return_caller_cleanup(0u);
+}
+
+static void apply_basis(const float basis[9])
+{
+    float m[12], rows[12];
+    memcpy(m, recomp_memory(MATRIX_CURRENT, sizeof m), sizeof m);
+    for (unsigned r = 0u; r < 3u; ++r)
+        for (unsigned lane = 0u; lane < 4u; ++lane)
+            rows[r * 4u + lane] = basis[r * 3u] * m[lane] + basis[r * 3u + 1u] * m[4u + lane] +
+                basis[r * 3u + 2u] * m[8u + lane];
+    memcpy(recomp_memory(MATRIX_CURRENT, sizeof rows), rows, sizeof rows);
+}
+
+/* stage_shared_update_25ee10 (cdecl (stage context)). */
+static void custom_stage_update(void)
+{
+    const uint32_t slot = guest_byte(kernel_arg(1u) + STAGE_CTX_SLOT);
+    const CustomStage *s = slot_stage(slot);
+    if (s == NULL) {
+        sub_0025EE10();
+        return;
+    }
+    const uint32_t bank = XPR_BANKS + slot * XPR_BANK_STRIDE;
+    const uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
+    const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
+    custom_stage_effects_begin(s, slot);
+    for (unsigned i = 0u; i < s->model_count; ++i) {
+        const CustomModel *m = &s->models[i];
+        if (m->model_index >= count) continue;
+        const uint32_t model = *recomp_memory_u32(table + m->model_index * 4u);
+        if (model == 0u) continue;
+        /* Retail stage updates (stage14_update, stage51_update) translate by
+           +1.0f in Y to match stage_floor_height_at's +1.0f lift. */
+        const float pos[3] = {m->pos[0], m->pos[1] + 1.0f, m->pos[2]};
+        uint32_t offset[3];
+        memcpy(offset, pos, sizeof offset);
+        recomp_runtime.registers.ecx = 0u;
+        kernel_call_guest(MATRIX_PUSH, NULL, 0u);
+        recomp_runtime.registers.ecx = CAMERA_MATRIX;
+        kernel_call_guest(MATRIX_LOAD, NULL, 0u);
+        kernel_call_guest(MATRIX_TRANSLATE, offset, 3u);
+        apply_basis(m->basis);
+        custom_stage_effects_draw_model(s, slot, m->model_index, model);
+        recomp_runtime.registers.ecx = 1u;
+        kernel_call_guest(MATRIX_POP, NULL, 0u);
+    }
+    custom_stage_effects_end(s, slot, table, count);
+    kernel_return_caller_cleanup(0u);
+}
+
+/* stage_area_shift_lookup (0x100e50, cdecl (StageAreaShift *), s8 mode). */
+static void custom_stage_area_shift(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_00100E50();
+        return;
+    }
+    const uint8_t area = guest_byte(STAGE_AREA);
+    for (unsigned i = 0u; i < s->transition_count; ++i) {
+        const CustomTransition *t = &s->transitions[i];
+        if (t->from_area != area) continue;
+        uint8_t record[20] = {0};
+        const uint16_t yaw = (uint16_t)t->yaw;
+        memcpy(record, &t->dx, 4u);
+        memcpy(record + 4u, &t->dy, 4u);
+        memcpy(record + 8u, &t->dz, 4u);
+        memcpy(record + 12u, &yaw, 2u);
+        record[14] = (uint8_t)t->swap_slot;
+        record[15] = (uint8_t)t->mode_override;
+        record[16] = (uint8_t)t->skip_xform;
+        memcpy(recomp_memory(kernel_arg(1u), sizeof record), record, sizeof record);
+        kernel_return_caller_cleanup(t->swap_slot == 1 ? 0u : (uint8_t)t->mode_override);
+        return;
+    }
+    kernel_return_caller_cleanup(0xffu);
+}
+
+/* stage_area_allows_fall (0x101d60, cdecl (stage id, area), bool). */
+static void custom_stage_allows_fall(void)
+{
+    const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
+    if (s == NULL) {
+        sub_00101D60();
+        return;
+    }
+    const uint8_t area = (uint8_t)kernel_arg(2u);
+    kernel_return_caller_cleanup(area < s->area_count && s->areas[area].allow_fall ? 1u : 0u);
+}
+
+/* 0x101b80 (cdecl (stage id, collision area), bool): whether a hit on a danger
+   wall punishes. 0x103e30 sets the fighter's wall state (0x87ae74) to 4 for
+   wall types 0x14, 0x15 and 0x26 on any stage; while this answers true,
+   0x107b60 keeps it there and stage_boundary_constraint_update (0x107550) sets
+   the danger flag (0xdf3bf0) and starts the danger bounce (move table
+   0x440e88, kind 2). Otherwise it falls back to an ordinary wall hit. */
+static void custom_stage_danger_walls(void)
+{
+    const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
+    if (s == NULL) {
+        sub_00101B80();
+        return;
+    }
+    const uint8_t area = (uint8_t)kernel_arg(2u);
+    kernel_return_caller_cleanup(area < s->area_count && s->areas[area].danger_walls ? 1u : 0u);
+}
+
+/* 0x14c430 (void): apply manifest shadow intensity after the retail ambient row. */
+static void custom_stage_shadow(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_0014C430();
+        return;
+    }
+    kernel_call_lifted(sub_0014C430, NULL, 0u);
+    float scale;
+    memcpy(&scale, recomp_memory(SHADOW_SCALE, sizeof scale), sizeof scale);
+    *recomp_memory_u32(SHADOW_LEVEL) = (uint32_t)(int32_t)((1.0f - s->shadow) * scale);
+    kernel_return_caller_cleanup(0u);
+}
+
+/* stage_light_table_load (0x118570, cdecl (descriptors, stage id)): the
+   manifest's g_stage_light_table rows. Each row's dwords land in a descriptor
+   as 0, 2..4, 6..8 and 9..21; dwords 1 and 5 stay as they were. */
+static void custom_stage_lights(void)
+{
+    const CustomStage *s = find_stage((uint8_t)kernel_arg(2u));
+    if (s == NULL || !s->has_lights || kernel_arg(2u) >= CUSTOM_RETAIL_STAGE_LIMIT) {
+        sub_00118570();
+        return;
+    }
+    for (unsigned l = 0u; l < CUSTOM_LIGHT_COUNT; ++l) {
+        uint8_t *desc = recomp_memory(kernel_arg(1u) + l * LIGHT_DESC_STRIDE, LIGHT_DESC_STRIDE);
+        for (unsigned w = 0u; w < CUSTOM_LIGHT_WORDS; ++w)
+            memcpy(desc + 4u * (w == 0u ? 0u : w < 4u ? w + 1u : w + 2u), &s->lights[l][w], 4u);
+    }
+    kernel_return_caller_cleanup(0u);
+}
+
+/* stage_fog_update (0x118c90, void): the manifest's g_stage_fog_table row,
+   unless the game picks another fog than the stage's. */
+static void custom_stage_fog(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || !s->has_fog || (guest_byte(FOG_MODE_SCENE) == 6u && guest_byte(FOG_MODE_FLAG) != 0u) ||
+        guest_byte(FOG_DEMO_FLAG) != 0u) {
+        sub_00118C90();
+        return;
+    }
+    memcpy(recomp_memory(FOG, sizeof s->fog), s->fog, sizeof s->fog);
+    kernel_call_lifted(sub_00286160, NULL, 0u);
+    kernel_return_caller_cleanup(0u);
+}
+
+/* wind_reset_for_stage (0x26b300, void): the retail reset, then the stage's
+   own wind_gust_configure record. */
+static void custom_stage_wind(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || !s->effects.has_wind) {
+        sub_0026B300();
+        return;
+    }
+    kernel_call_lifted(sub_0026B300, NULL, 0u);
+    custom_stage_effects_wind(s, guest_byte(STAGE_SLOT));
+    kernel_return_caller_cleanup(0u);
+}
+
+RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
+{
+    switch (guest_address) {
+    case 0x000d42c0u: return custom_stage_slot_load_step;
+    case 0x000d46f0u: return custom_stage_sfx_bank;
+    case 0x00143b10u: return custom_stage_bind_ground;
+    case 0x00144660u: return custom_stage_collision_area;
+    case 0x0025ee10u: return custom_stage_update;
+    case 0x00100e50u: return custom_stage_area_shift;
+    case 0x00101d60u: return custom_stage_allows_fall;
+    case 0x00101b80u: return custom_stage_danger_walls;
+    case 0x0014c430u: return custom_stage_shadow;
+    case 0x00118570u: return custom_stage_lights;
+    case 0x00118c90u: return custom_stage_fog;
+    case 0x0026b300u: return custom_stage_wind;
+    default: return NULL;
+    }
+}

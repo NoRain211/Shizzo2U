@@ -21,6 +21,19 @@ static uint8_t stage_confirming[2];               /* at 0xdf57ce */
 static uint8_t stage_selection_random;             /* at 0xdf5812 */
 static uint8_t stage_rows[32];                     /* at 0xdf5f10 */
 static uint8_t kernel_page[0xa0];                  /* reserved page +0xc00 */
+static uint8_t custom_entries[8u * 0x18u];         /* reserved page +0xf20 */
+static unsigned stub_custom_count;
+static uint8_t stub_custom_ids[8];
+static bool stub_custom_tag[8];
+
+unsigned recomp_custom_stages_count(void) { return stub_custom_count; }
+uint8_t recomp_custom_stage_id(unsigned index) { return index < stub_custom_count ? stub_custom_ids[index] : 0xffu; }
+bool recomp_custom_stage_tag_allowed(uint8_t id)
+{
+    for (unsigned i = 0u; i < stub_custom_count; ++i)
+        if (stub_custom_ids[i] == id) return stub_custom_tag[i];
+    return false;
+}
 static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
 static uint32_t white_storm_live;                  /* at 0x6fe9d8 */
 static uint32_t white_storm_snowman_force;         /* at 0x6ffa0c */
@@ -79,6 +92,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0xdf5f10u && address + width <= 0xdf5f10u + sizeof stage_rows) return &stage_rows[address - 0xdf5f10u];
     if (address >= XBOX_KERNEL_DATA_BASE + 0xc00u && address + width <= XBOX_KERNEL_DATA_BASE + 0xc00u + sizeof kernel_page)
         return &kernel_page[address - XBOX_KERNEL_DATA_BASE - 0xc00u];
+    if (address >= XBOX_KERNEL_DATA_BASE + 0xf20u && address + width <= XBOX_KERNEL_DATA_BASE + 0xf20u + sizeof custom_entries)
+        return &custom_entries[address - XBOX_KERNEL_DATA_BASE - 0xf20u];
     if (address == 0x3000u && width == 1u) return &variant_out;
     if (address >= 0x693370u && address + width <= 0x693370u + sizeof stage_groups) return &stage_groups[address - 0x693370u];
     if (address >= 0x695978u && address + width <= 0x695978u + sizeof stage_partners)
@@ -1387,10 +1402,85 @@ static int test_wide_hero(void)
     return failed == NULL;
 }
 
+static int test_custom_stages_rows(void)
+{
+    const char *failed = NULL;
+    memset(stage_table, 0, sizeof stage_table);
+    memset(custom_entries, 0, sizeof custom_entries);
+    stage_table[6] = 0x10u;
+    stage_table[7] = 5u;   /* tag list: 5 retail stages (expanded to regular) */
+    stage_table[8] = 0u;
+    stage_table[9] = 21u;  /* regular list: 21 retail stages */
+    build_stage_entries(&stage_table[0x10]);
+    stage_tag_match = 0u;
+    game_mode = 5u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stub_custom_count = 2u;
+    stub_custom_ids[0] = 66u;
+    stub_custom_tag[0] = true;
+    stub_custom_ids[1] = 67u;
+    stub_custom_tag[1] = false;
+
+    /* Regular list: 21 retail + Miyama + 2 custom + Random = 25 rows. */
+    const uint32_t regular = call_cdecl(0x001354a0u, 2u, 0u);
+    if (regular != 25u) failed = "regular count with custom";
+    else if (call_cdecl(0x00135410u, 22u, 0u) != XBOX_KERNEL_DATA_BASE + 0xf20u ||
+        call_cdecl(0x00135410u, 23u, 0u) != XBOX_KERNEL_DATA_BASE + 0xf38u)
+        failed = "custom entry kernel address";
+    else if (call_cdecl(0x00135510u, 22u, 0u) != 66u || call_cdecl(0x00135510u, 23u, 0u) != 67u)
+        failed = "regular custom ids";
+    else if (call_cdecl(0x00135510u, 24u, 0u) != 0xffu) failed = "regular random last";
+    else if (call_cdecl(0x00135580u, 67u, 0x3000u) != 23u) failed = "find custom stage";
+    else if (recomp_stage_select_row_for_stage(66u) != 22u || recomp_stage_select_row_for_stage(67u) != 23u)
+        failed = "row_for_stage regular";
+
+    /* Open grid starts on the shifted Random row (24). */
+    open_calls = 0u;
+    opened_row = 99u;
+    if (failed == NULL && (call_cdecl(0x001357a0u, 2u, 0u) != 0u || opened_row != 24u))
+        failed = "open grid shifted random regular";
+
+    /* Hovering a custom row has no retail variant and does not read past STAGE_ENTRIES. */
+    RecompStageVariantState variant_state;
+    stage_cursor = 22u;
+    if (failed == NULL && recomp_stage_select_current_variant(&variant_state))
+        failed = "custom row has no variant";
+
+    /* Tag list keeps all 21 retail + Miyama, filters custom stages by tag_allowed, and shifts Random (23). */
+    stage_tag_match = 1u;
+    const uint32_t tag = call_cdecl(0x001354a0u, 1u, 0u);
+    if (failed == NULL && tag != 24u) failed = "tag count with custom";
+    else if (failed == NULL && call_cdecl(0x00135510u, 22u, 0u) != 66u) failed = "tag custom id";
+    else if (failed == NULL && call_cdecl(0x00135510u, 23u, 0u) != 0xffu) failed = "tag random last";
+    else if (failed == NULL && (recomp_stage_select_row_for_stage(66u) != 22u ||
+        recomp_stage_select_row_for_stage(67u) != 0xffu))
+        failed = "row_for_stage tag";
+    opened_row = 99u;
+    if (failed == NULL && (call_cdecl(0x001357a0u, 2u, 0u) != 0u || opened_row != 23u))
+        failed = "open grid shifted random tag";
+
+    /* Team battle (game_mode == 8) matches Tag filtering. */
+    stage_tag_match = 0u;
+    game_mode = 8u;
+    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 24u ||
+        recomp_stage_select_row_for_stage(66u) != 22u ||
+        recomp_stage_select_row_for_stage(67u) != 0xffu))
+        failed = "team battle custom filtering";
+
+    stub_custom_count = 0u;
+    stage_tag_match = 0u;
+    game_mode = 5u;
+    stage_cursor = 0u;
+    if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
         test_stage_alts() && test_stage_alts_online() && test_mode_rotations() &&
-        test_default_random() && test_variant_state_and_hook() && test_tag_rematch_upper_tier() && test_shattered_glass() && test_wide_hero() ? 0 : 1;
+        test_default_random() && test_variant_state_and_hook() && test_tag_rematch_upper_tier() && test_shattered_glass() && test_wide_hero() &&
+        test_custom_stages_rows() ? 0 : 1;
 }

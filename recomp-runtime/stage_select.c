@@ -4,6 +4,7 @@
 #include "overlay_stage_select.h"
 #include "stage_select_voronoi.h"
 #include "host_time.h"
+#include "custom_stages.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 
@@ -63,6 +64,7 @@ enum {
     ONLINE_RETRY_TIMEOUT_PREVIEW = 0x001331cbu, /* return addr of 0x12f360 in 0x1330e0 */
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
+    GAME_MODE = 0x00878392u,
     FRONTEND_SELECTED_MODE = 0x00df57b4u, /* u32, 0x12 for the online scenes */
     FRONTEND_ONLINE_MODE = 0x12u,
     ONLINE_SELECT_FLAG = 0x00f252a4u,
@@ -78,6 +80,9 @@ enum {
     STAGE_TAG_LIST = 1u,
     STAGE_RANDOM_ENTRY = 0x15u,
     MIYAMA_ENTRY = 0x16u,
+    CUSTOM_STAGE_ENTRY_FIRST = 0x17u,
+    CUSTOM_STAGE_MAX = 8u,
+    STAGE_ROWS_MAX = 32u,
     MIYAMA_STAGE = 18u,
     STAGE_PREVIEW_LOADED = 0x00df5c67u, /* the stage id the preview last loaded */
     STAGE_PREVIEW_PENDING = 0x00df5c68u, /* 0xff once no load waits (stage_preview_ready, 0x12e710) */
@@ -89,7 +94,6 @@ enum {
     STAGE_ONLINE_TIMER_FALLBACK = 0x00df5d0cu,
     STAGE_ONLINE_PLAYER_MAP = 0x008a56f4u,
     STAGE_FRAME_RATE = 0x0087af58u,
-    GAME_MODE = 0x00878392u,
     AERIAL_ENTRY = 4u,
     OPERA_ENTRY = 9u,
 };
@@ -99,6 +103,12 @@ enum {
 #define AERIAL_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc50u)
 #define OPERA_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc68u)
 #define ONLINE_STAGE_MSG_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc80u)
+/* 8 * 24 bytes (0xf20..0xfdf), clear of unlock_profile (0xd00..0xdff) and
+   christie's tables/links (0xe00..0xf0b). */
+#define CUSTOM_STAGE_ENTRY_BASE (XBOX_KERNEL_DATA_BASE + 0xf20u)
+_Static_assert(CUSTOM_STAGE_ENTRY_BASE + CUSTOM_STAGE_MAX * STAGE_ENTRY_SIZE <=
+    XBOX_KERNEL_DATA_BASE + XBOX_KERNEL_DATA_SIZE,
+    "custom stage entries exceed the reserved kernel page");
 
 /* Opening the grid, confirming on a row, committing a side's stage, playing a
    sound, stage 0's weather/snowman inits, and the 0x1354a0 grid's stage
@@ -252,14 +262,34 @@ static uint32_t stage_entry(uint8_t entry)
 {
     if (entry == MIYAMA_ENTRY) return MIYAMA_ENTRY_ADDRESS;
     if (entry == AERIAL_ENTRY || entry == OPERA_ENTRY) return stage_alt_entry(entry);
+    if (entry >= CUSTOM_STAGE_ENTRY_FIRST && entry < CUSTOM_STAGE_ENTRY_FIRST + CUSTOM_STAGE_MAX)
+        return CUSTOM_STAGE_ENTRY_BASE + (uint32_t)(entry - CUSTOM_STAGE_ENTRY_FIRST) * STAGE_ENTRY_SIZE;
     return STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE;
+}
+
+static bool stage_is_tag_or_team(void)
+{
+    return guest_byte(STAGE_TAG_MATCH) != 0u || guest_byte(GAME_MODE) == 8u;
+}
+
+static bool custom_stage_visible(bool tag_list, uint8_t id)
+{
+    return !tag_list || recomp_custom_stage_tag_allowed(id);
 }
 
 /* 0x1357a0 asks for list 1 in Tag and Team Battle, 2 otherwise. The
    cursor and Remember Picks must use the expanded list before it is built. */
 static uint8_t stage_random_row(void)
 {
-    return (uint8_t)(guest_byte(STAGE_MODES + STAGE_REGULAR_LIST * 2u + 1u) + 1u);
+    uint8_t row = (uint8_t)(guest_byte(STAGE_MODES + STAGE_REGULAR_LIST * 2u + 1u) + 1u);
+    const bool tag_list = stage_is_tag_or_team();
+    const unsigned custom_count = recomp_custom_stages_count();
+    for (unsigned i = 0u; i < custom_count && i < CUSTOM_STAGE_MAX; ++i) {
+        const uint8_t id = recomp_custom_stage_id(i);
+        if (id == 0xffu || !custom_stage_visible(tag_list, id) || row >= STAGE_ROWS_MAX - 1u) continue;
+        ++row;
+    }
+    return row;
 }
 
 uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
@@ -280,6 +310,15 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
     }
     if (miyama_stage(stage))
         return count; /* build_rows puts Miyama after the regular entries */
+    uint8_t next_row = (uint8_t)(count + 1u);
+    const bool tag_list = stage_is_tag_or_team();
+    const unsigned custom_count = recomp_custom_stages_count();
+    for (unsigned i = 0u; i < custom_count && i < CUSTOM_STAGE_MAX; ++i) {
+        const uint8_t id = recomp_custom_stage_id(i);
+        if (id == 0xffu || !custom_stage_visible(tag_list, id) || next_row >= STAGE_ROWS_MAX - 1u) continue;
+        if (id == stage) return next_row;
+        ++next_row;
+    }
     return 0xffu;
 }
 
@@ -333,7 +372,7 @@ bool recomp_stage_select_current_variant(RecompStageVariantState *out)
     if (out != NULL) *out = state;
     if (guest_byte(STAGE_ROW_COUNT) == 0u) return false;
     const uint8_t row_entry = stage_row_entry(guest_byte(STAGE_CURSOR));
-    if (row_entry == STAGE_RANDOM_ENTRY) return false;
+    if (row_entry == STAGE_RANDOM_ENTRY || row_entry >= CUSTOM_STAGE_ENTRY_FIRST) return false;
     const bool online = frontend_online_select_enabled();
     const bool confirming = stage_confirming();
     if (row_entry == MIYAMA_ENTRY) {
@@ -412,10 +451,20 @@ static uint8_t stage_row_entry(uint32_t row)
     return guest_byte(STAGE_ROWS + (row < count ? row : count - 1u));
 }
 
+static void init_stage_entry(uint32_t address, uint8_t id)
+{
+    uint8_t *dst = recomp_memory(address, STAGE_ENTRY_SIZE);
+    memcpy(dst, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
+    dst[1] = dst[2] = dst[3] = id;
+    const uint16_t labels[3] = {61u, 14u, 36u};
+    for (unsigned i = 0u; i < 3u; ++i) memcpy(dst + 4u + i * 4u, &labels[i], 2u);
+}
+
 static void stage_select_build_rows(void)
 {
     const uint32_t requested = kernel_arg(1u);
     const uint32_t list = requested == STAGE_TAG_LIST ? STAGE_REGULAR_LIST : requested;
+    const bool tag_list = requested == STAGE_TAG_LIST || stage_is_tag_or_team();
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
     const bool online = frontend_online_select_enabled();
@@ -425,17 +474,20 @@ static void stage_select_build_rows(void)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 0u;
         *recomp_memory(WHITE_STORM_ONLINE_ACTIVE_ADDRESS, 1u) = 0u;
     }
-    uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
+    uint8_t *rows = recomp_memory(STAGE_ROWS, STAGE_ROWS_MAX);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
     if (list == STAGE_REGULAR_LIST) {
-        uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
-        const uint8_t selected = miyama[1];
-        memcpy(miyama, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
-        miyama[1] = miyama[2] = miyama[3] = miyama_stage(selected) ? selected : MIYAMA_STAGE;
-        const uint16_t labels[3] = {61u, 14u, 36u};
-        for (unsigned i = 0u; i < 3u; ++i) memcpy(miyama + 4u + i * 4u, &labels[i], 2u);
+        const uint8_t selected = guest_byte(MIYAMA_ENTRY_ADDRESS + 1u);
+        init_stage_entry(MIYAMA_ENTRY_ADDRESS, miyama_stage(selected) ? selected : MIYAMA_STAGE);
         rows[row++] = MIYAMA_ENTRY;
+        const unsigned custom_count = recomp_custom_stages_count();
+        for (unsigned i = 0u; i < custom_count && i < CUSTOM_STAGE_MAX; ++i) {
+            const uint8_t id = recomp_custom_stage_id(i);
+            if (id == 0xffu || !custom_stage_visible(tag_list, id) || row >= STAGE_ROWS_MAX - 1u) continue;
+            init_stage_entry(CUSTOM_STAGE_ENTRY_BASE + i * STAGE_ENTRY_SIZE, id);
+            rows[row++] = (uint8_t)(CUSTOM_STAGE_ENTRY_FIRST + i);
+        }
     }
     rows[row] = STAGE_RANDOM_ENTRY;
     *recomp_memory(STAGE_ROW_COUNT, 1u) = (uint8_t)(row + 1u);

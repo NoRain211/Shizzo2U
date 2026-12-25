@@ -1,0 +1,416 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "custom_stage_effects.h"
+#include "kernel_abi.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#define make_dir(p) _mkdir(p)
+#define remove_dir(p) _rmdir(p)
+#define process_id() _getpid()
+#else
+#include <unistd.h>
+#define make_dir(p) mkdir(p, 0777)
+#define remove_dir(p) rmdir(p)
+#define process_id() getpid()
+#endif
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+#define NEAR(a, b) (fabsf((float)(a) - (float)(b)) < 1e-4f)
+
+RecompRuntime recomp_runtime;
+uint8_t *recomp_fast_ram;
+
+/* The guest RAM the effects touch. */
+typedef struct Region { uint32_t base, size; uint8_t *data; } Region;
+static Region regions[] = {
+    {0x00000f00u, 0x200u, NULL},  /* stack */
+    {0x00400000u, 0x1000u, NULL}, /* slot 0 work buffer */
+    {0x0087d08cu, 40u, NULL},     /* slot buffers */
+    {0x00e0d7b8u, 1u, NULL},      /* stage suspended */
+    {0x0087ad6cu, 4u, NULL},      /* eye x */
+    {0x0087ae20u, 4u, NULL},      /* eye y */
+    {0x008783e8u, 4u, NULL},      /* eye z */
+    {0x0087d214u, 4u, NULL},      /* target x */
+    {0x00877c24u, 4u, NULL},      /* target y */
+    {0x00877ef4u, 4u, NULL},      /* target z */
+    {0x00879c00u, 4u, NULL},      /* near plane */
+    {0x0087d228u, 4u, NULL},      /* half cos x */
+    {0x008793f0u, 0x200u + 12u, NULL}, /* the fighters' camera focus points */
+    {0x00df44a0u, 0x160u, NULL},  /* stage light descriptors */
+    {0x00ea6080u, 0x40u, NULL},   /* current matrix */
+    {0x00300000u, 0x100u, NULL},  /* model pointers */
+};
+enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
+
+uint8_t *recomp_memory(uint32_t address, size_t width)
+{
+    for (unsigned i = 0u; i < REGION_COUNT; ++i)
+        if (address >= regions[i].base && address - regions[i].base + width <= regions[i].size)
+            return regions[i].data + (address - regions[i].base);
+    fprintf(stderr, "unmapped guest access 0x%08x (%u bytes)\n", (unsigned)address, (unsigned)width);
+    abort();
+}
+uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)recomp_memory(address, 4u); }
+
+static void put_f32(uint32_t address, float value) { memcpy(recomp_memory(address, 4u), &value, 4u); }
+
+/* Every guest call: its address, ECX, EDX and first stack argument. */
+typedef struct Call { uint32_t address, ecx, edx, arg; } Call;
+static Call calls[256];
+static unsigned call_count;
+void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
+{
+    (void)saved_esp;
+    (void)member;
+    (void)line;
+    if (call_count < 256u) {
+        Call *c = &calls[call_count++];
+        c->address = guest_address;
+        c->ecx = recomp_runtime.registers.ecx;
+        c->edx = recomp_runtime.registers.edx;
+        c->arg = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    }
+}
+
+static unsigned count_calls(uint32_t address)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < call_count; ++i) n += calls[i].address == address;
+    return n;
+}
+
+static const Call *last_call(uint32_t address)
+{
+    for (unsigned i = call_count; i-- > 0u;)
+        if (calls[i].address == address) return &calls[i];
+    return NULL;
+}
+
+/* ---- A bundle on disk ---------------------------------------------------------------- */
+
+static char root[256], mod_dir[300], stages_dir[320], stage_dir[360];
+
+static void path_join(char *out, size_t size, const char *a, const char *b)
+{
+#ifdef _WIN32
+    snprintf(out, size, "%s\\%s", a, b);
+#else
+    snprintf(out, size, "%s/%s", a, b);
+#endif
+}
+
+static void write_file(const char *name, const void *data, size_t size)
+{
+    char path[512];
+    path_join(path, sizeof path, stage_dir, name);
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL);
+    if (file == NULL) return;
+    fwrite(data, 1u, size, file);
+    fclose(file);
+}
+
+static void remove_file(const char *name)
+{
+    char path[512];
+    path_join(path, sizeof path, stage_dir, name);
+    remove(path);
+}
+
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4u); }
+
+/* One area: a 2x2 heightmap, two wall vertices and one wall. */
+static void write_bundle(const char *effects)
+{
+    uint8_t bin[60] = {0};
+    put32(bin, 4u);
+    put32(bin + 4, 16u);
+    put32(bin + 8, 24u);
+    put32(bin + 12, 48u);
+    put32(bin + 16, 56u);
+    bin[52] = 0u;
+    bin[54] = 1u;
+    bin[58] = 0x20u;
+    write_file("collision.bin", bin, sizeof bin);
+    uint8_t xpr[12] = {'X', 'P', 'R', '0'};
+    write_file("stage.xpr", xpr, sizeof xpr);
+    char json[8192];
+    snprintf(json, sizeof json,
+        "{\"name\": \"fx\", \"lighting\": {\"ambient\": [0.2, 0.2, 0.2], \"lights\": [{\"type\": \"directional\"},"
+        " {\"type\": \"point\", \"diffuse\": [0.6, 0.5, 0.4]}]},"
+        " \"models\": [{\"model_index\": 1}],"
+        " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1, \"min_x\": 0, \"min_z\": 0,"
+        " \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 0, \"wall_count\": 1}],"
+        " \"effects\": %s}",
+        effects);
+    write_file("stage.json", json, strlen(json));
+}
+
+static const char EFFECTS[] =
+    "{\"fade\": {\"reach\": 7.5, \"rate\": 0.1, \"cut\": 0.8, \"near\": 0.1, \"pieces\": ["
+    "  {\"model_index\": 1, \"min_alpha\": 0.5, \"sphere\": [0, 1, 5, 3],"
+    "   \"vertices\": [[-2, -1, 5], [2, -1, 5], [2, 3, 5], [-2, 3, 5]], \"triangles\": [[0, 1, 2], [0, 2, 3]]}]},"
+    " \"flipbooks\": [{\"frames\": [10, 11, 12], \"period\": 6, \"rot\": [60, 225, 0], \"rot_order\": \"xzy\","
+    "  \"wobble\": [10, 15, 25], \"wobble_period\": [75, 90, 100],"
+    "  \"instances\": [{\"pos\": [1, 2, 3], \"scale\": [0.5, 1, 0.5], \"phase\": 2, \"fade_model\": 1}]}],"
+    " \"light_pool\": [{\"type\": \"point\", \"diffuse\": [0.4, 0.3, 0.2], \"position\": [20, 7.7, -31.8]},"
+    "  {\"type\": \"directional\", \"ambient\": [0.025, 0.025, 0.025], \"diffuse\": [0.05, 0.05, 0.05]}],"
+    " \"light_rigs\": [{\"models\": [1], \"lights\": [1, 0, -1, 1], \"flash_lights\": [1, 0, -1, 1]}],"
+    " \"storm\": {\"delay\": 2, \"cooldown\": 0, \"chance\": 1, \"duration\": 90, \"flash_frames\": 50,"
+    "  \"flash_fade\": 15, \"flash_height\": 40, \"strikes\": [[6.3, 5.07, -6.27]], \"flash_light\": 0, \"dim_light\": 1},"
+    " \"wind\": \"000000000100000000000000000000000000000000000000c3f5f83c000000000000000000000000000000000000000000000000\"}";
+
+static unsigned load(CustomStage stages[CUSTOM_STAGE_MAX])
+{
+    static const uint8_t ids[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 70u, 4u, 6u, 22u};
+    uint64_t digest = 0u;
+    return custom_stage_scan_mods(root, stages, ids, &digest);
+}
+
+static void test_parse(CustomStage *stages)
+{
+    write_bundle(EFFECTS);
+    CHECK(load(stages) == 1u);
+    const CustomEffects *e = &stages[0].effects;
+    CHECK(e->fade_count == 1u && e->fades[0].model_index == 1u && NEAR(e->fades[0].min_alpha, 0.5f));
+    CHECK(e->fades[0].vertex_count == 4u && e->fades[0].triangle_count == 2u);
+    CHECK(e->flipbook_count == 1u && e->flipbooks[0].frame_count == 3u && e->flipbooks[0].period == 6u);
+    CHECK(strcmp(e->flipbooks[0].rot_order, "xzy") == 0);
+    CHECK(e->flipbooks[0].instances[0].fade == 0 && e->flipbooks[0].instances[0].phase == 2u);
+    CHECK(e->light_pool_count == 2u && e->rig_count == 1u && e->rigs[0].has_flash);
+    CHECK(e->rigs[0].lights[0] == 1 && e->rigs[0].lights[2] == -1);
+    float ambient;
+    memcpy(&ambient, &e->light_pool[1][1], 4u);
+    CHECK(NEAR(ambient, 0.025f));
+    CHECK(e->storm.enabled && e->storm.strike_count == 1u && e->storm.flash_peak == 60u);
+    CHECK(e->has_wind && e->wind[4] == 1u && e->wind[24] == 0xc3u);
+
+    /* Refusals: a fade model no piece holds, a rig past the pool, bad wind. */
+    write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"instances\": [{\"fade_model\": 9}]}]}");
+    CHECK(load(stages) == 0u);
+    write_bundle("{\"light_rigs\": [{\"models\": [1], \"lights\": [0, -1, -1, -1]}]}");
+    CHECK(load(stages) == 0u);
+    write_bundle("{\"wind\": \"00\"}");
+    CHECK(load(stages) == 0u);
+    write_bundle("{\"fade\": {\"pieces\": [{\"model_index\": 1, \"vertices\": [[0, 0, 0]], \"triangles\": [[0, 1, 2]]}]}}");
+    CHECK(load(stages) == 0u);
+    /* Arcs and particles parse cleanly from stage.json. */
+    write_bundle(
+        "{\"arcs\": {\"orb_model\": 8, \"thin_models\": [9, 10, 11, 12], \"thick_models\": [13, 14, 15, 16],"
+        "  \"sphere_scale\": 2, \"ambient_lifetime\": 30, \"bolt_top_y\": 56,"
+        "  \"gaps\": [{\"pins\": [[0,2.6,0],[0,2.3,0],[0,2.0,0],[2,2.6,0],[2,2.3,0],[2,2.0,0]], \"fade_models\": [1]}],"
+        "  \"pylons\": [{\"pos\": [6.3, 5.07, -6.27], \"gap_index\": 0}]},"
+        " \"electrocution\": {\"arcs\": 8, \"life\": 30, \"glow_scale\": 2.5, \"bones\": [0, 5, 11]},"
+        " \"particles\": {\"frame_models\": [94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109],"
+        "  \"cloud_model\": 110, \"speck_models\": [111, 112], \"scale_factor\": 0.8,"
+        "  \"presets\": [{\"times\": [3, 5, 60], \"velocities\": [[0.01,0.02,0.03],[0.04,0.05,0.06],[0.07,0.08,0.09]],"
+        "   \"scales\": [[0.3,0.2],[0.5,0.4],[0.7,0.6],[0.9,0.8],[1.1,1.0]], \"alpha\": 0.5, \"alpha_mul\": 0.98,"
+        "   \"t_grow\": 8, \"t_fade\": 85, \"life\": 90}],"
+        "  \"ambient\": {\"t_min\": [1,5,35], \"t_max\": [2,6,50], \"v_min\": [[0.08,0.001,0.01],[0.1,0.001,0.01],[0.08,0.001,0.03]],"
+        "   \"v_max\": [[0.1,0.002,0.02],[0.11,0.002,0.05],[0.09,0.002,0.04]], \"s_min\": [[0.1,0.1],[1,0.4],[2,0.5],[3,2],[5,2.7]],"
+        "   \"s_max\": [[0.2,0.2],[2,0.5],[3,0.9],[5,2.5],[8,3.7]], \"alpha\": [0.045, 0.1], \"alpha_mul\": [1.005, 1.015],"
+        "   \"t_grow\": [1, 3], \"t_fade\": [120, 125], \"life\": [140, 145], \"spawn_radius\": 15, \"spawn_rate\": 25,"
+        "   \"spawn_offset\": [-3.5, 0.1, -1.5]}}}");
+    CHECK(load(stages) == 1u);
+    CHECK(stages[0].effects.arcs.enabled && stages[0].effects.arcs.orb_model == 8 &&
+        stages[0].effects.arcs.gap_count == 1u && stages[0].effects.arcs.pylon_count == 1u &&
+        stages[0].effects.arcs.gaps[0].fade_model_count == 1u && stages[0].effects.arcs.gaps[0].fade_models[0] == 1u);
+    const CustomElectrocution *shock = &stages[0].effects.electrocution;
+    CHECK(shock->enabled && shock->arcs == 8u && shock->life == 30 && NEAR(shock->glow_scale, 2.5f) &&
+        shock->segments == 6u && NEAR(shock->width, 0.275f) && shock->bone_count == 3u && shock->bones[2] == 11u);
+    CHECK(stages[0].effects.particles.enabled && stages[0].effects.particles.cloud_model == 110 &&
+        stages[0].effects.particles.presets[0].enabled && stages[0].effects.particles.presets[0].life == 90 &&
+        stages[0].effects.particles.ambient.enabled && stages[0].effects.particles.ambient.spawn_rate == 25);
+
+    /* Electrocution draws toward the arcs' gaps, so it needs them. */
+    write_bundle("{\"electrocution\": {}}");
+    CHECK(load(stages) == 0u);
+
+    write_bundle(EFFECTS);
+    CHECK(load(stages) == 1u);
+}
+
+static void test_geometry(const CustomEffects *e)
+{
+    const float a[3] = {-1, 0, 0}, b[3] = {1, 0, 0}, c[3] = {0, 2, 0};
+    const float p[3] = {0, 0.5f, -1}, q[3] = {0, 0.5f, 1}, beside[3] = {3, 0.5f, 1}, short_q[3] = {0, 0.5f, -0.5f};
+    CHECK(custom_effects_segment_hits_triangle(p, q, a, b, c));
+    CHECK(custom_effects_segment_hits_triangle(q, p, a, c, b)); /* either winding, either way */
+    CHECK(!custom_effects_segment_hits_triangle(p, beside, a, b, c));
+    CHECK(!custom_effects_segment_hits_triangle(p, short_q, a, b, c));
+    CHECK(NEAR(custom_effects_point_triangle_distance(p, a, b, c), 1.0f));
+    const float corner[3] = {-2, -1, 0};
+    CHECK(NEAR(custom_effects_point_triangle_distance(corner, a, b, c), sqrtf(2.0f)));
+
+    /* The test piece is a wall at z = 5 from x -2..2, y 0..4 once lifted. */
+    const float eye[3] = {0, 2, 10};
+    const float behind[1][3] = {{0, 1, 0}}, aside[1][3] = {{8, 1, 0}}, in_front[1][3] = {{0, 1, 8}};
+    CHECK(custom_effects_piece_hides(e, &e->fades[0], eye, behind, 1u, 0.1f));
+    CHECK(!custom_effects_piece_hides(e, &e->fades[0], eye, aside, 1u, 0.1f));
+    CHECK(!custom_effects_piece_hides(e, &e->fades[0], eye, in_front, 1u, 0.1f));
+    const float touching[3] = {0, 2, 5.05f};
+    CHECK(custom_effects_piece_hides(e, &e->fades[0], touching, in_front, 1u, 0.1f));
+}
+
+static void test_flipbook(const CustomEffects *e)
+{
+    const CustomFlipbook *f = &e->flipbooks[0];
+    const CustomFlipbookInstance *in = &f->instances[0];
+    /* (phase + frames) % period * frame count / period, as DOA3's banners. */
+    CHECK(custom_effects_flipbook_frame(f, in, 0u) == 11u);
+    CHECK(custom_effects_flipbook_frame(f, in, 2u) == 12u);
+    CHECK(custom_effects_flipbook_frame(f, in, 4u) == 10u);
+
+    /* The order: scale, then Rx, Rz, Ry, at the wobbled angles. */
+    float basis[9];
+    const uint32_t frames = 7u;
+    custom_effects_flipbook_basis(f, in, frames, basis);
+    const float pi = 3.14159265358979f, step = (float)(in->phase + frames);
+    const float x = (60.0f + 10.0f * sinf(2.0f * pi * step / 75.0f)) * pi / 180.0f;
+    const float y = (225.0f + 15.0f * sinf(2.0f * pi * step / 90.0f)) * pi / 180.0f;
+    const float z = (25.0f * sinf(2.0f * pi * step / 100.0f)) * pi / 180.0f;
+    const float rx[9] = {1, 0, 0, 0, cosf(x), sinf(x), 0, -sinf(x), cosf(x)};
+    const float rz[9] = {cosf(z), sinf(z), 0, -sinf(z), cosf(z), 0, 0, 0, 1};
+    const float ry[9] = {cosf(y), 0, -sinf(y), 0, 1, 0, sinf(y), 0, cosf(y)};
+    float m[9] = {0.5f, 0, 0, 0, 1, 0, 0, 0, 0.5f}, t[9];
+    const float *order[3] = {rx, rz, ry};
+    for (unsigned k = 0u; k < 3u; ++k) {
+        for (unsigned r = 0u; r < 3u; ++r)
+            for (unsigned c = 0u; c < 3u; ++c)
+                t[r * 3u + c] = m[r * 3u] * order[k][c] + m[r * 3u + 1u] * order[k][3u + c] + m[r * 3u + 2u] * order[k][6u + c];
+        memcpy(m, t, sizeof m);
+    }
+    for (unsigned i = 0u; i < 9u; ++i) CHECK(NEAR(basis[i], m[i]));
+}
+
+static void set_camera(float x, float y, float z)
+{
+    put_f32(0x0087ad6cu, x);
+    put_f32(0x0087ae20u, y);
+    put_f32(0x008783e8u, z);
+    put_f32(0x0087d214u, 0.0f);
+    put_f32(0x00877c24u, 1.0f);
+    put_f32(0x00877ef4u, 0.0f);
+}
+
+static float state_alpha(void)
+{
+    float alpha;
+    /* EffectState: 7 words, 4 bytes, the flicker, two vectors, then the alphas. */
+    memcpy(&alpha, recomp_memory(0x00400000u + 4u * 7u + 4u + 4u + 24u, 4u), 4u);
+    return alpha;
+}
+
+static void test_guest(const CustomStage *s)
+{
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u; /* slot 0's work buffer */
+    put_f32(0x00879c00u, 0.3f);
+    put_f32(0x0087d228u, 1.0f);
+    memset(recomp_memory(0x008793f0u, 0x20cu), 0, 0x20cu);
+    put_f32(0x008793f0u + 4u, 1.0f);
+    put_f32(0x008793f0u + 0x200u + 4u, 1.0f);
+    custom_stage_effects_reset(s, 0u);
+
+    /* The wall stands between the camera at z 10 and the fighters at 0. */
+    set_camera(0.0f, 2.0f, 10.0f);
+    *recomp_memory(0x00e0d7b8u, 1u) = 0u;
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u); /* the first update is a camera cut: snaps */
+    CHECK(NEAR(state_alpha(), 0.5f));
+    CHECK(count_calls(0x00116bc0u) == 0u); /* no strike before the delay */
+
+    /* Drawn faded into the sorted list, under its rig, then the stage lights back. */
+    call_count = 0u;
+    custom_stage_effects_draw_model(s, 0u, 1u, 0x5000u);
+    const Call *faded = last_call(0x00288e40u);
+    CHECK(faded != NULL && faded->ecx == 0x5000u && faded->edx == 0x400u);
+    if (faded != NULL) {
+        float alpha;
+        memcpy(&alpha, &faded->arg, 4u);
+        CHECK(NEAR(alpha, 0.5f));
+    }
+    CHECK(count_calls(0x00285be0u) == 8u && count_calls(0x00285ec0u) == 2u);
+    const Call *restore = last_call(0x00285be0u);
+    CHECK(restore != NULL && restore->arg == 3u);
+
+    /* A model with no effect is drawn plainly. */
+    call_count = 0u;
+    custom_stage_effects_draw_model(s, 0u, 7u, 0x6000u);
+    CHECK(call_count == 1u && calls[0].address == 0x00288aa0u && calls[0].ecx == 0x6000u);
+
+    /* The banner frame and its alpha follow the piece. */
+    *recomp_memory_u32(0x00300000u + 11u * 4u) = 0x7000u;
+    *recomp_memory_u32(0x00300000u + 12u * 4u) = 0x7100u;
+    call_count = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    faded = last_call(0x00288e40u);
+    CHECK(faded != NULL && faded->ecx == 0x7000u); /* (2 + 1) % 6 * 3 / 6: frame 1, model 11 */
+
+    /* Clear view: the piece comes back at the rate; suspended updates do not count. */
+    set_camera(0.0f, 2.0f, 9.9f);
+    put_f32(0x008793f0u, 30.0f);
+    put_f32(0x008793f0u + 0x200u, 30.0f);
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u);
+    CHECK(NEAR(state_alpha(), 0.6f));
+    /* The first strike (chance 1, past the delay) lights the stage from above. */
+    CHECK(count_calls(0x00116bc0u) == 1u);
+    uint32_t pitch;
+    memcpy(&pitch, recomp_memory(0x00df44a0u + 9u * 4u, 4u), 4u);
+    CHECK(pitch == 0x4000u);
+    const uint32_t frames = *recomp_memory_u32(0x00400000u + 8u);
+    *recomp_memory(0x00e0d7b8u, 1u) = 1u;
+    custom_stage_effects_begin(s, 0u);
+    CHECK(*recomp_memory_u32(0x00400000u + 8u) == frames);
+
+    /* Wind: the record goes to wind_gust_configure from the work buffer. */
+    call_count = 0u;
+    custom_stage_effects_wind(s, 0u);
+    const Call *wind = last_call(0x0026b130u);
+    CHECK(wind != NULL && wind->arg == 0x00400600u && *recomp_memory(0x00400604u, 1u) == 1u);
+}
+
+int main(void)
+{
+    for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(1u, regions[i].size);
+    recomp_runtime.registers.esp = 0x1000u;
+    snprintf(root, sizeof root, "fx_test_%d", (int)process_id());
+    path_join(mod_dir, sizeof mod_dir, root, "m");
+    path_join(stages_dir, sizeof stages_dir, mod_dir, "stages");
+    path_join(stage_dir, sizeof stage_dir, stages_dir, "s");
+    make_dir(root);
+    make_dir(mod_dir);
+    make_dir(stages_dir);
+    make_dir(stage_dir);
+
+    static CustomStage stages[CUSTOM_STAGE_MAX];
+    test_parse(stages);
+    test_geometry(&stages[0].effects);
+    test_flipbook(&stages[0].effects);
+    test_guest(&stages[0]);
+    for (unsigned i = 0u; i < CUSTOM_STAGE_MAX; ++i) free(stages[i].collision);
+
+    remove_file("stage.json");
+    remove_file("stage.xpr");
+    remove_file("collision.bin");
+    remove_dir(stage_dir);
+    remove_dir(stages_dir);
+    remove_dir(mod_dir);
+    remove_dir(root);
+    if (failures != 0) {
+        fprintf(stderr, "%d failure(s)\n", failures);
+        return 1;
+    }
+    puts("custom stage effects: ok");
+    return 0;
+}
