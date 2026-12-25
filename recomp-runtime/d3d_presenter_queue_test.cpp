@@ -200,7 +200,11 @@ const RecompD3dPresenterConfig kConfig = {
 
 struct FrameClockGuard {
     explicit FrameClockGuard(bool on) { recomp_xapi_frame_clock_set_enabled(on); }
-    ~FrameClockGuard() { recomp_xapi_frame_clock_set_enabled(false); }
+    ~FrameClockGuard()
+    {
+        recomp_xapi_frame_clock_set_enabled(false);
+        recomp_xapi_frame_clock_set_late(false);
+    }
 };
 
 // kick: the fight sends its 3D work ahead of the HUD and PRESENT, as a packet of its own.
@@ -233,6 +237,7 @@ bool testHitchLatency(const char *label, int64_t refresh_ns, bool backend_paces,
     const auto step = [&](int64_t sim_us) {
         const auto now = Clock::now();
         next_frame = std::max(next_frame + kInterval, now - 2 * kInterval);
+        recomp_xapi_frame_clock_set_late(next_frame <= now);
         if (next_frame > now) recomp_d3d_sleep_until(next_frame.time_since_epoch().count());
         recomp_d3d_sleep_until(nowNs() + sim_us * 1000LL);
         submit_ns.push_back(nowNs());
@@ -259,6 +264,39 @@ bool testHitchLatency(const char *label, int64_t refresh_ns, bool backend_paces,
     return ok;
 }
 
+// A game that keeps its grid, at every phase against the display. Some phases wait for the
+// display on every frame, and those lose no flip either.
+bool testHealthyGameKeepsEveryFlip()
+{
+    constexpr auto kInterval = std::chrono::nanoseconds(kRefresh60Ns);
+    constexpr uint32_t kFrames = 75u;
+    bool ok = true, late = false;
+    unsigned skipped = 0u;
+    for (int phase_ms = 1; phase_ms <= 15; phase_ms += 2) {
+        next_display_cfg = {kRefresh60Ns, true, 8000};
+        FrameClockGuard clock_guard(true);
+        RecompD3dPresenter *presenter = nullptr;
+        if (recomp_d3d_presenter_create(&kConfig, &presenter) != RECOMP_D3D_PRESENTER_OK) return false;
+        auto next_frame = active_display->epoch + kInterval + std::chrono::milliseconds(phase_ms);
+        for (uint32_t swap = 1u; swap <= kFrames; ++swap) {
+            const auto now = Clock::now();
+            next_frame = std::max(next_frame + kInterval, now - 2 * kInterval);
+            late |= next_frame <= now;
+            recomp_xapi_frame_clock_set_late(next_frame <= now);
+            recomp_d3d_sleep_until(next_frame.time_since_epoch().count());
+            submitFrame(presenter, swap, true);
+        }
+        recomp_d3d_presenter_flush(presenter, true);
+        skipped += active_display->discarded_presents.load();
+        ok &= active_display->flips.size() + active_display->discarded_presents.load() == kFrames;
+        recomp_d3d_presenter_destroy(&presenter);
+    }
+    ok &= skipped == 0u || late; // a busy PC can make this test's own game late
+    std::printf("%s a game on its grid keeps every flip (%u skipped%s)\n", ok ? "PASS" : "FAIL", skipped,
+        late ? ", this PC fell behind" : "");
+    return ok;
+}
+
 // A GPU that is always late loses a flip here and there, never its picture.
 bool testSlowGpuKeepsItsPicture()
 {
@@ -266,11 +304,12 @@ bool testSlowGpuKeepsItsPicture()
     FrameClockGuard clock_guard(true);
     RecompD3dPresenter *presenter = nullptr;
     if (recomp_d3d_presenter_create(&kConfig, &presenter) != RECOMP_D3D_PRESENTER_OK) return false;
+    recomp_xapi_frame_clock_set_late(true);
     for (uint32_t swap = 1u; swap <= 100u; ++swap) submitFrame(presenter, swap, true);
     recomp_d3d_presenter_flush(presenter, true);
     const size_t shown = active_display->flips.size();
     recomp_d3d_presenter_destroy(&presenter);
-    const bool ok = shown >= 96u; // one flip per 30 waits
+    const bool ok = shown >= 96u && shown < 100u; // one flip per 30 waits
     std::printf("%s a slow GPU shows %zu of 100 frames\n", ok ? "PASS" : "FAIL", shown);
     return ok;
 }
@@ -280,6 +319,7 @@ bool runBlockedFrames(bool frame_clock, unsigned *skipped)
 {
     next_display_cfg = {kRefresh60Ns / 4, true, 100};
     FrameClockGuard clock_guard(frame_clock);
+    recomp_xapi_frame_clock_set_late(true);
     RecompD3dPresenter *presenter = nullptr;
     if (recomp_d3d_presenter_create(&kConfig, &presenter) != RECOMP_D3D_PRESENTER_OK) return false;
     struct Vertex { float x, y, z, rhw; uint32_t diffuse; };
@@ -369,6 +409,7 @@ int main()
     ok &= testHitchLatency("fight, 60 Hz display paced here", kRefresh60Ns, false, true);
     ok &= testHitchLatency("fight, 59.94 Hz display", kRefresh5994Ns, true, true);
     ok &= testHitchLatency("menu, 60 Hz display", kRefresh60Ns, true, false);
+    ok &= testHealthyGameKeepsEveryFlip();
     ok &= testSlowGpuKeepsItsPicture();
     ok &= testSkippedFlipKeepsOtherWork();
     return ok ? 0 : 1;

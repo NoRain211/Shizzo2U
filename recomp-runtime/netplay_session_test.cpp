@@ -157,6 +157,8 @@ void recomp_d3d_sleep_until(long long)
 
 static bool frameClock;
 bool recomp_xapi_frame_clock_enabled(void) { return frameClock; }
+static bool frameLate;
+void recomp_xapi_frame_clock_set_late(bool late) { frameLate = late; }
 
 void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
 {
@@ -1689,8 +1691,31 @@ static void testOnlinePagesPaced()
     CHECK(sleepCalls == sleeps); // offline the free-running clock paces the guest
     frameClock = true;
     runFrame();
-    frameClock = false;
     CHECK(sleepCalls == sleeps + 1u && !recomp_live_rollback_active());
+    // The presenter hears whether the game keeps the grid: here it starts behind, then catches up.
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    frameClock = false;
+}
+
+// A fight's frame that starts late tells the presenter so, until the game is back on its grid.
+static void testLateFrameReported()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(10u);
+    CHECK(!frameLate);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    runFrame();
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    peer.goodbye();
+    runFrame();
+    ends();
 }
 
 static void testInputDelayChoice()
@@ -1788,6 +1813,7 @@ int main()
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
     run("online pages outside a fight are paced", testOnlinePagesPaced);
+    run("a late frame is reported to the presenter", testLateFrameReported);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);
     run("skip hidden draw in Live mode", testSkipHiddenDrawLive);

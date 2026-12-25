@@ -3704,6 +3704,12 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 {
     if (presenter == nullptr) return;
     flushAllSegments(presenter);
+    // The game's front buffer is this frame, shown or not (submitPresent).
+    if (presenter->previous_frame != nullptr) {
+        if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+        copyGuestBuffer(presenter, presenter->previous_frame, false);
+        presenter->previous_frame_mips_valid = false;
+    }
     presenter->ao_scene = presenter->ao_done = false;
     presenter->ao_fog = {};
     presenter->motion_scene = presenter->motion_done = false;

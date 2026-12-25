@@ -46,6 +46,7 @@ struct PresenterThread {
     double queue_wait_ms = 0.0;
     ULONGLONG pacing_start = 0u;
     unsigned blocked_frames = 0u; // PRESENTs in a row that waited for a slot (dropsFlip)
+    bool catch_up = false; // the game fell behind its grid, so waits may cost a flip
 
     // Shared synchronization state, protected by mutex (status is read lock-free, written only on create/failure).
     alignas(64) std::mutex mutex;
@@ -158,7 +159,7 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
     thread.interp_active.store(thread.interp.active(), std::memory_order_relaxed);
     BackendReplayContext ctx{backend, &thread};
     D3dInterpReplayHost host = backendReplayHost(ctx);
-    if (packet.skip_flip) {
+    if (packet.skip_flip && !thread.interp.active()) {
         // Everything but the flip still runs: uploads, copies, visibility tests, offscreen draws.
         host.pace_present = nullptr;
         host.submit = [](void *p, const RecompD3dPresenterCommand *command) {
@@ -438,17 +439,22 @@ bool canPublish(const PresenterThread &thread, bool destroying, unsigned limit =
 
 /* Under the frame clock up to two quick frames follow a late one. A 60 Hz display never
    catches up with them: from then on every PRESENT waits here for a refresh, and the
-   picture stays that much older for the rest of the match. A healthy frame does not wait,
-   so after 30 waits in a row one frame gives up its flip. */
+   picture stays that much older for the rest of the match. So after 30 waits in a row one
+   frame gives up its flip, until the game is back on its grid, and once more then for the
+   frame still queued. Waits alone prove nothing: a game on time whose PRESENT lands just
+   before a refresh waits here every frame too, and would lose flips for no gain. */
 bool dropsFlip(PresenterThread &thread, double waited_ms)
 {
-    if (waited_ms < 1.0 || !recomp_xapi_frame_clock_enabled() ||
+    const bool late = recomp_xapi_frame_clock_late();
+    if (late) thread.catch_up = true;
+    if (waited_ms < 1.0 || !thread.catch_up || !recomp_xapi_frame_clock_enabled() ||
         thread.interp_active.load(std::memory_order_relaxed)) {
         thread.blocked_frames = 0u;
         return false;
     }
     if (++thread.blocked_frames < kBlockedFrames) return false;
     thread.blocked_frames = 0u;
+    thread.catch_up = late;
     return true;
 }
 

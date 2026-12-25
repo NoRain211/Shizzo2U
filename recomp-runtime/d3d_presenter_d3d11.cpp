@@ -1959,14 +1959,6 @@ RecompD3dPresenterError submitCopyMainColor(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-void resetFrameScene(RecompD3dPresenter *p)
-{
-    p->ao_scene = p->ao_done = false;
-    p->ao_fog = {};
-    p->motion_scene = p->motion_done = false;
-    p->motion_camera = {};
-}
-
 RecompD3dPresenterError submitClear(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterClearCommand &clear)
@@ -1977,7 +1969,12 @@ RecompD3dPresenterError submitClear(
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
     // A main-target clear starts the frame's scene again.
-    if (clear.clear_color && !clear.target.offscreen) resetFrameScene(presenter);
+    if (clear.clear_color && !clear.target.offscreen) {
+        presenter->ao_scene = presenter->ao_done = false;
+        presenter->ao_fog = {};
+        presenter->motion_scene = presenter->motion_done = false;
+        presenter->motion_camera = {};
+    }
 
     ID3D11RenderTargetView *color_view;
     ID3D11DepthStencilView *depth_view;
@@ -5032,13 +5029,7 @@ RecompD3dPresenterError submitPresent(
         releaseCom(output);
     }
     capturePresentedFrame(presenter, frame, presenter->present_count + 1u);
-    /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
-       Mips are generated lazily when sampled with mips. */
-    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
-        unbindSrv(presenter, presenter->previous_frame_sample);
-        copyGuestBuffer(presenter, presenter->previous_frame);
-        presenter->previous_frame_mips_valid = false;
-    }
+    if (!present.pacing.intermediate) keepGuestFrame(presenter);
 
     // The runtime's overlay text goes on the window, not the game's back
     // buffer, which the game reads back as its front buffer.
@@ -5730,9 +5721,7 @@ void d3d_backend_flush(RecompD3dPresenter *presenter)
 
 void d3d_backend_discard_present(RecompD3dPresenter *p)
 {
-    if (p == nullptr) return;
-    resetFrameScene(p);
-    p->fingerprint_memo.clear();
+    discardFrame(p);
     d3d_backend_flush(p);
 }
 

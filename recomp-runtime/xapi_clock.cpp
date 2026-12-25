@@ -23,6 +23,7 @@ std::atomic<uint64_t> frame_clock_base{0};
 std::atomic<uint64_t> frame_clock_offset{0};
 std::atomic<uint64_t> frame_clock_wait{0};
 std::atomic<uint64_t> frame_clock_frame{0};
+std::atomic<bool> frame_clock_is_late{false};
 /* Timing loops in the guest poll the counter. A small quantum lets them make
    progress; it is discarded at Swap so frame time stays reproducible. A
    coarser quantum keeps those loops from spending a whole frame's worth of
@@ -155,6 +156,16 @@ uint64_t recomp_xapi_frame_clock_utc_offset(void)
     return frame_clock_utc_offset.load(std::memory_order_relaxed);
 }
 
+void recomp_xapi_frame_clock_set_late(bool late)
+{
+    frame_clock_is_late.store(late, std::memory_order_relaxed);
+}
+
+bool recomp_xapi_frame_clock_late(void)
+{
+    return frame_clock_is_late.load(std::memory_order_relaxed);
+}
+
 uint64_t recomp_xapi_host_utc_skip(void)
 {
     return host_utc_skip.load(std::memory_order_relaxed);
@@ -165,6 +176,7 @@ void recomp_xapi_frame_clock_reset(void)
     /* Guest time starts over at zero, as on a boot: a later enable resets too. */
     real_clock_used.store(false, std::memory_order_relaxed);
     frame_clock_base.store(0, std::memory_order_relaxed);
+    frame_clock_is_late.store(false, std::memory_order_relaxed);
     frame_clock_offset.store(0, std::memory_order_relaxed);
     frame_clock_wait.store(0, std::memory_order_relaxed);
     frame_clock_frame.store(0, std::memory_order_relaxed);
