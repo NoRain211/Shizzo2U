@@ -325,6 +325,9 @@ rematch with added latency.
 - Both games open and save the same profile (`ups.dat`), encrypted under the
   account's MAC. With `RECOMP_LIVE=0` there is no such MAC, so either game calls a
   profile made with Live on damaged and offers to delete it. Answer No.
+- When Live is on but cannot start (a damaged `live-identity.bin`, or a
+  malformed `RECOMP_LIVE_SERVER`), DOA1U stops with a message instead of
+  offering to delete that profile. Having no network is not such a failure.
 
 ## Limits
 

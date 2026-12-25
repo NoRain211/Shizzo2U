@@ -92,6 +92,36 @@ class CrossTitleTest(unittest.TestCase):
                                                                      mm.TV_ACTION_WATCH)), C_AT, 1.7)
         live_test.assertEqual(mm.DONE_BODY.unpack_from(tv_watch[0][0], mm.ASKED - mm.TOKEN)[1], mm.E_INVALIDARG)
 
+    def test_an_account_that_changes_build_loses_the_old_builds_session(self):
+        live_test = test_matchmaker.LiveTest()
+        live_test.setUp()
+        for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
+            live_test.assertEqual(live_test.logon(sender, xuid, now=0.0)[1], 0)
+        kid = live_test.put(sender=A_AT, now=0.5)[2]
+
+        def chat(sender, now):
+            """The CHAT's result, and who else got the message."""
+            out = live_test.send(live(mm.CHAT, mm.CHAT_BODY.pack(live_test.next_request(), kid, 2) + b"hi"), sender, now)
+            return (mm.DONE_BODY.unpack_from(out[0][0], mm.ASKED - mm.TOKEN)[1],
+                    {to for packet, to in out[1:] if to != sender})
+
+        def invite(xuid, now):
+            """How many PUSHes A's invite sends."""
+            return len(live_test.send(live(mm.FRIEND_OP, friend_op_body(live_test.next_request(), 4, xuid, kid=kid)),
+                                      A_AT, now)) - 1
+
+        live_test.join(B_AT, B, kid, 1.0)
+        live_test.members(kid, (A, B), 1.05)
+        live_test.assertEqual(chat(B_AT, 1.1), (0, {A_AT}))
+        # The same socket logs on again with the other game's build and still claims the session.
+        live_test.logon(B_AT, B, digest=OTHER_BUILD, now=1.2, state=mm.PRESENCE_SESSION | 3, kid=kid)
+        live_test.assertEqual(chat(B_AT, 1.3), (mm.E_INVALIDARG, set()))
+        live_test.assertEqual(chat(A_AT, 1.4), (0, set()))
+        # An invite goes by the session's build, not by the one its host has now.
+        live_test.logon(A_AT, A, digest=OTHER_BUILD, now=1.5)
+        live_test.assertEqual((invite(B, 1.6), invite(C, 1.7)), (0, 1))
+        live_test.assertEqual(chat(A_AT, 1.8), (mm.E_INVALIDARG, set()))
+
 
 if __name__ == "__main__":
     unittest.main()

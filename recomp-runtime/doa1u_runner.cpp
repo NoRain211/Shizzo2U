@@ -438,7 +438,13 @@ int main(int argc, char **argv)
     const bool useGeneratedFightInput = scriptedInputOnly && inputPulses.repeat_count == 0u;
     recomp_netplay_session_init({discPath, RECOMP_NETPLAY_BUILD, &inputPulses, useGeneratedFightInput, guestRam,
         discPath / ".recomp-storage" / "play-logs"});
-    recomp_netplay_session_start_live();
+    if (!recomp_netplay_session_start_live()) {
+        /* The shared profile is encrypted under the account's MAC, so without the account
+           the game would call an intact profile damaged and offer to delete it. */
+        std::cerr << "recomp runner: Xbox Live could not start, so the saved profile cannot be opened;"
+            " guest not started\n";
+        return 2;
+    }
 
     if (!recomp_save_initialize(recomp_disc_root_path)) {
         std::cerr << "recomp runner: save recovery failed; guest not started\n";

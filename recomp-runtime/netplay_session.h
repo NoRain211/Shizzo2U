@@ -32,8 +32,9 @@ void recomp_netplay_session_init(const RecompNetplaySessionHost &host);
 extern "C" {
 void recomp_netplay_session_set_live(bool on);
 /* Starts the Live client and sets Live mode, unless RECOMP_LIVE=0 or a
-   Loopback test session runs; call once, after init. */
-void recomp_netplay_session_start_live();
+   Loopback test session runs; call once, after init. False when Live should
+   run but cannot start (no account, or a malformed matchmaker address). */
+bool recomp_netplay_session_start_live();
 bool recomp_netplay_session_live();
 bool recomp_netplay_session_enabled();
 }

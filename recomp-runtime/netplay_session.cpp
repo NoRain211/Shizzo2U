@@ -1269,26 +1269,27 @@ void recomp_netplay_session_set_live(bool on)
    exit, and a synctest's rewinds would resend Live traffic. The run is
    offline until the game logs on in DOA ONLINE; the runner then switches it
    online (frame clock, synchronous reads, no mods that change the fight). */
-void recomp_netplay_session_start_live()
+bool recomp_netplay_session_start_live()
 {
     const char *on = std::getenv("RECOMP_LIVE");
-    if (on != nullptr && std::strcmp(on, "0") == 0) return;
+    if (on != nullptr && std::strcmp(on, "0") == 0) return true;
     if (const char *test = std::getenv("RECOMP_ROLLBACK"); test != nullptr && *test != '\0' &&
         std::strcmp(test, "0") != 0)
-        return;
-    if (recomp_synctest_enabled()) return;
+        return true;
+    if (recomp_synctest_enabled()) return true;
     const std::string storage = (host.disc / ".recomp-storage").string();
     const RecompLiveBackend *backend = recomp_live_client_start(storage.c_str(), host.digest.c_str());
     if (backend == nullptr) {
         std::fprintf(stderr, "recomp live: could not start; Xbox Live stays offline\n");
-        return;
+        return false;
     }
     recomp_live_backend_set(backend);
     recomp_netplay_session_set_live(true);
-    if (!recomp_netplay_session_live()) return;
+    if (!recomp_netplay_session_live()) return true;
     liveOn = true;
     std::atexit(recomp_live_client_stop);
     std::fprintf(stderr, "recomp live: on\n");
+    return true;
 }
 
 bool recomp_netplay_session_live()
