@@ -400,12 +400,12 @@ int recomp_kernel_file_test(void)
         char p_meta[MAX_PATH + 144];
         if (GetTempPathA(MAX_PATH, disc_dir) != 0u) {
             strcat(disc_dir, "recomp_kernel_save_meta_test");
-            snprintf(p_storage, sizeof p_storage, "%s\\.recomp-storage", disc_dir);
-            snprintf(p_part1, sizeof p_part1, "%s\\partition1", p_storage);
-            snprintf(p_udata, sizeof p_udata, "%s\\UDATA", p_part1);
-            snprintf(p_title, sizeof p_title, "%s\\54430006", p_udata);
-            snprintf(p_save, sizeof p_save, "%s\\408E2287C4E5", p_title);
-            snprintf(p_meta, sizeof p_meta, "%s\\SaveMeta.xbx", p_save);
+            snprintf(p_storage, sizeof p_storage, "%s/.recomp-storage", disc_dir);
+            snprintf(p_part1, sizeof p_part1, "%s/partition1", p_storage);
+            snprintf(p_udata, sizeof p_udata, "%s/UDATA", p_part1);
+            snprintf(p_title, sizeof p_title, "%s/54430006", p_udata);
+            snprintf(p_save, sizeof p_save, "%s/408E2287C4E5", p_title);
+            snprintf(p_meta, sizeof p_meta, "%s/SaveMeta.xbx", p_save);
             remove(p_meta);
             RemoveDirectoryA(p_save);
             CreateDirectoryA(disc_dir, NULL);
