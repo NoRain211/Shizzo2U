@@ -757,6 +757,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             targets.append("recomp_program_runner")
             if windows:
                 targets.append("recomp_program_runner_vulkan")
+        else:  # an earlier configure's cached paths would fail authentication after a new lift
+            cmake_defs.append("-URECOMP_PROGRAM_*")
         if "doa1u" in built:
             generated, _, recipe, receipt = built["doa1u"]
             cmake_defs += [
@@ -768,6 +770,8 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             targets.append("recomp_doa1u_runner")
             if windows:
                 targets.append("recomp_doa1u_runner_vulkan")
+        else:
+            cmake_defs.append("-URECOMP_DOA1U_*")
         progress.run(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator, *cmake_defs],
                      logs / "configure.log")
         # Generated chunks are large; outside Windows, size the jobs to the free memory.
