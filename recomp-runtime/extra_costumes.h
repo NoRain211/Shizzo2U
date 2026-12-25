@@ -26,6 +26,7 @@ typedef enum RecompCostumeSource {
     RECOMP_COSTUME_SOURCE_DOA2U = 1,
     RECOMP_COSTUME_SOURCE_DOA3 = 2,
     RECOMP_COSTUME_SOURCE_DOA4 = 3,
+    RECOMP_COSTUME_SOURCE_DOA1U = 4,
 } RecompCostumeSource;
 
 typedef struct RecompCostumeEntry {

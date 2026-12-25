@@ -911,14 +911,21 @@ int main(void)
         recomp_extra_costumes_set_online(false);
         CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
         CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
-        /* Restore the same-mod pair before the remaining checks. */
+        /* Restore the same-mod pair before the remaining checks, and claim the
+           "kas06" folder's costume for the DOA1U importer. */
         manifest_paths[3] = doa4_cat;
+        {
+            FILE *mf = fopen("ec_src_test/kas06/costumes/._doa1_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs("{\"stems\": {\"tra00\": \"costumes/05/02\"}}\n", mf); fclose(mf); }
+        }
         WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
         ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
         recomp_extra_costumes_install();
         recomp_extra_costumes_set_online(false);
         CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
         CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
+        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA1U && strstr(list[4].label, "tra00") != NULL);
 
         /* Live preview switch updates record group and calls DOA2U preview loaders. */
         const uint32_t st = 0x00df56b0u;
@@ -981,6 +988,7 @@ int main(void)
 
         for (unsigned k = 0u; k < 8u; ++k) remove(manifest_paths[k]);
         remove("ec_src_test/m_cat_override/costumes/05/01.cat");
+        remove("ec_src_test/kas06/costumes/._doa1_manifest.json");
         remove("ec_src_test/m_doa3/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_doa4/costumes/._doa4_manifest.json");
         remove("ec_src_test/m_both/costumes/._doa3_manifest.json");

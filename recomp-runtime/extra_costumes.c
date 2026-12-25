@@ -737,18 +737,24 @@ static RecompCostumeSource detect_manifest_source(const char *xpr_path, const ch
     char target_rel[64];
     snprintf(target_rel, sizeof target_rel, "costumes/%02u/%s", character, stem);
 
-    char doa3_path[1024], doa4_path[1024];
-    if (dir_len + 32u >= sizeof doa3_path) return RECOMP_COSTUME_SOURCE_UNKNOWN;
-    snprintf(doa3_path, sizeof doa3_path, "%.*s/._doa3_manifest.json", (int)dir_len, xpr_path);
-    snprintf(doa4_path, sizeof doa4_path, "%.*s/._doa4_manifest.json", (int)dir_len, xpr_path);
-
-    char orig3[20] = {0}, orig4[20] = {0};
-    const bool is_doa3 = manifest_claims_rel(doa3_path, target_rel, orig3, sizeof orig3);
-    const bool is_doa4 = manifest_claims_rel(doa4_path, target_rel, orig4, sizeof orig4);
-    if (is_doa3 == is_doa4) return RECOMP_COSTUME_SOURCE_UNKNOWN;
-    if (orig_out != NULL && orig_size > 0u)
-        snprintf(orig_out, orig_size, "%s", is_doa3 ? orig3 : orig4);
-    return is_doa3 ? RECOMP_COSTUME_SOURCE_DOA3 : RECOMP_COSTUME_SOURCE_DOA4;
+    static const struct { const char *name; RecompCostumeSource source; } manifests[] = {
+        { "._doa1_manifest.json", RECOMP_COSTUME_SOURCE_DOA1U },
+        { "._doa3_manifest.json", RECOMP_COSTUME_SOURCE_DOA3 },
+        { "._doa4_manifest.json", RECOMP_COSTUME_SOURCE_DOA4 },
+    };
+    char path[1024], orig[20] = {0};
+    if (dir_len + 32u >= sizeof path) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+    RecompCostumeSource source = RECOMP_COSTUME_SOURCE_UNKNOWN;
+    for (unsigned i = 0u; i < sizeof manifests / sizeof manifests[0]; ++i) {
+        char claimed[20] = {0};
+        snprintf(path, sizeof path, "%.*s/%s", (int)dir_len, xpr_path, manifests[i].name);
+        if (!manifest_claims_rel(path, target_rel, claimed, sizeof claimed)) continue;
+        if (source != RECOMP_COSTUME_SOURCE_UNKNOWN) return RECOMP_COSTUME_SOURCE_UNKNOWN;
+        source = manifests[i].source;
+        memcpy(orig, claimed, sizeof orig);
+    }
+    if (orig_out != NULL && orig_size > 0u) snprintf(orig_out, orig_size, "%s", orig);
+    return source;
 }
 
 static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, uint8_t *id_out)

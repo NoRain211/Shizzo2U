@@ -13,6 +13,7 @@ enum class OutfitSource : uint8_t {
     Doa2u = 1,
     Doa3 = 2,
     Doa4 = 3,
+    Doa1u = 4,
 };
 
 struct OutfitEntry {
@@ -23,9 +24,9 @@ struct OutfitEntry {
     char label[32] = {};
 };
 
-/* Optional provider supplying verified DOA2U/DOA3/DOA4/mod outfits and live
+/* Optional provider supplying verified DOA2U/DOA1U/DOA3/DOA4/mod outfits and live
    offline preview switching (wired to extra_costumes when that stack is
-   present). Without a provider, DOA2U/DOA3/DOA4 stay empty instead of guessing
+   present). Without a provider, their filters stay empty instead of guessing
    labels, while ALL, DOAXBV, and DOAXBV <Original Girl> work in full. */
 struct OutfitProvider {
     unsigned (*list)(unsigned character, unsigned side, OutfitEntry *out, unsigned cap) = nullptr;

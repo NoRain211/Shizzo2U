@@ -24,6 +24,7 @@ enum class ItemKind : uint8_t {
 enum class Filter : int {
     All = 0,
     Doa2u,
+    Doa1u,
     Doa3,
     Doa4,
     DoaxbvAll,
@@ -78,6 +79,7 @@ const char *filterLabel(Filter f)
     switch (f) {
     case Filter::All: return "ALL";
     case Filter::Doa2u: return "DOA2U";
+    case Filter::Doa1u: return "DOA1U";
     case Filter::Doa3: return "DOA3";
     case Filter::Doa4: return "DOA4";
     case Filter::DoaxbvAll: return "DOAXBV";
@@ -108,6 +110,7 @@ const char *sourceTag(OutfitSource source)
 {
     switch (source) {
     case OutfitSource::Doa2u: return "DOA2U";
+    case OutfitSource::Doa1u: return "DOA1U";
     case OutfitSource::Doa3: return "DOA3";
     case OutfitSource::Doa4: return "DOA4";
     default: return nullptr;
@@ -186,6 +189,9 @@ bool matchesItem(const Picker &p, const Item &item)
         break;
     case Filter::Doa2u:
         if (item.kind != ItemKind::Costume || item.source != OutfitSource::Doa2u) return false;
+        break;
+    case Filter::Doa1u:
+        if (item.kind != ItemKind::Costume || item.source != OutfitSource::Doa1u) return false;
         break;
     case Filter::Doa3:
         if (item.kind != ItemKind::Costume || item.source != OutfitSource::Doa3) return false;
@@ -299,7 +305,7 @@ bool preview(unsigned slot, int offset, bool random, bool suitsOnly = false)
         else if (pos >= n) pos = 0;
     }
     if (suitsOnly && p.suitIndex < 0) p.notice = "Check DOAXBV disc";
-    else p.notice = p.filter == Filter::Doa2u || p.filter == Filter::Doa3 || p.filter == Filter::Doa4
+    else p.notice = p.filter != Filter::All && !isSuitOnlyFilter(p.filter)
         ? "Costume unavailable" : "Could not load suit";
     return false;
 }

@@ -67,7 +67,7 @@ during this session.
 | Reopen the list from the DOAXBV row | X | A |
 | Random suit on the DOAXBV row | Y | S |
 | Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
-| Switch category filter (`ALL`, `DOA2U`, `DOA3`, `DOA4`, `DOAXBV`, `DOAXBV <Girl>`) | LT / RT | E / R |
+| Switch category filter (`ALL`, `DOA2U`, `DOA1U`, `DOA3`, `DOA4`, `DOAXBV`, `DOAXBV <Girl>`) | LT / RT | E / R |
 | Switch between favorites and all suits in the browser | X | A |
 | Mark or unmark a favorite in the browser | Y | S |
 | Hide or show the browser list while browsing | LB | Q |

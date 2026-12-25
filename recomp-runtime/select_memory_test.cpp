@@ -1202,7 +1202,7 @@ bool test_browser_filters()
     suitOrigins[2] = 1;
     suitOrigins[3] = -1;
 
-    /* 1) Standalone without OutfitProvider: DOA2U/DOA3/DOA4 stay cleanly empty,
+    /* 1) Standalone without OutfitProvider: DOA2U/DOA1U/DOA3/DOA4 stay cleanly empty,
        while ALL, DOAXBV, and DOAXBV <Girl> work in full without guessing. */
     recomp_select_memory_install(nullptr, false);
     costume_select::setOutfitProvider(nullptr);
@@ -1222,6 +1222,7 @@ bool test_browser_filters()
     check(standaloneDoa2u.browsing && std::strstr(standaloneDoa2u.title, "< DOA2U >") != nullptr &&
         standaloneDoa2u.highlight == RECOMP_SUIT_ROWS && chosen[1] == 0,
         "standalone DOA2U category stays cleanly empty without provider");
+    stepList(0x8000); // DOA1U
     stepList(0x8000); // DOA3
     stepList(0x8000); // DOA4
     stepList(0x8000); // DOAXBV
@@ -1232,12 +1233,13 @@ bool test_browser_filters()
 
     /* 2) With OutfitProvider wired (matching extra_costumes integration):
        2 DOA2U stock outfits, 1 verified DOA3 outfit, 1 unlabelled custom mod
-       (Unknown - must NOT appear in DOA2U/DOA3/DOA4), and 0 DOA4 outfits. */
-    stubOutfitEntryCount = 4u;
+       (Unknown - must appear in ALL only), 1 DOA1U outfit, and 0 DOA4 outfits. */
+    stubOutfitEntryCount = 5u;
     stubOutfitEntries[0] = {0u, 0u, 0u, costume_select::OutfitSource::Doa2u, "COS. 1"};
     stubOutfitEntries[1] = {1u, 0u, 1u, costume_select::OutfitSource::Doa2u, "COS. 2"};
     stubOutfitEntries[2] = {2u, 0u, 80u, costume_select::OutfitSource::Doa3, "COS. 3  kasa2"};
     stubOutfitEntries[3] = {3u, 0u, 81u, costume_select::OutfitSource::Unknown, "COS. 4"};
+    stubOutfitEntries[4] = {4u, 0u, 82u, costume_select::OutfitSource::Doa1u, "COS. 5  kas00"};
     recomp_select_memory_install(nullptr, false);
 #ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
     const costume_select::OutfitProvider provider{stubListOutfits, stubGetSelectedVariant, stubPreviewOutfit};
@@ -1262,10 +1264,10 @@ bool test_browser_filters()
     auto allView = stepList(1).suits[1];
     check(allView.active && allView.browsing &&
         std::strstr(allView.title, "< ALL >") != nullptr &&
-        std::strstr(allView.title, "7") != nullptr &&
+        std::strstr(allView.title, "8") != nullptr &&
         std::strstr(allView.hint, "LT/RT Filter") != nullptr &&
         chosen[1] == 0,
-        "browser opens in ALL with all 7 outfits (4 native/mod + 3 DOAXBV) and Alpha previewed");
+        "browser opens in ALL with all 8 outfits (5 native/mod + 3 DOAXBV) and Alpha previewed");
     /* Verify unlabelled mod in ALL carries no guessed source label. */
     bool sawUnlabelled = false, sawGuessed = false;
     for (unsigned i = 0; i < allView.row_count; ++i) {
@@ -1289,6 +1291,13 @@ bool test_browser_filters()
     auto doa2u2 = stepList(2).suits[1];
     check(doa2u2.highlight == 1 && stubLastPreviewGroup == 1 && record(0)[0] == 1u,
         "Down in DOA2U previews COS. 2");
+
+    /* RT -> DOA1U (1 outfit: COS. 5 kas00). */
+    auto doa1u = stepList(0x8000).suits[1];
+    check(doa1u.browsing && std::strstr(doa1u.title, "< DOA1U >") != nullptr &&
+        doa1u.row_count == 1 && std::strstr(doa1u.rows[0], "kas00") != nullptr &&
+        stubLastPreviewGroup == 4 && chosen[1] == -1,
+        "RT switches to DOA1U and previews the DOA1U costume");
 
     /* RT -> DOA3 (1 verified outfit: COS. 3 kasa2). */
     auto doa3 = stepList(0x8000).suits[1];
