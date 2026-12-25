@@ -1259,7 +1259,8 @@ static bool fixed_stage0_combine(const uint32_t *s0, const RecompD3dVertexLayout
     draw->texture_factor_modulate = !draw->directional.enabled && white && s0[RECOMP_D3D_TSS_COLOROP] == 4u &&
         ((s0[RECOMP_D3D_TSS_COLORARG1] == 2u && s0[RECOMP_D3D_TSS_COLORARG2] == 3u) ||
          (s0[RECOMP_D3D_TSS_COLORARG1] == 3u && s0[RECOMP_D3D_TSS_COLORARG2] == 2u));
-    const bool white_alpha = white &&
+    /* Lit draws take their alpha from the material instead. */
+    const bool white_alpha = white && !draw->directional.enabled &&
         recomp_d3d_texture_material_alpha_mode(s0[RECOMP_D3D_TSS_COLOROP], s0[RECOMP_D3D_TSS_COLORARG1], s0[RECOMP_D3D_TSS_COLORARG2],
             s0[RECOMP_D3D_TSS_ALPHAOP], s0[RECOMP_D3D_TSS_ALPHAARG1], s0[RECOMP_D3D_TSS_ALPHAARG2]) == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE;
     if (white_alpha) {
