@@ -17,13 +17,18 @@ function(_recomp_disk_trees _root _scratch _out_var)
     get_filename_component(_index "${_index}" ABSOLUTE BASE_DIR "${_root}")
     get_filename_component(_objects "${_objects}" ABSOLUTE BASE_DIR "${_root}")
     file(MAKE_DIRECTORY "${_scratch}/objects")
-    file(REMOVE "${_scratch}/index") # COPY skips a file whose time matches, even another checkout's
+    # COPY skips a file whose time matches, even another checkout's, and a stopped build leaves its lock.
+    file(REMOVE "${_scratch}/index" "${_scratch}/index.lock")
     file(COPY "${_index}" DESTINATION "${_scratch}") # keeps its time, which Git compares with the files'
     set(ENV{GIT_INDEX_FILE} "${_scratch}/index")
     set(ENV{GIT_OBJECT_DIRECTORY} "${_scratch}/objects")
     set(ENV{GIT_ALTERNATE_OBJECT_DIRECTORIES} "${_objects}")
     execute_process(COMMAND git add -A -- ${ARGN} WORKING_DIRECTORY "${_root}"
         ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
+    # Git writes no tree while a merge conflict is open, even in a folder that is not built.
+    list(TRANSFORM ARGN PREPEND ":!" OUTPUT_VARIABLE _kept)
+    execute_process(COMMAND git rm -r -q -f --cached --ignore-unmatch -- . ${_kept} WORKING_DIRECTORY "${_root}"
+        COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND git write-tree WORKING_DIRECTORY "${_root}"
         OUTPUT_VARIABLE _tree OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     list(TRANSFORM ARGN PREPEND "${_tree}:" OUTPUT_VARIABLE _folders)

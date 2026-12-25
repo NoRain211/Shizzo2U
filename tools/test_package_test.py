@@ -257,7 +257,16 @@ class ReleaseSelectionTest(unittest.TestCase):
             (repo / "xbe/n\u00e9w.c").unlink()
             run_build(build_dir)
             self.assertEqual(read_digest(exe), expected_clean)
+
+            # An open merge conflict elsewhere, or the lock of a stopped build, does not stop this one.
+            blob = subprocess.check_output(["git", "rev-parse", "HEAD:xbe/b.c"], cwd=repo, text=True).strip()
+            subprocess.run(["git", "update-index", "--index-info"], cwd=repo, check=True,
+                           input="".join(f"100644 {blob} {stage}\tnotes.txt\n" for stage in (1, 2, 3)).encode())
+            (build_dir / "recomp_netplay_build.c.git/index.lock").write_bytes(b"")
+            run_build(build_dir)
+            self.assertEqual(read_digest(exe), expected_clean)
             # The build leaves the checkout's own index and objects alone.
+            self.assertEqual(len(subprocess.check_output(["git", "ls-files", "-u"], cwd=repo, text=True).splitlines()), 3)
             self.assertEqual(subprocess.check_output(["git", "status", "--porcelain", "--", "recomp-runtime", "xbe"],
                                                      cwd=repo, text=True), "")
 
