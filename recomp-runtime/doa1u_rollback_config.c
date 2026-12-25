@@ -57,22 +57,38 @@ static const RecompRamRange doa1u_session_clear_ranges[] = {
     {0x0030226cu, 0x00302270u}, /* loc_0001690A fighter curr state-duration counter[2] (copied to 0x301e50 on init) */
     {0x003026d8u, 0x003026d9u}, /* sub_00016D5F input ring lag-1 slot (left over from previous match) */
     {0x003047c0u, 0x003047ccu}, /* sub_00022CB0 write-before-read camera scratch (left over from demo) */
+    {0x00304a20u, 0x00304b88u}, /* loc_0001EF70 camera copy of fighters' 15 bone positions (2 x 0xb4, victory leftover) */
     {0x003076f0u, 0x00307858u}, /* sub_00034830 sphere hurtbox centres A (2 x 15 x 12 B, victory leftover) */
     {0x0030aac0u, 0x0030ad90u}, /* sub_00034A3D capsule hurtbox ends (2 x 15 x 24 B, victory leftover) */
     {0x0030ad98u, 0x0030ae10u}, /* sub_000348C0 sphere hurtbox radii B (2 x 15 x 4 B, victory leftover) */
+    {0x0030c258u, 0x0030c3c0u}, /* fighters' 15-bone world positions (2 x 0xb4, victory leftover) */
     {0x0030c518u, 0x0030c680u}, /* sub_000348C0 sphere hurtbox centres B (2 x 15 x 12 B, victory leftover) */
     {0x0030c688u, 0x0030c7f0u}, /* sub_000340B0 collision sphere centres (2 x 15 x 12 B, victory leftover) */
     {0x0030d820u, 0x0030d898u}, /* sub_00034A3D capsule hurtbox radii (2 x 15 x 4 B, victory leftover) */
     {0x00314520u, 0x00314598u}, /* sub_00034830 sphere hurtbox radii A (2 x 15 x 4 B, victory leftover) */
     {0x00336e48u, 0x00336ec0u}, /* sub_00041A10 fighter root motion stream pointers (2 x 0x3c, victory leftover) */
     {0x00336f3cu, 0x00336f5cu}, /* sub_00041A10 fighter limb-pos stream pointers (2 x 0x10, victory leftover) */
+    {0x00336fb8u, 0x00337120u}, /* sub_0003F4E0/406F0 fighter bone translations (2 x 0xb4, victory leftover) */
     {0x00337198u, 0x00347ea8u}, /* KO replay ring buffer (2 x 210 x 0xa4 B, not cleared on rematch) */
     {0x00347ec8u, 0x00347ecau}, /* sub_00041A10 fighter motion stream prefetch flag (2 B, victory leftover) */
+    {0x00347ef4u, 0x00347efcu}, /* sub_00041A10/40440 fighter motion frame pointers (2 x 4 B, victory leftover) */
+    {0x00347f08u, 0x00348070u}, /* sub_00040764/41BBB fighter bone translation cache (2 x 0xb4, victory leftover) */
     {0x0034814cu, 0x0034816cu}, /* sub_00041A10 fighter limb-rot stream pointers (2 x 0x10, victory leftover) */
+    {0x00348210u, 0x00348270u}, /* sub_00041C2F fighter bone orientation cache (2 x 0x30, victory leftover) */
     {0x00348318u, 0x0034831au}, /* KO replay ring write index (not cleared on rematch) */
+    {0x003487ecu, 0x0034880cu}, /* sub_00040929/41C7D fighter bone rotation cache (2 x 0x10, victory leftover) */
     {0x00348850u, 0x003488d0u}, /* sub_0003F000 prefetched bone quaternion cache (2 x 4 x 0x10, victory leftover) */
     {0x00348900u, 0x00348930u}, /* sub_000340B0 P0 active attack hitbox capsules (2 x 24 B, victory leftover) */
     {0x00348960u, 0x00348990u}, /* sub_000340B0 P1 active attack hitbox capsules (2 x 24 B, victory leftover) */
+    {0x003489a8u, 0x00348b10u}, /* fighter world bone coordinates (2 x 0xb4, victory leftover) */
+    {0x00348be0u, 0x00348be8u}, /* loc_000456CC P0 look-at yaw/pitch angles (victory leftover) */
+    {0x00348c58u, 0x00348c60u}, /* loc_000456CC P1 look-at yaw/pitch angles (victory leftover) */
+    {0x00348d30u, 0x003495b0u}, /* sub_0003F561 fighter per-bone transform/angle tables (2 x 0x440, victory leftover) */
+    {0x003495c0u, 0x00349d40u}, /* fighter 15 x 4x4 bone matrices (2 x 15 x 0x40, victory leftover) */
+    {0x00349e60u, 0x00349ec0u}, /* loc_00011450 fighter limb current positions (2 x 4 x 12 B, victory leftover) */
+    {0x00349edcu, 0x00349ef4u}, /* loc_00045660 fighter look-at reference positions (2 x 12 B, victory leftover) */
+    {0x00349f08u, 0x00349f68u}, /* loc_00011450 fighter limb frame-delta velocities (2 x 4 x 12 B, victory leftover) */
+    {0x00349ff8u, 0x0034a058u}, /* loc_00011450 fighter limb prev-frame positions (2 x 4 x 12 B, victory leftover) */
     {0x006e9a90u, 0x006e9b40u}, /* g_pad_state slots 0..3 (4 x 0x2c) */
     {0x006e9bc4u, 0x006e9c1cu}, /* g_pad_state slots 7..8 (2 x 0x2c) */
 };
