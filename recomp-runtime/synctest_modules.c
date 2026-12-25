@@ -72,9 +72,11 @@ static size_t build_ignore_ranges(IgnoreRange *ranges, size_t capacity)
     return count;
 }
 
-static size_t synctest_ignore_ranges(IgnoreRange ranges[64])
+enum { SYNCTEST_MAX_IGNORE_RANGES = 128u };
+
+static size_t synctest_ignore_ranges(IgnoreRange ranges[SYNCTEST_MAX_IGNORE_RANGES])
 {
-    const size_t count = build_ignore_ranges(ranges, 64u);
+    const size_t count = build_ignore_ranges(ranges, SYNCTEST_MAX_IGNORE_RANGES);
     if (count == SIZE_MAX) {
         fprintf(stderr, "recomp synctest: ignore range list full\n");
         exit(2);
@@ -85,7 +87,7 @@ static size_t synctest_ignore_ranges(IgnoreRange ranges[64])
 static bool ram_equal(const void *left, const void *right, size_t size)
 {
     const uint8_t *a = left, *b = right;
-    IgnoreRange ranges[64];
+    IgnoreRange ranges[SYNCTEST_MAX_IGNORE_RANGES];
     const size_t range_count = synctest_ignore_ranges(ranges);
     size_t at = 0u;
     for (size_t range = 0u; range <= range_count && at < size; ++range) {
@@ -104,7 +106,7 @@ static bool ram_equal(const void *left, const void *right, size_t size)
 
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size)
 {
-    IgnoreRange ranges[64];
+    IgnoreRange ranges[SYNCTEST_MAX_IGNORE_RANGES];
     const size_t range_count = synctest_ignore_ranges(ranges);
     for (size_t i = 0u; i < range_count; ++i) {
         if (ranges[i].start >= size) continue;

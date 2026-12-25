@@ -75,6 +75,8 @@ RecompFunction recomp_fiber_lookup_manual(uint32_t a) { return a == recomp_xdk58
 RecompFunction recomp_input_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->input.xinput_get_state ? dummy_input : NULL; }
 RecompFunction recomp_mwply_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->mwply.create ? dummy_mwply : NULL; }
 RecompFunction recomp_live_transport_lookup(uint32_t a) { (void)a; return dummy_transport; }
+RecompFunction recomp_live_fight_lookup(uint32_t a) { (void)a; return NULL; }
+bool recomp_synctest_skip_draw(void) { return false; }
 void recomp_live_transport_forget(uint32_t ina) { (void)ina; }
 bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *inas, uint32_t count) { (void)slot; (void)inas; (void)count; return true; }
 uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *out, uint32_t capacity, bool *done) { (void)slot; (void)out; (void)capacity; if (done) *done = true; return 0u; }

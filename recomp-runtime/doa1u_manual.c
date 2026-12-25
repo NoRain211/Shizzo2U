@@ -8,6 +8,7 @@
 #include "fiber_adapter.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
+#include "live_fight.h"
 #include "live_session.h"
 #include "live_tv.h"
 #include "live_xapi.h"
@@ -20,10 +21,12 @@
 #include <stdio.h>
 #include <string.h>
 
-/* DOA1U does not link DOA2U-only scene freeze, rollback, live TV, or voice modules. */
+/* DOA1U does not link DOA2U-only scene freeze, live TV, or voice modules. */
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
 bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
+bool recomp_live_skip_hidden_draw(void) { return false; }
+bool recomp_netplay_session_enabled(void) { return false; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
 bool recomp_live_voice_preview_active(void) { return false; }
 bool recomp_voice_output_off(void) { return false; }
@@ -103,6 +106,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
        this replaces the guest's library; with none it returns NULL (offline). */
     RecompFunction live = recomp_live_lookup(guest_address);
     if (live != NULL) return live;
+    RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
+    if (live_fight != NULL) return live_fight;
     if (guest_address == 0x000aa099u) return launch_new_image;
     if (guest_address == 0x000d85a0u) return voice_codec_cpu_check;
     if (guest_address == 0x000d273bu) return voice_cpu_has_sse;

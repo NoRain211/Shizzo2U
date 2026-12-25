@@ -1528,6 +1528,8 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
     message(STATUS "DOA1U netplay build ${_doa1u_netplay_build} (${_netplay_version})")
     add_library(recomp_doa1u_runner_objects OBJECT
         doa1u_runner.cpp program_adapters.c doa1u_manual.c doa1u_sdk_config.c
+        game_rollback_config.c doa1u_rollback_config.c doa1u_live_fight.c
+        game_state.c live_fight_rules.c synctest.c synctest_modules.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
         d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
         d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c overlay.c overlay_text.c

@@ -4,10 +4,12 @@
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
 #include "d3d_vblank.h"
+#include "doa1u_rollback_config.h"
 #include "doa1u_sdk_config.h"
 #include "dsound_api_adapter.h"
 #include "dsound_buffer_adapter.h"
 #include "dsound_stream_adapter.h"
+#include "fiber_adapter.h"
 #include "guest_snapshot.h"
 #include "host_time.h"
 #include "input_adapter.h"
@@ -26,6 +28,7 @@
 #include "runner_load.h"
 #include "save_transaction.h"
 #include "sha.h"
+#include "synctest.h"
 #include "texture_pack.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
@@ -124,6 +127,7 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 
 static void startLive(const std::filesystem::path &discPath)
 {
+    if (recomp_synctest_enabled()) return;
     const char *on = std::getenv("RECOMP_LIVE");
     if (on != nullptr && std::strcmp(on, "0") == 0) return;
     const std::string storage = (discPath / ".recomp-storage").string();
@@ -136,6 +140,35 @@ static void startLive(const std::filesystem::path &discPath)
     liveOn = true;
     std::atexit(recomp_live_client_stop);
     std::fprintf(stderr, "recomp live: on (build %.16s)\n", RECOMP_NETPLAY_BUILD);
+}
+
+struct SyncTestInputState {
+    RecompInputPulseSource p1;
+    RecompInputPulseSource p2;
+};
+
+static void saveInputPulses(void *state)
+{
+    auto *out = static_cast<SyncTestInputState *>(state);
+    out->p1 = inputPulses;
+    out->p2 = port2Pulses;
+}
+
+static void restoreInputPulses(const void *state)
+{
+    const auto *in = static_cast<const SyncTestInputState *>(state);
+    inputPulses = in->p1;
+    port2Pulses = in->p2;
+}
+
+static void onFrameBoundary(std::uint32_t frame)
+{
+    if (recomp_fiber_adapter_model()->current_handle == 0u) return;
+    const RecompSyncTestResult result = recomp_synctest_frame(frame);
+    if (result == RECOMP_SYNCTEST_MISMATCH) recomp_stop(2, "synctest:mismatch");
+    if (result == RECOMP_SYNCTEST_SKIP) recomp_stop(3, "synctest:skip");
+    if (result == RECOMP_SYNCTEST_MATCH && !recomp_synctest_loop())
+        recomp_stop(0, "synctest:match");
 }
 
 static void onSwap(std::uint32_t presentCount)
@@ -204,6 +237,7 @@ static int precompileBootShaders()
 int main(int argc, char **argv)
 {
     recomp_xdk5849_set_config(&recomp_xdk5849_doa1u);
+    recomp_game_rollback_set_config(&recomp_game_rollback_doa1u);
     recomp_kernel_hide_doa2_flag = true;
     recomp_install_host_diagnostics();
     recomp_d3d_frame_breakdown = recomp_kernel_thread_times;
@@ -378,10 +412,20 @@ int main(int argc, char **argv)
     region = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
     recomp_runtime_init(&region, 1u, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
-    recomp_xapi_frame_clock_set_enabled(false);
-    recomp_kernel_file_set_synchronous_reads(false);
-    recomp_dsound_buffer_set_frame_clock(false);
+    const bool syncTest = recomp_synctest_enabled();
+    const char *clockEnv = std::getenv("RECOMP_FRAME_CLOCK");
+    const bool frameClock = syncTest && (clockEnv == nullptr || std::strcmp(clockEnv, "0") != 0);
+    recomp_d3d_frame_boundary_hook = nullptr;
+    recomp_xapi_frame_clock_set_enabled(frameClock);
+    recomp_kernel_file_set_synchronous_reads(syncTest);
+    recomp_dsound_buffer_set_frame_clock(syncTest);
     recomp_xapi_frame_clock_reset();
+    if (syncTest) {
+        recomp_synctest_set_guest_ram(guestRam, RECOMP_XBOX_RAM_SIZE, guestRamWriteWatch);
+        recomp_synctest_install_core_modules(nullptr, 0u);
+        recomp_synctest_set_extra_state(sizeof(SyncTestInputState), saveInputPulses, restoreInputPulses);
+        recomp_d3d_frame_boundary_hook = onFrameBoundary;
+    }
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
     if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_input_host_set_vibration);
