@@ -82,6 +82,11 @@ static struct sigaction prev_bus;
 static _Atomic int prev_bus_valid;
 #endif
 static bool force_mprotect_test;
+/* Faults in a row at one address whose page was open already. A thread that lost a race
+   gets a few; more mean the fault is no write (guest RAM run as code). */
+enum { STUCK_FAULTS = 1000 };
+static _Atomic uintptr_t stuck_addr;
+static _Atomic unsigned stuck_count;
 
 /* Internal hook for guest_snapshot_test.c so ctest exercises mprotect even on Linux 6.7+. */
 void recomp_guest_ram_force_mprotect_for_test(bool force)
@@ -108,7 +113,7 @@ static int ram_slot(const uint8_t *ram)
 }
 
 /* Guest RAM is always readable and never executed, so a protection fault inside
-   a tracked slot is a write. */
+   a tracked slot is a write. A bug can break that; open_page_fault ends its retries. */
 static bool is_protection_fault(int sig, const siginfo_t *info)
 {
     if (info == NULL) return false;
@@ -155,6 +160,14 @@ static void chain_signal(int sig, siginfo_t *info, void *ucontext)
     _exit(128 + sig);
 }
 
+/* The page is open: true to retry the write, false once retrying has not helped. */
+static bool open_page_fault(uintptr_t addr)
+{
+    if (atomic_exchange_explicit(&stuck_addr, addr, memory_order_acq_rel) != addr)
+        atomic_store_explicit(&stuck_count, 0u, memory_order_release);
+    return atomic_fetch_add_explicit(&stuck_count, 1u, memory_order_acq_rel) < STUCK_FAULTS;
+}
+
 static void fault_handler(int sig, siginfo_t *info, void *ucontext)
 {
     const int saved_errno = errno;
@@ -179,13 +192,17 @@ static void fault_handler(int sig, siginfo_t *info, void *ucontext)
             bool handled = false;
             if (base == 0u || addr - base >= tsize) {
                 /* Unarmed slot (or past tracked prefix): page is open now, retry the write. */
-                handled = true;
+                handled = open_page_fault(addr);
             } else {
                 const size_t hp = (addr - base) / slot->host_page;
                 const uintptr_t page_addr = base + hp * slot->host_page;
                 if (mprotect((void *)page_addr, slot->host_page, PROT_READ | PROT_WRITE) == 0) {
                     if (atomic_exchange_explicit(&slot->page_state[hp], PAGE_WRITABLE,
-                            memory_order_acq_rel) == PAGE_PROTECTED) {
+                            memory_order_acq_rel) != PAGE_PROTECTED) {
+                        handled = open_page_fault(addr);
+                    } else {
+                        handled = true;
+                        atomic_store_explicit(&stuck_count, 0u, memory_order_release);
                         const size_t idx = atomic_fetch_add_explicit(&slot->dirty_count, 1u,
                             memory_order_relaxed);
                         if (idx < slot->host_page_count) {
@@ -194,7 +211,6 @@ static void fault_handler(int sig, siginfo_t *info, void *ucontext)
                             atomic_store_explicit(&slot->overflow, 1, memory_order_release);
                         }
                     }
-                    handled = true;
                 } else if (mprotect((void *)base, tsize, PROT_READ | PROT_WRITE) == 0) {
                     /* VMA limit reached: unprotect all and fall back to full compare for this save. */
                     atomic_store_explicit(&slot->overflow, 1, memory_order_release);
@@ -431,10 +447,8 @@ static void reset_tracking(RecompGuestSnapshots *s)
         if (slot >= 0 && ram_slots[slot].page_state != NULL) {
             if (!s->mprotect_armed) {
                 s->mprotect_armed = arm_mprotect_slot(&ram_slots[slot]);
-                if (!s->mprotect_armed) {
-                    s->write_watch = false;
-                    s->mprotect_watch = false;
-                }
+                /* mprotect_watch stays set: recomp_snapshots_free still owns the slot's buffers. */
+                if (!s->mprotect_armed) s->write_watch = false;
             } else {
                 atomic_store_explicit(&ram_slots[slot].dirty_count, 0u, memory_order_relaxed);
                 atomic_store_explicit(&ram_slots[slot].overflow, 0, memory_order_relaxed);

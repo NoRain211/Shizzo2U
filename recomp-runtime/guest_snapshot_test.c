@@ -563,6 +563,21 @@ static int test_mprotect_chain(void)
         }
     }
     if (result == 0) {
+        /* Guest RAM run as code is no write: the previous handler gets it, not an endless retry. */
+        uint8_t *const page = ram + 8 * PAGE;
+        void (*code)(void);
+        memcpy(&code, &page, sizeof code);
+        alarm(20u);
+        if (sigsetjmp(chain_jmp, 1) == 0) {
+            code();
+            result = fail("mprotect", "guest RAM ran as code");
+        } else if (chain_hits != 3 || chain_last_addr != (uintptr_t)page) {
+            result = fail("mprotect", "guest RAM run as code did not chain");
+        }
+        alarm(0u);
+        chain_hits = 2;
+    }
+    if (result == 0) {
         /* Pause turns tracking off; guest RAM writes succeed and outside faults still chain. */
         recomp_snapshots_pause(&s);
         if (s.mprotect_armed) result = fail("mprotect", "pause did not disarm tracking");
