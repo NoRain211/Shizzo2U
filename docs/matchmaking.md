@@ -692,8 +692,8 @@ the oldest it then drops are mostly nonces already answered. A LIVE_RELAY is not
 100: it has the relay's caps, 250 a second for a pair direction's fight and
 control packets and 600 for an address, and an address may open 16 pairs. Voice
 and the lobby's spectator stream are counted apart: 75 a second more for a pair
-direction (325 in all), and 350 of an address's 600, so 250 a second always stay
-free for its fight. The rest are
+direction (325 in all), and 350 of an address's 600, so they never take the last
+250 a second, which its fights and control packets share. The rest are
 per entry: 4,096 accounts, 4 sessions per account and 4,096 sessions,
 672-byte attributes, 512-byte filters, 25 search results, 100 friends and
 pending requests, 250 mutes (147 fit one MUTELIST packet, so it is cut
