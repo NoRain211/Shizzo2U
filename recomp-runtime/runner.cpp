@@ -987,7 +987,22 @@ static void bootGuest()
         // Page snapshots cover the game's 64 MB. The big_xpr module restores
         // displaced models above it from copies shared by saved frames.
         recomp_synctest_set_guest_ram(guestRam, XBOX_MOD_RAM_BASE, guestRamWriteWatch);
-        recomp_synctest_install_default_modules();
+        const RecompSyncTestModule doa2uModules[] = {
+            {"frame_data", recomp_combo_hud_frame_state_size(),
+                recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, nullptr, nullptr, true,
+                nullptr, nullptr},
+            {"hold_feedback", recomp_hold_feedback_state_size(),
+                recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, nullptr, nullptr, true,
+                nullptr, nullptr},
+            {"big_xpr", recomp_big_xpr_state_size(),
+                recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, nullptr, false,
+                recomp_big_xpr_state_release, nullptr},
+            {"multi_cloth", recomp_multi_cloth_state_size(),
+                recomp_multi_cloth_state_save, recomp_multi_cloth_state_restore,
+                recomp_multi_cloth_state_equal, recomp_multi_cloth_state_restorable, false,
+                recomp_multi_cloth_state_release, nullptr},
+        };
+        recomp_synctest_install_core_modules(doa2uModules, sizeof doa2uModules / sizeof *doa2uModules);
         if (!rollbackEnabled) {
             recomp_synctest_set_extra_state(sizeof inputPulses, saveInputPulses, restoreInputPulses);
             recomp_d3d_frame_boundary_hook = onFrameBoundary;

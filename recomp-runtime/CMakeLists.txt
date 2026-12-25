@@ -911,30 +911,30 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # WP4, rollback for Live fights: the stop bit, the fight-only hash ranges, the
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
-add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
+add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c game_rollback_config.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
 add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_snapshot.c live_fight_rules.c
-    netplay_desync_dump_test.cpp)
+    game_rollback_config.c netplay_desync_dump_test.cpp)
 add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_dump_test)
 
 # DOA TV: slotless public lobby spectating, shadow-host datagrams, waitlist and publisher gating.
 add_executable(recomp_live_tv_test live_tv.c live_tv_input.c live_tv_shadow.c live_game_datagram.c live_backend.c
-    xdk5849_config.c game_state.c overlay_text.c live_tv_test.c)
+    xdk5849_config.c game_state.c game_rollback_config.c overlay_text.c live_tv_test.c)
 add_test(NAME recomp-runtime-live-tv COMMAND recomp_live_tv_test)
 
 # WP4, rollback for Live fights: the session itself (netplay_session.cpp) over a
 # fake guest RAM, driven through the frame-boundary hook. The runner, presenter
 # and transport are stubbed; the rollback route is an in-memory queue.
 add_executable(recomp_netplay_session_test netplay_session.cpp netplay_desync_dump.cpp rollback.c netplay.c
-    live_fight_rules.c synctest.c guest_snapshot.c netplay_session_test.cpp)
+    live_fight_rules.c game_rollback_config.c synctest.c guest_snapshot.c netplay_session_test.cpp)
 if(WIN32)
     target_link_libraries(recomp_netplay_session_test PRIVATE ws2_32 bcrypt)
 endif()
 add_test(NAME recomp-runtime-netplay-session COMMAND recomp_netplay_session_test)
 
 # The Live log's screen read (game_state.c) over a synthetic guest RAM.
-add_executable(recomp_game_state_test game_state.c game_state_test.c)
+add_executable(recomp_game_state_test game_state.c game_rollback_config.c game_state_test.c)
 add_test(NAME recomp-runtime-game-state COMMAND recomp_game_state_test)
 
 # One x87 transcendental implementation for every host (portable_math.h).
@@ -1472,7 +1472,7 @@ if(RECOMP_PROGRAM_DIR)
         language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c sparring_dummy.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
-        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
+        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c game_rollback_config.c overlay.c
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c

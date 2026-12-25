@@ -1,7 +1,5 @@
 #include "synctest.h"
 
-#include "big_xpr.h"
-#include "combo_hud.h"
 #include "d3d8_adapter.h"
 #include "d3d8_resource_adapter.h"
 #include "d3d_vblank.h"
@@ -9,10 +7,9 @@
 #include "dsound_buffer_adapter.h"
 #include "dsound_effects_adapter.h"
 #include "fiber_adapter.h"
-#include "hold_feedback.h"
+#include "game_rollback_config.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
-#include "multi_cloth.h"
 #include "runtime.h"
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
@@ -22,22 +19,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Audio worker counters and their copies on worker stacks advance with host
-   scheduling, not with the frame. Rollback excludes audio the same way. */
-static const struct { uint32_t offset, size; } ram_ignore[] = {
-    {0xf2ad60u, 0x50u}, {0xf3e800u, 0x10u}, {0xf5cde0u, 0x20u}, {0x1056c80u, 0xa0u},
-    /* QPC bookkeeping: frame start/elapsed/fps and the task scheduler's last
-       QPC. These are host-time observations, not simulation state. */
-    {0xdf3790u, 0x30u}, {0xa94810u, 0x60u},
-};
-
 typedef RecompRamRange IgnoreRange;
 
 static size_t build_ignore_ranges(IgnoreRange *ranges, size_t capacity)
 {
+    const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
+    const RecompRamRange *ram_ignore = cfg->synctest.ram_ignore;
+    const size_t ram_ignore_count = cfg->synctest.ram_ignore_count;
     size_t count = 0u;
-    for (size_t i = 0u; i < sizeof ram_ignore / sizeof ram_ignore[0] && count < capacity; ++i)
-        ranges[count++] = (IgnoreRange){ram_ignore[i].offset, ram_ignore[i].offset + ram_ignore[i].size};
+    for (size_t i = 0u; i < ram_ignore_count && count < capacity; ++i)
+        ranges[count++] = ram_ignore[i];
     RecompFiberStackRange stacks[RECOMP_FIBER_MAX_COUNT];
     const size_t stack_count = recomp_fiber_adapter_stack_ranges(stacks, RECOMP_FIBER_MAX_COUNT);
     for (size_t i = 0u; i < stack_count && count < capacity; ++i)
@@ -65,7 +56,7 @@ static size_t build_ignore_ranges(IgnoreRange *ranges, size_t capacity)
     }
     /* The reserved final MiB: startup stack, kernel data and the PCR page. */
     if (count < capacity) ranges[count++] = (IgnoreRange){0x03f00000u, 0x04000000u};
-    const size_t wanted = sizeof ram_ignore / sizeof ram_ignore[0] + stack_count + thread_stack_count +
+    const size_t wanted = ram_ignore_count + stack_count + thread_stack_count +
         kernel_stack_count + 1u;
     if (count < wanted) return SIZE_MAX;
     // Small list; insertion sort keeps the walk below simple.
@@ -201,7 +192,7 @@ static bool host_reads_restorable(const void *state, size_t size)
     return *(const unsigned *)state == 0u && recomp_kernel_host_waits() == 0u;
 }
 
-void recomp_synctest_install_default_modules(void)
+void recomp_synctest_install_core_modules(const RecompSyncTestModule *extra, size_t extra_count)
 {
     RecompSyncTestModule table[20];
     size_t count = 0u;
@@ -250,20 +241,13 @@ void recomp_synctest_install_default_modules(void)
         save_storage_save, save_storage_restore, NULL, save_storage_restorable, true};
     table[count++] = (RecompSyncTestModule){"host_reads", sizeof(unsigned),
         host_reads_save, host_reads_restore, NULL, host_reads_restorable, true};
-    /* The overlays' trackers: host state that follows the fight, rewound with it
-       so a rollback's frames run again count once. Each player's own choice. */
-    table[count++] = (RecompSyncTestModule){"frame_data", recomp_combo_hud_frame_state_size(),
-        recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, NULL, NULL, true};
-    table[count++] = (RecompSyncTestModule){"hold_feedback", recomp_hold_feedback_state_size(),
-        recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
-    /* Frames share immutable payloads until the last reference is dropped. */
-    table[count++] = (RecompSyncTestModule){"big_xpr", recomp_big_xpr_state_size(),
-        recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal, NULL, false,
-        recomp_big_xpr_state_release};
-    /* Host-side Verlet/PBD cloth buffers for DOA4 multi-cloth add-on costumes. */
-    table[count++] = (RecompSyncTestModule){"multi_cloth", recomp_multi_cloth_state_size(),
-        recomp_multi_cloth_state_save, recomp_multi_cloth_state_restore,
-        recomp_multi_cloth_state_equal, recomp_multi_cloth_state_restorable, false,
-        recomp_multi_cloth_state_release};
+    if (extra != NULL) {
+        if (count + extra_count > sizeof table / sizeof *table) {
+            fprintf(stderr, "recomp synctest: %zu modules exceed the %zu-module table\n",
+                count + extra_count, sizeof table / sizeof *table);
+            exit(2);
+        }
+        for (size_t i = 0u; i < extra_count; ++i) table[count++] = extra[i];
+    }
     recomp_synctest_set_modules(table, count);
 }

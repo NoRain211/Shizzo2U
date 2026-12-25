@@ -40,8 +40,8 @@ typedef enum RecompSyncTestResult {
 
 /* More than 20 modules is fatal. */
 void recomp_synctest_set_modules(const RecompSyncTestModule *modules, size_t count);
-/* The runtime's real state table; defined beside the runtime, not the core. */
-void recomp_synctest_install_default_modules(void);
+/* Installs the 16 shared runtime modules plus any title-specific extra modules. */
+void recomp_synctest_install_core_modules(const RecompSyncTestModule *extra, size_t extra_count);
 /* Extra state the runner owns (its scripted input schedule). */
 void recomp_synctest_set_extra_state(
     size_t size, void (*save)(void *), void (*restore)(const void *));
