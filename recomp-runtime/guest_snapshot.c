@@ -2,6 +2,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#elif defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 
 #include "guest_snapshot.h"
@@ -12,32 +16,92 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <errno.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
 #endif
-
 #ifdef __linux__
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <linux/userfaultfd.h>
 #include <sys/ioctl.h>
-#include <sys/mman.h>
 #include <sys/syscall.h>
-#include <unistd.h>
 #if defined(UFFD_FEATURE_WP_ASYNC) && defined(UFFD_FEATURE_WP_UNPOPULATED) && \
     defined(UFFDIO_WRITEPROTECT_MODE_WP) && defined(PAGEMAP_SCAN) && defined(SYS_userfaultfd)
 #define RECOMP_LINUX_WRITE_WATCH 1
 #endif
 #endif
+#endif
 
 enum { PAGE = RECOMP_SNAPSHOT_PAGE_SIZE };
 
-#ifdef RECOMP_LINUX_WRITE_WATCH
-/* Linux 6.7+ async write-protect: writes clear the protection with no fault
-   handler or signal, and PAGEMAP_SCAN lists the pages written since it was
-   armed, as GetWriteWatch does. The userfaultfd must stay open while the RAM
-   lives, so each tracked block keeps one here. */
-enum { RAM_SLOTS = 8 };
-static struct { uint8_t *base; size_t size; int uffd; } ram_slots[RAM_SLOTS];
-/* shortcut: the table is unlocked, as allocate and free run on the main thread. */
+#ifndef _WIN32
+/* Each block from recomp_guest_ram_allocate keeps a slot here so snapshots
+   can track writes via Linux 6.7+ userfaultfd async write-protect when
+   available, or fall back to POSIX mprotect + a fault handler on macOS,
+   older Linux kernels, or when userfaultfd is blocked. */
+enum {
+    RAM_SLOTS = 8,
+    PAGE_PROTECTED = 0,
+    PAGE_WRITABLE = 1,
+};
+
+typedef struct RamSlot {
+    uint8_t *base;
+    size_t size;
+    int uffd;                      /* >= 0 for Linux userfaultfd async WP, else -1 */
+    bool mprotect_capable;
+    size_t host_page;
+    /* Slot range read lock-free by the signal handler while in_handler > 0.
+       slot_base stays set for the allocation's lifetime so an in-flight fault
+       that races with pause/disarm sees an unarmed slot and retries cleanly. */
+    _Atomic uintptr_t slot_base;
+    _Atomic size_t slot_size;
+    _Atomic uintptr_t active_base; /* (uintptr_t)base while armed, 0 when off */
+    _Atomic size_t tracked_size;   /* tracked prefix (e.g. 64 MB of 128 MB guest RAM) */
+    size_t host_page_count;
+    _Atomic uint8_t *page_state;
+    uint32_t *dirty_pages;
+    _Atomic size_t dirty_count;
+    _Atomic int overflow;
+    _Atomic uint32_t in_handler;
+} RamSlot;
+
+static RamSlot ram_slots[RAM_SLOTS];
+static atomic_flag slot_lock = ATOMIC_FLAG_INIT;
+static bool fault_handler_installed;
+static struct sigaction prev_segv;
+static _Atomic int prev_segv_valid;
+#ifdef __APPLE__
+static struct sigaction prev_bus;
+static _Atomic int prev_bus_valid;
+#endif
+static bool force_mprotect_test;
+/* Faults in a row whose page was open already. Threads that lost a race get a few;
+   more mean the fault is no write (guest RAM run as code). */
+enum { STUCK_FAULTS = 1000 };
+static _Atomic unsigned stuck_count;
+
+/* Internal hook for guest_snapshot_test.c so ctest exercises mprotect even on Linux 6.7+. */
+void recomp_guest_ram_force_mprotect_for_test(bool force)
+{
+    force_mprotect_test = force;
+}
+
+static void lock_slots(void)
+{
+    while (atomic_flag_test_and_set_explicit(&slot_lock, memory_order_acquire)) {}
+}
+
+static void unlock_slots(void)
+{
+    atomic_flag_clear_explicit(&slot_lock, memory_order_release);
+}
 
 static int ram_slot(const uint8_t *ram)
 {
@@ -47,6 +111,188 @@ static int ram_slot(const uint8_t *ram)
     return -1;
 }
 
+/* Guest RAM is always readable and never executed, so a protection fault inside
+   a tracked slot is a write. A bug can break that; open_page_fault ends its retries. */
+static bool is_protection_fault(int sig, const siginfo_t *info)
+{
+    if (info == NULL) return false;
+#ifdef __APPLE__
+    /* Apple Silicon reports every SIGBUS as BUS_ADRALN, Intel as BUS_ADRERR. */
+    return sig == SIGBUS ||
+           (sig == SIGSEGV && info->si_code == SEGV_ACCERR);
+#else
+    return sig == SIGSEGV && info->si_code == SEGV_ACCERR;
+#endif
+}
+
+/* Async-signal-safe forwarding for faults outside every known guest RAM slot. */
+static void chain_signal(int sig, siginfo_t *info, void *ucontext)
+{
+    const struct sigaction *prev = NULL;
+    if (sig == SIGSEGV && atomic_load_explicit(&prev_segv_valid, memory_order_acquire) != 0) {
+        prev = &prev_segv;
+    }
+#ifdef __APPLE__
+    else if (sig == SIGBUS && atomic_load_explicit(&prev_bus_valid, memory_order_acquire) != 0) {
+        prev = &prev_bus;
+    }
+#endif
+    if (prev != NULL) {
+        if ((prev->sa_flags & SA_SIGINFO) != 0 && prev->sa_sigaction != NULL) {
+            prev->sa_sigaction(sig, info, ucontext);
+            return;
+        }
+        if (prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN) {
+            prev->sa_handler(sig);
+            return;
+        }
+    }
+    struct sigaction dfl = {0};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    (void)sigaction(sig, &dfl, NULL);
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    (void)sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+    (void)raise(sig);
+    _exit(128 + sig);
+}
+
+/* The page is open: true to retry the write, false once retrying has not helped. */
+static bool open_page_fault(void)
+{
+    if (atomic_fetch_add_explicit(&stuck_count, 1u, memory_order_acq_rel) < STUCK_FAULTS) return true;
+    atomic_store_explicit(&stuck_count, 0u, memory_order_release);
+    return false;
+}
+
+static void fault_handler(int sig, siginfo_t *info, void *ucontext)
+{
+    const int saved_errno = errno;
+    if (is_protection_fault(sig, info)) {
+        const uintptr_t addr = (uintptr_t)info->si_addr;
+        for (int i = 0; i < RAM_SLOTS; ++i) {
+            RamSlot *slot = &ram_slots[i];
+            const uintptr_t sbase = atomic_load_explicit(&slot->slot_base, memory_order_acquire);
+            if (sbase == 0u) continue;
+            atomic_fetch_add_explicit(&slot->in_handler, 1u, memory_order_acq_rel);
+            if (atomic_load_explicit(&slot->slot_base, memory_order_acquire) != sbase) {
+                atomic_fetch_sub_explicit(&slot->in_handler, 1u, memory_order_release);
+                continue;
+            }
+            const size_t ssize = atomic_load_explicit(&slot->slot_size, memory_order_acquire);
+            if (addr < sbase || addr - sbase >= ssize) {
+                atomic_fetch_sub_explicit(&slot->in_handler, 1u, memory_order_release);
+                continue;
+            }
+            const uintptr_t base = atomic_load_explicit(&slot->active_base, memory_order_acquire);
+            const size_t tsize = atomic_load_explicit(&slot->tracked_size, memory_order_acquire);
+            bool handled = false;
+            if (base == 0u || addr - base >= tsize) {
+                /* Unarmed slot (or past tracked prefix): page is open now, retry the write. */
+                handled = open_page_fault();
+            } else {
+                const size_t hp = (addr - base) / slot->host_page;
+                const uintptr_t page_addr = base + hp * slot->host_page;
+                if (mprotect((void *)page_addr, slot->host_page, PROT_READ | PROT_WRITE) == 0) {
+                    if (atomic_exchange_explicit(&slot->page_state[hp], PAGE_WRITABLE,
+                            memory_order_acq_rel) != PAGE_PROTECTED) {
+                        handled = open_page_fault();
+                    } else {
+                        handled = true;
+                        atomic_store_explicit(&stuck_count, 0u, memory_order_release);
+                        const size_t idx = atomic_fetch_add_explicit(&slot->dirty_count, 1u,
+                            memory_order_relaxed);
+                        if (idx < slot->host_page_count) {
+                            slot->dirty_pages[idx] = (uint32_t)hp;
+                        } else {
+                            atomic_store_explicit(&slot->overflow, 1, memory_order_release);
+                        }
+                    }
+                } else if (mprotect((void *)base, tsize, PROT_READ | PROT_WRITE) == 0) {
+                    /* VMA limit reached: unprotect all and fall back to full compare for this save. */
+                    atomic_store_explicit(&slot->overflow, 1, memory_order_release);
+                    atomic_store_explicit(&slot->page_state[hp], PAGE_WRITABLE, memory_order_release);
+                    handled = true;
+                }
+            }
+            atomic_fetch_sub_explicit(&slot->in_handler, 1u, memory_order_release);
+            if (handled) {
+                errno = saved_errno;
+                return;
+            }
+            break;
+        }
+    }
+    errno = saved_errno;
+    chain_signal(sig, info, ucontext);
+}
+
+/* Caller holds slot_lock. Installed once and never removed so an in-flight
+   fault racing with session end never hits a removed handler. */
+static bool ensure_fault_handler(void)
+{
+    if (fault_handler_installed) return true;
+    struct sigaction sa = {0};
+    sa.sa_sigaction = fault_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV, NULL, &prev_segv) != 0) return false;
+    atomic_store_explicit(&prev_segv_valid, 1, memory_order_release);
+    if (sigaction(SIGSEGV, &sa, NULL) != 0) {
+        atomic_store_explicit(&prev_segv_valid, 0, memory_order_release);
+        return false;
+    }
+#ifdef __APPLE__
+    if (sigaction(SIGBUS, NULL, &prev_bus) != 0) {
+        (void)sigaction(SIGSEGV, &prev_segv, NULL);
+        atomic_store_explicit(&prev_segv_valid, 0, memory_order_release);
+        return false;
+    }
+    atomic_store_explicit(&prev_bus_valid, 1, memory_order_release);
+    if (sigaction(SIGBUS, &sa, NULL) != 0) {
+        (void)sigaction(SIGSEGV, &prev_segv, NULL);
+        atomic_store_explicit(&prev_segv_valid, 0, memory_order_release);
+        atomic_store_explicit(&prev_bus_valid, 0, memory_order_release);
+        return false;
+    }
+#endif
+    fault_handler_installed = true;
+    return true;
+}
+
+/* Caller holds slot_lock. */
+static bool arm_mprotect_slot(RamSlot *slot)
+{
+    if (!ensure_fault_handler()) return false;
+    const size_t tsize = atomic_load_explicit(&slot->tracked_size, memory_order_relaxed);
+    atomic_store_explicit(&slot->dirty_count, 0u, memory_order_relaxed);
+    atomic_store_explicit(&slot->overflow, 0, memory_order_relaxed);
+    memset(slot->page_state, PAGE_PROTECTED, slot->host_page_count);
+    atomic_store_explicit(&slot->active_base, (uintptr_t)slot->base, memory_order_release);
+    if (mprotect(slot->base, tsize, PROT_READ) != 0) {
+        (void)mprotect(slot->base, tsize, PROT_READ | PROT_WRITE);
+        atomic_store_explicit(&slot->active_base, 0u, memory_order_release);
+        while (atomic_load_explicit(&slot->in_handler, memory_order_acquire) != 0u) {}
+        return false;
+    }
+    return true;
+}
+
+/* Caller holds slot_lock. */
+static void disarm_mprotect_slot(RamSlot *slot)
+{
+    if (atomic_load_explicit(&slot->active_base, memory_order_acquire) == 0u) return;
+    const size_t tsize = atomic_load_explicit(&slot->tracked_size, memory_order_relaxed);
+    /* Unprotect before clearing active_base so any concurrent fault finishes cleanly. */
+    (void)mprotect(slot->base, tsize, PROT_READ | PROT_WRITE);
+    atomic_store_explicit(&slot->active_base, 0u, memory_order_release);
+    while (atomic_load_explicit(&slot->in_handler, memory_order_acquire) != 0u) {}
+}
+#endif
+
+#ifdef RECOMP_LINUX_WRITE_WATCH
 /* Fills up to `vec_len` regions of written pages in [start, end); the walk
    stops at *walk_end, short of `end` only when the regions ran out. */
 static long scan_written(int pagemap, uintptr_t start, uintptr_t end, struct page_region *vec,
@@ -115,21 +361,48 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
     return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
 #else
     *write_watch = false;
-#ifdef RECOMP_LINUX_WRITE_WATCH
+    if (size == 0u) return NULL;
+    lock_slots();
     int slot = -1;
     for (int i = 0; slot < 0 && i < RAM_SLOTS; ++i) {
         if (ram_slots[i].base == NULL) slot = i;
     }
-    if (slot >= 0 && size != 0u) {
-        void *block = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (block == MAP_FAILED) return NULL;
+    if (slot >= 0) {
+        void *block = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block == MAP_FAILED) {
+            unlock_slots();
+            return NULL;
+        }
+        int uffd = -1;
+#ifdef RECOMP_LINUX_WRITE_WATCH
+        if (!force_mprotect_test) uffd = open_tracking(block, size);
+#endif
+        const long page_raw = sysconf(_SC_PAGESIZE);
+        const size_t host_page = page_raw > 0 ? (size_t)page_raw : 0u;
+        bool mprotect_ok = false;
+        if (uffd < 0 && host_page >= PAGE && host_page % PAGE == 0u && size % host_page == 0u) {
+            /* Probe mprotect once so platforms that deny it report write_watch=false early. */
+            if (mprotect(block, host_page, PROT_READ) == 0 &&
+                mprotect(block, host_page, PROT_READ | PROT_WRITE) == 0) {
+                mprotect_ok = true;
+            } else {
+                (void)mprotect(block, host_page, PROT_READ | PROT_WRITE);
+            }
+        }
         ram_slots[slot].base = block;
         ram_slots[slot].size = size;
-        ram_slots[slot].uffd = open_tracking(block, size); /* -1: compare every page */
-        *write_watch = ram_slots[slot].uffd >= 0;
+        ram_slots[slot].uffd = uffd;
+        ram_slots[slot].mprotect_capable = mprotect_ok;
+        ram_slots[slot].host_page = host_page;
+        atomic_store_explicit(&ram_slots[slot].active_base, 0u, memory_order_relaxed);
+        atomic_store_explicit(&ram_slots[slot].tracked_size, 0u, memory_order_relaxed);
+        atomic_store_explicit(&ram_slots[slot].slot_size, size, memory_order_relaxed);
+        atomic_store_explicit(&ram_slots[slot].slot_base, (uintptr_t)block, memory_order_release);
+        *write_watch = uffd >= 0 || mprotect_ok;
+        unlock_slots();
         return block;
     }
-#endif
+    unlock_slots();
     return calloc(size, 1u);
 #endif
 }
@@ -139,15 +412,24 @@ void recomp_guest_ram_free(uint8_t *ram)
 #ifdef _WIN32
     if (ram != NULL) VirtualFree(ram, 0u, MEM_RELEASE);
 #else
-#ifdef RECOMP_LINUX_WRITE_WATCH
+    if (ram == NULL) return;
+    lock_slots();
     const int slot = ram_slot(ram);
     if (slot >= 0) {
+        disarm_mprotect_slot(&ram_slots[slot]);
+        atomic_store_explicit(&ram_slots[slot].slot_base, 0u, memory_order_release);
+        while (atomic_load_explicit(&ram_slots[slot].in_handler, memory_order_acquire) != 0u) {}
+        free(ram_slots[slot].page_state);
+        free(ram_slots[slot].dirty_pages);
         if (ram_slots[slot].uffd >= 0) close(ram_slots[slot].uffd);
-        munmap(ram, ram_slots[slot].size);
+        const size_t size = ram_slots[slot].size;
         memset(&ram_slots[slot], 0, sizeof ram_slots[slot]);
+        ram_slots[slot].uffd = -1;
+        unlock_slots();
+        munmap(ram, size);
         return;
     }
-#endif
+    unlock_slots();
     free(ram);
 #endif
 }
@@ -156,15 +438,35 @@ static void reset_tracking(RecompGuestSnapshots *s)
 {
 #ifdef _WIN32
     if (s->write_watch) ResetWriteWatch(s->ram, s->size);
-#elif defined(RECOMP_LINUX_WRITE_WATCH)
-    /* Init only enables write_watch for a block with a slot, and the caller
-       owns the block until it frees it. */
-    if (s->write_watch) {
-        const int slot = ram_slot(s->ram);
-        if (slot >= 0 && ram_slots[slot].uffd >= 0) (void)write_protect(ram_slots[slot].uffd, s->ram, s->size);
-    }
 #else
-    (void)s;
+    if (!s->write_watch) return;
+    if (s->mprotect_watch) {
+        lock_slots();
+        const int slot = ram_slot(s->ram);
+        if (slot >= 0 && ram_slots[slot].page_state != NULL) {
+            if (!s->mprotect_armed) {
+                s->mprotect_armed = arm_mprotect_slot(&ram_slots[slot]);
+                /* mprotect_watch stays set: recomp_snapshots_free still owns the slot's buffers. */
+                if (!s->mprotect_armed) s->write_watch = false;
+            } else {
+                atomic_store_explicit(&ram_slots[slot].dirty_count, 0u, memory_order_relaxed);
+                atomic_store_explicit(&ram_slots[slot].overflow, 0, memory_order_relaxed);
+                memset(ram_slots[slot].page_state, PAGE_PROTECTED, ram_slots[slot].host_page_count);
+                atomic_thread_fence(memory_order_release);
+                if (mprotect(s->ram, s->size, PROT_READ) != 0) {
+                    (void)mprotect(s->ram, s->size, PROT_READ | PROT_WRITE);
+                    atomic_store_explicit(&ram_slots[slot].overflow, 1, memory_order_release);
+                }
+            }
+        }
+        unlock_slots();
+        return;
+    }
+#ifdef RECOMP_LINUX_WRITE_WATCH
+    /* Init only enables kernel write_watch for a block with a uffd slot. */
+    const int slot = ram_slot(s->ram);
+    if (slot >= 0 && ram_slots[slot].uffd >= 0) (void)write_protect(ram_slots[slot].uffd, s->ram, s->size);
+#endif
 #endif
 }
 
@@ -172,8 +474,6 @@ static void reset_tracking(RecompGuestSnapshots *s)
    tracking last restarted, else every page. Returns SIZE_MAX on failure. */
 static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 {
-    /* shortcut: without write watch (Windows, or Linux before 6.7) every page
-       is compared with the shadow, a few ms per 64 MB save. */
     *watched = false; /* only write watch fills watch_addresses */
 #ifdef _WIN32
     if (s->write_watch) {
@@ -186,7 +486,32 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
         *watched = true;
         return found;
     }
-#elif defined(RECOMP_LINUX_WRITE_WATCH)
+#else
+    if (s->write_watch && s->mprotect_watch) {
+        if (!s->mprotect_armed) return s->size / PAGE;
+        const int slot_idx = ram_slot(s->ram);
+        if (slot_idx < 0) return SIZE_MAX;
+        RamSlot *slot = &ram_slots[slot_idx];
+        if (atomic_load_explicit(&slot->overflow, memory_order_acquire) != 0) {
+            return s->size / PAGE;
+        }
+        const size_t dirty = atomic_load_explicit(&slot->dirty_count, memory_order_acquire);
+        if (dirty > slot->host_page_count) {
+            return s->size / PAGE;
+        }
+        const size_t sub_pages = slot->host_page / PAGE;
+        const size_t total_pages = s->size / PAGE;
+        size_t found = 0u;
+        for (size_t i = 0u; i < dirty; ++i) {
+            const size_t base_page = (size_t)slot->dirty_pages[i] * sub_pages;
+            for (size_t sub = 0u; sub < sub_pages && base_page + sub < total_pages && found < total_pages; ++sub) {
+                s->watch_addresses[found++] = s->ram + (base_page + sub) * PAGE;
+            }
+        }
+        *watched = true;
+        return found;
+    }
+#ifdef RECOMP_LINUX_WRITE_WATCH
     if (s->write_watch) {
         struct page_region vec[256];
         const uintptr_t end = (uintptr_t)s->ram + s->size;
@@ -207,6 +532,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
         return found;
     }
 #endif
+#endif
     return s->size / PAGE;
 }
 
@@ -216,11 +542,28 @@ static size_t candidate_page(const RecompGuestSnapshots *s, bool watched, size_t
 }
 
 /* Tracking starts again only once its list is mostly pages that no longer
-   change. After a reset the first write to each page faults, about 0.7 us:
-   0.17 ms for a fight frame's 260 pages, against 0.1 us to compare one.
-   Callers stop every writer, so no write falls between a compare and this. */
+   change. After a reset the first write to each page faults, about 0.7 us
+   under kernel tracking or a few us through a POSIX signal handler, against
+   ~0.1 us to compare a 4 KB page. Callers stop every writer, so no write
+   falls between a compare and this. */
 static void retrack(RecompGuestSnapshots *s, bool watched, size_t written, size_t changed)
 {
+#ifndef _WIN32
+    if (s->mprotect_watch && s->mprotect_armed) {
+        const int slot_idx = ram_slot(s->ram);
+        if (slot_idx >= 0) {
+            RamSlot *slot = &ram_slots[slot_idx];
+            if (atomic_load_explicit(&slot->overflow, memory_order_acquire) != 0) {
+                reset_tracking(s);
+                return;
+            }
+            const size_t sub_pages = slot->host_page / PAGE;
+            /* Scale by host/snapshot page ratio so 16 KB pages do not reset every frame. */
+            if (watched && written > 4u * sub_pages * changed + 64u * sub_pages) reset_tracking(s);
+            return;
+        }
+    }
+#endif
     if (watched && written > 2u * changed + 64u) reset_tracking(s);
 }
 
@@ -234,6 +577,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
     bool write_watch, size_t slot_count)
 {
     memset(s, 0, sizeof *s);
+    s->pagemap_fd = -1;
     if (ram == NULL || size == 0u || size % PAGE != 0u || size / PAGE > UINT32_MAX ||
         slot_count == 0u) {
         return false;
@@ -243,28 +587,74 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
     s->size = size;
 #ifdef _WIN32
     s->write_watch = write_watch;
-#elif defined(RECOMP_LINUX_WRITE_WATCH)
+#else
     /* Only a block from recomp_guest_ram_allocate with tracking is watched. */
-    const int slot = write_watch ? ram_slot(ram) : -1;
-    if (slot >= 0 && ram_slots[slot].uffd >= 0 && ram_slots[slot].size >= size) {
+    lock_slots();
+    const int slot_idx = write_watch ? ram_slot(ram) : -1;
+#ifdef RECOMP_LINUX_WRITE_WATCH
+    if (slot_idx >= 0 && ram_slots[slot_idx].uffd >= 0 && ram_slots[slot_idx].size >= size) {
         s->pagemap_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
         s->write_watch = s->pagemap_fd >= 0;
     }
 #endif
-    write_watch = s->write_watch; /* only a watched block fills watch_addresses */
+    bool want_mprotect = false;
+    if (!s->write_watch && slot_idx >= 0 && ram_slots[slot_idx].mprotect_capable &&
+        ram_slots[slot_idx].size >= size && size % ram_slots[slot_idx].host_page == 0u &&
+        ram_slots[slot_idx].page_state == NULL) {
+        want_mprotect = true;
+    }
+    unlock_slots();
+#endif
     s->slot_count = slot_count;
     s->newest = slot_count - 1u;
     s->shadow = malloc(size);
     s->records = calloc(slot_count, sizeof *s->records);
     s->restored = malloc((page_count + 7u) / 8u);
-    if (write_watch) s->watch_addresses = malloc(page_count * sizeof *s->watch_addresses);
+#ifndef _WIN32
+    const bool need_watch_buf = s->write_watch || want_mprotect;
+#else
+    const bool need_watch_buf = s->write_watch;
+#endif
+    if (need_watch_buf) s->watch_addresses = malloc(page_count * sizeof *s->watch_addresses);
     if (s->shadow == NULL || s->records == NULL || s->restored == NULL ||
-        (write_watch && s->watch_addresses == NULL)) {
+        (need_watch_buf && s->watch_addresses == NULL)) {
         recomp_snapshots_free(s);
         return false;
     }
+#ifndef _WIN32
+    if (want_mprotect) {
+        lock_slots();
+        const int idx = ram_slot(ram);
+        if (idx >= 0 && ram_slots[idx].page_state == NULL) {
+            RamSlot *slot = &ram_slots[idx];
+            const size_t hcount = size / slot->host_page;
+            _Atomic uint8_t *states = calloc(hcount, sizeof *states);
+            uint32_t *dirty = calloc(hcount, sizeof *dirty);
+            if (states != NULL && dirty != NULL) {
+                atomic_store_explicit(&slot->tracked_size, size, memory_order_relaxed);
+                slot->host_page_count = hcount;
+                slot->page_state = states;
+                slot->dirty_pages = dirty;
+                if (arm_mprotect_slot(slot)) {
+                    s->write_watch = true;
+                    s->mprotect_watch = true;
+                    s->mprotect_armed = true;
+                } else {
+                    free(states);
+                    free(dirty);
+                    slot->page_state = NULL;
+                    slot->dirty_pages = NULL;
+                }
+            } else {
+                free(states);
+                free(dirty);
+            }
+        }
+        unlock_slots();
+    }
+#endif
     /* Reset before copying: a write in between is only reported, never lost. */
-    reset_tracking(s);
+    if (!s->mprotect_armed) reset_tracking(s);
     memcpy(s->shadow, ram, size);
     return true;
 }
@@ -520,16 +910,46 @@ void recomp_snapshots_reset(RecompGuestSnapshots *s)
     s->hash_ignored_count = 0u;
 }
 
+void recomp_snapshots_pause(RecompGuestSnapshots *s)
+{
+#ifndef _WIN32
+    if (s == NULL || !s->mprotect_watch || !s->mprotect_armed) return;
+    lock_slots();
+    const int slot = ram_slot(s->ram);
+    if (slot >= 0) disarm_mprotect_slot(&ram_slots[slot]);
+    s->mprotect_armed = false;
+    unlock_slots();
+#else
+    (void)s;
+#endif
+}
+
 void recomp_snapshots_free(RecompGuestSnapshots *s)
 {
+    recomp_snapshots_pause(s);
     if (s->records != NULL) {
         for (size_t i = 0u; i < s->slot_count; ++i) {
             free(s->records[i].pages);
             free(s->records[i].data);
         }
     }
+#ifndef _WIN32
+    if (s->mprotect_watch) {
+        lock_slots();
+        const int slot = ram_slot(s->ram);
+        if (slot >= 0) {
+            free(ram_slots[slot].page_state);
+            free(ram_slots[slot].dirty_pages);
+            ram_slots[slot].page_state = NULL;
+            ram_slots[slot].dirty_pages = NULL;
+            atomic_store_explicit(&ram_slots[slot].tracked_size, 0u, memory_order_relaxed);
+            ram_slots[slot].host_page_count = 0u;
+        }
+        unlock_slots();
+    }
 #ifdef RECOMP_LINUX_WRITE_WATCH
-    if (s->write_watch) close(s->pagemap_fd);
+    if (s->write_watch && !s->mprotect_watch && s->pagemap_fd >= 0) close(s->pagemap_fd);
+#endif
 #endif
     free(s->records);
     free(s->shadow);
@@ -538,4 +958,5 @@ void recomp_snapshots_free(RecompGuestSnapshots *s)
     free(s->page_hashes);
     free(s->hash_stale);
     memset(s, 0, sizeof *s);
+    s->pagemap_fd = -1;
 }

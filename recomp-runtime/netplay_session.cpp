@@ -289,6 +289,13 @@ static void stalled(std::chrono::steady_clock::time_point began)
     // A goodbye from the other runner ends the fight here instead of at the timeout.
     if (liveOpponentEnded()) return;
     const auto now = steady_clock::now();
+    // Keep the matchmaker client (heartbeats, relogon, CONNECT retries) running while a fight waits.
+    static steady_clock::time_point livePumped{};
+    if (rollback.mode == RollbackMode::Live && now - began >= milliseconds(100) &&
+        (livePumped == steady_clock::time_point{} || now - livePumped >= milliseconds(100))) {
+        livePumped = now;
+        recomp_live_pump(netplay_now_ms());
+    }
     const bool heard = rollback.net.peer_seen;
     if (heard && rollback.cur.contact == steady_clock::time_point{}) rollback.cur.contact = now;
     const seconds grace(15);
@@ -460,6 +467,7 @@ static void finishRollback()
         "(%u frames run again in %.0f ms, %u waited, %u saves in %.0f ms) in %.1f s\n",
         rollback.cur.session.frame, rollback.cur.rollbacks, rollback.cur.loadMs, rollback.cur.replayed,
         rollback.cur.rerunTotalMs, rollback.cur.waited, rollback.cur.saves, rollback.cur.saveMs, seconds);
+    recomp_rollback_ring_end();
     writeDump();
     recomp_stop(0, "rollback:done");
 }
@@ -520,6 +528,7 @@ static void finishLiveSession()
     rollback.cur.saveRefused = false;
     rollback.cur.stopPending = rollback.cur.stopRequested = rollback.cur.lockstepStopped = false;
     rollback.cur.pads[0] = rollback.cur.pads[1] = RecompInputGamepad{};
+    recomp_rollback_ring_end();
     recomp_live_transport_session_end();
     if (resendStop) recomp_live_send_lockstep_stop();
     /* Live: the other player is gone, but nothing in the game has told it: its
@@ -786,6 +795,7 @@ static void scheduleFrame()
     const std::uint64_t step = recomp_netplay_micro_slew_step(&rollback.cur.slew, rollback.cur.waitNs, frameIntervalNs);
     rollback.cur.waitNs = 0u;
     if (step != 0u) rollback.cur.next_frame = std::max(rollback.cur.next_frame, now) + nanoseconds(step);
+    recomp_xapi_frame_clock_set_late(rollback.cur.next_frame <= now);
 }
 
 /* Online, guest time is one frame per Swap, so the Live pages, lobby and
@@ -798,7 +808,9 @@ static void paceOnlineFrame()
     static steady_clock::time_point next;
     if (!recomp_xapi_frame_clock_enabled()) return;
     constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
-    next = std::max(next + interval, steady_clock::now() - 2 * interval);
+    const steady_clock::time_point now = steady_clock::now();
+    next = std::max(next + interval, now - 2 * interval);
+    recomp_xapi_frame_clock_set_late(next <= now);
     recomp_d3d_sleep_until(duration_cast<nanoseconds>(next.time_since_epoch()).count());
 }
 

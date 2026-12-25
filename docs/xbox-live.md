@@ -3,8 +3,9 @@
 Status: the game's own Xbox Live pages run on the PC port against the
 project's matchmaker, and Live fights run on the rollback netcode. Two
 scripted runners on one machine have logged on, found each other with Quick
-Match, met in the game's lobby and played three Team Battle matches without
-a desync. The matchmaker pairs lobby members with each other, which the
+Match, met in the game's lobby and played full matches without a desync.
+Survival, and Team Battle with more than one fighter on a team, use the game's
+own lockstep instead of rollback ([rollback netcode](rollback-netcode.md)). The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
 fighting needs the same path. Friends, invites, rankings, voice chat, text chat
@@ -186,7 +187,8 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   An answer from a moved endpoint takes over the path; any token-checked
   inbound traffic (including a punch request) clears the wait and cancels the
   repunch timer, whereas with no checked inbound traffic the player falls back
-  to the relay. A one-way loss, as in #535, needs that
+  to the relay. A running fight sends every frame, so it does not wait 10 s: it
+  punches again after 0.5 s without an answer and takes the relay after 3 s. A one-way loss, as in #535, needs that
   relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
@@ -218,9 +220,11 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   that has a path a second time: before the next lockstep datagram, or at
   the first pump at least 8 ms after it, which is normally the next
   frame's. The game drops a batch it already has, so an older runner
-  on the other side is helped too. The lockstep's start, stop and requests
-  go out once: the game repeats those itself, and a late second start could
-  restart a lockstep that has ended. The game's own lockstep code, run for
+  on the other side is helped too. The lockstep's stop and requests go out
+  once: the game repeats those itself. A match's start does not repeat itself,
+  since the host's game stands still in the new session, and losing it left the
+  match unstarted. The transport repeats those exact bytes every 100 ms while
+  the session is at frame 0 and the opponent has not answered. The game's own lockstep code, run for
   two emulated peers at a 60 ms round trip, stalls 22% of the frames at 1%
   random loss with each batch sent once, and 0.6% sent twice. Loss in bursts
   takes both copies when a burst lasts a frame: 1% lost in 10 ms bursts

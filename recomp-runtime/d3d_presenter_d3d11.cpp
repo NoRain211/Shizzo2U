@@ -5029,13 +5029,7 @@ RecompD3dPresenterError submitPresent(
         releaseCom(output);
     }
     capturePresentedFrame(presenter, frame, presenter->present_count + 1u);
-    /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
-       Mips are generated lazily when sampled with mips. */
-    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
-        unbindSrv(presenter, presenter->previous_frame_sample);
-        copyGuestBuffer(presenter, presenter->previous_frame);
-        presenter->previous_frame_mips_valid = false;
-    }
+    if (!present.pacing.intermediate) keepGuestFrame(presenter);
 
     // The runtime's overlay text goes on the window, not the game's back
     // buffer, which the game reads back as its front buffer.
@@ -5723,6 +5717,12 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter)
 void d3d_backend_flush(RecompD3dPresenter *presenter)
 {
     if (presenter != nullptr && presenter->context != nullptr) presenter->context->Flush();
+}
+
+void d3d_backend_discard_present(RecompD3dPresenter *p)
+{
+    discardFrame(p);
+    d3d_backend_flush(p);
 }
 
 void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)

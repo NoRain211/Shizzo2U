@@ -61,6 +61,10 @@ void recomp_combo_hud_set_life_bar_colour(unsigned colour, uint32_t custom_rgb);
    damage line only, 2 the critical-stun segment only, 3 both. */
 enum { RECOMP_FIGHT_HUD_ORIGINAL = 0, RECOMP_FIGHT_HUD_DAMAGE = 1, RECOMP_FIGHT_HUD_STUN = 2, RECOMP_FIGHT_HUD_BOTH = 3 };
 void recomp_combo_hud_set_choice(unsigned choice);
+/* Rollback / SyncTest state for combo damage counters and the DAMAGE label. */
+size_t recomp_combo_hud_state_size(void);
+void recomp_combo_hud_state_save(void *saved);
+void recomp_combo_hud_state_restore(const void *saved);
 
 /* ---- Frame data (implemented in frame_data.c) ------------------------- */
 

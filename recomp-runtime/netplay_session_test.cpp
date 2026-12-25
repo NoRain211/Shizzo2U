@@ -157,6 +157,8 @@ void recomp_d3d_sleep_until(long long)
 
 static bool frameClock;
 bool recomp_xapi_frame_clock_enabled(void) { return frameClock; }
+static bool frameLate;
+void recomp_xapi_frame_clock_set_late(bool late) { frameLate = late; }
 
 void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
 {
@@ -239,7 +241,8 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
 void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
-void recomp_live_pump(std::uint64_t) {}
+static unsigned livePumps;
+void recomp_live_pump(std::uint64_t) { ++livePumps; }
 extern "C" void recomp_live_tv_set_now_ms(std::uint64_t) {}
 static std::vector<std::uint32_t> xapiRewinds;
 void recomp_live_xapi_rollback_rewind(std::uint32_t first_replayed_frame)
@@ -1398,7 +1401,7 @@ static void testDesyncReportsOnceAndKeepsRollingBack()
 
     // Peer's D2SP for frame 30 arrives while the session is still running: logged once.
     {
-        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u};
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u, 55u, 66u};
         Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
         packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
         inbox.push_back(std::move(packet));
@@ -1408,7 +1411,8 @@ static void testDesyncReportsOnceAndKeepsRollingBack()
     const std::string spansLine = "the other player's span hashes at frame 30:";
     const std::size_t spansAt = spanLog.find(spansLine);
     CHECK(spansAt != std::string::npos && spanLog.find(spansLine, spansAt + 1u) == std::string::npos);
-    CHECK(spanLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
+    // None of the made-up peer spans match this side's hashes.
+    CHECK(spanLog.find("; differing here: [0] [1] [2] [3] [4] [5]\n") != std::string::npos);
 
     // Later checks (frame 60 mismatch, frame 90 mismatch) stay quiet: no log, no dump, no second D2SP.
     collectDumps();
@@ -1797,6 +1801,34 @@ static void testSocketWakeup()
     ends();
 }
 
+// While awaitFrontier waits on a stalled opponent (e.g. NAT rebind), the Live client keeps pumping so
+// heartbeats and relogon still run.
+static void testWaitPumpsLiveClient()
+{
+    resetWorld();
+    livePumps = 0u;
+    static std::chrono::steady_clock::time_point waitStart;
+    waitStart = std::chrono::steady_clock::now();
+    static void (*deliver)();
+    deliver = [] {
+        // Not on a clock of its own: a slow start could use that up before the wait begins.
+        if (livePumps != 0u || std::chrono::steady_clock::now() - waitStart >= std::chrono::seconds(3)) {
+            peer.know(60u);
+            peer.send();
+            return;
+        }
+        recomp_d3d_sleep_until(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (std::chrono::steady_clock::now() + std::chrono::milliseconds(20)).time_since_epoch()).count());
+        arrival = deliver;
+    };
+    arrival = deliver;
+    CHECK(startSession());
+    CHECK(livePumps >= 1u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 // A session to its window, with PC SETTINGS' choice and RECOMP_ROLLBACK_DELAY set; returns the stats it shows there.
 static RecompNetplayStatsSample sessionAtWindow(unsigned choice, const char *env)
 {
@@ -1826,8 +1858,31 @@ static void testOnlinePagesPaced()
     CHECK(sleepCalls == sleeps); // offline the free-running clock paces the guest
     frameClock = true;
     runFrame();
-    frameClock = false;
     CHECK(sleepCalls == sleeps + 1u && !recomp_live_rollback_active());
+    // The presenter hears whether the game keeps the grid: here it starts behind, then catches up.
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    frameClock = false;
+}
+
+// A fight's frame that starts late tells the presenter so, until the game is back on its grid.
+static void testLateFrameReported()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(10u);
+    CHECK(!frameLate);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    runFrame();
+    CHECK(frameLate);
+    runFrames(5u);
+    CHECK(!frameLate);
+    peer.goodbye();
+    runFrame();
+    ends();
 }
 
 static void testInputDelayChoice()
@@ -2148,7 +2203,9 @@ int main()
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
+    run("the frontier wait keeps pumping the Live client", testWaitPumpsLiveClient);
     run("online pages outside a fight are paced", testOnlinePagesPaced);
+    run("a late frame is reported to the presenter", testLateFrameReported);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);
     run("skip hidden draw in Live mode", testSkipHiddenDrawLive);
