@@ -680,6 +680,18 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(doa3_run.call_args.args[0][1], str(self.root / "tools/import_doa3_costumes.py"))
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa3",)).get("doa3"), doa3_iso.resolve())
 
+        # A USA DOA3 costume import does not displace a saved Christie-eligible (JP/EU) doa3_source.
+        doa3_usa = self.base / "doa3_usa.iso"
+        make_doa3_iso(doa3_usa)
+        doa3_eu = self.base / "doa3_eu.iso"
+        make_doa3_iso(doa3_eu)
+        eligible = {doa3_iso.resolve(), doa3_eu.resolve()}
+        with patch.object(optional_discs, "_doa3_supports_christie", side_effect=lambda p: Path(p).resolve() in eligible):
+            self.assertEqual(optional_discs.import_costumes(self.root, doa3_usa, run=doa3_run, output=io.StringIO()), 0)
+            self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa3",)).get("doa3"), doa3_iso.resolve())
+            self.assertEqual(optional_discs.import_costumes(self.root, doa3_eu, run=doa3_run, output=io.StringIO()), 0)
+            self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa3",)).get("doa3"), doa3_eu.resolve())
+
         def doa4_import(_cmd):
             receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
             receipt.parent.mkdir(parents=True, exist_ok=True)
@@ -693,6 +705,28 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertIn("DOA4 costumes imported.", out.getvalue())
         self.assertEqual(doa4_run.call_args.args[0][1], str(self.root / "tools/import_doa4_costumes.py"))
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",)).get("doa4"), doa4_iso.resolve())
+
+        # A failed DOA4 refresh invalidates a previously valid receipt so automatic repair retries.
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+        mcl = self.root / "mods" / "kas00" / "costumes" / "05" / "s00_0.mcl"
+        mcl.parent.mkdir(parents=True, exist_ok=True)
+        mcl.write_bytes(b"MCL")
+        self.assertEqual(
+            optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=1), output=io.StringIO()),
+            1,
+        )
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        # Even a legacy receiptless DOA4 install becomes repairable after a failed refresh.
+        (self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT).unlink()
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+        self.assertEqual(
+            optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=1), output=io.StringIO()),
+            1,
+        )
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        # A subsequent successful import restores completion.
+        self.assertEqual(optional_discs.import_costumes(self.root, doa4_iso, run=doa4_run, output=io.StringIO()), 0)
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
         # Unsupported discs and missing paths fail cleanly.
         out = io.StringIO()

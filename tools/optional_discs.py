@@ -10,6 +10,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -333,6 +334,19 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
+    receipt = mods / DOA4_COSTUMES_RECEIPT
+    # Invalidate any prior receipt before refreshing so a mid-run failure or
+    # interruption cannot leave partial files certified by an older receipt.
+    if receipt.is_symlink():
+        try:
+            receipt.unlink()
+        except OSError:
+            pass
+    elif receipt.is_file():
+        try:
+            receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
     code = run_costume_import(root, run, [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
@@ -343,9 +357,13 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     ])
     if code == 0:
         mods.mkdir(parents=True, exist_ok=True)
-        receipt = mods / DOA4_COSTUMES_RECEIPT
         payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
         receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+    elif mods.is_dir() and any(mods.glob("*/costumes/*/*.mcl")):
+        try:
+            receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
     return code
 
 
@@ -963,6 +981,28 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
         remember_discs(root, valid_discs)
 
 
+def _doa3_supports_christie(path):
+    """True when path is a DOA3 Japan 3.1 or Europe 3.2 source accepted by import_christie.py."""
+    try:
+        import import_christie
+    except ImportError:
+        return False
+    try:
+        source = open_source(str(path))
+    except (OSError, ValueError):
+        return False
+    try:
+        xbe = source.read("default.xbe")
+        if not xbe:
+            return False
+        import_christie.doa3_tables(import_christie.image(xbe))
+        return True
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        return False
+    finally:
+        source.close()
+
+
 def _is_doaxbv_folder(path):
     """True when path is an extracted DOAXBV folder holding its swimsuit archives."""
     folder = Path(path)
@@ -1068,7 +1108,13 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
         print(f"Importing DOA3 costumes from {resolved.name}...", file=out, flush=True)
         code = _import_doa3_costumes(root, resolved, run, disc_dir=disc_dir)
         if code == 0:
-            remember_discs(root, {"doa3": resolved})
+            saved_doa3 = remembered_discs(root, needed=("doa3",)).get("doa3")
+            if (
+                saved_doa3 is None
+                or not _doa3_supports_christie(saved_doa3)
+                or _doa3_supports_christie(resolved)
+            ):
+                remember_discs(root, {"doa3": resolved})
             print("DOA3 costumes imported.", file=out, flush=True)
         return code
 
