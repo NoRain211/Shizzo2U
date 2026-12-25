@@ -160,7 +160,7 @@ static const RecompRamRange own[] = {
     {0x0087ad6cu, 0x0087ad70u}, {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
     {0x0087ae1cu, 0x0087ae2cu},
     {0x0087ae52u, 0x0087ae53u}, {0x0087aee6u, 0x0087aee7u}, /* each side's model slot */
-    {0x0087af88u, 0x0087af8cu}, /* fighter slot 2 scale float (leftover outside Tag) */
+    {0x0087af88u, 0x0087af90u}, /* fighter slots 2 and 3 scale floats (leftovers outside Tag) */
     {0x0087bfa0u, 0x0087c7a0u}, /* fighter slot 2 second bone bank */
     {0x0087cfa4u, 0x0087cfa6u}, /* g_stage_ids */
     {0x0087cfacu, 0x0087cfb0u},

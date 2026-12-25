@@ -342,6 +342,7 @@ static void test_hash_ranges(void)
         {0x0087d480u, false},
         {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
         {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_language bounds */
+        {0x0087af87u, false}, {0x0087af88u, true}, {0x0087af8fu, true}, {0x0087af90u, false}, /* slots 2, 3 scale */
         {0x0087ae51u, false}, {0x0087ae52u, true}, {0x0087ae53u, false}, /* side 0's model slot */
         {0x0087aee5u, false}, {0x0087aee6u, true}, {0x0087aee7u, false}, /* side 1's model slot */
         {0x00879cefu, false}, {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data bounds */
@@ -798,6 +799,14 @@ static void test_camera_pick_move_camera(void)
     CHECK(camera_pick_video_flags_seen == 0x00000010u);
     CHECK(video_mode_flags == 0x00000010u);
     session_active = false;
+
+    /* A fight on the game's own lockstep (Survival, larger Team Battles) needs the same script too. */
+    *recomp_memory_u32(0x00f191c8u) = 3u;
+    video_mode_flags = 0x00000011u;
+    recomp_runtime.registers.esp = 0x1040u;
+    pick();
+    CHECK(camera_pick_calls == 4u && camera_pick_video_flags_seen == 0x00000010u);
+    CHECK(video_mode_flags == 0x00000011u);
 }
 
 static void test_should_crouch_after_move(void)
@@ -845,6 +854,16 @@ static void test_should_crouch_after_move(void)
         CHECK(recomp_runtime.registers.eax == 0u);
         CHECK(recomp_runtime.registers.esp == 0x1008u);
     }
+
+    /* The game's own lockstep (Survival, larger Team Battles) runs without a session. */
+    session_active = false;
+    *recomp_memory_u32(0x00f191c8u) = 3u;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    crouch();
+    CHECK(original_crouch_calls == 2u && recomp_runtime.registers.eax == 0u);
+    *recomp_memory_u32(0x00f191c8u) = 0u;
+    session_active = true;
 
     /* An out-of-range side index falls back safely without reading past the
        two side flags. */

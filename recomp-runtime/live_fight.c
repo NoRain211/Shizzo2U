@@ -107,6 +107,7 @@ enum {
     REMOTE_PAD_SLOT = 6u,
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
+    LOCKSTEP_STATE = 0x00f191c8u,   /* 0 when no lockstep runs */
     LOCKSTEP_TOKEN = 0x00f09b88u,   /* the lockstep token */
     MSG10_STATE = 0x00f1ac04u,      /* g_msg10_state: 1 while this side sends a fight's records */
     SESSION_KEY = 0x00f21cdcu,      /* two words */
@@ -503,6 +504,13 @@ static void live_seed_random(void)
     *batch = saved;
 }
 
+/* Both peers run this fight: under rollback, or on the game's own lockstep (Survival and
+   larger Team Battles, or a fight whose session ended). */
+static bool synced_fight(void)
+{
+    return recomp_live_rollback_active() || *recomp_memory_u32(LOCKSTEP_STATE) != 0u;
+}
+
 /* camera_pick_move_camera (0x376d0, cdecl): 17 Tag pair throws have separate
    4:3 and 16:9 camera scripts (table 0x637908) chosen by bit 0 of
    g_video_mode_flags (0xe65a98). Different scripts can leave the camera side
@@ -511,7 +519,7 @@ static void live_seed_random(void)
    peers choose the 4:3 script, then restore it. */
 static void live_camera_pick_move_camera(void)
 {
-    if (!recomp_live_rollback_active()) {
+    if (!synced_fight()) {
         sub_000376D0();
         return;
     }
@@ -524,7 +532,7 @@ static void live_camera_pick_move_camera(void)
 
 static void live_should_crouch_after_move(void)
 {
-    if (recomp_live_rollback_active()) {
+    if (synced_fight()) {
         const uint32_t side = kernel_arg(1u);
         if (side < 2u && *recomp_memory(MATCH_SIDE_SETUP + side * FIGHTER_STRIDE, 1u) == 0u) {
             kernel_return_caller_cleanup(0u);
