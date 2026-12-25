@@ -792,12 +792,15 @@ def _adapt_doa3_physics(out_cat, move_pt):
     out_cat[b_start:b_end] = phys
 
 
-def adapt_doa3_skeleton(xpr, cat, target_offsets):
-    """Stretch a converted DOA3 costume's limbs onto the host fighter's stock DOA2U joint offsets."""
+def adapt_doa3_skeleton(xpr, cat, target_offsets, source_offsets=None):
+    """Stretch a converted DOA3 costume's limbs onto the host fighter's stock DOA2U joint offsets.
+
+    `source_offsets` replaces the offsets measured from the costume's own joint meshes.
+    """
     require_numpy()
     if not target_offsets:
         return xpr, cat
-    src_offsets = dict(measure_stock_offsets(cat, xpr))
+    src_offsets = dict(source_offsets or measure_stock_offsets(cat, xpr))
     errors = {
         a: (np.asarray(target_offsets[a], float) - src_offsets[a])
         if (a in src_offsets and a in target_offsets) else np.zeros(3)
