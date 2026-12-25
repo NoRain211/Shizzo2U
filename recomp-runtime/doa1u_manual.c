@@ -34,7 +34,10 @@ RecompLiveTvMode recomp_live_tv_mode(void) { return RECOMP_LIVE_TV_IDLE; }
 bool recomp_live_tv_chat_kid(uint8_t kid[8]) { (void)kid; return false; }
 void recomp_live_tv_set_now_ms(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
-void recomp_live_save_blob_decrypt_orig(void) {}
+
+/* Both games open one profile (UDATA ups.dat), under one title MAC. */
+extern void sub_000A4CF0(void);
+void recomp_live_save_blob_decrypt_orig(void) { sub_000A4CF0(); }
 
 static void host_kernel_init_segment(void)
 {

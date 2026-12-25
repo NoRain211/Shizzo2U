@@ -64,6 +64,7 @@ static void dummy_fiber(void) {}
 static void dummy_input(void) {}
 static void dummy_mwply(void) {}
 static void dummy_transport(void) {}
+void sub_000A4CF0(void) {}
 
 RecompFunction recomp_d3d8_resource_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.set_texture ? dummy_d3d8 : NULL; }
 RecompFunction recomp_d3d8_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.create_device ? dummy_d3d8 : NULL; }
@@ -141,6 +142,7 @@ int main(void)
     if (recomp_lookup_manual(0x001cefa1u) != NULL) fail("doa1u XNetGetOpt must not bind");
     if (recomp_lookup_manual(0x00381019u) != NULL) fail("doa2u socket leaked");
     if (recomp_lookup_manual(0x003941ceu) != NULL) fail("doa2u XOnlineStartup leaked");
+    if (recomp_lookup_manual(0x000a4cf0u) == NULL) fail("doa1u save_blob_decrypt missing");
     if (recomp_lookup_manual(0x000216e0u) != NULL) fail("doa2u save_blob_decrypt leaked");
     /* XNetStartup returns 0 (success) when Live backend is active. */
     recomp_runtime.registers.esp = 0x00100800u;
