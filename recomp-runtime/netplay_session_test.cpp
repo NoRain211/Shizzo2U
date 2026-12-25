@@ -378,11 +378,9 @@ struct Peer {
     {
         net.session_id = activeSessionId();
         session.remote_count = acks;
-        // Keep peer.frame within the honest-peer bound (local_count + window) while still >= checkFrame.
-        const std::uint32_t localSent = sentPads();
-        const std::uint32_t bound = localSent + RECOMP_ROLLBACK_WINDOW;
-        session.frame = checkFrame != 0u && checkFrame != 1u && checkFrame % RECOMP_NETPLAY_CHECK_INTERVAL != 0u
-            ? checkFrame : std::min(bound, std::max(session.frame, std::max(checkFrame, localSent + RECOMP_ROLLBACK_WINDOW)));
+        // As far ahead as an honest peer can be. A check off the 30-frame grid is its stop frame's.
+        session.frame = checkFrame > 1u && checkFrame % RECOMP_NETPLAY_CHECK_INTERVAL != 0u
+            ? checkFrame : sentPads() + RECOMP_ROLLBACK_WINDOW;
         if (checkFrame != 0u) recomp_netplay_add_check(&net, checkFrame, checkHash);
         Packet packet(RECOMP_NETPLAY_MAX_PACKET);
         packet.resize(recomp_netplay_encode(&net, &session, 0, packet.data()));
@@ -2401,6 +2399,25 @@ static void testSlowRerunsLowerSentBudget()
     CHECK(runFrame().hidden);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     while (runFrame().hidden) {}
+    CHECK(sentBudget() == 4u);
+    // Nor are several within a second.
+    for (unsigned i = 0u; i < 7u; ++i) {
+        runFrames(1u);
+        remoteChanges[known] = 0x8u;
+        peer.acks = sentPads();
+        known = recomp_live_rollback_frame();
+        peer.know(known);
+        peer.send();
+        CHECK(runFrame().hidden);
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        while (runFrame().hidden) {}
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    peer.know(recomp_live_rollback_frame() + 2u);
+    peer.send();
+    while (runFrame().hidden) {}
+    runFrame();
+    known = recomp_live_rollback_frame();
     CHECK(sentBudget() == 4u);
     const std::string log = captureStderr([&] {
         const auto began = std::chrono::steady_clock::now();

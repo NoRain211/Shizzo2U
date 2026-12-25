@@ -871,6 +871,7 @@ static void noteRerunCost(double loadMs, double simMs, std::uint32_t frames)
     if (rollback.measuredRewinds < 16u) ++rollback.measuredRewinds;
     rollback.rerunLoadMs += (loadMs - rollback.rerunLoadMs) / rollback.measuredRewinds;
     rollback.rerunFrameMs += (simMs / frames - rollback.rerunFrameMs) / rollback.measuredRewinds;
+    if (loadMs + simMs > rerunShareMs) ++rollback.cur.rerunsOver;
 }
 
 /* After each live second: rewinds that keep running over their share take a frame off the budget
@@ -938,9 +939,7 @@ static void measureHitch(std::chrono::steady_clock::time_point entered)
     if (r.frameLeft != steady_clock::time_point{})
         r.slowestFrameMs = std::max(r.slowestFrameMs, duration<double, std::milli>(entered - r.frameLeft).count());
     if (r.rerunFrom != steady_clock::time_point{}) {
-        const double rerunMs = duration<double, std::milli>(entered - r.rerunFrom).count();
-        r.rerunMs += rerunMs;
-        if (rerunMs > rerunShareMs) ++r.rerunsOver;
+        r.rerunMs += duration<double, std::milli>(entered - r.rerunFrom).count();
         r.rerunFrames += r.rerunDepth;
         r.rerunFrom = steady_clock::time_point{};
     }
