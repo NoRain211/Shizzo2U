@@ -45,6 +45,8 @@ static uint8_t stencil_shadow_flag;
 static uint32_t video_mode_flags;
 /* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
 static uint8_t side_setup[2];
+/* 0x8504ec: g_fighter_render_options. */
+static uint32_t fighter_render_options;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -57,6 +59,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address == 0x008504ecu && width == 4u) return (uint8_t *)&fighter_render_options;
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
     if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
     if (address == 0x00e65a98u && width == 4u) return (uint8_t *)&video_mode_flags;
@@ -89,6 +92,9 @@ static unsigned original_lockstep_frames, original_round_starts, original_stop_c
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
 static unsigned unloaded_slots; /* one bit per slot fighter_bank_unload was called for */
+static unsigned accessory_item_calls;
+static uint32_t accessory_item_options_seen;
+static bool fighter_render_invoke_item;
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
 static unsigned original_crouch_calls;
@@ -136,6 +142,18 @@ void sub_000376D0(void)
 void sub_00294C90(void) { recomp_runtime.registers.esp += 4u; }
 void sub_00295250(void) { recomp_runtime.registers.esp += 4u; }
 void sub_00295720(void) { recomp_runtime.registers.esp += 4u; }
+void sub_00053680(void)
+{
+    ++accessory_item_calls;
+    accessory_item_options_seen = *recomp_memory_u32(0x008504ecu);
+    recomp_runtime.registers.esp += 4u;
+}
+static unsigned decomp_item_calls;
+static void decomp_accessory_item(void)
+{
+    ++decomp_item_calls;
+    sub_00053680();
+}
 
 /* Stubs for the 39 hidden-draw hooks in live_fight.c. */
 static unsigned hidden_draw_body_calls;
@@ -160,7 +178,6 @@ DEFINE_HIDDEN_DRAW_STUB(002883D0, 0x002883d0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(002880F0, 0x002880f0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(002887D0, 0x002887d0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(00288200, 0x00288200u, 12u)
-DEFINE_HIDDEN_DRAW_STUB(0005B9C0, 0x0005b9c0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(00278720, 0x00278720u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(0026D3E0, 0x0026d3e0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(002811E0, 0x002811e0u, 0u)
@@ -195,6 +212,17 @@ void sub_0005A740(void)
 {
     ++fighter_render_calls;
     fighter_render_param3_seen = *recomp_memory_u32(recomp_runtime.registers.esp + 12u);
+    *recomp_memory_u32(0x008504ecu) = fighter_render_param3_seen;
+    if (fighter_render_invoke_item) {
+        const RecompFunction item = recomp_live_fight_lookup(0x00053680u);
+        if (item != NULL) {
+            recomp_runtime.registers.esp -= 4u;
+            item();
+        } else {
+            recomp_runtime.registers.esp -= 4u;
+            sub_00053680();
+        }
+    }
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -586,6 +614,7 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00288c00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) == NULL);
 
     /* Loopback (session enabled, Live off): Live lockstep stays NULL while
        hidden-draw hooks bind so RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 works. */
@@ -601,6 +630,8 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) != NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x0005b9c0u) == NULL); /* secondary fighter draw stays unskipped */
 
     /* Live: both Live lockstep and hidden-draw hooks bind; do-not-skip
        boundaries stay unbound. */
@@ -619,6 +650,8 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000ae300u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00281e00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000b0600u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x0005b9c0u) == NULL);
     /* draw_mesh_chunk: the shared leaf under every model draw, bound by
        game_render_state.c, so its callers decide what skips. */
     CHECK(recomp_live_fight_lookup(0x00287000u) == NULL);
@@ -641,7 +674,6 @@ static void test_hidden_draw_skips(void)
         {0x002880f0u, 8u},
         {0x002887d0u, 8u},
         {0x00288200u, 12u},
-        {0x0005b9c0u, 0u},
         {0x00278720u, 0u},
         {0x0026d3e0u, 0u},
         {0x002811e0u, 0u},
@@ -704,20 +736,28 @@ static void test_hidden_draw_skips(void)
     }
 
     /* fighter_render_task (0x0005a740): Option A ORs 0x8000 into param_3 (esp + 12)
-       during the call and restores the caller's stack slot afterward. */
+       during the call and restores the caller's stack slot afterward. Inside it,
+       fighter_accessory_item_update (0x00053680) clears the hook-added 0x8000 so
+       thrown-item movement (0x53ffb-0x54047) runs while model_draw still skips; a
+       caller-supplied 0x8000 (the warmup loop) stays set. */
     {
         const RecompFunction render_task = recomp_live_fight_lookup(0x0005a740u);
         CHECK(render_task != NULL);
         if (render_task != NULL) {
             const uint32_t orig_options = 0x00000123u;
+            fighter_render_invoke_item = true;
             skip_hidden_draw = false;
             fighter_render_calls = 0u;
             fighter_render_param3_seen = 0u;
+            accessory_item_calls = 0u;
+            accessory_item_options_seen = 0u;
             recomp_runtime.registers.esp = 0x1040u;
             *recomp_memory_u32(0x1040u + 12u) = orig_options;
             render_task();
             CHECK(fighter_render_calls == 1u);
             CHECK(fighter_render_param3_seen == orig_options);
+            CHECK(accessory_item_calls == 1u && accessory_item_options_seen == orig_options);
+            CHECK(*recomp_memory_u32(0x008504ecu) == orig_options);
             CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
 
@@ -727,8 +767,32 @@ static void test_hidden_draw_skips(void)
             render_task();
             CHECK(fighter_render_calls == 2u);
             CHECK(fighter_render_param3_seen == (orig_options | 0x8000u));
+            CHECK(accessory_item_calls == 2u && accessory_item_options_seen == orig_options);
+            CHECK(*recomp_memory_u32(0x008504ecu) == (orig_options | 0x8000u));
             CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+            /* Caller already set 0x8000: item update keeps 0x8000 set. */
+            const uint32_t caller_nodraw = orig_options | 0x8000u;
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = caller_nodraw;
+            render_task();
+            CHECK(fighter_render_calls == 3u);
+            CHECK(accessory_item_calls == 3u && accessory_item_options_seen == caller_nodraw);
+            /* The decompiled body runs in its place, with the same options. */
+            recomp_live_set_accessory_item_body(decomp_accessory_item);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = orig_options;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_options_seen == orig_options);
+            recomp_live_set_accessory_item_body(NULL);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = caller_nodraw;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_calls == 5u);
+            CHECK(*recomp_memory_u32(0x1040u + 12u) == caller_nodraw);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+            fighter_render_invoke_item = false;
         }
     }
 

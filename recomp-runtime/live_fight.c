@@ -137,6 +137,7 @@ enum {
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
     LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
     LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */
+    FIGHTER_RENDER_OPTIONS = 0x008504ecu, /* g_fighter_render_options */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
@@ -205,14 +206,16 @@ __attribute__((weak)) void recomp_live_tv_on_msg10_end(void) {}
    writes, exact RET N stack cleanup verified against /DOA2.xbe. 0x288aa0
    and 0x288e40 skip in game_render_draw.c; 0x000b0600 skips in
    game_hud_text.c.
+   fighter_draw_secondary (0x5b9c0) is intentionally NOT skipped so secondary
+   draws still step fighter_accessory_item_update (0x53680) through
+   live_fighter_render_task while skipping mesh/attachment submission.
    Some skipped bodies do call CRT _rand (0x3352a4): draw_stage_twinkle_points
-   directly, and fighter_draw (0x5b490, via 0x60d40) under
-   fighter_draw_secondary and the mirror and shadow passes. Its LCG at
-   ptd+0x14 is snapshotted guest RAM, so a skip leaves it at a different value
-   after a hidden rerun. That is safe only while no gameplay path reads _rand
-   in a Live session: the one known reader, the 0x11810 CPU crouch fallback,
-   is hooked above, and _rand is time-seeded per peer, so it never matched
-   across peers. */
+   directly, and fighter_draw (0x5b490, via 0x60d40) under the mirror and
+   shadow passes. Its LCG at ptd+0x14 is snapshotted guest RAM, so a skip
+   leaves it at a different value after a hidden rerun. That is safe only while
+   no gameplay path reads _rand in a Live session: the one known reader, the
+   0x11810 CPU crouch fallback, is hooked above, and _rand is time-seeded per
+   peer, so it never matched across peers. */
 #define RECOMP_HIDDEN_DRAW_SKIP(hex, ret_bytes) \
     extern void sub_##hex(void); \
     static void skip_##hex(void) \
@@ -233,9 +236,6 @@ RECOMP_HIDDEN_DRAW_SKIP(002883D0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(002880F0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(002887D0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(00288200, 12u) /* RET 0xc */
-
-/* Secondary fighter draw (tail-jumps to fighter_draw, cdecl RET). */
-RECOMP_HIDDEN_DRAW_SKIP(0005B9C0, 0u)  /* fighter_draw_secondary */
 
 /* Offscreen mirror, shadow-map, bloom and distortion passes (11 functions). */
 RECOMP_HIDDEN_DRAW_SKIP(00278720, 0u)  /* stage_shadow_map_render (RET) */
@@ -287,9 +287,15 @@ RECOMP_HIDDEN_DRAW_SKIP(001AA820, 0u)  /* stage25_draw_uv_scroll_layers */
 
 #undef RECOMP_HIDDEN_DRAW_SKIP
 
+/* True only inside sub_0005A740 when live_fighter_render_task itself set bit 15
+   (0x8000) in param_3; never live across a frame boundary. */
+static bool hidden_nodraw_added;
+
 /* fighter_render_task (0x5a740, cdecl RET): still simulates cloth/hair/strands
    and updates state, while setting bit 15 (0x8000) in param_3 (esp + 12) so
-   mesh draw submission skips on hidden frames. Caller stack is restored. */
+   mesh skinning skips on hidden frames. live_accessory_item_update clears that
+   hook-added bit around 0x53680 so thrown-item pose writeback (0x53ffb-0x54047)
+   runs while model_draw (0x288aa0) still skips. Caller stack is restored. */
 extern void sub_0005A740(void);
 static void live_fighter_render_task(void)
 {
@@ -300,9 +306,39 @@ static void live_fighter_render_task(void)
     const uint32_t options_arg = recomp_runtime.registers.esp + 12u;
     uint32_t *const slot = recomp_memory_u32(options_arg);
     const uint32_t saved = *slot;
+    const bool prev = hidden_nodraw_added;
+    hidden_nodraw_added = (saved & 0x8000u) == 0u;
     *slot = saved | 0x8000u;
     sub_0005A740();
+    hidden_nodraw_added = prev;
     *recomp_memory_u32(options_arg) = saved;
+}
+
+extern void sub_00053680(void); /* fighter_accessory_item_update */
+/* fighter_accessory_item_update (0x53680, cdecl RET): bit 15 of
+   g_fighter_render_options skips the item's rotation/translation writeback at
+   0x53ffb-0x54047 as well as model_draw (0x288aa0). Clear the bit when
+   live_fighter_render_task added it so the item moves identically on hidden
+   frames while model_draw suppresses drawing; keep a caller-supplied 0x8000
+   (fighter_draw's warmup loop). */
+static RecompFunction accessory_item_body = sub_00053680; /* or the decompiled body */
+
+void recomp_live_set_accessory_item_body(RecompFunction body)
+{
+    accessory_item_body = body != NULL ? body : sub_00053680;
+}
+
+static void live_accessory_item_update(void)
+{
+    if (!hidden_nodraw_added) {
+        accessory_item_body();
+        return;
+    }
+    uint32_t *const options = recomp_memory_u32(FIGHTER_RENDER_OPTIONS);
+    const uint32_t saved = *options;
+    *options = saved & ~0x8000u;
+    accessory_item_body();
+    *recomp_memory_u32(FIGHTER_RENDER_OPTIONS) = saved;
 }
 
 /* fighter_stencil_shadow_draw_hook (0x632e0, cdecl RET): consumes the pending
@@ -601,8 +637,6 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x002880f0u: return skip_002880F0;
     case 0x002887d0u: return skip_002887D0;
     case 0x00288200u: return skip_00288200;
-    /* Secondary fighter draw. */
-    case 0x0005b9c0u: return skip_0005B9C0;
     /* Offscreen mirror, shadow-map, bloom and distortion passes. */
     case 0x00278720u: return skip_00278720;
     case 0x0026d3e0u: return skip_0026D3E0;
@@ -615,8 +649,10 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x002768a0u: return skip_002768A0;
     case 0x0027be10u: return skip_0027BE10;
     case 0x0027c400u: return skip_0027C400;
-    /* Fighter render task (Option A: keep simulation, set bit 15 skip-draw). */
+    /* Fighter render task (keep simulation, set bit 15 skip-draw; clear bit 15
+       around accessory item update so thrown-item pose writeback runs). */
     case 0x0005a740u: return live_fighter_render_task;
+    case 0x00053680u: return live_accessory_item_update;
     /* Fighter mesh list, attachment skinning and stencil shadows. */
     case 0x0005aef0u: return skip_0005AEF0;
     case 0x00063940u: return skip_00063940;
