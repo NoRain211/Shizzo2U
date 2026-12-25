@@ -1378,6 +1378,10 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
         std::fprintf(stderr, "recomp live: no route to the opponent; the game keeps its own lockstep\n");
         return;
     }
+    /* The handshake's last act (0xd1205 in DOA2U) resumed the frozen fight tasks, which run
+       one step later in this scheduler pass, before the frame boundary that starts the
+       session; nothing writes the pads in between. Clear them now so that step reads the
+       same neutral pads on both sides, not each side's last lockstep pads. */
     clearSessionPads();
     const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
     clearRanges(cfg->fight.round_start_clear_ranges, cfg->fight.round_start_clear_range_count);

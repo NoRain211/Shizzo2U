@@ -49,10 +49,12 @@ typedef struct RecompGameRollbackConfig {
         /* Xbox Live session and lockstep tables. */
         uint32_t session_players;       /* g_session_player_record_ptrs[8] */
         uint32_t session_player_count;  /* g_session_player_count */
-        uint32_t session_player0_flags; /* g_session_players[0] + host_flag_offset */
+        uint32_t session_player0_flags; /* g_session_players[0] + 0x5c, bit 7 = host */
         uint32_t session_player_stride; /* bytes per session player entry */
         uint32_t online_users;          /* g_online_users (XUID at +0) */
         uint32_t local_xuid;            /* g_local_xuid (8 bytes) */
+        /* The game's own lockstep participants, XUIDs refreshed from the session
+           table whenever g_match_role changes; bit 0 of the flags marks them usable. */
         uint32_t lockstep_flags;        /* g_online_lockstep_flags */
         uint32_t lockstep_player0;      /* g_lockstep_player0_id (8 bytes) */
         uint32_t lockstep_player1;      /* g_lockstep_player1_id (8 bytes) */
@@ -70,6 +72,9 @@ typedef struct RecompGameRollbackConfig {
         uint32_t live_overlay_save_addr;
         const char *const *live_page_names;
         size_t live_page_name_count;
+        /* Pages that edit the profile. live_voice_settings_update calls
+           profile_main_save on the frame it starts leaving, 30 frames before the
+           stack pops the page, so the write lands while the page is on top. */
         uint64_t live_page_save_mask;
         uint32_t match_role_addr;
     } state;

@@ -22,8 +22,65 @@ static const RecompRamRange doa2u_hash_kept[] = {
     {0x008a5768u, 0x008a612cu},
 };
 
-/* Sorted per-player / demo / write-only ranges inside doa2u_hash_kept that
-   Live desync checks ignore (documented in live_fight_rules.c). */
+/* Inside the block, what each player's own widescreen and 5.1 choices
+   shape, which the fight never reads back: camera_setup_view_cone's copy
+   of the camera (16:9 frames it from elsewhere), its field of view and
+   view cone, the D3D world, view and projection matrices and a
+   view-projection one, the music track and the counter that rotates it
+   (0x879bf0: every match load advances it, and it skips tracks this side's
+   save has not unlocked). Each side's pause menu is
+   local too: g_pause_menu_player (0x878390, the side whose menu is open)
+   and g_pause_menu_open (0x87ae02) are written by the pause poll
+   (pause_menu_poll 0xdbb90 -> pause_menu_open 0xdbb50) and read only by
+   the menu (pause_menu_page_update 0xdb400), the HUD and draw code, never
+   by a fight update, so a pause on one side alone leaves both fights
+   identical. The same holds for g_language (0x878393, set by Options ->
+   Language and read only by localized text and menu draws) and g_launch_data
+   (0x879cf0-0x87a8f0, XAPI's 3072-byte LAUNCH_DATA buffer, read at boot by
+   game_init 0xff312 / FUN_000dab30 and written only by relaunch/dashboard/Live
+   menu UI 0xda4d0, 0x26960, 0x1368e0, 0x12fbb0, 0x2ac7a0-0x2afee0; 0x87a8f0 is
+   the next battle global, read by battle_state_round_result 0xcebc7).
+   Also what the title and menu demo scenes leave behind (marked "demo"):
+   their manager's state (0x87d578-0x87d644, 0x87f2b0-0x87f51c; the scene
+   is picked at random) and the fight state their fights write and a Live
+   fight's first frames do not: copies of fighter positions, vectors,
+   matrix rows and the last scene's partner record and winner.
+   Two sides with different menu histories differ there from frame 0; a
+   fresh runner holds zeros in that fight state. Each run is a span where
+   two runners' desync dumps differed, rounded out to whole dwords (each
+   scene leaves different values, so different bytes of a field differ)
+   unless that would take in a byte the fight or the select screen reads;
+   those bytes (0x877c94-0x877cb8, 0x87d3b7, 0x87d498-0x87d49d, 0x87d5a4,
+   0x87d63c, 0x87f51d) stay in. Inside the first, the demo bytes 0x877c96
+   and 0x877ca4-0x877ca5 go: the latter is read only by 0x53680, which
+   fighter_render_task calls to draw.
+   The match load keeps two stages loaded (its cache at 0x8a3fec) and puts a
+   new one in whichever slot is free, so which slot holds the stage
+   (g_stage_slot, 0x8783a9) and what the other holds (g_stage_ids,
+   0x87cfa4) follow each side's earlier fights; the fight reads the stage
+   through the slot, so both sides play the same one.
+   A fighter's model has two slots per side in the same way (its cache at
+   0x8a3fac): 0xd54d0 takes the side's other slot when that one already holds
+   the character and costume, so the slot each side's model is in (the side
+   record's +0x22, 0x87ae52 and 0x87aee6) follows each runner's earlier
+   matches. The fight reads the model's sections through the slot
+   (char_data_section 0xd3360), and their pointers already stay out.
+   Offline 2P Versus's stage rotation (0x8783b5) and its Tag (0x87d3ec) and
+   Team (0x87d48c) siblings in FUN_000c7c80 are never read in Live (DAT_00877c9b
+   is 1 online), and the attack hitbox radii 0x87d408-0x87d480 are read only for
+   the slots a move turns on, whose positions (0x877cb8) already stay out.
+   Also per-player or never read by a Live fight: g_language (0x878393, UI/HUD
+   text only); XGetLaunchInfo's result (0x877ca8), launch type (0x87d230) and
+   3 KB LAUNCH_DATA buffer (0x879cf0-0x87a8f0); the dynamic XPhysicalAlloc /
+   VirtualAlloc and model-section pointer table (0x87cfc0-0x87d0c8, written by
+   FUN_000d8500, fighter_slot_model_setup and FUN_00282390); write-only round-end
+   and offline 1P bytes (0x877c98-0x877c9a, 0x877cb5, 0x8783a0-0x8783a2, zero
+   readers in the XBE); offline continue countdown (0x879c58), ladder check
+   (0x87d3f0-0x87d3f2) and score/win accumulators (0x87d3f8-0x87d400); the
+   HUD-only stage-effect flash flag (0x87d22c, written using CRT _rand() in
+   FUN_00188d90); and the full demo scene manager block (0x87f534-0x87f53c,
+   whose 0x87f537 and 0x87f53b bytes demo_scene_state_reset leaves behind).
+   Sorted, inside doa2u_hash_kept. */
 static const RecompRamRange doa2u_hash_own[] = {
     {0x00877c24u, 0x00877c28u}, {0x00877c6cu, 0x00877c70u}, /* g_view_half_sin_x */
     {0x00877c78u, 0x00877c94u}, /* demo */
@@ -85,9 +142,25 @@ _Static_assert(sizeof doa2u_hash_kept / sizeof *doa2u_hash_kept + 1u +
     sizeof doa2u_hash_own / sizeof *doa2u_hash_own <= RECOMP_SNAPSHOT_HASH_RANGES,
     "doa2u_hash_ignored would overflow RECOMP_SNAPSHOT_HASH_RANGES");
 
-/* Zeroed at round start and again at session start (netplay_session.cpp):
-   g_pad_state slots 0..3 and 5..6, g_player_pads 0..3, hurtbox slots and
-   g_spectator_view_mode. */
+/* Both sides, at the round start and again at the session's start: the pad
+   records still hold this side's last pad before the session (the A that
+   picked the rematch) and its edges, and frame 0 would turn them into a press
+   on one side only. Clear the ports' and the
+   session slots' records in g_pad_state (0xa94a70, 0x30 each: buttons,
+   held, pressed, released, repeated presses, analog buttons and sticks, at
+   +0x24 the D-pad as two axes, then at +0x28 the key-repeat latch, the last
+   new press, and at +0x2c its hold count; input_update_pad_state writes them
+   all) and the four players' copies in g_player_pads (0x87d260). Left set, the latch keeps each
+   side's last frontend press, such as the stage chooser's last direction
+   against the other side's A. fighter_hit_shape_slot_load (0xe9c90) fills each
+   fighter's 16 move slots as moves start, by the slot's type at 0x87d4a0:
+   type 1 a vector (0x87a948, 0x10 each) and a float (0x878310), type 3 two
+   vectors (0x877f00, 0x20 each) and a float (0x87ad80). The slots the last
+   match's unsynced end (win poses, results) left differ per side, so both
+   sides start clear. g_spectator_view_mode (0x875c10): a spectator copies the host's broadcast view mode here
+   (spectator_apply_host_state, 0x100970) and only the watch state zeroes it, so
+   a fighter who last watched starts with the last one, and the fight's draw and
+   bone code branch on it. */
 static const RecompRamRange doa2u_session_clear_ranges[] = {
     {0x00a94a70u, 0x00a94b30u}, /* g_pad_state slots 0..3 (4 x 0x30) */
     {0x00a94b60u, 0x00a94bc0u}, /* g_pad_state slots 5..6 (2 x 0x30) */
@@ -99,12 +172,17 @@ static const RecompRamRange doa2u_session_clear_ranges[] = {
     {0x00875c10u, 0x00875c11u}, /* g_spectator_view_mode */
 };
 
-/* Zeroed once at round start before the first fight step runs. */
+/* A demo can leave attack slots active. Cleared once at round start, before
+   fighter_hitbox_test runs: by the next frame boundary the fight may already
+   have loaded its own slots. */
 static const RecompRamRange doa2u_round_start_clear_ranges[] = {
     {0x0087d320u, 0x0087d35cu}, /* both fighters' 15 attack slot flag/index pairs */
 };
 
-/* Audio worker counters and QPC bookkeeping ignored by SyncTest. */
+/* Audio worker counters and their copies on worker stacks advance with host
+   scheduling, not with the frame. Rollback excludes audio the same way. The
+   last two are QPC bookkeeping: frame start/elapsed/fps and the task
+   scheduler's last QPC, host-time observations and not simulation state. */
 static const RecompRamRange doa2u_synctest_ram_ignore[] = {
     {0x00f2ad60u, 0x00f2adb0u},
     {0x00f3e800u, 0x00f3e810u},

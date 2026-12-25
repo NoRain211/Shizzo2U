@@ -6,6 +6,13 @@
 
 #include <string.h>
 
+/* One session player's record (g_session_player_records, 8 x 0x30): XUID at +0,
+   the peer's sockaddr at +0x14 with sin_addr at +0x18, and +0x2c marks the
+   local player. session_players points at one record per session slot.
+   Two Live page stacks share one layout: the pages at +0, the top's index at
+   +0x96 (a signed byte; the 32 dwords end at +0x80) and a flag at +0x9c that
+   live_page_apply_navigation sets while a page is up. Both games' records match;
+   addresses in the comments below are DOA2U's. */
 enum {
     SESSION_PLAYER_XUID = 0x00u,
     SESSION_PLAYER_SOCKADDR_INA = 0x18u,
@@ -100,9 +107,10 @@ static uint32_t session_player_address(uint64_t xuid)
 
 /* The pair the game's own lockstep picked, which in a 3+ player session need
    not be slots 0 and 1. Sets flagged while bit 0 of the lockstep flags names
-   that pair; the game then never reads the slots, so the caller must not fall
-   back to them. False when it cannot name both, or the local player is neither
-   participant (a spectator). */
+   that pair; the game then never reads the slots (online_get_local_player_slot
+   0x298f70 answers -1 for a local XUID matching neither participant), so the
+   caller must not fall back to them. False when it cannot name both, or the
+   local player is neither participant (a spectator). */
 static bool lockstep_fight_pair(uint32_t *local, uint32_t *opponent, bool *flagged)
 {
     const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
@@ -316,8 +324,8 @@ RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina)
         return action;
     }
     /* The dropped opponent was the host: only the first remaining member in
-       g_session_players should handle type 6 and migrate the session, matching
-       retail's slot-0 election. */
+       g_session_players should handle type 6 and call FUN_002a29c0 to migrate
+       the session, matching retail's slot-0 election (FUN_00293610). */
     if (successor_member == 0u) return action;
     if (session_member_is_local(successor_member, true)) {
         action.kind = RECOMP_GAME_LIVE_LEAVE_LOCAL;
@@ -337,8 +345,9 @@ bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)
        else's fight. */
     if (flagged) return false;
     /* Without the lockstep pair the game itself takes slots 0 and 1 as the
-       fighters and the slot marked at +0x2c as the local one, in a lobby of any
-       size. A spectator sits outside slots 0 and 1, so neither slot carries its
+       fighters and the slot marked at +0x2c as the local one
+       (online_get_local_player_slot 0x298f70), in a lobby of any size. A
+       spectator sits outside slots 0 and 1, so neither slot carries its
        marks and the slots name no local fighter. */
     return slot_fight_pair(local, opponent);
 }
