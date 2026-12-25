@@ -291,6 +291,26 @@ shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
 runner on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
 
+## Dead or Alive 1 Ultimate
+
+DOA1U's own Live pages run on the same adapter, matchmaker and accounts. Its
+entry points are in `doa1u_sdk_config.c` (`.live`), and `live_game_datagram.c`
+holds its packet rules, which differ from DOA2U's in message types 8, 15, 16
+(subtype 4) and 21. Two scripted runners on one machine have logged on, met
+through Quick Match, chatted, and played a match and a rematch.
+
+- Fights run on the game's own lockstep netcode. Rollback, DOA TV and voice
+  chat are DOA2U only.
+- Both games have title ID `54430006`. Their builds differ, and the matchmaker
+  keeps players on different builds out of each other's searches, sessions,
+  invites, chat and DOA TV; a friend in the other game shows as online only.
+- Both games open and save the same profile (`ups.dat`), encrypted under the
+  account's MAC. With `RECOMP_LIVE=0` there is no such MAC, so either game calls a
+  profile made with Live on damaged and offers to delete it. Answer No.
+- When Live is on but cannot start (a damaged `live-identity.bin`, or a
+  malformed `RECOMP_LIVE_SERVER`), DOA1U stops with a message instead of
+  offering to delete that profile. Having no network is not such a failure.
+
 ## Limits
 
 - Voice chat has only run in unit tests so far; live two-machine audio and

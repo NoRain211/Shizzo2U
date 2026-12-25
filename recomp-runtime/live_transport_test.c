@@ -13,11 +13,13 @@
 
 #include "live_transport.h"
 
+#include "doa1u_sdk_config.h"
 #include "netplay_wire.h"
 #include "kernel_abi.h"
 #include "live_backend.h"
 #include "live_session.h"
 #include "matchmaker_wire.h"
+#include "xdk5849_config.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -629,12 +631,19 @@ static void check_game_datagrams(void)
     check("a start with a 200-batch delay is dropped", !recomp_live_game_datagram_ok(d, 0xfu + 2u * 20u));
 
     memset(d, 0, sizeof d);
+    d[2] = 8u;
+    check("doa2u type 8 (20 bytes) passes", recomp_live_game_datagram_ok(d, 20u));
+    check("doa1u type 8 (0x1c bytes) is dropped on doa2u", !recomp_live_game_datagram_ok(d, 0x1cu));
+    memset(d, 0, sizeof d);
     d[2] = 7u;
     d[3] = 3u;
     check("three 10-byte records pass", recomp_live_game_datagram_ok(d, 4u + 30u));
     check("a record count the length disagrees with is dropped", !recomp_live_game_datagram_ok(d, 4u + 20u));
     d[2] = 21u;
     check("a recent player's record passes", recomp_live_game_datagram_ok(d, 0x60u));
+    memset(d + 0x0bu, 'X', 0x27u);
+    check("a doa2u recent player whose ascii name runs on is dropped", !recomp_live_game_datagram_ok(d, 0x60u));
+    memset(d + 0x0bu, 0, 0x27u);
     memset(d + 0x32u, 'A', 32u);
     check("a recent player whose wide name runs on is dropped", !recomp_live_game_datagram_ok(d, 0x60u));
     memset(d, 0, sizeof d);
@@ -644,6 +653,11 @@ static void check_game_datagrams(void)
     d[0x17] = 0x19u;
     check("a match message passes", recomp_live_game_datagram_ok(d, 3u + 0x19u));
     check("a match message the length disagrees with is dropped", !recomp_live_game_datagram_ok(d, 3u + 0x1au));
+    d[0x13] = 4u;
+    d[0x17] = 0x70u; d[0x18] = 0x01u;
+    check("doa2u msg10 subtype 4 (0x170) passes", recomp_live_game_datagram_ok(d, 3u + 0x170u));
+    d[0x17] = 0xa2u; d[0x18] = 0x01u;
+    check("doa1u msg10 subtype 4 (0x1a2) is dropped on doa2u", !recomp_live_game_datagram_ok(d, 3u + 0x1a2u));
     d[0x13] = 5u; d[0x16] = 0x80u; /* subtype 5 with its high flag */
     d[0x17] = 0x9du; d[0x18] = 0x01u;
     check("a whole batch record passes", recomp_live_game_datagram_ok(d, 3u + 0x19du));
@@ -661,6 +675,126 @@ static void check_game_datagrams(void)
     check("a record shorter than its header is dropped", !recomp_live_game_datagram_ok(d, 3u + 0x15u));
     d[2] = 3u;
     check("more than the game's buffer is dropped", !recomp_live_game_datagram_ok(d, 0x32au));
+
+    /* DOA1U packet rules (verified against Doa1.xbe 0x00081d10 and its senders). */
+    recomp_xdk5849_set_config(&recomp_xdk5849_doa1u);
+
+    memset(d, 0, sizeof d);
+    d[2] = 0u;
+    memcpy(d + 3u, "kasumi", 7u);
+    check("doa1u join passes", recomp_live_game_datagram_ok(d, 0x3cu));
+    memset(d + 3u, 'A', 16u);
+    check("doa1u join with unterminated name is dropped", !recomp_live_game_datagram_ok(d, 0x3cu));
+    memset(d + 3u, 0, 16u);
+    memset(d + 0x13u, 'A', 32u);
+    check("doa1u join with unterminated wide name is dropped", !recomp_live_game_datagram_ok(d, 0x3cu));
+
+    memset(d, 0, sizeof d);
+    d[2] = 2u; d[0x34] = 1u;
+    check("doa1u joined session passes", recomp_live_game_datagram_ok(d, 0x39u + 0x5eu));
+    memset(d + 3u, 'A', 34u);
+    check("doa1u joined session with unterminated name is dropped", !recomp_live_game_datagram_ok(d, 0x39u + 0x5eu));
+
+    memset(d, 0, sizeof d);
+    check("doa1u type 3 passes", (d[2] = 3u, recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 5 passes", (d[2] = 5u, recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 11 passes", (d[2] = 11u, recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 17 passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 4 is dropped", (d[2] = 4u, !recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 18 is dropped", (d[2] = 18u, !recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 22 is dropped", (d[2] = 22u, !recomp_live_game_datagram_ok(d, 3u)));
+    check("doa1u type 6 passes", (d[2] = 6u, recomp_live_game_datagram_ok(d, 11u)));
+    check("doa1u type 6 wrong size is dropped", !recomp_live_game_datagram_ok(d, 10u));
+    d[2] = 7u; d[3] = 2u;
+    check("doa1u type 7 passes", recomp_live_game_datagram_ok(d, 24u));
+    check("doa1u type 7 wrong size is dropped", !recomp_live_game_datagram_ok(d, 14u));
+
+    /* Type 8: 0x1c bytes in DOA1U (DOA2U's 20 bytes must drop). */
+    memset(d, 0, sizeof d);
+    d[2] = 8u;
+    check("doa1u type 8 (0x1c bytes) passes", recomp_live_game_datagram_ok(d, 0x1cu));
+    check("doa2u type 8 (20 bytes) is dropped on doa1u", !recomp_live_game_datagram_ok(d, 20u));
+    check("doa1u type 8 oversized is dropped", !recomp_live_game_datagram_ok(d, 0x1du));
+
+    /* Type 9: lockstep normal & start batch. */
+    memset(d, 0, sizeof d);
+    d[2] = 9u;
+    check("doa1u lockstep batch passes", recomp_live_game_datagram_ok(d, 0xfu + 2u * 20u));
+    memset(d + 3u + 8u, 0xff, 4u);
+    d[3u + 0x10u] = 2u; d[3u + 0x11u] = 3u;
+    check("doa1u lockstep start passes", recomp_live_game_datagram_ok(d, 0xfu + 2u * 20u));
+    d[3u + 0x10u] = 5u;
+    check("doa1u lockstep start with 5 frames is dropped", !recomp_live_game_datagram_ok(d, 0xfu + 2u * 20u));
+
+    /* Types 10, 12, 13, 14. */
+    memset(d, 0, sizeof d);
+    d[2] = 10u; d[3] = 2u;
+    check("doa1u type 10 passes", recomp_live_game_datagram_ok(d, 8u + 2u * 0x5eu));
+    memset(d + 8u + 0x3cu, 'W', 32u);
+    check("doa1u type 10 unterminated wide name is dropped", !recomp_live_game_datagram_ok(d, 8u + 2u * 0x5eu));
+    memset(d, 0, sizeof d);
+    d[2] = 12u; d[0x1b] = 1u;
+    check("doa1u type 12 passes", recomp_live_game_datagram_ok(d, 0x20u + 0x5eu));
+    d[2] = 13u;
+    check("doa1u type 13 passes", recomp_live_game_datagram_ok(d, 4u));
+    d[2] = 14u;
+    check("doa1u type 14 passes", recomp_live_game_datagram_ok(d, 0x34u));
+    memset(d + 3u, 'A', 34u);
+    check("doa1u type 14 unterminated name is dropped", !recomp_live_game_datagram_ok(d, 0x34u));
+
+    /* Type 15: DOA1U has a 4-entry table (0x002e641c) with only handlers 0 (0x1c) and 1 (0x15) on wire. */
+    memset(d, 0, sizeof d);
+    d[2] = 15u;
+    d[3] = 0u; d[0x13] = 0x1cu;
+    check("doa1u msg0f handler 0 (0x1c) passes", recomp_live_game_datagram_ok(d, 0x15u + 0x1cu));
+    d[0x13] = 0x14u;
+    check("doa1u msg0f handler 0 with doa2u size (0x14) is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x14u));
+    d[0x13] = 0u;
+    check("doa1u msg0f handler 0 empty is dropped", !recomp_live_game_datagram_ok(d, 0x15u));
+    check("doa1u msg0f empty is not an expected drop", !recomp_live_game_datagram_expected_drop(d, 0x15u));
+    d[3] = 1u; d[0x13] = 0x15u;
+    check("doa1u msg0f handler 1 (0x15) passes", recomp_live_game_datagram_ok(d, 0x15u + 0x15u));
+    d[0x13] = 0x1cu;
+    check("doa1u msg0f handler 1 wrong size is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x1cu));
+    d[3] = 2u; d[0x13] = 0x1cu;
+    check("doa1u msg0f builder index 2 is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x1cu));
+    d[3] = 3u; d[0x13] = 0x15u;
+    check("doa1u msg0f builder index 3 is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x15u));
+    d[3] = 4u; d[0x13] = 0x54u;
+    check("doa1u msg0f out-of-table index 4 is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x54u));
+
+    /* Type 16: DOA1U subtype 4 is 0x1a2 (DOA2U's 0x170 must drop). */
+    memset(d, 0, sizeof d);
+    d[2] = 16u;
+    d[0x13] = 4u;
+    d[0x17] = 0xa2u; d[0x18] = 0x01u;
+    check("doa1u msg10 subtype 4 (0x1a2) passes", recomp_live_game_datagram_ok(d, 3u + 0x1a2u));
+    d[0x17] = 0x70u; d[0x18] = 0x01u;
+    check("doa2u msg10 subtype 4 (0x170) is dropped on doa1u", !recomp_live_game_datagram_ok(d, 3u + 0x170u));
+    d[0x13] = 2u; d[0x17] = 0x1du; d[0x18] = 0u;
+    check("doa1u msg10 subtype 2 (0x1d) passes", recomp_live_game_datagram_ok(d, 3u + 0x1du));
+    d[0x13] = 3u; d[0x17] = 0x21u;
+    check("doa1u msg10 subtype 3 (0x21) passes", recomp_live_game_datagram_ok(d, 3u + 0x21u));
+    d[0x13] = 5u; d[0x17] = 0x9du; d[0x18] = 0x01u;
+    check("doa1u msg10 subtype 5 (0x19d) passes", recomp_live_game_datagram_ok(d, 3u + 0x19du));
+    d[0x13] = 10u; d[0x17] = 0x19u; d[0x18] = 0u;
+    check("doa1u msg10 subtype 10 (0x19) passes", recomp_live_game_datagram_ok(d, 3u + 0x19u));
+    d[0x13] = 11u; d[0x17] = 0x18u;
+    check("doa1u msg10 default subtype (0x18) passes", recomp_live_game_datagram_ok(d, 3u + 0x18u));
+
+    /* Types 19, 20, and 21 (binary stats at +0x0b..+0x31, wide name at +0x32). */
+    memset(d, 0, sizeof d);
+    d[2] = 19u;
+    check("doa1u type 19 passes", recomp_live_game_datagram_ok(d, 0x78u));
+    d[2] = 20u;
+    check("doa1u type 20 passes", recomp_live_game_datagram_ok(d, 200u));
+    d[2] = 21u;
+    memset(d + 0x0bu, 0xff, 0x27u); /* binary stats with no NUL byte */
+    check("doa1u type 21 with binary stats passes", recomp_live_game_datagram_ok(d, 0x60u));
+    memset(d + 0x32u, 'A', 32u);
+    check("doa1u type 21 with unterminated wide name is dropped", !recomp_live_game_datagram_ok(d, 0x60u));
+
+    recomp_xdk5849_set_config(&recomp_xdk5849_doa2u);
 }
 
 /* The next packet at this socket is this game datagram. */
