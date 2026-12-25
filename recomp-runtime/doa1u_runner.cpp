@@ -52,6 +52,8 @@ RecompFunction recomp_program_lookup(std::uint32_t address);
 #endif
 
 static RecompInputPulseSource inputPulses;
+static RecompInputPulseSource port2Pulses;
+static bool port2Scripted;
 static bool scriptedInputOnly;
 static bool precompileShaders;
 static bool guestRamWriteWatch;
@@ -83,6 +85,14 @@ static void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
 
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
+    if (port == 1u && port2Scripted) {
+        port2Pulses.sample_count = inputPulses.sample_count > 0u ? inputPulses.sample_count - 1u : 0u;
+        const bool sampled = recomp_input_pulse_source_sample(&port2Pulses, gamepad);
+        quitPrompt(port, sampled ? gamepad : nullptr);
+        if (!sampled) recomp_rebind_release(port);
+        else if (!recomp_quit_prompt_open()) recomp_rebind_filter(port, gamepad);
+        return sampled;
+    }
     if (port != 0u) {
         const bool sampled = !scriptedInputOnly && recomp_input_host_sample(port, gamepad);
         quitPrompt(port, sampled ? gamepad : nullptr);
@@ -145,12 +155,17 @@ int main(int argc, char **argv)
     std::string xbePath, discRoot, expectStop, milestoneLog;
     recomp_rebind_load();
     recomp_input_pulse_source_init(&inputPulses, recomp_input_host_sample, 0u);
+    recomp_input_pulse_source_init(&port2Pulses, nullptr, 0u);
 
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--input-script-only") {
             scriptedInputOnly = true;
             inputPulses.base = nullptr;
+            continue;
+        }
+        if (argument == "--input-port2-connected") {
+            port2Scripted = true;
             continue;
         }
         if (argument == "--precompile-shaders") {
@@ -179,11 +194,72 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        if ((argument == "--input-buttons-pulse-at" || argument == "--input-port2-buttons-pulse-at") && i + 2 < argc) {
+            const std::string value = argv[++i], maskValue = argv[++i];
+            std::uint64_t poll = 0u;
+            std::uint16_t mask = 0u;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), poll);
+            const auto parsedMask = std::from_chars(maskValue.data(), maskValue.data() + maskValue.size(), mask);
+            RecompInputPulseSource *target = argument == "--input-port2-buttons-pulse-at" ? &port2Pulses : &inputPulses;
+            if (argument == "--input-port2-buttons-pulse-at") port2Scripted = true;
+            if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() ||
+                parsedMask.ec != std::errc() || parsedMask.ptr != maskValue.data() + maskValue.size() ||
+                mask == 0u || (mask & 0xff00u) != 0u ||
+                !recomp_input_pulse_source_add_buttons_poll(target, poll, mask)) {
+                std::cerr << "recomp runner: invalid button poll/mask or too many pulses\n";
+                return 64;
+            }
+            continue;
+        }
+        if ((argument == "--input-analog-pulse-at" || argument == "--input-port2-analog-pulse-at") && i + 2 < argc) {
+            const std::string value = argv[++i], indexValue = argv[++i];
+            std::uint64_t poll = 0u;
+            std::uint32_t index = 0u;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), poll);
+            const auto parsedIndex = std::from_chars(indexValue.data(), indexValue.data() + indexValue.size(), index);
+            RecompInputPulseSource *target = argument == "--input-port2-analog-pulse-at" ? &port2Pulses : &inputPulses;
+            if (argument == "--input-port2-analog-pulse-at") port2Scripted = true;
+            if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() ||
+                parsedIndex.ec != std::errc() || parsedIndex.ptr != indexValue.data() + indexValue.size() ||
+                index >= RECOMP_INPUT_ANALOG_BUTTON_COUNT ||
+                !recomp_input_pulse_source_add_analog_poll(target, poll,
+                    static_cast<std::uint8_t>(index), RECOMP_INPUT_ANALOG_PRESSED)) {
+                std::cerr << "recomp runner: invalid analog poll/index or too many pulses\n";
+                return 64;
+            }
+            continue;
+        }
+        if (argument == "--input-analog-pulse-every" && i + 4 < argc) {
+            const std::string firstValue = argv[++i], periodValue = argv[++i], lastValue = argv[++i],
+                indexValue = argv[++i];
+            std::uint64_t first = 0u, period = 0u, last = 0u;
+            std::uint32_t index = 0u;
+            const auto parsedFirst = std::from_chars(firstValue.data(), firstValue.data() + firstValue.size(), first);
+            const auto parsedPeriod = std::from_chars(periodValue.data(), periodValue.data() + periodValue.size(), period);
+            const auto parsedLast = std::from_chars(lastValue.data(), lastValue.data() + lastValue.size(), last);
+            const auto parsedIndex = std::from_chars(indexValue.data(), indexValue.data() + indexValue.size(), index);
+            if (parsedFirst.ec != std::errc() || parsedFirst.ptr != firstValue.data() + firstValue.size() ||
+                parsedPeriod.ec != std::errc() || parsedPeriod.ptr != periodValue.data() + periodValue.size() ||
+                parsedLast.ec != std::errc() || parsedLast.ptr != lastValue.data() + lastValue.size() ||
+                parsedIndex.ec != std::errc() || parsedIndex.ptr != indexValue.data() + indexValue.size() ||
+                index >= RECOMP_INPUT_ANALOG_BUTTON_COUNT ||
+                !recomp_input_pulse_source_add_analog_repeat(&inputPulses, first, period, last,
+                    static_cast<std::uint8_t>(index))) {
+                std::cerr << "recomp runner: invalid analog repeat or too many rules\n";
+                return 64;
+            }
+            continue;
+        }
         if ((argument != "--xbe" && argument != "--disc-root" &&
              argument != "--expect-stop" && argument != "--milestone-log") || i + 1 >= argc) {
             std::cerr << "usage: recomp_doa1u_runner --xbe <path> [--disc-root <path>]"
                 " [--expect-stop <id>] [--milestone-log <path>]"
                 " [--input-start-pulse-at <poll>] [--input-a-pulse-at <poll>]"
+                " [--input-buttons-pulse-at <poll> <decimal-mask>]"
+                " [--input-analog-pulse-at <poll> <button-index>]"
+                " [--input-analog-pulse-every <first-poll> <period> <last-poll> <button-index>]"
+                " [--input-port2-connected] [--input-port2-buttons-pulse-at <poll> <decimal-mask>]"
+                " [--input-port2-analog-pulse-at <poll> <button-index>]"
                 " [--input-script-only] [--precompile-shaders]\n";
             return 64;
         }

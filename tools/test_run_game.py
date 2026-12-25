@@ -920,13 +920,16 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("run_game.seed_hdd_cache") as seed, \
                     patch("run_game.subprocess.Popen") as execute:
                 execute.return_value = runner(0)
-                self.assertEqual(run(None, skip_intro=True, unlock_all=False, story_finale=True, game="doa1u"), 0)
+                self.assertEqual(run(None, skip_intro=True, unlock_all=False, story_finale=True,
+                                     buttons_polls=[(300, 2)], analog_polls=[(400, 1)], game="doa1u"), 0)
                 pick.assert_called_once_with("doa1u")
                 seed.assert_not_called()
                 command = execute.call_args.args[0]
                 self.assertEqual(command[0], str(runner_path(root, game="doa1u")))
                 for flag in ("--skip-intro", "--no-unlock-all", "--story-finale"):
                     self.assertNotIn(flag, command)
+                self.assertIn("--input-buttons-pulse-at", command)
+                self.assertIn("--input-analog-pulse-at", command)
                 self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
                 with self.assertRaisesRegex(ValueError, "only Start and A"):
                     run(None, analog_polls=[(100, 1)], isolated=True, game="doa1u")
