@@ -254,7 +254,9 @@ typedef struct RecompXdk5849Config {
 
 extern const RecompXdk5849Config recomp_xdk5849_doa2u;
 
-const RecompXdk5849Config *recomp_xdk5849_config(void);
+/* The draw path reads this on every guest state access, so it stays inline. */
+extern const RecompXdk5849Config *recomp_xdk5849_active;
+static inline const RecompXdk5849Config *recomp_xdk5849_config(void) { return recomp_xdk5849_active; }
 void recomp_xdk5849_set_config(const RecompXdk5849Config *config);
 
 #ifdef __cplusplus

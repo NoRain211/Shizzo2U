@@ -233,14 +233,9 @@ const RecompXdk5849Config recomp_xdk5849_doa2u = {
     },
 };
 
-static const RecompXdk5849Config *active_config = &recomp_xdk5849_doa2u;
-
-const RecompXdk5849Config *recomp_xdk5849_config(void)
-{
-    return active_config;
-}
+const RecompXdk5849Config *recomp_xdk5849_active = &recomp_xdk5849_doa2u;
 
 void recomp_xdk5849_set_config(const RecompXdk5849Config *config)
 {
-    active_config = config != NULL ? config : &recomp_xdk5849_doa2u;
+    recomp_xdk5849_active = config != NULL ? config : &recomp_xdk5849_doa2u;
 }
