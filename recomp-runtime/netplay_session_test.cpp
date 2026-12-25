@@ -1367,7 +1367,7 @@ static void testDesyncHandsBack()
     // The tail then keeps the route for the other player's last packets, including late D2SP spans.
     CHECK(unbinds == 0u);
     {
-        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u};
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u, 55u, 66u};
         Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
         packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
         inbox.push_back(std::move(packet));
@@ -1378,7 +1378,7 @@ static void testDesyncHandsBack()
     const std::size_t spansAt = tailLog.find(spansLine);
     CHECK(spansAt != std::string::npos && tailLog.find(spansLine, spansAt + 1u) == std::string::npos);
     // None of the made-up peer spans match this side's hashes.
-    CHECK(tailLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
+    CHECK(tailLog.find("; differing here: [0] [1] [2] [3] [4] [5]\n") != std::string::npos);
     // A subsequent tail swap does not log the same frame's peer spans a second time.
     const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
     CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
