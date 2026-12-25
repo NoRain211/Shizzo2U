@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "custom_stage_bundle.h"
+#include "xpr_header.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -639,7 +640,7 @@ static const char *parse_fade(Json *j, CustomEffects *e)
         else if (strcmp(key, "near") == 0) e->fade_near = (float)json_number(j);
         else if (strcmp(key, "pieces") == 0) {
             while (json_element(j, &each)) {
-                if (e->fade_count == CUSTOM_FADE_MAX) return "more than 64 fade pieces";
+                if (e->fade_count == CUSTOM_FADE_MAX) return "more than 192 fade pieces";
                 const char *why = parse_fade_piece(j, e, &e->fades[e->fade_count++]);
                 if (why != NULL) return why;
             }
@@ -1178,6 +1179,28 @@ static bool collision_valid(const uint8_t *bin, size_t size, const CustomArea *a
 
 /* ---- Discovery ------------------------------------------------------------- */
 
+/* The game walks the resource list with no limit but its end mark, and adds each
+   offset to an address: a wrong one would reach other memory. */
+static bool xpr_valid(const uint8_t *xpr, size_t size)
+{
+    if (size < 20u || custom_stage_le32(xpr) != CUSTOM_XPR_MAGIC) return false;
+    const uint32_t total = custom_stage_le32(xpr + 4u), header = custom_stage_le32(xpr + 8u);
+    if (total > size || header < 20u || header > CUSTOM_XPR_HEADER_LIMIT || header > total) return false;
+    if (size - header > CUSTOM_XPR_DATA_LIMIT) return false;
+    uint32_t at = 12u, offset, count = 0u;
+    for (; (offset = xpr_next_offset(xpr, header, &at)) != 0u; ++count)
+        if (custom_stage_le32(xpr + offset) >= total - header) return false;
+    return count != 0u && header - at >= 4u && custom_stage_le32(xpr + at) == 0xffffffffu;
+}
+
+uint8_t *custom_stage_read_xpr(const char *path, size_t *size)
+{
+    uint8_t *xpr = custom_stage_read_file(path, CUSTOM_XPR_HEADER_LIMIT + CUSTOM_XPR_DATA_LIMIT, size);
+    if (xpr != NULL && xpr_valid(xpr, *size)) return xpr;
+    free(xpr);
+    return NULL;
+}
+
 static bool load_bundle(const char *folder, const char *mod, const char *slug, uint8_t id, CustomStage *s,
     uint64_t *hash)
 {
@@ -1186,14 +1209,13 @@ static bool load_bundle(const char *folder, const char *mod, const char *slug, u
     join(path, sizeof path, folder, "stage.json");
     uint8_t *json = custom_stage_read_file(path, JSON_LIMIT, &json_size);
     join(s->xpr_path, sizeof s->xpr_path, folder, "stage.xpr");
-    uint8_t *xpr = custom_stage_read_file(s->xpr_path, CUSTOM_XPR_LIMIT, &xpr_size);
+    uint8_t *xpr = custom_stage_read_xpr(s->xpr_path, &xpr_size);
     join(path, sizeof path, folder, "collision.bin");
     uint8_t *bin = custom_stage_read_file(path, CUSTOM_BIN_LIMIT, &bin_size);
     const char *why = NULL;
     if (json == NULL) why = "stage.json is missing";
-    else if (xpr == NULL) why = "stage.xpr is missing or over 6 MB";
+    else if (xpr == NULL) why = "stage.xpr is missing, too big, damaged or not an unencrypted XPR0";
     else if (bin == NULL) why = "collision.bin is missing or over 512 KB";
-    else if (xpr_size < 12u || custom_stage_le32(xpr) != CUSTOM_XPR_MAGIC) why = "stage.xpr is not an unencrypted XPR0";
     else why = parse_manifest((const char *)json, json_size, s);
     for (unsigned i = 0u; why == NULL && i < s->area_count; ++i)
         if (!collision_valid(bin, bin_size, &s->areas[i])) why = "collision.bin does not hold an area's data";

@@ -35,6 +35,9 @@ void recomp_stop(int code, const char *format, ...)
 }
 uint8_t *recomp_memory(uint32_t address, size_t size)
 {
+    static uint8_t slot[1024]; /* a custom stage's data in the second stage slot */
+    const uint32_t at = address - (XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE);
+    if (at < sizeof slot && size <= sizeof slot - at) return slot + at;
     if (address > sizeof ram || size > sizeof ram - address) abort();
     return ram + address;
 }
@@ -253,8 +256,19 @@ int main(void)
     CHECK(word(OUTPUT) == 64u && word(OUTPUT + 4u) == DATA + 68u);
     if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 1u, OUTPUT, 0u, 0u); return 1; }
     CHECK(strncmp(reason, "d3d8:resource-level", 19u) == 0);
-    /* A texture whose mip chain or linear span crosses from guest RAM into stage scratch stops. */
     texture(TEXTURE, 0x40001u, 0x04330620u, 0u); /* 8x16 A8R8G8B8, 3 mips (512 + 128 + 32 bytes). */
+    /* A custom stage's texture registers in its slot's data block, and may not leave it. */
+    put(TEXTURE + 4u, 128u);
+    invoke(0x347fa0u, TEXTURE, 0x80000000u + XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE, 0u, 0u, 0u);
+    CHECK(word(TEXTURE + 4u) == XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE + 128u);
+    CHECK(invalidated_base == word(TEXTURE + 4u));
+    put(TEXTURE + 4u, 0u);
+    if (setjmp(stopped) == 0) {
+        invoke(0x347fa0u, TEXTURE, XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE - 256u, 0u, 0u, 0u);
+        return 1;
+    }
+    CHECK(strcmp(reason, "d3d8:resource-size") == 0);
+    /* A texture whose mip chain or linear span crosses from guest RAM into stage scratch stops. */
     put(TEXTURE + 4u, XBOX_STAGE_SCRATCH_BASE - 512u);
     if (setjmp(stopped) == 0) { invoke(0x3480b0u, TEXTURE, 1u, OUTPUT, 0u, 0u); return 1; }
     CHECK(strcmp(reason, "d3d8:resource-size") == 0);

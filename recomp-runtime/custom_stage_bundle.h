@@ -5,6 +5,7 @@
 #include "custom_stage_hazards.h"
 #include "custom_stage_particles.h"
 #include "custom_stage_ribbons.h"
+#include "xbox_memory_layout.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,7 +22,8 @@ enum {
     CUSTOM_MODEL_TABLE_MAX = 640,
     CUSTOM_PATH_SIZE = 1024,
     CUSTOM_NAME_SIZE = 64,
-    CUSTOM_XPR_LIMIT = 0x600000u,
+    CUSTOM_XPR_HEADER_LIMIT = 0x600000u, /* the game's .xpr slot */
+    CUSTOM_XPR_DATA_LIMIT = XBOX_STAGE_DATA_SLOT_SIZE,
     CUSTOM_BIN_LIMIT = 0x80000u,
     CUSTOM_XPR_MAGIC = 0x30525058u,
     CUSTOM_RETAIL_STAGE_LIMIT = 0x47u,
@@ -29,7 +31,7 @@ enum {
     CUSTOM_LIGHT_WORDS = 20,
     CUSTOM_FOG_WORDS = 8,
     /* "effects" (docs/stages.md, section 2.6) */
-    CUSTOM_FADE_MAX = 64,
+    CUSTOM_FADE_MAX = 192,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
     CUSTOM_FLIPBOOK_MAX = 4,
@@ -159,6 +161,8 @@ typedef struct CustomStage {
 
 uint8_t *custom_stage_read_file(const char *path, size_t limit, size_t *size);
 uint32_t custom_stage_le32(const uint8_t *p);
+/* The bytes of a stage.xpr whose header and data section fit a stage slot, or NULL. */
+uint8_t *custom_stage_read_xpr(const char *path, size_t *size);
 unsigned custom_stage_scan_mods(const char *mods_root, CustomStage out[CUSTOM_STAGE_MAX],
     const uint8_t ids[CUSTOM_STAGE_MAX], uint64_t *digest_out);
 

@@ -142,7 +142,11 @@ static void write_bundle(const char *effects)
     bin[54] = 1u;
     bin[58] = 0x20u;
     write_file("collision.bin", bin, sizeof bin);
-    uint8_t xpr[12] = {'X', 'P', 'R', '0'};
+    uint8_t xpr[32] = "XPR0"; /* one vertex buffer */
+    put32(xpr + 4, sizeof xpr);
+    put32(xpr + 8, 28u);
+    put32(xpr + 12, 1u);
+    put32(xpr + 24, 0xffffffffu);
     write_file("stage.xpr", xpr, sizeof xpr);
     char json[8192];
     snprintf(json, sizeof json,

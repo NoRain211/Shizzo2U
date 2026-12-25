@@ -3,6 +3,7 @@
 #include "custom_stage_bundle.h"
 #include "custom_stage_effects.h"
 #include "kernel_abi.h"
+#include "xpr_header.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,14 +141,24 @@ static const CustomStage *slot_stage(uint32_t slot)
 
 static const CustomStage *active_stage(void) { return slot_stage(guest_byte(STAGE_SLOT)); }
 
-static bool read_xpr(const CustomStage *s, uint32_t address)
+/* The header goes where the game reads a stage's .xpr, the data section to the
+   slot's block above guest RAM.
+   shortcut: frame snapshots leave that block out, as only drawing reads it. After a
+   rewind to before a load, the slot's old stage draws with the new data until the
+   load runs again; snapshot the block if that ever shows. */
+static bool read_xpr(const CustomStage *s, uint32_t slot, uint32_t address)
 {
     size_t size = 0u;
-    uint8_t *xpr = custom_stage_read_file(s->xpr_path, CUSTOM_XPR_LIMIT, &size);
-    const bool ok = xpr != NULL && size >= 12u && custom_stage_le32(xpr) == CUSTOM_XPR_MAGIC;
-    if (ok) memcpy(recomp_memory(address, size), xpr, size);
+    uint8_t *xpr = custom_stage_read_xpr(s->xpr_path, &size);
+    if (xpr == NULL) return false;
+    const uint32_t header = custom_stage_le32(xpr + 8u), data = (uint32_t)size - header;
+    const uint32_t block = XBOX_STAGE_DATA_BASE + slot * XBOX_STAGE_DATA_SLOT_SIZE;
+    uint32_t first;
+    xpr_turn_offsets(xpr, header, block - (address + header), &first);
+    memcpy(recomp_memory(address, header), xpr, header);
+    memcpy(recomp_memory(block, data), xpr + header, data);
     free(xpr);
-    return ok;
+    return true;
 }
 
 /* stage_slot_load_step (0xd42c0, cdecl (slot), true while loading). */
@@ -167,7 +178,7 @@ static void custom_stage_slot_load_step(void)
     load[3] = 0xffu;
     const uint32_t buffers = SLOT_BUFFERS + slot * SLOT_BUFFER_STRIDE;
     const uint32_t bin = *recomp_memory_u32(buffers), xpr = *recomp_memory_u32(buffers + 4u);
-    bool ok = read_xpr(s, xpr);
+    bool ok = read_xpr(s, slot, xpr);
     *recomp_memory(STAGE_IDS + slot, 1u) = s->id;
     if (ok) {
         memcpy(recomp_memory(bin, s->collision_size), s->collision, s->collision_size);

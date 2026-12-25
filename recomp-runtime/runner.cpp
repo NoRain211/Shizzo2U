@@ -1014,10 +1014,19 @@ static void bootGuest()
         std::exit(2);
     }
     alignas(4096) static uint8_t stageScratch[XBOX_STAGE_SCRATCH_SIZE];
-    static RecompMemoryRegion regions[2];
+    static RecompMemoryRegion regions[3];
+    std::size_t regionCount = 2u;
     regions[0] = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
     regions[1] = {XBOX_STAGE_SCRATCH_BASE, sizeof stageScratch, stageScratch};
-    recomp_runtime_init(regions, 2u, nullptr, 0u, nullptr, 0u);
+    if (recomp_custom_stages_count() != 0u) {
+        static auto *stageData = static_cast<uint8_t *>(std::calloc(1u, XBOX_STAGE_DATA_SIZE));
+        if (stageData == nullptr) {
+            std::cerr << "recomp runner: no memory for custom stages\n";
+            std::exit(1);
+        }
+        regions[regionCount++] = {XBOX_STAGE_DATA_BASE, XBOX_STAGE_DATA_SIZE, stageData};
+    }
+    recomp_runtime_init(regions, regionCount, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
     if (!recomp_netplay_session_read_env()) {
         std::cerr << "recomp runner: RECOMP_ROLLBACK must be loopback, with decimal frame counts and "

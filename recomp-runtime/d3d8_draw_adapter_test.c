@@ -61,7 +61,7 @@ void recomp_stop(int code, const char *format, ...)
 uint8_t *recomp_memory(uint32_t address, size_t size)
 {
     address &= 0x7fffffffu;
-    if (xbox_stage_scratch(address) && size <= xbox_texture_remaining(address))
+    if (address - XBOX_STAGE_SCRATCH_BASE < sizeof scratch && size <= xbox_texture_remaining(address))
         return scratch + (address - XBOX_STAGE_SCRATCH_BASE);
     if (address >= sizeof ram || size > sizeof ram - address)
         recomp_stop(2, "test:guest-span");

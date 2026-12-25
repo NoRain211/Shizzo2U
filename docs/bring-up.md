@@ -32,7 +32,11 @@ report 64 MB in total. The upper 64 MB (`XBOX_MOD_RAM_BASE`) belongs to the
 runtime: `big_xpr.c` keeps the data of mod models larger than the game's
 2 MiB costume slot there, in eight fixed 8 MB blocks. A fixed-address virtual
 allocation that reaches into that half is refused, since zeroing it would
-drop a model's data. Rollback and SyncTest snapshots copy only the lower
+drop a model's data. With custom stages installed, another region at
+`XBOX_STAGE_DATA_BASE` (`0x08600000`) holds each stage slot's vertices and
+textures, 48 MB a slot. A `stage.xpr` whose offsets, sizes or resource list
+are wrong is refused. Snapshots leave the region out, since only drawing
+reads it. Rollback and SyncTest snapshots copy only the lower
 64 MB. The `big_xpr` module copies each loaded payload on its first snapshot
 and shares that copy across frames. A rewind restores displaced blocks from
 those bytes even if the file on disk has changed.

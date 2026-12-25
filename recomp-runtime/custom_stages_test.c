@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "custom_stages.h"
+#include "xbox_memory_layout.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -52,6 +53,8 @@ static Region regions[] = {
     {0x00100000u, 0x1000u, NULL}, /* slot 0 .xpr buffer */
     {0x00200000u, 0x1000u, NULL}, /* slot 0 _dat.bin buffer */
     {0x00300000u, 0x40u, NULL},   /* the bank's model pointers */
+    {XBOX_STAGE_DATA_BASE, 0x20u, NULL}, /* slot 0's vertices and textures */
+    {XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE, 0x20u, NULL}, /* slot 1's */
 };
 enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
 
@@ -255,11 +258,24 @@ static const char BAD_WALLS_JSON[] =
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"wall_count\": 50}]}";
 static const char TRUNCATED_JSON[] = "{\"areas\": [";
 
+enum { XPR_HEADER = 28u };
+
 static void bundle(const char *stages, const char *slug, const char *json, bool with_collision)
 {
     char folder[512];
-    uint8_t xpr[16] = {0};
+    /* One vertex buffer, its data 4 bytes into the 8-byte data section. */
+    uint8_t xpr[XPR_HEADER + 8u] = {0};
     put32(xpr, 0x30525058u);
+    put32(xpr + 4u, sizeof xpr);
+    put32(xpr + 8u, XPR_HEADER);
+    put32(xpr + 12u, 1u);
+    put32(xpr + 16u, 4u);
+    put32(xpr + 24u, 0xffffffffu);
+    put32(xpr + XPR_HEADER + 4u, 0xc0ffee00u);
+    if (strcmp(slug, "headless") == 0) put32(xpr + 8u, 0u);
+    if (strcmp(slug, "cut") == 0) put32(xpr + 4u, sizeof xpr + 1u);
+    if (strcmp(slug, "stray") == 0) put32(xpr + 16u, 8u); /* past the data */
+    if (strcmp(slug, "endless") == 0) put32(xpr + 24u, 0u); /* no end mark */
     path_join(folder, stages, slug);
     dir_at(folder);
     file_at(folder, "stage.json", json, strlen(json));
@@ -268,7 +284,7 @@ static void bundle(const char *stages, const char *slug, const char *json, bool 
 }
 
 /* zeta comes first through order.txt, then alpha and many by name; .hidden and
-   _off are off; only arena of alpha's four is whole; many's seventh finds every
+   _off are off; only arena of alpha's is whole; many's seventh finds every
    id taken. */
 static void build_mods(const char *root, char *mods)
 {
@@ -287,6 +303,10 @@ static void build_mods(const char *root, char *mods)
             bundle(stages, "arena", ARENA_JSON, true);
             bundle(stages, "badwalls", BAD_WALLS_JSON, true);
             bundle(stages, "broken", BEACH_JSON, false);
+            bundle(stages, "headless", BEACH_JSON, true);
+            bundle(stages, "cut", BEACH_JSON, true);
+            bundle(stages, "stray", BEACH_JSON, true);
+            bundle(stages, "endless", BEACH_JSON, true);
             bundle(stages, "truncated", TRUNCATED_JSON, true);
             bundle(stages, "_off", BEACH_JSON, true);
         } else if (i == 1u) {
@@ -374,6 +394,15 @@ static void test_slot_load(void)
     CHECK(load[0] == 0xffu && load[2] == 67u && load[3] == 67u && *u8(0x0087cfa4u) == 67u);
     CHECK(bank_address == 0x00ea6888u && bank_data == 0x00100000u && bank_magic == 0x30525058u);
     CHECK(memcmp(recomp_memory(0x00200000u, sizeof collision), collision, sizeof collision) == 0);
+    /* The game adds file + header size to each offset: that must reach the slot's own data block. */
+    CHECK(*u32(0x00100010u) + 0x00100000u + XPR_HEADER == XBOX_STAGE_DATA_BASE + 4u);
+    CHECK(*u32(XBOX_STAGE_DATA_BASE + 4u) == 0xc0ffee00u);
+    *u32(0x0087d0a0u) = 0x00200000u;
+    *u32(0x0087d0a4u) = 0x00100000u;
+    load[4] = 0u; load[6] = 67u; load[7] = 0xffu;
+    CHECK(call(0x000d42c0u, 1u, 0u) == 0u);
+    CHECK(*u32(0x00100010u) + 0x00100000u + XPR_HEADER == XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE + 4u);
+    CHECK(*u32(XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE + 4u) == 0xc0ffee00u);
     /* An empty slot unloads nothing. */
     load[0] = 0u; load[3] = 0xffu;
     CHECK(call(0x000d42c0u, 0u, 0u) == 0u && unload_calls == 1u && load[3] == 67u);

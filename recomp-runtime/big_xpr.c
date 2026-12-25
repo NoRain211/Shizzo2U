@@ -3,6 +3,7 @@
 #include "kernel_abi.h"
 #include "mod_loader.h"
 #include "stop_report.h"
+#include "xpr_header.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,41 +29,6 @@ enum {
 
 extern void sub_0028A080(void);
 extern void sub_00289E90(void);
-
-static uint32_t get32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static void put32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
-}
-
-/* Adds delta to every resource's data offset in the header. Returns how many
-   it changed, and where the first one is. */
-static uint32_t turn_offsets(uint8_t *header, uint32_t header_size, uint32_t delta, uint32_t *first)
-{
-    /* Resource record sizes by type; user data (bit 31) carries its own. */
-    static const uint8_t record_bytes[8] = {12u, 12u, 20u, 12u, 20u, 20u, 0u, 0u};
-    uint32_t turned = 0u;
-    for (uint32_t p = 12u; p <= header_size - 8u;) {
-        const uint32_t common = get32(header + p);
-        if (common == 0xffffffffu) break;
-        if ((common & 0x80000000u) != 0u) {
-            const uint32_t size = get32(header + p + 4u);
-            if (size > header_size - p - 8u) break;
-            p += 8u + size;
-            continue;
-        }
-        const uint32_t bytes = record_bytes[(common >> 16) & 7u];
-        if (bytes == 0u || bytes > header_size - p) break;
-        put32(header + p + 4u, get32(header + p + 4u) + delta);
-        if (turned++ == 0u) *first = p + 4u;
-        p += bytes;
-    }
-    return turned;
-}
 
 /* One oversized file in use: where its slot is, its sizes, one data offset as
    the game left it after registering, and the mod file it came from. A fresh
@@ -148,7 +114,7 @@ static int place_data(uint32_t file)
     if (status == 0) return -1;
     if (status < 0) recomp_stop(2, "big-xpr:data");
     uint32_t first = 0u;
-    if (turn_offsets(header, header_size, block - (file + header_size), &first) == 0u) return -1;
+    if (xpr_turn_offsets(header, header_size, block - (file + header_size), &first) == 0u) return -1;
     loaded[free_entry] = (Loaded){file, total, header_size, file + first, *recomp_memory_u32(file + first), xpr};
     fprintf(stderr, "recomp mods: model at %08x keeps %u data bytes at %08x\n", file, data_size, block);
     return (int)free_entry;

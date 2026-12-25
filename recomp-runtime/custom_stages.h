@@ -14,7 +14,7 @@ extern "C" {
 /* Custom stages (docs/stages.md, section 2). Each folder
 
      mods/<mod>/stages/<slug>/stage.json      manifest
-     mods/<mod>/stages/<slug>/stage.xpr       unencrypted XPR0, at most 6 MB
+     mods/<mod>/stages/<slug>/stage.xpr       unencrypted XPR0: header up to 6 MB, data up to 48 MB
      mods/<mod>/stages/<slug>/collision.bin   sub-area offset table and blocks,
                                               at most 512 KB
 

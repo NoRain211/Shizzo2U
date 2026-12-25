@@ -33,15 +33,25 @@
 #define XBOX_STAGE_SCRATCH_BASE 0x08000000u
 #define XBOX_STAGE_SCRATCH_SIZE 0x00600000u
 
-static inline bool xbox_stage_scratch(uint32_t address)
+/* The vertices and textures of a custom stage in each stage slot
+   (custom_stages.c), above the scratch slot and under the same mask. */
+#define XBOX_STAGE_DATA_BASE (XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE)
+#define XBOX_STAGE_DATA_SLOT_SIZE 0x03000000u
+#define XBOX_STAGE_DATA_SIZE (2u * XBOX_STAGE_DATA_SLOT_SIZE)
+
+/* Bytes from address to the end of the scratch or data slot that holds it; 0 outside them. */
+static inline uint32_t xbox_stage_remaining(uint32_t address)
 {
-    return address - XBOX_STAGE_SCRATCH_BASE < XBOX_STAGE_SCRATCH_SIZE;
+    if (address - XBOX_STAGE_SCRATCH_BASE < XBOX_STAGE_SCRATCH_SIZE)
+        return XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE - address;
+    if (address - XBOX_STAGE_DATA_BASE < XBOX_STAGE_DATA_SIZE)
+        return XBOX_STAGE_DATA_SLOT_SIZE - (address - XBOX_STAGE_DATA_BASE) % XBOX_STAGE_DATA_SLOT_SIZE;
+    return 0u;
 }
 
 static inline uint32_t xbox_texture_remaining(uint32_t address)
 {
-    if (xbox_stage_scratch(address)) return XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE - address;
-    return address < 0x08000000u ? 0x08000000u - address : 0u;
+    return address < 0x08000000u ? 0x08000000u - address : xbox_stage_remaining(address);
 }
 
 #ifdef __cplusplus
