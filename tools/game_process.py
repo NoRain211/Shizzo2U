@@ -11,15 +11,15 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNING_MESSAGE = "Close DOA2U before importing or building; the running game still uses the current files."
+RUNNING_MESSAGE = "Close the game before importing or building; the running game still uses the current files."
 
 
 def runner_paths(root=ROOT):
     root = Path(root)
     if sys.platform == "win32":
         folder = root / "build" / "recomp-program-mingw"
-        return [folder / "recomp_program_runner.exe", folder / "recomp_program_runner_vulkan.exe"]
-    return [root / "build" / "recomp-program" / "recomp_program_runner"]
+        return [folder / f"recomp_{game}_runner{backend}.exe" for game in ("program", "doa1u") for backend in ("", "_vulkan")]
+    return [root / "build" / "recomp-program" / f"recomp_{game}_runner" for game in ("program", "doa1u")]
 
 
 def _windows_game_running(paths):
@@ -78,7 +78,7 @@ def game_running(root=ROOT):
     if sys.platform.startswith("linux"):
         return any(_linux_image_in_use(p) for p in paths)
     # run_game launches the absolute path. A compiler can mention it later in its arguments.
-    command = "^" + re.escape(str(paths[0])) + "([[:space:]]|$)"
+    command = "^(" + "|".join(re.escape(str(p)) for p in paths) + ")([[:space:]]|$)"
     try:
         result = subprocess.run(["pgrep", "-f", command], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, check=False)

@@ -928,6 +928,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 for flag in ("--skip-intro", "--no-unlock-all", "--story-finale"):
                     self.assertNotIn(flag, command)
                 self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
+                with self.assertRaisesRegex(ValueError, "only Start and A"):
+                    run(None, analog_polls=[(100, 1)], isolated=True, game="doa1u")
 
 
 if __name__ == "__main__":

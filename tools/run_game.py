@@ -395,6 +395,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if len(analog_polls) > 1024 or any(poll <= 0 or poll > 2**64 - 1 or index < 0 or index > 7
                                       for poll, index in analog_polls):
         raise ValueError("Analog polls require positive uint64 polls and indices 0..7, at most 1024")
+    if game == "doa1u" and (buttons_polls or analog_polls):
+        raise ValueError("Dead or Alive 1 Ultimate takes only Start and A pulses")
     program_dir = ROOT / ("private/program-doa1u" if game == "doa1u" else "private/program")
     receipt_path = program_dir / "receipt.json"
     if not receipt_path.is_file():
@@ -462,11 +464,10 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
                 command.extend(["--input-start-pulse-at", str(poll)])
             for poll in a_polls:
                 command.extend(["--input-a-pulse-at", str(poll)])
-            if game == "doa2u":
-                for poll, mask in buttons_polls:
-                    command.extend(["--input-buttons-pulse-at", str(poll), str(mask)])
-                for poll, index in analog_polls:
-                    command.extend(["--input-analog-pulse-at", str(poll), str(index)])
+            for poll, mask in buttons_polls:
+                command.extend(["--input-buttons-pulse-at", str(poll), str(mask)])
+            for poll, index in analog_polls:
+                command.extend(["--input-analog-pulse-at", str(poll), str(index)])
             code = RELAUNCH
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:

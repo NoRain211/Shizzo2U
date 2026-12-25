@@ -883,6 +883,7 @@ class Doa1uBuildTests(unittest.TestCase):
                 del target["doa1u_xbe_sha256"]
                 (root / "private/target.json").write_text(json.dumps(target))
                 self.assertEqual(selected_xbe("doa1u"), (disc / "Doa1.xbe").resolve())
+                self.assertEqual(json.loads((root / "private/target.json").read_text()), target)
 
     def test_runner_path_names_doa1u_runners(self):
         root = Path("/checkout")

@@ -144,20 +144,16 @@ def _validated_private_xbe(rel_path, expected_sha256):
 
 
 def selected_xbe(game="doa2u"):
-    target_path = ROOT / "private/target.json"
-    target = json.loads(target_path.read_text(encoding="utf-8"))
+    target = json.loads((ROOT / "private/target.json").read_text(encoding="utf-8"))
     if game == "doa2u":
         return _validated_private_xbe(target["xbe_path"], target["xbe_sha256"])
     if game == "doa1u":
         if "doa1u_xbe_path" in target and "doa1u_xbe_sha256" in target:
             return _validated_private_xbe(target["doa1u_xbe_path"], target["doa1u_xbe_sha256"])
-        # Upgrade path for existing target.json receipts: locate Doa1.xbe beside DOA2.xbe.
+        # An older receipt names only DOA2.xbe. Only the importer writes it: a launch holds no build lock.
         disc = _validated_private_xbe(target["xbe_path"], target["xbe_sha256"]).parent
         for candidate in sorted(disc.glob("*.xbe")):
-            digest = sha256(candidate)
-            if digest in DOA1U_XBE_SHA256S:
-                target.update(doa1u_xbe_path=candidate.relative_to(ROOT).as_posix(), doa1u_xbe_sha256=digest)
-                target_path.write_text(json.dumps(target, indent=2) + "\n", encoding="utf-8")
+            if sha256(candidate) in DOA1U_XBE_SHA256S:
                 return candidate.resolve()
         raise ValueError("No supported Dead or Alive 1 Ultimate (Xbox, USA) executable found")
     raise ValueError(f"Unsupported game {game!r}")
