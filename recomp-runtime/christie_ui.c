@@ -31,6 +31,8 @@ extern void sub_001304F0(void);
 extern void sub_00134550(void);
 extern void sub_00137530(void);
 extern void sub_00137750(void);
+extern void sub_001207F0(void);
+extern void sub_00121080(void);
 extern void sub_0028B3A0(void);
 extern void sub_0028B4C0(void);
 extern void sub_0028B590(void);
@@ -98,6 +100,156 @@ static void build_grid(void)
     *recomp_memory(CHARACTER_CURSOR + CHRISTIE, 1u) = (uint8_t)*count;
     ++*count;
     christie.extra_slot = true;
+}
+
+typedef struct RandomRestoreTarget {
+    bool fixed;
+    uint8_t character;
+    uint8_t costume;
+} RandomRestoreTarget;
+
+static bool is_select_record(uint32_t record)
+{
+    const uint32_t offset = record - SELECT_RECORD_BASE;
+    return offset % SELECT_RECORD_STRIDE == 0u && offset / SELECT_RECORD_STRIDE < SELECT_RECORD_COUNT;
+}
+
+/* True when the stock RANDOM cell exists in the grid data but no cursor maps to
+   it, because Christie took the last cursor slot. */
+static bool random_slot_replaced(void)
+{
+    if (!christie.enabled || !christie.has_random_row) return false;
+    const uint32_t count = *recomp_memory_u32(CURSOR_COUNT);
+    if (count == 0u) return false;
+    for (uint32_t i = 0u; i < count && i < GRID_ROWS; ++i) {
+        const uint8_t row = *recomp_memory(CURSOR_GRID_ROW + i, 1u);
+        if (*recomp_memory(GRID + row * 20u, 1u) == RANDOM) return false;
+    }
+    return true;
+}
+
+static bool character_on_grid(uint8_t character)
+{
+    if (character > MAX_GRID_CHARACTER) return false;
+    const uint32_t count = *recomp_memory_u32(CURSOR_COUNT);
+    if (count == 0u) return false;
+    const uint8_t cursor = *recomp_memory(CHARACTER_CURSOR + character, 1u);
+    if (cursor >= count || cursor >= GRID_ROWS) return false;
+    const uint8_t row = *recomp_memory(CURSOR_GRID_ROW + cursor, 1u);
+    return *recomp_memory(GRID + row * 20u, 1u) == character;
+}
+
+/* Retail select_restore_previous_picks (0x1207f0) and its online counterpart
+   (0x121080) restore a Random pick as 0xff: character_to_cursor_index maps 0xff
+   to the last cursor, then select_player_reset reads that slot's grid character.
+   With Christie at that slot, the pick becomes Christie and the resolved
+   costume id is searched in her list. Substitute the resolved character (or
+   the pre-shortcut record as a fallback) before the guest restore runs. */
+static uint8_t restore_random_character(uint32_t team, uint32_t index, bool online, uint8_t *costume)
+{
+    const uint8_t resolved = *recomp_memory(PLAYER_PICKS + index, 1u);
+    if (character_on_grid(resolved)) {
+        *costume = *recomp_memory(PICK_COSTUMES + index, 1u);
+        return resolved;
+    }
+    if (!online) {
+        for (uint32_t pad = 0u; pad < SELECT_RECORD_COUNT; ++pad) {
+            const uint32_t record = SELECT_RECORD_BASE + pad * SELECT_RECORD_STRIDE;
+            if ((*recomp_memory(record + RECORD_SIDE, 1u) & 1u) != team) continue;
+            const uint8_t character = *recomp_memory(record + RECORD_CHAR, 1u);
+            if (!character_on_grid(character)) continue;
+            *costume = *recomp_memory(record + RECORD_COSTUME, 1u);
+            return character;
+        }
+    }
+    return RANDOM;
+}
+
+static void prepare_random_restores(bool online, RandomRestoreTarget targets[2])
+{
+    memset(targets, 0, 2u * sizeof targets[0]);
+    if (!random_slot_replaced()) return;
+    for (uint32_t team = 0u; team < 2u; ++team) {
+        const uint32_t index = team * 7u;
+        if (*recomp_memory(SELECT_RANDOM_FLAGS + index, 1u) == 0u) continue;
+        uint8_t costume = 0u;
+        const uint8_t character = restore_random_character(team, index, online, &costume);
+        if (character > MAX_GRID_CHARACTER) continue;
+        targets[team].fixed = true;
+        targets[team].character = character;
+        targets[team].costume = costume;
+        *recomp_memory(PLAYER_PICKS + index, 1u) = character;
+        *recomp_memory(PICK_COSTUMES + index, 1u) = costume;
+        *recomp_memory(SELECT_RANDOM_FLAGS + index, 1u) = 0u;
+    }
+}
+
+static void finish_random_restores(const RandomRestoreTarget targets[2])
+{
+    for (uint32_t team = 0u; team < 2u; ++team) {
+        if (!targets[team].fixed) continue;
+        for (uint32_t pad = 0u; pad < SELECT_RECORD_COUNT; ++pad) {
+            const uint32_t record = SELECT_RECORD_BASE + pad * SELECT_RECORD_STRIDE;
+            if ((*recomp_memory(record + RECORD_SIDE, 1u) & 1u) != team) continue;
+            const uint32_t state = *recomp_memory_u32(record + RECORD_STATE);
+            if (state != 4u && state != 5u) continue;
+            if (*recomp_memory(record + RECORD_CHAR, 1u) != targets[team].character) continue;
+            const uint8_t cursor = *recomp_memory(record + RECORD_CURSOR, 1u);
+            if (cursor >= GRID_ROWS) continue;
+            const uint8_t row = *recomp_memory(CURSOR_GRID_ROW + cursor, 1u);
+            if (*recomp_memory(GRID + row * 20u, 1u) != targets[team].character) continue;
+            *recomp_memory(record + RECORD_COSTUME, 1u) = targets[team].costume;
+        }
+    }
+}
+
+static void restore_previous_picks(void)
+{
+    RandomRestoreTarget targets[2];
+    prepare_random_restores(false, targets);
+    sub_001207F0();
+    finish_random_restores(targets);
+}
+
+static void restore_previous_picks_online(void)
+{
+    RandomRestoreTarget targets[2];
+    prepare_random_restores(true, targets);
+    sub_00121080();
+    finish_random_restores(targets);
+}
+
+void recomp_christie_cancel_confirmation(uint32_t record, RecompFunction original)
+{
+    if (!is_select_record(record) || !random_slot_replaced()) {
+        original();
+        return;
+    }
+    const uint8_t beforePicks = *recomp_memory(record + SELECT_RECORD_PICKS, 1u);
+    uint8_t savedGroups[16];
+    memcpy(savedGroups, recomp_memory(record, 16u), 16u);
+    const uint8_t savedCharacter = *recomp_memory(record + RECORD_CHAR, 1u);
+    const uint8_t savedCostume = *recomp_memory(record + RECORD_COSTUME, 1u);
+    const uint8_t savedCursor = *recomp_memory(record + RECORD_CURSOR, 1u);
+    original();
+    if (beforePicks == 0u) return;
+    const uint8_t afterPicks = *recomp_memory(record + SELECT_RECORD_PICKS, 1u);
+    if (afterPicks + 1u != beforePicks) return;
+    if (*recomp_memory(record + RECORD_CHAR, 1u) != RANDOM) return;
+    memcpy(recomp_memory(record, 16u), savedGroups, 16u);
+    *recomp_memory(record + RECORD_CHAR, 1u) = savedCharacter;
+    *recomp_memory(record + RECORD_COSTUME, 1u) = savedCostume;
+    *recomp_memory(record + RECORD_CURSOR, 1u) = savedCursor;
+    *recomp_memory(record + RECORD_RANDOM_HIDDEN, 1u) = 0u;
+    uint32_t recordArgument = record;
+    const RecompRegisters savedRegisters = recomp_runtime.registers;
+    const uint32_t slot = kernel_call_lifted(sub_0011EFF0, &recordArgument, 1u) & 0xffu;
+    recomp_runtime.registers = savedRegisters;
+    if (slot < SELECT_PANEL_COUNT) {
+        *recomp_memory(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_RANDOM, 1u) = 0u;
+        *recomp_memory(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE, 1u) = 1u;
+        *recomp_memory(SELECT_PREVIEW_VISIBLE_BASE + slot * SELECT_PREVIEW_STRIDE, 1u) = 1u;
+    }
 }
 
 /* Up is -1 and Down 1, Down winning, as the handler reads them. */
@@ -610,6 +762,8 @@ RecompFunction christie_lookup_ui(uint32_t guest_address)
     case REPEAT_DOWN: return repeat_down;
     case RESOLVE_RANDOM: return resolve_random;
     case RESOLVE_RANDOM_ONLINE: return resolve_random_online;
+    case RESTORE_PREVIOUS_PICKS: return restore_previous_picks;
+    case RESTORE_PREVIOUS_PICKS_ONLINE: return restore_previous_picks_online;
     case UNLOCKED_ROWS:
     case UNLOCKED_ROWS_JUMP: return unlocked_rows;
     case PANEL_TAG_FACE: return panel_tag_face;

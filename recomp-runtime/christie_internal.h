@@ -83,6 +83,16 @@ enum {
     MOTION_LOAD = 0x000d50d0u,       /* fighter_motion_load_step(slot): then the tag pair's motion patch */
     PATCH_READY = 0x000d3e60u,       /* (slot, character, partner): that patch is in, or there is none */
     MODEL_SLOTS = 0x008a3facu,       /* 4 x 0x10 bytes: +0 state, +4 partner, +5 loaded char, +7 loaded partner */
+    RESTORE_PREVIOUS_PICKS = 0x001207f0u,
+    RESTORE_PREVIOUS_PICKS_ONLINE = 0x00121080u,
+    SELECT_RECORD_BASE = 0x00df56b0u,
+    SELECT_RECORD_STRIDE = 0x40u,
+    SELECT_RECORD_COUNT = 4u,
+    PLAYER_PICKS = 0x00855bf4u,      /* u8 per pick, 7 a side */
+    PICK_COSTUMES = 0x0087d3b8u,     /* u8 per pick, 7 a side: costume id */
+    SELECT_RANDOM_FLAGS = 0x00e0c664u, /* u8 per pick, 7 a side */
+    SELECT_RECORD_PICKS = 0x17u,
+    MAX_GRID_CHARACTER = 0x1cu,
     FIGHTER_MOT_INDEX = 0x0087d07cu, /* u32[4]: per-slot main MOT pointer table */
     TAG_PATCH_MAX = 0x10000u,        /* 64 KiB cap for pair motion patches (t_go_hi.mot / t_hi_go.mot) */
     NO_PATCH = 12u,                  /* Tengu's stat index: no patch with anyone */

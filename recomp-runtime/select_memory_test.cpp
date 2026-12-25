@@ -382,6 +382,10 @@ RecompFunction recomp_christie_lookup_manual(uint32_t address)
     if (stubChristieHook && address == 0x0011e410u) return stubChristieUnlockedRows;
     return nullptr;
 }
+void recomp_christie_cancel_confirmation(uint32_t, RecompFunction original)
+{
+    original();
+}
 void sub_0011EE20(void)
 {
     uint8_t *fields = reinterpret_cast<uint8_t *>(recomp_memory(recomp_runtime.registers.ecx, RECORD_STRIDE));
