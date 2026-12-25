@@ -989,7 +989,19 @@ static void test_state_restore_coverage(void)
     recomp_dsound_buffer_state_save(saved);
     /* Flush clears dirty_3d_mask; restore must re-arm it so flush routes again. */
     recomp_dsound_buffers_flush_dirty_3d();
+    /* Play other samples, so the restore has to bring the HRTF voice's history back. */
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, 2000);
+    now = 30; recomp_dsound_buffers_pump();
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, 1000);
+    const size_t state_size = recomp_dsound_buffer_state_size();
+    uint8_t *moved = malloc(state_size);
+    CHECK(moved != NULL);
+    recomp_dsound_buffer_state_save(moved);
+    CHECK(!recomp_dsound_buffer_state_equal(saved, moved, state_size));
     recomp_dsound_buffer_state_restore(saved);
+    recomp_dsound_buffer_state_save(moved);
+    CHECK(recomp_dsound_buffer_state_equal(saved, moved, state_size));
+    free(moved);
     /* Pump BEFORE flushing: buffer->hrtf must have survived save/restore and render non-zero ears. */
     now = 40; recomp_dsound_buffers_pump();
     const float *ears = (const float *)(const void *)output.pcm;

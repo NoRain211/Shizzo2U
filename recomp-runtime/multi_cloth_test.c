@@ -476,11 +476,13 @@ int main(void)
             recomp_multi_cloth_state_restore(st0);
             recomp_multi_cloth_state_save(st2);
             ok &= check(recomp_multi_cloth_state_equal(st0, st2, st_size), "restore clears initialized flag");
-            /* Stepping with force_reset=false after restoring uninitialized must reset to rest pose (no gravity drop). */
+            /* Stepping with force_reset=false after restoring uninitialized must give a forced reset's pose.
+               Node 1 hangs free; node 0 is pinned and never moves. */
             recomp_multi_cloth_step_slot(0u, 0u, false);
-            ok &= check(fabsf(((float *)recomp_memory(vb_data, 24u))[1] - 0.5f) < 1e-4f,
-                "uninitialized restore resets to rest pose on next step");
+            const float restored_y = ((float *)recomp_memory(vb_data, 64u))[9];
             recomp_multi_cloth_step_slot(0u, 0u, true);
+            ok &= check(restored_y == ((float *)recomp_memory(vb_data, 64u))[9],
+                "uninitialized restore resets to rest pose on next step");
 
             /* Chained render_task_with_base runs base hook AND steps multi-cloth. */
             stub_base_render_calls = 0u;
