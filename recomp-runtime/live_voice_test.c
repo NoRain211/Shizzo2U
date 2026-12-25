@@ -3,9 +3,11 @@
    state, transport and microphone. With "xhv" (RECOMP_VOICE_CODEC=xhv) it
    checks that the engine stays out of the way. */
 #include "audio_output.h"
+#include "doa1u_sdk_config.h"
 #include "live_voice.h"
 #include "runtime.h"
 #include "voice_capture.h"
+#include "xdk5849_config.h"
 #include "xvoice_adapter.h"
 
 #include <opus.h>
@@ -471,6 +473,44 @@ int main(int argc, char **argv)
     pump_frames(1u);
     check("the microphone closes when the XHV engine stops", !capture_open);
     check("no preview without the engine", !recomp_live_voice_preview_active());
+
+    /* --- DOA1U config round-trip at Doa1.xbe addresses --- */
+    recomp_live_voice_reset();
+    recomp_xdk5849_set_config(&recomp_xdk5849_doa1u);
+    memset(ram, 0, sizeof ram);
+    clear_output();
+    sent_count = 0u;
+    inbox_head = inbox_count = 0u;
+    {
+        const float flat_mask[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+        memcpy(ram + 0x0091e2b4u, flat_mask, sizeof flat_mask);
+        put32(0x0091e258u, 0x002f5380u); /* CXHVEngine */
+        put32(0x0091e2d0u, 0u);          /* active port 0 */
+        put32(0x0091e2e8u + 0x04u, 1u);  /* local_talkers[0].voice_on */
+        put32(0x0091e368u, 1u);          /* remote_talkers[0].registered */
+        put32(0x0091e368u + 0x04u, 0u);  /* remote_talkers[0].muted = 0 */
+        put64(0x0091e368u + 0x08u, 0x2222u);
+        put32(0x0090315cu, 2u);          /* session_player_count */
+        put32(0x00912a40u, 0x00800100u);
+        put32(0x00912a44u, 0x00800200u);
+        put64(0x00800100u, 0x1111u);
+        put32(0x00800100u + 0x18u, ina_of(1u));
+        put64(0x00800200u, 0x2222u);
+        put32(0x00800200u + 0x18u, ina_of(2u));
+        put32(0x00916a50u, 0x00800400u); /* online_logon_users */
+        put32(0x00916278u, 0u);          /* online_user_index */
+        put32(0x00800400u + 0x08u, 0u);  /* voice allowed */
+        frames_ready = 3u;
+        pump_frames(3u);
+        check("DOA1U Opus voice initializes and sends encoded frames", transport_opus && sent_count >= 1u);
+        deliver(ina_of(2u), 700u, loud_opus, loud_size);
+        deliver(ina_of(2u), 701u, loud_opus, loud_size);
+        pump_frames(1u);
+        uint32_t talking = 0u;
+        check("DOA1U Opus voice decodes remote peer and reports talking",
+            submits[PEER_SLOT] == 1u && recomp_live_voice_talking(0x2222u, &talking) && talking == 1u);
+    }
+    recomp_xdk5849_set_config(&recomp_xdk5849_doa2u);
 
     opus_encoder_destroy(encoder);
     recomp_live_voice_reset();

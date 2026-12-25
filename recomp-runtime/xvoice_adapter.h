@@ -12,9 +12,10 @@ extern "C" {
 #endif
 
 /* Native XDK 5849 XVoice Media Object adapter: exposes the virtual Xbox
-   Communicator mic/headphone XMOs backed by SDL3 host microphone capture.
-   It also binds Online Settings' VOICE OUTPUT row, which gains OFF. */
+   Communicator mic/headphone XMOs backed by SDL3 host microphone capture. */
 RecompFunction recomp_xvoice_lookup_manual(uint32_t guest_address);
+/* DOA2U-only Online Settings VOICE OUTPUT OFF menu hooks (xvoice_menu_doa2u.c). */
+RecompFunction recomp_xvoice_doa2u_menu_lookup(uint32_t guest_address);
 /* True when the player hears and sends no voice: PC SETTINGS' Voice Chat is
    Off (launcher.json), or the profile's VOICE OUTPUT is OFF (ups.dat). The
    communicator stays attached for VOICE OUTPUT OFF, so Online Settings

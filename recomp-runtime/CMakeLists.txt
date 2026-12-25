@@ -751,14 +751,16 @@ add_executable(recomp_input_adapter_test input_adapter.c input_model.c input_ada
 add_test(NAME recomp-runtime-input-adapter COMMAND recomp_input_adapter_test)
 
 add_executable(recomp_voice_adapter_test input_adapter.c input_model.c xdk5849_config.c
-    xmo_queue.c xvoice_adapter.c dsound_stream_adapter.c voice_adapter_test.c)
+    doa1u_sdk_config.c xmo_queue.c xvoice_adapter.c xvoice_menu_doa2u.c dsound_stream_adapter.c
+    voice_adapter_test.c)
 add_test(NAME recomp-runtime-voice-adapter COMMAND recomp_voice_adapter_test)
 
 # The Voice Mask vocoder, and the Opus voice engine against a scripted guest,
 # transport and microphone. The second run is RECOMP_VOICE_CODEC=xhv.
 add_executable(recomp_voice_mask_test voice_mask_dsp.c voice_mask_test.c)
 add_test(NAME recomp-runtime-voice-mask COMMAND recomp_voice_mask_test)
-add_executable(recomp_live_voice_test live_voice.c voice_mask_dsp.c live_voice_test.c)
+add_executable(recomp_live_voice_test live_voice.c voice_mask_dsp.c xdk5849_config.c
+    doa1u_sdk_config.c live_voice_test.c)
 target_link_libraries(recomp_live_voice_test PRIVATE opus)
 add_test(NAME recomp-runtime-live-voice COMMAND recomp_live_voice_test)
 set_tests_properties(recomp-runtime-live-voice PROPERTIES ENVIRONMENT "RECOMP_VOICE_VOLUME=50")
@@ -1464,7 +1466,7 @@ if(RECOMP_PROGRAM_DIR)
         d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
-        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
+        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c xvoice_menu_doa2u.c live_voice.c voice_mask_dsp.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
@@ -1540,7 +1542,7 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         overlay.c overlay_hud.c overlay_text.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
-        xmo_queue.c dsound_stream_adapter.c xbox_adpcm.c
+        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c xbox_adpcm.c
         mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp

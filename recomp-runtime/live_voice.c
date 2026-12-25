@@ -11,6 +11,7 @@
 #include "live_transport.h"
 #include "voice_capture.h"
 #include "voice_mask_dsp.h"
+#include "xdk5849_config.h"
 #include "xvoice_adapter.h"
 
 #include <opus.h>
@@ -19,28 +20,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Verified retail DOA2.xbe addresses (SHA-256 30d5bd3f...8a0c, base 0x10000). */
+/* Fixed XHV talker/session record layouts (shared by DOA2U and DOA1U; base
+   addresses come from recomp_xdk5849_config()->voice). */
 enum {
-    XHV_ENGINE = 0x00f24ae8u,     /* the XHV engine, 0 while voice is off */
-    LOOPBACK_MODE = 0x00f24b00u,  /* 1 on the voice settings pages */
-    VOICE_MASK = 0x00f24b44u,     /* g_voice_mask: spec, pitch, whisper, robot */
-    ACTIVE_PORT = 0x00f24b60u,    /* the local talker's port, -1 for none */
-    LOCAL_TALKERS = 0x00f24b78u,  /* g_local_talkers, one per port */
     LOCAL_TALKER_BYTES = 0x20u,
-    LOCAL_TALKER_VOICE_ON = 0x04u, /* 1: xhv_local_chat_data_ready (0x2a6e40) sends */
+    LOCAL_TALKER_VOICE_ON = 0x04u,
     LOCAL_PORTS = 4u,
-    REMOTE_TALKERS = 0x00f24bf8u, /* g_remote_talkers */
     REMOTE_TALKER_BYTES = 0x1cu,
     REMOTE_TALKER_COUNT = 7u,
     REMOTE_TALKER_MUTED = 0x04u,
     REMOTE_TALKER_XUID = 0x08u,
-    LOOPBACK_TALKER = 0x00f24cbcu, /* the record after them: the voice settings preview */
-    SESSION_PLAYERS = 0x00f192a8u, /* g_session_player_record_ptrs */
-    SESSION_PLAYER_COUNT = 0x00f099ecu,
     SESSION_SLOTS = 8u,
     SESSION_PLAYER_INA = 0x18u,
-    ONLINE_LOGON_USERS = 0x00f1d2e8u, /* g_online_logon_users: XONLINE_USER, 0x70 each */
-    ONLINE_USER_INDEX = 0x00f1cb0cu,
     ONLINE_USER_BYTES = 0x70u,
     ONLINE_USER_FLAGS = 0x08u,
     VOICE_NOT_ALLOWED = 0x00010000u,
@@ -170,21 +161,24 @@ static bool voice_init(void)
 
 static bool voice_allowed(void)
 {
-    const uint32_t users = guest_u32(ONLINE_LOGON_USERS);
-    const uint32_t index = guest_u32(ONLINE_USER_INDEX);
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    const uint32_t users = guest_u32(cfg->voice.online_logon_users);
+    const uint32_t index = guest_u32(cfg->voice.online_user_index);
     if (users == 0u || index >= LOCAL_PORTS) return false;
     return (guest_u32(users + index * ONLINE_USER_BYTES + ONLINE_USER_FLAGS) & VOICE_NOT_ALLOWED) == 0u;
 }
 
 static bool local_voice_on(void)
 {
-    const uint32_t port = guest_u32(ACTIVE_PORT);
-    return port < LOCAL_PORTS && guest_u32(LOCAL_TALKERS + port * LOCAL_TALKER_BYTES + LOCAL_TALKER_VOICE_ON) == 1u;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    const uint32_t port = guest_u32(cfg->voice.active_port);
+    return port < LOCAL_PORTS &&
+        guest_u32(cfg->voice.local_talkers + port * LOCAL_TALKER_BYTES + LOCAL_TALKER_VOICE_ON) == 1u;
 }
 
 static uint32_t remote_talker(unsigned index)
 {
-    return REMOTE_TALKERS + index * REMOTE_TALKER_BYTES;
+    return recomp_xdk5849_config()->voice.remote_talkers + index * REMOTE_TALKER_BYTES;
 }
 
 static bool remote_talker_open(uint32_t talker)
@@ -203,9 +197,10 @@ static bool remote_xuid_open(uint64_t xuid)
 
 static uint32_t session_member(unsigned slot)
 {
-    uint32_t count = guest_u32(SESSION_PLAYER_COUNT);
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    uint32_t count = guest_u32(cfg->voice.session_player_count);
     if (count > SESSION_SLOTS) count = SESSION_SLOTS;
-    return slot < count ? guest_u32(SESSION_PLAYERS + 4u * slot) : 0u;
+    return slot < count ? guest_u32(cfg->voice.session_players + 4u * slot) : 0u;
 }
 
 static uint32_t session_ina(uint64_t xuid)
@@ -429,7 +424,7 @@ static void send_captured(uint64_t now)
     }
     const bool talking = local_voice_on();
     RecompVoiceMask mask;
-    memcpy(&mask, recomp_memory(VOICE_MASK, sizeof mask), sizeof mask);
+    memcpy(&mask, recomp_memory(recomp_xdk5849_config()->voice.voice_mask, sizeof mask), sizeof mask);
     int16_t pcm[FRAME_SAMPLES];
     for (unsigned n = 0u; n < FRAMES_PER_PUMP && recomp_voice_capture_host_read(pcm, FRAME_SAMPLES) == FRAME_SAMPLES;
          ++n) {
@@ -471,7 +466,9 @@ static void drop_playback(void)
 void recomp_live_voice_pump(uint64_t now_ms)
 {
     if (recomp_live_rollback_hidden()) return;
-    const bool xhv_off = guest_u32(XHV_ENGINE) == 0u;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (cfg->voice.xhv_engine == 0u) return;
+    const bool xhv_off = guest_u32(cfg->voice.xhv_engine) == 0u;
     if (!voice.initialized && xhv_off) return;
     if (!voice_init()) return;
     voice.now_ms = now_ms;
@@ -487,7 +484,7 @@ void recomp_live_voice_pump(uint64_t now_ms)
         while (off && recomp_live_transport_voice_receive(&ina, packet, sizeof packet) >= 0) {}
         return;
     }
-    voice.preview = guest_u32(LOOPBACK_MODE) == 1u && guest_u32(LOOPBACK_TALKER) != 0u;
+    voice.preview = guest_u32(cfg->voice.loopback_mode) == 1u && guest_u32(cfg->voice.loopback_talker) != 0u;
     send_captured(now_ms);
     receive_packets(now_ms);
     const bool allowed = voice_allowed();

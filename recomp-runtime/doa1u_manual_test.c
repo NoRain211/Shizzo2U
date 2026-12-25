@@ -63,8 +63,10 @@ static void dummy_dsound(void) {}
 static void dummy_fiber(void) {}
 static void dummy_input(void) {}
 static void dummy_mwply(void) {}
+static void dummy_xvoice(void) {}
 static void dummy_transport(void) {}
 void sub_000A4CF0(void) {}
+void sub_00084210(void) { recomp_runtime.registers.eax = 0u; recomp_runtime.registers.esp += 4u; }
 
 RecompFunction recomp_d3d8_resource_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.set_texture ? dummy_d3d8 : NULL; }
 RecompFunction recomp_d3d8_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->d3d8.create_device ? dummy_d3d8 : NULL; }
@@ -73,9 +75,18 @@ RecompFunction recomp_d3d8_draw_lookup_manual(uint32_t a) { return a == recomp_x
 RecompFunction recomp_dsound_api_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->dsound.create_device ? dummy_dsound : NULL; }
 RecompFunction recomp_fiber_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->fiber.create_fiber ? dummy_fiber : NULL; }
 RecompFunction recomp_input_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->input.xinput_get_state ? dummy_input : NULL; }
+RecompFunction recomp_xvoice_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->xvoice.create_ex ? dummy_xvoice : NULL; }
 RecompFunction recomp_mwply_lookup_manual(uint32_t a) { return a == recomp_xdk5849_config()->mwply.create ? dummy_mwply : NULL; }
 RecompFunction recomp_live_transport_lookup(uint32_t a) { (void)a; return dummy_transport; }
 RecompFunction recomp_live_fight_lookup(uint32_t a) { (void)a; return NULL; }
+bool recomp_live_voice_talking(uint64_t xuid, uint32_t *talking)
+{
+    if (xuid == 0x1122334455667788ull && talking != NULL) {
+        *talking = 1u;
+        return true;
+    }
+    return false;
+}
 bool recomp_live_rollback_active(void) { return false; }
 bool recomp_live_rollback_hidden(void) { return false; }
 uint32_t recomp_live_rollback_frame(void) { return 0u; }
@@ -101,9 +112,14 @@ int main(void)
     if (recomp_xdk5849_config()->dsound.fx_download_private != 0x001a927fu) fail("fx download private");
     if (recomp_xdk5849_config()->fiber.tls_index != 0x0096fa28u) fail("fiber tls");
     if (recomp_xdk5849_config()->input.xinput_get_state != 0x002243cbu) fail("xinput get_state");
+    if (recomp_xdk5849_config()->xvoice.create_ex != 0x0022b867u) fail("xvoice create_ex");
+    if (recomp_xdk5849_config()->voice.xhv_engine != 0x0091e258u) fail("voice xhv_engine");
     if (recomp_xdk5849_config()->mwply.create != 0x001208d0u) fail("mwply create");
 
     /* Verify DOA1U manual entry points resolve and DOA2U addresses do not. */
+    if (recomp_lookup_manual(0x00084210u) == NULL) fail("voice_is_talking missing");
+    if (recomp_lookup_manual(0x0022b867u) != dummy_xvoice) fail("doa1u xvoice delegate");
+    if (recomp_lookup_manual(0x003c123eu) != NULL) fail("doa2u xvoice leaked");
     if (recomp_lookup_manual(0x000aa099u) == NULL) fail("launch_new_image missing");
     if (recomp_lookup_manual(0x000d85a0u) == NULL) fail("voice_codec_cpu_check missing");
     if (recomp_lookup_manual(0x000d273bu) == NULL) fail("voice_cpu_has_sse missing");
@@ -112,6 +128,20 @@ int main(void)
     if (recomp_lookup_manual(0x001cf6eeu) == NULL) fail("xnet_startup missing");
     if (recomp_lookup_manual(0x00168ca0u) != dummy_d3d8) fail("d3d8 delegate");
     if (recomp_lookup_manual(0x003497d0u) != NULL) fail("doa2u d3d8 leaked");
+
+    /* Exercise voice_is_talking (0x00084210): returns 1 for active Opus talker, else falls back. */
+    recomp_runtime.registers.esp = 0x00100800u;
+    *recomp_memory_u32(0x00100804u) = 0x55667788u;
+    *recomp_memory_u32(0x00100808u) = 0x11223344u;
+    recomp_lookup_manual(0x00084210u)();
+    if (recomp_runtime.registers.eax != 1u || recomp_runtime.registers.esp != 0x00100804u)
+        fail("voice_is_talking opus");
+    recomp_runtime.registers.esp = 0x00100800u;
+    *recomp_memory_u32(0x00100804u) = 1u;
+    *recomp_memory_u32(0x00100808u) = 0u;
+    recomp_lookup_manual(0x00084210u)();
+    if (recomp_runtime.registers.eax != 0u || recomp_runtime.registers.esp != 0x00100804u)
+        fail("voice_is_talking fallback");
 
     /* Exercise get_tick_count: writes KeTickCount and returns ms. */
     recomp_runtime.registers.esp = 0x00100800u;

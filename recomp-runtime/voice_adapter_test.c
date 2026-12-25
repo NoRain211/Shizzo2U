@@ -3,12 +3,14 @@
    DirectSoundStream playback into audio_output slots, and Online Settings'
    VOICE OUTPUT OFF. */
 #include "audio_output.h"
+#include "doa1u_sdk_config.h"
 #include "dsound_buffer_adapter.h"
 #include "dsound_stream_adapter.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
 #include "live_session.h"
 #include "voice_capture.h"
+#include "xdk5849_config.h"
 #include "xvoice_adapter.h"
 
 #include <stdio.h>
@@ -197,7 +199,7 @@ static void call_cdecl(RecompFunction fn, const uint32_t *args, unsigned count)
 static uint8_t step_voice_choice(uint32_t address, int32_t dir, uint32_t hi)
 {
     const uint32_t args[4] = {address, (uint32_t)dir, 0u, hi};
-    call_cdecl(recomp_xvoice_lookup_manual(0x002ac340u), args, 4u);
+    call_cdecl(recomp_xvoice_doa2u_menu_lookup(0x002ac340u), args, 4u);
     return ram[address];
 }
 
@@ -527,7 +529,7 @@ int main(void)
             [0x40] = 0x64u, [0x41] = 0x40u, [0x42] = 0x41u,
         };
         memcpy(ram + LIST, retail, sizeof retail);
-        call_cdecl(recomp_xvoice_lookup_manual(0x00079a90u), NULL, 0u);
+        call_cdecl(recomp_xvoice_doa2u_menu_lookup(0x00079a90u), NULL, 0u);
         const uint32_t text = *recomp_memory_u32(LIST + 0x3cu);
         check("the page build still runs the game's", build_calls == 1u);
         check("VOICE OUTPUT lists three choices", ram[LIST] == 3u && ram[LIST + 1u] == 0x28u && ram[LIST + 2u] == 1u);
@@ -539,7 +541,7 @@ int main(void)
         check("the rest of the list is kept", *recomp_memory_u32(LIST + 0x38u) == 0x00678d88u &&
             *recomp_memory_u32(LIST + 0x44u) == 0u && memcmp(ram + LIST + 7u, retail + 7u, 0x1du - 7u) == 0);
         const uint32_t cursor = pool_cursor;
-        call_cdecl(recomp_xvoice_lookup_manual(0x00079a90u), NULL, 0u);
+        call_cdecl(recomp_xvoice_doa2u_menu_lookup(0x00079a90u), NULL, 0u);
         check("a second build changes nothing", build_calls == 2u && pool_cursor == cursor &&
             *recomp_memory_u32(LIST + 0x3cu) == text && ram[LIST] == 3u);
 
@@ -561,7 +563,7 @@ int main(void)
         const uint32_t before_apply = pool_cursor;
         const uint32_t values[3][2] = {{0u, 0u}, {1u, 1u}, {2u, 1u}};
         for (unsigned i = 0u; i < 3u; ++i) {
-            call_cdecl(recomp_xvoice_lookup_manual(0x002a6a50u), values[i], 1u);
+            call_cdecl(recomp_xvoice_doa2u_menu_lookup(0x002a6a50u), values[i], 1u);
             check("voicemail_set_speaker passes 0 and 1 and turns OFF into SPEAKER",
                 apply_calls == i + 1u && applied_value == values[i][1]);
         }
@@ -681,6 +683,35 @@ int main(void)
         check("VOICE OUTPUT OFF closes retained capture request after failed open",
             capture_close_calls == 1u);
         recomp_xvoice_reset();
+    }
+
+    /* 5. DOA1U XVoice entry points and vtable/type constants work cleanly under doa1u config. */
+    {
+        recomp_xdk5849_set_config(&recomp_xdk5849_doa1u);
+        check("DOA1U XVoice create_ex resolves and DOA2U create_ex does not",
+            recomp_xvoice_lookup_manual(0x0022b867u) != NULL &&
+            recomp_xvoice_lookup_manual(0x003c123eu) == NULL);
+        check("DOA1U voice_output_off follows Voice Chat only (no DOA2U profile byte)",
+            !recomp_voice_output_off());
+        const uint32_t fmt = 0x32000u;
+        const uint32_t out = 0x32020u;
+        const uint32_t args[7] = {0x00222794u, 0u, 2u, fmt, 0x00083e00u, 0x12345678u, out};
+        *recomp_memory_u16(fmt + 0x00u) = 1u;
+        *recomp_memory_u16(fmt + 0x02u) = 1u;
+        *recomp_memory_u32(fmt + 0x04u) = 16000u;
+        *recomp_memory_u16(fmt + 0x0eu) = 16u;
+        capture_enabled = true;
+        capture_fail_open = false;
+        capture_opened = false;
+        check("DOA1U mic XMO opens with DOA1U mic type and vtable",
+            call_fn(recomp_xvoice_lookup_manual(0x0022b867u), args, 7u) == 0u && capture_opened);
+        const uint32_t mic = *recomp_memory_u32(out);
+        check("DOA1U mic XMO writes DOA1U vtable 0x002820a4", *recomp_memory_u32(mic) == 0x002820a4u);
+        const uint32_t rel[1] = {mic};
+        check("DOA1U mic XMO releases cleanly",
+            call_fn(recomp_xvoice_lookup_manual(0x0022ba00u), rel, 1u) == 0u && !capture_opened);
+        recomp_xvoice_reset();
+        recomp_xdk5849_set_config(&recomp_xdk5849_doa2u);
     }
 
     if (failures != 0) return 1;

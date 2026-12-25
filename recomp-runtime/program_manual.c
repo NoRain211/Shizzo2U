@@ -470,6 +470,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_fiber_lookup_manual(guest_address);
     if (function == NULL) function = recomp_input_lookup_manual(guest_address);
     if (function == NULL) function = recomp_xvoice_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_xvoice_doa2u_menu_lookup(guest_address);
     /* CRI Sofdec: movies decode on a host thread (mwply_adapter.c). */
     if (function == NULL) function = recomp_mwply_lookup_manual(guest_address);
     /* The free camera wraps the camera build, only while it is allowed. */

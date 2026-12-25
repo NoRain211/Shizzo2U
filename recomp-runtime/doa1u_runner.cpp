@@ -14,12 +14,14 @@
 #include "host_time.h"
 #include "input_adapter.h"
 #include "input_host_win32.h"
+#include "input_keyboard_win32.h"
 #include "input_pulse_source.h"
 #include "live_backend.h"
 #include "live_chat.h"
 #include "live_client.h"
 #include "live_session.h"
 #include "live_transport.h"
+#include "live_voice.h"
 #include "live_xapi.h"
 #include "netplay.h"
 #include "netplay_session.h"
@@ -34,8 +36,10 @@
 #include "sha.h"
 #include "synctest.h"
 #include "texture_pack.h"
+#include "voice_capture.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
+#include "xvoice_adapter.h"
 
 extern "C" {
 #include "kernel_abi.h"
@@ -198,7 +202,11 @@ static void onSwap(std::uint32_t presentCount)
 {
     applyOnlineSwitch();
     recomp_netplay_session_on_swap();
-    recomp_dsound_streams_pump(recomp_host_monotonic_ms_u64());
+    const std::uint64_t voiceNow = recomp_host_monotonic_ms_u64();
+    recomp_xvoice_pump(voiceNow);
+    recomp_dsound_streams_pump(voiceNow);
+    recomp_live_voice_pump(voiceNow);
+    recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
     if (recomp_netplay_session_live() && !scriptedChats.empty()) {
         const std::uint64_t chatNow = recomp_host_monotonic_ms_u64();
@@ -460,6 +468,7 @@ int main(int argc, char **argv)
             recomp_d3d_frame_boundary_hook = onFrameBoundary;
         }
     }
+    recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_MUTED);
     recomp_input_adapter_reset();
     recomp_input_adapter_set_source(sampleInput);
     if (!scriptedInputOnly) recomp_input_adapter_set_feedback_sink(recomp_netplay_session_set_vibration);
@@ -487,6 +496,8 @@ int main(int argc, char **argv)
     std::atexit(recomp_netplay_session_exit);
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_d3d8_shutdown);
+    std::atexit(recomp_xvoice_reset);
+    std::atexit(recomp_live_voice_reset);
     std::atexit(recomp_dsound_api_shutdown);
     recomp_watchdog_start();
 

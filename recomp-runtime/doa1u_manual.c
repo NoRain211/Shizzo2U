@@ -13,22 +13,22 @@
 #include "live_fight.h"
 #include "live_session.h"
 #include "live_tv.h"
+#include "live_voice.h"
 #include "live_xapi.h"
 #include "mwply_adapter.h"
 #include "stop_report.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
+#include "xvoice_adapter.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
-/* DOA1U does not link DOA2U-only scene freeze, hit voice, jukebox, live TV, or voice modules. */
+/* DOA1U does not link DOA2U-only scene freeze, hit voice, jukebox, or live TV modules. */
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
 void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying) { (void)frame; (void)replaying; }
 void recomp_jukebox_set_rollback_replaying(bool replaying) { (void)replaying; }
-bool recomp_live_voice_preview_active(void) { return false; }
-bool recomp_voice_output_off(void) { return false; }
 void recomp_live_tv_on_logoff(void) {}
 void recomp_live_tv_reset(void) {}
 bool recomp_live_tv_spectating(void) { return false; }
@@ -40,6 +40,25 @@ void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 /* Both games open one profile (UDATA ups.dat), under one title MAC. */
 extern void sub_000A4CF0(void);
 void recomp_live_save_blob_decrypt_orig(void) { sub_000A4CF0(); }
+
+extern void sub_00084210(void);
+
+/* voice_is_talking (0x00084210, cdecl 64-bit XUID, ret 0) drives the remote
+   player's talk icon in the lobby and match setup. A remote talker whose
+   runner sends Opus voice never reaches the game's XHV engine, so the host
+   answers for it (live_voice.c); everyone else keeps the game's answer. */
+static void voice_is_talking(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint64_t xuid = *recomp_memory_u32(esp + 4u) | (uint64_t)*recomp_memory_u32(esp + 8u) << 32;
+    uint32_t talking = 0u;
+    if (!recomp_live_voice_talking(xuid, &talking)) {
+        sub_00084210();
+        return;
+    }
+    recomp_runtime.registers.eax = talking;
+    recomp_runtime.registers.esp += 4u;
+}
 
 static void host_kernel_init_segment(void)
 {
@@ -107,6 +126,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
     if (live_fight != NULL) return live_fight;
+    if (guest_address == 0x00084210u) return voice_is_talking;
     if (guest_address == 0x000aa099u) return launch_new_image;
     if (guest_address == 0x000d85a0u) return voice_codec_cpu_check;
     if (guest_address == 0x000d273bu) return voice_cpu_has_sse;
@@ -121,6 +141,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_dsound_api_lookup_manual(guest_address);
     if (function == NULL) function = recomp_fiber_lookup_manual(guest_address);
     if (function == NULL) function = recomp_input_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_xvoice_lookup_manual(guest_address);
     if (function == NULL) function = recomp_mwply_lookup_manual(guest_address);
     return function;
 }
