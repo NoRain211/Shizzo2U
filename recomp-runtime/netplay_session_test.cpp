@@ -232,7 +232,8 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
 void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
-void recomp_live_pump(std::uint64_t) {}
+static unsigned livePumps;
+void recomp_live_pump(std::uint64_t) { ++livePumps; }
 extern "C" void recomp_live_tv_set_now_ms(std::uint64_t) {}
 static std::vector<std::uint32_t> xapiRewinds;
 void recomp_live_xapi_rollback_rewind(std::uint32_t first_replayed_frame)
@@ -1660,6 +1661,33 @@ static void testSocketWakeup()
     ends();
 }
 
+// While awaitFrontier waits on a stalled opponent (e.g. NAT rebind), the Live client keeps pumping so
+// heartbeats and relogon still run.
+static void testWaitPumpsLiveClient()
+{
+    resetWorld();
+    livePumps = 0u;
+    static std::chrono::steady_clock::time_point waitStart;
+    waitStart = std::chrono::steady_clock::now();
+    static void (*deliver)();
+    deliver = [] {
+        if (std::chrono::steady_clock::now() - waitStart >= std::chrono::milliseconds(160)) {
+            peer.know(60u);
+            peer.send();
+            return;
+        }
+        recomp_d3d_sleep_until(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (std::chrono::steady_clock::now() + std::chrono::milliseconds(20)).time_since_epoch()).count());
+        arrival = deliver;
+    };
+    arrival = deliver;
+    CHECK(startSession());
+    CHECK(livePumps >= 1u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 // A session to its window, with PC SETTINGS' choice and RECOMP_ROLLBACK_DELAY set; returns the stats it shows there.
 static RecompNetplayStatsSample sessionAtWindow(unsigned choice, const char *env)
 {
@@ -1787,6 +1815,7 @@ int main()
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
+    run("the frontier wait keeps pumping the Live client", testWaitPumpsLiveClient);
     run("online pages outside a fight are paced", testOnlinePagesPaced);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);

@@ -353,7 +353,8 @@ every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
 the frame where the other player went quiet and how long they were gone.
-A save waiting for the other player's pads shows the same panel.
+A save waiting for the other player's pads shows the same panel. The Live client
+keeps running during a wait, so a player whose address changed is found again.
 Shorter hitches in a live round are logged once per second when the second
 had one: the time this side waited for the other player's pads after its
 frame was due, its own slowest frame, how many frames it ran again after
