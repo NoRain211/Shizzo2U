@@ -299,6 +299,9 @@ through Quick Match, chatted, and played a match and a rematch.
 - Both games have title ID `54430006`. Their builds differ, and the matchmaker
   keeps players on different builds out of each other's searches, sessions,
   invites, chat and DOA TV; a friend in the other game shows as online only.
+- Both games open and save the same profile (`ups.dat`), encrypted under the
+  account's MAC. With `RECOMP_LIVE=0` there is no such MAC, so either game calls a
+  profile made with Live on damaged and offers to delete it. Answer No.
 ## Limits
 
 - Voice chat has only run in unit tests so far; live two-machine audio and
