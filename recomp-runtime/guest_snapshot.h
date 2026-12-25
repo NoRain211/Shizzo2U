@@ -32,7 +32,9 @@ typedef struct RecompGuestSnapshots {
     uint8_t *ram;
     size_t size;
     bool write_watch;
-    int pagemap_fd;       /* Linux write watch: /proc/self/pagemap, open while write_watch */
+    bool mprotect_watch;  /* POSIX fallback: mprotect + fault handler when kernel watch is absent */
+    bool mprotect_armed;  /* true while pages are write-protected for this snapshot */
+    int pagemap_fd;       /* Linux write watch: /proc/self/pagemap, open while kernel write_watch */
     uint8_t *shadow;      /* RAM as of the newest save */
     void **watch_addresses;
     uint8_t *restored;    /* load: one bit per page already written */
@@ -50,10 +52,12 @@ typedef struct RecompGuestSnapshots {
     size_t hash_ignored_count;
 } RecompGuestSnapshots;
 
-/* Zeroed guest RAM. On Windows, and on Linux 6.7+ (userfaultfd async
-   write-protect), the block tracks writes, which must be chosen at
-   allocation; *write_watch reports whether it does. Elsewhere, or when the
-   kernel refuses, it is false and saves compare every page. */
+/* Zeroed guest RAM. On Windows (MEM_WRITE_WATCH) and Linux 6.7+ (userfaultfd
+   async write-protect), the kernel tracks writes. On other POSIX hosts (macOS,
+   older Linux, or when userfaultfd is blocked), snapshots track writes with
+   mprotect and a fault handler while a session is active. *write_watch reports
+   whether either form of tracking is available; otherwise saves compare every
+   page. */
 uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch);
 void recomp_guest_ram_free(uint8_t *ram);
 
@@ -82,8 +86,11 @@ bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompR
     size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
 /* Forgets every save point and takes the current RAM as the first, as init
    does, keeping the shadow and snapshot-ring buffers (any full-RAM hash cache
-   is dropped). */
+   is dropped). Re-arms POSIX mprotect tracking if paused. */
 void recomp_snapshots_reset(RecompGuestSnapshots *snapshots);
+/* Turns off active write tracking (POSIX mprotect) at session end while
+   keeping the shadow and snapshot-ring buffers for a later reset. */
+void recomp_snapshots_pause(RecompGuestSnapshots *snapshots);
 void recomp_snapshots_free(RecompGuestSnapshots *snapshots);
 
 #ifdef __cplusplus

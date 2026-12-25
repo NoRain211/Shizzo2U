@@ -706,6 +706,43 @@ static int test_relight_consistent_across_trigger_materials(void)
     return 0;
 }
 
+static int test_synctest_replay_redraws_same_present(void)
+{
+    set_env_var("RECOMP_COSTUME_NATIVE_HANDS", "");
+    recomp_costume_inject_install();
+    setup_slot0(0x05u, 0u, 1u, 2u, 24u, 37u);
+
+    RecompCostumePart parts[2];
+    float dummy_fist[9] = {0};
+    float dummy_skinned[24] = {0};
+    uint16_t dummy_idx[3] = {0, 1, 2};
+    RecompCostumeAsset asset = make_suit_asset(parts, dummy_fist, dummy_skinned, dummy_idx);
+    stub_asset = &asset;
+
+    const float verts[9] = {0};
+    const RecompD3dPresenterDrawCommand body_draw = make_draw(verts, 3u, dummy_idx, 3u);
+    *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(2u);
+
+    /* First run of frame 40 draws the suit once; a second body draw in the same frame deduplicates. */
+    stub_swap_counter = 40u;
+    submitted.count = 0u;
+    memset(&pose_log, 0, sizeof pose_log);
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(submitted.count == 1u && pose_log.calls == 1u);
+    submitted.count = 0u;
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(submitted.count == 0u && pose_log.calls == 1u);
+
+    /* SyncTest rewinds swap_counter to 40: resetting the present cache lets the replay draw the suit again. */
+    recomp_costume_inject_reset_present_cache();
+    submitted.count = 0u;
+    CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+    CHECK(submitted.count == 1u && pose_log.calls == 2u);
+
+    stub_asset = NULL;
+    return 0;
+}
+
 int main(void)
 {
     guest_ram = calloc(1u, TEST_RAM_SIZE);
@@ -715,6 +752,7 @@ int main(void)
     if (test_story_cutscene_slot_mapping() != 0) { free(guest_ram); return 1; }
     if (test_story_menu_bank_lookup_by_bone_bank() != 0) { free(guest_ram); return 1; }
     if (test_relight_consistent_across_trigger_materials() != 0) { free(guest_ram); return 1; }
+    if (test_synctest_replay_redraws_same_present() != 0) { free(guest_ram); return 1; }
     free(guest_ram);
     return 0;
 }

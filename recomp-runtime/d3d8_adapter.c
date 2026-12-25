@@ -203,8 +203,7 @@ void recomp_d3d8_state_save(void *state)
     out->back_buffer_saved = back_buffer_saved;
     out->display_mode_pending = display_mode_pending;
     out->visibility_open = visibility_open;
-    /* Snapshot the active guest gamma ramp while guest RAM matches this frame:
-       rollback calls restore before rewinding guest RAM. */
+    /* Snapshot the active guest gamma ramp while guest RAM matches this frame. */
     if (device_state.created && *recomp_memory_u32(DEVICE_GLOBAL) == DEVICE)
         out->has_gamma = recomp_d3d8_state_read_gamma(out->gamma);
     memcpy(out->pending_callbacks, pending_callbacks, sizeof out->pending_callbacks);
@@ -223,8 +222,9 @@ bool recomp_d3d8_state_equal(const void *left, const void *right, size_t size)
 {
     const D3d8State *a = left, *b = right;
     (void)size;
-    return memcmp(a, b, offsetof(D3d8State, visibility)) == 0 &&
-        memcmp(a->visibility, b->visibility, a->visibility_high_water * VISIBILITY_BYTES) == 0;
+    /* GPU visibility query counts and completion timing are host-GPU
+       observations (lens-flare drawing only), not deterministic simulation state. */
+    return memcmp(a, b, offsetof(D3d8State, visibility_pending_count)) == 0;
 }
 
 void recomp_d3d8_state_restore(const void *state)
