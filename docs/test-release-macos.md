@@ -48,16 +48,25 @@ The launcher compiles on first use with the Xcode command line tools.
 
 Choose IMPORT DISC on the JUKEBOX page or drop a DOA3, DOA4 or DOAXBV
 ISO or decrypted Dimensions .cci onto the launcher to add music. A DOA3
-disc also adds costumes. The game installs NumPy in private/venv automatically
-when a costume import needs it. Keep your disc accessible and connect to the
-internet for the first import. See private/import.log for Jukebox details.
+disc also adds costumes and a DOA4 disc also imports its hit voices;
+AUDIO > IMPORT DOA4 VOICES imports hit voices on their own. The game
+installs NumPy in private/venv automatically when a costume import needs
+it. Keep your disc accessible and connect to the internet for the first
+import. See private/import.log for Jukebox details.
 
-Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
-ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
-5.1 on AUDIO and the unlocks and free camera on GAMEPLAY, then choose START
-GAME on the GAME page.
+Play: ./launcher.sh opens a menu mirroring the Windows launcher:
+resolution, display mode, VRR, aspect ratio, frame rate, MSAA, SMAA,
+sharpening, ambient occlusion and lighting on VIDEO; stereo or 5.1, Hit
+Voices and Import DOA4 Voices on AUDIO; intro skip, unlocks, CPU costumes,
+dedication card, free camera, swimsuits, Import Costumes, texture dump,
+keyboard player, Key Bindings and Import DOA3 Christie on GAMEPLAY; and
+Import Disc and Music Folder on JUKEBOX. Disc images can also be dropped on
+the window: Disc 2 builds the game, and DOA3, DOA4, DOAXBV or Dimensions
+images import their soundtracks (DOA4 also imports its hit voices). Choose
+START GAME on the GAME page.
 Arrow keys move and change values, Q and E switch pages, Return or Space
-selects and Esc goes back; the mouse works too. It saves the choices and starts the game.
+selects and Esc goes back; the mouse works too. It saves the choices and
+starts the game.
 ./run_game.sh plays again with the saved choices. The
 first launch copies about 700 MB of the game's disc archives into its
 hard-disk cache, which takes a few seconds. Saves and the cache live in
@@ -75,6 +84,9 @@ controllers SDL3 supports). The keyboard drives player 1:
     Arrow keys = D-pad      Enter = START     Backspace = BACK
     A = X    S = Y    Z = A    X = B
     Q = White    W = Black    E = Left trigger    R = Right trigger
+
+GAMEPLAY > KEY BINDINGS rebinds these keys and the menus' Confirm/Cancel
+keys in private/keyboard.json.
 
 Online play (test, work in progress): DOA ONLINE on the main menu opens the
 game's own Xbox Live pages, which run on the project's server. The first
