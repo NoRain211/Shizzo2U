@@ -201,8 +201,16 @@ by hand, create a container with `distrobox create --name doa2u --image
 ubuntu:24.04`, enter it and run `./install_deps.sh` and `./build_game.sh`.
 
 `./launcher.sh` opens a
-gamepad-friendly settings screen, then starts the game; `./run_game.sh`
-starts the game with the saved choices.
+gamepad-friendly settings screen with the Windows launcher's pages (GAME,
+VIDEO including VRR, AUDIO including Import DOA4 Voices, GAMEPLAY including Key
+Bindings, JUKEBOX with Import Disc and Music Folder, and UPDATES), then starts
+the game; `./run_game.sh` starts the game with the saved choices. Disc images
+dropped on the launcher are detected with `tools/import_soundtrack.py --detect`:
+Disc 2 starts a build, and DOA3, DOA4, DOAXBV or Dimensions imports its
+soundtrack (DOA4 also its hit voices; DOA4 imports on Linux require `ffmpeg`
+with the `xma1` decoder installed on the system running the launcher). The launcher draws crisp TrueType text
+with the system sans-serif font through `tools/stb_truetype.h`, falling back
+to SDL's built-in font when none is installed.
 
 For Steam Game Mode, add `launcher.sh` (or `run_game.sh`) with **Add a
 Non-Steam Game** in Desktop Mode. Under Steam the game and launcher open full

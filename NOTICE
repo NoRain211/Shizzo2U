@@ -67,6 +67,11 @@ SDL3 audio output, the launchers and the SDL_GPU presenter's resource
 handling) adapts committed source from NoRain211/doa3-re (commit 48d05e9) and
 NoRain211/doaxbv-re, under GPL-3.0-or-later.
 
+The Linux launcher (tools/launcher_sdl.cpp) rasterizes system TrueType fonts
+with stb_truetype.h v1.28 by Sean Barrett / RAD Game Tools (nothings/stb,
+revision 21866938dc8288aec83f31bb02e655a0d3847cd7), under its dual public
+domain / MIT license, whose text is in tools/stb_truetype.h.
+
 The Vulkan renderer redraws the game's 2D art larger with xBRZ by Zenju
 (HqMAME project), under the GNU General Public License version 3 with its
 author's MAME linking exception. The build fetches PPSSPP's copy

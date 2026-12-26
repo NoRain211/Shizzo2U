@@ -116,6 +116,7 @@
     "tools/test_run_game.py",
     "tools/test_package_test.py",
     "tools/launcher_sdl.cpp",
+    "tools/stb_truetype.h",
     "tools/launcher_macos.swift",
     "tools/doa2u/seed_functions.json",
     "tools/doa2u/function_status.json",
