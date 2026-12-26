@@ -1051,6 +1051,12 @@ if(WIN32 OR SDL3_FOUND)
     target_link_libraries(recomp_playstation_buttons_test PRIVATE recomp_texture_pack)
     recomp_use_sdl3(recomp_playstation_buttons_test)
     add_test(NAME recomp-runtime-playstation-buttons COMMAND recomp_playstation_buttons_test)
+    add_executable(recomp_costume_picture_test costume_picture.cpp costume_asset.c costume_pose.c suit_recipe.c
+        suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
+        d3d_draw_model.c d3d_texture_model.c costume_picture_test.cpp)
+    target_link_libraries(recomp_costume_picture_test PRIVATE recomp_texture_pack)
+    recomp_use_sdl3(recomp_costume_picture_test)
+    add_test(NAME recomp-runtime-costume-picture COMMAND recomp_costume_picture_test)
 endif()
 if(WIN32)
     target_link_libraries(${_sdl_gpu_presenter} PUBLIC SDL3::SDL3 user32)
@@ -1370,7 +1376,7 @@ if(RECOMP_PROGRAM_DIR)
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
-        costume_inject.c costume_asset.c costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
+        costume_inject.c costume_asset.c costume_picture.cpp costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
         game_hud_text.c extra_costumes.c multi_cloth.c multi_cloth_load.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp

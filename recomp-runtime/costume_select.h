@@ -26,8 +26,8 @@ struct OutfitEntry {
 
 /* Optional provider supplying verified DOA2U/DOA1U/DOA3/DOA4/mod outfits and live
    offline preview switching (wired to extra_costumes when that stack is
-   present). Without a provider, their filters stay empty instead of guessing
-   labels, while ALL, DOAXBV, and DOAXBV <Original Girl> work in full. */
+   present). Without a provider their groups stay hidden, while the DOAXBV
+   groups work in full. */
 struct OutfitProvider {
     unsigned (*list)(unsigned character, unsigned side, OutfitEntry *out, unsigned cap) = nullptr;
     uint8_t (*selectedVariant)(unsigned side) = nullptr;
@@ -35,11 +35,17 @@ struct OutfitProvider {
         bool checkTaken, bool playSfx) = nullptr;
 };
 
+/* One frame of the game's pad record. A held direction appears in repeated
+   again and again after a short wait. */
+struct PadButtons {
+    uint32_t held, pressed, repeated;
+};
+
 void setOutfitProvider(const OutfitProvider *provider);
 uint8_t selectedVariant(unsigned side);
 void reset();
 bool available(uint8_t character);
-bool input(unsigned slot, uint8_t character, uint32_t pad, uint32_t pressed,
+bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &buttons,
     uint32_t menu, uint32_t record, uint8_t side);
 bool active(unsigned slot);
 bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,

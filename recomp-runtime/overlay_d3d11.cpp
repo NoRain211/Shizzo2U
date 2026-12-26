@@ -11,11 +11,20 @@
 namespace {
 
 RecompOverlayImgui overlay;
+ID3D11Texture2D *pictures;
+ID3D11ShaderResourceView *pictures_view;
 
 struct D3D11Init {
     ID3D11Device *device;
     ID3D11DeviceContext *context;
 };
+
+void uploadPicture(void *user, uint32_t x, uint32_t y, const uint8_t *rgba)
+{
+    const D3D11_BOX box = {x, y, 0u, x + RECOMP_OVERLAY_PICTURE_WIDTH, y + RECOMP_OVERLAY_PICTURE_HEIGHT, 1u};
+    static_cast<ID3D11DeviceContext *>(user)->UpdateSubresource(
+        pictures, 0u, &box, rgba, RECOMP_OVERLAY_PICTURE_WIDTH * 4u, 0u);
+}
 
 bool initBackend(void *user)
 {
@@ -24,12 +33,31 @@ bool initBackend(void *user)
         std::fprintf(stderr, "[overlay] ImGui D3D11 backend failed to start\n");
         return false;
     }
+    /* Without the texture the tiles keep their plain figures. */
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = RECOMP_OVERLAY_PICTURES_WIDTH;
+    desc.Height = RECOMP_OVERLAY_PICTURES_HEIGHT;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1u;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(init->device->CreateTexture2D(&desc, nullptr, &pictures)) &&
+        SUCCEEDED(init->device->CreateShaderResourceView(pictures, nullptr, &pictures_view))) {
+        overlay.picture_texture = reinterpret_cast<uintptr_t>(pictures_view);
+        overlay.upload_picture = uploadPicture;
+    }
     return true;
 }
 
 void invalidateFonts(void *) { ImGui_ImplDX11_InvalidateDeviceObjects(); }
 void newFrame(void *) { ImGui_ImplDX11_NewFrame(); }
-void shutdownBackend(void *) { ImGui_ImplDX11_Shutdown(); }
+void shutdownBackend(void *)
+{
+    ImGui_ImplDX11_Shutdown();
+    if (pictures_view != nullptr) pictures_view->Release();
+    if (pictures != nullptr) pictures->Release();
+    pictures_view = nullptr;
+    pictures = nullptr;
+}
 
 }  // namespace
 
@@ -43,6 +71,7 @@ void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *contex
     }
     D3D11Init init{device, context};
     if (!recomp_overlay_imgui_start(overlay, height, initBackend, &init)) return;
+    overlay.upload_user = context;
     ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, display_aspect, text,
         invalidateFonts, newFrame, nullptr);
     if (draw_data == nullptr) return;

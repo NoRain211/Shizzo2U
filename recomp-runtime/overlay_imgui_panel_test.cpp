@@ -228,6 +228,7 @@ int main()
 
     RecompOverlayText suits{};
     suits.suits[0].visible = true;
+    suits.suits[0].columns = RECOMP_SUIT_TILE_COLUMNS;
     // An empty title isolates the badge from the row's text. Look for filled
     // geometry inside the swimsuit, away from the rim and the SWIM lettering.
     // Single-side browsing docks the browser on the opposite box (x >= 329 at
@@ -257,8 +258,9 @@ int main()
     suits.suits[0].browsing = false;
     std::strcpy(suits.suits[0].title, "DOAXBV   < Alpha >  1/307");
     suits.suits[1].visible = suits.suits[1].browsing = true;
-    suits.suits[1].row_count = RECOMP_SUIT_ROWS;
-    std::strcpy(suits.suits[1].rows[0], "1   A very long synthetic swimsuit name");
+    suits.suits[1].columns = RECOMP_SUIT_TILE_COLUMNS_NARROW;
+    suits.suits[1].tile_count = RECOMP_SUIT_TILE_COLUMNS_NARROW * RECOMP_SUIT_TILE_ROWS;
+    std::strcpy(suits.suits[1].tiles[0].label, "A very long suit name");
     // When both sides have costume lists visible, the browsing side uses a
     // narrow left-margin drawer (width 132 at 640x480), leaving the right half
     // of its portrait box (x > 329 + 132 = 461, y in 96..288) unobstructed.
@@ -276,11 +278,12 @@ int main()
         const RecompOverlayText saved = suits;
         suits.suits[0].visible = suits.suits[0].browsing = true;
         suits.suits[1].visible = suits.suits[1].browsing = true;
-        suits.suits[0].row_count = suits.suits[1].row_count = 1;
+        suits.suits[0].tile_count = suits.suits[1].tile_count = RECOMP_SUIT_TILE_COLUMNS_NARROW;
+        suits.suits[0].columns = suits.suits[1].columns = RECOMP_SUIT_TILE_COLUMNS_NARROW;
         std::strcpy(suits.suits[0].title, "DOAXBV   WWWWWWWWWWWWWWWWWWWWWWWW   307");
         std::strcpy(suits.suits[1].title, "DOAXBV   WWWWWWWWWWWWWWWWWWWWWWWW   307");
-        std::strcpy(suits.suits[0].rows[0], "1   WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
-        std::strcpy(suits.suits[1].rows[0], "1   WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+        std::strcpy(suits.suits[0].tiles[2].label, "WWWWWWWWWWWWWWWWWWWWWWW");
+        std::strcpy(suits.suits[1].tiles[2].label, "WWWWWWWWWWWWWWWWWWWWWWW");
         ImDrawData *dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
             stubInvalidateFonts, stubNewFrame, nullptr);
         bool overflow = false;
@@ -294,7 +297,7 @@ int main()
                 if (v.pos.x > 391.f && v.pos.x < 455.f && v.pos.y >= 96.f && v.pos.y < 144.f)
                     drawerText = true;
             }
-        expect("dual-side drawer header and rows stay within drawer width", !overflow);
+        expect("dual-side drawer header and tiles stay within drawer width", !overflow);
         expect("dual-side drawer still draws clipped label text", drawerText);
 
         /* An unsupported opponent's native costume list has no swimsuit
@@ -304,6 +307,8 @@ int main()
         suits.suits[1].visible = false;
         suits.suits[1].browsing = false;
         suits.suits[1].native_list = true;
+        suits.suits[0].columns = RECOMP_SUIT_TILE_COLUMNS_NARROW;
+        suits.suits[0].tile_count = RECOMP_SUIT_TILE_COLUMNS_NARROW;
         dd = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &suits,
             stubInvalidateFonts, stubNewFrame, nullptr);
         bool oppositePortraitCovered = false;
@@ -331,6 +336,44 @@ int main()
             for (const auto &v : dd->CmdLists[i]->VtxBuffer)
                 expect("costume rows stay on screen", v.pos.x >= 0 && v.pos.y >= 0 &&
                     v.pos.x < sz[0] && v.pos.y < sz[1]);
+    }
+
+    /* Each ready picture is copied into its own cell once, and drawn from it. */
+    {
+        struct Upload { unsigned count; uint32_t x, y; uint8_t first; } upload{};
+        recomp_overlay_set_picture_source([](uint32_t picture, uint8_t *rgba) {
+            rgba[0] = static_cast<uint8_t>(picture);
+            return picture != 9u;
+        });
+        state.picture_texture = 1234u;
+        state.upload_user = &upload;
+        state.upload_picture = [](void *user, uint32_t x, uint32_t y, const uint8_t *rgba) {
+            auto &u = *static_cast<Upload *>(user);
+            u = {u.count + 1u, x, y, rgba[0]};
+        };
+        RecompOverlayText pictures{};
+        pictures.suits[1].visible = pictures.suits[1].active = pictures.suits[1].browsing = true;
+        pictures.suits[1].columns = RECOMP_SUIT_TILE_COLUMNS;
+        pictures.suits[1].tile_count = 2u;
+        pictures.suits[1].tiles[0].picture = 9u; /* not ready */
+        pictures.suits[1].tiles[1].picture = 5u;
+        auto images = [&] {
+            unsigned count = 0u;
+            ImDrawData *dd = recomp_overlay_imgui_render(state, 1280u, 720u, 16.f / 9.f, &pictures,
+                stubInvalidateFonts, stubNewFrame, nullptr);
+            for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+                for (const auto &command : dd->CmdLists[i]->CmdBuffer)
+                    if (command.ElemCount && command.GetTexID() == 1234u) ++count;
+            return count;
+        };
+        expect("a ready picture draws and a pending one does not", images() == 1u && upload.count == 1u);
+        expect("side 2's second tile has cell 13", upload.x == 5u * RECOMP_OVERLAY_PICTURE_WIDTH &&
+            upload.y == RECOMP_OVERLAY_PICTURE_HEIGHT && upload.first == 5u);
+        expect("a picture is copied once", images() == 1u && upload.count == 1u);
+        pictures.suits[1].tiles[1].picture = 6u;
+        expect("a new page replaces it", images() == 1u && upload.count == 2u && upload.first == 6u);
+        state.upload_picture = nullptr;
+        recomp_overlay_set_picture_source(nullptr);
     }
 
     /* Photo mode / hide suppresses both HUD panels completely */

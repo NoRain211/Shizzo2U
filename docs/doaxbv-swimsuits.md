@@ -56,19 +56,26 @@ The launcher saves two choices in `private/launcher.json`:
 ## On Character Select
 
 Press **Down** from the last unlocked costume or **Up** from the first
-to open the swimsuit list. The first visit starts on
-the fighter's first favorite, or the first suit if there are no favorites.
-Later visits start on the last suit confirmed for that fighter and side
-during this session.
+to open the costume browser: pages of 12 small pictures, one group at a time.
+The groups are **Favorites**, **DOA2U**, **DOA1U**, **DOA3**, **DOA4**,
+**Other**, then the swimsuits by the DOAXBV character who owns them
+(**Kasumi's suits** and so on). Groups with nothing in them are skipped. The
+first visit starts on the fighter's first favorite, or the first suit if there
+are no favorites. Later visits start on the last suit confirmed for that
+fighter and side during this session.
+
+The pictures are drawn from your own disc and mod files while you browse, the
+page on screen first, and are kept only in memory. A plain figure stands in
+until a picture is ready.
 
 | Action | Controller | Default keyboard |
 |---|---|---|
 | Previous or next suit on the DOAXBV row | Left / Right | Left / Right |
 | Reopen the list from the DOAXBV row | X | A |
 | Random suit on the DOAXBV row | Y | S |
-| Move one row or one page in the browser | Up / Down or Left / Right | Arrow keys |
-| Switch category filter (`ALL`, `DOA2U`, `DOA1U`, `DOA3`, `DOA4`, `DOAXBV`, `DOAXBV <Girl>`) | LT / RT | E / R |
-| Switch between favorites and all suits in the browser | X | A |
+| Move between pictures; hold to scroll | D-pad or left stick | Arrow keys |
+| Previous or next group | LT / RT | E / R |
+| Open or close Favorites in the browser | X | A |
 | Mark or unmark a favorite in the browser | Y | S |
 | Hide or show the browser list while browsing | LB | Q |
 | Accept the highlighted outfit or suit, then confirm the costume | A | Z |
@@ -79,16 +86,17 @@ Confirm again to lock in your choice, or press **Up** or **Down** on that
 row to return to the regular costumes. Picking a **DOA2U**, **DOA3** or
 **DOA4** outfit in the browser jumps straight to that `COS.` row with
 swimsuits cleared so you can confirm it normally. Modded outfits only appear
-under **DOA3** or **DOA4** when their importer manifest identifies them;
-unlabelled mods stay under **ALL**. If you see **Check DOAXBV disc**,
+under **DOA1U**, **DOA3** or **DOA4** when their importer manifest identifies
+them; unlabelled mods are under **Other**. While you hold a direction the
+fighter keeps her costume, and changes into the one you stop on. If you see **Check DOAXBV disc**,
 check the disc path in the launcher and restart the game.
 
-Press **F2** in the browser to search by name. **Enter** finishes typing
+Press **F2** in the browser to search every group by name. **Enter** finishes typing
 and **Esc** clears the search. While **DOAXBV** is active, the preview pulls
 back to a full-body view so you can see the whole swimsuit. When only one
 player has a costume list open, the browser docks in the opposite portrait box
 so your fighter stays unobstructed; when both players browse at once, each
-browser narrows to a side drawer over the `COS.` tabs, and **LB** (**Q** on
+browser narrows to pages of six over the `COS.` tabs, and **LB** (**Q** on
 keyboard) hides or restores the list while you keep scrolling.
 
 The row uses the first available stock costume for hair and hands, including

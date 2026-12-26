@@ -8,9 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <direct.h>
 #define make_dir(p) _mkdir(p)
 #else
+#include <pthread.h>
 #include <sys/stat.h>
 #define make_dir(p) mkdir(p, 0755)
 #endif
@@ -123,6 +126,37 @@ static void build_and_check(const char *disc_path, const Buf *r)
     recomp_suit_disc_close(disc);
 }
 
+/* The game and the costume pictures build suits at the same time, each with
+   its own disc handle. */
+static void build_often(const char *disc_path, const Buf *r)
+{
+    for (int i = 0; i < 300; ++i) build_and_check(disc_path, r);
+}
+
+static const Buf *side_recipe;
+#ifdef _WIN32
+static DWORD WINAPI build_beside(void *path) { build_often(path, side_recipe); return 0; }
+#else
+static void *build_beside(void *path) { build_often(path, side_recipe); return NULL; }
+#endif
+
+static void check_two_threads(const char *disc_path, const Buf *r)
+{
+    side_recipe = r;
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, build_beside, (void *)disc_path, 0, NULL);
+    CHECK(thread != NULL);
+    build_often(disc_path, r);
+    if (thread) { WaitForSingleObject(thread, INFINITE); CloseHandle(thread); }
+#else
+    pthread_t thread;
+    const int started = pthread_create(&thread, NULL, build_beside, (void *)disc_path);
+    CHECK(started == 0);
+    build_often(disc_path, r);
+    if (started == 0) pthread_join(thread, NULL);
+#endif
+}
+
 /* One XYZ part of 2 vertices copied from hdd entry 0 with `stride`, under
    `mirrors` mirror steps. */
 static Buf one_part(unsigned stride, unsigned mirrors)
@@ -192,6 +226,7 @@ int main(void)
     write_file("suit_recipe_test_disc/datadvd.afs", &dvd);
     build_and_check(dir, &r);
     check_rejected(dir);
+    check_two_threads(dir, &r);
 
     /* The same archives in a minimal XDVDFS image: root directory at sector 33. */
     Buf iso = {0};

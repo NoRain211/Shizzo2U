@@ -51,6 +51,28 @@ static struct {
 static RecompCostumeTeams teams;
 static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, open, connected; } pad_state[PADS];
 
+static RecompSuitPack *open_pack(void)
+{
+    const char *path = getenv("RECOMP_COSTUME_PACK");
+    return path && *path ? recomp_suit_pack_open(path) : NULL;
+}
+
+static RecompSuitDisc *open_disc(void)
+{
+    const char *dir = getenv("RECOMP_DOAXBV_DISC");
+    return dir && *dir ? recomp_suit_disc_open(dir) : NULL;
+}
+
+bool recomp_costume_menu_open_source(RecompSuitPack **pack, RecompSuitDisc **disc)
+{
+    *pack = open_pack();
+    *disc = *pack ? open_disc() : NULL;
+    if (*disc) return true;
+    recomp_suit_pack_close(*pack);
+    *pack = NULL;
+    return false;
+}
+
 static RecompSuitDisc *doaxbv_disc(void)
 {
     static RecompSuitDisc *disc;
@@ -58,7 +80,7 @@ static RecompSuitDisc *doaxbv_disc(void)
     if (!tried) {
         tried = true;
         const char *dir = getenv("RECOMP_DOAXBV_DISC");
-        if (dir && *dir) disc = recomp_suit_disc_open(dir);
+        disc = open_disc();
         fprintf(stderr, "recomp costume inject: DOAXBV disc %s%s\n",
             dir ? dir : "(RECOMP_DOAXBV_DISC unset)", disc ? "" : " not usable");
     }
@@ -365,8 +387,7 @@ bool recomp_costume_menu_enabled(void)
         menu.configured = true;
         const char *suit = getenv("RECOMP_COSTUME_SUIT");
         menu.keep_head = !(suit && *suit == '0');
-        const char *pack_path = getenv("RECOMP_COSTUME_PACK");
-        if (pack_path && *pack_path && (menu.pack = recomp_suit_pack_open(pack_path))) {
+        if ((menu.pack = open_pack()) != NULL) {
             menu.count = recomp_suit_pack_suit_count(menu.pack);
             menu.girl = malloc(menu.count ? menu.count : 1u);
             menu.fav = calloc(menu.count ? menu.count : 1u, sizeof *menu.fav);
@@ -381,7 +402,8 @@ bool recomp_costume_menu_enabled(void)
                     for (int g = 0; g < GIRLS; ++g)
                         if (strcmp(girls[g], gi->name) == 0) { menu.girl[i] = (int8_t)g; break; }
                 }
-                fprintf(stderr, "recomp costume inject: %u suits in %s\n", menu.count, pack_path);
+                fprintf(stderr, "recomp costume inject: %u suits in %s\n", menu.count,
+                    getenv("RECOMP_COSTUME_PACK"));
             }
         }
         recomp_costume_teams_init(&teams);

@@ -478,12 +478,57 @@ void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool select
         pos.y + (18.f * s - size) * 0.5f), kBrightCol, "SWIM");
 }
 
+/* Copies a tile's picture into its cell the first time it is ready. */
+bool pictureReady(RecompOverlayImgui &state, unsigned cell, uint32_t picture)
+{
+    if (picture == 0u || state.upload_picture == nullptr) return false;
+    if (state.picture_cells[cell] == picture) return true;
+    static uint8_t pixels[RECOMP_OVERLAY_PICTURE_WIDTH * RECOMP_OVERLAY_PICTURE_HEIGHT * 4];
+    if (!recomp_overlay_picture(picture, pixels)) return false;
+    state.upload_picture(state.upload_user, cell % RECOMP_OVERLAY_PICTURE_COLUMNS * RECOMP_OVERLAY_PICTURE_WIDTH,
+        cell / RECOMP_OVERLAY_PICTURE_COLUMNS * RECOMP_OVERLAY_PICTURE_HEIGHT, pixels);
+    state.picture_cells[cell] = picture;
+    return true;
+}
+
+/* One costume: its picture (a plain figure until it is drawn) over its name. */
+void drawSuitTile(ImDrawList *dl, RecompOverlayImgui &state, unsigned cell, const RecompOverlaySuitTile &tile,
+    ImVec2 p0, ImVec2 p1, float s, bool selected, ImU32 background)
+{
+    dl->AddRectFilled(p0, p1, background, 3.f * s);
+    const float width = p1.x - p0.x, height = p1.y - p0.y, middle = (p0.x + p1.x) * 0.5f;
+    if (pictureReady(state, cell, tile.picture)) {
+        const float w = std::min(width, height * RECOMP_OVERLAY_PICTURE_WIDTH / RECOMP_OVERLAY_PICTURE_HEIGHT);
+        const float h = w * RECOMP_OVERLAY_PICTURE_HEIGHT / RECOMP_OVERLAY_PICTURE_WIDTH;
+        const float u = static_cast<float>(cell % RECOMP_OVERLAY_PICTURE_COLUMNS) / RECOMP_OVERLAY_PICTURE_COLUMNS;
+        const float cellHeight = static_cast<float>(RECOMP_OVERLAY_PICTURE_HEIGHT) / RECOMP_OVERLAY_PICTURES_HEIGHT;
+        const float v = static_cast<float>(cell / RECOMP_OVERLAY_PICTURE_COLUMNS) * cellHeight;
+        dl->AddImage(state.picture_texture, ImVec2(middle - w * 0.5f, p1.y - h), ImVec2(middle + w * 0.5f, p1.y),
+            ImVec2(u, v), ImVec2(u + 1.f / RECOMP_OVERLAY_PICTURE_COLUMNS, v + cellHeight));
+    } else {
+        const ImU32 figure = IM_COL32(44, 62, 88, 255);
+        dl->AddCircleFilled(ImVec2(middle, p0.y + height * 0.22f), height * 0.08f, figure);
+        dl->AddRectFilled(ImVec2(middle - height * 0.11f, p0.y + height * 0.33f),
+            ImVec2(middle + height * 0.11f, p0.y + height * 0.78f), figure, height * 0.06f);
+    }
+    ImFont *font = ImGui::GetFont();
+    const float bar = 13.f * s, pad = 2.f * s;
+    const ImVec4 text(p0.x + pad, p1.y - bar, p1.x - pad, p1.y);
+    dl->AddRectFilled(ImVec2(p0.x, text.y), p1, selected ? IM_COL32(15, 83, 156, 255) : IM_COL32(12, 19, 31, 215),
+        3.f * s, ImDrawFlags_RoundCornersBottom);
+    ImVec2 label;
+    const float size = recomp_overlay_hud_fit_font_size(font, 10.f * s, 0.7f, text.z - text.x, tile.label, &label);
+    dl->AddText(font, size, ImVec2(std::max(text.x, middle - label.x * 0.5f), text.y + (bar - size) * 0.5f),
+        selected ? kGoldCol : kBrightCol, tile.label, nullptr, 0.f, &text);
+    if (selected) dl->AddRect(p0, p1, kGoldCol, 3.f * s, 0, 1.5f * s);
+}
+
 /* Match the game's 4:3 or centered 16:9 menu layer. The extra row sits
    directly below the ten visible stock rows, inside the portrait footer.
-   When browsing, dock the list in the inactive side's portrait box so the
+   When browsing, dock the pictures in the inactive side's portrait box so the
    active fighter stays unobstructed; if both sides have costume lists open,
    use a narrow semi-transparent left-margin drawer over the COS. tabs. */
-void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &picture)
+void drawSuitSlots(RecompOverlayImgui &state, const RecompOverlayText &text, const RecompOverlayHudRect &picture)
 {
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
@@ -517,22 +562,22 @@ void drawSuitSlots(const RecompOverlayText &text, const RecompOverlayHudRect &pi
         const ImU32 selected = IM_COL32(15, 83, 156, 255);
         const ImU32 panel = IM_COL32(12, 19, 31, 245);
         if (slot.browsing) {
-            const auto &opposite = text.suits[side ^ 1u];
-            const bool dockOpposite = !opposite.visible && !opposite.native_list;
+            const bool dockOpposite = slot.columns == RECOMP_SUIT_TILE_COLUMNS;
             const float listX = dockOpposite ? oppX : ownX;
             const float listW = dockOpposite ? fullWidth : 132.f * sx;
             const ImU32 listBg = dockOpposite ? panel : IM_COL32(12, 19, 31, 195);
-            const ImU32 listSel = dockOpposite ? selected : IM_COL32(15, 83, 156, 235);
-            rowAt(listX, listW, 96, 24, slot.title, listBg, kGoldCol, 14, true);
-            for (unsigned i = 0; i < slot.row_count && i < RECOMP_SUIT_ROWS; ++i)
-                rowAt(listX, listW, 120.f + i * 24.f, 24, slot.rows[i], i == slot.highlight ? listSel : listBg,
-                    i == slot.highlight ? kGoldCol : kBrightCol, 14);
-            rowAt(listX, fullWidth, 289, 23, slot.hint, panel, kBrightCol, 12);
-            if (dockOpposite) {
-                const char *current = (slot.highlight < slot.row_count && slot.highlight < RECOMP_SUIT_ROWS)
-                    ? slot.rows[slot.highlight] : slot.title;
-                rowAt(ownX, fullWidth, 289, 23, current, selected, kGoldCol, 14, true);
+            rowAt(listX, listW, 96, 24, slot.title, listBg, kGoldCol, 14, dockOpposite);
+            rowAt(listX, listW, 120, 169, slot.tile_count ? "" : slot.current, listBg, kBrightCol, 14);
+            const unsigned columns = dockOpposite ? RECOMP_SUIT_TILE_COLUMNS : RECOMP_SUIT_TILE_COLUMNS_NARROW;
+            const float tileW = (listW - 4.f * sx) / static_cast<float>(columns);
+            for (unsigned i = 0; i < slot.tile_count && i < RECOMP_SUIT_TILES; ++i) {
+                const float x = listX + 2.f * sx + static_cast<float>(i % columns) * tileW;
+                const float y = cy + (122.f + static_cast<float>(i / columns) * 83.f - 240.f) * scale;
+                drawSuitTile(dl, state, side * RECOMP_SUIT_TILES + i, slot.tiles[i], ImVec2(x + sx, y + scale),
+                    ImVec2(x + tileW - sx, y + 82.f * scale), scale, i == slot.highlight, IM_COL32(24, 34, 52, 255));
             }
+            rowAt(listX, fullWidth, 289, 23, slot.hint, panel, kBrightCol, 12);
+            if (dockOpposite) rowAt(ownX, fullWidth, 289, 23, slot.current, selected, kGoldCol, 14, true);
         } else {
             rowAt(ownX, fullWidth, 289, 23, slot.title, slot.active ? selected : panel,
                 slot.active ? kGoldCol : kBrightCol, 14, true);
@@ -1061,7 +1106,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
     }
 
     if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {
-        drawSuitSlots(*text, recomp_overlay_hud_compute_layout(io.DisplaySize.x, io.DisplaySize.y,
+        drawSuitSlots(state, *text, recomp_overlay_hud_compute_layout(io.DisplaySize.x, io.DisplaySize.y,
             display_aspect, false, false, false, false).picture);
     } else if (has_modal_text) {
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);

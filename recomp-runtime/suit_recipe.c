@@ -282,12 +282,13 @@ static bool trim_own(Cursor *c, Rows *r, uint32_t **own_out, uint32_t *own_count
 }
 
 /* The innermost copy/record step's own list (index trimming) is returned
-   through these when asked. */
-static uint32_t *g_own; static uint32_t g_own_count;
+   through these when asked. The build's state is per thread: the costume
+   pictures build suits beside the game. */
+static _Thread_local uint32_t *g_own; static _Thread_local uint32_t g_own_count;
 /* The file record a part was built from, and the mirror applied to it, if
    any: a joint piece's numbers are found from them. */
-static struct { bool valid; uint32_t arc, entry, vbo, nv, stride; } g_record;
-static bool g_mirrored; static float g_mirror[16];
+static _Thread_local struct { bool valid; uint32_t arc, entry, vbo, nv, stride; } g_record;
+static _Thread_local bool g_mirrored; static _Thread_local float g_mirror[16];
 
 static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
 {
@@ -429,7 +430,9 @@ static uint32_t mirror_bone(uint32_t b)
     return b;
 }
 
-static struct { uint32_t arc, entry; uint8_t *geometry, *joints; size_t geometry_size, joints_size; } g_body;
+static _Thread_local struct {
+    uint32_t arc, entry; uint8_t *geometry, *joints; size_t geometry_size, joints_size;
+} g_body;
 
 /* The record's body entries (geometry and the one after), kept for the
    parts that follow from the same body. */
