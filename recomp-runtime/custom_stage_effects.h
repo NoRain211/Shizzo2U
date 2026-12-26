@@ -48,5 +48,11 @@ uint32_t custom_effects_flipbook_frame(const CustomFlipbook *f, const CustomFlip
    wobble) after frames updates, for row vectors as the game's matrices are. */
 void custom_effects_flipbook_basis(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames,
     float basis[9]);
+/* Steps one rain lane's station alphas (DOA4 0x825b9508). */
+void custom_effects_rain_step_lane(const CustomRain *r, const CustomRainLane *lane, const float eye[3],
+    const float look[3], float alphas[CUSTOM_RAIN_STATION_MAX]);
+/* Distance and grazing-angle alpha of one rain curtain (DOA4 0x825ba160). */
+float custom_effects_rain_alpha(const CustomRain *r, const float pos[3], float yaw_deg, const float graze[2],
+    const float eye[3], float base_alpha);
 
 #endif

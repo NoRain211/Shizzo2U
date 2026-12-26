@@ -1882,12 +1882,22 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         out->fog[2] = additive ? 2.0f : 1.0f;
     }
 
+    const bool rain = (flags & STAGE_MATERIAL_RAIN) != 0u;
     const uint32_t scroll = flags >> STAGE_MATERIAL_SCROLL_SHIFT;
-    if (scroll != 0u) out->layers[0][2] = (float)(scene->frames % scroll) / (float)scroll;
+    if (rain) {
+        /* DOA4 CP rain curtains (0x825b90b8, 0x825b9508, 0x82bd1018): UV1 mist U +0.001/frame
+           with per-station 0.3 phase; UV2 rain streaks V -0.05/frame. */
+        const float station_u = (float)((int)floorf(world[14] * 0.1f + 100.5f) & 3) * 0.3f;
+        out->layers[0][2] = fmodf((float)(scene->frames % 1000u) * 0.001f + station_u, 1.0f);
+        out->layers[0][3] = 1.0f - (float)(scene->frames % 20u) * 0.05f;
+        out->layers[1][2] = 2.0f;
+    } else if (scroll != 0u) {
+        out->layers[0][2] = (float)(scene->frames % scroll) / (float)scroll;
+    }
 
     const uint32_t count = *recomp_memory_u32(block + 0x64u);
     BoundTexture image = {0};
-    const bool mirror = (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
+    const bool mirror = !rain && (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
         recomp_d3d8_resource_describe(scene->mirror, &image.desc);
     if (mirror) {
         texture_bytes(&image);
@@ -1908,8 +1918,8 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         BoundTexture tex = {0};
         if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
         texture_bytes(&tex);
-        tex.address_u = mirror ? 1u : draw->address_u;
-        tex.address_v = mirror ? 1u : draw->address_v;
+        tex.address_u = mirror || rain ? 1u : draw->address_u;
+        tex.address_v = mirror || rain ? 1u : draw->address_v;
         if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
         else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
         const uint32_t role = use & STAGE_TEXTURE_ROLE;

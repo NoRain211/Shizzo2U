@@ -29,6 +29,8 @@ static int failures;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
+static bool skip_hidden_draw;
+bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 
 /* The guest RAM the effects touch. */
 typedef struct Region { uint32_t base, size; uint8_t *data; } Region;
@@ -462,6 +464,61 @@ static void test_traffic(CustomStage *stages)
     CHECK(load(stages) == 0u);
 }
 
+static void test_rain(CustomStage stages[CUSTOM_STAGE_MAX])
+{
+    write_bundle("{\"rain\": {\"near_min\": 2, \"near_max\": 4, \"far_min\": 45, \"far_max\": 50, \"fade_step\": 0.2,"
+        " \"lanes\": [{\"cylinder_model\": 4, \"sheet_model\": 5, \"cylinder_graze\": [0.9, 0.95],"
+        " \"sheet_graze\": [0.4, 0.6], \"sheet_yaw\": 90,"
+        " \"stations\": [[0, 2.5, -5], [0, 2.5, 5], [0, 2.5, 15], [0, 2.5, 25]]}],"
+        " \"fixed\": [{\"model\": 4, \"pos\": [0, 7.5, 10], \"yaw\": 0, \"distance_fade\": false},"
+        " {\"model\": 5, \"pos\": [0, 2.5, 10], \"yaw\": 90, \"graze\": [0, 0.5], \"distance_fade\": true}]}}");
+    CHECK(load(stages) == 1u);
+    const CustomStage *s = &stages[0];
+    const CustomRain *r = &s->effects.rain;
+    CHECK(r->enabled && r->lane_count == 1u && r->fixed_count == 2u && r->lanes[0].station_count == 4u);
+
+    /* Camera at (0, 2, 0) looking +Z: station 1 (z=5) is rank 0, station 2 (z=15) rank 1,
+       station 3 (z=25) rank 2, station 0 (z=-5, behind) rank 3. */
+    float alphas[CUSTOM_RAIN_STATION_MAX] = {0.5f, 0.0f, 0.0f, 0.0f};
+    const float eye[3] = {0.0f, 2.0f, 0.0f}, look[3] = {0.0f, 0.0f, 1.0f};
+    custom_effects_rain_step_lane(r, &r->lanes[0], eye, look, alphas);
+    CHECK(NEAR(alphas[1], 1.0f));  /* dist 5 >= near_max 4 -> rank0 = 1 */
+    CHECK(NEAR(alphas[2], 0.2f));  /* rank 1 ramps +0.2 */
+    CHECK(NEAR(alphas[3], 0.0f));  /* rank 2 = 1 - rank0 = 0 */
+    CHECK(NEAR(alphas[0], 0.3f));  /* rank 3 ramps -0.2 */
+
+    /* Looking along +Z (dot with cylinder +Z is 1.0, dot with yaw-90 sheet +X is 0.0). */
+    const float p_ahead[3] = {0.0f, 2.5f, 10.0f};
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_ahead, 0.0f, r->lanes[0].cylinder_graze, eye, 1.0f), 1.0f));
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_ahead, 90.0f, r->lanes[0].sheet_graze, eye, 1.0f), 0.0f));
+    /* Looking across +X (standard fight camera): sheet is full, cylinder fades out. */
+    const float p_side[3] = {10.0f, 2.5f, 0.0f};
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_side, 90.0f, r->lanes[0].sheet_graze, eye, 1.0f), 1.0f));
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_side, 0.0f, r->lanes[0].cylinder_graze, eye, 1.0f), 0.0f));
+    /* Distance ramp [2..4] and [45..50], culled beyond 50. */
+    const float p_near[3] = {0.0f, 2.5f, 3.0f}, p_far[3] = {0.0f, 2.5f, 47.5f}, p_out[3] = {0.0f, 2.5f, 51.0f};
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_near, 0.0f, r->lanes[0].cylinder_graze, eye, 1.0f), 0.5f));
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_far, 0.0f, r->lanes[0].cylinder_graze, eye, 1.0f), 0.5f));
+    CHECK(NEAR(custom_effects_rain_alpha(r, p_out, 0.0f, r->lanes[0].cylinder_graze, eye, 1.0f), 0.0f));
+
+    /* Draw runs when visible and skips guest draw calls when rollback-hidden, while still stepping state. */
+    memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u;
+    *recomp_memory_u32(0x00300000u + 16u) = 0x7004u;
+    *recomp_memory_u32(0x00300000u + 20u) = 0x7005u;
+    *recomp_memory(0x00e0d7b8u, 1u) = 0u;
+    put_f32(0x0087ad6cu, 0.0f); put_f32(0x0087ae20u, 2.0f); put_f32(0x008783e8u, 0.0f);
+    put_f32(0x0087d214u, 0.0f); put_f32(0x00877c24u, 2.0f); put_f32(0x00877ef4u, 10.0f);
+    skip_hidden_draw = true;
+    call_count = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(call_count == 0u);
+    skip_hidden_draw = false;
+    call_count = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) + count_calls(0x00288e40u) >= 3u);
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(1u, regions[i].size);
@@ -483,6 +540,7 @@ int main(void)
     free(stages[0].collision);
     stages[0].collision = NULL;
     test_traffic(stages);
+    test_rain(stages);
     for (unsigned i = 0u; i < CUSTOM_STAGE_MAX; ++i) free(stages[i].collision);
 
     remove_file("stage.json");

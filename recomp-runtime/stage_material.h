@@ -20,6 +20,7 @@ enum {
     STAGE_MATERIAL_ADDITIVE = 4u,
     STAGE_MATERIAL_UNFOGGED = 8u,
     STAGE_MATERIAL_MIRROR = 16u, /* shows the stage's mirror image instead of its first texture */
+    STAGE_MATERIAL_RAIN = 32u, /* DOA4 rain curtain: tex0 alpha mask, tex1 scrolling mist, tex2 scrolling streaks */
     /* Above them, the updates in which the texture runs once along U, or 0. */
     STAGE_MATERIAL_SCROLL_SHIFT = 16u,
     /* Every later record's: what the texture is, a layer's DOA4 blend mode

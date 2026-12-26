@@ -330,7 +330,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", xpr, block + 0x84)[0], use)
 
     def test_casino_signs_and_cars(self) -> None:
-        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(book[1] for book in conv.FLIPBOOKS["CP"])))
+        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(book[1] for book in conv.FLIPBOOKS["CP"]))
+                         .union(conv.RAIN_OBJECTS["CP"]))
         movers = {obj: [i + 1] for i, obj in enumerate(objects)}
         shapes = [{(-1.4, 0, 9), (1.4, 0, 9)}] + [{(0, 1, 0), (0, 2, 5)}] * len(movers)
         stage = conv.build_manifest("CP", None, shapes, movers)
@@ -355,6 +356,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
             # The road is about 0.05 to 0.1 over DOA4's zero, and the arena's floor is 0.1 over it.
             bottom = lane[1]["from"][1] + traffic["vehicles"][0]["wheels"][0][1] - 0.3
             self.assertAlmostEqual(bottom, -0.03, delta=0.05)
+        rain = stage["effects"]["rain"]
+        self.assertEqual(len(rain["lanes"]), 2)
+        self.assertEqual([len(l["stations"]) for l in rain["lanes"]], [12, 12])
+        self.assertEqual(len(rain["fixed"]), 14)
+        self.assertEqual((rain["lanes"][0]["cylinder_model"], rain["lanes"][0]["sheet_model"]),
+                         (movers[0x151][0], movers[0x152][0]))
+        self.assertAlmostEqual(rain["lanes"][0]["stations"][0][0], 0.4, places=4)
+        self.assertAlmostEqual(rain["lanes"][0]["stations"][0][1], 2.5, places=4)
 
     def test_strip_restart_stitching(self) -> None:
         raw = struct.pack(">9H", 0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7)

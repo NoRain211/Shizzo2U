@@ -50,7 +50,7 @@ SPECULAR_IN_LIGHT_SHADERS = {2, 12, 23}  # the texture darkens the highlight too
 LAST_TEXTURE_ROLE = {12: 3, 32: None, 34: None, 35: None, 40: 2, 41: 2, 42: 2, 52: 4}
 # recomp-runtime/stage_material.h
 STAGE_MATERIAL_FLAG = 0x10000
-LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, SCROLL_SHIFT = 1, 2, 4, 8, 16, 16
+LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, RAIN, SCROLL_SHIFT = 1, 2, 4, 8, 16, 32, 16
 LAYER, MASK, RIPPLE, OPACITY = 1, 2, 5, 6
 SECOND_UV = 0x100
 
@@ -657,8 +657,11 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
-    moving = CAR_OBJECTS.get(stage_code, set()).union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+    moving = (CAR_OBJECTS.get(stage_code, set())
+              .union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+              .union(RAIN_OBJECTS.get(stage_code, ())))
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
+    rain_objs = RAIN_OBJECTS.get(stage_code, ())
     for obj_idx, obj in enumerate(info.obj_geos):
         if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
             continue
@@ -685,6 +688,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                 (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
                 if obj_idx == wet:
                     part = part._replace(maps=tuple(_Map(tex, RIPPLE, 0) for tex in ripples), flags=MIRROR | UNFOGGED)
+                elif obj_idx in rain_objs:
+                    part = part._replace(flags=RAIN | UNFOGGED, cull=False)
                 kind = (part.flags & LIT, _opacity_uv(part))
                 for n, (known, uv, other, members) in enumerate(groups):
                     if known == kind and uv == first and (None in (second, other) or second == other):
@@ -1040,12 +1045,19 @@ FLIPBOOKS = {"CP": (
 # The sheet of rain water under the street, and the images of ripples it shows in turn. The street's
 # opacity lets it through in the puddles.
 WET_ROADS = {"CP": (0x183, range(122, 146))}
+# Falling rain and mist curtains (DOA4 CP 0x825b92c8, 0x825b9508, 0x825b9b00): cylinder and flat sheet.
+RAIN_OBJECTS = {"CP": (0x151, 0x152)}
 # The updates in which an object's texture runs past once: the median sign's message.
 SCROLLS = {"CP": {0x160: 512}}
 # Scenery at DOA4's origin that is no loose prop: that sign.
 IN_PLACE = {"CP": {0x172}}
-# Objects drawn only by custom projection shaders (RAY 146: moving spotlights in 0x82689a70/0x82689b60).
-SKIP_OBJECTS = {"RAY": {146}}
+# Objects drawn only by custom shaders or unused texture carriers:
+# RAY 146: moving spotlights (0x82689a70/0x82689b60);
+# CP 0x6A..0x7E: unused water-ring quads; 0xDA..0xF1: dummy carriers for wet-road ripple textures 122..145.
+SKIP_OBJECTS = {
+    "RAY": {146},
+    "CP": set(range(0x6A, 0x7F)) | set(range(0xDA, 0xF2)),
+}
 
 
 def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
@@ -1081,6 +1093,32 @@ def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
                       "hit_low": (-1.2, -1.0, -3.85), "hit_high": (1.2, 0.9, 1.3), "hit_damage": 40}
                      for car in CARS],
         "lanes": lanes,
+    }
+
+
+def _rain(models: Dict[int, List[int]], origin) -> Dict[str, object]:
+    """The Casino's falling rain and mist curtains (DOA4 0x82bd1048, 0x82a435b8..0x82a43ef0, 0x825b9508, 0x825b9b00)."""
+    cyl, sheet = models[0x151][0], models[0x152][0]
+
+    def shift(p):
+        return [round(a - b, 4) for a, b in zip(p, origin)]
+
+    zs = (-55.0, -45.0, -35.0, -25.0, -15.0, -5.0, 5.0, 15.0, 25.0, 35.0, 45.0, 55.0)
+    lanes = [{
+        "cylinder_model": cyl, "sheet_model": sheet,
+        "cylinder_graze": [0.9, 0.95], "sheet_graze": [0.4, 0.6], "sheet_yaw": 90.0,
+        "stations": [shift((x, 2.6, z)) for z in zs],
+    } for x in (4.8, -4.2)]
+    upper = ((0.0, 7.6, 30.0), (4.8, 7.6, 10.0), (-4.2, 7.6, 10.0),
+             (4.8, 7.6, -10.0), (-4.2, 7.6, -10.0), (0.0, 7.6, -30.0))
+    fixed_sheets = ((-20.0, 2.6, -22.0), (-21.0, 2.6, -8.0), (-21.0, 2.6, 1.0), (-20.0, 2.6, 15.0),
+                    (0.3, 2.6, -15.0), (0.3, 2.6, -5.0), (0.3, 2.6, 5.0), (0.5, 2.6, 15.0))
+    fixed = ([{"model": cyl, "pos": shift(p), "yaw": 0.0, "distance_fade": False} for p in upper] +
+             [{"model": sheet, "pos": shift(p), "yaw": 90.0, "graze": [0.0, 0.5], "distance_fade": True}
+              for p in fixed_sheets])
+    return {
+        "near_min": 2.0, "near_max": 4.0, "far_min": 45.0, "far_max": 50.0, "fade_step": 0.2,
+        "lanes": lanes, "fixed": fixed,
     }
 
 
@@ -1247,6 +1285,8 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
         effects, origin = manifest.setdefault("effects", {}), meta.get("origin", (0.0, 0.0, 0.0))
         effects["traffic"] = _traffic(movers, origin)
         effects["flipbooks"] = _flipbooks(code, movers, shapes, effects["fade"]["pieces"], origin, outline)
+        if all(obj in movers for obj in RAIN_OBJECTS.get(code, ())):
+            effects["rain"] = _rain(movers, origin)
     return manifest
 
 

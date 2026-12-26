@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_effects.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 #include "stage_material.h"
 
 #include <math.h>
@@ -65,7 +66,9 @@ enum {
     RIG_DESCS_OFFSET = 0x400u,
     WIND_OFFSET = 0x600u,
     TRAFFIC_OFFSET = 0x700u,
+    RAIN_OFFSET = 0x0b00u,
     TRAFFIC_MAGIC = 0x46465254u,    /* "TRFF" */
+    RAIN_MAGIC = 0x4e494152u,       /* "RAIN" */
     STATE_MAGIC = 0x58465343u,      /* "CSFX" */
 };
 
@@ -95,12 +98,18 @@ typedef struct TrafficState {
     TrafficCar cars[CUSTOM_VEHICLE_MAX];
 } TrafficState;
 
-_Static_assert(TRAFFIC_OFFSET + sizeof(TrafficState) <= CUSTOM_ARC_WORK_OFFSET, "the traffic overlaps the arcs");
+typedef struct RainState {
+    uint32_t magic, stage_id;
+    float alphas[CUSTOM_RAIN_LANE_MAX][CUSTOM_RAIN_STATION_MAX];
+} RainState;
+
+_Static_assert(TRAFFIC_OFFSET + sizeof(TrafficState) <= RAIN_OFFSET, "the traffic overlaps the rain");
+_Static_assert(RAIN_OFFSET + sizeof(RainState) <= CUSTOM_ARC_WORK_OFFSET, "the rain overlaps the arcs");
 _Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overlaps the rig descriptors");
 
 static bool has_effects(const CustomEffects *e)
 {
-    return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled;
+    return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled || e->rain.enabled;
 }
 
 static uint32_t work_buffer(uint32_t slot) { return *recomp_memory_u32(SLOT_WORK + slot * SLOT_STRIDE); }
@@ -422,6 +431,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
     custom_stage_particles_reset(&s->effects.particles, s->id, slot);
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
     if (s->effects.traffic.vehicle_count != 0u) *recomp_memory_u32(work_buffer(slot) + TRAFFIC_OFFSET) = 0u;
+    if (s->effects.rain.enabled) *recomp_memory_u32(work_buffer(slot) + RAIN_OFFSET) = 0u;
     if (!has_effects(&s->effects)) return;
     EffectState st;
     fresh_state(s, &st);
@@ -783,6 +793,150 @@ static void traffic_update_and_draw(const CustomStage *s, uint32_t slot, uint32_
     if (stepped) store_traffic(slot, &st);
 }
 
+/* ---- Rain curtains (DOA4 CP 0x825b9508, 0x825b9b00, 0x825ba160) --------------------- */
+
+static float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+
+/* Sorts one lane's stations by XZ distance in front of the camera and updates
+   their fade alphas: rank 0 fades near the camera, rank 1 ramps to 1, rank 2
+   crossfades with rank 0, and ranks 3+ ramp down to 0. */
+void custom_effects_rain_step_lane(const CustomRain *r, const CustomRainLane *lane, const float eye[3],
+    const float look[3], float alphas[CUSTOM_RAIN_STATION_MAX])
+{
+    const unsigned n = lane->station_count;
+    if (n == 0u) return;
+    float keys[CUSTOM_RAIN_STATION_MAX], dists[CUSTOM_RAIN_STATION_MAX];
+    unsigned order[CUSTOM_RAIN_STATION_MAX];
+    for (unsigned i = 0u; i < n; ++i) {
+        const float dx = lane->stations[i][0] - eye[0];
+        const float dz = lane->stations[i][2] - eye[2];
+        const float d2 = dx * dx + dz * dz;
+        dists[i] = sqrtf(d2);
+        const bool in_front = dx * look[0] + dz * look[2] > 0.0f;
+        keys[i] = in_front ? d2 : 10000.0f + (float)i;
+        order[i] = i;
+    }
+    for (unsigned i = 1u; i < n; ++i) {
+        const unsigned idx = order[i];
+        unsigned j = i;
+        while (j > 0u && keys[order[j - 1u]] > keys[idx]) {
+            order[j] = order[j - 1u];
+            --j;
+        }
+        order[j] = idx;
+    }
+    const float span = r->near_max > r->near_min ? r->near_max - r->near_min : 1.0f;
+    const float rank0 = clamp01((dists[order[0]] - r->near_min) / span);
+    alphas[order[0]] = rank0;
+    if (n > 1u) {
+        alphas[order[1]] = clamp01(alphas[order[1]] + r->fade_step);
+    }
+    if (n > 2u) {
+        alphas[order[2]] = 1.0f - rank0;
+    }
+    for (unsigned rank = 3u; rank < n; ++rank) {
+        alphas[order[rank]] = clamp01(alphas[order[rank]] - r->fade_step);
+    }
+}
+
+/* Distance and grazing-angle alpha of one rain curtain (DOA4 0x825ba160). */
+float custom_effects_rain_alpha(const CustomRain *r, const float pos[3], float yaw_deg, const float graze[2],
+    const float eye[3], float base_alpha)
+{
+    if (base_alpha <= 0.0f) return 0.0f;
+    const float dx = pos[0] - eye[0], dz = pos[2] - eye[2];
+    const float dist = sqrtf(dx * dx + dz * dz);
+    if (dist > r->far_max || dist <= r->near_min) return 0.0f;
+    float alpha = 1.0f;
+    if (dist > r->far_min) {
+        alpha = r->far_max > r->far_min ? (r->far_max - dist) / (r->far_max - r->far_min) : 0.0f;
+    } else if (dist < r->near_max) {
+        alpha = r->near_max > r->near_min ? (dist - r->near_min) / (r->near_max - r->near_min) : 0.0f;
+    }
+    if (graze != NULL && (graze[0] > 0.0f || graze[1] > 0.0f)) {
+        const float rad = yaw_deg * (3.14159265358979f / 180.0f);
+        /* Row 2 of rotation('y', yaw_deg) is (sin(yaw), 0, cos(yaw)). */
+        const float fx = sinf(rad), fz = cosf(rad);
+        const float c = dist > 1e-5f ? fabsf((dx * fx + dz * fz) / dist) : 0.0f;
+        if (c < graze[0]) return 0.0f;
+        if (c < graze[1] && graze[1] > graze[0]) alpha *= (c - graze[0]) / (graze[1] - graze[0]);
+    }
+    return clamp01(alpha * base_alpha);
+}
+
+static void load_rain(const CustomStage *s, uint32_t slot, RainState *st)
+{
+    memcpy(st, recomp_memory(work_buffer(slot) + RAIN_OFFSET, sizeof *st), sizeof *st);
+    if (st->magic == RAIN_MAGIC && st->stage_id == s->id) return;
+    memset(st, 0, sizeof *st);
+    st->magic = RAIN_MAGIC;
+    st->stage_id = s->id;
+}
+
+static void store_rain(uint32_t slot, const RainState *st)
+{
+    memcpy(recomp_memory(work_buffer(slot) + RAIN_OFFSET, sizeof *st), st, sizeof *st);
+}
+
+static void draw_rain_curtain(uint32_t model_index, uint32_t table, uint32_t table_count, const float pos[3],
+    float yaw_deg, float alpha)
+{
+    if (alpha <= 0.0f || model_index >= table_count) return;
+    const uint32_t model = *recomp_memory_u32(table + model_index * 4u);
+    if (model == 0u) return;
+    float basis[9];
+    rotation('y', yaw_deg, basis);
+    const float at[3] = {pos[0], pos[1] + 1.0f, pos[2]};
+    uint32_t offset[3];
+    memcpy(offset, at, sizeof offset);
+    call_ecx(MATRIX_PUSH, 0u);
+    call_ecx(MATRIX_LOAD, CAMERA_MATRIX);
+    kernel_call_guest(MATRIX_TRANSLATE, offset, 3u);
+    apply_basis(basis);
+    draw_with_alpha(model, alpha);
+    call_ecx(MATRIX_POP, 1u);
+}
+
+static void rain_update_and_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count,
+    bool suspended)
+{
+    const CustomRain *r = &s->effects.rain;
+    RainState st;
+    load_rain(s, slot, &st);
+    const float eye[3] = {guest_float(CAMERA_EYE_X), guest_float(CAMERA_EYE_Y), guest_float(CAMERA_EYE_Z)};
+    const float target[3] = {guest_float(CAMERA_TARGET_X), guest_float(CAMERA_TARGET_Y), guest_float(CAMERA_TARGET_Z)};
+    const float look[3] = {target[0] - eye[0], 0.0f, target[2] - eye[2]};
+    if (!suspended) {
+        for (unsigned l = 0u; l < r->lane_count; ++l)
+            custom_effects_rain_step_lane(r, &r->lanes[l], eye, look, st.alphas[l]);
+        store_rain(slot, &st);
+    }
+    if (recomp_live_skip_hidden_draw()) return;
+    for (unsigned l = 0u; l < r->lane_count; ++l) {
+        const CustomRainLane *lane = &r->lanes[l];
+        for (unsigned i = 0u; i < lane->station_count; ++i) {
+            const float base = st.alphas[l][i];
+            if (base <= 0.0f) continue;
+            if (lane->cylinder_model < table_count) {
+                const float a = custom_effects_rain_alpha(r, lane->stations[i], 0.0f, lane->cylinder_graze, eye, base);
+                draw_rain_curtain(lane->cylinder_model, table, table_count, lane->stations[i], 0.0f, a);
+            }
+            if (lane->sheet_model < table_count) {
+                const float a = custom_effects_rain_alpha(r, lane->stations[i], lane->sheet_yaw, lane->sheet_graze,
+                    eye, base);
+                draw_rain_curtain(lane->sheet_model, table, table_count, lane->stations[i], lane->sheet_yaw, a);
+            }
+        }
+    }
+    for (unsigned i = 0u; i < r->fixed_count; ++i) {
+        const CustomRainFixed *f = &r->fixed[i];
+        const float a = f->distance_fade
+            ? custom_effects_rain_alpha(r, f->pos, f->yaw, f->graze, eye, 1.0f)
+            : 1.0f;
+        draw_rain_curtain(f->model, table, table_count, f->pos, f->yaw, a);
+    }
+}
+
 /* ---- Hooks ---------------------------------------------------------------------------------- */
 
 void custom_stage_effects_begin(const CustomStage *s, uint32_t slot)
@@ -892,8 +1046,10 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 {
     const CustomEffects *e = &s->effects;
     if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count, false);
-    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
-    const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
+    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled && !e->rain.enabled) return;
+    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->rain.enabled)
+        ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u)
+        : false;
     EffectState st;
     const bool effects_on = has_effects(e);
     if (effects_on) load_state(slot, &st);
@@ -933,6 +1089,9 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 
     if (e->particles.enabled) {
         custom_stage_particles_update_and_draw(&e->particles, s->id, slot, model_table, model_count, suspended);
+    }
+    if (e->rain.enabled) {
+        rain_update_and_draw(s, slot, model_table, model_count, suspended);
     }
 }
 

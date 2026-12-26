@@ -547,6 +547,7 @@ slot load starts them over. No host clock or host random number is read.
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A fighter whose position is in a vehicle's box takes `hit_damage` and the game's own hard wall reaction, thrown along the vehicle's way, and is not hit again for 90 updates. Fighters in a throw or a hold are let be. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, so both online players see the same vehicles. |
+| `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -690,6 +691,7 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 2 | additive: destination factor `ONE`, black fog |
 | first | 3 | no fog (DOA4 fog switch at `+0x34` is `0`; skies need it) |
 | first | 4 | mirror: shows the stage's mirror image instead of the first texture |
+| first | 5 | rain curtain (`0x821822f0`): `tex0` alpha mask, `tex1` mist scrolling U (`+0.001`/update + station phase), `tex2` rain streaks scrolling V (`-0.05`/update) |
 | first | 16..31 | updates in which the texture runs once along U, or 0 |
 | later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals) |
 | later | 4..7 | a layer's DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
@@ -736,7 +738,9 @@ width) and added over the frame.
 **Casino scripts.** DOA4's stage code draws some objects in turn (tables at
 `0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's
 message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
-four kinds on four lanes.
+four kinds on four lanes. Falling rain and mist curtains (`0x151` cylinder and
+`0x152` sheet, `0x825b92c8`/`0x825b9508`/`0x825b9b00`) become `effects.rain`
+with flag `32` (`STAGE_MATERIAL_RAIN`).
 
 **Known limits.**
 
@@ -746,6 +750,6 @@ four kinds on four lanes.
   the camera.
 - Cars do not change lanes and have no shadow. The converter's `hit_damage`, 40, is
   a chosen value, not DOA4's.
-- Casino's wet road has no rain splashes, and fighters do not appear in the
-  mirror image (as in DOA4).
+- Casino's rain curtains omit DOA4's 1/8-size HDR backbuffer-glow term (`0x821822f0`),
+  and fighters do not appear in the mirror image (as in DOA4).
 - Only the Casino's scripts are converted.

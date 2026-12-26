@@ -49,6 +49,9 @@ enum {
     CUSTOM_LANE_MAX = 8,
     CUSTOM_LANE_SEGMENT_MAX = 8,
     CUSTOM_CHANCE_MAX = 8,
+    CUSTOM_RAIN_LANE_MAX = 4,
+    CUSTOM_RAIN_STATION_MAX = 16,
+    CUSTOM_RAIN_FIXED_MAX = 32,
 };
 
 /* A piece that fades out while it hides a fighter from the camera, or sits
@@ -130,6 +133,32 @@ typedef struct CustomTraffic {
     unsigned chance_count;
 } CustomTraffic;
 
+/* Camera-sorted rain curtain lanes and fixed curtains (DOA4 CP 0x825b9508, 0x825b9b00). */
+typedef struct CustomRainLane {
+    uint32_t cylinder_model, sheet_model;
+    float cylinder_graze[2], sheet_graze[2];
+    float sheet_yaw;
+    float stations[CUSTOM_RAIN_STATION_MAX][3];
+    unsigned station_count;
+} CustomRainLane;
+
+typedef struct CustomRainFixed {
+    uint32_t model;
+    float pos[3], yaw;
+    float graze[2];
+    bool distance_fade;
+} CustomRainFixed;
+
+typedef struct CustomRain {
+    bool enabled;
+    float near_min, near_max, far_min, far_max;
+    float fade_step;
+    CustomRainLane lanes[CUSTOM_RAIN_LANE_MAX];
+    unsigned lane_count;
+    CustomRainFixed fixed[CUSTOM_RAIN_FIXED_MAX];
+    unsigned fixed_count;
+} CustomRain;
+
 typedef struct CustomEffects {
     CustomFadePiece fades[CUSTOM_FADE_MAX];
     unsigned fade_count;
@@ -148,6 +177,7 @@ typedef struct CustomEffects {
     CustomParticles particles;
     CustomElectrocution electrocution;
     CustomTraffic traffic;
+    CustomRain rain;
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];

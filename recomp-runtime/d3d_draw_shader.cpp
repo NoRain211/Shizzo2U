@@ -578,7 +578,16 @@ std::string stageMaterialSource(const RecompD3dVertexLayout &layout, bool alpha_
         "float2 stage_uv(VSOut input, float set) { return set > 0.5f ? input.texcoord1 : input.texcoord; }\n"
         "float4 ps_main(VSOut input) : SV_TARGET {\n"
         "    float4 shaded;\n"
-        "    if (stage_layer2.z > 0.5f) {\n"
+        "    if (stage_layer2.z > 1.5f) {\n"
+        /* DOA4 rain curtain shader (0x821822f0): mask alpha, scrolling mist and falling streaks.
+           Fold HDR > 1 streak luminance into alpha so 8-bit UNORM blending preserves raindrop brightness. */
+        "        float4 m0 = guest_texture.Sample(guest_sampler, input.texcoord);\n"
+        "        float4 m1 = alpha_mask.Sample(mask_sampler, input.texcoord + float2(stage_layer1.z, 0.0f));\n"
+        "        float3 r2 = bump_map.Sample(bump_sampler, input.texcoord1 + float2(0.0f, stage_layer1.w)).rgb;\n"
+        "        float3 hdr = (m1.rgb + 2.0f * r2 + 0.3f) * input.color.rgb;\n"
+        "        float peak = max(1.0f, max(hdr.r, max(hdr.g, hdr.b)));\n"
+        "        shaded = float4(hdr / peak, saturate(m0.a * m1.a * input.color.a * stage_ambient.w * peak));\n"
+        "    } else if (stage_layer2.z > 0.5f) {\n"
         "        float4 at = float4(input.world, 1);\n"
         "        float2 bend = stage_layer2.w > 0.5f ? alpha_mask.Sample(mask_sampler, input.texcoord).gb - 0.5f : 0.0f;\n"
         "        float2 place = float2(dot(at, stage_sky), dot(at, stage_ground)) / max(dot(at, stage_specular), 1e-3f);\n"
