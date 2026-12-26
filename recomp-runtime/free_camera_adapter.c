@@ -143,9 +143,12 @@ static struct {
     int aim_fighter;          /* next fighter to turn to; -1 none pending */
     unsigned aim_next;
     /* The fighter aimed at last (0-3): whose swimsuit LB + D-pad left / right
-       moves. Committed only when aim succeeds in camera_build; chosen_menu_bank()
-       routes her to the same menu bank costume_inject draws. */
+       moves. Committed only when aim succeeds in camera_build; chosen_bank
+       pins the resolved menu bank so clearing a transient Tag partner pose
+       cannot flip the target to the opposite team. */
     unsigned chosen;
+    unsigned chosen_bank;
+    bool chosen_pinned;
     struct { int dir; uint64_t since, last; } suit_hold;
     bool menu_was_open, l3_from_menu;
     bool dpad_left_held, dpad_right_held;
@@ -193,7 +196,7 @@ static bool enabled(void)
 
 static unsigned chosen_menu_bank(void)
 {
-    return recomp_costume_inject_menu_bank(state.chosen);
+    return state.chosen_pinned ? state.chosen_bank : recomp_costume_inject_menu_bank(state.chosen);
 }
 
 /* The pause menu takes the menu back once photo mode leaves; the runner wires
@@ -388,6 +391,7 @@ static void set_active(bool active)
     recomp_scene_freeze_keep(active ? CAMERA_TASK_FUNCTION : 0u);
     if (!active) {
         clear_photo();
+        state.chosen_pinned = false;
         recomp_free_camera_near_plane_restore(&state.near_plane);
         state.ui_hidden = false;
         recomp_free_camera_speed_reset(&state.speed);
@@ -937,6 +941,9 @@ static void camera_build(void)
                 if (isfinite(hips[12]) && hips[15] == 1.0f && (hips[12] != 0.0f || hips[13] != 0.0f || hips[14] != 0.0f)) {
                     recomp_free_camera_look_at(&state.camera, hips + 12);
                     state.chosen = (unsigned)state.aim_fighter;
+                    state.chosen_bank = recomp_costume_inject_menu_bank(state.chosen);
+                    state.chosen_pinned = true;
+                    hint_panel();
                 }
                 state.aim_fighter = -1;
             }
