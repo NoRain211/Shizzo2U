@@ -863,6 +863,72 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_stock_shadow_prisms_extracts_exact_host_meshes(self):
+        np = costume_format.np
+        # Minimal 0x20 CAT carrying a 15-bone tag-5 table pointing to OBJ 0 for all bones.
+        cat = bytearray(0x28 + 17)
+        struct.pack_into("<I", cat, 0, 0x20)
+        struct.pack_into("<2I", cat, 0x14, 0x14, 5)
+        cat[0x28:0x28 + 17] = bytes([0xF0] + [0] * 15 + [0xFE])
+        verts = np.array([
+            [-0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 1.02, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2], dtype=np.uint16)
+        fake_mat = SimpleNamespace(tex=[], tail=(32, 0, 1, 2))
+        fake_obj = SimpleNamespace(compact=False, mats=[fake_mat], slots=[(3, 0, 3, verts.nbytes)])
+        xpr = verts.tobytes() + indices.tobytes()
+        with mock.patch.object(costume_doa4, "parse_xpr", return_value=(None, 0, 0, [fake_obj])):
+            prisms = costume_doa4.stock_shadow_prisms(bytes(cat), xpr)
+        self.assertEqual(set(prisms), set(range(15)))
+        for bone in range(15):
+            mesh, out_verts = prisms[bone]
+            np.testing.assert_array_equal(out_verts, verts)
+            self.assertEqual(mesh.materials[0].indices.tolist(), [0, 1, 2])
+            self.assertIsNone(mesh.materials[0].texture)
+            self.assertFalse(mesh.materials[0].blend)
+            self.assertFalse(mesh.materials[0].cull)
+        self.assertIsNone(costume_doa4.stock_shadow_prisms(b"not-a-cat", xpr))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_replace_shadow_prisms_reuses_dedicated_slots_and_preserves_shared_meshes(self):
+        np = costume_format.np
+        sentinel = np.full((1, 8), 42.0, dtype=np.float32)
+        neg_world = np.diag([-1.0, 1.0, 1.0, 1.0]).astype(np.float32)
+        prisms = {
+            b: (SimpleNamespace(materials=[]), np.full((2, 8), float(b), dtype=np.float32))
+            for b in range(15)
+        }
+        # Objects 0..1 are shared high/low meshes; objects 2..14 are dedicated DOA4 shadows.
+        model = SimpleNamespace(
+            high={0: 0},
+            low={1: 1},
+            joint={},
+            extra={1: [], 9: []},
+            entries=[],
+            cats=[],
+            origins={8: np.array([0.145, 0.2, 0.0]), 14: np.array([-0.145, 0.2, 0.0])},
+            shadow={0: 0, 1: 1, **{b: b for b in range(2, 15)}},
+            bone={i: i for i in range(15)},
+            mesh=[SimpleNamespace(materials=[]) for _ in range(15)],
+            vertices=[sentinel.copy() for _ in range(15)],
+            world=[neg_world.copy() for _ in range(15)],
+        )
+        costume_doa4.replace_shadow_prisms(model, prisms)
+        # Shared high/low meshes (0 and 1) must NOT be clobbered; 2 new prism slots are appended.
+        self.assertEqual(len(model.mesh), 17)
+        np.testing.assert_array_equal(model.vertices[0], sentinel)
+        np.testing.assert_array_equal(model.vertices[1], sentinel)
+        # Dedicated shadow slots 2..14 are reused in-place with identity world matrices and exact vertices.
+        for b in range(2, 15):
+            self.assertEqual(model.shadow[b], b)
+            np.testing.assert_array_equal(model.world[b], np.eye(4, dtype=np.float32))
+            np.testing.assert_array_equal(model.vertices[b], prisms[b][1])
+        self.assertEqual({model.shadow[0], model.shadow[1]}, {15, 16})
+        self.assertEqual(len(set(model.shadow.values())), 15)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
         src = bytearray(136)
@@ -1099,6 +1165,44 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((old_dir / "s00_0.mcl").read_bytes(), b"NEW_M")
             manifest = json.loads((mods / "kas00" / "costumes" / "._doa4_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest, {"stems": {"kas00": "costumes/05/s00_0"}})
+
+    def test_import_doa4_partial_source_keeps_the_old_receipt(self):
+        def run(source, mods, names):
+            hosts = {n[:3] for n in names}
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources",
+                                   return_value=({n: (b"t", b"c") for n in names}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({h: b"tc" for h in hosts}, {h: {} for h in hosts})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel",
+                                   return_value=[(n, b"X", b"C", b"", [], None) for n in names]):
+                self.assertEqual(import_doa4_costumes.import_doa4(source, mods, mods, jobs=1), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            receipt = mods / import_doa4_costumes.RECEIPT_NAME
+            loose = Path(tmp) / "loose"
+            loose.mkdir()
+            (loose / "kas00.tpr").touch()
+            # Christie cannot be converted without her base costume, and other mods are not DOA4 costumes.
+            for name in ("cri00", "doa3-kasa0"):
+                other = mods / name / "costumes" / "20" / "00.xpr"
+                other.parent.mkdir(parents=True)
+                other.touch()
+            old = json.dumps({"christie": False, "layout": import_doa4_costumes.RECEIPT_LAYOUT - 1})
+            new = {"christie": False, "layout": import_doa4_costumes.RECEIPT_LAYOUT}
+            # Installs from before the importer's manifest count too.
+            run(loose, mods, ["kas00", "kor02"])
+            (mods / "kor02" / import_doa4_costumes.MANIFEST_REL).unlink()
+            receipt.write_text(old, encoding="utf-8")
+            run(loose, mods, ["kas00"])
+            self.assertEqual(receipt.read_text(encoding="utf-8"), old)
+            run(loose, mods, ["kas00", "kor02"])
+            self.assertEqual(json.loads(receipt.read_text(encoding="utf-8")), new)
+            # A disc import completes even when a loose costume is not on the disc.
+            receipt.write_text(old, encoding="utf-8")
+            run(Path(tmp) / "doa4.iso", mods, ["kas00"])
+            self.assertEqual(json.loads(receipt.read_text(encoding="utf-8")), new)
 
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])

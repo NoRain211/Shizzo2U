@@ -68,6 +68,131 @@ def shadow_normals(mesh):
     return normal
 
 
+def tag5_objects(cat):
+    """Extract the 15-byte tag-5 shadow object table from a DOA2U 0x20 CAT, or None."""
+    if len(cat) < 0x1C or u32(cat, 0) != 0x20:
+        return None
+    q = 0x14
+    while q + 8 <= len(cat):
+        val, kind = struct.unpack_from("<2I", cat, q)
+        if kind == 0:
+            break
+        if kind == 5:
+            off = 0x14 + val
+            if off + 17 > len(cat) or cat[off] != 0xF0 or cat[off + 16] != 0xFE:
+                raise ValueError("malformed shadow draw list (tag 5)")
+            return list(cat[off + 1:off + 16])
+        q += 8
+    return None
+
+
+def stock_shadow_prisms(template_cat, template_xpr):
+    """Extract the host's 15 exact stock DOA2U tag-5 shadow prisms as (Mesh, vertices)."""
+    require_numpy()
+    t5 = tag5_objects(template_cat)
+    if t5 is None:
+        return None
+    objects = parse_xpr(template_xpr)[3]
+    prisms = {}
+    for bone, oi in enumerate(t5):
+        if oi >= len(objects):
+            raise ValueError(f"tag 5 references out-of-range OBJ {oi}")
+        ob = objects[oi]
+        if ob.compact or not ob.mats or ob.mats[0].tex:
+            raise ValueError(f"unsupported stock tag-5 OBJ {oi}")
+        stride = ob.mats[0].tail[0] & 0xFFFF
+        if stride != 32:
+            raise ValueError(f"stock tag-5 OBJ {oi} uses stride {stride}, expected 32")
+        nv, vo, ni, io = ob.slots[0]
+        verts = np.frombuffer(template_xpr, "<f4", nv * 8, vo).reshape(nv, 8).copy()
+        indices = np.frombuffer(template_xpr, "<u2", ni, io).astype(np.int32)
+        mat = x360.Material(
+            indices=indices,
+            texture=None,
+            colors=(1.0,) * 12 + (1.0,),
+            blend=False,
+            cull=False,
+        )
+        prisms[bone] = (x360.Mesh(vertices=verts, weights=None, palette=(), materials=[mat]), verts)
+    return prisms
+
+
+def load_stock_shadow_prisms(disc_dir, templates):
+    """Load exact stock tag-5 shadow prisms from `<host>00.xpr` for each DOA2U host template."""
+    wanted = {host: cat for host, cat in templates.items() if tag5_objects(cat) is not None}
+    if not wanted:
+        return {}
+    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
+    if not hdd2.is_file():
+        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    prisms = {}
+    with AfsReader.open_file(hdd2) as afs:
+        for host, cat_bytes in sorted(wanted.items()):
+            xpr_name = f"{host}00.xpr"
+            if afs.find(xpr_name) is None:
+                raise KeyError(f"{xpr_name} not found in {hdd2}")
+            xpr_bytes = decrypt_doa2u(xpr_name, afs.read_named(xpr_name))
+            prisms[host] = stock_shadow_prisms(cat_bytes, xpr_bytes)
+    return prisms
+
+
+def replace_shadow_prisms(model, shadow_prisms):
+    """Replace DOA4 3D shadow-map meshes in `model.shadow` with the host's stock tag-5 prisms.
+
+    Reuses dedicated DOA4 shadow object slots in place whenever they are not
+    referenced by visible geometry, physics, or morphs; appends new prism objects
+    only for bones whose shadow entry fell back to a shared high/low mesh.
+    """
+    require_numpy()
+    used_non_shadow = (
+        set(model.high.values())
+        | set(model.low.values())
+        | set(model.joint.values())
+        | {obj for lst in model.extra.values() for _b, obj in lst}
+        | {entry[2] for entry in model.entries}
+    )
+    for slot in range(4):
+        info = mpp_info(model, slot)
+        if info is not None:
+            used_non_shadow.add(info[2])
+
+    old_shadow = dict(model.shadow)
+    spare_slots = [
+        oi for oi in dict.fromkeys(old_shadow.values())
+        if oi not in used_non_shadow
+    ]
+    targets = {}
+    assigned = set()
+    # First keep each bone's own dedicated shadow slot in place.
+    for bone in range(15):
+        oi = old_shadow.get(bone)
+        if oi is not None and oi not in used_non_shadow and oi not in assigned:
+            targets[bone] = oi
+            assigned.add(oi)
+    # Assign any remaining bones (shared fallbacks) to unused spare slots or append.
+    for bone in range(15):
+        if bone in targets:
+            continue
+        free = next((s for s in spare_slots if s not in assigned), None)
+        if free is not None:
+            targets[bone] = free
+            assigned.add(free)
+        else:
+            targets[bone] = len(model.mesh)
+            model.mesh.append(None)
+            model.vertices.append(None)
+            model.world.append(None)
+            assigned.add(targets[bone])
+    for bone in range(15):
+        prism_mesh, prism_verts = shadow_prisms[bone]
+        target = targets[bone]
+        model.mesh[target] = prism_mesh
+        model.vertices[target] = prism_verts.copy()
+        model.world[target] = np.eye(4, dtype=np.float32)
+        model.bone[target] = bone
+        model.shadow[bone] = target
+
+
 class Costume:
     def __init__(self, body, body_cat, head=None, head_cat=None, *, head_bow_override=True):
         self.name = body.name
@@ -1379,6 +1504,7 @@ def convert_doa4_costume(
     christie_skeleton=None,
     joint_template=None,
     effect_pack=None,
+    shadow_prisms=None,
     head_bow_override=True,
 ):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
@@ -1401,6 +1527,8 @@ def convert_doa4_costume(
         err_after = max(np.linalg.norm(v) for v in compare_skeleton(model, stock_offsets).values())
         if err_after >= 0.000101:
             raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
+    if shadow_prisms is not None:
+        replace_shadow_prisms(model, shadow_prisms)
     fit_textures(model)
     # CAT fitting can weld duplicate vertices and remap the XPR draw indices.
     cat = make_cat(model, template_cat, joint_template=joint_template)
