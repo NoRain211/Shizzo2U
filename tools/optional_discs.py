@@ -105,7 +105,7 @@ def _has_christie_slope_throws(root):
 
 
 DOA3_COSTUMES_RECEIPT = ".doa3-costumes.json"
-DOA3_COSTUMES_LAYOUT = 4
+DOA3_COSTUMES_LAYOUT = 5
 
 
 def _doa3_costumes_available(root):
