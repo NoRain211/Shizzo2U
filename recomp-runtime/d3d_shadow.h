@@ -1162,7 +1162,9 @@ void recompSceneLightingReset(P &p, bool frame_end)
 /* Shared HLSL for the shadow-map depth-only caster pass and the screen-space
    3x3 PCF resolve pass. On the R16F MSAA depth copy,
    adjacent pixels of a sloping wall can quantize to the same depth at 4K.
-   Space the same four normal samples farther apart as resolution grows. */
+   Space the same four normal samples farther apart as resolution grows.
+   That normal is the triangle's own. The shadow only fades (ndl_fade) on
+   surfaces turned far from the light, or low-poly snow and ice show facets. */
 #define RECOMP_SHADOW_FIELDS \
     "row_major float4x4 sh_inv_vp; row_major float4x4 sh_light_vp; " \
     "float4 sh_sun; float4 sh_screen; float4 sh_depth_map; float4 sh_fog; float4 sh_fog_depth;"
@@ -1209,7 +1211,7 @@ void recompSceneLightingReset(P &p, bool frame_end)
     " float3 eye = recompShadowWorld(dp, 0.0);\n" \
     " if (dot(N, eye - P) < 0.0) N = -N;\n" \
     " float ndl = dot(N, sh_sun.xyz);\n" \
-    " if (ndl <= -0.45) discard;\n" \
+    " if (ndl <= -0.95) discard;\n" \
     " float ndl_pos = saturate(ndl);\n" \
     " float texel_w = sh_screen.w;\n" \
     " float3 Pb = P + N * (texel_w * (3.0 + 3.0 * (1.0 - ndl_pos))) + sh_sun.xyz * (texel_w * 4.5);\n" \
@@ -1220,7 +1222,7 @@ void recompSceneLightingReset(P &p, bool frame_end)
     " float edge = saturate(min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y)) * 8.0);\n" \
     " float bias = max(0.0026, texel_w * (4.5 + 4.5 * (1.0 - ndl_pos)) * sh_fog_depth.y);\n" \
     " float occ = recompShadowOcclusion(suv, sz_ref - bias, sh_screen.z);\n" \
-    " float ndl_fade = smoothstep(-0.45, 0.05, ndl);\n" \
+    " float ndl_fade = smoothstep(-0.95, -0.6, ndl);\n" \
     " float factor = lerp(1.0, sh_sun.w, occ * edge * ndl_fade * recompShadowFog(d));\n" \
     " if (factor >= 0.999) discard;\n" \
     " return float4(factor, factor, factor, 1.0); }\n"

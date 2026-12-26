@@ -228,6 +228,11 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
         {-0.5f, 1.2f, -0.6f, 0, 0, -1, 0, 0}, { 0.5f, 1.2f, -0.6f, 0, 0, -1, 1, 0},
     };
     const uint16_t caster_idx[] = {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5};
+    // In the box's shadow, turned about 17 degrees away from the sun.
+    const LitVertex facet_verts[] = {
+        {-1.369f, 0.80f,  0.296f, 0, 1, 0, 0, 0}, {-1.051f, 0.80f, -0.214f, 0, 1, 0, 1, 0},
+        {-1.499f, 0.20f,  0.214f, 0, 1, 0, 0, 1}, {-1.181f, 0.20f, -0.296f, 0, 1, 0, 1, 1},
+    };
     struct HudVertex { float x, y, z, rhw; uint32_t diffuse; };
     const HudVertex hud_verts[] = {
         {0.0f, 0.0f, 0.5f, 1.0f, 0xffffffffu}, {2.0f, 0.0f, 0.5f, 1.0f, 0xffffffffu},
@@ -298,6 +303,8 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             const LitVertex prop[] = {
                 {3, 0, 0, 0, 1, 0, 0, 0}, {4, 0, 0, 0, 1, 0, 1, 0}, {3, 1, 0, 0, 1, 0, 0, 1}};
             auto prop_cmd = makeDraw(prop, 3u, quad_idx, 3u);
+            auto facet_cmd = makeDraw(facet_verts, 4u, quad_idx, 6u);
+            facet_cmd.data.draw.directional.enabled = false;
             struct SkinVertex { float x, y, z, weight, nx, ny, nz, u, v; };
             const SkinVertex skin[] = {
                 {0, 0, 1, 1, 0, 1, 0, 0, 0}, {1, 0, 1, 1, 0, 1, 0, 1, 0}, {0, 1, 1, 1, 0, 1, 0, 0, 1}};
@@ -310,7 +317,8 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             identity4(d.interp_world[1]);
             identity4(d.directional.world_transforms[1]);
             identity4(d.directional.normal_transforms[1]);
-            if (submit(&caster_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&prop_cmd) != RECOMP_D3D_PRESENTER_OK ||
+            if (submit(&facet_cmd) != RECOMP_D3D_PRESENTER_OK ||
+                submit(&caster_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&prop_cmd) != RECOMP_D3D_PRESENTER_OK ||
                 submit(&floor_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&fighter) != RECOMP_D3D_PRESENTER_OK)
                 return false;
         } else {
@@ -432,6 +440,14 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             !readPixel(4u, shadow_x, shadow_y, shadowed) || !readPixel(4u, lit_x, lit_y, lit_px) ||
             !shadowDarker(shadowed, lit_px)) {
             std::fprintf(stderr, "FAIL mixed stage shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        // A shadow must not change with the slope of the triangle under it: low-poly snow and ice showed as facets.
+        unsigned char facet[3]{};
+        int facet_x = 0, facet_y = 0;
+        projectPixel(-1.275f, 0.5f, 0.0f, facet_x, facet_y);
+        if (!readPixel(4u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
+            std::fprintf(stderr, "FAIL facet in shadow: facet=%u floor=%u lit=%u\n", facet[1], shadowed[1], lit_px[1]);
             passed = false;
         }
         if (!recomp_d3d_presenter_shadow_active()) {
