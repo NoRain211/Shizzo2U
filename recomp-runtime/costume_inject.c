@@ -41,6 +41,7 @@ enum {
     ADDR_TAG_ACTOR_SLOT = 0x008a9730u, /* u32: 0 uses ADDR_TAG_ACTOR, 1 the alternate */
     TAG_ACTOR_ACTIVE_OFFSET = 4u,
     TAG_ACTOR_SIDE_OFFSET = 5u,
+    ADDR_GAME_TAG_MATCH = 0x0087d49du, /* u8: g_game_tag_match (nonzero in Tag Battle) */
     ADDR_BONE_MATRICES = 0x00875c20u,  /* 4 x 32 x 4x4 row-vector matrices (0x800 bytes/fighter) */
     BONE_BANK_STRIDE = 0x800u,
     ADDR_BATTLE_GAME_MODE = 0x0087cfa0u,  /* u8: 3 = Story */
@@ -543,7 +544,7 @@ static uint64_t pass_key(const RecompD3dPresenterDrawCommand *draw, const float 
    partner bank (2). */
 static unsigned tag_actor_bank(unsigned bank)
 {
-    if (bank == 2u) {
+    if (bank == 2u && *recomp_memory(ADDR_GAME_TAG_MATCH, 1u) != 0u) {
         const uint32_t actor =
             *recomp_memory_u32(ADDR_TAG_ACTOR_SLOT) == 1u ? ADDR_TAG_ACTOR_ALT : ADDR_TAG_ACTOR;
         if (*recomp_memory(actor + TAG_ACTOR_ACTIVE_OFFSET, 1u) != 0u &&

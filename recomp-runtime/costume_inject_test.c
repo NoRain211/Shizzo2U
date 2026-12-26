@@ -31,6 +31,7 @@ enum {
     ADDR_TAG_ACTOR = 0x008a8c78u,
     ADDR_TAG_ACTOR_ALT = 0x008a8498u,
     ADDR_TAG_ACTOR_SLOT = 0x008a9730u,
+    ADDR_GAME_TAG_MATCH = 0x0087d49du,
     ADDR_CUR_SLOT = 0x0085034cu,
     ADDR_CUR_FIGHTER = 0x008504f0u,
     ADDR_BONE_MATRICES = 0x00875c20u,
@@ -459,6 +460,7 @@ static int test_tag_partner_actor_side_mapping(void)
        for side 1 (P4): bone bank 2 with the active actor record naming side 1.
        It must resolve to fight/menu bank 3 (team 1) and draw P4's suit,
        not bank 2 (team 0, where Ayane is unset and stock wins). */
+    *recomp_memory(ADDR_GAME_TAG_MATCH, 1u) = 1u;
     *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 1u;
     *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 1u;
     *recomp_memory(ADDR_CUR_SLOT, 1u) = 3u;
@@ -496,6 +498,14 @@ static int test_tag_partner_actor_side_mapping(void)
     *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 0u;
     *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 1u;
     CHECK(recomp_costume_inject_menu_bank(2u) == 2u);
+
+    /* Singles match (g_game_tag_match == 0) must not remap bank 2 even if a
+       stage optional actor (e.g. stages 24/57) leaves g_tag_actor active on side 1. */
+    *recomp_memory(ADDR_GAME_TAG_MATCH, 1u) = 0u;
+    *recomp_memory(ADDR_TAG_ACTOR + 4u, 1u) = 1u;
+    *recomp_memory(ADDR_TAG_ACTOR + 5u, 1u) = 1u;
+    CHECK(recomp_costume_inject_menu_bank(2u) == 2u);
+    *recomp_memory(ADDR_GAME_TAG_MATCH, 1u) = 1u;
 
     /* Side-0 partner (P3) on the same bone bank 2 stays on bank 2. */
     stub_team_assets[0] = &suit;

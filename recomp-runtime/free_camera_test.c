@@ -484,6 +484,7 @@ static void photo_tests(void)
 static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAMERA_OBJECT_STRIDE];
 static float mock_near_plane = 0.3f;
 static uint8_t mock_mode_state = 5u; /* match state by default */
+static float mock_fighter_bones[4][16];
 
 static uint8_t *object_bytes(uint32_t address, size_t size)
 {
@@ -491,6 +492,10 @@ static uint8_t *object_bytes(uint32_t address, size_t size)
         return (uint8_t *)(void *)&mock_near_plane;
     }
     if (address == 0x008A56D0u && size == sizeof mock_mode_state) return &mock_mode_state;
+    if (address >= 0x00875C20u && size == sizeof mock_fighter_bones[0] &&
+        (address - 0x00875C20u) % 0x800u == 0u && (address - 0x00875C20u) / 0x800u < 4u) {
+        return (uint8_t *)(void *)mock_fighter_bones[(address - 0x00875C20u) / 0x800u];
+    }
     const size_t offset = address >= RECOMP_FREE_CAMERA_OBJECT_FIRST
         ? address - RECOMP_FREE_CAMERA_OBJECT_FIRST : sizeof camera_objects;
     if (offset + size > sizeof camera_objects) {
@@ -626,12 +631,54 @@ static void suit_tests(void)
     check(shots == shots_before + 1u, "LB + D-pad right still takes a screenshot when swimsuits are off");
     sample_pad(0u, 0u, 0u);
 
-    /* With the menu closed R3 leaves again. */
+    /* Aiming at an active side-1 Tag partner pose (bone bank 2 -> menu bank 3)
+       must keep the HUD and suit browsing pinned to team 3 even after the pose
+       clears and bank 2 stops remapping to 3. */
+    memset(mock_fighter_bones, 0, sizeof mock_fighter_bones);
+    for (unsigned f = 0u; f < 4u; ++f) {
+        mock_fighter_bones[f][12] = 1.0f + (float)f;
+        mock_fighter_bones[f][13] = 1.0f;
+        mock_fighter_bones[f][15] = 1.0f;
+    }
+    menu_bank_map[0] = 0u;
+    menu_bank_map[1] = 1u;
+    menu_bank_map[2] = 3u;
+    menu_bank_map[3] = 3u;
+    suit_on = true;
+    recomp_runtime.registers.esi = RECOMP_FREE_CAMERA_OBJECT_FIRST;
+    {
+        const float eye[3] = {0.0f, 1.5f, 4.0f};
+        const float target[3] = {0.0f, 1.0f, 0.0f};
+        recomp_free_camera_object_store(RECOMP_FREE_CAMERA_OBJECT_FIRST, eye, target, 0.8f, 0.0f);
+    }
+    check(recomp_free_camera_enter_photo(true, 0u), "enter photo mode for Tag P4 pin test");
+    build();
+    /* Advance aim_next to physical fighter 2 (D-pad left cycles 0 -> 1 -> 2). */
+    for (unsigned step = 0u; step < 4u; ++step) {
+        sample_pad(0x0004u, 0u, 0u);
+        sample_pad(0u, 0u, 0u);
+        build();
+        recomp_overlay_take(&shown);
+        if (strcmp(shown.camera.suit, "Team 3 suit") == 0) break;
+    }
+    check(strcmp(shown.camera.suit, "Team 3 suit") == 0, "aiming at active P4 tag pose selects bank 3");
+    /* Simulate tag_actor_clear(): physical bank 2 now maps back to bank 2. */
+    menu_bank_map[2] = 2u;
+    browse_calls = 0u;
+    browse_team = 99u;
+    sample_pad(0x0008u, 0xffu, 0u);
+    sample_pad(0u, 0u, 0u);
+    recomp_overlay_take(&shown);
+    check(browse_calls == 1u && browse_team == 3u && strcmp(shown.camera.suit, "Team 3 suit") == 0,
+        "pinned P4 tag aim stays on bank 3 after pose clears");
     sample_pad(0u, 0u, 0x0080u);
     build();
-    check(!recomp_free_camera_photo_active(), "R3 leaves the camera once the swimsuit menu is closed");
+    check(!recomp_free_camera_photo_active(), "R3 leaves after Tag P4 pin test");
     sample_pad(0u, 0u, 0u);
+    recomp_runtime.registers.esi = 0u;
+    suit_on = false;
     menu_bank_map[0] = 0u;
+    menu_bank_map[2] = 2u;
 }
 
 /* Regression and feature tests: LB hide UI in photo mode, per-controller
