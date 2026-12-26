@@ -70,6 +70,17 @@ def fake_doa3_costume_import(cmd):
     return 0
 
 
+def fake_doa4_costume_import(cmd):
+    mods = Path(cmd[cmd.index("--out") + 1])
+    christie = Path(cmd[cmd.index("--christie-dir") + 1]) / "cos00.cat"
+    mods.mkdir(parents=True, exist_ok=True)
+    (mods / optional_discs.DOA4_COSTUMES_RECEIPT).write_text(
+        json.dumps({"christie": christie.is_file(), "layout": optional_discs.DOA4_COSTUMES_LAYOUT}) + "\n",
+        encoding="utf-8",
+    )
+    return 0
+
+
 def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
@@ -450,12 +461,19 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa4"]["missing"], ["costumes"])
         self.assertIn("DOA4 costumes", plan["doa4"]["summary"])
 
-        run = Mock(return_value=0)
+        # An importer exit of 0 without a receipt is not a finished import; keep offering it.
+        out = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=Mock(return_value=0), output=out)
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        self.assertIn("Warning: DOA4 costumes", out.getvalue())
+
+        run = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
             [[str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
               "--disc", str(self.root / "private" / "play-disc"),
+              "--christie-dir", str(self.root / "private" / "christie"),
               "--out", str(self.root / "mods")]],
         )
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
@@ -465,18 +483,20 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "private" / "christie" / "cos00.cat").write_bytes(b"cat")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
-        run2 = Mock(return_value=0)
+        run2 = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
-        # Older v1-v3 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4).
+        # Older v1-v4 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4, tin03 object pruning in v5).
         receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
         receipt.write_text(json.dumps({"christie": True}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
         receipt.write_text(json.dumps({"christie": True, "layout": 2}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
         receipt.write_text(json.dumps({"christie": True, "layout": 3}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        receipt.write_text(json.dumps({"christie": True, "layout": 4}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
         # Legacy install without receipt still re-imports when old rNN stock replacements are present.
@@ -499,6 +519,7 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         for game in ("doa3", "doa4"):
             (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        fake_doa4_costume_import(["--christie-dir", str(self.root), "--out", str(self.root / "mods")])
         venv = self.root / "private/venv"
         python = str(venv / "bin/python3")
         for platform in ("darwin", "linux"):
@@ -578,6 +599,28 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["layout"], 2)
         receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
+
+        # Upgrading a layout-4 install that opted into --include-duplicates preserves the flag.
+        receipt.write_text(json.dumps({"layout": 4}) + "\n", encoding="utf-8")
+        manifest = self.root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json"
+        manifest.write_text(
+            json.dumps({"stems": {"kas08": "costumes/05/00", "kas03": "costumes/05/s00_2"}}) + "\n",
+            encoding="utf-8",
+        )
+        seen_cmds = []
+
+        def fake_dup_import(cmd):
+            seen_cmds.append(cmd)
+            return fake_doa3_costume_import(cmd)
+
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, fake_dup_import), 0)
+        self.assertIn("--include-duplicates", seen_cmds[-1])
+
+        # Receipt include_duplicates flag also forwards --include-duplicates even without manifest stems.
+        manifest.unlink()
+        receipt.write_text(json.dumps({"layout": 4, "include_duplicates": True}) + "\n", encoding="utf-8")
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, fake_dup_import), 0)
+        self.assertIn("--include-duplicates", seen_cmds[-1])
 
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
@@ -708,17 +751,6 @@ class ImportAndCliTests(unittest.TestCase):
 
         # A failed DOA4 refresh invalidates a previously valid receipt so automatic repair retries.
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
-        mcl = self.root / "mods" / "kas00" / "costumes" / "05" / "s00_0.mcl"
-        mcl.parent.mkdir(parents=True, exist_ok=True)
-        mcl.write_bytes(b"MCL")
-        self.assertEqual(
-            optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=1), output=io.StringIO()),
-            1,
-        )
-        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
-        # Even a legacy receiptless DOA4 install becomes repairable after a failed refresh.
-        (self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT).unlink()
-        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
         self.assertEqual(
             optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=1), output=io.StringIO()),
             1,
@@ -726,6 +758,11 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
         # A subsequent successful import restores completion.
         self.assertEqual(optional_discs.import_costumes(self.root, doa4_iso, run=doa4_run, output=io.StringIO()), 0)
+        self.assertTrue(optional_discs._has_doa4_costumes(self.root))
+
+        # A partial folder import writes no receipt, so the complete install's own receipt survives it.
+        self.assertEqual(
+            optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=0), output=io.StringIO()), 0)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
         # Unsupported discs and missing paths fail cleanly.

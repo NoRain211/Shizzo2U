@@ -922,7 +922,7 @@ void releaseMotion(RecompD3dPresenter *presenter)
     presenter->motion_width = presenter->motion_height = presenter->motion_samples = 0u;
 }
 
-void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
+void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bool reuse_window = true)
 {
     releaseCom(presenter->visibility_active);
     for (auto &pending : presenter->visibility_pending) releaseCom(pending.query);
@@ -1039,8 +1039,9 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
        game's mode with the desktop unpainted. */
     leaveExclusive(presenter);
     releaseCom(presenter->swap_chain);
-    // Flush deferred destruction after every back-buffer view and swap chain are released.
-    if (presenter->context != nullptr) {
+    /* A window takes a new flip swap chain only once the old one is really gone.
+       Final teardown skips this: after many presenters it hung an NVIDIA GPU. */
+    if (reuse_window && presenter->context != nullptr) {
         presenter->context->ClearState();
         presenter->context->Flush();
     }
@@ -1051,7 +1052,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
 
 void releasePresenter(RecompD3dPresenter *presenter, bool keep_device = false)
 {
-    releaseGraphics(presenter, keep_device);
+    releaseGraphics(presenter, keep_device, false);
     if (presenter->present_log != nullptr) {
         std::fclose(presenter->present_log);
         presenter->present_log = nullptr;
@@ -5029,13 +5030,7 @@ RecompD3dPresenterError submitPresent(
         releaseCom(output);
     }
     capturePresentedFrame(presenter, frame, presenter->present_count + 1u);
-    /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
-       Mips are generated lazily when sampled with mips. */
-    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
-        unbindSrv(presenter, presenter->previous_frame_sample);
-        copyGuestBuffer(presenter, presenter->previous_frame);
-        presenter->previous_frame_mips_valid = false;
-    }
+    if (!present.pacing.intermediate) keepGuestFrame(presenter);
 
     // The runtime's overlay text goes on the window, not the game's back
     // buffer, which the game reads back as its front buffer.
@@ -5723,6 +5718,12 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter)
 void d3d_backend_flush(RecompD3dPresenter *presenter)
 {
     if (presenter != nullptr && presenter->context != nullptr) presenter->context->Flush();
+}
+
+void d3d_backend_discard_present(RecompD3dPresenter *p)
+{
+    discardFrame(p);
+    d3d_backend_flush(p);
 }
 
 void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)

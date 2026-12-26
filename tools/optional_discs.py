@@ -106,7 +106,37 @@ def _has_christie_slope_throws(root):
 
 
 DOA3_COSTUMES_RECEIPT = ".doa3-costumes.json"
-DOA3_COSTUMES_LAYOUT = 4
+DOA3_COSTUMES_LAYOUT = 5
+_DOA3_DISC_DUPLICATE_STEMS = frozenset({
+    "kas00", "kas01", "kas02", "kas03", "kas04", "kas05",
+    "kas11", "kas12", "kas13", "kas14", "kas15", "kas16",
+})
+
+
+def _doa3_preserves_duplicates(mods):
+    """True when an installed doa3-disc set opted into --include-duplicates."""
+    mods = Path(mods)
+    receipt = mods / DOA3_COSTUMES_RECEIPT
+    if receipt.is_file():
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("include_duplicates") is True:
+                return True
+        except (OSError, ValueError):
+            pass
+    manifest = mods / "doa3-disc" / "costumes" / "._doa3_manifest.json"
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            stems = data.get("stems") if isinstance(data, dict) else None
+            if isinstance(stems, dict):
+                return any(
+                    isinstance(k, str) and k.lower() in _DOA3_DISC_DUPLICATE_STEMS
+                    for k in stems
+                )
+        except (OSError, ValueError):
+            pass
+    return False
 
 
 def _doa3_costumes_available(root):
@@ -158,7 +188,7 @@ def _has_doa3_costumes(root):
 
 
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
-DOA4_COSTUMES_LAYOUT = 4
+DOA4_COSTUMES_LAYOUT = 5
 
 
 def _doa4_costumes_available(root):
@@ -189,16 +219,7 @@ def _has_doa4_costumes(root):
         except (OSError, ValueError):
             pass
         return False
-    # Christie support shipped with receipts. A failed conversion can leave only
-    # some of her costumes on disk, so those files alone cannot prove completion.
-    if need_christie:
-        return False
-    # Legacy complete imports before the receipt existed (re-import if old rNN replacements remain).
-    if not any(mods.glob("*/costumes/*/*.mcl")):
-        return False
-    if any(mods.glob("*/costumes/*/r[0-9][0-9].xpr")):
-        return False
-    return True
+    return False
 
 
 def _has_doa4_voices(root):
@@ -315,7 +336,7 @@ def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
     if not _doa3_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run_costume_import(root, run, [
+    args = [
         str(Path(root) / "tools" / "import_doa3_costumes.py"),
         "--doa3",
         str(disc_path),
@@ -323,7 +344,10 @@ def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
         str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
         "--out",
         str(mods),
-    ])
+    ]
+    if _doa3_preserves_duplicates(mods):
+        args.append("--include-duplicates")
+    code = run_costume_import(root, run, args)
     # Only the importer knows which layout produced the installed files.
     if code == 0 and not _has_doa3_costumes(root):
         return 1
@@ -335,6 +359,8 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         return 0
     mods = Path(root) / "mods"
     receipt = mods / DOA4_COSTUMES_RECEIPT
+    previous = None
+    invalidated = b'{"layout": 0}\n'
     # Invalidate any prior receipt before refreshing so a mid-run failure or
     # interruption cannot leave partial files certified by an older receipt.
     if receipt.is_symlink():
@@ -344,7 +370,8 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
             pass
     elif receipt.is_file():
         try:
-            receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8", newline="\n")
+            previous = receipt.read_bytes()
+            receipt.write_bytes(invalidated)
         except OSError:
             pass
     code = run_costume_import(root, run, [
@@ -352,18 +379,17 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         str(disc_path),
         "--disc",
         str(_christie_disc_dir(root)),
+        "--christie-dir",
+        str(Path(root) / "private" / "christie"),
         "--out",
         str(mods),
     ])
-    if code == 0:
-        mods.mkdir(parents=True, exist_ok=True)
-        payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
-    elif mods.is_dir() and any(mods.glob("*/costumes/*/*.mcl")):
-        try:
-            receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8", newline="\n")
-        except OSError:
-            pass
+    # A partial folder import leaves the receipt alone, so the earlier one still holds.
+    if code == 0 and previous is not None and receipt.read_bytes() == invalidated:
+        receipt.write_bytes(previous)
+    # Only the importer knows whether the installed set is complete.
+    if code == 0 and not _has_doa4_costumes(root):
+        return 1
     return code
 
 

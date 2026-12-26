@@ -2449,7 +2449,8 @@ Rollback replays frames, so a replayed frame must reproduce the first pass
 exactly. `RECOMP_FRAME_CLOCK=1` replaces the host clock with a frame-locked
 guest clock: every read inside a frame returns the frame's end, plus a 1 us
 tick per read (`RECOMP_FRAME_CLOCK_TICK_NS`) so loops that poll the counter
-reach their deadline. Each Swap advances 1/60 s. A real Present is held to a
+reach their deadline. Live ignores both variables: each changes guest time, so
+two players with different values would play different fights. Each Swap advances 1/60 s. A real Present is held to a
 1/60 s host grid, so a display that accepts presents faster than 60 Hz does
 not run the guest fast. A skipped wait (a vblank wait, or the scheduler
 idling until the next timer) jumps the counter to its deadline; a wait that
@@ -2475,10 +2476,12 @@ and vblank marks with each thread's last refresh, XAPI fibers, guest
 threads, file positions and the handle table, kernel allocations, the guest
 heap cursors, input, the D3D8 device, frame and render-state models with
 completed visibility counts, the resource adapter's table of owned
-resources, and the
-DirectSound device, buffers and effects. Guest RAM rewinds through
+resources, the DirectSound device, buffers and effects, the frame data,
+combo and hold trackers, the hit voices, and the add-on costumes' maps and
+cloth. Guest RAM rewinds through
 `guest_snapshot.c`. The compare skips host-scheduled ranges: audio worker
-counters, QPC bookkeeping, XAPI fiber and guest thread stacks, and the whole
+counters, QPC bookkeeping, the lens flare's visibility counts
+(`0xe5d728`-`0xe5d768`), XAPI fiber and guest thread stacks, and the whole
 reserved final MiB (`0x03f00000`-`0x04000000`): the startup thread's stack,
 kernel data and the PCR page.
 
