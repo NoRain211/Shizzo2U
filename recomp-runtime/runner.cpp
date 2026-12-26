@@ -375,12 +375,12 @@ static std::string installMods(const std::string &discRoot)
        mods, or Christie differed at once. */
     if (hasChristie) {
         std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx, christie: %016llx)\n",
-            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            digest.c_str(), recomp_netplay_build, recomp_mod_loader_count(),
             static_cast<unsigned long long>(recomp_mod_loader_digest()),
             static_cast<unsigned long long>(recomp_christie_digest()));
     } else {
         std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx)\n",
-            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            digest.c_str(), recomp_netplay_build, recomp_mod_loader_count(),
             static_cast<unsigned long long>(recomp_mod_loader_digest()));
     }
     return digest;
