@@ -51,7 +51,8 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
   [DOAXBV swimsuits](docs/doaxbv-swimsuits.md).
 - **Extras**: a dynamic KO replay, combo damage and stun readouts, life bar
   colours, a free camera for screenshots.
-- **Mods and texture packs**: drop files in a folder, no rebuild needed.
+- **Mods and texture packs**: drop files in a folder, no rebuild needed. See
+  [how to use mods](docs/features.md#mods-custom-textures-and-prompts).
 - **Steam Deck** support.
 
 The full list, with every option explained, is in
