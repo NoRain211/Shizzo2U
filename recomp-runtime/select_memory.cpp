@@ -592,6 +592,7 @@ costume_select::OutfitSource mapExtraSource(RecompCostumeSource source)
 {
     switch (source) {
     case RECOMP_COSTUME_SOURCE_DOA2U: return costume_select::OutfitSource::Doa2u;
+    case RECOMP_COSTUME_SOURCE_DOA1U: return costume_select::OutfitSource::Doa1u;
     case RECOMP_COSTUME_SOURCE_DOA3: return costume_select::OutfitSource::Doa3;
     case RECOMP_COSTUME_SOURCE_DOA4: return costume_select::OutfitSource::Doa4;
     default: return costume_select::OutfitSource::Unknown;

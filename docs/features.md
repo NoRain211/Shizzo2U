@@ -555,6 +555,19 @@ Place mods in `mods/<mod>/` beside the launcher without modifying your disc:
   so players pair only when their costume sets match). A costume model, added or
   replaced, may carry up to 8 MB of vertex and texture data beyond the game's
   2 MiB costume slot.
+- **DOA1U costume importer (`tools/import_doa1_costumes.py`):** Converts the
+  *Dead or Alive 1 Ultimate* costumes on your built DOA2U disc into
+  `mods/doa1u-costumes/` (requires `numpy`). The build runs it once, unless a
+  mod folder, active or disabled, already has these costumes. It adds the 35
+  that DOA2U has no version of: 33 on 17 rows of their own with Left/Right
+  colors, and Zack's gold alien and Bayman's yellow diver suit as Left/Right
+  colors of their DOA2U rows. Raidou's costumes are on Hayabusa and the
+  helmeted test character's on Kasumi, who keep their own moves and voices.
+  Hair, sashes and skirts move with DOA2U physics; hands and faces switch
+  between DOA1U's few poses. Pass `--include-duplicates` for the other 18, the
+  DOA1U versions of outfits DOA2U already has, or `--only kas06 rai00` for
+  single costumes with their colors. A fighter with 48 extra costumes is
+  skipped.
 - **DOA3 costume importer (`tools/import_doa3_costumes.py`):** Converts the
   DOA3 Booster Pack costumes shipped on your built DOA2U disc
   (`private/play-disc/DOA2/datadvd.afs`), the missing DOA3-exclusive costumes

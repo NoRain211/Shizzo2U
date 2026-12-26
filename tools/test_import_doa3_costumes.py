@@ -625,6 +625,9 @@ class Doa3SkeletonAdaptationTests(unittest.TestCase):
         # Neck joint offset now measures target_neck_y (0.300) instead of old_neck_y (0.326).
         meas = dict(costume_doa4_rig.measure_stock_offsets(out_cat, out_xpr))
         self.assertAlmostEqual(float(meas[1][1]), target_neck_y, places=4)
+        # Given source offsets replace the measured ones; these leave nothing to stretch.
+        self.assertEqual(costume_doa3_physics.adapt_doa3_skeleton(
+            xpr, cat, target_offsets, source_offsets=target_offsets), (xpr, cat))
 
         # Chest top vertex (OBJ 0 vert 1) moved down from 0.326 to 0.300, and APV morph stayed in sync.
         objs = costume_format.parse_xpr(out_xpr)[3]
