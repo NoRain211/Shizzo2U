@@ -1343,6 +1343,54 @@ static int stage_material_tests(void)
     invoke(0x348240u, 5u, 3u, VERTICES, 40u);
     CHECK(draw->texture.data == 0x8000u && stage->layers[1][2] == 0.0f &&
         stage->layers[1][3] == 0.0f && !draw->has_reflection);
+
+    /* Secondary scenery rig selects rig sky/ground and zeroes lights; signed negative scroll works on slot 0 and layer 1. */
+    recomp_stage_scenery.rigs[0] = (RecompStageSceneryRig){.valid = true, .sky = {1.5f, 2.5f, 4.5f}, .ground = {4.5f, 2.5f, 1.5f}};
+    recomp_stage_scenery.frames = 2u;
+    *recomp_memory_u32(block + 0x64u) = 2u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_LIT | (1u << STAGE_MATERIAL_RIG_SHIFT) | ((uint32_t)(uint16_t)(int16_t)-8 << STAGE_MATERIAL_SCROLL_SHIFT);
+    *recomp_memory_u32(block + 0x80u) = 0x7000u;
+    *recomp_memory_u32(block + 0x84u) = STAGE_TEXTURE_LAYER | (2u << STAGE_TEXTURE_MODE_SHIFT) | ((uint32_t)(uint16_t)(int16_t)4 << STAGE_TEXTURE_SCROLL_SHIFT);
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->directional.count == 0u && stage->sky[0] == 1.5f && stage->ground[0] == 4.5f);
+    CHECK(stage->layers[0][2] == -0.25f && stage->layers[0][3] == 0.5f);
+
+    /* ANIM0 replaces primary texture and ANIM1 picks layer 1 by (frames / step + phase) % count. */
+    *recomp_memory_u32(block + 0x64u) = 5u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_LIT;
+    *recomp_memory_u32(block + 0x80u) = 0x7200u;
+    *recomp_memory_u32(block + 0x84u) = STAGE_TEXTURE_ANIM0 | (2u << STAGE_TEXTURE_ANIM_STEP_SHIFT);
+    *recomp_memory_u32(block + 0x90u) = 0x7300u;
+    *recomp_memory_u32(block + 0x94u) = STAGE_TEXTURE_ANIM0 | (2u << STAGE_TEXTURE_ANIM_STEP_SHIFT);
+    *recomp_memory_u32(block + 0xa0u) = 0x7200u;
+    *recomp_memory_u32(block + 0xa4u) = STAGE_TEXTURE_ANIM1 | (2u << STAGE_TEXTURE_MODE_SHIFT) | STAGE_TEXTURE_SECOND_UV | (1u << STAGE_TEXTURE_ANIM_STEP_SHIFT) | (1u << STAGE_TEXTURE_ANIM_PHASE_SHIFT);
+    *recomp_memory_u32(block + 0xb0u) = 0x7400u;
+    *recomp_memory_u32(block + 0xb4u) = STAGE_TEXTURE_ANIM1 | (2u << STAGE_TEXTURE_MODE_SHIFT) | STAGE_TEXTURE_SECOND_UV | (1u << STAGE_TEXTURE_ANIM_STEP_SHIFT) | (1u << STAGE_TEXTURE_ANIM_PHASE_SHIFT);
+    recomp_stage_scenery.frames = 2u; /* anim0: 2/2%2=1 -> 0x7300 (0x8800); anim1: (2/1+1)%2=1 -> 0x7400 (0x8c00) */
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8800u && draw->has_reflection && !draw->reflection_stage2 &&
+        draw->reflection_texture.data == 0x8c00u && stage->layers[0][0] == 2.0f && stage->layers[0][1] == 1.0f);
+
+    /* PROJECTOR binds two clamped spotlight textures, packs 3x4 projection rows + colors, and forces additive blend. */
+    *recomp_memory_u32(block + 0x64u) = 3u;
+    *recomp_memory_u32(block + 0x70u) = 0x7200u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_PROJECTOR | STAGE_MATERIAL_ADDITIVE | STAGE_MATERIAL_UNFOGGED;
+    *recomp_memory_u32(block + 0x80u) = 0x7300u;
+    *recomp_memory_u32(block + 0x90u) = 0x7400u;
+    recomp_stage_scenery.projectors[0] = (RecompStageProjector){
+        .enabled = true, .tex_index = 1u, .at = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, .color = {0.5f, 0.2f, 0.8f, 0.6f},
+    };
+    recomp_stage_scenery.projectors[1] = (RecompStageProjector){
+        .enabled = true, .tex_index = 2u, .at = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, 2, 0}}, .color = {0.1f, 0.9f, 0.3f, 0.6f},
+    };
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(stage->layers[1][2] == 2.0f && draw->blend.dst_factor == RECOMP_D3D_BLEND_ONE);
+    CHECK(draw->texture.data == 0x8800u && draw->address_u == 3u && draw->address_v == 3u);
+    CHECK(draw->has_reflection && !draw->reflection_stage2 && draw->reflection_texture.data == 0x8c00u &&
+        draw->reflection_address_u == 3u && draw->reflection_address_v == 3u);
+    CHECK(stage->fog[0] == 1.0f && stage->fog[1] == 1.0f && stage->sky[0] == 1.0f && stage->ambient[0] == 2.0f &&
+        stage->fog_far[2] == 0.8f && stage->fog_middle[1] == 0.9f);
+
     extra_texture_count = 0u;
     /* The same draw outside such a block is the game's own. */
     recomp_stage_material_drawn = 0u;

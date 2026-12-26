@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_CUSTOM_STAGE_BUNDLE_H
 
 #include "custom_stage_hazards.h"
+#include "custom_stage_lighting.h"
 #include "custom_stage_particles.h"
 #include "custom_stage_ribbons.h"
 #include "xbox_memory_layout.h"
@@ -74,6 +75,7 @@ typedef struct CustomFlipbook {
     unsigned frame_count, instance_count;
     uint32_t period;
     float rot[3];
+    float spin[3]; /* degrees per unsuspended update on each axis */
     float wobble[3];
     uint32_t wobble_period[3];
     char rot_order[4];
@@ -148,6 +150,7 @@ typedef struct CustomEffects {
     CustomParticles particles;
     CustomElectrocution electrocution;
     CustomTraffic traffic;
+    CustomProjectors projectors;
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
@@ -159,7 +162,12 @@ typedef struct CustomScenery {
     bool enabled, has_fog;
     float sky[3], ground[3];
     uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
+    CustomLightMotion light_motion[CUSTOM_LIGHT_COUNT];
     unsigned light_count;
+    CustomSceneryKeyframe keyframes[CUSTOM_SCENERY_KEYFRAME_MAX];
+    unsigned keyframe_count;
+    CustomSceneryRigSpec rigs[CUSTOM_SCENERY_RIG_MAX];
+    unsigned rig_count;
     float fog_far[4], fog_middle[4]; /* color; distance */
     float fog_near, fog_amount;
 } CustomScenery;
@@ -204,6 +212,7 @@ typedef struct CustomStage {
        (docs/stages.md, section 1.4): four 20-dword light rows and one fog row. */
     bool has_lights, has_fog;
     uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
+    CustomLightMotion light_motion[CUSTOM_LIGHT_COUNT];
     uint32_t fog[CUSTOM_FOG_WORDS];
     CustomScenery scenery;
     CustomGlow glow;

@@ -20,10 +20,15 @@ enum {
     STAGE_MATERIAL_ADDITIVE = 4u,
     STAGE_MATERIAL_UNFOGGED = 8u,
     STAGE_MATERIAL_MIRROR = 16u, /* shows the stage's mirror image instead of its first texture */
-    /* Above them, the updates in which the texture runs once along U, or 0. */
+    STAGE_MATERIAL_PROJECTOR = 32u, /* draws additive projected spotlights from recomp_stage_scenery */
+    /* Secondary scenery rig index (1..15, 0 = primary scenery). Works for deferred alpha blocks too. */
+    STAGE_MATERIAL_RIG_SHIFT = 8u,
+    STAGE_MATERIAL_RIG_MASK = 0xfu,
+    /* Above them, signed int16 updates in which the texture runs once along U, or 0. */
     STAGE_MATERIAL_SCROLL_SHIFT = 16u,
     /* Every later record's: what the texture is, a layer's DOA4 blend mode
-       plus one, and whether it is read with the second UV set. */
+       plus one, whether it is read with the second UV set, and optional signed
+       int16 U-scroll (for LAYER) or 8-bit step/phase (for ANIM0/ANIM1). */
     STAGE_TEXTURE_ROLE = 0xfu,
     STAGE_TEXTURE_LAYER = 1u,
     STAGE_TEXTURE_MASK = 2u,
@@ -32,8 +37,15 @@ enum {
     STAGE_TEXTURE_RIPPLE = 5u, /* one of the images in turn that bend a mirror's; each lasts two updates */
     /* The surface's opacity, for a floor over a mirror image. Its UV set is in place of the normals: the floor faces up. */
     STAGE_TEXTURE_OPACITY = 6u,
+    STAGE_TEXTURE_ANIM0 = 7u, /* animated texture sequence replacing slot 0 */
+    STAGE_TEXTURE_ANIM1 = 8u, /* animated texture sequence bound into layer slot 1 */
     STAGE_TEXTURE_MODE_SHIFT = 4u,
     STAGE_TEXTURE_SECOND_UV = 0x100u,
+    STAGE_TEXTURE_SCROLL_SHIFT = 16u,
+    STAGE_TEXTURE_ANIM_STEP_SHIFT = 16u,
+    STAGE_TEXTURE_ANIM_PHASE_SHIFT = 24u,
+    STAGE_SCENERY_RIG_MAX = 4u,
+    STAGE_PROJECTOR_MAX = 2u,
 };
 
 typedef struct RecompStageLight {
@@ -42,6 +54,20 @@ typedef struct RecompStageLight {
     float at[3]; /* the world direction to the light, or its world position */
     float attenuation[3], range;
 } RecompStageLight;
+
+/* Secondary ambient-only scenery rig (e.g. pulsing neon/emissive groups). */
+typedef struct RecompStageSceneryRig {
+    bool valid;
+    float sky[3], ground[3];
+} RecompStageSceneryRig;
+
+/* One additive spotlight projected onto STAGE_MATERIAL_PROJECTOR surfaces. */
+typedef struct RecompStageProjector {
+    bool enabled;
+    uint32_t tex_index;
+    float at[3][4]; /* world position to (u*w, v*w, w) */
+    float color[4];
+} RecompStageProjector;
 
 /* The light of the stage being drawn, in the world space of its draws. */
 typedef struct RecompStageScenery {
@@ -54,6 +80,8 @@ typedef struct RecompStageScenery {
     uint32_t frames; /* unsuspended updates of the stage */
     uint32_t mirror; /* the mirror image's texture header, or 0 */
     float mirror_at[3][4]; /* world position to its texture coordinates and their divisor */
+    RecompStageSceneryRig rigs[STAGE_SCENERY_RIG_MAX];
+    RecompStageProjector projectors[STAGE_PROJECTOR_MAX];
 } RecompStageScenery;
 
 /* What the game's bright pass keeps while enabled: channels at or over the threshold, times gain. */

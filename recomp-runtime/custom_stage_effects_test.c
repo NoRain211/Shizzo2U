@@ -302,6 +302,12 @@ static void test_flipbook(const CustomEffects *e)
         memcpy(m, t, sizeof m);
     }
     for (unsigned i = 0u; i < 9u; ++i) CHECK(NEAR(basis[i], m[i]));
+
+    /* Continuous spin: 90 degrees about Y after 900 updates at +0.1 deg/update. */
+    CustomFlipbook spinner = {.frames = {5u}, .frame_count = 1u, .period = 1u, .spin = {0.0f, 0.1f, 0.0f}, .rot_order = "xyz"};
+    CustomFlipbookInstance spin_in = {.scale = {1.0f, 1.0f, 1.0f}};
+    custom_effects_flipbook_basis(&spinner, &spin_in, 900u, basis);
+    CHECK(NEAR(basis[0], 0.0f) && NEAR(basis[2], -1.0f) && NEAR(basis[4], 1.0f) && NEAR(basis[6], 1.0f) && NEAR(basis[8], 0.0f));
 }
 
 static void set_camera(float x, float y, float z)

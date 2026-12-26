@@ -388,15 +388,20 @@ Suggested `stage.json` schema (tiered by milestone):
   - `lighting` (implemented, section 1.4): `ambient` RGB(A) 0..1 (alpha
     ignored); either `sun_dir` + `sun_color` (light 0, directional) or up to 4
     `lights` `{type: off|directional|point|spot, diffuse, pitch, yaw, position,
-    attenuation, range, falloff, theta, phi, specular}` (`pitch`/`yaw` are
-    `u16` angles, 65536 = one turn; unset fields take the values every retail
-    row shares); `shadow` (as `shadow_intensity`); `fog` `{color 0..1, near,
-    far, mode (3 linear, 0 off), density}`. The runner answers
+    attenuation, range, falloff, theta, phi, specular, spin, orbit}` (`pitch`/`yaw` are
+    `u16` angles, 65536 = one turn; `spin` is `[dpitch, dyaw]` in `u16` units per update for
+    directional lights; `orbit` is `{center, radius, period}` for point lights; unset fields
+    take the values every retail row shares); `shadow` (as `shadow_intensity`); `fog` `{color
+    0..1, near, far, mode (3 linear, 0 off), density}`. The runner answers
     `stage_light_table_load` (`0x00118570`) and `stage_fog_update`
     (`0x00118c90`) with them; a stage without `lights`/`sun_*` or `fog` keeps
     its unused ID's row. `scenery` lights the stage's own DOA4 materials, not
     the fighters (section 4.1): `sky` and `ground` RGB, up to 4 `lights` as
-    above, and `fog` `{far, far_color, middle, middle_color, near, amount}`.
+    above, `fog` `{far, far_color, middle, middle_color, near, amount}`,
+    optional `keyframes[]` (`{hold, blend, sky, ground, lights, fog}` looped
+    over unsuspended updates, holding then linearly interpolating into the next
+    state), and optional `rigs[]` (`{base, amp, period, swap_ground_rb}`,
+    secondary ambient-only oscillating rigs selected per surface).
     `glow` adds bloom (section 4.1): `threshold` RGB, `gain` RGB (default
     1, all `0` off) and `radius` (blur deviation in 120ths of the screen's width,
     default `4.0`).
@@ -540,7 +545,8 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update on each axis), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + spin * (phase + t) + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
@@ -690,10 +696,13 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 2 | additive: destination factor `ONE`, black fog |
 | first | 3 | no fog (DOA4 fog switch at `+0x34` is `0`; skies need it) |
 | first | 4 | mirror: shows the stage's mirror image instead of the first texture |
-| first | 16..31 | updates in which the texture runs once along U, or 0 |
-| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals) |
-| later | 4..7 | a layer's DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
+| first | 5 | projector: additive dual-spotlight projection reading `recomp_stage_scenery.projectors` |
+| first | 8..11 | secondary scenery rig index (`1..15`, `0` = primary scenery); applies to deferred blended blocks too |
+| first | 16..31 | signed `int16_t` updates in which the texture runs once along U, or 0 |
+| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals), 7 `ANIM0` (animated sequence replacing slot 0), 8 `ANIM1` (animated sequence bound into layer slot 1) |
+| later | 4..7 | a layer's (`1` or `8`) DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
 | later | 8 | uses the second UV set |
+| later | 16..31 | signed `int16_t` layer U-scroll period (role `1`), or 8-bit frame `step` + 8-bit `phase` offset (roles `7`/`8`) |
 
 **At run time.** `game_render_state.c` binds only the first texture of a marked
 block and gives the block's address to the draw adapter while the chunk is drawn.
@@ -714,7 +723,7 @@ DOA4 lights the fighters apart from the scenery, and so does the conversion: a s
 with `scenery` lights also gives its `lights` to the fighters' own light table
 (`0x00116c30`, else the unused ID's row at `0x006cf4b8`). They are half as bright as
 DOA4's, whose materials take half of a light. The glow's gain is halved too, or white
-costumes would glow all over. `RAY` holds one of the three moods DOA4 cycles through. `AQU`
+costumes would glow all over. `AQU`
 has a default daylight: its entry, one lamp 20 m away and black fog, is for another
 place than its file holds. A stage that is not measured gets the same default.
 
@@ -738,6 +747,20 @@ width) and added over the frame.
 message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
 four kinds on four lanes.
 
+**Laboratory (`RAY`) scripts.** `lighting.scenery.keyframes` cycles DOA4's three
+mood records (`0x82bb6a28`, `0x82bb6b10`, `0x82bb6bf8`; `0x82685bf8`, `0x82685938`)
+over 2760 updates (`A` 420 -> `B` 720 -> `A` 420 -> `C` 720 with 120-update linear
+blends) while the two opposing directional siren lights spin (`-0x100` pitch, `+0x100`
+yaw per update) and fighter light 3 (`0x82bb718c`, `0x82685720`) orbits in a 5 m circle
+every 240 updates. `lighting.scenery.rigs[0]` drives the pulsing ambient neon rig
+(`0x82bb7bd0`, `0x82687680`) for the 28 objects in `0x82bb7cb8`. `effects.projectors`
+projects two animated dancing-silhouette spotlights (`0x82689548..0x8268a3c0`, shader
+`0x824602f8`, textures `72..296`) additively onto room shell object `146`. Animated
+textures (`0x82bb79c8`, `0x826866d0`) cycle on floor `170`, wall screens `145`/`147`,
+and barrier panels `180..191`; `145`, `147`, and glass pillars `205..213` scroll along
+U (`0x82686268`); and overhead structures `193`, `203`, `153`, and `141` spin at
+`±0.1°`/update (`0x826866d0`).
+
 **Known limits.**
 
 - A mesh holds two UV sets, so a layer or mask that needs a third is left out
@@ -748,4 +771,6 @@ four kinds on four lanes.
   a chosen value, not DOA4's.
 - Casino's wet road has no rain splashes, and fighters do not appear in the
   mirror image (as in DOA4).
-- Only the Casino's scripts are converted.
+- Laboratory's distant corridor orbs (`173`), corridor drones (`204`), and
+  wall-hit blackout/spark reactions (`0x8268c650`) are not converted.
+- Only Casino Street and Laboratory scripts are converted.

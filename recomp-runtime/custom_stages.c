@@ -2,6 +2,7 @@
 #include "custom_stages.h"
 #include "custom_stage_bundle.h"
 #include "custom_stage_effects.h"
+#include "custom_stage_lighting.h"
 #include "custom_stage_screen.h"
 #include "kernel_abi.h"
 #include "stage_material.h"
@@ -193,6 +194,7 @@ static void custom_stage_slot_load_step(void)
     }
     if (!ok) fprintf(stderr, "recomp stages: stage %u (%s) did not load\n", (unsigned)s->id, s->name);
     else {
+        custom_stage_lighting_reset(s, slot);
         custom_stage_effects_reset(s, slot);
         custom_stage_screen_load(s, slot);
     }
@@ -285,53 +287,6 @@ static void apply_basis(const float basis[9])
     memcpy(recomp_memory(MATRIX_CURRENT, sizeof rows), rows, sizeof rows);
 }
 
-static void to_world(const float m[16], const float v[3], float w, float out[3])
-{
-    for (unsigned lane = 0u; lane < 3u; ++lane)
-        out[lane] = v[0] * m[lane] + v[1] * m[4u + lane] + v[2] * m[8u + lane] + w * m[12u + lane];
-}
-
-/* The scenery's light in the world space of this update's draws: under the camera
-   matrix, and 1.0 higher, as the placements are. */
-static void publish_scenery(const CustomScenery *s)
-{
-    RecompStageScenery *out = &recomp_stage_scenery;
-    memset(out, 0, sizeof *out);
-    out->valid = s->enabled;
-    if (!s->enabled) return;
-    float m[16];
-    memcpy(m, recomp_memory(CAMERA_MATRIX, sizeof m), sizeof m);
-    const float up[3] = {0.0f, 1.0f, 0.0f};
-    to_world(m, up, 0.0f, out->up);
-    memcpy(out->sky, s->sky, sizeof out->sky);
-    memcpy(out->ground, s->ground, sizeof out->ground);
-    for (unsigned l = 0u; l < s->light_count; ++l) {
-        const uint32_t *row = s->lights[l];
-        if (row[0] != 1u && row[0] != 2u) continue;
-        RecompStageLight *light = &out->lights[out->light_count++];
-        light->point = row[0] == 2u;
-        memcpy(light->color, row + 4, sizeof light->color);
-        memcpy(light->attenuation, row + 12, sizeof light->attenuation);
-        memcpy(&light->range, row + 15, sizeof light->range);
-        float at[3];
-        if (light->point) {
-            memcpy(at, row + 9, sizeof at);
-            at[1] += 1.0f;
-        } else {
-            const float turn = 3.14159265358979f / 32768.0f, pitch = (float)row[7] * turn, yaw = (float)row[8] * turn;
-            at[0] = sinf(yaw) * cosf(pitch);
-            at[1] = sinf(pitch);
-            at[2] = cosf(yaw) * cosf(pitch);
-        }
-        to_world(m, at, light->point ? 1.0f : 0.0f, light->at);
-    }
-    out->fog = s->has_fog;
-    memcpy(out->fog_far, s->fog_far, sizeof out->fog_far);
-    memcpy(out->fog_middle, s->fog_middle, sizeof out->fog_middle);
-    out->fog_near = s->fog_near;
-    out->fog_amount = s->fog_amount;
-}
-
 /* stage_shared_update_25ee10 (cdecl (stage context)). */
 static void custom_stage_update(void)
 {
@@ -344,7 +299,7 @@ static void custom_stage_update(void)
     const uint32_t bank = XPR_BANKS + slot * XPR_BANK_STRIDE;
     const uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
     const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
-    publish_scenery(&s->scenery);
+    custom_stage_lighting_begin(s, slot);
     custom_stage_effects_begin(s, slot);
     custom_stage_screen_update(s, slot, table, count);
     for (unsigned i = 0u; i < s->model_count; ++i) {
@@ -367,6 +322,7 @@ static void custom_stage_update(void)
         recomp_runtime.registers.ecx = 1u;
         kernel_call_guest(MATRIX_POP, NULL, 0u);
     }
+    custom_stage_lighting_draw(s, slot, table, count);
     custom_stage_effects_end(s, slot, table, count);
     kernel_return_caller_cleanup(0u);
 }
@@ -487,7 +443,7 @@ static void custom_stage_fighter_lights(void)
         sub_00116C30();
         return;
     }
-    write_light_descs(s, kernel_arg(1u));
+    custom_stage_lighting_write_fighters(s, guest_byte(STAGE_SLOT), kernel_arg(1u));
     kernel_return_caller_cleanup(0u);
 }
 

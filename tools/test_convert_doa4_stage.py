@@ -363,6 +363,53 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertNotIn(0xFFFF, idxs)
         self.assertEqual(idxs, (0, 1, 2, 3, 3, 4, 4, 5, 6, 7))
 
+    def test_ray_lighting_and_scripts(self) -> None:
+        lighting = conv.DOA4_LIGHTING["RAY"]
+        scenery = lighting["scenery"]
+        self.assertEqual(len(scenery["keyframes"]), 4)
+        self.assertEqual(sum(kf["hold"] + kf["blend"] for kf in scenery["keyframes"]), 2760)
+        self.assertEqual(scenery["lights"][1]["spin"], [-256, 256])
+        self.assertEqual(scenery["lights"][2]["spin"], [-256, 256])
+        self.assertEqual(scenery["lights"][1]["pitch"], 0xF400)
+        self.assertEqual(scenery["lights"][2]["pitch"], 0x7400)
+        self.assertEqual(len(scenery["rigs"]), 1)
+        self.assertTrue(scenery["rigs"][0]["swap_ground_rb"])
+        self.assertEqual(lighting["lights"][3]["orbit"], {"center": (0.0, 3.0, 0.0), "radius": 5.0, "period": 240})
+
+        # Verify RAY manifest builds spinning flipbooks and dual projectors cleanly without traffic.
+        movers = {193: [1, 2], 203: [3], 153: [4], 141: [5], 146: [6]}
+        shapes = [{(0, 0, 0), (1, 1, 1)}] + [{(0, 5, 0), (1, 6, 1)}] * 6
+        stage = conv.build_manifest("RAY", None, shapes, movers)
+        self.assertEqual(stage["models"], [{"model_index": 0}])
+        self.assertNotIn("traffic", stage["effects"])
+        books = stage["effects"]["flipbooks"]
+        self.assertEqual([(b["frames"], b["spin"]) for b in books],
+                         [((1,), (0.0, 0.1, 0.0)), ((2,), (0.0, 0.1, 0.0)), ((3,), (0.0, 0.1, 0.0)),
+                          ((4,), (0.0, 0.1, 0.0)), ((5,), (0.0, -0.1, 0.0))])
+        proj = stage["effects"]["projectors"]
+        self.assertEqual(proj["model_index"], 6)
+        self.assertEqual(proj["sequences"], ((0, 75), (75, 75), (150, 75)))
+        self.assertEqual(len(proj["lights"]), 2)
+        self.assertNotIn(146, conv.SKIP_OBJECTS["RAY"])
+        self.assertIn(105, conv.SKIP_OBJECTS["RAY"])
+        self.assertIn(196, conv.SKIP_OBJECTS["RAY"])
+
+        # Verify animated texture helper and negative scroll packing into OBJ subblock records.
+        sub = conv._Submesh(0, 2, 10, maps=(conv._Map(20, conv.LAYER, 1, mode=1, scroll=-64),),
+                            flags=conv.LIT | (1 << conv.RIG_SHIFT) | ((-512 & 0xFFFF) << conv.SCROLL_SHIFT))
+        anim_sub = conv._apply_animated_textures(sub, {0: ((30, 31), 2, 0), 1: ((40, 41, 42), 4, 3)})
+        self.assertEqual(anim_sub.diffuse, 30)
+        self.assertEqual([(m.texture, m.role, m.step, m.phase) for m in anim_sub.maps],
+                         [(30, conv.ANIM0, 2, 0), (31, conv.ANIM0, 2, 0),
+                          (40, conv.ANIM1, 4, 3), (41, conv.ANIM1, 4, 3), (42, conv.ANIM1, 4, 3)])
+        vb = struct.pack("<32f", *(float(i // 8 if i % 8 == 0 else 0) for i in range(32)))
+        ib = struct.pack("<4H", 0, 1, 2, 3)
+        body, _, _ = conv._build_doa2u_obj_block(vb, ib, [sub._replace(diffuse=0, maps=(sub.maps[0]._replace(texture=1),))], 0)
+        self.assertEqual(struct.unpack_from("<I", body, 0xA0 + 0x74)[0],
+                         conv.LIT | (1 << conv.RIG_SHIFT) | ((-512 & 0xFFFF) << conv.SCROLL_SHIFT))
+        self.assertEqual(struct.unpack_from("<I", body, 0xA0 + 0x84)[0],
+                         conv.LAYER | (2 << 4) | conv.SECOND_UV | ((-64 & 0xFFFF) << 16))
+
     def test_multi_subblock_obj_layout(self) -> None:
         indices_le = struct.pack("<8H", 0, 1, 2, 3, 4, 5, 6, 7)
         body, patch_off, idx_off = conv._build_doa2u_obj_block(

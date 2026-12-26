@@ -462,17 +462,34 @@ static void light_defaults(uint32_t row[CUSTOM_LIGHT_WORDS])
     memcpy(row + 12, defaults, sizeof defaults);
 }
 
+static unsigned json_ints(Json *j, int32_t *out, unsigned min, unsigned max, int32_t low, int32_t high);
+
+static void parse_light_orbit(Json *j, CustomLightMotion *m)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "center") == 0) json_floats(j, m->orbit_center, 3u, 3u);
+        else if (strcmp(key, "radius") == 0) m->orbit_radius = (float)json_number(j);
+        else if (strcmp(key, "period") == 0) m->orbit_period = json_uint(j, 0x7fffffffu);
+        else json_skip(j, 0u);
+    }
+    if (m->orbit_period == 0u || m->orbit_radius < 0.0f) json_fail(j);
+    m->has_orbit = true;
+}
+
 /* One g_stage_light_table row (0x6c9bf8): type (0 off, 1 directional, 2 point,
    3 spot), ambient, diffuse, u16 pitch and yaw, position, attenuation, range,
    falloff, theta, phi, specular. Only light 0's ambient is read (the stage's
    ambient, "ambient" here), so a light object has none. */
-static void parse_light(Json *j, uint32_t row[CUSTOM_LIGHT_WORDS])
+static void parse_light(Json *j, uint32_t row[CUSTOM_LIGHT_WORDS], CustomLightMotion *motion)
 {
     static const char *const types[4] = {"off", "directional", "point", "spot"};
     static const char *const scalars[5] = {"range", "falloff", "theta", "phi", "specular"};
     char key[32], text[16];
     bool first = true;
     light_defaults(row);
+    if (motion != NULL) memset(motion, 0, sizeof *motion);
     while (json_member(j, &first, key, sizeof key)) {
         unsigned k = 0u;
         if (strcmp(key, "type") == 0) {
@@ -486,7 +503,14 @@ static void parse_light(Json *j, uint32_t row[CUSTOM_LIGHT_WORDS])
         else if (strcmp(key, "position") == 0) json_vec3_words(j, row + 9);
         else if (strcmp(key, "attenuation") == 0) json_vec3_words(j, row + 12);
         else if (strcmp(key, "ambient") == 0) json_vec3_words(j, row + 1); /* only light 0's is seen */
-        else {
+        else if (motion != NULL && strcmp(key, "spin") == 0) {
+            int32_t spin[2] = {0, 0};
+            json_ints(j, spin, 2u, 2u, -65536, 65536);
+            motion->spin_pitch = spin[0];
+            motion->spin_yaw = spin[1];
+        } else if (motion != NULL && strcmp(key, "orbit") == 0) {
+            parse_light_orbit(j, motion);
+        } else {
             while (k < 5u && strcmp(key, scalars[k]) != 0) ++k;
             if (k == 5u) {
                 json_skip(j, 0u);
@@ -533,34 +557,85 @@ static void sun_angles(const float d[3], uint32_t *pitch, uint32_t *yaw)
 
 /* Fog by distance from the eye: "amount" of the middle color at "middle", all of
    the far color at "far". */
-static void parse_scenery_fog(Json *j, CustomScenery *s)
+static void parse_scenery_fog_fields(Json *j, float fog_far[4], float fog_middle[4], float *fog_near, float *fog_amount)
 {
     char key[32];
     bool first = true;
     while (json_member(j, &first, key, sizeof key)) {
-        if (strcmp(key, "far") == 0) s->fog_far[3] = (float)json_number(j);
-        else if (strcmp(key, "far_color") == 0) json_floats(j, s->fog_far, 3u, 3u);
-        else if (strcmp(key, "middle") == 0) s->fog_middle[3] = (float)json_number(j);
-        else if (strcmp(key, "middle_color") == 0) json_floats(j, s->fog_middle, 3u, 3u);
-        else if (strcmp(key, "near") == 0) s->fog_near = (float)json_number(j);
-        else if (strcmp(key, "amount") == 0) s->fog_amount = (float)json_number(j);
+        if (strcmp(key, "far") == 0) fog_far[3] = (float)json_number(j);
+        else if (strcmp(key, "far_color") == 0) json_floats(j, fog_far, 3u, 3u);
+        else if (strcmp(key, "middle") == 0) fog_middle[3] = (float)json_number(j);
+        else if (strcmp(key, "middle_color") == 0) json_floats(j, fog_middle, 3u, 3u);
+        else if (strcmp(key, "near") == 0) *fog_near = (float)json_number(j);
+        else if (strcmp(key, "amount") == 0) *fog_amount = (float)json_number(j);
         else json_skip(j, 0u);
     }
-    s->has_fog = true;
+}
+
+static const char *parse_scenery_keyframe(Json *j, CustomSceneryKeyframe *kf)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "hold") == 0) kf->hold = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "blend") == 0) kf->blend = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "sky") == 0) json_floats(j, kf->sky, 3u, 3u);
+        else if (strcmp(key, "ground") == 0) json_floats(j, kf->ground, 3u, 3u);
+        else if (strcmp(key, "fog") == 0) {
+            parse_scenery_fog_fields(j, kf->fog_far, kf->fog_middle, &kf->fog_near, &kf->fog_amount);
+            kf->has_fog = true;
+        } else if (strcmp(key, "lights") == 0) {
+            while (json_element(j, &each)) {
+                if (kf->light_count == CUSTOM_LIGHT_COUNT) return "more than 4 scenery keyframe lights";
+                parse_light(j, kf->lights[kf->light_count++], NULL);
+            }
+        } else json_skip(j, 0u);
+    }
+    if (kf->hold == 0u && kf->blend == 0u) return "a scenery keyframe has no hold or blend frames";
+    return NULL;
+}
+
+static void parse_scenery_rig(Json *j, CustomSceneryRigSpec *r)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "base") == 0) json_floats(j, r->base, 3u, 3u);
+        else if (strcmp(key, "amp") == 0) json_floats(j, r->amp, 3u, 3u);
+        else if (strcmp(key, "period") == 0) r->period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "swap_ground_rb") == 0) r->swap_ground_rb = json_bool(j);
+        else json_skip(j, 0u);
+    }
 }
 
 static const char *parse_scenery(Json *j, CustomScenery *s)
 {
     char key[32];
-    bool first = true, each = true;
+    bool first = true;
     while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
         if (strcmp(key, "sky") == 0) json_floats(j, s->sky, 3u, 3u);
         else if (strcmp(key, "ground") == 0) json_floats(j, s->ground, 3u, 3u);
-        else if (strcmp(key, "fog") == 0) parse_scenery_fog(j, s);
-        else if (strcmp(key, "lights") == 0) {
+        else if (strcmp(key, "fog") == 0) {
+            parse_scenery_fog_fields(j, s->fog_far, s->fog_middle, &s->fog_near, &s->fog_amount);
+            s->has_fog = true;
+        } else if (strcmp(key, "lights") == 0) {
             while (json_element(j, &each)) {
                 if (s->light_count == CUSTOM_LIGHT_COUNT) return "more than 4 scenery lights";
-                parse_light(j, s->lights[s->light_count++]);
+                const unsigned idx = s->light_count++;
+                parse_light(j, s->lights[idx], &s->light_motion[idx]);
+            }
+        } else if (strcmp(key, "keyframes") == 0) {
+            while (json_element(j, &each)) {
+                if (s->keyframe_count == CUSTOM_SCENERY_KEYFRAME_MAX) return "more than 8 scenery keyframes";
+                const char *why = parse_scenery_keyframe(j, &s->keyframes[s->keyframe_count++]);
+                if (why != NULL) return why;
+            }
+        } else if (strcmp(key, "rigs") == 0) {
+            while (json_element(j, &each)) {
+                if (s->rig_count == CUSTOM_SCENERY_RIG_MAX) return "more than 4 scenery rigs";
+                parse_scenery_rig(j, &s->rigs[s->rig_count++]);
             }
         } else json_skip(j, 0u);
     }
@@ -606,7 +681,8 @@ static const char *parse_lighting(Json *j, CustomStage *s)
             unsigned n = 0u;
             while (json_element(j, &each)) {
                 if (n == CUSTOM_LIGHT_COUNT) return "more than 4 lights";
-                parse_light(j, s->lights[n++]);
+                parse_light(j, s->lights[n], &s->light_motion[n]);
+                ++n;
             }
             lights = true;
         } else if (strcmp(key, "fog") == 0) {
@@ -743,6 +819,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
         else if (strcmp(key, "scene") == 0) f->hidden = !json_bool(j);
         else if (strcmp(key, "mirror") == 0) f->unmirrored = !json_bool(j);
         else if (strcmp(key, "rot") == 0) json_vec3(j, f->rot);
+        else if (strcmp(key, "spin") == 0) json_vec3(j, f->spin);
         else if (strcmp(key, "wobble") == 0) json_vec3(j, f->wobble);
         else if (strcmp(key, "wobble_period") == 0) {
             int32_t periods[3] = {0, 0, 0};
@@ -1161,6 +1238,68 @@ static const char *parse_traffic(Json *j, CustomTraffic *t)
     return NULL;
 }
 
+static const char *parse_projector_light(Json *j, CustomProjectorLight *l)
+{
+    char key[32];
+    bool first = true;
+    l->base[3] = 1.0f;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "base") == 0) json_floats(j, l->base, 4u, 4u);
+        else if (strcmp(key, "amp") == 0) json_floats(j, l->amp, 4u, 4u);
+        else if (strcmp(key, "period") == 0) l->period = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    if (l->period < 0.0f) return "a projector light's period is negative";
+    return NULL;
+}
+
+static const char *parse_projectors(Json *j, CustomProjectors *p)
+{
+    char key[32];
+    bool first = true;
+    p->enabled = true;
+    p->target_y = 3.5f;
+    p->dist_min = 12.0f;
+    p->dist_max = 16.0f;
+    p->half_size = 2.0f;
+    p->vel_min = 0.003f;
+    p->vel_max = 0.0033f;
+    p->init_vel_max = 0.006f;
+    p->step = 2u;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "model_index") == 0) p->model_index = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "origin") == 0) json_vec3(j, p->origin);
+        else if (strcmp(key, "target_y") == 0) p->target_y = (float)json_number(j);
+        else if (strcmp(key, "dist_min") == 0) p->dist_min = (float)json_number(j);
+        else if (strcmp(key, "dist_max") == 0) p->dist_max = (float)json_number(j);
+        else if (strcmp(key, "half_size") == 0) p->half_size = (float)json_number(j);
+        else if (strcmp(key, "vel_min") == 0) p->vel_min = (float)json_number(j);
+        else if (strcmp(key, "vel_max") == 0) p->vel_max = (float)json_number(j);
+        else if (strcmp(key, "init_vel_max") == 0) p->init_vel_max = (float)json_number(j);
+        else if (strcmp(key, "step") == 0) p->step = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "sequences") == 0) {
+            while (json_element(j, &each)) {
+                if (p->sequence_count == CUSTOM_PROJECTOR_SEQ_MAX) return "more than 8 projector sequences";
+                int32_t seq[2] = {0, 0};
+                json_ints(j, seq, 2u, 2u, 0, 0x7fff);
+                if (seq[1] <= 0) return "a projector sequence has no frames";
+                p->sequences[p->sequence_count++] = (CustomProjectorSeq){(uint32_t)seq[0], (uint32_t)seq[1]};
+            }
+        } else if (strcmp(key, "lights") == 0) {
+            while (json_element(j, &each)) {
+                if (p->light_count == CUSTOM_PROJECTOR_LIGHT_MAX) return "more than 2 projector lights";
+                const char *why = parse_projector_light(j, &p->lights[p->light_count++]);
+                if (why != NULL) return why;
+            }
+        } else json_skip(j, 0u);
+    }
+    if (p->step == 0u || !(p->half_size > 0.0f) || p->dist_max < p->dist_min || p->vel_max < p->vel_min ||
+        p->init_vel_max < p->vel_min || p->sequence_count == 0u || p->light_count == 0u)
+        return "projectors have invalid bounds, step, sequences or lights";
+    return NULL;
+}
+
 static const char *parse_effects(Json *j, CustomEffects *e)
 {
     char key[32];
@@ -1182,7 +1321,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         } else if (strcmp(key, "light_pool") == 0) {
             while (json_element(j, &each)) {
                 if (e->light_pool_count == CUSTOM_LIGHT_POOL_MAX) return "more than 16 pool lights";
-                parse_light(j, e->light_pool[e->light_pool_count++]);
+                parse_light(j, e->light_pool[e->light_pool_count++], NULL);
             }
         } else if (strcmp(key, "light_rigs") == 0) {
             /* rigs name pool lights, so the pool comes first in the file */
@@ -1198,6 +1337,8 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_particles(j, &e->particles);
         } else if (strcmp(key, "traffic") == 0) {
             why = parse_traffic(j, &e->traffic);
+        } else if (strcmp(key, "projectors") == 0) {
+            why = parse_projectors(j, &e->projectors);
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
         } else if (strcmp(key, "wind") == 0) {

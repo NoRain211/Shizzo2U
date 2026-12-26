@@ -1825,6 +1825,14 @@ static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
    ending (0x257ee0) does on lit meshes without normals. Every stage's color reads
    its texture, and V0 supplies only alpha, which 0x34fc80 sends as material
    diffuse alpha, so lighting is not evaluated (see projected_stages). */
+static float stage_scroll_offset(uint32_t frames, int16_t period)
+{
+    if (period == 0) return 0.0f;
+    const uint32_t steps = (uint32_t)(period > 0 ? (int32_t)period : -(int32_t)period);
+    const float offset = (float)(frames % steps) / (float)steps;
+    return period > 0 ? offset : -offset;
+}
+
 /* A converted DOA4 stage surface (stage_material.h): block is its material block, of which
    the game bound only the first texture. */
 static void attach_stage_material(uint32_t device, uint32_t block, const RecompD3dVertexLayout *layout,
@@ -1849,18 +1857,65 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
     if (!recomp_d3d_normal_transform(world, light->normal_transforms[0]))
         memset(light->normal_transforms[0], 0, sizeof light->normal_transforms[0]);
     memcpy(light->material_diffuse, material, sizeof light->material_diffuse);
-    light->count = scene->light_count;
-    for (unsigned i = 0u; i < scene->light_count; ++i) {
-        const RecompStageLight *from = &scene->lights[i];
-        memcpy(light->colors[i], from->color, sizeof from->color);
-        memcpy(from->point ? light->positions[i] : light->directions[i], from->at, sizeof from->at);
-        memcpy(light->attenuation[i], from->attenuation, sizeof from->attenuation);
-        light->positions[i][3] = from->point ? 1.0f : 0.0f;
-        light->attenuation[i][3] = from->range;
+
+    const uint32_t count = *recomp_memory_u32(block + 0x64u);
+    if ((flags & STAGE_MATERIAL_PROJECTOR) != 0u) {
+        memset(out, 0, sizeof *out);
+        out->layers[1][2] = 2.0f;
+        draw->blend.dst_factor = RECOMP_D3D_BLEND_ONE;
+        bool has_second = false;
+        for (unsigned p = 0u; p < STAGE_PROJECTOR_MAX; ++p) {
+            const RecompStageProjector *proj = &scene->projectors[p];
+            if (!proj->enabled || proj->tex_index >= count) continue;
+            const uint32_t resource = *recomp_memory_u32(block + 0x70u + proj->tex_index * 16u);
+            BoundTexture tex = {0};
+            if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
+            texture_bytes(&tex);
+            tex.address_u = tex.address_v = 3u; /* clamp */
+            if (p == 0u) {
+                set_primary_texture(draw, &tex);
+                memcpy(out->sky, proj->at[0], sizeof out->sky);
+                memcpy(out->ground, proj->at[1], sizeof out->ground);
+                memcpy(out->up, proj->at[2], sizeof out->up);
+                memcpy(out->fog_far, proj->color, sizeof out->fog_far);
+                out->fog[0] = 1.0f;
+            } else {
+                set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
+                memcpy(out->ambient, proj->at[0], sizeof out->ambient);
+                memcpy(out->specular, proj->at[1], sizeof out->specular);
+                memcpy(out->eye, proj->at[2], sizeof out->eye);
+                memcpy(out->fog_middle, proj->color, sizeof out->fog_middle);
+                out->fog[1] = 1.0f;
+                has_second = true;
+            }
+        }
+        zero_reflection_slice(draw);
+        draw->has_reflection = has_second;
+        draw->reflection_stage2 = false;
+        return;
     }
 
-    memcpy(out->sky, scene->sky, sizeof scene->sky);
-    memcpy(out->ground, scene->ground, sizeof scene->ground);
+    const uint32_t rig_slot = (flags >> STAGE_MATERIAL_RIG_SHIFT) & STAGE_MATERIAL_RIG_MASK;
+    const bool use_rig = rig_slot != 0u && rig_slot <= STAGE_SCENERY_RIG_MAX && scene->rigs[rig_slot - 1u].valid;
+    if (use_rig) {
+        const RecompStageSceneryRig *rig = &scene->rigs[rig_slot - 1u];
+        memcpy(out->sky, rig->sky, sizeof rig->sky);
+        memcpy(out->ground, rig->ground, sizeof rig->ground);
+        light->count = 0u;
+    } else {
+        light->count = scene->light_count;
+        for (unsigned i = 0u; i < scene->light_count; ++i) {
+            const RecompStageLight *from = &scene->lights[i];
+            memcpy(light->colors[i], from->color, sizeof from->color);
+            memcpy(from->point ? light->positions[i] : light->directions[i], from->at, sizeof from->at);
+            memcpy(light->attenuation[i], from->attenuation, sizeof from->attenuation);
+            light->positions[i][3] = from->point ? 1.0f : 0.0f;
+            light->attenuation[i][3] = from->range;
+        }
+        memcpy(out->sky, scene->sky, sizeof scene->sky);
+        memcpy(out->ground, scene->ground, sizeof scene->ground);
+    }
+
     memcpy(out->up, scene->up, sizeof scene->up);
     out->up[3] = (flags & STAGE_MATERIAL_LIT) != 0u ? 1.0f : 0.0f;
     memcpy(out->ambient, material + 4, 12u);
@@ -1882,10 +1937,8 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         out->fog[2] = additive ? 2.0f : 1.0f;
     }
 
-    const uint32_t scroll = flags >> STAGE_MATERIAL_SCROLL_SHIFT;
-    if (scroll != 0u) out->layers[0][2] = (float)(scene->frames % scroll) / (float)scroll;
+    out->layers[0][2] = stage_scroll_offset(scene->frames, (int16_t)(flags >> STAGE_MATERIAL_SCROLL_SHIFT));
 
-    const uint32_t count = *recomp_memory_u32(block + 0x64u);
     BoundTexture image = {0};
     const bool mirror = (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
         recomp_d3d8_resource_describe(scene->mirror, &image.desc);
@@ -1898,13 +1951,52 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         memcpy(out->specular, scene->mirror_at[2], sizeof out->specular);
         out->layers[1][2] = 1.0f;
     }
+    uint32_t anim0_count = 0u, anim1_count = 0u;
+    uint32_t anim0_step = 1u, anim0_phase = 0u, anim1_step = 1u, anim1_phase = 0u;
+    for (uint32_t i = 1u; i < count; ++i) {
+        const uint32_t use = *recomp_memory_u32(block + 0x70u + i * 16u + 4u);
+        const uint32_t role = use & STAGE_TEXTURE_ROLE;
+        if (role == STAGE_TEXTURE_ANIM0) {
+            if (anim0_count == 0u) {
+                const uint32_t step = (use >> STAGE_TEXTURE_ANIM_STEP_SHIFT) & 0xffu;
+                anim0_step = step != 0u ? step : 1u;
+                anim0_phase = (use >> STAGE_TEXTURE_ANIM_PHASE_SHIFT) & 0xffu;
+            }
+            ++anim0_count;
+        } else if (role == STAGE_TEXTURE_ANIM1) {
+            if (anim1_count == 0u) {
+                const uint32_t step = (use >> STAGE_TEXTURE_ANIM_STEP_SHIFT) & 0xffu;
+                anim1_step = step != 0u ? step : 1u;
+                anim1_phase = (use >> STAGE_TEXTURE_ANIM_PHASE_SHIFT) & 0xffu;
+            }
+            ++anim1_count;
+        }
+    }
+    const uint32_t anim0_pick = anim0_count != 0u ? (scene->frames / anim0_step + anim0_phase) % anim0_count : 0u;
+    const uint32_t anim1_pick = anim1_count != 0u ? (scene->frames / anim1_step + anim1_phase) % anim1_count : 0u;
     const uint32_t ripple = mirror && count > 1u ? 1u + scene->frames / 2u % (count - 1u) : 0u;
+    uint32_t anim0_seen = 0u, anim1_seen = 0u;
     unsigned slot = 0u;
-    for (uint32_t i = 1u; i < count && slot < 2u; ++i) {
+    for (uint32_t i = 1u; i < count; ++i) {
         const uint32_t record = block + 0x70u + i * 16u;
         const uint32_t resource = *recomp_memory_u32(record), use = *recomp_memory_u32(record + 4u);
+        const uint32_t role = use & STAGE_TEXTURE_ROLE;
         const bool second_uv = (use & STAGE_TEXTURE_SECOND_UV) != 0u;
-        if ((use & STAGE_TEXTURE_ROLE) == STAGE_TEXTURE_RIPPLE && i != ripple) continue;
+        if (role == STAGE_TEXTURE_ANIM0) {
+            if (anim0_seen++ == anim0_pick && !mirror && resource != 0u) {
+                BoundTexture tex = {0};
+                if (recomp_d3d8_resource_describe(resource, &tex.desc)) {
+                    texture_bytes(&tex);
+                    tex.address_u = draw->address_u;
+                    tex.address_v = draw->address_v;
+                    set_primary_texture(draw, &tex);
+                }
+            }
+            continue;
+        }
+        if (slot >= 2u) continue;
+        if (role == STAGE_TEXTURE_ANIM1 && anim1_seen++ != anim1_pick) continue;
+        if (role == STAGE_TEXTURE_RIPPLE && i != ripple) continue;
         BoundTexture tex = {0};
         if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
         texture_bytes(&tex);
@@ -1912,10 +2004,11 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         tex.address_v = mirror ? 1u : draw->address_v;
         if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
         else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
-        const uint32_t role = use & STAGE_TEXTURE_ROLE;
-        if (role == STAGE_TEXTURE_LAYER) {
+        if (role == STAGE_TEXTURE_LAYER || role == STAGE_TEXTURE_ANIM1) {
             out->layers[slot - 1u][0] = (float)((use >> STAGE_TEXTURE_MODE_SHIFT) & 15u);
             out->layers[slot - 1u][1] = second_uv ? 1.0f : 0.0f;
+            if (role == STAGE_TEXTURE_LAYER && !mirror)
+                out->layers[slot - 1u][3] = stage_scroll_offset(scene->frames, (int16_t)(use >> STAGE_TEXTURE_SCROLL_SHIFT));
         } else if (role == STAGE_TEXTURE_RIPPLE && slot == 1u) {
             out->layers[1][3] = 1.0f;
         } else if (role == STAGE_TEXTURE_OPACITY) {

@@ -50,9 +50,11 @@ SPECULAR_IN_LIGHT_SHADERS = {2, 12, 23}  # the texture darkens the highlight too
 LAST_TEXTURE_ROLE = {12: 3, 32: None, 34: None, 35: None, 40: 2, 41: 2, 42: 2, 52: 4}
 # recomp-runtime/stage_material.h
 STAGE_MATERIAL_FLAG = 0x10000
-LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, SCROLL_SHIFT = 1, 2, 4, 8, 16, 16
-LAYER, MASK, RIPPLE, OPACITY = 1, 2, 5, 6
+LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, PROJECTOR = 1, 2, 4, 8, 16, 32
+RIG_SHIFT, SCROLL_SHIFT = 8, 16
+LAYER, MASK, RIPPLE, OPACITY, ANIM0, ANIM1 = 1, 2, 5, 6, 7, 8
 SECOND_UV = 0x100
+ANIM_STEP_SHIFT, ANIM_PHASE_SHIFT = 16, 24
 
 
 def align_up(value: int, alignment: int) -> int:
@@ -366,6 +368,9 @@ class _Map(NamedTuple):
     role: int
     uv: int
     mode: int = 0
+    scroll: int = 0
+    step: int = 0
+    phase: int = 0
 
 
 class _Submesh(NamedTuple):
@@ -457,7 +462,18 @@ def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple
                 flags |= ADDITIVE
             if abs_s + 0x38 <= len(mdl_geo) and struct.unpack_from(">I", mdl_geo, abs_s + 0x34)[0] == 0:
                 flags |= UNFOGGED
-            flags |= SCROLLS.get(stage_code, {}).get(obj_idx, 0) << SCROLL_SHIFT
+            rig = SCENERY_RIG_OBJECTS.get(stage_code, {}).get(obj_idx, 0)
+            if rig:
+                flags |= (rig & 0xF) << RIG_SHIFT
+            scroll_spec = SCROLLS.get(stage_code, {}).get(obj_idx, 0)
+            if isinstance(scroll_spec, dict):
+                s0_scroll, s1_scroll = scroll_spec.get(s, (0, 0))
+            else:
+                s0_scroll, s1_scroll = scroll_spec, 0
+            if s0_scroll:
+                flags |= (s0_scroll & 0xFFFF) << SCROLL_SHIFT
+            if s1_scroll:
+                maps = [m._replace(scroll=s1_scroll) if m.role == LAYER else m for m in maps]
             result.setdefault((obj_idx, gd_local), []).append(
                 _Submesh(start_idx, idx_cnt, base.texture, base.uv, tuple(maps), material, flags,
                          bool(blend), bool(cutout), bool(cull))
@@ -518,7 +534,14 @@ def _build_doa2u_obj_block(
         # The game binds MODULATE(texture, vertex color), with a -1.5 LOD bias in negative half steps.
         struct.pack_into("<4I", sub, 0x70, part.diffuse, part.flags, 1, 3 << 8)
         for i, extra in enumerate(part.maps):
-            use = extra.role | (extra.mode + 1 if extra.role == LAYER else 0) << 4 | (SECOND_UV if extra.uv else 0)
+            if extra.role == LAYER:
+                use = extra.role | ((extra.mode + 1) << 4) | (SECOND_UV if extra.uv else 0) | ((extra.scroll & 0xFFFF) << 16)
+            elif extra.role in (ANIM0, ANIM1):
+                mode_bits = ((extra.mode + 1) << 4) if extra.role == ANIM1 else 0
+                use = (extra.role | mode_bits | (SECOND_UV if extra.uv else 0) |
+                       ((extra.step & 0xFF) << ANIM_STEP_SHIFT) | ((extra.phase & 0xFF) << ANIM_PHASE_SHIFT))
+            else:
+                use = extra.role | (SECOND_UV if extra.uv else 0)
             struct.pack_into("<4I", sub, 0x80 + i * 0x10, extra.texture, use, 1, 3 << 8)
         tail_off = 0x70 + tex_count * 0x10
         struct.pack_into("<I", sub, tail_off + 0x0, 0x20 | (binding << 16))
@@ -657,8 +680,12 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
-    moving = CAR_OBJECTS.get(stage_code, set()).union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+    moving = (CAR_OBJECTS.get(stage_code, set())
+              .union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+              .union({PROJECTORS[stage_code]["object"]} if stage_code in PROJECTORS else set()))
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
+    proj_spec = PROJECTORS.get(stage_code)
+    anim_spec = ANIMATED_TEXTURES.get(stage_code, {})
     for obj_idx, obj in enumerate(info.obj_geos):
         if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
             continue
@@ -685,6 +712,16 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                 (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
                 if obj_idx == wet:
                     part = part._replace(maps=tuple(_Map(tex, RIPPLE, 0) for tex in ripples), flags=MIRROR | UNFOGGED)
+                if proj_spec and obj_idx == proj_spec["object"]:
+                    textures = proj_spec["textures"]
+                    part = part._replace(
+                        diffuse=textures[0],
+                        maps=tuple(_Map(tex, 0, 0) for tex in textures[1:]),
+                        flags=PROJECTOR | ADDITIVE | UNFOGGED,
+                        blend=True, cutout=False, cull=True,
+                    )
+                if obj_idx in anim_spec:
+                    part = _apply_animated_textures(part, anim_spec[obj_idx])
                 kind = (part.flags & LIT, _opacity_uv(part))
                 for n, (known, uv, other, members) in enumerate(groups):
                     if known == kind and uv == first and (None in (second, other) or second == other):
@@ -945,6 +982,67 @@ def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None) -> Dict[s
     return lighting
 
 
+def _apply_animated_textures(part: _Submesh, spec: Dict[int, Tuple[Tuple[int, ...], int, int]]) -> _Submesh:
+    """Attach DOA4 animated texture-swap sequences (ANIM0 for slot 0, ANIM1 for slot 1) after UV selection."""
+    diffuse = part.diffuse
+    extra_maps: List[_Map] = []
+    if 0 in spec:
+        frames, step, phase = spec[0]
+        diffuse = frames[0]
+        extra_maps.extend(_Map(tex, ANIM0, 0, step=step, phase=phase) for tex in frames)
+    replaced_layer = False
+    for m in part.maps:
+        if 1 in spec and m.role == LAYER and not replaced_layer:
+            frames, step, phase = spec[1]
+            extra_maps.extend(_Map(tex, ANIM1, m.uv, m.mode, step=step, phase=phase) for tex in frames)
+            replaced_layer = True
+        else:
+            extra_maps.append(m)
+    if 1 in spec and not replaced_layer:
+        frames, step, phase = spec[1]
+        extra_maps.extend(_Map(tex, ANIM1, 0, 1, step=step, phase=phase) for tex in frames)
+    return part._replace(diffuse=diffuse, maps=tuple(extra_maps))
+
+
+def _ray_lighting() -> Dict[str, object]:
+    """RAY (Laboratory / Crash Club): DOA4's 3-mood cycle (0x82685bf8 / 0x82685938 over 0x82bb6a28,
+    0x82bb6b10, 0x82bb6bf8), opposing rotating sirens (-0x100 pitch, +0x100 yaw per update), pulsing
+    ambient rig (0x82bb7bd0 / 0x82687680), and orbiting purple fighter light (0x82685720 / 0x82bb718c).
+    """
+    lamp = lambda col: _lamp((0.2678, -8.0, 0.5369), col, (1.0, 0.05, 0.001), 100.0)
+    siren0 = lambda col: _sun(0xF400, 0x9000, col)
+    siren1 = lambda col: _sun(0x7400, 0x9000, col)
+    mood_a = {"sky": (0.19, 0.16, 0.01), "ground": (0.03, 0.05, 0.07),
+              "lights": [lamp((0.16, 0.21, 0.37)), siren0((0.27, 0.48, 0.53)), siren1((0.65, 0.41, 0.04))]}
+    mood_b = {"sky": (0.1, 0.3, 0.4), "ground": (0.1, 0.3, 0.4),
+              "lights": [lamp((0.16, 0.19, 0.38)), siren0((0.88, 0.18, 0.21)), siren1((0.1, 0.13, 0.05))]}
+    mood_c = {"sky": (0.41, 0.33, 0.25), "ground": (0.06, 0.09, 0.24),
+              "lights": [lamp((0.38, 0.19, 0.16)), siren0((0.21, 0.88, 0.18)), siren1((0.13, 0.05, 0.1))]}
+    base = _lighting(
+        mood_a["sky"], mood_a["ground"],
+        [lamp((0.16, 0.21, 0.37)),
+         {**siren0((0.27, 0.48, 0.53)), "spin": [-256, 256]},
+         {**siren1((0.65, 0.41, 0.04)), "spin": [-256, 256]}],
+        (11395.0, (249, 255, 255), 20.8, (101, 116, 132), 4.7, 0.46),
+        (0.42, 0.42, 0.37),
+        [_sun(0, 0xA200, (0.77, 0.71, 0.55)), _sun(0x0400, 0xF400, (0.55, 0.6, 0.85)),
+         _sun(0xFC00, 0x4800, (0.55, 0.66, 0.45)),
+         {**_lamp((0.0, 3.0, 5.0), (0.5, 0.3, 0.8), (1.0, 0.05, 0.001), 10.0),
+          "orbit": {"center": (0.0, 3.0, 0.0), "radius": 5.0, "period": 240}}],
+        ((0.85, 0.85, 0.85), (1.0, 1.0, 1.0), 3.0),
+    )
+    scenery = base["scenery"]
+    assert isinstance(scenery, dict)
+    scenery["keyframes"] = [
+        {"hold": 420, "blend": 120, **mood_a},
+        {"hold": 720, "blend": 120, **mood_b},
+        {"hold": 420, "blend": 120, **mood_a},
+        {"hold": 720, "blend": 120, **mood_c},
+    ]
+    scenery["rigs"] = [{"base": (0.5, 1.0, 4.0), "amp": (0.5, 1.2, 0.5), "period": 240, "swap_ground_rb": True}]
+    return base
+
+
 # Measured in DOA4's light and fog tables (docs/stages.md, section 4.1). AQU's entry is for another
 # place than its file holds: one lamp 20 m off and black fog, over a mat under an open sky.
 # shortcut: the fighters go without fog; DOA2U's has one color, and DOA4's use on fighters is not checked.
@@ -978,16 +1076,7 @@ DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
         (0.38, 0.385, 0.39), [_sun(0, 0x0C00, (0.85, 0.85, 0.76)), _sun(0x0400, 0x8C00, (0.37, 0.42, 0.49)),
                               _sun(0x0200, 0x5400, (0.41, 0.4, 0.28)), _sun(0x0400, 0xD400, (0.31, 0.39, 0.49))],
         ((0.65, 0.65, 0.65), (0.9, 0.9, 0.9), 3.7)),
-    # shortcut: DOA4's 0x82685bf8 cycles 0x82bb6a28/0x82bb6b10/0x82bb6bf8 instead of 0x82c346b0[36]; hold 0x82bb6b10.
-    "RAY": _lighting(
-        (0.1, 0.3, 0.4), (0.1, 0.3, 0.4),
-        [_lamp((0.268, -8.0, 0.537), (0.16, 0.19, 0.38), (1.0, 0.05, 0.001), 100.0),
-         _sun(0xF400, 0x9000, (0.88, 0.18, 0.21)), _sun(0xC200, 0x9600, (0.1, 0.13, 0.05))],
-        (11395.0, (249, 255, 255), 20.8, (101, 116, 132), 4.7, 0.46),
-        (0.42, 0.42, 0.37), [_sun(0, 0xA200, (0.77, 0.71, 0.55)), _sun(0x0400, 0xF400, (0.55, 0.6, 0.85)),
-                             _sun(0xFC00, 0x4800, (0.55, 0.66, 0.45)),
-                             _lamp((4.77, 3.0, 1.51), (0.5, 0.3, 0.8), (1.0, 0.05, 0.001), 10.0)],
-        ((0.85, 0.85, 0.85), (1.0, 1.0, 1.0), 3.0)),
+    "RAY": _ray_lighting(),
     "KYR": _lighting(
         (0.33, 0.34, 0.35), (0.25, 0.31, 0.32),
         [_sun(0x2A00, 0x4A00, (1.0, 1.0, 1.0)), _sun(0xFA00, 0x0A00, (0.43, 0.41, 0.44)),
@@ -1036,16 +1125,57 @@ FLIPBOOKS = {"CP": (
     (60, tuple(range(0xBB, 0xD9)), None),
     # shortcut: DOA4 turns this flame to the camera. It faces the arena.
     (92, tuple(range(0x8D, 0xBB)), ((-47.0, 11.5, -4.0), 90.0)),
+), "RAY": (
+    # Overhead structures rotating +/-0.1 deg/update around Y (DOA4 0x826866d0, 0x822ab070).
+    (1, (193,), None, "spin", (0.0, 0.1, 0.0)),
+    (1, (203,), None, "spin", (0.0, 0.1, 0.0)),
+    (1, (153,), None, "spin", (0.0, 0.1, 0.0)),
+    (1, (141,), None, "spin", (0.0, -0.1, 0.0)),
 )}
 # The sheet of rain water under the street, and the images of ripples it shows in turn. The street's
 # opacity lets it through in the puddles.
 WET_ROADS = {"CP": (0x183, range(122, 146))}
-# The updates in which an object's texture runs past once: the median sign's message.
-SCROLLS = {"CP": {0x160: 512}}
+# The updates in which an object's texture runs past once (signed U-scroll; per-submesh dicts give (slot0, slot1)):
+# CP: median sign's message; RAY (0x82686268): outer/upper wall screens (145/147) and glass pillars (205..213).
+SCROLLS: Dict[str, Dict[int, object]] = {
+    "CP": {0x160: 512},
+    "RAY": {145: 1024, 147: -1024, **{obj: {0: (-512, 64), 1: (512, -64)} for obj in range(205, 214)}},
+}
+# Secondary scenery rig assignment (1-based index into lighting.scenery.rigs): RAY's 28 neon/glass objects (0x82bb7cb8).
+SCENERY_RIG_OBJECTS: Dict[str, Dict[int, int]] = {
+    "RAY": {obj: 1 for obj in (*range(137, 142), 153, 192, *range(180, 192), *range(205, 214))},
+}
+# Animated texture-swap sequences (DOA4 0x82bb79c8 / 0x826866d0): {obj: {slot: (frames, step, phase)}}.
+ANIMATED_TEXTURES: Dict[str, Dict[int, Dict[int, Tuple[Tuple[int, ...], int, int]]]] = {
+    "RAY": {
+        170: {0: (tuple(range(447, 597)), 2, 0), 1: (tuple(range(297, 447)), 2, 0)},
+        145: {0: (tuple(range(597, 747)), 2, 0)},
+        147: {0: (tuple(range(597, 747)), 2, 0)},
+        **{obj: {1: (tuple(range(6, 36)), 4, (i * 5) % 30)} for i, obj in enumerate(range(180, 192, 2))},
+        **{obj: {1: (tuple(range(38, 70)), 2, (i * 5) % 32)} for i, obj in enumerate(range(181, 192, 2))},
+    },
+}
+# Moving additive projected spotlights (DOA4 RAY 0x82689548..0x8268a3c0, Obj 146, textures 72..296).
+PROJECTORS: Dict[str, Dict[str, object]] = {
+    "RAY": {
+        "object": 146,
+        "textures": tuple(range(72, 297)),
+        "origin": (0.0, 0.0, 0.0),
+        "target_y": 3.5,
+        "dist_min": 12.0, "dist_max": 16.0, "half_size": 2.0,
+        "vel_min": 0.003, "vel_max": 0.0033, "init_vel_max": 0.006, "step": 2,
+        "sequences": ((0, 75), (75, 75), (150, 75)),
+        "lights": (
+            {"base": (0.3, 0.1, 0.1, 0.6), "amp": (0.25, 0.1, 0.4, 0.0), "period": 640.0},
+            {"base": (0.1, 0.3, 0.1, 0.6), "amp": (0.4, 0.25, 0.1, 0.0), "period": 720.0},
+        ),
+    },
+}
 # Scenery at DOA4's origin that is no loose prop: that sign.
 IN_PLACE = {"CP": {0x172}}
-# Objects drawn only by custom projection shaders (RAY 146: moving spotlights in 0x82689a70/0x82689b60).
-SKIP_OBJECTS = {"RAY": {146}}
+# Objects in Hie that DOA4 never draws in the room pass (RAY 105..134 are dummy texture-holder strips and
+# wall-hit sparks; 143, 196, 197 are absent from 0x826846f8). Obj 146 is driven by PROJECTORS.
+SKIP_OBJECTS = {"RAY": set(range(105, 135)) | {143, 196, 197}}
 
 
 def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
@@ -1085,25 +1215,43 @@ def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
 
 
 def _flipbooks(code: str, movers: Dict[int, List[int]], shapes, pieces, origin, outline) -> List[Dict[str, object]]:
-    """The signs and flames of a stage. One on a wall that can hide goes with it."""
+    """The signs, flames, and rotating structures of a stage. One on a wall that can hide goes with it."""
     walls = {}
     for piece in pieces:
         walls.setdefault(tuple(_behind(shapes[piece["model_index"]], outline)), piece["model_index"])
     books = []
-    for period, objects, place, *view in FLIPBOOKS.get(code, ()):
+    for period, objects, place, *extra in FLIPBOOKS.get(code, ()):
         pos, turn = place or ((0.0, 0.0, 0.0), 0.0)
         shift = [round(a - b, 4) for a, b in zip(pos, origin)]
+        spin = extra[1] if len(extra) >= 2 and extra[0] == "spin" else None
+        view = extra[0] if extra and extra[0] in ("scene", "mirror") else None
         for frames in zip(*(movers[obj] for obj in objects)):
             instance: Dict[str, object] = {"pos": shift}
             points = [tuple(a + b for a, b in zip(p, shift)) for p in shapes[frames[0]]]
             wall = walls.get(tuple(_behind(points, outline)))
-            if not turn and wall is not None and _in_reach(points, outline):
+            if not turn and not spin and wall is not None and _in_reach(points, outline):
                 instance["fade_model"] = wall
-            book = {"frames": frames, "period": period, "rot": (0.0, turn, 0.0), "instances": [instance]}
+            book: Dict[str, object] = {"frames": frames, "period": period, "rot": (0.0, turn, 0.0), "instances": [instance]}
+            if spin:
+                book["spin"] = spin
             if view:
-                book["mirror" if view[0] == "scene" else "scene"] = False
+                book["mirror" if view == "scene" else "scene"] = False
             books.append(book)
     return books
+
+
+def _projectors(code: str, movers: Dict[int, List[int]]) -> Dict[str, object]:
+    """Build effects.projectors from PROJECTORS[code] and its converted model index."""
+    spec = PROJECTORS[code]
+    models = movers[int(spec["object"])]
+    return {
+        "model_index": models[0],
+        "origin": spec["origin"],
+        "target_y": spec["target_y"],
+        "dist_min": spec["dist_min"], "dist_max": spec["dist_max"], "half_size": spec["half_size"],
+        "vel_min": spec["vel_min"], "vel_max": spec["vel_max"], "init_vel_max": spec["init_vel_max"],
+        "step": spec["step"], "sequences": spec["sequences"], "lights": spec["lights"],
+    }
 
 
 def _behind(points, outline) -> List[int]:
@@ -1245,8 +1393,13 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
         manifest["effects"] = _fade_effects(shapes, outline, moving)
     if movers:
         effects, origin = manifest.setdefault("effects", {}), meta.get("origin", (0.0, 0.0, 0.0))
-        effects["traffic"] = _traffic(movers, origin)
-        effects["flipbooks"] = _flipbooks(code, movers, shapes, effects["fade"]["pieces"], origin, outline)
+        if code in CAR_OBJECTS:
+            effects["traffic"] = _traffic(movers, origin)
+        if code in FLIPBOOKS:
+            pieces = effects.get("fade", {}).get("pieces", [])
+            effects["flipbooks"] = _flipbooks(code, movers, shapes, pieces, origin, outline)
+        if code in PROJECTORS:
+            effects["projectors"] = _projectors(code, movers)
     return manifest
 
 
