@@ -2681,6 +2681,119 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual([e for e in dlists[1] if e[0] == 2], [(2, 6, 1), (2, 8, 2)])
         self.assertEqual([a for _r, _fb, _ib, _obj, a, _b in costume_format.read_joints(cat)], [8])
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_doa4_female_skin_matches_doa2u_override_key(self):
+        np = costume_format.np
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [0.0, 0.1, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        tri = np.array([0, 1, 2], dtype=np.int32)
+        skin_col = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        tinted_col = (0.9, 0.85, 0.8, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0)
+        cloth_col = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.574, 0.51, 0.477, 0.0, 17.7)
+        zero_pow_col = (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 0.0)
+        head_mats = [
+            x360.Material(tri, 0, skin_col, True, True),   # blended: skipped when detecting skin
+            x360.Material(tri, 1, skin_col, False, True),  # first opaque untinted skin
+        ]
+        leg_mats = [
+            x360.Material(tri, 2, skin_col, False, True),      # bare leg skin -> 0xFF191926
+            x360.Material(tri, 3, cloth_col, False, True),     # sock/cloth -> untouched
+            x360.Material(tri, 4, tinted_col, False, True),    # tinted diffuse -> untouched
+            x360.Material(tri, 5, skin_col, True, True),       # blended lace -> untouched
+            x360.Material(tri, None, skin_col, False, True),   # untextured -> untouched
+            x360.Material(tri, 6, zero_pow_col, False, True),  # power 0 -> untouched
+        ]
+        tex_ids = {(0, t): t for t in range(7)}
+        model = SimpleNamespace(
+            name="kas03",
+            base=10,
+            high={1: 0, 5: 1},
+            bone={0: 1, 1: 5},
+            vertices=[verts, verts],
+            mesh=[SimpleNamespace(materials=head_mats), SimpleNamespace(materials=leg_mats)],
+            world=[np.eye(4), np.eye(4)],
+        )
+        self.assertEqual(costume_doa4._doa4_skin_spec(model), (0.3, 0.2, 0.2))
+        model.skin_spec = costume_doa4._doa4_skin_spec(model)
+
+        # Head opaque skin gets 0xFF191926 + stock skin colors; blended hair/lash stays untouched.
+        h_blob = costume_doa4.object_data(model, 0, 0, 0, tex_ids)
+        h_out = costume_format.regular_mats(h_blob, 0xA0, len(h_blob))
+        self.assertEqual(h_out[0].w6c, 0xFF33334D)
+        self.assertEqual(h_out[1].w6c, 0xFF191926)
+        np.testing.assert_allclose(h_out[1].colors, costume_doa4._DOA2U_SKIN_COLORS, rtol=0, atol=1e-6)
+
+        # Leg opaque untinted skin gets 0xFF191926; cloth, tinted, blended, untextured, pow-0 stay untouched.
+        l_blob = costume_doa4.object_data(model, 1, 0, 0, tex_ids)
+        l_out = costume_format.regular_mats(l_blob, 0xA0, len(l_blob))
+        self.assertEqual(l_out[0].w6c, 0xFF191926)
+        np.testing.assert_allclose(l_out[0].colors, costume_doa4._DOA2U_SKIN_COLORS, rtol=0, atol=1e-6)
+        self.assertNotEqual(l_out[1].w6c, 0xFF191926)
+        self.assertEqual(l_out[2].w6c, 0xFF33334D)
+        self.assertAlmostEqual(l_out[2].colors[0], 0.9, places=6)
+        self.assertEqual(l_out[3].w6c, 0xFF33334D)
+        self.assertEqual(l_out[4].w6c, 0xFF33334D)
+        self.assertEqual(l_out[5].w6c, 0xFF000000)
+
+        # Tinted bone-1 skin disables detection so face/body stay matched.
+        tinted_head = SimpleNamespace(
+            high={1: 0},
+            mesh=[SimpleNamespace(materials=[x360.Material(tri, 0, tinted_col, False, True)])],
+        )
+        self.assertIsNone(costume_doa4._doa4_skin_spec(tinted_head))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_convert_doa4_costume_enables_skin_match_only_for_female_hosts(self):
+        self.assertEqual(
+            costume_doa4._DOA2U_SKIN_HOSTS,
+            frozenset({"aya", "hel", "kas", "kor", "lei", "tin"}),
+        )
+        seen = {}
+        for host in ("kas", "jan", "cri"):
+            fake_model = SimpleNamespace(
+                high={1: 0},
+                origins={},
+                mesh=[SimpleNamespace(materials=[
+                    x360.Material(
+                        costume_format.np.array([0, 1, 2], dtype=costume_format.np.int32),
+                        0,
+                        (1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.3, 0.2, 0.2, 0.0, 15.0),
+                        False,
+                        True,
+                    )
+                ])],
+                reduced=[],
+                notes=[],
+            )
+            with mock.patch.object(costume_doa4.x360.Xpr2, "from_bytes", return_value=mock.MagicMock()), \
+                 mock.patch.object(costume_doa4, "Costume", return_value=fake_model), \
+                 mock.patch.object(costume_doa4, "prune_unused_objects"), \
+                 mock.patch.object(costume_doa4, "adapt_skeleton"), \
+                 mock.patch.object(costume_doa4, "compare_skeleton", return_value={0: costume_format.np.zeros(3)}), \
+                 mock.patch.object(costume_doa4, "fit_textures"), \
+                 mock.patch.object(costume_doa4, "make_cat", return_value=b"cat"), \
+                 mock.patch.object(costume_doa4, "make_xpr", return_value=b"xpr"), \
+                 mock.patch.object(costume_doa4, "verify_converted"), \
+                 mock.patch.object(costume_doa4, "make_mcl", return_value=b""):
+                costume_doa4.convert_doa4_costume(
+                    f"{host}00",
+                    b"btpr",
+                    b"bcat",
+                    None,
+                    None,
+                    host,
+                    b"tmpl",
+                    {},
+                    christie_skeleton=(bytes(0x180) if host == "cri" else None),
+                )
+            seen[host] = getattr(fake_model, "skin_spec", None)
+        self.assertEqual(seen["kas"], (0.3, 0.2, 0.2))
+        self.assertIsNone(seen["jan"])
+        self.assertIsNone(seen["cri"])
+
 
 if __name__ == "__main__":
     unittest.main()
