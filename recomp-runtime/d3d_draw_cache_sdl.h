@@ -183,6 +183,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     }
 
     SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
+    // Consecutive heat-haze and bump-env draws share one backbuffer snapshot (markDrawWritten).
+    const bool haze = recompD3dHazeDraw(draw) && !draw.target.offscreen;
     const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
         draw, layout,
         [&](const RecompD3dTextureSample &sample) {
@@ -190,7 +192,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr))
                 out.host_texture = true;
-            return lookupTexture(presenter, sample);
+            return lookupTexture(presenter, sample, draw.target.offscreen, haze);
         },
         [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
         texture, mask, bump);

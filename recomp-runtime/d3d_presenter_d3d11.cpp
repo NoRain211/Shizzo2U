@@ -433,6 +433,7 @@ struct RecompD3dPresenter {
     ID3D11Texture2D *previous_frame = nullptr;
     ID3D11ShaderResourceView *previous_frame_sample = nullptr;
     bool main_dirty = true;
+    bool main_haze_dirty = false; // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     BoundState bound{};
@@ -2977,7 +2978,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
     RecompD3dPresenter *presenter,
     const RecompD3dTextureDesc &desc,
     bool previous_frame = false,
-    bool want_mips = true)
+    bool want_mips = true, bool distortion = false)
 {
     /* 3D scenes use a horizontally supersampled guest back buffer (1440x480
        for 720x480 output). The host keeps one resolved buffer, and linear
@@ -3030,7 +3031,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
         }
         return sample;
     }
-    if (!previous_frame && !created && !presenter->main_dirty) {
+    if (!previous_frame && !created && !presenter->main_dirty && (distortion || !presenter->main_haze_dirty)) {
         if (mips && want_mips && !mips_valid) {
             unbindSrv(presenter, sample);
             presenter->context->GenerateMips(sample);
@@ -3042,7 +3043,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
        preceding draw sampled an older copy. Keep the copy outside the FIFO. */
     unbindSrv(presenter, sample);
     copyGuestBuffer(presenter, copy);
-    if (!previous_frame) presenter->main_dirty = false;
+    if (!previous_frame) presenter->main_dirty = presenter->main_haze_dirty = false;
     if (mips && want_mips) {
         presenter->context->GenerateMips(sample);
         mips_valid = true;
@@ -3166,7 +3167,8 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
    renderer does; only 32-bit swizzled art qualifies (A8R8G8B8 and P8). */
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
-    const RecompD3dTextureSample &sample)
+    const RecompD3dTextureSample &sample,
+    bool want_backbuffer_mips = true, bool distortion = false)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -3180,7 +3182,7 @@ ID3D11ShaderResourceView *lookupTexture(
 
     if (sample.is_backbuffer) {
         ID3D11ShaderResourceView *view =
-            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer);
+            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, want_backbuffer_mips, distortion);
         static bool reported;
         if (view == nullptr && !reported) {
             reported = true;
