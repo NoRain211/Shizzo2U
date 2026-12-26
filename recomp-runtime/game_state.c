@@ -3,6 +3,7 @@
 
 #include "runtime.h"
 
+#include <stdio.h>
 #include <string.h>
 
 enum {
@@ -331,4 +332,97 @@ bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)
        spectator sits outside slots 0 and 1, so neither slot carries its
        marks and the slots name no local fighter. */
     return slot_fight_pair(local, opponent);
+}
+
+/* The fighters' ids as hit_voice.c and story_roster.c name them. */
+const char *recomp_game_character_name(uint8_t id)
+{
+    static const char *const names[25] = {
+        [0] = "Zack", [1] = "Tina", [2] = "Jann Lee", [3] = "Ein", [4] = "Ryu", [5] = "Kasumi",
+        [6] = "Gen Fu", [7] = "Helena", [8] = "Leon", [9] = "Bass", [12] = "Leifang", [13] = "Ayane",
+        [17] = "Tengu", [20] = "Christie", [21] = "Hitomi", [24] = "Bayman",
+    };
+    return id < 25u && names[id] != NULL ? names[id] : "";
+}
+
+enum {
+    TAG_MATCH = 0x0087d49du,        /* g_game_tag_match */
+    TEAM_PICKS = 0x0087ae0cu,       /* u8 per member, 7 a side; a tag pair is the first two */
+    TEAM_PICKS_SIDE = 7u,
+    SIDE_HUMAN = 0x0087ae30u,       /* u8, a side every 0x94 bytes; the character follows */
+    LOCKSTEP_PLAYER0_SIDE = 0x00f1a1a4u,
+    GAME_MODE_LIVE_MENUS = 21u,
+    BATTLE_PLAYERS_SPECTATOR = 3u,
+    BATTLE_PLAYERS_DEMO = 4u,
+};
+
+/* The side the local player fights on online, or -1 for a spectator
+   (online_get_local_player_slot 0x298f70, online_get_player0_side 0x299fa0). */
+static int online_local_side(void)
+{
+    const bool flagged = (*recomp_memory(LOCKSTEP_FLAGS, 1u) & 1u) != 0u;
+    int slot = -1; /* 1 when the local player is session player 0, 0 for player 1 */
+    if (flagged) {
+        const uint64_t local = read_xuid(LOCAL_XUID);
+        if (read_xuid(LOCKSTEP_PLAYER0) == local) slot = 1;
+        else if (read_xuid(LOCKSTEP_PLAYER1) == local) slot = 0;
+    } else {
+        for (uint32_t member = 0u; member < 2u && slot < 0; ++member) {
+            const uint32_t record = *recomp_memory_u32(SESSION_PLAYERS + 4u * member);
+            if (record != 0u && *recomp_memory(record + SESSION_PLAYER_LOCAL, 1u) != 0u) slot = 1 - (int)member;
+        }
+    }
+    if (slot < 0) return -1;
+    const uint32_t player0_side = flagged ? *recomp_memory_u32(LOCKSTEP_PLAYER0_SIDE) & 1u
+                                          : (*recomp_memory(SESSION_PLAYER0_FLAGS, 1u) >> 3) & 1u;
+    return (int)(player0_side ^ (uint32_t)slot ^ 1u);
+}
+
+static void side_names(char *out, size_t size, uint32_t side, bool tag)
+{
+    const uint8_t first = tag ? *recomp_memory(TEAM_PICKS + side * TEAM_PICKS_SIDE, 1u)
+        : *recomp_memory(SIDE_HUMAN + side * FIGHTER_LIFE_STRIDE + 1u, 1u);
+    const char *partner = tag ?
+        recomp_game_character_name(*recomp_memory(TEAM_PICKS + side * TEAM_PICKS_SIDE + 1u, 1u)) : "";
+    snprintf(out, size, "%s%s%s", recomp_game_character_name(first), partner[0] != '\0' ? " & " : "", partner);
+}
+
+void recomp_game_presence(char *details, size_t details_size, char *state, size_t state_size)
+{
+    static const char *const modes[] = {
+        [3] = "Story", [4] = "Time Attack", [5] = "Versus", [6] = "Survival", [7] = "Tag Battle",
+        [8] = "Team Battle", [9] = "Sparring", [10] = "Tag Sparring", [11] = "Watch", [12] = "Tag Watch",
+        [13] = "Replay", [14] = "Replay", [15] = "Replay", [16] = "Replay",
+    };
+    const uint32_t session = *recomp_memory_u32(SESSION_PLAYER_COUNT);
+    const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    const uint8_t players = *recomp_memory(BATTLE_PLAYERS, 1u);
+    state[0] = '\0';
+    if (!recomp_game_in_fight() || mode >= sizeof modes / sizeof *modes || modes[mode] == NULL ||
+        players == BATTLE_PLAYERS_DEMO || *recomp_memory(BATTLE_DEMO_SCENE, 1u) != 0u) {
+        if (session != 0u) {
+            snprintf(details, details_size, "Online lobby");
+            snprintf(state, state_size, "%u player%s", (unsigned)session, session == 1u ? "" : "s");
+        } else {
+            snprintf(details, details_size, "%s",
+                *recomp_memory(GAME_MODE, 1u) == GAME_MODE_LIVE_MENUS ? "Browsing DOA ONLINE" : "In menus");
+        }
+        return;
+    }
+
+    const bool tag = *recomp_memory(TAG_MATCH, 1u) != 0u;
+    const bool named_tag = mode == 7u || mode == 10u || mode == 12u;
+    const int online_side = session != 0u ? online_local_side() : 0;
+    const bool watching = players == BATTLE_PLAYERS_SPECTATOR || online_side < 0;
+    snprintf(details, details_size, "%s%s%s%s", watching ? "Spectating " : "", session != 0u ? "Online " : "",
+        modes[mode], tag && !named_tag ? " Tag" : "");
+
+    uint32_t first = online_side > 0 ? 1u : 0u;
+    if (session == 0u && *recomp_memory(SIDE_HUMAN, 1u) == 0u &&
+        *recomp_memory(SIDE_HUMAN + FIGHTER_LIFE_STRIDE, 1u) != 0u)
+        first = 1u;
+    char own[48], other[48];
+    side_names(own, sizeof own, first, tag);
+    side_names(other, sizeof other, 1u - first, tag);
+    if (own[0] != '\0' && other[0] != '\0') snprintf(state, state_size, "%s vs %s", own, other);
 }

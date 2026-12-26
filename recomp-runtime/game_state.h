@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_GAME_STATE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -110,6 +111,13 @@ typedef struct RecompGameLiveLeave {
 } RecompGameLiveLeave;
 
 RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina);
+
+/* The fighter's short name by character number; "" for an unknown one. */
+const char *recomp_game_character_name(uint8_t id);
+/* The two lines Discord shows: the mode (details) and who is fighting (state,
+   the local player's side first) or the lobby's size; state may be empty.
+   Plain ASCII that needs no JSON escaping, and no player names. */
+void recomp_game_presence(char *details, size_t details_size, char *state, size_t state_size);
 
 #ifdef __cplusplus
 }

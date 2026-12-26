@@ -461,6 +461,13 @@ DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
 
 ## Launcher and PC Settings
 
+### Discord activity
+
+With the Discord desktop app open, your activity shows the mode you are in
+(offline or online, Tag, spectating), the fighters in the match with your side
+first, or your online lobby's size. It never includes player names. Turn it off
+with `RECOMP_DISCORD=0` or in Discord's Activity Privacy settings.
+
 ### Launcher
 
 `Launcher.exe` (Windows) and `./launcher.sh` (macOS/Linux) share a sidebar-rail

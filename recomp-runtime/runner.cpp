@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "host_diagnostics.h"
 #include "d3d8_adapter.h"
+#include "discord_presence.h"
 #include "d3d_interp.h"
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
@@ -715,6 +716,11 @@ static void onSwap(std::uint32_t frame)
     recomp_unlock_profile_frame(unlockAll);
     if (storyFinale) applyStoryFinale();
     recomp_netplay_session_on_swap();
+    if (frame % 60u == 0u) {
+        char details[64], state[128];
+        recomp_game_presence(details, sizeof details, state, sizeof state);
+        recomp_discord_presence_set(details, state);
+    }
     const std::uint64_t voice_now = recomp_host_monotonic_ms_u64();
     recomp_xvoice_pump(voice_now);
     recomp_dsound_streams_pump(voice_now);
