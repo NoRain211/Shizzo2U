@@ -143,7 +143,9 @@ void sub_000B9900(void)
 /* Sparring's menu, faked: its frame opens the menu through the toggle as the
    game's does (0x2928c0 calls 0x291cb0); the toggle closes it in two steps. */
 static unsigned sparring_frames, sparring_draws, prompt_seen, plates;
-static int32_t plate_args[4][4];
+static int32_t plate_args[16][4];
+static bool sparring_game_rows;
+static uint32_t rect_y_seen, packed_pos_seen, input_y_seen;
 void sub_00291CB0(void)
 {
     uint32_t result = 0u;
@@ -158,11 +160,71 @@ void sub_002928C0(void)
     if (rd8(S_OPEN) == 0u) { kernel_call_lifted(sub_00291CB0, NULL, 0u); }
     ret(0u);
 }
+void sub_000B13A0(void)
+{
+    uint16_t y = 0u;
+    memcpy(&y, recomp_memory(arg(1u) + 6u, 2u), 2u);
+    rect_y_seen = y;
+    ret(0u);
+}
+void sub_00075A50(void)
+{
+    packed_pos_seen = rd32(arg(1u) + 4u);
+    ret(0u);
+}
+void sub_002903B0(void)
+{
+    uint16_t y = 0u;
+    memcpy(&y, recomp_memory(0x00eb85d2u, 2u), 2u);
+    input_y_seen = y;
+    ret(0u);
+}
 /* sparring_hud_update runs the game's draw itself; the flag picks the actions or the rows draw. */
-void sub_00291900(void) { ++sparring_draws; prompt_seen = rd8(S_PROMPT); ret(0u); }
+void sub_00291900(void)
+{
+    ++sparring_draws;
+    prompt_seen = rd8(S_PROMPT);
+    if (!sparring_game_rows) { ret(0u); return; }
+    const uint32_t rect_addr = 0x00220000u, pair_addr = 0x00220040u, desc_addr = 0x00220080u;
+    const uint16_t rect[6] = {0x14u, 0x104u, 0x2a0u, 0x2b0u, 0x27c0u, 0x280u};
+    memcpy(recomp_memory(rect_addr, sizeof rect), rect, sizeof rect);
+    hook(0x000b13a0u, (const uint32_t[]){rect_addr, 0x104u, 1u}, 3u);
+    const bool rows_draw = rd8(0x00eb8681u) != 0u;
+    const uint32_t pair[2] = {rows_draw ? 0x01a20040u : 0x01a2003fu, 0x040310e8u};
+    memcpy(recomp_memory(pair_addr, sizeof pair), pair, sizeof pair);
+    hook(0x00075a50u, &pair_addr, 1u);
+    struct TextFields sub = {0x20u, 0x108u, 0x00220100u, 0x1390, 0x430, 0xff0071fdu, 0x11019100u, 0xc0u, 0x40u, 0x30u, 0u, 0u};
+    memcpy(recomp_memory(desc_addr, sizeof sub), &sub, sizeof sub);
+    hook(0x000b20b0u, (const uint32_t[]){desc_addr, 0u}, 2u);
+    const bool skip_ex = !rows_draw && rd8(TAG_MATCH) != 0u;
+    unsigned slot = 0u;
+    for (unsigned row = 0u; row < 9u; ++row) {
+        if (skip_ex && row == 4u) continue;
+        const uint32_t y = 100u + 30u * slot;
+        hook(0x0028ec10u, (const uint32_t[]){0x2au, y, 0xe0u, row == rd8(S_ROW) ? 1u : 0u}, 4u);
+        const uint32_t label = 0x00220200u + 8u * row;
+        *recomp_memory_u16(label) = (uint16_t)('0' + row);
+        struct TextFields t = {0x20u, 0x108u, label, 0x1060, (int16_t)((y + 6u) * 16u), 0xffffffffu, 0x30031102u, 0xc0u, 0x40u, 0x30u, 0u, 0u};
+        memcpy(recomp_memory(desc_addr, sizeof t), &t, sizeof t);
+        hook(0x000b20b0u, (const uint32_t[]){desc_addr, 1u}, 2u);
+        ++slot;
+    }
+    if (!rows_draw) {
+        hook(0x0028ec10u, (const uint32_t[]){0x112u, 0x82u, 0xf4u, 3u}, 4u);
+        hook(0x0028ec10u, (const uint32_t[]){0x112u, 0xa0u, 0xf4u, 3u}, 4u);
+        hook(0x0028ec10u, (const uint32_t[]){0x112u, 0xbeu, 0xf4u, 3u}, 4u);
+        struct TextFields v = {0x20u, 0x108u, 0x00220100u, 0x1180, 0x860, 0xffffffffu, 0x30031100u, 0xc0u, 0x40u, 0x30u, 0u, 0u};
+        memcpy(recomp_memory(desc_addr, sizeof v), &v, sizeof v);
+        hook(0x000b20b0u, (const uint32_t[]){desc_addr, 1u}, 2u);
+        wr16(0x00eb85d0u, 0x1160u);
+        wr16(0x00eb85d2u, 0x850u);
+        hook(0x002903b0u, (const uint32_t[]){0x00220100u}, 1u);
+    }
+    ret(0u);
+}
 void sub_0028EC10(void)
 {
-    if (plates < 4u) for (unsigned i = 0u; i < 4u; ++i) plate_args[plates][i] = (int32_t)arg(1u + i);
+    if (plates < 16u) for (unsigned i = 0u; i < 4u; ++i) plate_args[plates][i] = (int32_t)arg(1u + i);
     ++plates;
     ret(0u);
 }
@@ -492,22 +554,23 @@ int main(void)
     online = 0u;
 
     /* Sparring: its own menu, read on its own pad (1 here, not the pausing
-       player's 0), gets the two rows below QUIT (row 8). */
+       player's 0), gets PHOTO MODE (9) and QUICK SETTINGS (10) between
+       CHARACTER SELECT (7) and QUIT (8). */
     const uint32_t none = 0u;
     *recomp_memory(BATTLE_MODE, 1u) = 9u;
     *recomp_memory(S_PAD, 1u) = 1u;
     *recomp_memory(S_OPEN, 1u) = 1u;
-    *recomp_memory(S_ROW, 1u) = 8u;
+    *recomp_memory(S_ROW, 1u) = 7u;
     sound_count = 0u;
     press_on(0u, 0x2u);
     expect("sparring: other pad ignored", hook(0x002928c0u, &none, 0u) == 0u && sparring_frames == 1u &&
-        rd8(S_ROW) == 8u);
+        rd8(S_ROW) == 7u);
     release_all();
     press_on(1u, 0x2u);
     hook(0x002928c0u, &none, 0u);
     release_all();
-    expect("sparring: down from QUIT", rd8(S_ROW) == 9u && sparring_frames == 1u && sound_count == 1u &&
-        sounds[0] == 0x23u);
+    expect("sparring: down from CHARACTER SELECT", rd8(S_ROW) == 9u && sparring_frames == 1u &&
+        sound_count == 1u && sounds[0] == 0x23u);
     hook(0x002928c0u, &none, 0u);
     expect("sparring: the game keeps off its rows", rd8(S_ROW) == 9u && sparring_frames == 1u);
 
@@ -515,30 +578,95 @@ int main(void)
     expect("sparring: hooks the caller of the draws", recomp_fight_menu_lookup_manual(0x00291900u) != NULL &&
         recomp_fight_menu_lookup_manual(0x002905f0u) == NULL && recomp_fight_menu_lookup_manual(0x0028fc50u) == NULL);
 
-    /* Drawn in a column right of the game's plates (x 0x2a to 0x10a), 30 px apart from slot 4,
-       so neither row reaches the footer line (y 426) or the prompt below it. */
+    /* Header, rows and idle value boxes shift up by 36 px; PHOTO MODE and
+       QUICK SETTINGS sit between CHARACTER SELECT and QUIT, clear of PRESS START (y 397). */
+    sparring_game_rows = true;
+    drawn_texts = 0u;
+    plates = 0u;
+    rect_y_seen = packed_pos_seen = input_y_seen = 0u;
+    hook(0x00291900u, &none, 0u);
+    expect("sparring: help held back", sparring_draws == 1u && prompt_seen == 2u && rd8(S_PROMPT) == 0u);
+    expect("sparring: header shifted up", rect_y_seen == 0x2b0u - 36u * 16u &&
+        ((packed_pos_seen >> 12) & 0xfffu) == 0x31u - 36u &&
+        texts[0].x == 0x1390 && texts[0].y == 0x430 - 36 * 16);
+    expect("sparring: rows 0-7 shifted, QUIT below extras", plates == 14u &&
+        plate_args[0][0] == 0x2a && plate_args[0][1] == 64 &&
+        plate_args[7][1] == 274 && plate_args[8][1] == 364 &&
+        plate_args[9][0] == 0x112 && plate_args[9][1] == 0x82 - 36 &&
+        plate_args[10][1] == 0xa0 - 36 && plate_args[11][1] == 0xbe - 36 &&
+        plate_args[12][0] == 0x2a && plate_args[12][1] == 304 && plate_args[12][3] == 1 &&
+        plate_args[13][0] == 0x2a && plate_args[13][1] == 334 && plate_args[13][3] == 0);
+    expect("sparring: labels and input shifted", texts[1].y == (64 + 6) * 16 &&
+        texts[8].y == (274 + 6) * 16 && texts[9].y == (364 + 6) * 16 &&
+        texts[10].x == 0x1180 && texts[10].y == 0x860 - 36 * 16 &&
+        input_y_seen == 0x850u - 36u * 16u &&
+        *recomp_memory_u16(texts[11].text) == 'P' && texts[11].x == 0x1060 && texts[11].y == (304 + 6) * 16 &&
+        *recomp_memory_u16(texts[12].text) == 'Q' && texts[12].x == 0x1060 && texts[12].y == (334 + 6) * 16 &&
+        texts[13].y == 0x1aa0);
+    expect("sparring: clear of PRESS START", plate_args[8][1] + 24 < 397 && plate_args[13][1] + 24 < 397);
+    expect("sparring: header restored after draw", *recomp_memory_u16(0x00220006u) == 0x2b0u);
+    expect("sparring: title position restored after draw", *recomp_memory_u32(0x00220044u) == 0x040310e8u);
+    expect("sparring: value label restored after draw", *recomp_memory_u16(0x0022008au) == 0x860u);
+    expect("sparring: input glyph restored after draw", *recomp_memory_u16(0x00eb85d2u) == 0x850u);
+
+    /* Tag match skips row 4 in the actions draw, so extras sit at slots 7 and 8 and QUIT at slot 9. */
+    *recomp_memory(TAG_MATCH, 1u) = 1u;
     drawn_texts = 0u;
     plates = 0u;
     hook(0x00291900u, &none, 0u);
-    expect("sparring: help held back", sparring_draws == 1u && prompt_seen == 2u && rd8(S_PROMPT) == 0u);
-    expect("sparring: plates", plates == 2u && plate_args[0][0] == 0x110 && plate_args[0][1] == 100 + 4 * 30 &&
-        plate_args[0][3] == 1 && plate_args[1][0] == 0x110 && plate_args[1][1] == 100 + 5 * 30 &&
-        plate_args[1][3] == 0);
-    expect("sparring: labels", drawn_texts == 3u && *recomp_memory_u16(texts[0].text) == 'P' &&
-        texts[0].x == (0x110 + 0xdc) * 16 && texts[0].y == (100 + 4 * 30 + 6) * 16 &&
-        texts[0].flags == 0x30031102u && *recomp_memory_u16(texts[1].text) == 'Q' && texts[2].y == 0x1aa0);
-    expect("sparring: clear of the game's plates and the footer", plate_args[0][0] >= 0x2a + 0xe0 &&
-        plate_args[1][1] + 30 + 13 < 0x1aa0 / 16 && texts[1].y / 16 + 30 + 13 < 0x1aa0 / 16);
-    *recomp_memory(TAG_MATCH, 1u) = 1u;
+    expect("sparring: tag match actions layout", plates == 13u &&
+        plate_args[6][1] == 244 && plate_args[7][1] == 334 &&
+        plate_args[11][1] == 274 && plate_args[12][1] == 304 &&
+        texts[8].y == (334 + 6) * 16);
+    /* The rows draw keeps row 4 even in a tag match. */
+    *recomp_memory(0x00eb8681u, 1u) = 1u;
+    drawn_texts = 0u;
     plates = 0u;
     hook(0x00291900u, &none, 0u);
+    expect("sparring: tag match rows draw keeps slot 8", plates == 11u &&
+        plate_args[8][1] == 364 && plate_args[9][1] == 304 && plate_args[10][1] == 334);
+    *recomp_memory(0x00eb8681u, 1u) = 0u;
     *recomp_memory(TAG_MATCH, 1u) = 0u;
-    expect("sparring: the column does not move in a tag match", plate_args[0][1] == 100 + 4 * 30);
+
+    /* With a popup open, value boxes and input glyphs are left untouched. */
+    *recomp_memory(S_POPUP, 1u) = 1u;
+    drawn_texts = 0u;
+    plates = 0u;
+    input_y_seen = 0u;
+    hook(0x00291900u, &none, 0u);
+    expect("sparring: popup leaves value boxes alone", plate_args[9][1] == 0x82 &&
+        texts[10].y == 0x860 && input_y_seen == 0x850u);
+    *recomp_memory(S_POPUP, 1u) = 0u;
+
+    /* Command list (row 5, popup 1) leaves the draw untouched. */
+    *recomp_memory(S_ROW, 1u) = 5u;
+    *recomp_memory(S_POPUP, 1u) = 1u;
+    drawn_texts = 0u;
+    plates = 0u;
+    rect_y_seen = 0u;
+    hook(0x00291900u, &none, 0u);
+    expect("sparring: command list untouched", rect_y_seen == 0x2b0u && plate_args[0][1] == 100 && plates == 12u);
+    *recomp_memory(S_POPUP, 1u) = 0u;
+    *recomp_memory(S_ROW, 1u) = 9u;
+
+    /* When neither extra is present, nothing shifts. */
+    photo_available = false;
+    quick_listed = false;
+    drawn_texts = 0u;
+    plates = 0u;
+    rect_y_seen = 0u;
+    hook(0x00291900u, &none, 0u);
+    expect("sparring: no extras leaves layout alone", rect_y_seen == 0x2b0u && plates == 12u &&
+        plate_args[0][1] == 100 && plate_args[8][1] == 340);
+    photo_available = true;
+    quick_listed = true;
+    sparring_game_rows = false;
 
     /* QUICK SETTINGS owns the frame and draws itself; closing it returns to the row. */
     press_on(1u, 0x2u);
     hook(0x002928c0u, &none, 0u);
     release_all();
+    expect("sparring: down from PHOTO MODE to QUICK SETTINGS", rd8(S_ROW) == 10u);
     press_on(1u, 0x100u);
     const unsigned opens_then = quick_opens;
     expect("sparring: quick stays paused", hook(0x002928c0u, &none, 0u) == 0u);
@@ -560,18 +688,39 @@ int main(void)
     hook(0x002928c0u, &none, 0u);
     expect("sparring: back on its row", rd8(S_ROW) == 10u && rd8(S_OPEN) == 1u && sparring_frames == 1u);
 
-    /* Wraps both ways; a lost camera moves the cursor up. */
+    /* Navigation between 7, 9, 10, and 8; losing the camera moves off row 9. */
     press_on(1u, 0x2u);
     hook(0x002928c0u, &none, 0u);
     release_all();
-    expect("sparring: wraps down", rd8(S_ROW) == 0u);
+    expect("sparring: down from QUICK SETTINGS to QUIT", rd8(S_ROW) == 8u);
+    hook(0x002928c0u, &none, 0u);
+    expect("sparring: QUIT idle passes to game", sparring_frames == 2u);
     press_on(1u, 0x1u);
     hook(0x002928c0u, &none, 0u);
     release_all();
-    expect("sparring: wraps up", rd8(S_ROW) == 10u);
+    expect("sparring: up from QUIT to QUICK SETTINGS", rd8(S_ROW) == 10u && sparring_frames == 2u);
+    press_on(1u, 0x1u);
+    hook(0x002928c0u, &none, 0u);
+    release_all();
+    expect("sparring: up from QUICK SETTINGS to PHOTO MODE", rd8(S_ROW) == 9u);
+    press_on(1u, 0x1u);
+    hook(0x002928c0u, &none, 0u);
+    release_all();
+    expect("sparring: up from PHOTO MODE to CHARACTER SELECT", rd8(S_ROW) == 7u);
+    photo_available = false;
+    press_on(1u, 0x2u);
+    hook(0x002928c0u, &none, 0u);
+    release_all();
+    expect("sparring: down skips hidden PHOTO MODE", rd8(S_ROW) == 10u);
+    press_on(1u, 0x1u);
+    hook(0x002928c0u, &none, 0u);
+    release_all();
+    expect("sparring: up skips hidden PHOTO MODE", rd8(S_ROW) == 7u);
+    photo_available = true;
+    *recomp_memory(S_ROW, 1u) = 9u;
     photo_available = false;
     hook(0x002928c0u, &none, 0u);
-    expect("sparring: clamped", rd8(S_ROW) == 9u);
+    expect("sparring: clamped off PHOTO MODE", rd8(S_ROW) == 10u);
     photo_available = true;
 
     /* PHOTO MODE closes the menu through its toggle and the pause with it; the
@@ -586,12 +735,13 @@ int main(void)
     wr32(OPEN_FLAG, 0u);
     recomp_fight_menu_reopen_pause();
     hook(0x002928c0u, &none, 0u);
-    expect("sparring: menu back", rd8(S_OPEN) == 1u && sparring_frames == 2u && rd8(S_ROW) == 9u);
+    expect("sparring: menu back", rd8(S_OPEN) == 1u && sparring_frames == 3u && rd8(S_ROW) == 9u);
 
     /* B closes it from the runner's rows, as from the game's. */
+    sound_count = 0u;
     press_on(1u, 0x200u);
     expect("sparring: B closes", hook(0x002928c0u, &none, 0u) == 1u && rd8(S_OPEN) == 0u &&
-        sounds[sound_count - 1u] == 0x29u);
+        sound_count == 1u && sounds[0] == 0x29u);
     release_all();
     *recomp_memory(BATTLE_MODE, 1u) = 0u;
 
