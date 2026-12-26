@@ -738,6 +738,120 @@ width) and added over the frame.
 message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
 four kinds on four lanes.
 
+**Kyoto Room (`KYR`) scripts.** Stage ID `41` (vtable `0x8228b318`): init
+`0x82622f18`, pre-draw `0x82623068` (`0x826230e0` shadow map), draw `0x82623070`;
+update and round reset are no-ops (`0x82492830`). All 34 objects (`0..33`,
+`0x82bc2930`) are static scenery with fighter shadow receiving on floor `obj 19`
+(`converted`). No moving or breakable props, loose objects, particles, dynamic
+lights, or stage transitions exist in DOA4's code.
+
+**Opera House (`POL`) scripts.** Stage ID `28` (vtable `0x8228cb98`): init
+`0x82667c40` (`0x82667d58` static objects, `0x826685e0` cutscene objects), draw
+`0x82667c78`, focus/DOF `0x82667e28`; update, reset, and pre-draw are no-ops.
+- Static hall, gallery, statues, chandelier, and backdrop (`obj 10..14`,
+  `0x82bbb500`), including baked upside-down geometry below `y = 0` viewed
+  through `obj 13`'s shader-35 marble floor (`sub 108, 110, 111`, opacity `tex 25`):
+  opaque geometry `converted`; `obj 11`'s blended mirrored chandelier crystals
+  and additive candle glows below `y = 0` (`sub 4, 6, 7, 11, 12`, plus
+  `obj 10 sub 39`) are currently depth-culled by the type-1 floor (`not converted`).
+  DOA4 runs no planar mirror pass (`0x8245e1b0`) and draws no mirrored fighters
+  on `POL`.
+- Screen bloom (`0x824470d8`, `g_834cda90`, `g_82bbb528`): `converted` via
+  `lighting.glow`.
+- Loose cutscene overlays `obj 0..9` (`0x8216f2e8`, `0x826686a8`) and `obj 15`
+  (`0x82667fb0`/`0x826680f8`): drawn only during story cutscene `0x41`
+  (`g_83023088 == 1 && g_8302308e == 0x41`), not in an ordinary fight (`not converted`).
+
+**Tatami (`AQU`) scripts.** Stage ID `23` (vtable `0x82289120`): init
+`0x8256bfe8`, reset `0x8256c160`, update `0x8256c240`, draw `0x8256c278`, pool
+alloc `0x8256c348`, shadow pass `0x8256c9b8`.
+- Endless `8 m` tatami mat grid (`0x8256c450`, table `0x82c16e18 = [2, 1]`):
+  tiles `[-128, +128] m` around the camera with detailed `obj 2` inside `50 m`
+  (`dist^2 < 2500`) and flat LOD `obj 1` beyond `50 m` (`not converted`).
+- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)` (`not converted`, static dome only).
+- Light 0 `(x, z)` tracking fighter/camera center (`0x8256c160`) (`not converted`).
+- Fighter floor-dust particles (`0x826e3930`/`0x82706050` init, 300-particle
+  pool in `0x8256c348`, `0x827061d0`/`0x82706e70` update, `0x8256caf0` draw;
+  scale `0.35`, tint `255, 235, 210` at `0x82ba5ef0`/`0x82ba5ff8`) (`not converted`).
+
+**Temple Hall (`TS2`) scripts.** Stage ID `30` (vtable `0x8228e500`): init
+`0x826e5860`, reset `0x826e5bc8`, update `0x826e5e80`, draw `0x826e60f8`, pool
+alloc `0x826e6200`, shadow pass `0x826e7ee8`, round reset `0x826e6388`, hit
+event `0x826e6790` (`0x826e6b30`), DOF `0x826eee50`.
+- Static scenery (`0x82ba6bd0`, 48 objects, `0x826e7d60`, `converted`) plus two
+  extra placed copies of `obj 125` (`0x82f2c3b0`/`0x82f2c400` at `(±3.5..3.6,
+  9.85, -1.15)` yaw `±0.419`, `not converted`).
+- Eight billowing altar smoke/incense plumes (`0x82f3c680`, `0x826ee298`/
+  `0x826ee388`): loose 40-frame flipbook `obj 16..55` (`0x82161668`) above the
+  altar at `z ≈ -8.6..-8.8, y ≈ 2.8..3.0` (`not converted`).
+- Four flickering altar candles (`0x82f3c570`, `0x826eccc8`/`0x826ecf00`/
+  `0x826ecfd0`): loose `obj 205` body, `obj 208` flame, and additive `obj 209`
+  halo at `(±2.288, 1.79, -7.301)` and `(±1.733, 1.64, -7.41)` (`not converted`).
+- Five swinging ceiling chandeliers (`0x83548c90`, ctor `0x82b34e08 ->
+  0x826e9f40`, `0x826ea7b0`/`0x826ea060`/`0x826ea198`): loose body `obj 60`,
+  5 m chain `obj 131`, and finial `obj 132` at `(-4, 4.25, 1)`, `(0, 4.25, 1)`,
+  `(4, 4.25, 1)`, `(-1.8, 4.25, -3.5)`, `(1.8, 4.25, -3.5)`, plus five
+  flickering additive glow sprites (`0x82f3aa50`, loose `obj 133`, `0x826eb770`/
+  `0x826eb880`) (`not converted`).
+- Eight hanging temple banners (`0x82f3b020`, `0x826ec020`/`0x826ebc38`/
+  `0x826ebf40`): loose shared mounts `obj 158, 159, 160` and panels
+  `obj 157, 165, 170, 175, 180, 185, 190, 195` at `y = 9.221, z = -8.3..-2.9`,
+  plus 32 multi-cloth streamer strips (`obj 161..164, ..., 196..199`,
+  `g_83188cc0`, `0x826ecbb0`) (`not converted`).
+- Two large swinging side gongs/bells (`0x82f34f20`, `0x826e8860`/`0x826e8450`/
+  `0x826e8780`, hit trigger `0x826e6790 -> 0x826e6b30`): loose `obj 114, 124,
+  126..130` at `(-6.397, 0, 1.81)` yaw `-70°` and `(6.355, 0, 2.015)` yaw `+70°`
+  (`not converted`).
+- View-faded light shaft `obj 57` (`0x82f3c5f0`, `0x826edee0`: kept as static,
+  view fade `not converted`), ambient dust sprite `obj 59` (`not converted`),
+  fighter floor-dust particles (`0x826e3930`/`0x82706050`, scale `0.70`, tint
+  `205, 190, 170`, `not converted`), and 20 rigged animated monkeys
+  (`0x82ba7158`, `obj 0..15` `HIE_TREE`, `0x826ee890`/`0x826ee9e0`/`0x826eec10`,
+  `not converted`).
+- Stage-transition breakables (upper-tier drop, `not converted`): four wooden
+  upper-balcony panels (`0x82f34740`, `0x826e82d0`/`0x826e8020`/`0x826e6388`:
+  loose `obj 210..213` at `y = 11.1835, z = 4.3344`, plus `obj 214..217`,
+  shattered frames `obj 62, 70, 90`, and 42 debris pieces `0x82ba6f48`:
+  `obj 63..68, 71..88, 91..108`).
+
+**Dojo (`NY`) scripts.** Stage ID `15` (vtable `0x8228c868`): init `0x826515a8`,
+reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
+(shadow `0x82653710`, mirror/water `0x82653a48`), draw `0x82651ce8`, pool alloc
+`0x826512c0`, shoji collision `0x8265ffc0`, hit callbacks `0x82652900`,
+`0x82652ca0`, `0x82652d10`.
+- Indoor wooden floor planar mirror (`0x82653a48`/`0x82653d38`, `0x8245e1b0`):
+  renders mirror-only room `obj 82` and two candle flames (`0x82655368`) into
+  `tex 698`, blended under wood planks `tex 695` on floor `obj 287, 288`
+  (`not converted`).
+- Eleven loose hanging ceiling lanterns (`0x82ebcad0[0]`: `obj 194`, positions
+  `0x834c7340`: 6 inside the arena, 5 down the corridor) and 20 loose additive
+  lantern glow sprites (`0x82ebcad0[1]`: `obj 192`, positions `0x834c7810`: 11
+  inside ceiling lanterns, 9 on porch/corridor) (`not converted`).
+- Nine loose hanging dojo banners (`obj 109, 112, 115, 119, 122, 125, 128, 131,
+  134`) and 18 swinging tassels (`obj 110, 111, ..., 135, 136`, ctor
+  `0x82a9b8b0 -> 0x82657c20`, `0x8265a3c8`/`0x8265a520`/`0x8265b500`) along the
+  East, North, and West arena walls (`not converted`).
+- Twenty-four breakable shoji/fusuma panels (`0x834be7e0`, `0x8265efd0`/
+  `0x8265f1a8`/`0x8265fbf8`/`0x8265ffc0`, positions `0x834c73f0`, panels
+  `0x82bbe530`: `14..44, 84..101`, paired back/debris `0x82bbe590`: `15..45,
+  86..102`, SFX `141/142` and `138/139`), four at the arena's `z = +2.1` wall
+  and 20 down the corridor (`not converted`).
+- Five swinging corridor hanging lamps (`0x834c24f0`, `obj 184..188` and `189`,
+  `0x82656dd8`/`0x826573a8`) and seven animated candle/lamp flames (`0x834c7200`,
+  loose `obj 190`, 33-texture cycle `0x82bbdef0`: `tex 248..281`, `0x82655170`/
+  `0x82655290`/`0x82655368`/`0x826573a8`) down the corridor (`z = 11.7..16.5`)
+  (`not converted`).
+- Four oscillating directional lights (`0x82bbde90` -> `0x82bbdd94`, 180-update
+  period, `±1024` yaw/pitch in `0x82654f58`) (`not converted`).
+- Breakable side gate/shrine `obj 183` (`0x82ebcef0` at `(3.973, 0.1, -5.608)`,
+  `0x8265b7f8`) and fighter floor-dust particles (`0x82654de0`/`0x82706050`,
+  scale `0.35`, tint `255, 235, 210`) (`not converted`).
+- Stage-transition outdoor area (`g_82fb8fa7 == 1`, `not converted`): breakable
+  courtyard sliding doors (`0x82ebcf20`: `obj 0, 1` at `(2.0, 1.495, -8.0)`),
+  outdoor pond water reflection (`obj 71`, `FMT88`, reflected `obj 106, 7, 10, 11,
+  12` in `0x82653a48`/`0x82653d38`), and 11 outdoor swaying trees/cloth
+  (`0x82655c08`/`0x82655f58`/`0x82656480`).
+
 **Known limits.**
 
 - A mesh holds two UV sets, so a layer or mask that needs a third is left out
