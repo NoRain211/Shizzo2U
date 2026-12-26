@@ -35,6 +35,7 @@ extern void sub_000DC640(void);
 extern void sub_000DCBC0(void);
 extern void sub_000DFBD0(void);
 extern void sub_000E3DF0(void);
+extern void sub_000E6090(void);
 extern void sub_000F35D0(void);
 extern void sub_000F4BE0(void);
 extern void sub_000F5AD0(void);
@@ -46,6 +47,7 @@ extern void sub_0010BEC0(void);
 extern void sub_0010EBE0(void);
 extern void sub_0010EFF0(void);
 extern void sub_0010F230(void);
+extern void sub_00146E90(void);
 extern void sub_0028A110(void);
 extern void sub_0028A8D0(void);
 extern void sub_00292050(void);
@@ -475,7 +477,14 @@ static void end_move(void)
     const uint8_t cls = *recomp_memory(record + RECORD_CLASS, 1u);
     const uint16_t move = christie_get_u16(record + RECORD_MOVE);
     sub_0010EFF0();
-    if (!christie.enabled || !christie.edge_throws || side > 1u) return;
+    if (!christie.enabled) return;
+    // Only a 0.8.x import still ends her charge in the throw; newer ones end it standing.
+    if (*recomp_memory(record + 1u, 1u) == CHRISTIE && cls == CHARGE_CLASS && move == CHARGE_MOVE &&
+        christie_get_u16(record + RECORD_MOVE) == CHARGE_THROW) {
+        christie_put_u16(record + RECORD_MOVE, CHARGE_STRIKE);
+        return;
+    }
+    if (!christie.edge_throws || side > 1u) return;
     const uint16_t e1 = christie_buf_u16(christie.edges, 4u);
     const uint16_t fall = christie_buf_u16(christie.edges, 6u);
     const uint16_t land = christie_buf_u16(christie.edges, 8u);
@@ -497,6 +506,51 @@ static void end_move(void)
             recomp_runtime.registers.eax = 0u;
         }
     }
+}
+
+/* Restore DOA3's per-frame pelvis_y - floor_y(x, z) write for airborne slam height blends.
+   Only a 0.8.x import still plays those slams. */
+static void timers_update(void)
+{
+    sub_000E6090();
+    if (!christie.enabled || *recomp_memory(TASKS_SUSPENDED, 1u) != 0u) return;
+    if (*recomp_memory(SIDE_CHARACTER, 1u) != CHRISTIE &&
+        *recomp_memory(SIDE_CHARACTER + SIDE_SIZE, 1u) != CHRISTIE) return;
+    const RecompRegisters saved_regs = recomp_runtime.registers;
+    RecompXmm saved_xmm[8];
+    RecompMmx saved_mmx[8];
+    double saved_fpu[8];
+    memcpy(saved_xmm, recomp_runtime.xmm, sizeof saved_xmm);
+    memcpy(saved_mmx, recomp_runtime.mmx, sizeof saved_mmx);
+    memcpy(saved_fpu, recomp_runtime.fpu_stack, sizeof saved_fpu);
+    const uint32_t saved_top = recomp_runtime.fpu_top;
+    const uint16_t saved_cw = recomp_runtime.fpu_control_word, saved_cc = recomp_runtime.fpu_status_cc;
+    const int saved_cmp = recomp_runtime.fpu_compare, saved_df = recomp_runtime.direction_flag;
+    const uint32_t saved_eflags = recomp_runtime.arithmetic_flags;
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const uint32_t pelvis = PELVIS_POS + side * PELVIS_STRIDE;
+        uint32_t x, z;
+        float y;
+        memcpy(&x, recomp_memory(pelvis, 4u), 4u);
+        memcpy(&y, recomp_memory(pelvis + 4u, 4u), 4u);
+        memcpy(&z, recomp_memory(pelvis + 8u, 4u), 4u);
+        const uint32_t args[3] = {STAGE_GROUND, x, z};
+        kernel_call_lifted(sub_00146E90, args, 3u);
+        const double floor_y = recomp_runtime.fpu_stack[recomp_runtime.fpu_top & 7u];
+        recomp_runtime.fpu_top = (recomp_runtime.fpu_top + 1u) & 7u;
+        const float height = (float)((double)y - floor_y);
+        memcpy(recomp_memory(AIRBORNE_HEIGHT + side * 4u, 4u), &height, 4u);
+    }
+    recomp_runtime.registers = saved_regs;
+    memcpy(recomp_runtime.xmm, saved_xmm, sizeof saved_xmm);
+    memcpy(recomp_runtime.mmx, saved_mmx, sizeof saved_mmx);
+    memcpy(recomp_runtime.fpu_stack, saved_fpu, sizeof saved_fpu);
+    recomp_runtime.fpu_top = saved_top;
+    recomp_runtime.fpu_control_word = saved_cw;
+    recomp_runtime.fpu_status_cc = saved_cc;
+    recomp_runtime.fpu_compare = saved_cmp;
+    recomp_runtime.direction_flag = saved_df;
+    recomp_runtime.arithmetic_flags = saved_eflags;
 }
 
 static void move_test(void)
@@ -713,6 +767,7 @@ RecompFunction christie_lookup_combat(uint32_t guest_address)
     case FACING_TURN: return facing_turn;
     case MOVE_TEST: return move_test;
     case END_MOVE: return end_move;
+    case TIMERS_UPDATE: return timers_update;
     case HOLD_LINK_APPLY: return hold_link_apply;
     case TAG_WALL_OFFSET: return tag_wall_offset;
     case LEDGE_TRY: return ledge_try;

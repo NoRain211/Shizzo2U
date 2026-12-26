@@ -309,6 +309,10 @@ enum {
     FACING_TURN = 0x0010f230u,
     UNTURNED_MOVE = 0x113u,
     END_MOVE = 0x0010eff0u,
+    CHARGE_MOVE = 0x116u,
+    CHARGE_CLASS = 13u,              /* 4P+K charge motion class (0xd) */
+    CHARGE_STRIKE = 0x117u,
+    CHARGE_THROW = 0x16au,           /* where a 0.8.x import's end entry 0xd0 sends the charge */
     CONTINUE_LINE = 0x000c6750u,
     INTRO_MOVE = 0x00110b70u,
     FEMALE_TABLE = 0x006ac5d0u,
@@ -361,6 +365,12 @@ enum {
     ANTI_AIR_PUNCH_HOLD = 0x17du,
     ANTI_AIR_KICK_HOLD = 0x181u,
     BANK_ALLOC = 0x000d8500u,
+    TIMERS_UPDATE = 0x000e6090u,
+    STAGE_GROUND = 0x00e0d690u,
+    TASKS_SUSPENDED = 0x008783c9u,
+    PELVIS_POS = 0x00879410u,
+    PELVIS_STRIDE = 0x200u,
+    AIRBORNE_HEIGHT = 0x008a6cfcu,
     COMMON_MOTION_DATA = 0x0087cfc4u,
     COMMON_SCRIPTS_ID = 1u,
     COMMON_SCRIPTS_ROOM = 0xa000u,

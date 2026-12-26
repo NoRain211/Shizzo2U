@@ -1407,6 +1407,12 @@ DOA3 common reaction `0x1d5` (`mot 0x2212`) differs from DOA2U `0x1b5` only in
 its byte-2 end-table entry (`0xc9` vs `0x9a`); `reaction_map` matches it to
 `0x1b5` rather than copying `0xc9`, which in DOA2U indexes `(0, 0x16e)` and
 would run the victim's own move `0x16e` after airborne hits.
+An 0.8.0 or 0.8.1 import that is not refreshed still plays the airborne slams
+`0x2257`, `0x227a` and `0x227b`: `motion_script_start` (`0xe00d0`) starts a
+10-frame height blend (`0x8a6d88`) for them, and `fighter_motion_pose_sample`
+(`0xe3df0`) lowers the victim from `0x8a6cfc[side]`. DOA2U dropped DOA3's
+per-frame write (`0x990f0` -> `0x5cbc40`) of `pelvis_y - floor_y(x, z)`, so
+`christie.c` restores it after `fighter_timers_update` (`0xe6090`).
 `motion_common_relocate` (`0xd33a0`) skips a record it has
 moved, so the added ones can follow the disc's. The copy is `0x12ec88`
 bytes with none added, inside the `0x130000` that
@@ -1468,7 +1474,8 @@ DOA3's, her 236KK's second kick ended in her move `0x167` instead of `0xe5`
 (DOA2U's entry `0x2d`, which the importer writes), and her 4P+K charge
 (`0x116`, entry `0xd0`) in her throw motion `0x16a`. The importer writes entry
 0, standing, as DOA2U does for Hitomi's charge (`0x144`); the charge's own
-script still goes on to its strike `0x117`. DOA2U's slope throws are edge throws: near a drop (a stage
+script still goes on to its strike `0x117`. For an 0.8.x import, whose entry is
+still `0xd0`, `christie.c` turns that `0x16a` into the strike. DOA2U's slope throws are edge throws: near a drop (a stage
 wall of type `0x21`, such as the Great Wall's and the Shrine's stairs) a basic
 throw, move `0x7f`, becomes the move a row of `g_ledge_throw_table`
 (`0x4417f0`: 28-byte rows `{u16 character, u16 trigger, u16 throw, u16 fall,

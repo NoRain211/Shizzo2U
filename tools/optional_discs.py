@@ -96,7 +96,10 @@ def _christie_current(root):
     """True when christie.bin is the one this version's importer writes."""
     import import_christie
 
-    data = (Path(root) / "private" / "christie" / "christie.bin").read_bytes()
+    try:
+        data = (Path(root) / "private" / "christie" / "christie.bin").read_bytes()
+    except OSError:
+        return True  # the importer could not replace an unreadable file either
     return hashlib.sha256(data).hexdigest() in (
         import_christie.RESULTS["christie.bin"], import_christie.RESULTS_DOA4["christie.bin"])
 

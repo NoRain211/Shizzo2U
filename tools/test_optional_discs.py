@@ -434,6 +434,8 @@ class ImportAndCliTests(unittest.TestCase):
         refresh = Mock(return_value=0)
         optional_discs._import_christie(self.root, doa3, refresh, {"doa3": doa3})
         self.assertEqual(refresh.call_args.args[0][-2:], ["--doa4", str(doa4.resolve())])
+        with patch.object(Path, "read_bytes", side_effect=PermissionError):
+            self.assertTrue(optional_discs._christie_current(self.root))
         current = hashlib.sha256(b"data").hexdigest()
         for results in ("RESULTS", "RESULTS_DOA4"):
             with patch.dict(getattr(import_christie, results), {"christie.bin": current}):

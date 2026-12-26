@@ -35,8 +35,9 @@ DROPPED = set(range(48, 54)) | set(range(204, 208)) | {216, 217, 222, 223}
 INSERTED = 55
 # A move row's byte 2 picks the move it ends in from a table (DOA2U 0x6b23a0,
 # DOA3 Japan 0x2cbfd0: u16 kind, u16 move; fighter_command_to_motion, 0x10eff0)
-# whose entries past 0xb9 serve each game's own fighters. Her 236KK's second kick ends in 0xe5 (DOA3 0xf2), DOA2U's entry 0x2d. Her
-# 4P+K charge (entry 0xd0) ends in standing (0x00) like DOA2U Hitomi's 4P+K.
+# whose entries past 0xb9 serve each game's own fighters. Her 236KK's second kick
+# ends in 0xe5 (DOA3 0xf2), DOA2U's entry 0x2d. Her 4P+K charge (entry 0xd0) ends
+# in standing (0x00) like DOA2U Hitomi's 4P+K.
 END_ENTRIES = {0xbd: 0x2d, 0xd0: 0x00}
 COMMON_ROWS = 211                       # DOA2U rows below this are the engine's
 

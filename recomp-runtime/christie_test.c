@@ -262,9 +262,10 @@ void sub_0010F230(void) { ++turns; }
 unsigned own_move_tests;
 void sub_0001A5B0(void) { ++own_move_tests; }
 /* fighter_command_to_motion as entry 0xd0 of DOA2U's table has it: her move 0x16a, kind 1. */
+uint16_t end_entry_move = 0x16au;
 void sub_0010EFF0(void)
 {
-    *(uint16_t *)(void *)b(0x0087ae30u + 0x94u * argument(0u) + 0x32u) = 0x16au;
+    *(uint16_t *)(void *)b(0x0087ae30u + 0x94u * argument(0u) + 0x32u) = end_entry_move;
     recomp_runtime.registers.eax = 1u;
 }
 uint16_t ledge_try_seen, ledge_phase_seen, ledge_fall_seen;
@@ -319,6 +320,8 @@ void sub_000BA910(void)
     *(uint16_t *)(void *)b(0x008a31a8u) = sub_seen_move;
 }
 
+unsigned timers_calls;
+void sub_000E6090(void) { ++timers_calls; }
 unsigned pelvis_rot_calls, limb_rot_calls;
 int32_t pelvis_rot_arg, limb_rot_arg;
 uint32_t rot_seen_pose;
@@ -334,6 +337,15 @@ void sub_000DCBC0(void)
 {
     ++limb_rot_calls;
     limb_rot_arg = (int32_t)argument(1u);
+}
+void sub_00146E90(void)
+{
+    float x, z;
+    const uint32_t xb = argument(1u), zb = argument(2u);
+    memcpy(&x, &xb, 4u);
+    memcpy(&z, &zb, 4u);
+    recomp_runtime.fpu_top = (recomp_runtime.fpu_top - 1u) & 7u;
+    recomp_runtime.fpu_stack[recomp_runtime.fpu_top & 7u] = (double)(0.25f * x + 0.5f * z);
 }
 
 /* The guest heap only bumps; the bank allocator may allocate after the common motions. */
