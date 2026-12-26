@@ -70,8 +70,8 @@ Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, free
 camera, swimsuits, Import Costumes, texture dump, keyboard player, Key
 Bindings and Import DOA3 Christie on GAMEPLAY; and Import Disc and Music
 Folder on JUKEBOX. Disc images can also be dropped on the window: Disc 2
-builds the game, and DOA3, DOA4, DOAXBV or Dimensions images import their
-soundtracks (DOA4 also imports its hit voices; DOA4 imports require `ffmpeg`
+builds the game, and DOA3, DOA4, DOAXBV or decrypted Dimensions images import
+their soundtracks (DOA4 also imports its hit voices; DOA4 imports require `ffmpeg`
 with the `xma1` decoder installed on your system, e.g. `sudo apt install ffmpeg`). Choose START GAME on the GAME
 page.
 A controller, the mouse or touch work; on the keyboard, arrows move and

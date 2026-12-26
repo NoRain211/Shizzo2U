@@ -479,7 +479,7 @@ saved `private/launcher.json` settings.
   (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
   Swimsuits, Start In Favorite, Import Costumes, Texture Dump, Keyboard Player,
   Import DOA3 Christie), and **Updates** (Release Check, Check at Startup).
-- **Linux parity:** the SDL launcher mirrors the Windows pages and adds
+- **Linux and macOS parity:** both launchers mirror the Windows pages and add
   **Video > VRR**, **Audio > Import DOA4 Voices**, **Gameplay > Key Bindings**,
   and the **Jukebox** page (Import Disc, Music Folder); dropped Disc 2, DOA3,
   DOA4, DOAXBV and Dimensions images are detected and sent to the build or

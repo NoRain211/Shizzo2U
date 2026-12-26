@@ -598,41 +598,38 @@ bool canonicalKeyName(const std::string &name, std::string &canonical)
     return false;
 }
 
-bool keyNameFromSdl(SDL_Keycode key, std::string &name)
+// The game reads key positions, not the layout's letters (virtualKey, d3d_presenter_sdl_gpu.cpp),
+// and has no keypad Enter.
+bool keyNameFromScancode(SDL_Scancode code, std::string &name)
 {
-    if (key >= SDLK_A && key <= SDLK_Z) {
-        name = std::string(1, static_cast<char>('A' + (key - SDLK_A)));
+    if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_Z) {
+        name = std::string(1, static_cast<char>('A' + (code - SDL_SCANCODE_A)));
         return true;
     }
-    if (key >= SDLK_0 && key <= SDLK_9) {
-        name = std::string(1, static_cast<char>('0' + (key - SDLK_0)));
+    if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_9) {
+        name = std::string(1, static_cast<char>('1' + (code - SDL_SCANCODE_1)));
         return true;
     }
-    switch (key) {
-    case SDLK_BACKSPACE: name = "Backspace"; return true;
-    case SDLK_TAB: name = "Tab"; return true;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER: name = "Enter"; return true;
-    case SDLK_LSHIFT:
-    case SDLK_RSHIFT: name = "Shift"; return true;
-    case SDLK_LCTRL:
-    case SDLK_RCTRL: name = "Ctrl"; return true;
-    case SDLK_ESCAPE: name = "Esc"; return true;
-    case SDLK_SPACE: name = "Space"; return true;
-    case SDLK_LEFT: name = "Left"; return true;
-    case SDLK_UP: name = "Up"; return true;
-    case SDLK_RIGHT: name = "Right"; return true;
-    case SDLK_DOWN: name = "Down"; return true;
-    case SDLK_F1: name = "F1"; return true;
-    case SDLK_F2: name = "F2"; return true;
-    case SDLK_F3: name = "F3"; return true;
-    case SDLK_F4: name = "F4"; return true;
-    case SDLK_F5: name = "F5"; return true;
-    case SDLK_F6: name = "F6"; return true;
-    case SDLK_F7: name = "F7"; return true;
-    case SDLK_F8: name = "F8"; return true;
-    case SDLK_F9: name = "F9"; return true;
-    case SDLK_F12: name = "F12"; return true;
+    if (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F9) {
+        name = "F" + std::to_string(1 + (code - SDL_SCANCODE_F1));
+        return true;
+    }
+    switch (code) {
+    case SDL_SCANCODE_0: name = "0"; return true;
+    case SDL_SCANCODE_BACKSPACE: name = "Backspace"; return true;
+    case SDL_SCANCODE_TAB: name = "Tab"; return true;
+    case SDL_SCANCODE_RETURN: name = "Enter"; return true;
+    case SDL_SCANCODE_LSHIFT:
+    case SDL_SCANCODE_RSHIFT: name = "Shift"; return true;
+    case SDL_SCANCODE_LCTRL:
+    case SDL_SCANCODE_RCTRL: name = "Ctrl"; return true;
+    case SDL_SCANCODE_ESCAPE: name = "Esc"; return true;
+    case SDL_SCANCODE_SPACE: name = "Space"; return true;
+    case SDL_SCANCODE_LEFT: name = "Left"; return true;
+    case SDL_SCANCODE_UP: name = "Up"; return true;
+    case SDL_SCANCODE_RIGHT: name = "Right"; return true;
+    case SDL_SCANCODE_DOWN: name = "Down"; return true;
+    case SDL_SCANCODE_F12: name = "F12"; return true;
     default: return false;
     }
 }
@@ -2497,11 +2494,11 @@ struct Launcher {
         notice = "Key bindings saved to private/keyboard.json";
     }
 
-    void handleBindingsKey(SDL_Keycode key, SDL_Keymod mods = SDL_KMOD_NONE)
+    void handleBindingsKey(SDL_Keycode key, SDL_Scancode code, SDL_Keymod mods)
     {
         if (binding_listening >= 0) {
             std::string name;
-            if (keyNameFromSdl(key, name)) {
+            if (keyNameFromScancode(code, name)) {
                 const int listening = binding_listening;
                 for (int i = 0; i < kBindingCount; ++i)
                     if (i != listening && sameBindingKind(i, listening) &&
@@ -2678,7 +2675,7 @@ struct Launcher {
             binding_button_rects[i] = button;
             const bool active = i == binding_listening;
             const bool hovered = i == hover_binding;
-            const bool focused = gamepad_mode && i == binding_selected && !active;
+            const bool focused = i == binding_selected && !active;
             rounded(button, 5, active ? Color{164, 58, 36} : (hovered ? Color{62, 50, 44} : Color{44, 36, 32}));
             roundedOutline(button, 5, focused ? kGold : (active ? kGoldHover : Color{110, 92, 80}),
                 focused || active ? 230 : 200, 1.0f);
@@ -3270,7 +3267,8 @@ int main(int argc, char **argv)
             case SDL_EVENT_KEY_DOWN: {
                 launcher.gamepad_mode = false;
                 if (launcher.bindings_open) {
-                    launcher.handleBindingsKey(event.key.key, event.key.mod);
+                    // A held key must not bind itself or close the editor.
+                    if (!event.key.repeat) launcher.handleBindingsKey(event.key.key, event.key.scancode, event.key.mod);
                     break;
                 }
                 launcher.clearNotice();
@@ -3308,7 +3306,7 @@ int main(int argc, char **argv)
                 case SDLK_PAGEDOWN: launcher.switchPage(1); break;
                 case SDLK_RETURN:
                 case SDLK_SPACE: result = launcher.accept(); break;
-                case SDLK_ESCAPE: result = launcher.back(true); break;
+                case SDLK_ESCAPE: if (!event.key.repeat) result = launcher.back(true); break;
                 case SDLK_BACKSPACE: result = launcher.back(false); break;
                 default: break;
                 }
