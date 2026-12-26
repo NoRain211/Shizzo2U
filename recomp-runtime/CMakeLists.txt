@@ -1378,7 +1378,7 @@ if(RECOMP_PROGRAM_DIR)
         language_settings.cpp
         fight_menu.c
         story_roster.c vs_cpu.c sparring_dummy.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
-        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
+        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c discord_presence.cpp overlay.c
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c

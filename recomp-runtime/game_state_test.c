@@ -39,6 +39,50 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 
 static void put32(uint32_t address, uint32_t value) { memcpy(recomp_memory(address, 4u), &value, 4u); }
 
+static void expect_presence(const char *details, const char *state)
+{
+    char got_details[64], got_state[128];
+    recomp_game_presence(got_details, sizeof got_details, got_state, sizeof got_state);
+    if (strcmp(got_details, details) != 0 || strcmp(got_state, state) != 0) {
+        fprintf(stderr, "game_state_test: presence \"%s\" / \"%s\", want \"%s\" / \"%s\"\n",
+            got_details, got_state, details, state);
+        ++failures;
+    }
+}
+
+static void test_presence(void)
+{
+    memset(recomp_fast_ram, 0, RECOMP_XBOX_RAM_SIZE);
+    expect_presence("In menus", "");
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* in a match */
+    *recomp_memory(0x0087cfa0u, 1u) = 5u; /* Versus */
+    *recomp_memory(0x0087ae30u, 1u) = 1u;
+    *recomp_memory(0x0087ae31u, 1u) = 5u;
+    *recomp_memory(0x0087aec5u, 1u) = 13u;
+    expect_presence("Versus", "Kasumi vs Ayane");
+    /* The only human on side 1 is named first. */
+    *recomp_memory(0x0087ae30u, 1u) = 0u;
+    *recomp_memory(0x0087aec4u, 1u) = 1u;
+    expect_presence("Versus", "Ayane vs Kasumi");
+    /* Online tag, the local player as session player 0 on side 1. */
+    *recomp_memory(0x0087d49du, 1u) = 1u;
+    *recomp_memory(0x0087ae0cu, 1u) = 5u;
+    *recomp_memory(0x0087ae0du, 1u) = 7u;
+    *recomp_memory(0x0087ae13u, 1u) = 13u;
+    *recomp_memory(0x0087ae14u, 1u) = 21u;
+    put32(0x00f099ecu, 2u);
+    *recomp_memory(0x00f0a548u, 1u) = 1u;
+    put32(0x00f191f4u, 0x1234u);
+    put32(0x00f1a190u, 0x1234u);
+    put32(0x00f1a1a4u, 1u);
+    expect_presence("Online Versus Tag", "Ayane & Hitomi vs Kasumi & Helena");
+    /* Neither fighter is local: a spectator. */
+    put32(0x00f1a190u, 0x5678u);
+    expect_presence("Spectating Online Versus Tag", "Kasumi & Helena vs Ayane & Hitomi");
+    *recomp_memory(0x008a56d0u, 1u) = 1u;
+    expect_presence("Online lobby", "2 players");
+}
+
 static void test_screen(void)
 {
     RecompGameLiveScreen screen;
@@ -300,6 +344,7 @@ int main(void)
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
     if (recomp_fast_ram == NULL) return 1;
     test_screen();
+    test_presence();
     test_overlay_saves();
     test_active_pad_and_session_members();
     test_in_fight();
