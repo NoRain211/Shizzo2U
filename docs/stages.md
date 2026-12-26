@@ -380,7 +380,14 @@ Suggested `stage.json` schema (tiered by milestone):
 - **Metadata:** `name`, `author`, `version`, `tags`, `tag_mode_allowed`,
   `bgm_track` (optional Jukebox/BGM ID), `reverb_preset`, `sfx_bank_stage_id`
   (borrow footsteps/ambient SFX from an existing stage ID), `thumbnail_stage_id`
-  (the retail stage whose Stage Select pictures it shows; Miyama's without it).
+  (the retail stage whose Stage Select pictures it shows; Miyama's without it),
+  `thumbnail_4x3` and `thumbnail_16x9` (optional PNG filenames in the stage
+  folder, natural square pixels; `custom_stage_thumbs.c` loads them at boot into
+  `XBOX_STAGE_THUMB_BASE`, center-crops to `90:64` for 4:3 and `120:64`
+  anamorphic for 16:9, applies DOA2U's 4×4 rounded-corner alpha mask, and
+  exposes them as `RECOMP_RUNNER_SPRITE_STAGE_THUMB` sprites in the Stage Select
+  entry's `+8` and `+0xC` slots; supplying only one file derives the other, and
+  omitting both or failing to read a PNG falls back to `thumbnail_stage_id`).
 - **Scene (Milestone 1–2):**
   - `skybox`: model index + optional slow rotation / tint, or borrowed skybox.
   - `models[]`: list of `{model_index, pos, rot, scale, pass, cull, anim}` (so
@@ -900,6 +907,17 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   `FMT88`, reflected `obj 106, 7, 10, 11, 12` in `0x82653a48`/`0x82653d38`),
   and 11 outdoor swaying trees/cloth (`0x82655c08`/`0x82655f58`/`0x82656480`)
   are `not converted`.
+
+**Stage Select pictures.** `tools/convert_doa4_stage.py` extracts DOA4's own 4:3
+and 16:9 Stage Select pictures from `spr.afs` (`spStgN.xpr` and `spStgW.xpr`,
+Group 8 sprite defs at `0x82c5e5b8` and stage table at `0x82c22ac8`) for the
+five selectable stages (`RAY`, `POL`, `CP`, `NY`, `AQU`), crops the `135×96`
+opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
+`180×96` square pixels), and writes `thumb_4x3.png` and `thumb_16x9.png` beside
+`stage.json`. `TS2` and `KYR` are non-selectable sub-areas in DOA4 with no
+Stage Select art on disc; pass `--thumbnail <image>` (or `--thumb-4x3` /
+`--thumb-16x9`) to supply captured pictures for them, or omit the flags to keep
+`thumbnail_stage_id`.
 
 **Known limits.**
 

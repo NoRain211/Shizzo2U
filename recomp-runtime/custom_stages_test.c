@@ -245,7 +245,8 @@ static void build_collision(void)
 static const char ARENA_JSON[] =
     "{\n"
     "  \"name\": \"Test Arena\", \"author\": \"tester\", \"tag_mode_allowed\": true,\n"
-    "  \"thumbnail_stage_id\": 10, \"sfx_bank_stage_id\": 5, \"reverb_preset\": 3, \"shadow_intensity\": 1.5,\n"
+    "  \"thumbnail_stage_id\": 10, \"thumbnail_4x3\": \"thumb_4x3.png\", \"thumbnail_16x9\": \"thumb_16x9.png\",\n"
+    "  \"sfx_bank_stage_id\": 5, \"reverb_preset\": 3, \"shadow_intensity\": 1.5,\n"
     "  \"future\": {\"nested\": [1, 2.5e1, {\"x\": null}], \"s\": \"a\\\"b\"},\n"
     "  \"lighting\": {\"ambient\": [0.25, 0.5, 0.75],\n"
     "    \"lights\": [{\"type\": \"directional\", \"diffuse\": [1, 0.5, 2], \"pitch\": 1024, \"yaw\": 65535},\n"
@@ -301,6 +302,10 @@ static const char BAD_GLOW_JSON[] =
 static const char BAD_WALLS_JSON[] =
     "{\"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"wall_count\": 50}]}";
+static const char BAD_THUMB_JSON[] =
+    "{\"thumbnail_4x3\": \"../escape.png\","
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 static const char TRUNCATED_JSON[] = "{\"areas\": [";
 
 enum { XPR_HEADER = 28u };
@@ -347,6 +352,7 @@ static void build_mods(const char *root, char *mods)
         if (i == 0u) {
             bundle(stages, "arena", ARENA_JSON, true);
             bundle(stages, "badglow", BAD_GLOW_JSON, true);
+            bundle(stages, "badthumb", BAD_THUMB_JSON, true);
             bundle(stages, "badwalls", BAD_WALLS_JSON, true);
             bundle(stages, "broken", BEACH_JSON, false);
             bundle(stages, "headless", BEACH_JSON, true);
@@ -399,6 +405,17 @@ static void test_discovery(const char *mods)
     CHECK(recomp_custom_stage_id(8u) == 0xffu);
     CHECK(recomp_custom_stage_thumbnail(67u) == 10u && recomp_custom_stage_thumbnail(68u) == 18u &&
         recomp_custom_stage_thumbnail(1u) == 0xffu);
+    CHECK(recomp_custom_stage_thumb_path(67u, false) != NULL &&
+        strstr(recomp_custom_stage_thumb_path(67u, false), "thumb_4x3.png") != NULL &&
+        recomp_custom_stage_thumb_path(67u, true) != NULL &&
+        strstr(recomp_custom_stage_thumb_path(67u, true), "thumb_16x9.png") != NULL &&
+        recomp_custom_stage_thumb_path(66u, false) == NULL &&
+        recomp_custom_stage_thumb_path(18u, false) == NULL);
+    uint32_t sn = 0u, sw = 0u;
+    CHECK(!recomp_custom_stage_thumb_sprites(67u, &sn, &sw));
+    recomp_custom_stage_set_thumb_sprites(67u, 0x01f00044u, 0x01f00045u);
+    CHECK(recomp_custom_stage_thumb_sprites(67u, &sn, &sw) && sn == 0x01f00044u && sw == 0x01f00045u);
+    CHECK(!recomp_custom_stage_thumb_sprites(66u, &sn, &sw));
     CHECK(strcmp(recomp_custom_stage_name(68u), "s0") == 0 && strcmp(recomp_custom_stage_name(22u), "s5") == 0);
     CHECK(!recomp_custom_stage_is_custom(18u) && !recomp_custom_stage_is_custom(0u));
     CHECK(recomp_custom_stage_tag_allowed(67u) && !recomp_custom_stage_tag_allowed(66u) &&

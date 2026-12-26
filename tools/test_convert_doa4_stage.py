@@ -511,6 +511,50 @@ class TestConvertDoa4Stage(unittest.TestCase):
         body, _, _ = conv._build_doa2u_obj_block(vb, ib, [conv._Submesh(0, 2, 695, blend=True, floor_blend=True)], 0)
         self.assertEqual(struct.unpack_from("<I", body, 0xA0)[0], 0x80000001)
         self.assertEqual(struct.unpack_from("<I", body, 0xAC)[0] & 8, 0)  # floor writes depth
+    def test_doa4_thumbnail_extraction_and_manifest(self) -> None:
+        # Synthetic XPR2 with 1 paletted texture pair: 256x256 linear GPUTEXTUREFORMAT_8
+        # + 256x1 linear GPUTEXTUREFORMAT_8_8_8_8 palette.
+        hdr_sz = 0x800
+        # Two TX2D resource headers (16B table + 40B each)
+        res_tbl = struct.pack(">4sIII", b"TX2D", 0x30, 40, 0x80) + struct.pack(">4sIII", b"TX2D", 0x58, 40, 0x84)
+        # d[4] tiled=0, d[5] = data_offset | fmt_code, d[6] = (w-1) | ((h-1)<<13)
+        tx_idx = struct.pack(">10I", 0, 0, 0, 0, 0, 0x00000002, (255) | (255 << 13), 0, 0, 0)
+        tx_pal = struct.pack(">10I", 0, 0, 0, 0, 0, 0x00010006, (255) | (0 << 13), 0, 0, 0)
+        hdr = bytearray(12 + hdr_sz)
+        struct.pack_into(">4sIII", hdr, 0, b"XPR2", hdr_sz, 0x10400, 2)
+        hdr[16 : 16 + len(res_tbl)] = res_tbl
+        hdr[12 + 0x30 : 12 + 0x30 + 40] = tx_idx
+        hdr[12 + 0x58 : 12 + 0x58 + 40] = tx_pal
+        data = bytearray(0x10400)
+        # Index 1 = red inside the cropped box (x=12..146, y=96..191), index 2 = blue outside it.
+        for y in range(96, 192):
+            for x in range(160):
+                data[y * 256 + x] = 1 if 12 <= x < 147 else 2
+        struct.pack_into(">I", data, 0x10000 + 4, 0xFFE01020)  # ARGB red
+        struct.pack_into(">I", data, 0x10000 + 8, 0xFF1020F0)  # ARGB blue
+        xpr2 = bytes(hdr + data)
+
+        png_4 = conv.extract_doa4_thumbnail(xpr2, 0, 96, widescreen=False)
+        png_16 = conv.extract_doa4_thumbnail(xpr2, 0, 96, widescreen=True)
+        for png, exp_w in ((png_4, 135), (png_16, 180)):
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            w, h = struct.unpack_from(">II", png, 16)
+            self.assertEqual((w, h), (exp_w, 96))
+        # Decompress IDAT of 4:3 PNG and verify cropped red interior (no blue corner pixels).
+        import zlib
+        idat_len = struct.unpack_from(">I", png_4, 33)[0]
+        raw_rows = zlib.decompress(png_4[41 : 41 + idat_len])
+        self.assertEqual(raw_rows[1:5], bytes((224, 16, 32, 255)))
+
+        # Manifest keeps thumbnail_stage_id fallback and adds thumbnail_4x3 / thumbnail_16x9 only when given.
+        m_plain = conv.build_manifest("KYR", None, [])
+        self.assertNotIn("thumbnail_4x3", m_plain)
+        self.assertNotIn("thumbnail_16x9", m_plain)
+        self.assertEqual(m_plain["thumbnail_stage_id"], 8)
+        m_pic = conv.build_manifest("CP", None, [], thumbnails=("thumb_4x3.png", "thumb_16x9.png"))
+        self.assertEqual(m_pic["thumbnail_4x3"], "thumb_4x3.png")
+        self.assertEqual(m_pic["thumbnail_16x9"], "thumb_16x9.png")
+        self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "POL", "CP", "NY", "AQU"})
 
 
 if __name__ == "__main__":

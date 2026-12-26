@@ -26,6 +26,8 @@ static uint8_t custom_entries[8u * 0x18u];         /* reserved page +0xf20 */
 static unsigned stub_custom_count;
 static uint8_t stub_custom_ids[8];
 static bool stub_custom_tag[8];
+static uint32_t stub_custom_thumb_normal[8];
+static uint32_t stub_custom_thumb_wide[8];
 
 unsigned recomp_custom_stages_count(void) { return stub_custom_count; }
 uint8_t recomp_custom_stage_id(unsigned index) { return index < stub_custom_count ? stub_custom_ids[index] : 0xffu; }
@@ -37,6 +39,17 @@ bool recomp_custom_stage_tag_allowed(uint8_t id)
 }
 const char *recomp_custom_stage_name(uint8_t id) { return id == 66u ? "Test Arena" : NULL; }
 uint8_t recomp_custom_stage_thumbnail(uint8_t id) { return id == 66u ? 10u : 18u; }
+bool recomp_custom_stage_thumb_sprites(uint8_t id, uint32_t *normal, uint32_t *wide)
+{
+    for (unsigned i = 0u; i < stub_custom_count; ++i) {
+        if (stub_custom_ids[i] != id) continue;
+        if (stub_custom_thumb_normal[i] == 0u || stub_custom_thumb_wide[i] == 0u) return false;
+        if (normal != NULL) *normal = stub_custom_thumb_normal[i];
+        if (wide != NULL) *wide = stub_custom_thumb_wide[i];
+        return true;
+    }
+    return false;
+}
 static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
 static uint32_t white_storm_live;                  /* at 0x6fe9d8 */
 static uint32_t white_storm_snowman_force;         /* at 0x6ffa0c */
@@ -1461,8 +1474,8 @@ static int test_custom_stages_rows(void)
     else if (recomp_stage_select_row_for_stage(66u) != 22u || recomp_stage_select_row_for_stage(67u) != 23u)
         failed = "row_for_stage regular";
 
-    /* A custom row borrows its thumbnail stage's pictures and draws its name as text;
-       other sprites, and a custom stage without a name, stay the game's. */
+    /* A custom row borrows its thumbnail stage's pictures when no custom picture is installed,
+       and uses its own runner sprite ids when custom pictures are installed. */
     const uint32_t entry = XBOX_KERNEL_DATA_BASE + 0xf20u;
     unsigned opera = 0u;
     while (opera < 21u && *recomp_memory(0x6e22b0u + opera * 0x18u + 1u, 1u) != 10u) ++opera;
@@ -1470,6 +1483,15 @@ static int test_custom_stages_rows(void)
         memcmp(recomp_memory(entry + 8u, 8u), recomp_memory(0x6e22b0u + opera * 0x18u + 8u, 8u), 8u) != 0 ||
         *recomp_memory(entry + 0x18u + 8u, 1u) != 14u))
         failed = "custom thumbnails";
+    stub_custom_thumb_normal[0] = 0x01f00044u;
+    stub_custom_thumb_wide[0] = 0x01f00045u;
+    if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 25u) failed = "rebuild with custom thumb sprites";
+    if (failed == NULL && (*recomp_memory_u32(entry + 8u) != 0x01f00044u ||
+        *recomp_memory_u32(entry + 12u) != 0x01f00045u ||
+        *recomp_memory(entry + 0x18u + 8u, 1u) != 14u))
+        failed = "custom thumb sprite ids";
+    stub_custom_thumb_normal[0] = 0u;
+    stub_custom_thumb_wide[0] = 0u;
     name_sprites = 0u;
     draw_name_sprite(entry, 0x0012caadu);
     if (failed == NULL && (name_sprites != 0u || name_draw == NULL)) failed = "custom name replaces the sprite";

@@ -36,6 +36,12 @@ const char *recomp_custom_stage_name(uint8_t stage_id);
 bool recomp_custom_stage_tag_allowed(uint8_t stage_id);
 /* The retail stage whose Stage Select picture it shows, or 0xff for a retail id. */
 uint8_t recomp_custom_stage_thumbnail(uint8_t stage_id);
+/* Host path to a custom Stage Select PNG named in stage.json, or NULL. */
+const char *recomp_custom_stage_thumb_path(uint8_t stage_id, bool widescreen);
+/* Installed runner sprite ids for a custom stage's 4:3 and 16:9 Stage Select
+   pictures; false when the stage falls back to thumbnail_stage_id. */
+bool recomp_custom_stage_thumb_sprites(uint8_t stage_id, uint32_t *normal, uint32_t *wide);
+void recomp_custom_stage_set_thumb_sprites(uint8_t stage_id, uint32_t normal, uint32_t wide);
 /* A digest of every bundle's id and files (0 with none), for netplay pairing. */
 uint64_t recomp_custom_stages_digest(void);
 /* The stage loader, collision, render, transition, SFX, shadow, light and fog

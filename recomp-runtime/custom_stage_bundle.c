@@ -1466,12 +1466,23 @@ static const char *parse_effects(Json *j, CustomEffects *e)
     return NULL;
 }
 
+static bool safe_bundle_filename(const char *name)
+{
+    if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
+    for (const char *p = name; *p != '\0'; ++p)
+        if (*p == '/' || *p == '\\' || *p == ':') return false;
+    return true;
+}
+
 /* Fills stage from a manifest; NULL on success, else why it was refused. */
-static const char *parse_manifest(const char *text, size_t size, CustomStage *s)
+static const char *parse_manifest(const char *text, size_t size, CustomStage *s,
+    char thumb_4x3[CUSTOM_NAME_SIZE], char thumb_16x9[CUSTOM_NAME_SIZE])
 {
     Json json = {text, text + size, true}, *j = &json;
     char key[64];
     bool first = true;
+    thumb_4x3[0] = '\0';
+    thumb_16x9[0] = '\0';
     s->sfx_bank = SFX_BANK_DEFAULT;
     s->thumbnail = THUMBNAIL_DEFAULT;
     s->shadow = 0.5f;
@@ -1483,7 +1494,13 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s)
             s->sfx_bank = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
         else if (strcmp(key, "thumbnail_stage_id") == 0)
             s->thumbnail = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
-        else if (strcmp(key, "shadow_intensity") == 0) s->shadow = (float)json_number(j);
+        else if (strcmp(key, "thumbnail_4x3") == 0) {
+            json_string(j, thumb_4x3, CUSTOM_NAME_SIZE);
+            if (j->ok && !safe_bundle_filename(thumb_4x3)) return "thumbnail_4x3 must name a file in the stage folder";
+        } else if (strcmp(key, "thumbnail_16x9") == 0) {
+            json_string(j, thumb_16x9, CUSTOM_NAME_SIZE);
+            if (j->ok && !safe_bundle_filename(thumb_16x9)) return "thumbnail_16x9 must name a file in the stage folder";
+        } else if (strcmp(key, "shadow_intensity") == 0) s->shadow = (float)json_number(j);
         else if (strcmp(key, "lighting") == 0) {
             const char *why = parse_lighting(j, s);
             if (why != NULL) return why;
@@ -1586,16 +1603,19 @@ static bool load_bundle(const char *folder, const char *mod, const char *slug, u
     uint8_t *xpr = custom_stage_read_xpr(s->xpr_path, &xpr_size);
     join(path, sizeof path, folder, "collision.bin");
     uint8_t *bin = custom_stage_read_file(path, CUSTOM_BIN_LIMIT, &bin_size);
+    char thumb_4x3[CUSTOM_NAME_SIZE] = {0}, thumb_16x9[CUSTOM_NAME_SIZE] = {0};
     const char *why = NULL;
     if (json == NULL) why = "stage.json is missing";
     else if (xpr == NULL) why = "stage.xpr is missing, too big, damaged or not an unencrypted XPR0";
     else if (bin == NULL) why = "collision.bin is missing or over 512 KB";
-    else why = parse_manifest((const char *)json, json_size, s);
+    else why = parse_manifest((const char *)json, json_size, s, thumb_4x3, thumb_16x9);
     for (unsigned i = 0u; why == NULL && i < s->area_count; ++i)
         if (!collision_valid(bin, bin_size, &s->areas[i])) why = "collision.bin does not hold an area's data";
     if (why == NULL) {
         s->id = id;
         if (s->name[0] == '\0') snprintf(s->name, sizeof s->name, "%s", slug);
+        if (thumb_4x3[0] != '\0') join(s->thumb_4x3_path, sizeof s->thumb_4x3_path, folder, thumb_4x3);
+        if (thumb_16x9[0] != '\0') join(s->thumb_16x9_path, sizeof s->thumb_16x9_path, folder, thumb_16x9);
         s->collision = bin;
         s->collision_size = bin_size;
         bin = NULL;

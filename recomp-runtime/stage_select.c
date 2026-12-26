@@ -463,6 +463,11 @@ static void init_stage_entry(uint32_t address, uint8_t id, uint8_t thumbnail)
     for (uint32_t entry = STAGE_ENTRIES; entry < STAGE_ENTRIES + STAGE_RANDOM_ENTRY * STAGE_ENTRY_SIZE;
          entry += STAGE_ENTRY_SIZE)
         if (guest_byte(entry + 1u) == thumbnail) memcpy(dst + 8u, recomp_memory(entry + 8u, 8u), 8u);
+    uint32_t custom_normal = 0u, custom_wide = 0u;
+    if (recomp_custom_stage_thumb_sprites(id, &custom_normal, &custom_wide)) {
+        memcpy(dst + 8u, &custom_normal, 4u);
+        memcpy(dst + 12u, &custom_wide, 4u);
+    }
 }
 
 static void stage_select_build_rows(void)
