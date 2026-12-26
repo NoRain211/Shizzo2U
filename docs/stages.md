@@ -751,9 +751,9 @@ lights, or stage transitions exist in DOA4's code.
 - Static hall, gallery, statues, chandelier, and backdrop (`obj 10..14`,
   `0x82bbb500`), including baked upside-down geometry below `y = 0` viewed
   through `obj 13`'s shader-35 marble floor (`sub 108, 110, 111`, opacity `tex 25`):
-  opaque geometry `converted`; `obj 11`'s blended mirrored chandelier crystals
-  and additive candle glows below `y = 0` (`sub 4, 6, 7, 11, 12`, plus
-  `obj 10 sub 39`) are currently depth-culled by the type-1 floor (`not converted`).
+  opaque geometry and `obj 11`'s blended mirrored chandelier crystals and
+  additive candle glows below `y = 0` (`sub 4, 6, 7, 11, 12`) are `converted`
+  (split into list `1` ahead of the floor so the floor does not depth-cull them).
   DOA4 runs no planar mirror pass (`0x8245e1b0`) and draws no mirrored fighters
   on `POL`.
 - Screen bloom (`0x824470d8`, `g_834cda90`, `g_82bbb528`): `converted` via

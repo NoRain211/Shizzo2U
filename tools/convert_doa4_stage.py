@@ -379,6 +379,7 @@ class _Submesh(NamedTuple):
     blend: bool = False
     cutout: bool = False
     cull: bool = False
+    under_floor: bool = False
 
 
 def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple[int, int], List[_Submesh]]:
@@ -501,11 +502,14 @@ def _build_doa2u_obj_block(
         sub = bytearray(subblock_size)
         # Block type 3 goes to the depth-sorted blended list (0x288aa0); 0x100 sorts it by
         # its own sphere (0x2871c0). Render states (0x286c00): 1 culls, 8 keeps depth unwritten.
-        # A floor over a mirror image goes to the list before it (1), under the fighters' shadows.
+        # A floor over a mirror image goes to the list before it (1), under the fighters' shadows;
+        # mirrored blended parts below y=0 (e.g. POL chandelier crystals/glows) go in list 1 too so
+        # they draw before the floor writes depth.
         floor = _opacity_uv(part) is not None
-        struct.pack_into("<I", sub, 0x00, 0x80000001 if floor else 0x80000103 if part.blend else 0x80000000)
+        struct.pack_into("<I", sub, 0x00, 0x80000001 if (floor or part.under_floor) else 0x80000103 if part.blend else 0x80000000)
         struct.pack_into("<I", sub, 0x04, subblock_size)
-        struct.pack_into("<I", sub, 0x0C, int(part.cull) | (8 if part.blend and not (part.cutout or floor) else 0))
+        no_zwrite = part.blend and (part.under_floor or not (part.cutout or floor))
+        struct.pack_into("<I", sub, 0x0C, int(part.cull) | (8 if no_zwrite else 0))
         struct.pack_into("<4f", sub, 0x10, *_bounding_sphere(le_vb, stride, indices_le, part.start, part.count + 2))
         mat = part.material or (1, 1, 1, 0, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0, 0)
         struct.pack_into("<4f", sub, 0x20, *mat[4:7], 1.0)
@@ -770,6 +774,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
             for x, u in ((-20, 0), (20, 1))
         )
         candidates.append([ceiling, struct.pack("<6H", *range(6)), [_Submesh(0, 4, 54)], _vb_bounds(ceiling), 0])
+
+    if any(_opacity_uv(part) is not None for cand in candidates for part in cand[2]):
+        candidates = _split_under_floor(candidates)
 
     ox, oy, oz = DOA4_STAGE_META.get(stage_code, {}).get("origin", (0, 0, 0))
     if (ox, oy, oz) != (0, 0, 0):
@@ -1130,6 +1137,64 @@ def _is_floor(a, b, c) -> bool:
     u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
     normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
     return max(a[1], b[1], c[1]) < 0.6 and abs(normal[1]) > 0.7 * math.hypot(*normal)
+
+
+def _split_under_floor(candidates: List[List[object]]) -> List[List[object]]:
+    """Put blended mirrored triangles below y=0 in draw-order list 1, ahead of an opacity floor.
+
+    On stages like POL, mirrored chandelier crystals and additive glows sit below y=0 inside
+    blended meshes; if they stay in list 3, the list-1 opacity floor depth-culls them.
+    """
+    out: List[List[object]] = []
+    floors: List[List[object]] = []
+    for cand in candidates:
+        le_vb, le_ib, parts, bounds, binding = cand
+        if any(_opacity_uv(p) is not None for p in parts):
+            floors.append(cand)
+            continue
+        if bounds[2] >= -0.01 or not any(p.blend for p in parts):
+            out.append(cand)
+            continue
+        stride = _VERTEX_STRIDE[binding]
+        ys = [struct.unpack_from("<f", le_vb, at + 4)[0] for at in range(0, len(le_vb), stride)]
+        indices = struct.unpack(f"<{len(le_ib) // 2}H", le_ib)
+        new_ib = b""
+        new_parts: List[_Submesh] = []
+        changed = False
+        for part in parts:
+            if not part.blend:
+                strip = le_ib[part.start * 2 : (part.start + part.count + 2) * 2]
+                new_parts.append(part._replace(start=len(new_ib) // 2))
+                new_ib += strip
+                continue
+            runs: Dict[bool, List[List[int]]] = {}
+            last = None
+            for i in range(part.count):
+                tri = indices[part.start + i : part.start + i + 3]
+                if len(set(tri)) < 3:
+                    last = None
+                    continue
+                below = max(ys[n] for n in tri) <= 0.01
+                if below == last:
+                    runs[below][-1].append(tri[2])
+                else:
+                    runs.setdefault(below, []).append([tri[0]] * (i % 2) + list(tri))
+                last = below
+            if True not in runs:
+                strip = le_ib[part.start * 2 : (part.start + part.count + 2) * 2]
+                new_parts.append(part._replace(start=len(new_ib) // 2))
+                new_ib += strip
+                continue
+            changed = True
+            for below in (True, False):
+                if below not in runs:
+                    continue
+                strip = _stitch_strips(runs[below])
+                if len(strip) >= 6:
+                    new_parts.append(part._replace(start=len(new_ib) // 2, count=len(strip) // 2 - 2, under_floor=below))
+                    new_ib += strip
+        out.append([le_vb, new_ib, new_parts, bounds, binding] if changed else cand)
+    return out + floors
 
 
 def _split_walls(candidates: List[List[object]], outline) -> List[List[object]]:
