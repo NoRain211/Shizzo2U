@@ -288,8 +288,9 @@ the session ends as `rollback:save-mispredicted` and, like a failed rewind, hand
 to the game's own Live code without stopping the runner (the other player gets
 a non-leaving session-ended notice, whose 5th byte names the end so its log
 shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
-runner on it. See [rollback netcode](rollback-netcode.md) for how the
-game's own lockstep works.
+runner on it. If the other player's session ends first, the save goes ahead
+unless input that already arrived proves the frame wrong. See
+[rollback netcode](rollback-netcode.md) for how the game's own lockstep works.
 
 ## Limits
 

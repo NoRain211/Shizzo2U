@@ -935,6 +935,38 @@ static void testSaveOnMispredictedFrameHandsBack()
     ends();
 }
 
+// The other player's session ends while the save waits: only a frame already proven wrong refuses the write.
+static void checkSaveWhenOpponentEnds(std::uint32_t known, bool allowed)
+{
+    resetWorld();
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+
+    peer.know(known);
+    peer.send();
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_SAVE);
+    CHECK(recomp_kernel_profile_mutation_hook() == allowed);
+    // A second write in the same frame gets the same answer.
+    CHECK(recomp_kernel_profile_mutation_hook() == allowed);
+    CHECK(stops == 0u);
+
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(playerLeaves.empty());
+    // The game's own saves after the session go ahead.
+    CHECK(recomp_kernel_profile_mutation_hook());
+    ends();
+}
+
+static void testSaveWhenOpponentEnds()
+{
+    checkSaveWhenOpponentEnds(12u, true);  // nothing more arrived about frames 12..15
+    checkSaveWhenOpponentEnds(13u, false); // frame 12 was wrong; 13..15 never arrive
+    checkSaveWhenOpponentEnds(60u, false); // every pad arrived with the notice
+}
+
 // A profile write on a frame whose pads all came true changes nothing.
 static void testSaveOnConfirmedFrameGoesAhead()
 {
@@ -2180,6 +2212,7 @@ int main()
     run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
     run("an open profile file closes the window", testProfileFileClosesWindow);
     run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
+    run("a save waiting as the opponent ends refuses a wrong frame", testSaveWhenOpponentEnds);
     run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
     run("pad and rumble routing", testPadAndRumbleRouting);
     run("non-zero active pad routing and rumble", testActivePadNonZero);
