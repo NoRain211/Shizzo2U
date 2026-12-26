@@ -213,6 +213,10 @@ shift their viewport offset in c59. The projections live in guest RAM,
 outside the ranges a Live fight's desync check hashes, so each player keeps
 their own shape.
 
+Converted DOA4 stage surfaces use a separate shader variant in both presenters,
+with DOA4's texture layers, scenery lights and fog. Only blocks marked by the
+stage converter select it; see section 4.1 of `docs/stages.md`.
+
 Both presenters include the pinned upstream SMAA shader and lookup tables.
 `RECOMP_D3D_MSAA=1/2/4/8/16/32` selects main-target samples, with GPU capability
 fallback; `RECOMP_D3D_SMAA=1` applies SMAA 1x Ultra to the resolved image

@@ -394,7 +394,9 @@ Suggested `stage.json` schema (tiered by milestone):
     far, mode (3 linear, 0 off), density}`. The runner answers
     `stage_light_table_load` (`0x00118570`) and `stage_fog_update`
     (`0x00118c90`) with them; a stage without `lights`/`sun_*` or `fog` keeps
-    its unused ID's row.
+    its unused ID's row. `scenery` lights the stage's own DOA4 materials, not
+    the fighters (section 4.1): `sky` and `ground` RGB, up to 4 `lights` as
+    above, and `fog` `{far, far_color, middle, middle_color, near, amount}`.
   - `wind`: now `effects.wind`, a raw `wind_gust_configure` record (section 2.6).
   - `floor_mirror` (optional): reflection plane Y + alpha for water/polished
     floors using the existing `floor_mirror_*` pipeline.
@@ -535,12 +537,13 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` | `frames` (models), `period`, `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `flipbooks[]` (up to 24) | `frames` (models), `period`, `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
+| `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A fighter whose position is in a vehicle's box takes `hit_damage` and the game's own hard wall reaction, thrown along the vehicle's way, and is not hit again for 90 updates. Fighters in a throw or a hold are let be. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, so both online players see the same vehicles. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -640,16 +643,14 @@ whose fight is not at its origin.
 - **Draw states.** A DOA4 draw carries blend (`+0x50`, factors at `+0x54` and
   `+0x58`), alpha test (`+0x60`) and cull (`+0x70`) flags. Blended draws become
   type `3` blocks sorted by their own sphere. Blended draws without an alpha
-  test leave depth unwritten. Glows, which add to the frame (destination factor
-  `1`), are left out: DOA2U's blocks can only blend by alpha.
+  test leave depth unwritten.
 - **Buffers.** A vertex declaration's third dword is its index buffer. Its vertex
   buffer is in the stream record after the elements. They differ on most stages.
-- **Lightmaps.** Baked light is a second texture on UV set 1. Texture stage mode 9
-  modulates it over the first, and texcoord mode `5`, which retail data never
-  uses, selects UV set 1 (`recomp-runtime/game_render_state.c`).
+- **Materials and light.** Layers, highlights, reflections, normal maps, glows,
+  lights and fog are DOA4's (section 4.1).
 - **Hierarchy.** The `Hie` block places each object. A node alone in its tree is
-  scenery and takes its matrix. Trees of several nodes are the joints of animals,
-  spectators and vehicles, which DOA4 animates in code; they are left out.
+  scenery and takes its matrix. Trees of several nodes are the joints of animals
+  and spectators, which DOA4 animates in code; they are left out.
 - **Loose props.** Breakables, debris and effect sprites are modelled around the
   origin and placed by code. An object that would stand where the fight starts
   is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
@@ -660,6 +661,61 @@ whose fight is not at its origin.
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
-- **Not converted.** The camera is DOA2U's, not DOA4's. Lights are matched by eye:
-  DOA4 keeps its own in its executable. DOA4's collision files do not fit these
-  stages (`AQU` and `POL` ship the same test arena), so the walls are measured.
+- **Tatami.** `AQU` holds two mats and a sky dome, nothing else. The mats hang in
+  the open sky in DOA4's file too.
+- **Not converted.** The camera is DOA2U's, not DOA4's. DOA4's screen effects
+  (bloom, depth of field, color levels) are left out. DOA4's collision files do
+  not fit these stages (`AQU` and `POL` ship the same test arena), so the walls
+  are measured.
+
+### 4.1 Stage materials, light and scripts
+
+DOA4 surfaces have up to three textures and their own lights. DOA2U's
+fixed-function path cannot draw them, so the converter marks such a block and the
+presenters draw it with a shader of its own (`stageMaterialSource` in
+`recomp-runtime/d3d_draw_shader.cpp`).
+
+**In the file** (`recomp-runtime/stage_material.h`). Bit `0x10000` of a block's
+lighting word (`+0x68`) marks a stage material. The second dword of each 16-byte
+texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
+
+| Record | Bits | Meaning |
+| --- | --- | --- |
+| first | 0 | lit; else vertex colors only |
+| first | 1 | the texture darkens the highlight too |
+| first | 2 | additive: destination factor `ONE`, black fog |
+| first | 16..31 | updates in which the texture runs once along U, or 0 |
+| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map |
+| later | 4..7 | a layer's DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
+| later | 8 | uses the second UV set |
+
+**At run time.** `game_render_state.c` binds only the first texture of a marked
+block and gives the block's address to the draw adapter while the chunk is drawn.
+`d3d8_draw_adapter.c` reads the other textures from the block. Each stage update
+publishes `lighting.scenery` in `recomp_stage_scenery`. Ambient light goes from
+`ground` to `sky` with the normal's height. Up to four lights add diffuse light and
+a Phong highlight per pixel. Fog goes from nothing at `near` to `amount` at
+`middle` and to full at `far`, and its color from `middle_color` to `far_color`.
+A stage has a highlight mask, environment or normal map only where the DOA4 shader
+number does (`SPECULAR_SHADERS`, `LAST_TEXTURE_ROLE` in the converter).
+
+**Light values.** `DOA4_LIGHTING` in the converter has each stage's scenery lights,
+fighter lights and fog, measured in the light and fog tables of DOA4's executable.
+DOA4 lights the fighters apart from the scenery, and so does the conversion. `AQU`
+has a default daylight: its entry, one lamp 20 m away and black fog, is for another
+place than its file holds. A stage that is not measured gets the same default.
+
+**Casino scripts.** DOA4's stage code draws some objects in turn (tables at
+`0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's
+message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
+four kinds on four lanes.
+
+**Known limits.**
+
+- A mesh holds two UV sets, so a layer or mask that needs a third is left out
+  (Tatami's mats, a Dojo window).
+- Sign pictures cut where DOA4 crossfades them. The flame faces the arena, not
+  the camera.
+- Cars do not change lanes and have no shadow. The converter's `hit_damage`, 40, is
+  a chosen value, not DOA4's.
+- Only the Casino's scripts are converted.
