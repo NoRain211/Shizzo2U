@@ -204,6 +204,15 @@ int main()
         char_shadow_at < source.find("pack_normal.Sample(guest_sampler") &&
         source.find("Texture2D<float> shadow_map : register(t7);") != std::string::npos &&
         source.find("SamplerState shadow_sampler : register(s3);") != std::string::npos, true);
+    // A pack's maps sample the projected coordinate, as the texture itself does.
+    {
+        RecompD3dDrawShaderKey textured{0x112u, 0u, nullptr, false, false, false, false};
+        textured.per_pixel_lighting = true;
+        ok &= expect_flag("lit-projected", recomp_d3d_draw_shader_source(textured, shader_layout, source), true);
+        const size_t divide = source.find("input.texcoord /= input.projected_q;");
+        ok &= expect_flag("lit-projected-maps", divide != std::string::npos &&
+            divide < source.find("float2 p_uv = clamp_uv(input.texcoord"), true);
+    }
     lit.per_pixel_lighting = false;
     ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);

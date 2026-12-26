@@ -1653,7 +1653,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         entry.upscale_job = upscale_job;
         entry.texture = created;
         recompLoadPackSidecars(pack_key, entry.sidecars,
-            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); });
+            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); },
+            [] { return false; });
         // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
         if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
         if (out_sidecars != nullptr) *out_sidecars = entry.sidecars;

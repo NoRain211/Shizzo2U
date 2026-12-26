@@ -3333,7 +3333,8 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.has_linear_upload = linear_bgra;
         entry.view = view;
         recompLoadPackSidecars(pack_key, entry.sidecars,
-            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); });
+            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); },
+            [presenter] { return FAILED(presenter->device->GetDeviceRemovedReason()); });
         try {
             presenter->texture_index.emplace(desc.data, slot);
         } catch (const std::bad_alloc &) {
@@ -5463,7 +5464,12 @@ bool d3d_backend_uses_warp(RecompD3dPresenter *presenter)
 
 bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter)
 {
+#ifdef RECOMP_RTGI
     return presenter->rtgi != nullptr && !presenter->rtgi_failed;
+#else
+    (void)presenter;
+    return false;
+#endif
 }
 
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)

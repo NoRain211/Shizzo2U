@@ -129,6 +129,7 @@ struct RecompShadowScene {
     float last_half_ext = 12.0f;
     uint32_t shrink_frames = 0u;
     bool has_last_map = false;
+    bool map_selected = false;       // this pass chose its light and focus (recomp_shadow_select_map)
     std::vector<RecompShadowStageEntry> stage_cache;
     uint32_t stage_cache_vertices = 0u, stage_cache_indices = 0u;
     float stage_anchor[3]{};
@@ -150,6 +151,7 @@ struct RecompShadowScene {
         fighter_sun = false;
         has_skinned = false;
         has_focus = false;
+        map_selected = false;
     }
 
     void reset()
@@ -779,12 +781,45 @@ inline void recomp_shadow_record_draw(
     if (collect_casters) recomp_shadow_collect_caster(scene, draw, layout);
 }
 
+/* Picks the light and focus for this frame's casters and builds the light's
+   view-projection into last_light_vp. False when there is no light. */
+inline bool recomp_shadow_select_map(RecompShadowScene &scene)
+{
+    float sun_true[3], sun_camera[3];
+    if (!recomp_shadow_pick_sun(scene, sun_true, sun_camera)) return false;
+    float focus[3];
+    float span = 0.0f;
+    const bool fresh_focus = scene.has_skinned || scene.has_focus;
+    if (recomp_shadow_focus(scene, focus, span) && fresh_focus) {
+        float target = std::clamp(span * 1.15f + 4.0f, 7.5f, 16.0f);
+        // In a wide hall the receiver can be much farther away than either
+        // fighter. Include the spread of lit stage props without letting them
+        // move the map centre as the camera turns.
+        if (scene.has_skinned && scene.has_focus && scene.stage_lit_draws != 0u) {
+            for (int a : {0, 2}) {
+                const float reach = std::max(focus[a] - scene.focus_min[a], scene.focus_max[a] - focus[a]);
+                scene.stage_reach = std::max(scene.stage_reach, reach);
+            }
+        }
+        // A prop rotating out of view must not rescale every shadow in the
+        // room. Keep its reach until the stage cache resets. Fighter spread
+        // still contracts normally when it alone widened the map.
+        recomp_shadow_quantize_half_ext(scene, std::max(target, scene.stage_reach));
+        std::memcpy(scene.last_focus, focus, sizeof focus);
+        scene.has_last_focus = true;
+    }
+    if (!recomp_shadow_build_light_vp(sun_camera, focus, scene.last_half_ext, scene.last_light_vp)) return false;
+    std::memcpy(scene.last_sun_dir, sun_camera, sizeof sun_camera);
+    scene.map_selected = true;
+    return true;
+}
+
 /* Builds a packet's caster batch before it replays: fighters
    first, then stage draws, then cached static stage casters off screen whose
-   bounds reach the shadow frustum. With a previous map, an entry is kept when
-   its box, projected by that map's light, overlaps the map on x and y and is
+   bounds reach the shadow frustum. An entry is kept when its box, projected by
+   this frame's light (or the last map's, without one), overlaps the map on x and y and is
    not wholly past the far plane (depth clip is off, so casters behind the
-   light still cast). Before the first map, the reach test is the frustum's
+   light still cast). With neither, the reach test is the frustum's
    half extent plus 4 m on x and z around the fighters. */
 inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const RecompShadowPacketDraw *draws, size_t count)
 {
@@ -849,11 +884,12 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
     scene.stage_cache.erase(std::remove_if(scene.stage_cache.begin(), scene.stage_cache.end(), stale),
         scene.stage_cache.end());
     if (!has_focus) return;
+    const bool has_light = recomp_shadow_select_map(scene) || scene.has_last_map;
     const float reach = scene.last_half_ext + 4.0f;
     const float *const vp = scene.last_light_vp;
     for (RecompShadowStageEntry &entry : scene.stage_cache) {
         if (entry.emitted_frame == scene.caster_frame) continue;
-        if (scene.has_last_map) {
+        if (has_light) {
             float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
             for (uint32_t c = 0u; c < 8u; ++c) {
                 const float x = (c & 1u) ? entry.bmax[0] : entry.bmin[0];
@@ -950,36 +986,12 @@ inline bool recomp_shadow_fighters_drawing(const RecompShadowScene &scene)
     return scene.lit_draws_seen > scene.stage_lit_draws;
 }
 
-/* Picks the light and focus for this frame's casters and builds the light's
-   view-projection into last_light_vp. False leaves no usable map. */
+/* Finishes this frame's light and focus, unless recomp_shadow_collect_casters
+   already did. False leaves no usable map. */
 inline bool recomp_shadow_prepare_map(RecompShadowScene &scene)
 {
-    if (scene.indices.empty()) return false;
-    float sun_true[3], sun_camera[3];
-    if (!recomp_shadow_pick_sun(scene, sun_true, sun_camera)) return false;
-    float focus[3];
-    float span = 0.0f;
-    const bool fresh_focus = scene.has_skinned || scene.has_focus;
-    if (recomp_shadow_focus(scene, focus, span) && fresh_focus) {
-        float target = std::clamp(span * 1.15f + 4.0f, 7.5f, 16.0f);
-        // In a wide hall the receiver can be much farther away than either
-        // fighter. Include the spread of lit stage props without letting them
-        // move the map centre as the camera turns.
-        if (scene.has_skinned && scene.has_focus && scene.stage_lit_draws != 0u) {
-            for (int a : {0, 2}) {
-                const float reach = std::max(focus[a] - scene.focus_min[a], scene.focus_max[a] - focus[a]);
-                scene.stage_reach = std::max(scene.stage_reach, reach);
-            }
-        }
-        // A prop rotating out of view must not rescale every shadow in the
-        // room. Keep its reach until the stage cache resets. Fighter spread
-        // still contracts normally when it alone widened the map.
-        recomp_shadow_quantize_half_ext(scene, std::max(target, scene.stage_reach));
-        std::memcpy(scene.last_focus, focus, sizeof focus);
-        scene.has_last_focus = true;
-    }
-    if (!recomp_shadow_build_light_vp(sun_camera, focus, scene.last_half_ext, scene.last_light_vp)) return false;
-    std::memcpy(scene.last_sun_dir, sun_camera, sizeof sun_camera);
+    if (scene.indices.empty() || (!scene.map_selected && !recomp_shadow_select_map(scene))) return false;
+    scene.map_selected = false;
     scene.has_last_map = true;
     return true;
 }
@@ -1018,7 +1030,20 @@ inline bool recomp_shadow_prepare(
 {
     if (!scene.has_scene || !scene.camera.valid) return false;
     out = {};
-    if (!recomp_motion_invert(scene.camera.view_projection, out.inv_vp)) return false;
+    float inverse[16];
+    if (!recomp_motion_invert(scene.camera.view_projection, inverse)) return false;
+    /* The pass reads the whole target: take its clip space and depth to the
+       scene viewport's before the inverse. */
+    const float *const view = scene.camera.viewport;
+    const float width = static_cast<float>(main_width), height = static_cast<float>(main_height);
+    const float depth_range = view[5] - view[4];
+    const float to_viewport[16] = {
+        width / view[2], 0.0f, 0.0f, 0.0f,
+        0.0f, height / view[3], 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f / depth_range, 0.0f,
+        (width - 2.0f * view[0]) / view[2] - 1.0f, 1.0f - (height - 2.0f * view[1]) / view[3],
+        -view[4] / depth_range, 1.0f};
+    recomp_shadow_mul_mat4(to_viewport, inverse, out.inv_vp);
     if (!(reuse_existing_map && scene.has_last_map) && !recomp_shadow_prepare_map(scene)) return false;
     std::memcpy(out.light_vp, scene.last_light_vp, sizeof out.light_vp);
     const float half_ext = scene.last_half_ext;
@@ -1037,8 +1062,8 @@ inline bool recomp_shadow_prepare(
     out.fog_depth[1] = 1.0f / (kRecompShadowFar - kRecompShadowNear);
 
     if (scene.has_projection && recomp_scene_projection(scene.projection)) {
-        out.fog_depth[2] = scene.projection[10];
-        out.fog_depth[3] = 1.0f / scene.projection[14];
+        out.fog_depth[2] = view[4] + depth_range * scene.projection[10];
+        out.fog_depth[3] = 1.0f / (depth_range * scene.projection[14]);
         const RecompSceneFog &fog = scene.fog;
         if (fog.mode == 1u && std::isfinite(fog.start) && std::isfinite(fog.end) && fog.end != fog.start) {
             out.fog[0] = 1.0f;

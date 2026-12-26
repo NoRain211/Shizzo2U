@@ -32,6 +32,8 @@ Viewport hostViewport(const RecompD3dDrawTargetState &target)
    Vertex color comes from the stream or the admitted fixed-function lighting
    path. Unsupported lighting configurations retain the earlier texture/normal
    fallback. Texture alpha remains independent of lit diffuse RGB. */
+constexpr char kDrawProjectTexcoord[] = "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n";
+
 constexpr char kDrawShaderPrologue[] =
     "cbuffer Transform : register(b0) {\n"
     "    row_major float4x4 wvp[4];\n"
@@ -409,7 +411,7 @@ int buildDrawShaderSource(
                       "    }\n"))
             : "",
         has_table_fog ? "    output.table_fog = output.position.w * table_fog.w + table_fog_color.w;\n" : "",
-        has_texgen ? "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n" : "",
+        has_texgen ? kDrawProjectTexcoord : "",
         has_diffuse ? "input.color" : "reflection_diffuse",
         alpha_discard ? "        if (filter_flags.w > 0.5f && base.a == 0.0f) discard;\n" : "",
         has_refl ? "input.reflection_coord" : "float2(0, 0)",
@@ -767,7 +769,10 @@ bool recomp_d3d_draw_shader_source(
             const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
             const auto ps = compiled_source.find(pixel);
             if (ps == std::string::npos) return false;
-            compiled_source.insert(ps + pixel.size(), kDrawPixelRelight);
+            // The pack's maps sample the projected coordinate, as the texture itself does.
+            const auto project = compiled_source.find(kDrawProjectTexcoord, ps);
+            compiled_source.insert(project == std::string::npos ? ps + pixel.size()
+                : project + sizeof kDrawProjectTexcoord - 1u, kDrawPixelRelight);
         }
     }
     if (pipeline.program_count != 0u) {

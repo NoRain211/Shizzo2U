@@ -288,7 +288,7 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
             if (!draw.has_alpha_mask) {
                 value.alpha = draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE
                     ? 1.0f : draw.material_alpha;
-                if (draw.use_texture_factor || draw.modulate_texture_factor)
+                if (draw.use_texture_factor || draw.modulate_texture_factor || draw.modulate_texture_factor_alpha)
                     value.factor = ((draw.texture_factor >> 24) & 255) / 255.0f;
                 if (draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE) value.test |= 1u << 15;
                 if (draw.use_texture_factor) value.test |= 1u << 16;

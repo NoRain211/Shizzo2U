@@ -131,10 +131,15 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
     check(context.As(&r.context11), "ID3D11DeviceContext4 shared fences unavailable");
     ComPtr<IDXGIDevice> dxgiDevice;
     ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIAdapter1> adapter1;
     check(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice)), "query DXGI device");
     check(dxgiDevice->GetAdapter(&adapter), "get D3D11 adapter");
-    DXGI_ADAPTER_DESC adapterDesc{};
-    check(adapter->GetDesc(&adapterDesc), "describe D3D11 adapter");
+    DXGI_ADAPTER_DESC1 adapterDesc{};
+    check(adapter.As(&adapter1), "query DXGI 1.1 adapter");
+    check(adapter1->GetDesc1(&adapterDesc), "describe D3D11 adapter");
+    // Microsoft's software renderer reports DXR 1.1, but its rays hit nothing here, and it would be far too slow.
+    if (adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+        throw RtgiError{E_NOINTERFACE, "software renderer, no ray tracing"};
     check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0,
         IID_PPV_ARGS(&r.device12)), "D3D12 device unavailable on D3D11 adapter");
     const LUID luid = r.device12->GetAdapterLuid();
@@ -783,7 +788,7 @@ bool d3d_rtgi_is_reusing(const D3dRtgi *r)
     return r != nullptr && r->captureOpen && r->reuse;
 }
 
-void d3d_rtgi_apply(D3dRtgi *r, ID3D11DeviceContext *context, ID3D11RenderTargetView *target,
+bool d3d_rtgi_apply(D3dRtgi *r, ID3D11DeviceContext *context, ID3D11RenderTargetView *target,
     ID3D11ShaderResourceView *color, ID3D11ShaderResourceView *depth, uint32_t depthSamples)
 {
     bool applied = false;
@@ -821,4 +826,5 @@ void d3d_rtgi_apply(D3dRtgi *r, ID3D11DeviceContext *context, ID3D11RenderTarget
         if (!applied) r->historyValid = false;
     }
     if (context) context->ClearState();
+    return applied;
 }

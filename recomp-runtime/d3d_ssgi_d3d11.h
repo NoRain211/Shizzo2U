@@ -362,17 +362,22 @@ bool runRtgiOrFallback(RecompD3dPresenter *presenter)
     if (gi == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed && presenter->rtgi != nullptr &&
         presenter->rtgi_has_draws && presenter->depth_sample != nullptr &&
         presenter->render_target_view != nullptr) {
-        presenter->ssgi_done = true;
         ID3D11ShaderResourceView *color_srv = nullptr;
         if (!d3d_rtgi_is_reusing(presenter->rtgi)) {
-            if (!copyMainToSceneColor(presenter)) return false;
+            if (!copyMainToSceneColor(presenter)) {
+                presenter->ssgi_done = true;
+                return false;
+            }
             color_srv = presenter->ssgi_color_srv;
         }
-        d3d_rtgi_apply(presenter->rtgi, presenter->context, presenter->render_target_view,
+        const bool applied = d3d_rtgi_apply(presenter->rtgi, presenter->context, presenter->render_target_view,
             color_srv, presenter->depth_sample, presenter->msaa);
         invalidateBoundState(presenter);
         presenter->main_dirty = true;
-        return true;
+        if (applied) {
+            presenter->ssgi_done = true;
+            return true;
+        }
     }
 #else
     if (gi == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed) {

@@ -613,8 +613,8 @@ Run either script with `--help` for more options. If you have an older flat
   (`_emissive` or `_emit`) work with either lighting setting. All maps work
   with or without a diffuse replacement.
 - **Ctrl+F12** (**Cmd+F12** on macOS) reloads texture packs. **Ctrl+Shift+F12**
-  or `RECOMP_TEXTURE_FRAME_AT=<present>` queues the next frame's guest textures
-  for export to `textures/dumps/frame-<present>` in the background.
+  exports the next frame's guest textures to `textures/dumps/frame-<present>` in
+  the background; `RECOMP_TEXTURE_FRAME_AT=<present>` exports that frame's.
 - Enable **Texture Dump** (`PNG` or `DDS`) on the launcher's **Gameplay** page
   (or `RECOMP_TEXTURE_DUMP=png|dds`) to dump each texture once to
   `textures/dumps/` for editing.

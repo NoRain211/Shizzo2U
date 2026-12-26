@@ -106,6 +106,11 @@ func intSetting(_ key: String, _ fallback: Int) -> Int {
 func boolSetting(_ key: String, _ fallback: Bool) -> Bool {
     (settings[key] as? NSNumber)?.boolValue ?? fallback
 }
+// On is JSON true, or a filtering level from the minimum up; 1 is off.
+func anisotropySetting() -> Bool {
+    guard let saved = settings["anisotropy"] as? NSNumber else { return false }
+    return CFGetTypeID(saved) == CFBooleanGetTypeID() ? saved.boolValue : saved.intValue >= graphics.anisotropy.minimum
+}
 func stringSetting(_ key: String, _ fallback: String) -> String {
     settings[key] as? String ?? fallback
 }
@@ -269,7 +274,7 @@ final class LauncherView: NSView {
     let lighting = Row("Lighting", "Realistic lights per pixel with smooth normals and PBR-style highlights (alters Xbox look)",
                        graphics.lighting.labels, graphics.lighting.values.firstIndex(of: stringSetting("lighting", "original")) ?? 0, defaultIndex: 0)
     let anisotropy = Row("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles",
-                         graphics.anisotropy.labels, (boolSetting("anisotropy", false) || intSetting("anisotropy", 0) >= graphics.anisotropy.minimum) ? 1 : 0, defaultIndex: 0)
+                         graphics.anisotropy.labels, anisotropySetting() ? 1 : 0, defaultIndex: 0)
     let shadows = Row("Dynamic Shadows", "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
                       graphics.shadows.labels, graphics.shadows.values.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
     let gi = Row("Global Illumination", "SSGI works on all GPUs; RTGI is Windows D3D 11 + DXR 1.1 only (falls back to SSGI on macOS)",

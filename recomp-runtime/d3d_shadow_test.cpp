@@ -83,6 +83,23 @@ int main()
     if (!recomp_shadow_prepare(scene, 1920u, 1080u, true, reused)) return 5;
     if (std::memcmp(reused.light_vp, constants.light_vp, sizeof reused.light_vp) != 0) return 6;
 
+    /* A scene drawn into the left half of the target: its middle pixel is the middle of its own view. */
+    {
+        RecompD3dPresenterDrawCommand half = draw;
+        const float left[6] = {0.0f, 0.0f, 360.0f, 480.0f, 0.25f, 0.75f};
+        std::copy(std::begin(left), std::end(left), half.viewport);
+        RecompShadowScene part;
+        recomp_shadow_record_draw(part, half, layout, 1920u, 1080u, 720u, 480u);
+        RecompShadowConstants split{};
+        if (!recomp_shadow_prepare(part, 1920u, 1080u, false, split)) return 90;
+        // Full-target clip (-0.5, 0) at depth 0.5 against the view's own (0, 0, 0.5).
+        for (int i = 0; i < 4; ++i) {
+            const float seen = -0.5f * split.inv_vp[i] + 0.5f * split.inv_vp[8 + i] + split.inv_vp[12 + i];
+            const float own = 0.5f * constants.inv_vp[8 + i] + constants.inv_vp[12 + i];
+            if (std::fabs(seen - own) > 1e-4f * std::max(1.0f, std::fabs(own))) return 91;
+        }
+    }
+
     /* Reject huge unlit stage shells and skyboxes. */
     scene.reset();
     const Vert sky[3] = {
@@ -662,12 +679,25 @@ int main()
         slant.stage_cache.push_back(cached(14.0f, 15.0f, 20.0f, 0.0f, 1.0f));
         slant.stage_cache.push_back(cached(0.0f, 1.0f, 2.0f, 20.0f, 21.0f));
         const float sun[3] = {2.0f, 1.0f, 0.0f}, focus[3] = {0.5f, 0.9f, 0.0f};
-        recomp_shadow_collect_casters(slant, both + 1, 1u);
+        // Without a light of its own, the pass falls back to the last map's.
+        RecompD3dPresenterDrawCommand lit_fighter = fighter;
+        lit_fighter.directional.count = 0u;
+        const RecompShadowPacketDraw relit{&lit_fighter, blended_layout};
+        recomp_shadow_collect_casters(slant, &relit, 1u);
         if (slant.vertices.size() != 9u) return 36;  // no map yet: the x/z reach drops both
         if (!recomp_shadow_build_light_vp(sun, focus, slant.last_half_ext, slant.last_light_vp)) return 37;
         slant.has_last_map = true;
-        recomp_shadow_collect_casters(slant, both + 1, 1u);
+        recomp_shadow_collect_casters(slant, &relit, 1u);
         if (slant.vertices.size() != 18u || slant.vertices[9] != 14.0f) return 38;
+
+        // The light changes from overhead to that low sun: the pole joins the first map of the new light.
+        const float overhead[3] = {0.0f, 1.0f, 0.0f};
+        if (!recomp_shadow_build_light_vp(overhead, focus, slant.last_half_ext, slant.last_light_vp)) return 92;
+        lit_fighter.directional.count = 1u;
+        std::memcpy(lit_fighter.directional.directions[0], sun, sizeof sun);
+        for (float &c : lit_fighter.directional.colors[0]) c = 1.0f;
+        recomp_shadow_collect_casters(slant, &relit, 1u);
+        if (slant.vertices.size() != 18u || slant.vertices[9] != 14.0f) return 93;
     }
 
     {

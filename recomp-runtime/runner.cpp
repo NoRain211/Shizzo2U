@@ -305,11 +305,22 @@ static const char *hostPadName(unsigned port)
 }
 static const char *pcPadName(unsigned port, void *) { return hostPadName(port); }
 
+/* The graphics rows an environment variable can override for this run, by setting:
+   the choice it started with and the saved one, which closing the page keeps until
+   the player picks another. */
+constexpr unsigned kPcOverridable[] = {
+    RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY, RECOMP_PC_SHADOWS, RECOMP_PC_GI};
+static std::uint8_t pcStarted[RECOMP_PC_SETTING_COUNT], pcSaved[RECOMP_PC_SETTING_COUNT];
+
 static void pcSettingsClosed(void *)
 {
     if (launcherSettings.empty()) return;
     std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
     for (unsigned i = 0u; i < RECOMP_PC_SETTING_COUNT; ++i) choices[i] = recomp_pc_settings_choice(i);
+    for (unsigned s : kPcOverridable) {
+        if (choices[s] == pcStarted[s]) choices[s] = pcSaved[s];
+        else pcStarted[s] = pcSaved[s] = choices[s];
+    }
     if (!recomp_pc_settings_write(launcherSettings, pcStore, choices))
         std::fprintf(stderr, "recomp runner: PC settings not saved; launcher settings unreadable or unwritable\n");
 }
@@ -418,6 +429,7 @@ static void installPcSettings(bool online)
 #endif
     std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
     recomp_pc_settings_read(launcherSettings, pcStore, choices);
+    std::copy(std::begin(choices), std::end(choices), pcSaved);
     // The rows that apply at once show what is running. Online turns the free camera
     // and CPU costumes off for the session, so those rows keep the saved choice.
     choices[RECOMP_PC_UNLOCKS] = unlockAll ? 0u : 1u;
@@ -439,6 +451,7 @@ static void installPcSettings(bool online)
         (gi_env != nullptr && *gi_env != '\0') || gi != 0u) {
         choices[RECOMP_PC_GI] = static_cast<std::uint8_t>(gi);
     }
+    std::copy(std::begin(choices), std::end(choices), pcStarted);
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
         choices[RECOMP_PC_FREE_CAMERA] = recomp_free_camera_enabled() ? 1u : 0u;
@@ -466,8 +479,10 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    for (unsigned s : {RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY, RECOMP_PC_SHADOWS, RECOMP_PC_GI})
-        pcSettingChanged(s, choices[s], nullptr);
+    for (unsigned s : kPcOverridable) pcSettingChanged(s, choices[s], nullptr);
+    // The row is on or off; the variable can also ask for 2x to 8x.
+    if (const char *level = std::getenv("RECOMP_D3D_ANISOTROPY"); level != nullptr && *level != '\0')
+        recomp_d3d_presenter_set_anisotropy(recomp_d3d_parse_anisotropy(level));
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
         recomp_input_host_keyboard_port, rebindConfirmLabel};

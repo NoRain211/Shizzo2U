@@ -191,6 +191,7 @@ struct State {
     /* Async dump worker thread. */
     std::mutex dump_lock;
     std::condition_variable dump_cv;
+    std::condition_variable dump_room_cv;
     std::condition_variable dump_idle_cv;
     std::deque<DumpJob> dump_queue;
     uint64_t dump_queue_bytes = 0u;
@@ -243,6 +244,7 @@ struct State {
                 dump_queue_bytes = dump_queue_bytes >= bytes ? dump_queue_bytes - bytes : 0u;
                 dump_busy = true;
             }
+            dump_room_cv.notify_all();
             RecompTexturePackImage image;
             if (!decodeGuest(job.guest.data(), job.guest.size(), job.format_byte, job.width,
                     job.height, job.levels, job.has_palette ? job.palette : nullptr, job.dds, image)) {
@@ -678,12 +680,11 @@ void recomp_texture_pack_dump(uint64_t key, uint32_t format_byte, uint32_t width
 
     for (const fs::path &dir : targets) {
         const uint64_t job_bytes = guest_bytes + (palette != nullptr ? kPaletteBytes : 0u);
-        std::lock_guard<std::mutex> g(s.dump_lock);
-        if (s.dump_queue_bytes + job_bytes > kDumpQueueBudgetBytes && !s.dump_queue.empty()) {
-            std::fprintf(stderr, "recomp texture pack: dump queue full; skipping %016llx\n",
-                static_cast<unsigned long long>(key));
-            continue;
-        }
+        // Each texture is offered once, so wait for room rather than lose it.
+        std::unique_lock<std::mutex> g(s.dump_lock);
+        s.dump_room_cv.wait(g, [&] {
+            return s.dump_queue.empty() || s.dump_queue_bytes + job_bytes <= kDumpQueueBudgetBytes;
+        });
         s.ensureDumpWorkerLocked();
         DumpJob job;
         job.key = key;

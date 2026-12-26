@@ -2,6 +2,7 @@
 #include "d3d_smooth_normals.h"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -113,6 +114,17 @@ int main()
     const uint16_t degenerate[] = {0, 0, 0};
     const auto unchanged = recomp_d3d_smooth_normals(v, 6u, sizeof(Vertex), layout, degenerate, 3u, 5u);
     if (unchanged.size() != sizeof v || std::memcmp(unchanged.data(), v, sizeof v) != 0) return 8;
+
+    // A mesh collapsed to one point keeps its normals. Smoothing it would visit every vertex once per vertex.
+    {
+        const std::vector<Vertex> point(65535u, Vertex{{1, 2, 3}, {0, 0, 1}, {}});
+        std::vector<uint16_t> each(65535u);
+        for (size_t i = 0u; i < each.size(); ++i) each[i] = static_cast<uint16_t>(i);
+        const auto start = std::chrono::steady_clock::now();
+        const auto kept = recomp_d3d_smooth_normals(point.data(), 65535u, sizeof(Vertex), layout, each.data(), 65535u, 5u);
+        if (kept.size() != 65535u * sizeof(Vertex) || std::memcmp(kept.data(), point.data(), kept.size()) != 0 ||
+            std::chrono::steady_clock::now() - start > std::chrono::seconds(2)) return 20;
+    }
 
     const Vertex quad[] = {
         {{0, 0, 0}, {0, 0, 1}, {}}, {{1, 0, 0}, {0, 0, 1}, {}},

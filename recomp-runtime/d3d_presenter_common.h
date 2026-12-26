@@ -635,9 +635,10 @@ struct RecompPackSidecars {
 };
 
 /* Loads pack_key's sidecars through upload(image), which returns a null H on
-   failure; a kind that fails to upload is rejected so it is not read again. */
-template <typename H, typename Upload>
-void recompLoadPackSidecars(uint64_t pack_key, RecompPackSidecars<H> &out, Upload &&upload)
+   failure; a kind that fails to upload is rejected so it is not read again,
+   unless lost() says the device is gone: its recovery uploads them again. */
+template <typename H, typename Upload, typename Lost>
+void recompLoadPackSidecars(uint64_t pack_key, RecompPackSidecars<H> &out, Upload &&upload, Lost &&lost)
 {
     out = {};
     const uint32_t mask = recomp_texture_pack_sidecar_mask(pack_key);
@@ -653,7 +654,7 @@ void recompLoadPackSidecars(uint64_t pack_key, RecompPackSidecars<H> &out, Uploa
         if (!found) return false;
         dst = upload(image);
         if (dst == nullptr) {
-            recomp_texture_pack_reject_kind(pack_key, kind);
+            if (!lost()) recomp_texture_pack_reject_kind(pack_key, kind);
             return false;
         }
         return true;

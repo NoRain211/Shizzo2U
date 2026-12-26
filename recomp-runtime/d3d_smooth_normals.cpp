@@ -73,7 +73,7 @@ std::vector<uint8_t> recomp_d3d_smooth_normals(
         used[indices[i] - first_vertex] = true;
     }
 
-    std::vector<uint32_t> welded(count), next(count, UINT32_MAX), heads(count, UINT32_MAX);
+    std::vector<uint32_t> welded(count), next(count, UINT32_MAX), heads(count, UINT32_MAX), sizes(count);
     const auto same_position = [&](uint32_t i, uint32_t j) {
         const Vec3 delta = positions[i] - positions[j];
         return dot(delta, delta) <= kWeldTolerance * kWeldTolerance &&
@@ -134,6 +134,7 @@ std::vector<uint8_t> recomp_d3d_smooth_normals(
         }
         next[i] = heads[welded[i]];
         heads[welded[i]] = i;
+        ++sizes[welded[i]];
     }
 
     std::vector<uint32_t> edges;
@@ -180,7 +181,8 @@ std::vector<uint8_t> recomp_d3d_smooth_normals(
 
     std::vector<uint8_t> result(bytes, bytes + static_cast<size_t>(count) * stride);
     for (uint32_t i = 0u; i < count; ++i) {
-        if (!used[i] || boundary[welded[i]] || dot(normals[i], normals[i]) == 0.0f) continue;
+        // Every vertex visits its whole group, so a mesh collapsed to a point would stall the frame.
+        if (!used[i] || boundary[welded[i]] || sizes[welded[i]] > 256u || dot(normals[i], normals[i]) == 0.0f) continue;
         Vec3 sum{};
         for (uint32_t j = heads[welded[i]]; j != UINT32_MAX; j = next[j]) {
             if (same_position(i, j) && dot(normals[i], normals[j]) >= 0.5f) sum = sum + sums[j];

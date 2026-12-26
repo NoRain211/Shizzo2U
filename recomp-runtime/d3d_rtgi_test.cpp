@@ -43,7 +43,9 @@ bool makeTargets(ID3D11Device *device, ID3D11DeviceContext *context, Targets &ou
     desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
     CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &depth)));
     ComPtr<ID3D11DepthStencilView> dsv;
-    const CD3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D24_UNORM_S8_UINT);
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};  // MinGW has no CD3D11 helper for this one
+    dsvDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
     CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(), &dsvDesc, &dsv)));
     context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9f, 0);
     const CD3D11_SHADER_RESOURCE_VIEW_DESC srvDesc(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
@@ -190,6 +192,17 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
             CHECK(!r->failed);
         }
     }
+    // The texture factor's alpha alone can cut a draw out too.
+    auto faded = meshDraw(kWall, 4, kQuad, 6);
+    faded.has_texture = faded.depth.alpha_test_enable = faded.modulate_texture_factor_alpha = true;
+    faded.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
+    faded.depth.alpha_ref = 128;
+    faded.texture_factor = 0x00ffffffu;
+    CHECK(d3d_rtgi_add_draw(r, faded, bc7View.Get(), nullptr));
+    CHECK(r->materials.size() == 1 && r->materials[0].factor == 0);
+    d3d_rtgi_discard(r);
+    // Nothing recorded: the caller must light the scene itself.
+    CHECK(!d3d_rtgi_apply(r, context, t.target.Get(), t.color.Get(), t.depth.Get(), 1));
     return true;
 }
 

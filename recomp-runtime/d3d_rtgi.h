@@ -65,9 +65,10 @@ bool d3d_rtgi_is_reusing(const D3dRtgi *rtgi);
    d3d_rtgi_is_reusing(), as a reused frame does not read it.
    depth: the main depth buffer viewed as R24_UNORM_X8_TYPELESS, a
    Texture2DMS when depth_samples > 1.
-   Leaves target unchanged when nothing was recorded or tracing has failed.
+   Returns false, for the caller to light the scene another way, when nothing
+   was recorded or tracing has failed.
    Clears the recorded draws and leaves the context state cleared. */
-void d3d_rtgi_apply(D3dRtgi *rtgi, ID3D11DeviceContext *context,
+bool d3d_rtgi_apply(D3dRtgi *rtgi, ID3D11DeviceContext *context,
     ID3D11RenderTargetView *target,
     ID3D11ShaderResourceView *color, ID3D11ShaderResourceView *depth,
     uint32_t depth_samples);
