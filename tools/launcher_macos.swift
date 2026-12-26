@@ -253,7 +253,7 @@ final class LauncherView: NSView {
                  ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
     let lighting = Row("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
-    let vrr = Row("VRR", "Allows variable refresh rate when the display supports it; falls back to vsync otherwise",
+    let vrr = Row("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled",
                   ["Off", "On"], boolSetting("vrr", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
     let surround = Row("Output", "5.1 plays the game's native surround mix", ["Stereo", "5.1"],
                        boolSetting("surround", false) ? 1 : 0, defaultIndex: 0, section: "Sound")
@@ -1295,7 +1295,7 @@ final class LauncherView: NSView {
         case 12 where noMod, 116: switchPage(-1) // Q, PageUp
         case 14 where noMod, 121: switchPage(1) // E, PageDown
         case 36, 76, 49: accept() // Return, Enter, Space
-        case 53: back(canClose: true) // Esc
+        case 53 where !event.isARepeat: back(canClose: true) // Esc
         case 51: back(canClose: false) // Backspace never quits the window
         default: super.keyDown(with: event); return
         }
@@ -2078,7 +2078,7 @@ final class KeyBindingsView: NSView {
         case 25: return "9"
         case 51: return "Backspace"
         case 48: return "Tab"
-        case 36, 76: return "Enter"
+        case 36: return "Enter" // the game has no keypad Enter
         case 56, 60: return "Shift"
         case 59, 62: return "Ctrl"
         case 53: return "Esc"
@@ -2102,6 +2102,8 @@ final class KeyBindingsView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // A held key must not bind itself or close the editor.
+        if event.isARepeat { return }
         if listening >= 0 {
             if let name = Self.keyName(from: event.keyCode) { applyKey(name) }
             return
