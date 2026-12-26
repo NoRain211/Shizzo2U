@@ -192,6 +192,12 @@ static unsigned load(CustomStage stages[CUSTOM_STAGE_MAX])
 
 static void test_parse(CustomStage *stages)
 {
+    write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"
+        " \"instances\": [{\"pos\": [1, 0, 2], \"rot\": [0, 90, 0]}]}]}");
+    CHECK(load(stages) == 1u);
+    CHECK(NEAR(stages[0].effects.flipbooks[0].spin[1], 1.5f));
+    CHECK(NEAR(stages[0].effects.flipbooks[0].instances[0].rot[1], 90.0f));
+
     write_bundle(EFFECTS);
     CHECK(load(stages) == 1u);
     const CustomEffects *e = &stages[0].effects;
@@ -200,6 +206,7 @@ static void test_parse(CustomStage *stages)
     CHECK(e->flipbook_count == 1u && e->flipbooks[0].frame_count == 3u && e->flipbooks[0].period == 6u);
     CHECK(strcmp(e->flipbooks[0].rot_order, "xzy") == 0);
     CHECK(e->flipbooks[0].instances[0].fade == 0 && e->flipbooks[0].instances[0].phase == 2u);
+    CHECK(NEAR(e->flipbooks[0].spin[1], 0.0f) && NEAR(e->flipbooks[0].instances[0].rot[1], 0.0f));
     CHECK(e->light_pool_count == 2u && e->rig_count == 1u && e->rigs[0].has_flash);
     CHECK(e->rigs[0].lights[0] == 1 && e->rigs[0].lights[2] == -1);
     float ambient;
@@ -248,6 +255,12 @@ static void test_parse(CustomStage *stages)
     /* Electrocution draws toward the arcs' gaps, so it needs them. */
     write_bundle("{\"electrocution\": {}}");
     CHECK(load(stages) == 0u);
+
+    write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"
+        " \"instances\": [{\"pos\": [1, 0, 2], \"rot\": [0, 90, 0]}]}]}");
+    CHECK(load(stages) == 1u);
+    CHECK(NEAR(stages[0].effects.flipbooks[0].spin[1], 1.5f));
+    CHECK(NEAR(stages[0].effects.flipbooks[0].instances[0].rot[1], 90.0f));
 
     write_bundle(EFFECTS);
     CHECK(load(stages) == 1u);
@@ -304,6 +317,16 @@ static void test_flipbook(const CustomEffects *e)
         memcpy(m, t, sizeof m);
     }
     for (unsigned i = 0u; i < 9u; ++i) CHECK(NEAR(basis[i], m[i]));
+
+    /* Per-instance rot and continuous spin combine with the flipbook's base rot. */
+    CustomFlipbook spun = {0};
+    strcpy(spun.rot_order, "xyz");
+    spun.rot[1] = 10.0f;
+    spun.spin[1] = 2.0f;
+    CustomFlipbookInstance inst = {.rot = {0.0f, 35.0f, 0.0f}, .scale = {1.0f, 1.0f, 1.0f}};
+    custom_effects_flipbook_basis(&spun, &inst, 22u, basis);
+    const float rad = (10.0f + 35.0f + 44.0f) * pi / 180.0f;
+    CHECK(NEAR(basis[0], cosf(rad)) && NEAR(basis[2], -sinf(rad)) && NEAR(basis[6], sinf(rad)) && NEAR(basis[8], cosf(rad)));
 }
 
 static void set_camera(float x, float y, float z)

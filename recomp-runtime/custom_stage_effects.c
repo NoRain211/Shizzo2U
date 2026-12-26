@@ -323,7 +323,8 @@ void custom_effects_flipbook_basis(const CustomFlipbook *f, const CustomFlipbook
     for (unsigned i = 0u; i < 3u; ++i) {
         const char axis = f->rot_order[i];
         const unsigned k = (unsigned)(axis - 'x');
-        float degrees = f->rot[k];
+        float degrees = f->rot[k] + in->rot[k];
+        if (f->spin[k] != 0.0f) degrees += fmodf(f->spin[k] * (float)frames, 360.0f);
         if (f->wobble_period[k] != 0u) {
             const uint64_t step = (in->phase + (uint64_t)frames) % f->wobble_period[k];
             degrees += f->wobble[k] * sinf(6.28318530717959f * (float)step / (float)f->wobble_period[k]);

@@ -34,9 +34,9 @@ enum {
     CUSTOM_FADE_MAX = 192,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
-    CUSTOM_FLIPBOOK_MAX = 24,
+    CUSTOM_FLIPBOOK_MAX = 64,
     CUSTOM_FLIPBOOK_FRAME_MAX = 64,
-    CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
+    CUSTOM_FLIPBOOK_INSTANCE_MAX = 64,
     CUSTOM_LIGHT_POOL_MAX = 16,
     CUSTOM_LIGHT_RIG_MAX = 8,
     CUSTOM_RIG_MODEL_MAX = 16,
@@ -64,19 +64,19 @@ typedef struct CustomFadePiece {
 } CustomFadePiece;
 
 typedef struct CustomFlipbookInstance {
-    float pos[3], scale[3];
+    float pos[3], rot[3], scale[3];
     uint32_t phase;
     int32_t fade; /* the CustomFadePiece whose alpha it takes, or -1 */
 } CustomFlipbookInstance;
 
-/* Models drawn in turn as one looping animation, with a sine wobble on each
-   axis. rot_order names the rotations in the order their matrices multiply
-   after the scale, as "xyz" does for a placement's rot. */
+/* Models drawn in turn as one looping animation, with a per-update spin and a
+   sine wobble on each axis. rot_order names the rotations in the order their
+   matrices multiply after the scale, as "xyz" does for a placement's rot. */
 typedef struct CustomFlipbook {
     uint32_t frames[CUSTOM_FLIPBOOK_FRAME_MAX];
     unsigned frame_count, instance_count;
     uint32_t period;
-    float rot[3];
+    float rot[3], spin[3];
     float wobble[3];
     uint32_t wobble_period[3];
     char rot_order[4];

@@ -540,7 +540,7 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
@@ -653,8 +653,9 @@ whose fight is not at its origin.
 - **Materials and light.** Layers, highlights, reflections, normal maps, glows,
   lights and fog are DOA4's (section 4.1).
 - **Hierarchy.** The `Hie` block places each object. A node alone in its tree is
-  scenery and takes its matrix. Trees of several nodes are the joints of animals
-  and spectators, which DOA4 animates in code; they are left out.
+  scenery and takes its matrix. Trees of several nodes are the rigid-bone joints
+  of animals and spectators, which DOA4 animates from `S<CODE>_DAT.BIN`
+  (section 4.1); unconfigured actor trees are left out.
 - **Loose props.** Breakables, debris and effect sprites are modelled around the
   origin and placed by code. An object that would stand where the fight starts
   is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
@@ -741,6 +742,37 @@ message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
 four kinds on four lanes. Falling rain and mist curtains (`0x151` cylinder and
 `0x152` sheet, `0x825b92c8`/`0x825b9508`/`0x825b9b00`) become `effects.rain`
 with flag `32` (`STAGE_MATERIAL_RAIN`).
+
+**Spectators and animals.** Of the seven converted stages, three populate
+animated rigid-bone characters or animals during a fight (all rigid per-bone
+meshes evaluated via `0x825625a0` / `0x82564770` using `Rx * Ry * Rz` Euler
+angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
+
+- **`CP` (Casino Street):** 30 human spectators across 7 rigs (`Obj 0..104`, 15
+  bones each; table `0x82bd01c0`, init `0x825b8258`, behavior→anim `0x825b6040`,
+  animations `SCP_DAT.BIN[2..21]`). The converter bakes all 28 street and casino
+  spectators (`CP[0..27]`, omitting the 2 distant off-street block walkers
+  `CP[28..29]` on `0x82bd0ae0`) into 13 flipbooks (`+108` models, `+6` textures,
+  `+774 KB` header, `+6.34 MB` data), excluded from the mirror pass as in DOA4.
+- **`RAY` (Laboratory):** 53 scientists across 7 rigs (`Obj 0..104`, 15 bones
+  each; groups `0x82ecbfe8`, standing tables `0x82bb81c0..0x82bb8410`, walking
+  loops `0x8350e8d0`/`0x8350ec70`/`0x8350f110`, anim lists `0x82ecbfb0`, init
+  `0x826884b8`, animations `SRAY_DAT.BIN[2..6]`). All 53 are baked into 7
+  flipbooks (`+82` models, `+1` texture, `+631 KB` header, `+4.85 MB` data): 38
+  standing and 15 walking around the circular galleries via `flipbooks[].spin`.
+- **`TS2` (Temple Hall):** 20 Japanese macaques sharing one 16-bone rig
+  (`Obj 0..15`, `tex 105`; 16 perched `0x82f3cb30..0x82f3cfe0` and 4 ledge
+  monkeys `0x82f3d030..0x82f3dfc0`, static ctors `0x82b37f00..0x82b3cc00`,
+  animations `STS2_DAT.BIN[3..47]`). All 20 are baked into 6 flipbooks (`+66`
+  models, `+1` texture, `+500 KB` header, `+3.52 MB` data) at their primary
+  perches.
+- **`POL`, `NY`, `KYR`, `AQU`:** None during a fight. All four `STAGE_*.TP` files
+  have 0 multi-node `Hie` actor trees; `POL` (`0x82667c78`) draws 5 static
+  objects and gates extra actors on `g_83023088 == 1` (Story cutscene); `KYR`
+  (`0x82623070`) draws 34 static room objects with a no-op update (`0x82492830`);
+  `AQU` (`0x8256c240`) draws 3 static objects and footstep dust only; `NY`
+  (`0x82651510..0x8265df20`) makes zero calls to the skeleton/actor runtime and
+  `SNY_DAT.BIN` holds only collision, one XVP, and cloth curtains.
 
 **Known limits.**
 

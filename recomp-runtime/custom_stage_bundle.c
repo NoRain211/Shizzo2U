@@ -720,6 +720,7 @@ static void parse_flipbook_instance(Json *j, CustomFlipbookInstance *in)
     in->fade = -1;
     while (json_member(j, &first, key, sizeof key)) {
         if (strcmp(key, "pos") == 0) json_vec3(j, in->pos);
+        else if (strcmp(key, "rot") == 0) json_vec3(j, in->rot);
         else if (strcmp(key, "scale") == 0) json_vec3(j, in->scale);
         else if (strcmp(key, "phase") == 0) in->phase = json_uint(j, 0x7fffffffu);
         else if (strcmp(key, "fade_model") == 0) in->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
@@ -743,6 +744,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
         else if (strcmp(key, "scene") == 0) f->hidden = !json_bool(j);
         else if (strcmp(key, "mirror") == 0) f->unmirrored = !json_bool(j);
         else if (strcmp(key, "rot") == 0) json_vec3(j, f->rot);
+        else if (strcmp(key, "spin") == 0) json_vec3(j, f->spin);
         else if (strcmp(key, "wobble") == 0) json_vec3(j, f->wobble);
         else if (strcmp(key, "wobble_period") == 0) {
             int32_t periods[3] = {0, 0, 0};
@@ -755,7 +757,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
                 return "a flipbook's rot_order is not an order of x, y and z";
         } else if (strcmp(key, "instances") == 0) {
             while (json_element(j, &each)) {
-                if (f->instance_count == CUSTOM_FLIPBOOK_INSTANCE_MAX) return "more than 32 flipbook instances";
+                if (f->instance_count == CUSTOM_FLIPBOOK_INSTANCE_MAX) return "more than 64 flipbook instances";
                 parse_flipbook_instance(j, &f->instances[f->instance_count++]);
             }
         } else {
@@ -1254,7 +1256,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         if (strcmp(key, "fade") == 0) why = parse_fade(j, e);
         else if (strcmp(key, "flipbooks") == 0) {
             while (why == NULL && json_element(j, &each)) {
-                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 24 flipbooks";
+                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 64 flipbooks";
                 why = parse_flipbook(j, &e->flipbooks[e->flipbook_count++]);
                 e->mirrors |= e->flipbooks[e->flipbook_count - 1u].hidden;
             }

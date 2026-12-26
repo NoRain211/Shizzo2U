@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 import sys
 import unittest
@@ -398,6 +399,37 @@ class TestConvertDoa4Stage(unittest.TestCase):
         # Terminator + sentinel + indices
         self.assertEqual(struct.unpack_from("<II", body, 0x1C0), (0, 0x12345678))
         self.assertEqual(struct.unpack_from("<8H", body, idx_off), (0, 1, 2, 3, 4, 5, 6, 7))
+
+    def test_spectator_bone_fk_and_flipbooks(self) -> None:
+        # Two-bone rigid chain: root at y=1.0 rotated +90 deg around Y, child offset (0, 0.5, 1.0) unrotated.
+        tree = [(0, -1, (0.0, 0.0, 0.0)), (1, 0, (0.0, 0.5, 1.0))]
+        frame = (0.0, 1.0, 0.0, 0.0, math.pi / 2, 0.0, 0.0, 0.0, 0.0)
+        mats = conv._eval_actor_bones(tree, frame)
+        # Child origin (0, 0.5, 1.0) rotated +90 around Y in row-vector D3D lands at (+1.0, 1.5, 0.0).
+        self.assertAlmostEqual(mats[1][12], 1.0, places=5)
+        self.assertAlmostEqual(mats[1][13], 1.5, places=5)
+        self.assertAlmostEqual(mats[1][14], 0.0, places=5)
+
+        # Orbit offset places actor at (+10, 0, 0) rotated 180 deg around Y so +spin walks forward along -Z.
+        orbit_mats = conv._eval_actor_bones(tree, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), orbit=(10.0, 180.0, 0.1))
+        self.assertAlmostEqual(orbit_mats[1][12], 10.0, places=5)
+        self.assertAlmostEqual(orbit_mats[1][13], 0.5, places=5)
+        self.assertAlmostEqual(orbit_mats[1][14], -1.0, places=5)
+
+        # Manifest emits spectator flipbooks with per-instance rot, spin, mirror=False, and excludes frames from models.
+        specs = [
+            {"frames": [1, 2], "period": 60, "spin": (0.0, 0.0, 0.0), "instances": ((8.95, 0.1, 0.0, -90.0),), "mirror": False},
+            {"frames": [3, 4], "period": 61, "spin": (0.0, -0.12, 0.0), "instances": ((0.0, -0.24, 0.0, 36.0),), "mirror": False},
+        ]
+        shapes = [{(-4.0, 0.0, 0.0), (4.0, 3.0, 0.0)}] + [{(-0.3, 0.0, -0.3), (0.3, 1.7, 0.3)}] * 4
+        manifest = conv.build_manifest("RAY", None, shapes, spectators=specs)
+        self.assertEqual(manifest["models"], [{"model_index": 0}])
+        books = manifest["effects"]["flipbooks"]
+        self.assertEqual(len(books), 2)
+        self.assertEqual(books[0]["frames"], [1, 2])
+        self.assertEqual(books[0]["mirror"], False)
+        self.assertEqual(books[0]["instances"][0]["rot"], [0.0, -90.0, 0.0])
+        self.assertEqual(books[1]["spin"], [0.0, -0.12, 0.0])
 
 
 if __name__ == "__main__":
