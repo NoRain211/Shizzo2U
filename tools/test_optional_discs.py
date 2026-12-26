@@ -70,6 +70,17 @@ def fake_doa3_costume_import(cmd):
     return 0
 
 
+def fake_doa4_costume_import(cmd):
+    mods = Path(cmd[cmd.index("--out") + 1])
+    christie = Path(cmd[cmd.index("--christie-dir") + 1]) / "cos00.cat"
+    mods.mkdir(parents=True, exist_ok=True)
+    (mods / optional_discs.DOA4_COSTUMES_RECEIPT).write_text(
+        json.dumps({"christie": christie.is_file(), "layout": optional_discs.DOA4_COSTUMES_LAYOUT}) + "\n",
+        encoding="utf-8",
+    )
+    return 0
+
+
 def make_doa4_iso(path):
     make_xdvdfs(path, {"SOUND/bgm_stream.xwb": b"DNBW", "snd.afs": b"AFS\0"})
 
@@ -449,12 +460,19 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(plan["doa4"]["missing"], ["costumes"])
         self.assertIn("DOA4 costumes", plan["doa4"]["summary"])
 
-        run = Mock(return_value=0)
+        # An importer exit of 0 without a receipt is not a finished import; keep offering it.
+        out = io.StringIO()
+        optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=Mock(return_value=0), output=out)
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        self.assertIn("Warning: DOA4 costumes", out.getvalue())
+
+        run = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run, output=io.StringIO())
         self.assertEqual(
             [c.args[0][1:] for c in run.call_args_list],
             [[str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
               "--disc", str(self.root / "private" / "play-disc"),
+              "--christie-dir", str(self.root / "private" / "christie"),
               "--out", str(self.root / "mods")]],
         )
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
@@ -464,7 +482,7 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "private" / "christie" / "cos00.cat").write_bytes(b"cat")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
-        run2 = Mock(return_value=0)
+        run2 = Mock(side_effect=fake_doa4_costume_import)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
@@ -498,6 +516,7 @@ class ImportAndCliTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         for game in ("doa3", "doa4"):
             (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        fake_doa4_costume_import(["--christie-dir", str(self.root), "--out", str(self.root / "mods")])
         venv = self.root / "private/venv"
         python = str(venv / "bin/python3")
         with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \

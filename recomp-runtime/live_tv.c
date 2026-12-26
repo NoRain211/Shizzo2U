@@ -628,11 +628,13 @@ static void reset_tv(bool keep_end)
     if (!keep_end) drop_shadow_end(recomp_live_tv_guest_ready());
     const ShadowEnd end = tv.end;
     const uint32_t seq = tv.shadow_msg08_seq;
+    const uint32_t closing_ina = keep_end ? tv.shadow_closing_ina : 0u;
     memset(&tv, 0, sizeof tv);
     tv.backend = backend;
     tv.native_ui = native_ui;
     tv.logon_generation = recomp_live_client_logon_generation();
     tv.end = end;
+    tv.shadow_closing_ina = closing_ina;
     if (end.step != TV_END_NONE) tv.shadow_msg08_seq = seq;
     recomp_live_tv_input_reset();
     recomp_live_transport_set_guest_send_interceptor(backend != NULL ? tv_guest_send_interceptor : NULL);

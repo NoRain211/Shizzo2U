@@ -187,7 +187,7 @@ def _has_doa3_costumes(root):
 
 
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
-DOA4_COSTUMES_LAYOUT = 4
+DOA4_COSTUMES_LAYOUT = 5
 
 
 def _doa4_costumes_available(root):
@@ -218,16 +218,7 @@ def _has_doa4_costumes(root):
         except (OSError, ValueError):
             pass
         return False
-    # Christie support shipped with receipts. A failed conversion can leave only
-    # some of her costumes on disk, so those files alone cannot prove completion.
-    if need_christie:
-        return False
-    # Legacy complete imports before the receipt existed (re-import if old rNN replacements remain).
-    if not any(mods.glob("*/costumes/*/*.mcl")):
-        return False
-    if any(mods.glob("*/costumes/*/r[0-9][0-9].xpr")):
-        return False
-    return True
+    return False
 
 
 def _has_doa4_voices(root):
@@ -369,14 +360,14 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         str(disc_path),
         "--disc",
         str(_christie_disc_dir(root)),
+        "--christie-dir",
+        str(Path(root) / "private" / "christie"),
         "--out",
         str(mods),
     ])
-    if code == 0:
-        mods.mkdir(parents=True, exist_ok=True)
-        receipt = mods / DOA4_COSTUMES_RECEIPT
-        payload = {"christie": _christie_base_costume_present(root), "layout": DOA4_COSTUMES_LAYOUT}
-        receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+    # Only the importer knows whether the installed set is complete.
+    if code == 0 and not _has_doa4_costumes(root):
+        return 1
     return code
 
 

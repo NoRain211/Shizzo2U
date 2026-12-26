@@ -1269,6 +1269,22 @@ class BoosterLayoutTests(unittest.TestCase):
                 turned = {1: -costume_format.np.eye(3)}
                 self.assertEqual(costume_doa3_physics.convert_physics(header + section, turned), section)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_kind5_rotates_normal_bias_with_its_nodes(self):
+        np = costume_format.np
+        # Record at 16, one node row at 64, chain header at 80 and one bias row at 92.
+        section = bytearray(struct.pack("<4I", 5, 16, 0xFF, 0) + bytes(100))
+        section[16] = 6
+        struct.pack_into("<I4x2I", section, 16 + 0x1C, 64, 80, 80)
+        struct.pack_into("<4f", section, 64, 1.0, 2.0, 3.0, 0.0)
+        struct.pack_into("<3I", section, 80, 1, 0, 92)
+        struct.pack_into("<HH3fI", section, 92, 0, 0, 4.0, 5.0, 6.0, 0)
+        struct.pack_into("<H", section, 112, 0xFFFF)
+        turn = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        out = costume_doa3_physics.convert_physics(struct.pack("<5I", 0, 0, 20, 0, 0) + section, {6: turn})
+        self.assertEqual(struct.unpack_from("<3f", out, 64), (-2.0, 1.0, 3.0))
+        self.assertEqual(struct.unpack_from("<3f", out, 96), (-5.0, 4.0, 6.0))
+
     def test_folder_pairs_match_mixed_case_within_one_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)

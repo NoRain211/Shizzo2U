@@ -184,35 +184,267 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
         self.assertIsNone(seen_tasks[0][8])
         self.assertEqual(seen_tasks[0][9], bytes(cat))
 
-    @unittest.skipIf(costume_format.np is None, "numpy not installed")
-    def test_shoulder_joints_use_bone_origin_pivots_while_keeping_other_anchors(self):
+    @staticmethod
+    def _template_cat(pivots):
         np = costume_format.np
-        # Build a minimal template CAT whose shoulder (8->0, 14->0) and neck (1->0)
-        # joints all carry shifted DOA2U/DOA3 spline pivots in rows 6..9.
-        def make_template_cat(pivots):
-            sec = bytearray(4 * (len(pivots) + 1))
-            for idx, (a, b, rows6_9) in enumerate(pivots):
-                rec = len(sec)
-                struct.pack_into("<I", sec, 4 * idx, rec)
-                sec += bytes(12) + bytes(-len(sec) % 16)
-                fb = len(sec)
-                sec += np.eye(3, 4, dtype="<f4").repeat(2, axis=0).tobytes()
-                sec += struct.pack("<16f", *rows6_9)
-                ib = len(sec)
-                sec += bytes(4)
-                struct.pack_into("<2I4B", sec, rec, ib, fb, idx, a, b, 1)
-            return struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        sec = bytearray(4 * (len(pivots) + 1))
+        for idx, (a, b, rows6_9) in enumerate(pivots):
+            rec = len(sec)
+            struct.pack_into("<I", sec, 4 * idx, rec)
+            sec += bytes(12) + bytes(-len(sec) % 16)
+            fb = len(sec)
+            sec += np.eye(3, 4, dtype="<f4").repeat(2, axis=0).tobytes()
+            sec += struct.pack("<16f", *rows6_9)
+            ib = len(sec)
+            sec += bytes(4)
+            struct.pack_into("<2I4B", sec, rec, ib, fb, idx, a, b, 1)
+        return struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
 
+    @staticmethod
+    def _grid_shoulder(sign=1.0, scale=1.0):
+        """Triangle-soup shoulder patch with weight 0..16 columns and interior 0/16 vertices."""
+        np = costume_format.np
+        cols_w = (0, 0, *range(1, 16), 16, 16)
+        xs = np.linspace(0.0, 0.09, len(cols_w)) * scale
+        ys = np.array([0.0, 0.04, 0.08])
+        coords = {}
+        for r, y in enumerate(ys):
+            for c, x in enumerate(xs):
+                coords[(r, c)] = np.array([sign * x, y, 0.01 * ((r + c) % 3)])
+        verts, raw = [], []
+        n = len(xs)
+
+        def emit(i):
+            r, c = divmod(i, n)
+            pos = coords[(r, c)]
+            verts.append([*pos, 0.0, 0.0, 1.0, 0.0, 0.0])
+            w = cols_w[c] / 16.0
+            raw.append([1.0 - w, w])
+
+        for r in range(len(ys) - 1):
+            for c in range(n - 1):
+                a, b = r * n + c, r * n + c + 1
+                d, e = (r + 1) * n + c, (r + 1) * n + c + 1
+                for tri in ((a, b, e), (a, e, d)):
+                    for i in tri:
+                        emit(i)
+        indices = []
+        for k in range(0, len(verts), 3):
+            indices += [k, k + 1, k + 2, -1]
+
+        def boundary_mean(target):
+            pts = [
+                coords[(r, c)] for r in range(len(ys)) for c in range(n)
+                if (r in (0, len(ys) - 1) or c in (0, n - 1)) and cols_w[c] == target
+            ]
+            return np.unique(np.round(pts, 6), axis=0).mean(0)
+
+        return (
+            np.array(verts, dtype=np.float32),
+            np.array(raw, dtype=np.float32),
+            np.array(indices, dtype=np.int32),
+            boundary_mean(0),
+            boundary_mean(16),
+            coords,
+        )
+
+    @staticmethod
+    def _doa2_shoulder_pose(points, weights, pivot, offset_a, rot_a):
+        """Exact DOA2.xbe section-D joint bend for a single shoulder pose."""
+        np = costume_format.np
+        r6, r7, r8, r9 = [pivot[i, :3].astype(float) for i in range(4)]
+        R = rot_a.T
+        t = -(offset_a @ R)
+        out = np.asarray(points, dtype=float).copy()
+        for k, (p, w) in enumerate(zip(points, weights)):
+            if w == 16:
+                out[k] = (p + offset_a) @ R + t
+                continue
+            if w == 0:
+                continue
+            s = w / 16.0
+            w0, w1, w2 = (1 - s) * (1 - 2 * s), s * (2 * s - 1), 4 * s * (1 - s)
+            A = np.zeros((3, 3))
+            for i in range(3):
+                a = np.eye(3)[i]
+                b = R[i]
+                mid = a + b
+                length = np.linalg.norm(mid)
+                if length:
+                    mid /= length
+                A[i] = w0 * a + w1 * b + w2 * mid
+
+            def unit(x):
+                length = np.linalg.norm(x)
+                return x / length if length else x
+
+            def reject(a, b):
+                bb = b @ b
+                return a - b * ((a @ b) / bb) if bb and (a @ b) else a
+
+            A[2] = unit(A[2])
+            A[1] = unit(reject(A[1], A[2]))
+            A[0] = unit(reject(reject(A[0], A[2]), A[1]))
+            origin = w0 * r6 + w1 * (r7 @ R + t) + w2 * 0.5 * ((r8 @ R + t) + r9)
+            rest_offset = (1 - s) * r6 + s * (r7 - offset_a)
+            out[k] = (p - rest_offset) @ A + origin
+        return out
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_joints_use_stock_boundary_centroid_pivots(self):
+        np = costume_format.np
+        neck_piv = (0.0, 0.014, 0.012, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.014, 0.012, 1.0)
+        # Deliberately unrelated stock-template anchors: shoulders must ignore them.
+        rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
+                   0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
+        lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
+                   -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
+        tmpl = self._template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
+
+        origins = {
+            0: np.array([0.0, 0.0, 0.0]),
+            1: np.array([0.0, 0.31, -0.03]),
+            8: np.array([0.145, 0.2367, -0.0413]),
+            14: np.array([-0.145, 0.2367, -0.0413]),
+        }
+        neck_v = np.array([
+            [0.025, 0.030, 0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.005, 0.035, -0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.025, 0.032, 0.002, 0.0, 1.0, 0.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        neck_w = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        rgrid = self._grid_shoulder(1.0, 1.0)
+        lgrid = self._grid_shoulder(-1.0, 1.0)
+        model = SimpleNamespace(
+            joint={1: 0, 8: 1, 14: 2},
+            origins=origins,
+            vertices=[neck_v, rgrid[0], lgrid[0]],
+            mesh=[
+                SimpleNamespace(weights=neck_w),
+                SimpleNamespace(weights=rgrid[1], materials=[SimpleNamespace(indices=rgrid[2])]),
+                SimpleNamespace(weights=lgrid[1], materials=[SimpleNamespace(indices=lgrid[2])]),
+            ],
+        )
+        sec = costume_doa4.joint_section(model, tmpl)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        joints = {a: (fb, ib, obj) for _r, fb, ib, obj, a, _b in costume_format.read_joints(cat)}
+
+        # Neck (non-shoulder) keeps the template's spline anchor.
+        neck_rows = np.frombuffer(cat, "<f4", 16, joints[1][0] + 96)
+        self.assertTrue(np.allclose(neck_rows, neck_piv, atol=1e-6))
+
+        for bone, grid in ((8, rgrid), (14, lgrid)):
+            fb, ib, obj = joints[bone]
+            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
+            pivot = rows[6:10]
+            p0, p1 = grid[3].astype(float), grid[4].astype(float)
+            delta = origins[0] - origins[bone]
+            span = 0.2 * (p0 - p1)
+            expected = np.vstack([p0, p1 - delta, p1 - delta + span, p0 - span])
+            self.assertTrue(np.allclose(pivot[:, :3], expected, atol=1e-6))
+            self.assertTrue(np.allclose(pivot[:, 3], 1.0, atol=1e-7))
+            # DOA2U invariant: rest pose stays exact for the frame's rows 6..9.
+            self.assertTrue(np.allclose(pivot[0, :3] + pivot[1, :3], pivot[2, :3] + pivot[3, :3], atol=1e-6))
+            self.assertTrue(np.allclose(pivot[2, :3] - pivot[1, :3], span, atol=1e-6))
+            self.assertTrue(np.allclose(pivot[0, :3] - pivot[3, :3], span, atol=1e-6))
+            # Every ring row reconstructs the source vertex through DOA2.xbe's rest math.
+            p = ib
+            row = 10
+            while costume_format.u32(cat, p):
+                w = costume_format.u32(cat, p)
+                p += 4
+                while costume_format.u32(cat, p) != 0xFFFFFFFF:
+                    ids = []
+                    while costume_format.u32(cat, p) != 0xFFFFFFFF:
+                        ids.append(costume_format.u32(cat, p) // 32)
+                        p += 4
+                    t = w / 16
+                    for idx in ids:
+                        xyz = rows[row, :3] + t * delta
+                        if w < 16:
+                            xyz = xyz + (1 - t) * rows[6, :3] + t * rows[7, :3]
+                        self.assertTrue(np.allclose(xyz, model.vertices[obj][idx, :3], atol=1e-5))
+                    row += 2
+                    p += 4
+                p += 4
+            self.assertEqual(row, len(rows))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_pivots_adapt_to_bare_and_sleeved_meshes_and_protect_caps(self):
+        np = costume_format.np
         neck_piv = (0.0, 0.014, 0.012, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.28, -0.02, 1.0, 0.0, 0.014, 0.012, 1.0)
         rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
                    0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
         lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
                    -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
-        tmpl = make_template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
-
+        tmpl = self._template_cat([(1, 0, neck_piv), (8, 0, rsh_piv), (14, 0, lsh_piv)])
         origins = {
             0: np.array([0.0, 0.0, 0.0]),
             1: np.array([0.0, 0.31, -0.03]),
+            8: np.array([0.145, 0.2367, -0.0413]),
+            14: np.array([-0.145, 0.2367, -0.0413]),
+        }
+        neck_w = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        neck_v = np.zeros((3, 8), dtype=np.float32)
+
+        results = {}
+        for label, scale in (("bare", 0.6), ("sleeved", 1.4)):
+            rgrid = self._grid_shoulder(1.0, scale)
+            lgrid = self._grid_shoulder(-1.0, scale)
+            model = SimpleNamespace(
+                joint={1: 0, 8: 1, 14: 2},
+                origins=origins,
+                vertices=[neck_v, rgrid[0], lgrid[0]],
+                mesh=[
+                    SimpleNamespace(weights=neck_w),
+                    SimpleNamespace(weights=rgrid[1], materials=[SimpleNamespace(indices=rgrid[2])]),
+                    SimpleNamespace(weights=lgrid[1], materials=[SimpleNamespace(indices=lgrid[2])]),
+                ],
+            )
+            cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(costume_doa4.joint_section(model, tmpl))
+            joints = {a: (fb, ib) for _r, fb, ib, _obj, a, _b in costume_format.read_joints(cat)}
+            fb, ib = joints[8]
+            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
+            pivot = rows[6:10, :3].astype(float)
+            self.assertTrue(np.allclose(pivot[0], rgrid[3], atol=1e-6))
+            self.assertTrue(np.allclose(pivot[1] + (origins[0] - origins[8]), rgrid[4], atol=1e-6))
+            self.assertFalse(np.allclose(pivot[:2], np.array(rsh_piv).reshape(4, 4)[:2, :3]))
+            results[label] = (rgrid, pivot)
+        # The mesh-derived span follows the shoulder width instead of a fixed anchor.
+        self.assertLess(
+            np.linalg.norm(results["bare"][1][0] - results["bare"][1][1]),
+            np.linalg.norm(results["sleeved"][1][0] - results["sleeved"][1][1]),
+        )
+
+        # PR #623's Christie C7/C8 case: a bad far-out stock template anchor
+        # pulled the bare shoulder cap down when the arm lowered. The boundary
+        # centroid pivot stays with the mesh and keeps the cap from sagging.
+        rgrid, pivot = results["bare"]
+        cap_pos = rgrid[5][(2, 9)]  # top-center weight-8 vertex (column 9)
+        offset_a = origins[8] - origins[0]
+        rot = np.array([[np.cos(np.radians(-70)), np.sin(np.radians(-70)), 0.0],
+                        [-np.sin(np.radians(-70)), np.cos(np.radians(-70)), 0.0],
+                        [0.0, 0.0, 1.0]])
+        template_pivot = np.array(rsh_piv).reshape(4, 4)[:, :3]
+        origin_pivot = np.vstack([np.zeros(3), offset_a, offset_a, np.zeros(3)])
+        cap = np.asarray([cap_pos], float)
+        cap_formula = self._doa2_shoulder_pose(cap, [8], pivot, offset_a, rot)[0]
+        cap_template = self._doa2_shoulder_pose(cap, [8], template_pivot, offset_a, rot)[0]
+        cap_origin = self._doa2_shoulder_pose(cap, [8], origin_pivot, offset_a, rot)[0]
+        self.assertGreater(cap_formula[1], cap_template[1])
+        self.assertLess(cap_formula[1], cap_origin[1])
+        self.assertGreater(cap_formula[1] - cap_template[1], 0.005)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_shoulder_pivot_falls_back_to_bone_origin_without_boundary_rings(self):
+        np = costume_format.np
+        rsh_piv = (0.056, 0.0014, -0.0035, 1.0, 0.1296, 0.2264, -0.0438, 1.0,
+                   0.1367, 0.2276, -0.0439, 1.0, 0.0489, 0.0002, -0.0034, 1.0)
+        lsh_piv = (-0.056, 0.0014, -0.0035, 1.0, -0.1296, 0.2264, -0.0438, 1.0,
+                   -0.1367, 0.2276, -0.0439, 1.0, -0.0489, 0.0002, -0.0034, 1.0)
+        tmpl = self._template_cat([(8, 0, rsh_piv), (14, 0, lsh_piv)])
+        origins = {
+            0: np.array([0.0, 0.0, 0.0]),
             8: np.array([0.145, 0.2367, -0.0413]),
             14: np.array([-0.145, 0.2367, -0.0413]),
         }
@@ -221,23 +453,16 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             [-0.005, 0.035, -0.005, 0.0, 1.0, 0.0, 0.0, 0.0],
             [-0.025, 0.032, 0.002, 0.0, 1.0, 0.0, 0.0, 0.0],
         ], dtype=np.float32)
-        weights = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
+        # Only weight-8 vertices (no weight-0/16 boundary rings to build pivots from).
+        weights = np.full((3, 2), [0.5, 0.5], dtype=np.float32)
         model = SimpleNamespace(
-            joint={1: 0, 8: 1, 14: 2},
+            joint={8: 0, 14: 1},
             origins=origins,
-            vertices=[verts.copy(), verts.copy(), verts.copy()],
-            mesh=[SimpleNamespace(weights=weights)] * 3,
+            vertices=[verts.copy(), verts.copy()],
+            mesh=[SimpleNamespace(weights=weights), SimpleNamespace(weights=weights)],
         )
-        sec = costume_doa4.joint_section(model, tmpl)
-        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
+        cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(costume_doa4.joint_section(model, tmpl))
         joints = {a: (fb, ib) for _r, fb, ib, _obj, a, _b in costume_format.read_joints(cat)}
-
-        # Neck (non-shoulder) keeps the template's spline pivot.
-        neck_rows = np.frombuffer(cat, "<f4", 16, joints[1][0] + 96)
-        self.assertTrue(np.allclose(neck_rows, neck_piv, atol=1e-6))
-
-        # Both shoulders (8->0, 14->0) use bone-origin pivots (r6=r9=0, r7=r8=O_a)
-        # so partial-weight rows stay centered on the shoulder bone origin.
         for bone in (8, 14):
             fb, ib = joints[bone]
             piv = np.frombuffer(cat, "<f4", 16, fb + 96).reshape(4, 4)
@@ -246,9 +471,60 @@ class Doa4MeshPhysicsTests(unittest.TestCase):
             self.assertTrue(np.allclose(piv[1], [*o_a, 1.0], atol=1e-6))
             self.assertTrue(np.allclose(piv[2], [*o_a, 1.0], atol=1e-6))
             self.assertTrue(np.allclose(piv[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6))
-            # The w=8 vertex (row 12, after w=16 at row 10) stores its exact bone-a rest xyz.
-            rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
-            self.assertTrue(np.allclose(rows[12, :3], verts[1, :3], atol=1e-6))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_mesh_boundary_excludes_unused_vertices_and_flattens_2d_inverse(self):
+        np = costume_format.np
+        # Triangle [0, 1, 2] has weight 8; vertices 3 and 4 are unused duplicates at
+        # drawn corners with weights 0 and 16. Vertex 5 is a drawn UV-seam duplicate of 0.
+        verts = np.array([
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 1.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],  # unused copy of corner 0
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],  # unused copy of corner 1
+        ], dtype=np.float32)
+        mesh = SimpleNamespace(materials=[SimpleNamespace(indices=np.array([0, 1, 2], dtype=np.int32))])
+        mask = costume_doa4._mesh_boundary(verts, mesh)
+        self.assertEqual(mask.tolist(), [True, True, True, False, False])
+        weights = np.array([8, 8, 8, 0, 16], dtype=np.int64)
+        self.assertIsNone(costume_doa4._shoulder_pivot(verts, weights, mesh, np.zeros(3)))
+
+        # Referenced UV-seam duplicate sharing a boundary position stays in the mask.
+        verts_seam = np.vstack([verts[:3], [[1.0, 1.0, 0.0, 0, 1, 0, 0, 0]], [[0.0, 0.0, 0.0, 0, 1, 0, 1, 0]]])
+        mesh_seam = SimpleNamespace(materials=[
+            SimpleNamespace(indices=np.array([0, 1, 2, -1, 4, 2, 3], dtype=np.int32))
+        ])
+        seam_mask = costume_doa4._mesh_boundary(verts_seam, mesh_seam)
+        self.assertTrue(seam_mask[4])
+
+        # NumPy 2.0.0 returned shape (N, 1) from np.unique(..., axis=0, return_inverse=True).
+        real_unique = np.unique
+        def unique_2d(ar, *args, **kwargs):
+            out = real_unique(ar, *args, **kwargs)
+            if kwargs.get("return_inverse") and kwargs.get("axis") == 0:
+                return out[0], out[1].reshape(-1, 1)
+            return out
+        with mock.patch.object(np, "unique", side_effect=unique_2d):
+            mask_2d = costume_doa4._mesh_boundary(verts, mesh)
+        self.assertEqual(mask_2d.tolist(), [True, True, True, False, False])
+
+        # Collapsed seam triangles (v3 == v0) must not inflate boundary edge counts.
+        verts_col = np.array([
+            [0.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [1.0, 0.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 1.0, 0.0, 0, 1, 0, 0, 0],
+            [0.0, 0.0, 0.0, 0, 1, 0, 1, 0],  # seam duplicate of v0
+        ], dtype=np.float32)
+        mesh_col = SimpleNamespace(materials=[SimpleNamespace(
+            indices=np.array([0, 1, 2, -1, 0, 3, 1, -1, 0, 3, 2], dtype=np.int32)
+        )])
+        col_mask = costume_doa4._mesh_boundary(verts_col, mesh_col)
+        self.assertTrue(col_mask[0])
+        self.assertTrue(col_mask[1])
+        self.assertTrue(col_mask[2])
+        weights_col = np.array([0, 16, 16, 0], dtype=np.int64)
+        self.assertIsNotNone(costume_doa4._shoulder_pivot(verts_col, weights_col, mesh_col, np.zeros(3)))
 
 
 class Doa4LayoutTests(unittest.TestCase):
@@ -587,6 +863,72 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(model.vertices[2][0, 3:6].tolist(), [0, 1, 0])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_stock_shadow_prisms_extracts_exact_host_meshes(self):
+        np = costume_format.np
+        # Minimal 0x20 CAT carrying a 15-bone tag-5 table pointing to OBJ 0 for all bones.
+        cat = bytearray(0x28 + 17)
+        struct.pack_into("<I", cat, 0, 0x20)
+        struct.pack_into("<2I", cat, 0x14, 0x14, 5)
+        cat[0x28:0x28 + 17] = bytes([0xF0] + [0] * 15 + [0xFE])
+        verts = np.array([
+            [-0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.08, -0.14, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 1.02, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+        indices = np.array([0, 1, 2], dtype=np.uint16)
+        fake_mat = SimpleNamespace(tex=[], tail=(32, 0, 1, 2))
+        fake_obj = SimpleNamespace(compact=False, mats=[fake_mat], slots=[(3, 0, 3, verts.nbytes)])
+        xpr = verts.tobytes() + indices.tobytes()
+        with mock.patch.object(costume_doa4, "parse_xpr", return_value=(None, 0, 0, [fake_obj])):
+            prisms = costume_doa4.stock_shadow_prisms(bytes(cat), xpr)
+        self.assertEqual(set(prisms), set(range(15)))
+        for bone in range(15):
+            mesh, out_verts = prisms[bone]
+            np.testing.assert_array_equal(out_verts, verts)
+            self.assertEqual(mesh.materials[0].indices.tolist(), [0, 1, 2])
+            self.assertIsNone(mesh.materials[0].texture)
+            self.assertFalse(mesh.materials[0].blend)
+            self.assertFalse(mesh.materials[0].cull)
+        self.assertIsNone(costume_doa4.stock_shadow_prisms(b"not-a-cat", xpr))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_replace_shadow_prisms_reuses_dedicated_slots_and_preserves_shared_meshes(self):
+        np = costume_format.np
+        sentinel = np.full((1, 8), 42.0, dtype=np.float32)
+        neg_world = np.diag([-1.0, 1.0, 1.0, 1.0]).astype(np.float32)
+        prisms = {
+            b: (SimpleNamespace(materials=[]), np.full((2, 8), float(b), dtype=np.float32))
+            for b in range(15)
+        }
+        # Objects 0..1 are shared high/low meshes; objects 2..14 are dedicated DOA4 shadows.
+        model = SimpleNamespace(
+            high={0: 0},
+            low={1: 1},
+            joint={},
+            extra={1: [], 9: []},
+            entries=[],
+            cats=[],
+            origins={8: np.array([0.145, 0.2, 0.0]), 14: np.array([-0.145, 0.2, 0.0])},
+            shadow={0: 0, 1: 1, **{b: b for b in range(2, 15)}},
+            bone={i: i for i in range(15)},
+            mesh=[SimpleNamespace(materials=[]) for _ in range(15)],
+            vertices=[sentinel.copy() for _ in range(15)],
+            world=[neg_world.copy() for _ in range(15)],
+        )
+        costume_doa4.replace_shadow_prisms(model, prisms)
+        # Shared high/low meshes (0 and 1) must NOT be clobbered; 2 new prism slots are appended.
+        self.assertEqual(len(model.mesh), 17)
+        np.testing.assert_array_equal(model.vertices[0], sentinel)
+        np.testing.assert_array_equal(model.vertices[1], sentinel)
+        # Dedicated shadow slots 2..14 are reused in-place with identity world matrices and exact vertices.
+        for b in range(2, 15):
+            self.assertEqual(model.shadow[b], b)
+            np.testing.assert_array_equal(model.world[b], np.eye(4, dtype=np.float32))
+            np.testing.assert_array_equal(model.vertices[b], prisms[b][1])
+        self.assertEqual({model.shadow[0], model.shadow[1]}, {15, 16})
+        self.assertEqual(len(set(model.shadow.values())), 15)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
         src = bytearray(136)
@@ -666,6 +1008,40 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((other_mats[0].wc, other_mats[0].w68, other_mats[0].w6c), (1, 3, 0xFF33334D))
             self.assertEqual((other_mats[1].wc, other_mats[1].w68, other_mats[1].w6c), (0, 1, 0xFF00004D))
             self.assertEqual((other_mats[2].wc, other_mats[2].w68, other_mats[2].w6c), (0, 1, 0xFF00004D))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_ayane_shared_head_draws_rear_hair_before_fringe(self):
+        np = costume_format.np
+        # Centroid depths measured on ayaaa, in source order: skin, lashes, three
+        # fringe cards, inner then outer rear hair, headband.
+        depths = (0.09, 0.094, 0.068, 0.094, 0.114, 0.011, -0.014, 0.026)
+        blends = (False, True, True, True, True, True, True, False)
+
+        def order(name, separate_head=True):
+            verts = np.zeros((3 * len(depths), 8), dtype=np.float32)
+            verts[:, 2] = np.repeat(depths, 3)
+            mats = [
+                x360.Material(np.array([3 * k, 3 * k + 1, -1, 3 * k + 2]), None, (k,), blend, False)
+                for k, blend in enumerate(blends)
+            ]
+            mesh = SimpleNamespace(vertices=verts, materials=mats)
+            body = SimpleNamespace(vertices=np.zeros((1, 8)), materials=[])
+            meshes = [[body], [mesh]] if separate_head else [[mesh]]
+            lists = [({}, {1: 0}, {}, {}), ({1: 0}, {}, {}, {})] if separate_head else [({1: 0}, {}, {}, {})]
+            with mock.patch.object(x360, "meshes", side_effect=meshes), \
+                 mock.patch.object(x360, "world_matrices", return_value=[np.eye(4)]), \
+                 mock.patch.object(x360, "lists", side_effect=lists), \
+                 mock.patch.object(x360, "commands", return_value=[]), \
+                 mock.patch.object(x360, "hierarchy", return_value=[]), \
+                 mock.patch.object(costume_doa4, "records", return_value=[]):
+                head = SimpleNamespace(name=f"{name[:3]}aa") if separate_head else None
+                costume_doa4.Costume(SimpleNamespace(name=name), b"", head, b"")
+            return [mat.colors[0] for mat in mesh.materials]
+
+        source = list(range(len(depths)))
+        self.assertEqual(order("aya00"), [0, 5, 6, 7, 1, 2, 3, 4])
+        self.assertEqual(order("aya05", separate_head=False), source)
+        self.assertEqual(order("kas00"), source)
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_back_to_back_sheets_counts_only_opposing_vertices(self):
@@ -789,6 +1165,44 @@ class Doa4LayoutTests(unittest.TestCase):
             self.assertEqual((old_dir / "s00_0.mcl").read_bytes(), b"NEW_M")
             manifest = json.loads((mods / "kas00" / "costumes" / "._doa4_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest, {"stems": {"kas00": "costumes/05/s00_0"}})
+
+    def test_import_doa4_partial_source_keeps_the_old_receipt(self):
+        def run(source, mods, names):
+            hosts = {n[:3] for n in names}
+            with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa4_costumes, "collect_doa4_sources",
+                                   return_value=({n: (b"t", b"c") for n in names}, {})), \
+                 mock.patch.object(import_doa4_costumes, "load_stock_host_data",
+                                   return_value=({h: b"tc" for h in hosts}, {h: {} for h in hosts})), \
+                 mock.patch.object(import_doa4_costumes, "run_parallel",
+                                   return_value=[(n, b"X", b"C", b"", [], None) for n in names]):
+                self.assertEqual(import_doa4_costumes.import_doa4(source, mods, mods, jobs=1), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "mods"
+            receipt = mods / import_doa4_costumes.RECEIPT_NAME
+            loose = Path(tmp) / "loose"
+            loose.mkdir()
+            (loose / "kas00.tpr").touch()
+            # Christie cannot be converted without her base costume, and other mods are not DOA4 costumes.
+            for name in ("cri00", "doa3-kasa0"):
+                other = mods / name / "costumes" / "20" / "00.xpr"
+                other.parent.mkdir(parents=True)
+                other.touch()
+            old = json.dumps({"christie": False, "layout": import_doa4_costumes.RECEIPT_LAYOUT - 1})
+            new = {"christie": False, "layout": import_doa4_costumes.RECEIPT_LAYOUT}
+            # Installs from before the importer's manifest count too.
+            run(loose, mods, ["kas00", "kor02"])
+            (mods / "kor02" / import_doa4_costumes.MANIFEST_REL).unlink()
+            receipt.write_text(old, encoding="utf-8")
+            run(loose, mods, ["kas00"])
+            self.assertEqual(receipt.read_text(encoding="utf-8"), old)
+            run(loose, mods, ["kas00", "kor02"])
+            self.assertEqual(json.loads(receipt.read_text(encoding="utf-8")), new)
+            # A disc import completes even when a loose costume is not on the disc.
+            receipt.write_text(old, encoding="utf-8")
+            run(Path(tmp) / "doa4.iso", mods, ["kas00"])
+            self.assertEqual(json.loads(receipt.read_text(encoding="utf-8")), new)
 
     def test_import_doa4_only_variant_pulls_missing_primary_and_blocks_orphan_on_failure(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
@@ -1146,6 +1560,95 @@ class Doa4LayoutTests(unittest.TestCase):
              mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses)):
             keys = costume_doa4.pose_keys(model, b"", 0, 8)
         self.assertEqual(keys, [0, 1, 2, 3, 7, 4, 5, 10])
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_hand_pose_keys_rejects_mismatched_authored_apa_code(self):
+        np = costume_format.np
+        # DOA4 APA[0] has code 0->0, code 1->1 (fist, chain 2,3), code 10->4 (flat/splayed,
+        # chain 5,6), code 6->7 (chop, chain 8,9), and code 13->10 (authored special pose).
+        buf = bytearray(b"CAT\0" + bytes(20))
+        apa_start = len(buf)
+        buf += b"\x00apa" + struct.pack(">II", 1, 0)
+        pairs_off = len(buf)
+        doa4_pairs = [(0, 0), (1, 1), (10, 4), (6, 7), (13, 10)]
+        for c, s in doa4_pairs:
+            buf += bytes((c, s))
+        buf += bytes(-len(buf) % 4)
+        rows_off = len(buf)
+        for row in [(1, 2, 2, 3), (4, 2, 5, 6), (7, 2, 8, 9)]:
+            buf += bytes(row)
+        buf += b"\xff\x00\x00\x00"
+        thdr_off = len(buf)
+        buf += struct.pack(">2I", 0, rows_off)
+        tab_off = len(buf)
+        buf += struct.pack(">4I", len(doa4_pairs), pairs_off, 1, thdr_off)
+        struct.pack_into(">I", buf, apa_start + 8, tab_off)
+
+        rest = np.array([
+            [-0.02, 0.0, 0.0],
+            [-0.10, 0.0, -0.04],
+            [-0.10, 0.0, +0.05],   # thumb
+            [-0.16, 0.0, -0.02],
+            [-0.16, 0.0, -0.005],
+            [-0.16, 0.0, +0.01],
+            [-0.16, 0.0, +0.025],
+        ], dtype=np.float32)
+        fist = rest.copy()
+        fist[3:, 0] += 0.08
+        fist[3:, 1] -= 0.01
+        fist[2, 2] -= 0.02
+        relaxed_curl = rest.copy()
+        relaxed_curl[3:, 0] += 0.025
+        relaxed_curl[3:, 1] -= 0.025
+        splayed = rest.copy()
+        splayed[3:, 0] -= 0.01
+        splayed[3:, 1] += 0.015
+        splayed[3:, 2] += np.array([-0.02, -0.005, +0.01, +0.025], dtype=np.float32)
+        splayed[2, 2] += 0.04
+        chop = rest.copy()
+        chop[3:, 0] -= 0.01
+        chop[3:, 1] += 0.01
+        # Slightly different authored pose (small delta) must keep its APA code.
+        special_stock = chop.copy()
+        special_stock[3:, 1] += 0.003
+        special_doa4 = chop.copy()
+        special_doa4[3:, 1] += 0.008
+
+        doa4_poses = np.stack([rest] * 11)
+        doa4_poses[1] = fist
+        doa4_poses[2] = relaxed_curl  # fist in-between matches DOA2U relaxed code 10
+        doa4_poses[3] = 0.5 * (relaxed_curl + fist)
+        doa4_poses[4] = splayed       # DOA4 re-authored code 10 to flat/splayed
+        doa4_poses[7] = chop
+        doa4_poses[10] = special_doa4
+
+        # Template: 0->0, 1->1 (chain 2,3), 10->4 (relaxed curl), 6->5 (chain 6), 13->7.
+        tmpl_table = [(0, 0), (1, 1), (10, 4), (6, 5), (13, 7)]
+        tmpl_chains = {1: [2, 3], 5: [6]}
+        stock_poses = [rest, fist, relaxed_curl, 0.5 * (relaxed_curl + fist), relaxed_curl, chop, rest, special_stock]
+
+        model = SimpleNamespace(name="kor00", body_cat=bytes(buf))
+        with mock.patch.object(costume_doa4, "mpp_info", return_value=(None, 0, 0, 0, 11)), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses)):
+            keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        # Code 10 (dst=4) rejects DOA4's splayed pose 4 and picks relaxed pose 2;
+        # fist (1), chop (7), and slightly shifted authored code 13 (10) stay on their APA codes.
+        self.assertEqual(keys, [0, 1, 2, 3, 2, 7, 8, 10])
+
+        # If the right hand has more poses than the left hand (e.g. left has 10, right has 11),
+        # candidates must stay within the shared count (< 10) so hand_sets never indexes out of range.
+        doa4_poses_asym = np.concatenate([doa4_poses, [relaxed_curl]], axis=0)  # pose 11 matches relaxed_curl
+        def asym_info(_model, slot):
+            return (None, 0, 0, 0, 12 if slot == 0 else 10)
+        with mock.patch.object(costume_doa4, "mpp_info", side_effect=asym_info), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[(tmpl_table, tmpl_chains)]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[(0, 0, None, stock_poses, None, None)]), \
+             mock.patch.object(costume_doa4, "mpp", return_value=(np.arange(len(rest)), np.arange(len(rest)), doa4_poses_asym)):
+            asym_keys = costume_doa4.pose_keys(model, b"", 0, 8)
+        self.assertTrue(all(k < 10 for k in asym_keys), asym_keys)
+        self.assertEqual(asym_keys[4], 2)
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_hand_sets_shares_positions_across_normal_seams_and_weld_per_object(self):
@@ -1967,6 +2470,85 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(heads["helab"], (b"aa-tpr", b"ab-cat"))
         self.assertEqual(heads["helae"], (b"aa-tpr", b"ae-cat"))
         self.assertNotIn("helac", heads)
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_leg_joints_use_continuous_xyzb1_and_skip_section_d(self):
+        np = costume_format.np
+        origins = {
+            0: np.zeros(3, dtype=np.float32),
+            2: np.array([0.0, 0.0, 0.0], dtype=np.float32),
+            6: np.array([0.08, -0.02, -0.02], dtype=np.float32),
+            7: np.array([0.08, -0.42, -0.02], dtype=np.float32),
+            8: np.array([0.14, 0.23, -0.04], dtype=np.float32),
+        }
+        verts = np.array([
+            [0.01, -0.05, -0.05, 0.0, 0.0, -1.0, 0.2, 0.3],
+            [0.01, -0.15, -0.05, 0.0, 0.0, -1.0, 0.2, 0.5],
+            [0.01, -0.30, -0.05, 0.0, 0.0, -1.0, 0.2, 0.8],
+        ], dtype=np.float32)
+        leg_w = np.array([
+            [0.123, 0.877],
+            [0.517, 0.483],
+            [0.931, 0.069],
+        ], dtype=np.float32)
+        knee_w = np.array([
+            [0.10, 0.70, 0.20],
+            [0.55, 0.35, 0.10],
+            [0.95, 0.05, 0.00],
+        ], dtype=np.float32)
+        arm_w = np.full((3, 2), [0.5, 0.5], dtype=np.float32)
+        mat = costume_doa4.x360.Material(
+            indices=np.array([0, 1, 2], dtype=np.int32),
+            texture=None,
+            colors=(1.0,) * 12 + (0.0,),
+            blend=False,
+            cull=False,
+        )
+        model = SimpleNamespace(
+            name="kas01",
+            high={0: 0},
+            low={0: 0},
+            shadow={b: 0 for b in range(15)},
+            extra={1: [], 9: []},
+            joint={6: 1, 7: 2, 8: 0},
+            origins=origins,
+            world=[np.eye(4, dtype=np.float32)] * 3,
+            bone={0: 8, 1: 6, 2: 7},
+            vertices=[verts.copy(), verts.copy(), verts.copy()],
+            mesh=[
+                costume_doa4.x360.Mesh(verts.copy(), arm_w, (8, 0), [mat]),
+                costume_doa4.x360.Mesh(verts.copy(), leg_w, (6, 2), [mat]),
+                costume_doa4.x360.Mesh(verts.copy(), knee_w, (7, 6, 2), [mat]),
+            ],
+            textures={},
+            base=3,
+            entries=[],
+            cats=[],
+            notes=[],
+            shortened=[],
+        )
+        tmpl = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(4)  # no section D joints
+        with mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
+             mock.patch.object(costume_doa4, "physics_section", return_value=b"\0\0\0\0"), \
+             mock.patch.object(costume_doa4, "physics_pool_bytes", return_value=0), \
+             mock.patch.object(costume_doa4, "apa_block", return_value=b"\0" * 16), \
+             mock.patch.object(costume_doa4, "check_physics_limits"), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[]):
+            cat = costume_doa4.make_cat(model, tmpl)
+            xpr = costume_doa4.make_xpr(model)
+            costume_doa4.verify_converted(model, tmpl, xpr, cat)
+        objs = costume_format.parse_xpr(xpr)[3]
+        self.assertEqual([ob.nw for ob in objs], [0, 1, 1])
+        v_thigh = np.frombuffer(xpr, "<f4", 3 * 9, objs[1].slots[0][1]).reshape(3, 9)
+        self.assertTrue(np.allclose(v_thigh[:, 3], [0.123, 0.517, 0.931], atol=1e-6))
+        self.assertTrue(np.array_equal(v_thigh[:, :3], verts[:, :3]))
+        self.assertTrue(np.array_equal(v_thigh[:, 4:9], verts[:, 3:8]))
+        v_knee = np.frombuffer(xpr, "<f4", 3 * 9, objs[2].slots[0][1]).reshape(3, 9)
+        self.assertTrue(np.allclose(v_knee[:, 3], [0.20, 0.60, 0.95], atol=1e-6))
+        dlists = costume_doa4.draws(cat)
+        self.assertEqual([e for e in dlists[1] if e[0] == 2], [(2, 6, 1), (2, 8, 2)])
+        self.assertEqual([a for _r, _fb, _ib, _obj, a, _b in costume_format.read_joints(cat)], [8])
 
 
 if __name__ == "__main__":

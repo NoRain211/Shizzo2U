@@ -1588,6 +1588,7 @@ static Target targets[MAX_TARGETS];
 static unsigned target_count;
 static bool assigning;          /* bgm.afs has slots: assignments work */
 static bool assignments_loaded; /* load_assignments() populated targets[]; otherwise keep file lines */
+static bool slots_stale;        /* page opened while assigning was off; reload on logoff */
 static bool installed_online;   /* this boot was online from the start: its slots stay off */
 static bool online_now;         /* no previews over the game */
 
@@ -1811,6 +1812,11 @@ static void load_assignments(bool include_slots)
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     Lines lines;
     lines_open(&lines, path);
+    if (!lines.intact) {
+        assignments_loaded = false;
+        lines_close(&lines);
+        return;
+    }
     versus_mode = VERSUS_ORIGINAL;
     stage_mode = STAGE_ORIGINAL;
     while (lines_next(&lines)) {
@@ -1838,6 +1844,7 @@ static void load_assignments(bool include_slots)
             targets[i].album = targets[i].track = -1;
     }
     assignments_loaded = include_slots && lines.intact;
+    if (include_slots && lines.intact) slots_stale = false;
     lines_close(&lines);
 }
 
@@ -1937,6 +1944,7 @@ void recomp_jukebox_install(bool online)
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
     assignments_loaded = false;
+    slots_stale = false;
     assigning = target_count > 0u && targets[0].entry >= 0;
     /* A toast names the assigned track as the game starts its entry. */
     recomp_mod_entry_start = assigning ? entry_start : NULL;
@@ -1955,6 +1963,17 @@ void recomp_jukebox_install(bool online)
     if (online) assigning = false;
 }
 
+static bool assignment_file_readable(void)
+{
+    char path[PATH_SIZE];
+    snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
+    Lines probe;
+    lines_open(&probe, path);
+    const bool readable = probe.intact;
+    lines_close(&probe);
+    return readable;
+}
+
 void recomp_jukebox_set_online(bool online)
 {
     /* Logoff restores the slots unless the game opened the original archive
@@ -1965,8 +1984,17 @@ void recomp_jukebox_set_online(bool online)
     unlock_library();
     if (online && !player.online_theme) stop();
     const bool slots_off = online || installed_online;
-    recomp_mod_loader_enable_slots(!slots_off);
     assigning = !slots_off && target_count > 0u && targets[0].entry >= 0;
+    if (assigning && slots_stale && assignment_file_readable()) {
+        lock_library();
+        for (unsigned i = 0u; i < target_count; ++i)
+            targets[i].album = targets[i].track = -1;
+        load_assignments(true);
+        for (unsigned i = 0u; i < target_count; ++i)
+            if (targets[i].album < 0 && targets[i].entry >= 0) assign_target(&targets[i], NULL);
+        unlock_library();
+    }
+    recomp_mod_loader_enable_slots(!slots_off);
 }
 
 void recomp_jukebox_request_page(void) { page.requested = true; }
@@ -2001,6 +2029,7 @@ void recomp_jukebox_page_opened(void)
         /* A target the file no longer names plays its own music again. */
         restore_slots(was_assigned);
     } else {
+        slots_stale = true;
         load_assignments(false);
     }
     unlock_library();
@@ -2105,6 +2134,15 @@ void recomp_jukebox_confirm(unsigned row)
             snprintf(page.note, sizeof page.note, "Tracks cannot be assigned here.");
             break;
         }
+        if (!assignments_loaded) {
+            lock_library();
+            load_assignments(true);
+            unlock_library();
+            if (!assignments_loaded) {
+                snprintf(page.note, sizeof page.note, "Could not read assignments; try again.");
+                break;
+            }
+        }
         Target *target = &targets[page.target];
         const int previous_album = target->album, previous_track = target->track;
         lock_library();
@@ -2138,6 +2176,20 @@ void recomp_jukebox_confirm(unsigned row)
         break;
     case ROW_ASSIGNED:
         if (page.target < target_count && targets[page.target].album >= 0) {
+            if (!assigning) {
+                snprintf(page.note, sizeof page.note, "Tracks cannot be assigned here.");
+                break;
+            }
+            if (!assignments_loaded) {
+                lock_library();
+                load_assignments(true);
+                unlock_library();
+                if (!assignments_loaded) {
+                    snprintf(page.note, sizeof page.note, "Could not read assignments; try again.");
+                    break;
+                }
+            }
+            if (targets[page.target].album < 0) break;
             lock_library();
             targets[page.target].album = targets[page.target].track = -1;
             apply(&targets[page.target]);

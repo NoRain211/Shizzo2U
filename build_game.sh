@@ -25,9 +25,17 @@ fi
 # Check now rather than after the disc import; --lift-only builds nothing.
 if [[ " $* " != *" --lift-only "* ]]; then
     missing=()
-    for tool in cmake ninja git c++; do
+    for tool in cmake ninja git; do
         command -v "${tool}" >/dev/null || missing+=("${tool}")
     done
+    if [[ -n "${CXX:-}" ]]; then
+        if ! command -v "${CXX}" >/dev/null; then
+            cxx_bin="$("${PYTHON}" -c 'import os, shlex; parts = shlex.split(os.environ["CXX"]); print(parts[0] if parts else "")' 2>/dev/null || true)"
+            [[ -n "${cxx_bin}" ]] && command -v "${cxx_bin}" >/dev/null || missing+=("${CXX}")
+        fi
+    elif ! command -v c++ >/dev/null && ! command -v clang++ >/dev/null; then
+        missing+=("c++")
+    fi
     if (( ${#missing[@]} )); then
         echo "Missing build tools: ${missing[*]}. On Linux run ./install_deps.sh; on macOS see docs/building.md." >&2
         exit 1
