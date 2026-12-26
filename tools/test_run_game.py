@@ -903,6 +903,37 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 with self.assertRaisesRegex(ValueError, "is missing; rebuild"):
                     open_launcher()
 
+    def test_doa1u_run_uses_doa1u_program_and_skips_doa2u_only_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program-doa1u").mkdir(parents=True)
+            selected = root / "private/import/Doa1.xbe"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic doa1")
+            (root / "private/dedication.bmp").write_bytes(b"card")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash",
+                           ebp_count=0, runner_sha256="hash", vulkan_runner_sha256="hash")
+            (root / "private/program-doa1u/receipt.json").write_text(json.dumps(receipt))
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected) as pick, \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), \
+                    patch("run_game.seed_hdd_cache") as seed, \
+                    patch.dict(os.environ), \
+                    patch("run_game.subprocess.Popen") as execute:
+                os.environ.pop("RECOMP_DEDICATION_CARD", None)
+                execute.return_value = runner(0)
+                self.assertEqual(run(None, skip_intro=True, unlock_all=False, story_finale=True, game="doa1u"), 0)
+                pick.assert_called_once_with("doa1u")
+                seed.assert_not_called()
+                command = execute.call_args.args[0]
+                self.assertEqual(command[0], str(runner_path(root, game="doa1u")))
+                self.assertEqual(command[command.index("--disc-root") + 1], str(root / "private/play-disc"))
+                for flag in ("--skip-intro", "--no-unlock-all", "--story-finale"):
+                    self.assertNotIn(flag, command)
+                self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
+                with self.assertRaisesRegex(ValueError, "only Start and A"):
+                    run(None, analog_polls=[(100, 1)], isolated=True, game="doa1u")
+
 
 if __name__ == "__main__":
     unittest.main()

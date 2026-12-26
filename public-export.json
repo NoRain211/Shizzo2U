@@ -122,7 +122,9 @@
     "tools/test_decomp_audit.py",
     "tools/test_export_function_status.py",
     "tools/doa2u/ghidra/ExportFunctionStatus.py",
-    "tools/doa2u/functions/**"
+    "tools/doa2u/functions/**",
+    "tools/doa1u/seed_functions.json",
+    "tools/doa1u/functions/**"
   ],
   "quarantine": [
     "decomp/**",

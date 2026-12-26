@@ -490,6 +490,8 @@ add_test(NAME recomp-runtime-models COMMAND recomp_model_test)
 
 add_executable(recomp_manual_test program_manual.c program_manual_test.c)
 add_test(NAME recomp-runtime-unbound-lookups COMMAND recomp_manual_test)
+add_executable(recomp_doa1u_manual_test doa1u_manual.c doa1u_sdk_config.c xdk5849_config.c doa1u_manual_test.c)
+add_test(NAME recomp-runtime-doa1u-manual COMMAND recomp_doa1u_manual_test)
 set(RECOMP_GAME_DECOMP_SOURCES
     game_decomp.c
     game_library_hot.c
@@ -1191,8 +1193,17 @@ if((RECOMP_PROGRAM_DIR AND NOT RECOMP_PROGRAM_MANIFEST_SHA256) OR
     message(FATAL_ERROR "RECOMP_PROGRAM_DIR and RECOMP_PROGRAM_MANIFEST_SHA256 must be supplied together")
 endif()
 
-if(RECOMP_PROGRAM_DIR)
-    get_filename_component(_program_dir "${RECOMP_PROGRAM_DIR}" ABSOLUTE
+set(RECOMP_DOA1U_PROGRAM_DIR "" CACHE PATH "Authenticated DOA1U generated-source snapshot")
+set(RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256 "" CACHE STRING "SHA-256 of the DOA1U generated-source manifest")
+set(RECOMP_DOA1U_XBE_SHA256 "" CACHE STRING "SHA-256 of the DOA1U executable used to generate this program")
+set(RECOMP_DOA1U_PROGRAM_EBP_EXPECTED 0 CACHE STRING "Expected uninitialized generated DOA1U EBP prologue count")
+if((RECOMP_DOA1U_PROGRAM_DIR AND NOT RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256) OR
+   (RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256 AND NOT RECOMP_DOA1U_PROGRAM_DIR))
+    message(FATAL_ERROR "RECOMP_DOA1U_PROGRAM_DIR and RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256 must be supplied together")
+endif()
+
+function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg_xbe_sha256 _arg_ebp_expected _arg_target _out_derived_dir _out_manifest _out_xbe)
+    get_filename_component(_program_dir "${_arg_program_dir}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
     get_filename_component(_program_dir "${_program_dir}" REALPATH)
     get_filename_component(_private_dir "${CMAKE_CURRENT_SOURCE_DIR}/../private" REALPATH)
@@ -1227,18 +1238,18 @@ if(RECOMP_PROGRAM_DIR)
         string(APPEND _program_manifest "${_name}\t${_size}\t${_sha256}\n")
     endforeach()
     string(SHA256 _manifest_sha256 "${_program_manifest}")
-    string(TOLOWER "${RECOMP_PROGRAM_MANIFEST_SHA256}" _expected_manifest_sha256)
+    string(TOLOWER "${_arg_manifest_sha256}" _expected_manifest_sha256)
     if(NOT _manifest_sha256 STREQUAL _expected_manifest_sha256)
-        message(FATAL_ERROR "RECOMP_PROGRAM_DIR does not match its authenticated manifest")
+        message(FATAL_ERROR "${_arg_target}: program directory does not match its authenticated manifest")
     endif()
-    if(NOT RECOMP_PROGRAM_EBP_EXPECTED STREQUAL "0")
+    if(NOT _arg_ebp_expected STREQUAL "0")
         message(FATAL_ERROR "Uninitialized generated EBP must be fixed in the lifter, then regenerated")
     endif()
-    string(LENGTH "${RECOMP_XBE_SHA256}" _xbe_sha256_length)
-    if(NOT _xbe_sha256_length EQUAL 64 OR NOT RECOMP_XBE_SHA256 MATCHES "^[0-9A-Fa-f]+$")
-        message(FATAL_ERROR "RECOMP_XBE_SHA256 must authenticate the generated program's executable")
+    string(LENGTH "${_arg_xbe_sha256}" _xbe_sha256_length)
+    if(NOT _xbe_sha256_length EQUAL 64 OR NOT _arg_xbe_sha256 MATCHES "^[0-9A-Fa-f]+$")
+        message(FATAL_ERROR "${_arg_target}: XBE SHA-256 must authenticate the generated program's executable")
     endif()
-    string(TOLOWER "${RECOMP_XBE_SHA256}" _xbe_sha256)
+    string(TOLOWER "${_arg_xbe_sha256}" _xbe_sha256)
     # Isolate the lifter's recomp_types.h while keeping all game-derived files private.
     get_filename_component(_program_parent "${_program_dir}" DIRECTORY)
     set(_derived_dir "${_program_parent}/runtime-sources")
@@ -1316,9 +1327,9 @@ if(RECOMP_PROGRAM_DIR)
         endforeach()
         file(SHA256 "${_missing_source}" _missing_sha256)
         file(WRITE "${_missing_source}.stamp" "${_scan_key} ${_missing_sha256}")
-        message(STATUS "Generated ${_missing_count} fail-loud stubs for absent snapshot bodies")
+        message(STATUS "Generated ${_missing_count} fail-loud stubs for ${_arg_target}")
     else()
-        message(STATUS "Reused the fail-loud stubs for this authenticated program")
+        message(STATUS "Reused the fail-loud stubs for ${_arg_target}")
     endif()
     # Schedule the largest generated chunks first so Ninja doesn't leave a single heavy
     # chunk as a tail straggler on 8-core (Steam Deck) or 16-core builds.
@@ -1343,8 +1354,8 @@ if(RECOMP_PROGRAM_DIR)
     # The generated chunks are most of the build. As an object library with no
     # target dependencies they compile while the runtime libraries do; inside the
     # runner, the Makefile generator would start them only after every library.
-    add_library(recomp_program_objects OBJECT "${_missing_source}" ${_program_sources_lpt})
-    target_include_directories(recomp_program_objects PRIVATE "${_derived_dir}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_library(${_arg_target} OBJECT "${_missing_source}" ${_program_sources_lpt})
+    target_include_directories(${_arg_target} PRIVATE "${_derived_dir}" "${CMAKE_CURRENT_SOURCE_DIR}")
     # Every generated chunk includes recomp_funcs.h (15k+ declarations) with RECOMP_GENERATED_CODE.
     set(_program_pch "${_derived_dir}/recomp_pch.h")
     set(_program_pch_text "#define RECOMP_GENERATED_CODE\n#include \"recomp_funcs.h\"\n#include <math.h>\n")
@@ -1355,9 +1366,59 @@ if(RECOMP_PROGRAM_DIR)
     if(NOT _old_pch_text STREQUAL "${_program_pch_text}")
         file(WRITE "${_program_pch}" "${_program_pch_text}")
     endif()
-    target_precompile_headers(recomp_program_objects PRIVATE "${_program_pch}")
+    target_precompile_headers(${_arg_target} PRIVATE "${_program_pch}")
     set_source_files_properties("${_missing_source}" "${_derived_dir}/recomp_dispatch.c"
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_compile_definitions(${_arg_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    if(MSVC)
+        # /MP compiles the large generated chunks side by side inside one project.
+        target_compile_options(${_arg_target} PRIVATE /we4013 /MP)
+    else()
+        # The lifter writes conditions as if ((a == b)); clang would warn on every one.
+        # Generated chunks use global/TLS registers and huge CFGs: -O2 -fno-inline-functions
+        # compiles much faster than Release's -O3 with smaller objects and lower peak RAM,
+        # while the runtime and hand-decompiled hot paths stay at -O3.
+        target_compile_options(${_arg_target} PRIVATE
+            -Werror=implicit-function-declaration
+            -Wno-parentheses-equality
+            $<$<CONFIG:Release>:-O2>
+            $<$<CONFIG:Release>:-fno-inline-functions>)
+    endif()
+    set(${_out_derived_dir} "${_derived_dir}" PARENT_SCOPE)
+    set(${_out_manifest} "${_manifest_sha256}" PARENT_SCOPE)
+    set(${_out_xbe} "${_xbe_sha256}" PARENT_SCOPE)
+endfunction()
+
+if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
+    # Sofdec movies decode their MPEG-1 video with pl_mpeg (MIT; see NOTICE),
+    # patched for TMPGEnc's 11-bit intra DC.
+    recomp_download_verified(
+        "https://raw.githubusercontent.com/phoboslab/pl_mpeg/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023/pl_mpeg.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h"
+        "3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/pl_mpeg_patch.cmake")
+    recomp_patch_pl_mpeg("${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h" "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg/pl_mpeg.h")
+    set_source_files_properties(sfd_movie.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg")
+
+    set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
+    if(WIN32)
+        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
+    endif()
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_program(_recomp_lld ld.lld)
+        # Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
+        # beside the runner rather than on first use like the macOS launcher.
+        add_executable(recomp_launcher ../tools/launcher_sdl.cpp)
+        recomp_use_sdl3(recomp_launcher)
+    endif()
+endif()
+
+if(RECOMP_PROGRAM_DIR)
+    recomp_setup_program_objects(
+        "${RECOMP_PROGRAM_DIR}" "${RECOMP_PROGRAM_MANIFEST_SHA256}"
+        "${RECOMP_XBE_SHA256}" "${RECOMP_PROGRAM_EBP_EXPECTED}"
+        recomp_program_objects _derived_dir _manifest_sha256 _xbe_sha256)
     # Both Windows renderers link these once-compiled runner objects.
     add_library(recomp_runner_objects OBJECT runner.cpp program_adapters.c program_manual.c
         ${RECOMP_GAME_DECOMP_SOURCES} game_render_state.c game_render_draw.c
@@ -1403,29 +1464,14 @@ if(RECOMP_PROGRAM_DIR)
     target_sources(recomp_runner_objects PRIVATE "${_netplay_build_source}")
     add_dependencies(recomp_runner_objects recomp_netplay_build_gen)
     # RECOMP_PORTABLE_MATH gives every host the same transcendentals.
-    foreach(_target recomp_runner_objects recomp_program_objects)
-        target_compile_definitions(${_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
-        if(MSVC)
-            # /MP compiles the large generated chunks side by side inside one project.
-            target_compile_options(${_target} PRIVATE /we4013 /MP)
-        else()
-            target_compile_options(${_target} PRIVATE -Werror=implicit-function-declaration)
-        endif()
-    endforeach()
-    if(NOT MSVC)
-        # The lifter writes conditions as if ((a == b)); clang would warn on every one.
-        # Generated chunks use global/TLS registers and huge CFGs: -O2 -fno-inline-functions
-        # compiles much faster than Release's -O3 with smaller objects and lower peak RAM,
-        # while the runtime and hand-decompiled hot paths stay at -O3.
-        target_compile_options(recomp_program_objects PRIVATE
-            -Wno-parentheses-equality
-            $<$<CONFIG:Release>:-O2>
-            $<$<CONFIG:Release>:-fno-inline-functions>)
-        target_compile_options(recomp_runner_objects PRIVATE -fno-math-errno)
+    target_compile_definitions(recomp_runner_objects PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    if(MSVC)
+        target_compile_options(recomp_runner_objects PRIVATE /we4013 /MP)
+    else()
+        target_compile_options(recomp_runner_objects PRIVATE -Werror=implicit-function-declaration)
     endif()
-    set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
-    if(WIN32)
-        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
+    if(NOT MSVC)
+        target_compile_options(recomp_runner_objects PRIVATE -fno-math-errno)
     endif()
     # The presenter only lends its headers here; each runner links its own.
     target_link_libraries(recomp_runner_objects PRIVATE ${_runner_libraries} recomp_d3d_presenter)
@@ -1437,12 +1483,8 @@ if(RECOMP_PROGRAM_DIR)
         $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
     target_link_libraries(recomp_program_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
     recomp_use_sdl3(recomp_program_runner)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # Linking 62 generated chunks with GNU ld is single-threaded and slow; prefer lld when installed.
-        find_program(_recomp_lld ld.lld)
-        if(_recomp_lld)
-            target_link_options(recomp_program_runner PRIVATE -fuse-ld=lld)
-        endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _recomp_lld)
+        target_link_options(recomp_program_runner PRIVATE -fuse-ld=lld)
     endif()
     if(WIN32)
         # The Vulkan renderer: the same runner with the SDL_GPU presenter.
@@ -1452,25 +1494,53 @@ if(RECOMP_PROGRAM_DIR)
         recomp_use_sdl3(recomp_program_runner_vulkan)
         recomp_use_shader_compiler(recomp_program_runner_vulkan)
     endif()
-    # Sofdec movies decode their MPEG-1 video with pl_mpeg (MIT; see NOTICE),
-    # patched for TMPGEnc's 11-bit intra DC.
-    recomp_download_verified(
-        "https://raw.githubusercontent.com/phoboslab/pl_mpeg/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023/pl_mpeg.h"
-        "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h"
-        "3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9")
-    include("${CMAKE_CURRENT_SOURCE_DIR}/pl_mpeg_patch.cmake")
-    recomp_patch_pl_mpeg("${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg_upstream.h" "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg/pl_mpeg.h")
-    set_source_files_properties(sfd_movie.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/pl_mpeg")
-
-    # Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
-    # beside the runner rather than on first use like the macOS launcher.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(recomp_launcher ../tools/launcher_sdl.cpp)
-        recomp_use_sdl3(recomp_launcher)
-    endif()
 
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
     target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c
         live_transport.c live_game_datagram.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
+endif()
+
+if(RECOMP_DOA1U_PROGRAM_DIR)
+    recomp_setup_program_objects(
+        "${RECOMP_DOA1U_PROGRAM_DIR}" "${RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256}"
+        "${RECOMP_DOA1U_XBE_SHA256}" "${RECOMP_DOA1U_PROGRAM_EBP_EXPECTED}"
+        recomp_doa1u_program_objects _doa1u_derived_dir _doa1u_manifest_sha256 _doa1u_xbe_sha256)
+    add_library(recomp_doa1u_runner_objects OBJECT
+        doa1u_runner.cpp program_adapters.c doa1u_manual.c doa1u_sdk_config.c
+        d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
+        d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
+        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c overlay.c overlay_text.c
+        dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
+        dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
+        xmo_queue.c dsound_stream_adapter.c xbox_adpcm.c
+        mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
+        input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
+        rebind.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp)
+    target_compile_definitions(recomp_doa1u_runner_objects PRIVATE
+        RECOMP_XBE_SHA256="${_doa1u_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    if(MSVC)
+        target_compile_options(recomp_doa1u_runner_objects PRIVATE /we4013 /MP)
+    else()
+        target_compile_options(recomp_doa1u_runner_objects PRIVATE -Werror=implicit-function-declaration -fno-math-errno)
+    endif()
+    target_link_libraries(recomp_doa1u_runner_objects PRIVATE ${_runner_libraries} recomp_d3d_presenter)
+    if(TARGET SDL3::SDL3)
+        target_link_libraries(recomp_doa1u_runner_objects PRIVATE SDL3::SDL3)
+    endif()
+    target_include_directories(recomp_doa1u_runner_objects PRIVATE "${_doa1u_derived_dir}")
+    add_executable(recomp_doa1u_runner
+        $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
+    target_link_libraries(recomp_doa1u_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
+    recomp_use_sdl3(recomp_doa1u_runner)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _recomp_lld)
+        target_link_options(recomp_doa1u_runner PRIVATE -fuse-ld=lld)
+    endif()
+    if(WIN32)
+        add_executable(recomp_doa1u_runner_vulkan
+            $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
+        target_link_libraries(recomp_doa1u_runner_vulkan PRIVATE ${_runner_libraries} recomp_d3d_presenter_vulkan)
+        recomp_use_sdl3(recomp_doa1u_runner_vulkan)
+        recomp_use_shader_compiler(recomp_doa1u_runner_vulkan)
+    endif()
 endif()

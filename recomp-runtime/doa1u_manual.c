@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "program_manual.h"
+#include "d3d8_adapter.h"
+#include "d3d8_state_adapter.h"
+#include "d3d8_resource_adapter.h"
+#include "d3d8_draw_adapter.h"
+#include "dsound_api_adapter.h"
+#include "fiber_adapter.h"
+#include "input_adapter.h"
+#include "kernel_abi.h"
+#include "mwply_adapter.h"
+#include "stop_report.h"
+#include "xapi_time_adapter.h"
+#include "xbox_memory_layout.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+/* DOA1U does not link DOA2U-only scene freeze, rollback, or voice modules. */
+bool recomp_scene_freeze_overlay_hidden(void) { return false; }
+bool recomp_live_rollback_hidden(void) { return false; }
+bool recomp_live_voice_preview_active(void) { return false; }
+bool recomp_voice_output_off(void) { return false; }
+
+static void host_kernel_init_segment(void)
+{
+    /* XAPI 5849's void/ret-0 kernel compatibility entry patches old kernels
+       and tail-calls INIT/LDT setup. The native host owns kernel lifetime. */
+    fprintf(stderr, "recomp xapi: kernel INIT segment owned by host\n");
+    recomp_runtime.registers.esp += 4u;
+}
+
+static void get_tick_count(void)
+{
+    /* 5849 reads KeTickCount. Clock reads also offer a bounded scheduler slice
+       because the native host has no preemptive console clock interrupt. */
+    recomp_kernel_poll();
+    const uint32_t tick = (uint32_t)(recomp_xapi_performance_counter() / 1000000u);
+    *recomp_memory_u32(XBOX_KERNEL_DATA_BASE + 0x40u) = tick;
+    kernel_return(0u, tick);
+}
+
+static void xnet_startup(void)
+{
+    /* Offline host has no Xbox network stack for DOA1U yet. 5849 returns INT/ret 4. */
+    fprintf(stderr, "recomp xnet: startup unavailable policy=offline error=10091\n");
+    kernel_return(1u, 10091u); /* WSASYSNOTREADY */
+}
+
+static void launch_new_image(void)
+{
+    /* XLaunchNewImageA(path, launch data) never returns. */
+    const uint32_t path = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint32_t data = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    char name[32] = "";
+    for (uint32_t i = 0u; path != 0u && i + 1u < sizeof name; ++i) {
+        name[i] = (char)tolower(*recomp_memory(path + i, 1u));
+        if (name[i] == '\0') break;
+    }
+    if (strcmp(name, "d:\\doa1.xbe") == 0) recomp_stop(4, "xapi:relaunch-title");
+    if (path == 0u) {
+        enum { XLD_LAUNCH_DASHBOARD_ERROR = 1u };
+        const uint32_t reason = data == 0u ? 0u : *recomp_memory_u32(data);
+        if (reason != XLD_LAUNCH_DASHBOARD_ERROR) recomp_stop(0, "xapi:dashboard");
+        recomp_stop(2, "xapi:launch-new-image:dashboard");
+    }
+    recomp_stop(2, "xapi:launch-new-image:%s", name);
+}
+
+RecompFunction recomp_lookup_manual(uint32_t guest_address)
+{
+    if (guest_address == 0x000aa099u) return launch_new_image;
+    if (guest_address == 0x000b08e3u) return host_kernel_init_segment;
+    if (guest_address == 0x000a9694u) return get_tick_count;
+    if (guest_address == 0x001cf6eeu) return xnet_startup;
+
+    RecompFunction function = recomp_d3d8_resource_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_d3d8_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_d3d8_state_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_d3d8_draw_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_dsound_api_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_fiber_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_input_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_mwply_lookup_manual(guest_address);
+    return function;
+}
