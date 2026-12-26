@@ -346,13 +346,20 @@ verified in unit and presenter tests, not yet in a live SyncTest run).
 
 ## Transport and pacing
 
-`netplay.c` sends one UDP packet per frame (`NETPLAY_VERSION = 2`). It carries
+`netplay.c` sends one UDP packet per frame, and repeats the newest one every
+4 ms (direct) or 16 ms (relay) during any wait, the wait for the frame's own
+slot included. A packet (`NETPLAY_VERSION = 3`) carries the match's session id,
 the sender's frame, how many of the receiver's pads it holds, its frame
-advantage, its newest confirmed desync check, and every local pad the receiver
-has not acknowledged, run-length encoded as `(length, 18-byte pad)` runs so
+advantage, how many frames it can run again in one frame (its budget), its
+newest confirmed desync check, and every local pad the receiver has not
+acknowledged, run-length encoded as `(length, 18-byte pad)` runs so
 repeated pads compress tightly and the next packet covers a lost one without
 resends. Packets from any address other than the
-configured peer are dropped, and a malformed packet changes nothing.
+configured peer are dropped, and a malformed packet changes nothing. The
+session id is a hash of the values that seed the match's RNG, which both sides
+hold (`recomp_netplay_session_id`). Every session packet carries it, so a late
+packet of the last match cannot end or feed the next one. A runner of another
+version is refused before a match, by the build digest.
 
 A Live fight starts its session from the game's own round handshake
 ([Xbox Live](xbox-live.md)); the transport replaces the game's delay-based
@@ -365,8 +372,7 @@ returning to a visible frame (or when the session ends). Runs with
 
 While the session is outside its window, the newest frame
 waits on socket readability (`recomp_live_transport_wait_readable`, waking as
-soon as a datagram arrives) and sends every 4 ms directly (or every 16 ms
-through the relay), for up to 15 s, between rounds too. After 1 s of waiting, the runner presents its last frame again
+soon as a datagram arrives) for up to 15 s, between rounds too. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
@@ -463,20 +469,29 @@ adjustment is imperceptible, then waits 16 frames after the drain before it
 checks again. On an asymmetric link the advantages settle equal, so both
 sides predict the same number of frames.
 
-Each side picks its own input delay once, when a session's window first
-opens: its pads then run that many frames after they are read, and the other
-side predicts that many fewer. The lockstep frames before the window time the
+Each side picks its own input delay each time the window opens, so once a
+round: its pads then run that many frames after they are read, and the other
+side predicts that many fewer. The delay shortens the other side's rewinds, not
+this side's, so each side sizes it to the budget the other side sends. The lockstep frames before the window time the
 round trip, from a pad's first send until the other side says it holds it;
 pads first sent before the other side was heard are not counted, so a slow
 start-up does not inflate it. If no such sample has arrived when the window opens, the adaptive delay is 0.
 Otherwise the adaptive delay uses an effective round trip of `rtt_ms + 2 * rtt_jitter_ms`:
-half that in frames, rounded up, plus one, less the hidden-frame budget (2
-frames by default, then `clamp(floor(9 ms / avg_hidden_ms), 1, 4)` once at
-least 16 rerun frames have been timed in this boot), at most 4. At zero jitter
+half that in frames, rounded up, plus one, less the other side's budget, at
+most 4. A side's budget is how many frames it can run again in 9 ms of a frame:
+2 until it has timed 16 rerun frames, then 1 to 4 from its moving averages of a
+rewind's load and of one hidden frame. If at least 6 rewinds in one second still
+take longer than that, the side sends one frame less (`asking the other side for
+more input delay` in the log) and takes it back after ten easy seconds. A later
+round lowers the delay only with 16 round-trip samples or more, and only if the
+round trip is 8 ms clear of the step. At zero jitter
 and the default 2-frame budget, that gives 0 up to 33 ms, 1 from 34 to 66 ms,
 2 from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
 read per frame and queued for the frame that many frames on; the slots the
-chosen delay opens at that frame are neutral pads. Since every pad is sent by its
+chosen delay opens at that frame are neutral pads. While queued pads drain
+after a delay falls, the pad is still read once a frame, and a press in a
+skipped frame goes into the next queued pad, so a quick tap is not lost. Since
+every pad is sent by its
 frame, the two sides need not agree. PC SETTINGS' **Input Delay** row (`Auto`
 or `0 F` to `8 F`, saved as `"netplayDelay"`) overrides the adaptive delay, and
 `RECOMP_ROLLBACK_DELAY` overrides both: a plain decimal number is used up to 8,
@@ -490,8 +505,13 @@ round trip late: on a 15 ms link one KO stretch of 191 frames waited 1.4 s,
 and the game and its announcer played at about 70% speed. Once the round trip
 is known, lockstep frames queue their pads at least half the round trip in
 frames, rounded up, plus one ahead, at most 8. The slots that opens are
-neutral pads, which those frames do not read, and when a live round resumes
-at a smaller delay no pad is read until its frames catch up.
+neutral pads, which those frames do not read.
+
+At a KO the window does not close at once. From 8 frames to 0 the KO froze for
+half a round trip, since its frame waited for every pad it had predicted. The
+window stays open until the other side's pads prove that the round ended, then
+closes by one frame per frame, with pads already queued at the lockstep delay.
+A save page or an open profile file still closes it at once.
 
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy
@@ -555,7 +575,7 @@ A mismatch logs the frame, both hashes, and this side's per-span hashes for
 that frame (fight main, fight tail, battle state and the RNG's seed inputs) so reports pinpoint
 which region diverged, and the RNG reseed's inputs as guest RAM holds them
 then (session key, token, batch and match sequence, with the session frame);
-sends this side's six span hashes for that frame in a 56-byte `D2SP` packet,
+sends this side's six span hashes for that frame in a 60-byte `D2SP` packet,
 three times and before any goodbye, so the other side's log prints them beside
 its own and names the spans that differ (one log is enough, even when this
 side ends first); writes guest RAM to
@@ -586,7 +606,7 @@ at most one report-only session-start dump and four session-ending dumps per
 run (with collision suffixes if two launches share the same second): each
 confirmed check frame this side still holds (up to
 eight), as the kept spans' bytes exactly as hashed, with the own spans
-zeroed, beside their hashes, the span tables and the build digest (format in
+zeroed, beside their hashes, the span tables, the session id and the build digest (format 2, in
 `RecompDesyncLog::writeDump`, `netplay_desync_dump.cpp`). Each is about 120 KB a frame. A
 failed write is logged and play goes on. With both players' dumps from one
 match,
