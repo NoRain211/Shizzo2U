@@ -45,7 +45,7 @@ POSIX_ONLY = {"build_game.sh", "launcher.sh", "run_game.sh", "docs/building.md",
 PLATFORM_FILES = {"windows": WINDOWS_ONLY,
                   "macos": POSIX_ONLY | {"tools/launcher_macos.swift", "tools/launcher-background.jpg"},
                   "linux": POSIX_ONLY | {"build_steamdeck.sh", "install_deps.sh", "tools/launcher_sdl.cpp",
-                                         "tools/launcher-background.png"}}
+                                         "tools/stb_truetype.h", "tools/launcher-background.png"}}
 # The Linux ZIP's prebuilt launcher, from tools/build_linux_launcher.sh, so its GAME page builds on a
 # machine with no compiler (a stock Steam Deck).
 LINUX_LAUNCHER = "launcher-linux-x86_64"
