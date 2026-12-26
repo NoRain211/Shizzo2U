@@ -27,6 +27,7 @@ from costume_doa4_rig import (
     quantize,
 )
 import costume_doa4_x360 as x360
+from disc_source import resolve_disc_file
 from costume_format import (
     AfsReader,
     CAT_LIMIT,
@@ -1656,9 +1657,9 @@ def load_stock_effect_packs(disc_dir, templates):
     wanted = {host: cat for host, cat in templates.items() if tag10_objects(cat) is not None}
     if not wanted:
         return {}
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
-        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    hdd2 = resolve_disc_file(disc_dir, "DOA2/datahdd2.afs")
+    if hdd2 is None:
+        raise FileNotFoundError(f"{Path(disc_dir) / 'DOA2' / 'datahdd2.afs'} not found; build the DOA2U game first")
     packs = {}
     with AfsReader.open_file(hdd2) as afs:
         for host, cat_bytes in sorted(wanted.items()):

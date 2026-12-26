@@ -10,11 +10,12 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 
-from disc_source import detect, open_source
+from disc_source import detect, open_source, resolve_disc_file
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -321,8 +322,10 @@ def ensure_numpy(run):
 
 
 def run_costume_import(root, run, args):
-    # Older Mac installs can reach the Jukebox or a saved-disc retry without rebuilding.
-    if (sys.platform == "darwin" and sys.prefix != sys.base_prefix
+    # POSIX installs keep build packages in private/venv; an update, rebuild without
+    # an ISO, or Jukebox/saved-disc import may reach costume conversion before NumPy
+    # is installed there. Never pip-install into an unrelated Python environment.
+    if (sys.platform != "win32" and sys.prefix != sys.base_prefix
             and Path(sys.prefix).resolve() == (Path(root) / "private/venv").resolve()):
         if not ensure_numpy(run):
             return 1
@@ -355,6 +358,22 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
+    receipt = mods / DOA4_COSTUMES_RECEIPT
+    previous = None
+    invalidated = b'{"layout": 0}\n'
+    # Invalidate any prior receipt before refreshing so a mid-run failure or
+    # interruption cannot leave partial files certified by an older receipt.
+    if receipt.is_symlink():
+        try:
+            receipt.unlink()
+        except OSError:
+            pass
+    elif receipt.is_file():
+        try:
+            previous = receipt.read_bytes()
+            receipt.write_bytes(invalidated)
+        except OSError:
+            pass
     code = run_costume_import(root, run, [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
@@ -365,6 +384,9 @@ def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
         "--out",
         str(mods),
     ])
+    # A partial folder import leaves the receipt alone, so the earlier one still holds.
+    if code == 0 and previous is not None and receipt.read_bytes() == invalidated:
+        receipt.write_bytes(previous)
     # Only the importer knows whether the installed set is complete.
     if code == 0 and not _has_doa4_costumes(root):
         return 1
@@ -985,16 +1007,168 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
         remember_discs(root, valid_discs)
 
 
+def _doa3_supports_christie(path):
+    """True when path is a DOA3 Japan 3.1 or Europe 3.2 source accepted by import_christie.py."""
+    try:
+        import import_christie
+    except ImportError:
+        return False
+    try:
+        source = open_source(str(path))
+    except (OSError, ValueError):
+        return False
+    try:
+        xbe = source.read("default.xbe")
+        if not xbe:
+            return False
+        import_christie.doa3_tables(import_christie.image(xbe))
+        return True
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        return False
+    finally:
+        source.close()
+
+
+def _is_doaxbv_folder(path):
+    """True when path is an extracted DOAXBV folder holding its swimsuit archives."""
+    folder = Path(path)
+    return (
+        folder.is_dir()
+        and resolve_disc_file(folder, "datahdd.afs") is not None
+        and resolve_disc_file(folder, "datadvd.afs") is not None
+        and resolve_disc_file(folder, "datahdd2.afs") is None
+    )
+
+
+def _has_swimsuit_archives(path):
+    """True when a DOAXBV image or folder holds both archives Start Game needs."""
+    if path.is_dir():
+        return _is_doaxbv_folder(path)
+    try:
+        source = open_source(str(path))
+    except (OSError, ValueError):
+        return False
+    try:
+        return all(source.find(name) for name in ("datahdd.afs", "datadvd.afs"))
+    except (OSError, ValueError):
+        return False
+    finally:
+        source.close()
+
+
+def import_costumes(root, path, *, run=subprocess.call, output=None):
+    """Import DOA3 or DOA4 costumes, or save a DOAXBV disc for swimsuits."""
+    root = Path(root)
+    out = sys.stdout if output is None else output
+    target = Path(path)
+    if not target.exists():
+        print(f"{path} was not found.", file=out, flush=True)
+        return 1
+
+    disc_id = probe_disc(target)
+    if disc_id is None and _is_doaxbv_folder(target):
+        disc_id = "doaxbv"
+    elif disc_id is None and target.is_file():
+        parent = target.parent
+        if _is_doaxbv_folder(parent):
+            disc_id = "doaxbv"
+            target = parent
+        else:
+            parent_id = probe_disc(parent)
+            if parent_id in ("doa3", "doa4", "doaxbv"):
+                disc_id = parent_id
+                target = parent
+    elif target.is_file() and target.suffix.lower() not in IMAGE_EXTENSIONS and disc_id in ("doa3", "doa4", "doaxbv"):
+        target = target.parent
+
+    if disc_id not in ("doa3", "doa4", "doaxbv"):
+        print(
+            "Choose a Dead or Alive 3, Dead or Alive 4, or Dead or Alive Xtreme Beach Volleyball disc.",
+            file=out,
+            flush=True,
+        )
+        return 1
+
+    resolved = target.resolve()
+    if disc_id == "doaxbv":
+        # Start Game rejects a disc without both archives, so do not replace a working path with one.
+        if not _has_swimsuit_archives(resolved):
+            print(f"{resolved.name} is missing datahdd.afs or datadvd.afs.", file=out, flush=True)
+            return 1
+        path_file = root / "private" / "doaxbv-path.txt"
+        path_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", dir=path_file.parent, prefix=".doaxbv-path.", suffix=".tmp",
+                delete=False, encoding="utf-8", newline="\n",
+            ) as tmp:
+                tmp_name = tmp.name
+                tmp.write(f"{resolved}\n")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_name, path_file)
+            tmp_name = None
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+        # A swimsuit-only folder cannot supply the soundtrack, so keep the disc saved for that.
+        if probe_disc(resolved) == "doaxbv":
+            remember_discs(root, {"doaxbv": resolved})
+        print(f"DOAXBV swimsuits disc set to {resolved.name}.", file=out, flush=True)
+        return 0
+
+    disc_dir = _christie_disc_dir(root)
+    if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
+        title = "DOA3" if disc_id == "doa3" else "DOA4"
+        print(f"Build the game first, then import {title} costumes.", file=out, flush=True)
+        return 1
+
+    if disc_id == "doa3":
+        if not _doa3_costumes_available(root):
+            print("DOA3 costume importer is not available in this install.", file=out, flush=True)
+            return 1
+        print(f"Importing DOA3 costumes from {resolved.name}...", file=out, flush=True)
+        code = _import_doa3_costumes(root, resolved, run, disc_dir=disc_dir)
+        if code == 0:
+            saved_doa3 = remembered_discs(root, needed=("doa3",)).get("doa3")
+            if (
+                saved_doa3 is None
+                or not _doa3_supports_christie(saved_doa3)
+                or _doa3_supports_christie(resolved)
+            ):
+                remember_discs(root, {"doa3": resolved})
+            print("DOA3 costumes imported.", file=out, flush=True)
+        return code
+
+    if not _doa4_costumes_available(root):
+        print("DOA4 costume importer is not available in this install.", file=out, flush=True)
+        return 1
+    print(f"Importing DOA4 costumes from {resolved.name}...", file=out, flush=True)
+    code = _import_doa4_costumes(root, resolved, run)
+    if code == 0:
+        remember_discs(root, {"doa4": resolved})
+        print("DOA4 costumes imported.", file=out, flush=True)
+    return code
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect or validate optional game images and folders.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan", action="store_true", help="Report imported, auto-found, and missing optional discs")
     group.add_argument("--check", nargs=2, metavar=("DISC_ID", "PATH"), help="Validate PATH as DISC_ID (doa3, doa4, doaxbv or doad)")
+    group.add_argument("--import-costumes", metavar="PATH", help="Import DOA3/DOA4 costumes or set a DOAXBV disc for swimsuits")
     parser.add_argument("--iso", type=Path, help="Reference Disc 2 ISO to search beside")
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="Print plan as JSON")
     fmt.add_argument("--tsv", action="store_true", help="Print plan as tab-separated rows")
     args = parser.parse_args(argv)
+
+    if args.import_costumes:
+        return import_costumes(ROOT, args.import_costumes)
 
     if args.check:
         disc_id, path = args.check

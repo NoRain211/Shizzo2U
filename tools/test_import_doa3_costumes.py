@@ -1358,6 +1358,36 @@ class BoosterLayoutTests(unittest.TestCase):
             self.assertEqual((mods3 / "doa3-baya0" / "costumes" / "08" / "00.xpr").read_bytes(), b"V2X")
             self.assertEqual((mods3 / "doa3-baya1" / "costumes" / "08" / "00_1.xpr").read_bytes(), b"V1X")
 
+    def test_default_booster_refresh_keeps_opted_in_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "disc"
+            (disc / "DOA2").mkdir(parents=True)
+            stems = ("ayaa0", "kasa0", "kora0")
+            (disc / "DOA2" / "datadvd.afs").write_bytes(
+                _make_afs([(f"{s}.{ext}", b"D") for s in stems for ext in ("xpr", "cat")])
+            )
+            mods = Path(tmp) / "mods"
+
+            def files():
+                return {p.relative_to(mods).as_posix() for p in mods.rglob("*") if p.is_file()}
+
+            with mock.patch.object(import_doa3_costumes, "require_numpy"), \
+                 mock.patch.object(import_doa3_costumes, "load_stock_templates",
+                                   return_value=dict.fromkeys(("aya", "kas", "kor"), (b"tx", b"tc"))), \
+                 mock.patch.object(import_doa3_costumes, "run_parallel",
+                                   side_effect=lambda _f, ts, _j: [(t[0], b"X", b"C", None) for t in ts]):
+                self.assertEqual(
+                    import_doa3_costumes.import_booster(disc, mods, jobs=1, include_duplicates=True), 0)
+                before = files()
+                self.assertIn("doa3-kasa0/costumes/05/s05_1.xpr", before)
+                self.assertTrue(any(f.startswith("doa3-kora0/") for f in before))
+                self.assertEqual(import_doa3_costumes.import_booster(disc, mods, jobs=1), 0)
+                self.assertEqual(files(), before)
+                # A broken duplicate is cleaned up instead of failing the install check forever.
+                (mods / "doa3-kasa0/costumes/05/s05_1.cat").unlink()
+                self.assertEqual(import_doa3_costumes.import_booster(disc, mods, jobs=1), 0)
+            self.assertEqual(files(), {f for f in before if not f.startswith("doa3-kasa0/")})
+
     def test_split_mod_pair_count_non_leon_leo03_manifest_primary_and_interrupt_during_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp) / "mods"

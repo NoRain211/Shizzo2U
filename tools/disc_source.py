@@ -5,6 +5,7 @@
 Shared by tools/import_soundtrack.py and tools/import_doa4_voices.py.
 """
 import os
+from pathlib import Path
 import struct
 import threading
 
@@ -242,6 +243,35 @@ class Folder:
             return []
         return sorted((name for name in os.listdir(here)
                        if os.path.isfile(os.path.join(here, name))), key=str.lower)
+
+
+def resolve_disc_file(disc_dir, rel_path):
+    """Resolve rel_path under disc_dir, falling back to case-insensitive lookup on POSIX.
+
+    Returns a Path if the file exists, else None. Exact casing wins; ties among
+    case-only variants break deterministically by byte order, matching mod_loader.c.
+    """
+    root = Path(disc_dir)
+    parts = [part for part in str(rel_path).replace("\\", "/").split("/") if part]
+    if not parts:
+        return None
+    exact = root.joinpath(*parts)
+    if exact.is_file():
+        return exact
+    here = root
+    for part in parts:
+        candidate = here / part
+        if candidate.exists():
+            here = candidate
+            continue
+        try:
+            matches = sorted(name for name in os.listdir(here) if name.lower() == part.lower())
+        except OSError:
+            return None
+        if not matches:
+            return None
+        here = here / matches[0]
+    return here if here.is_file() else None
 
 
 def disc_root(folder):

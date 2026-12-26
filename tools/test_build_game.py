@@ -602,43 +602,104 @@ class SoundtrackTests(unittest.TestCase):
         (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
         (self.root / "private/play-disc/DOA2/datadvd.afs").write_bytes(b"AFS\0")
 
-        call = Mock(return_value=0)
-        result, output = self.run_main([], call)
-        self.assertEqual(result, 0)
-        self.assertIn("Importing DOA3 Booster Pack costumes", output)
-        commands = [called.args[0][1:] for called in call.call_args_list]
-        self.assertIn([
-            str(self.root / "tools/import_doa3_costumes.py"),
-            "--disc", str(self.root / "private/play-disc"),
-            "--out", str(self.root / "mods"),
-        ], commands)
-
-        # Failure warns without aborting the build.
+        # Failure warns without aborting the build, notes matchmaking impact, and leaves no completion marker.
         fail_call = Mock(return_value=2)
         result, output = self.run_main([], fail_call)
         self.assertEqual(result, 0)
         self.assertIn("DOA3 Booster Pack costumes", output)
         self.assertIn("exited with 2", output)
+        self.assertIn("matchmaking", output)
+        self.assertFalse((self.root / "mods" / ".doa3-booster-costumes.json").exists())
 
-        # A DOA3 disc costume manifest (mods/doa3-disc) must NOT suppress the Booster Pack import.
+        # A DOA3 disc costume manifest (mods/doa3-disc) or partial Booster Pack manifest
+        # must NOT suppress the Booster Pack retry until the completion marker is written.
         disc_manifest = self.root / "mods/doa3-disc/costumes/._doa3_manifest.json"
         disc_manifest.parent.mkdir(parents=True)
         disc_manifest.write_text('{"stems": {}}\n')
-        disc_call = Mock(return_value=0)
-        result, output = self.run_main([], disc_call)
+        partial_manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
+        partial_manifest.parent.mkdir(parents=True)
+        partial_manifest.write_text('{"stems": {"ayaa0": "costumes/13/s03_0"}}\n')
+        payload = [partial_manifest.parent / "13" / f"s03_0.{ext}" for ext in ("xpr", "cat")]
+        payload[0].parent.mkdir()
+        for file in payload:
+            file.write_bytes(b"X")
+        retry_call = Mock(return_value=0)
+        result, output = self.run_main([], retry_call)
         self.assertEqual(result, 0)
         self.assertIn("Importing DOA3 Booster Pack costumes", output)
+        commands = [called.args[0][1:] for called in retry_call.call_args_list]
+        self.assertIn([
+            str(self.root / "tools/import_doa3_costumes.py"),
+            "--disc", str(self.root / "private/play-disc"),
+            "--out", str(self.root / "mods"),
+        ], commands)
+        self.assertTrue((self.root / "mods" / ".doa3-booster-costumes.json").is_file())
 
-        # Once a Booster Pack manifest exists, rebuilds skip re-importing.
-        manifest = self.root / "mods/doa3-ayaa0/costumes/._doa3_manifest.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text('{"stems": {}}\n')
+        # Once the completion marker exists and its recorded manifests remain, rebuilds skip.
         skip_call = Mock(return_value=0)
         result, output = self.run_main([], skip_call)
         self.assertEqual(result, 0)
         self.assertNotIn("Booster Pack", output)
         self.assertEqual([c.args[0][1:] for c in skip_call.call_args_list],
                          [[str(self.root / "tools/import_soundtrack.py"), "--level"]])
+
+        # A missing costume file invalidates the receipt although its manifest remains.
+        payload[1].unlink()
+        result, output = self.run_main([], Mock(return_value=0))
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
+        # So does deleting the recorded costume altogether.
+        payload[0].unlink()
+        partial_manifest.unlink()
+        rerun_call = Mock(return_value=0)
+        result, output = self.run_main([], rerun_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
+        # Costume files whose manifest vanished stop the retry instead of gaining a second copy.
+        partial_manifest.unlink(missing_ok=True)
+        orphan = self.root / "mods/doa3-ayaa0/costumes/13/s03_0.xpr"
+        orphan.parent.mkdir(parents=True, exist_ok=True)
+        orphan.write_bytes(b"X")
+        receipt = self.root / "mods" / ".doa3-booster-costumes.json"
+        receipt.write_text('{"complete": true, "manifests": ["doa3-ayaa0/costumes/._doa3_manifest.json"]}\n')
+        orphan_call = Mock(return_value=0)
+        result, output = self.run_main([], orphan_call)
+        self.assertEqual(result, 0)
+        self.assertIn("Skipped DOA3 Booster Pack costumes: doa3-ayaa0", output)
+        self.assertFalse(any("import_doa3_costumes.py" in str(c) for c in orphan_call.call_args_list))
+
+        # An unreadable manifest is as lost as a missing one, with or without a receipt.
+        receipt.unlink()
+        partial_manifest.write_text("{broken")
+        result, output = self.run_main([], orphan_call)
+        self.assertIn("Skipped DOA3 Booster Pack costumes: doa3-ayaa0", output)
+        self.assertFalse(receipt.exists())
+
+        # An import that installed nothing leaves no receipt, and an empty one does not count.
+        partial_manifest.unlink()
+        orphan.unlink()
+        for _ in range(2):
+            result, output = self.run_main([], Mock(return_value=0))
+            self.assertIn("Importing DOA3 Booster Pack costumes", output)
+            self.assertFalse(receipt.exists())
+        receipt.write_text('{"complete": true, "manifests": []}\n')
+        result, output = self.run_main([], Mock(return_value=0))
+        self.assertIn("Importing DOA3 Booster Pack costumes", output)
+
+        # Case-insensitive disc file resolution finds differently-cased DOA2/datadvd.afs.
+        from disc_source import resolve_disc_file
+        with tempfile.TemporaryDirectory() as case_dir:
+            root = Path(case_dir)
+            (root / "doa2").mkdir()
+            target = root / "doa2" / "DATADVD.AFS"
+            target.write_bytes(b"AFS\0")
+            found = resolve_disc_file(root, "DOA2/datadvd.afs")
+            self.assertIsNotNone(found)
+            self.assertTrue(found.is_file())
+            self.assertEqual(found.read_bytes(), b"AFS\0")
+            self.assertIsNone(resolve_disc_file(root, "DOA2/missing.afs"))
 
 
 class ParallelLiftTests(unittest.TestCase):

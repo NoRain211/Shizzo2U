@@ -363,14 +363,25 @@ static std::string installMods(const std::string &discRoot)
         digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
     }
     /* Christie plays online too, so only games with the same import of her pair. */
-    if (recomp_christie_install((privateFolder() + "/christie").c_str())) {
+    const bool hasChristie = recomp_christie_install((privateFolder() + "/christie").c_str());
+    if (hasChristie) {
         char hex[17];
         std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_christie_digest()));
         const std::string combined = digest + "\nchristie " + hex;
         digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
     }
-    /* Games pair only when these match, so a play log shows a mismatch at once. */
-    std::fprintf(stderr, "recomp netplay: build %.16s (mods: %u)\n", digest.c_str(), recomp_mod_loader_count());
+    /* Games pair only when these match, so a play log shows whether the base build,
+       mods, or Christie differed at once. */
+    if (hasChristie) {
+        std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx, christie: %016llx)\n",
+            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            static_cast<unsigned long long>(recomp_mod_loader_digest()),
+            static_cast<unsigned long long>(recomp_christie_digest()));
+    } else {
+        std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx)\n",
+            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            static_cast<unsigned long long>(recomp_mod_loader_digest()));
+    }
     return digest;
 }
 

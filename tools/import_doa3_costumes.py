@@ -31,6 +31,7 @@ import traceback
 
 from costume_doa3 import convert_doa3_pair
 from costume_doa4_rig import load_stock_host_data
+from disc_source import resolve_disc_file
 from costume_format import (
     AfsReader,
     FIGHTERS,
@@ -697,9 +698,9 @@ def plan_doa3_disc_layout(
 
 def load_stock_templates(disc_dir, hosts):
     """Read and decrypt `<host>00.{xpr,cat}` templates from DOA2U's datahdd2.afs."""
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
-        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    hdd2 = resolve_disc_file(disc_dir, "DOA2/datahdd2.afs")
+    if hdd2 is None:
+        raise FileNotFoundError(f"{Path(disc_dir) / 'DOA2' / 'datahdd2.afs'} not found; build the DOA2U game first")
     templates = {}
     with AfsReader.open_file(hdd2) as afs:
         for host in sorted(set(hosts)):
@@ -714,8 +715,7 @@ def load_stock_templates(disc_dir, hosts):
 
 def _load_stock_offsets(disc_dir, hosts):
     """Load full 14-joint stock offsets per host when datahdd2.afs is available."""
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
+    if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
         return {}
     offsets = {}
     for host in sorted(set(hosts)):
@@ -747,9 +747,9 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     require_numpy()
     disc_dir = Path(disc_dir)
     out_dir = Path(out_dir)
-    dvd = disc_dir / "DOA2" / "datadvd.afs"
-    if not dvd.is_file():
-        raise FileNotFoundError(f"{dvd} not found; build the DOA2U game first")
+    dvd = resolve_disc_file(disc_dir, "DOA2/datadvd.afs")
+    if dvd is None:
+        raise FileNotFoundError(f"{disc_dir / 'DOA2' / 'datadvd.afs'} not found; build the DOA2U game first")
 
     with AfsReader.open_file(dvd) as afs:
         raw_pairs = {
@@ -794,12 +794,19 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
     else:
         selected_stems = set(raw_pairs.keys())
 
+    # A default run never plans stock duplicates, so installed ones were opted into: keep whole ones.
+    # It cannot restore a broken one, and keeping that would make every rebuild retry.
+    kept = set() if only or include_duplicates else {
+        m for m in BOOSTER_STOCK_DUPES & owned_by_booster.keys()
+        if all(_primary_installed(out_dir, m, rel) for rel in owned_by_booster[m])
+    }
+
     # Only exclude manifest-proven files for the booster mods being planned;
     # manifestless folders with matching names stay counted and protected.
     selected_mods = {f"doa3-{s}" for s in selected_stems}
     ignore_rel = {
         m: rels for m, rels in owned_by_booster.items()
-        if (not only) or (m in selected_mods)
+        if m not in kept and ((not only) or (m in selected_mods))
     }
     existing_next = next_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
     existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ignore_rel)
@@ -827,7 +834,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
 
     if not planned:
         if not only:
-            for mod_name in booster_mod_names:
+            for mod_name in booster_mod_names - kept:
                 _remove_owned_mod_files(out_dir, mod_name)
         print("No matching DOA3 Booster Pack costumes to import.")
         return 0
@@ -897,7 +904,7 @@ def import_booster(disc_dir, out_dir, *, only=None, jobs=4, include_duplicates=F
         written += 1
         print(f"{mod_name}: {host} -> {new_rel_posix} ({len(out_xpr)} xpr, {len(out_cat)} cat)")
     if not only and failed == 0:
-        for mod_name in booster_mod_names - planned_names:
+        for mod_name in booster_mod_names - planned_names - kept:
             _remove_owned_mod_files(out_dir, mod_name)
     print(f"Imported {written} DOA3 Booster Pack costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
@@ -910,7 +917,7 @@ def import_pairs(pairs, mod_name, disc_dir, out_dir, *, jobs=4, partial=False):
     mod_dir = safe_mod_dir(out_dir, mod_name)
     if not pairs:
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
-        return 0
+        return 0 if partial else 1
 
     seen_stems = set()
     for stem, *_ in pairs:
@@ -1176,7 +1183,7 @@ def _import_doa3_disc_locked(
 
     if not pairs:
         print(f"No playable DOA3 costume pairs found for {mod_name}.")
-        return 0
+        return 0 if partial else 1
 
     pair_by_stem = {stem.lower(): (host, xpr, cat) for stem, host, xpr, cat in pairs}
     selected_stems = set(pair_by_stem.keys())

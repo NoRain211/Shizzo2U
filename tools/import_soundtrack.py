@@ -55,7 +55,8 @@ import sys
 import tempfile
 
 from build_prerequisites import ffmpeg as fetch_ffmpeg, find_ffmpeg
-from disc_source import Ctr, Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source
+from disc_source import (Ctr, Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source,
+                         resolve_disc_file)
 import optional_discs
 import xbe_info
 from xact import afs_table, cue_tracks, wave_bank, xma1_riff
@@ -1016,7 +1017,7 @@ def _sync_doa3_costumes(source_path):
                   "Import the disc again with the game closed.", flush=True)
         return
     disc_dir = optional_discs._christie_disc_dir(root)
-    if not (disc_dir / "DOA2" / "datahdd2.afs").is_file():
+    if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
         print("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", flush=True)
         return
     print("Importing DOA3 costumes...", flush=True)

@@ -30,6 +30,7 @@ from optional_discs import (
     run_costume_import,
     saved_game_source,
 )
+from disc_source import resolve_disc_file
 from extract_iso import extract, run_logged, sha256
 from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
 from game_process import refuse_if_running
@@ -773,41 +774,99 @@ def update_soundtrack():
     disc = extracted_disc(ROOT / "private/imported-disc")
     doa1 = ROOT / "jukebox" / "doa1u" / "tracks.txt"
     movies = ROOT / "jukebox" / "doa2u-movies" / "tracks.txt"
-    if not (movies.is_file() and doa1.is_file()) and (disc / "DOA2" / "bgm.afs").is_file():
+    if not (movies.is_file() and doa1.is_file()) and resolve_disc_file(disc, "DOA2/bgm.afs") is not None:
         soundtrack([disc], "so the movies' music is missing; the game still plays.")
     # Imported albums play as loud as DOA2U's own music (once per album; needs recomp_adx_encode).
     if (ROOT / "jukebox").is_dir():
         soundtrack(["--level"], "so imported albums keep their own loudness.")
 
 
+_BOOSTER_RECEIPT = ".doa3-booster-costumes.json"
 _BOOSTER_MOD_RE = re.compile(r"^doa3-[a-z]{3}a[012]$")
+
+
+def _booster_manifests(mods):
+    if not mods.is_dir():
+        return []
+    return sorted(
+        p.relative_to(mods).as_posix()
+        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
+        if _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
+    )
+
+
+def _booster_installed(mods, manifest):
+    """True when a recorded manifest is readable and every costume it owns is still whole."""
+    from import_doa3_costumes import _load_manifest, _pair_files
+
+    mod = (mods / manifest).parent.parent
+    owned = _load_manifest(mod)
+    return bool(owned) and all((mod / file).is_file() for stem in owned.values() for file in _pair_files(stem))
+
+
+def _unowned_booster_mods(mods):
+    """Booster Pack mod folders that hold costumes but no readable importer manifest."""
+    from import_doa3_costumes import _load_manifest
+
+    return sorted(
+        d.name for d in mods.glob("doa3-*")
+        if _BOOSTER_MOD_RE.fullmatch(d.name.lower())
+        and not _load_manifest(d)
+        and any(d.glob("costumes/*/*.*"))
+    )
 
 
 def update_booster_costumes():
     """Import the DOA3 Booster Pack costumes shipped on DOA2U's datadvd.afs into mods/.
 
-    Runs once per install (skipped once any Booster Pack doa3-<stem> manifest is present);
-    failures warn and never stop the game from playing.
+    Runs once per successful install (tracked by mods/.doa3-booster-costumes.json with
+    the installed manifest list); partial, failed, or deleted runs retry on the next build
+    without stopping the game from playing.
     """
     script = ROOT / "tools" / "import_doa3_costumes.py"
     if not script.is_file():
         return
     mods = ROOT / "mods"
-    if mods.is_dir() and any(
-        _BOOSTER_MOD_RE.fullmatch(p.parent.parent.name.lower())
-        for p in mods.glob("doa3-*/costumes/._doa3_manifest.json")
-    ):
-        return
+    receipt = mods / _BOOSTER_RECEIPT
+    if receipt.is_file():
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get("complete") is True:
+            recorded = data.get("manifests")
+            if recorded and isinstance(recorded, list) and all(
+                isinstance(rel, str) and _booster_installed(mods, rel) for rel in recorded
+            ):
+                return
     disc = extracted_disc(ROOT / "private/imported-disc")
-    if not (disc / "DOA2" / "datadvd.afs").is_file():
+    if resolve_disc_file(disc, "DOA2/datadvd.afs") is None:
+        return
+    unowned = _unowned_booster_mods(mods)
+    if unowned:
+        # The importer protects unowned files, so a retry would install second copies beside them.
+        print(f"Skipped DOA3 Booster Pack costumes: {', '.join(unowned)} in mods/ lost the importer's record."
+              " Delete those folders and rebuild to import them again.")
         return
     print("Importing DOA3 Booster Pack costumes from DOA2U disc...", flush=True)
     result = run_costume_import(ROOT, subprocess.call, [
         str(script), "--disc", str(disc), "--out", str(mods),
     ])
-    if result:
-        print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
-              " the game still plays.")
+    if result == 0:
+        manifests = _booster_manifests(mods)
+        if manifests:  # an import that installed nothing must not block later ones
+            payload = {"complete": True, "manifests": manifests}
+            receipt.write_text(json.dumps(payload) + "\n", encoding="utf-8", newline="\n")
+        return
+    if sys.platform == "win32":
+        bundled = ROOT / "tools" / "python" / "python.exe"
+        retry = (r"tools\python\python.exe tools\build_game.py --update" if bundled.is_file()
+                 else r"python tools\build_game.py --update")
+    else:
+        retry = "./build_game.sh --update"
+    print(f"Could not finish DOA3 Booster Pack costumes: import_doa3_costumes.py exited with {result};"
+          " the game still plays, but online matchmaking will not see players who have them."
+          f" Run {retry} to retry.")
 
 
 def main():
