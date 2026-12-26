@@ -173,7 +173,7 @@ static const char EFFECTS[] =
     "   \"vertices\": [[-2, -1, 5], [2, -1, 5], [2, 3, 5], [-2, 3, 5]], \"triangles\": [[0, 1, 2], [0, 2, 3]]}]},"
     " \"flipbooks\": [{\"frames\": [10, 11, 12], \"period\": 6, \"rot\": [60, 225, 0], \"rot_order\": \"xzy\","
     "  \"wobble\": [10, 15, 25], \"wobble_period\": [75, 90, 100],"
-    "  \"instances\": [{\"pos\": [1, 2, 3], \"scale\": [0.5, 1, 0.5], \"phase\": 2, \"fade_model\": 1}]}],"
+    "  \"instances\": [{\"pos\": [1, 2, 3], \"rot\": [0, 0, 0], \"scale\": [0.5, 1, 0.5], \"phase\": 2, \"fade_model\": 1}]}],"
     " \"light_pool\": [{\"type\": \"point\", \"diffuse\": [0.4, 0.3, 0.2], \"position\": [20, 7.7, -31.8]},"
     "  {\"type\": \"directional\", \"ambient\": [0.025, 0.025, 0.025], \"diffuse\": [0.05, 0.05, 0.05]}],"
     " \"light_rigs\": [{\"models\": [1], \"lights\": [1, 0, -1, 1], \"flash_lights\": [1, 0, -1, 1]}],"
@@ -245,6 +245,23 @@ static void test_parse(CustomStage *stages)
 
     /* Electrocution draws toward the arcs' gaps, so it needs them. */
     write_bundle("{\"electrocution\": {}}");
+    CHECK(load(stages) == 0u);
+
+    /* Props and per-instance flipbook rot parse cleanly; missing fade_model is refused. */
+    write_bundle(
+        "{\"fade\": {\"pieces\": [{\"model_index\": 1, \"sphere\": [0,0,0,1], \"vertices\": [[0,0,0],[1,0,0],[0,1,0]], \"triangles\": [[0,1,2]]}]},"
+        " \"flipbooks\": [{\"frames\": [10], \"period\": 1, \"rot\": [0, 10, 0], \"instances\": [{\"rot\": [0, 35, 0]}]}],"
+        " \"props\": [{\"kind\": \"swing\", \"axis\": \"x\", \"models\": [2, 3], \"pos\": [1, 2, 3], \"rot\": [0, 70, 0],"
+        "  \"trigger_pos\": [1, 0, 3], \"trigger_radius\": 1.8, \"ambient_amp\": 1.5, \"ambient_period\": 240,"
+        "  \"impulse\": 6, \"stiffness\": 0.03, \"damping\": 0.985, \"max_angle\": 30, \"fade_model\": 1},"
+        "  {\"kind\": \"break\", \"models\": [4], \"pos\": [3, 0, 2], \"fall_angle\": 88, \"fall_accel\": 0.8, \"fall_slide\": [0, 0, 0.5]}]}");
+    CHECK(load(stages) == 1u);
+    CHECK(stages[0].effects.props.count == 2u && stages[0].effects.props.items[0].fade == 0 &&
+        stages[0].effects.props.items[0].model_count == 2u && stages[0].effects.props.items[1].kind == CUSTOM_PROP_BREAK);
+    float basis[9];
+    custom_effects_flipbook_basis(&stages[0].effects.flipbooks[0], &stages[0].effects.flipbooks[0].instances[0], 0u, basis);
+    CHECK(NEAR(basis[0], cosf(45.0f * 3.14159265358979f / 180.0f)));
+    write_bundle("{\"props\": [{\"kind\": \"swing\", \"models\": [2], \"fade_model\": 99}]}");
     CHECK(load(stages) == 0u);
 
     write_bundle(EFFECTS);

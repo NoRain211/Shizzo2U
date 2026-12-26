@@ -5,6 +5,7 @@
 #include "custom_stage_hazards.h"
 #include "custom_stage_lighting.h"
 #include "custom_stage_particles.h"
+#include "custom_stage_props.h"
 #include "custom_stage_ribbons.h"
 #include "xbox_memory_layout.h"
 
@@ -35,7 +36,7 @@ enum {
     CUSTOM_FADE_MAX = 192,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
-    CUSTOM_FLIPBOOK_MAX = 24,
+    CUSTOM_FLIPBOOK_MAX = 64,
     CUSTOM_FLIPBOOK_FRAME_MAX = 64,
     CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
     CUSTOM_LIGHT_POOL_MAX = 16,
@@ -62,7 +63,7 @@ typedef struct CustomFadePiece {
 } CustomFadePiece;
 
 typedef struct CustomFlipbookInstance {
-    float pos[3], scale[3];
+    float pos[3], rot[3], scale[3];
     uint32_t phase;
     int32_t fade; /* the CustomFadePiece whose alpha it takes, or -1 */
 } CustomFlipbookInstance;
@@ -151,6 +152,7 @@ typedef struct CustomEffects {
     CustomElectrocution electrocution;
     CustomTraffic traffic;
     CustomProjectors projectors;
+    CustomProps props;
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];

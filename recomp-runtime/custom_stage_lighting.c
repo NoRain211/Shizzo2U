@@ -101,6 +101,11 @@ void custom_lighting_apply_motion(const uint32_t base_row[CUSTOM_LIGHTING_LIGHT_
 {
     memcpy(out_row, base_row, CUSTOM_LIGHTING_LIGHT_WORDS * sizeof(uint32_t));
     if (m == NULL) return;
+    if (out_row[0] == 1u && m->sway_period != 0u) {
+        const float sway = sinf(kTwoPi * (float)(frames % m->sway_period) / (float)m->sway_period);
+        out_row[7] = (uint32_t)((int32_t)out_row[7] + (int32_t)lrintf(m->sway_pitch * sway)) & 0xffffu;
+        out_row[8] = (uint32_t)((int32_t)out_row[8] + (int32_t)lrintf(m->sway_yaw * sway)) & 0xffffu;
+    }
     if (out_row[0] == 1u && (m->spin_pitch != 0 || m->spin_yaw != 0)) {
         const int64_t f = (int64_t)frames;
         out_row[7] = (uint32_t)((int64_t)out_row[7] + f * (int64_t)m->spin_pitch) & 0xffffu;

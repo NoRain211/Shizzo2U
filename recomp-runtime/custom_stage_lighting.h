@@ -26,6 +26,8 @@ enum {
 
 typedef struct CustomLightMotion {
     int32_t spin_pitch, spin_yaw; /* u16 angle delta per unsuspended update (directional) */
+    uint32_t sway_period; /* unsuspended updates per swing of pitch and yaw (directional) */
+    float sway_pitch, sway_yaw;
     bool has_orbit;
     float orbit_center[3];
     float orbit_radius;

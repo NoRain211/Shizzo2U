@@ -1,0 +1,151 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "custom_stage_props.h"
+#include "kernel_abi.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+RecompRuntime recomp_runtime;
+uint8_t *recomp_fast_ram;
+static uint8_t guest_ram[0x01000000u];
+static unsigned draw_count;
+
+uint8_t *recomp_memory(uint32_t address, size_t size)
+{
+    (void)size;
+    return guest_ram + address;
+}
+
+uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)(guest_ram + address); }
+
+void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
+{
+    (void)saved_esp;
+    (void)member;
+    (void)line;
+    if (address == 0x00288aa0u || address == 0x00288e40u) ++draw_count;
+}
+
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);              \
+            return 1;                                                                    \
+        }                                                                                \
+    } while (0)
+
+static int test_swing_impulse_and_damping(void)
+{
+    CustomProp cfg = {0};
+    cfg.kind = CUSTOM_PROP_SWING;
+    cfg.axis = 0u;
+    cfg.scale[0] = cfg.scale[1] = cfg.scale[2] = 1.0f;
+    strcpy(cfg.rot_order, "xyz");
+    cfg.impulse = 6.0f;
+    cfg.stiffness = 0.04f;
+    cfg.damping = 0.96f;
+    cfg.max_angle = 30.0f;
+
+    CustomPropItemState st = {0};
+    custom_props_step_one(&cfg, &st, 1);
+    CHECK(st.angle > 5.0f && st.angle < 6.5f);
+    CHECK(st.rest > 0u);
+
+    float peak = st.angle;
+    bool crossed_zero = false;
+    for (int i = 0; i < 300; ++i) {
+        custom_props_step_one(&cfg, &st, 0);
+        if (st.angle > peak) peak = st.angle;
+        if (st.angle < 0.0f) crossed_zero = true;
+    }
+    CHECK(peak <= 30.0f && crossed_zero);
+    CHECK(fabsf(st.angle) < 1.0f);
+    return 0;
+}
+
+static int test_break_topple_and_slide(void)
+{
+    CustomProp cfg = {0};
+    cfg.kind = CUSTOM_PROP_BREAK;
+    cfg.axis = 0u;
+    cfg.scale[0] = cfg.scale[1] = cfg.scale[2] = 1.0f;
+    strcpy(cfg.rot_order, "xyz");
+    cfg.fall_angle = 88.0f;
+    cfg.fall_accel = 0.6f;
+    cfg.fall_slide[2] = 0.5f;
+
+    CustomPropItemState st = {0};
+    custom_props_step_one(&cfg, &st, 0);
+    CHECK(!st.broken && st.angle == 0.0f);
+
+    custom_props_step_one(&cfg, &st, 1);
+    CHECK(st.broken && st.angle > 0.0f);
+    for (int i = 0; i < 60; ++i) custom_props_step_one(&cfg, &st, 0);
+    CHECK(fabsf(st.angle - 88.0f) < 1.0f);
+
+    float basis[9], offset[3];
+    custom_props_transform(&cfg, &st, 0u, basis, offset);
+    CHECK(fabsf(offset[2] - 0.5f) < 0.02f);
+    return 0;
+}
+
+static int test_guest_ram_trigger_and_round_reset(void)
+{
+    memset(guest_ram, 0, sizeof guest_ram);
+    recomp_runtime.registers.esp = 0x1000u;
+    draw_count = 0u;
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u; /* slot 0 work buffer */
+    *recomp_memory_u32(0x00300000u) = 0x00500000u; /* model 0 */
+    *recomp_memory(0x00878394u, 1u) = 2u;          /* BATTLE_PHASE = fighting */
+    *recomp_memory(0x0087ae30u + 0x20u, 1u) = 1u;  /* side 0 active */
+    const float pos[3] = {3.6f, 0.0f, 2.0f};
+    memcpy(recomp_memory(0x0087ae30u + 0x04u, 12u), pos, 12u);
+
+    CustomProps props = {0};
+    props.count = 1u;
+    CustomProp *p = &props.items[0];
+    p->kind = CUSTOM_PROP_BREAK;
+    p->models[0] = 0u;
+    p->model_count = 1u;
+    p->scale[0] = p->scale[1] = p->scale[2] = 1.0f;
+    strcpy(p->rot_order, "xyz");
+    p->trigger_pos[0] = 3.74f;
+    p->trigger_pos[2] = 2.10f;
+    p->trigger_radius = 1.0f;
+    p->fall_angle = 88.0f;
+    p->fall_accel = 0.8f;
+    p->fade = -1;
+
+    custom_stage_props_reset(&props, 66u, 0u);
+    /* First update initializes prev_valid without breaking. */
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 1u, NULL, 0u, false);
+    CustomPropState st;
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_PROP_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(st.items[0].broken == 0u && draw_count == 1u);
+
+    /* Fighter takes a hit near the panel -> panel breaks. */
+    *recomp_memory(0x0087ae30u + 0x4fu, 1u) = 1u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 2u, NULL, 0u, false);
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_PROP_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(st.items[0].broken == 1u && draw_count == 2u);
+
+    /* Next round starts (phase leaves 2, returns to 2) -> panel resets upright. */
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 3u, NULL, 0u, false);
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    *recomp_memory(0x0087ae30u + 0x4fu, 1u) = 0u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 4u, NULL, 0u, false);
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_PROP_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(st.items[0].broken == 0u);
+    return 0;
+}
+
+int main(void)
+{
+    if (test_swing_impulse_and_damping() != 0) return 1;
+    if (test_break_topple_and_slide() != 0) return 1;
+    if (test_guest_ram_trigger_and_round_reset() != 0) return 1;
+    printf("custom_stage_props_test: OK\n");
+    return 0;
+}

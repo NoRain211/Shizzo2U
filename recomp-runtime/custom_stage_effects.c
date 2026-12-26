@@ -100,7 +100,8 @@ _Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overla
 
 static bool has_effects(const CustomEffects *e)
 {
-    return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled;
+    return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled ||
+        e->props.count != 0u;
 }
 
 static uint32_t work_buffer(uint32_t slot) { return *recomp_memory_u32(SLOT_WORK + slot * SLOT_STRIDE); }
@@ -314,7 +315,7 @@ void custom_effects_flipbook_basis(const CustomFlipbook *f, const CustomFlipbook
     for (unsigned i = 0u; i < 3u; ++i) {
         const char axis = f->rot_order[i];
         const unsigned k = (unsigned)(axis - 'x');
-        float degrees = f->rot[k];
+        float degrees = f->rot[k] + in->rot[k];
         if (f->spin[k] != 0.0f) degrees += fmodf(f->spin[k] * (float)(in->phase + (uint64_t)frames), 360.0f);
         if (f->wobble_period[k] != 0u) {
             const uint64_t step = (in->phase + (uint64_t)frames) % f->wobble_period[k];
@@ -422,6 +423,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
     custom_stage_ribbons_reset(&s->effects.arcs, s->id, slot);
     custom_stage_particles_reset(&s->effects.particles, s->id, slot);
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
+    custom_stage_props_reset(&s->effects.props, s->id, slot);
     if (s->effects.traffic.vehicle_count != 0u) *recomp_memory_u32(work_buffer(slot) + TRAFFIC_OFFSET) = 0u;
     if (!has_effects(&s->effects)) return;
     EffectState st;
@@ -822,7 +824,7 @@ static const CustomLightRig *model_rig(const CustomEffects *e, uint32_t model_in
 void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model)
 {
     const CustomEffects *e = &s->effects;
-    if (!has_effects(e)) {
+    if (!has_effects(&s->effects)) {
         call_ecx(MODEL_DRAW, model);
         return;
     }
@@ -887,20 +889,29 @@ void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uin
     EffectState st;
     load_state(slot, &st);
     draw_flipbooks(e, &st, model_table, model_count, true);
+    if (e->props.count != 0u)
+        custom_stage_props_draw_mirrored(&e->props, s->id, slot, model_table, model_count, st.frames);
 }
 
 void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
 {
     const CustomEffects *e = &s->effects;
     if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count, false);
-    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
-    const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
+    if (e->flipbook_count == 0u && e->props.count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
+    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->props.count != 0u)
+        ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u)
+        : false;
     EffectState st;
-    const bool effects_on = has_effects(e);
+    const bool effects_on = has_effects(&s->effects);
     if (effects_on) load_state(slot, &st);
     else memset(&st, 0, sizeof st);
 
     draw_flipbooks(e, &st, model_table, model_count, false);
+
+    if (e->props.count != 0u) {
+        custom_stage_props_update_and_draw(&e->props, s->id, slot, model_table, model_count, st.frames,
+            effects_on ? st.alpha : NULL, e->fade_count, suspended);
+    }
 
     /* Before the stage's arcs, so a shocked gap sparks this update (DOA3
        0x12fc30). The arc models it shares were prepared by their first draw. */

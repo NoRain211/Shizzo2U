@@ -61,7 +61,7 @@ static Region regions[] = {
     {0x00100000u, 0x1000u, NULL}, /* slot 0 .xpr buffer */
     {0x00200000u, 0x1000u, NULL}, /* slot 0 _dat.bin buffer */
     {0x00300000u, 0x40u, NULL},   /* the bank's model pointers */
-    {0x00400000u, 0x1000u, NULL}, /* slot 0 effect work buffer */
+    {0x00400000u, 0x15000u, NULL}, /* slot 0 effect work buffer */
     {0x00660000u, 0x2000u, NULL}, /* stage memory scratch and mirror queues */
     {XBOX_STAGE_DATA_BASE, 0x20u, NULL}, /* slot 0's vertices and textures */
     {XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE, 0x20u, NULL}, /* slot 1's */
@@ -289,6 +289,11 @@ static const char GLOW_MIRROR_JSON[] =
     "   {\"frames\": [0], \"period\": 1, \"mirror\": false, \"instances\": [{\"pos\": [0, 0, 0]}]}]},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+static const char SWAY_JSON[] =
+    "{\"lighting\": {\"scenery\": {\"lights\": [{\"type\": \"directional\", \"pitch\": 0, \"yaw\": 0, \"diffuse\": [1, 1, 1]}],"
+    " \"light_sway\": [{\"period\": 4, \"yaw\": 16384, \"pitch\": 0}]}},"
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 static const char BAD_GLOW_JSON[] =
     "{\"lighting\": {\"glow\": {\"radius\": 0}},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
@@ -356,7 +361,7 @@ static void build_mods(const char *root, char *mods)
             for (unsigned s = 0u; s < 7u; ++s) {
                 char slug[8];
                 snprintf(slug, sizeof slug, "s%u", s);
-                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : BEACH_JSON, true);
+                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : s == 2u ? SWAY_JSON : BEACH_JSON, true);
             }
         } else {
             bundle(stages, "hidden", BEACH_JSON, true);
@@ -727,6 +732,17 @@ static void test_screen(const char *mods)
     *u8(0x0087cfa4u) = 18u;
     glow_retail_calls = 0u;
     CHECK(call(0x0025ef80u, 0u, 0u) == 0xef80u && glow_retail_calls == 1u);
+
+    /* Scenery directional light_sway oscillates with the unsuspended update count. */
+    static const float eye_id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    memcpy(recomp_memory(0x00877eb0u, sizeof eye_id), eye_id, sizeof eye_id);
+    load[0] = 0u; load[2] = 70u; load[3] = 0xffu;
+    CHECK(call(0x000d42c0u, 0u, 0u) == 0u);
+    *u8(0x00e0d7b8u) = 0u;
+    CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u); /* frame 1: sin(pi/2) = +1 -> yaw +16384 -> +X */
+    CHECK(recomp_stage_scenery.frames == 1u && fabsf(recomp_stage_scenery.lights[0].at[0] - 1.0f) < 1e-4f);
+    CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u); /* frame 2: sin(pi) = 0 -> yaw 0 -> +Z */
+    CHECK(recomp_stage_scenery.frames == 2u && fabsf(recomp_stage_scenery.lights[0].at[2] - 1.0f) < 1e-4f);
 }
 
 int main(void)

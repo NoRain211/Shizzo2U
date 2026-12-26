@@ -547,6 +547,9 @@ slot load starts them over. No host clock or host random number is read.
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
 | `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update on each axis), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + spin * (phase + t) + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
+
+| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `rot` (added to the flipbook's `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `props[]` (up to 32) | `kind` (`"swing"` or `"break"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `fade_model`, `mirror` | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
@@ -671,8 +674,10 @@ whose fight is not at its origin.
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
-- **Tatami.** `AQU` holds two mats and a sky dome, nothing else. The mats hang in
-  the open sky in DOA4's file too.
+- **Tatami.** `AQU` holds two mats (`obj 2` detailed, `obj 1` flat LOD) and a
+  sky dome (`obj 0`); DOA4's `0x8256c450` tiles the mats across `[-128, +128] m`
+  around the camera, and the converter reproduces that grid (`obj 2` within
+  `50 m`, `obj 1` beyond `50 m`).
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
   color levels are left out; bloom is converted (section 4.1). DOA4's
   collision files do not fit these stages (`AQU` and `POL` ship the same test
@@ -761,6 +766,141 @@ and barrier panels `180..191`; `145`, `147`, and glass pillars `205..213` scroll
 U (`0x82686268`); and overhead structures `193`, `203`, `153`, and `141` spin at
 `±0.1°`/update (`0x826866d0`).
 
+**Kyoto Room (`KYR`) scripts.** Stage ID `41` (vtable `0x8228b318`): init
+`0x82622f18`, pre-draw `0x82623068` (`0x826230e0` shadow map), draw `0x82623070`;
+update and round reset are no-ops (`0x82492830`). All 34 objects (`0..33`,
+`0x82bc2930`) are static scenery with fighter shadow receiving on floor `obj 19`
+(`converted`). No moving or breakable props, loose objects, particles, dynamic
+lights, or stage transitions exist in DOA4's code.
+
+**Opera House (`POL`) scripts.** Stage ID `28` (vtable `0x8228cb98`): init
+`0x82667c40` (`0x82667d58` static objects, `0x826685e0` cutscene objects), draw
+`0x82667c78`, focus/DOF `0x82667e28`; update, reset, and pre-draw are no-ops.
+- Static hall, gallery, statues, chandelier, and backdrop (`obj 10..14`,
+  `0x82bbb500`), including baked upside-down geometry below `y = 0` viewed
+  through `obj 13`'s shader-35 marble floor (`sub 108, 110, 111`, opacity `tex 25`):
+  opaque geometry and `obj 11`'s blended mirrored chandelier crystals and
+  additive candle glows below `y = 0` (`sub 4, 6, 7, 11, 12`) are `converted`
+  (split into list `1` ahead of the floor so the floor does not depth-cull them).
+  DOA4 runs no planar mirror pass (`0x8245e1b0`) and draws no mirrored fighters
+  on `POL`.
+- Screen bloom (`0x824470d8`, `g_834cda90`, `g_82bbb528`): `converted` via
+  `lighting.glow`.
+- Loose cutscene overlays `obj 0..9` (`0x8216f2e8`, `0x826686a8`) and `obj 15`
+  (`0x82667fb0`/`0x826680f8`): drawn only during story cutscene `0x41`
+  (`g_83023088 == 1 && g_8302308e == 0x41`), not in an ordinary fight (`not converted`).
+
+**Tatami (`AQU`) scripts.** Stage ID `23` (vtable `0x82289120`): init
+`0x8256bfe8`, reset `0x8256c160`, update `0x8256c240`, draw `0x8256c278`, pool
+alloc `0x8256c348`, shadow pass `0x8256c9b8`.
+- Endless `8 m` tatami mat grid (`0x8256c450`, table `0x82c16e18 = [2, 1]`):
+  tiles `[-128, +128] m` around the camera with detailed `obj 2` inside `50 m`
+  (`dist^2 < 2500`, 121 placements) and flat LOD `obj 1` beyond `50 m` (968
+  batched outer tiles) (`converted`).
+- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)`
+  (`not converted`, static `782 m` dome stays centered on the `8 m` arena).
+- Light 0 `(x, z)` tracking fighter/camera center (`0x8256c160`) (`not converted`;
+  stage uses static daylight lighting).
+- Fighter floor-dust particles (`0x826e3930`/`0x82706050` init, 300-particle
+  pool in `0x8256c348`, `0x827061d0`/`0x82706e70` update, `0x8256caf0` draw;
+  scale `0.35`, tint `255, 235, 210` at `0x82ba5ef0`/`0x82ba5ff8`): `converted`
+  via `effects.particles` with a tinted procedural puff billboard.
+
+**Temple Hall (`TS2`) scripts.** Stage ID `30` (vtable `0x8228e500`): init
+`0x826e5860`, reset `0x826e5bc8`, update `0x826e5e80`, draw `0x826e60f8`, pool
+alloc `0x826e6200`, shadow pass `0x826e7ee8`, round reset `0x826e6388`, hit
+event `0x826e6790` (`0x826e6b30`), DOF `0x826eee50`.
+- Static scenery (`0x82ba6bd0`, 48 objects, `0x826e7d60`) plus two extra placed
+  copies of `obj 125` (`0x82f2c3b0`/`0x82f2c400` at `(±3.5..3.6, 9.85, -1.15)`
+  yaw `±24°`, scale `(1.02, 1.21, 1.0)`): `converted`.
+- Seven altar smoke/incense plumes (`0x82f3c680` `smoke[0..6]`, `0x826ee298`/
+  `0x826ee388`; `smoke[7]` is zero-positioned in DOA4): loose 40-frame flipbook
+  `obj 16..55` (`0x82161668`) above the altar at `z ≈ -8.6..-8.8, y ≈ 2.8..3.0`:
+  `converted` via `effects.flipbooks`.
+- Four flickering altar candles (`0x82f3c570`, `0x826eccc8`/`0x826ecf00`/
+  `0x826ecfd0`): loose `obj 205` body, `obj 208` flame, and additive `obj 209`
+  halo at `(±2.288, 1.79, -7.301)` and `(±1.733, 1.64, -7.41)`: `converted`.
+- Five swinging ceiling chandeliers (`0x83548c90`, ctor `0x82b34e08 ->
+  0x826e9f40`, `0x826ea7b0`/`0x826ea060`/`0x826ea198`): loose body `obj 60`,
+  5 m chain `obj 131`, finial `obj 132`, and additive glow `obj 133`
+  (`0x82f3aa50`, `0x826eb770`/`0x826eb880`) pivoted from ceiling hook
+  `y = 9.2303` at `(-4, *, 1)`, `(0, *, 1)`, `(4, *, 1)`, `(-1.8, *, -3.5)`,
+  `(1.8, *, -3.5)`: `converted` via `effects.flipbooks` wobble.
+- Eight hanging temple banners (`0x82f3b020`, `0x826ec020`/`0x826ebc38`/
+  `0x826ebf40`): loose shared mounts `obj 158, 159, 160` and panels
+  `obj 157, 165, 170, 175, 180, 185, 190, 195` pivoted from ceiling rod
+  `y = 9.2209` at `z = -8.3..-2.9` (`converted` via `effects.flipbooks`
+  wobble); the 32 multi-cloth streamer strips (`obj 161..164, ..., 196..199`,
+  `g_83188cc0`, `0x826ecbb0`) are `not converted`.
+- Two large swinging side gongs/bells (`0x82f34f20`, `0x826e8860`/`0x826e8450`/
+  `0x826e8780`, hit trigger `0x826e6790 -> 0x826e6b30`): loose frames `obj 114,
+  128, 129, 130` and swinging gong assemblies `obj 124, 126, 127` pivoted at
+  local `(0, 2.2734, 0.0242)` at `(-6.397, 0, 1.81)` yaw `-70°` and `(6.355, 0,
+  2.015)` yaw `+70°`: `converted` via `effects.props` (`swing`, with per-wall
+  `fade_model`).
+- Fighter floor-dust particles (`0x826e3930`/`0x82706050`, scale `0.70`, tint
+  `205, 190, 170`): `converted` via `effects.particles`. View-faded light shaft
+  `obj 57` (`0x82f3c5f0`, `0x826edee0`: kept as static, view fade `not converted`),
+  ambient dust sprite `obj 59` (`not converted`), and 20 rigged animated monkeys
+  (`0x82ba7158`, `obj 0..15` `HIE_TREE`, `0x826ee890`/`0x826ee9e0`/`0x826eec10`,
+  `not converted`).
+- Stage-transition breakables (upper-tier drop): the four intact wooden
+  upper-balcony panels (`0x82f34740`, `obj 210..213` at `y = 11.1835,
+  z = 4.3344`, yaw `180°`) are placed statically (`converted`); the upper-tier
+  drop transition, shatter frames (`obj 62, 70, 90`, `obj 214..217`), and 42
+  debris pieces (`0x82ba6f48`: `obj 63..68, 71..88, 91..108`) are `not converted`.
+
+**Dojo (`NY`) scripts.** Stage ID `15` (vtable `0x8228c868`): init `0x826515a8`,
+reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
+(shadow `0x82653710`, mirror/water `0x82653a48`), draw `0x82651ce8`, pool alloc
+`0x826512c0`, shoji collision `0x8265ffc0`, hit callbacks `0x82652900`,
+`0x82652ca0`, `0x82652d10`.
+- Indoor wooden floor planar mirror (`0x82653a48`/`0x82653d38`, `0x8245e1b0`):
+  moves mirror-only room `obj 82` into a `"scene": false` flipbook (enabling
+  `custom_stage_screen.c`'s mirror pass) and draws an opaque mirror sheet 5 mm
+  below `obj 287, 288` with wood planks `tex 695` alpha-blended in list `1`
+  over it (`converted`; fighter reflections remain out, as on Casino).
+- Eleven loose hanging ceiling lanterns (`0x82ebcad0[0]`: `obj 194`, positions
+  `0x834c7570`: 6 inside the arena, 5 down the corridor) and 20 loose additive
+  lantern glow sprites (`0x82ebcad0[1]`: `obj 192` as crossed double-sided
+  quads, positions `0x834c7810`: 11 inside ceiling lanterns, 9 on porch/
+  corridor): `converted` via `effects.flipbooks`.
+- Nine loose hanging bamboo blinds (`obj 109, 112, 115, 119, 122, 125, 128,
+  131, 134`) and 18 swinging tassels (`obj 110, 111, ..., 135, 136`, ctor
+  `0x82a9b8b0 -> 0x82657c20`, cloth attachment `0x834c76d0`, `0x8265a3c8`/
+  `0x8265a520`/`0x8265b500`) along the East, North, and West arena walls:
+  `converted` via `effects.flipbooks` wobble (North blinds take North wall's
+  `fade_model`).
+- Twenty-four breakable shoji/fusuma panels (`0x834be7e0`, `0x8265efd0`/
+  `0x8265f1a8`/`0x8265fbf8`/`0x8265ffc0`, positions `0x834c73f0`, panels
+  `0x82bbe530`: `14..44, 84..101`, paired low-poly proxies `0x82bbe590`:
+  `15..45, 86..102`, SFX `141/142` and `138/139`): the four arena south-wall
+  panels `shoji[0..3]` (`obj 14, 16, 18, 20`) are `converted` via
+  `effects.props` (`break`, toppling into the `+Z` corridor on nearby fighter
+  impact and resetting each round, with south-wall `fade_model`); the 20
+  corridor panels `shoji[4..23]` stay statically placed in their `Hie`
+  positions (corridor break physics `not converted`).
+- Five swinging corridor hanging lamps (`0x834c24f0`, chains `obj 184..188` and
+  shade `obj 189`, `0x82656dd8`/`0x826573a8`) and seven animated candle/lamp
+  flames (`0x834c71f0`, loose `obj 190` cycling 16 sampled frames of
+  `0x82bbdef0`: `tex 248..281`, `0x82655170`/`0x82655290`/`0x82655368`/
+  `0x826573a8`, with the last two drawn in the mirror pass too): `converted`
+  via `effects.flipbooks`.
+- Four oscillating directional lights (`0x82bbde90` -> `0x82bbdd94`, 180-update
+  period, `±1024` yaw in `0x82654f58`): `converted` via
+  `lighting.scenery.light_sway`.
+- Side gate/shrine `obj 183` (`0x82ebcef0` at `(3.973, 0.1, -5.608)`,
+  `0x8265b7f8`): placed statically (`converted`; break reaction `not converted`).
+- Fighter floor-dust particles (`0x82654de0`/`0x82706050`, scale `0.35`, tint
+  `255, 235, 210`): `converted` via `effects.particles`.
+- Stage-transition outdoor area (`g_82fb8fa7 == 1`, `not converted`): the
+  intact courtyard doorway `obj 0` (`0x82ebcf20` at `(2.0, 1.495, -8.0)`) is
+  placed statically so the north corridor closes cleanly; the courtyard
+  transition, broken door `obj 1`, outdoor pond water reflection (`obj 71`,
+  `FMT88`, reflected `obj 106, 7, 10, 11, 12` in `0x82653a48`/`0x82653d38`),
+  and 11 outdoor swaying trees/cloth (`0x82655c08`/`0x82655f58`/`0x82656480`)
+  are `not converted`.
+
 **Known limits.**
 
 - A mesh holds two UV sets, so a layer or mask that needs a third is left out
@@ -774,3 +914,7 @@ U (`0x82686268`); and overhead structures `193`, `203`, `153`, and `141` spin at
 - Laboratory's distant corridor orbs (`173`), corridor drones (`204`), and
   wall-hit blackout/spark reactions (`0x8268c650`) are not converted.
 - Only Casino Street and Laboratory scripts are converted.
+
+- Stage-transition areas (Temple Hall upper-balcony drop, Dojo outdoor
+  courtyard), rigged animal/spectator skeletons (Temple Hall monkeys), and
+  cutscene-only props (Opera House cutscene overlays) remain unconverted.
