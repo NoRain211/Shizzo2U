@@ -30,11 +30,15 @@ struct GraphicsModes: Decodable {
     let anisotropy: Filtering
 }
 let graphicsURL = root.appendingPathComponent("tools/graphics_modes.json")
-guard let graphicsData = try? Data(contentsOf: graphicsURL),
-      let graphics = try? JSONDecoder().decode(GraphicsModes.self, from: graphicsData) else {
-    fputs("Cannot load tools/graphics_modes.json. Please restore the launcher files.\n", stderr)
-    exit(1)
-}
+// Not a top-level guard: a class cannot use a value that one binds.
+let graphics: GraphicsModes = {
+    guard let data = try? Data(contentsOf: graphicsURL),
+          let modes = try? JSONDecoder().decode(GraphicsModes.self, from: data) else {
+        fputs("Cannot load tools/graphics_modes.json. Please restore the launcher files.\n", stderr)
+        exit(1)
+    }
+    return modes
+}()
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
