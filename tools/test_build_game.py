@@ -553,7 +553,7 @@ class SoundtrackTests(unittest.TestCase):
         (self.root / "jukebox").mkdir()
 
     def run_main(self, argv, call):
-        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+        with patch("build_game.ROOT", self.root), patch("build_game.build", return_value={"doa2u", "doa1u"}), \
                 patch("build_game.sys.argv", ["build_game.py", *argv]), \
                 patch("build_game.subprocess.call", call):
             output = io.StringIO()
@@ -899,13 +899,18 @@ class Doa1uBuildTests(unittest.TestCase):
             root = Path(folder)
             with patch("build_game.ROOT", root), patch("build_game.build") as run_build, \
                     patch("build_game.subprocess.call", return_value=0):
-                for argv, expected_doa2u, expected_doa1u in (
-                        ([], True, True),
-                        (["--doa2u-only"], True, False),
-                        (["--doa1u-only"], False, True)):
+                for argv, expected_doa2u, expected_doa1u, built, skipped in (
+                        ([], True, True, {"doa2u", "doa1u"}, False),
+                        ([], True, True, {"doa2u"}, True),
+                        (["--doa2u-only"], True, False, {"doa2u"}, False),
+                        (["--doa1u-only"], False, True, {"doa1u"}, False)):
                     run_build.reset_mock()
-                    with patch("build_game.sys.argv", ["build_game.py", *argv]):
+                    run_build.return_value = built
+                    output = io.StringIO()
+                    with patch("build_game.sys.argv", ["build_game.py", *argv]), contextlib.redirect_stdout(output):
                         self.assertEqual(main(), 0)
+                    # The launchers read this from the last line of the log.
+                    self.assertEqual(output.getvalue().endswith("Built without DOA1 Ultimate\n"), skipped)
                     self.assertEqual(run_build.call_args.kwargs["doa2u"], expected_doa2u)
                     self.assertEqual(run_build.call_args.kwargs["doa1u"], expected_doa1u)
 
@@ -927,6 +932,121 @@ class Doa1uBuildTests(unittest.TestCase):
             target = json.loads((root / "private/target.json").read_text())
             self.assertNotIn("doa1u_xbe_path", target)
             self.assertNotIn("doa1u_xbe_sha256", target)
+
+    def test_update_build_reaches_doa1u_and_survives_its_failure(self):
+        import subprocess
+        for failure in (None, "folder", "lift", "compile"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                disc = root / "private/play-disc"
+                disc.mkdir(parents=True)
+                (disc / "DOA2.xbe").write_bytes(b"doa2-game")
+                (disc / "Doa1.xbe").write_bytes(b"doa1-game")
+                doa2_hash = sha256(disc / "DOA2.xbe")
+                doa1_hash = sha256(disc / "Doa1.xbe")
+                # Simulate an existing DOA2U-only install before DOA1U existed.
+                (root / "private/target.json").write_text(json.dumps(dict(
+                    xbe_path="private/play-disc/DOA2.xbe",
+                    xbe_sha256=doa2_hash,
+                )), encoding="utf-8")
+                (root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+                (root / "private/program").mkdir(parents=True)
+                (root / "private/program/receipt.json").write_text(json.dumps(dict(version="0.8.0")), encoding="utf-8")
+                for sub in ("tools/doa2u/functions", "tools/doa1u/functions"):
+                    (root / sub).mkdir(parents=True)
+                    (root / sub / "00.json").write_text("[]", encoding="utf-8")
+
+                build_dir = root / "build/recomp-program"
+                build_dir.mkdir(parents=True)
+                for name in ("recomp_program_runner", "recomp_doa1u_runner"):
+                    (build_dir / name).write_bytes(name.encode())
+                doa1_receipt_path = root / "private/program-doa1u/receipt.json"
+                if failure == "folder":
+                    doa1_receipt_path.parent.write_bytes(b"a file where the folder goes")
+
+                cmake_calls = []
+
+                class FakeProgress:
+                    def __init__(self, plan):
+                        self.plan = plan
+                        self.finished = 0
+
+                    def run(self, args, log_path, cwd=None):
+                        if any("lift_parallel.py" in str(a) for a in args):
+                            xbe_arg = Path(args[3])
+                            if failure == "lift" and xbe_arg.name == "Doa1.xbe":
+                                raise subprocess.CalledProcessError(1, args)
+                            gen_dir = Path(args[args.index("--gen-dir") + 1])
+                            gen_dir.mkdir(parents=True, exist_ok=True)
+                            (gen_dir / "recomp_0000.c").write_text("void f(void) {}\n", encoding="utf-8")
+                            (gen_dir / "recomp_dispatch.c").write_text("/* d */\n", encoding="utf-8")
+                            (gen_dir / "recomp_funcs.h").write_text("void f(void);\n", encoding="utf-8")
+                        elif args and args[0] == "cmake":
+                            cmake_calls.append([str(a) for a in args])
+                            if failure == "compile" and "recomp_doa1u_runner" in args:
+                                raise subprocess.CalledProcessError(1, args)
+                        self.finished += 1
+
+                capstone = types.SimpleNamespace(__version__=CAPSTONE)
+                pil = types.SimpleNamespace()
+                with patch("build_game.ROOT", root), patch("build_game.sys.platform", "darwin"), \
+                        patch("build_game.runner_path",
+                              side_effect=lambda r=None, vulkan=False, game="doa2u": runner_path(root, vulkan=vulkan, game=game)), \
+                        patch("build_game.installed_version",
+                              side_effect=lambda r=None: root.joinpath("VERSION").read_text(encoding="utf-8").strip()), \
+                        patch("build_game.FUNCTIONS", root / "tools/doa2u/functions"), \
+                        patch("build_game.DOA1U_FUNCTIONS", root / "tools/doa1u/functions"), \
+                        patch("build_game.XBE_SHA256", doa2_hash), \
+                        patch("build_game.DOA1U_XBE_SHA256S", frozenset({doa1_hash})), \
+                        patch("build_game.shutil.which", return_value="/usr/bin/tool"), \
+                        patch("build_game.Progress", FakeProgress), \
+                        patch("build_game.lifter_revision", return_value="a" * 40), \
+                        patch("build_game.program_manifest", return_value=("0" * 64, 0)), \
+                        patch("build_game.PROGRAM_SHA256", "0" * 64), \
+                        patch("build_game.precompile_shaders"), \
+                        patch("build_game.prefetch_cmake_downloads"), \
+                        patch.dict("sys.modules", {"capstone": capstone, "PIL": pil}):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        built = build(update=True)
+                    self.assertEqual(built, {"doa2u"} if failure else {"doa2u", "doa1u"})
+                    doa2_receipt = json.loads((root / "private/program/receipt.json").read_text(encoding="utf-8"))
+                    self.assertEqual(doa2_receipt["version"], "0.9.0")
+                    self.assertEqual(doa2_receipt["runner_sha256"], sha256(build_dir / "recomp_program_runner"))
+                    configure_cmd, doa2_build_cmd = cmake_calls[0], cmake_calls[1]
+                    self.assertIn("recomp_program_runner", doa2_build_cmd)
+                    self.assertNotIn("recomp_doa1u_runner", doa2_build_cmd)
+                    if failure is None:
+                        self.assertIn("recomp_doa1u_runner", cmake_calls[2])
+                        doa1_receipt = json.loads(doa1_receipt_path.read_text(encoding="utf-8"))
+                        self.assertEqual(doa1_receipt["version"], "0.9.0")
+                        # A damaged Doa1.xbe is given as the reason, not reported as a missing one.
+                        target = json.loads((root / "private/target.json").read_text(encoding="utf-8"))
+                        (root / "private/target.json").write_text(json.dumps(dict(
+                            target, doa1u_xbe_path="private/play-disc/Doa1.xbe", doa1u_xbe_sha256="stale")),
+                            encoding="utf-8")
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(build(update=True), {"doa2u"})
+                        self.assertIn("skipped (Selected executable differs", output.getvalue())
+                        (root / "private/target.json").write_text(json.dumps(target), encoding="utf-8")
+                        # --build-only reports generated sources it rejects.
+                        doa1_receipt_path.write_text(json.dumps(dict(recipe={})), encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            build(build_only=True)
+                        continue
+                    self.assertIn("Warning: Dead or Alive 1 Ultimate", output.getvalue())
+                    if failure == "compile":
+                        self.assertNotIn("runner_sha256", doa1_receipt_path.read_text(encoding="utf-8"))
+                    else:
+                        self.assertIn("-URECOMP_DOA1U_*", configure_cmd)
+                        self.assertEqual(len(cmake_calls), 2)
+                        self.assertFalse(doa1_receipt_path.exists())
+                    # A run for DOA1U alone, or for one step, still reports the failure.
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises((OSError, subprocess.CalledProcessError)):
+                            build(doa2u=False)
+                        with self.assertRaises((OSError, subprocess.CalledProcessError)):
+                            build(build_only=failure == "compile", lift_only=failure != "compile")
 
 
 if __name__ == "__main__":

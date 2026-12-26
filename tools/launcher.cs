@@ -31,9 +31,16 @@ using System.Windows.Forms;
 static class Game
 {
     public const string Title = "Dead or Alive 2 Ultimate";
+    public const string Doa1uTitle = "Dead or Alive 1 Ultimate";
     public const string PythonMessage = "Install Python 3.12 or newer from https://www.python.org/downloads/windows/ and tick Add python.exe to PATH.";
     public static readonly string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
     public static readonly string Runner = Path.Combine(Root, @"build\recomp-program-mingw\recomp_program_runner.exe");
+    public static string TitleFor(string game) { return game == "doa1u" ? Doa1uTitle : Title; }
+    public static string RunnerFor(string game, bool sdlGpu = false)
+    {
+        string name = game == "doa1u" ? "recomp_doa1u_runner" : "recomp_program_runner";
+        return Path.Combine(Root, @"build\recomp-program-mingw", name + (sdlGpu ? "_vulkan.exe" : ".exe"));
+    }
     public static string Private(string name) { return Path.Combine(Root, "private", name); }
     // The Jukebox's albums and names.txt files, beside mods\; older builds kept them in private\jukebox.
     public static string Jukebox()
@@ -99,12 +106,12 @@ static class Game
     }
 
     // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
-    // differs from private/program/receipt.json's version.
-    public static bool NeedsUpdateRebuild()
+    // differs from the selected game's receipt.json version.
+    public static bool NeedsUpdateRebuild(string game = "doa2u")
     {
         string version = InstalledVersion();
         if (string.IsNullOrEmpty(version)) return false;
-        string receiptPath = Private(@"program\receipt.json");
+        string receiptPath = Private(game == "doa1u" ? @"program-doa1u\receipt.json" : @"program\receipt.json");
         if (!File.Exists(receiptPath)) return false;
         try
         {
@@ -113,6 +120,52 @@ static class Game
             return Str(receipt, "version", null) != version;
         }
         catch (Exception) { return true; }
+    }
+
+    // True when a disc is already imported but has no Doa1.xbe.
+    public static bool DiscMissingDoa1u()
+    {
+        string targetPath = Private("target.json");
+        var dirs = new List<string>();
+        bool hasDisc = false;
+        if (File.Exists(targetPath))
+        {
+            hasDisc = true;
+            try
+            {
+                var target = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(targetPath, Encoding.UTF8));
+                if (target != null)
+                {
+                    string doa1uPath = Str(target, "doa1u_xbe_path", null);
+                    if (!string.IsNullOrEmpty(doa1uPath) && File.Exists(Path.Combine(Root, doa1uPath.Replace('/', Path.DirectorySeparatorChar))))
+                        return false;
+                    string xbePath = Str(target, "xbe_path", null);
+                    if (!string.IsNullOrEmpty(xbePath))
+                    {
+                        string dir = Path.GetDirectoryName(Path.Combine(Root, xbePath.Replace('/', Path.DirectorySeparatorChar)));
+                        if (!string.IsNullOrEmpty(dir)) dirs.Add(dir);
+                    }
+                }
+            }
+            catch (Exception) { }
+        }
+        dirs.Add(Private("play-disc"));
+        dirs.Add(Private(@"imported-disc\disc"));
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*.xbe"))
+                {
+                    hasDisc = true;
+                    if (string.Equals(Path.GetFileName(file), "doa1.xbe", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            catch (Exception) { }
+        }
+        return hasDisc;
     }
 
     // Writes private\launcher.json atomically (temp file + replace/move) without a UTF-8 BOM.
@@ -266,7 +319,13 @@ static class Game
     // Plays with the saved settings and waits for the game to exit; returns why it failed, or null.
     public static string Play()
     {
-        if (!File.Exists(Runner)) return "The game is not built yet. Build it in Launcher.exe first.";
+        var saved = LoadSettings();
+        string title = Str(saved, "game", "doa2u") == "doa1u" ? "doa1u" : "doa2u";
+        bool sdlGpu = Bool(saved, "vulkan", false);
+        if (title == "doa1u" && DiscMissingDoa1u())
+            return "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe was found on the imported disc.";
+        if (!File.Exists(RunnerFor(title, sdlGpu)))
+            return TitleFor(title) + " is not built yet. Build it in Launcher.exe first.";
         if (Python == null) return PythonMessage;
         string logs = Private("play-logs");
         Directory.CreateDirectory(logs);
@@ -489,6 +548,7 @@ class LauncherForm : Form
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
+    static readonly string[] Games = { "doa2u", "doa1u" };
     const int GamePage = 0, VideoPage = 1, AudioPage = 2, GameplayPage = 3, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
@@ -508,7 +568,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -526,8 +586,7 @@ class LauncherForm : Form
     string gameSource;
     int savedScreenIndex;
     string savedShape;
-    bool built = File.Exists(Game.Runner);
-    bool needsRebuild = File.Exists(Game.Runner) && Game.NeedsUpdateRebuild();
+    bool built, needsRebuild, discMissingDoa1u;
     bool updateBuild;
     Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", "voices", or "christie"
@@ -700,6 +759,9 @@ class LauncherForm : Form
             Names = new[] { "P1", "P2", "P3", "P4" }, Default = 0,
             Index = savedKeyboardPort >= 0 && savedKeyboardPort < 4 ? savedKeyboardPort : 0 };
 
+        gameRow = new Row { Label = "Title", Info = "Choose which Dead or Alive Ultimate game to launch",
+            Names = new[] { "DOA2 Ultimate", "DOA1 Ultimate" }, Default = 0,
+            Index = Game.Str(settings, "game", "doa2u") == "doa1u" ? 1 : 0 };
         gameSource = Game.Str(settings, "game_source", null);
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
@@ -707,9 +769,9 @@ class LauncherForm : Form
         importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 also adds costumes and DOA4 adds hit voices", Action = "import" };
 
         pages = new[] {
-            new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
+            new Page { Name = "Game", Info = "", Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
-                chooseGame } },
+                gameRow, chooseGame } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
                 Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
@@ -726,9 +788,8 @@ class LauncherForm : Form
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
             new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
         };
-        row = built ? 0 : 1;
-
-        Text = Game.Title;
+        RefreshGameState();
+        row = built ? 0 : 2;
         // The exe's own icon, when the build embedded private\launcher-icon.ico, also marks the window and taskbar.
         // .NET Framework refuses a network-share path; the window then keeps the default icon.
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -791,6 +852,57 @@ class LauncherForm : Form
         base.Dispose(disposing);
     }
 
+    bool Doa1uSelected { get { return gameRow != null && gameRow.Index == 1; } }
+    string SelectedGame { get { return Games[gameRow != null ? gameRow.Index : 0]; } }
+    bool SelectedSdlGpu { get { return renderer != null && renderer.Index != 0; } }
+
+    bool IsPageVisible(int pageIndex)
+    {
+        return !(Doa1uSelected && pageIndex == JukeboxPage);
+    }
+
+    // Settings honoured only by DOA2U (runner.cpp / pc_settings_store.cpp) stay hidden while DOA1U is selected.
+    bool IsRowVisibleForTitle(Row r)
+    {
+        if (!Doa1uSelected || r == null) return true;
+        if (r == displayModeRow || r == voiceSetting || r == intro || r == unlock || r == cpuCostumes
+            || r == dedication || r == freeCamera || r == swimsuits || r == startFavorite
+            || r == chooseSwimsuitDisc || r == textureDump || r == keyboardPort || r == importRow)
+            return false;
+        return r.Action != "voices" && r.Action != "voice-editor" && r.Action != "christie"
+            && r.Action != "music" && r.Action != "names";
+    }
+
+    bool PageHasVisibleDefaults(int pageIndex)
+    {
+        return pages[pageIndex].HasDefaults && pages[pageIndex].Rows.Any(r => IsRowVisibleForTitle(r) && r.Names != null);
+    }
+
+    string PageSubtitle(int pageIndex)
+    {
+        if (Doa1uSelected)
+        {
+            if (pageIndex == AudioPage) return "Surround output";
+            if (pageIndex == GameplayPage) return "Keyboard bindings for Dead or Alive 1 Ultimate";
+        }
+        return pages[pageIndex].Info;
+    }
+
+    void RefreshGameState()
+    {
+        string game = SelectedGame;
+        discMissingDoa1u = game == "doa1u" && Game.DiscMissingDoa1u();
+        built = !discMissingDoa1u && File.Exists(Game.RunnerFor(game, SelectedSdlGpu));
+        needsRebuild = built && Game.NeedsUpdateRebuild(game);
+        Text = Game.TitleFor(game);
+        if (pages != null)
+        {
+            pages[GamePage].Info = BuildStatus();
+            if (!IsPageVisible(menu)) { menu = GamePage; row = 0; scroll = 0; scrollPx = 0; }
+            ClampScroll();
+        }
+    }
+
     bool HasTaskBar { get { return build != null || detecting || installing; } }
     bool CanCancelTask { get { return build != null || planningOptional; } }
     int ListStartY { get { return menu == GamePage ? GameListTopY : ListTopY; } }
@@ -846,7 +958,9 @@ class LauncherForm : Form
     {
         if (updateBuild) return "Rebuilding after update to " + (Game.InstalledVersion() ?? "the new version") + "...";
         if (needsRebuild) return "Updated to " + (Game.InstalledVersion() ?? "a new version") + ". Choose Start Game to rebuild";
-        return built ? (Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually") : "Not built yet: choose or drop your Disc 2 ISO";
+        if (discMissingDoa1u) return "No Doa1.xbe found on the imported disc";
+        if (built) return Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually";
+        return Doa1uSelected ? "DOA1 Ultimate is not built yet: choose or drop your Disc 2 ISO" : "Not built yet: choose or drop your Disc 2 ISO";
     }
 
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
@@ -925,6 +1039,7 @@ class LauncherForm : Form
         bool readable;
         var merged = Game.LoadSettings(out readable);
         if (!readable) throw new IOException("Cannot read launcher.json.");
+        merged["game"] = SelectedGame;
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
@@ -1121,13 +1236,13 @@ class LauncherForm : Form
             g.DrawLine(hairline, 0, TopH, W, TopH);
 
             // Quiet brand wordmark + status indicator on the left of the header bar.
-            string brand = "DEAD OR ALIVE 2 ULTIMATE";
+            string brand = Doa1uSelected ? "DEAD OR ALIVE 1 ULTIMATE" : "DEAD OR ALIVE 2 ULTIMATE";
             float brandW = g.MeasureString(brand, smallFont).Width;
             g.DrawString(brand, smallFont, softBrush, new RectangleF(18, 0, brandW + 4, TopH), near);
             float dotX = 18 + brandW + 14;
-            using (var dotBrush = new SolidBrush(pending != null || needsRebuild || updateBuild || !built ? gold : readyDot))
+            using (var dotBrush = new SolidBrush(pending != null || needsRebuild || updateBuild || !built || discMissingDoa1u ? gold : readyDot))
                 g.FillEllipse(dotBrush, dotX, TopH / 2f - 3.5f, 7, 7);
-            string statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
+            string statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : discMissingDoa1u ? "Doa1.xbe missing on disc" : pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
             g.DrawString(statusLabel, metaFont, mutedBrush, new RectangleF(dotX + 12, 0, 220, TopH), near);
 
             // Minimal ghost window controls (minimize, fullscreen/restore, close).
@@ -1165,6 +1280,7 @@ class LauncherForm : Form
             float ny = TopH + 16;
             for (int m = 0; m < pages.Length; m++)
             {
+                if (!IsPageVisible(m)) { newTabs[m] = RectangleF.Empty; continue; }
                 var nr = new RectangleF(12, ny, RailW - 24, 38);
                 newTabs[m] = nr;
                 bool active = m == menu;
@@ -1250,18 +1366,27 @@ class LauncherForm : Form
                         g.FillRectangle(shade, hero);
                     }
                     // Iconic brushed-silver title emblem in the upper-right of the hero card.
-                    float logoRight = hero.Right - 22, two = g.MeasureString("2", bigFont).Width;
-                    using (var c2 = Chrome(hero.Y + 14, 58)) Shadowed(g, "2", bigFont, c2, new RectangleF(hero.X, hero.Y + 14, logoRight - hero.X, 58), far, 2);
+                    string numeral = Doa1uSelected ? "1" : "2";
+                    float logoRight = hero.Right - 22, two = g.MeasureString(numeral, bigFont).Width;
+                    using (var c2 = Chrome(hero.Y + 14, 58)) Shadowed(g, numeral, bigFont, c2, new RectangleF(hero.X, hero.Y + 14, logoRight - hero.X, 58), far, 2);
                     using (var c1 = Chrome(hero.Y + 28, 36)) Shadowed(g, "DEAD OR ALIVE", logoFont, c1, new RectangleF(hero.X, hero.Y + 28, logoRight - hero.X - two + 4, 36), far, 2);
                     using (var c3 = Chrome(hero.Y + 66, 24)) Shadowed(g, "ULTIMATE", ultimateFont, c3, new RectangleF(hero.X, hero.Y + 66, logoRight - hero.X - 4, 24), far, 2);
 
                     // Bottom-left hero status + compact current config summary.
-                    string heroTitle = built ? "Ready to Fight" : "Build Required";
-                    string configSummary = string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
-                        resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
-                        renderer.Names[renderer.Index], surround.Names[surround.Index]);
+                    string heroTitle = discMissingDoa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required");
+                    string configSummary = Doa1uSelected
+                        ? string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
+                            resolution.Names[resolution.Index], screen.Names[screen.Index],
+                            renderer.Names[renderer.Index], surround.Names[surround.Index])
+                        : string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
+                            resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
+                            renderer.Names[renderer.Index], surround.Names[surround.Index]);
+                    string heroSub = built ? configSummary
+                        : discMissingDoa1u ? "No Doa1.xbe found on the imported disc"
+                        : Doa1uSelected ? "DOA1 Ultimate is not built yet. Choose or drop your Disc 2 ISO"
+                        : SourceName();
                     g.DrawString(heroTitle, titleFont, inkBrush, new RectangleF(hero.X + 20, hero.Bottom - 56, hero.Width - 40, 26), near);
-                    g.DrawString(built ? configSummary : SourceName(), metaFont, softBrush, new RectangleF(hero.X + 20, hero.Bottom - 28, hero.Width - 40, 20), near);
+                    g.DrawString(heroSub, metaFont, softBrush, new RectangleF(hero.X + 20, hero.Bottom - 28, hero.Width - 40, 20), near);
                     g.Restore(saved);
                     using (var border = new Pen(Rgb(255, 255, 255, 28))) g.DrawPath(border, heroPath);
                 }
@@ -1269,10 +1394,11 @@ class LauncherForm : Form
             else
             {
                 // Clean page title, subtitle, and optional header Reset Defaults button.
-                float headTextW = page.HasDefaults ? ContentW - 140 : ContentW;
+                bool showDefaults = PageHasVisibleDefaults(menu);
+                float headTextW = showDefaults ? ContentW - 140 : ContentW;
                 g.DrawString(page.Name, titleFont, inkBrush, new RectangleF(ContentX, HeaderY - 2, headTextW, 26), near);
-                g.DrawString(page.Info, metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 25, headTextW, 18), near);
-                if (page.HasDefaults)
+                g.DrawString(PageSubtitle(menu), metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 25, headTextW, 18), near);
+                if (showDefaults)
                 {
                     bool armed = resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil;
                     string resetLabel = armed ? "Confirm Reset?" : "Reset Defaults";
@@ -1493,7 +1619,7 @@ class LauncherForm : Form
             g.DrawLine(hairline, RailW + 1, FooterY, W, FooterY);
 
             int infoRow = hoverRow >= 0 && hoverRow < rows.Length ? hoverRow : row;
-            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : page.Info);
+            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : PageSubtitle(menu));
             string hint = CanCancelTask
                 ? (gamepadMode
                     ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Square Cancel" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  X Cancel")
@@ -1895,9 +2021,9 @@ class LauncherForm : Form
         }
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
         updateBuild = false;
-        built = File.Exists(Game.Runner);
-        needsRebuild = built && (code == 0 ? Game.NeedsUpdateRebuild() : needsRebuild || Game.NeedsUpdateRebuild());
-        pages[GamePage].Info = BuildStatus();
+        bool hadNeedsRebuild = needsRebuild;
+        RefreshGameState();
+        if (code != 0) needsRebuild = built && (hadNeedsRebuild || Game.NeedsUpdateRebuild(SelectedGame));
         pages[JukeboxPage].Info = JukeboxStatus();
         if (code == 0)
         {
@@ -1912,7 +2038,10 @@ class LauncherForm : Form
                     voiceSetting.Index = vol == "quiet" ? 1 : vol == "loud" ? 3 : voiceSetting.Default;
                 }
             }
-            notice = "Build complete. Choose Start Game (or press F5) to play";
+            // A missing or failed DOA1U does not fail the build; build_game.py's last line says so.
+            notice = (lines.LastOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? "").StartsWith("Built without DOA1 Ultimate")
+                ? @"Built without DOA1 Ultimate; see private\build.log"
+                : "Build complete. Choose Start Game (or press F5) to play";
             // Only move the cursor if the player is still on the GAME page; never yank them out of settings.
             if (menu == GamePage) { inPage = true; row = 0; ClampScroll(); }
             return;
@@ -1958,9 +2087,9 @@ class LauncherForm : Form
     {
         get
         {
-            Row[] all = pages[menu].Rows;
-            if (menu == VideoPage && !videoAdvancedOpen) return all.Where(r => !r.Advanced).ToArray();
-            return all;
+            IEnumerable<Row> visible = pages[menu].Rows.Where(IsRowVisibleForTitle);
+            if (menu == VideoPage && !videoAdvancedOpen) visible = visible.Where(r => !r.Advanced);
+            return visible.ToArray();
         }
     }
 
@@ -1973,17 +2102,23 @@ class LauncherForm : Form
     // Switches page with wrap-around; keeps focus state and resets row/scroll to top.
     void SwitchPage(int delta)
     {
-        int m = Wrap(menu + delta, pages.Length);
+        int m = menu;
+        for (int step = 0; step < pages.Length; step++)
+        {
+            m = Wrap(m + delta, pages.Length);
+            if (IsPageVisible(m)) break;
+        }
         if (m != menu) { menu = m; row = 0; scroll = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1; }
     }
 
     void ResetCurrentPageDefaults()
     {
         Page page = pages[menu];
-        if (!page.HasDefaults) return;
+        if (!PageHasVisibleDefaults(menu)) return;
         if (resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil)
         {
-            foreach (Row each in page.Rows) if (each.Names != null) each.Index = each.Default;
+            foreach (Row each in page.Rows) if (IsRowVisibleForTitle(each) && each.Names != null) each.Index = each.Default;
+            RefreshGameState();
             resetArmedPage = -1;
             notice = "Defaults restored on " + page.Name;
         }
@@ -2010,6 +2145,7 @@ class LauncherForm : Form
         if (r.Names != null && r.Names.Length > 0)
         {
             r.Index = Wrap(r.Index + delta, r.Names.Length);
+            if (r == gameRow || r == renderer) RefreshGameState();
             return true;
         }
         return false;
@@ -2036,8 +2172,9 @@ class LauncherForm : Form
     {
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
-        else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
-        else if (needsRebuild || Game.NeedsUpdateRebuild()) { needsRebuild = true; StartUpdateBuild(); }
+        else if (discMissingDoa1u) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe found on the imported disc"; }
+        else if (!built) { menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0; notice = Doa1uSelected ? "Dead or Alive 1 Ultimate is not built yet. Choose or drop your Disc 2 ISO to build it" : "Choose or drop your Disc 2 ISO to build the game"; }
+        else if (needsRebuild || Game.NeedsUpdateRebuild(SelectedGame)) { needsRebuild = true; StartUpdateBuild(); }
         else { Tag = "play"; Close(); }
     }
 
@@ -2045,7 +2182,7 @@ class LauncherForm : Form
     {
         if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
         if (built) { PlayGame(); return; }
-        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
         Accept();
     }
 
@@ -2246,7 +2383,7 @@ class LauncherForm : Form
         if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
         gameSource = path;
         chooseGame.Info = SourceName();
-        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
         StartBuild();
     }
 
@@ -2262,7 +2399,11 @@ class LauncherForm : Form
         if (path == null) return;
         DetectDiscAsync(path, delegate (string game)
         {
-            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad") ImportDisc(path, game);
+            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad")
+            {
+                if (Doa1uSelected) notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first";
+                else ImportDisc(path, game);
+            }
             else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
             else UseDisc(path);
@@ -2397,7 +2538,7 @@ class LauncherForm : Form
     int HitTab(float x, float y)
     {
         if (tabs == null) return -1;
-        for (int m = 0; m < tabs.Length; m++) if (tabs[m].Contains(x, y)) return m;
+        for (int m = 0; m < tabs.Length; m++) if (!tabs[m].IsEmpty && tabs[m].Contains(x, y)) return m;
         return -1;
     }
 
@@ -2522,7 +2663,7 @@ class LauncherForm : Form
         if (r.Action != null) { Accept(); Invalidate(); return; }
         if (r.IsToggle) { ChangeValue(1); Invalidate(); return; }
         int seg = HitSegment(i, p.X, p.Y);
-        if (seg >= 0 && seg < r.Names.Length) r.Index = seg;
+        if (seg >= 0 && seg < r.Names.Length) { r.Index = seg; if (r == gameRow || r == renderer) RefreshGameState(); }
         else ChangeValue(1);
         Invalidate();
     }
@@ -3059,7 +3200,14 @@ static class Program
         try
         {
 #if PLAY_ONLY
-            if (!File.Exists(Game.Runner) || Game.NeedsUpdateRebuild()) { Process.Start(Path.Combine(Game.Root, "Launcher.exe")); return; }
+            var saved = Game.LoadSettings();
+            string game = Game.Str(saved, "game", "doa2u") == "doa1u" ? "doa1u" : "doa2u";
+            bool sdlGpu = Game.Bool(saved, "vulkan", false);
+            if ((game == "doa1u" && Game.DiscMissingDoa1u()) || !File.Exists(Game.RunnerFor(game, sdlGpu)) || Game.NeedsUpdateRebuild(game))
+            {
+                Process.Start(Path.Combine(Game.Root, "Launcher.exe"));
+                return;
+            }
 #else
             using (var form = new LauncherForm(args.Length > 0 && Game.IsIso(args[0]) ? args[0] : null))
             {

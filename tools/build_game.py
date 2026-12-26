@@ -152,7 +152,7 @@ def selected_xbe(game="doa2u"):
             return _validated_private_xbe(target["doa1u_xbe_path"], target["doa1u_xbe_sha256"])
         # An older receipt names only DOA2.xbe. Only the importer writes it: a launch holds no build lock.
         disc = _validated_private_xbe(target["xbe_path"], target["xbe_sha256"]).parent
-        for candidate in sorted(disc.glob("*.xbe")):
+        for candidate in sorted(p for p in disc.iterdir() if p.is_file() and p.suffix.lower() == ".xbe"):
             if sha256(candidate) in DOA1U_XBE_SHA256S:
                 return candidate.resolve()
         raise ValueError("No supported Dead or Alive 1 Ultimate (Xbox, USA) executable found")
@@ -441,7 +441,7 @@ def drop_owned_extraction():
 def select_xbe(disc):
     doa2u_match = None
     doa1u_match = None
-    for xbe in sorted(disc.glob("*.xbe")):
+    for xbe in sorted(p for p in disc.iterdir() if p.is_file() and p.suffix.lower() == ".xbe"):
         digest = sha256(xbe)
         if digest == XBE_SHA256 and doa2u_match is None:
             doa2u_match = (xbe, digest)
@@ -479,7 +479,8 @@ def import_disc(iso, extractor=None):
             bundled = ROOT / "tools/artifacts/extract-xiso.exe"
             try:
                 extract(iso, staging, extractor or (bundled if bundled.is_file() else extract_xiso(ROOT)))
-                if not any(sha256(xbe) == XBE_SHA256 for xbe in (staging / "disc").glob("*.xbe")):
+                if not any(sha256(xbe) == XBE_SHA256 for xbe in (staging / "disc").iterdir()
+                           if xbe.is_file() and xbe.suffix.lower() == ".xbe"):
                     raise ValueError("This build supports only Dead or Alive Ultimate (Xbox, USA) Disc 2")
                 shutil.rmtree(imported)
                 staging.rename(imported)
@@ -539,6 +540,7 @@ def build_lock():
 
 def build(build_only=False, lift_only=False, iso=None, disassemble=False, extractor=None, update=False,
           doa2u=True, doa1u=True):
+    """Build the selected games and return the names of those built."""
     if not doa2u and not doa1u:
         raise ValueError("Select at least one game to build")
     # An ISO build and run_game.py's rebuild after an update pin Capstone and check the validated program.
@@ -651,10 +653,13 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                     selected_games.append(("doa1u", doa1u_xbe, doa1u_work, DOA1U_FUNCTIONS,
                                            ROOT / "tools/doa1u/seed_functions.json", "Dead or Alive 1 Ultimate", False))
 
+        def stops_build(game_id):
+            # Only a full build of both games goes on without DOA1U; --build-only and --lift-only report its failure.
+            return game_id == "doa2u" or not doa2u or build_only or lift_only
+
         planned = []
         plan_steps = []
         for game_id, xbe, work, funcs_dir, seed_path, title, validate_pin in selected_games:
-            work.mkdir(parents=True, exist_ok=True)
             generated, disasm, functions = work / "generated", work / "disasm", work / "functions.json"
             receipt_path = work / "receipt.json"
 
@@ -663,53 +668,71 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                             functions_sha256=sha256(funcs_path), split=PROGRAM_SPLIT)
 
             reuse = recipe = None
-            if not (build_only or lift_only or disassemble):
-                merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
-                recipe = make_recipe()
-                reuse = reusable_program(receipt_path, generated, recipe, validate_pin)
-                if reuse:
-                    print(f"The generated {title} program already matches this executable and lifter; skipping the lift.",
-                          flush=True)
+            try:
+                work.mkdir(parents=True, exist_ok=True)
+                if not (build_only or lift_only or disassemble):
+                    merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
+                    recipe = make_recipe()
+                    reuse = reusable_program(receipt_path, generated, recipe, validate_pin)
+            except (OSError, ValueError, KeyError) as error:
+                if stops_build(game_id):
+                    raise
+                print(f"Warning: {title} skipped ({error}); continuing with Dead or Alive 2 Ultimate.",
+                      flush=True)
+                continue
+            if reuse:
+                print(f"The generated {title} program already matches this executable and lifter; skipping the lift.",
+                      flush=True)
             lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
             plan_steps.extend(lift)
             planned.append((game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
-                            generated, disasm, functions, receipt_path, make_recipe, reuse, recipe))
+                            generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, len(lift)))
 
-        progress = Progress(plan_steps + ([] if lift_only else ["configure", "build"]))
+        progress = Progress(plan_steps + ([] if lift_only else ["configure"] + ["build"] * len(planned)))
         built = {}
         for (game_id, xbe, work, funcs_dir, seed_path, title, validate_pin,
-             generated, disasm, functions, receipt_path, make_recipe, reuse, recipe) in planned:
+             generated, disasm, functions, receipt_path, make_recipe, reuse, recipe, lift_count) in planned:
             log_suffix = "" if game_id == "doa2u" else f"-{game_id}"
-            if disassemble:
-                analysis = work / "analysis.json"
-                progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
-                             logs / f"xbe-parser{log_suffix}.log", LIFTER)
-                progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
-                              "--analysis-json", analysis, "--seed-functions", seed_path],
-                             logs / f"disasm{log_suffix}.log", LIFTER)
-                write_functions(disasm, funcs_dir if game_id == "doa1u" else None)
-            if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
-                merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
-                recipe = make_recipe()
-            if reuse:
-                receipt = reuse
-            elif build_only:
-                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-                if receipt["recipe"] != recipe:
-                    raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
-                if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
-                    raise ValueError("Generated program differs from its authenticated receipt")
-            else:
-                progress.run([sys.executable, "-u", str(ROOT / "tools/lift_parallel.py"), xbe,
-                              "--split", str(PROGRAM_SPLIT), "--game-name", title,
-                              "--functions", functions, "--gen-dir", generated,
-                              "--output-dir", work / "metadata"], logs / f"lift{log_suffix}.log", ROOT)
-                use_windows_newlines(generated)
-                manifest, ebp = program_manifest(generated)
-                if validate_pin and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
-                    raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
-                receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
-                write_receipt(receipt_path, receipt)
+            steps_before = progress.finished
+            try:
+                if disassemble:
+                    analysis = work / "analysis.json"
+                    progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
+                                 logs / f"xbe-parser{log_suffix}.log", LIFTER)
+                    progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
+                                  "--analysis-json", analysis, "--seed-functions", seed_path],
+                                 logs / f"disasm{log_suffix}.log", LIFTER)
+                    write_functions(disasm, funcs_dir if game_id == "doa1u" else None)
+                if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
+                    merge_functions(functions, funcs_dir if game_id == "doa1u" else None)
+                    recipe = make_recipe()
+                if reuse:
+                    receipt = reuse
+                elif build_only:
+                    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                    if receipt["recipe"] != recipe:
+                        raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
+                    if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
+                        raise ValueError("Generated program differs from its authenticated receipt")
+                else:
+                    progress.run([sys.executable, "-u", str(ROOT / "tools/lift_parallel.py"), xbe,
+                                  "--split", str(PROGRAM_SPLIT), "--game-name", title,
+                                  "--functions", functions, "--gen-dir", generated,
+                                  "--output-dir", work / "metadata"], logs / f"lift{log_suffix}.log", ROOT)
+                    use_windows_newlines(generated)
+                    manifest, ebp = program_manifest(generated)
+                    if validate_pin and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
+                        raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
+                    receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
+                    write_receipt(receipt_path, receipt)
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+                if stops_build(game_id):
+                    raise
+                print(f"Warning: {title} lift failed ({error}); continuing with Dead or Alive 2 Ultimate.",
+                      flush=True)
+                progress.finished = steps_before + lift_count
+                progress.plan.remove("build")
+                continue
             built[game_id] = (generated, receipt_path, recipe, receipt)
         if lift_only:
             return
@@ -752,9 +775,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 f"-DRECOMP_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
                 f"-DRECOMP_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}",
             ]
-            targets.append("recomp_program_runner")
-            if windows:
-                targets.append("recomp_program_runner_vulkan")
         else:  # an earlier configure's cached paths would fail authentication after a new lift
             cmake_defs.append("-URECOMP_PROGRAM_*")
         if "doa1u" in built:
@@ -765,9 +785,6 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 f"-DRECOMP_DOA1U_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
                 f"-DRECOMP_DOA1U_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}",
             ]
-            targets.append("recomp_doa1u_runner")
-            if windows:
-                targets.append("recomp_doa1u_runner_vulkan")
         else:
             cmake_defs.append("-URECOMP_DOA1U_*")
         progress.run(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator, *cmake_defs],
@@ -775,13 +792,24 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
         # Generated chunks are large; outside Windows, size the jobs to the free memory.
         jobs = (os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL")
                 or (str(os.cpu_count() or 4) if windows else str(build_jobs(clang, memory=available_memory()))))
-        progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
-                      "--target", *targets], logs / "build.log")
         version = installed_version()
-        for game_id, (_, receipt_path, _, receipt) in built.items():
-            receipt["runner_sha256"] = sha256(runner_path(game=game_id))
+        # One game at a time, DOA2U first, so it can be played even when DOA1U does not compile.
+        for game_id, (_, receipt_path, _, receipt) in list(built.items()):
+            runners = [runner_path(vulkan=vulkan, game=game_id) for vulkan in ((False, True) if windows else (False,))]
+            try:
+                progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
+                              "--target", *targets, *(runner.stem for runner in runners)],
+                             logs / ("build.log" if game_id == "doa2u" else f"build-{game_id}.log"))
+            except subprocess.CalledProcessError as error:
+                if stops_build(game_id):
+                    raise
+                print("Warning: Dead or Alive 1 Ultimate did not compile"
+                      f" (exit code {error.returncode}); Dead or Alive 2 Ultimate is ready.", flush=True)
+                del built[game_id]
+                continue
+            receipt["runner_sha256"] = sha256(runners[0])
             if windows:
-                receipt["vulkan_runner_sha256"] = sha256(runner_path(vulkan=True, game=game_id))
+                receipt["vulkan_runner_sha256"] = sha256(runners[1])
             # run_game.py builds again when an update changes the release ZIP's VERSION.
             receipt["version"] = version
             write_receipt(receipt_path, receipt)
@@ -789,6 +817,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             precompile_shaders(logs)
         if iso is not None and not build_only:
             drop_owned_extraction()
+        return set(built)
     finally:
         if ffmpeg_future is not None:
             ffmpeg_future.result()
@@ -934,8 +963,11 @@ def main():
     try:
         optional_selected = resolve_optional_discs(args)
         with build_lock():
-            build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update,
-                  doa2u=not args.doa1u_only, doa1u=not args.doa2u_only)
+            # A game can have started while this build waited for another one.
+            if not args.lift_only and refuse_if_running(ROOT):
+                return 1
+            built = build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update,
+                          doa2u=not args.doa1u_only, doa1u=not args.doa2u_only)
             if optional_selected:
                 remember_discs(ROOT, optional_selected)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
@@ -955,6 +987,9 @@ def main():
     if args.iso is not None:
         print("Build complete. " + ("Run DOA2U.exe to play." if sys.platform == "win32"
                                     else "Run ./launcher.sh to play."))
+    # The launchers read this last line, so DOA1U never goes missing silently.
+    if not args.lift_only and not args.doa2u_only and "doa1u" not in built:
+        print("Built without DOA1 Ultimate", flush=True)
     return 0
 
 

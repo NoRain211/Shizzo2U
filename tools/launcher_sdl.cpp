@@ -48,13 +48,15 @@ const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
+const char *const kGames[] = {"doa2u", "doa1u"};
+const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES, MUSIC_FOLDER,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, PLAY, CHRISTIE,
+    GAME, CHOOSE_ISO, PLAY, CHRISTIE,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
@@ -83,6 +85,7 @@ const Row kRows[] = {
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
+    {"Title", 2, false, nullptr, "Choose which Dead or Alive Ultimate game to launch"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
     {"Start Game", 1, false, nullptr, "Saves settings and launches the game (F5 or Start)"},
     {"Import DOA3 Christie", 1, false, nullptr, "DOA3 (Japan or Europe), optional DOA4 for slope throws"},
@@ -91,7 +94,7 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
-    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
+    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, GAME, CHOOSE_ISO}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output, DOA4 hit voice volume, and the user_music folder", true,
@@ -100,11 +103,12 @@ const Page kPages[] = {
         {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, CHRISTIE}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
-constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
+constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kAudioPage = 2, kGameplayPage = 3, kUpdatePage = 4;
 // The GAME page's rows.
-constexpr int kPlayRow = 0, kDiscRow = 1;
+constexpr int kPlayRow = 0, kGameRow = 1, kDiscRow = 2;
 
 struct Settings {
+    std::string game = "doa2u";
     int height = 0;
     std::string display_mode = "borderless"; // "windowed", "borderless" or "fullscreen"
     int msaa = 8;
@@ -296,12 +300,12 @@ std::string installedVersion(const std::string &root)
 }
 
 // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
-// differs from private/program/receipt.json's version.
-bool needsUpdateRebuild(const std::string &root)
+// differs from the selected game's receipt.json version.
+bool needsUpdateRebuild(const std::string &root, const std::string &game = "doa2u")
 {
     const std::string version = installedVersion(root);
     if (version.empty()) return false;
-    const std::string receipt_path = root + "/private/program/receipt.json";
+    const std::string receipt_path = root + (game == "doa1u" ? "/private/program-doa1u/receipt.json" : "/private/program/receipt.json");
     if (!SDL_GetPathInfo(receipt_path.c_str(), nullptr)) return false;
     std::ifstream file(receipt_path, std::ios::binary);
     if (!file) return true;
@@ -309,6 +313,45 @@ bool needsUpdateRebuild(const std::string &root)
     std::vector<std::pair<std::string, std::string>> entries;
     if (!jsonEntries(text, entries)) return true;
     return entryStr(entries, "version", "") != version;
+}
+
+bool discMissingDoa1u(const std::string &root)
+{
+    const std::string target_path = root + "/private/target.json";
+    std::vector<std::filesystem::path> dirs;
+    bool has_disc = false;
+    if (SDL_GetPathInfo(target_path.c_str(), nullptr)) {
+        has_disc = true;
+        std::ifstream file(target_path, std::ios::binary);
+        if (file) {
+            const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+            std::vector<std::pair<std::string, std::string>> entries;
+            if (jsonEntries(text, entries)) {
+                const std::string doa1u_path = entryStr(entries, "doa1u_xbe_path", "");
+                if (!doa1u_path.empty() && SDL_GetPathInfo((root + "/" + doa1u_path).c_str(), nullptr))
+                    return false;
+                const std::string xbe_path = entryStr(entries, "xbe_path", "");
+                if (!xbe_path.empty())
+                    dirs.push_back(std::filesystem::path(root + "/" + xbe_path).parent_path());
+            }
+        }
+    }
+    dirs.emplace_back(root + "/private/play-disc");
+    dirs.emplace_back(root + "/private/imported-disc/disc");
+    for (const auto &dir : dirs) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) continue;
+        for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string name = entry.path().filename().string();
+            if (name.size() > 4 && SDL_strcasecmp(name.c_str() + name.size() - 4, ".xbe") == 0) {
+                has_disc = true;
+                if (SDL_strcasecmp(name.c_str(), "doa1.xbe") == 0) return false;
+            }
+        }
+    }
+    return has_disc;
 }
 
 Settings loadSettings(const std::string &path)
@@ -319,6 +362,8 @@ Settings loadSettings(const std::string &path)
     const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     std::vector<std::pair<std::string, std::string>> entries;
     if (!jsonEntries(text, entries)) return settings;
+    settings.game = entryStr(entries, "game", "doa2u");
+    if (settings.game != "doa1u") settings.game = "doa2u";
     settings.height = entryInt(entries, "height", 0);
     settings.display_mode = entryStr(entries, "displayMode", "borderless");
     if (settings.display_mode != "windowed" && settings.display_mode != "fullscreen") settings.display_mode = "borderless";
@@ -368,6 +413,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
             if (entry.first == key) { entry.second = value; return; }
         entries.emplace_back(key, value);
     };
+    put("game", std::string("\"") + settings.game + "\"");
     put("height", std::to_string(settings.height));
     put("displayMode", std::string("\"") + settings.display_mode + "\"");
     put("msaa", std::to_string(settings.msaa));
@@ -480,6 +526,7 @@ struct Launcher {
     bool hover_cancel = false, hover_play = false, hover_reset = false, hover_discord = false;
     bool in_page = true;
     bool built = false;
+    bool disc_missing_doa1u = false;
     bool needs_rebuild = false;
     bool update_build = false;
     bool updater_available = false;
@@ -527,7 +574,38 @@ struct Launcher {
     std::vector<SDL_FRect> row_rects;
     std::vector<std::vector<SDL_FRect>> seg_rects;
 
-    const std::vector<int> &rows() const { return kPages[menu].rows; }
+    bool doa1uSelected() const { return choice[GAME] == 1; }
+    std::string selectedGame() const { return kGames[choice[GAME] & 1]; }
+    bool isPageVisible(int m) const { return !(doa1uSelected() && m == kGameplayPage); }
+    bool isItemVisible(int item) const
+    {
+        return !doa1uSelected() || (item != DISPLAY_MODE && item != HIT_VOICES && item != MUSIC_FOLDER);
+    }
+    std::vector<int> rows() const
+    {
+        std::vector<int> visible;
+        for (int item : kPages[menu].rows)
+            if (isItemVisible(item)) visible.push_back(item);
+        return visible;
+    }
+    std::string pageSubtitle(int m) const
+    {
+        if (doa1uSelected() && m == kAudioPage) return "Surround output";
+        return m == kUpdatePage ? updateStatus() : kPages[m].info;
+    }
+    void refreshGameState()
+    {
+        const std::string game = selectedGame();
+        disc_missing_doa1u = game == "doa1u" && discMissingDoa1u(root);
+        const char *runner = game == "doa1u" ? "/build/recomp-program/recomp_doa1u_runner"
+            : "/build/recomp-program/recomp_program_runner";
+        built = !disc_missing_doa1u && SDL_GetPathInfo((root + runner).c_str(), nullptr);
+        needs_rebuild = built && needsUpdateRebuild(root, game);
+        if (window != nullptr)
+            SDL_SetWindowTitle(window, doa1uSelected() ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate");
+        if (!isPageVisible(menu)) { menu = kGamePage; row = 0; scroll_px = 0; }
+        clampScroll();
+    }
     bool hasTaskBar() const { return build != nullptr || installing || optional_plan != nullptr || waiting_optional_file; }
     bool canCancelTask() const { return build != nullptr || optional_plan != nullptr; }
     float listStartY() const { return menu == kGamePage ? kGameListTopY : kListTopY; }
@@ -611,6 +689,7 @@ struct Launcher {
         case DEDICATION: return value ? "Hide" : "Show";
         case TEXTURE_DUMP: return kDumpLabels[value];
         case KEYBOARD_PORT: return kKeyboardPortLabels[value & 3];
+        case GAME: return kGameLabels[value & 1];
         default: return value ? "On" : "Off";
         }
     }
@@ -640,6 +719,7 @@ struct Launcher {
     void change(int item, int step)
     {
         choice[item] = wrapIndex(choice[item] + step, kRows[item].count);
+        if (item == GAME) refreshGameState();
     }
 
     std::string updateStatus() const
@@ -709,7 +789,7 @@ struct Launcher {
         if (nl != std::string::npos) output.erase(0, nl + 1);
         if (code == 0 && was_installing) {
             pending.clear();
-            needs_rebuild = built && (needs_rebuild || needsUpdateRebuild(root));
+            needs_rebuild = built && (needs_rebuild || needsUpdateRebuild(root, selectedGame()));
             status = output.empty() ? "You have the latest version"
                 : "Updated to " + output + "; reopen to rebuild the game";
             notice = status;
@@ -801,9 +881,12 @@ struct Launcher {
             const std::string version = installedVersion(root);
             return "Updated to " + (version.empty() ? std::string("a new version") : version) + ". Choose Play to rebuild";
         }
+        if (disc_missing_doa1u) return "No Doa1.xbe found on the imported disc";
         const size_t slash = game_source.find_last_of('/');
         return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + game_source.substr(slash == std::string::npos ? 0 : slash + 1) + ". ")
-            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
+            + (built ? "Built. Updates build again when the game starts"
+               : doa1uSelected() ? "DOA1 Ultimate is not built yet: choose or drop your Disc 2 ISO"
+               : "Not built yet: choose or drop your Disc 2 ISO to build the game");
     }
 
     void useDisc(const std::string &path)
@@ -1165,8 +1248,9 @@ struct Launcher {
             return;
         }
         update_build = false;
-        built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
-        needs_rebuild = built && (code == 0 ? needsUpdateRebuild(root) : needs_rebuild || needsUpdateRebuild(root));
+        const bool had_needs_rebuild = needs_rebuild;
+        refreshGameState();
+        if (code != 0) needs_rebuild = built && (had_needs_rebuild || needsUpdateRebuild(root, selectedGame()));
         if (code == 0) {
             const std::string voice_receipt_after = readVoiceReceiptStamp();
             if (!voice_receipt_after.empty() && voice_receipt_after != voice_receipt_before_build
@@ -1176,7 +1260,10 @@ struct Launcher {
                     choice[HIT_VOICES] = latest.hit_voice_volume == "quiet" ? 1 : latest.hit_voice_volume == "loud" ? 3 : 2;
                 }
             }
-            notice = "Build complete. Choose Play (or press F5) to start";
+            // A missing or failed DOA1U does not fail the build; build_game.py's last line says so.
+            notice = logTail().rfind("Built without DOA1 Ultimate", 0) == 0
+                ? "Built without DOA1 Ultimate (see private/build.log)"
+                : "Build complete. Choose Play (or press F5) to start";
             if (menu == kGamePage) { in_page = true; row = kPlayRow; scroll_px = 0; }
         } else {
             const std::string tail = logTail();
@@ -1236,15 +1323,32 @@ struct Launcher {
     {
         if (waitForInstall()) return -1;
         const bool busy = build != nullptr || optional_plan != nullptr || waiting_optional_file;
-        if (busy || !built) {
+        if (busy) {
             menu = kGamePage;
             in_page = true;
             row = kDiscRow;
             scroll_px = 0;
-            notice = busy ? "Wait for the current task to finish" : "Choose or drop your Disc 2 ISO to build the game";
+            notice = "Wait for the current task to finish";
             return -1;
         }
-        if (needs_rebuild || needsUpdateRebuild(root)) {
+        if (disc_missing_doa1u) {
+            menu = kGamePage;
+            in_page = true;
+            row = kGameRow;
+            scroll_px = 0;
+            notice = "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe found on the imported disc";
+            return -1;
+        }
+        if (!built) {
+            menu = kGamePage;
+            in_page = true;
+            row = kDiscRow;
+            scroll_px = 0;
+            notice = doa1uSelected() ? "Dead or Alive 1 Ultimate is not built yet. Choose or drop your Disc 2 ISO to build it"
+                : "Choose or drop your Disc 2 ISO to build the game";
+            return -1;
+        }
+        if (needs_rebuild || needsUpdateRebuild(root, selectedGame())) {
             needs_rebuild = true;
             startUpdateBuild();
             return -1;
@@ -1280,7 +1384,12 @@ struct Launcher {
 
     void switchPage(int step)
     {
-        menu = wrapIndex(menu + step, kPageCount);
+        int next = menu;
+        for (int i = 0; i < kPageCount; ++i) {
+            next = wrapIndex(next + step, kPageCount);
+            if (isPageVisible(next)) break;
+        }
+        menu = next;
         row = 0;
         scroll_px = 0;
         hover_row = -1;
@@ -1337,15 +1446,16 @@ struct Launcher {
         // Slim top status bar.
         fill({0, 0, kWidth, kTopH}, kBar, 250);
         fill({0, kTopH, kWidth, 1}, kWhite, 22);
-        text(12, (kTopH - 8) / 2, "DEAD OR ALIVE 2 ULTIMATE", kSoft);
+        text(12, (kTopH - 8) / 2, doa1uSelected() ? "DEAD OR ALIVE 1 ULTIMATE" : "DEAD OR ALIVE 2 ULTIMATE", kSoft);
         const float dot_x = 12 + 24 * 8 + 12;
-        fill({dot_x, kTopH / 2 - 3, 6, 6}, !pending.empty() || needs_rebuild || update_build || !built ? kGold : kReady);
-        const std::string top_status = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed" : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
+        fill({dot_x, kTopH / 2 - 3, 6, 6}, !pending.empty() || needs_rebuild || update_build || !built || disc_missing_doa1u ? kGold : kReady);
+        const std::string top_status = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed" : disc_missing_doa1u ? "Doa1.xbe missing on disc" : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
         text(dot_x + 10, (kTopH - 8) / 2, top_status, kMuted);
 
         // Left navigation items.
         float ny = kTopH + 12;
         for (int m = 0; m < kPageCount; ++m) {
+            if (!isPageVisible(m)) { tab_rects[m] = {0, 0, 0, 0}; continue; }
             const SDL_FRect nr{8, ny, kRailW - 16, 26};
             tab_rects[m] = nr;
             const bool active = m == menu, hovered = m == hover_tab;
@@ -1399,21 +1509,25 @@ struct Launcher {
             // Iconic brushed-silver title emblem in upper-right of the hero banner.
             const float logo_right = hero.x + hero.w - 14;
             chrome(logo_right - 24 - 8 - 13 * 12, hero.y + 18, "DEAD OR ALIVE", 1.5f);
-            chrome(logo_right - 24, hero.y + 10, "2", 3.0f);
+            chrome(logo_right - 24, hero.y + 10, doa1uSelected() ? "1" : "2", 3.0f);
             chrome(logo_right - 8 * 12, hero.y + 38, "ULTIMATE", 1.5f);
 
-            const std::string hero_title = built ? "Ready to Fight" : "Build Required";
-            const std::string summary = choiceText(RESOLUTION, choice[RESOLUTION]) + " - "
-                + choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + " - "
-                + choiceText(WIDESCREEN, choice[WIDESCREEN]) + " - "
-                + choiceText(SURROUND, choice[SURROUND]);
+            const std::string hero_title = disc_missing_doa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required");
+            const std::string summary = doa1uSelected()
+                ? (choiceText(RESOLUTION, choice[RESOLUTION]) + " - "
+                    + choiceText(WIDESCREEN, choice[WIDESCREEN]) + " - "
+                    + choiceText(SURROUND, choice[SURROUND]))
+                : (choiceText(RESOLUTION, choice[RESOLUTION]) + " - "
+                    + choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + " - "
+                    + choiceText(WIDESCREEN, choice[WIDESCREEN]) + " - "
+                    + choiceText(SURROUND, choice[SURROUND]));
             text(hero.x + 14, hero.y + hero.h - 36, hero_title, kWhite, 1.5f);
             text(hero.x + 14, hero.y + hero.h - 18, built ? summary : utf8Truncate(buildStatus(), 55), kSoft);
             SDL_SetRenderClipRect(renderer, nullptr);
             outline(hero, kWhite, 34);
         } else {
             text(kContentX, kHeaderY, page.name, kWhite, 2.0f);
-            const std::string sub = menu == kUpdatePage ? updateStatus() : page.info;
+            const std::string sub = pageSubtitle(menu);
             const size_t max_sub = static_cast<size_t>((page.has_defaults ? kContentW - 126 : kContentW) / 8.0f);
             text(kContentX, kHeaderY + 20, utf8Truncate(sub, max_sub), kMuted);
             if (page.has_defaults) {
@@ -1568,7 +1682,7 @@ struct Launcher {
         const int info_row = hover_row >= 0 && hover_row < static_cast<int>(r.size()) ? hover_row : row;
         const std::string info = !notice.empty() ? notice
             : in_page && info_row >= 0 && info_row < static_cast<int>(r.size()) ? rowInfo(r[info_row])
-            : menu == kUpdatePage ? updateStatus() : page.info;
+            : pageSubtitle(menu);
         const std::vector<std::string> lines = wrap(info, std::max(80.0f, kContentRight - hint_w - kContentX - 14));
         const float start_y = lines.size() == 1 ? kFooterY + 15 : kFooterY + 9;
         for (size_t i = 0; i < lines.size(); ++i) text(kContentX, start_y + i * 12, lines[i], !notice.empty() ? kGold : kSoft);
@@ -1626,13 +1740,12 @@ int main(int argc, char **argv)
     bool fullscreen = steam_mode;
     SDL_Window *window = nullptr;
     Launcher launcher;
-    launcher.built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
     launcher.updater_available = SDL_GetPathInfo((root + "/VERSION").c_str(), nullptr);
-    launcher.needs_rebuild = launcher.built && needsUpdateRebuild(root);
     launcher.gamepad_mode = steam_mode;
     launcher.root = root;
     launcher.game_source = settings.game_source;
-    if (!SDL_CreateWindowAndRenderer("Dead or Alive 2 Ultimate", kWidth * 2, kHeight * 2,
+    if (!SDL_CreateWindowAndRenderer(settings.game == "doa1u" ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate",
+            kWidth * 2, kHeight * 2,
             fullscreen ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_RESIZABLE, &window, &launcher.renderer)) {
         std::fprintf(stderr, "launcher: cannot open a window: %s\n", SDL_GetError());
         SDL_Quit();
@@ -1685,7 +1798,10 @@ int main(int argc, char **argv)
     launcher.defaults[TEXTURE_DUMP] = 0;
     launcher.defaults[KEYBOARD_PORT] = 0;
     launcher.defaults[CHECK_UPDATES] = 1;
+    launcher.defaults[GAME] = 0;
 
+    launcher.choice[GAME] = settings.game == "doa1u" ? 1 : 0;
+    launcher.refreshGameState();
     launcher.choice[RESOLUTION] = nearestHeight(settings.height);
     launcher.choice[DISPLAY_MODE] = settings.display_mode == "windowed" ? 0 : settings.display_mode == "fullscreen" ? 2 : 1;
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
@@ -1885,8 +2001,12 @@ int main(int argc, char **argv)
                     launcher.change(item, 1);
                 } else {
                     const int seg = launcher.hitSeg(i, x, y);
-                    if (seg >= 0 && seg < kRows[item].count) launcher.choice[item] = seg;
-                    else launcher.change(item, 1);
+                    if (seg >= 0 && seg < kRows[item].count) {
+                        launcher.choice[item] = seg;
+                        if (item == GAME) launcher.refreshGameState();
+                    } else {
+                        launcher.change(item, 1);
+                    }
                 }
                 break;
             }
@@ -1922,6 +2042,7 @@ int main(int argc, char **argv)
 
     // Settings hold after a plain exit too, so the game plays with them later.
     {
+        settings.game = kGames[launcher.choice[GAME] & 1];
         settings.height = kHeights[launcher.choice[RESOLUTION]];
         settings.display_mode = kDisplayModes[launcher.choice[DISPLAY_MODE]];
         settings.msaa = kSamples[launcher.choice[MSAA]];

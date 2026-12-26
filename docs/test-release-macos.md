@@ -52,13 +52,16 @@ disc also adds costumes. The game installs NumPy in private/venv automatically
 when a costume import needs it. Keep your disc accessible and connect to the
 internet for the first import. See private/import.log for Jukebox details.
 
-Play: ./launcher.sh opens a menu: pick resolution, MSAA, SMAA, sharpening,
+Play: ./launcher.sh opens a menu: choose DOA2 Ultimate or DOA1 Ultimate under
+Title on the GAME page, pick resolution, MSAA, SMAA, sharpening,
 ambient occlusion, lighting, widescreen and the intro skip on VIDEO, stereo or
 5.1 on AUDIO and the unlocks and free camera on GAMEPLAY, then choose START
-GAME on the GAME page.
+GAME on the GAME page. Settings that apply only to DOA2 Ultimate are hidden
+while DOA1 Ultimate is selected.
 Arrow keys move and change values, Q and E switch pages, Return or Space
-selects and Esc goes back; the mouse works too. It saves the choices and starts the game.
-./run_game.sh plays again with the saved choices. The
+selects and Esc goes back; the mouse works too. It saves the choices and starts the chosen game.
+./run_game.sh plays again with the saved choices (add --play --saved --game doa1u
+or --play --saved --game doa2u to pick one). The
 first launch copies about 700 MB of the game's disc archives into its
 hard-disk cache, which takes a few seconds. Saves and the cache live in
 private/play-disc. Start + Back + both triggers resets the game.
