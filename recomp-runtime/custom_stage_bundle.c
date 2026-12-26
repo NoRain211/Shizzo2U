@@ -531,6 +531,43 @@ static void sun_angles(const float d[3], uint32_t *pitch, uint32_t *yaw)
     *yaw = (uint32_t)(int32_t)lround(atan2(-d[0], -d[2]) * to_u16) & 0xffffu;
 }
 
+/* Fog by distance from the eye: "amount" of the middle color at "middle", all of
+   the far color at "far". */
+static void parse_scenery_fog(Json *j, CustomScenery *s)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "far") == 0) s->fog_far[3] = (float)json_number(j);
+        else if (strcmp(key, "far_color") == 0) json_floats(j, s->fog_far, 3u, 3u);
+        else if (strcmp(key, "middle") == 0) s->fog_middle[3] = (float)json_number(j);
+        else if (strcmp(key, "middle_color") == 0) json_floats(j, s->fog_middle, 3u, 3u);
+        else if (strcmp(key, "near") == 0) s->fog_near = (float)json_number(j);
+        else if (strcmp(key, "amount") == 0) s->fog_amount = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    s->has_fog = true;
+}
+
+static const char *parse_scenery(Json *j, CustomScenery *s)
+{
+    char key[32];
+    bool first = true, each = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "sky") == 0) json_floats(j, s->sky, 3u, 3u);
+        else if (strcmp(key, "ground") == 0) json_floats(j, s->ground, 3u, 3u);
+        else if (strcmp(key, "fog") == 0) parse_scenery_fog(j, s);
+        else if (strcmp(key, "lights") == 0) {
+            while (json_element(j, &each)) {
+                if (s->light_count == CUSTOM_LIGHT_COUNT) return "more than 4 scenery lights";
+                parse_light(j, s->lights[s->light_count++]);
+            }
+        } else json_skip(j, 0u);
+    }
+    s->enabled = true;
+    return NULL;
+}
+
 /* "lighting": the stage's ambient, up to four lights (or a sun as light 0), the
    shadow intensity and fog. */
 static const char *parse_lighting(Json *j, CustomStage *s)
@@ -559,6 +596,9 @@ static const char *parse_lighting(Json *j, CustomStage *s)
         } else if (strcmp(key, "fog") == 0) {
             parse_fog(j, s->fog);
             s->has_fog = true;
+        } else if (strcmp(key, "scenery") == 0) {
+            const char *why = parse_scenery(j, &s->scenery);
+            if (why != NULL) return why;
         } else {
             json_skip(j, 0u);
         }
@@ -1021,6 +1061,85 @@ static const char *parse_particles(Json *j, CustomParticles *p)
     return NULL;
 }
 
+static const char *parse_vehicle(Json *j, CustomTraffic *t)
+{
+    if (t->type_count == CUSTOM_VEHICLE_TYPE_MAX) return "more than 8 vehicle types";
+    CustomVehicleType *v = &t->types[t->type_count];
+    uint32_t count = 1u;
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "models") == 0)
+            v->model_count = json_ints(j, (int32_t *)v->models, 1u, CUSTOM_VEHICLE_MODEL_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        else if (strcmp(key, "count") == 0) count = json_uint(j, CUSTOM_VEHICLE_MAX);
+        else if (strcmp(key, "wheel_models") == 0)
+            v->wheel_model_count = json_ints(j, (int32_t *)v->wheel_models, 1u, CUSTOM_VEHICLE_MODEL_MAX, 0,
+                CUSTOM_MODEL_TABLE_MAX - 1);
+        else if (strcmp(key, "wheels") == 0) v->wheel_count = json_points(j, v->wheels, CUSTOM_WHEEL_MAX);
+        else if (strcmp(key, "wheel_spin") == 0) v->wheel_spin = (float)json_number(j);
+        else if (strcmp(key, "hit_low") == 0) json_vec3(j, v->hit_low);
+        else if (strcmp(key, "hit_high") == 0) json_vec3(j, v->hit_high);
+        else if (strcmp(key, "hit_damage") == 0) v->hit_damage = json_uint(j, 1000u);
+        else json_skip(j, 0u);
+    }
+    if (v->model_count == 0u) return "a vehicle has no models";
+    if (t->vehicle_count + count > CUSTOM_VEHICLE_MAX) return "more than 32 vehicles";
+    for (; count > 0u; --count) t->vehicles[t->vehicle_count++] = (uint8_t)t->type_count;
+    ++t->type_count;
+    return NULL;
+}
+
+/* Without tangents a segment is straight. */
+static void parse_lane_segment(Json *j, CustomLaneSegment *s)
+{
+    char key[32];
+    bool first = true, curved = false;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "from") == 0) json_floats(j, s->from, 3u, 3u);
+        else if (strcmp(key, "to") == 0) json_floats(j, s->to, 3u, 3u);
+        else if (strcmp(key, "from_tangent") == 0 || strcmp(key, "to_tangent") == 0) {
+            json_floats(j, key[0] == 'f' ? s->from_tangent : s->to_tangent, 3u, 3u);
+            curved = true;
+        } else if (strcmp(key, "frames") == 0) s->frames = json_uint(j, 100000u);
+        else json_skip(j, 0u);
+    }
+    for (unsigned k = 0u; !curved && k < 3u; ++k) s->from_tangent[k] = s->to_tangent[k] = s->to[k] - s->from[k];
+}
+
+static const char *parse_traffic(Json *j, CustomTraffic *t)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "interval") == 0) t->interval = json_uint(j, 100000u);
+        else if (strcmp(key, "chances") == 0) t->chance_count = json_ints(j, t->chances, 1u, CUSTOM_CHANCE_MAX, 1, 1000000);
+        else if (strcmp(key, "vehicles") == 0) {
+            while (json_element(j, &each)) {
+                const char *why = parse_vehicle(j, t);
+                if (why != NULL) return why;
+            }
+        } else if (strcmp(key, "lanes") == 0) {
+            while (json_element(j, &each)) {
+                if (t->lane_count == CUSTOM_LANE_MAX) return "more than 8 lanes";
+                unsigned *n = &t->segment_counts[t->lane_count];
+                bool part = true;
+                while (json_element(j, &part)) {
+                    if (*n == CUSTOM_LANE_SEGMENT_MAX) return "more than 8 segments in a lane";
+                    CustomLaneSegment *s = &t->lanes[t->lane_count][(*n)++];
+                    parse_lane_segment(j, s);
+                    if (s->frames == 0u) return "a lane segment has no frames";
+                }
+                if (*n == 0u) return "a lane has no segments";
+                ++t->lane_count;
+            }
+        } else json_skip(j, 0u);
+    }
+    if (t->vehicle_count == 0u || t->lane_count == 0u || t->chance_count == 0u)
+        return "traffic needs vehicles, lanes and chances";
+    return NULL;
+}
+
 static const char *parse_effects(Json *j, CustomEffects *e)
 {
     char key[32];
@@ -1035,7 +1154,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         if (strcmp(key, "fade") == 0) why = parse_fade(j, e);
         else if (strcmp(key, "flipbooks") == 0) {
             while (why == NULL && json_element(j, &each)) {
-                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 4 flipbooks";
+                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 24 flipbooks";
                 why = parse_flipbook(j, &e->flipbooks[e->flipbook_count++]);
             }
         } else if (strcmp(key, "light_pool") == 0) {
@@ -1055,6 +1174,8 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_arcs(j, &e->arcs);
         } else if (strcmp(key, "particles") == 0) {
             why = parse_particles(j, &e->particles);
+        } else if (strcmp(key, "traffic") == 0) {
+            why = parse_traffic(j, &e->traffic);
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
         } else if (strcmp(key, "wind") == 0) {

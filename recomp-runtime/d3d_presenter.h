@@ -140,6 +140,27 @@ typedef struct RecompD3dDirectionalLighting {
     float stage[4];
 } RecompD3dDirectionalLighting;
 
+/* A converted Dead or Alive 4 stage surface (docs/stages.md, section 4.1), drawn by its
+   own shader: up to three textures in DOA4's layer modes, lit by the scenery's own
+   lights and fogged by distance from the eye. The base is `texture`; the other two are
+   reflection_texture (slot 1) and reflection_stage2_texture (slot 2), bound with
+   has_reflection and reflection_stage2. `directional` holds the four lights, which here
+   are not clamped, the world and normal matrices, the material diffuse, and the view
+   matrix as world_transforms[1]. Slots and layer modes of zero or less are absent.
+   The shader reads the rows below in this order. */
+typedef struct RecompD3dStageMaterial {
+    float sky[4], ground[4]; /* light on a normal facing up and down */
+    float up[4];             /* the world's up; w: 1 lit, 0 vertex color */
+    float ambient[4];        /* material ambient; w: opacity */
+    float specular[4];       /* w: power, 0 for none */
+    float eye[4];            /* w: 1 adds specular to the light, before the texture */
+    float fog_far[4], fog_middle[4]; /* color; w: distance */
+    float fog[4];            /* near, amount at the middle, 0 off or 1 on or 2 to black, - */
+    float layers[2][4];      /* slot 1 and 2: DOA4 blend mode + 1, UV set, the base texture's U scroll (slot 1's), - */
+    float maps[4];           /* the slots of the highlight mask, environment and normal
+                                maps; + 10 when it is read with the second UV set */
+} RecompD3dStageMaterial;
+
 typedef struct RecompD3dVertexProgram {
     uint32_t tokens[RECOMP_D3D_BOOT_PROGRAM_TOKENS][4];
     float constants[192][4];
@@ -300,6 +321,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     float projected_transforms[3][16];
     /* A later stage's MODULATE(TFACTOR, CURRENT) on alpha alone. */
     bool modulate_texture_factor_alpha;
+    bool has_stage_material;
+    RecompD3dStageMaterial stage_material;
     /* Stage 1 MODULATE(TEXTURE, CURRENT) alpha: reflection_texture at UV1
        multiplies alpha; with ALPHAKILL a zero texel alpha discards. */
     bool stage1_alpha_mask;

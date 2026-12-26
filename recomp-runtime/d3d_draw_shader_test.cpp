@@ -198,6 +198,18 @@ int main()
     ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);
     ok &= expect_flag("lit-vertex-lights", source.find("fixed_lights(n, world_pos, rgb, spec);") != std::string::npos, true);
+    /* A converted DOA4 stage surface has its own shader, lit or not, and none for 2D draws. */
+    RecompD3dDrawShaderKey stage{0x212u, 0u, nullptr, false, false, false, false};
+    stage.stage_material = true;
+    ok &= expect_flag("stage-lit", recomp_d3d_draw_shader_source(stage, shader_layout, source), true);
+    ok &= expect_flag("stage-lit-parts", source.find("stage_layer(") != std::string::npos &&
+        source.find("input.normal, 0") != std::string::npos && source.find("fixed_lights") == std::string::npos, true);
+    stage.fvf = 0x242u;
+    ok &= expect_flag("stage-unlit", recomp_d3d_draw_shader_source(stage, shader_layout, source), true);
+    ok &= expect_flag("stage-unlit-color", source.find("output.color = input.diffuse") != std::string::npos, true);
+    stage.fvf = 0x144u;
+    ok &= expect_flag("stage-2d-refused", recomp_d3d_draw_shader_source(stage, shader_layout, source), false);
+    ok &= expect_flag("lit-vertex-again", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     const size_t ps_at = source.find("float4 ps_main(");
     ok &= expect_flag("lit-vertex-ps-no-lights", ps_at != std::string::npos && source.find("fixed_lights", ps_at) == std::string::npos, true);
     ok &= expect_flag("no-projected-eye-default", source.find("projected_eye") == std::string::npos, true);

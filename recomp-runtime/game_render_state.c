@@ -13,6 +13,7 @@
 #include "game_decomp.h"
 #include "game_render_state.h"
 #include "kernel_abi.h"
+#include "stage_material.h"
 
 #include <string.h>
 
@@ -192,7 +193,6 @@ enum {
     D3DTOP_DISABLED_STATE = 1u,  /* D3DTOP_DISABLE as the deferred state stores it */
     D3DTA_TFACTOR = 3u,
     TEXCOORD_MODE_UNUPLOADED = 4u,
-    TEXCOORD_MODE_UV1 = 5u,       /* converted stage lightmaps, beyond the retail table */
 };
 
 /* Guest 0x00ea66a8 (g_render_material_fade): the material's opacity, 1.0
@@ -208,6 +208,7 @@ enum {
 enum {
     MATERIAL_FLAGS = 0x0cu,
     MATERIAL_RENDER_FLAGS = 0x68u,
+    MATERIAL_STAGES = 0x70u,
     MATERIAL_START = 0x20u,             /* D3DMATERIAL8 */
     MATERIAL_SPECULAR_POWER = 0x2cu,    /* the specular alpha */
     /* The flag words the last bind left bound: g_render_cached_block_state and
@@ -222,6 +223,9 @@ enum {
     DEFERRED_SPECULAR = 0x003553fcu,    /* g_deferred_specular */
     RENDER_STATE_DEPTH_MASK = 0x4035cu,
 };
+
+/* The converted DOA4 stage material bound last, or 0 (stage_material.h). */
+static uint32_t bound_stage_material;
 
 /* The mesh a chunk belongs to. */
 enum {
@@ -410,6 +414,8 @@ void game_render_bind_material_stages(
 {
     uint32_t *const dirty = recomp_memory_u32(DEFERRED_DIRTY);
 
+    /* The draw adapter reads a stage material's other textures itself. */
+    if (bound_stage_material != 0u && descriptor == bound_stage_material + MATERIAL_STAGES && count > 1) count = 1;
     for (int32_t stage = 0; stage < count; ++stage) {
         const uint32_t index = (uint32_t)stage;
         const uint32_t stage_descriptor = descriptor + index * STAGE_STRIDE;
@@ -483,14 +489,13 @@ void game_render_bind_material_stages(
 
         if ((uint32_t)cache->texcoord != texcoord) {
             const uint32_t record = TEXCOORD_MODES + (uint32_t)texcoord * TEXCOORD_MODE_STRIDE;
-            const bool uv1 = texcoord == TEXCOORD_MODE_UV1;
-            const uint32_t value = uv1 ? 1u : *recomp_memory_u32(record + TEXCOORD_MODE_SDK);
+            const uint32_t value = *recomp_memory_u32(record + TEXCOORD_MODE_SDK);
 
             cache->texcoord = texcoord;
             if ((uint32_t)texcoord != TEXCOORD_MODE_UNUPLOADED) {
                 *dirty |= DIRTY_TEXCOORD_INDEX;
                 *recomp_memory_u32(state + STAGE_TEXCOORD_INDEX) =
-                    uv1 ? 0u : *recomp_memory_u32(record + TEXCOORD_MODE_STAGE);
+                    *recomp_memory_u32(record + TEXCOORD_MODE_STAGE);
                 set_texcoord_index(0x00286ed1u, index, value);
             }
         }
@@ -584,6 +589,7 @@ void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
     }
 
     const uint32_t render = *recomp_memory_u32(material + MATERIAL_RENDER_FLAGS);
+    bound_stage_material = (render & STAGE_MATERIAL_FLAG) != 0u ? material : 0u;
     const uint32_t render_changed = *recomp_memory_u32(RENDER_FLAGS_BOUND) ^ render;
 
     if (render_changed != 0u) {
@@ -694,7 +700,9 @@ static void draw_mesh_chunk_impl(
                draw leaves its arguments two words higher. */
             recomp_runtime.registers.esp = entry - 8u;
         }
+        recomp_stage_material_drawn = bound_stage_material;
         state_invoke(0x0028708bu, STATE_CALLEE_DRAW_INDEXED, arguments, 3u);
+        recomp_stage_material_drawn = 0u;
     }
 
     if (preserve_stack_frame) {

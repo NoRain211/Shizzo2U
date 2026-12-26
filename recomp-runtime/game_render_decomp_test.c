@@ -2,6 +2,7 @@
 /* Unit tests for the four renderer decompilation groups:
    game_render_xform.c, game_render_mesh.c, game_render_state.c and
    game_render_draw.c (21 bound functions). */
+#include "stage_material.h"
 #include "game_decomp.h"
 #include "game_render_state.h"
 #include "live_session.h"
@@ -713,17 +714,18 @@ static void test_render_state(void)
     }
     check(saw_tfactor, "bind_material_stages uploaded tfactor");
 
-    /* Converted lightmaps read UV1. A following single-texture draw restores UV0. */
-    write_u8(kStages + 0x1fu, 5u);
-    for (int count = 2; count >= 1; --count) {
-        reset_calls();
-        game_render_bind_material_stages(kStages, count, 0u);
-        const unsigned last = call_count - 1u;
-        check(call_count > 0u && call_log[last].address == 0x00346ab0u &&
-            call_log[last].args[0] == 1u && call_log[last].args[1] == (uint32_t)(count - 1),
-            "stage 1 selects then resets the second UV set");
-        check(read_u32(0x00355060u + 128u + 0x54u) == 0u, "stage 1 transform disabled");
+    /* A converted DOA4 material (stage_material.h) binds only its first texture. */
+    const uint32_t kStageMat = kStages - 0x70u;
+    for (uint32_t flag = 0u; flag <= STAGE_MATERIAL_FLAG; flag += STAGE_MATERIAL_FLAG) {
+        write_u32(kStageMat + 0x68u, flag);
+        write_u32(kStages + 0x10u, 0x56780000u); /* the second texture */
+        write_u32(0x00ea6710u + 8u, 0u);
+        game_render_bind_material(kStageMat, 0u);
+        game_render_bind_material_stages(kStages, 2, 0u);
+        check(read_u32(0x00ea6710u + 8u) == (flag == 0u ? 0x56780000u : 0u), "a stage material binds one texture");
     }
+    write_u32(kStageMat + 0x68u, 0u);
+    game_render_bind_material(kStageMat, 0u);
 
     /* 4. draw_mesh_chunk (0x287000): rebinds on id change, skips rebind on hit */
     reset_state();

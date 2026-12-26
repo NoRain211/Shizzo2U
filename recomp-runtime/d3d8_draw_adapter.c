@@ -9,6 +9,7 @@
 #include "d3d_vertex_shader_model.h"
 #include "kernel_abi.h"
 #include "scene_freeze_adapter.h"
+#include "stage_material.h"
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
 #include "xdk5849_config.h"
@@ -226,26 +227,10 @@ static void multiply(const float left[16], const float right[16], float result[1
     }
 }
 
-static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTexture *out)
+/* Fills the pixel span of a described texture; its guest address. */
+static uint32_t texture_bytes(BoundTexture *out)
 {
-    *out = (BoundTexture){0};
-    const uint32_t resource = *recomp_memory_u32(device + 0xf88u + stage * 4u);
-    if (!recomp_d3d8_resource_inline_texture(stage, &out->desc)) {
-        if (resource == 0u) return false;
-        if (!recomp_d3d8_resource_describe(resource, &out->desc)) {
-            const uint32_t common = *recomp_memory_u32(resource), type = common & 0x70000u;
-            const uint32_t format = type == 0x40000u || type == 0x50000u ?
-                *recomp_memory_u32(resource + 12u) : 0u;
-            recomp_stop(2, "d3d8:draw-texture-description:stage=%u:resource=%08x:common=%08x:format=%08x:fvf=%x:ret=%08x",
-                stage, resource, common, format, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
-        }
-    }
     const RecompD3dTextureDesc *desc = &out->desc;
-    if (desc->depth)
-        recomp_stop(2, "d3d8:draw-texture-description:depth:stage=%u:resource=%08x:fvf=%x:ret=%08x",
-            stage, resource, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
-    if (desc->volume_depth != 0u && stage != 0u)
-        recomp_stop(2, "d3d8:volume-texture-stage:%u", stage);
     uint64_t bytes = recomp_d3d_texture_compressed_mip_span(desc);
     const uint64_t level0 = desc->linear ? (uint64_t)desc->pitch * desc->height :
         (uint64_t)desc->width * desc->height * (desc->volume_depth ? desc->volume_depth : 1u) *
@@ -266,6 +251,30 @@ static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTex
     out->bytes = recomp_memory(address, (size_t)bytes);
     out->byte_count = (uint32_t)bytes;
     out->bound = true;
+    return address;
+}
+
+static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTexture *out)
+{
+    *out = (BoundTexture){0};
+    const uint32_t resource = *recomp_memory_u32(device + 0xf88u + stage * 4u);
+    if (!recomp_d3d8_resource_inline_texture(stage, &out->desc)) {
+        if (resource == 0u) return false;
+        if (!recomp_d3d8_resource_describe(resource, &out->desc)) {
+            const uint32_t common = *recomp_memory_u32(resource), type = common & 0x70000u;
+            const uint32_t format = type == 0x40000u || type == 0x50000u ?
+                *recomp_memory_u32(resource + 12u) : 0u;
+            recomp_stop(2, "d3d8:draw-texture-description:stage=%u:resource=%08x:common=%08x:format=%08x:fvf=%x:ret=%08x",
+                stage, resource, common, format, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
+        }
+    }
+    const RecompD3dTextureDesc *desc = &out->desc;
+    if (desc->depth)
+        recomp_stop(2, "d3d8:draw-texture-description:depth:stage=%u:resource=%08x:fvf=%x:ret=%08x",
+            stage, resource, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
+    if (desc->volume_depth != 0u && stage != 0u)
+        recomp_stop(2, "d3d8:volume-texture-stage:%u", stage);
+    uint32_t address = texture_bytes(out);
     out->address_u = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSU * 4u);
     out->address_v = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSV * 4u);
     out->address_w = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSW * 4u);
@@ -1806,6 +1815,92 @@ static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
    ending (0x257ee0) does on lit meshes without normals. Every stage's color reads
    its texture, and V0 supplies only alpha, which 0x34fc80 sends as material
    diffuse alpha, so lighting is not evaluated (see projected_stages). */
+/* A converted DOA4 stage surface (stage_material.h): block is its material block, of which
+   the game bound only the first texture. */
+static void attach_stage_material(uint32_t device, uint32_t block, const RecompD3dVertexLayout *layout,
+    const uint32_t *s0, RecompD3dPresenterDrawCommand *draw)
+{
+    const RecompStageScenery *scene = &recomp_stage_scenery;
+    RecompD3dStageMaterial *out = &draw->stage_material;
+    RecompD3dDirectionalLighting *light = &draw->directional;
+    float material[17], world[16], view[16];
+    recomp_guest_load(material, block + 0x20u, sizeof material);
+    recomp_guest_load(world, device + 0xde0u, sizeof world);
+    recomp_guest_load(view, device + 0xc60u, sizeof view);
+    const uint32_t flags = *recomp_memory_u32(block + 0x74u);
+    if (draw->has_texture) fixed_stage0_sampler(s0, layout, draw);
+    draw->has_stage_material = true;
+
+    memset((uint8_t *)light + offsetof(RecompD3dDirectionalLighting, normal_transforms), 0,
+        sizeof *light - offsetof(RecompD3dDirectionalLighting, normal_transforms));
+    light->enabled = true;
+    memcpy(light->world_transforms[0], world, sizeof world);
+    memcpy(light->world_transforms[1], view, sizeof view);
+    if (!recomp_d3d_normal_transform(world, light->normal_transforms[0]))
+        memset(light->normal_transforms[0], 0, sizeof light->normal_transforms[0]);
+    memcpy(light->material_diffuse, material, sizeof light->material_diffuse);
+    light->count = scene->light_count;
+    for (unsigned i = 0u; i < scene->light_count; ++i) {
+        const RecompStageLight *from = &scene->lights[i];
+        memcpy(light->colors[i], from->color, sizeof from->color);
+        memcpy(from->point ? light->positions[i] : light->directions[i], from->at, sizeof from->at);
+        memcpy(light->attenuation[i], from->attenuation, sizeof from->attenuation);
+        light->positions[i][3] = from->point ? 1.0f : 0.0f;
+        light->attenuation[i][3] = from->range;
+    }
+
+    memcpy(out->sky, scene->sky, sizeof scene->sky);
+    memcpy(out->ground, scene->ground, sizeof scene->ground);
+    memcpy(out->up, scene->up, sizeof scene->up);
+    out->up[3] = (flags & STAGE_MATERIAL_LIT) != 0u ? 1.0f : 0.0f;
+    memcpy(out->ambient, material + 4, 12u);
+    recomp_guest_load(&out->ambient[3], 0x00ea66a8u, 4u); /* the renderer's opacity while an object fades */
+    out->ambient[3] *= material[7];
+    memcpy(out->specular, material + 8, 12u);
+    out->specular[3] = material[16];
+    /* The view matrix only turns and moves. */
+    for (unsigned c = 0u; c < 3u; ++c)
+        out->eye[c] = -(view[12] * view[c * 4u] + view[13] * view[c * 4u + 1u] + view[14] * view[c * 4u + 2u]);
+    out->eye[3] = (flags & STAGE_MATERIAL_SPECULAR_IN_LIGHT) != 0u ? 1.0f : 0.0f;
+    const bool additive = (flags & STAGE_MATERIAL_ADDITIVE) != 0u;
+    if (additive) draw->blend.dst_factor = RECOMP_D3D_BLEND_ONE;
+    if (scene->fog) {
+        memcpy(out->fog_far, scene->fog_far, sizeof out->fog_far);
+        memcpy(out->fog_middle, scene->fog_middle, sizeof out->fog_middle);
+        out->fog[0] = scene->fog_near;
+        out->fog[1] = scene->fog_amount;
+        out->fog[2] = additive ? 2.0f : 1.0f;
+    }
+
+    const uint32_t scroll = flags >> STAGE_MATERIAL_SCROLL_SHIFT;
+    if (scroll != 0u) out->layers[0][2] = (float)(scene->frames % scroll) / (float)scroll;
+
+    const uint32_t count = *recomp_memory_u32(block + 0x64u);
+    unsigned slot = 0u;
+    for (uint32_t i = 1u; i < count && slot < 2u; ++i) {
+        const uint32_t record = block + 0x70u + i * 16u;
+        const uint32_t resource = *recomp_memory_u32(record), use = *recomp_memory_u32(record + 4u);
+        const bool second_uv = (use & STAGE_TEXTURE_SECOND_UV) != 0u;
+        BoundTexture tex = {0};
+        if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
+        texture_bytes(&tex);
+        tex.address_u = draw->address_u;
+        tex.address_v = draw->address_v;
+        if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
+        else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
+        const uint32_t role = use & STAGE_TEXTURE_ROLE;
+        if (role == STAGE_TEXTURE_LAYER) {
+            out->layers[slot - 1u][0] = (float)((use >> STAGE_TEXTURE_MODE_SHIFT) & 15u);
+            out->layers[slot - 1u][1] = second_uv ? 1.0f : 0.0f;
+        } else if (role >= STAGE_TEXTURE_MASK && role <= STAGE_TEXTURE_NORMALS) {
+            out->maps[role - STAGE_TEXTURE_MASK] = (float)(slot + (second_uv ? 10u : 0u));
+        }
+    }
+    zero_reflection_slice(draw);
+    draw->has_reflection = slot >= 1u;
+    draw->reflection_stage2 = slot >= 2u;
+}
+
 static bool projected_add_stages(uint32_t device)
 {
     const uint32_t *stage = recomp_memory_u32(STAGES);
@@ -2366,12 +2461,16 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     const bool unlit_projected = !program && !points && draw->has_texture && projected_add_stages(device);
     const bool capture_lights = draw_intercept != NULL && !program && !points && !unlit_projected;
     if (capture_lights) memset(&intercept_scene_lights, 0, sizeof intercept_scene_lights);
-    if (!program && !points && !unlit_projected)
+    const uint32_t stage_block = !program && !points && draw->has_texture && recomp_stage_scenery.valid
+        ? recomp_stage_material_drawn : 0u;
+    if (!program && !points && !unlit_projected && stage_block == 0u)
         attach_lighting(device, &layout, draw, capture_lights ? &intercept_scene_lights : NULL);
     if (points && (program || *recomp_memory_u32(device + PIXEL_HANDLE) != 0u)) {
         recomp_stop(2, "d3d8:draw-points-shader:program=%u", program);
     } else if (points) {
         point_sprites(device, &layout, draw);
+    } else if (stage_block != 0u) {
+        attach_stage_material(device, stage_block, &layout, stages[0], draw);
     } else if (program) {
         const uint32_t bump = bump_shader(device);
         if (bump != 0u) bump_stages(device, bump == 2u, draw);
@@ -2390,7 +2489,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     }
     draw->interp_source.vertex_address = vertices;
     draw->interp_source.index_address = index_address;
-    if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
+    if (!program && !layout.pretransformed && stage_block == 0u && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
     if (draw_intercept != NULL && !program && !layout.pretransformed && !points &&
         *recomp_memory_u32(device + PIXEL_HANDLE) == 0u) {

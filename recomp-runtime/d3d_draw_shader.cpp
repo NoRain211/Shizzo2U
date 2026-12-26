@@ -95,6 +95,22 @@ constexpr char kDrawShaderPrologue[] =
     /* A 2D draw samples only inside its own piece of the texture sheet. */
     "float2 clamp_uv(float2 uv) { return uv_clamp.z >= uv_clamp.x ? clamp(uv, uv_clamp.xy, uv_clamp.zw) : uv; }\n";
 
+/* NV2A compares rounded 8-bit alpha. */
+constexpr char kAlphaTest[] =
+    "    if (draw_flags.y > 0.5f) {\n"
+    "        float alpha = round(saturate(shaded.a) * 255.0f);\n"
+    "        float ref = draw_flags.w;\n"
+    "        int func = (int)draw_flags.z;\n"
+    "        bool alpha_pass = func == 7 ||\n"
+    "            (func == 1 && alpha < ref) ||\n"
+    "            (func == 2 && alpha == ref) ||\n"
+    "            (func == 3 && alpha <= ref) ||\n"
+    "            (func == 4 && alpha > ref) ||\n"
+    "            (func == 5 && alpha != ref) ||\n"
+    "            (func == 6 && alpha >= ref);\n"
+    "        if (!alpha_pass) discard;\n"
+    "    }\n";
+
 /* Builds the draw shader for one decoded vertex layout. Only the components
    the layout actually carries appear in VSIn, so the input layout and the
    shader signature always agree. */
@@ -486,20 +502,128 @@ int buildDrawShaderSource(
               "    }\n"
             : "",
         alpha_discard
-            ? "    if (draw_flags.y > 0.5f) {\n"
-              "        float alpha = round(saturate(shaded.a) * 255.0f);\n"
-              "        float ref = draw_flags.w;\n"
-              "        int func = (int)draw_flags.z;\n"
-              "        bool alpha_pass = func == 7 ||\n"
-              "            (func == 1 && alpha < ref) ||\n"
-              "            (func == 2 && alpha == ref) ||\n"
-              "            (func == 3 && alpha <= ref) ||\n"
-              "            (func == 4 && alpha > ref) ||\n"
-              "            (func == 5 && alpha != ref) ||\n"
-              "            (func == 6 && alpha >= ref);\n"
-              "        if (!alpha_pass) discard;\n"
-              "    }\n"
+            ? kAlphaTest
             : "");
+}
+
+/* A converted DOA4 stage surface (RecompD3dStageMaterial). Its rows sit in the
+   lighting block's normal matrices 1 to 3, which only vertex blending uses. */
+std::string stageMaterialSource(const RecompD3dVertexLayout &layout, bool alpha_discard)
+{
+    const bool lit = layout.normal_offset != RECOMP_D3D_FVF_ABSENT;
+    const bool second = layout.texcoord_count >= 2u;
+    std::string source = kDrawShaderPrologue;
+    source += "struct VSIn {\n    float3 position : POSITION;\n";
+    if (lit) source += "    float3 normal : NORMAL;\n";
+    if (layout.diffuse_offset != RECOMP_D3D_FVF_ABSENT) source += "    float4 diffuse : COLOR0;\n";
+    source += "    float2 texcoord : TEXCOORD0;\n";
+    if (second) source += "    float2 texcoord1 : TEXCOORD1;\n";
+    source +=
+        "};\n"
+        "struct VSOut {\n"
+        "    float4 position : SV_POSITION;\n"
+        "    float4 color : COLOR0;\n"
+        "    float2 texcoord : TEXCOORD0;\n"
+        "    float2 texcoord1 : TEXCOORD1;\n"
+        "    float3 world : TEXCOORD2;\n"
+        "    float3 normal : TEXCOORD3;\n"
+        "};\n"
+        "#define stage_sky directional_normals[1][0]\n"
+        "#define stage_ground directional_normals[1][1]\n"
+        "#define stage_up directional_normals[1][2]\n"
+        "#define stage_ambient directional_normals[1][3]\n"
+        "#define stage_specular directional_normals[2][0]\n"
+        "#define stage_eye directional_normals[2][1]\n"
+        "#define stage_fog_far directional_normals[2][2]\n"
+        "#define stage_fog_middle directional_normals[2][3]\n"
+        "#define stage_fog directional_normals[3][0]\n"
+        "#define stage_layer1 directional_normals[3][1]\n"
+        "#define stage_layer2 directional_normals[3][2]\n"
+        "#define stage_maps directional_normals[3][3]\n"
+        "VSOut vs_main(VSIn input) {\n"
+        "    VSOut output = (VSOut)0;\n"
+        "    output.position = mul(float4(input.position, 1.0f), wvp[0]);\n"
+        "    output.world = mul(float4(input.position, 1), light_world[0]).xyz;\n"
+        "    output.texcoord = input.texcoord;\n";
+    source += second ? "    output.texcoord1 = input.texcoord1;\n" : "    output.texcoord1 = input.texcoord;\n";
+    source += lit ? "    output.color = 1.0f;\n    output.normal = mul(float4(input.normal, 0), directional_normals[0]).xyz;\n"
+        : layout.diffuse_offset != RECOMP_D3D_FVF_ABSENT ? "    output.color = input.diffuse;\n" : "    output.color = 1.0f;\n";
+    source +=
+        "    return output;\n"
+        "}\n"
+        /* DOA4's layer modes: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply. */
+        "float3 stage_layer(float3 c, float4 t, float mode) {\n"
+        "    if (mode < 0.5f) return c;\n"
+        "    if (mode < 1.5f) return lerp(c, t.rgb, t.a);\n"
+        "    if (mode < 2.5f) return c + t.rgb * t.a;\n"
+        "    if (mode < 3.5f) return c - t.rgb * t.a;\n"
+        "    if (mode < 4.5f) return c;\n"
+        "    if (mode < 5.5f) return c * (1.0f + t.a * (2.0f * t.rgb - 1.0f));\n"
+        "    if (mode < 6.5f) return c * (1.0f - t.rgb * t.a) + t.rgb * t.a;\n"
+        "    return c * t.rgb * t.a;\n"
+        "}\n"
+        /* The tangent frame of a second UV set or of the first, from the screen's gradients. */
+        "float3 stage_bump(float3 n, float3 world, float2 uv, float3 texel) {\n"
+        "    float3 dx = ddx(world), dy = ddy(world);\n"
+        "    float2 ux = ddx(uv), uy = ddy(uv);\n"
+        "    float3 a = cross(dy, n), b = cross(n, dx);\n"
+        "    float3 t = a * ux.x + b * uy.x, s = a * ux.y + b * uy.y;\n"
+        "    float size = max(dot(t, t), dot(s, s));\n"
+        "    if (size <= 0.0f) return n;\n"
+        "    texel = texel * 2.0f - 1.0f;\n"
+        "    return normalize((t * texel.x + s * texel.y) * rsqrt(size) + n * texel.z);\n"
+        "}\n"
+        "float2 stage_uv(VSOut input, float set) { return set > 0.5f ? input.texcoord1 : input.texcoord; }\n"
+        "float4 ps_main(VSOut input) : SV_TARGET {\n"
+        "    float4 base = draw_flags.x > 0.5f ? guest_texture.Sample(guest_sampler, input.texcoord + float2(stage_layer1.z, 0)) : 1.0f;\n"
+        "    float3 slots = fmod(stage_maps.xyz, 10.0f);\n"
+        "    float3 n = stage_up.w > 0.5f ? normalize(input.normal) : stage_up.xyz;\n"
+        "    float3 to_eye = stage_eye.xyz - input.world;\n"
+        "    float away = length(to_eye);\n"
+        "    to_eye /= max(away, 1e-4f);\n"
+        /* The environment is a sphere map: its texel is where the view-space normal points. */
+        "    float2 sphere = mul(float4(n, 0), light_world[1]).xy * float2(0.5f, -0.5f) + 0.5f;\n"
+        "    float set1 = slots.x == 1.0f ? stage_maps.x : slots.z == 1.0f ? stage_maps.z : stage_layer1.y * 10.0f;\n"
+        "    float set2 = slots.x == 2.0f ? stage_maps.x : slots.z == 2.0f ? stage_maps.z : stage_layer2.y * 10.0f;\n"
+        "    float4 t1 = alpha_mask.Sample(mask_sampler, slots.y == 1.0f ? sphere : stage_uv(input, set1 >= 10.0f));\n"
+        "    float4 t2 = bump_map.Sample(bump_sampler, slots.y == 2.0f ? sphere : stage_uv(input, set2 >= 10.0f));\n"
+        "    if (slots.z > 0.5f)\n"
+        "        n = stage_bump(n, input.world, stage_uv(input, stage_maps.z >= 10.0f), slots.z == 1.0f ? t1.rgb : t2.rgb);\n"
+        "    float3 light = input.color.rgb, shine = 0;\n"
+        "    if (stage_up.w > 0.5f) {\n"
+        "        light = stage_ambient.rgb * lerp(stage_ground.rgb, stage_sky.rgb, 0.5f + 0.5f * dot(n, stage_up.xyz));\n"
+        "        float3 mirrored = reflect(-to_eye, n);\n"
+        "        for (uint i = 0; i < (uint)directional_flags.z; ++i) {\n"
+        "            float3 l = directional_directions[i].xyz; float atten = 1;\n"
+        "            if (light_positions[i].w > 0.5f) {\n"
+        "                l = light_positions[i].xyz - input.world;\n"
+        "                float d2 = dot(l, l), d = sqrt(d2);\n"
+        "                atten = d <= light_attenuation[i].w ? rcp(max(dot(light_attenuation[i].xyz, float3(1, d, d2)), 1e-3f)) : 0;\n"
+        "                l /= max(d, 1e-4f);\n"
+        "            }\n"
+        "            float ndl = dot(n, l);\n"
+        "            float3 color = directional_material.rgb * directional_colors[i].rgb * atten;\n"
+        "            light += color * max(0.0f, ndl);\n"
+        "            float rdl = dot(mirrored, l);\n"
+        "            if (stage_specular.w > 0.0f && ndl > 0.0f && rdl > 0.0f) shine += color * pow(rdl, stage_specular.w);\n"
+        "        }\n"
+        "        shine *= stage_specular.rgb;\n"
+        "    }\n"
+        "    float3 surface = stage_layer(stage_layer(base.rgb, t1, stage_layer1.x), t2, stage_layer2.x);\n"
+        "    if (stage_eye.w > 0.5f) { light += shine; shine = 0; }\n"
+        "    if (slots.x > 0.5f) { float4 mask = slots.x == 1.0f ? t1 : t2; shine *= mask.rgb * mask.a; }\n"
+        "    float4 shaded = float4(surface * light + shine, base.a * input.color.a * stage_ambient.w);\n"
+        "    if (slots.y > 0.5f) { float4 env = slots.y == 1.0f ? t1 : t2; shaded.rgb += env.rgb * env.a; }\n"
+        "    if (stage_fog.z > 0.5f) {\n"
+        "        float beyond = saturate((away - stage_fog_middle.w) / max(stage_fog_far.w - stage_fog_middle.w, 1e-3f));\n"
+        "        float amount = beyond > 0.0f ? lerp(stage_fog.y, 1.0f, beyond)\n"
+        "            : stage_fog.y * saturate((away - stage_fog.x) / max(stage_fog_middle.w - stage_fog.x, 1e-3f));\n"
+        "        float3 color = stage_fog.z > 1.5f ? 0.0f : lerp(stage_fog_middle.rgb, stage_fog_far.rgb, beyond);\n"
+        "        shaded.rgb = lerp(shaded.rgb, color, amount);\n"
+        "    }\n";
+    if (alpha_discard) source += kAlphaTest;
+    source += "    return shaded;\n}\n";
+    return source;
 }
 
 } // namespace
@@ -515,14 +639,21 @@ bool recomp_d3d_draw_shader_source(
     }
 
     const bool has_program = pipeline.program_count != 0u;
-    const int source_size = buildDrawShaderSource(layout, nullptr, 0u, pipeline.coverage_only,
-        pipeline.alpha_discard, has_program, pipeline.projected_stages);
-    if (source_size < 0) return false;
-    compiled_source.resize(static_cast<size_t>(source_size) + 1u);
-    if (buildDrawShaderSource(layout, compiled_source.data(), compiled_source.size(),
-            pipeline.coverage_only, pipeline.alpha_discard, has_program, pipeline.projected_stages) != source_size)
-        return false;
-    compiled_source.resize(static_cast<size_t>(source_size));
+    const bool stage_material = pipeline.stage_material && !pipeline.coverage_only;
+    if (stage_material) {
+        if (has_program || layout.pretransformed || layout.blend_weight_count != 0u || layout.texcoord_count == 0u)
+            return false;
+        compiled_source = stageMaterialSource(layout, pipeline.alpha_discard);
+    } else {
+        const int source_size = buildDrawShaderSource(layout, nullptr, 0u, pipeline.coverage_only,
+            pipeline.alpha_discard, has_program, pipeline.projected_stages);
+        if (source_size < 0) return false;
+        compiled_source.resize(static_cast<size_t>(source_size) + 1u);
+        if (buildDrawShaderSource(layout, compiled_source.data(), compiled_source.size(),
+                pipeline.coverage_only, pipeline.alpha_discard, has_program, pipeline.projected_stages) != source_size)
+            return false;
+        compiled_source.resize(static_cast<size_t>(source_size));
+    }
     if (pipeline.coverage_only) return true;
     if (!has_program && layout.blend_weight_count != 0u && !layout.pretransformed &&
         layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT) {
@@ -544,7 +675,7 @@ bool recomp_d3d_draw_shader_source(
         if (point == std::string::npos) return false;
         compiled_source.insert(point, reflection);
     }
-    if (pipeline.program_count == 0u && recomp_d3d_draw_lit_layout(layout)) {
+    if (!stage_material && pipeline.program_count == 0u && recomp_d3d_draw_lit_layout(layout)) {
         std::string lighting = "    if (directional_flags.x > 0.5f) {\n"
             "        float3 n = mul(float4(input.normal,0),directional_normals[0]).xyz;\n"
             "        float3 world_pos = mul(float4(input.position,1),light_world[0]).xyz;\n";
@@ -880,7 +1011,7 @@ bool recomp_d3d_draw_constants(
     if (draw.directional.enabled && !draw.program_count) {
         const auto &light = draw.directional;
         if (light.count > 8u) return false;
-        const bool ppl = perPixelLighting();
+        const bool ppl = perPixelLighting() || draw.has_stage_material;
         out.has_lighting = true;
         out.has_pixel_lighting = ppl;
         core[92] = 1.0f;
@@ -901,6 +1032,8 @@ bool recomp_d3d_draw_constants(
         std::memcpy(dst + 264, light.ambient, sizeof light.ambient);
         std::memcpy(dst + 296, light.specular, sizeof light.specular);
         std::memcpy(dst + 328, light.view, sizeof light.view);
+        static_assert(sizeof draw.stage_material == 48u * sizeof(float), "the rows stageMaterialSource names");
+        if (draw.has_stage_material) std::memcpy(dst + 16, &draw.stage_material, sizeof draw.stage_material);
     } else if (draw.directional.stage_mode) {
         // Unlit stage-0 selection: input.color is the vertex diffuse or a program's oD0.
         core[95] = 1.0f;

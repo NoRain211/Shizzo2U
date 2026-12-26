@@ -158,6 +158,7 @@ struct DrawPipeline {
     bool projected_stages;
     bool alpha_discard;
     bool per_pixel_lighting;
+    bool doa4_mat;
     ID3D11VertexShader *vertex_shader;
     ID3D11GeometryShader *geometry_shader;
     ID3D11PixelShader *pixel_shader;
@@ -2285,7 +2286,7 @@ bool createDrawPipeline(
     std::string compiled_source;
     const RecompD3dDrawShaderKey key{fvf, pipeline.program_count, program,
         pipeline.coverage_only, pipeline.scaled_depth_bias, pipeline.sample_depth_bias,
-        pipeline.projected_stages, pipeline.alpha_discard, pipeline.per_pixel_lighting};
+        pipeline.projected_stages, pipeline.alpha_discard, pipeline.per_pixel_lighting, pipeline.doa4_mat};
     if (!recomp_d3d_draw_shader_source(key, layout, compiled_source)) {
         return false;
     }
@@ -2474,6 +2475,7 @@ const DrawPipeline *lookupDrawPipeline(
             draw->target.color.height == presenter->config.height)) &&
         draw->slope_scaled_depth_bias != 0.0f;
     const bool projected = draw && draw->projected_stage_count != 0u;
+    const bool doa4_mat = draw && draw->has_stage_material;
     if (count > RECOMP_D3D_BOOT_PROGRAM_TOKENS || (count != 0u && draw->program == nullptr)) return nullptr;
     const uint64_t program_hash = count != 0u
         ? recompD3dTextureFingerprint(draw->program->tokens, count * 16u) : 0u;
@@ -2485,6 +2487,7 @@ const DrawPipeline *lookupDrawPipeline(
             pipeline.projected_stages == projected &&
             pipeline.alpha_discard == alpha_discard &&
             pipeline.per_pixel_lighting == per_pixel_lighting &&
+            pipeline.doa4_mat == doa4_mat &&
             pipeline.program_hash == program_hash &&
             (!count || std::memcmp(presenter->draw_pipeline_programs[i], draw->program->tokens, count * 16u) == 0);
     };
@@ -2523,6 +2526,7 @@ const DrawPipeline *lookupDrawPipeline(
     pipeline.projected_stages = projected;
     pipeline.alpha_discard = alpha_discard;
     pipeline.per_pixel_lighting = per_pixel_lighting;
+    pipeline.doa4_mat = doa4_mat;
     pipeline.program_count = count;
     pipeline.program_hash = program_hash;
     if (count) std::memcpy(presenter->draw_pipeline_programs[slot], draw->program->tokens, count * 16u);

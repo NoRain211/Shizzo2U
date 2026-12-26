@@ -21,6 +21,11 @@ void custom_stage_effects_begin(const CustomStage *s, uint32_t slot);
 void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model);
 /* After the placements: the flipbooks. */
 void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
+/* Where a vehicle is on a lane segment, this many updates in, and the way it faces. */
+void custom_effects_lane_point(const CustomLaneSegment *s, uint32_t frame, float at[3], float heading[3]);
+/* Whether a point is in the hit box of a vehicle at at; turn holds its right, up and front axes. */
+bool custom_effects_vehicle_hits(const CustomVehicleType *v, const float at[3], const float turn[9], const float point[3]);
+
 /* After wind_reset_for_stage: the stage's own wind_gust_configure record. */
 void custom_stage_effects_wind(const CustomStage *s, uint32_t slot);
 

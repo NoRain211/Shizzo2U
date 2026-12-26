@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "stage_material.h"
 #include "d3d8_draw_adapter.h"
 #include "d3d8_adapter.h"
 #include "d3d8_resource_adapter.h"
@@ -1248,6 +1249,56 @@ static int lighting_tests(void)
     return 0;
 }
 
+/* A converted DOA4 stage surface: its block's other textures, and the scenery's light. */
+static int stage_material_tests(void)
+{
+    if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected stage material stop: %s\n", stop_reason); return 1; }
+    initialize();
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x212u; /* position, normal, two UV sets */
+    *recomp_memory_u32(DEVICE + 0xf88u) = 0x7000u;
+    const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const float view[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-2,5,1};
+    recomp_guest_store(DEVICE + 0xde0u, identity, sizeof identity);
+    recomp_guest_store(DEVICE + 0xc60u, view, sizeof view);
+    const float opacity = 0.5f;
+    recomp_guest_store(0x00ea66a8u, &opacity, sizeof opacity);
+    const uint32_t block = 0x9000u;
+    const float material[17] = {0.5f, 0.75f, 1.0f, 1.0f, 0.2f, 0.4f, 0.6f, 0.8f,
+        0.1f, 0.2f, 0.3f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16.0f};
+    memset(ram + block, 0, 0x100u);
+    recomp_guest_store(block + 0x20u, material, sizeof material);
+    *recomp_memory_u32(block + 0x64u) = 3u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_LIT | STAGE_MATERIAL_ADDITIVE | 8u << STAGE_MATERIAL_SCROLL_SHIFT;
+    *recomp_memory_u32(block + 0x80u) = 0x7000u;
+    *recomp_memory_u32(block + 0x84u) = STAGE_TEXTURE_LAYER | 6u << STAGE_TEXTURE_MODE_SHIFT | STAGE_TEXTURE_SECOND_UV;
+    *recomp_memory_u32(block + 0x90u) = 0x7000u;
+    *recomp_memory_u32(block + 0x94u) = STAGE_TEXTURE_MASK | STAGE_TEXTURE_SECOND_UV;
+    recomp_stage_scenery = (RecompStageScenery){.valid = true, .fog = true, .sky = {0.1f, 0.2f, 0.3f},
+        .up = {0.0f, 1.0f, 0.0f}, .light_count = 1u, .fog_far = {1.0f, 1.0f, 1.0f, 50.0f}, .frames = 10u};
+    recomp_stage_scenery.lights[0] = (RecompStageLight){.point = true, .color = {1.0f, 0.5f, 0.25f},
+        .at = {3.0f, 4.0f, 5.0f}, .attenuation = {1.0f, 0.5f, 0.25f}, .range = 20.0f};
+    recomp_stage_material_drawn = block;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    const RecompD3dPresenterDrawCommand *draw = &submitted.data.draw;
+    const RecompD3dStageMaterial *stage = &draw->stage_material;
+    CHECK(draw->has_stage_material && draw->directional.enabled && draw->directional.count == 1u);
+    CHECK(draw->directional.positions[0][1] == 4.0f && draw->directional.positions[0][3] == 1.0f &&
+        draw->directional.attenuation[0][3] == 20.0f && draw->directional.material_diffuse[1] == 0.75f);
+    CHECK(stage->sky[2] == 0.3f && stage->up[3] == 1.0f && stage->ambient[1] == 0.4f && stage->ambient[3] == 0.4f);
+    CHECK(stage->specular[3] == 16.0f && stage->eye[1] == 2.0f && stage->eye[2] == -5.0f && stage->eye[3] == 0.0f);
+    CHECK(stage->fog_far[3] == 50.0f && stage->fog[2] == 2.0f); /* additive: fades to black */
+    CHECK(draw->blend.dst_factor == RECOMP_D3D_BLEND_ONE);
+    CHECK(draw->has_reflection && draw->reflection_stage2);
+    CHECK(stage->layers[0][0] == 6.0f && stage->layers[0][1] == 1.0f && stage->layers[0][2] == 0.25f);
+    CHECK(stage->maps[0] == 12.0f && stage->maps[1] == 0.0f);
+    /* The same draw outside such a block is the game's own. */
+    recomp_stage_material_drawn = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(!submitted.data.draw.has_stage_material);
+    recomp_stage_scenery = (RecompStageScenery){0};
+    return 0;
+}
+
 static int filter_tests(void)
 {
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected stop: %s\n", stop_reason); return 1; }
@@ -2309,7 +2360,7 @@ static int interp_snapshot_tests(void)
 int main(void)
 {
     initialize();
-    if (pixel_tests() || draw_tests() || line_tests() || quad_tests() || point_tests() || lighting_tests() || filter_tests() || bright_tests() ||
+    if (pixel_tests() || draw_tests() || line_tests() || quad_tests() || point_tests() || lighting_tests() || stage_material_tests() || filter_tests() || bright_tests() ||
         distortion_tests() || factor_tests() || position_texgen_tests() || effect_tests() ||
         stage1_transform_tests() || program_tests() || bump_tests() ||
         volume_tests() || reflection_inverse_tests() || reflection_coverage_tests() || frame_buffer_tests() || depth_bias_tests() ||

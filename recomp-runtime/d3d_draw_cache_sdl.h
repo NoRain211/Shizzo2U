@@ -120,7 +120,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     const RecompD3dDrawShaderKey shader_key{shader_fvf, draw.program_count,
         draw.program_count != 0u && draw.program != nullptr ? draw.program->tokens : nullptr, false,
         out.scaled_bias, out.scaled_bias && presenter->msaa_count > 1u, draw.projected_stage_count != 0u,
-        recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_uses_per_pixel_lighting(draw)};
+        recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_uses_per_pixel_lighting(draw), draw.has_stage_material};
     const ShaderKey key = drawShaderKey(presenter, shader_key, kOutputShaded, presenter->msaa_count);
     const ShaderPair shaders = lookupShaders(presenter, shader_key, key);
     if (shaders.vertex == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;

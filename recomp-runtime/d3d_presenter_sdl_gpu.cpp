@@ -271,7 +271,7 @@ struct ShaderKey {
     uint64_t program_hash;
     uint8_t scaled_depth_bias, sample_depth_bias, output, projected_stages;  // output: a DrawOutput
     uint32_t samples;
-    bool alpha_discard = true, per_pixel_lighting = true;
+    bool alpha_discard = true, per_pixel_lighting = true, stage_material = false;
 };
 
 struct ShaderKeyHash {

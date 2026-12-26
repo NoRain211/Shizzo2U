@@ -49,6 +49,11 @@ static Region regions[] = {
     {0x00df44a0u, 0x160u, NULL},  /* stage light descriptors */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
     {0x00300000u, 0x100u, NULL},  /* model pointers */
+    {0x0087ae30u, 0x128u, NULL},  /* the fighters' state */
+    {0x00878394u, 1u, NULL},      /* battle phase */
+    {0x00877cb4u, 1u, NULL},      /* KO kind */
+    {0x0087ae07u, 1u, NULL},      /* KO cause */
+    {0x008a5768u, 4u, NULL},      /* the fight's random state */
 };
 enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
 
@@ -80,6 +85,8 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         c->edx = recomp_runtime.registers.edx;
         c->arg = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     }
+    if (guest_address == 0x00101440u) recomp_runtime.registers.eax = 0xabcd021bu; /* AX: the move */
+    if (guest_address == 0x002836c0u) recomp_runtime.registers.eax = 0xffff4000u;
 }
 
 static unsigned count_calls(uint32_t address)
@@ -384,6 +391,77 @@ static void test_guest(const CustomStage *s)
     CHECK(wind != NULL && wind->arg == 0x00400600u && *recomp_memory(0x00400604u, 1u) == 1u);
 }
 
+static void put16(uint32_t address, uint16_t value) { memcpy(recomp_memory(address, 2u), &value, 2u); }
+static uint16_t get16(uint32_t address)
+{
+    uint16_t value;
+    memcpy(&value, recomp_memory(address, 2u), 2u);
+    return value;
+}
+
+static void test_traffic(CustomStage *stages)
+{
+    write_bundle("{\"traffic\": {\"interval\": 5, \"chances\": [1], \"vehicles\": [{\"models\": [3], \"count\": 1,"
+        " \"hit_low\": [-1, -1, -4], \"hit_high\": [1, 1, 1], \"hit_damage\": 40}],"
+        " \"lanes\": [[{\"frames\": 10, \"from\": [0, 0, 0], \"to\": [0, 0, 10]},"
+        " {\"frames\": 4, \"from\": [0, 0, 10], \"from_tangent\": [0, 0, 5], \"to\": [5, 0, 15], \"to_tangent\": [5, 0, 0]}]]}}");
+    CHECK(load(stages) == 1u);
+    const CustomStage *s = &stages[0];
+    const CustomTraffic *t = &s->effects.traffic;
+    CHECK(t->vehicle_count == 1u && t->lane_count == 1u && t->segment_counts[0] == 2u && t->types[0].hit_damage == 40u);
+
+    /* A straight stretch runs at one speed. A curve starts and ends along its tangents. */
+    float at[3], way[3];
+    custom_effects_lane_point(&t->lanes[0][0], 3u, at, way);
+    CHECK(NEAR(at[2], 3.0f) && NEAR(way[0], 0.0f) && way[2] > 0.0f);
+    custom_effects_lane_point(&t->lanes[0][1], 0u, at, way);
+    CHECK(NEAR(at[2], 10.0f) && NEAR(way[0], 0.0f) && way[2] > 0.0f);
+    custom_effects_lane_point(&t->lanes[0][1], 4u, at, way);
+    CHECK(NEAR(at[0], 5.0f) && NEAR(way[2], 0.0f) && way[0] > 0.0f);
+
+    /* Side 0 stands in the road, side 1 beside it. */
+    const uint32_t side0 = 0x0087ae30u, side1 = side0 + 0x94u;
+    memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
+    memset(recomp_memory(side0, 0x128u), 0, 0x128u);
+    put_f32(side0 + 4u, 0.5f);
+    put_f32(side0 + 8u, 1.0f);
+    put_f32(side0 + 12u, 3.5f);
+    put_f32(side1 + 4u, 2.0f);
+    put_f32(side1 + 8u, 1.0f);
+    put_f32(side1 + 12u, 3.5f);
+    put16(side0 + 0x24u, 30u);
+    put16(side1 + 0x24u, 30u);
+    *recomp_memory_u32(0x00300000u + 12u) = 0x7000u;
+    *recomp_memory(0x00e0d7b8u, 1u) = 0u;
+
+    /* Before the fight a vehicle drives through a fighter. */
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+
+    /* In it, one hit: the danger wall's knockdown, a yaw, the damage, and the end of the round. */
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x0010ce00u) == 1u && last_call(0x0010ce00u)->arg == 0x021bu);
+    CHECK(last_call(0x00101440u)->arg == side0 && *recomp_memory_u32(side0 + 0x14u) == 0x4000u);
+    CHECK(get16(side0 + 0x26u) == 40u && get16(side1 + 0x26u) == 0u);
+    CHECK(*recomp_memory(0x00877cb4u, 1u) == 3u && *recomp_memory(0x0087ae07u, 1u) == 5u);
+
+    /* A new fight restarts the road. Two in a throw are let be. */
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    *recomp_memory(side0 + 0x37u, 1u) = 10u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x0010ce00u) == 0u);
+
+    write_bundle("{\"traffic\": {\"vehicles\": [{\"models\": [3]}], \"chances\": [1]}}"); /* no lanes */
+    CHECK(load(stages) == 0u);
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(1u, regions[i].size);
@@ -402,6 +480,9 @@ int main(void)
     test_geometry(&stages[0].effects);
     test_flipbook(&stages[0].effects);
     test_guest(&stages[0]);
+    free(stages[0].collision);
+    stages[0].collision = NULL;
+    test_traffic(stages);
     for (unsigned i = 0u; i < CUSTOM_STAGE_MAX; ++i) free(stages[i].collision);
 
     remove_file("stage.json");

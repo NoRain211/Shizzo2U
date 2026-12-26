@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_effects.h"
 #include "kernel_abi.h"
+#include "stage_material.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -42,10 +43,29 @@ enum {
     LIGHTS_COMMIT = 0x00285ec0u,
     STAGE_LIGHTS_COMMIT = 0x00116bc0u,
     WIND_GUST_CONFIGURE = 0x0026b130u, /* cdecl (record) */
+    /* What a vehicle's hit reads and writes; per side, stride 0x94, unless noted. */
+    SIDE_STATE = 0x0087ae30u,       /* g_match_side_setup */
+    SIDE_STRIDE = 0x94u,
+    SIDE_POSITION = 0x04u,
+    SIDE_YAW = 0x14u,               /* s32, then the two copies motion_script_start keeps */
+    SIDE_LIFE = 0x24u,              /* u16 */
+    SIDE_DAMAGE = 0x26u,            /* u16: taken off the life by fighter_life_apply_pending (0x119420) */
+    SIDE_CLASS = 0x37u,             /* u8: g_fighter_motion_class */
+    SIDE_REACTION_KIND = 0x49u,     /* u8: 0 a reaction seen from the front */
+    BATTLE_PHASE = 0x00878394u,     /* u8, g_battle_phase: 2 while the fighters fight */
+    FIGHT_RANDOM = 0x008a5768u,     /* the fight's Mersenne Twister, the same for both online players */
+    KO_KIND = 0x00877cb4u,          /* u8, and 0x87ae07: how a hazard ends a round (0x107170) */
+    KO_CAUSE = 0x0087ae07u,
+    WALL_REACTION_LOOKUP = 0x00101440u, /* cdecl (side state, kind, side), u16: 2 a danger wall's knockdown */
+    REACTION_START = 0x0010ce00u,       /* cdecl (move, side) */
+    ATAN2_U16 = 0x002836c0u,            /* cdecl (y, x) */
+    VEHICLE_HIT_REST = 90u,         /* updates before a vehicle can hit the same fighter again */
     /* The effects' own part of the work buffer. */
     STATE_OFFSET = 0x0u,
     RIG_DESCS_OFFSET = 0x400u,
     WIND_OFFSET = 0x600u,
+    TRAFFIC_OFFSET = 0x700u,
+    TRAFFIC_MAGIC = 0x46465254u,    /* "TRFF" */
     STATE_MAGIC = 0x58465343u,      /* "CSFX" */
 };
 
@@ -63,6 +83,19 @@ typedef struct EffectState {
     float alpha[CUSTOM_FADE_MAX];
 } EffectState;
 
+typedef struct TrafficCar {
+    uint8_t active, lane, segment, pad;
+    uint32_t frame, age; /* updates in the segment, and since it came */
+} TrafficCar;
+
+typedef struct TrafficState {
+    uint32_t magic, stage_id, rng;
+    uint32_t since; /* updates since the last vehicle came */
+    uint8_t fighting, rest[2], pad; /* rest: updates left in which a side is not hit again */
+    TrafficCar cars[CUSTOM_VEHICLE_MAX];
+} TrafficState;
+
+_Static_assert(TRAFFIC_OFFSET + sizeof(TrafficState) <= CUSTOM_ARC_WORK_OFFSET, "the traffic overlaps the arcs");
 _Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overlaps the rig descriptors");
 
 static bool has_effects(const CustomEffects *e)
@@ -87,13 +120,13 @@ static uint32_t float_bits(float value)
 }
 
 /* xorshift32, kept in guest RAM so both peers and a rollback draw the same. */
-static uint32_t next_random(EffectState *st)
+static uint32_t next_random(uint32_t *rng)
 {
-    uint32_t x = st->rng;
+    uint32_t x = *rng;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
-    st->rng = x;
+    *rng = x;
     return x;
 }
 
@@ -388,6 +421,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
     custom_stage_ribbons_reset(&s->effects.arcs, s->id, slot);
     custom_stage_particles_reset(&s->effects.particles, s->id, slot);
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
+    if (s->effects.traffic.vehicle_count != 0u) *recomp_memory_u32(work_buffer(slot) + TRAFFIC_OFFSET) = 0u;
     if (!has_effects(&s->effects)) return;
     EffectState st;
     fresh_state(s, &st);
@@ -398,7 +432,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
 
 static bool strike_due(EffectState *st, uint32_t chance)
 {
-    return chance != 0u && next_random(st) % chance == 0u;
+    return chance != 0u && next_random(&st->rng) % chance == 0u;
 }
 
 /* The strike point most in front of the camera.
@@ -444,7 +478,7 @@ static void storm_step(const CustomStorm *storm, EffectState *st)
         }
     }
     if (st->since_strike < 0xffffffffu) ++st->since_strike;
-    st->flicker = (float)(next_random(st) >> 8) / 16777216.0f;
+    st->flicker = (float)(next_random(&st->rng) >> 8) / 16777216.0f;
     if (st->strike_left >= 0) --st->strike_left;
 }
 
@@ -556,6 +590,198 @@ static void trace_state(const CustomEffects *e, const EffectState *st)
     fputc('\n', stderr);
 }
 
+/* ---- Traffic --------------------------------------------------------------------------------- */
+
+void custom_effects_lane_point(const CustomLaneSegment *s, uint32_t frame, float at[3], float heading[3])
+{
+    const float t = (float)frame / (float)s->frames, t2 = t * t, t3 = t2 * t;
+    for (unsigned k = 0u; k < 3u; ++k) {
+        at[k] = (2.0f * t3 - 3.0f * t2 + 1.0f) * s->from[k] + (t3 - 2.0f * t2 + t) * s->from_tangent[k] +
+            (3.0f * t2 - 2.0f * t3) * s->to[k] + (t3 - t2) * s->to_tangent[k];
+        heading[k] = (6.0f * t2 - 6.0f * t) * (s->from[k] - s->to[k]) + (3.0f * t2 - 4.0f * t + 1.0f) * s->from_tangent[k] +
+            (3.0f * t2 - 2.0f * t) * s->to_tangent[k];
+    }
+}
+
+static void load_traffic(const CustomStage *s, uint32_t slot, TrafficState *st)
+{
+    memcpy(st, recomp_memory(work_buffer(slot) + TRAFFIC_OFFSET, sizeof *st), sizeof *st);
+    if (st->magic == TRAFFIC_MAGIC && st->stage_id == s->id) return;
+    memset(st, 0, sizeof *st);
+    st->magic = TRAFFIC_MAGIC;
+    st->stage_id = s->id;
+    st->rng = 0x2545f491u ^ s->id;
+}
+
+static void store_traffic(uint32_t slot, const TrafficState *st)
+{
+    memcpy(recomp_memory(work_buffer(slot) + TRAFFIC_OFFSET, sizeof *st), st, sizeof *st);
+}
+
+/* The stage's update count differs between two online players, who load at their own pace. Where the
+   fight begins does not, so the vehicles start over there: from then on they can hit. */
+static void traffic_begin_fight(TrafficState *st)
+{
+    const uint8_t fighting = *recomp_memory(BATTLE_PHASE, 1u) == 2u;
+    if (fighting && !st->fighting) {
+        memset(st->cars, 0, sizeof st->cars);
+        memset(st->rest, 0, sizeof st->rest);
+        st->since = 0u;
+        st->rng = *recomp_memory_u32(FIGHT_RANDOM) | 1u;
+    }
+    st->fighting = fighting;
+}
+
+bool custom_effects_vehicle_hits(const CustomVehicleType *v, const float at[3], const float turn[9], const float point[3])
+{
+    if (v->hit_damage == 0u) return false;
+    const float d[3] = {point[0] - at[0], point[1] - at[1], point[2] - at[2]};
+    for (unsigned r = 0u; r < 3u; ++r) {
+        const float along = d[0] * turn[r * 3u] + d[1] * turn[r * 3u + 1u] + d[2] * turn[r * 3u + 2u];
+        if (along < v->hit_low[r] || along > v->hit_high[r]) return false;
+    }
+    return true;
+}
+
+/* As stage_boundary_constraint_update (0x107550) does off a danger wall, but thrown along the
+   vehicle's way and out to its nearer side. */
+static void vehicle_hit(uint32_t side, uint32_t damage, const float at[3], const float turn[9], const float point[3])
+{
+    const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
+    const float across = (point[0] - at[0]) * turn[0] + (point[2] - at[2]) * turn[2] < 0.0f ? -0.5f : 0.5f;
+    const float x = turn[6] + turn[0] * across, z = turn[8] + turn[2] * across;
+    /* A fighter's yaw is atan2(-z, x) of where it faces: here, back along the throw. */
+    const float away[2] = {z, -x};
+    uint32_t facing[2];
+    memcpy(facing, away, sizeof facing);
+    kernel_call_guest(ATAN2_U16, facing, 2u);
+    const uint32_t yaw = recomp_runtime.registers.eax & 0xffffu;
+    *recomp_memory(state + SIDE_REACTION_KIND, 1u) = 0u;
+    const uint32_t lookup[3] = {state, 2u, side};
+    kernel_call_guest(WALL_REACTION_LOOKUP, lookup, 3u);
+    const uint32_t start[2] = {recomp_runtime.registers.eax & 0xffffu, side};
+    kernel_call_guest(REACTION_START, start, 2u);
+    for (unsigned copy = 0u; copy < 3u; ++copy) *recomp_memory_u32(state + SIDE_YAW + copy * 4u) = yaw;
+
+    uint16_t life, pending;
+    memcpy(&life, recomp_memory(state + SIDE_LIFE, 2u), 2u);
+    memcpy(&pending, recomp_memory(state + SIDE_DAMAGE, 2u), 2u);
+    pending = (uint16_t)(pending + damage);
+    memcpy(recomp_memory(state + SIDE_DAMAGE, 2u), &pending, 2u);
+    if (life != 0u && life <= pending) {
+        *recomp_memory(KO_KIND, 1u) = 3u;
+        *recomp_memory(KO_CAUSE, 1u) = 5u;
+    }
+}
+
+static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, const float at[3], const float turn[9])
+{
+    if (!st->fighting) return;
+    for (uint32_t side = 0u; side < FIGHTER_COUNT; ++side) {
+        const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
+        const uint8_t motion = *recomp_memory(state + SIDE_CLASS, 1u);
+        /* shortcut: two fighters joined in a throw or a hold are let be; the game has no way to part them. */
+        if (st->rest[side] != 0u || motion == 4u || motion == 6u || motion == 10u || motion == 11u) continue;
+        uint16_t life;
+        float point[3];
+        memcpy(&life, recomp_memory(state + SIDE_LIFE, 2u), 2u);
+        memcpy(point, recomp_memory(state + SIDE_POSITION, sizeof point), sizeof point);
+        if (life == 0u || !custom_effects_vehicle_hits(v, at, turn, point)) continue;
+        vehicle_hit(side, v->hit_damage, at, turn, point);
+        st->rest[side] = VEHICLE_HIT_REST;
+        if (getenv("RECOMP_STAGE_EFFECTS_TRACE") != NULL)
+            fprintf(stderr, "recomp stage vehicle: hit side %u class %u at %.2f %.2f %.2f, vehicle %.2f %.2f %.2f way %.2f %.2f\n",
+                (unsigned)side, motion, point[0], point[1], point[2], at[0], at[1], at[2], turn[6], turn[8]);
+    }
+}
+
+/* As the DOA4 Casino's 0x825a9c18: at once on an empty road, else at random. */
+static void traffic_step(const CustomTraffic *t, TrafficState *st)
+{
+    unsigned driving = 0u;
+    for (unsigned i = 0u; i < t->vehicle_count; ++i) {
+        TrafficCar *car = &st->cars[i];
+        if (!car->active) continue;
+        ++car->age;
+        if (++car->frame >= t->lanes[car->lane][car->segment].frames) {
+            car->frame = 0u;
+            if (++car->segment >= t->segment_counts[car->lane]) car->active = 0u;
+        }
+        driving += car->active;
+    }
+    ++st->since;
+    if (driving == t->vehicle_count) return;
+    if (driving != 0u) {
+        const unsigned last = t->chance_count - 1u;
+        const uint32_t chance = (uint32_t)t->chances[driving - 1u < last ? driving - 1u : last];
+        if (next_random(&st->rng) % chance != 0u || st->since < t->interval) return;
+    }
+    unsigned pick = next_random(&st->rng) % t->vehicle_count;
+    while (st->cars[pick].active) pick = (pick + 1u) % t->vehicle_count;
+    st->cars[pick] = (TrafficCar){.active = 1u, .lane = (uint8_t)(next_random(&st->rng) % t->lane_count)};
+    st->since = 0u;
+}
+
+static void draw_models_at(const uint32_t *models, unsigned count, uint32_t table, uint32_t table_count,
+    const float at[3], const float basis[9])
+{
+    uint32_t offset[3];
+    memcpy(offset, at, sizeof offset);
+    call_ecx(MATRIX_PUSH, 0u);
+    call_ecx(MATRIX_LOAD, CAMERA_MATRIX);
+    kernel_call_guest(MATRIX_TRANSLATE, offset, 3u);
+    apply_basis(basis);
+    for (unsigned i = 0u; i < count; ++i) {
+        const uint32_t model = models[i] < table_count ? *recomp_memory_u32(table + models[i] * 4u) : 0u;
+        if (model != 0u) call_ecx(MODEL_DRAW, model);
+    }
+    call_ecx(MATRIX_POP, 1u);
+}
+
+static void traffic_update_and_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count)
+{
+    const CustomTraffic *t = &s->effects.traffic;
+    TrafficState st;
+    load_traffic(s, slot, &st);
+    const bool stepped = *recomp_memory(STAGE_SUSPENDED, 1u) == 0u;
+    if (stepped) {
+        traffic_begin_fight(&st);
+        for (unsigned side = 0u; side < FIGHTER_COUNT; ++side) st.rest[side] -= st.rest[side] != 0u;
+        traffic_step(t, &st);
+    }
+    for (unsigned i = 0u; i < t->vehicle_count; ++i) {
+        const TrafficCar *car = &st.cars[i];
+        if (!car->active) continue;
+        const CustomVehicleType *v = &t->types[t->vehicles[i]];
+        float at[3], heading[3], turn[9];
+        custom_effects_lane_point(&t->lanes[car->lane][car->segment], car->frame, at, heading);
+        at[1] += 1.0f; /* as every placement */
+        /* No sine or cosine: hosts differ in their last bit, and this decides hits in an online fight. */
+        const float length = sqrtf(heading[0] * heading[0] + heading[2] * heading[2]);
+        if (length > 0.0f) {
+            const float sine = heading[0] / length, cosine = heading[2] / length;
+            const float axes[9] = {cosine, 0.0f, -sine, 0.0f, 1.0f, 0.0f, sine, 0.0f, cosine};
+            memcpy(turn, axes, sizeof turn);
+        } else {
+            rotation('y', 0.0f, turn);
+        }
+        if (stepped) traffic_hit_fighters(&st, v, at, turn);
+        draw_models_at(v->models, v->model_count, table, table_count, at, turn);
+        for (unsigned w = 0u; w < v->wheel_count; ++w) {
+            const float *wheel = v->wheels[w];
+            float spin[9], side[9], own[9], basis[9], place[3];
+            rotation('x', fmodf(v->wheel_spin * (float)car->age, 360.0f) * (wheel[0] < 0.0f ? -1.0f : 1.0f), spin);
+            rotation('y', wheel[0] < 0.0f ? 180.0f : 0.0f, side);
+            mul3(spin, side, own);
+            mul3(own, turn, basis);
+            for (unsigned k = 0u; k < 3u; ++k)
+                place[k] = at[k] + wheel[0] * turn[k] + wheel[1] * turn[3u + k] + wheel[2] * turn[6u + k];
+            draw_models_at(v->wheel_models, v->wheel_model_count, table, table_count, place, basis);
+        }
+    }
+    if (stepped) store_traffic(slot, &st);
+}
+
 /* ---- Hooks ---------------------------------------------------------------------------------- */
 
 void custom_stage_effects_begin(const CustomStage *s, uint32_t slot)
@@ -572,6 +798,7 @@ void custom_stage_effects_begin(const CustomStage *s, uint32_t slot)
     if (s->effects.fade_count != 0u) fade_step(s, &st);
     if (s->effects.storm.enabled) storm_flash_stage(s, &st);
     if (stepped) trace_state(&s->effects, &st);
+    recomp_stage_scenery.frames = st.frames;
     store_state(slot, &st);
 }
 
@@ -627,6 +854,7 @@ void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32
 void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
 {
     const CustomEffects *e = &s->effects;
+    if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count);
     if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
     const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
     EffectState st;

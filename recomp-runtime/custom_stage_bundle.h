@@ -34,7 +34,7 @@ enum {
     CUSTOM_FADE_MAX = 192,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
-    CUSTOM_FLIPBOOK_MAX = 4,
+    CUSTOM_FLIPBOOK_MAX = 24,
     CUSTOM_FLIPBOOK_FRAME_MAX = 64,
     CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
     CUSTOM_LIGHT_POOL_MAX = 16,
@@ -42,6 +42,13 @@ enum {
     CUSTOM_RIG_MODEL_MAX = 16,
     CUSTOM_STRIKE_MAX = 16,
     CUSTOM_WIND_BYTES = 52,
+    CUSTOM_VEHICLE_MAX = 32,
+    CUSTOM_VEHICLE_TYPE_MAX = 8,
+    CUSTOM_VEHICLE_MODEL_MAX = 24,
+    CUSTOM_WHEEL_MAX = 8,
+    CUSTOM_LANE_MAX = 8,
+    CUSTOM_LANE_SEGMENT_MAX = 8,
+    CUSTOM_CHANCE_MAX = 8,
 };
 
 /* A piece that fades out while it hides a fighter from the camera, or sits
@@ -95,6 +102,33 @@ typedef struct CustomStorm {
     int32_t flash_light, dim_light; /* light_pool entries, or -1 */
 } CustomStorm;
 
+/* A stretch of a lane: a Hermite curve driven in this many updates. */
+typedef struct CustomLaneSegment {
+    float from[3], from_tangent[3], to[3], to_tangent[3];
+    uint32_t frames;
+} CustomLaneSegment;
+
+/* A vehicle's front is its +z side. A wheel left of the middle is turned around. */
+typedef struct CustomVehicleType {
+    uint32_t models[CUSTOM_VEHICLE_MODEL_MAX], wheel_models[CUSTOM_VEHICLE_MODEL_MAX];
+    unsigned model_count, wheel_model_count, wheel_count;
+    float wheels[CUSTOM_WHEEL_MAX][3], wheel_spin; /* degrees an update */
+    float hit_low[3], hit_high[3]; /* the box that hits a fighter, around the vehicle's origin */
+    uint32_t hit_damage; /* 0: it hits no one */
+} CustomVehicleType;
+
+/* Vehicles that drive through at random. The more of them on the road, the
+   smaller the chance of the next. */
+typedef struct CustomTraffic {
+    CustomVehicleType types[CUSTOM_VEHICLE_TYPE_MAX];
+    uint8_t vehicles[CUSTOM_VEHICLE_MAX]; /* each one's type */
+    CustomLaneSegment lanes[CUSTOM_LANE_MAX][CUSTOM_LANE_SEGMENT_MAX];
+    unsigned type_count, vehicle_count, lane_count, segment_counts[CUSTOM_LANE_MAX];
+    uint32_t interval; /* the fewest updates between two */
+    int32_t chances[CUSTOM_CHANCE_MAX]; /* one in N each update, by how many drive; the last repeats */
+    unsigned chance_count;
+} CustomTraffic;
+
 typedef struct CustomEffects {
     CustomFadePiece fades[CUSTOM_FADE_MAX];
     unsigned fade_count;
@@ -112,9 +146,21 @@ typedef struct CustomEffects {
     CustomArcs arcs;
     CustomParticles particles;
     CustomElectrocution electrocution;
+    CustomTraffic traffic;
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
 } CustomEffects;
+
+/* "scenery": the light of a converted DOA4 stage's own surfaces (section 4.1);
+   the "lights" beside it then light the fighters alone. */
+typedef struct CustomScenery {
+    bool enabled, has_fog;
+    float sky[3], ground[3];
+    uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
+    unsigned light_count;
+    float fog_far[4], fog_middle[4]; /* color; distance */
+    float fog_near, fog_amount;
+} CustomScenery;
 
 typedef struct CustomModel {
     uint32_t model_index;
@@ -150,6 +196,7 @@ typedef struct CustomStage {
     bool has_lights, has_fog;
     uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
     uint32_t fog[CUSTOM_FOG_WORDS];
+    CustomScenery scenery;
     CustomModel models[CUSTOM_MODEL_MAX];
     CustomArea areas[CUSTOM_AREA_MAX];
     CustomTransition transitions[CUSTOM_TRANSITION_MAX];

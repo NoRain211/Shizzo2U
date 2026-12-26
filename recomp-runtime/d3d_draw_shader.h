@@ -74,6 +74,8 @@ struct RecompD3dDrawShaderKey {
     bool alpha_discard = true;
     /* True relights lit fixed-function color per pixel; see recomp_d3d_draw_per_pixel_lighting. */
     bool per_pixel_lighting = false;
+    /* A converted DOA4 stage surface (RecompD3dStageMaterial). */
+    bool stage_material = false;
 };
 
 /* Whether fixed-function lighting colours a layout's vertices (and, per
@@ -150,9 +152,9 @@ inline bool recomp_d3d_draw_fvf_supports_lighting(uint32_t fvf)
    per-pixel lighting register/VGPR cost when directional.enabled is false. */
 inline bool recomp_d3d_draw_uses_per_pixel_lighting(const RecompD3dPresenterDrawCommand &draw)
 {
-    return draw.program_count == 0u && draw.directional.enabled &&
+    return draw.has_stage_material || (draw.program_count == 0u && draw.directional.enabled &&
         recomp_d3d_draw_fvf_supports_lighting(draw.fvf) &&
-        recomp_d3d_draw_per_pixel_lighting();
+        recomp_d3d_draw_per_pixel_lighting());
 }
 
 #endif

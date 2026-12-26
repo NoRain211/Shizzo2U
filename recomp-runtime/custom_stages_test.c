@@ -2,6 +2,7 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "stage_material.h"
 #include "custom_stages.h"
 #include "xbox_memory_layout.h"
 
@@ -48,6 +49,7 @@ static Region regions[] = {
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
     {0x008a3fecu, 8u, NULL},      /* slot loads */
     {0x00e0d640u, 0xe0u, NULL},   /* ground and wall tables */
+    {0x00877eb0u, 0x40u, NULL},   /* camera matrix */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
     {0x00ea6888u, 0x98u, NULL},   /* xpr banks */
     {0x00100000u, 0x1000u, NULL}, /* slot 0 .xpr buffer */
@@ -226,7 +228,12 @@ static const char ARENA_JSON[] =
     "  \"lighting\": {\"ambient\": [0.25, 0.5, 0.75],\n"
     "    \"lights\": [{\"type\": \"directional\", \"diffuse\": [1, 0.5, 2], \"pitch\": 1024, \"yaw\": 65535},\n"
     "               {\"type\": \"point\", \"position\": [0, 7.5, -1], \"range\": 50, \"future\": 1}],\n"
-    "    \"fog\": {\"color\": [0.5, 0.25, 1], \"near\": -20, \"far\": 300}},\n"
+    "    \"fog\": {\"color\": [0.5, 0.25, 1], \"near\": -20, \"far\": 300},\n"
+    "    \"scenery\": {\"sky\": [0.1, 0.2, 0.3], \"ground\": [0.4, 0.5, 0.6],\n"
+    "      \"lights\": [{\"type\": \"directional\", \"pitch\": 16384, \"diffuse\": [1, 1, 1]},\n"
+    "                 {\"type\": \"point\", \"position\": [1, 2, 3], \"attenuation\": [1, 2, 3], \"range\": 9}],\n"
+    "      \"fog\": {\"far\": 50, \"far_color\": [1, 0, 0], \"middle\": 30, \"middle_color\": [0, 1, 0],\n"
+    "              \"near\": 10, \"amount\": 0.5}}},\n"
     "  \"models\": [\n"
     "    {\"model_index\": 1, \"pos\": [1, 2, 3], \"rot\": [0, 0, 0], \"scale\": [2, 2, 2]},\n"
     "    {\"model_index\": 7, \"pos\": [0, 0, 0]}\n"
@@ -528,8 +535,19 @@ static void test_render(void)
     *u8(0x4000u + 0x84u) = 0u;
     *u32(0x00300000u) = 0u;
     *u32(0x00300004u) = 0x00005000u;
+    /* The camera's matrix: moved by 10 in x. */
+    static const float camera[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,0,1};
+    memcpy(recomp_memory(0x00877eb0u, sizeof camera), camera, sizeof camera);
     dispatch_count = 0u;
     CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u && retail_calls[3] == 1u);
+    /* The scenery's light, in the space the models draw in and 1.0 up with them. */
+    const RecompStageScenery *lit = &recomp_stage_scenery;
+    CHECK(lit->valid && lit->fog && lit->light_count == 2u && lit->sky[1] == 0.2f && lit->ground[2] == 0.6f);
+    CHECK(!lit->lights[0].point && fabsf(lit->lights[0].at[1] - 1.0f) < 1e-5f);
+    CHECK(lit->lights[1].point && lit->lights[1].at[0] == 11.0f && lit->lights[1].at[1] == 3.0f &&
+        lit->lights[1].attenuation[2] == 3.0f && lit->lights[1].range == 9.0f);
+    CHECK(lit->fog_far[0] == 1.0f && lit->fog_far[3] == 50.0f && lit->fog_middle[1] == 1.0f &&
+        lit->fog_middle[3] == 30.0f && lit->fog_near == 10.0f && lit->fog_amount == 0.5f);
     /* Model 1 draws; model 7 is past the bank's two. */
     static const uint32_t order[5] = {0x002840d0u, 0x00283ea0u, 0x00283fc0u, 0x00288aa0u, 0x00284140u};
     static const uint32_t ecx[5] = {0u, 0x00877eb0u, 0u, 0x00005000u, 1u};
