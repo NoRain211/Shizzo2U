@@ -77,6 +77,7 @@ typedef struct CustomFlipbook {
     float wobble[3];
     uint32_t wobble_period[3];
     char rot_order[4];
+    bool hidden, unmirrored; /* only in the mirror image, or never in it */
     CustomFlipbookInstance instances[CUSTOM_FLIPBOOK_INSTANCE_MAX];
 } CustomFlipbook;
 
@@ -147,6 +148,7 @@ typedef struct CustomEffects {
     CustomParticles particles;
     CustomElectrocution electrocution;
     CustomTraffic traffic;
+    bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
 } CustomEffects;
@@ -161,6 +163,13 @@ typedef struct CustomScenery {
     float fog_far[4], fog_middle[4]; /* color; distance */
     float fog_near, fog_amount;
 } CustomScenery;
+
+/* "glow": light spilling from pixels at or over the threshold. */
+typedef struct CustomGlow {
+    bool enabled;
+    float threshold[3], gain[3];
+    float radius; /* the blur's deviation, in 120ths of the screen's width */
+} CustomGlow;
 
 typedef struct CustomModel {
     uint32_t model_index;
@@ -197,6 +206,7 @@ typedef struct CustomStage {
     uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
     uint32_t fog[CUSTOM_FOG_WORDS];
     CustomScenery scenery;
+    CustomGlow glow;
     CustomModel models[CUSTOM_MODEL_MAX];
     CustomArea areas[CUSTOM_AREA_MAX];
     CustomTransition transitions[CUSTOM_TRANSITION_MAX];

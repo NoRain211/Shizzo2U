@@ -45,6 +45,9 @@ static uint32_t coverage_queries;
 static jmp_buf stopped;
 static char stop_reason[128];
 static RecompD3dTextureDesc texture;
+typedef struct ExtraTexture { uint32_t resource; RecompD3dTextureDesc desc; } ExtraTexture;
+static ExtraTexture extra_textures[4];
+static unsigned extra_texture_count;
 static bool inline_texture_active;
 static RecompD3dPresenterTarget target;
 static uint32_t target_reads;
@@ -99,6 +102,8 @@ bool recomp_d3d8_state_set_simple(uint32_t method, uint32_t value)
 }
 bool recomp_d3d8_resource_describe(uint32_t resource, RecompD3dTextureDesc *out)
 {
+    for (unsigned i = 0u; i < extra_texture_count; ++i)
+        if (extra_textures[i].resource == resource) { *out = extra_textures[i].desc; return true; }
     if (resource != 0x7000u) return false;
     *out = texture;
     return true;
@@ -194,6 +199,7 @@ static void initialize(void)
         *recomp_memory_u32(base + 76u) = 0u;
     }
     texture = (RecompD3dTextureDesc){0};
+    extra_texture_count = 0u;
     target = (RecompD3dPresenterTarget){0};
     texture.format_byte = 6u;
     texture.bits_per_pixel = 32u;
@@ -1291,6 +1297,53 @@ static int stage_material_tests(void)
     CHECK(draw->has_reflection && draw->reflection_stage2);
     CHECK(stage->layers[0][0] == 6.0f && stage->layers[0][1] == 1.0f && stage->layers[0][2] == 0.25f);
     CHECK(stage->maps[0] == 12.0f && stage->maps[1] == 0.0f);
+    /* UNFOGGED keeps fog off; OPACITY maps its slot into maps[3]. */
+    *recomp_memory_u32(block + 0x64u) = 2u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_LIT | STAGE_MATERIAL_UNFOGGED;
+    *recomp_memory_u32(block + 0x80u) = 0x7000u;
+    *recomp_memory_u32(block + 0x84u) = STAGE_TEXTURE_OPACITY;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->has_stage_material && stage->fog[2] == 0.0f && stage->maps[3] == 1.0f &&
+        draw->has_reflection && !draw->reflection_stage2);
+    /* MIRROR replaces the primary texture with the clamped mirror target, sets layers[1][2..3]
+       and picks the ripple by frames/2 % (count - 1). */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        extra_textures[i].resource = 0x7200u + i * 0x100u;
+        extra_textures[i].desc = texture;
+        extra_textures[i].desc.data = 0x8400u + i * 0x400u;
+    }
+    extra_texture_count = 3u;
+    const float mirror_at[3][4] = {{1,2,3,4}, {5,6,7,8}, {9,10,11,12}};
+    memcpy(recomp_stage_scenery.mirror_at, mirror_at, sizeof mirror_at);
+    recomp_stage_scenery.mirror = 0x7200u;
+    *recomp_memory_u32(STAGES) = *recomp_memory_u32(STAGES + 4u) = 1u;
+    *recomp_memory_u32(block + 0x64u) = 3u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_MIRROR;
+    *recomp_memory_u32(block + 0x80u) = 0x7300u;
+    *recomp_memory_u32(block + 0x84u) = STAGE_TEXTURE_RIPPLE;
+    *recomp_memory_u32(block + 0x90u) = 0x7400u;
+    *recomp_memory_u32(block + 0x94u) = STAGE_TEXTURE_RIPPLE;
+    recomp_stage_scenery.frames = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8400u && draw->address_u == 3u && draw->address_v == 3u);
+    CHECK(stage->layers[1][2] == 1.0f && stage->layers[1][3] == 1.0f);
+    CHECK(stage->sky[0] == 1.0f && stage->ground[1] == 6.0f && stage->specular[2] == 11.0f);
+    CHECK(draw->has_reflection && !draw->reflection_stage2 && draw->reflection_texture.data == 0x8800u &&
+        draw->reflection_address_u == 1u && draw->reflection_address_v == 1u);
+    recomp_stage_scenery.frames = 2u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->has_reflection && draw->reflection_texture.data == 0x8c00u);
+    /* Mirror without ripples leaves layers[1][3] clear; ripples without a mirror are skipped. */
+    *recomp_memory_u32(block + 0x64u) = 1u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8400u && stage->layers[1][2] == 1.0f &&
+        stage->layers[1][3] == 0.0f && !draw->has_reflection);
+    *recomp_memory_u32(block + 0x64u) = 3u;
+    recomp_stage_scenery.mirror = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8000u && stage->layers[1][2] == 0.0f &&
+        stage->layers[1][3] == 0.0f && !draw->has_reflection);
+    extra_texture_count = 0u;
     /* The same draw outside such a block is the game's own. */
     recomp_stage_material_drawn = 0u;
     invoke(0x348240u, 5u, 3u, VERTICES, 40u);
@@ -1383,14 +1436,23 @@ static int bright_tests(void)
     recomp_guest_store(INPUT + 0x100u, threshold, sizeof threshold);
     invoke(0x349720u, 0u, INPUT + 0x100u, 1u, 0u);
     invoke(0x348240u, 5u, 3u, VERTICES, 24u);
-    CHECK(submits == 2u && submitted.data.draw.bright_pass_threshold == 0x33333333u);
+    CHECK(submits == 2u && submitted.data.draw.bright_pass_threshold == 0x33333333u &&
+        !submitted.data.draw.bright_pass_linear);
+    /* Stage glow supplies a linear gain and packed clamped threshold. */
+    recomp_stage_glow = (RecompStageGlow){.threshold = {0.5f, 1.5f, -0.25f}, .gain = {1.75f, 1.0f, 0.5f}, .enabled = true};
+    invoke(0x348240u, 5u, 3u, VERTICES, 24u);
+    CHECK(submits == 3u && submitted.data.draw.bright_pass &&
+        submitted.data.draw.bright_pass_linear &&
+        submitted.data.draw.bright_pass_gain[0] == 1.75f && submitted.data.draw.bright_pass_gain[2] == 0.5f &&
+        submitted.data.draw.bright_pass_threshold == 0x0080ff00u);
+    recomp_stage_glow = (RecompStageGlow){0};
     *recomp_memory_u32(STAGES + 16u) = 2u;
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 24u); return 1; }
-    CHECK(submits == 2u && strcmp(stop_reason, "d3d8:draw-pixel-shader-unsupported") == 0);
+    CHECK(submits == 3u && strcmp(stop_reason, "d3d8:draw-pixel-shader-unsupported") == 0);
     *recomp_memory_u32(STAGES + 16u) = 5u;
     CHECK(recomp_d3d8_state_set_simple(0x40ac4u, 0x4d200001u));
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 24u); return 1; }
-    CHECK(submits == 2u && strcmp(stop_reason, "d3d8:draw-pixel-shader-unsupported") == 0);
+    CHECK(submits == 3u && strcmp(stop_reason, "d3d8:draw-pixel-shader-unsupported") == 0);
     /* 0xa74f0's screen tint, with 0xa75d0's SetPixelShaderConstant(1) reaching stage-1 C0. */
     initialize();
     memset(ram + INPUT, 0, 0xf0u);

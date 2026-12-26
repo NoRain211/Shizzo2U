@@ -2,6 +2,7 @@
 #include "custom_stages.h"
 #include "custom_stage_bundle.h"
 #include "custom_stage_effects.h"
+#include "custom_stage_screen.h"
 #include "kernel_abi.h"
 #include "stage_material.h"
 #include "xpr_header.h"
@@ -64,10 +65,12 @@ extern void sub_00101D60(void);
 extern void sub_00143B10(void);
 extern void sub_00144660(void);
 extern void sub_0014C430(void);
+extern void sub_00116C30(void);
 extern void sub_00118570(void);
 extern void sub_00118C90(void);
 extern void sub_00286160(void);
 extern void sub_0025EE10(void);
+extern void sub_0025EF80(void);
 extern void sub_00149F90(void);
 extern void sub_0028A080(void);
 extern void sub_0026B300(void);
@@ -169,6 +172,7 @@ static void custom_stage_slot_load_step(void)
     const uint32_t slot = guest_byte(recomp_runtime.registers.esp + 4u);
     uint8_t *load = slot < 2u ? recomp_memory(SLOT_LOADS + slot * 4u, 4u) : NULL;
     const CustomStage *s = load != NULL && load[0] <= 2u ? find_stage(load[2]) : NULL;
+    if (load != NULL && load[0] <= 2u && find_stage(load[3]) != NULL) custom_stage_screen_unload(slot);
     if (s == NULL) {
         sub_000D42C0();
         return;
@@ -188,11 +192,27 @@ static void custom_stage_slot_load_step(void)
         ok = kernel_call_lifted(sub_0028A080, args, 2u) != 0u;
     }
     if (!ok) fprintf(stderr, "recomp stages: stage %u (%s) did not load\n", (unsigned)s->id, s->name);
-    else custom_stage_effects_reset(s, slot);
+    else {
+        custom_stage_effects_reset(s, slot);
+        custom_stage_screen_load(s, slot);
+    }
     slot_ready[slot] = ok;
     load[0] = 0xffu;
     load[3] = s->id;
     kernel_return_caller_cleanup(0u);
+}
+
+/* 0x149f90 (cdecl (stage id, slot)): unload a slot's stage (also called by 0xd45e0 / 0xd4e50). */
+static void custom_stage_unload(void)
+{
+    const uint32_t id = kernel_arg(1u), slot = kernel_arg(2u);
+    if (slot < 2u && id < CUSTOM_RETAIL_STAGE_LIMIT && find_stage((uint8_t)id) != NULL) {
+        custom_stage_screen_unload(slot);
+        slot_ready[slot] = false;
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    sub_00149F90();
 }
 
 /* 0xd46f0 (cdecl (kind, id), u16 bank): borrow a retail stage's SFX bank. */
@@ -326,6 +346,7 @@ static void custom_stage_update(void)
     const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
     publish_scenery(&s->scenery);
     custom_stage_effects_begin(s, slot);
+    custom_stage_screen_update(s, slot, table, count);
     for (unsigned i = 0u; i < s->model_count; ++i) {
         const CustomModel *m = &s->models[i];
         if (m->model_index >= count) continue;
@@ -347,6 +368,18 @@ static void custom_stage_update(void)
         kernel_call_guest(MATRIX_POP, NULL, 0u);
     }
     custom_stage_effects_end(s, slot, table, count);
+    kernel_return_caller_cleanup(0u);
+}
+
+/* 0x25ef80 (void): the bloom two retail stages run once a frame's scene is drawn. */
+static void custom_stage_scene_drawn(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_0025EF80();
+        return;
+    }
+    if (s->glow.enabled) custom_stage_glow(s, guest_byte(STAGE_SLOT));
     kernel_return_caller_cleanup(0u);
 }
 
@@ -425,6 +458,15 @@ static void custom_stage_shadow(void)
 /* stage_light_table_load (0x118570, cdecl (descriptors, stage id)): the
    manifest's g_stage_light_table rows. Each row's dwords land in a descriptor
    as 0, 2..4, 6..8 and 9..21; dwords 1 and 5 stay as they were. */
+static void write_light_descs(const CustomStage *s, uint32_t descs)
+{
+    for (unsigned l = 0u; l < CUSTOM_LIGHT_COUNT; ++l) {
+        uint8_t *desc = recomp_memory(descs + l * LIGHT_DESC_STRIDE, LIGHT_DESC_STRIDE);
+        for (unsigned w = 0u; w < CUSTOM_LIGHT_WORDS; ++w)
+            memcpy(desc + 4u * (w == 0u ? 0u : w < 4u ? w + 1u : w + 2u), &s->lights[l][w], 4u);
+    }
+}
+
 static void custom_stage_lights(void)
 {
     const CustomStage *s = find_stage((uint8_t)kernel_arg(2u));
@@ -432,11 +474,20 @@ static void custom_stage_lights(void)
         sub_00118570();
         return;
     }
-    for (unsigned l = 0u; l < CUSTOM_LIGHT_COUNT; ++l) {
-        uint8_t *desc = recomp_memory(kernel_arg(1u) + l * LIGHT_DESC_STRIDE, LIGHT_DESC_STRIDE);
-        for (unsigned w = 0u; w < CUSTOM_LIGHT_WORDS; ++w)
-            memcpy(desc + 4u * (w == 0u ? 0u : w < 4u ? w + 1u : w + 2u), &s->lights[l][w], 4u);
+    write_light_descs(s, kernel_arg(1u));
+    kernel_return_caller_cleanup(0u);
+}
+
+/* 0x116c30 (cdecl (descriptors)): the fighters' lights, from a table of their own. Stages without
+   "scenery" lights keep the retail row they were made with. */
+static void custom_stage_fighter_lights(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || !s->has_lights || !s->scenery.enabled) {
+        sub_00116C30();
+        return;
     }
+    write_light_descs(s, kernel_arg(1u));
     kernel_return_caller_cleanup(0u);
 }
 
@@ -473,14 +524,17 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
     case 0x000d42c0u: return custom_stage_slot_load_step;
+    case 0x00149f90u: return custom_stage_unload;
     case 0x000d46f0u: return custom_stage_sfx_bank;
     case 0x00143b10u: return custom_stage_bind_ground;
     case 0x00144660u: return custom_stage_collision_area;
     case 0x0025ee10u: return custom_stage_update;
+    case 0x0025ef80u: return custom_stage_scene_drawn;
     case 0x00100e50u: return custom_stage_area_shift;
     case 0x00101d60u: return custom_stage_allows_fall;
     case 0x00101b80u: return custom_stage_danger_walls;
     case 0x0014c430u: return custom_stage_shadow;
+    case 0x00116c30u: return custom_stage_fighter_lights;
     case 0x00118570u: return custom_stage_lights;
     case 0x00118c90u: return custom_stage_fog;
     case 0x0026b300u: return custom_stage_wind;

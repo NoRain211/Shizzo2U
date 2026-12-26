@@ -4,6 +4,8 @@
 #endif
 #include "stage_material.h"
 #include "custom_stages.h"
+#include "custom_stage_bundle.h"
+#include "custom_stage_screen.h"
 #include "xbox_memory_layout.h"
 
 #include <math.h>
@@ -41,7 +43,7 @@ static Region regions[] = {
     {0x00877c20u, 1u, NULL},      /* collision area */
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
-    {0x0087d08cu, 40u, NULL},     /* slot buffers */
+    {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
     {0x0087d570u, 1u, NULL},      /* fight area */
     {0x0087ab48u, 1u, NULL},      /* fog: scene */
     {0x008a56b0u, 1u, NULL},      /* fog: scene flag */
@@ -49,12 +51,18 @@ static Region regions[] = {
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
     {0x008a3fecu, 8u, NULL},      /* slot loads */
     {0x00e0d640u, 0xe0u, NULL},   /* ground and wall tables */
+    {0x00e0d7b8u, 1u, NULL},      /* stage suspended flag */
     {0x00877eb0u, 0x40u, NULL},   /* camera matrix */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
     {0x00ea6888u, 0x98u, NULL},   /* xpr banks */
+    {0x007ae308u, 0x160u, NULL},  /* bloom state for both slots */
+    {0x00e60b50u, 0x100u, NULL},  /* mirror projection, texture, stencil, view */
+    {0x00e65948u, 4u, NULL},      /* supersample mode */
     {0x00100000u, 0x1000u, NULL}, /* slot 0 .xpr buffer */
     {0x00200000u, 0x1000u, NULL}, /* slot 0 _dat.bin buffer */
     {0x00300000u, 0x40u, NULL},   /* the bank's model pointers */
+    {0x00400000u, 0x1000u, NULL}, /* slot 0 effect work buffer */
+    {0x00660000u, 0x2000u, NULL}, /* stage memory scratch and mirror queues */
     {XBOX_STAGE_DATA_BASE, 0x20u, NULL}, /* slot 0's vertices and textures */
     {XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE, 0x20u, NULL}, /* slot 1's */
 };
@@ -92,6 +100,10 @@ void sub_000D42C0(void) { ++retail_calls[0]; ret(0x42c0u); }
 void sub_00143B10(void) { ++retail_calls[1]; ret(0x3b10u); }
 void sub_00144660(void) { ++retail_calls[2]; ret(0x4660u); }
 void sub_0025EE10(void) { ++retail_calls[3]; ret(0xee10u); }
+static unsigned glow_retail_calls;
+void sub_0025EF80(void) { ++glow_retail_calls; ret(0xef80u); }
+static bool skip_hidden_draw;
+bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 void sub_00100E50(void) { ++retail_calls[4]; ret(0x0e50u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
 static unsigned danger_calls;
@@ -112,6 +124,8 @@ void sub_0014C430(void)
 }
 void sub_0026B300(void) { ret(0u); }
 static unsigned light_calls, fog_calls, fog_commits;
+static unsigned fighter_light_calls;
+void sub_00116C30(void) { ++fighter_light_calls; ret(0x6c30u); }
 void sub_00118570(void) { ++light_calls; ret(0x8570u); }
 void sub_00118C90(void) { ++fog_calls; ret(0x8c90u); }
 void sub_00286160(void) { ++fog_commits; ret(0u); }
@@ -134,17 +148,22 @@ void sub_0028A080(void)
     ret(bank_ok);
 }
 
-/* The render calls go through dispatch: record each with ECX, and what model_draw sees. */
-static uint32_t dispatched[16], dispatched_ecx[16], dispatch_count;
+/* The render calls go through dispatch: record each with ECX and arguments, and what model_draw sees. */
+static uint32_t dispatched[64], dispatched_ecx[64], dispatched_arg0[64], dispatched_arg1[64], dispatch_count;
+static RecompStageGlow filter_glow;
+static unsigned filter_calls;
 static float translated[3], drawn_matrix[16];
 void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
 {
-    (void)saved_esp;
     (void)member;
     (void)line;
-    if (dispatch_count < 16u) {
+    const uint32_t pushed = saved_esp - recomp_runtime.registers.esp;
+    if (dispatch_count < 64u) {
         dispatched[dispatch_count] = guest_address;
-        dispatched_ecx[dispatch_count++] = recomp_runtime.registers.ecx;
+        dispatched_ecx[dispatch_count] = recomp_runtime.registers.ecx;
+        dispatched_arg0[dispatch_count] = pushed >= 8u ? *u32(recomp_runtime.registers.esp + 4u) : 0u;
+        dispatched_arg1[dispatch_count] = pushed >= 12u ? *u32(recomp_runtime.registers.esp + 8u) : 0u;
+        ++dispatch_count;
     }
     if (guest_address == 0x00283ea0u) { /* the camera: identity here */
         static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -153,6 +172,9 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         memcpy(translated, recomp_memory(recomp_runtime.registers.esp + 4u, 12u), 12u);
     } else if (guest_address == 0x00288aa0u) {
         memcpy(drawn_matrix, recomp_memory(0x00ea6080u, 64u), 64u);
+    } else if (guest_address == 0x00275270u) {
+        filter_glow = recomp_stage_glow;
+        ++filter_calls;
     }
     ret(0u);
 }
@@ -260,6 +282,17 @@ static const char SUN_JSON[] =
     " \"shadow\": 0.25},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+static const char GLOW_MIRROR_JSON[] =
+    "{\"lighting\": {\"glow\": {\"threshold\": [0.8, 0.6, 0.4], \"gain\": [1.25, 0, 0.5], \"radius\": 3.5}},"
+    " \"effects\": {\"flipbooks\": ["
+    "   {\"frames\": [1], \"period\": 1, \"scene\": false, \"instances\": [{\"pos\": [0, 0, 0]}]},"
+    "   {\"frames\": [0], \"period\": 1, \"mirror\": false, \"instances\": [{\"pos\": [0, 0, 0]}]}]},"
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+static const char BAD_GLOW_JSON[] =
+    "{\"lighting\": {\"glow\": {\"radius\": 0}},"
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 static const char BAD_WALLS_JSON[] =
     "{\"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"wall_count\": 50}]}";
@@ -308,6 +341,7 @@ static void build_mods(const char *root, char *mods)
         dir_at(stages);
         if (i == 0u) {
             bundle(stages, "arena", ARENA_JSON, true);
+            bundle(stages, "badglow", BAD_GLOW_JSON, true);
             bundle(stages, "badwalls", BAD_WALLS_JSON, true);
             bundle(stages, "broken", BEACH_JSON, false);
             bundle(stages, "headless", BEACH_JSON, true);
@@ -322,7 +356,7 @@ static void build_mods(const char *root, char *mods)
             for (unsigned s = 0u; s < 7u; ++s) {
                 char slug[8];
                 snprintf(slug, sizeof slug, "s%u", s);
-                bundle(stages, slug, s == 0u ? SUN_JSON : BEACH_JSON, true);
+                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : BEACH_JSON, true);
             }
         } else {
             bundle(stages, "hidden", BEACH_JSON, true);
@@ -540,6 +574,9 @@ static void test_render(void)
     memcpy(recomp_memory(0x00877eb0u, sizeof camera), camera, sizeof camera);
     dispatch_count = 0u;
     CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u && retail_calls[3] == 1u);
+    /* The fighters' own light table: the manifest's lights where the scenery has others. */
+    CHECK(call(0x00116c30u, 0x6000u, 0u) == 0u && fighter_light_calls == 0u && f32(0x6008u) == 0.25f &&
+        f32(0x6020u) == 2.0f);
     /* The scenery's light, in the space the models draw in and 1.0 up with them. */
     const RecompStageScenery *lit = &recomp_stage_scenery;
     CHECK(lit->valid && lit->fog && lit->light_count == 2u && lit->sky[1] == 0.2f && lit->ground[2] == 0.6f);
@@ -579,6 +616,119 @@ static void test_failed_load(void)
         *u32(0x006548f8u) == 0x1234u);
 }
 
+static void test_glow_taps(void)
+{
+    static const float sigmas[3] = {4.0f, 0.01f, 0.0f};
+    for (unsigned s = 0u; s < 3u; ++s) {
+        float w[CUSTOM_GLOW_TAPS], o[CUSTOM_GLOW_TAPS];
+        custom_glow_taps(sigmas[s], w, o);
+        float sum = 0.0f;
+        for (int i = 0; i < CUSTOM_GLOW_TAPS; ++i) {
+            CHECK(isfinite(w[i]) && w[i] >= 0.0f);
+            CHECK(fabsf(w[i] - w[CUSTOM_GLOW_TAPS - 1 - i]) < 1e-6f);
+            CHECK(o[i] == -o[CUSTOM_GLOW_TAPS - 1 - i]);
+            sum += w[i];
+        }
+        CHECK(fabsf(sum - 1.0f) < 1e-5f);
+        if (s == 0u) CHECK(w[5] > w[0] && w[0] > 0.0f);
+        else CHECK(fabsf(w[5] - 0.5f) < 1e-5f && fabsf(w[6] - 0.5f) < 1e-5f);
+    }
+}
+
+static void test_screen(const char *mods)
+{
+    static const uint8_t ids[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 70u, 4u, 6u, 22u};
+    CustomStage *parsed = calloc(CUSTOM_STAGE_MAX, sizeof *parsed);
+    CHECK(parsed != NULL);
+    if (parsed != NULL) {
+        uint64_t parsed_digest = 0u;
+        const unsigned count = custom_stage_scan_mods(mods, parsed, ids, &parsed_digest);
+        CHECK(count == 8u && parsed[3].id == 69u);
+        CHECK(fabsf(parsed[3].glow.threshold[0] - 0.8f) < 1e-6f &&
+            fabsf(parsed[3].glow.threshold[1] - 0.6f) < 1e-6f &&
+            fabsf(parsed[3].glow.threshold[2] - 0.4f) < 1e-6f &&
+            parsed[3].glow.enabled && parsed[3].glow.gain[0] == 1.25f && parsed[3].glow.gain[2] == 0.5f && parsed[3].glow.radius == 3.5f);
+        CHECK(parsed[3].effects.flipbook_count == 2u && parsed[3].effects.mirrors);
+        CHECK(parsed[3].effects.flipbooks[0].hidden && !parsed[3].effects.flipbooks[0].unmirrored);
+        CHECK(!parsed[3].effects.flipbooks[1].hidden && parsed[3].effects.flipbooks[1].unmirrored);
+        for (unsigned i = 0u; i < count; ++i) free(parsed[i].collision);
+        free(parsed);
+    }
+
+    *u32(0x0087d08cu) = 0x00200000u;
+    *u32(0x0087d090u) = 0x00100000u;
+    *u32(0x0087d094u) = 0x00400000u;
+    *u32(0x0087d0bcu) = 0x00500000u;
+    uint8_t *load = u8(0x008a3fecu);
+    load[0] = 0u; load[2] = 69u; load[3] = 0xffu;
+    dispatch_count = 0u;
+    CHECK(call(0x000d42c0u, 0u, 0u) == 0u);
+    CHECK(dispatch_count == 1u && dispatched[0] == 0x00273f80u && dispatched_arg0[0] == 0u);
+    CHECK(*u32(0x007ae308u + 0x68u) == 2u);
+
+    static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    memcpy(recomp_memory(0x00e60b50u, sizeof identity), identity, sizeof identity);
+    memcpy(recomp_memory(0x00e60c00u, sizeof identity), identity, sizeof identity);
+    *u32(0x00e60bf0u) = 7u;
+    *u8(0x008783a9u) = 0u;
+    *u8(0x4000u + 0x84u) = 0u;
+    *u32(0x00300000u) = 0x00005000u;
+    *u32(0x00300004u) = 0x00005010u;
+    dispatch_count = 0u;
+    CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u);
+    static const uint32_t expected_update[26] = {
+        0x00279b60u, 0x002840d0u, 0x00283ea0u, 0x002895f0u, 0x00279d60u,
+        0x00344360u, 0x0027a430u, 0x002895f0u, 0x00285ba0u,
+        0x002840d0u, 0x00283ea0u, 0x00283fc0u, 0x00288aa0u, 0x00284140u,
+        0x00285bb0u, 0x002895f0u, 0x00344e10u, 0x0027a690u, 0x00347520u,
+        0x00284140u, 0x00286b40u,
+        0x002840d0u, 0x00283ea0u, 0x00283fc0u, 0x00288aa0u, 0x00284140u,
+    };
+    CHECK(dispatch_count == 26u);
+    for (unsigned i = 0u; i < 26u && i < dispatch_count; ++i) CHECK(dispatched[i] == expected_update[i]);
+    CHECK(dispatched_ecx[12] == 0x00005010u && dispatched_ecx[24] == 0x00005000u);
+    CHECK(dispatched_arg0[18] == 7u && dispatched_arg0[20] == 5u && dispatched_arg1[20] == 0x0025ef80u);
+    CHECK(recomp_stage_scenery.mirror == 0x00e60bdcu);
+
+    dispatch_count = 0u;
+    filter_calls = 0u;
+    glow_retail_calls = 0u;
+    CHECK(call(0x0025ef80u, 0u, 0u) == 0u);
+    static const uint32_t expected_glow[9] = {
+        0x00289680u, 0x002895f0u, 0x00276180u, 0x00275270u, 0x00274540u,
+        0x00274540u, 0x002761f0u, 0x00289680u, 0x002895f0u,
+    };
+    CHECK(dispatch_count == 9u && glow_retail_calls == 0u && filter_calls == 1u);
+    for (unsigned i = 0u; i < 9u && i < dispatch_count; ++i) CHECK(dispatched[i] == expected_glow[i]);
+    CHECK(filter_glow.enabled && filter_glow.gain[0] == 1.25f && filter_glow.gain[1] == 0.0f && fabsf(filter_glow.threshold[0] - 0.8f) < 1e-6f &&
+        fabsf(filter_glow.threshold[2] - 0.4f) < 1e-6f && !recomp_stage_glow.enabled);
+
+    /* Hidden frames (rollback re-simulation) skip both the mirror pass and glow. */
+    skip_hidden_draw = true;
+    dispatch_count = 0u;
+    CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u);
+    CHECK(dispatch_count == 5u && dispatched[3] == 0x00288aa0u && dispatched_ecx[3] == 0x00005000u);
+    CHECK(recomp_stage_scenery.mirror == 0u);
+    dispatch_count = 0u;
+    filter_calls = 0u;
+    CHECK(call(0x0025ef80u, 0u, 0u) == 0u && dispatch_count == 0u && filter_calls == 0u);
+    skip_hidden_draw = false;
+
+    /* Unloading frees the custom stage's bloom shaders once; retail stages fall through. */
+    const unsigned prev_unload = unload_calls;
+    dispatch_count = 0u;
+    CHECK(call(0x00149f90u, 69u, 0u) == 0u);
+    CHECK(dispatch_count == 1u && dispatched[0] == 0x00273fa0u && dispatched_arg0[0] == 0u);
+    CHECK(*u32(0x007ae308u + 0x68u) == 0u && unload_calls == prev_unload);
+    dispatch_count = 0u;
+    CHECK(call(0x00149f90u, 69u, 0u) == 0u && dispatch_count == 0u);
+    CHECK(call(0x00149f90u, 18u, 0u) == 0u && unload_calls == prev_unload + 1u);
+
+    *u8(0x0087cfa4u) = 18u;
+    glow_retail_calls = 0u;
+    CHECK(call(0x0025ef80u, 0u, 0u) == 0xef80u && glow_retail_calls == 1u);
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(regions[i].size, 1u);
@@ -601,6 +751,8 @@ int main(void)
     test_lighting();
     test_render();
     test_failed_load();
+    test_glow_taps();
+    test_screen(mods);
     recomp_custom_stages_shutdown();
     CHECK(recomp_custom_stages_count() == 0u && recomp_custom_stages_digest() == 0u);
     CHECK(call(0x00101d60u, 67u, 1u) == 0x1d60u);

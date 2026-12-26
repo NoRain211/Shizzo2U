@@ -738,12 +738,13 @@ static void draw_models_at(const uint32_t *models, unsigned count, uint32_t tabl
     call_ecx(MATRIX_POP, 1u);
 }
 
-static void traffic_update_and_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count)
+/* again: a second look at this update's traffic, for the mirror image. */
+static void traffic_update_and_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count, bool again)
 {
     const CustomTraffic *t = &s->effects.traffic;
     TrafficState st;
     load_traffic(s, slot, &st);
-    const bool stepped = *recomp_memory(STAGE_SUSPENDED, 1u) == 0u;
+    const bool stepped = !again && *recomp_memory(STAGE_SUSPENDED, 1u) == 0u;
     if (stepped) {
         traffic_begin_fight(&st);
         for (unsigned side = 0u; side < FIGHTER_COUNT; ++side) st.rest[side] -= st.rest[side] != 0u;
@@ -851,27 +852,20 @@ void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32
 }
 
 /* pancratium_banners_update / pancratium_draw_banners (DOA3 0x12f340, 0x12f250): cloth banners. */
-void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
+static void draw_flipbooks(const CustomEffects *e, const EffectState *st, uint32_t model_table, uint32_t model_count,
+    bool mirrored)
 {
-    const CustomEffects *e = &s->effects;
-    if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count);
-    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
-    const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
-    EffectState st;
-    const bool effects_on = has_effects(e);
-    if (effects_on) load_state(slot, &st);
-    else memset(&st, 0, sizeof st);
-
     for (unsigned f = 0u; f < e->flipbook_count; ++f) {
         const CustomFlipbook *book = &e->flipbooks[f];
+        if (mirrored ? book->unmirrored : book->hidden) continue;
         for (unsigned i = 0u; i < book->instance_count; ++i) {
             const CustomFlipbookInstance *in = &book->instances[i];
-            const uint32_t index = custom_effects_flipbook_frame(book, in, st.frames);
+            const uint32_t index = custom_effects_flipbook_frame(book, in, st->frames);
             if (index >= model_count) continue;
             const uint32_t model = *recomp_memory_u32(model_table + index * 4u);
             if (model == 0u) continue;
             float basis[9];
-            custom_effects_flipbook_basis(book, in, st.frames, basis);
+            custom_effects_flipbook_basis(book, in, st->frames, basis);
             const float pos[3] = {in->pos[0], in->pos[1] + 1.0f, in->pos[2]};
             uint32_t offset[3];
             memcpy(offset, pos, sizeof offset);
@@ -879,10 +873,33 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
             call_ecx(MATRIX_LOAD, CAMERA_MATRIX);
             kernel_call_guest(MATRIX_TRANSLATE, offset, 3u);
             apply_basis(basis);
-            draw_with_alpha(model, in->fade >= 0 ? st.alpha[in->fade] : 1.0f);
+            draw_with_alpha(model, in->fade >= 0 && !mirrored ? st->alpha[in->fade] : 1.0f);
             call_ecx(MATRIX_POP, 1u);
         }
     }
+}
+
+void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
+{
+    const CustomEffects *e = &s->effects;
+    if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count, true);
+    EffectState st;
+    load_state(slot, &st);
+    draw_flipbooks(e, &st, model_table, model_count, true);
+}
+
+void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count)
+{
+    const CustomEffects *e = &s->effects;
+    if (e->traffic.vehicle_count != 0u) traffic_update_and_draw(s, slot, model_table, model_count, false);
+    if (e->flipbook_count == 0u && !e->arcs.enabled && !e->particles.enabled) return;
+    const bool suspended = (e->arcs.enabled || e->particles.enabled) ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u) : false;
+    EffectState st;
+    const bool effects_on = has_effects(e);
+    if (effects_on) load_state(slot, &st);
+    else memset(&st, 0, sizeof st);
+
+    draw_flipbooks(e, &st, model_table, model_count, false);
 
     /* Before the stage's arcs, so a shocked gap sparks this update (DOA3
        0x12fc30). The arc models it shares were prepared by their first draw. */

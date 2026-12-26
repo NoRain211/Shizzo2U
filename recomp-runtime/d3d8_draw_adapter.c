@@ -464,6 +464,16 @@ static bool bright_pass(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     if (!recomp_d3d_get_simple_render_state(state, 0x40a60u, &value)) return false;
     draw->bright_pass = true;
     draw->bright_pass_threshold = value;
+    if (recomp_stage_glow.enabled) {
+        uint32_t packed = 0u;
+        for (unsigned c = 0u; c < 3u; ++c) {
+            const float v = fmaxf(0.0f, fminf(1.0f, recomp_stage_glow.threshold[c]));
+            packed |= (uint32_t)lrintf(v * 255.0f) << (16u - c * 8u);
+        }
+        draw->bright_pass_linear = true;
+        memcpy(draw->bright_pass_gain, recomp_stage_glow.gain, sizeof draw->bright_pass_gain);
+        draw->bright_pass_threshold = packed;
+    }
     return true;
 }
 
@@ -1864,7 +1874,7 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
     out->eye[3] = (flags & STAGE_MATERIAL_SPECULAR_IN_LIGHT) != 0u ? 1.0f : 0.0f;
     const bool additive = (flags & STAGE_MATERIAL_ADDITIVE) != 0u;
     if (additive) draw->blend.dst_factor = RECOMP_D3D_BLEND_ONE;
-    if (scene->fog) {
+    if (scene->fog && (flags & STAGE_MATERIAL_UNFOGGED) == 0u) {
         memcpy(out->fog_far, scene->fog_far, sizeof out->fog_far);
         memcpy(out->fog_middle, scene->fog_middle, sizeof out->fog_middle);
         out->fog[0] = scene->fog_near;
@@ -1876,22 +1886,40 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
     if (scroll != 0u) out->layers[0][2] = (float)(scene->frames % scroll) / (float)scroll;
 
     const uint32_t count = *recomp_memory_u32(block + 0x64u);
+    BoundTexture image = {0};
+    const bool mirror = (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
+        recomp_d3d8_resource_describe(scene->mirror, &image.desc);
+    if (mirror) {
+        texture_bytes(&image);
+        image.address_u = image.address_v = 3u; /* clamp */
+        set_primary_texture(draw, &image);
+        memcpy(out->sky, scene->mirror_at[0], sizeof out->sky);
+        memcpy(out->ground, scene->mirror_at[1], sizeof out->ground);
+        memcpy(out->specular, scene->mirror_at[2], sizeof out->specular);
+        out->layers[1][2] = 1.0f;
+    }
+    const uint32_t ripple = mirror && count > 1u ? 1u + scene->frames / 2u % (count - 1u) : 0u;
     unsigned slot = 0u;
     for (uint32_t i = 1u; i < count && slot < 2u; ++i) {
         const uint32_t record = block + 0x70u + i * 16u;
         const uint32_t resource = *recomp_memory_u32(record), use = *recomp_memory_u32(record + 4u);
         const bool second_uv = (use & STAGE_TEXTURE_SECOND_UV) != 0u;
+        if ((use & STAGE_TEXTURE_ROLE) == STAGE_TEXTURE_RIPPLE && i != ripple) continue;
         BoundTexture tex = {0};
         if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
         texture_bytes(&tex);
-        tex.address_u = draw->address_u;
-        tex.address_v = draw->address_v;
+        tex.address_u = mirror ? 1u : draw->address_u;
+        tex.address_v = mirror ? 1u : draw->address_v;
         if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
         else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
         const uint32_t role = use & STAGE_TEXTURE_ROLE;
         if (role == STAGE_TEXTURE_LAYER) {
             out->layers[slot - 1u][0] = (float)((use >> STAGE_TEXTURE_MODE_SHIFT) & 15u);
             out->layers[slot - 1u][1] = second_uv ? 1.0f : 0.0f;
+        } else if (role == STAGE_TEXTURE_RIPPLE && slot == 1u) {
+            out->layers[1][3] = 1.0f;
+        } else if (role == STAGE_TEXTURE_OPACITY) {
+            out->maps[3] = (float)slot;
         } else if (role >= STAGE_TEXTURE_MASK && role <= STAGE_TEXTURE_NORMALS) {
             out->maps[role - STAGE_TEXTURE_MASK] = (float)(slot + (second_uv ? 10u : 0u));
         }

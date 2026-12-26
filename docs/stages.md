@@ -397,6 +397,9 @@ Suggested `stage.json` schema (tiered by milestone):
     its unused ID's row. `scenery` lights the stage's own DOA4 materials, not
     the fighters (section 4.1): `sky` and `ground` RGB, up to 4 `lights` as
     above, and `fog` `{far, far_color, middle, middle_color, near, amount}`.
+    `glow` adds bloom (section 4.1): `threshold` RGB, `gain` RGB (default
+    1, all `0` off) and `radius` (blur deviation in 120ths of the screen's width,
+    default `4.0`).
   - `wind`: now `effects.wind`, a raw `wind_gust_configure` record (section 2.6).
   - `floor_mirror` (optional): reflection plane Y + alpha for water/polished
     floors using the existing `floor_mirror_*` pipeline.
@@ -537,7 +540,7 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` (up to 24) | `frames` (models), `period`, `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
@@ -640,10 +643,10 @@ To fit another, add its outline to `ARENAS` (convex, clockwise from above) and
 its name to `DOA4_STAGE_META`. The floor must be flat. `origin` moves a stage
 whose fight is not at its origin.
 
-- **Draw states.** A DOA4 draw carries blend (`+0x50`, factors at `+0x54` and
-  `+0x58`), alpha test (`+0x60`) and cull (`+0x70`) flags. Blended draws become
-  type `3` blocks sorted by their own sphere. Blended draws without an alpha
-  test leave depth unwritten.
+- **Draw states.** A DOA4 draw carries fog (`+0x34`), blend (`+0x50`, factors
+  at `+0x54` and `+0x58`), alpha test (`+0x60`) and cull (`+0x70`) flags.
+  Blended draws become type `3` blocks sorted by their own sphere. Blended
+  draws without an alpha test leave depth unwritten.
 - **Buffers.** A vertex declaration's third dword is its index buffer. Its vertex
   buffer is in the stream record after the elements. They differ on most stages.
 - **Materials and light.** Layers, highlights, reflections, normal maps, glows,
@@ -654,19 +657,20 @@ whose fight is not at its origin.
 - **Loose props.** Breakables, debris and effect sprites are modelled around the
   origin and placed by code. An object that would stand where the fight starts
   is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
-- **Opera floor.** DOA4 draws mirrored statues under a floor that is about 91%
-  opaque. The floor is a type `1` block, so the fighters' shadows, which draw
-  later, stay on top of it.
+- **Opera floor.** DOA4 draws mirrored statues under a shader-35 floor whose
+  first texture supplies its opacity (role `6`, section 4.1), as Casino Street
+  does over its water sheet. Such floors are type `1` blocks, so the fighters'
+  shadows, which draw later, stay on top of them.
 - **Rooms.** The camera often stands behind a wall, since most arenas reach to
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
 - **Tatami.** `AQU` holds two mats and a sky dome, nothing else. The mats hang in
   the open sky in DOA4's file too.
-- **Not converted.** The camera is DOA2U's, not DOA4's. DOA4's screen effects
-  (bloom, depth of field, color levels) are left out. DOA4's collision files do
-  not fit these stages (`AQU` and `POL` ship the same test arena), so the walls
-  are measured.
+- **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
+  color levels are left out; bloom is converted (section 4.1). DOA4's
+  collision files do not fit these stages (`AQU` and `POL` ship the same test
+  arena), so the walls are measured.
 
 ### 4.1 Stage materials, light and scripts
 
@@ -684,8 +688,10 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 0 | lit; else vertex colors only |
 | first | 1 | the texture darkens the highlight too |
 | first | 2 | additive: destination factor `ONE`, black fog |
+| first | 3 | no fog (DOA4 fog switch at `+0x34` is `0`; skies need it) |
+| first | 4 | mirror: shows the stage's mirror image instead of the first texture |
 | first | 16..31 | updates in which the texture runs once along U, or 0 |
-| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map |
+| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals) |
 | later | 4..7 | a layer's DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
 | later | 8 | uses the second UV set |
 
@@ -697,13 +703,35 @@ publishes `lighting.scenery` in `recomp_stage_scenery`. Ambient light goes from
 a Phong highlight per pixel. Fog goes from nothing at `near` to `amount` at
 `middle` and to full at `far`, and its color from `middle_color` to `far_color`.
 A stage has a highlight mask, environment or normal map only where the DOA4 shader
-number does (`SPECULAR_SHADERS`, `LAST_TEXTURE_ROLE` in the converter).
+number does (`SPECULAR_SHADERS`, `LAST_TEXTURE_ROLE` in the converter). A floor
+with an opacity map (shader 35) stores that map's UV set in place of the vertex
+normals, since a mesh has only two UV sets and the floor faces up.
 
 **Light values.** `DOA4_LIGHTING` in the converter has each stage's scenery lights,
-fighter lights and fog, measured in the light and fog tables of DOA4's executable.
-DOA4 lights the fighters apart from the scenery, and so does the conversion. `AQU`
+fighter lights and fog, measured in the light and fog tables of DOA4's executable,
+and `lighting.glow` for `CP`, `POL`, `TS2` and `RAY` (`NY` and `KYR` have none).
+DOA4 lights the fighters apart from the scenery, and so does the conversion: a stage
+with `scenery` lights also gives its `lights` to the fighters' own light table
+(`0x00116c30`, else the unused ID's row at `0x006cf4b8`). They are half as bright as
+DOA4's, whose materials take half of a light. The glow's gain is halved too, or white
+costumes would glow all over. `RAY` holds one of the three moods DOA4 cycles through. `AQU`
 has a default daylight: its entry, one lamp 20 m away and black fog, is for another
 place than its file holds. A stage that is not measured gets the same default.
+
+**Wet road and glow** (`recomp-runtime/custom_stage_screen.c`). On Casino Street,
+DOA4 draws the half-transparent street (shader 35) over an opaque water sheet
+5 to 9 cm below it (object `0x183`), marked with flag `16` and 24 ripple
+textures (`122..145`, role `5`, two updates each). A stage with a `"scene":
+false` flipbook runs a mirror pass before drawing the stage through the game's
+floor mirror (`0x00279b60`, `0x00279d60`, `0x0027a430`, `0x0027a690`), drawing
+only what DOA4 puts in it: mirror-only objects (`0x15F`, `0x17B`), mirror
+variants of a changing sign (`0x104`/`0x107`/`0x10A`), the other changing signs,
+the median sign's message (`0x160`) and the cars. The shader projects each water
+pixel into that image and bends its coordinates with the active ripple texture.
+`lighting.glow` runs through the game's bloom at frame hook `5` (`0x0025ef80`,
+per-slot bloom at `0x007ae308`): each channel at or over its `threshold`
+spills `channel * gain`, blurred with deviation `radius` (in 120ths of the screen's
+width) and added over the frame.
 
 **Casino scripts.** DOA4's stage code draws some objects in turn (tables at
 `0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's
@@ -718,4 +746,6 @@ four kinds on four lanes.
   the camera.
 - Cars do not change lanes and have no shadow. The converter's `hit_damage`, 40, is
   a chosen value, not DOA4's.
+- Casino's wet road has no rain splashes, and fighters do not appear in the
+  mirror image (as in DOA4).
 - Only the Casino's scripts are converted.

@@ -7,6 +7,7 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -54,6 +55,17 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(area["max_x"], area["min_x"] + (area["grid_w"] - 1) * area["cell_size"])
         self.assertEqual(conv.build_manifest("DS", "Name", [])["name"], "Name")
         self.assertNotIn("effects", stage)
+
+    def test_manifest_glow(self) -> None:
+        for code in ("CP", "POL", "TS2", "RAY"):
+            glow = conv.build_manifest(code, None, [])["lighting"]["glow"]
+            self.assertEqual(set(glow), {"threshold", "gain", "radius"})
+            for key in ("threshold", "gain"):
+                self.assertEqual(len(glow[key]), 3)
+                self.assertTrue(all(c > 0 for c in glow[key]))
+            self.assertGreater(glow["radius"], 0)
+        for code in ("NY", "KYR", "AQU", "DS"):
+            self.assertNotIn("glow", conv.build_manifest(code, None, [])["lighting"])
 
     def test_room_walls_hide_together(self) -> None:
         # West wall, its door behind it, the floor, a lamp, a low table, the next room's floor, a corner
@@ -235,10 +247,64 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<4I", xpr, obj + 0x50), (64, 0, 3, obj + 0x148))
         sub = obj + 0xA0
         self.assertEqual(struct.unpack_from("<II", xpr, sub + 0x64), (2, conv.STAGE_MATERIAL_FLAG))
-        self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x70), (0, 0, 1, 3 << 8))
+        self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x70), (0, conv.UNFOGGED, 1, 3 << 8))
         # A layer that blends (mode 0), read with the second UV set.
         self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x80), (1, conv.LAYER | 1 << 4 | conv.SECOND_UV, 1, 3 << 8))
         self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x90), (0x30020, 0, 1, 2))
+
+    def test_fog_switch_flag(self) -> None:
+        header = bytearray(inspect_tests._make_synthetic_xpr2())
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        flags = []
+        for fog in (0, 1):
+            struct.pack_into(">I", header, header.index(b"ObjGeo") + 0x50 + 0x34, fog)
+            xpr, _ = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data)
+            obj = struct.unpack_from("<I", xpr, 40)[0]
+            flags.append(struct.unpack_from("<I", xpr, obj + 0xA0 + 0x74)[0] & conv.UNFOGGED)
+        self.assertEqual(flags, [conv.UNFOGGED, 0])
+
+    def test_shader_35_opacity_map_and_normal_uvs(self) -> None:
+        header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True, lightmap=True))
+        sub = header.index(b"ObjGeo") + 0x50
+        decl = header.index(b"GeoDecl")
+        struct.pack_into(">I", header, sub + 0x48, 0)  # slot 0: opacity (UV 0)
+        struct.pack_into(">I", header, sub + 0x88, 1)  # slot 1: diffuse (UV 1)
+        struct.pack_into(">HHIBBBB", header, decl + 0x7C, 0, 12, 0x002A2190, 0, 3, 0, 0)
+        header[decl + 0x88 + 10] = 0
+        header[decl + 0x94 + 10] = 1
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)
+        struct.pack_into(">I4e", data, 0x400C, 1023 << 11, 0.125, 0.375, 0.75, 0.25)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data)
+        self.assertEqual(stats["textures"], 2)
+        # Opacity UV0 lands in the normals; diffuse UV1 is the mesh's UV0.
+        self.assertEqual(struct.unpack_from("<5f", xpr, stats["xpr0_header_size"] + 12), (0.125, 0.375, 0.0, 0.75, 0.25))
+        obj = struct.unpack_from("<I", xpr, 40)[0]
+        block = obj + 0xA0
+        self.assertEqual(struct.unpack_from("<I", xpr, block)[0], 0x80000001)
+        self.assertEqual(struct.unpack_from("<I", xpr, block + 0x64)[0], 2)
+        self.assertEqual(struct.unpack_from("<I", xpr, block + 0x70)[0], 1)
+        self.assertEqual(struct.unpack_from("<4I", xpr, block + 0x80), (0, conv.OPACITY, 1, 3 << 8))
+
+    def test_water_sheet_mirror_and_ripples(self) -> None:
+        header = bytearray(inspect_tests._make_synthetic_xpr2(lightmap=True))
+        sub = header.index(b"ObjGeo") + 0x50
+        struct.pack_into(">2I", header, sub + 0x30, 0, 1)  # lit and fogged before the override
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        with mock.patch.dict(conv.WET_ROADS, {"WET": (0, (0, 1))}):
+            xpr, _ = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data, stage_code="WET")
+        obj = struct.unpack_from("<I", xpr, 40)[0]
+        block = obj + 0xA0
+        self.assertEqual(struct.unpack_from("<I", xpr, block + 0x64)[0], 3)
+        self.assertEqual(struct.unpack_from("<4I", xpr, block + 0x70), (0, conv.MIRROR | conv.UNFOGGED, 1, 3 << 8))
+        self.assertEqual(struct.unpack_from("<4I", xpr, block + 0x80), (0, conv.RIPPLE, 1, 3 << 8))
+        self.assertEqual(struct.unpack_from("<4I", xpr, block + 0x90), (1, conv.RIPPLE, 1, 3 << 8))
+        self.assertEqual(conv.WET_ROADS["CP"], (0x183, range(122, 146)))
 
     def test_lit_surface_with_a_mask_or_a_reflection(self) -> None:
         header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True, lightmap=True))
@@ -264,7 +330,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", xpr, block + 0x84)[0], use)
 
     def test_casino_signs_and_cars(self) -> None:
-        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(frames for _, frames, _ in conv.FLIPBOOKS["CP"])))
+        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(book[1] for book in conv.FLIPBOOKS["CP"])))
         movers = {obj: [i + 1] for i, obj in enumerate(objects)}
         shapes = [{(-1.4, 0, 9), (1.4, 0, 9)}] + [{(0, 1, 0), (0, 2, 5)}] * len(movers)
         stage = conv.build_manifest("CP", None, shapes, movers)
@@ -274,6 +340,13 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertLessEqual(max(len(book["frames"]) for book in books), 64)
         self.assertEqual((books[0]["period"], books[0]["frames"]), (40, (movers[0x124][0], movers[0x123][0])))
         self.assertEqual(books[0]["instances"][0]["pos"], [-4.4, -0.1, 0.0])
+        self.assertNotIn("scene", books[0])
+        self.assertNotIn("mirror", books[0])
+        self.assertEqual({b["frames"][0] for b in books if b.get("mirror") is False},
+                         {movers[0x108][0], movers[0x109][0]})
+        self.assertEqual({b["frames"][0] for b in books if b.get("scene") is False},
+                         {movers[0x10A][0], movers[0x15F][0], movers[0x17B][0]})
+        self.assertFalse(any(b.get("scene") is False and b.get("mirror") is False for b in books))
         traffic = stage["effects"]["traffic"]
         self.assertEqual(sum(car["count"] for car in traffic["vehicles"]), 16)
         for lane in traffic["lanes"]:

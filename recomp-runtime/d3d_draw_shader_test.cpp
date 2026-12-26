@@ -204,6 +204,14 @@ int main()
     ok &= expect_flag("stage-lit", recomp_d3d_draw_shader_source(stage, shader_layout, source), true);
     ok &= expect_flag("stage-lit-parts", source.find("stage_layer(") != std::string::npos &&
         source.find("input.normal, 0") != std::string::npos && source.find("fixed_lights") == std::string::npos, true);
+    const size_t stage_ps = source.find("float4 ps_main(");
+    const size_t stage_ps_end = stage_ps != std::string::npos ? source.find("\nVSOut vs_main(", stage_ps) : std::string::npos;
+    const size_t stage_ret = stage_ps != std::string::npos ? source.find("return ", stage_ps) : std::string::npos;
+    const size_t stage_next_ret = stage_ret != std::string::npos ? source.find("return ", stage_ret + 1u) : std::string::npos;
+    ok &= expect_flag("stage-single-return", stage_ret != std::string::npos && stage_ps_end != std::string::npos &&
+        source.find("return shaded;", stage_ret) == stage_ret && stage_ret < stage_ps_end &&
+        (stage_next_ret == std::string::npos || stage_next_ret > stage_ps_end), true);
+    ok &= expect_flag("stage-ripple-gate", source.find("stage_layer2.w > 0.5f") != std::string::npos, true);
     stage.fvf = 0x242u;
     ok &= expect_flag("stage-unlit", recomp_d3d_draw_shader_source(stage, shader_layout, source), true);
     ok &= expect_flag("stage-unlit-color", source.find("output.color = input.diffuse") != std::string::npos, true);

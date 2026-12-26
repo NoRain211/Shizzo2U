@@ -1601,6 +1601,14 @@ static bool testBrightPass()
         draw.bright_pass = true;
         draw.bright_pass_threshold = 0x1a1a1a1au;
         passed &= expect("bright pass draw", d3d_backend_submit(presenter, &command));
+        // A stage's glow: a threshold and a gain per channel.
+        auto glow = command;
+        glow.data.draw.screen_space_offset[0] += 20;
+        glow.data.draw.bright_pass_threshold = 0x00c0d090u;
+        glow.data.draw.bright_pass_linear = true;
+        glow.data.draw.bright_pass_gain[0] = 1.15f;
+        glow.data.draw.bright_pass_gain[1] = 0.6f;
+        passed &= expect("bright pass glow", d3d_backend_submit(presenter, &glow));
         draw.four_tap_filter = true;
         passed &= expect("bright pass excludes four tap", d3d_backend_submit(presenter, &command),
             RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
@@ -1697,6 +1705,7 @@ static bool testBrightPass()
         if (FILE *file = std::fopen(path, "rb")) {
             // Gaussian red 0.8125 -> 107; linear 1.0 would give 203, a box filter 90.
             const unsigned pixels[][5] = {{40, 40, 107, 152, 0}, {42, 41, 107, 152, 0}, {43, 43, 0, 0, 0},
+                {60, 40, 238, 137, 0},
                 {104, 44, 141, 255, 0}, {124, 44, 115, 255, 0}, {141, 41, 255, 204, 0}, {181, 41, 153, 102, 0}, {221, 41, 255, 102, 0},
                 {261, 41, 151, 76, 0}};
             for (const auto &pixel : pixels) {

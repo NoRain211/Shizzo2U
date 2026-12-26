@@ -147,6 +147,8 @@ typedef struct RecompD3dDirectionalLighting {
    has_reflection and reflection_stage2. `directional` holds the four lights, which here
    are not clamped, the world and normal matrices, the material diffuse, and the view
    matrix as world_transforms[1]. Slots and layer modes of zero or less are absent.
+   A mirror shows the base texture where sky, ground and specular put the world position (two
+   coordinates and their divisor), bent by slot 1's G and B.
    The shader reads the rows below in this order. */
 typedef struct RecompD3dStageMaterial {
     float sky[4], ground[4]; /* light on a normal facing up and down */
@@ -156,9 +158,11 @@ typedef struct RecompD3dStageMaterial {
     float eye[4];            /* w: 1 adds specular to the light, before the texture */
     float fog_far[4], fog_middle[4]; /* color; w: distance */
     float fog[4];            /* near, amount at the middle, 0 off or 1 on or 2 to black, - */
-    float layers[2][4];      /* slot 1 and 2: DOA4 blend mode + 1, UV set, the base texture's U scroll (slot 1's), - */
-    float maps[4];           /* the slots of the highlight mask, environment and normal
-                                maps; + 10 when it is read with the second UV set */
+    float layers[2][4];      /* slot 1 and 2: DOA4 blend mode + 1, UV set, then the base texture's U scroll (slot 1's)
+                                or 1 for a mirror (slot 2's), and 1 in slot 2's w when slot 1 holds a ripple */
+    float maps[4];           /* the slots of the highlight mask, environment, normal and opacity
+                                maps; + 10 when it is read with the second UV set. An opacity
+                                map's UV set is in the normals, and the surface faces up */
 } RecompD3dStageMaterial;
 
 typedef struct RecompD3dVertexProgram {
@@ -253,6 +257,9 @@ typedef struct RecompD3dPresenterDrawCommand {
        The threshold is stage-0 C0 in packed ARGB; UV0 is the only coordinate. */
     bool bright_pass;
     uint32_t bright_pass_threshold;
+    /* Instead: t0 * gain in the channels where t0 is at or over the threshold. */
+    bool bright_pass_linear;
+    float bright_pass_gain[3];
     /* Two-stage tint: l = dot(t0.rgb, c0.rgb), output saturate(c1 * l) for RGB
        and alpha. Factors are stage-0 C0 and stage-1 C0 in packed ARGB. */
     bool luminance_tint;

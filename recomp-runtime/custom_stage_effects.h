@@ -21,6 +21,8 @@ void custom_stage_effects_begin(const CustomStage *s, uint32_t slot);
 void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model);
 /* After the placements: the flipbooks. */
 void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
+/* What a wet road mirrors. Vehicles are where the last update left them. */
+void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
 /* Where a vehicle is on a lane segment, this many updates in, and the way it faces. */
 void custom_effects_lane_point(const CustomLaneSegment *s, uint32_t frame, float at[3], float heading[3]);
 /* Whether a point is in the hit box of a vehicle at at; turn holds its right, up and front axes. */

@@ -568,6 +568,22 @@ static const char *parse_scenery(Json *j, CustomScenery *s)
     return NULL;
 }
 
+static const char *parse_glow(Json *j, CustomGlow *g)
+{
+    char key[32];
+    bool first = true;
+    g->gain[0] = g->gain[1] = g->gain[2] = 1.0f;
+    g->radius = 4.0f;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "threshold") == 0) json_floats(j, g->threshold, 3u, 3u);
+        else if (strcmp(key, "gain") == 0) json_floats(j, g->gain, 3u, 3u);
+        else if (strcmp(key, "radius") == 0) g->radius = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    g->enabled = g->gain[0] > 0.0f || g->gain[1] > 0.0f || g->gain[2] > 0.0f;
+    return g->radius > 0.0f ? NULL : "a glow's radius is not over 0";
+}
+
 /* "lighting": the stage's ambient, up to four lights (or a sun as light 0), the
    shadow intensity and fog. */
 static const char *parse_lighting(Json *j, CustomStage *s)
@@ -598,6 +614,9 @@ static const char *parse_lighting(Json *j, CustomStage *s)
             s->has_fog = true;
         } else if (strcmp(key, "scenery") == 0) {
             const char *why = parse_scenery(j, &s->scenery);
+            if (why != NULL) return why;
+        } else if (strcmp(key, "glow") == 0) {
+            const char *why = parse_glow(j, &s->glow);
             if (why != NULL) return why;
         } else {
             json_skip(j, 0u);
@@ -721,6 +740,8 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
             f->frame_count = json_ints(j, frames, 1u, CUSTOM_FLIPBOOK_FRAME_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
             for (unsigned i = 0u; i < f->frame_count && i < CUSTOM_FLIPBOOK_FRAME_MAX; ++i) f->frames[i] = (uint32_t)frames[i];
         } else if (strcmp(key, "period") == 0) f->period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "scene") == 0) f->hidden = !json_bool(j);
+        else if (strcmp(key, "mirror") == 0) f->unmirrored = !json_bool(j);
         else if (strcmp(key, "rot") == 0) json_vec3(j, f->rot);
         else if (strcmp(key, "wobble") == 0) json_vec3(j, f->wobble);
         else if (strcmp(key, "wobble_period") == 0) {
@@ -1156,6 +1177,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             while (why == NULL && json_element(j, &each)) {
                 if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 24 flipbooks";
                 why = parse_flipbook(j, &e->flipbooks[e->flipbook_count++]);
+                e->mirrors |= e->flipbooks[e->flipbook_count - 1u].hidden;
             }
         } else if (strcmp(key, "light_pool") == 0) {
             while (json_element(j, &each)) {

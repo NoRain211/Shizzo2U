@@ -18,6 +18,8 @@ enum {
     STAGE_MATERIAL_LIT = 1u,
     STAGE_MATERIAL_SPECULAR_IN_LIGHT = 2u,
     STAGE_MATERIAL_ADDITIVE = 4u,
+    STAGE_MATERIAL_UNFOGGED = 8u,
+    STAGE_MATERIAL_MIRROR = 16u, /* shows the stage's mirror image instead of its first texture */
     /* Above them, the updates in which the texture runs once along U, or 0. */
     STAGE_MATERIAL_SCROLL_SHIFT = 16u,
     /* Every later record's: what the texture is, a layer's DOA4 blend mode
@@ -27,6 +29,9 @@ enum {
     STAGE_TEXTURE_MASK = 2u,
     STAGE_TEXTURE_ENVIRONMENT = 3u,
     STAGE_TEXTURE_NORMALS = 4u,
+    STAGE_TEXTURE_RIPPLE = 5u, /* one of the images in turn that bend a mirror's; each lasts two updates */
+    /* The surface's opacity, for a floor over a mirror image. Its UV set is in place of the normals: the floor faces up. */
+    STAGE_TEXTURE_OPACITY = 6u,
     STAGE_TEXTURE_MODE_SHIFT = 4u,
     STAGE_TEXTURE_SECOND_UV = 0x100u,
 };
@@ -47,7 +52,15 @@ typedef struct RecompStageScenery {
     float fog_far[4], fog_middle[4]; /* color; distance */
     float fog_near, fog_amount;
     uint32_t frames; /* unsuspended updates of the stage */
+    uint32_t mirror; /* the mirror image's texture header, or 0 */
+    float mirror_at[3][4]; /* world position to its texture coordinates and their divisor */
 } RecompStageScenery;
+
+/* What the game's bright pass keeps while enabled: channels at or over the threshold, times gain. */
+typedef struct RecompStageGlow {
+    bool enabled;
+    float threshold[3], gain[3];
+} RecompStageGlow;
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +68,7 @@ extern "C" {
 
 /* Set at each stage update; the sorted list draws after it, in the same frame. */
 extern RecompStageScenery recomp_stage_scenery;
+extern RecompStageGlow recomp_stage_glow;
 /* The guest address of the stage material whose chunk is being drawn, or 0. */
 extern uint32_t recomp_stage_material_drawn;
 

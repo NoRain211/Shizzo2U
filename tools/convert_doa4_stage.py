@@ -50,8 +50,8 @@ SPECULAR_IN_LIGHT_SHADERS = {2, 12, 23}  # the texture darkens the highlight too
 LAST_TEXTURE_ROLE = {12: 3, 32: None, 34: None, 35: None, 40: 2, 41: 2, 42: 2, 52: 4}
 # recomp-runtime/stage_material.h
 STAGE_MATERIAL_FLAG = 0x10000
-LIT, SPECULAR_IN_LIGHT, ADDITIVE, SCROLL_SHIFT = 1, 2, 4, 16
-LAYER, MASK = 1, 2
+LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, SCROLL_SHIFT = 1, 2, 4, 8, 16, 16
+LAYER, MASK, RIPPLE, OPACITY = 1, 2, 5, 6
 SECOND_UV = 0x100
 
 
@@ -171,8 +171,9 @@ def convert_vertex_buffer(
     uv_index: int = 0,
     second_uv: Optional[int] = None,
     binding: int = 0,
+    normal_uv: Optional[int] = None,
 ) -> bytes:
-    """Write positions, normals or colors, and UVs for the selected mesh binding."""
+    """Write positions, normals (or the UV set normal_uv in their place) or colors, and UVs for a mesh binding."""
     stride = gd.vertex_stride
     if stride < 12:
         raise ValueError("Invalid stage vertex stride")
@@ -225,12 +226,19 @@ def convert_vertex_buffer(
             else:
                 word = struct.unpack_from(">I", raw_vb, base + norm_off)[0]
                 nx, ny, nz = unpack_hendec3n(word)
+        if normal_uv is not None:
+            nx, ny, nz = *uv(base, normal_uv), 0.0
 
         struct.pack_into("<8f", out, v * output_stride, px, py, pz, nx, ny, nz, *uv(base, uv_index))
         if binding == 2:
             struct.pack_into("<2f", out, v * output_stride + 32, *uv(base, second_uv))
 
     return bytes(out)
+
+
+def _opacity_uv(part: "_Submesh") -> Optional[int]:
+    """The UV set of a floor's opacity. It takes the place of the normals, which all point up."""
+    return next((extra.uv for extra in part.maps if extra.role == OPACITY), None)
 
 
 def _two_uv_sets(part: "_Submesh", raw_vb: bytes, raw_ib: bytes, gd: inspector.GeoDeclInfo) -> Tuple[Tuple[int, Optional[int]], "_Submesh"]:
@@ -250,6 +258,9 @@ def _two_uv_sets(part: "_Submesh", raw_vb: bytes, raw_ib: bytes, gd: inspector.G
     sets, maps = [part.uv], []
     for extra in part.maps:
         place = 0
+        if extra.role == OPACITY:
+            maps.append(extra)
+            continue
         if extra.role != 3 and extra.uv in coords and part.uv in coords:  # a reflection makes its own
             place = next((n for n, known in enumerate(sets) if known == extra.uv or same(known, extra.uv)), len(sets))
         if place == len(sets):
@@ -368,7 +379,6 @@ class _Submesh(NamedTuple):
     blend: bool = False
     cutout: bool = False
     cull: bool = False
-    opacity: int = 0xFF
 
 
 def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple[int, int], List[_Submesh]]:
@@ -425,11 +435,12 @@ def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple
                 role = LAST_TEXTURE_ROLE.get(shader, LAYER) if last else LAYER
                 if texture != 0xFFFFFFFF and role is not None:
                     maps.append(_Map(texture, role, i, mode if role == LAYER else 0))
-            # shortcut: material 35 (the opera floor) starts with a white mirror mask on a third UV set.
-            # Leave it out and give the floor one opacity, the mean of the mask (198..255).
-            if shader == 35 and len(maps) > 1 or maps and (stage_code, maps[0].texture) in MIRROR_PLACEHOLDERS:
+            # Material 35, a floor over a mirror image, starts with its opacity; the layer after it covers the color.
+            opacity = [maps.pop(0)._replace(role=OPACITY)] if shader == 35 and len(maps) > 1 else []
+            if maps and (stage_code, maps[0].texture) in MIRROR_PLACEHOLDERS:
                 maps.pop(0)
             base = maps.pop(0) if maps else _Map(0xFFFFFFFF, LAYER, 0)
+            maps = opacity + maps
             material = ()
             blend = add = cutout = cull = 0
             if tex_tbl_off >= 0xB4 and abs_s + 0xB4 <= len(mdl_geo):
@@ -444,11 +455,12 @@ def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple
                 flags |= SPECULAR_IN_LIGHT
             if blend and add == 1:
                 flags |= ADDITIVE
+            if abs_s + 0x38 <= len(mdl_geo) and struct.unpack_from(">I", mdl_geo, abs_s + 0x34)[0] == 0:
+                flags |= UNFOGGED
             flags |= SCROLLS.get(stage_code, {}).get(obj_idx, 0) << SCROLL_SHIFT
-            opacity = 0xE8 if shader == 35 and blend else 0xFF
             result.setdefault((obj_idx, gd_local), []).append(
                 _Submesh(start_idx, idx_cnt, base.texture, base.uv, tuple(maps), material, flags,
-                         bool(blend), bool(cutout), bool(cull), opacity)
+                         bool(blend), bool(cutout), bool(cull))
             )
 
     return result
@@ -489,15 +501,15 @@ def _build_doa2u_obj_block(
         sub = bytearray(subblock_size)
         # Block type 3 goes to the depth-sorted blended list (0x288aa0); 0x100 sorts it by
         # its own sphere (0x2871c0). Render states (0x286c00): 1 culls, 8 keeps depth unwritten.
-        # The opera floor goes to the list before it (1), under the fighters' shadows.
-        floor = part.opacity < 0xFF
+        # A floor over a mirror image goes to the list before it (1), under the fighters' shadows.
+        floor = _opacity_uv(part) is not None
         struct.pack_into("<I", sub, 0x00, 0x80000001 if floor else 0x80000103 if part.blend else 0x80000000)
         struct.pack_into("<I", sub, 0x04, subblock_size)
         struct.pack_into("<I", sub, 0x0C, int(part.cull) | (8 if part.blend and not (part.cutout or floor) else 0))
         struct.pack_into("<4f", sub, 0x10, *_bounding_sphere(le_vb, stride, indices_le, part.start, part.count + 2))
         mat = part.material or (1, 1, 1, 0, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0, 0)
         struct.pack_into("<4f", sub, 0x20, *mat[4:7], 1.0)
-        struct.pack_into("<4f", sub, 0x30, *mat[:3], part.opacity / 255)
+        struct.pack_into("<4f", sub, 0x30, *mat[:3], 1.0)
         struct.pack_into("<4f", sub, 0x40, *mat[8:11], 1.0)
         struct.pack_into("<f", sub, 0x60, mat[12])
         struct.pack_into("<I", sub, 0x64, tex_count)
@@ -645,9 +657,10 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
-    moving = CAR_OBJECTS.get(stage_code, set()).union(*(frames for _, frames, _ in FLIPBOOKS.get(stage_code, ())))
+    moving = CAR_OBJECTS.get(stage_code, set()).union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+    wet, ripples = WET_ROADS.get(stage_code, (None, ()))
     for obj_idx, obj in enumerate(info.obj_geos):
-        if placed and obj_idx not in placed or obj_idx in MIRROR_ONLY.get(stage_code, ()):
+        if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
             continue
         scripted = obj_idx in moving
         # An object with two-channel bump maps only carries the frames of a water effect.
@@ -665,25 +678,28 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
             raw_vb = tp_buf[data_base + vb_desc.data_offset :][: vb_desc.size_bytes]
             raw_ib = tp_buf[data_base + ib_desc.data_offset :][: ib_desc.size_bytes]
             # Draws of one kind of light that agree on their UV sets share a stream.
-            groups: List[Tuple[int, int, Optional[int], List[_Submesh]]] = []
+            groups: List[Tuple[Tuple[int, Optional[int]], int, Optional[int], List[_Submesh]]] = []
             for part in parts:
                 if any(tex >= len(info.textures) for tex in (part.diffuse, *(extra.texture for extra in part.maps))):
                     raise ValueError("Invalid stage texture index")
                 (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
-                for n, (lit, uv, other, members) in enumerate(groups):
-                    if lit == part.flags & LIT and uv == first and (None in (second, other) or second == other):
+                if obj_idx == wet:
+                    part = part._replace(maps=tuple(_Map(tex, RIPPLE, 0) for tex in ripples), flags=MIRROR | UNFOGGED)
+                kind = (part.flags & LIT, _opacity_uv(part))
+                for n, (known, uv, other, members) in enumerate(groups):
+                    if known == kind and uv == first and (None in (second, other) or second == other):
                         members.append(part)
-                        groups[n] = (lit, uv, second if other is None else other, members)
+                        groups[n] = (known, uv, second if other is None else other, members)
                         break
                 else:
-                    groups.append((part.flags & LIT, first, second, [part]))
+                    groups.append((kind, first, second, [part]))
 
-            for lit, first, second, group in groups:
+            for (lit, normal_uv), first, second, group in groups:
                 binding = 3 if not lit else 0 if second is None else 2
                 stride = _VERTEX_STRIDE[binding]
-                le_vb = convert_vertex_buffer(raw_vb, gd, first, second, binding)
+                le_vb = convert_vertex_buffer(raw_vb, gd, first, second, binding, normal_uv)
                 if placed.get(obj_idx, IDENTITY) != IDENTITY:
-                    le_vb = _place_vertices(le_vb, stride, binding != 3, placed[obj_idx])
+                    le_vb = _place_vertices(le_vb, stride, binding != 3 and normal_uv is None, placed[obj_idx])
 
                 bounds = _vb_bounds(le_vb, stride)
                 # Skip flat Z=0 origin overlay/curtain/billboard templates (e.g. POL Obj[0..9], Obj[15]).
@@ -906,18 +922,27 @@ def _lamp(position: Tuple[float, float, float], color: Tuple[float, float, float
     return {"type": "point", "position": position, "diffuse": color, "attenuation": attenuation, "range": reach}
 
 
-def _lighting(sky, ground, scenery, fog, ambient, fighters) -> Dict[str, object]:
+def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None) -> Dict[str, object]:
     """A stage's light as DOA4 sets it: one set for the scenery, one for the fighters.
 
     fog is far distance and color, middle distance and color, near distance, and the amount at the middle.
+    glow is the brightness from which a pixel spills light, how much of it, and the blur's radius.
     """
     far, far_color, middle, middle_color, near, amount = fog
-    return {
-        "ambient": ambient, "lights": fighters, "fog": {"mode": 0},
+    lighting = {
+        # A DOA4 material takes half of a light (its diffuse color is 0.5); DOA2U's take all of it.
+        "ambient": ambient, "lights": [{**light, "diffuse": [round(c / 2, 4) for c in light["diffuse"]]} for light in fighters],
+        "fog": {"mode": 0},
         "scenery": {"sky": sky, "ground": ground, "lights": scenery, "fog": {
             "far": far, "far_color": [round(c / 255, 4) for c in far_color],
             "middle": middle, "middle_color": [round(c / 255, 4) for c in middle_color], "near": near, "amount": amount}},
     }
+    if glow:
+        # shortcut: half of DOA4's gain, since DOA2U's costumes are brighter than DOA4's and white ones
+        # would glow all over. Use all of it once the glow can leave the fighters out.
+        threshold, gain, radius = glow
+        lighting["glow"] = {"threshold": threshold, "gain": [round(c / 2, 4) for c in gain], "radius": radius}
+    return lighting
 
 
 # Measured in DOA4's light and fog tables (docs/stages.md, section 4.1). AQU's entry is for another
@@ -934,14 +959,16 @@ DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
         [_sun(0x5400, 0x5400, (1.1, 1.0, 0.9)), _sun(0x5000, 0xFE00, (1.0, 1.0, 1.1)), _sun(0xE000, 0xFC00, (0.35, 0.35, 0.35))],
         (908.0, (0, 0, 0), 50.0, (145, 175, 165), 0.0, 0.15),
         (0.41, 0.41, 0.41), [_sun(0, 0x4000, (0.98, 0.83, 0.65)), _sun(0x0400, 0xE000, (0.59, 0.7, 0.93)),
-                             _sun(0x0600, 0x9E00, (0.6, 0.56, 0.45))]),
+                             _sun(0x0600, 0x9E00, (0.6, 0.56, 0.45))],
+        ((0.85, 0.85, 0.85), (1.0, 1.0, 1.0), 5.2)),
     "POL": _lighting(
         (0.15, 0.15, 0.15), (0.3, 0.3, 0.3),
         [_lamp((6.18, 5.13, 0.78), (1.0, 1.0, 1.0), (0.6, 0.02, 0.0204), 100.0),
          _lamp((-6.05, 3.75, -0.02), (0.7, 0.7, 0.7), (0.73, -0.03, 0.01), 100.0), _sun(0xFA00, 0x9600, (0.25, 0.25, 0.25))],
         (71.0, (145, 75, 0), 15.0, (145, 75, 0), -100.0, 0.35),
         (0.38, 0.385, 0.42), [_sun(0x1E00, 0x3400, (1.0, 1.0, 1.0)), _sun(0x1E00, 0x7C00, (0.5, 0.5, 0.5)),
-                              _sun(0xDE00, 0x9600, (0.25, 0.25, 0.25))]),
+                              _sun(0xDE00, 0x9600, (0.25, 0.25, 0.25))],
+        ((0.6, 0.55, 0.55), (0.7, 1.1, 1.1), 5.6)),
     "TS2": _lighting(
         (0.43, 0.42, 0.41), (0.36, 0.45, 0.45),
         [_lamp((4.03, 1.2, -0.68), (1.0, 0.86, 0.63), (0.73, 0.011, 0.0735), 10.75),
@@ -949,15 +976,18 @@ DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
          _sun(0x3000, 0x1600, (0.3, 0.51, 0.49)), _sun(0xFA00, 0x2C00, (0.48, 0.33, 0.27))],
         (94.0, (255, 255, 255), 19.9, (51, 94, 88), 2.1, 0.44),
         (0.38, 0.385, 0.39), [_sun(0, 0x0C00, (0.85, 0.85, 0.76)), _sun(0x0400, 0x8C00, (0.37, 0.42, 0.49)),
-                              _sun(0x0200, 0x5400, (0.41, 0.4, 0.28)), _sun(0x0400, 0xD400, (0.31, 0.39, 0.49))]),
+                              _sun(0x0200, 0x5400, (0.41, 0.4, 0.28)), _sun(0x0400, 0xD400, (0.31, 0.39, 0.49))],
+        ((0.65, 0.65, 0.65), (0.9, 0.9, 0.9), 3.7)),
+    # shortcut: DOA4's 0x82685bf8 cycles 0x82bb6a28/0x82bb6b10/0x82bb6bf8 instead of 0x82c346b0[36]; hold 0x82bb6b10.
     "RAY": _lighting(
-        (0.6, 0.6, 0.52), (0.37, 0.46, 0.37),
-        [_lamp((0.0, 0.7, 0.0), (1.0, 1.0, 1.0), (1.0, 0.05, 0.001), 100.0),
-         _lamp((0.0, 5.1, 0.0), (0.96, 0.91, 0.84), (1.0, 0.05, 0.001), 100.0), _sun(0xC200, 0x9600, (0.65, 0.41, 0.04))],
+        (0.1, 0.3, 0.4), (0.1, 0.3, 0.4),
+        [_lamp((0.268, -8.0, 0.537), (0.16, 0.19, 0.38), (1.0, 0.05, 0.001), 100.0),
+         _sun(0xF400, 0x9000, (0.88, 0.18, 0.21)), _sun(0xC200, 0x9600, (0.1, 0.13, 0.05))],
         (11395.0, (249, 255, 255), 20.8, (101, 116, 132), 4.7, 0.46),
         (0.42, 0.42, 0.37), [_sun(0, 0xA200, (0.77, 0.71, 0.55)), _sun(0x0400, 0xF400, (0.55, 0.6, 0.85)),
                              _sun(0xFC00, 0x4800, (0.55, 0.66, 0.45)),
-                             _lamp((4.77, 3.0, 1.51), (0.5, 0.3, 0.8), (1.0, 0.05, 0.001), 10.0)]),
+                             _lamp((4.77, 3.0, 1.51), (0.5, 0.3, 0.8), (1.0, 0.05, 0.001), 10.0)],
+        ((0.85, 0.85, 0.85), (1.0, 1.0, 1.0), 3.0)),
     "KYR": _lighting(
         (0.33, 0.34, 0.35), (0.25, 0.31, 0.32),
         [_sun(0x2A00, 0x4A00, (1.0, 1.0, 1.0)), _sun(0xFA00, 0x0A00, (0.43, 0.41, 0.44)),
@@ -989,7 +1019,8 @@ CARS = ((0x158, 0x159, 0x110), (0x15E, 0x110), (0x17E, 0x180, 0x17F), (0x166, 0x
 CAR_OBJECTS = {"CP": {CAR_WHEEL}.union(*CARS)}
 
 # Objects DOA4 draws in turn (the Casino's are at 0x825b3968 and 0x825a5430): updates a loop takes, the
-# objects, and the position and turn of those not modelled in place.
+# objects, the position and turn of those not modelled in place, and where they show if not both in
+# the scene and in the wet road's mirror image.
 # shortcut: DOA4 crossfades the last few updates of the screens' pictures; these cut.
 FLIPBOOKS = {"CP": (
     (40, (0x124, 0x123), None), (40, (0x122, 0x121), None), (40, (0x16C, 0x16B), None), (40, (0x163, 0x162), None),
@@ -997,18 +1028,24 @@ FLIPBOOKS = {"CP": (
     (60, (0xFB, 0xFC, 0xFD), None), (270, (0xFF, 0x100, 0x101), None), (120, (0x140, 0x141, 0x142, 0x143), None),
     (90, (0x133, 0x134, 0x135, 0x136, 0x137, 0x138), None), (480, (0x126, 0x127), None),
     (240, (0x146, 0x147, 0x148, 0x149), None),
-    (330, (0x108,) + (0x102,) * 6 + (0x105,) * 10 + (0x108,) * 5, None),
-    (330, (0x109,) + (0x103,) * 6 + (0x106,) * 10 + (0x109,) * 5, None),
+    (330, (0x108,) + (0x102,) * 6 + (0x105,) * 10 + (0x108,) * 5, None, "scene"),
+    (330, (0x109,) + (0x103,) * 6 + (0x106,) * 10 + (0x109,) * 5, None, "scene"),
+    (330, (0x10A,) + (0x104,) * 6 + (0x107,) * 10 + (0x10A,) * 5, None, "mirror"),
+    # The mirror's plain copy of the street's lit parts, and the median sign's message.
+    (1, (0x15F,), None, "mirror"), (1, (0x17B,), None, "mirror"), (1, (0x160,), None),
     (60, tuple(range(0xBB, 0xD9)), None),
     # shortcut: DOA4 turns this flame to the camera. It faces the arena.
     (92, tuple(range(0x8D, 0xBB)), ((-47.0, 11.5, -4.0), 90.0)),
 )}
-# Objects DOA4 only draws in the wet road's mirror image.
-MIRROR_ONLY = {"CP": {0x104, 0x107, 0x10A, 0x15F, 0x17B}}
+# The sheet of rain water under the street, and the images of ripples it shows in turn. The street's
+# opacity lets it through in the puddles.
+WET_ROADS = {"CP": (0x183, range(122, 146))}
 # The updates in which an object's texture runs past once: the median sign's message.
 SCROLLS = {"CP": {0x160: 512}}
-# Scenery at DOA4's origin that is no loose prop: that sign and its message.
-IN_PLACE = {"CP": {0x160, 0x172}}
+# Scenery at DOA4's origin that is no loose prop: that sign.
+IN_PLACE = {"CP": {0x172}}
+# Objects drawn only by custom projection shaders (RAY 146: moving spotlights in 0x82689a70/0x82689b60).
+SKIP_OBJECTS = {"RAY": {146}}
 
 
 def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
@@ -1053,7 +1090,7 @@ def _flipbooks(code: str, movers: Dict[int, List[int]], shapes, pieces, origin, 
     for piece in pieces:
         walls.setdefault(tuple(_behind(shapes[piece["model_index"]], outline)), piece["model_index"])
     books = []
-    for period, objects, place in FLIPBOOKS.get(code, ()):
+    for period, objects, place, *view in FLIPBOOKS.get(code, ()):
         pos, turn = place or ((0.0, 0.0, 0.0), 0.0)
         shift = [round(a - b, 4) for a, b in zip(pos, origin)]
         for frames in zip(*(movers[obj] for obj in objects)):
@@ -1062,7 +1099,10 @@ def _flipbooks(code: str, movers: Dict[int, List[int]], shapes, pieces, origin, 
             wall = walls.get(tuple(_behind(points, outline)))
             if not turn and wall is not None and _in_reach(points, outline):
                 instance["fade_model"] = wall
-            books.append({"frames": frames, "period": period, "rot": (0.0, turn, 0.0), "instances": [instance]})
+            book = {"frames": frames, "period": period, "rot": (0.0, turn, 0.0), "instances": [instance]}
+            if view:
+                book["mirror" if view[0] == "scene" else "scene"] = False
+            books.append(book)
     return books
 
 
