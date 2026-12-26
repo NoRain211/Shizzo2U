@@ -549,11 +549,27 @@ static void parse_scenery_fog(Json *j, CustomScenery *s)
     s->has_fog = true;
 }
 
+static void parse_light_sway(Json *j, CustomScenery *s, unsigned index)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "period") == 0) s->light_sway_period[index] = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "yaw") == 0) s->light_sway_yaw[index] = (float)json_number(j);
+        else if (strcmp(key, "pitch") == 0) s->light_sway_pitch[index] = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    if (s->light_sway_period[index] != 0u &&
+        (s->light_sway_yaw[index] != 0.0f || s->light_sway_pitch[index] != 0.0f))
+        s->has_sway = true;
+}
+
 static const char *parse_scenery(Json *j, CustomScenery *s)
 {
     char key[32];
-    bool first = true, each = true;
+    bool first = true;
     while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
         if (strcmp(key, "sky") == 0) json_floats(j, s->sky, 3u, 3u);
         else if (strcmp(key, "ground") == 0) json_floats(j, s->ground, 3u, 3u);
         else if (strcmp(key, "fog") == 0) parse_scenery_fog(j, s);
@@ -561,6 +577,12 @@ static const char *parse_scenery(Json *j, CustomScenery *s)
             while (json_element(j, &each)) {
                 if (s->light_count == CUSTOM_LIGHT_COUNT) return "more than 4 scenery lights";
                 parse_light(j, s->lights[s->light_count++]);
+            }
+        } else if (strcmp(key, "light_sway") == 0) {
+            unsigned n = 0u;
+            while (json_element(j, &each)) {
+                if (n == CUSTOM_LIGHT_COUNT) return "more than 4 light_sway entries";
+                parse_light_sway(j, s, n++);
             }
         } else json_skip(j, 0u);
     }
@@ -720,6 +742,7 @@ static void parse_flipbook_instance(Json *j, CustomFlipbookInstance *in)
     in->fade = -1;
     while (json_member(j, &first, key, sizeof key)) {
         if (strcmp(key, "pos") == 0) json_vec3(j, in->pos);
+        else if (strcmp(key, "rot") == 0) json_vec3(j, in->rot);
         else if (strcmp(key, "scale") == 0) json_vec3(j, in->scale);
         else if (strcmp(key, "phase") == 0) in->phase = json_uint(j, 0x7fffffffu);
         else if (strcmp(key, "fade_model") == 0) in->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
@@ -1161,6 +1184,64 @@ static const char *parse_traffic(Json *j, CustomTraffic *t)
     return NULL;
 }
 
+static const char *parse_prop(Json *j, CustomProp *p)
+{
+    char key[32], text[16];
+    bool first = true, has_trigger = false;
+    memset(p, 0, sizeof *p);
+    p->scale[0] = p->scale[1] = p->scale[2] = 1.0f;
+    strcpy(p->rot_order, "xyz");
+    p->fade = -1;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "kind") == 0) {
+            json_string(j, text, sizeof text);
+            if (strcmp(text, "swing") == 0) p->kind = CUSTOM_PROP_SWING;
+            else if (strcmp(text, "break") == 0) p->kind = CUSTOM_PROP_BREAK;
+            else return "a prop's kind is not swing or break";
+        } else if (strcmp(key, "axis") == 0) {
+            json_string(j, text, sizeof text);
+            if (strcmp(text, "x") == 0) p->axis = 0u;
+            else if (strcmp(text, "y") == 0) p->axis = 1u;
+            else if (strcmp(text, "z") == 0) p->axis = 2u;
+            else return "a prop's axis is not x, y or z";
+        } else if (strcmp(key, "models") == 0) {
+            int32_t ids[CUSTOM_PROP_MODEL_MAX];
+            p->model_count = json_ints(j, ids, 1u, CUSTOM_PROP_MODEL_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < p->model_count && i < CUSTOM_PROP_MODEL_MAX; ++i) p->models[i] = (uint32_t)ids[i];
+        } else if (strcmp(key, "pos") == 0) json_vec3(j, p->pos);
+        else if (strcmp(key, "rot") == 0) json_vec3(j, p->rot);
+        else if (strcmp(key, "scale") == 0) {
+            json_space(j);
+            if (j->p < j->end && *j->p == '[') json_vec3(j, p->scale);
+            else p->scale[0] = p->scale[1] = p->scale[2] = (float)json_number(j);
+        } else if (strcmp(key, "rot_order") == 0) {
+            json_string(j, p->rot_order, sizeof p->rot_order);
+            const char *o = p->rot_order;
+            if (strlen(o) != 3u || strchr(o, 'x') == NULL || strchr(o, 'y') == NULL || strchr(o, 'z') == NULL)
+                return "a prop's rot_order is not an order of x, y and z";
+        } else if (strcmp(key, "trigger_pos") == 0) {
+            json_vec3(j, p->trigger_pos);
+            has_trigger = true;
+        } else if (strcmp(key, "trigger_radius") == 0) p->trigger_radius = (float)json_number(j);
+        else if (strcmp(key, "ambient_amp") == 0) p->ambient_amp = (float)json_number(j);
+        else if (strcmp(key, "ambient_period") == 0) p->ambient_period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "phase") == 0) p->phase = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "impulse") == 0) p->impulse = (float)json_number(j);
+        else if (strcmp(key, "stiffness") == 0) p->stiffness = (float)json_number(j);
+        else if (strcmp(key, "damping") == 0) p->damping = (float)json_number(j);
+        else if (strcmp(key, "max_angle") == 0) p->max_angle = (float)json_number(j);
+        else if (strcmp(key, "fall_angle") == 0) p->fall_angle = (float)json_number(j);
+        else if (strcmp(key, "fall_accel") == 0) p->fall_accel = (float)json_number(j);
+        else if (strcmp(key, "fall_slide") == 0) json_vec3(j, p->fall_slide);
+        else if (strcmp(key, "fade_model") == 0) p->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        else if (strcmp(key, "mirror") == 0) p->mirror = json_bool(j);
+        else json_skip(j, 0u);
+    }
+    if (!has_trigger) memcpy(p->trigger_pos, p->pos, sizeof p->trigger_pos);
+    if (p->model_count == 0u) return "a prop has no models";
+    return NULL;
+}
+
 static const char *parse_effects(Json *j, CustomEffects *e)
 {
     char key[32];
@@ -1175,7 +1256,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         if (strcmp(key, "fade") == 0) why = parse_fade(j, e);
         else if (strcmp(key, "flipbooks") == 0) {
             while (why == NULL && json_element(j, &each)) {
-                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 24 flipbooks";
+                if (e->flipbook_count == CUSTOM_FLIPBOOK_MAX) return "more than 64 flipbooks";
                 why = parse_flipbook(j, &e->flipbooks[e->flipbook_count++]);
                 e->mirrors |= e->flipbooks[e->flipbook_count - 1u].hidden;
             }
@@ -1198,6 +1279,11 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_particles(j, &e->particles);
         } else if (strcmp(key, "traffic") == 0) {
             why = parse_traffic(j, &e->traffic);
+        } else if (strcmp(key, "props") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (e->props.count == CUSTOM_PROP_MAX) return "more than 32 props";
+                why = parse_prop(j, &e->props.items[e->props.count++]);
+            }
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
         } else if (strcmp(key, "wind") == 0) {
@@ -1224,6 +1310,14 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             if (p == e->fade_count) return "a flipbook instance fades with a model that is not a fade piece";
             in->fade = (int32_t)p;
         }
+    }
+    for (unsigned i = 0u; i < e->props.count; ++i) {
+        CustomProp *pr = &e->props.items[i];
+        if (pr->fade < 0) continue;
+        unsigned p = 0u;
+        while (p < e->fade_count && e->fades[p].model_index != (uint32_t)pr->fade) ++p;
+        if (p == e->fade_count) return "a prop fades with a model that is not a fade piece";
+        pr->fade = (int32_t)p;
     }
     const CustomStorm *s = &e->storm;
     if (s->enabled && (s->flash_light >= (int32_t)e->light_pool_count || s->dim_light >= (int32_t)e->light_pool_count))

@@ -293,11 +293,12 @@ static void to_world(const float m[16], const float v[3], float w, float out[3])
 
 /* The scenery's light in the world space of this update's draws: under the camera
    matrix, and 1.0 higher, as the placements are. */
-static void publish_scenery(const CustomScenery *s)
+static void publish_scenery(const CustomScenery *s, uint32_t frames)
 {
     RecompStageScenery *out = &recomp_stage_scenery;
     memset(out, 0, sizeof *out);
     out->valid = s->enabled;
+    out->frames = frames;
     if (!s->enabled) return;
     float m[16];
     memcpy(m, recomp_memory(CAMERA_MATRIX, sizeof m), sizeof m);
@@ -318,7 +319,16 @@ static void publish_scenery(const CustomScenery *s)
             memcpy(at, row + 9, sizeof at);
             at[1] += 1.0f;
         } else {
-            const float turn = 3.14159265358979f / 32768.0f, pitch = (float)row[7] * turn, yaw = (float)row[8] * turn;
+            const float turn = 3.14159265358979f / 32768.0f;
+            float pitch_u = (float)row[7], yaw_u = (float)row[8];
+            if (s->light_sway_period[l] != 0u) {
+                const float phase = 6.28318530717959f * (float)(frames % s->light_sway_period[l]) /
+                    (float)s->light_sway_period[l];
+                const float sway = sinf(phase);
+                pitch_u += s->light_sway_pitch[l] * sway;
+                yaw_u += s->light_sway_yaw[l] * sway;
+            }
+            const float pitch = pitch_u * turn, yaw = yaw_u * turn;
             at[0] = sinf(yaw) * cosf(pitch);
             at[1] = sinf(pitch);
             at[2] = cosf(yaw) * cosf(pitch);
@@ -344,8 +354,9 @@ static void custom_stage_update(void)
     const uint32_t bank = XPR_BANKS + slot * XPR_BANK_STRIDE;
     const uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
     const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
-    publish_scenery(&s->scenery);
+    publish_scenery(&s->scenery, 0u);
     custom_stage_effects_begin(s, slot);
+    if (s->scenery.has_sway) publish_scenery(&s->scenery, recomp_stage_scenery.frames);
     custom_stage_screen_update(s, slot, table, count);
     for (unsigned i = 0u; i < s->model_count; ++i) {
         const CustomModel *m = &s->models[i];

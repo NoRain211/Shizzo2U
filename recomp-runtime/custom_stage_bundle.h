@@ -4,6 +4,7 @@
 
 #include "custom_stage_hazards.h"
 #include "custom_stage_particles.h"
+#include "custom_stage_props.h"
 #include "custom_stage_ribbons.h"
 #include "xbox_memory_layout.h"
 
@@ -34,7 +35,7 @@ enum {
     CUSTOM_FADE_MAX = 192,
     CUSTOM_OCCLUDER_VERTEX_MAX = 1024,
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
-    CUSTOM_FLIPBOOK_MAX = 24,
+    CUSTOM_FLIPBOOK_MAX = 64,
     CUSTOM_FLIPBOOK_FRAME_MAX = 64,
     CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
     CUSTOM_LIGHT_POOL_MAX = 16,
@@ -61,7 +62,7 @@ typedef struct CustomFadePiece {
 } CustomFadePiece;
 
 typedef struct CustomFlipbookInstance {
-    float pos[3], scale[3];
+    float pos[3], rot[3], scale[3];
     uint32_t phase;
     int32_t fade; /* the CustomFadePiece whose alpha it takes, or -1 */
 } CustomFlipbookInstance;
@@ -148,6 +149,7 @@ typedef struct CustomEffects {
     CustomParticles particles;
     CustomElectrocution electrocution;
     CustomTraffic traffic;
+    CustomProps props;
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
@@ -156,10 +158,12 @@ typedef struct CustomEffects {
 /* "scenery": the light of a converted DOA4 stage's own surfaces (section 4.1);
    the "lights" beside it then light the fighters alone. */
 typedef struct CustomScenery {
-    bool enabled, has_fog;
+    bool enabled, has_fog, has_sway;
     float sky[3], ground[3];
     uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
     unsigned light_count;
+    uint32_t light_sway_period[CUSTOM_LIGHT_COUNT];
+    float light_sway_yaw[CUSTOM_LIGHT_COUNT], light_sway_pitch[CUSTOM_LIGHT_COUNT];
     float fog_far[4], fog_middle[4]; /* color; distance */
     float fog_near, fog_amount;
 } CustomScenery;

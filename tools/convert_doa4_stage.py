@@ -785,9 +785,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
-    moving = CAR_OBJECTS.get(stage_code, set()).union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
-    if stage_code == "AQU":
-        moving |= {1, 2}
+    moving = _stage_moving_objects(stage_code)
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
     for obj_idx, obj in enumerate(info.obj_geos):
         if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
@@ -857,10 +855,18 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                     le_vb, le_ib = _used_vertices(le_vb, le_ib, stride)
                 own.append([le_vb, le_ib, subblocks, bounds, binding])
         if scripted:
+            shift_y = _TS2_PIVOT_SHIFT_Y.get(obj_idx, 0.0) if stage_code == "TS2" else 0.0
+            if shift_y != 0.0:
+                for cand in own:
+                    stride = _VERTEX_STRIDE[cand[4]]
+                    cand[0] = _shift_vb_y(cand[0], shift_y, stride)
+                    cand[3] = _vb_bounds(cand[0], stride)
             movers[obj_idx] = own
         elif own and (obj_idx in IN_PLACE.get(stage_code, ()) or not _is_loose_prop([(vb, ib[part.start * 2 : (part.start + part.count + 2) * 2], _VERTEX_STRIDE[binding])
                                        for vb, ib, parts, _, binding in own for part in parts])):
             candidates.extend(own)
+            if stage_code == "TS2" and obj_idx == 125:
+                movers[obj_idx] = [list(cand) for cand in own]
 
     # Offset flat Y=0 base planes slightly downward when a detailed 3D relief floor
     # overlaps the same XZ bounds (prevents Z-fighting on stages like DOA4 AQU).
@@ -1196,8 +1202,182 @@ SKIP_OBJECTS = {"RAY": {146}}
 # Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
 FLOOR_DUST: Dict[str, Tuple[float, Tuple[int, int, int]]] = {
     "AQU": (0.35, (255, 235, 210)),
+    "TS2": (0.70, (205, 190, 170)),
 }
 SYNTH_DUST_TEX = -1
+
+# Temple Hall (TS2): DOA4 scripted loose objects and Y offsets relative to their swing pivots.
+# Chandelier hook y=9.2303 (0x83548c90/0x82f3aa50), banner rod y=9.2209 (0x82f3b020), bell hinge y=2.2734 (0x82f34df0).
+_TS2_BANNERS = (
+    (-1.8, -8.3, 0.0, 157), (1.8, -8.3, 0.0, 165),
+    (-1.8, -6.5, 45.0, 170), (1.8, -6.5, -45.0, 175),
+    (-2.4, -4.9, 90.0, 180), (2.4, -4.9, -90.0, 185),
+    (-3.4, -2.9, 90.0, 190), (3.4, -2.9, -90.0, 195),
+)
+_TS2_CHANDELIERS = ((-4.0, 9.2303, 1.0), (0.0, 9.2303, 1.0), (4.0, 9.2303, 1.0), (-1.8, 9.2303, -3.5), (1.8, 9.2303, -3.5))
+_TS2_CANDLES = ((-2.2876, 1.7899, -7.3005), (-1.7326, 1.6399, -7.4103), (1.7326, 1.6399, -7.4103), (2.2876, 1.7899, -7.3005))
+_TS2_PLUMES = (
+    # DOA4 0x82f3c680 (smoke[0..6]; smoke[7] is zero-positioned in DOA4): (pos, scale, period=round(40/speed)).
+    ((-0.73, 2.90, -8.70), (0.7, 0.5, 0.6667), 267),
+    ((-0.50, 3.00, -8.60), (0.4, 0.4, 0.6667), 229),
+    ((-0.45, 2.80, -8.60), (0.8, 0.5, 0.6667), 400),
+    ((0.62, 2.90, -8.67), (0.3, 0.4, 0.6667), 160),
+    ((0.78, 2.90, -8.80), (0.5, 0.5, 0.6667), 267),
+    ((0.53, 3.00, -8.60), (0.5, 0.5, 0.6667), 229),
+    ((0.50, 2.85, -8.60), (0.7, 0.5, 0.6667), 400),
+)
+_TS2_BELLS = (
+    # DOA4 0x82f34f20: (base_pos, yaw_deg, arena_side, trigger_pos).
+    ((-6.3969, 0.0, 1.8101), -70.0, 0, (-5.8, 0.0, 1.6)),
+    ((6.3550, 0.0, 2.0150), 70.0, 4, (5.8, 0.0, 1.8)),
+)
+_TS2_BELL_FRAME = (
+    (128, (-0.0123, 0.12, 0.0239)),
+    (114, (0.0, 2.4413, 0.0277)),
+    (129, (1.2743, 1.9766, 0.0282)),
+    (130, (-1.2708, 1.9766, 0.0282)),
+)
+_TS2_BALCONY_PANELS = (
+    (210, (-1.7647, 11.1835, 4.3344)),
+    (211, (-0.4943, 11.1835, 4.3344)),
+    (212, (0.7761, 11.1835, 4.3344)),
+    (213, (2.0465, 11.1835, 4.3344)),
+)
+_TS2_PIVOT_SHIFT_Y: Dict[int, float] = {
+    60: -4.4860, 132: -4.9803, 133: -5.0360,
+    159: -0.7209, 160: -2.6919,
+    **{obj: -3.3782 for _, _, _, obj in _TS2_BANNERS},
+    126: -1.0875, 127: -1.0875,
+}
+_TS2_MOVING = (
+    set(range(16, 56))
+    | {60, 114, 124, 126, 127, 128, 129, 130, 131, 132, 133}
+    | {158, 159, 160}
+    | {obj for _, _, _, obj in _TS2_BANNERS}
+    | {205, 208, 209, 210, 211, 212, 213}
+)
+
+
+def _stage_moving_objects(code: str) -> set:
+    moving = CAR_OBJECTS.get(code, set()).union(*(book[1] for book in FLIPBOOKS.get(code, ())))
+    if code == "AQU":
+        moving |= {1, 2}
+    elif code == "TS2":
+        moving |= _TS2_MOVING
+    return moving
+
+
+def _rot_y_vec(x: float, y: float, z: float, yaw_deg: float) -> Tuple[float, float, float]:
+    r = math.radians(yaw_deg)
+    c, s = math.cos(r), math.sin(r)
+    return (x * c + z * s, y, -x * s + z * c)
+
+
+def _side_fade_models(shapes, pieces, outline) -> Dict[int, int]:
+    """Map single arena wall side index -> fade piece model_index."""
+    by_side: Dict[int, int] = {}
+    for piece in pieces:
+        sides = _behind(shapes[piece["model_index"]], outline)
+        if len(sides) == 1:
+            by_side.setdefault(sides[0], piece["model_index"])
+    return by_side
+
+
+def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+    """DOA4 TS2 loose props, smoke plumes, candles, chandeliers, banners, and reactive side bells."""
+    extra_models: List[Dict[str, object]] = []
+    books: List[Dict[str, object]] = []
+    props: List[Dict[str, object]] = []
+    side_fade = _side_fade_models(shapes, pieces, outline)
+
+    # Static candle wax bodies (obj 205), intact upper balcony panels (210..213), and extra obj 125 copies.
+    for pos in _TS2_CANDLES:
+        for m in movers.get(205, ()):
+            extra_models.append({"model_index": m, "pos": list(pos)})
+    for obj, pos in _TS2_BALCONY_PANELS:
+        for m in movers.get(obj, ()):
+            extra_models.append({"model_index": m, "pos": list(pos), "rot": [0.0, 180.0, 0.0]})
+    for pos, yaw in (((3.6, 9.85, -1.15), 24.0), ((-3.5, 9.85, -1.15), -24.0)):
+        for m in movers.get(125, ()):
+            extra_models.append({"model_index": m, "pos": list(pos), "rot": [0.0, yaw, 0.0], "scale": [1.02, 1.21, 1.0]})
+
+    # 7 altar smoke plumes (obj 16..55, 40 frames), grouped by period.
+    plume_objs = list(range(16, 56))
+    if all(obj in movers for obj in plume_objs):
+        by_period: Dict[int, List[Dict[str, object]]] = {}
+        for i, (pos, scale, period) in enumerate(_TS2_PLUMES):
+            by_period.setdefault(period, []).append({"pos": list(pos), "scale": list(scale), "phase": (i * 37) % period})
+        for frames in zip(*(movers[obj] for obj in plume_objs)):
+            for period, instances in by_period.items():
+                books.append({"frames": list(frames), "period": period, "instances": instances})
+
+    # 4 flickering altar candle flames (obj 208) and additive halos (obj 209).
+    for obj, dy, wobble, wp in (
+        (208, 0.4248, [2.5, 8.0, 5.0], [37, 53, 41]),
+        (209, 0.5431, [0.0, 0.0, 4.0], [0, 0, 47]),
+    ):
+        for m in movers.get(obj, ()):
+            books.append({
+                "frames": [m], "period": 1, "wobble": wobble, "wobble_period": wp,
+                "instances": [{"pos": [x, round(y + dy, 4), z], "phase": i * 19} for i, (x, y, z) in enumerate(_TS2_CANDLES)],
+            })
+
+    # 5 swinging chandeliers (obj 131 chain, 60 body, 132 finial, 133 glow) pivoted at y=9.2303.
+    # shortcut: DOA4's pendulum impulse constants are approximated with a gentle ambient sway.
+    for obj in (131, 60, 132, 133):
+        for m in movers.get(obj, ()):
+            books.append({
+                "frames": [m], "period": 1, "wobble": [1.6, 0.0, 1.4], "wobble_period": [210, 0, 260],
+                "instances": [{"pos": list(pos), "phase": i * 47} for i, pos in enumerate(_TS2_CHANDELIERS)],
+            })
+
+    # 8 hanging temple banners (shared 158, 159, 160 + unique panels) pivoted at y=9.2209.
+    banner_wobble = {"wobble": [2.2, 0.0, 0.8], "wobble_period": [190, 0, 250], "rot_order": "xyz"}
+    for obj in (158, 159, 160):
+        for m in movers.get(obj, ()):
+            books.append({
+                "frames": [m], "period": 1, **banner_wobble,
+                "instances": [{"pos": [x, 9.2209, z], "rot": [0.0, yaw, 0.0], "phase": i * 31}
+                              for i, (x, z, yaw, _) in enumerate(_TS2_BANNERS)],
+            })
+    for i, (x, z, yaw, obj) in enumerate(_TS2_BANNERS):
+        for m in movers.get(obj, ()):
+            books.append({
+                "frames": [m], "period": 1, **banner_wobble,
+                "instances": [{"pos": [x, 9.2209, z], "rot": [0.0, yaw, 0.0], "phase": i * 31}],
+            })
+
+    # 2 side bells: static frames (128, 114, 129, 130) with wall fade, plus reactive swinging gongs (124, 126, 127).
+    for obj, (lx, ly, lz) in _TS2_BELL_FRAME:
+        for m in movers.get(obj, ()):
+            instances = []
+            for (bx, by, bz), yaw, side, _ in _TS2_BELLS:
+                rx, ry, rz = _rot_y_vec(lx, ly, lz, yaw)
+                inst: Dict[str, object] = {"pos": [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)], "rot": [0.0, yaw, 0.0]}
+                if side in side_fade:
+                    inst["fade_model"] = side_fade[side]
+                instances.append(inst)
+            books.append({"frames": [m], "period": 1, "instances": instances})
+
+    gong_models = [m for obj in (124, 126, 127) for m in movers.get(obj, ())]
+    if gong_models:
+        for bi, ((bx, by, bz), yaw, side, trig) in enumerate(_TS2_BELLS):
+            rx, ry, rz = _rot_y_vec(0.0, 2.2734, 0.0242, yaw)
+            pivot = [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)]
+            for start in range(0, len(gong_models), 4):
+                prop: Dict[str, object] = {
+                    "kind": "swing", "axis": "x", "models": gong_models[start : start + 4],
+                    "pos": pivot, "rot": [0.0, yaw, 0.0], "rot_order": "xyz",
+                    "trigger_pos": list(trig), "trigger_radius": 1.8,
+                    "ambient_amp": 1.5, "ambient_period": 240, "phase": bi * 120,
+                    # shortcut: DOA4 bell spring/damping (0x82f34e10..4e40) mapped to single-axis pendulum.
+                    "impulse": 6.0, "stiffness": 0.03, "damping": 0.985, "max_angle": 30.0,
+                }
+                if side in side_fade:
+                    prop["fade_model"] = side_fade[side]
+                props.append(prop)
+
+    return extra_models, books, props
 
 
 def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
@@ -1466,6 +1646,15 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
         effects, origin = manifest.setdefault("effects", {}), meta.get("origin", (0.0, 0.0, 0.0))
         pieces = effects.get("fade", {}).get("pieces", ())
         effects["flipbooks"] = _flipbooks(code, movers, shapes, pieces, origin, outline)
+    if code == "TS2" and movers:
+        effects = manifest.setdefault("effects", {})
+        pieces = effects.get("fade", {}).get("pieces", ())
+        extra_models, ts2_books, ts2_props = _ts2_scripts(movers, shapes, pieces, outline)
+        models.extend(extra_models)
+        if ts2_books:
+            effects.setdefault("flipbooks", []).extend(ts2_books)
+        if ts2_props:
+            effects.setdefault("props", []).extend(ts2_props)
     if dust_model is not None:
         effects = manifest.setdefault("effects", {})
         effects["particles"] = _floor_dust_manifest(code, dust_model)
