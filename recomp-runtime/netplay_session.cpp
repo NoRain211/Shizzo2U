@@ -123,7 +123,6 @@ struct RollbackSession {
     bool stopPending = false, stopRequested = false, lockstepStopped = false;
     std::uint32_t lockstepStopFrame = UINT32_MAX, stopSource = UINT32_MAX, stopAppliedFrame = UINT32_MAX;
     LiveStop liveStop = LiveStop::None;
-    bool saveRefused = false; // profile save refused on a mispredicted frame; later opens in that frame refuse too
     std::chrono::steady_clock::time_point liveTailUntil{};
     // Live: the goodbye this side sent, which the tail sends again as it ends.
     bool liveTailTell = false, liveTailLeaving = false;
@@ -525,7 +524,6 @@ static void finishLiveSession()
     rollback.cur.liveStop = LiveStop::None;
     rollback.cur.frontier = 0u;
     rollback.cur.pendingCheckFrame = 0u;
-    rollback.cur.saveRefused = false;
     rollback.cur.stopPending = rollback.cur.stopRequested = rollback.cur.lockstepStopped = false;
     rollback.cur.pads[0] = rollback.cur.pads[1] = RecompInputGamepad{};
     recomp_rollback_ring_end();
@@ -953,8 +951,8 @@ static bool confirmSaveFrame()
         recomp_netplay_receive(&rollback.net, &s);
         repeatPads(sent);
         stalled(began);
-        // Live: if the peer left or ended while waiting, allow the save; if this frame already refused, keep refusing.
-        if (endRequested()) return !rollback.cur.saveRefused;
+        // Live: the peer left or ended while waiting; allow the save unless a pad already proved this frame wrong.
+        if (endRequested()) return s.rewind_to > running;
         const auto now = std::chrono::steady_clock::now();
         const auto interval = repeatInterval();
         auto until = now + std::chrono::milliseconds(4);
@@ -962,10 +960,9 @@ static bool confirmSaveFrame()
         waitForPeer(until, true);
     }
     resumed(began);
-    // Live: keep refusing later opens in the same mispredicted frame without telling the peer again.
-    if (endRequested()) return !rollback.cur.saveRefused;
+    // Live: the same answer for later opens in this frame, without telling the peer again.
+    if (endRequested()) return s.rewind_to > running;
     if (s.rewind_to <= running) {
-        rollback.cur.saveRefused = true;
         failSession(RECOMP_LIVE_END_SAVE);
         return false;
     }
