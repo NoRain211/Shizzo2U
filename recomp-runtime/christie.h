@@ -22,8 +22,10 @@ bool recomp_christie_enabled(void);
    outside the game's 15-slot stat-indexed table (0x8a388c). */
 bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume);
 /* Run select_cancel_confirmation (0x11ff70) for a record, keeping a cancelled
-   Random pick off Christie's replacement slot. */
-void recomp_christie_cancel_confirmation(uint32_t record, RecompFunction original);
+   Random pick off Christie's replacement slot. Returns true when a cancelled
+   Random pick was restored so callers do not treat the restored fighter as the
+   cancelled selection. */
+bool recomp_christie_cancel_confirmation(uint32_t record, RecompFunction original);
 /* A hash of her installed files, 0 without them: netplay pairs only games
    with the same import. */
 uint64_t recomp_christie_digest(void);

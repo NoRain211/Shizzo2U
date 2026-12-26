@@ -73,6 +73,7 @@ static void build_grid(void)
     christie.has_random_row = false;
     christie.random_row = RANDOM;
     christie.confirm_active = false;
+    memset(christie.random_saved, 0, sizeof christie.random_saved);
     sub_0011E640();
     *recomp_memory(CHARACTER_ICON + CHRISTIE, 1u) = christie.enabled ? CHRISTIE_ICON : NO_ICON;
     christie_write_lists();
@@ -219,12 +220,13 @@ static void restore_previous_picks_online(void)
     finish_random_restores(targets);
 }
 
-void recomp_christie_cancel_confirmation(uint32_t record, RecompFunction original)
+bool recomp_christie_cancel_confirmation(uint32_t record, RecompFunction original)
 {
     if (!is_select_record(record) || !random_slot_replaced()) {
         original();
-        return;
+        return false;
     }
+    const uint32_t pad = (record - SELECT_RECORD_BASE) / SELECT_RECORD_STRIDE;
     const uint8_t beforePicks = *recomp_memory(record + SELECT_RECORD_PICKS, 1u);
     uint8_t savedGroups[16];
     memcpy(savedGroups, recomp_memory(record, 16u), 16u);
@@ -232,14 +234,26 @@ void recomp_christie_cancel_confirmation(uint32_t record, RecompFunction origina
     const uint8_t savedCostume = *recomp_memory(record + RECORD_COSTUME, 1u);
     const uint8_t savedCursor = *recomp_memory(record + RECORD_CURSOR, 1u);
     original();
-    if (beforePicks == 0u) return;
+    if (beforePicks == 0u) return false;
     const uint8_t afterPicks = *recomp_memory(record + SELECT_RECORD_PICKS, 1u);
-    if (afterPicks + 1u != beforePicks) return;
-    if (*recomp_memory(record + RECORD_CHAR, 1u) != RANDOM) return;
-    memcpy(recomp_memory(record, 16u), savedGroups, 16u);
-    *recomp_memory(record + RECORD_CHAR, 1u) = savedCharacter;
-    *recomp_memory(record + RECORD_COSTUME, 1u) = savedCostume;
-    *recomp_memory(record + RECORD_CURSOR, 1u) = savedCursor;
+    if (afterPicks + 1u != beforePicks) return false;
+    if (*recomp_memory(record + RECORD_CHAR, 1u) != RANDOM) {
+        if (afterPicks < PICK_SIDE) christie.random_saved[pad][afterPicks].valid = false;
+        return false;
+    }
+    if (afterPicks < PICK_SIDE && christie.random_saved[pad][afterPicks].valid) {
+        const RandomSavedRecord *saved = &christie.random_saved[pad][afterPicks];
+        memcpy(recomp_memory(record, 16u), saved->groups, 16u);
+        *recomp_memory(record + RECORD_CHAR, 1u) = saved->character;
+        *recomp_memory(record + RECORD_COSTUME, 1u) = saved->costume;
+        *recomp_memory(record + RECORD_CURSOR, 1u) = saved->cursor;
+        christie.random_saved[pad][afterPicks].valid = false;
+    } else {
+        memcpy(recomp_memory(record, 16u), savedGroups, 16u);
+        *recomp_memory(record + RECORD_CHAR, 1u) = savedCharacter;
+        *recomp_memory(record + RECORD_COSTUME, 1u) = savedCostume;
+        *recomp_memory(record + RECORD_CURSOR, 1u) = savedCursor;
+    }
     *recomp_memory(record + RECORD_RANDOM_HIDDEN, 1u) = 0u;
     uint32_t recordArgument = record;
     const RecompRegisters savedRegisters = recomp_runtime.registers;
@@ -250,6 +264,7 @@ void recomp_christie_cancel_confirmation(uint32_t record, RecompFunction origina
         *recomp_memory(SELECT_PANEL_STATE_BASE + slot * SELECT_PANEL_STATE_STRIDE + SELECT_PANEL_PREVIEW_ACTIVE, 1u) = 1u;
         *recomp_memory(SELECT_PREVIEW_VISIBLE_BASE + slot * SELECT_PREVIEW_STRIDE, 1u) = 1u;
     }
+    return true;
 }
 
 /* Up is -1 and Down 1, Down winning, as the handler reads them. */
@@ -310,7 +325,10 @@ static bool try_random_shortcut(uint32_t state, uint32_t record)
     }
     uint8_t *row_ptr = recomp_memory(CURSOR_GRID_ROW + saved_cursor, 1u);
     const uint8_t saved_row = *row_ptr;
-    const uint8_t saved_group = *recomp_memory(record + saved_cursor, 1u);
+    const uint8_t before_picks = *recomp_memory(record + SELECT_RECORD_PICKS, 1u);
+    uint8_t saved_groups[16];
+    memcpy(saved_groups, recomp_memory(record, 16u), 16u);
+    const uint8_t saved_group = saved_groups[saved_cursor];
     const uint8_t saved_char = *recomp_memory(record + RECORD_CHAR, 1u);
     const uint8_t saved_costume = *recomp_memory(record + RECORD_COSTUME, 1u);
 
@@ -331,6 +349,16 @@ static bool try_random_shortcut(uint32_t state, uint32_t record)
     *cursor_ptr = saved_cursor;
     *recomp_memory(record + RECORD_CHAR, 1u) = saved_char;
     *recomp_memory(record + RECORD_COSTUME, 1u) = saved_costume;
+    if (ok != 0u && is_select_record(record) && before_picks < PICK_SIDE &&
+        *recomp_memory(record + SELECT_RECORD_PICKS, 1u) == before_picks + 1u) {
+        const uint32_t pad = (record - SELECT_RECORD_BASE) / SELECT_RECORD_STRIDE;
+        RandomSavedRecord *slot_saved = &christie.random_saved[pad][before_picks];
+        slot_saved->valid = true;
+        memcpy(slot_saved->groups, saved_groups, 16u);
+        slot_saved->character = saved_char;
+        slot_saved->costume = saved_costume;
+        slot_saved->cursor = saved_cursor;
+    }
     if (ok != 0u && pick_slot < SELECT_PANEL_COUNT) {
         /* Match retail select_state_choose_character (0x123ab5..0x123ada), which
            hides the hovered preview before select_confirm_character runs. Without

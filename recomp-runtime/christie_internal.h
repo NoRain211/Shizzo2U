@@ -413,6 +413,14 @@ typedef struct ChristieAssets {
     bool has_command_list;
 } ChristieAssets;
 
+typedef struct RandomSavedRecord {
+    bool valid;
+    uint8_t groups[16];
+    uint8_t character;
+    uint8_t costume;
+    uint8_t cursor;
+} RandomSavedRecord;
+
 typedef struct ChristieState {
     bool enabled;
     bool press_down;
@@ -423,6 +431,7 @@ typedef struct ChristieState {
     bool confirm_active;
     uint8_t confirm_saved_cursor;
     uint8_t confirm_saved_row;
+    RandomSavedRecord random_saved[SELECT_RECORD_COUNT][PICK_SIDE];
     uint8_t tag_costume;
     char folder[1024];
     unsigned costumes;
