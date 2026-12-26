@@ -808,7 +808,8 @@ class OptionalDiscBuildTests(unittest.TestCase):
 
         call = Mock(return_value=0)
         with patch("build_game.discover_discs", side_effect=AssertionError("should not need auto-search")), \
-                patch("optional_discs.discover_discs", side_effect=AssertionError("should not need auto-search")):
+                patch("optional_discs.discover_discs", side_effect=AssertionError("should not need auto-search")), \
+                patch("optional_discs._christie_current", return_value=True):
             result, _output = self.run_main(["--update"], call)
         self.assertEqual(result, 0)
         commands = [c.args[0][1:] for c in call.call_args_list]

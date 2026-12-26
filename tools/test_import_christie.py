@@ -913,6 +913,24 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(bank.u16(out, hdr[2] + 6), 0x40)
         self.assertEqual(bank.u16(out, hdr[2] + 2), 0x64)
 
+    def test_resolve_reaction_override_handles_per_column_and_scalar_maps(self):
+        overrides = {0x88: {2: 0x1}, 0x22f: 0x40}
+        self.assertIsNone(bank.resolve_reaction_override(None, 0x88, 2))
+        self.assertEqual(bank.resolve_reaction_override(overrides, 0x88, 2), 0x1)
+        self.assertIsNone(bank.resolve_reaction_override(overrides, 0x88, 0))
+        self.assertEqual(bank.resolve_reaction_override(overrides, 0x22f, 5), 0x40)
+        self.assertEqual(bank.resolve_reaction_override(overrides, 0x22f, 7), 0x40)
+        self.assertIsNone(bank.resolve_reaction_override(overrides, 0x230, 0))
+
+    def test_christie_reaction_overrides_cover_guard_breaks_and_ground_reactions(self):
+        ov = importer.REACTION_OVERRIDES
+        self.assertEqual(ov[0x88][2], 0x1)
+        self.assertEqual(ov[0x8a][2], 0x1)
+        self.assertEqual(ov[0x22f], {5: 0x40, 7: 0x40})
+        self.assertEqual(ov[0x16a], {0: 0x14c, 1: 0x14e, 3: 0x14c, 4: 0x14e})
+        self.assertEqual(ov[0x231][3], 0x82)
+        self.assertEqual(ov[0x234], {10: 0x18c, 11: 0x18d})
+
     def test_extra_voice_cues_exclude_common_sfx_and_drop_0x58(self):
         self.assertTrue(all(cue >= 0x1000 for cue in importer.EXTRA_VOICE_CUES))
         self.assertEqual(importer.COMMON_SOUND_OVERRIDES, {0x4e: 0x4e, 0x58: None})

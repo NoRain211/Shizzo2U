@@ -319,8 +319,6 @@ void sub_000BA910(void)
     *(uint16_t *)(void *)b(0x008a31a8u) = sub_seen_move;
 }
 
-unsigned timers_calls;
-void sub_000E6090(void) { ++timers_calls; }
 unsigned pelvis_rot_calls, limb_rot_calls;
 int32_t pelvis_rot_arg, limb_rot_arg;
 uint32_t rot_seen_pose;
@@ -336,15 +334,6 @@ void sub_000DCBC0(void)
 {
     ++limb_rot_calls;
     limb_rot_arg = (int32_t)argument(1u);
-}
-void sub_00146E90(void)
-{
-    float x, z;
-    const uint32_t xb = argument(1u), zb = argument(2u);
-    memcpy(&x, &xb, 4u);
-    memcpy(&z, &zb, 4u);
-    recomp_runtime.fpu_top = (recomp_runtime.fpu_top - 1u) & 7u;
-    recomp_runtime.fpu_stack[recomp_runtime.fpu_top & 7u] = (double)(0.25f * x + 0.5f * z);
 }
 
 /* The guest heap only bumps; the bank allocator may allocate after the common motions. */

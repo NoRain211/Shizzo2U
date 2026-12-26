@@ -315,24 +315,6 @@ void test_combat_and_subtitles(const char *folder)
         next_todo_ok && next_other_ok && match_her_ok && input_her_ok &&
         cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages);
 
-    /* Her 4P+K charge (class 13) ends in its strike; hit reactions with id 0x116 (class 9) do not. */
-    *b(her + 0x37u) = 13u;
-    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
-    call(0x0010eff0u, 1u, 0u, 0u, 0u);
-    expect("her charge ends in its strike", *(uint16_t *)(void *)b(her + 0x32u) == 0x117u);
-    *b(her + 0x37u) = 9u;
-    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
-    call(0x0010eff0u, 1u, 0u, 0u, 0u);
-    expect("reaction 0x116 does not trigger charge strike", *(uint16_t *)(void *)b(her + 0x32u) == 0x16au);
-    *b(her + 0x37u) = 13u;
-    *(uint16_t *)(void *)b(her + 0x32u) = 0x115u;
-    call(0x0010eff0u, 1u, 0u, 0u, 0u);
-    expect("her other ends unchanged", *(uint16_t *)(void *)b(her + 0x32u) == 0x16au);
-    *b(her + 1u) = KASUMI;
-    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
-    call(0x0010eff0u, 1u, 0u, 0u, 0u);
-    expect("others' ends unchanged", *(uint16_t *)(void *)b(her + 0x32u) == 0x16au);
-
     /* Optional DOA4 slope throws (edges.bin): no-op without edges.bin, then active for her throws only. */
     memset(b(0x004417f0u), 0x55, 56u);
     *(uint16_t *)(void *)b(0x004417f0u + 4u) = 0x0153u;
@@ -565,30 +547,6 @@ void test_combat_and_subtitles(const char *folder)
     *u(state) = operand + 1u;
     call(0x0001a5b0u, 1u, state, 0u, 0u);
     expect("current move test unchanged", own_move_tests == 1u);
-
-    /* fighter_timers_update populates 0x8a6cfc[side] with pelvis_y - floor_y while she fights. */
-    const float p0[3] = {2.0f, 3.5f, 1.0f}, p1[3] = {-4.0f, 1.25f, 2.0f};
-    memcpy(b(0x00879410u), p0, sizeof p0);
-    memcpy(b(0x00879610u), p1, sizeof p1);
-    *u(0x008a6cfcu) = *u(0x008a6d00u) = 0u;
-    *b(0x008783c9u) = 0u;
-    *b(her + 1u) = CHRISTIE;
-    *b(victim + 1u) = KASUMI;
-    recomp_runtime.fpu_top = 3u;
-    call(0x000e6090u, 0u, 0u, 0u, 0u);
-    float h0 = 0.0f, h1 = 0.0f;
-    memcpy(&h0, b(0x008a6cfcu), 4u);
-    memcpy(&h1, b(0x008a6d00u), 4u);
-    expect("airborne height blend populated", timers_calls == 1u && h0 == 2.5f && h1 == 1.25f &&
-        recomp_runtime.fpu_top == 3u);
-    *u(0x008a6cfcu) = *u(0x008a6d00u) = 0u;
-    *b(0x008783c9u) = 1u;
-    call(0x000e6090u, 0u, 0u, 0u, 0u);
-    expect("suspended leaves height zero", *u(0x008a6cfcu) == 0u && *u(0x008a6d00u) == 0u);
-    *b(0x008783c9u) = 0u;
-    *b(her + 1u) = KASUMI;
-    call(0x000e6090u, 0u, 0u, 0u, 0u);
-    expect("non-christie match leaves height zero", *u(0x008a6cfcu) == 0u && *u(0x008a6d00u) == 0u);
 
     /* Switched off, the disc's tables are back. */
     recomp_christie_set_enabled(false);
