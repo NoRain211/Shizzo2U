@@ -32,6 +32,7 @@ from costume_format import (
     CAT_LIMIT,
     MAX_CHAIN_LINKS,
     PHYSICS_POOL_LIMIT,
+    SLOT_OBJECTS,
     XPR_DATA_LIMIT,
     XPR_SLOT_LIMIT,
     apa_block,
@@ -44,6 +45,7 @@ from costume_format import (
     physics_pool_bytes,
     pose_tables,
     read_joints,
+    remap_model_object,
     require_numpy,
     rgba8,
     u32,
@@ -307,6 +309,79 @@ class Costume:
             )
 
 
+def prune_unused_objects(model):
+    """Drop DOA4 meshes no draw list, joint, physics or cloth layer references."""
+    if getattr(model, "obj_map", None) is not None:
+        return 0
+    total = len(model.mesh)
+    refs = set(model.high.values()) | set(model.low.values()) | set(model.shadow.values()) | set(model.joint.values())
+    for items in getattr(model, "extra", {}).values():
+        refs.update(obj for _bone, obj in items)
+    orig_base = getattr(model, "orig_base", model.base)
+    for entry in getattr(model, "entries", ()):
+        kind, off, obj, src, tag = entry
+        refs.add(obj)
+        if len(entry) >= 5 and tag not in (2, 3):
+            anchor, = x360.u32s(src, off + 0x44, 1)
+            if anchor:
+                refs.add(src[off + 2] + (orig_base if obj >= orig_base else 0))
+    for high, low, _ in low_maps(model):
+        refs.update((high, low))
+    mcl = mcl_objects(model)
+    if mcl is None:
+        return 0
+    refs.update(mcl)
+    if getattr(model, "cats", None):
+        for slot in range(5):
+            info = mpp_info(model, slot)
+            if info:
+                refs.add(info[2])
+    keep = [i for i in range(total) if i in refs]
+    removed = total - len(keep)
+    if not removed:
+        return 0
+    remap = [None] * total
+    for new, old in enumerate(keep):
+        remap[old] = new
+    model.orig_base = orig_base
+    model.obj_map = remap
+    model.obj_source = [
+        (0, old) if old < orig_base else (1, old - orig_base)
+        for old in keep
+    ]
+    model.base = sum(1 for old in keep if old < orig_base)
+    model.mesh = [model.mesh[old] for old in keep]
+    model.vertices = [model.vertices[old] for old in keep]
+    model.world = [model.world[old] for old in keep]
+    model.high = {b: remap[obj] for b, obj in model.high.items()}
+    model.low = {b: remap[obj] for b, obj in model.low.items()}
+    model.shadow = {b: remap[obj] for b, obj in model.shadow.items()}
+    model.joint = {b: remap[obj] for b, obj in model.joint.items()}
+    model.bone = {remap[obj]: bone for obj, bone in model.bone.items() if remap[obj] is not None}
+    model.local = {remap[obj] for obj in model.local}
+    model.extra = {
+        key: [(bone, remap[obj]) for bone, obj in items]
+        for key, items in getattr(model, "extra", {}).items()
+    }
+    model.entries = [
+        (kind, off, remap[obj], src, tag)
+        for kind, off, obj, src, tag in model.entries
+    ]
+    model.notes.append(f"{removed} unreferenced objects removed")
+    return removed
+
+
+def check_object_limit(model):
+    effect_pack = getattr(model, "effect_pack", None)
+    effect_count = len(effect_pack.objects) if effect_pack is not None else 0
+    total = len(model.mesh) + effect_count
+    if total > SLOT_OBJECTS:
+        raise ValueError(
+            f"costume has {total} objects ({len(model.mesh)} mesh + {effect_count} effect), "
+            f"exceeding {SLOT_OBJECTS}-object fighter slot table"
+        )
+
+
 def sphere(points):
     center = (points.min(0) + points.max(0)) * 0.5
     radius = np.linalg.norm(points.astype(float) - center, axis=1).max()
@@ -466,6 +541,7 @@ def object_data(model, i, at, vo, tex_ids, *, nw=0):
 
 
 def make_xpr(model):
+    check_object_limit(model)
     effect_pack = getattr(model, "effect_pack", None)
     effect_objects = effect_pack.objects if effect_pack is not None else ()
     effect_textures = effect_pack.textures if effect_pack is not None else ()
@@ -546,7 +622,7 @@ def mpp_info(model, slot):
         first, = x360.u32s(cat, off + 24, 1)
         if x360.u32s(cat, off + first, 1)[0] == 0xFFFFFFFF:
             return None
-        return cat, off, obj + base, mode, count
+        return cat, off, remap_model_object(model, obj + base), mode, count
     return None
 
 
@@ -874,14 +950,16 @@ def _protected_morph_objects(model):
     if mcl_objs is None:
         return None
     protected = set(model.joint.values()) | mcl_objs
-    base = getattr(model, "base", 0)
     for entry in model.entries:
         obj = entry[2]
         protected.add(obj)
         if len(entry) >= 5 and entry[4] not in (2, 3):
             anchor, = x360.u32s(entry[3], entry[1] + 0x44, 1)
             if anchor:
-                protected.add(entry[3][entry[1] + 2] + (base if obj >= base else 0))
+                anchor_obj = entry[3][entry[1] + 2]
+                if obj >= model.base:
+                    anchor_obj += getattr(model, "orig_base", model.base)
+                protected.add(remap_model_object(model, anchor_obj))
     for hi, lo, _ in low_maps(model):
         protected.add(hi)
         protected.add(lo)
@@ -1031,6 +1109,7 @@ def joint_section(model, template):
 def make_cat(model, template, *, joint_template=None):
     if u32(template, 0) != 0x20:
         raise ValueError("template is not a plain DOA2U 0x20 CAT")
+    check_object_limit(model)
     effect_pack = getattr(model, "effect_pack", None)
     has_skeleton = bool(getattr(model, "skeleton", None))
     pair_slots = 6 + int(has_skeleton) + int(effect_pack is not None)
@@ -1058,11 +1137,6 @@ def make_cat(model, template, *, joint_template=None):
         add(8, model.skeleton)
     if effect_pack is not None:
         base_obj = len(model.mesh)
-        if base_obj + len(effect_pack.objects) > 128:
-            raise ValueError(
-                f"tag 0x10 effect objects ({base_obj}..{base_obj + len(effect_pack.objects) - 1}) "
-                "exceed 128-object fighter slot table"
-            )
         add(0x10, bytes(base_obj + i for i in effect_pack.tag10_local))
     for j, pair in enumerate(pairs):
         struct.pack_into("<2I", section, 8 * j, *pair)
@@ -1261,6 +1335,8 @@ def verify_converted(model, template, xpr, cat):
     res, _mdl, _mdlsize, objects = parse_xpr(xpr)
     if len(objects) != len(model.mesh) + len(effect_objects):
         raise ValueError("object count mismatch")
+    if len(objects) > SLOT_OBJECTS:
+        raise ValueError(f"XPR has {len(objects)} objects, exceeding {SLOT_OBJECTS}-object fighter slot table")
     tex = [p for k, p, _ in res if k == 4]
     if len(tex) != len(model.textures) + len(effect_textures):
         raise ValueError("texture count mismatch")
@@ -1580,6 +1656,7 @@ def convert_doa4_costume(
     head = x360.Xpr2.from_bytes(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
     model = Costume(body, body_cat, head, head_cat, head_bow_override=head_bow_override)
     model.effect_pack = effect_pack
+    prune_unused_objects(model)
     if host == "cri":
         if christie_skeleton is None or len(christie_skeleton) != 0x180:
             raise ValueError("Christie conversion requires a 0x180-byte tag-8 skeleton from private/christie/cos00.cat")

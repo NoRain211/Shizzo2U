@@ -929,6 +929,55 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(len(set(model.shadow.values())), 15)
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_pruned_physics_chain_remaps_target_and_anchor_objects(self):
+        np = costume_format.np
+        src = bytearray(136)
+        struct.pack_into(">4B", src, 0, 1, 0, 4, 1)  # anchor local OBJ 4
+        struct.pack_into(">I", src, 0x44, (1 << 24) | 48)
+        struct.pack_into(">II", src, 0x50, 100, 132)
+        struct.pack_into(">f", src, 116, 999)
+        model = SimpleNamespace(
+            entries=[(1, 0, 2, src, 65535)],
+            cats=[], notes=[], local=set(), shortened=[], shift=None,
+            base=3, orig_base=6,
+            obj_map=[None, None, 0, None, 1, 2, 3, None],
+            obj_source=[(0, 2), (0, 4), (0, 5), (1, 0)],
+        )
+        seen = []
+        def indices(_model, obj, refs):
+            seen.append((obj, refs.tolist()))
+            return np.array([1])
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=indices):
+            out = costume_doa4_cloth.physics_section(model)
+        record, = struct.unpack_from("<I", out, 4)
+        tag, obj = struct.unpack_from("<HH", out, struct.unpack_from("<I", out, record + 0x4C)[0])
+        self.assertEqual((tag, obj), (65535, 2))
+        self.assertEqual(out[record + 2], 1)  # anchor remapped from OBJ 4 to OBJ 1
+        self.assertEqual(seen[0][0], 2)
+        self.assertEqual(seen[1], (1, [(1 << 24) | 48]))
+
+        # Head-range target (pruned OBJ 3 = original OBJ 6) anchors to local head OBJ 1
+        # (original OBJ 7 = pruned OBJ 4), using orig_base rather than post-prune base.
+        head_src = bytearray(136)
+        struct.pack_into(">4B", head_src, 0, 1, 0, 1, 1)  # local head OBJ 1 -> orig OBJ 7
+        struct.pack_into(">I", head_src, 0x44, (1 << 24) | 48)
+        struct.pack_into(">II", head_src, 0x50, 100, 132)
+        struct.pack_into(">f", head_src, 116, 999)
+        head_model = SimpleNamespace(
+            entries=[(1, 0, 3, head_src, 65535)],
+            cats=[], notes=[], local=set(), shortened=[], shift=None,
+            base=3, orig_base=6,
+            obj_map=[None, None, 0, None, 1, 2, 3, 4],
+            obj_source=[(0, 2), (0, 4), (0, 5), (1, 0), (1, 1)],
+        )
+        seen.clear()
+        with mock.patch.object(costume_doa4_cloth, "vertex_indices", side_effect=indices):
+            head_out = costume_doa4_cloth.physics_section(head_model)
+        head_rec, = struct.unpack_from("<I", head_out, 4)
+        self.assertEqual(head_out[head_rec + 2], 4)
+        self.assertEqual(seen[1], (4, [(1 << 24) | 48]))
+
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_chain_root_uses_anchor_object_vertex_layout(self):
         # The chain writes OBJ 3 but follows a vertex in OBJ 2's second declaration.
         src = bytearray(136)
@@ -1317,7 +1366,7 @@ class Doa4LayoutTests(unittest.TestCase):
             return struct.pack("<I", 0xFF)
 
         model = SimpleNamespace(
-            high={}, low={}, extra={1: [], 9: []},
+            mesh=[], high={}, low={}, extra={1: [], 9: []},
             shadow={b: 0 for b in range(15)}, notes=[], shortened=[],
         )
         with mock.patch.object(costume_doa4, "apa_block", return_value=b"\0" * 4), \
@@ -1329,6 +1378,88 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertLessEqual(len(cat), costume_doa4.CAT_LIMIT)
         self.assertEqual(model.max_links, 15)
         self.assertIn("chains 16>15", model.notes)
+
+    def test_object_limit_enforced_without_effect_pack(self):
+        model = SimpleNamespace(mesh=[None] * 128, effect_pack=None)
+        costume_doa4.check_object_limit(model)
+        model.mesh = [None] * 129
+        with self.assertRaisesRegex(ValueError, "128-object"):
+            costume_doa4.check_object_limit(model)
+        model.high, model.low = {}, {}
+        model.shadow = {b: 0 for b in range(15)}
+        model.extra, model.notes, model.shortened = {1: [], 9: []}, [], []
+        with self.assertRaisesRegex(ValueError, "128-object"):
+            costume_doa4.make_cat(model, struct.pack("<I", 0x20))
+
+    def test_prune_unused_objects_compacts_middle_holes_and_remaps_references(self):
+        src = bytearray(0x48)
+        src[2] = 2
+        struct.pack_into(">I", src, 0x44, 0x20)
+        head_src = bytearray(0x48)
+        struct.pack_into(">I", head_src, 0x44, 0x20)
+        model = SimpleNamespace(
+            mesh=[f"m{i}" for i in range(8)],
+            vertices=[f"v{i}" for i in range(8)],
+            world=[f"w{i}" for i in range(8)],
+            high={0: 4, 1: 0},
+            low={0: 0, 1: 2},
+            shadow={b: 4 for b in range(15)},
+            joint={1: 2},
+            extra={1: [(0, 5)], 9: []},
+            bone={i: i % 3 for i in range(8)},
+            local={5},
+            entries=[(1, 0, 5, src, 65535), (1, 0, 6, head_src, 65535)],
+            base=6,
+            notes=[],
+        )
+        with mock.patch.object(costume_doa4, "low_maps", return_value=[(4, 0, b"")]), \
+             mock.patch.object(costume_doa4, "mcl_objects", return_value={6}):
+            self.assertEqual(costume_doa4.prune_unused_objects(model), 3)
+        self.assertEqual(model.mesh, ["m0", "m2", "m4", "m5", "m6"])
+        self.assertEqual(model.vertices, ["v0", "v2", "v4", "v5", "v6"])
+        self.assertEqual(model.world, ["w0", "w2", "w4", "w5", "w6"])
+        self.assertEqual(model.base, 4)
+        self.assertEqual(model.orig_base, 6)
+        self.assertEqual(model.obj_map, [0, None, 1, None, 2, 3, 4, None])
+        self.assertEqual(model.obj_source, [(0, 0), (0, 2), (0, 4), (0, 5), (1, 0)])
+        self.assertEqual(model.high, {0: 2, 1: 0})
+        self.assertEqual(model.low, {0: 0, 1: 1})
+        self.assertEqual(model.shadow, {b: 2 for b in range(15)})
+        self.assertEqual(model.joint, {1: 1})
+        self.assertEqual(model.extra, {1: [(0, 3)], 9: []})
+        self.assertEqual(model.bone, {0: 0, 1: 2, 2: 1, 3: 2, 4: 0})
+        self.assertEqual(model.local, {3})
+        self.assertEqual([(e[2], e[4]) for e in model.entries], [(3, 65535), (4, 65535)])
+        self.assertEqual(costume_format.remap_model_object(model, 5), 3)
+        self.assertIn("3 unreferenced objects removed", model.notes)
+        with mock.patch.object(costume_doa4, "low_maps", return_value=[(4, 0, b"")]), \
+             mock.patch.object(costume_doa4, "mcl_objects", return_value={6}):
+            self.assertEqual(costume_doa4.prune_unused_objects(model), 0)
+        unknown = SimpleNamespace(
+            mesh=[f"m{i}" for i in range(4)], vertices=[], world=[], high={0: 0},
+            low={}, shadow={}, joint={}, extra={1: [], 9: []}, bone={}, local=set(),
+            entries=[], base=4, notes=[],
+        )
+        with mock.patch.object(costume_doa4, "low_maps", return_value=[]), \
+             mock.patch.object(costume_doa4, "mcl_objects", return_value=None):
+            self.assertEqual(costume_doa4.prune_unused_objects(unknown), 0)
+
+        # MPP-only morph targets are retained even when no draw/physics/MCL list names them.
+        mpp_only = SimpleNamespace(
+            mesh=[f"m{i}" for i in range(4)],
+            vertices=[f"v{i}" for i in range(4)],
+            world=[f"w{i}" for i in range(4)],
+            high={0: 0}, low={0: 0}, shadow={0: 0}, joint={},
+            extra={1: [], 9: []}, bone={0: 0}, local=set(), entries=[],
+            cats=[(b"fake", 0)], base=4, notes=[],
+        )
+        with mock.patch.object(costume_doa4, "low_maps", return_value=[]), \
+             mock.patch.object(costume_doa4, "mcl_objects", return_value=set()), \
+             mock.patch.object(costume_doa4, "mpp_info",
+                               side_effect=lambda _m, s: (b"fake", 0, 2, 0, 1) if s == 0 else None):
+            self.assertEqual(costume_doa4.prune_unused_objects(mpp_only), 2)
+        self.assertEqual(mpp_only.mesh, ["m0", "m2"])
+        self.assertEqual(mpp_only.obj_map, [0, None, 1, None])
 
     @unittest.skipIf(costume_format.np is None, "numpy not installed")
     def test_weld_morph_vertices_preserves_draws_and_every_pose(self):

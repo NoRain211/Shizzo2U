@@ -9,7 +9,7 @@ except ImportError:
 
 from costume_doa4_rig import moved_points
 import costume_doa4_x360 as x360
-from costume_format import MAX_CHAIN_LINKS, grid_fits, require_numpy
+from costume_format import MAX_CHAIN_LINKS, grid_fits, remap_model_object, require_numpy
 
 # FUN_000587f0 (DOA2.xbe 0x587f0) has 80 kind-1 slots and 8 kind-FA copy records per fighter.
 MAX_CHAINS = 80
@@ -23,8 +23,13 @@ CAP_UV = ((2, 1), (0, 2), (0, 1))
 def vertex_indices(model, obj, refs):
     """Translate packed source declaration/byte offsets to concatenated XPR indices."""
     require_numpy()
-    x = model.sources[int(obj >= model.base)]
-    decls = x360.decls(x.d, x360.Chunk(x.d, x.chunks()["MdlGeo"].offs[obj % model.base]))
+    source = getattr(model, "obj_source", None)
+    if source is not None:
+        which, mesh = source[int(obj)]
+    else:
+        which, mesh = int(obj >= model.base), obj % model.base
+    x = model.sources[which]
+    decls = x360.decls(x.d, x360.Chunk(x.d, x.chunks()["MdlGeo"].offs[mesh]))
     sizes = np.array([d[2] for d in decls])
     strides = np.array([d[4] for d in decls])
     decl = refs >> 24
@@ -84,8 +89,8 @@ def low_maps(model):
             tag, high, low, ix = struct.unpack_from(">HHH2xI", data, at)
             if tag != 0xFFFF:
                 continue
-            high += base
-            low += base
+            high = remap_model_object(model, high + base)
+            low = remap_model_object(model, low + base)
             ends = np.flatnonzero(np.frombuffer(data, ">u4", offset=ix) == 0xFFFFFFFF)
             if not len(ends):
                 raise ValueError("unterminated kind-FA copy list")
@@ -310,9 +315,12 @@ def physics_section(model):
             # DOA2U 0x58DA0 reads the root from the anchor OBJ's flat vertex buffer.
             anchor, = struct.unpack_from("<I", header, 0x44)
             if anchor:
+                anchor_obj = header[2]
                 if obj >= model.base:
-                    header[2] += model.base
-                index, = vertex_indices(model, header[2], np.array([anchor], dtype=np.uint32))
+                    anchor_obj += getattr(model, "orig_base", model.base)
+                anchor_obj = remap_model_object(model, anchor_obj)
+                header[2] = anchor_obj
+                index, = vertex_indices(model, anchor_obj, np.array([anchor], dtype=np.uint32))
                 # At 0x58D99 zero selects the fixed root instead of reading a vertex.
                 if index == 0:
                     raise ValueError(f"chain anchor on OBJ {header[2]} maps to reserved offset zero")
@@ -421,7 +429,7 @@ def _parse_mcl_writes(model, cl, base, wr, n_nodes):
         seen_w.add(wpos)
         obj_rel, start, _size, used, nxt, wflag = x360.u32s(cl, wpos + 24, 6)
         if used:
-            obj = base + obj_rel
+            obj = remap_model_object(model, base + obj_rel)
             cur_node = None
             node_ids, raw_offs = [], []
             p, left = wpos + start, used
@@ -598,7 +606,7 @@ def mcl_objects(model):
                 seen_w.add(wpos)
                 obj_rel, _start, _size, used, nxt, _wflag = x360.u32s(cl, wpos + 24, 6)
                 if used:
-                    objs.add(base + obj_rel)
+                    objs.add(remap_model_object(model, base + obj_rel))
                 wpos = (wr + nxt) if nxt else 0
     return objs
 
