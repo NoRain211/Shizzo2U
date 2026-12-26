@@ -340,6 +340,54 @@ static int test_bare_hands_multi_material_and_reset(void)
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m0_draw, NULL, NULL));
     CHECK(approx(pose_log.fist[0], 0.0f) && approx(pose_log.flat[0], 0.5f));
 
+    /* Armored wrist cuffs extending past the wrist origin (e.g. kas00/aya02:
+       [-0.0093, +0.1684] on bone 5 and [-0.1684, +0.0093] on bone 11) must not
+       widen the measured fingertip reach into flat or stop a full fist. */
+    {
+        float cuff_l[4 * 3] = {
+            -0.0093f, 0.0f, 0.0f,
+            0.0905f, 0.0f, 0.0f,
+            0.1684f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.0f,
+        };
+        float cuff_r[4 * 3] = {
+            0.0093f, 0.0f, 0.0f,
+            -0.0905f, 0.0f, 0.0f,
+            -0.1684f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.0f,
+        };
+        const uint16_t relaxed_idx[2] = {0u, 2u};
+        const uint16_t fist_idx[2] = {0u, 1u};
+        const RecompD3dPresenterDrawCommand l_relaxed = make_draw(cuff_l, 4u, relaxed_idx, 2u);
+        const RecompD3dPresenterDrawCommand r_relaxed = make_draw(cuff_r, 4u, relaxed_idx, 2u);
+        const RecompD3dPresenterDrawCommand l_fist = make_draw(cuff_l, 4u, fist_idx, 2u);
+        const RecompD3dPresenterDrawCommand r_fist = make_draw(cuff_r, 4u, fist_idx, 2u);
+        stub_swap_counter = 10u;
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &l_relaxed, NULL, NULL));
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(20u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &r_relaxed, NULL, NULL));
+        stub_swap_counter = 11u;
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &l_fist, NULL, NULL));
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(20u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &r_fist, NULL, NULL));
+        stub_swap_counter = 12u;
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(2u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+        CHECK(approx(pose_log.fist[0], 0.0f) && approx(pose_log.flat[0], 0.0f));
+        CHECK(approx(pose_log.fist[1], 0.0f) && approx(pose_log.flat[1], 0.0f));
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(8u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &l_relaxed, NULL, NULL));
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(20u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &r_relaxed, NULL, NULL));
+        stub_swap_counter = 13u;
+        *recomp_memory_u32_checked(ADDR_G_RENDER_MODEL) = obj_addr(2u);
+        CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &body_draw, NULL, NULL));
+        CHECK(approx(pose_log.fist[0], 1.0f) && approx(pose_log.flat[0], 0.0f));
+        CHECK(approx(pose_log.fist[1], 1.0f) && approx(pose_log.flat[1], 0.0f));
+    }
+
     /* Switch slot to Hitomi COS. 2 (costume 1, different hand object indices 10 and 24):
        stale hand closure weights from COS. 1 must clear immediately, not leak into COS. 2. */
     setup_slot0(0x15u, 1u, 1u, 2u, 10u, 24u);

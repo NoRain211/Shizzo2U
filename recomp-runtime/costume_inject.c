@@ -505,11 +505,18 @@ static void measure_hand_obj(unsigned fighter, unsigned hand_idx, uint32_t prese
         return;
     if (hands.present[fighter][hand_idx] != present) {
         if (hands.seen[fighter][hand_idx] && hands.hi[fighter][hand_idx] > hands.lo[fighter][hand_idx]) {
-            const float x = hands.hi[fighter][hand_idx] - hands.lo[fighter][hand_idx];
-            const float f = (0.160f - x) / (0.160f - 0.095f);
-            const float fl = (x - 0.172f) / (0.180f - 0.172f);
-            hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
-            hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
+            /* Ignore gauntlet/cuff geometry extending behind the wrist origin
+               (negative X on bone 5, positive X on bone 11) so stock hand gear
+               on costumes like kas00/aya02 does not bias bare-hand finger curl. */
+            const float lo = hands.lo[fighter][hand_idx];
+            const float hi = hands.hi[fighter][hand_idx];
+            const float x = hand_idx == 0u ? (hi - fmaxf(lo, 0.0f)) : (fminf(hi, 0.0f) - lo);
+            if (x > 0.0f) {
+                const float f = (0.160f - x) / (0.160f - 0.095f);
+                const float fl = (x - 0.172f) / (0.180f - 0.172f);
+                hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+                hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
+            }
         }
         hands.present[fighter][hand_idx] = present;
         hands.seen[fighter][hand_idx] = false;
