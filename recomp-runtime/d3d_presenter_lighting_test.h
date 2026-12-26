@@ -551,7 +551,13 @@ static bool testTexturePackMaterialAndReload()
     };
     const uint16_t indices[6] = {0u, 1u, 2u, 0u, 2u, 3u};
 
-    const auto submitQuad = [&](RecompD3dPresenter *presenter, uint32_t swap_id) -> bool {
+    // world_scale shrinks the quad's world size, as a camera close to a surface does. flat_uv gives
+    // it one texture coordinate throughout, under perspective.
+    const auto submitQuad = [&](RecompD3dPresenter *presenter, uint32_t swap_id, float world_scale = 1.0f,
+        bool flat_uv = false) -> bool {
+        LitTexVertex vertices[4];
+        std::copy(std::begin(quad), std::end(quad), vertices);
+        if (flat_uv) for (LitTexVertex &vertex : vertices) { vertex.u = 1.0f / 3.0f; vertex.v = 0.7f; }
         auto clear = clearCommand();
         clear.data.clear.color = 0xff000000u;
         clear.data.clear.clear_depth = true;
@@ -563,7 +569,7 @@ static bool testTexturePackMaterialAndReload()
         auto &d = cmd.data.draw;
         d.fvf = 0x112u;
         d.primitive_type = 5u;
-        d.vertex_bytes = quad;
+        d.vertex_bytes = vertices;
         d.vertex_count = 4u;
         d.vertex_stride = sizeof(LitTexVertex);
         d.index_bytes = indices;
@@ -571,6 +577,7 @@ static bool testTexturePackMaterialAndReload()
         d.triangle_count = 2u;
         d.has_transform = true;
         d.transform[0] = d.transform[5] = d.transform[10] = d.transform[15] = 1.0f;
+        if (flat_uv) { d.transform[3] = 0.37f; d.transform[7] = 0.23f; d.transform[10] = 0.5f; }
         d.cull_mode = RECOMP_D3D_CULL_NONE;
         d.blend.color_write_mask = 15u;
         d.depth.depth_test_enable = true;
@@ -592,7 +599,8 @@ static bool testTexturePackMaterialAndReload()
         d.directional.normal_transforms[0][0] = d.directional.normal_transforms[0][5] =
             d.directional.normal_transforms[0][10] = d.directional.normal_transforms[0][15] = 1.0f;
         d.directional.world_transforms[0][0] = d.directional.world_transforms[0][5] =
-            d.directional.world_transforms[0][10] = d.directional.world_transforms[0][15] = 1.0f;
+            d.directional.world_transforms[0][10] = world_scale;
+        d.directional.world_transforms[0][15] = 1.0f;
         d.directional.ambient_emissive[0] = d.directional.ambient_emissive[1] =
             d.directional.ambient_emissive[2] = 0.05f;
         d.directional.ambient_emissive[3] = 1.0f;
@@ -619,7 +627,7 @@ static bool testTexturePackMaterialAndReload()
 
     _putenv_s("RECOMP_TEXTURE_DUMP", "");
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "3");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "5");
     recomp_texture_pack_configure(pack_root.u8string());
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
 
@@ -657,21 +665,46 @@ static bool testTexturePackMaterialAndReload()
             passed &= reloaded_ok;
         }
 
-        // Frame 3: remove files and hot-reload -> restores original guest pixels.
+        // Frame 3: the normal map holds on a surface close to the camera, 0.01 world units wide.
+        passed &= submitQuad(presenter, 3u, 0.005f);
+        unsigned char close[3]{};
+        passed &= readCenter(2u, close);
+        if (passed && std::abs(int(close[2]) - int(px1[2])) > 6) {
+            std::fprintf(stderr, "FAIL tp2 close-up normal map: red %u, expected about %u\n", close[2], px1[2]);
+            passed = false;
+        }
+
+        // Frame 4: rounding in a constant texture coordinate must not turn into random normals.
+        passed &= submitQuad(presenter, 4u, 1.0f, true);
+        int low = 255, high = 0;
+        for (int y = 100; passed && y < 140; y += 3) {
+            for (int x = 140; passed && x < 180; x += 3) {
+                unsigned char flat[3]{};
+                passed &= readDumpPixel(path, 3u, x, y, flat);
+                low = (std::min)(low, int(flat[2]));
+                high = (std::max)(high, int(flat[2]));
+            }
+        }
+        if (passed && high - low > 6) {
+            std::fprintf(stderr, "FAIL tp2 constant UV speckle: red %d to %d\n", low, high);
+            passed = false;
+        }
+
+        // Frame 5: remove files and hot-reload -> restores original guest pixels.
         std::filesystem::remove(rep_albedo, ec);
         std::filesystem::remove(rep_nrm, ec);
         std::filesystem::remove(rep_rough, ec);
         std::filesystem::remove(rep_emit, ec);
         recomp_texture_pack_request_reload();
-        passed &= submitQuad(presenter, 3u);
+        passed &= submitQuad(presenter, 5u);
         unsigned char px2[3]{};
-        passed &= readCenter(2u, px2);
+        passed &= readCenter(4u, px2);
         if (passed) {
             const bool restored_ok = std::abs(int(px2[0]) - int(px0[0])) <= 4 &&
                 std::abs(int(px2[1]) - int(px0[1])) <= 4 &&
                 std::abs(int(px2[2]) - int(px0[2])) <= 4;
             if (!restored_ok) {
-                std::fprintf(stderr, "FAIL tp2 restore: frame0 BGR=(%u,%u,%u) frame2 BGR=(%u,%u,%u)\n",
+                std::fprintf(stderr, "FAIL tp2 restore: frame0 BGR=(%u,%u,%u) frame4 BGR=(%u,%u,%u)\n",
                     px0[0], px0[1], px0[2], px2[0], px2[1], px2[2]);
             }
             passed &= restored_ok;
@@ -685,7 +718,7 @@ static bool testTexturePackMaterialAndReload()
     _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
     _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
     DeleteFileA(path);
-    deleteDumpFrames(path, 3u);
+    deleteDumpFrames(path, 5u);
     std::filesystem::remove_all(pack_root, ec);
     if (passed) std::puts("PASS texture pack hot reload, material sidecars and async frame dump");
     return passed;
