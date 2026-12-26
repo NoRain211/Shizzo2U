@@ -12,6 +12,7 @@ import json
 import math
 import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
@@ -1013,6 +1014,125 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "TS2": {"name": "DOA4 Temple Hall", "fade_walls": True},
 }
 
+# DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).
+# Each pair is (texture_pair_index, y_offset) for a 160x96 Group 8 sprite
+# (sprite defs at 0x82c5e5b8; stage select table at 0x82c22ac8). TS2 and KYR
+# are non-selectable sub-areas in DOA4 and have no Stage Select picture on disc.
+DOA4_STAGE_THUMBNAILS: Dict[str, Tuple[int, int]] = {
+    "RAY": (3, 0),    # 0x00080008, stage id 0x0c (Biolab Core)
+    "POL": (4, 96),   # 0x0008000b, stage id 0x0d (DOATEC Great Hall)
+    "CP": (6, 96),    # 0x0008000f, stage id 0x11 (Gambler's Paradise)
+    "NY": (7, 96),    # 0x00080011, stage id 0x0f (Ninja Hideout)
+    "AQU": (10, 96),  # 0x00080017, stage id 0x17 (Tatami)
+}
+_DOA4_THUMB_CROP_X = 12   # 135x96 interior inside 160x96: exact 90:64 ratio, clear of DOA4's corner mask
+_DOA4_THUMB_CROP_W = 135
+_DOA4_THUMB_H = 96
+_DOA4_THUMB_WIDE_W = 180  # 135 * 4/3: natural square-pixel 1.875:1 width of spStgW.xpr
+
+
+def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+
+def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
+    """Encode row-major RGBA8888 pixels as a PNG file (stdlib only)."""
+    stride = width * 4
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        rows.extend(rgba[y * stride : (y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + _png_chunk(b"IEND", b""))
+
+
+def _resize_rgba_x(rgba: bytes, src_w: int, dst_w: int, height: int) -> bytes:
+    """Linearly resample row-major RGBA8888 along X (used to un-squeeze spStgW 135->180)."""
+    out = bytearray(dst_w * height * 4)
+    scale = src_w / dst_w
+    for y in range(height):
+        src_row = y * src_w * 4
+        dst_row = y * dst_w * 4
+        for dx in range(dst_w):
+            fx = max(0.0, min(src_w - 1.0, (dx + 0.5) * scale - 0.5))
+            x0 = int(fx)
+            x1 = min(src_w - 1, x0 + 1)
+            t = fx - x0
+            s0 = src_row + x0 * 4
+            s1 = src_row + x1 * 4
+            d = dst_row + dx * 4
+            for c in range(4):
+                out[d + c] = int(round(rgba[s0 + c] * (1.0 - t) + rgba[s1 + c] * t))
+    return bytes(out)
+
+
+def extract_doa4_thumbnail(xpr2_buf: bytes, pair_index: int, y_offset: int, widescreen: bool) -> bytes:
+    """Decode one 160x96 DOA4 spStgN/spStgW thumbnail to a square-pixel PNG."""
+    info = inspector.parse_xpr2(xpr2_buf)
+    idx_slot = pair_index * 2
+    if idx_slot + 1 >= len(info.textures):
+        raise ValueError(f"Thumbnail pair {pair_index} out of range ({len(info.textures)} textures)")
+    ti, tp = info.textures[idx_slot], info.textures[idx_slot + 1]
+    if ti.format_code != 0x02 or tp.format_code != 0x06:
+        raise ValueError(f"Unexpected DOA4 thumbnail formats ({ti.format_name}, {tp.format_name})")
+    data_base = 12 + struct.unpack_from(">I", xpr2_buf, 4)[0]
+    iw, ih = ti.width, ti.height
+    raw_i_size = (align_up(iw, 32) * align_up(ih, 32)) if ti.tiled else (iw * ih)
+    raw_i = xpr2_buf[data_base + ti.data_offset : data_base + ti.data_offset + raw_i_size]
+    idx_lin = untile_x360_2d(raw_i, iw, ih, 1, 1) if ti.tiled else raw_i
+    pw, ph = tp.width, tp.height
+    raw_p_size = (align_up(pw, 32) * align_up(ph, 32) * 4) if tp.tiled else (pw * ph * 4)
+    raw_p = xpr2_buf[data_base + tp.data_offset : data_base + tp.data_offset + raw_p_size]
+    pal_lin = untile_x360_2d(raw_p, pw, ph, 1, 4) if tp.tiled else raw_p
+    palette = []
+    for i in range(256):
+        dw = struct.unpack_from(">I", pal_lin, i * 4)[0]
+        palette.append(((dw >> 16) & 0xFF, (dw >> 8) & 0xFF, dw & 0xFF, (dw >> 24) & 0xFF))
+    cropped = bytearray(_DOA4_THUMB_CROP_W * _DOA4_THUMB_H * 4)
+    for y in range(_DOA4_THUMB_H):
+        sy = y_offset + y
+        if sy >= ih:
+            break
+        row_off = sy * iw
+        dst_off = y * _DOA4_THUMB_CROP_W * 4
+        for x in range(_DOA4_THUMB_CROP_W):
+            r, g, b, a = palette[idx_lin[row_off + _DOA4_THUMB_CROP_X + x]]
+            cropped[dst_off + x * 4 : dst_off + x * 4 + 4] = bytes((r, g, b, a))
+    if widescreen:
+        wide_rgba = _resize_rgba_x(bytes(cropped), _DOA4_THUMB_CROP_W, _DOA4_THUMB_WIDE_W, _DOA4_THUMB_H)
+        return encode_png_rgba(_DOA4_THUMB_WIDE_W, _DOA4_THUMB_H, wide_rgba)
+    return encode_png_rgba(_DOA4_THUMB_CROP_W, _DOA4_THUMB_H, bytes(cropped))
+
+
+def _write_external_thumbnail(src_path: Path, dst_path: Path, widescreen: bool) -> None:
+    """Copy or convert an external image into a compact square-pixel PNG for a stage bundle."""
+    raw = src_path.read_bytes()
+    try:
+        from PIL import Image
+    except ImportError:
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"{src_path} is not a PNG and Pillow is not installed to convert it")
+        dst_path.write_bytes(raw)
+        return
+    with Image.open(src_path) as im:
+        rgba = im.convert("RGBA")
+        target_w, target_h = (240, 128) if widescreen else (180, 128)
+        target_aspect = target_w / target_h
+        w, h = rgba.size
+        src_aspect = w / h
+        if src_aspect > target_aspect:
+            crop_w = max(1, int(round(h * target_aspect)))
+            x0 = (w - crop_w) // 2
+            rgba = rgba.crop((x0, 0, x0 + crop_w, h))
+        elif src_aspect < target_aspect:
+            crop_h = max(1, int(round(w / target_aspect)))
+            y0 = (h - crop_h) // 2
+            rgba = rgba.crop((0, y0, w, y0 + crop_h))
+        if rgba.size[0] > target_w or rgba.size[1] > target_h:
+            rgba = rgba.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        rgba.save(dst_path, format="PNG")
+
 # The Casino's cars by the objects each one draws, with the glass last, and what drives them.
 CAR_WHEEL = 0x184
 CARS = ((0x158, 0x159, 0x110), (0x15E, 0x110), (0x17E, 0x180, 0x17F), (0x166, 0x168, 0x167))
@@ -1222,7 +1342,13 @@ def _fade_effects(shapes, outline, moving=frozenset()) -> Dict[str, object]:
     return {"fade": {"reach": 0.0, "rate": 0.1, "pieces": pieces}}
 
 
-def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict[int, List[int]]] = None) -> Dict[str, object]:
+def build_manifest(
+    code: str,
+    name: Optional[str],
+    shapes,
+    movers: Optional[Dict[int, List[int]]] = None,
+    thumbnails: Optional[Tuple[Optional[str], Optional[str]]] = None,
+) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
     outline = ARENAS.get(code, ARENAS["AQU"])
@@ -1241,6 +1367,11 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
             "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25, "wall_count": len(outline), "allow_fall": False,
         }],
     }
+    if thumbnails is not None:
+        if thumbnails[0]:
+            manifest["thumbnail_4x3"] = thumbnails[0]
+        if thumbnails[1]:
+            manifest["thumbnail_16x9"] = thumbnails[1]
     if meta.get("fade_walls"):
         manifest["effects"] = _fade_effects(shapes, outline, moving)
     if movers:
@@ -1250,9 +1381,22 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
     return manifest
 
 
-def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optional[str] = None) -> Dict[str, object]:
+def convert_iso_stage(
+    iso_path: str,
+    stage_code: str,
+    out_dir: Path,
+    name: Optional[str] = None,
+    thumb_4x3: Optional[Path] = None,
+    thumb_16x9: Optional[Path] = None,
+    thumbnail: Optional[Path] = None,
+) -> Dict[str, object]:
     """Convert one DOA4 stage from an ISO into out_dir/{stage.xpr, collision.bin, stage.json}."""
     code = stage_code.upper()
+    thumb_spec = DOA4_STAGE_THUMBNAILS.get(code)
+    want_disc_4x3 = thumb_4x3 is None and thumbnail is None and thumb_spec is not None
+    want_disc_16x9 = thumb_16x9 is None and thumbnail is None and thumb_spec is not None
+    sp_stg_n: Optional[bytes] = None
+    sp_stg_w: Optional[bytes] = None
     fs = Xdvdfs(iso_path)
     try:
         entries = inspector.parse_afs_directory(lambda off, length: fs.read_at("stg.afs", off, length))
@@ -1261,6 +1405,15 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
         if tp_entry is None:
             raise KeyError(f"Stage {code!r} not found in stg.afs")
         tp_buf = fs.read_at("stg.afs", tp_entry.offset, tp_entry.size)
+        if want_disc_4x3 or want_disc_16x9:
+            spr_entries = inspector.parse_afs_directory(lambda off, length: fs.read_at("spr.afs", off, length))
+            spr_by_name = {e.name.upper(): e for e in spr_entries}
+            if want_disc_4x3 and "SPSTGN.XPR" in spr_by_name:
+                e = spr_by_name["SPSTGN.XPR"]
+                sp_stg_n = fs.read_at("spr.afs", e.offset, e.size)
+            if want_disc_16x9 and "SPSTGW.XPR" in spr_by_name:
+                e = spr_by_name["SPSTGW.XPR"]
+                sp_stg_w = fs.read_at("spr.afs", e.offset, e.size)
     finally:
         fs.close()
 
@@ -1269,7 +1422,26 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
     (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(outline))
-    manifest = build_manifest(code, name, stats["shapes"], stats["movers"])
+
+    t4_name: Optional[str] = None
+    t16_name: Optional[str] = None
+    src_4x3 = thumb_4x3 or thumbnail
+    src_16x9 = thumb_16x9 or thumbnail
+    if src_4x3 is not None:
+        _write_external_thumbnail(src_4x3, out_dir / "thumb_4x3.png", widescreen=False)
+        t4_name = "thumb_4x3.png"
+    elif sp_stg_n is not None and thumb_spec is not None:
+        (out_dir / "thumb_4x3.png").write_bytes(extract_doa4_thumbnail(sp_stg_n, thumb_spec[0], thumb_spec[1], False))
+        t4_name = "thumb_4x3.png"
+    if src_16x9 is not None:
+        _write_external_thumbnail(src_16x9, out_dir / "thumb_16x9.png", widescreen=True)
+        t16_name = "thumb_16x9.png"
+    elif sp_stg_w is not None and thumb_spec is not None:
+        (out_dir / "thumb_16x9.png").write_bytes(extract_doa4_thumbnail(sp_stg_w, thumb_spec[0], thumb_spec[1], True))
+        t16_name = "thumb_16x9.png"
+
+    manifest = build_manifest(code, name, stats["shapes"], stats["movers"],
+                              (t4_name, t16_name) if (t4_name or t16_name) else None)
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats
 
@@ -1280,9 +1452,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--stage", required=True, help="DOA4 stage code (e.g. AQU, POL, KYR)")
     parser.add_argument("--out", required=True, help="Output folder, e.g. mods/doa4-stages/stages/doa4-pol")
     parser.add_argument("--name", help="Display name for stage.json")
+    parser.add_argument("--thumbnail", type=Path, help="Stage picture image to crop into thumb_4x3.png and thumb_16x9.png")
+    parser.add_argument("--thumb-4x3", type=Path, help="4:3 stage picture override")
+    parser.add_argument("--thumb-16x9", type=Path, help="16:9 stage picture override")
     args = parser.parse_args(argv)
     code = args.stage.upper()
-    s = convert_iso_stage(args.iso, code, Path(args.out), args.name)
+    s = convert_iso_stage(args.iso, code, Path(args.out), args.name, args.thumb_4x3, args.thumb_16x9, args.thumbnail)
     print(f"Converted DOA4 {code} -> {args.out}: stage.xpr ({s['xpr0_total_size']:,} B, {s['objects']} objs, "
           f"{s['total_vertices']:,} verts, {s['total_indices']:,} idx, {s['textures']} tex)"
           + ("" if code in ARENAS else "; its walls are not fitted to the stage"))

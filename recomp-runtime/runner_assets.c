@@ -92,14 +92,13 @@ static uint32_t slot_rectangle(unsigned slot)
     return sprite_headers + slot * DESCRIPTOR_BYTES;
 }
 
-static void sprite_setup(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette,
-    uint32_t format, uint32_t texel_bytes)
+static void sprite_setup_at(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette,
+    uint32_t format, uint32_t pixels)
 {
     if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
     const uint32_t rectangle = slot_rectangle(slot), entry = rectangle + 12u,
                    texture = entry + 8u;
     const uint32_t width = 1u << log_width, height = 1u << log_height;
-    const uint32_t pixels = recomp_runner_alloc(width * height * texel_bytes, 0x1000u);
     *recomp_memory_u16(rectangle + 8u) = (uint16_t)slot;
     *recomp_memory_u16(rectangle + 10u) = RECOMP_RUNNER_SPRITE_GROUP;
     *recomp_memory_u32(entry) = texture;
@@ -113,15 +112,23 @@ static void sprite_setup(unsigned slot, unsigned log_width, unsigned log_height,
     sprites[slot].height = height;
 }
 
+static void sprite_setup(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette,
+    uint32_t format, uint32_t texel_bytes)
+{
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t width = 1u << log_width, height = 1u << log_height;
+    const uint32_t pixels = recomp_runner_alloc(width * height * texel_bytes, 0x1000u);
+    sprite_setup_at(slot, log_width, log_height, palette, format, pixels);
+}
+
 void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
 {
     sprite_setup(slot, log_width, log_height, palette, RECOMP_D3D_TEXTURE_FORMAT_P8, 1u);
 }
 
-void recomp_runner_sprite_argb(unsigned slot, unsigned log_width, unsigned log_height, const uint32_t *argb)
+static void write_argb_texels(unsigned slot, const uint32_t *argb)
 {
-    sprite_setup(slot, log_width, log_height, 0u, RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8, 4u);
-    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS || sprites[slot].rectangle == 0u) return;
     const uint32_t width = sprites[slot].width, height = sprites[slot].height;
     uint32_t mask_x, mask_y;
     recomp_d3d_texture_swizzle_masks(width, height, &mask_x, &mask_y);
@@ -130,6 +137,19 @@ void recomp_runner_sprite_argb(unsigned slot, unsigned log_width, unsigned log_h
             *recomp_memory_u32(sprites[slot].pixels + 4u * recomp_d3d_texture_swizzle_offset(x, y, mask_x, mask_y)) =
                 argb[y * width + x];
     recomp_d3d8_invalidate_textures(sprites[slot].pixels, 4u * width * height);
+}
+
+void recomp_runner_sprite_argb(unsigned slot, unsigned log_width, unsigned log_height, const uint32_t *argb)
+{
+    sprite_setup(slot, log_width, log_height, 0u, RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8, 4u);
+    write_argb_texels(slot, argb);
+}
+
+void recomp_runner_sprite_argb_at(unsigned slot, unsigned log_width, unsigned log_height,
+    uint32_t pixels, const uint32_t *argb)
+{
+    sprite_setup_at(slot, log_width, log_height, 0u, RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8, pixels);
+    write_argb_texels(slot, argb);
 }
 
 void recomp_runner_sprite_size(unsigned slot, int width, int height)

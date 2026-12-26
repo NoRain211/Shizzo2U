@@ -29,6 +29,7 @@
 #include "jukebox_toast.h"
 #include "mod_loader.h"
 #include "custom_stages.h"
+#include "custom_stage_thumbs.h"
 #include "ko_replay.h"
 #include "big_xpr.h"
 #include "cpu_costume.h"
@@ -1014,17 +1015,19 @@ static void bootGuest()
         std::exit(2);
     }
     alignas(4096) static uint8_t stageScratch[XBOX_STAGE_SCRATCH_SIZE];
-    static RecompMemoryRegion regions[3];
+    static RecompMemoryRegion regions[4];
     std::size_t regionCount = 2u;
     regions[0] = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
     regions[1] = {XBOX_STAGE_SCRATCH_BASE, sizeof stageScratch, stageScratch};
     if (recomp_custom_stages_count() != 0u) {
         static auto *stageData = static_cast<uint8_t *>(std::calloc(1u, XBOX_STAGE_DATA_SIZE));
-        if (stageData == nullptr) {
+        static auto *stageThumbs = static_cast<uint8_t *>(std::calloc(1u, XBOX_STAGE_THUMB_SIZE));
+        if (stageData == nullptr || stageThumbs == nullptr) {
             std::cerr << "recomp runner: no memory for custom stages\n";
             std::exit(1);
         }
         regions[regionCount++] = {XBOX_STAGE_DATA_BASE, XBOX_STAGE_DATA_SIZE, stageData};
+        regions[regionCount++] = {XBOX_STAGE_THUMB_BASE, XBOX_STAGE_THUMB_SIZE, stageThumbs};
     }
     recomp_runtime_init(regions, regionCount, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
@@ -1083,6 +1086,7 @@ static void bootGuest()
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
+    recomp_custom_stage_thumbs_install();
     recomp_big_xpr_reset();
     recomp_multi_cloth_reset();
     recomp_fighter_props_reset();

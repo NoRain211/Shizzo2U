@@ -196,6 +196,8 @@ typedef struct CustomStage {
     uint8_t id;
     char name[CUSTOM_NAME_SIZE];
     char xpr_path[CUSTOM_PATH_SIZE];
+    char thumb_4x3_path[CUSTOM_PATH_SIZE];
+    char thumb_16x9_path[CUSTOM_PATH_SIZE];
     bool tag_allowed;
     uint8_t sfx_bank;
     uint8_t thumbnail; /* the retail stage whose Stage Select picture it shows */

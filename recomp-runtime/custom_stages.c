@@ -76,6 +76,7 @@ extern void sub_0028A080(void);
 extern void sub_0026B300(void);
 
 static CustomStage stages[CUSTOM_STAGE_MAX];
+static uint32_t thumb_sprites[CUSTOM_STAGE_MAX][2];
 static unsigned stage_count;
 static uint64_t digest;
 /* Whether the custom stage in each slot loaded; a failed load falls back to
@@ -95,6 +96,7 @@ void recomp_custom_stages_shutdown(void)
 {
     for (unsigned i = 0u; i < stage_count; ++i) free(stages[i].collision);
     memset(stages, 0, sizeof stages);
+    memset(thumb_sprites, 0, sizeof thumb_sprites);
     stage_count = 0u;
     digest = 0u;
     slot_ready[0] = slot_ready[1] = false;
@@ -133,6 +135,36 @@ uint8_t recomp_custom_stage_thumbnail(uint8_t stage_id)
 {
     const CustomStage *s = find_stage(stage_id);
     return s != NULL ? s->thumbnail : 0xffu;
+}
+
+const char *recomp_custom_stage_thumb_path(uint8_t stage_id, bool widescreen)
+{
+    const CustomStage *s = find_stage(stage_id);
+    if (s == NULL) return NULL;
+    const char *path = widescreen ? s->thumb_16x9_path : s->thumb_4x3_path;
+    return path[0] != '\0' ? path : NULL;
+}
+
+bool recomp_custom_stage_thumb_sprites(uint8_t stage_id, uint32_t *normal, uint32_t *wide)
+{
+    for (unsigned i = 0u; i < stage_count; ++i) {
+        if (stages[i].id != stage_id) continue;
+        if (thumb_sprites[i][0] == 0u || thumb_sprites[i][1] == 0u) return false;
+        if (normal != NULL) *normal = thumb_sprites[i][0];
+        if (wide != NULL) *wide = thumb_sprites[i][1];
+        return true;
+    }
+    return false;
+}
+
+void recomp_custom_stage_set_thumb_sprites(uint8_t stage_id, uint32_t normal, uint32_t wide)
+{
+    for (unsigned i = 0u; i < stage_count; ++i) {
+        if (stages[i].id != stage_id) continue;
+        thumb_sprites[i][0] = normal;
+        thumb_sprites[i][1] = wide;
+        return;
+    }
 }
 
 /* ---- Hooks ----------------------------------------------------------------- */

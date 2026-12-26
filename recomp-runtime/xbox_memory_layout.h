@@ -39,13 +39,20 @@
 #define XBOX_STAGE_DATA_SLOT_SIZE 0x03000000u
 #define XBOX_STAGE_DATA_SIZE (2u * XBOX_STAGE_DATA_SLOT_SIZE)
 
-/* Bytes from address to the end of the scratch or data slot that holds it; 0 outside them. */
+/* Stage Select thumbnails for custom stages (custom_stage_thumbs.c), above
+   the stage data slots and under the same 28-bit mask. */
+#define XBOX_STAGE_THUMB_BASE (XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SIZE)
+#define XBOX_STAGE_THUMB_SIZE 0x00100000u
+
+/* Bytes from address to the end of the scratch, data or thumbnail slot that holds it; 0 outside them. */
 static inline uint32_t xbox_stage_remaining(uint32_t address)
 {
     if (address - XBOX_STAGE_SCRATCH_BASE < XBOX_STAGE_SCRATCH_SIZE)
         return XBOX_STAGE_SCRATCH_BASE + XBOX_STAGE_SCRATCH_SIZE - address;
     if (address - XBOX_STAGE_DATA_BASE < XBOX_STAGE_DATA_SIZE)
         return XBOX_STAGE_DATA_SLOT_SIZE - (address - XBOX_STAGE_DATA_BASE) % XBOX_STAGE_DATA_SLOT_SIZE;
+    if (address - XBOX_STAGE_THUMB_BASE < XBOX_STAGE_THUMB_SIZE)
+        return XBOX_STAGE_THUMB_BASE + XBOX_STAGE_THUMB_SIZE - address;
     return 0u;
 }
 
