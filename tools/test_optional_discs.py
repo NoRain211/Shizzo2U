@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -323,8 +324,8 @@ class ImportAndCliTests(unittest.TestCase):
 
         calls = [c.args[0][1:] for c in run.call_args_list]
         self.assertEqual(calls, [
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa3)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa4)],
             [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
         ])
         raw_settings = (self.root / "private" / "launcher.json").read_text(encoding="utf-8")
@@ -388,10 +389,10 @@ class ImportAndCliTests(unittest.TestCase):
         optional_discs.import_optional_assets(self.root, {"doa3": doa3, "doa4": doa4}, run=run, output=io.StringIO())
         calls = [c.args[0][1:] for c in run.call_args_list]
         self.assertEqual(calls, [
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa3)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa3)],
             [str(self.root / "tools" / "import_christie.py"), str(doa3),
              "--disc", str(self.root / "private" / "play-disc"), "--doa4", str(doa4)],
-            [str(self.root / "tools" / "import_soundtrack.py"), str(doa4)],
+            [str(self.root / "tools" / "import_soundtrack.py"), "--soundtrack-only", str(doa4)],
             [str(self.root / "tools" / "import_doa4_voices.py"), str(doa4)],
         ])
 
@@ -467,6 +468,28 @@ class ImportAndCliTests(unittest.TestCase):
         run2 = Mock(return_value=0)
         optional_discs.import_optional_assets(self.root, {"doa4": doa4}, run=run2, output=io.StringIO())
         self.assertEqual(len(run2.call_args_list), 1)
+
+        # Retained extractions under private/imported-disc/disc still use private/christie.
+        retained = self.root / "private" / "imported-disc" / "disc"
+        run3 = Mock(return_value=0)
+        self.assertEqual(optional_discs._import_doa4_costumes(self.root, doa4, run3, disc_dir=retained), 0)
+        self.assertEqual(
+            run3.call_args.args[0][1:],
+            [str(self.root / "tools" / "import_doa4_costumes.py"), str(doa4),
+             "--disc", str(retained),
+             "--out", str(self.root / "mods"),
+             "--christie-dir", str(self.root / "private" / "christie")],
+        )
+
+        # An interrupted Christie publish (.installing) marks core incomplete and requests repair.
+        (self.root / "tools" / "import_christie.py").write_text("# stub\n", encoding="utf-8")
+        christie = self.root / "private" / "christie"
+        for name in optional_discs._CHRISTIE_CORE_FILES:
+            (christie / name).write_bytes(b"ok")
+        self.assertTrue(optional_discs._has_christie_core(self.root))
+        (christie / ".installing").write_bytes(b"")
+        self.assertFalse(optional_discs._has_christie_core(self.root))
+        self.assertFalse(optional_discs._has_christie_slope_throws(self.root))
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
         # Older v1-v3 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4).
@@ -500,8 +523,10 @@ class ImportAndCliTests(unittest.TestCase):
             (self.root / "tools" / f"import_{game}_costumes.py").touch()
         venv = self.root / "private/venv"
         python = str(venv / "bin/python3")
+        ready_pil = SimpleNamespace(__version__="11.2.1")
         with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
-                patch("sys.executable", python), patch.dict("sys.modules", {"numpy": None}):
+                patch("sys.executable", python), \
+                patch.dict("sys.modules", {"numpy": None, "PIL": ready_pil}):
             run = Mock(return_value=0)
             self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
             self.assertEqual(run.call_args_list[0].args[0],
@@ -515,10 +540,88 @@ class ImportAndCliTests(unittest.TestCase):
             self.assertEqual(failed.call_args.args[0][1:4], ["-m", "pip", "install"])
             self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
-            with patch.dict("sys.modules", {"numpy": Mock()}):
+            with patch.dict("sys.modules", {"numpy": Mock(), "PIL": ready_pil}):
                 ready = Mock(return_value=0)
                 self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
                 self.assertEqual(ready.call_count, 1)
+
+    def test_mac_doa4_costume_import_installs_pillow_when_missing_or_old(self):
+        (self.root / "tools").mkdir()
+        for game in ("doa3", "doa4"):
+            (self.root / "tools" / f"import_{game}_costumes.py").touch()
+        venv = self.root / "private/venv"
+        python = str(venv / "bin/python3")
+        with patch("sys.platform", "darwin"), patch("sys.prefix", str(venv)), \
+                patch("sys.executable", python):
+            # An older Pillow installs a prebuilt wheel before the DOA4 importer.
+            run = Mock(return_value=0)
+            with patch.dict("sys.modules", {"numpy": Mock(), "PIL": SimpleNamespace(__version__="11.2.0")}):
+                self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", run), 0)
+            self.assertEqual(run.call_args_list[0].args[0],
+                             [python, "-m", "pip", "install", "--only-binary", "pillow", "pillow>=11.2.1"])
+            self.assertEqual(run.call_args_list[1].args[0][:2],
+                             [python, str(self.root / "tools/import_doa4_costumes.py")])
+
+            # Missing Pillow and a failed pip install report clearly and stop.
+            failed = Mock(return_value=1)
+            out = io.StringIO()
+            with patch.dict("sys.modules", {"numpy": Mock(), "PIL": None}), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", failed), 1)
+            self.assertEqual(failed.call_args_list[0].args[0],
+                             [python, "-m", "pip", "install", "--only-binary", "pillow", "pillow>=11.2.1"])
+            self.assertIn("Could not install Pillow", out.getvalue())
+
+            # Ready Pillow needs no install.
+            ready = Mock(return_value=0)
+            with patch.dict("sys.modules", {"numpy": Mock(), "PIL": SimpleNamespace(__version__="11.2.1")}):
+                self.assertEqual(optional_discs._import_doa4_costumes(self.root, "doa4.iso", ready), 0)
+            ready.assert_called_once()
+
+            # DOA3 costumes do not need Pillow.
+            doa3_run = Mock(return_value=0)
+            with patch.dict("sys.modules", {"numpy": Mock(), "PIL": None}):
+                optional_discs.run_costume_import(
+                    self.root, doa3_run,
+                    [str(self.root / "tools" / "import_doa3_costumes.py"), "--doa3", "doa3.iso"])
+            doa3_run.assert_called_once()
+
+    def test_import_optional_assets_preserves_hit_voice_settings_after_soundtrack(self):
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+        settings_path = self.root / "private" / "launcher.json"
+        settings_path.write_text(
+            json.dumps({"hitVoices": False, "hitVoiceVolume": "quiet"}) + "\n", encoding="utf-8"
+        )
+
+        def run(_cmd):
+            # import_soundtrack now imports DOA4 voices and may turn Hit Voices on itself.
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            settings["hitVoices"] = True
+            settings_path.write_text(json.dumps(settings) + "\n", encoding="utf-8")
+            return 0
+
+        optional_discs.import_optional_assets(
+            self.root, {"doa4": doa4}, run=run, output=io.StringIO(), enable_voices=False,
+        )
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+        self.assertEqual(settings["hitVoiceVolume"], "quiet")
+
+        # KeyboardInterrupt during a later step still restores voice preferences via finally.
+        def interrupted(_cmd):
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            settings["hitVoices"] = True
+            settings_path.write_text(json.dumps(settings) + "\n", encoding="utf-8")
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            optional_discs.import_optional_assets(
+                self.root, {"doa4": doa4}, run=interrupted, output=io.StringIO(), enable_voices=False,
+            )
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertFalse(settings["hitVoices"])
+        self.assertEqual(settings["hitVoiceVolume"], "quiet")
 
     def test_costume_import_never_installs_into_unrelated_python(self):
         with patch.dict("sys.modules", {"numpy": None}), patch("sys.prefix", str(self.base / "other")):

@@ -10,6 +10,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,8 @@ _CHRISTIE_PAIR_THROW_FILES = ("tag_ch.mot", "tag_hc.mot", "helena_cameras.bin")
 
 def _has_christie_core(root):
     out = Path(root) / "private" / "christie"
-    return all((out / name).is_file() for name in _CHRISTIE_CORE_FILES)
+    return (not (out / ".installing").exists()
+            and all((out / name).is_file() for name in _CHRISTIE_CORE_FILES))
 
 
 def _has_christie(root):
@@ -99,7 +101,11 @@ def _has_christie(root):
 
 
 def _has_christie_slope_throws(root):
-    if not _christie_available(root) or not _has_christie_core(root):
+    if not _christie_available(root):
+        return True
+    if (Path(root) / "private" / "christie" / ".installing").exists():
+        return False
+    if not _has_christie_core(root):
         return True
     return (Path(root) / "private" / "christie" / "edges.bin").is_file()
 
@@ -226,7 +232,12 @@ def _has_doa4_voices(root):
 
 
 def _import_soundtrack(root, disc_path, run, _all_discs=None):
-    return run([sys.executable, str(Path(root) / "tools" / "import_soundtrack.py"), str(disc_path)])
+    return run([
+        sys.executable,
+        str(Path(root) / "tools" / "import_soundtrack.py"),
+        "--soundtrack-only",
+        str(disc_path),
+    ])
 
 
 def _import_christie(root, disc_path, run, all_discs=None):
@@ -263,7 +274,7 @@ def _import_doa4_voices(root, disc_path, run, _all_discs=None, *, enable_voices=
     return code
 
 
-def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
+def _import_christie_slope_throws(root, disc_path, run, all_discs=None, *, disc_dir=None):
     if not _christie_available(root) or _has_christie_slope_throws(root):
         return 0
     doa3 = (all_discs or {}).get("doa3")
@@ -281,8 +292,11 @@ def _import_christie_slope_throws(root, disc_path, run, all_discs=None):
         "--doa4",
         str(disc_path),
         "--disc",
-        str(_christie_disc_dir(root)),
+        str(disc_dir if disc_dir is not None else _christie_disc_dir(root)),
     ])
+
+
+PILLOW_VERSION = "11.2.1"
 
 
 def ensure_numpy(run):
@@ -299,11 +313,37 @@ def ensure_numpy(run):
     return True
 
 
+def ensure_pillow(run):
+    """Install a prebuilt Pillow wheel for DOA4 costume texture downscaling if needed."""
+    try:
+        import PIL
+        match = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", str(getattr(PIL, "__version__", "")))
+        version = tuple(int(part or 0) for part in match.groups()) if match else None
+    except ImportError:
+        version = None
+    if version is not None and version >= tuple(int(part) for part in PILLOW_VERSION.split(".")):
+        return True
+    print("Installing Pillow for DOA4 costumes...", flush=True)
+    if run([sys.executable, "-m", "pip", "install", "--only-binary", "pillow",
+            f"pillow>={PILLOW_VERSION}"]):
+        print("Could not install Pillow. Check the pip error above. DOA4 costumes with large "
+              "textures may fail; the game still plays.", flush=True)
+        return False
+    return True
+
+
+def _is_doa4_costume_import(args):
+    return any(os.path.basename(str(arg).replace("\\", "/")) == "import_doa4_costumes.py"
+               for arg in args)
+
+
 def run_costume_import(root, run, args):
     # Older Mac installs can reach the Jukebox or a saved-disc retry without rebuilding.
     if (sys.platform == "darwin" and sys.prefix != sys.base_prefix
             and Path(sys.prefix).resolve() == (Path(root) / "private/venv").resolve()):
         if not ensure_numpy(run):
+            return 1
+        if _is_doa4_costume_import(args) and not ensure_pillow(run):
             return 1
     return run([sys.executable, *args])
 
@@ -327,18 +367,24 @@ def _import_doa3_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=Non
     return code
 
 
-def _import_doa4_costumes(root, disc_path, run, _all_discs=None):
+def _import_doa4_costumes(root, disc_path, run, _all_discs=None, *, disc_dir=None):
     if not _doa4_costumes_available(root):
         return 0
     mods = Path(root) / "mods"
-    code = run_costume_import(root, run, [
+    resolved_disc = Path(disc_dir) if disc_dir is not None else _christie_disc_dir(root)
+    christie_dir = Path(root) / "private" / "christie"
+    args = [
         str(Path(root) / "tools" / "import_doa4_costumes.py"),
         str(disc_path),
         "--disc",
-        str(_christie_disc_dir(root)),
+        str(resolved_disc),
         "--out",
         str(mods),
-    ])
+    ]
+    # Retained extractions under private/imported-disc/disc do not sit beside private/christie/.
+    if christie_dir.resolve() != (resolved_disc.parent / "christie").resolve():
+        args.extend(["--christie-dir", str(christie_dir)])
+    code = run_costume_import(root, run, args)
     if code == 0:
         mods.mkdir(parents=True, exist_ok=True)
         receipt = mods / DOA4_COSTUMES_RECEIPT
@@ -920,6 +966,13 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
     """Import missing assets for each selected optional disc. Failures warn and never abort the build."""
     root = Path(root)
     out = sys.stdout if output is None else output
+    preserved_voices = None
+    if not enable_voices:
+        settings, readable = _read_settings(root)
+        if readable:
+            preserved_voices = {
+                key: (key in settings, settings.get(key)) for key in ("hitVoices", "hitVoiceVolume")
+            }
     valid_discs = {}
     for spec in OPTIONAL_DISCS:
         disc_id = spec["id"]
@@ -935,28 +988,44 @@ def import_optional_assets(root, discs, *, run=subprocess.call, output=None, ena
             continue
         valid_discs[disc_id] = disc_path
 
-    for spec in OPTIONAL_DISCS:
-        disc_id = spec["id"]
-        disc_path = valid_discs.get(disc_id)
-        if not disc_path:
-            continue
-        for key, label, present, importer in spec["assets"]:
-            if present(root):
+    try:
+        for spec in OPTIONAL_DISCS:
+            disc_id = spec["id"]
+            disc_path = valid_discs.get(disc_id)
+            if not disc_path:
                 continue
-            print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
-            try:
-                if key == "voices":
-                    code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
-                else:
-                    code = importer(root, disc_path, run, valid_discs)
-            except OSError as error:
-                print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
-                continue
-            if code:
-                print(
-                    f"Warning: {label} import exited with {code}; the game still plays.",
-                    file=out, flush=True,
-                )
+            for key, label, present, importer in spec["assets"]:
+                if present(root):
+                    continue
+                print(f"Importing {label} from {disc_path.name}...", file=out, flush=True)
+                try:
+                    if key == "voices":
+                        code = importer(root, disc_path, run, valid_discs, enable_voices=enable_voices)
+                    else:
+                        code = importer(root, disc_path, run, valid_discs)
+                except OSError as error:
+                    print(f"Warning: could not import {label} ({error}); the game still plays.", file=out, flush=True)
+                    continue
+                if code:
+                    print(
+                        f"Warning: {label} import exited with {code}; the game still plays.",
+                        file=out, flush=True,
+                    )
+    finally:
+        if preserved_voices is not None:
+            def restore_voices(settings):
+                changed = False
+                for key, (present, value) in preserved_voices.items():
+                    if present:
+                        if settings.get(key) != value:
+                            settings[key] = value
+                            changed = True
+                    elif key in settings:
+                        settings.pop(key, None)
+                        changed = True
+                return changed
+
+            _update_settings(root, restore_voices)
     if valid_discs:
         remember_discs(root, valid_discs)
 

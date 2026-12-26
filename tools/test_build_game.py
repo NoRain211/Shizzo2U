@@ -690,8 +690,8 @@ class OptionalDiscBuildTests(unittest.TestCase):
         result, _output = self.run_main(["--doa3", str(doa3), "--doa4", str(doa4)], call)
         self.assertEqual(result, 0)
         commands = [called.args[0][1:] for called in call.call_args_list]
-        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
-        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa4.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), "--soundtrack-only", str(doa3.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), "--soundtrack-only", str(doa4.resolve())], commands)
         self.assertIn([str(self.root / "tools/import_doa4_voices.py"), str(doa4.resolve())], commands)
 
     def test_failed_build_does_not_remember_discovered_discs(self):
@@ -722,7 +722,8 @@ class OptionalDiscBuildTests(unittest.TestCase):
         self.assertEqual(result, 0)
         commands = [called.args[0][1:] for called in call.call_args_list]
         importer = str(self.root / "tools/import_soundtrack.py")
-        self.assertEqual(commands, [[importer, str(doax.resolve())], [importer, str(doad.resolve())],
+        self.assertEqual(commands, [[importer, "--soundtrack-only", str(doax.resolve())],
+                                    [importer, "--soundtrack-only", str(doad.resolve())],
                                     [importer, "--level"]])
 
     def test_no_optional_discs_flag_skips_auto_search(self):
@@ -812,7 +813,7 @@ class OptionalDiscBuildTests(unittest.TestCase):
             result, _output = self.run_main(["--update"], call)
         self.assertEqual(result, 0)
         commands = [c.args[0][1:] for c in call.call_args_list]
-        self.assertIn([str(self.root / "tools/import_soundtrack.py"), str(doa3.resolve())], commands)
+        self.assertIn([str(self.root / "tools/import_soundtrack.py"), "--soundtrack-only", str(doa3.resolve())], commands)
         self.assertIn([
             str(self.root / "tools/import_doa3_costumes.py"),
             "--doa3", str(doa3.resolve()),

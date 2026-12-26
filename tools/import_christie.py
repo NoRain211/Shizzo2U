@@ -433,6 +433,9 @@ def convert(doa3, doa2u, doa4=None):
     return dict(zip(expected, files)), tables.notes
 
 
+INSTALL_MARKER = ".installing"
+
+
 def write_outputs(out_dir, files, remove_stale=()):
     """Stage all outputs beside out_dir, verify every destination is writable, then swap."""
     os.makedirs(out_dir, exist_ok=True)
@@ -442,6 +445,8 @@ def write_outputs(out_dir, files, remove_stale=()):
         if os.path.isfile(dst):
             with open(dst, "r+b"):
                 pass
+    marker = os.path.join(out_dir, INSTALL_MARKER)
+    marker_existed = os.path.exists(marker)
     staged = []
     backups = []
     try:
@@ -450,6 +455,8 @@ def write_outputs(out_dir, files, remove_stale=()):
             staged.append((name, tmp, os.path.join(out_dir, name)))
             with os.fdopen(fd, "wb") as file:
                 file.write(data)
+        with open(marker, "wb") as file:
+            file.flush()
         for name, tmp, dst in staged:
             bak = None
             if os.path.exists(dst):
@@ -483,24 +490,31 @@ def write_outputs(out_dir, files, remove_stale=()):
                         pass
                     raise
                 backups.append((stale, bak))
+        os.remove(marker)
     except OSError:
+        rollback_ok = True
         for dst, bak in reversed(backups):
             if bak is not None:
                 try:
                     os.replace(bak, dst)
                 except OSError:
-                    pass
+                    rollback_ok = False
             elif os.path.exists(dst):
                 try:
                     os.remove(dst)
                 except OSError:
-                    pass
+                    rollback_ok = False
         for _name, tmp, _dst in staged:
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
+        if rollback_ok and not marker_existed and os.path.exists(marker):
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
         raise
     for _dst, bak in backups:
         if bak is not None and os.path.exists(bak):
@@ -527,6 +541,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.doa4 is not None and args.doa4_pos is not None:
         parser.error("pass the DOA4 disc either as the second argument or with --doa4, not both")
+    if _is_install_christie_out(args.out):
+        from game_process import refuse_if_running
+        if refuse_if_running(ROOT):
+            return 1
     doa4_source = args.doa4 if args.doa4 is not None else args.doa4_pos
     if not os.path.isfile(os.path.join(args.disc, "DOA2.xbe")):
         sys.exit(f"{args.disc} has no DOA2U disc; build the game first")
@@ -551,7 +569,14 @@ def main(argv=None):
             doa4.close()
     stale = ("continue.bin", "edges.bin") if doa4 is None else ("continue.bin",)
     try:
-        write_outputs(args.out, files, remove_stale=stale)
+        if _is_install_christie_out(args.out):
+            from game_process import christie_install_lock, refuse_if_running
+            with christie_install_lock(ROOT):
+                if refuse_if_running(ROOT):
+                    return 1
+                write_outputs(args.out, files, remove_stale=stale)
+        else:
+            write_outputs(args.out, files, remove_stale=stale)
     except OSError as error:
         sys.exit(f"Cannot write {args.out} (close the game if it is running): {error}")
     # Remember the DOA3 disc so launch and --update can backfill its music and costumes.
@@ -566,7 +591,8 @@ def main(argv=None):
           f"{sum(name.endswith('.xpr') for name in files)} costumes; " +
           ", ".join(f"{count} {what}" for what, count in sorted(notes.items())))
     print("She is on Character Select at the end of the second row (Random moved below the first column).")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

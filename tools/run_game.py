@@ -319,6 +319,21 @@ def rebuild_after_update(receipt_path):
                              " in the launcher; if that fails too, report its last line")
 
 
+def _can_write_pending_mods(label):
+    try:
+        import game_process
+        running = game_process.game_running(ROOT)
+    except (ImportError, OSError) as error:
+        print(f"{label} skipped: could not check if the game is running ({error}); the game still plays.",
+              file=sys.stderr, flush=True)
+        return False
+    if running:
+        print(f"{label} skipped while another DOA2U instance is running; the game still plays.",
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 def sync_pending_doa3_costumes(disc):
     """Import missing DOA3 disc costumes from a remembered DOA3 source before boot.
 
@@ -334,6 +349,8 @@ def sync_pending_doa3_costumes(disc):
     saved = optional_discs.remembered_discs(ROOT, needed=("doa3",)).get("doa3")
     if saved is None:
         return
+    if not _can_write_pending_mods("DOA3 costumes"):
+        return
     print(f"Importing DOA3 costumes from {saved.name}...", flush=True)
     try:
         code = optional_discs._import_doa3_costumes(ROOT, saved, subprocess.call, disc_dir=disc)
@@ -342,6 +359,46 @@ def sync_pending_doa3_costumes(disc):
         return
     if code:
         print(f"DOA3 costumes import exited with {code}; the game still plays.", file=sys.stderr, flush=True)
+
+
+def sync_pending_doa4_extras(disc):
+    """Import missing DOA4 costumes and Christie slope throws from a remembered DOA4 source before boot.
+
+    Covers DOA4 discs added via the in-game Jukebox (where mods/ and private/christie/
+    cannot be updated while the runner is live) as well as invalidated DOA4 costume receipts.
+    """
+    costumes_needed = (optional_discs._doa4_costumes_available(ROOT)
+                       and not optional_discs._has_doa4_costumes(ROOT))
+    slopes_needed = not optional_discs._has_christie_slope_throws(ROOT)
+    if not costumes_needed and not slopes_needed:
+        return
+    if not (disc / "DOA2" / "datahdd2.afs").is_file():
+        return
+    saved = optional_discs.remembered_discs(ROOT, needed=("doa4",)).get("doa4")
+    if saved is None:
+        return
+    if not _can_write_pending_mods("DOA4 extras"):
+        return
+    if costumes_needed:
+        print(f"Importing DOA4 costumes from {saved.name}...", flush=True)
+        try:
+            code = optional_discs._import_doa4_costumes(ROOT, saved, subprocess.call, disc_dir=disc)
+        except OSError as error:
+            print(f"DOA4 costumes skipped: {error}", file=sys.stderr, flush=True)
+        else:
+            if code:
+                print(f"DOA4 costumes import exited with {code}; the game still plays.",
+                      file=sys.stderr, flush=True)
+    if slopes_needed:
+        print(f"Importing Christie DOA4 slope throws from {saved.name}...", flush=True)
+        try:
+            code = optional_discs._import_christie_slope_throws(ROOT, saved, subprocess.call, disc_dir=disc)
+        except OSError as error:
+            print(f"DOA4 slope throws skipped: {error}", file=sys.stderr, flush=True)
+        else:
+            if code:
+                print(f"DOA4 slope throws import exited with {code}; the game still plays.",
+                      file=sys.stderr, flush=True)
 
 
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
@@ -465,8 +522,12 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             while code == RELAUNCH:
                 if not isolated:
                     sync_pending_doa3_costumes(disc)
-                with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
+                    sync_pending_doa4_extras(disc)
+                from game_process import christie_install_lock
+                with christie_install_lock(ROOT):
+                    child = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape")
+                with child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))
                     copy.start()
                     try:

@@ -1211,6 +1211,15 @@ int main(void)
     write_files(folder);
     write_links(folder);
     write_voices(folder);
+    {
+        char marker[256];
+        snprintf(marker, sizeof marker, "%s/.installing", folder);
+        FILE *f = fopen(marker, "wb");
+        if (f == NULL) abort();
+        fclose(f);
+        expect("incomplete marker blocks install", !recomp_christie_install(folder) && alias_host[0] == '\0');
+        remove(marker);
+    }
     expect("install", recomp_christie_install(folder) && strstr(alias_host, "voice.afs") != NULL);
     recomp_christie_set_enabled(true);
     recomp_christie_install_assets();

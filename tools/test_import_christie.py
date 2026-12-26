@@ -866,6 +866,63 @@ class ImporterTests(unittest.TestCase):
             with open(os.path.join(out, "edges.bin"), "rb") as file:
                 self.assertEqual(file.read(), b"old-edge")
 
+    def test_write_outputs_keeps_marker_when_rollback_fails(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "a.bin"), "wb") as file:
+                file.write(b"old-a")
+            with open(os.path.join(out, "b.bin"), "wb") as file:
+                file.write(b"old-b")
+            real_replace = os.replace
+
+            def fail_publish_and_rollback(src, dst):
+                if os.path.basename(dst) == "b.bin" and os.path.basename(src).endswith(".tmp"):
+                    raise PermissionError("locked during swap")
+                if os.path.basename(dst) == "a.bin" and os.path.basename(src).endswith(".bak"):
+                    raise PermissionError("rollback failed")
+                return real_replace(src, dst)
+
+            with mock.patch("os.replace", side_effect=fail_publish_and_rollback):
+                with self.assertRaises(PermissionError):
+                    importer.write_outputs(out, {"a.bin": b"new-a", "b.bin": b"new-b"})
+            self.assertTrue(os.path.isfile(os.path.join(out, importer.INSTALL_MARKER)))
+
+    def test_write_outputs_preserves_preexisting_marker_on_staging_failure(self):
+        with tempfile.TemporaryDirectory() as out:
+            marker = os.path.join(out, importer.INSTALL_MARKER)
+            with open(marker, "wb"):
+                pass
+            with mock.patch("tempfile.mkstemp", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    importer.write_outputs(out, {"a.bin": b"new-a"})
+            self.assertTrue(os.path.isfile(marker))
+
+    def test_main_refuses_install_output_when_game_is_running(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "private", "christie")
+            with mock.patch.object(importer, "ROOT", root), \
+                    mock.patch("game_process.refuse_if_running", return_value=True) as refuse:
+                self.assertEqual(importer.main(["doa3.iso", "--out", out]), 1)
+            refuse.assert_called_once_with(root)
+
+    def test_main_rechecks_running_game_under_lock_before_writing_outputs(self):
+        with tempfile.TemporaryDirectory() as root:
+            disc = os.path.join(root, "private", "play-disc")
+            os.makedirs(disc, exist_ok=True)
+            with open(os.path.join(disc, "DOA2.xbe"), "wb") as file:
+                file.write(b"XBEH")
+            out = os.path.join(root, "private", "christie")
+            fake_src = mock.MagicMock()
+            # Game is idle at start, then starts during conversion before write_outputs runs.
+            with mock.patch.object(importer, "ROOT", root), \
+                    mock.patch("game_process.refuse_if_running", side_effect=[False, True]) as refuse, \
+                    mock.patch.object(importer, "open_source", return_value=fake_src), \
+                    mock.patch.object(importer, "convert", return_value=({"a.bin": b"data"}, {})), \
+                    mock.patch.object(importer, "write_outputs") as write_out:
+                self.assertEqual(importer.main(["doa3.iso", "--disc", disc, "--out", out]), 1)
+            self.assertEqual(refuse.call_count, 2)
+            write_out.assert_not_called()
+            self.assertTrue(os.path.isfile(os.path.join(root, "private", ".christie.lock")))
+
     def test_another_executable_is_refused(self):
         loaded = importer.image(xbe_image({0: b"table"}, base=0x10000))
         self.assertEqual(loaded[0x10400:0x10405], b"table")
