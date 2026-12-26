@@ -172,6 +172,14 @@ class Costume:
                 key = (int(i >= self.base), mat.texture)
                 if mat.texture is not None and key not in self.textures:
                     self.textures[key] = x360.texture(self.sources[key[0]], key[1])
+        if head and self.name.lower().startswith("aya") and self.high.get(1, -1) >= self.base:
+            # DOA2U draws blended cards in material order with depth writes on. ayaaa,
+            # unlike the other DOA4 heads, lists its fringe before the rear hair, so
+            # the fringe's soft edge hid that hair and showed scalp across the crown.
+            v = self.vertices[self.high[1]]
+            self.mesh[self.high[1]].materials.sort(
+                key=lambda mat: mat.blend and v[np.unique(mat.indices[mat.indices >= 0]), 2].mean() >= 0.04
+            )
 
 
 def sphere(points):
