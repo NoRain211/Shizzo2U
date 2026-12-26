@@ -1259,9 +1259,16 @@ def main():
                 doaxbv_suits_ok = _has_doaxbv_suit_archives(source)
         elif game == "doa4":
             ffmpeg = resolve_ffmpeg(args.ffmpeg)
-            import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
             sync_doa4 = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
                          and _is_disc_or_folder_source(args.source))
+            if sync_doa4:
+                # Record the DOA4 source before publishing tracks.txt so closing or
+                # soft-resetting right after album publish still lets Play resume extras.
+                try:
+                    optional_discs.remember_discs(Path(ROOT), {"doa4": Path(args.source).resolve()})
+                except OSError:
+                    pass
+            import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
         elif game == "doa2u":
             import_doa2u(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doad":

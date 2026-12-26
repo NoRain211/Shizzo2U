@@ -1364,6 +1364,32 @@ class JukeboxSyncTests(unittest.TestCase):
         output = run_main(False, no_call)
         self.assertIn("build the game to finish importing DOA4 costumes and slope throws.", output)
 
+    def test_doa4_source_is_remembered_before_album_publishes(self):
+        import contextlib
+        import io
+        import json
+
+        root = self.root
+        doa4 = self.make_doa4_disc()
+        seen_before_publish = []
+
+        def fake_import_doa4(*_args):
+            settings_path = root / "private" / "launcher.json"
+            if settings_path.is_file():
+                seen_before_publish.append(json.loads(settings_path.read_text(encoding="utf-8")).get("doa4_source"))
+            raise KeyboardInterrupt
+
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(soundtrack, "import_doa4", side_effect=fake_import_doa4), \
+                mock.patch.object(soundtrack.sys, "argv",
+                                 ["import_soundtrack.py", str(doa4), "--out", str(root / "jukebox")]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                soundtrack.main()
+        self.assertEqual(seen_before_publish, [str(doa4.resolve())])
+
     def test_doa4_sync_reports_asset_failures_and_remember_errors(self):
         import contextlib
         import io

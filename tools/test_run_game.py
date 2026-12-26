@@ -950,6 +950,52 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 sync_pending_doa4_extras(disc)
                 call.assert_not_called()
 
+    def test_run_waits_for_christie_install_lock_before_spawning_runner(self):
+        import threading
+        from game_process import christie_install_lock
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program").mkdir(parents=True)
+            selected = root / "private/import/game.input"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic input")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash",
+                           ebp_count=0, runner_sha256="hash")
+            (root / "private/program/receipt.json").write_text(json.dumps(receipt))
+
+            locked = threading.Event()
+            release = threading.Event()
+            events = []
+
+            def hold_install_lock():
+                with christie_install_lock(root):
+                    events.append("install_start")
+                    locked.set()
+                    release.wait(timeout=5.0)
+                    events.append("install_end")
+
+            def start_runner(*_args, **_kwargs):
+                events.append("runner_spawn")
+                return runner(0)
+
+            holder = threading.Thread(target=hold_install_lock)
+            holder.start()
+            self.assertTrue(locked.wait(timeout=5.0))
+            done = []
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), \
+                    patch("run_game.subprocess.Popen", side_effect=start_runner):
+                launcher = threading.Thread(target=lambda: done.append(run(1, isolated=True)))
+                launcher.start()
+                self.assertEqual(events, ["install_start"])
+                release.set()
+                holder.join(timeout=5.0)
+                launcher.join(timeout=5.0)
+            self.assertEqual(done, [0])
+            self.assertEqual(events, ["install_start", "install_end", "runner_spawn"])
+
     def test_launcher_without_a_build_asks_for_the_iso(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

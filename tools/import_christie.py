@@ -569,7 +569,14 @@ def main(argv=None):
             doa4.close()
     stale = ("continue.bin", "edges.bin") if doa4 is None else ("continue.bin",)
     try:
-        write_outputs(args.out, files, remove_stale=stale)
+        if _is_install_christie_out(args.out):
+            from game_process import christie_install_lock, refuse_if_running
+            with christie_install_lock(ROOT):
+                if refuse_if_running(ROOT):
+                    return 1
+                write_outputs(args.out, files, remove_stale=stale)
+        else:
+            write_outputs(args.out, files, remove_stale=stale)
     except OSError as error:
         sys.exit(f"Cannot write {args.out} (close the game if it is running): {error}")
     # Remember the DOA3 disc so launch and --update can backfill its music and costumes.
@@ -584,7 +591,8 @@ def main(argv=None):
           f"{sum(name.endswith('.xpr') for name in files)} costumes; " +
           ", ".join(f"{count} {what}" for what, count in sorted(notes.items())))
     print("She is on Character Select at the end of the second row (Random moved below the first column).")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

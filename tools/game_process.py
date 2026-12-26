@@ -4,6 +4,8 @@ The runner indexes mods/ once at boot, so tools that rewrite costumes or the run
 wait until the game is closed.
 """
 
+from contextlib import contextmanager
+import errno
 import os
 from pathlib import Path
 import re
@@ -93,3 +95,35 @@ def refuse_if_running(root=ROOT):
         print(RUNNING_MESSAGE, file=sys.stderr, flush=True)
         return True
     return False
+
+
+@contextmanager
+def christie_install_lock(root=ROOT):
+    """Serialize private/christie publication against runner launch."""
+    private_dir = Path(root) / "private"
+    private_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = private_dir / ".christie.lock"
+    with open(lock_path, "a+b") as handle:
+        fd = handle.fileno()
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EDEADLOCK, errno.EACCES):
+                        raise
+            try:
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)

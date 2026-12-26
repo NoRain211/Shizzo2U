@@ -523,8 +523,11 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
                 if not isolated:
                     sync_pending_doa3_costumes(disc)
                     sync_pending_doa4_extras(disc)
-                with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape") as child:
+                from game_process import christie_install_lock
+                with christie_install_lock(ROOT):
+                    child = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             env=settings_env(env, cli, saved, swimsuits), encoding="utf-8", errors="surrogateescape")
+                with child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))
                     copy.start()
                     try:

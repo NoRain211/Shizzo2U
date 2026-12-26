@@ -3,6 +3,18 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+
+static bool path_exists(const char *path)
+{
+#ifdef _WIN32
+    struct _stat st;
+    return _stat(path, &st) == 0;
+#else
+    struct stat st;
+    return stat(path, &st) == 0;
+#endif
+}
 
 /* Playable DOA3 Christie runtime integration.
    - christie.c: folder install, online digest, boot asset installation, disc
@@ -111,6 +123,13 @@ bool recomp_christie_install(const char *files)
     christie.costumes = 0u;
     if (files == NULL || snprintf(christie.folder, sizeof christie.folder, "%s", files) >= (int)sizeof christie.folder)
         return false;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/.installing", christie.folder);
+    if (path_exists(path)) {
+        recomp_kernel_file_alias(VOICE_DISC_PATH, NULL);
+        fprintf(stderr, "recomp christie: skipping incomplete install in %s\n", christie.folder);
+        return false;
+    }
     for (uint16_t id = FIRST_ID; id < FIRST_ID + 4u; ++id)
         if (file_size(id) == 0u) return false;
     while (christie.costumes < MAX_COSTUMES &&
@@ -119,7 +138,6 @@ bool recomp_christie_install(const char *files)
         ++christie.costumes;
     if (christie.costumes != 0u)
         fprintf(stderr, "recomp christie: %u costumes in %s\n", christie.costumes, christie.folder);
-    char path[1100];
     snprintf(path, sizeof path, "%s/links.bin", christie.folder);
     FILE *file = fopen(path, "rb");
     christie.link_bytes = file != NULL ? (uint32_t)fread(christie.links, 1u, sizeof christie.links, file) : 0u;
