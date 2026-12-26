@@ -109,6 +109,10 @@ typedef struct RecompCostumeAsset {
     RecompCostumeAssetChain *chains;
 } RecompCostumeAsset;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Builds a suit recipe from pack[pack_index] against disc and parses its DXC1
    image into out (zero-initialized by the caller). slot assigns synthetic
    texture addresses so cached assets do not collide in the presenter cache. */
@@ -136,5 +140,9 @@ typedef struct RecompCostumeCache {
 RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
     RecompCostumeAsset *const *worn, unsigned worn_count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -26,6 +26,10 @@ typedef struct RecompCostumeFighterPose {
     float hand_shift[2][3];
 } RecompCostumeFighterPose;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void recomp_costume_mat_mul(const float a[16], const float b[16], float out[16]);
 
 /* Projects (doax_bone.translation - game_bone.translation) onto game_bone's
@@ -48,5 +52,9 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
     const float game_bones[RECOMP_COSTUME_DOAX_BONES][16], uint32_t present,
     bool keep_head, bool keep_native_hands,
     const float hand_fist[2], const float hand_flat[2]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

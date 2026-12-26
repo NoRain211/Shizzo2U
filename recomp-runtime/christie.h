@@ -18,6 +18,9 @@ extern "C" {
 bool recomp_christie_install(const char *folder);
 void recomp_christie_set_enabled(bool enabled);
 bool recomp_christie_enabled(void);
+/* The host path of one of her costume files by its game file ID; false for
+   any other file, or while she is off. */
+bool recomp_christie_costume_file(uint16_t file_id, char *path, size_t size);
 /* Her costume for the active Time Attack Tag or Tag Battle ladder, kept
    outside the game's 15-slot stat-indexed table (0x8a388c). */
 bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume);

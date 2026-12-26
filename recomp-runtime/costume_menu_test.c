@@ -48,6 +48,11 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
     return (path != NULL && *path != '\0') ? &stub_pack : NULL;
 }
 
+void recomp_suit_pack_close(RecompSuitPack *pack)
+{
+    (void)pack;
+}
+
 uint32_t recomp_suit_pack_suit_count(const RecompSuitPack *pack)
 {
     return pack == &stub_pack ? (uint32_t)(sizeof stub_suits / sizeof stub_suits[0]) : 0u;
