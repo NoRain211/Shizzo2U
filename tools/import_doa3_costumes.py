@@ -20,6 +20,8 @@ Nothing written into mods/ may be committed.
     python tools/import_doa3_costumes.py --folder path/to/doa3-pack --name my-doa3-pack
 """
 import argparse
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -161,6 +163,53 @@ def _load_manifest(mod_dir):
 
 def _manifest_bytes(stems_map):
     return (json.dumps({"stems": dict(sorted(stems_map.items()))}, indent=2) + "\n").encode("utf-8")
+
+
+@contextmanager
+def _mod_write_lock(out_dir, name):
+    """Serialize read-to-publish mod updates across concurrent importer processes."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = out_dir / f".{name}.lock"
+    with open(lock_path, "a+b") as handle:
+        fd = handle.fileno()
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EDEADLOCK, errno.EACCES):
+                        raise
+            try:
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _receipt_matches_current_layout(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("layout"), int)
+        and not isinstance(data.get("layout"), bool)
+        and data["layout"] == DOA3_DISC_LAYOUT
+    )
 
 
 def _pair_files(rel_stem):
@@ -1086,6 +1135,30 @@ def import_doa3_disc(
     require_numpy()
     out_dir = Path(out_dir)
     mod_dir = safe_mod_dir(out_dir, mod_name)
+    with _mod_write_lock(out_dir, mod_name):
+        return _import_doa3_disc_locked(
+            source_path,
+            disc_dir,
+            out_dir,
+            mod_dir,
+            mod_name=mod_name,
+            only=only,
+            jobs=jobs,
+            include_duplicates=include_duplicates,
+        )
+
+
+def _import_doa3_disc_locked(
+    source_path,
+    disc_dir,
+    out_dir,
+    mod_dir,
+    *,
+    mod_name,
+    only,
+    jobs,
+    include_duplicates,
+):
     prev_owned = _load_manifest(mod_dir)
     installed_owned = {
         stem: rel for stem, rel in prev_owned.items()
@@ -1198,10 +1271,13 @@ def import_doa3_disc(
     receipt = None
     if mod_name == "doa3-disc":
         path = out_dir / DOA3_DISC_RECEIPT
-        layout = (json.dumps({"layout": DOA3_DISC_LAYOUT}) + "\n").encode("utf-8")
+        payload = {"layout": DOA3_DISC_LAYOUT}
+        if include_duplicates:
+            payload["include_duplicates"] = True
+        layout = (json.dumps(payload) + "\n").encode("utf-8")
         if not partial:
             receipt = (DOA3_DISC_RECEIPT, layout)
-        elif path.is_symlink() or (path.is_file() and path.read_bytes() != layout):
+        elif path.is_symlink() or (path.exists() and not _receipt_matches_current_layout(path)):
             # A filtered import cannot certify a mixed-version installation.
             receipt = (DOA3_DISC_RECEIPT, None)
     publish_mod_files(out_dir, mod_name, new_files, remove_paths=remove, receipt=receipt)

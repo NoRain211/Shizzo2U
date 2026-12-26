@@ -597,6 +597,28 @@ class ImportAndCliTests(unittest.TestCase):
         receipt.write_text(json.dumps({"layout": 0}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa3_costumes(self.root))
 
+        # Upgrading a layout-4 install that opted into --include-duplicates preserves the flag.
+        receipt.write_text(json.dumps({"layout": 4}) + "\n", encoding="utf-8")
+        manifest = self.root / "mods" / "doa3-disc" / "costumes" / "._doa3_manifest.json"
+        manifest.write_text(
+            json.dumps({"stems": {"kas08": "costumes/05/00", "kas03": "costumes/05/s00_2"}}) + "\n",
+            encoding="utf-8",
+        )
+        seen_cmds = []
+
+        def fake_dup_import(cmd):
+            seen_cmds.append(cmd)
+            return fake_doa3_costume_import(cmd)
+
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, fake_dup_import), 0)
+        self.assertIn("--include-duplicates", seen_cmds[-1])
+
+        # Receipt include_duplicates flag also forwards --include-duplicates even without manifest stems.
+        manifest.unlink()
+        receipt.write_text(json.dumps({"layout": 4, "include_duplicates": True}) + "\n", encoding="utf-8")
+        self.assertEqual(optional_discs._import_doa3_costumes(self.root, doa3, fake_dup_import), 0)
+        self.assertIn("--include-duplicates", seen_cmds[-1])
+
     def test_cli_plan_json_tsv_and_check(self):
         doa3 = self.base / "doa3.iso"
         make_doa3_iso(doa3)
