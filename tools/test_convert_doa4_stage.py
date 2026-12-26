@@ -390,6 +390,81 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<II", body, 0x1C0), (0, 0x12345678))
         self.assertEqual(struct.unpack_from("<8H", body, idx_off), (0, 1, 2, 3, 4, 5, 6, 7))
 
+    def test_split_under_floor_moves_below_y0_blends_ahead_of_floor(self) -> None:
+        # One blended mesh with a mirrored crystal triangle below y=0 and an upper triangle above y=0,
+        # plus an opacity floor at y=0.
+        pts = [(0.0, -2.0, 0.0), (1.0, -2.0, 0.0), (0.0, -1.0, 0.0),
+               (0.0, 3.0, 0.0), (1.0, 3.0, 0.0), (0.0, 4.0, 0.0)]
+        vb = b"".join(struct.pack("<8f", *p, 0.0, 1.0, 0.0, 0.0, 0.0) for p in pts)
+        ib = conv._stitch_strips([[0, 1, 2], [3, 4, 5]])
+        crystal = [vb, ib, [conv._Submesh(0, len(ib) // 2 - 2, 7, blend=True)], conv._vb_bounds(vb), 0]
+        floor_vb = b"".join(struct.pack("<8f", x, 0.0, z, 0.0, 0.0, 0.0, 0.0, 0.0)
+                            for x, z in ((-2, -2), (2, -2), (-2, 2)))
+        floor_part = conv._Submesh(0, 1, 8, maps=(conv._Map(9, conv.OPACITY, 0),), blend=True)
+        floor = [floor_vb, struct.pack("<3H", 0, 1, 2), [floor_part], conv._vb_bounds(floor_vb), 0]
+
+        split = conv._split_under_floor([floor, crystal])
+        # Crystal comes ahead of floor, split into under_floor=True and under_floor=False parts.
+        self.assertEqual(split[-1], floor)
+        self.assertEqual([p.under_floor for p in split[0][2]], [True, False])
+        body, _, _ = conv._build_doa2u_obj_block(split[0][0], split[0][1], split[0][2], 0)
+        # First subblock (under_floor=True): type 0x80000001, render flags bit 8 (no z-write).
+        self.assertEqual(struct.unpack_from("<I", body, 0xA0)[0], 0x80000001)
+        self.assertEqual(struct.unpack_from("<I", body, 0xAC)[0] & 8, 8)
+        # Second subblock (under_floor=False): normal sorted alpha 0x80000103.
+        self.assertEqual(struct.unpack_from("<I", body, 0x130)[0], 0x80000103)
+
+    def test_aqu_tiled_grid_and_dust_manifest(self) -> None:
+        movers = {2: [1], 1: [2], -2: [3], -4: [4]}
+        shapes = [{(0, 0, 0), (1, 1, 1)}] * 6
+        stage = conv.build_manifest("AQU", None, shapes, movers, dust_model=5)
+        # 1 static (obj 0) + 121 inner obj-2 placements + outer 4x4/2x2/1x1 tiles covering [-128, +128] m.
+        inner = [m for m in stage["models"] if m["model_index"] == 1]
+        outer = [m for m in stage["models"] if m["model_index"] in (2, 3, 4)]
+        self.assertEqual(len(inner), 121)
+        self.assertGreater(len(outer), 100)
+        particles = stage["effects"]["particles"]
+        self.assertEqual(particles["cloud_model"], 5)
+        self.assertAlmostEqual(particles["scale_factor"], 0.35, places=3)
+
+    def test_ts2_and_ny_scripted_manifests(self) -> None:
+        # TS2: smoke plumes, candles, chandeliers, banners, side bells, dust.
+        ts2_objs = sorted(conv._TS2_MOVING | {125})
+        ts2_movers = {obj: [i + 1] for i, obj in enumerate(ts2_objs)}
+        ts2_shapes = [{(-6.5, 1.0, 1.0), (-7.0, 2.0, 2.0)}] + [{(0, 0, 0), (1, 1, 1)}] * (len(ts2_movers) + 1)
+        ts2 = conv.build_manifest("TS2", None, ts2_shapes, ts2_movers, dust_model=len(ts2_shapes) - 1)
+        fx = ts2["effects"]
+        self.assertLessEqual(len(fx["flipbooks"]), 64)
+        self.assertEqual(len(fx["props"]), 2)
+        self.assertTrue(all(p["kind"] == "swing" for p in fx["props"]))
+        self.assertIn("particles", fx)
+
+        # NY: mirror room (scene: false), lanterns/glows, blinds/tassels, 4 breakable shoji, flames, light_sway, dust.
+        ny_objs = sorted(conv._NY_MOVING - {190}) + [-100 - fi for fi in range(len(conv._NY_FLAME_TEXS))]
+        ny_movers = {obj: [i + 1] for i, obj in enumerate(ny_objs)}
+        ny_shapes = [{(0, 1, 2.5), (1, 2, 2.5)}] + [{(0, 0, 0), (1, 1, 1)}] * (len(ny_movers) + 1)
+        ny = conv.build_manifest("NY", None, ny_shapes, ny_movers, dust_model=len(ny_shapes) - 1)
+        nfx = ny["effects"]
+        self.assertLessEqual(len(nfx["flipbooks"]), 64)
+        self.assertTrue(any(b.get("scene") is False for b in nfx["flipbooks"]))
+        self.assertEqual(len(nfx["props"]), 4)
+        self.assertTrue(all(p["kind"] == "break" for p in nfx["props"]))
+        self.assertEqual(len(ny["lighting"]["scenery"]["light_sway"]), 4)
+        self.assertIn("particles", nfx)
+
+    def test_cross_quad_and_floor_blend_block(self) -> None:
+        vb = b"".join(struct.pack("<8f", x, y, 0.321, 0, 0, 1, 0, 0)
+                      for x, y in ((-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)))
+        ib = struct.pack("<4H", 0, 1, 2, 3)
+        crossed = conv._cross_quad_candidate([vb, ib, [conv._Submesh(0, 2, 56, blend=True, cull=True)], (0,) * 6, 0], -0.321)
+        self.assertEqual(len(crossed[0]) // 32, 8)
+        self.assertFalse(crossed[2][0].cull)
+        self.assertAlmostEqual(crossed[3][4], -0.5, places=3)
+        self.assertAlmostEqual(crossed[3][5], 0.5, places=3)
+        body, _, _ = conv._build_doa2u_obj_block(vb, ib, [conv._Submesh(0, 2, 695, blend=True, floor_blend=True)], 0)
+        self.assertEqual(struct.unpack_from("<I", body, 0xA0)[0], 0x80000001)
+        self.assertEqual(struct.unpack_from("<I", body, 0xAC)[0] & 8, 0)  # floor writes depth
+
 
 if __name__ == "__main__":
     unittest.main()

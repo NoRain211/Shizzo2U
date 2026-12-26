@@ -831,37 +831,50 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 `0x826512c0`, shoji collision `0x8265ffc0`, hit callbacks `0x82652900`,
 `0x82652ca0`, `0x82652d10`.
 - Indoor wooden floor planar mirror (`0x82653a48`/`0x82653d38`, `0x8245e1b0`):
-  renders mirror-only room `obj 82` and two candle flames (`0x82655368`) into
-  `tex 698`, blended under wood planks `tex 695` on floor `obj 287, 288`
-  (`not converted`).
+  moves mirror-only room `obj 82` into a `"scene": false` flipbook (enabling
+  `custom_stage_screen.c`'s mirror pass) and draws an opaque mirror sheet 5 mm
+  below `obj 287, 288` with wood planks `tex 695` alpha-blended in list `1`
+  over it (`converted`; fighter reflections remain out, as on Casino).
 - Eleven loose hanging ceiling lanterns (`0x82ebcad0[0]`: `obj 194`, positions
-  `0x834c7340`: 6 inside the arena, 5 down the corridor) and 20 loose additive
-  lantern glow sprites (`0x82ebcad0[1]`: `obj 192`, positions `0x834c7810`: 11
-  inside ceiling lanterns, 9 on porch/corridor) (`not converted`).
-- Nine loose hanging dojo banners (`obj 109, 112, 115, 119, 122, 125, 128, 131,
-  134`) and 18 swinging tassels (`obj 110, 111, ..., 135, 136`, ctor
-  `0x82a9b8b0 -> 0x82657c20`, `0x8265a3c8`/`0x8265a520`/`0x8265b500`) along the
-  East, North, and West arena walls (`not converted`).
+  `0x834c7570`: 6 inside the arena, 5 down the corridor) and 20 loose additive
+  lantern glow sprites (`0x82ebcad0[1]`: `obj 192` as crossed double-sided
+  quads, positions `0x834c7810`: 11 inside ceiling lanterns, 9 on porch/
+  corridor): `converted` via `effects.flipbooks`.
+- Nine loose hanging bamboo blinds (`obj 109, 112, 115, 119, 122, 125, 128,
+  131, 134`) and 18 swinging tassels (`obj 110, 111, ..., 135, 136`, ctor
+  `0x82a9b8b0 -> 0x82657c20`, cloth attachment `0x834c76d0`, `0x8265a3c8`/
+  `0x8265a520`/`0x8265b500`) along the East, North, and West arena walls:
+  `converted` via `effects.flipbooks` wobble (North blinds take North wall's
+  `fade_model`).
 - Twenty-four breakable shoji/fusuma panels (`0x834be7e0`, `0x8265efd0`/
   `0x8265f1a8`/`0x8265fbf8`/`0x8265ffc0`, positions `0x834c73f0`, panels
-  `0x82bbe530`: `14..44, 84..101`, paired back/debris `0x82bbe590`: `15..45,
-  86..102`, SFX `141/142` and `138/139`), four at the arena's `z = +2.1` wall
-  and 20 down the corridor (`not converted`).
-- Five swinging corridor hanging lamps (`0x834c24f0`, `obj 184..188` and `189`,
-  `0x82656dd8`/`0x826573a8`) and seven animated candle/lamp flames (`0x834c7200`,
-  loose `obj 190`, 33-texture cycle `0x82bbdef0`: `tex 248..281`, `0x82655170`/
-  `0x82655290`/`0x82655368`/`0x826573a8`) down the corridor (`z = 11.7..16.5`)
-  (`not converted`).
+  `0x82bbe530`: `14..44, 84..101`, paired low-poly proxies `0x82bbe590`:
+  `15..45, 86..102`, SFX `141/142` and `138/139`): the four arena south-wall
+  panels `shoji[0..3]` (`obj 14, 16, 18, 20`) are `converted` via
+  `effects.props` (`break`, toppling into the `+Z` corridor on nearby fighter
+  impact and resetting each round, with south-wall `fade_model`); the 20
+  corridor panels `shoji[4..23]` stay statically placed in their `Hie`
+  positions (corridor break physics `not converted`).
+- Five swinging corridor hanging lamps (`0x834c24f0`, chains `obj 184..188` and
+  shade `obj 189`, `0x82656dd8`/`0x826573a8`) and seven animated candle/lamp
+  flames (`0x834c71f0`, loose `obj 190` cycling 16 sampled frames of
+  `0x82bbdef0`: `tex 248..281`, `0x82655170`/`0x82655290`/`0x82655368`/
+  `0x826573a8`, with the last two drawn in the mirror pass too): `converted`
+  via `effects.flipbooks`.
 - Four oscillating directional lights (`0x82bbde90` -> `0x82bbdd94`, 180-update
-  period, `±1024` yaw/pitch in `0x82654f58`) (`not converted`).
-- Breakable side gate/shrine `obj 183` (`0x82ebcef0` at `(3.973, 0.1, -5.608)`,
-  `0x8265b7f8`) and fighter floor-dust particles (`0x82654de0`/`0x82706050`,
-  scale `0.35`, tint `255, 235, 210`) (`not converted`).
-- Stage-transition outdoor area (`g_82fb8fa7 == 1`, `not converted`): breakable
-  courtyard sliding doors (`0x82ebcf20`: `obj 0, 1` at `(2.0, 1.495, -8.0)`),
-  outdoor pond water reflection (`obj 71`, `FMT88`, reflected `obj 106, 7, 10, 11,
-  12` in `0x82653a48`/`0x82653d38`), and 11 outdoor swaying trees/cloth
-  (`0x82655c08`/`0x82655f58`/`0x82656480`).
+  period, `±1024` yaw in `0x82654f58`): `converted` via
+  `lighting.scenery.light_sway`.
+- Side gate/shrine `obj 183` (`0x82ebcef0` at `(3.973, 0.1, -5.608)`,
+  `0x8265b7f8`): placed statically (`converted`; break reaction `not converted`).
+- Fighter floor-dust particles (`0x82654de0`/`0x82706050`, scale `0.35`, tint
+  `255, 235, 210`): `converted` via `effects.particles`.
+- Stage-transition outdoor area (`g_82fb8fa7 == 1`, `not converted`): the
+  intact courtyard doorway `obj 0` (`0x82ebcf20` at `(2.0, 1.495, -8.0)`) is
+  placed statically so the north corridor closes cleanly; the courtyard
+  transition, broken door `obj 1`, outdoor pond water reflection (`obj 71`,
+  `FMT88`, reflected `obj 106, 7, 10, 11, 12` in `0x82653a48`/`0x82653d38`),
+  and 11 outdoor swaying trees/cloth (`0x82655c08`/`0x82655f58`/`0x82656480`)
+  are `not converted`.
 
 **Known limits.**
 
@@ -873,4 +886,6 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   a chosen value, not DOA4's.
 - Casino's wet road has no rain splashes, and fighters do not appear in the
   mirror image (as in DOA4).
-- Only the Casino's scripts are converted.
+- Stage-transition areas (Temple Hall upper-balcony drop, Dojo outdoor
+  courtyard), rigged animal/spectator skeletons (Temple Hall monkeys), and
+  cutscene-only props (Opera House cutscene overlays) remain unconverted.

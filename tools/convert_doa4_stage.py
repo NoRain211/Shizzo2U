@@ -380,6 +380,7 @@ class _Submesh(NamedTuple):
     cutout: bool = False
     cull: bool = False
     under_floor: bool = False
+    floor_blend: bool = False
 
 
 def _extract_mdlgeo_submeshes(tp_buf: bytes, stage_code: str = "") -> Dict[Tuple[int, int], List[_Submesh]]:
@@ -505,7 +506,7 @@ def _build_doa2u_obj_block(
         # A floor over a mirror image goes to the list before it (1), under the fighters' shadows;
         # mirrored blended parts below y=0 (e.g. POL chandelier crystals/glows) go in list 1 too so
         # they draw before the floor writes depth.
-        floor = _opacity_uv(part) is not None
+        floor = _opacity_uv(part) is not None or part.floor_blend
         struct.pack_into("<I", sub, 0x00, 0x80000001 if (floor or part.under_floor) else 0x80000103 if part.blend else 0x80000000)
         struct.pack_into("<I", sub, 0x04, subblock_size)
         no_zwrite = part.blend and (part.under_floor or not (part.cutout or floor))
@@ -648,6 +649,26 @@ def _shift_vb_y(le_vb: bytes, dy: float, stride: int) -> bytes:
         y = struct.unpack_from("<f", out, v * stride + 4)[0]
         struct.pack_into("<f", out, v * stride + 4, y + dy)
     return bytes(out)
+
+
+def _cross_quad_candidate(cand: List[object], dz: float = 0.0) -> List[object]:
+    """Center a flat billboard sprite by dz and cross it with a 90-degree Y copy so it reads from all angles."""
+    le_vb, le_ib, parts, _, binding = cand
+    stride = _VERTEX_STRIDE[binding]
+    vb0 = _place_vertices(le_vb, stride, False, (*IDENTITY[:12], 0.0, 0.0, dz, 1.0)) if dz != 0.0 else le_vb
+    rot90 = (0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    vb1 = _place_vertices(vb0, stride, binding != 3, rot90)
+    vcount = len(vb0) // stride
+    base_idx = struct.unpack(f"<{len(le_ib) // 2}H", le_ib)
+    new_vb = vb0 + vb1
+    new_ib = b""
+    new_parts: List[_Submesh] = []
+    for part in parts:
+        strip = list(base_idx[part.start : part.start + part.count + 2])
+        stitched = _stitch_strips([strip, [n + vcount for n in strip]])
+        new_parts.append(part._replace(start=len(new_ib) // 2, count=len(stitched) // 2 - 2, cull=False))
+        new_ib += stitched
+    return [new_vb, new_ib, new_parts, _vb_bounds(new_vb, stride), binding]
 
 
 def _synth_dust_texture(rgb: Tuple[int, int, int], size: int = 32) -> Tuple[int, bytes]:
@@ -861,9 +882,34 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                     stride = _VERTEX_STRIDE[cand[4]]
                     cand[0] = _shift_vb_y(cand[0], shift_y, stride)
                     cand[3] = _vb_bounds(cand[0], stride)
+            if stage_code == "NY":
+                if obj_idx in _NY_SHOJI_PIVOT:
+                    px, py, pz = _NY_SHOJI_PIVOT[obj_idx]
+                    for cand in own:
+                        stride = _VERTEX_STRIDE[cand[4]]
+                        cand[0] = _place_vertices(cand[0], stride, False, (*IDENTITY[:12], -px, -py, -pz, 1.0))
+                        cand[3] = _vb_bounds(cand[0], stride)
+                elif obj_idx == 192:
+                    own = [_cross_quad_candidate(cand, -0.321) for cand in own]
+                elif obj_idx == 190:
+                    crossed = [_cross_quad_candidate(cand, 0.0) for cand in own]
+                    for fi, tex_id in enumerate(_NY_FLAME_TEXS):
+                        movers[-100 - fi] = [
+                            [c[0], c[1], [p._replace(diffuse=tex_id) if pi == 0 else p for pi, p in enumerate(c[2])], c[3], c[4]]
+                            for c in crossed
+                        ]
+                    continue
             movers[obj_idx] = own
         elif own and (obj_idx in IN_PLACE.get(stage_code, ()) or not _is_loose_prop([(vb, ib[part.start * 2 : (part.start + part.count + 2) * 2], _VERTEX_STRIDE[binding])
                                        for vb, ib, parts, _, binding in own for part in parts])):
+            if stage_code == "NY" and obj_idx in (287, 288):
+                # Wooden floor over planar mirror: opaque mirror sheet 5 mm below, wood planks blended in list 1.
+                for cand in own:
+                    stride = _VERTEX_STRIDE[cand[4]]
+                    sheet_vb = _shift_vb_y(cand[0], -0.005, stride)
+                    sheet_parts = [p._replace(maps=(), flags=MIRROR | UNFOGGED, blend=False, floor_blend=False) for p in cand[2]]
+                    candidates.append([sheet_vb, cand[1], sheet_parts, _vb_bounds(sheet_vb, stride), cand[4]])
+                    cand[2] = [p._replace(blend=True, floor_blend=True) for p in cand[2]]
             candidates.extend(own)
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
@@ -1075,20 +1121,23 @@ def _lamp(position: Tuple[float, float, float], color: Tuple[float, float, float
     return {"type": "point", "position": position, "diffuse": color, "attenuation": attenuation, "range": reach}
 
 
-def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None) -> Dict[str, object]:
+def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None, light_sway=None) -> Dict[str, object]:
     """A stage's light as DOA4 sets it: one set for the scenery, one for the fighters.
 
     fog is far distance and color, middle distance and color, near distance, and the amount at the middle.
     glow is the brightness from which a pixel spills light, how much of it, and the blur's radius.
     """
     far, far_color, middle, middle_color, near, amount = fog
+    scenery_cfg: Dict[str, object] = {"sky": sky, "ground": ground, "lights": scenery, "fog": {
+        "far": far, "far_color": [round(c / 255, 4) for c in far_color],
+        "middle": middle, "middle_color": [round(c / 255, 4) for c in middle_color], "near": near, "amount": amount}}
+    if light_sway:
+        scenery_cfg["light_sway"] = light_sway
     lighting = {
         # A DOA4 material takes half of a light (its diffuse color is 0.5); DOA2U's take all of it.
         "ambient": ambient, "lights": [{**light, "diffuse": [round(c / 2, 4) for c in light["diffuse"]]} for light in fighters],
         "fog": {"mode": 0},
-        "scenery": {"sky": sky, "ground": ground, "lights": scenery, "fog": {
-            "far": far, "far_color": [round(c / 255, 4) for c in far_color],
-            "middle": middle, "middle_color": [round(c / 255, 4) for c in middle_color], "near": near, "amount": amount}},
+        "scenery": scenery_cfg,
     }
     if glow:
         # shortcut: half of DOA4's gain, since DOA2U's costumes are brighter than DOA4's and white ones
@@ -1106,7 +1155,9 @@ DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
         (0.4, 0.35, 0.3), (0.5, 0.45, 0.4), [_sun(0x0A00, yaw, (1.0, 1.0, 1.0)) for yaw in (0x8000, 0xC000, 0, 0x4000)],
         (12000.0, (255, 255, 255), 200.0, (110, 136, 204), 0.0, 0.5),
         (0.42, 0.42, 0.41), [_sun(0, 0xF400, (0.85, 0.75, 0.6)), _sun(0x0400, 0x7400, (0.52, 0.55, 0.58)),
-                             _sun(0x0600, 0x3400, (0.48, 0.43, 0.38)), _sun(0x0400, 0xB400, (0.45, 0.45, 0.4))]),
+                             _sun(0x0600, 0x3400, (0.48, 0.43, 0.38)), _sun(0x0400, 0xB400, (0.45, 0.45, 0.4))],
+        # DOA4 0x82654f58 / 0x82bbde90: 4 directional lights oscillating +/-1024 yaw over 180 updates.
+        light_sway=[{"period": 180, "yaw": 1024.0, "pitch": 0.0}] * 4),
     "CP": _lighting(
         (0.15, 0.15, 0.16), (0.35, 0.37, 0.44),
         [_sun(0x5400, 0x5400, (1.1, 1.0, 0.9)), _sun(0x5000, 0xFE00, (1.0, 1.0, 1.1)), _sun(0xE000, 0xFC00, (0.35, 0.35, 0.35))],
@@ -1202,6 +1253,7 @@ SKIP_OBJECTS = {"RAY": {146}}
 # Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
 FLOOR_DUST: Dict[str, Tuple[float, Tuple[int, int, int]]] = {
     "AQU": (0.35, (255, 235, 210)),
+    "NY": (0.35, (255, 235, 210)),
     "TS2": (0.70, (205, 190, 170)),
 }
 SYNTH_DUST_TEX = -1
@@ -1258,12 +1310,66 @@ _TS2_MOVING = (
 )
 
 
+# Dojo (NY): DOA4 scripted loose objects, planar mirror room (obj 82), lanterns, blinds/tassels, shoji, corridor lamps/flames.
+_NY_SHOJI_PIVOT: Dict[int, Tuple[float, float, float]] = {
+    # DOA4 0x834c73f0 shoji[0..3] on south arena wall (z=2.07..2.13), bottom edge at y=0.02.
+    14: (3.74, 0.02, 2.13), 16: (3.74, 0.02, 2.07),
+    18: (-0.74, 0.02, 2.07), 20: (-0.74, 0.02, 2.13),
+}
+_NY_LANTERNS = (
+    # DOA4 0x834c7570 (obj 194): 6 arena + 5 corridor/porch ceiling lanterns.
+    (1.5025, 4.12, 0.4951), (1.5025, 4.12, -2.5357), (5.686, 4.12, -2.4662),
+    (5.686, 4.12, 0.529), (-2.6706, 4.12, 0.4901), (-2.6706, 4.12, -2.497),
+    (1.5025, 4.12, -5.7187), (1.5025, 4.12, 3.7529), (1.5025, 4.12, 6.8864),
+    (1.5025, 4.12, 10.1084), (1.5025, 4.12, 13.2927),
+)
+_NY_GLOWS = (
+    # DOA4 0x834c7810 (obj 192): 11 inside ceiling lanterns + 9 on porch/corridor.
+    (1.5072, 2.9792, 0.4905), (1.5072, 2.9792, -2.5403), (5.6907, 2.9792, -2.4709),
+    (5.6907, 2.9792, 0.5244), (-2.6659, 2.9792, 0.4856), (-2.6659, 2.9792, -2.5017),
+    (1.5072, 2.9792, -5.7233), (1.5072, 2.9792, 3.7483), (1.5072, 2.9792, 6.8818),
+    (1.5072, 2.9792, 10.1038), (1.5072, 2.9792, 13.2881),
+    (-0.9232, 3.1141, -13.1703), (2.0018, 3.1141, -13.1703), (4.9268, 3.1141, -13.1703),
+    (6.7854, 3.1027, 10.1047), (6.7854, 3.1027, 6.9012), (6.7854, 3.1027, 3.7064),
+    (-3.0255, 2.0569, 20.0343), (-0.1005, 2.0569, 20.0343), (2.8245, 2.0569, 20.0343),
+)
+_NY_BLINDS = (
+    # DOA4 0x834bce70 / 0x82bbd8f0..0x82bbd9d8: (blind_obj, tassel0, tassel1, pos, yaw_deg, fade_side).
+    (109, 110, 111, (4.6025, 2.4221, -3.975), -90.0, None),
+    (112, 113, 114, (4.6025, 2.4221, -1.975), -90.0, None),
+    (115, 116, 117, (4.6025, 2.4221, 0.025), -90.0, None),
+    (119, 120, 121, (0.475, 3.175, -4.0975), 180.0, 3),
+    (122, 123, 124, (2.475, 3.175, -4.0975), 180.0, 3),
+    (125, 126, 127, (4.475, 3.175, -4.0975), 180.0, 3),
+    (128, 129, 130, (-1.6025, 2.425, -2.025), 90.0, None),
+    (131, 132, 133, (-1.6025, 2.425, -0.025), 90.0, None),
+    (134, 135, 136, (-1.6025, 2.425, 1.975), 90.0, None),
+)
+_NY_FLAMES_LAMP = (
+    # DOA4 0x834c71f0..0x834c72b0: 5 corridor hanging lamp flames (obj 184..188 chains + 189 shade + 190 flame).
+    (-3.1967, 1.9578, 8.4984), (-3.1727, 1.9578, 11.7068), (-3.1967, 1.9578, 14.8997),
+    (-1.5994, 1.9578, 16.4918), (1.5017, 1.9578, 16.5074),
+)
+_NY_FLAMES_MIRRORED = (
+    # DOA4 0x834c72e0..0x834c7310: 2 corridor candle flames also drawn in the mirror pass (0x82655368).
+    (4.8902, 1.0934, 13.7866), (4.8891, 1.1350, 12.8062),
+)
+# 16 evenly-sampled frames from DOA4 0x82bbdef0's 33-texture candle flame cycle (248..281).
+_NY_FLAME_TEXS = (248, 250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, 272, 274, 278, 280)
+_NY_MOVING = (
+    {0, 14, 16, 18, 20, 82, 183, 184, 185, 186, 187, 188, 189, 190, 192, 194}
+    | {obj for b, t0, t1, *_ in _NY_BLINDS for obj in (b, t0, t1)}
+)
+
+
 def _stage_moving_objects(code: str) -> set:
     moving = CAR_OBJECTS.get(code, set()).union(*(book[1] for book in FLIPBOOKS.get(code, ())))
     if code == "AQU":
         moving |= {1, 2}
     elif code == "TS2":
         moving |= _TS2_MOVING
+    elif code == "NY":
+        moving |= _NY_MOVING
     return moving
 
 
@@ -1376,6 +1482,94 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
                 if side in side_fade:
                     prop["fade_model"] = side_fade[side]
                 props.append(prop)
+
+    return extra_models, books, props
+
+
+def _ny_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+    """DOA4 NY mirror room, hanging lanterns/glows, bamboo blinds/tassels, breakable shoji, and corridor lamps/flames."""
+    extra_models: List[Dict[str, object]] = []
+    books: List[Dict[str, object]] = []
+    props: List[Dict[str, object]] = []
+    side_fade = _side_fade_models(shapes, pieces, outline)
+
+    # Static intact side shrine/gate (obj 183 at 0x82ebcef0) and far north doorway (obj 0 at 0x82ebcf20).
+    for m in movers.get(183, ()):
+        extra_models.append({"model_index": m, "pos": [3.9727, 0.1, -5.6084]})
+    for m in movers.get(0, ()):
+        extra_models.append({"model_index": m, "pos": [2.0, 1.495, -8.0]})
+
+    # Mirror-only indoor room copy (obj 82, 0x82653d38): enables custom_stage_screen.c's floor mirror pass.
+    for m in movers.get(82, ()):
+        books.append({"frames": [m], "period": 1, "scene": False, "instances": [{"pos": [0.0, 0.0, 0.0]}]})
+
+    # 11 hanging ceiling lanterns (obj 194) and 20 additive lantern glow sprites (obj 192).
+    for m in movers.get(194, ()):
+        books.append({
+            "frames": [m], "period": 1, "wobble": [1.2, 0.0, 1.2], "wobble_period": [210, 0, 250],
+            "instances": [{"pos": list(pos), "phase": i * 29} for i, pos in enumerate(_NY_LANTERNS)],
+        })
+    for m in movers.get(192, ()):
+        books.append({
+            "frames": [m], "period": 1, "wobble": [0.0, 0.0, 3.0], "wobble_period": [0, 0, 47],
+            "instances": [{"pos": list(pos), "phase": i * 17} for i, pos in enumerate(_NY_GLOWS)],
+        })
+
+    # 9 bamboo blinds and 18 hanging tassels (tassel cloth attachment points from 0x834c76d0: x=0.475 and 1.4625, y=-0.51).
+    for bi, (blind, t0, t1, (bx, by, bz), yaw, fade_side) in enumerate(_NY_BLINDS):
+        fade_id = side_fade.get(fade_side) if fade_side is not None else None
+        for m in movers.get(blind, ()):
+            inst: Dict[str, object] = {"pos": [bx, by, bz], "rot": [0.0, yaw, 0.0], "phase": bi * 23}
+            if fade_id is not None:
+                inst["fade_model"] = fade_id
+            books.append({"frames": [m], "period": 1, "rot_order": "xyz",
+                          "wobble": [1.8, 0.0, 0.0], "wobble_period": [210, 0, 0], "instances": [inst]})
+        for ti, (tobj, lx) in enumerate(((t0, 0.475), (t1, 1.4625))):
+            rx, ry, rz = _rot_y_vec(lx, -0.51, 0.0, yaw)
+            for m in movers.get(tobj, ()):
+                inst = {"pos": [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)],
+                        "rot": [0.0, yaw, 0.0], "phase": bi * 23 + ti * 13}
+                if fade_id is not None:
+                    inst["fade_model"] = fade_id
+                books.append({"frames": [m], "period": 1, "rot_order": "xyz",
+                              "wobble": [4.0, 0.0, 2.5], "wobble_period": [160, 0, 195], "instances": [inst]})
+
+    # 5 corridor hanging lamps: chains (obj 184..188) and lamp shade (obj 189).
+    for i, (fx, fy, fz) in enumerate(_NY_FLAMES_LAMP):
+        for m in movers.get(184 + i, ()):
+            books.append({"frames": [m], "period": 1, "mirror": False,
+                          "wobble": [1.5, 0.0, 1.5], "wobble_period": [200, 0, 240],
+                          "instances": [{"pos": [fx, round(fy + 0.72, 4), fz], "phase": i * 31}]})
+    for m in movers.get(189, ()):
+        books.append({"frames": [m], "period": 1, "mirror": False,
+                      "wobble": [1.5, 0.0, 1.5], "wobble_period": [200, 0, 240],
+                      "instances": [{"pos": [fx, round(fy + 0.16, 4), fz], "phase": i * 31}
+                                    for i, (fx, fy, fz) in enumerate(_NY_FLAMES_LAMP)]})
+
+    # 7 animated corridor candle/lamp flames (16-frame cycle from DOA4 0x82bbdef0).
+    flame_keys = [-100 - fi for fi in range(len(_NY_FLAME_TEXS))]
+    if all(k in movers for k in flame_keys):
+        for frames in zip(*(movers[k] for k in flame_keys)):
+            books.append({"frames": list(frames), "period": 48, "mirror": False,
+                          "instances": [{"pos": list(pos), "phase": (i * 7) % 48} for i, pos in enumerate(_NY_FLAMES_LAMP)]})
+            books.append({"frames": list(frames), "period": 48,
+                          "instances": [{"pos": list(pos), "phase": (i * 11) % 48} for i, pos in enumerate(_NY_FLAMES_MIRRORED)]})
+
+    # 4 breakable south-wall arena shoji panels (shoji[0..3]: obj 14, 16, 18, 20), toppling into +Z corridor.
+    south_fade = side_fade.get(1)
+    for obj, (px, py, pz) in _NY_SHOJI_PIVOT.items():
+        shoji_models = movers.get(obj, [])
+        if not shoji_models:
+            continue
+        prop: Dict[str, object] = {
+            "kind": "break", "axis": "x", "models": shoji_models[:4],
+            "pos": [px, py, pz], "trigger_pos": [px, 0.0, 1.9], "trigger_radius": 1.5,
+            # shortcut: DOA4 shoji topple physics (0x8265f1a8) mapped to single-axis fall + slide.
+            "fall_angle": 88.0, "fall_accel": 0.7, "fall_slide": [0.0, 0.0, 0.55],
+        }
+        if south_fade is not None:
+            prop["fade_model"] = south_fade
+        props.append(prop)
 
     return extra_models, books, props
 
@@ -1655,6 +1849,15 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
             effects.setdefault("flipbooks", []).extend(ts2_books)
         if ts2_props:
             effects.setdefault("props", []).extend(ts2_props)
+    if code == "NY" and movers:
+        effects = manifest.setdefault("effects", {})
+        pieces = effects.get("fade", {}).get("pieces", ())
+        extra_models, ny_books, ny_props = _ny_scripts(movers, shapes, pieces, outline)
+        models.extend(extra_models)
+        if ny_books:
+            effects.setdefault("flipbooks", []).extend(ny_books)
+        if ny_props:
+            effects.setdefault("props", []).extend(ny_props)
     if dust_model is not None:
         effects = manifest.setdefault("effects", {})
         effects["particles"] = _floor_dust_manifest(code, dust_model)
