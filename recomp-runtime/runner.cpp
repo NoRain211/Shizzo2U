@@ -1046,7 +1046,10 @@ static void bootGuest()
     staffrollOffsets.clear();
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);
     recomp_menu_quit_install();
-    recomp_menu_categories_install(recomp_menu_picture_palette());
+    /* Without the categories the main menu keeps the game's own one-row list. */
+    const char *categories = std::getenv("RECOMP_MENU_CATEGORIES");
+    if (categories == nullptr || std::strcmp(categories, "0") != 0)
+        recomp_menu_categories_install(recomp_menu_picture_palette());
     recomp_live_tv_ui_install(recomp_menu_picture_palette());
     if (const char *card = std::getenv("RECOMP_DEDICATION_CARD"); card != nullptr && *card != '\0') {
         if (loadCard(card)) recomp_kernel_read_hook = noteRead;

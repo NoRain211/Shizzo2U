@@ -728,6 +728,9 @@ class OptionalDiscBuildTests(unittest.TestCase):
     def test_no_optional_discs_flag_skips_auto_search(self):
         iso = self.root / "disc2.iso"
         iso.write_bytes(b"synthetic")
+        # A source saved by an earlier build would be imported at the next game start.
+        settings = self.root / "private/launcher.json"
+        settings.write_text(json.dumps({"height": 720, "doa3_source": "doa3.iso"}), encoding="utf-8")
         call = Mock(return_value=0)
         with patch("build_game.ROOT", self.root), patch("build_game.build"), \
                 patch("build_game.plan_optional_discs") as plan_fn, \
@@ -736,6 +739,7 @@ class OptionalDiscBuildTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(), 0)
         plan_fn.assert_not_called()
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"height": 720})
 
     def test_update_imports_missing_doa3_costumes_from_remembered_or_partial_disc(self):
         from test_optional_discs import make_doa3_iso, make_doa4_iso

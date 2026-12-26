@@ -56,7 +56,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
+foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -71,10 +71,12 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             (root / "private").mkdir()
             for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
-                                                d3d12=True, free_camera=True, random_cpu_costumes=True)),
+                                                d3d12=True, free_camera=True, random_cpu_costumes=True,
+                                                ui_upscale=True, menu_categories=False)),
                                    (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
-                                                d3d12=False, free_camera=False, random_cpu_costumes=False))):
+                                                d3d12=False, free_camera=False, random_cpu_costumes=False,
+                                                ui_upscale=False, menu_categories=True))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
                            RECOMP_LAUNCHER_TEST_ROOT=str(root),
                            RECOMP_LAUNCHER_TEST_OUT=str(root / "private/launcher.json"),
@@ -354,6 +356,10 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_AUDIO_SURROUND"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_FREE_CAMERA"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_RANDOM_CPU_COSTUMES"], "1")
+                self.assertNotIn("RECOMP_MENU_CATEGORIES", execute.call_args.kwargs["env"])
+                self.assertEqual(run(None, ui_upscale=False, menu_categories=False), 0)
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_UI_UPSCALE"], "0")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_MENU_CATEGORIES"], "0")
                 self.assertEqual(run(None, vrr=True, dump_textures="png", fps=120), 0)
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_VRR"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_FPS"], "120")
@@ -401,7 +407,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_count, 2)
             self.assertEqual(save.read_text(), "user save")
             logs = list((root / "private/play-logs").glob("*.log"))
-            self.assertEqual(len(logs), 15)
+            self.assertEqual(len(logs), 16)
             self.assertIn("runner_sha256=hash", logs[0].read_text())
             # glob's order is the file system's; the relaunch runs print nothing.
             self.assertTrue(any(f"open ~{os.sep}doa2u" in log.read_text() for log in logs))

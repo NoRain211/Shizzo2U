@@ -1933,7 +1933,9 @@ of SETTINGS (`0x70009`, the Options entry's own label).
 Main-menu XMB categories (`menu_categories.c`) condense related modes into
 three horizontal carousel slots after `0x134330` builds the unlocked list,
 reducing the 19-entry title menu to 7 slots in the order `STORY`, `VERSUS`,
-`BATTLE`, `DOA ONLINE`, `SETTINGS`, `BONUS`, `QUIT GAME`:
+`BATTLE`, `DOA ONLINE`, `SETTINGS`, `BONUS`, `QUIT GAME`
+(`RECOMP_MENU_CATEGORIES=0`, the launchers' **Main Menu: Original**, leaves them
+uninstalled):
 - **BATTLE**: Time Attack (`1`), Survival (`2`), Tag Battle (`3`), Team Battle
   (`4`) and Sparring (`6`), with a crossed-blades picture (`quit_icon.c`) and
   the second word of TEAM BATTLE (`0x7000f`).

@@ -297,6 +297,22 @@ class PlanAndPromptTests(unittest.TestCase):
         selected2 = optional_discs.prompt_missing_discs(plan, input_fn=lambda _prompt: next(answers2), output=io.StringIO())
         self.assertEqual(selected2, {"doa4": doa4.resolve()})
 
+        # A found disc can be skipped; Enter uses it and an explicit one is not asked about.
+        found = [dict(plan[0], found=str(doa3), source="found"), dict(plan[1], found=str(doa4), source="explicit")]
+        for answer, expected in (("s", {"doa4": doa4}), ("", {"doa3": doa3, "doa4": doa4})):
+            self.assertEqual(optional_discs.prompt_missing_discs(
+                found, input_fn=Mock(side_effect=[answer]), output=io.StringIO()), expected)
+
+    def test_forget_skipped_discs_keeps_selected_and_imported_sources(self):
+        settings = self.root / "private" / "launcher.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"height": 720, "doa3_source": "a", "doa4_source": "b", "doaxbv_source": "c"}),
+                            encoding="utf-8")
+        with patch("optional_discs.disc_imported", side_effect=lambda _root, disc_id: disc_id == "doaxbv"):
+            optional_discs.forget_skipped_discs(self.root, {"doa4": Path("b")})
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
+                         {"height": 720, "doa4_source": "b", "doaxbv_source": "c"})
+
 
 class ImportAndCliTests(unittest.TestCase):
     def setUp(self):
