@@ -237,6 +237,10 @@
     {
       "sha256": "af5bd80569c76220c8521cc23779c31ae23373b35fb9d78b612743508c44f859",
       "reason": "The last four bytes of the PNG file signature (0x0D, 0x0A, 0x1A, 0x0A) from the PNG specification, written and checked by screenshot.c and screenshot_test.c, copied from committed DOA3 public source."
+    },
+    {
+      "sha256": "89cae6516398463976dc59edbf5867419491ef3a59bb3dc8f095b8f83f94ae3a",
+      "reason": "Object numbers in convert_doa4_stage.py: the order in which one sign of DOA4's Casino shows its nine pictures, as the player's own disc numbers them; no asset bytes."
     }
   ],
   "binary_files": [

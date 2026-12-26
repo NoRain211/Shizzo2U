@@ -77,7 +77,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         vb = b"".join(struct.pack("<8f", *point, *[0] * 5) for point in points)
         strips = [[0, 1, 2, 3], [0, 4, 1, 5], [2, 3, 6, 7]]
         ib = conv._stitch_strips(strips)
-        room = [vb, ib, [conv._Submesh(0, len(ib) // 2 - 2, 9, 0, -1, None)], conv._vb_bounds(vb), 0]
+        room = [vb, ib, [conv._Submesh(0, len(ib) // 2 - 2, 9)], conv._vb_bounds(vb), 0]
         outline = conv.ARENAS["KYR"]
 
         def triangles(cand):
@@ -100,7 +100,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         pieces = conv._fade_effects(shapes, outline)["fade"]["pieces"]
         self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2), (2, 3)])
         # The same parts of a second object join the first one's walls. A prop stays whole.
-        prop = [struct.pack("<24f", *[0] * 24), struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 9, 0, -1, None)], (0,) * 6, 0]
+        prop = [struct.pack("<24f", *[0] * 24), struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 9)], (0,) * 6, 0]
         again = conv._split_walls([room, room, prop], outline)
         self.assertEqual([len(triangles(cand)) for cand in again[:4]], [2, 4, 4, 2])
         self.assertEqual(again[4], prop)
@@ -147,7 +147,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual((round(x, 3), round(y, 3), round(z, 3)), (6.6, 1.9, 3.0))
 
     def test_floor_diffuse_uv_alpha_and_mip(self) -> None:
-        header = inspect_tests._make_synthetic_xpr2(floor=True)
+        header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True))
+        struct.pack_into(">I", header, header.index(b"ObjGeo") + 0x50 + 0x30, 36)  # no mask in the last slot
         data = bytearray(0x22000)
         struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
         struct.pack_into(">2e", data, 0x4010, 0.75, 0.25)
@@ -185,7 +186,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         moved = conv._place_vertices(struct.pack("<8f", 1, 2, 3, 1, 0, 0, 0.5, 0.25), 32, True, placed[2])
         self.assertEqual(struct.unpack("<8f", moved), (8, 8, 6, 0, 0, -1, 0.5, 0.25))
 
-    def test_glows_are_left_out(self) -> None:
+    def test_glows_are_additive(self) -> None:
         def record(destination_factor):
             draw = bytearray(0x100)
             struct.pack_into(">4I", draw, 0x10, destination_factor, 3, 1, 0xC0)
@@ -205,7 +206,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         mdl += obj + record(1) + record(7)
         header = struct.pack(">4s3I4s3I", b"XPR2", 0, 0, 1, b"USER", 0x14, len(mdl), 0)
         parts = conv._extract_mdlgeo_submeshes(header + mdl)[0, 0]
-        self.assertEqual([(part.start, part.blend) for part in parts], [(7, True)])
+        self.assertEqual([(part.start, part.blend, part.flags & conv.ADDITIVE) for part in parts],
+                         [(1, True, conv.ADDITIVE), (7, True, 0)])
 
     def test_props_on_the_start_spot_are_loose(self) -> None:
         def stream(*points):
@@ -219,49 +221,67 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertFalse(conv._is_loose_prop(stream((-9, 0, -5), (9, 0, 5), (5, 3, 9))))  # floor and wall
         self.assertFalse(conv._is_loose_prop(stream((-0.5, 3, 0), (0.5, 4, 0), (0, 3, 1))))  # a lamp overhead
 
-    def test_prelit_color_and_lightmap(self) -> None:
-        for floor in (False, True):
-            header = inspect_tests._make_synthetic_xpr2(floor=floor, lightmap=True)
-            data = bytearray(0x22000)
-            struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
-            struct.pack_into(">I4e", data, 0x400C, 0xFF684321, 0.25, 0.5, 0.75, 1)
-            struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
-            xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)
-            self.assertEqual(stats["textures"], 2)
-            self.assertEqual(struct.unpack_from("<I4f", xpr, stats["xpr0_header_size"] + 12),
-                             (0xFF684321, 0.25, 0.5, 0.75, 1))
-            obj = struct.unpack_from("<I", xpr, 40)[0]
-            self.assertEqual(struct.unpack_from("<4I", xpr, obj + 0x50), (64, 0, 3, obj + 0x148))
-            sub = obj + 0xA0
-            self.assertEqual(struct.unpack_from("<II", xpr, sub + 0x64), (2, 0))
-            self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x70), (0, 0, 1, 3 << 8))
-            self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x80), (1, 0, 9, (5 << 24) | (3 << 8)))
-            self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x90), (0x30020, 0, 1, 2))
+    def test_prelit_color_and_layer(self) -> None:
+        header = inspect_tests._make_synthetic_xpr2(lightmap=True)
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
+        struct.pack_into(">I4e", data, 0x400C, 0xFF684321, 0.25, 0.5, 0.75, 1)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)
+        self.assertEqual(stats["textures"], 2)
+        self.assertEqual(struct.unpack_from("<I4f", xpr, stats["xpr0_header_size"] + 12),
+                         (0xFF684321, 0.25, 0.5, 0.75, 1))
+        obj = struct.unpack_from("<I", xpr, 40)[0]
+        self.assertEqual(struct.unpack_from("<4I", xpr, obj + 0x50), (64, 0, 3, obj + 0x148))
+        sub = obj + 0xA0
+        self.assertEqual(struct.unpack_from("<II", xpr, sub + 0x64), (2, conv.STAGE_MATERIAL_FLAG))
+        self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x70), (0, 0, 1, 3 << 8))
+        # A layer that blends (mode 0), read with the second UV set.
+        self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x80), (1, conv.LAYER | 1 << 4 | conv.SECOND_UV, 1, 3 << 8))
+        self.assertEqual(struct.unpack_from("<4I", xpr, sub + 0x90), (0x30020, 0, 1, 2))
 
-    def test_lit_detail_and_reflection(self) -> None:
+    def test_lit_surface_with_a_mask_or_a_reflection(self) -> None:
         header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True, lightmap=True))
         sub = header.index(b"ObjGeo") + 0x50
         decl = header.index(b"GeoDecl")
-        struct.pack_into(">I", header, sub + 0x30, 42)
-        struct.pack_into(">I", header, sub + 0x48, 0)
         struct.pack_into(">HHIBBBB", header, decl + 0x7C, 0, 12, 0x002A2190, 0, 3, 0, 0)
-        header[decl + 0x88 + 10] = 0
         data = bytearray(0x22000)
         struct.pack_into(">f", data, 0x4000, 9.0)  # away from the start spot
         struct.pack_into(">I4e", data, 0x400C, 1023 << 11, 0.25, 0.5, 0.75, 1)
         struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
-        xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)
-        self.assertEqual(stats["textures"], 2)
-        self.assertEqual(struct.unpack_from("<7f", xpr, stats["xpr0_header_size"] + 12),
-                         (0, 1, 0, 0.25, 0.5, 0.75, 1))
-        obj = struct.unpack_from("<I", xpr, 40)[0]
-        self.assertEqual(struct.unpack_from("<I", xpr, obj + 0x40)[0], 64)
-        self.assertEqual(struct.unpack_from("<I", xpr, obj + 0xA0 + 0x68)[0], 1)
-        header[decl + 0x94 + 10] = 1
-        with self.assertRaisesRegex(ValueError, "lightmap"):
-            conv.convert_xpr2_to_doa2u_xpr0(header + data)
-        struct.pack_into(">I", header, sub + 0x30, 12)
-        self.assertIsNone(conv._extract_mdlgeo_submeshes(header)[0, 0][0].light_uv)
+        # shader, stream (one UV set or two), vertex, second texture's use
+        for shader, stream, vertex, use in ((42, 0x40, (0, 1, 0, 0.25, 0.5, 0.75, 1), conv.MASK | conv.SECOND_UV),
+                                            (12, 0x20, (0, 1, 0, 0.25, 0.5), 3)):
+            struct.pack_into(">I", header, sub + 0x30, shader)
+            xpr, stats = conv.convert_xpr2_to_doa2u_xpr0(header + data)
+            self.assertEqual(stats["textures"], 2)
+            self.assertEqual(struct.unpack_from(f"<{len(vertex)}f", xpr, stats["xpr0_header_size"] + 12), vertex)
+            obj = struct.unpack_from("<I", xpr, 40)[0]
+            self.assertEqual(struct.unpack_from("<I", xpr, obj + stream)[0], 64)
+            block = obj + 0xA0
+            self.assertEqual(struct.unpack_from("<I", xpr, block + 0x68)[0], conv.STAGE_MATERIAL_FLAG)
+            self.assertEqual(struct.unpack_from("<I", xpr, block + 0x74)[0] & conv.LIT, conv.LIT)
+            self.assertEqual(struct.unpack_from("<I", xpr, block + 0x84)[0], use)
+
+    def test_casino_signs_and_cars(self) -> None:
+        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(frames for _, frames, _ in conv.FLIPBOOKS["CP"])))
+        movers = {obj: [i + 1] for i, obj in enumerate(objects)}
+        shapes = [{(-1.4, 0, 9), (1.4, 0, 9)}] + [{(0, 1, 0), (0, 2, 5)}] * len(movers)
+        stage = conv.build_manifest("CP", None, shapes, movers)
+        self.assertEqual(stage["models"], [{"model_index": 0}])
+        books = stage["effects"]["flipbooks"]
+        self.assertLessEqual(len(books), 24)  # custom_stage_bundle.h, CUSTOM_FLIPBOOK_MAX
+        self.assertLessEqual(max(len(book["frames"]) for book in books), 64)
+        self.assertEqual((books[0]["period"], books[0]["frames"]), (40, (movers[0x124][0], movers[0x123][0])))
+        self.assertEqual(books[0]["instances"][0]["pos"], [-4.4, -0.1, 0.0])
+        traffic = stage["effects"]["traffic"]
+        self.assertEqual(sum(car["count"] for car in traffic["vehicles"]), 16)
+        for lane in traffic["lanes"]:
+            for before, after in zip(lane, lane[1:]):
+                self.assertEqual(before["to"], after["from"])
+            # The road is about 0.05 to 0.1 over DOA4's zero, and the arena's floor is 0.1 over it.
+            bottom = lane[1]["from"][1] + traffic["vehicles"][0]["wheels"][0][1] - 0.3
+            self.assertAlmostEqual(bottom, -0.03, delta=0.05)
 
     def test_strip_restart_stitching(self) -> None:
         raw = struct.pack(">9H", 0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7)
@@ -275,8 +295,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         body, patch_off, idx_off = conv._build_doa2u_obj_block(
             le_vb=struct.pack("<64f", *(float(i // 8 if i % 8 == 0 else 0) for i in range(64))),
             indices_le=indices_le,
-            subblocks=[conv._Submesh(0, 2, 5, 0, -1, None, cull=True),
-                       conv._Submesh(4, 2, 7, 0, -1, None, blend=True)],
+            subblocks=[conv._Submesh(0, 2, 5, cull=True),
+                       conv._Submesh(4, 2, 7, blend=True)],
             binding=0,
         )
         # 0xA0 header + 2 * 0x90 textured sub-blocks + 8B terminator/sentinel = 0x1C8
