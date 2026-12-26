@@ -749,6 +749,56 @@ def _weld_morph_vertices(model, sets):
 # ---- DOA4 joints & CAT assembly ---------------------------------------------
 
 SHOULDER_JOINTS = (8, 14)
+# DOA2U section-D rows 8/9 are the 1/5 and 4/5 points between the two
+# boundary-centroid pivots (rows 6 and 7) in the opposite bone frames.
+SHOULDER_SPAN = 0.2
+
+
+def _mesh_boundary(vertices, mesh):
+    """Mask of open-boundary vertices, welding duplicate triangle corners by rest position."""
+    if mesh is None or not getattr(mesh, "materials", None):
+        return None
+    tris = [
+        tri for mat in mesh.materials
+        for tri in triangles(np.asarray(mat.indices).tolist())
+    ]
+    if not tris:
+        return None
+    tri_idx = np.asarray(tris, dtype=np.int64)
+    _, weld = np.unique(np.round(vertices[:, :3], 6), axis=0, return_inverse=True)
+    weld = weld.reshape(-1)
+    t = weld[tri_idx]
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
+    if not len(t):
+        return None
+    edges = np.concatenate((t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]))
+    edges.sort(axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    used = np.zeros(len(vertices), dtype=bool)
+    used[tri_idx.reshape(-1)] = True
+    return used & np.isin(weld, np.unique(unique[counts == 1]))
+
+
+def _boundary_centroid(vertices, mask):
+    points = vertices[mask, :3]
+    if not len(points):
+        return None
+    _, first = np.unique(np.round(points, 6), axis=0, return_index=True)
+    return points[first].astype(np.float64).mean(axis=0)
+
+
+def _shoulder_pivot(vertices, weights, mesh, delta):
+    """Stock DOA2U shoulder pivot from the joint mesh's weight-0/16 boundary rings."""
+    boundary = _mesh_boundary(vertices, mesh)
+    if boundary is None:
+        return None
+    p0 = _boundary_centroid(vertices, boundary & (weights == 0))
+    p1 = _boundary_centroid(vertices, boundary & (weights == 16))
+    if p0 is None or p1 is None:
+        return None
+    span = SHOULDER_SPAN * (p0 - p1)
+    r6, r7 = p0, p1 - delta
+    return struct.pack("<16f", *r6, 1.0, *r7, 1.0, *(r7 + span), 1.0, *(r6 - span), 1.0)
 
 
 def joint_section(model, template):
@@ -760,11 +810,15 @@ def joint_section(model, template):
         i, b = model.joint[a], WRIST.get(a, parent)
         v, weights = model.vertices[i], quantize(model.mesh[i].weights)
         delta = model.origins[parent] - model.origins[a]
-        # DOA4 shoulders are LBS-weighted around the shoulder bone origin; stock
-        # DOA2U/DOA3 spline pivots shift r6/r9 outward along the arm and pull
-        # DOA4 shoulder caps downward when the arm lowers.
+        # DOA2.xbe's joint solver (0x63940/0x63510/0x63630/0x63780) blends
+        # the four frame rows 6..9; stock data sets r6 to the unique centroid of
+        # weight-0 boundary vertices and r7 to the weight-16 centroid in parent
+        # space, with r8/r9 splitting that span at 1/5 in opposite frames.
         origin_pivot = struct.pack("<16f", 0, 0, 0, 1, *-delta, 1, *-delta, 1, 0, 0, 0, 1)
-        pivot = origin_pivot if a in SHOULDER_JOINTS else anchors.get((a, b), origin_pivot)
+        if a in SHOULDER_JOINTS:
+            pivot = _shoulder_pivot(v, weights, model.mesh[i], delta) or origin_pivot
+        else:
+            pivot = anchors.get((a, b), origin_pivot)
         r0, r1 = np.frombuffer(pivot, "<f4").reshape(4, 4)[:2, :3]
         r = len(out)
         struct.pack_into("<I", out, 4 * j, r)
