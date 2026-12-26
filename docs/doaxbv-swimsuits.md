@@ -4,8 +4,11 @@ Every woman DOA2U shares with _Dead or Alive Xtreme Beach Volleyball_
 (Kasumi, Tina, Helena, Lei Fang, Ayane and Hitomi) can wear any of her DOAXBV
 swimsuits, selected before a match or switched during a fight. Christie (fighter `0x14`) is mapped
 too when she is present in a fight. Each fighter keeps DOA2U's own animated
-head, eyeballs, face morphs and hair physics, **and her live animated DOA2U
-hands**; from the neck down she wears her DOAXBV body in the chosen suit.
+head, eyeballs, face morphs and hair physics, and from the neck down she wears
+her DOAXBV body in the chosen suit. Tina, Lei Fang and Christie keep DOA2U's
+live animated hands; Kasumi, Helena, Ayane and Hitomi use DOAXBV's morph-driven
+bare hands (driven by DOA2U's live hand closure) so their first stock costume's
+gloves, hand armor and wrist bands do not show.
 Lisa has no DOA2U fighter.
 
 The swimsuits are built on the fly from **your own DOAXBV disc**. No DOAXBV
@@ -91,10 +94,11 @@ so your fighter stays unobstructed; when both players browse at once, each
 browser narrows to a side drawer over the `COS.` tabs, and **LB** (**Q** on
 keyboard) hides or restores the list while you keep scrolling.
 
-The row uses the first available stock costume for hair and hands, including
-any gloves. DOA2U and Remember Picks receive that stock costume. Confirming
-a normal costume clears the swimsuit. Online selection keeps the game's own
-list.
+The row uses the first available stock costume for hair. Tina, Lei Fang and
+Christie keep that costume's bare DOA2U hands; the other girls use the suit's
+own bare hands rather than its gloves, hand armor or wrist bands. DOA2U and
+Remember Picks receive that stock costume. Confirming a normal costume clears
+the swimsuit. Online selection keeps the game's own list.
 
 ## In a fight
 
@@ -173,10 +177,14 @@ toes bend each frame as DOAXBV bends them (`suit_joints.c`, with
 player team, so each Tag Battle partner keeps her own.
 
 The fighter's own head, hair and eyes stay DOA2U's, so the overlay joins them
-to the DOAXBV body at the neck. The hands are DOA2U's live animated hands,
-re-seated onto the DOAXBV wrist in bone-local space (`costume_pose.c` /
-`costume_inject.c`); set `RECOMP_COSTUME_NATIVE_HANDS=0` to use DOAXBV's
-morph-driven hands (`suit_hands.c`) instead.
+to the DOAXBV body at the neck. Tina, Lei Fang and Christie use DOA2U's live
+animated hands, re-seated onto the DOAXBV wrist in bone-local space
+(`costume_pose.c` / `costume_inject.c`). Kasumi, Helena, Ayane and Hitomi use
+DOAXBV's morph-driven bare hands (`suit_hands.c`), driven by DOA2U's live hand
+closure, because their first stock costume's hand meshes include gloves, hand
+armor or wrist bands. Set `RECOMP_COSTUME_NATIVE_HANDS=0` to use DOAXBV's hands
+for every fighter, or `=1` to force DOA2U's hands (including those stock
+pieces) for every fighter.
 
 See [Sister-project reuse](reuse.md#doaxbv-swimsuits) for where this code comes
 from.
@@ -198,7 +206,8 @@ from.
 | `RECOMP_COSTUME_PACK` | The unpacked recipe pack. `tools/run_game.py` unpacks `recipes/doaxbv-suits.pack.gz` into `private/`. |
 | `RECOMP_COSTUME_FAVORITES` | The favorites file. Default: `suit-favorites.txt` beside the recipe pack. |
 | `RECOMP_COSTUME_START_FAVORITE=1` | Each fighter starts in her first favorite (the launcher's **Start In Favorite**). |
-| `RECOMP_COSTUME_NATIVE_HANDS=0` | Uses DOAXBV's hands instead of DOA2U's live animated hands. |
+| `RECOMP_COSTUME_NATIVE_HANDS=0` | Uses DOAXBV's hands for every fighter. |
+| `RECOMP_COSTUME_NATIVE_HANDS=1` | Forces DOA2U's hands (including first-costume gloves, armor and wrist bands) for every fighter. |
 | `RECOMP_COSTUME_SKIN_MATCH=0` | Keeps DOAXBV's own skin colour. |
 | `RECOMP_CHEST_PLACE=0` | Leaves the chest where DOAXBV's spine puts it. |
 | `RECOMP_NECK_FOLLOW=0` | Skins the neck as DOAXBV does, without carrying it to the head. |

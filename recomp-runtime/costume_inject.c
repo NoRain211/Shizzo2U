@@ -79,7 +79,7 @@ static struct {
     SlotMap slot_map[FIGHTERS];
 } inject;
 
-/* Fallback hand-closure measurement used only when RECOMP_COSTUME_NATIVE_HANDS=0. */
+/* Fallback hand-closure measurement for suits that draw DOAXBV's own hands. */
 static struct {
     uint32_t present[FIGHTERS][2];
     bool seen[FIGHTERS][2];
@@ -101,13 +101,31 @@ static void reset_fighter_hands(unsigned fighter)
     }
 }
 
-static bool native_hands_enabled(void)
+/* The first stock costume fits these fighters with gloves, hand armor or
+   wrist bands around the hand bone. Carry over the suit's own bare hands so
+   those stock pieces are not drawn over a swimsuit. Tina, Lei Fang and
+   Christie have bare first-stock hands and keep DOA2U's live hands. */
+static bool stock_hands_have_gear(uint8_t ch)
+{
+    switch (ch) {
+    case 0x05u:           /* Kasumi */
+    case 0x07u:           /* Helena */
+    case 0x0du:           /* Ayane */
+    case 0x0eu:           /* Hitomi (costume-install alias) */
+    case 0x15u: return true; /* Hitomi */
+    default: return false;
+    }
+}
+
+static bool native_hands_enabled(uint8_t ch)
 {
     if (native_hands_pref < 0) {
         const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS");
-        native_hands_pref = !(t && *t == '0');
+        native_hands_pref = !t || !*t ? 2 : strcmp(t, "0") == 0 ? 0 : 1;
     }
-    return native_hands_pref != 0;
+    if (native_hands_pref == 0) return false;
+    if (native_hands_pref == 1) return true;
+    return !stock_hands_have_gear(ch);
 }
 
 void recomp_costume_inject_reset_present_cache(void)
@@ -175,7 +193,9 @@ static bool hidden_head_piece(const RecompD3dPresenterDrawCommand *d, const floa
         low = fminf(low, y);
         high = fmaxf(high, y);
     }
-    return same ? high < 0.06f : low < -0.02f;
+    /* Opaque non-face pieces below the jaw are collars or neckwear, unless
+       they rise above the neck like Helena's hair bow. */
+    return same ? high < 0.06f : low < -0.02f && high < 0.10f;
 }
 
 static float ratio(float value, float template_term, float part_term)
@@ -212,8 +232,8 @@ static void relight(RecompD3dDirectionalLighting *l, const float *t,
     memcpy(l->material_diffuse, material, 4 * sizeof(float));
 }
 
-static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCostumeAsset *a,
-    const float *template_material, const RecompD3d8SceneLights *scene_lights,
+static void submit_fighter_pass(unsigned fighter, unsigned menu_team, bool keep_native_hands,
+    RecompCostumeAsset *a, const float *template_material, const RecompD3d8SceneLights *scene_lights,
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw)
 {
@@ -222,7 +242,7 @@ static void submit_fighter_pass(unsigned fighter, unsigned menu_team, RecompCost
     static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     const bool keep_head = recomp_costume_menu_keep_head();
     const int opacity = keep_head ? recomp_costume_menu_opacity(menu_team % TEAMS) : 100;
-    const bool keep_hands = keep_head && native_hands_enabled();
+    const bool keep_hands = keep_head && keep_native_hands;
     /* Whitelist only the pass-level target, camera, depth, fog and lighting
        context so no combiner/reflection/filter state from the triggering
        DOA2U sub-mesh can leak into suit parts. */
@@ -496,11 +516,18 @@ static void measure_hand_obj(unsigned fighter, unsigned hand_idx, uint32_t prese
         return;
     if (hands.present[fighter][hand_idx] != present) {
         if (hands.seen[fighter][hand_idx] && hands.hi[fighter][hand_idx] > hands.lo[fighter][hand_idx]) {
-            const float x = hands.hi[fighter][hand_idx] - hands.lo[fighter][hand_idx];
-            const float f = (0.160f - x) / (0.160f - 0.095f);
-            const float fl = (x - 0.172f) / (0.180f - 0.172f);
-            hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
-            hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
+            /* Ignore gauntlet/cuff geometry extending behind the wrist origin
+               (negative X on bone 5, positive X on bone 11) so stock hand gear
+               on costumes like kas00/aya02 does not bias bare-hand finger curl. */
+            const float lo = hands.lo[fighter][hand_idx];
+            const float hi = hands.hi[fighter][hand_idx];
+            const float x = hand_idx == 0u ? (hi - fmaxf(lo, 0.0f)) : (fminf(hi, 0.0f) - lo);
+            if (x > 0.0f) {
+                const float f = (0.160f - x) / (0.160f - 0.095f);
+                const float fl = (x - 0.172f) / (0.180f - 0.172f);
+                hands.fist[fighter][hand_idx] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+                hands.flat[fighter][hand_idx] = fl < 0.0f ? 0.0f : fl > 1.0f ? 1.0f : fl;
+            }
         }
         hands.present[fighter][hand_idx] = present;
         hands.seen[fighter][hand_idx] = false;
@@ -655,7 +682,7 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     }
     const bool is_head = obj >= 0 && mask_has(sm->head_mask, (uint32_t)obj);
     const bool is_head_rigid = obj >= 0 && mask_has(sm->head_rigid_mask, (uint32_t)obj);
-    const bool keep_native_hands = native_hands_enabled();
+    const bool keep_native_hands = native_hands_enabled(ch);
     if (!keep_native_hands && obj >= 0) {
         if (obj == sm->hand_obj[0]) measure_hand_obj(f, 0u, present, template_draw);
         if (obj == sm->hand_obj[1]) measure_hand_obj(f, 1u, present, template_draw);
@@ -734,7 +761,7 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
             template_material = inject.lit_material[f];
             pass_lights = inject.scene_lights[f].valid ? &inject.scene_lights[f] : NULL;
         }
-        submit_fighter_pass(f, menu_bank % TEAMS, asset, template_material, pass_lights,
+        submit_fighter_pass(f, menu_bank % TEAMS, keep_native_hands, asset, template_material, pass_lights,
             view, projection, template_draw);
     }
 
