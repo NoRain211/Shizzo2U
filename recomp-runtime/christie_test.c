@@ -262,9 +262,10 @@ void sub_0010F230(void) { ++turns; }
 unsigned own_move_tests;
 void sub_0001A5B0(void) { ++own_move_tests; }
 /* fighter_command_to_motion as entry 0xd0 of DOA2U's table has it: her move 0x16a, kind 1. */
+uint16_t end_entry_move = 0x16au;
 void sub_0010EFF0(void)
 {
-    *(uint16_t *)(void *)b(0x0087ae30u + 0x94u * argument(0u) + 0x32u) = 0x16au;
+    *(uint16_t *)(void *)b(0x0087ae30u + 0x94u * argument(0u) + 0x32u) = end_entry_move;
     recomp_runtime.registers.eax = 1u;
 }
 uint16_t ledge_try_seen, ledge_phase_seen, ledge_fall_seen;
