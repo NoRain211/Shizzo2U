@@ -230,6 +230,7 @@ int main(void)
     {
         const uint64_t spans[RECOMP_NETPLAY_SPANS] = {
             0x0123456789abcdefull, 0xfedcba9876543210ull, 1u, 0x8000000000000000ull,
+            0x1122334455667788ull, 0x99aabbccddeeff00ull,
         };
         uint8_t spans_packet[RECOMP_NETPLAY_SPANS_BYTES + 1u];
         const size_t spans_size = recomp_netplay_encode_spans(30u, spans, spans_packet);

@@ -74,11 +74,26 @@ int main(void)
     *recomp_memory_u32(TLS_SLOTS + 4u) = TLS_BLOCK;
     *recomp_memory_u32(0x00010130u) = 0x5000u;
 
+    /* Save before ConvertThreadToFiber (converted_thread == false) so we can
+       verify restore clears converted_thread (allowing ConvertThreadToFiber
+       again) and save preserves converted_thread == true (allowing CreateFiber). */
+    const size_t state_size = recomp_fiber_adapter_state_size();
+    void *unconverted = calloc(1u, state_size);
+    void *converted = calloc(1u, state_size);
+    if (unconverted == NULL || converted == NULL) return 1;
+    recomp_fiber_adapter_state_save(unconverted);
+
     uint32_t arguments[3] = {0xabcdef01u};
     const uint32_t main_fiber = call(RECOMP_XAPI_CONVERT_THREAD_TO_FIBER, 1u, arguments);
     check("main fiber is TLS block +0x10", main_fiber, TLS_BLOCK + 0x10u);
     check("main fiber data", *recomp_memory_u32(main_fiber), 0xabcdef01u);
     check("main fiber published", *recomp_memory_u32(TLS_BLOCK + 0xcu), main_fiber);
+
+    /* Save after conversion and restore into the live converted state: if save
+       dropped converted_thread, CreateFiber below stops with create-context. */
+    recomp_fiber_adapter_state_save(converted);
+    recomp_fiber_adapter_state_restore(converted);
+    free(converted);
 
     arguments[0] = 0u; arguments[1] = FIBER_ENTRY; arguments[2] = 0x11111111u;
     const uint32_t first = call(RECOMP_XAPI_CREATE_FIBER, 3u, arguments);
@@ -134,6 +149,15 @@ int main(void)
 
     arguments[0] = second;
     call(RECOMP_XAPI_DELETE_FIBER, 1u, arguments);
+    /* Switch off the fiber thread context (current_host_fiber == NULL) and
+       restore the pre-conversion snapshot: converted_thread must return to
+       false so ConvertThreadToFiber succeeds again. */
+    recomp_fiber_thread_restore(0u);
+    recomp_fiber_adapter_state_restore(unconverted);
+    free(unconverted);
+    arguments[0] = 0x13579bdfu;
+    check("reconvert after restoring unconverted state",
+        call(RECOMP_XAPI_CONVERT_THREAD_TO_FIBER, 1u, arguments), TLS_BLOCK + 0x10u);
     recomp_fiber_adapter_reset();
     if (passed) puts("PASS XAPI 5849 fibers: create, delete reuse, switch/yield, TLS and SEH");
     return passed ? 0 : 1;

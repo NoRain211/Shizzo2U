@@ -64,6 +64,9 @@ void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uin
 #endif
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
+/* Ends a frame without a flip: sends its other work (offscreen draws, copies,
+   visibility tests) and clears what a PRESENT clears for the next frame. */
+void d3d_backend_discard_present(RecompD3dPresenter *presenter);
 /* recomp_d3d_presenter_set_quality, from any thread. */
 void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao);
 bool d3d_backend_quality_live();

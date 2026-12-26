@@ -256,7 +256,10 @@ def object_frames(cat):
     W = bind_rotations(cat)
     turned = {b for b, M in W.items() if not np.allclose(M, np.eye(3))}
     frames = {}
-    for marker, bones in ((HIGH, range(15)), (LOW, range(15)), (SHADOW, range(15)), (EYES, EYE_BONES), (FOREARM2, (19, 20))):
+    # Tag 5 (0xF8) shadow prisms use fixed capsule axes (x=width, y=0..1 along bone,
+    # z=-1..0 light extrusion), not bone-local limb axes; rotating them by W[bone]
+    # turns leg/arm shadow volumes sideways by 90 deg and causes self-shadowing.
+    for marker, bones in ((HIGH, range(15)), (LOW, range(15)), (EYES, EYE_BONES), (FOREARM2, (19, 20))):
         for obj, bone in zip(groups.get(marker, ()), bones):
             frames[obj] = W[bone]
     for _r, fb, ib, obj, a, _b in read_joints(cat):

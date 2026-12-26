@@ -5,6 +5,8 @@
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
 
+#include <setjmp.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,7 @@ enum {
     HEADER = 0x100u,
     TOTAL = 0x00300000u,
     BANK = 0x00100020u,
+    MDL = 0x00100180u,
     REGISTERED = 0x1000u,    /* what registering adds to each data offset */
     VERTICES = 12u,          /* resource records */
     USER = 12u + 12u,
@@ -31,10 +34,13 @@ static int failures;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
-static uint8_t stack[0x40], slots[2][HEADER], blocks[RECOMP_BIG_XPR_MAX_LOADED][TOTAL];
+static uint8_t stack[0x400], slots[2][HEADER], blocks[RECOMP_BIG_XPR_MAX_LOADED][TOTAL];
 static uint8_t model_bytes[] = {0x5a, 0xa5};
-static unsigned opened, reads, lookups, block_accesses;
+static unsigned opened, reads, lookups, fixups, block_accesses;
 static bool mod_has_file = true;
+static jmp_buf stop_jump;
+static bool stop_called;
+static char stop_text[128];
 /* Which registered model the next load names, as the read that filled the
    slot would: two mod files can carry one header. */
 static int next_model;
@@ -70,7 +76,17 @@ void sub_0028A080(void)
     put32(slot + TEXTURE + 4u, get32(slot + TEXTURE + 4u) + REGISTERED);
     ++opened;
 }
-void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "stop %s\n", format); exit(code); }
+void sub_00289E90(void) { ++fixups; }
+void recomp_stop(int code, const char *format, ...)
+{
+    va_list args;
+    stop_called = true;
+    va_start(args, format);
+    vsnprintf(stop_text, sizeof stop_text, format, args);
+    va_end(args);
+    fprintf(stderr, "stop %s\n", stop_text);
+    longjmp(stop_jump, code ? code : 1);
+}
 int recomp_mod_xpr_data(uint32_t file, const uint8_t *header, uint32_t header_size, uint32_t total_size,
     uint8_t *data, int *index)
 {
@@ -125,6 +141,10 @@ int main(void)
 {
     const uint32_t delta = BLOCK_AT - (FILE_AT + HEADER), delta2 = BLOCK2_AT - (FILE2_AT + HEADER);
     CHECK(recomp_big_xpr_lookup_manual(0x000ab090u) == NULL);
+    put32(stack + (BANK - STACK) + 0x38u, 128u);
+    put32(stack + (BANK - STACK) + 0x24u, MDL);
+    put32(stack + (MDL - STACK) + 4u, 128u);
+    CHECK(recomp_big_xpr_lookup_manual(0x00289e90u) != NULL);
 
     fill_slot(0u, TOTAL);
     open_slot(0u);
@@ -267,6 +287,22 @@ int main(void)
     recomp_big_xpr_reset();
     free(saved);
     free(other);
+
+    /* A model over the bank's object table capacity stops before object
+       pointers are written into the shared fighter slot table. */
+    recomp_runtime.registers.eax = BANK;
+    recomp_big_xpr_lookup_manual(0x00289e90u)();
+    CHECK(fixups == 1u);
+    put32(stack + (MDL - STACK) + 4u, 129u);
+    stop_called = false;
+    const unsigned fixups_before = fixups;
+    if (setjmp(stop_jump) == 0) {
+        recomp_big_xpr_lookup_manual(0x00289e90u)();
+        CHECK(!"expected object-count stop");
+    } else {
+        CHECK(stop_called && strcmp(stop_text, "big-xpr:objects:129/128") == 0);
+    }
+    CHECK(fixups == fixups_before);
 
     if (failures == 0) puts("big xpr test passed");
     return failures != 0;

@@ -169,6 +169,20 @@ int main(void)
     check("seen values kept", stored.thumb_rx == 0x2000 && stored.thumb_ry == -0x2000 &&
         stored.analog_buttons[5] == 0x20u && stored.analog_buttons[7] == 0x80u);
 
+    /* The one-shot stop bit rides its confirmed frame and is
+       never predicted onto later frames. */
+    recomp_rollback_init(&s, 0u);
+    for (unsigned i = 0u; i < 4u; ++i) recomp_rollback_add_local(&s, &one);
+    const RecompInputGamepad stop_pad = pad((uint16_t)(RECOMP_ROLLBACK_STOP_BUTTON | 1u));
+    recomp_rollback_add_remote(&s, &stop_pad);
+    recomp_rollback_run(&s, &local, &remote);
+    check("confirmed frame keeps stop bit", remote.buttons == (RECOMP_ROLLBACK_STOP_BUTTON | 1u));
+    recomp_rollback_run(&s, &local, &remote);
+    check("predicted frame clears stop bit", remote.buttons == 1u);
+    recomp_rollback_add_remote(&s, &one);
+    check("arrived non-stop pad matches prediction",
+        recomp_rollback_take_rewind(&s) == RECOMP_ROLLBACK_NONE);
+
     if (failures != 0) return 1;
     puts("PASS rollback predicts remote pads and rewinds to the first miss");
     return 0;

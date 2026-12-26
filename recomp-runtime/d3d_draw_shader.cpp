@@ -123,8 +123,11 @@ int buildDrawShaderSource(
 
     char position[768];
     if (layout.pretransformed) {
+        /* The SDK's passthrough program (0x353240) never divides X, Y or Z by RHW, so RHW 0
+           still draws: Tengu's season change (0x1df650) reveals the next ground that way. */
         std::snprintf(position, sizeof position,
-            "    output.position = mul(float4(input.position.xyz, 1.0f), wvp[0]) / input.position.w;\n");
+            "    output.position = mul(float4(input.position.xyz, 1.0f), wvp[0]) /\n"
+            "        (input.position.w == 0.0f ? 1.0f : input.position.w);\n");
     } else if (layout.blend_weight_count != 0u) {
         std::snprintf(position, sizeof position,
             "    if (blend_flags.x > 0.5f) {\n"
