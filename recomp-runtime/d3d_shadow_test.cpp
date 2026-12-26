@@ -351,6 +351,9 @@ int main()
         storm.has_last_map = false;
         frame(0.51f, 0.0f, 1u);
         if (storm.strength != 1.0f) return 88;
+        // A light that darkens (negative colour) does not outshine itself.
+        for (int i = 0; i < 40; ++i) frame(-0.2f, 0.0f, 1u);
+        if (storm.strength != 1.0f) return 89;
     }
 
     {

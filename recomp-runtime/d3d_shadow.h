@@ -353,14 +353,16 @@ inline void recomp_shadow_note_lights(RecompShadowScene &scene, const RecompD3dP
    brightest, and the last one on a frame without any. An outshone light keeps
    the map until its shadows have faded out, then the new light's fade in. The
    brighter the light, the faster: Burai Zenin's lightning takes over in a few
-   frames and its glow gives way slowly. Call once per authentic frame. Writes
-   the light's own direction (forward matching) and the shadow camera's, whose
-   elevation is clamped so grazing light cannot stretch the map. */
+   frames and its glow gives way slowly. Writes the light's own direction
+   (forward matching) and the shadow camera's, whose elevation is clamped so
+   grazing light cannot stretch the map. */
 inline bool recomp_shadow_pick_sun(RecompShadowScene &scene, float sun_true[3], float sun_camera[3])
 {
     if (!recomp_shadow_parse_sun_override(sun_true)) {
+        // shortcut: at 60 fps a frame the guest kicks in parts steps once per part, rare in fights;
+        // step once per present if a fade ever looks rushed.
         const float step = std::max(kRecompShadowFadeStep, 0.5f * std::pow(scene.sun_luma, 3.0f));
-        const bool outshone = scene.has_match && scene.sun_luma > scene.match_luma * 1.25f;
+        const bool outshone = scene.has_match && scene.sun_luma > std::max(scene.match_luma, 0.0f) * 1.25f;
         // A light that is gone cannot fade out: switch at the strength it had.
         scene.strength = !scene.has_last_map ? 1.0f
             : std::clamp(scene.strength + (outshone ? -step : step), 0.0f, 1.0f);

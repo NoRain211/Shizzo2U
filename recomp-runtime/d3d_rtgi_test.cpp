@@ -139,13 +139,15 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
     CHECK(d3d_rtgi_add_draw(r, meshDraw(buffer.data(), 1000, indices, 6), nullptr, nullptr));
     CHECK(r->positions.size() == 4 && r->motions[0].x == 0 && r->motions[3].x == 0);
     apply(r, context, t);
-    // So is a draw the adapter packed from other vertices.
+    // So is a draw the adapter packed from other vertices, or one from another index buffer.
     std::vector<Vertex> packed(kWall, kWall + 4);
-    const struct { uint32_t set; float motion; } frames[] = {{1u, 0.0f}, {1u, 0.25f}, {2u, 0.0f}};
+    const struct { uint32_t set, indices; float motion; } frames[] = {
+        {1u, 0x10u, 0.0f}, {1u, 0x10u, 0.25f}, {2u, 0x10u, 0.0f}, {2u, 0x20u, 0.0f}};
     for (const auto &frame : frames) {
         for (Vertex &vertex : packed) vertex.x += 0.25f;
         auto draw = meshDraw(packed.data(), 4, kQuad, 6);
         draw.interp_source.vertex_set = frame.set;
+        draw.interp_source.index_address = frame.indices;
         CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
         CHECK(std::fabs(r->motions[0].x - frame.motion) < 1e-6f);
         apply(r, context, t);

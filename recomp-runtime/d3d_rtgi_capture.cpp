@@ -120,7 +120,8 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
     };
     /* Stage draws index a few vertices scattered over a large shared buffer. Skin and
        upload only those, in buffer order; usedHash tells which they were, as they
-       pair up with the last frame's by position in the mesh. */
+       pair up with the last frame's by position in the mesh. Parts of one buffer can use
+       alike vertices, so the index address tells them apart. */
     uint64_t marks[65536 / 64];
     const uint32_t markWords = (std::min(draw.vertex_count, 65536u) + 63) / 64;
     std::memset(marks, 0, markWords * sizeof marks[0]);
@@ -128,7 +129,8 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         const uint32_t index = indexAt(i);
         if (index < draw.vertex_count) marks[index / 64] |= 1ull << (index % 64);
     }
-    uint64_t usedHash = 14695981039346656037ull ^ draw.interp_source.vertex_set;
+    uint64_t usedHash = 14695981039346656037ull ^ draw.interp_source.vertex_set ^
+        uint64_t(draw.interp_source.index_address) << 32;
     uint32_t vertexCount = 0;
     for (uint32_t w = 0; w < markWords; ++w) {
         usedHash = (usedHash ^ marks[w]) * 1099511628211ull;
