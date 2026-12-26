@@ -70,6 +70,131 @@ def shadow_normals(mesh):
     return normal
 
 
+def tag5_objects(cat):
+    """Extract the 15-byte tag-5 shadow object table from a DOA2U 0x20 CAT, or None."""
+    if len(cat) < 0x1C or u32(cat, 0) != 0x20:
+        return None
+    q = 0x14
+    while q + 8 <= len(cat):
+        val, kind = struct.unpack_from("<2I", cat, q)
+        if kind == 0:
+            break
+        if kind == 5:
+            off = 0x14 + val
+            if off + 17 > len(cat) or cat[off] != 0xF0 or cat[off + 16] != 0xFE:
+                raise ValueError("malformed shadow draw list (tag 5)")
+            return list(cat[off + 1:off + 16])
+        q += 8
+    return None
+
+
+def stock_shadow_prisms(template_cat, template_xpr):
+    """Extract the host's 15 exact stock DOA2U tag-5 shadow prisms as (Mesh, vertices)."""
+    require_numpy()
+    t5 = tag5_objects(template_cat)
+    if t5 is None:
+        return None
+    objects = parse_xpr(template_xpr)[3]
+    prisms = {}
+    for bone, oi in enumerate(t5):
+        if oi >= len(objects):
+            raise ValueError(f"tag 5 references out-of-range OBJ {oi}")
+        ob = objects[oi]
+        if ob.compact or not ob.mats or ob.mats[0].tex:
+            raise ValueError(f"unsupported stock tag-5 OBJ {oi}")
+        stride = ob.mats[0].tail[0] & 0xFFFF
+        if stride != 32:
+            raise ValueError(f"stock tag-5 OBJ {oi} uses stride {stride}, expected 32")
+        nv, vo, ni, io = ob.slots[0]
+        verts = np.frombuffer(template_xpr, "<f4", nv * 8, vo).reshape(nv, 8).copy()
+        indices = np.frombuffer(template_xpr, "<u2", ni, io).astype(np.int32)
+        mat = x360.Material(
+            indices=indices,
+            texture=None,
+            colors=(1.0,) * 12 + (1.0,),
+            blend=False,
+            cull=False,
+        )
+        prisms[bone] = (x360.Mesh(vertices=verts, weights=None, palette=(), materials=[mat]), verts)
+    return prisms
+
+
+def load_stock_shadow_prisms(disc_dir, templates):
+    """Load exact stock tag-5 shadow prisms from `<host>00.xpr` for each DOA2U host template."""
+    wanted = {host: cat for host, cat in templates.items() if tag5_objects(cat) is not None}
+    if not wanted:
+        return {}
+    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
+    if not hdd2.is_file():
+        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    prisms = {}
+    with AfsReader.open_file(hdd2) as afs:
+        for host, cat_bytes in sorted(wanted.items()):
+            xpr_name = f"{host}00.xpr"
+            if afs.find(xpr_name) is None:
+                raise KeyError(f"{xpr_name} not found in {hdd2}")
+            xpr_bytes = decrypt_doa2u(xpr_name, afs.read_named(xpr_name))
+            prisms[host] = stock_shadow_prisms(cat_bytes, xpr_bytes)
+    return prisms
+
+
+def replace_shadow_prisms(model, shadow_prisms):
+    """Replace DOA4 3D shadow-map meshes in `model.shadow` with the host's stock tag-5 prisms.
+
+    Reuses dedicated DOA4 shadow object slots in place whenever they are not
+    referenced by visible geometry, physics, or morphs; appends new prism objects
+    only for bones whose shadow entry fell back to a shared high/low mesh.
+    """
+    require_numpy()
+    used_non_shadow = (
+        set(model.high.values())
+        | set(model.low.values())
+        | set(model.joint.values())
+        | {obj for lst in model.extra.values() for _b, obj in lst}
+        | {entry[2] for entry in model.entries}
+    )
+    for slot in range(4):
+        info = mpp_info(model, slot)
+        if info is not None:
+            used_non_shadow.add(info[2])
+
+    old_shadow = dict(model.shadow)
+    spare_slots = [
+        oi for oi in dict.fromkeys(old_shadow.values())
+        if oi not in used_non_shadow
+    ]
+    targets = {}
+    assigned = set()
+    # First keep each bone's own dedicated shadow slot in place.
+    for bone in range(15):
+        oi = old_shadow.get(bone)
+        if oi is not None and oi not in used_non_shadow and oi not in assigned:
+            targets[bone] = oi
+            assigned.add(oi)
+    # Assign any remaining bones (shared fallbacks) to unused spare slots or append.
+    for bone in range(15):
+        if bone in targets:
+            continue
+        free = next((s for s in spare_slots if s not in assigned), None)
+        if free is not None:
+            targets[bone] = free
+            assigned.add(free)
+        else:
+            targets[bone] = len(model.mesh)
+            model.mesh.append(None)
+            model.vertices.append(None)
+            model.world.append(None)
+            assigned.add(targets[bone])
+    for bone in range(15):
+        prism_mesh, prism_verts = shadow_prisms[bone]
+        target = targets[bone]
+        model.mesh[target] = prism_mesh
+        model.vertices[target] = prism_verts.copy()
+        model.world[target] = np.eye(4, dtype=np.float32)
+        model.bone[target] = bone
+        model.shadow[bone] = target
+
+
 class Costume:
     def __init__(self, body, body_cat, head=None, head_cat=None, *, head_bow_override=True):
         self.name = body.name
@@ -174,6 +299,14 @@ class Costume:
                 key = (int(i >= self.base), mat.texture)
                 if mat.texture is not None and key not in self.textures:
                     self.textures[key] = x360.texture(self.sources[key[0]], key[1])
+        if head and self.name.lower().startswith("aya") and self.high.get(1, -1) >= self.base:
+            # DOA2U draws blended cards in material order with depth writes on. ayaaa,
+            # unlike the other DOA4 heads, lists its fringe before the rear hair, so
+            # the fringe's soft edge hid that hair and showed scalp across the crown.
+            v = self.vertices[self.high[1]]
+            self.mesh[self.high[1]].materials.sort(
+                key=lambda mat: mat.blend and v[np.unique(mat.indices[mat.indices >= 0]), 2].mean() >= 0.04
+            )
 
 
 def prune_unused_objects(model):
@@ -301,7 +434,37 @@ def _is_back_to_back_sheets(vertices, indices):
     return paired >= 0.9 * len(uv)
 
 
-def object_data(model, i, at, vo, tex_ids):
+# DOA2U hardware vertex-blend palette slots (0x64C8B0): child/parent leg pairs
+# drawn via tag-1 op=2 (model_draw_flags, D3DFVF_XYZB1) instead of section D's
+# 16-tag quadratic spline solver (0x63630).
+LEG_BLEND_PALETTE = {6: 6, 12: 7, 7: 8, 13: 9}
+
+
+def leg_blend_objects(model):
+    """Map promoted leg bone -> OBJ index for joints eligible for XYZB1 blending."""
+    joints = getattr(model, "joint", None)
+    if not joints:
+        return {}
+    out = {}
+    for bone in sorted(LEG_BLEND_PALETTE):
+        obj = joints.get(bone)
+        if obj is None:
+            continue
+        weights = getattr(model.mesh[obj], "weights", None)
+        if weights is not None and weights.ndim == 2 and weights.shape[1] >= 2:
+            out[bone] = obj
+    return out
+
+
+def leg_blend_own_weight(weights):
+    """Continuous own-bone blend weight for DOA2U XYZB1 (1 - parent fraction)."""
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    total = w.sum(1)
+    parent = np.divide(w[:, 1] + 0.5 * w[:, 2:].sum(1), total, out=np.zeros(len(w)), where=total > 0)
+    return np.clip(1.0 - parent, 0.0, 1.0).astype(np.float32)
+
+
+def object_data(model, i, at, vo, tex_ids, *, nw=0):
     v = model.vertices[i]
     flip = bool(np.linalg.det(model.world[i][:3, :3]) < 0)
     mats, indices = bytearray(), []
@@ -371,7 +534,7 @@ def object_data(model, i, at, vo, tex_ids):
     if len(v) >= 65536:
         raise ValueError(f"OBJ {i} vertex count {len(v)} exceeds 16-bit index limit")
     head = bytearray(0xA0)
-    struct.pack_into("<4s3I", head, 0, b"OBJ\0", 0, 4, len(indices))
+    struct.pack_into("<4s3I", head, 0, b"OBJ\0", nw, 4, len(indices))
     head[16:32] = sphere(v[:, :3])
     struct.pack_into("<4I", head, 32, len(v), vo, len(indices), at + len(head) + len(mats) + 8)
     return head + mats + struct.pack("<II", 0, 0x12345678) + np.asarray(indices, "<u2").tobytes()
@@ -382,6 +545,7 @@ def make_xpr(model):
     effect_pack = getattr(model, "effect_pack", None)
     effect_objects = effect_pack.objects if effect_pack is not None else ()
     effect_textures = effect_pack.textures if effect_pack is not None else ()
+    leg_objs = {obj: bone for bone, obj in leg_blend_objects(model).items()}
     n = len(model.mesh) + len(effect_objects)
     tex_ids = {key: k for k, key in enumerate(model.textures)}
     total_tex = len(tex_ids) + len(effect_textures)
@@ -393,9 +557,18 @@ def make_xpr(model):
     for i, v in enumerate(model.vertices):
         struct.pack_into("<I", blob, 0x28 + 4 * i, len(blob))
         fix.append(len(blob) + 0x24)
-        blob += object_data(model, i, len(blob), len(data), tex_ids)
+        nw = 1 if i in leg_objs else 0
+        blob += object_data(model, i, len(blob), len(data), tex_ids, nw=nw)
         directory += struct.pack("<3I", 0x800001, len(data), 0)
-        data += v.astype("<f4").tobytes()
+        if nw:
+            # DOA2U D3DFVF_XYZB1 layout: [pos3, own_weight, norm3, uv2] (36 bytes).
+            v_out = np.empty((len(v), 9), dtype="<f4")
+            v_out[:, :3] = v[:, :3]
+            v_out[:, 3] = leg_blend_own_weight(model.mesh[i].weights)
+            v_out[:, 4:9] = v[:, 3:8]
+            data += v_out.tobytes()
+        else:
+            data += v.astype("<f4").tobytes()
     base_tex = len(tex_ids)
     for k, eobj in enumerate(effect_objects):
         obj_at = len(blob)
@@ -617,18 +790,30 @@ def _hand_pose_keys(model, template, size, count):
             if sub < size and keys[sub] is None:
                 keys[sub] = ch4[min(idx, len(ch4) - 1)] if ch4 else src
 
+    stock = apv_sets(template)[0][3]
+    poses = mpp(model, 0)[2][:count]
+    if not len(poses):
+        return [0] * size
+    count = len(poses)
+    ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
+    sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
+    dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
+    have = [hand_motion(p, poses[0], dref) for p in poses]
+
     for code, dst in table:
         if dst < size and code in m4 and keys[dst] is None:
-            keys[dst] = m4[code]
-            assign_chain(dst, m4[code])
+            src = m4[code]
+            hs = hand_motion(stock[dst], stock[0], sref)
+            dists = [float(np.linalg.norm(hs - h)) for h in have]
+            best = int(np.argmin(dists))
+            # Reject an authored APA code when DOA4 repurposed it to a far different pose
+            # (e.g. code 10 is flat/splayed in DOA4 vs relaxed/curled in DOA2U).
+            if dists[src] - dists[best] > 0.15 and dists[src] > 1.5 * dists[best]:
+                src = best
+            keys[dst] = src
+            assign_chain(dst, src)
 
     if any(k is None for k in keys):
-        stock = apv_sets(template)[0][3]
-        poses = mpp(model, 0)[2]
-        ref_code = 6 if (6 in m2 and 6 in m4) else (1 if (1 in m2 and 1 in m4) else 0)
-        sref = stock[m2[ref_code]] if ref_code in m2 else stock[0]
-        dref = poses[m4[ref_code]] if ref_code in m4 else poses[0]
-        have = [hand_motion(p, poses[0], dref) for p in poses]
         endpoints = sorted({s for _, s in doa4_pairs if s < count}) or list(range(count))
         for _code, dst in table:
             if dst < size and keys[dst] is None:
@@ -677,6 +862,9 @@ def pose_keys(model, template, slot, size):
     if model.name.startswith("kas") and slot in (2, 3):
         return {2: [0, 1, 1, 1, 3, 2, 1], 3: [0, 1, 4, 6, 2, 6, 7, 5, 3, 1]}[slot]
     if slot == 0:
+        left_info = mpp_info(model, 1)
+        if left_info:
+            count = min(count, left_info[4])
         return _hand_pose_keys(model, template, size, count)
     k = slot - 1
     doa4_pairs, _ = _doa4_apa_table(model.body_cat, k)
@@ -819,22 +1007,77 @@ def _weld_morph_vertices(model, sets):
 # ---- DOA4 joints & CAT assembly ---------------------------------------------
 
 SHOULDER_JOINTS = (8, 14)
+# DOA2U section-D rows 8/9 are the 1/5 and 4/5 points between the two
+# boundary-centroid pivots (rows 6 and 7) in the opposite bone frames.
+SHOULDER_SPAN = 0.2
+
+
+def _mesh_boundary(vertices, mesh):
+    """Mask of open-boundary vertices, welding duplicate triangle corners by rest position."""
+    if mesh is None or not getattr(mesh, "materials", None):
+        return None
+    tris = [
+        tri for mat in mesh.materials
+        for tri in triangles(np.asarray(mat.indices).tolist())
+    ]
+    if not tris:
+        return None
+    tri_idx = np.asarray(tris, dtype=np.int64)
+    _, weld = np.unique(np.round(vertices[:, :3], 6), axis=0, return_inverse=True)
+    weld = weld.reshape(-1)
+    t = weld[tri_idx]
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
+    if not len(t):
+        return None
+    edges = np.concatenate((t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]))
+    edges.sort(axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    used = np.zeros(len(vertices), dtype=bool)
+    used[tri_idx.reshape(-1)] = True
+    return used & np.isin(weld, np.unique(unique[counts == 1]))
+
+
+def _boundary_centroid(vertices, mask):
+    points = vertices[mask, :3]
+    if not len(points):
+        return None
+    _, first = np.unique(np.round(points, 6), axis=0, return_index=True)
+    return points[first].astype(np.float64).mean(axis=0)
+
+
+def _shoulder_pivot(vertices, weights, mesh, delta):
+    """Stock DOA2U shoulder pivot from the joint mesh's weight-0/16 boundary rings."""
+    boundary = _mesh_boundary(vertices, mesh)
+    if boundary is None:
+        return None
+    p0 = _boundary_centroid(vertices, boundary & (weights == 0))
+    p1 = _boundary_centroid(vertices, boundary & (weights == 16))
+    if p0 is None or p1 is None:
+        return None
+    span = SHOULDER_SPAN * (p0 - p1)
+    r6, r7 = p0, p1 - delta
+    return struct.pack("<16f", *r6, 1.0, *r7, 1.0, *(r7 + span), 1.0, *(r6 - span), 1.0)
 
 
 def joint_section(model, template):
     anchors = {(a, b): template[f + 96:f + 160]
                for r, f, _, _, a, b in read_joints(template) if r != u32(template, 16) + 1}
-    pairs = [(a, b) for a, b in PARENT.items() if a in model.joint]
+    leg_bones = leg_blend_objects(model)
+    pairs = [(a, b) for a, b in PARENT.items() if a in model.joint and a not in leg_bones]
     out = bytearray(4 * (len(pairs) + 1))
     for j, (a, parent) in enumerate(pairs):
         i, b = model.joint[a], WRIST.get(a, parent)
         v, weights = model.vertices[i], quantize(model.mesh[i].weights)
         delta = model.origins[parent] - model.origins[a]
-        # DOA4 shoulders are LBS-weighted around the shoulder bone origin; stock
-        # DOA2U/DOA3 spline pivots shift r6/r9 outward along the arm and pull
-        # DOA4 shoulder caps downward when the arm lowers.
+        # DOA2.xbe's joint solver (0x63940/0x63510/0x63630/0x63780) blends
+        # the four frame rows 6..9; stock data sets r6 to the unique centroid of
+        # weight-0 boundary vertices and r7 to the weight-16 centroid in parent
+        # space, with r8/r9 splitting that span at 1/5 in opposite frames.
         origin_pivot = struct.pack("<16f", 0, 0, 0, 1, *-delta, 1, *-delta, 1, 0, 0, 0, 1)
-        pivot = origin_pivot if a in SHOULDER_JOINTS else anchors.get((a, b), origin_pivot)
+        if a in SHOULDER_JOINTS:
+            pivot = _shoulder_pivot(v, weights, model.mesh[i], delta) or origin_pivot
+        else:
+            pivot = anchors.get((a, b), origin_pivot)
         r0, r1 = np.frombuffer(pivot, "<f4").reshape(4, 4)[:2, :3]
         r = len(out)
         struct.pack_into("<I", out, 4 * j, r)
@@ -877,8 +1120,13 @@ def make_cat(model, template, *, joint_template=None):
         pairs.append((len(section), kind))
         section.extend(data)
 
+    leg_bones = leg_blend_objects(model)
+
     def draws_bytes(objects, key):
-        return b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key]) + b"\0"
+        out = b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key])
+        if key == 1:
+            out += b"".join(bytes((2, LEG_BLEND_PALETTE[b], obj)) for b, obj in sorted(leg_bones.items()))
+        return out + b"\0"
 
     add(3, b"\xff" + bytes(79))
     add(6, apa_block(template, len(section)))
@@ -1046,7 +1294,8 @@ def fit_textures(model):
     effect_pack = getattr(model, "effect_pack", None)
 
     def total_data():
-        total = sum(v.nbytes for v in model.vertices)
+        leg_objs = set(leg_blend_objects(model).values())
+        total = sum(v.nbytes + (4 * len(v) if i in leg_objs else 0) for i, v in enumerate(model.vertices))
         if effect_pack is not None:
             for eobj in effect_pack.objects:
                 for _s, nv, _ni, _io, vb_bytes in eobj.slots:
@@ -1100,14 +1349,28 @@ def verify_converted(model, template, xpr, cat):
         if (start % 128 != 0 or u32(xpr, p + 12) != fmt_word or u32(xpr, p + 16) != size_word
                 or xpr[start:start + len(raw)] != raw):
             raise ValueError("effect texture payload alignment or readback mismatch")
+    leg_bones = leg_blend_objects(model)
+    leg_objs = {obj: bone for bone, obj in leg_bones.items()}
     for i in range(len(model.mesh)):
         obj = objects[i]
         n, at, count, p = obj.slots[0]
+        nw = 1 if i in leg_objs else 0
+        if obj.nw != nw:
+            raise ValueError(f"OBJ {i} blend weight count {obj.nw} != {nw}")
         if n != len(model.vertices[i]) or at < header or p + count * 2 > header:
             raise ValueError(f"invalid slot bounds on OBJ {i}")
-        v = np.frombuffer(xpr, "<f4", n * 8, at).reshape(n, 8)
-        if not np.isfinite(v).all() or not np.array_equal(v, model.vertices[i]):
-            raise ValueError(f"vertex readback mismatch on OBJ {i}")
+        if nw:
+            v9 = np.frombuffer(xpr, "<f4", n * 9, at).reshape(n, 9)
+            expected_w = leg_blend_own_weight(model.mesh[i].weights)
+            if (not np.isfinite(v9).all()
+                    or not np.array_equal(v9[:, 3], expected_w)
+                    or not np.array_equal(v9[:, :3], model.vertices[i][:, :3])
+                    or not np.array_equal(v9[:, 4:9], model.vertices[i][:, 3:8])):
+                raise ValueError(f"vertex readback mismatch on OBJ {i}")
+        else:
+            v = np.frombuffer(xpr, "<f4", n * 8, at).reshape(n, 8)
+            if not np.isfinite(v).all() or not np.array_equal(v, model.vertices[i]):
+                raise ValueError(f"vertex readback mismatch on OBJ {i}")
         ix = np.frombuffer(xpr, "<u2", count, p)
         if ix.size and ix.max() >= n:
             raise ValueError(f"index out of range on OBJ {i}")
@@ -1141,6 +1404,10 @@ def verify_converted(model, template, xpr, cat):
     dlists = draws(cat)
     if max(dlists[5]) >= len(objects) or not all(i < len(objects) for k in (1, 9) for _, _b, i in dlists[k]):
         raise ValueError("draw list references invalid OBJ index")
+    expected_op2 = [(2, LEG_BLEND_PALETTE[b], obj) for b, obj in sorted(leg_bones.items())]
+    got_op2 = [entry for entry in dlists[1] if entry[0] == 2]
+    if got_op2 != expected_op2:
+        raise ValueError(f"tag 1 op=2 leg blend mismatch: {got_op2} != {expected_op2}")
     got_tag10 = tag10_objects(cat)
     if effect_pack is None:
         if got_tag10 is not None:
@@ -1161,6 +1428,8 @@ def verify_converted(model, template, xpr, cat):
         if len(ni) and (max(ni) >= len(model.vertices[mesh]) or not np.isfinite(ns).all()):
             raise ValueError(f"APV set {k} normals invalid")
     for _r, fb, ib, obj, a, _b in read_joints(cat):
+        if a in leg_bones:
+            raise ValueError(f"leg bone {a} should use tag-1 op=2, not section D")
         if model.joint[a] != obj:
             raise ValueError(f"joint bone {a} object mismatch")
         rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
@@ -1378,6 +1647,7 @@ def convert_doa4_costume(
     christie_skeleton=None,
     joint_template=None,
     effect_pack=None,
+    shadow_prisms=None,
     head_bow_override=True,
 ):
     """Convert one DOA4 costume into verified (xpr, cat, mcl, notes) outputs."""
@@ -1401,6 +1671,8 @@ def convert_doa4_costume(
         err_after = max(np.linalg.norm(v) for v in compare_skeleton(model, stock_offsets).values())
         if err_after >= 0.000101:
             raise ValueError(f"skeleton adaptation residual {err_after:.6f} exceeds 0.1 mm")
+    if shadow_prisms is not None:
+        replace_shadow_prisms(model, shadow_prisms)
     fit_textures(model)
     # CAT fitting can weld duplicate vertices and remap the XPR draw indices.
     cat = make_cat(model, template_cat, joint_template=joint_template)

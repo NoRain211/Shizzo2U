@@ -629,7 +629,11 @@ static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
     live_members_valid = false;
+    LiveTask *logon = live_logon_task;
+    live_logon_task = NULL;
     live_logoff_backend(true);
+    live_online_changed(false);
+    if (logon != NULL) live_xapi_task_release(logon);
     kernel_return(0u, 0u);
 }
 /* Drops the guest pool addresses and tasks the glue holds. */

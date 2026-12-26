@@ -195,9 +195,11 @@ void recomp_big_xpr_state_save(void *state)
             if (resident[i] == NULL || memcmp(resident[i]->bytes, live, size) != 0) {
                 release(&resident[i]);
                 Payload *payload = malloc(sizeof *payload + size);
-                if (payload == NULL) recomp_stop(2, "big-xpr:snapshot");
-                payload->refs = 1u;
-                memcpy(payload->bytes, live, size);
+                /* No memory: this save has no copy, so recomp_big_xpr_state_restorable refuses it. */
+                if (payload != NULL) {
+                    payload->refs = 1u;
+                    memcpy(payload->bytes, live, size);
+                }
                 resident[i] = payload;
             }
         }
@@ -213,6 +215,15 @@ void recomp_big_xpr_state_release(void *state)
     for (unsigned i = 0u; i < MAX_LOADED; ++i) release(&saved->payloads[i]);
 }
 
+bool recomp_big_xpr_state_restorable(const void *state, size_t size)
+{
+    const Saved *saved = state;
+    (void)size;
+    for (unsigned i = 0u; i < MAX_LOADED; ++i)
+        if (saved->slots[i].file != 0u && saved->payloads[i] == NULL) return false;
+    return true;
+}
+
 bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size)
 {
     const Saved *a = left, *b = right;
@@ -221,6 +232,7 @@ bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size
     /* A replay can load identical bytes into a different allocation. */
     for (unsigned i = 0u; i < MAX_LOADED; ++i) {
         if (a->payloads[i] == b->payloads[i]) continue;
+        if (a->payloads[i] == NULL || b->payloads[i] == NULL) return false;
         if (memcmp(a->payloads[i]->bytes, b->payloads[i]->bytes,
             a->slots[i].total - a->slots[i].header) != 0) return false;
     }

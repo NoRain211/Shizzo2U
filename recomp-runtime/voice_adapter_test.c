@@ -120,6 +120,9 @@ void recomp_audio_output_reset_voice(uint32_t slot)
 /* Synthetic capture stub. */
 static bool capture_enabled = true;
 static bool capture_opened;
+static bool capture_fail_open;
+static unsigned capture_open_calls;
+static unsigned capture_close_calls;
 static bool capture_muted;
 static uint8_t capture_fill = 0x5au;
 
@@ -127,10 +130,12 @@ bool recomp_voice_capture_enabled(void) { return capture_enabled; }
 bool recomp_voice_capture_open(uint32_t r, uint32_t c, uint32_t b)
 {
     (void)r; (void)c; (void)b;
+    ++capture_open_calls;
+    if (capture_fail_open) return false;
     capture_opened = true;
     return true;
 }
-void recomp_voice_capture_close(void) { capture_opened = false; }
+void recomp_voice_capture_close(void) { ++capture_close_calls; capture_opened = false; }
 uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes)
 {
     if (capture_muted) { memset(out, 0, bytes); return 0u; }
@@ -632,6 +637,50 @@ int main(void)
             call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), vproc, 3u) == 0u && submit_count == 1u);
         recomp_xvoice_reset();
         recomp_dsound_streams_reset();
+    }
+
+    {
+        /* A failed capture open must retry while output stays enabled. */
+        const uint32_t fmt = 0x31000u;
+        const uint32_t out = 0x31020u;
+        const uint32_t args[7] = {0x003b8594u, 0u, 2u, fmt, 0x002c2a22u, 0xdeadbeefu, out};
+        *recomp_memory_u16(fmt + 0x00u) = 1u;
+        *recomp_memory_u16(fmt + 0x02u) = 1u;
+        *recomp_memory_u32(fmt + 0x04u) = 16000u;
+        *recomp_memory_u16(fmt + 0x0eu) = 16u;
+        capture_enabled = true;
+        capture_opened = false;
+        capture_fail_open = true;
+        capture_open_calls = 0u;
+        ram[0x007fa4d5u] = 0u;
+        check("mic XMO creates despite failed open",
+            call_fn(recomp_xvoice_lookup_manual(0x003c123eu), args, 7u) == 0u);
+        check("failed open does not latch capture open",
+            capture_open_calls == 1u && !capture_opened);
+        capture_fail_open = false;
+        recomp_xvoice_pump(500u);
+        check("capture does not hammer open before retry interval",
+            capture_open_calls == 1u && !capture_opened);
+        recomp_xvoice_pump(1000u);
+        check("capture retries and opens while continuously enabled",
+            capture_open_calls == 2u && capture_opened);
+        recomp_xvoice_reset();
+
+        /* Separately, VOICE OUTPUT OFF still closes a retained request after a failed open. */
+        capture_opened = false;
+        capture_fail_open = true;
+        capture_open_calls = 0u;
+        capture_close_calls = 0u;
+        ram[0x007fa4d5u] = 0u;
+        check("mic XMO creates despite second failed open",
+            call_fn(recomp_xvoice_lookup_manual(0x003c123eu), args, 7u) == 0u);
+        check("second failed open leaves capture closed",
+            capture_open_calls == 1u && !capture_opened);
+        ram[0x007fa4d5u] = 2u;
+        recomp_xvoice_pump(1500u);
+        check("VOICE OUTPUT OFF closes retained capture request after failed open",
+            capture_close_calls == 1u);
+        recomp_xvoice_reset();
     }
 
     if (failures != 0) return 1;

@@ -46,6 +46,22 @@ let buildLogURL = root.appendingPathComponent("private/build.log")
 func isBuilt() -> Bool {
     FileManager.default.fileExists(atPath: root.appendingPathComponent("build/recomp-program/recomp_program_runner").path)
 }
+func installedVersion() -> String? {
+    let url = root.appendingPathComponent("VERSION")
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+}
+// Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
+// differs from private/program/receipt.json's version.
+func needsUpdateRebuild() -> Bool {
+    guard let version = installedVersion() else { return false }
+    let receiptURL = root.appendingPathComponent("private/program/receipt.json")
+    guard FileManager.default.fileExists(atPath: receiptURL.path) else { return false }
+    guard let data = try? Data(contentsOf: receiptURL),
+          let receipt = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return true }
+    return (receipt["version"] as? String) != version
+}
 func isIsoExtension(_ path: String) -> Bool {
     let ext = (path as NSString).pathExtension.lowercased()
     return ext == "iso" || ext == "xiso"
@@ -107,7 +123,7 @@ final class Row {
     }
 }
 
-struct Page { let name: String; let info: String; let rows: [Row]; let hasDefaults: Bool }
+struct Page { let name: String; var info: String; let rows: [Row]; let hasDefaults: Bool }
 
 struct OptionalDiscPlan {
     let id: String
@@ -324,6 +340,8 @@ final class LauncherView: NSView {
     }
     var tabs: [NSRect] = []
     var built = isBuilt()
+    var needsRebuild = isBuilt() && needsUpdateRebuild()
+    var updateBuild = false
     var onPlay: () -> Void = {}
 
     // Native GameController polling (active only while the app is focused).
@@ -475,6 +493,13 @@ final class LauncherView: NSView {
     func showGame() {
         chooseGame.info = gameSource.isEmpty ? "No Disc 2 chosen; choose its .iso/.xiso, or drop it here"
             : "Disc: " + (gameSource as NSString).lastPathComponent
+        if updateBuild {
+            pages[LauncherView.gamePage].info = "Rebuilding after update to \(installedVersion() ?? "the new version")..."
+        } else if needsRebuild {
+            pages[LauncherView.gamePage].info = "Updated to \(installedVersion() ?? "a new version"). Choose Start Game to rebuild"
+        } else {
+            pages[LauncherView.gamePage].info = "Starts the game, or builds it from your own Disc 2 ISO"
+        }
     }
 
     func clearTransient() {
@@ -659,6 +684,8 @@ final class LauncherView: NSView {
         stopDeadline = .distantPast
         let kind = taskKind
         taskKind = .build
+        updateBuild = false
+        if kind == .build { showGame() }
         notice = kind == .christie ? "Christie import cancelled" : kind == .soundtrack ? "Disc import cancelled" : "Build cancelled"
         if kind == .soundtrack { syncSavedDiscSources() }
         needsDisplay = true
@@ -757,7 +784,22 @@ final class LauncherView: NSView {
                 }
             }
         }
+        updateBuild = false
+        showGame()
         startTask("/bin/bash", args, kind: .build)
+    }
+
+    func startUpdateBuild() {
+        guard buildProcess == nil, !planningOptional, !installing else { return }
+        updateBuild = true
+        startTask("/bin/bash", [root.appendingPathComponent("build_game.sh").path, "--update"], kind: .build)
+        if buildProcess == nil {
+            updateBuild = false
+        } else {
+            notice = "Updated to \(installedVersion() ?? "a new version"): rebuilding the game..."
+        }
+        showGame()
+        needsDisplay = true
     }
 
     func startTask(_ executable: String, _ args: [String], kind: TaskKind) {
@@ -803,13 +845,15 @@ final class LauncherView: NSView {
             needsDisplay = true
             return
         }
-        taskProgress = "Building 00:00  \u{00B7}  Starting..."
+        let prefix = updateBuild ? "Rebuilding" : "Building"
+        taskProgress = "\(prefix) 00:00  \u{00B7}  Starting..."
         notice = nil
         buildTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self = self, self.buildProcess != nil else { return }
             let seconds = Int(Date().timeIntervalSince(self.buildStart))
             let tail = self.logTail()
-            self.taskProgress = String(format: "Building %02d:%02d", seconds / 60, seconds % 60) + (tail.isEmpty ? "" : "  \u{00B7}  " + tail)
+            let label = self.updateBuild ? "Rebuilding" : "Building"
+            self.taskProgress = String(format: "%@ %02d:%02d", label, seconds / 60, seconds % 60) + (tail.isEmpty ? "" : "  \u{00B7}  " + tail)
             self.needsDisplay = true
         }
     }
@@ -860,7 +904,9 @@ final class LauncherView: NSView {
             needsDisplay = true
             return
         }
+        updateBuild = false
         built = isBuilt()
+        needsRebuild = built && ((exited && status == 0) ? needsUpdateRebuild() : (needsRebuild || needsUpdateRebuild()))
         showGame()
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
@@ -936,8 +982,10 @@ final class LauncherView: NSView {
             if self.buildProcess == nil && !self.planningOptional { self.taskProgress = nil }
             if ok && installed {
                 self.pending = nil
+                self.needsRebuild = self.built && (self.needsRebuild || needsUpdateRebuild())
+                self.showGame()
                 let msg = output.isEmpty ? "You have the latest version"
-                    : "Updated to \(output). Reopen the launcher; the game builds again when it starts"
+                    : "Updated to \(output). Reopen the launcher to rebuild the game"
                 self.updateRow.info = msg
                 self.notice = msg
             } else if ok {
@@ -996,6 +1044,11 @@ final class LauncherView: NSView {
         if !built {
             tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
             notice = "Choose or drop your Disc 2 ISO to build the game"
+            return
+        }
+        if needsRebuild || needsUpdateRebuild() {
+            needsRebuild = true
+            startUpdateBuild()
             return
         }
         onPlay()
@@ -1295,9 +1348,9 @@ final class LauncherView: NSView {
         let brandW = width(brand, smallFont)
         text(brand, smallFont, inkSoft, NSRect(x: 18, y: 0, width: brandW + 4, height: topH))
         let dotX = 18 + brandW + 14
-        (pending != nil ? gold : (built ? readyDot : gold)).setFill()
+        (pending != nil || needsRebuild || updateBuild || !built ? gold : readyDot).setFill()
         NSBezierPath(ovalIn: NSRect(x: dotX, y: topH / 2 - 3.5, width: 7, height: 7)).fill()
-        let statusLabel = pending != nil ? "Update available" : (built ? "Ready to play" : "Not built yet")
+        let statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : pending != nil ? "Update available" : (built ? "Ready to play" : "Not built yet")
         text(statusLabel, metaFont, muted, NSRect(x: dotX + 12, y: 0, width: 220, height: topH))
 
         // Left navigation items.
@@ -1331,13 +1384,15 @@ final class LauncherView: NSView {
         NSRect(x: 16, y: h - 118, width: railW - 32, height: 1).fill(using: .sourceOver)
         playRect = NSRect(x: 14, y: h - 104, width: railW - 28, height: 42)
         let building = buildProcess != nil || planningOptional
-        let canPlay = built && !building && !installing
-        let primaryGold = canPlay || (!built && !building && !installing)
+        let canPlay = built && !needsRebuild && !building && !installing
+        let primaryGold = canPlay || ((!built || needsRebuild) && !building && !installing)
         let playPath = NSBezierPath(roundedRect: playRect, xRadius: 8, yRadius: 8)
         (primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? rgb(255, 255, 255, 28) : rgb(255, 255, 255, 16))).setFill()
         playPath.fill()
         if !primaryGold { rgb(255, 255, 255, 36).setStroke(); playPath.lineWidth = 1; playPath.stroke() }
-        let ctaLabel = (buildProcess != nil && taskKind != .build) ? "Working..." : (building ? "Building..." : (built ? "Play" : "Choose ISO"))
+        let ctaLabel = (buildProcess != nil && taskKind != .build) ? "Working..."
+            : (building ? (updateBuild ? "Rebuilding..." : "Building...")
+            : (needsRebuild ? "Rebuild" : (built ? "Play" : "Choose ISO")))
         text(ctaLabel, ctaFont, primaryGold ? darkInk : ink, playRect, .center)
         if canPlay {
             text(gamepadMode ? "START" : "F5", smallFont, rgb(26, 19, 13, 150),
@@ -1571,6 +1626,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         view.onPlay = { [unowned self] in self.play() }
         if updaterAvailable && view.checkAtStart.index == 1 { view.update(quiet: true) }
+        if view.needsRebuild { view.startUpdateBuild() }
         window.title = "Dead or Alive 2 Ultimate"
         if let icon = NSImage(contentsOf: root.appendingPathComponent("private/launcher-icon.png")) {
             NSApp.applicationIconImage = icon

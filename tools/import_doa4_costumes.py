@@ -24,7 +24,7 @@ import struct
 import sys
 import traceback
 
-from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, tag8_skeleton
+from costume_doa4 import convert_doa4_costume, load_stock_effect_packs, load_stock_shadow_prisms, tag8_skeleton
 from costume_doa4_rig import load_stock_host_data
 import costume_doa4_x360 as x360
 from costume_format import (
@@ -279,6 +279,12 @@ def _body_needs_head(body_cat):
         return True
 
 
+def _is_loose_folder(path):
+    """True for a plain folder of .tpr/.cat files (e.g. manually extracted costumes)."""
+    path = Path(path)
+    return path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file()
+
+
 def collect_doa4_sources(source_path, *, include_christie=False, only=None):
     """Load playable DOA4 costume bodies and needed heads as {stem: (tpr_bytes, cat_bytes)}.
 
@@ -288,8 +294,7 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
     """
     wanted = {n.lower() for n in only} if only is not None else None
     path = Path(source_path)
-    # Plain folder of .tpr/.cat files (e.g. manually extracted costumes).
-    if path.is_dir() and any(path.glob("*.tpr")) and not (path / "chrone.afs").is_file():
+    if _is_loose_folder(path):
         bodies, heads, head_paths, head_cat_paths = {}, {}, {}, {}
         for tpr in sorted(path.glob("*.tpr"), key=lambda p: p.stem.lower()):
             cat = tpr.with_suffix(".cat")
@@ -427,6 +432,7 @@ def _convert_worker(task):
         effect_pack,
         joint_template,
         head_bow_override,
+        shadow_prisms,
     ) = task
     try:
         needs_head = 1 not in x360.lists(body_cat)[0]
@@ -447,6 +453,7 @@ def _convert_worker(task):
             stock_offsets,
             christie_skeleton=christie_skeleton,
             effect_pack=effect_pack,
+            shadow_prisms=shadow_prisms,
             joint_template=joint_template,
             head_bow_override=head_bow_override,
         )
@@ -550,6 +557,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
 
     stock_hosts = {("kor" if host == "cri" else host) for _, host, _ in planned}
     templates, stock_offsets = load_stock_host_data(disc_dir, stock_hosts)
+    shadow_prisms = load_stock_shadow_prisms(disc_dir, templates)
     effect_packs, effect_errors = {}, {}
     for tmpl_host in sorted(stock_hosts):
         try:
@@ -583,6 +591,7 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             effect_packs.get(tmpl_host),
             christie_cat_bytes if host == "cri" else None,
             head_bow_override,
+            shadow_prisms.get(tmpl_host),
         ))
 
     by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
@@ -626,12 +635,24 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     if not only and failed == 0:
         for name in all_names - planned_names:
             _remove_stale_costumes(out_dir, name)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / RECEIPT_NAME).write_text(
-            json.dumps({"christie": include_christie, "layout": RECEIPT_LAYOUT}) + "\n",
-            encoding="utf-8",
-            newline="\n",
+        # A loose folder can hold fewer costumes than are installed; the rest keep their old layout.
+        # A disc always carries the full set, so costumes it lacks must not block its receipt.
+        installed = set()
+        if _is_loose_folder(source_path):
+            installed = {p.parents[2].name.lower() for p in out_dir.glob("*/costumes/*/*.xpr")}
+        untouched = sorted(
+            n for n in installed - all_names
+            if COSTUME_STEM.fullmatch(n) and host_of_doa4(n, include_christie=include_christie) is not None
         )
+        if untouched:
+            print(f"Not refreshed, because the source does not include them: {', '.join(untouched)}")
+        else:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / RECEIPT_NAME).write_text(
+                json.dumps({"christie": include_christie, "layout": RECEIPT_LAYOUT}) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
     print(f"Imported {written} DOA4 costume(s) into {out_dir}" + (f" ({failed} failed)" if failed else ""))
     return 1 if failed else 0
 
