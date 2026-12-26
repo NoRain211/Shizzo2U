@@ -150,6 +150,21 @@ def _dotnet_cmd():
     return dotnet
 
 
+def _graphics_constants():
+    """Compile the shared menu tables into standalone Windows launchers."""
+    modes = json.loads((ROOT / "tools" / "graphics_modes.json").read_text(encoding="utf-8"))
+    lines = ["internal static class GraphicsModes {"]
+    for name, fields in modes.items():
+        for field, value in fields.items():
+            key = name.title() + field.title()
+            if isinstance(value, list):
+                values = ", ".join(json.dumps(item) for item in value)
+                lines.append(f"    internal static readonly string[] {key} = {{ {values} }};")
+            else:
+                lines.append(f"    internal const int {key} = {int(value)};")
+    return "\n".join(lines + ["}", ""])
+
+
 def _build_csharp_tools(out_dir, specs, *, version=None, embed_icon=False, warn_as_error=True):
     """Compile one or more single-file WinForms tools via `dotnet build` targeting net48."""
     dotnet = _dotnet_cmd()
@@ -171,6 +186,9 @@ def _build_csharp_tools(out_dir, specs, *, version=None, embed_icon=False, warn_
             define_xml = f"    <DefineConstants>$(DefineConstants);{xml_escape(define)}</DefineConstants>\n" if define else ""
             warn_xml = "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n" if warn_as_error else ""
             extra_ref = '    <Reference Include="System.Web.Extensions" />\n' if source == "launcher.cs" else ""
+            if source == "launcher.cs":
+                (proj_dir / "GraphicsModes.cs").write_text(_graphics_constants(), encoding="utf-8", newline="\n")
+                extra_ref += '    <Compile Include="GraphicsModes.cs" />\n'
             csproj = proj_dir / f"{stem}.csproj"
             csproj.write_text(
                 '<Project Sdk="Microsoft.NET.Sdk">\n'

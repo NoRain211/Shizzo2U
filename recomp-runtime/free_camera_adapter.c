@@ -692,10 +692,10 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     else if (step && now - state.step_since >= STEP_REPEAT_AFTER_MS) recomp_scene_freeze_step();
     state.step_held = step;
 
-    /* F12 anywhere, the d-pad's right while flying (the right arrow, which
+    /* F12 without Ctrl, the d-pad's right while flying (the right arrow, which
        also presses it, is left out above). Track physical D-pad edges so
        releasing LB while holding D-pad right never fires a screenshot. */
-    const bool shot_key = KEY(F12);
+    const bool shot_key = KEY(F12) && !KEY(CONTROL);
     if ((shot_key && !state.shot_held) || (state.active && !menu_open && !suit_chord && dpad_right_press))
         recomp_screenshot_request();
     state.shot_held = shot_key;

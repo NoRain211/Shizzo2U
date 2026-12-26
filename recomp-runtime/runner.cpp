@@ -264,8 +264,11 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_HOLD_FEEDBACK:
         if (!pcHudLocked) recomp_hold_feedback_set_enabled(hudScopeEnabled(choice, onlineApplied));
         break;
-    case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
+    case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_lighting_mode(choice); break;
     case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
+    case RECOMP_PC_ANISOTROPY: recomp_d3d_presenter_set_anisotropy(choice ? 16u : 0u); break;
+    case RECOMP_PC_SHADOWS: recomp_d3d_presenter_set_shadows_mode(choice); break;
+    case RECOMP_PC_GI: recomp_d3d_presenter_set_gi_mode(choice); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_REMEMBER_PICKS: recomp_select_memory_set_enabled(choice == 1u); break;
@@ -282,14 +285,12 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
     case RECOMP_PC_SMAA:
-    case RECOMP_PC_SHARPEN:
-    case RECOMP_PC_AO: {
+    case RECOMP_PC_SHARPEN: {
         const unsigned height = RECOMP_PC_HEIGHTS[recomp_pc_settings_choice(RECOMP_PC_RESOLUTION)];
         const unsigned samples = RECOMP_PC_SAMPLES[recomp_pc_settings_choice(RECOMP_PC_MSAA)];
         const float sharpen = RECOMP_PC_SHARPNESS[recomp_pc_settings_choice(RECOMP_PC_SHARPEN)];
         recomp_d3d_presenter_set_quality(static_cast<float>(height) / 480.0f, samples,
-            recomp_pc_settings_choice(RECOMP_PC_SMAA) == 1u, sharpen,
-            recomp_pc_settings_choice(RECOMP_PC_AO) == 1u);
+            recomp_pc_settings_choice(RECOMP_PC_SMAA) == 1u, sharpen);
         break;
     }
     default: break;
@@ -374,12 +375,12 @@ static std::string installMods(const std::string &discRoot)
        mods, or Christie differed at once. */
     if (hasChristie) {
         std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx, christie: %016llx)\n",
-            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            digest.c_str(), recomp_netplay_build, recomp_mod_loader_count(),
             static_cast<unsigned long long>(recomp_mod_loader_digest()),
             static_cast<unsigned long long>(recomp_christie_digest()));
     } else {
         std::fprintf(stderr, "recomp netplay: build %.16s (base %.16s, mods: %u %016llx)\n",
-            digest.c_str(), RECOMP_NETPLAY_BUILD, recomp_mod_loader_count(),
+            digest.c_str(), recomp_netplay_build, recomp_mod_loader_count(),
             static_cast<unsigned long long>(recomp_mod_loader_digest()));
     }
     return digest;
@@ -420,9 +421,23 @@ static void installPcSettings(bool online)
     // The rows that apply at once show what is running. Online turns the free camera
     // and CPU costumes off for the session, so those rows keep the saved choice.
     choices[RECOMP_PC_UNLOCKS] = unlockAll ? 0u : 1u;
-    // RECOMP_D3D_FPS outranks the saved Frame Rate; run_game.py sets it from --fps or launcher.json.
+    // Explicit env vars outrank launcher.json for live graphics rows; otherwise apply the saved choice.
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
+    }
+    if (const char *light_env = std::getenv("RECOMP_D3D_LIGHTING"); light_env != nullptr && *light_env != '\0') {
+        choices[RECOMP_PC_LIGHTING] = static_cast<std::uint8_t>(recomp_d3d_parse_lighting(light_env));
+    }
+    if (const char *aniso_env = std::getenv("RECOMP_D3D_ANISOTROPY"); aniso_env != nullptr && *aniso_env != '\0') {
+        choices[RECOMP_PC_ANISOTROPY] = recomp_d3d_parse_anisotropy(aniso_env) != 0u ? 1u : 0u;
+    }
+    if (const char *shadow_env = std::getenv("RECOMP_D3D_SHADOWS"); shadow_env != nullptr && *shadow_env != '\0') {
+        choices[RECOMP_PC_SHADOWS] = static_cast<std::uint8_t>(recomp_d3d_parse_shadows(shadow_env));
+    }
+    const char *gi_env = std::getenv("RECOMP_D3D_GI");
+    if (const uint32_t gi = recomp_d3d_parse_gi(gi_env, std::getenv("RECOMP_D3D_RTGI"));
+        (gi_env != nullptr && *gi_env != '\0') || gi != 0u) {
+        choices[RECOMP_PC_GI] = static_cast<std::uint8_t>(gi);
     }
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
@@ -451,15 +466,15 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
+    for (unsigned s : {RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY, RECOMP_PC_SHADOWS, RECOMP_PC_GI})
+        pcSettingChanged(s, choices[s], nullptr);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
         recomp_input_host_keyboard_port, rebindConfirmLabel};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
-    for (unsigned setting : {RECOMP_PC_RESOLUTION, RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN,
-             RECOMP_PC_AO})
+    for (unsigned setting : {RECOMP_PC_RESOLUTION, RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN})
         recomp_pc_settings_set_live(setting, quality);
     /* Synctest and Loopback compare whole runs against themselves: no
        per-player HUD colour or voices there. */
@@ -809,6 +824,13 @@ static void bootGuest();
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    // The launcher is PerMonitorV2; without this Windows scales a 4K window down to the virtual size.
+    using SetDpiContext = BOOL(WINAPI *)(DPI_AWARENESS_CONTEXT);
+    const auto setDpiContext = reinterpret_cast<SetDpiContext>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
+    if (!setDpiContext || !setDpiContext(reinterpret_cast<DPI_AWARENESS_CONTEXT>(-4))) SetProcessDPIAware();
+#endif
     recomp_install_host_diagnostics();
     recomp_d3d_frame_breakdown = recomp_kernel_thread_times;
     std::string xbePath, discRoot, expectStop, milestoneLog;

@@ -170,8 +170,8 @@ void recompD3dCopyDrawCommand(
     RecompD3dPresenterDrawCommand &out,
     const RecompD3dPresenterDrawCommand &draw);
 
-/* As recompD3dCopyDrawCommand without interp_view and interp_world, which no
-   backend submit reads: an interpolated draw's copy (d3d_interp.h). */
+/* As recompD3dCopyDrawCommand without interp_view and interp_world: the base
+   of an interpolated draw, which fills in its own interp_view (d3d_interp.h). */
 void recompD3dCopyDrawCommandForSubmit(
     RecompD3dPresenterDrawCommand &out,
     const RecompD3dPresenterDrawCommand &draw);

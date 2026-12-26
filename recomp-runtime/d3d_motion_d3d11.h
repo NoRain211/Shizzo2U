@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The Direct3D 11 presenter's motion vector passes, and how a frame ends,
-   included inside its anonymous namespace after ambient occlusion's
-   (d3d_motion.h has the HLSL).
+   included inside its anonymous namespace (d3d_motion.h has the HLSL).
    d3d_motion_sdl.h is the SDL_GPU presenter's. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_D3D11_H
 #define DOA2U_RECOMP_D3D_MOTION_D3D11_H
@@ -32,7 +31,7 @@ bool ensureMotion(RecompD3dPresenter *presenter)
         kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
         "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "motion",
         &presenter->motion_vertex_shader);
-    // An unsized Texture2DMS needs shader model 4.1, as ambient occlusion's does.
+    // An unsized Texture2DMS needs shader model 4.1, as the shadow and SSGI depth reads do.
     if (SUCCEEDED(result)) {
         result = createCachedPixelShader(presenter->device,
             motion_source, sizeof motion_source - 1u,
@@ -176,7 +175,7 @@ void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterD
     const RecompD3dVertexLayout &layout)
 {
     if (!presenter->motion.vectors) return;
-    if (aoSceneDraw(draw, layout)) {
+    if (recompD3dSceneDraw(draw, layout)) {
         presenter->motion_scene = true;
         if (!draw.has_transform || draw.program_count != 0u) return;
         /* The camera's viewport in host pixels, as submitDraw sets it. The main
@@ -214,10 +213,12 @@ void keepGuestFrame(RecompD3dPresenter *presenter)
 /* What submitPresent leaves for the next frame, without its flip. */
 void discardFrame(RecompD3dPresenter *presenter)
 {
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
+    resetRtgiCapture(presenter);
     keepGuestFrame(presenter);
-    presenter->ao_scene = presenter->ao_done = false;
-    presenter->ao_fog = {};
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
     presenter->motion_scene = presenter->motion_done = false;
     presenter->motion_camera = {};
     presenter->fingerprint_memo.clear();

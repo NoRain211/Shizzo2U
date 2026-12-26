@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
+from run_game import (GRAPHICS, doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path,
+                      saved_settings, seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
                       sync_pending_doa3_costumes)
 
 
@@ -56,7 +56,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
+foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'lighting', 'anisotropy', 'shadows', 'gi', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'swimsuits', 'startFavorite', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -69,10 +69,10 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
+            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", lighting="realistic", aniso=True, shadows="map", gi="rtgi", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True)),
-                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
+                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", lighting="original", aniso=False, shadows="original", gi="off", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
@@ -334,13 +334,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 os.environ.pop("RECOMP_USER_MUSIC", None)
                 execute.return_value = runner(0, [f"open {Path.home() / 'doa2u'}\n"])
                 for height in (480, 720, 1080, 1440, 2160):
-                    self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low", ao=False,
-                                         resolution=height, lighting="per-pixel"), 0)
+                    self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low",
+                                         resolution=height, lighting="realistic"), 0)
                     env = execute.call_args.kwargs["env"]
                     self.assertEqual([env[name] for name in (
                         "RECOMP_D3D_WIDESCREEN", "RECOMP_D3D_MSAA", "RECOMP_D3D_SMAA",
-                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO", "RECOMP_D3D_LIGHTING")],
-                        ["1", "8", "1", "0.3", "0", "per-pixel"])
+                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_LIGHTING")],
+                        ["1", "8", "1", "0.3", "realistic"])
                     self.assertEqual(float(env["RECOMP_D3D_SCALE"]), height / 480)
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
@@ -354,9 +354,14 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_AUDIO_SURROUND"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_FREE_CAMERA"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_RANDOM_CPU_COSTUMES"], "1")
-                self.assertEqual(run(None, vrr=True, dump_textures="png", fps=120), 0)
+                self.assertEqual(run(None, vrr=True, dump_textures="png", fps=120, lighting="realistic",
+                                     aniso=True, shadows="map", gi="ssgi"), 0)
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_VRR"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_FPS"], "120")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_LIGHTING"], "realistic")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_ANISOTROPY"], "1")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_SHADOWS"], "map")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_GI"], "ssgi")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_TEXTURE_DUMP"], "png")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_LAUNCHER_SETTINGS"],
                                  str(root / "private/launcher.json"))
@@ -422,7 +427,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 # The first runner's PC SETTINGS page saves new choices, then the game soft resets.
                 envs.append(kwargs["env"])
                 if len(envs) == 1:
-                    settings.write_text(json.dumps({"fps": 180, "lighting": "per-pixel"}))
+                    settings.write_text(json.dumps({"fps": 180, "lighting": "realistic"}))
                 return runner(4 if len(envs) == 1 else 0)
 
             def session(**options):
@@ -438,9 +443,9 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 for name in ("RECOMP_D3D_FPS", "RECOMP_D3D_LIGHTING"):
                     os.environ.pop(name, None)
                 # Saved choices changed in the game apply after the soft reset, the frame rate like the rest.
-                self.assertEqual(session(saved=True), [("120", "original"), ("180", "per-pixel")])
+                self.assertEqual(session(saved=True), [("120", "original"), ("180", "realistic")])
                 # An explicit --fps stays across it; the other saved choices still follow launcher.json.
-                self.assertEqual(session(saved=True, fps=240), [("240", "original"), ("240", "per-pixel")])
+                self.assertEqual(session(saved=True, fps=240), [("240", "original"), ("240", "realistic")])
                 # Without --saved only explicit choices are forwarded; the runner reads launcher.json itself.
                 self.assertEqual(session(fps=240), [("240", None), ("240", None)])
                 self.assertEqual(session(), [(None, None), (None, None)])
@@ -466,11 +471,11 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(run(1, [30, 100], [200], isolated=True,
                                      buttons_polls=[(3800, 8), (4000, 1)],
                                      analog_polls=[(4500, 3), (4600, 1)],
-                                     widescreen=False, msaa=1, smaa=False, sharpen="high", ao=True), 0)
+                                     widescreen=False, msaa=1, smaa=False, sharpen="high"), 0)
                 env = execute.call_args.kwargs["env"]
                 self.assertEqual([env[name] for name in (
                     "RECOMP_D3D_WIDESCREEN", "RECOMP_D3D_MSAA", "RECOMP_D3D_SMAA",
-                    "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO")], ["0", "1", "0", "1.0", "1"])
+                    "RECOMP_D3D_SHARPEN")], ["0", "1", "0", "1.0"])
                 command = execute.call_args.args[0]
                 self.assertEqual(command[command.index("--disc-root") + 1],
                                  str(root / "private/probe-disc"))
@@ -482,6 +487,26 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             self.assertEqual(save.read_text(), "user save")
             self.assertFalse((root / "private/probe-disc/.recomp-storage").exists())
 
+    def test_shared_graphics_choices(self):
+        # The PC SETTINGS rows and the renderer use these numeric indices.
+        expected = {"lighting": ["original", "realistic"], "shadows": ["original", "map"],
+                    "gi": ["off", "ssgi", "rtgi"]}
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            settings = Path(folder) / "private/launcher.json"
+            settings.parent.mkdir()
+            for option, values in expected.items():
+                mode = GRAPHICS[option]
+                self.assertEqual(mode["values"], values)
+                self.assertEqual(len(mode["labels"]), len(values))
+                key = "globalIllumination" if option == "gi" else option
+                for value in values:
+                    settings.write_text(json.dumps({key: value}), encoding="utf-8")
+                    self.assertEqual(saved_settings(), {option: value})
+            self.assertEqual(len(GRAPHICS["anisotropy"]["labels"]), 2)
+            for value, enabled in ((False, False), (True, True), (1, False), (2, True), (16, True)):
+                settings.write_text(json.dumps({"anisotropy": value}), encoding="utf-8")
+                self.assertEqual(saved_settings(), {"aniso": enabled})
+
     def test_saved_settings_read_the_launcher_choices_and_skip_invalid_ones(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -489,13 +514,14 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             settings = root / "private/launcher.json"
             with patch("run_game.ROOT", root):
                 self.assertEqual(saved_settings(), {})
+                # ambientOcclusion and the "per-pixel" lighting are an older launcher's: ignored and Original.
                 settings.write_text(json.dumps({"height": 1080, "msaa": 4, "smaa": False, "sharpen": "medium",
                     "ambientOcclusion": True, "lighting": "per-pixel",
                     "widescreen": True, "vrr": True, "skipIntro": True, "surround": True, "unlockAll": False,
                     "freeCamera": True, "randomCpuCostumes": True, "textureDump": "dds"}),
                     encoding="utf-8")
                 self.assertEqual(saved_settings(), {"resolution": 1080, "msaa": 4, "smaa": False,
-                    "sharpen": "medium", "ao": True, "lighting": "per-pixel", "dump_textures": "dds",
+                    "sharpen": "medium", "lighting": "original", "dump_textures": "dds",
                     "widescreen": True, "vrr": True, "skip_intro": True, "surround": True, "unlock_all": False,
                     "free_camera": True, "random_cpu_costumes": True})
                 # A launcher before the 8x cap could save 32x.
@@ -711,6 +737,15 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--swimsuits", result.stdout)
         self.assertIn("--no-swimsuits", result.stdout)
+
+    def test_command_line_accepts_removed_graphics_switches(self):
+        # A zero duration is refused before anything launches, so exit 1 means the switches parsed.
+        for switches in (["--ao"], ["--no-ao"], ["--lighting", "per-pixel"]):
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("run_game.py")),
+                                     *switches, "--seconds", "0"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Probe duration must be positive", result.stderr)
+            self.assertEqual("--ao was removed" in result.stderr, switches == ["--ao"])
 
     def test_runner_path_follows_the_build_generator(self):
         root = Path("/checkout")

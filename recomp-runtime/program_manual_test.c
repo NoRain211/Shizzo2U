@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "program_manual.h"
+#include "d3d_presenter.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
+#include "pc_settings.h"
 #include "xbox_memory_layout.h"
 #include <setjmp.h>
 #include <stdarg.h>
@@ -430,6 +432,36 @@ void sub_00279D60(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A070(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A430(void) { seen_reflection = back_buffer_shape; }
 void sub_00280460(void) { seen_reflection = back_buffer_shape; }
+void recomp_fighter_ground_shadow(void) {}
+bool game_render_draw_offscreen;
+static bool shadow_map_active, fighter_drawn_whole;
+bool recomp_d3d_presenter_shadow_active(void) { return shadow_map_active; }
+uint8_t recomp_d3d8_drawing_fighter;
+static uint8_t seen_fighter;
+void sub_0005B490(void)
+{
+    fighter_drawn_whole = game_render_draw_offscreen;
+    seen_fighter = recomp_d3d8_drawing_fighter;
+}
+void sub_00288A00(void) { seen_fighter = recomp_d3d8_drawing_fighter; }
+
+/* Fighters are drawn whole only while a shadow map is up. Their draws, and the
+   first queue flush after them, are marked as fighter draws. */
+static int test_fighter_draw(void)
+{
+    const RecompFunction flush = recomp_lookup_manual(0x00288a00u);
+    for (int i = 0; i < 2; ++i) {
+        shadow_map_active = i != 0;
+        recomp_lookup_manual(0x0005b490u)();
+        if (fighter_drawn_whole != shadow_map_active || game_render_draw_offscreen ||
+            seen_fighter != RECOMP_D3D_FIGHTER_DRAW || recomp_d3d8_drawing_fighter != 0u) return 0;
+        flush();
+        if (seen_fighter != RECOMP_D3D_FIGHTER_QUEUE || recomp_d3d8_drawing_fighter != 0u) return 0;
+        flush();
+        if (seen_fighter != 0u) return 0;
+    }
+    return 1;
+}
 
 /* The culling views see the screen's shape during the call; the shared values come back after. */
 static int test_culling_shape(void)
@@ -844,10 +876,11 @@ int main(void)
     if (recomp_lookup_manual(0x000d9300u) != NULL || recomp_lookup_manual(0x00069180u) != NULL) return 1;
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
-        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
+        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() || !test_fighter_draw() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
         !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
-        !test_extra_costumes_christie_chaining()) return 1;
+        !test_extra_costumes_christie_chaining() ||
+        recomp_lookup_manual(0x000632e0u) != recomp_fighter_ground_shadow) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

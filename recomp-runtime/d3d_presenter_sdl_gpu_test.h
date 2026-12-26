@@ -3,6 +3,8 @@
 #ifndef DOA2U_RECOMP_D3D_PRESENTER_SDL_GPU_TEST_H
 #define DOA2U_RECOMP_D3D_PRESENTER_SDL_GPU_TEST_H
 
+#include "d3d_presenter.h"
+
 #include <cstdint>
 
 /* Process-wide totals over every presenter so far, as of its last performance
@@ -11,5 +13,7 @@
    whose geometry did not fit packet geometry, draws that took the previous
    draw's resolution, and draws that took its constants. */
 void d3d_backend_replay_counts(uint64_t counts[5]);
+/* Whether the presenter holds the MSAA depth copy shadows and GI read. */
+bool d3d_backend_has_depth_copy(const RecompD3dPresenter *presenter);
 
 #endif

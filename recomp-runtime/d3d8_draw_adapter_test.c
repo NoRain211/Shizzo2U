@@ -2197,6 +2197,37 @@ static int interp_snapshot_tests(void)
     /* Moving the mesh keeps the same draw identity across frames. */
     CHECK(submitted.data.draw.interp_source.vertex_address == source_same.vertex_address &&
         submitted.data.draw.interp_source.index_address == source_same.index_address);
+    /* A few vertices scattered over a long range are packed in their order, and
+       the draw records which ones it kept. */
+    CHECK(submitted.data.draw.interp_source.vertex_set == 0u);
+    const uint16_t scattered[6] = {70u, 3u, 40u, 40u, 3u, 9u};
+    const uint32_t stride = submitted.data.draw.vertex_stride;
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        const float x = (float)scattered[i];
+        recomp_guest_store(source_same.vertex_address + scattered[i] * stride, &x, sizeof x);
+    }
+    recomp_guest_store(INDICES, scattered, sizeof scattered);
+    invoke(0x348450u, 5u, 6u, INDICES, 0u);
+    CHECK(submitted.data.draw.vertex_count == 4u && submitted.data.draw.index_count == 6u &&
+        submitted.data.draw.vertex_stride == stride);
+    const uint16_t packed[6] = {3u, 0u, 2u, 2u, 0u, 1u};
+    const float kept[4] = {3.0f, 9.0f, 40.0f, 70.0f};
+    CHECK(memcmp(captured_indices, packed, sizeof packed) == 0);
+    for (uint32_t i = 0u; i < 4u; ++i)
+        CHECK(memcmp((const uint8_t *)submitted.data.draw.vertex_bytes + i * stride, &kept[i], sizeof kept[i]) == 0);
+    const uint32_t kept_set = submitted.data.draw.interp_source.vertex_set;
+    CHECK(kept_set != 0u);
+    /* Other vertices in the same pattern keep the same indices but not the same set. */
+    const uint16_t moved[6] = {70u, 3u, 41u, 41u, 3u, 9u};
+    recomp_guest_store(INDICES, moved, sizeof moved);
+    invoke(0x348450u, 5u, 6u, INDICES, 0u);
+    CHECK(memcmp(captured_indices, packed, sizeof packed) == 0 &&
+        submitted.data.draw.interp_source.vertex_set != kept_set);
+    /* A range that is mostly used is sent as it is. */
+    const uint16_t dense[6] = {4u, 3u, 14u, 14u, 3u, 9u};
+    recomp_guest_store(INDICES, dense, sizeof dense);
+    invoke(0x348450u, 5u, 6u, INDICES, 0u);
+    CHECK(submitted.data.draw.vertex_count == 12u && submitted.data.draw.interp_source.vertex_set == 0u);
     /* Pretransformed 2D draw leaves has_interp_transforms false. */
     *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
     invoke(0x348450u, 5u, 3u, INDICES, 0u);

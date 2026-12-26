@@ -38,6 +38,11 @@ struct D3dInterpReplayHost {
        resolved. packet_geometry is false when the submit's vertices are an
        interpolated copy. Optional; RECOMP_D3D_REPLAY_CACHE=0 stops the calls. */
     void (*replay_draw)(void *ctx, uint64_t serial, uint32_t index, bool packet_geometry) = nullptr;
+    /* Called before a replay pass draws, with the packet it replays, so the
+       shadow map is built from it before any of its draws (final_sub: the
+       authentic 60 Hz pass; interpolated passes reuse 60 Hz shadow/GI state).
+       Optional. */
+    void (*prepare_shadow_packet)(void *ctx, const D3dCapturePacket *packet, bool final_sub) = nullptr;
 };
 
 /* Owns live interpolation mode state, D3dFrameInterpolator, D3dVrrPacer,

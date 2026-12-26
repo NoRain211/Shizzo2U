@@ -64,8 +64,8 @@ To play in Game Mode, add launcher.sh with "Add a Non-Steam Game" in Desktop
 Mode. If one controller drives two players, turn Steam Input off for it.
 
 Play: ./launcher.sh opens a menu mirroring the Windows launcher: resolution,
-display mode, VRR, aspect ratio, frame rate, MSAA, SMAA, sharpening, ambient
-occlusion and lighting on VIDEO; stereo or 5.1, Hit Voices and Import DOA4
+display mode, VRR, aspect ratio, frame rate, MSAA, SMAA, sharpening, lighting,
+texture filtering, dynamic shadows and global illumination on VIDEO; stereo or 5.1, Hit Voices and Import DOA4
 Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, free
 camera, swimsuits, Import Costumes, texture dump, keyboard player, Key
 Bindings and Import DOA3 Christie on GAMEPLAY; and Import Disc and Music

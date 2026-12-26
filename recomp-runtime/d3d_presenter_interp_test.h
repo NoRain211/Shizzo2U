@@ -289,14 +289,14 @@ static bool testNativeInterpolation()
    static meshes (packet geometry, uploaded once a packet), a CPU-deformed mesh
    (interpolated vertices, uploaded every pass), merging HUD quads, a render
    target sampled on the main target, a texture released mid-packet, linear
-   BGRA rewritten in place, a live MSAA and occlusion change and, on the last
+   BGRA rewritten in place, a live MSAA change and, on the last
    frame, 48 MB of fans that grow the vertex ring while packet draws are queued
    and a 16 MB list too large for packet geometry. Runs of
    consecutive draws in one state (rain: widened lines, merging quads, lit
    meshes, textured quads) take the previous draw's state and constants, with
    single matrix, light, blend, scissor or texel changes between them.
    SDL_GPU only: Direct3D 11 has no replay cache, and its line geometry shader
-   can hit a 2s driver TDR stall after MSAA+AO devices in the same process. */
+   can hit a 2s driver TDR stall after MSAA devices in the same process. */
 static bool testReplayCache()
 {
     char folder[MAX_PATH], bases[3][MAX_PATH];
@@ -440,7 +440,7 @@ static bool testReplayCache()
             if (frame == 2u) {
                 // Applied at frame 2's final present, the same one in both runs.
                 passed &= expect("replay cache settle", recomp_d3d_presenter_flush(presenter, true));
-                recomp_d3d_presenter_set_quality(1.0f, 4u, false, 0.0f, true);
+                recomp_d3d_presenter_set_quality(1.0f, 4u, false, 0.0f);
             }
             const float tx = (frame & 1u) != 0u ? 0.3f : -0.3f;
             auto clear = clearCommand();
@@ -672,7 +672,7 @@ static bool testReplayCache()
         passed &= expect("replay cache flush", recomp_d3d_presenter_flush(presenter, true));
         recomp_d3d_presenter_set_immediate_present(false);
         passed &= destroy(presenter);
-        recomp_d3d_presenter_set_quality(1.0f, 1u, false, 0.0f, false);
+        recomp_d3d_presenter_set_quality(1.0f, 1u, false, 0.0f);
         d3d_backend_replay_counts(after);
         for (unsigned i = 0u; i < 5u; ++i) delta[i] = after[i] - before[i];
         return passed;

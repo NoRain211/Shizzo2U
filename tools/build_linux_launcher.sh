@@ -34,7 +34,8 @@ cmake -S SDL3-3.4.12 -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_IN
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
 cmake --build sdl-build
 cmake --install sdl-build
-g++ -O2 -std=c++17 -o "/out/$NAME" /src/launcher_sdl.cpp -I/opt/sdl/include \
+cmake -P /src/graphics_modes.cmake
+g++ -O2 -std=c++17 -I/tmp -o "/out/$NAME" /src/launcher_sdl.cpp -I/opt/sdl/include \
     -static-libstdc++ -static-libgcc $(PKG_CONFIG_PATH=/opt/sdl/lib/pkgconfig pkg-config --static --libs sdl3)
 strip "/out/$NAME"
 objdump -p "/out/$NAME" | grep NEEDED

@@ -19,12 +19,14 @@ struct PacerSim {
     int64_t clock_us = 1000000;
     int64_t sub0_work_us = 0;  // a tick's first pass, when set; later passes take work_us
     int64_t commit_us = 0;     // commit() inside the final sub-frame
+    int64_t final_work_us = 0; // the final pass, when set, instead of work_us (shadows, RTGI)
     std::vector<uint32_t> rates;  // the slot rate each presented sub-frame paced at
 
     explicit PacerSim(uint32_t max_subframes) { pacer.reset(max_subframes); }
 
     /* One tick: each sub-frame takes work_us then a sleep_us slot sleep, and the
-       final one tail_us more. Returns the sub-frames presented. */
+       tick tail_us more after its final pass (a vblank wait or present stall the
+       pacer never learns as work). Returns the sub-frames presented. */
     uint32_t tick(int64_t work_us, int64_t sleep_us, bool lag = false, Mode mode = Mode::ADAPTIVE,
         int64_t tail_us = 0)
     {
@@ -38,10 +40,11 @@ struct PacerSim {
             }
             rates.push_back(pacer.paceFps());
             const int64_t pass_start_us = clock_us;
-            clock_us += (sub == 0u && sub0_work_us > 0 ? sub0_work_us : work_us) + sleep_us +
-                (final_sub ? tail_us : 0);
+            clock_us += (sub == 0u && sub0_work_us > 0 ? sub0_work_us
+                : final_sub && final_work_us > 0 ? final_work_us : work_us) + sleep_us;
             pacer.endPass(sub, pass_start_us, clock_us, sleep_us);
         }
+        clock_us += tail_us;
         pacer.endTick(clock_us);
         return static_cast<uint32_t>(rates.size());
     }
@@ -285,8 +288,9 @@ bool pacerEarlyProbeCutsBackoffShort()
         CHECK(sim.ticksUntilTier(4u, kFits180Us, 0) == hold);
     }
     CHECK(sim.ticksUntilTier(3u, kFits180Us, 0) == 2u);
-    // A light scene (1 ms passes) leaves the next tier 4 ms spare: probe after 15 ticks.
-    CHECK(sim.ticksUntilTier(4u, 1000, 3000) == 15u);
+    // A light scene (1 ms passes) leaves the next tier 4 ms spare: probe after 16 ticks
+    // (the first one also lets the heavier first-pass estimate fall).
+    CHECK(sim.ticksUntilTier(4u, 1000, 3000) == 16u);
     // That early probe fails: the full 6 s hold applies, light or not ...
     CHECK(sim.ticksUntilTier(3u, kFits180Us, 0) == 2u);
     CHECK(sim.ticksUntilTier(4u, 1000, 3000) == 360u);
@@ -294,6 +298,36 @@ bool pacerEarlyProbeCutsBackoffShort()
     for (int t = 0; t < 12; ++t) CHECK(sim.tick(1000, 3000) == 4u);
     CHECK(sim.ticksUntilTier(3u, kFits180Us, 0) == 3u);
     CHECK(sim.ticksUntilTier(4u, 1000, 3000) == 15u);
+    return true;
+}
+
+/* The final sub-frame also does the shadow raster and RTGI trace, so it is
+   learned apart from the intermediate ones and projected at its own cost. */
+bool pacerShedsForHeavyFinalSubframe()
+{
+    PacerSim light(4u);
+    CHECK(light.tick(3000, 0) == 4u && light.tick(3000, 0) == 4u);
+    PacerSim heavy(4u);
+    heavy.final_work_us = 7000;
+    CHECK(heavy.tick(3000, 0) == 4u);  // the final cost is not known yet
+    // 3 + 2 x 3.2 + 7.2 ms of projected work misses the tick; an averaged 3.2 ms last pass would not.
+    CHECK(heavy.tick(3000, 0) == 3u && heavy.ratesAre({240u, 180u, 180u}));
+    return true;
+}
+
+bool pacerHeavyFinalSubframeDelaysEarlyProbe()
+{
+    PacerSim light(4u), heavy(4u);
+    for (PacerSim *sim : {&light, &heavy}) {
+        for (int t = 0; t < 3; ++t) sim->tick(kFits180Us, 0);
+        CHECK(sim->pacer.tier() == 3u);
+    }
+    heavy.final_work_us = 7000;
+    // 2 ms passes leave 240 fps 3.9 ms spare, so a light scene probes after 0.25 s ...
+    const uint32_t light_ticks = light.ticksUntilTier(4u, 2000, 0);
+    CHECK(light_ticks >= 15u && light_ticks <= 20u);
+    // ... but a 7 ms final pass takes it away: the full 90 tick hold applies instead of a failed probe.
+    CHECK(heavy.ticksUntilTier(4u, 2000, 0) > 60u);
     return true;
 }
 
@@ -841,6 +875,8 @@ int main(int argc, char **argv)
         {"pacer_anchors_deadlines_to_tick_grid", pacerAnchorsDeadlinesToTickGrid},
         {"pacer_grid_locks_phase_across_busy_spikes", pacerGridLocksPhaseAcrossBusySpikes},
         {"pacer_early_probe_cuts_backoff_short", pacerEarlyProbeCutsBackoffShort},
+        {"pacer_sheds_for_heavy_final_subframe", pacerShedsForHeavyFinalSubframe},
+        {"pacer_heavy_final_subframe_delays_early_probe", pacerHeavyFinalSubframeDelaysEarlyProbe},
         {"runner_gates_commands", runnerGatesCommands},
         {"runner_commits_inside_final_subframe", runnerCommitsInsideFinalSubframe},
         {"runner_hitch_and_slot_overshoot_keep_240", runnerHitchAndSlotOvershootKeep240},

@@ -27,8 +27,9 @@ Build (once, about 10 minutes):
    The launcher shows the elapsed time and the build's latest message; keep
    it open until it finishes.
 
-Play: open Launcher.exe, pick resolution, MSAA, SMAA, sharpening, ambient
-occlusion, lighting, widescreen, the renderer, VRR and the intro skip on
+Play: open Launcher.exe, pick resolution, MSAA, SMAA, sharpening,
+lighting, texture filtering, dynamic shadows, global illumination, widescreen,
+the renderer, VRR and the intro skip on
 VIDEO, stereo or 5.1 on AUDIO and the unlocks and free
 camera on GAMEPLAY, then choose START GAME on
 the GAME page. Direct3D 11 is the default renderer; Vulkan and

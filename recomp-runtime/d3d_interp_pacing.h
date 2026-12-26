@@ -84,6 +84,11 @@ private:
     static constexpr int64_t kHeadroomWorkUs = 12500;   // next tier's projected work that cuts a hold short
     static constexpr int32_t kHeadroomTicks = 15;       // 0.25 s of that headroom before probing
 
+    // Work of a pass after sub-frame 0; a 2-sub-frame tier has no intermediate pass, so the final one stands in.
+    int64_t subnEstimateUs() const
+    {
+        return subn_work_us_.value > 0 ? subn_work_us_.value : final_work_us_.value;
+    }
     void advanceGrid(int64_t prep_start_us);
     int64_t deadlineUs(uint32_t sub) const;
     void enterHold(uint32_t ticks);
@@ -101,7 +106,8 @@ private:
     int32_t streak_ = 0;  // > 0: consecutive overrun ticks; < 0: consecutive headroom ticks in a hold
     EarlyProbe early_probe_ = EarlyProbe::None;
     int64_t tick_grid_us_ = 0;     // 60 Hz target finish deadline for the current tick's final pace sleep
-    PeakEma subn_work_us_{1, 3};   // later passes' non-sleep work
+    PeakEma subn_work_us_{1, 3};   // intermediate passes' (sub 1..N-2) non-sleep work
+    PeakEma final_work_us_{1, 3};  // the final pass's non-sleep work: shadow raster, RTGI trace, ...
     PeakEma commit_work_us_{0, 7}; // commit() duration
 
     // Current tick.

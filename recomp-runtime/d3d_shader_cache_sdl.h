@@ -7,18 +7,8 @@
 
 /* What a draw shader returns: its color, or for occlusion counting one per
    fragment that survives its discards, or its color with the depth it writes
-   in a second target (aoDepthCopy: raw R32F or reversed 1-z R16F), or
-   nothing but its discards (aoReplayDepth's depth-only pass). */
-enum DrawOutput : uint8_t { kOutputShaded, kOutputOne, kOutputDepthCopy, kOutputDepthCopyR16, kOutputDepthOnly };
-
-/* The key of a draw's depth-only shader: the depth it rasterizes, without
-   the scaled bias's SV_Depth (a few ulps at the occlusion size) or lighting. */
-RecompD3dDrawShaderKey depthOnlyKey(RecompD3dDrawShaderKey key)
-{
-    key.scaled_depth_bias = key.sample_depth_bias = false;
-    key.per_pixel_lighting = false;
-    return key;
-}
+   in a second target (msaaDepthCopy: raw R32F or reversed 1-z R16F). */
+enum DrawOutput : uint8_t { kOutputShaded, kOutputOne, kOutputDepthCopy, kOutputDepthCopyR16 };
 
 void drawShaderUniformCounts(const RecompD3dDrawShaderKey &key, const RecompD3dVertexLayout &layout,
     bool msl, uint32_t &vs_buffers, uint32_t &ps_buffers)
@@ -67,21 +57,7 @@ bool drawShaderSource(const RecompD3dDrawShaderKey &draw_key, uint8_t output, ui
         hlsl.replace(at, result.size(), "    return float4(1, 1, 1, 1);\n");
     }
     if ((output == kOutputDepthCopy || output == kOutputDepthCopyR16) &&
-        !aoDepthCopySource(hlsl, output == kOutputDepthCopyR16)) return false;
-    if (output == kOutputDepthOnly) {
-        const size_t entry = hlsl.find("float4 ps_main(");
-        if (entry == std::string::npos) return false;
-        hlsl.replace(entry, 15u, "float4 ps_color(");
-        /* Without discards the fragment does nothing. With them, the colour is
-           read behind a test the constants never pass: the compiler keeps the
-           discards and every interpolant (Direct3D 12 links them by register)
-           but runs only what the discards read. */
-        hlsl += draw_key.alpha_discard
-            ? "\nvoid ps_main(VSOut input) {\n"
-              "    float4 color = ps_color(input);\n"
-              "    if (filter_flags.w < -1.0e30f && any(color != 0.0f)) discard;\n}\n"
-            : "\nvoid ps_main(VSOut input) {}\n";
-    }
+        !msaaDepthCopySource(hlsl, output == kOutputDepthCopyR16)) return false;
     if (draw_key.sample_depth_bias) defines.push_back("RECOMP_SAMPLE_COUNT=" + std::to_string(samples));
     return true;
 }
@@ -104,7 +80,7 @@ uint64_t cachedProgramHash(RecompD3dPresenter *presenter, const uint32_t (*progr
 
 /* The cache key of draw_key's shader for one output, with samples as the MSAA
    count of a depth-bias key. A draw builds it once and varies only the output
-   (withOutput, depthOnlyKey), so its program is hashed once. */
+   (withOutput), so its program is hashed once. */
 ShaderKey drawShaderKey(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
     uint8_t output, uint32_t samples)
 {
@@ -131,16 +107,6 @@ ShaderKey drawShaderKey(const RecompD3dDrawShaderKey &draw_key, uint8_t output, 
 ShaderKey withOutput(ShaderKey key, uint8_t output)
 {
     key.output = output;
-    return key;
-}
-
-// What drawShaderKey(depthOnlyKey(draw_key), kOutputDepthOnly, ...) gives for draw_key's key.
-ShaderKey depthOnlyKey(ShaderKey key)
-{
-    key.scaled_depth_bias = key.sample_depth_bias = 0u;
-    key.per_pixel_lighting = false;
-    key.output = kOutputDepthOnly;
-    key.samples = 0u;
     return key;
 }
 
@@ -199,13 +165,10 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
         uint32_t vs_buffers = 1u, ps_buffers = 1u;
         drawShaderUniformCounts(draw_key, pair.layout, presenter->shader_target == RecompShaderTarget::Msl,
             vs_buffers, ps_buffers);
-        // An opaque depth-only fragment is empty, so it declares no samplers or uniforms.
-        const bool empty_fragment = output == kOutputDepthOnly && !draw_key.alpha_discard;
-        if (empty_fragment) ps_buffers = 0u;
         pair.ps_buffers = ps_buffers;
         pair.vertex = createShader(presenter, hlsl, true, defines, 0u, vs_buffers);
         pair.fragment = pair.vertex
-            ? createShader(presenter, hlsl, false, defines, empty_fragment ? 0u : 4u, ps_buffers) : nullptr;
+            ? createShader(presenter, hlsl, false, defines, 8u, ps_buffers) : nullptr;
         if (pair.fragment == nullptr && pair.vertex != nullptr) {
             SDL_ReleaseGPUShader(presenter->device, pair.vertex);
             pair.vertex = nullptr;
@@ -214,8 +177,7 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
     std::fprintf(stderr, "recomp d3d presenter: draw shader fvf=0x%03X program=%u%s%s in %lld ms\n",
         draw_key.fvf, draw_key.program_count, output == kOutputOne ? " count"
             : output == kOutputDepthCopy ? " depth copy"
-            : output == kOutputDepthCopyR16 ? " depth copy r16"
-            : output == kOutputDepthOnly ? " depth only" : "",
+            : output == kOutputDepthCopyR16 ? " depth copy r16" : "",
         pair.vertex != nullptr ? "" : " failed",
         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count()));
@@ -252,17 +214,13 @@ void precompileDrawShaders(RecompD3dPresenter *presenter, bool scaled, uint32_t 
 {
     const auto start = std::chrono::steady_clock::now();
     unsigned compiled = 0u;
-    // aoDepthReplay for the snapshot (depth_copy already means MSAA).
-    const bool replay = presenter->ao_depth_replay && !presenter->motion.vectors;
     const uint8_t copy_output = presenter->motion.vectors ? kOutputDepthCopy : kOutputDepthCopyR16;
     recomp_d3d_for_each_boot_shader(&presenter->config, scaled, samples,
         [&](const RecompD3dDrawShaderKey &key, uint8_t output) {
             if (presenter->precompile_stop.load()) return false;
             compiled += lookupShaders(presenter, key, output, samples, false).vertex != nullptr;
-            if (depth_copy && output == kOutputShaded) {
-                compiled += (replay ? lookupShaders(presenter, depthOnlyKey(key), kOutputDepthOnly, 1u, false)
-                    : lookupShaders(presenter, key, copy_output, samples, false)).vertex != nullptr;
-            }
+            if (depth_copy && output == kOutputShaded)
+                compiled += lookupShaders(presenter, key, copy_output, samples, false).vertex != nullptr;
             return true;
         });
     std::fprintf(stderr, "recomp d3d presenter: precompiled %u draw shaders in %lld ms\n", compiled,
@@ -309,8 +267,7 @@ struct PipelineState {
     SDL_GPUSampleCount samples;
     float slope_bias;
     bool count_pass;
-    bool depth_copy;  // a second R32_FLOAT target takes the depth the draw writes (aoDepthCopy)
-    bool depth_only;  // no color target and no stencil (aoReplayDepth); color_format is INVALID
+    bool depth_copy;  // a second R32_FLOAT target takes the depth the draw writes (msaaDepthCopy)
 };
 
 SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const PipelineState &state)
@@ -330,11 +287,11 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
     key.slope_bias = state.slope_bias;
     key.count_pass = state.count_pass;
     key.depth_copy = state.depth_copy;
-    key.depth_copy_format = state.depth_copy ? static_cast<uint8_t>(presenter->ao_copy_format) : 0u;
+    key.depth_copy_format = state.depth_copy ? static_cast<uint8_t>(presenter->msaa_depth_copy_format) : 0u;
     key.depth_test = draw.depth.depth_test_enable;
     key.depth_write = draw.depth.depth_write_enable && !state.count_pass;
     key.depth_func = static_cast<uint8_t>(draw.depth.depth_func);
-    key.stencil_enable = draw.depth.stencil_enable && !state.depth_only;
+    key.stencil_enable = draw.depth.stencil_enable;
     if (key.stencil_enable) {
         key.stencil_read = static_cast<uint8_t>(draw.depth.stencil_read_mask);
         key.stencil_write = state.count_pass ? 0u : static_cast<uint8_t>(draw.depth.stencil_write_mask);
@@ -346,7 +303,7 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
     if (state.count_pass) {
         key.blend_enable = 1u;
         key.write_mask = 0x1u;
-    } else if (!state.depth_only) {
+    } else {
         key.blend_enable = draw.blend.blend_enable;
         key.write_mask = draw.blend.color_write_mask;
         if (key.blend_enable) {
@@ -355,7 +312,7 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
             key.blend_op = static_cast<uint8_t>(draw.blend.op);
         }
     }
-    const unsigned cache_slot = state.count_pass ? 1u : state.depth_only ? 2u : 0u;
+    const unsigned cache_slot = state.count_pass ? 1u : 0u;
     if (presenter->last_pipeline_valid[cache_slot] &&
         std::memcmp(&key, &presenter->last_pipeline_key[cache_slot], sizeof key) == 0) {
         return presenter->last_pipeline[cache_slot];
@@ -423,12 +380,12 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
     SDL_GPUColorTargetDescription colors[2] = {color, {}};
     if (state.depth_copy) {
         // Only a fragment that writes the depth target writes the copy.
-        colors[1].format = presenter->ao_copy_format;
+        colors[1].format = presenter->msaa_depth_copy_format;
         colors[1].blend_state.enable_color_write_mask = true;
         colors[1].blend_state.color_write_mask = key.depth_test && key.depth_write ? SDL_GPU_COLORCOMPONENT_R : 0u;
     }
     info.target_info.color_target_descriptions = colors;
-    info.target_info.num_color_targets = state.depth_only ? 0u : state.depth_copy ? 2u : 1u;
+    info.target_info.num_color_targets = state.depth_copy ? 2u : 1u;
     info.target_info.has_depth_stencil_target = state.depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
     info.target_info.depth_stencil_format = state.depth_format;
 

@@ -17,7 +17,7 @@ _Avoid_: Improvement, mod, upgrade
 
 **Look option**:
 An opt-in host change that departs from the authentic look on purpose, such
-as per-pixel lighting. It is off by default and named so in its setting.
+as realistic lighting. It is off by default and named so in its setting.
 _Avoid_: Enhancement, remaster
 
 **Accuracy fix**:

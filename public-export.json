@@ -104,6 +104,8 @@
     "tools/test_update.py",
     "tools/test_public_export.py",
     "tools/run_game.py",
+    "tools/graphics_modes.json",
+    "tools/graphics_modes.cmake",
     "tools/dedication_card.py",
     "tools/test_dedication_card.py",
     "tools/launcher.cs",

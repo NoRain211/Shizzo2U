@@ -17,6 +17,7 @@ from disc_source import resolve_disc_file
 from extract_iso import redact_private, sha256
 import optional_discs
 
+GRAPHICS = json.loads(Path(__file__).with_name("graphics_modes.json").read_text(encoding="utf-8"))
 RELAUNCH = 4  # runner exit code for XLaunchNewImage of the game's own XBE
 # The archives check_hdd_install (0xf6cc0) expects on Z:, copied there by hdd_install_thread.
 HDD_ARCHIVES = ("voice.afs", "datahdd.afs", "datahdd2.afs")
@@ -110,13 +111,22 @@ def saved_settings():
         options["msaa"] = min(saved["msaa"], 8)
     if saved.get("sharpen") in ("off", "low", "medium", "high"):
         options["sharpen"] = saved["sharpen"]
-    if saved.get("lighting") in ("original", "per-pixel"):
-        options["lighting"] = saved["lighting"]
+    for key, option in (("lighting", "lighting"), ("shadows", "shadows"), ("globalIllumination", "gi")):
+        value = saved.get(key)
+        choices = GRAPHICS[option]["values"]
+        if key == "lighting" and value == "per-pixel":
+            value = choices[0]
+        if value in choices:
+            options[option] = value
+    if isinstance(saved.get("anisotropy"), bool):
+        options["aniso"] = saved["anisotropy"]
+    elif isinstance(saved.get("anisotropy"), int):
+        options["aniso"] = saved["anisotropy"] >= GRAPHICS["anisotropy"]["minimum"]
     if saved.get("fps") in (60, 120, 180, 240):
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
-    for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
+    for key, option in (("smaa", "smaa"), ("widescreen", "widescreen"),
                         ("vrr", "vrr"), ("skipIntro", "skip_intro"),
                         ("surround", "surround"), ("unlockAll", "unlock_all"), ("vulkan", "vulkan"),
                         ("d3d12", "d3d12"), ("freeCamera", "free_camera"), ("randomCpuCostumes", "random_cpu_costumes")):
@@ -241,7 +251,8 @@ def settings_env(env, cli, saved, swimsuits=None):
     options.update((name, value) for name, value in cli.items() if value is not None)
     env = dict(env)
     for name, option in (("RECOMP_D3D_WIDESCREEN", "widescreen"),
-                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"), ("RECOMP_D3D_AO", "ao"),
+                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"),
+                         ("RECOMP_D3D_ANISOTROPY", "aniso"),
                          ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
                          ("RECOMP_FREE_CAMERA", "free_camera"),
                          ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes")):
@@ -254,6 +265,10 @@ def settings_env(env, cli, saved, swimsuits=None):
         env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[options["sharpen"]]
     if "lighting" in options:
         env["RECOMP_D3D_LIGHTING"] = options["lighting"]
+    if "shadows" in options:
+        env["RECOMP_D3D_SHADOWS"] = options["shadows"]
+    if "gi" in options:
+        env["RECOMP_D3D_GI"] = options["gi"]
     if "fps" in options:
         env["RECOMP_D3D_FPS"] = str(options["fps"])
     if "resolution" in options:
@@ -352,10 +367,10 @@ def sync_pending_doa3_costumes(disc):
 
 
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
-        widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
+        widescreen=None, msaa=None, smaa=None, sharpen=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None):
+        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None, aniso=None, shadows=None, gi=None):
     """saved: settings left as None take launcher.json's choices (settings_env)."""
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
@@ -363,15 +378,19 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("MSAA must be 1, 2, 4 or 8")
     if sharpen is not None and sharpen not in ("off", "low", "medium", "high"):
         raise ValueError("Sharpen must be off, low, medium or high")
-    if lighting is not None and lighting not in ("original", "per-pixel"):
-        raise ValueError("Lighting must be original or per-pixel")
+    if lighting is not None and lighting not in GRAPHICS["lighting"]["values"]:
+        raise ValueError("Lighting must be original or realistic")
+    if shadows is not None and shadows not in GRAPHICS["shadows"]["values"]:
+        raise ValueError("Shadows must be original or map")
+    if gi is not None and gi not in GRAPHICS["gi"]["values"]:
+        raise ValueError("Global illumination must be off, ssgi or rtgi")
     if fps is not None and fps not in (60, 120, 180, 240):
         raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
-    cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, ao=ao, resolution=resolution,
+    cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
-               dump_textures=dump_textures, lighting=lighting, fps=fps)
+               dump_textures=dump_textures, lighting=lighting, fps=fps, aniso=aniso, shadows=shadows, gi=gi)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
     if d3d12 and sys.platform == "win32":
@@ -508,10 +527,17 @@ if __name__ == "__main__":
                         help="Apply SMAA Ultra after MSAA resolve")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
-    parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None,
-                        help="Darkens creases and contact areas with screen-space ambient occlusion")
-    parser.add_argument("--lighting", choices=("original", "per-pixel"),
-                        help="Lights characters and stages per pixel instead of per vertex")
+    # Shortcuts made for older builds: --ao is ignored and per-pixel lighting is Original, as in saved settings.
+    parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--lighting", choices=GRAPHICS["lighting"]["values"],
+                        type=lambda value: "original" if value == "per-pixel" else value,
+                        help="Realistic lights characters and stages per pixel with smooth normals and realistic shading")
+    parser.add_argument("--aniso", action=argparse.BooleanOptionalAction, default=None,
+                        help="Apply 16x anisotropic filtering to 3D textures")
+    parser.add_argument("--shadows", choices=GRAPHICS["shadows"]["values"],
+                        help="Render a dynamic directional shadow map over stages and fighters")
+    parser.add_argument("--gi", choices=GRAPHICS["gi"]["values"],
+                        help="Global illumination: ssgi (all GPUs) or rtgi (Windows D3D11 + DXR 1.1; falls back to ssgi)")
     parser.add_argument("--surround", action=argparse.BooleanOptionalAction, default=None,
                         help="Output 5.1 through the game's own surround mix")
     parser.add_argument("--vrr", action=argparse.BooleanOptionalAction, default=None,
@@ -551,6 +577,8 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", action="store_true",
                         help="Open the Linux settings screen first, then play with its choices")
     args = parser.parse_args()
+    if args.ao:
+        print("--ao was removed and is ignored; use --gi ssgi for contact shading", file=sys.stderr)
     try:
         if args.launcher and not open_launcher():
             raise SystemExit(0)
@@ -561,7 +589,7 @@ if __name__ == "__main__":
                              args.input_a_pulse_at, args.isolated, args.input_buttons_pulse_at,
                              args.input_analog_pulse_at,
                              args.screen if args.screen is not None else args.widescreen,
-                             args.msaa, args.smaa, args.sharpen, args.ao, args.resolution, args.story_finale,
+                             args.msaa, args.smaa, args.sharpen, args.resolution, args.story_finale,
                              args.skip_intro or saved.get("skip_intro", False),
                              args.unlock_all and saved.get("unlock_all", True),
                              args.surround, args.vrr,
@@ -571,7 +599,7 @@ if __name__ == "__main__":
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
                              args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
-                             swimsuits=args.swimsuits))
+                             swimsuits=args.swimsuits, aniso=args.aniso, shadows=args.shadows, gi=args.gi))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

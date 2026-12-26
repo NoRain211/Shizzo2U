@@ -80,6 +80,7 @@ void reportPerformance(RecompD3dPresenter *presenter)
     const auto perFrame = [&](PerfCount count) {
         return static_cast<unsigned>(frames ? perf.counts[count] / frames : 0u);
     };
+    presenter->ssgi_history.report();
     std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f "
         "cpu_ms=%.3f present_ms=%.3f gpu_wait_ms=%.3f sleep_ms=%.3f draws=%u "
         "scaled_bias_draws=%u scaled_bias_indices=%u scaled_bias=%s\n",
@@ -89,14 +90,14 @@ void reportPerformance(RecompD3dPresenter *presenter)
         presenter->native_depth_bias ? "native" : "sv_depth");
     // hit counts both caches' draws (consec is LastDraw's); geo_* is packet geometry.
     std::fprintf(stderr, "recomp cpu_split: hit_ms=%.3f miss_ms=%.3f copy_ms=%.3f main_ms=%.3f "
-        "ao_ms=%.3f post_ms=%.3f cmd_ms=%.3f | seg=%.1f qdraws=%u hit=%u miss=%u "
-        "geo_hit=%u geo_overflow=%u geo_kb=%.0f ao_draws=%u vs_push=%u fs_push=%u samp=%u interp_vb=%u "
+        "post_ms=%.3f cmd_ms=%.3f | seg=%.1f qdraws=%u hit=%u miss=%u "
+        "geo_hit=%u geo_overflow=%u geo_kb=%.0f vs_push=%u fs_push=%u samp=%u interp_vb=%u "
         "consec=%u cbuf=%u\n",
-        ms(kSubmitHitNs), ms(kSubmitMissNs), ms(kCopyNs), ms(kMainPassNs), ms(kAoReplayNs), ms(kPostNs),
+        ms(kSubmitHitNs), ms(kSubmitMissNs), ms(kCopyNs), ms(kMainPassNs), ms(kPostNs),
         ms(kCommandSubmitNs), frames ? static_cast<double>(perf.counts[kSegments]) / frames : 0.0,
         perFrame(kQueuedDraws), perFrame(kReplayHits) + perFrame(kConsecutiveHits), perFrame(kResolves),
         perFrame(kGeometryHits), perFrame(kGeometryOverflows),
-        frames ? perf.counts[kGeometryBytes] / (frames * 1024.0) : 0.0, perFrame(kAoDraws),
+        frames ? perf.counts[kGeometryBytes] / (frames * 1024.0) : 0.0,
         perFrame(kVertexPushes), perFrame(kFragmentPushes), perFrame(kSamplerBinds),
         perFrame(kInterpolatedVertices), perFrame(kConsecutiveHits), perFrame(kConstantsHits));
     perf.second_presents = 1u;

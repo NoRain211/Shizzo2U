@@ -137,6 +137,13 @@ the installed XAudio2 I3DL2 implementation rather than retail DSP programs.
 The host tests compare dry and wet impulse tails and exercise native routing
 and teardown failures. Original SDK decoder comparisons remain private.
 
+The optional lighting follows two unmerged DOAXBV branches. The DXR backend
+(`d3d_rtgi.cpp`, `d3d_rtgi_capture.cpp`, `d3d_rtgi.hlsl`) is ported from
+`43674142a961d63c1111d7012b8cdd77d3053033`; DOA2U adds the interpolated-frame
+reprojection, scene capture limits and fallback to SSGI. The smooth normals
+(`d3d_smooth_normals.cpp`) follow `e625c3308a9265317e4c85fe305a6b0071b1514a`,
+rewritten for both presenters with skin weights and a shared cache.
+
 ## Good next candidates, with work required
 
 The frame-state pass reuses DOA3's fixed-function declaration builder, and

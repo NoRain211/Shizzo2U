@@ -1,14 +1,21 @@
 #include "d3d_presenter_backend.h"
 #include "d3d_presenter_common.h"
 #include "runtime.h"
-#include "d3d_ao.h"
+#include "d3d_scene.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
 #include "d3d_coverage.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
+#include "d3d_shadow.h"
+#include "d3d_smooth_normals.h"
+#include "d3d_ssgi.h"
+#ifdef RECOMP_RTGI
+#include "d3d_rtgi.h"
+#endif
 #include "d3d_vblank.h"
 #include "input_keyboard_win32.h"
 #include "overlay_d3d11.h"
@@ -68,6 +75,8 @@ constexpr wchar_t kWindowTitle[] = L"DOA2U Recomp";
 constexpr auto &kFullscreenTriangleVsHlsl = kRecompD3dFullscreenTriangleVsHlsl;
 constexpr auto &kBlitPsHlsl = kRecompD3dBlitPsHlsl;
 
+constexpr UINT kDrawSrvSlots = 8u;
+
 struct BoundState {
     ID3D11RenderTargetView *rtv = nullptr;
     ID3D11DepthStencilView *dsv = nullptr;
@@ -88,9 +97,9 @@ struct BoundState {
     ID3D11GeometryShader *gs = nullptr;
     bool has_gs = false;
     ID3D11PixelShader *ps = nullptr;
-    ID3D11ShaderResourceView *srvs[4]{};
+    ID3D11ShaderResourceView *srvs[kDrawSrvSlots]{};
     bool has_srvs = false;
-    ID3D11SamplerState *samplers[3]{};
+    ID3D11SamplerState *samplers[4]{};
     ID3D11RasterizerState *raster = nullptr;
     ID3D11DepthStencilState *depth_state = nullptr;
     UINT stencil_ref = 0u;
@@ -208,11 +217,14 @@ struct SamplerEntry {
     D3D11_TEXTURE_ADDRESS_MODE u, v, w;
     bool point_min_filter, point_mag_filter, point_mip_filter;
     float mip_lod_bias;
+    uint32_t anisotropy;
     ID3D11SamplerState *state;
 };
 
 constexpr uint32_t kTextureSlots = kRecompD3dTextureSlots;
 constexpr uint32_t kPaletteBytes = kRecompD3dPaletteBytes;
+
+using PackSidecars = RecompPackSidecars<ID3D11ShaderResourceView *>;
 
 struct TextureEntry {
     bool used;
@@ -229,6 +241,8 @@ struct TextureEntry {
     bool prompt_rule;  // texture key matched a playstation_buttons rule
     bool prompt_checked;  // whether playstation_buttons was checked for this entry
     uint32_t prompt_generation;  // button prompt art version when uploaded
+    uint32_t pack_generation;  // texture_pack generation when uploaded
+    uint64_t pack_key;
     uint64_t upscale_job;  // while that copy is drawn, view is the plain texture
     const void *last_linear_bytes;
     uint32_t last_linear_byte_count;
@@ -236,6 +250,7 @@ struct TextureEntry {
     uint32_t last_linear_present;
     bool has_linear_upload;
     ID3D11ShaderResourceView *view;
+    PackSidecars sidecars;
 };
 
 constexpr uint64_t kTargetByteLimit = kRecompD3dTargetByteLimit;
@@ -330,31 +345,7 @@ struct RecompD3dPresenter {
     float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
     RecompOutputPass gamma_constants{};       // what gamma_uploaded holds
     ID3D11Buffer *gamma_uploaded = nullptr;   // gamma_buffer when gamma_constants went to it
-    /* RECOMP_D3D_AO: screen-space ambient occlusion (d3d_ao.h). */
-    bool ao = false;
-    bool ao_scene = false;   // this frame drew depth-tested geometry into the main target
-    bool ao_done = false;    // the frame's occlusion has been baked into the main target
-    float ao_projection[16]{};  // the last scene draw's projection
-    RecompAoFog ao_fog{};       // table fog captured from the scene's draws
     ID3D11ShaderResourceView *depth_sample = nullptr;  // main depth, sampleable
-    ID3D11VertexShader *ao_vertex_shader = nullptr;
-    ID3D11PixelShader *ao_occlusion_pixel = nullptr;
-    ID3D11PixelShader *ao_blur_pixel = nullptr;
-    ID3D11PixelShader *ao_apply_pixel = nullptr;
-    ID3D11Buffer *ao_buffer = nullptr;
-    ID3D11SamplerState *ao_sampler = nullptr;
-    ID3D11RasterizerState *ao_raster = nullptr;
-    ID3D11BlendState *ao_blend = nullptr;
-    ID3D11DepthStencilState *ao_depth_state = nullptr;
-    ID3D11Texture2D *ao_texture[2]{};        // half size: occlusion, blurred
-    ID3D11RenderTargetView *ao_target[2]{};
-    ID3D11ShaderResourceView *ao_view[2]{};
-    ID3D11PixelShader *ao_linear_z_pixel = nullptr;
-    ID3D11Texture2D *ao_linear_z_texture = nullptr;  // half-res view depth, R16_FLOAT
-    ID3D11RenderTargetView *ao_linear_z_target = nullptr;
-    ID3D11ShaderResourceView *ao_linear_z_view = nullptr;
-    uint32_t ao_width = 0u, ao_height = 0u;
-    uint32_t ao_samples = 0u;  // main depth samples the occlusion shaders were built for
     /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h). */
     RecompMotionSettings motion;
     bool motion_scene = false;  // this frame drew a scene draw into the main target
@@ -373,11 +364,66 @@ struct RecompD3dPresenter {
     ID3D11BlendState *motion_blend = nullptr;
     ID3D11DepthStencilState *motion_depth_state = nullptr;
     uint32_t motion_width = 0u, motion_height = 0u, motion_samples = 0u;
+    /* Opt-in dynamic directional shadow map (d3d_shadow.h / d3d_shadow_d3d11.h). */
+    RecompShadowScene shadow_scene;
+    ID3D11VertexShader *shadow_caster_vs = nullptr;
+    ID3D11InputLayout *shadow_caster_layout = nullptr;
+    ID3D11RasterizerState *shadow_caster_raster = nullptr;
+    ID3D11DepthStencilState *shadow_caster_depth = nullptr;
+    ID3D11VertexShader *shadow_apply_vs = nullptr;
+    ID3D11PixelShader *shadow_apply_ps = nullptr;
+    ID3D11BlendState *shadow_apply_blend = nullptr;
+    ID3D11RasterizerState *shadow_apply_raster = nullptr;
+    ID3D11DepthStencilState *shadow_apply_depth = nullptr;
+    ID3D11SamplerState *shadow_sampler = nullptr;
+    ID3D11Buffer *shadow_cb = nullptr;
+    ID3D11Texture2D *shadow_texture = nullptr;
+    ID3D11DepthStencilView *shadow_dsv = nullptr;
+    ID3D11ShaderResourceView *shadow_srv = nullptr;
+    ID3D11Buffer *shadow_vb = nullptr, *shadow_ib = nullptr;
+    UINT shadow_vb_cap = 0u, shadow_ib_cap = 0u;
+    uint32_t shadow_samples = 0u;
+    bool shadow_failed = false;
+    bool shadow_reuse_map = false;
+    bool shadow_map_ready = false, shadow_packet_prepared = false;
+    /* Opt-in cross-platform SSGI (d3d_ssgi.h / d3d_ssgi_d3d11.h). */
+    ID3D11VertexShader *ssgi_vs = nullptr;
+    ID3D11PixelShader *ssgi_pack_ps = nullptr;
+    ID3D11PixelShader *ssgi_trace_ps = nullptr;
+    ID3D11PixelShader *ssgi_blur_ps = nullptr;
+    ID3D11PixelShader *ssgi_apply_ao_ps = nullptr;
+    ID3D11PixelShader *ssgi_apply_bounce_ps = nullptr;
+    ID3D11Buffer *ssgi_cb = nullptr;
+    ID3D11SamplerState *ssgi_linear_sampler = nullptr;
+    ID3D11RasterizerState *ssgi_raster = nullptr;
+    ID3D11DepthStencilState *ssgi_depth_state = nullptr;
+    ID3D11BlendState *ssgi_mul_blend = nullptr;
+    ID3D11BlendState *ssgi_add_blend = nullptr;
+    ID3D11Texture2D *ssgi_packed_tex = nullptr;
+    ID3D11RenderTargetView *ssgi_packed_rtv = nullptr;
+    ID3D11ShaderResourceView *ssgi_packed_srv = nullptr;
+    ID3D11Texture2D *ssgi_color_tex = nullptr;
+    ID3D11ShaderResourceView *ssgi_color_srv = nullptr;
+    uint32_t ssgi_color_w = 0u, ssgi_color_h = 0u;
+    ID3D11Texture2D *ssgi_work_tex[2]{};
+    ID3D11RenderTargetView *ssgi_work_rtv[2]{};
+    ID3D11ShaderResourceView *ssgi_work_srv[2]{};
+    uint32_t ssgi_width = 0u, ssgi_height = 0u, ssgi_samples = 0u;
+    RecompSsgiHistory ssgi_history;
+    bool ssgi_done = false;
+    bool ssgi_failed = false;
+    /* Optional DXR 1.1 hardware RTGI (d3d_rtgi.h, Windows D3D11 + DXR 1.1). */
+#ifdef RECOMP_RTGI
+    D3dRtgi *rtgi = nullptr;
+#endif
+    bool rtgi_failed = false;
+    bool rtgi_has_draws = false;
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
     ID3D11ShaderResourceView *previous_frame_sample = nullptr;
     bool main_dirty = true;
+    bool main_haze_dirty = false; // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     BoundState bound{};
@@ -429,6 +475,7 @@ struct RecompD3dPresenter {
     uint32_t texture_count = 0u;
     uint32_t next_texture_slot = 0u;
     RecompTextureUpscaler upscaler;
+    RecompSmoothNormalsCache smooth_normals;
     std::vector<RenderTargetEntry> render_targets;
     std::vector<DepthTargetEntry> depth_targets;
     uint64_t target_bytes = 0u;
@@ -445,6 +492,7 @@ struct RecompD3dPresenter {
     const char *driver_name = "unknown";
     HRESULT create_result = E_FAIL;
     uint32_t present_count = 0;
+    bool pack_frame_started = false;
     bool performance_counter = false;
     RecompD3dFrameRateCounter frame_rate;
     // RECOMP_PERF_COUNTER pacing: present-to-present gaps within the second.
@@ -460,6 +508,7 @@ struct RecompD3dPresenter {
        in QPC ticks, to line up with a PresentMon --qpc_time capture. */
     FILE *present_log = nullptr;
     UINT sync_interval = 1u;
+    UINT refresh_hz = 0u;
     std::chrono::steady_clock::time_point next_refresh_check{};
     bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
@@ -480,11 +529,22 @@ RecompD3dPresenter *active_presenter;
 
 static bool immediate_present;
 
-/* d3d_ao.h: runs before the frame's 2D layers and at PRESENT. */
-bool runAo(RecompD3dPresenter *presenter);
 /* d3d_motion.h: writes the vectors at the first 2D draw and at PRESENT. */
 bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
+void releaseShadow(RecompD3dPresenter *presenter);
+bool runShadow(RecompD3dPresenter *presenter);
+void releaseSsgi(RecompD3dPresenter *presenter);
+bool runSsgi(RecompD3dPresenter *presenter);
+void releaseRtgi(RecompD3dPresenter *presenter);
+void resetRtgiCapture(RecompD3dPresenter *presenter);
+bool runRtgiOrFallback(RecompD3dPresenter *presenter);
+void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    bool coverage_only, ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask);
+void reportRtgiStats(RecompD3dPresenter *presenter);
+void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
+void finishSceneLighting(RecompD3dPresenter *presenter);
 
 void invalidateBoundState(RecompD3dPresenter *presenter)
 {
@@ -506,6 +566,14 @@ void setViewport(RecompD3dPresenter *presenter, const D3D11_VIEWPORT &viewport)
     presenter->bound.has_viewport = true;
 }
 
+void clearDrawSrvs(RecompD3dPresenter *presenter)
+{
+    ID3D11ShaderResourceView *none[kDrawSrvSlots]{};
+    presenter->context->PSSetShaderResources(0u, kDrawSrvSlots, none);
+    std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
+    presenter->bound.has_srvs = true;
+}
+
 void unbindSrv(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *view)
 {
     bool bound = !presenter->bound.has_srvs;
@@ -515,11 +583,7 @@ void unbindSrv(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *view)
             break;
         }
     }
-    if (!bound) return;
-    ID3D11ShaderResourceView *none[4]{};
-    presenter->context->PSSetShaderResources(0u, 4u, none);
-    std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
-    presenter->bound.has_srvs = true;
+    if (bound) clearDrawSrvs(presenter);
 }
 
 bool compileCachedShader(
@@ -540,7 +604,6 @@ struct QualityRequest {
     uint32_t msaa = 1u;
     bool smaa = false;
     float sharpen = 0.0f;
-    bool ao = false;
     unsigned generation = 0u;
 };
 static std::mutex quality_lock;
@@ -827,6 +890,15 @@ LRESULT CALLBACK presenterWindowProc(
             if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr) presenter->toggle_requested = true;
             return 0;
         }
+        // Ctrl+F12 hot-reloads texture packs; Ctrl+Shift+F12 dumps the next frame's textures.
+        if ((message == WM_KEYDOWN || message == WM_KEYUP) && wparam == VK_F12 &&
+            (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            if (message == WM_KEYDOWN && (lparam & (1 << 30)) == 0) {
+                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) recomp_texture_pack_request_frame_dump();
+                else recomp_texture_pack_request_reload();
+            }
+            return 0;
+        }
         if (message == WM_KEYDOWN || message == WM_KEYUP)
             recomp_input_keyboard_event(static_cast<uint32_t>(wparam), message == WM_KEYDOWN);
         if (message == WM_CHAR) recomp_input_keyboard_char(static_cast<uint32_t>(wparam));
@@ -886,27 +958,6 @@ void releaseSmaa(RecompD3dPresenter *presenter)
     releaseCom(presenter->smaa_ds_test);
 }
 
-void releaseAo(RecompD3dPresenter *presenter)
-{
-    releaseCom(presenter->ao_vertex_shader);
-    releaseCom(presenter->ao_occlusion_pixel);
-    releaseCom(presenter->ao_blur_pixel);
-    releaseCom(presenter->ao_apply_pixel);
-    releaseCom(presenter->ao_buffer);
-    releaseCom(presenter->ao_sampler);
-    releaseCom(presenter->ao_raster);
-    releaseCom(presenter->ao_blend);
-    releaseCom(presenter->ao_depth_state);
-    for (auto &texture : presenter->ao_texture) releaseCom(texture);
-    for (auto &target : presenter->ao_target) releaseCom(target);
-    for (auto &view : presenter->ao_view) releaseCom(view);
-    releaseCom(presenter->ao_linear_z_pixel);
-    releaseCom(presenter->ao_linear_z_view);
-    releaseCom(presenter->ao_linear_z_target);
-    releaseCom(presenter->ao_linear_z_texture);
-    presenter->ao_width = presenter->ao_height = presenter->ao_samples = 0u;
-}
-
 void releaseMotion(RecompD3dPresenter *presenter)
 {
     releaseCom(presenter->motion_texture);
@@ -951,7 +1002,9 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseCom(presenter->gamma_pixel_shader);
     releaseCom(presenter->gamma_buffer);
     releaseSmaa(presenter);
-    releaseAo(presenter);
+    releaseShadow(presenter);
+    releaseSsgi(presenter);
+    releaseRtgi(presenter);
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -999,6 +1052,10 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
         entry.upscale_job = 0u;
         entry.has_linear_upload = false;
         releaseCom(entry.view);
+        releaseCom(entry.sidecars.normal);
+        releaseCom(entry.sidecars.material);
+        releaseCom(entry.sidecars.emissive);
+        entry.sidecars = {};
         entry.used = false;
     }
     presenter->texture_index.clear();
@@ -1434,7 +1491,7 @@ HRESULT createColorTarget(RecompD3dPresenter *presenter, UINT width, UINT height
    its depth. They replace the presenter's only once all of them exist. The
    window blit picks the output's mip by its own scale, so a CRT mode below the
    render resolution averages the pixels it drops. The depth is typeless so
-   ambient occlusion can sample the values it holds. */
+   shadows, motion vectors and SSGI can sample the values it holds. */
 HRESULT createMainTargets(RecompD3dPresenter *presenter)
 {
     const UINT width = mainWidth(presenter), height = mainHeight(presenter);
@@ -1454,7 +1511,7 @@ HRESULT createMainTargets(RecompD3dPresenter *presenter)
         desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
         desc.SampleDesc.Count = presenter->msaa;
         desc.Usage = D3D11_USAGE_DEFAULT;
-        // Feature level 10.0 cannot read multisampled depth; ambient occlusion then stays off.
+        // Feature level 10.0 cannot read multisampled depth; the passes that sample it then stay off.
         const bool readable = presenter->msaa == 1u ||
             presenter->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_10_1;
         desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | (readable ? D3D11_BIND_SHADER_RESOURCE : 0u);
@@ -1474,7 +1531,7 @@ HRESULT createMainTargets(RecompD3dPresenter *presenter)
                 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
             view.Texture2D.MostDetailedMip = 0u;
             view.Texture2D.MipLevels = 0xffffffffu;
-            // Without the view the renderer draws on; only ambient occlusion needs it.
+            // Without the view the renderer draws on; only the depth-sampling passes need it.
             if (FAILED(presenter->device->CreateShaderResourceView(depth_texture, &view, &depth_sample)))
                 depth_sample = nullptr;
         }
@@ -1905,12 +1962,7 @@ RecompD3dPresenterError bindTarget(
                 break;
             }
         }
-        if (any_srv) {
-            ID3D11ShaderResourceView *none[4]{};
-            presenter->context->PSSetShaderResources(0u, 4u, none);
-            std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
-            presenter->bound.has_srvs = true;
-        }
+        if (any_srv) clearDrawSrvs(presenter);
         presenter->context->OMSetRenderTargets(1u, &color_view, depth_view);
         presenter->bound.rtv = color_view;
         presenter->bound.dsv = depth_view;
@@ -1934,8 +1986,7 @@ RecompD3dPresenterError submitCopyMainColor(
         destination.height != presenter->config.height) {
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
-    // The snapshot keeps what the frame shows, so the scene is occluded first.
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+    finishSceneLighting(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
@@ -1971,10 +2022,10 @@ RecompD3dPresenterError submitClear(
     }
     // A main-target clear starts the frame's scene again.
     if (clear.clear_color && !clear.target.offscreen) {
-        presenter->ao_scene = presenter->ao_done = false;
-        presenter->ao_fog = {};
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
+        recompSceneLightingReset(*presenter, false);
+        resetRtgiCapture(presenter);
     }
 
     ID3D11RenderTargetView *color_view;
@@ -2586,7 +2637,9 @@ bool uploadRing(
     const void *source,
     UINT size,
     UINT bind_flags,
-    UINT &offset)
+    UINT &offset,
+    UINT skip = 0u,
+    UINT copy_size = UINT_MAX)
 {
     ID3D11Buffer *const previous = *buffer;
     const uint64_t grown = static_cast<uint64_t>(size) * 4u;
@@ -2604,7 +2657,8 @@ bool uploadRing(
             wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
         return false;
     }
-    std::memcpy(static_cast<uint8_t *>(mapped.pData) + used, source, size);
+    const UINT actual_copy = copy_size == UINT_MAX ? size : (std::min)(copy_size, size - skip);
+    std::memcpy(static_cast<uint8_t *>(mapped.pData) + used + skip, source, actual_copy);
     presenter->context->Unmap(*buffer, 0u);
     offset = used;
     used += (size + 15u) & ~15u;
@@ -2872,7 +2926,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
     RecompD3dPresenter *presenter,
     const RecompD3dTextureDesc &desc,
     bool previous_frame = false,
-    bool want_mips = true)
+    bool want_mips = true, bool distortion = false)
 {
     /* 3D scenes use a horizontally supersampled guest back buffer (1440x480
        for 720x480 output). The host keeps one resolved buffer, and linear
@@ -2925,7 +2979,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
         }
         return sample;
     }
-    if (!previous_frame && !created && !presenter->main_dirty) {
+    if (!previous_frame && !created && !presenter->main_dirty && (distortion || !presenter->main_haze_dirty)) {
         if (mips && want_mips && !mips_valid) {
             unbindSrv(presenter, sample);
             presenter->context->GenerateMips(sample);
@@ -2937,7 +2991,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
        preceding draw sampled an older copy. Keep the copy outside the FIFO. */
     unbindSrv(presenter, sample);
     copyGuestBuffer(presenter, copy);
-    if (!previous_frame) presenter->main_dirty = false;
+    if (!previous_frame) presenter->main_dirty = presenter->main_haze_dirty = false;
     if (mips && want_mips) {
         presenter->context->GenerateMips(sample);
         mips_valid = true;
@@ -2951,7 +3005,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
    clamps. The casino Zack sprite draws V 0..2 with CLAMP; wrap shows it twice. */
 ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     uint32_t address_u, uint32_t address_v, bool point_min_filter, bool point_mag_filter,
-    bool point_mip_filter, float bias, uint32_t address_w = 1u)
+    bool point_mip_filter, float bias, uint32_t address_w = 1u, uint32_t anisotropy = 0u)
 {
     const auto host = [](uint32_t mode) {
         if (mode == 5u) return D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -2968,16 +3022,17 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     };
     if (presenter->draw_sampler == nullptr) return nullptr;
     const D3D11_TEXTURE_ADDRESS_MODE u = host(address_u), v = host(address_v), w = host(address_w);
+    const uint32_t effective_aniso = recompD3dSamplerAnisotropy(anisotropy, point_min_filter, point_mag_filter);
     if (u == D3D11_TEXTURE_ADDRESS_WRAP && v == D3D11_TEXTURE_ADDRESS_WRAP &&
         w == D3D11_TEXTURE_ADDRESS_WRAP && !point_min_filter && !point_mag_filter &&
-        !point_mip_filter && bias == 0.0f) return presenter->draw_sampler;
+        !point_mip_filter && bias == 0.0f && effective_aniso == 0u) return presenter->draw_sampler;
     const auto matches = [&](uint32_t i) {
         const SamplerEntry &entry = presenter->samplers[i];
         return entry.u == u && entry.v == v && entry.w == w &&
             entry.point_min_filter == point_min_filter &&
             entry.point_mag_filter == point_mag_filter &&
             entry.point_mip_filter == point_mip_filter &&
-            entry.mip_lod_bias == bias;
+            entry.mip_lod_bias == bias && entry.anisotropy == effective_aniso;
     };
     if (presenter->last_sampler < presenter->sampler_count &&
         matches(presenter->last_sampler)) {
@@ -2995,17 +3050,23 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     desc.AddressU = u;
     desc.AddressV = v;
     desc.AddressW = w;
-    /* D3D11 filter bits: 0x10 linear min, 0x4 linear mag, 0x1 linear mip; a
-       clear bit is point. */
-    desc.Filter = static_cast<D3D11_FILTER>((point_min_filter ? 0u : 0x10u) |
-        (point_mag_filter ? 0u : 0x4u) | (point_mip_filter ? 0u : 0x1u));
+    if (effective_aniso > 1u) {
+        desc.Filter = D3D11_FILTER_ANISOTROPIC;
+        desc.MaxAnisotropy = effective_aniso;
+    } else {
+        /* D3D11 filter bits: 0x10 linear min, 0x4 linear mag, 0x1 linear mip; a
+           clear bit is point. */
+        desc.Filter = static_cast<D3D11_FILTER>((point_min_filter ? 0u : 0x10u) |
+            (point_mag_filter ? 0u : 0x4u) | (point_mip_filter ? 0u : 0x1u));
+        desc.MaxAnisotropy = 1u;
+    }
     desc.MipLODBias = bias;
     ID3D11SamplerState *state = nullptr;
     if (FAILED(presenter->device->CreateSamplerState(&desc, &state))) return nullptr;
     const uint32_t slot = presenter->next_sampler_slot;
     SamplerEntry &entry = presenter->samplers[slot];
     releaseCachedArray(presenter->bound.samplers, entry.state);
-    entry = {u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias, state};
+    entry = {u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias, effective_aniso, state};
     presenter->next_sampler_slot = (slot + 1u) % kSamplerSlots;
     if (presenter->sampler_count < kSamplerSlots) ++presenter->sampler_count;
     presenter->last_sampler = slot;
@@ -3056,13 +3117,18 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
     entry.view = view;
 }
 
+#include "d3d_pack_d3d11.h"
+
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp, as the Vulkan
    renderer does; only 32-bit swizzled art qualifies (A8R8G8B8 and P8). */
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
-    const RecompD3dTextureSample &sample)
+    const RecompD3dTextureSample &sample,
+    PackSidecars *out_sidecars = nullptr,
+    bool want_backbuffer_mips = true, bool distortion = false)
 {
+    if (out_sidecars != nullptr) *out_sidecars = {};
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
     if (!recompD3dPrepareTextureLookup(sample, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION,
@@ -3075,7 +3141,7 @@ ID3D11ShaderResourceView *lookupTexture(
 
     if (sample.is_backbuffer) {
         ID3D11ShaderResourceView *view =
-            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer);
+            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, want_backbuffer_mips, distortion);
         static bool reported;
         if (view == nullptr && !reported) {
             reported = true;
@@ -3117,6 +3183,7 @@ ID3D11ShaderResourceView *lookupTexture(
     const auto cached = presenter->texture_index.equal_range(desc.data);
     const bool two_d = sample.pretransformed;
     const uint32_t prompt_gen = recomp_playstation_buttons_generation();
+    const uint32_t pack_gen = recomp_texture_pack_generation();
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
         ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
@@ -3142,17 +3209,16 @@ ID3D11ShaderResourceView *lookupTexture(
             entry.width == desc.width && entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
             entry.mip_levels == levels && entry.scale == scale && entry.two_d == two_d &&
             (!palettized || std::memcmp(entry.palette, sample.palette_bytes, kPaletteBytes) == 0)) {
-            if (fingerprinted && entry.fingerprint != fingerprint) {
+            const bool texels_changed = fingerprinted && entry.fingerprint != fingerprint;
+            if (texels_changed || (can_pack_key && entry.pack_generation != pack_gen)) {
                 static unsigned reported;
-                if (reported < 32u) {
+                if (texels_changed && reported < 32u) {
                     ++reported;
                     std::fprintf(stderr, "recomp d3d presenter: texels changed data=0x%08X "
                         "fmt=0x%02X size=%ux%u\n", desc.data, desc.format_byte, desc.width, desc.height);
                 }
                 unindexTexture(presenter, it->second);
-                releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-                entry.has_linear_upload = false;
-                entry.used = false;
+                releaseTextureEntry(presenter, entry);
                 break;
             }
             if (two_d && entry.prompt_generation != prompt_gen) {
@@ -3167,10 +3233,17 @@ ID3D11ShaderResourceView *lookupTexture(
                 if (entry.prompt_rule) {
                     reused_prompt_rule = true;
                     unindexTexture(presenter, it->second);
-                    releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-                    entry.has_linear_upload = false;
-                    entry.used = false;
+                    releaseTextureEntry(presenter, entry);
                     break;
+                }
+            }
+            if (can_pack_key && recomp_texture_pack_frame_dumping()) {
+                const uint64_t dump_key = entry.pack_key != 0u ? entry.pack_key : computePackKey();
+                if (dump_key != 0u) {
+                    entry.pack_key = dump_key;
+                    recomp_texture_pack_dump(dump_key, desc.format_byte, desc.width, desc.height,
+                        levels, sample.bytes, sample.byte_count,
+                        palettized ? sample.palette_bytes : nullptr);
                 }
             }
             if (linear_bgra) {
@@ -3192,6 +3265,7 @@ ID3D11ShaderResourceView *lookupTexture(
                 }
             }
             if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+            if (out_sidecars != nullptr) *out_sidecars = entry.sidecars;
             return entry.view;
         }
     }
@@ -3215,7 +3289,7 @@ ID3D11ShaderResourceView *lookupTexture(
     /* The key is only worth hashing when a pack or 2D button prompt can change the result. */
     uint64_t pack_key = cached_pack_key;
     if (pack_key == 0u && can_pack_key &&
-        (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+        (recomp_texture_pack_active() ||
             (two_d && recomp_playstation_buttons_replacing()))) {
         pack_key = computePackKey();
     }
@@ -3227,7 +3301,7 @@ ID3D11ShaderResourceView *lookupTexture(
         const uint32_t slot = presenter->next_texture_slot;
         TextureEntry &entry = presenter->textures[slot];
         if (entry.used) unindexTexture(presenter, slot);
-        releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
+        releaseTextureEntry(presenter, entry);
         presenter->next_texture_slot =
             (presenter->next_texture_slot + 1u) % kTextureSlots;
         if (presenter->texture_count < kTextureSlots) {
@@ -3249,6 +3323,8 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.prompt_rule = prompt_rule;
         entry.prompt_checked = prompt_checked;
         entry.prompt_generation = prompt_gen;
+        entry.pack_generation = pack_gen;
+        entry.pack_key = pack_key;
         entry.upscale_job = upscale_job;
         entry.last_linear_bytes = linear_bgra ? sample.bytes : nullptr;
         entry.last_linear_byte_count = linear_bgra ? sample.byte_count : 0u;
@@ -3256,20 +3332,25 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.last_linear_present = presenter->present_count;
         entry.has_linear_upload = linear_bgra;
         entry.view = view;
+        recompLoadPackSidecars(pack_key, entry.sidecars,
+            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); });
         try {
             presenter->texture_index.emplace(desc.data, slot);
         } catch (const std::bad_alloc &) {
             presenter->upscaler.cancel(entry.upscale_job);
             entry.upscale_job = 0u;
-            releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-            entry.has_linear_upload = false;
-            entry.used = false;
+            releaseTextureEntry(presenter, entry);
             return nullptr;
         }
         // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
         if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        if (out_sidecars != nullptr) *out_sidecars = entry.sidecars;
         return entry.view;
     };
+
+    if (pack_key != 0u && (recomp_texture_pack_dumping() || recomp_texture_pack_frame_dumping()))
+        recomp_texture_pack_dump(pack_key, desc.format_byte, desc.width, desc.height, levels,
+            sample.bytes, sample.byte_count, palettized ? sample.palette_bytes : nullptr);
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
        a generated host mip chain; a DDS keeps the levels it carries. A
@@ -3282,67 +3363,17 @@ ID3D11ShaderResourceView *lookupTexture(
         if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
                       : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
             continue;
-        if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
-            DXGI_FORMAT replacement_format = DXGI_FORMAT_UNKNOWN;
-            switch (replacement.format) {
-            case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC1: replacement_format = DXGI_FORMAT_BC1_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC2: replacement_format = DXGI_FORMAT_BC2_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC3: replacement_format = DXGI_FORMAT_BC3_UNORM; break;
-            }
-            if (replacement_format != DXGI_FORMAT_UNKNOWN &&
-                replacement.width <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
-                replacement.height <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
-                D3D11_TEXTURE2D_DESC pack_desc{};
-                pack_desc.Width = replacement.width;
-                pack_desc.Height = replacement.height;
-                pack_desc.MipLevels = static_cast<UINT>(replacement.levels.size());
-                pack_desc.ArraySize = 1u;
-                pack_desc.Format = replacement_format;
-                pack_desc.SampleDesc.Count = 1u;
-                pack_desc.Usage = D3D11_USAGE_IMMUTABLE;
-                pack_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                std::vector<D3D11_SUBRESOURCE_DATA> pack_data(replacement.levels.size());
-                for (size_t i = 0u; i < replacement.levels.size(); ++i) {
-                    pack_data[i].pSysMem = replacement.levels[i].bytes.data();
-                    pack_data[i].SysMemPitch = replacement.levels[i].pitch;
-                }
-                const bool generated = replacement.generate_mips;
-                if (generated) {
-                    pack_desc.MipLevels = 0u;
-                    pack_desc.Usage = D3D11_USAGE_DEFAULT;
-                    pack_desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-                    pack_desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-                }
-                ID3D11Texture2D *created = nullptr;
-                if (SUCCEEDED(presenter->device->CreateTexture2D(&pack_desc,
-                        generated ? nullptr : pack_data.data(), &created))) {
-                    if (generated) presenter->context->UpdateSubresource(created, 0u, nullptr,
-                        replacement.levels[0].bytes.data(), replacement.levels[0].pitch, 0u);
-                    ID3D11ShaderResourceView *pack_view = nullptr;
-                    const HRESULT view_result =
-                        presenter->device->CreateShaderResourceView(created, nullptr, &pack_view);
-                    releaseCom(created);
-                    if (SUCCEEDED(view_result) && pack_view != nullptr) {
-                        if (generated) presenter->context->GenerateMips(pack_view);
-                        return storeTexture(pack_view, !from_pack, true);
-                    }
-                    releaseCom(pack_view);
-                }
-            }
-            if (from_pack) {
-                // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
-                if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
-                    recomp_texture_pack_reject(pack_key);
-            } else {
-                recompD3dReportPlayStationButtonFailure(pack_key);
-            }
+        if (ID3D11ShaderResourceView *pack_view = uploadPackImage(presenter, replacement)) {
+            return storeTexture(pack_view, !from_pack, true);
+        }
+        if (from_pack) {
+            // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
+            if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
+                recomp_texture_pack_reject(pack_key);
+        } else {
+            recompD3dReportPlayStationButtonFailure(pack_key);
         }
     }
-
-    if (pack_key != 0u && recomp_texture_pack_dumping())
-        recomp_texture_pack_dump(pack_key, desc.format_byte, desc.width, desc.height, levels,
-            sample.bytes, sample.byte_count, palettized ? sample.palette_bytes : nullptr);
 
     D3D11_TEXTURE2D_DESC texture_desc{};
     texture_desc.Width = desc.width;
@@ -3583,8 +3614,12 @@ struct ResolvedDrawTextures {
     ID3D11ShaderResourceView *texture = nullptr;
     ID3D11ShaderResourceView *mask = nullptr;
     ID3D11ShaderResourceView *bump = nullptr;
+    PackSidecars sidecars{};
     std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_texture;
     std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_mask;
+    std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_normal;
+    std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_material;
+    std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_emissive;
 };
 
 RecompD3dPresenterError validateDraw(
@@ -3627,10 +3662,30 @@ RecompD3dPresenterError resolveDrawTextures(
     const RecompD3dVertexLayout &layout,
     ResolvedDrawTextures &resolved)
 {
+    bool first = draw.has_texture;
+    const bool want_bb_mips = draw.target.offscreen;
+    const bool haze = recompD3dHazeDraw(draw) && !draw.target.offscreen;
     return recompD3dResolveDrawTextures(
         draw, layout,
-        [presenter](const RecompD3dTextureSample &sample) {
-            return lookupTexture(presenter, sample);
+        [presenter, &resolved, &first, want_bb_mips, haze](const RecompD3dTextureSample &sample) {
+            if (first) {
+                first = false;
+                ID3D11ShaderResourceView *view = lookupTexture(presenter, sample, &resolved.sidecars, want_bb_mips, haze);
+                if (resolved.sidecars.normal != nullptr) {
+                    resolved.sidecars.normal->AddRef();
+                    resolved.retained_normal.reset(resolved.sidecars.normal);
+                }
+                if (resolved.sidecars.material != nullptr) {
+                    resolved.sidecars.material->AddRef();
+                    resolved.retained_material.reset(resolved.sidecars.material);
+                }
+                if (resolved.sidecars.emissive != nullptr) {
+                    resolved.sidecars.emissive->AddRef();
+                    resolved.retained_emissive.reset(resolved.sidecars.emissive);
+                }
+                return view;
+            }
+            return lookupTexture(presenter, sample, nullptr, want_bb_mips, haze);
         },
         [&resolved](ID3D11ShaderResourceView *view) {
             view->AddRef();
@@ -3696,22 +3751,25 @@ RecompD3dPresenterError bindDrawState(
     }
 
     const bool volume = draw.texture.volume_depth != 0u;
-    ID3D11ShaderResourceView *views[4] = {
+    ID3D11ShaderResourceView *views[kDrawSrvSlots] = {
         volume ? nullptr : textures.texture, textures.mask, textures.bump,
-        volume ? textures.texture : nullptr};
+        volume ? textures.texture : nullptr,
+        textures.sidecars.normal, textures.sidecars.material, textures.sidecars.emissive,
+        presenter->shadow_map_ready ? presenter->shadow_srv : nullptr};
     if (!bound.has_srvs || std::memcmp(bound.srvs, views, sizeof views) != 0) {
-        context->PSSetShaderResources(0u, 4u, views);
+        context->PSSetShaderResources(0u, kDrawSrvSlots, views);
         std::memcpy(bound.srvs, views, sizeof views);
         bound.has_srvs = true;
     }
 
+    const uint32_t aniso = recompD3dDrawAnisotropy(draw, (draw.fvf & 0x0eu) == 0x04u);
     ID3D11SamplerState *sampler =
         draw.four_tap_filter || draw.has_alpha_mask ||
                 (draw.program_count && (!draw.address_u || !draw.address_v))
             ? presenter->filter_sampler
             : lookupDrawSampler(presenter, draw.address_u, draw.address_v,
                 draw.point_min_filter, draw.point_mag_filter, draw.point_mip_filter,
-                draw.mip_lod_bias, volume ? draw.address_w : 1u);
+                draw.mip_lod_bias, volume ? draw.address_w : 1u, aniso);
     if (sampler == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     // Bind before the next lookup, which may evict this cache entry.
     if (bound.samplers[0] != sampler) {
@@ -3723,18 +3781,22 @@ RecompD3dPresenterError bindDrawState(
                 || draw.projected_stage_count != 0u
             ? lookupDrawSampler(presenter, draw.reflection_address_u,
                 draw.reflection_address_v, false, false, draw.reflection_point_mip_filter,
-                draw.reflection_mip_lod_bias)
+                draw.reflection_mip_lod_bias, 1u, aniso)
             : presenter->filter_sampler;
     if (sampler == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     if (bound.samplers[1] != sampler) {
         context->PSSetSamplers(1u, 1u, &sampler);
         bound.samplers[1] = sampler;
     }
+    if (presenter->shadow_map_ready && bound.samplers[3] != presenter->shadow_sampler) {
+        context->PSSetSamplers(3u, 1u, &presenter->shadow_sampler);
+        bound.samplers[3] = presenter->shadow_sampler;
+    }
     if (draw.bump_env || draw.reflection_stage2 || draw.projected_stage_count != 0u) {
         sampler = draw.reflection_stage2 || draw.projected_stage_count != 0u
             ? lookupDrawSampler(presenter, draw.reflection_stage2_address_u, draw.reflection_stage2_address_v,
-                false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias)
-            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, 0.0f);
+                false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias, 1u, aniso)
+            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, 0.0f, 1u, aniso);
         if (sampler == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         if (bound.samplers[2] != sampler) {
             context->PSSetSamplers(2u, 1u, &sampler);
@@ -3788,6 +3850,7 @@ RecompD3dPresenterError submitDraw(
     const RecompD3dPresenterDrawCommand &draw, bool coverage_only = false)
 {
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
+    if (!coverage_only) ensurePackFrame(presenter);
     RecompD3dVertexLayout layout{};
     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     const RecompD3dPresenterError valid = validateDraw(draw, layout, topology);
@@ -3795,11 +3858,9 @@ RecompD3dPresenterError submitDraw(
 
     const bool sub_viewport = draw.has_transform && !draw.program_count && draw.viewport[2] > 0.0f;
 
-    // Before the layer this draw starts, so ambient occlusion cannot touch it.
     // A coverage probe writes nothing and runs inside an occlusion query.
     if (!coverage_only) {
-        recompD3dAoDrawBoundary(presenter->ao, presenter->ao_scene, presenter->ao_done,
-            presenter->ao_projection, presenter->ao_fog, draw, layout, [presenter] { runAo(presenter); });
+        sceneLightingBoundary(presenter, draw, layout);
         recompD3dMotionDrawBoundary(presenter->motion.vectors, presenter->motion_scene,
             presenter->motion_done, presenter->motion_camera, presenter->motion_jitter,
             mainWidth(presenter), mainHeight(presenter), presenter->config.width,
@@ -3850,10 +3911,13 @@ RecompD3dPresenterError submitDraw(
     }
 
     const UINT vertex_size = draw.vertex_stride * draw.vertex_count;
+    const RecompSmoothNormalsResult smoothed = presenter->smooth_normals.lookup(
+        draw, layout, !coverage_only && recomp_d3d_draw_smooth_normals());
     UINT vertex_offset = 0u;
     if (!uploadRing(presenter, &presenter->draw_vertex_buffer,
             presenter->draw_vertex_capacity, presenter->draw_vertex_used,
-            draw.vertex_bytes, vertex_size, D3D11_BIND_VERTEX_BUFFER, vertex_offset)) {
+            smoothed.bytes, vertex_size, D3D11_BIND_VERTEX_BUFFER, vertex_offset,
+            smoothed.skip, smoothed.size)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
 
@@ -3879,6 +3943,7 @@ RecompD3dPresenterError submitDraw(
     /* Observation only: bind counts say what the guest selected, not what a
        draw actually consumed, and only the latter can explain the frame. */
     if (!coverage_only) recompD3dCountDrawTexture(draw_texture_tally, draw, textures.texture != nullptr);
+    collectRtgiDraw(presenter, draw, coverage_only, textures.texture, textures.mask);
 
     const D3D11_VIEWPORT whole = presenter->bound.viewport;
     RecompD3dDrawConstants draw_constants;
@@ -3903,6 +3968,11 @@ RecompD3dPresenterError submitDraw(
                 pipeline->scaled_depth_bias, draw_constants)) {
             return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
         }
+        std::memcpy(draw_constants.core + kRecompD3dDrawMaterialOffset,
+            textures.sidecars.flags, sizeof textures.sidecars.flags);
+        if (presenter->shadow_map_ready && draw_constants.has_pixel_lighting)
+            recomp_shadow_forward_constants(presenter->shadow_scene,
+                recomp_shadow_fighters_drawing(presenter->shadow_scene), draw_constants.lighting);
     }
 
     const UINT index_size = draw_index_count * 2u;
@@ -3948,7 +4018,10 @@ RecompD3dPresenterError submitDraw(
     if (sub_viewport) setViewport(presenter, whole);
     if (coverage_only) return RECOMP_D3D_PRESENTER_OK;
     if (presenter->visibility_active != nullptr) presenter->visibility_drew = true;
-    if (!draw.target.offscreen) presenter->main_dirty = true;
+    /* Any draw makes the next backbuffer reader resolve again, but heat haze after
+       heat haze shares one snapshot. */
+    if (!draw.target.offscreen)
+        (recompD3dSharesSnapshot(draw) ? presenter->main_haze_dirty : presenter->main_dirty) = true;
     ++presenter->draw_count;
     // Present reports device removal; checking per draw costs a kernel call each.
     return RECOMP_D3D_PRESENTER_OK;
@@ -4110,255 +4183,14 @@ bool gammaPassOn(RecompD3dPresenter *presenter)
     return true;
 }
 
-/* Ambient occlusion (d3d_ao.h): builds the half-resolution targets, shaders
-   and states for the current main target size and sample count. */
-bool ensureAo(RecompD3dPresenter *presenter)
-{
-    uint32_t width = 0u, height = 0u;
-    recomp_ao_target_size(mainWidth(presenter), mainHeight(presenter), width, height);
-    if (presenter->ao_occlusion_pixel != nullptr && presenter->ao_width == width &&
-        presenter->ao_height == height && presenter->ao_samples == presenter->msaa) return true;
-    releaseAo(presenter);
-#define RECOMP_AO_DEPTH_DECLARATION "#ifdef RECOMP_AO_MSAA\nTexture2DMS<float4> ao_depth : register(t0);\n" \
-    "#else\nTexture2D<float4> ao_depth : register(t0);\n#endif\n"
-    static const char linear_z_source[] =
-        RECOMP_AO_DEPTH_DECLARATION
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        RECOMP_AO_DEPTH_HLSL
-        RECOMP_AO_LINEAR_Z_HLSL
-        "float ps(float4 p : SV_Position) : SV_Target { return recompAoLinearZ(p); }\n";
-    // Occlusion reads the half-res linear depth from its own R16_FLOAT texture.
-    static const char occlusion_source[] =
-        "Texture2D<float4> ao_linear_z : register(t0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        "float recompAoLinearZAt(int2 p) { return ao_linear_z.Load(int3(p, 0)).x; }\n"
-        RECOMP_AO_KERNEL_HLSL
-        RECOMP_AO_HALF_OCCLUSION_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoHalfOcclusion(p); }\n";
-    static const char blur_source[] =
-        "Texture2D<float4> ao_value : register(t0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        "float2 recompAoSampleAt(int2 p) { return ao_value.Load(int3(p, 0)).xy; }\n"
-        RECOMP_AO_BLUR_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoBlur(p); }\n";
-    static const char apply_source[] =
-        "Texture2D<float4> ao_value : register(t0);\n"
-        "SamplerState ao_sampler : register(s0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        RECOMP_AO_APPLY_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoApply(p.xy / ao_screen.xy); }\n";
-    const D3D_SHADER_MACRO msaa_macro[] = {{"RECOMP_AO_MSAA", "1"}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO *macros = presenter->msaa > 1u ? msaa_macro : nullptr;
-    // An unsized Texture2DMS needs shader model 4.1, as does sampling a multisampled depth.
-    const char *const depth_profile = presenter->msaa > 1u ? "ps_4_1" : "ps_4_0";
-    HRESULT result = createCachedShader(presenter->device,
-        kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
-        "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-        &presenter->ao_vertex_shader);
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            linear_z_source, sizeof linear_z_source - 1u,
-            "ps", depth_profile, macros, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_linear_z_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            occlusion_source, sizeof occlusion_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_occlusion_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            blur_source, sizeof blur_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_blur_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            apply_source, sizeof apply_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_apply_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = width;
-        desc.Height = height;
-        desc.MipLevels = desc.ArraySize = 1u;
-        desc.Format = DXGI_FORMAT_R16G16_FLOAT;
-        desc.SampleDesc.Count = 1u;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        for (unsigned i = 0u; i < 2u && SUCCEEDED(result); ++i) {
-            result = presenter->device->CreateTexture2D(&desc, nullptr, &presenter->ao_texture[i]);
-            if (SUCCEEDED(result)) result = presenter->device->CreateRenderTargetView(
-                presenter->ao_texture[i], nullptr, &presenter->ao_target[i]);
-            if (SUCCEEDED(result)) result = presenter->device->CreateShaderResourceView(
-                presenter->ao_texture[i], nullptr, &presenter->ao_view[i]);
-        }
-        // The half-res linear depth the occlusion pass samples.
-        desc.Format = DXGI_FORMAT_R16_FLOAT;
-        if (SUCCEEDED(result)) result = presenter->device->CreateTexture2D(
-            &desc, nullptr, &presenter->ao_linear_z_texture);
-        if (SUCCEEDED(result)) result = presenter->device->CreateRenderTargetView(
-            presenter->ao_linear_z_texture, nullptr, &presenter->ao_linear_z_target);
-        if (SUCCEEDED(result)) result = presenter->device->CreateShaderResourceView(
-            presenter->ao_linear_z_texture, nullptr, &presenter->ao_linear_z_view);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_BUFFER_DESC buffer{};
-        buffer.ByteWidth = sizeof(RecompAoConstants);
-        buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        result = presenter->device->CreateBuffer(&buffer, nullptr, &presenter->ao_buffer);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_SAMPLER_DESC sampler{};
-        sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sampler.MaxLOD = D3D11_FLOAT32_MAX;
-        result = presenter->device->CreateSamplerState(&sampler, &presenter->ao_sampler);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_RASTERIZER_DESC raster{};
-        raster.FillMode = D3D11_FILL_SOLID;
-        raster.CullMode = D3D11_CULL_NONE;
-        raster.ScissorEnable = TRUE;
-        result = presenter->device->CreateRasterizerState(&raster, &presenter->ao_raster);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_BLEND_DESC blend{};
-        D3D11_RENDER_TARGET_BLEND_DESC &target = blend.RenderTarget[0];
-        target.BlendEnable = TRUE;
-        target.SrcBlend = D3D11_BLEND_ZERO;
-        target.DestBlend = D3D11_BLEND_SRC_COLOR;  // dst * occlusion
-        target.BlendOp = D3D11_BLEND_OP_ADD;
-        target.SrcBlendAlpha = D3D11_BLEND_ZERO;
-        target.DestBlendAlpha = D3D11_BLEND_ONE;
-        target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-        target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        result = presenter->device->CreateBlendState(&blend, &presenter->ao_blend);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_DEPTH_STENCIL_DESC depth{};
-        depth.DepthEnable = FALSE;
-        depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-        depth.StencilEnable = FALSE;
-        result = presenter->device->CreateDepthStencilState(&depth, &presenter->ao_depth_state);
-    }
-    if (FAILED(result)) {
-        std::fprintf(stderr, "recomp d3d presenter: ambient occlusion unavailable hr=0x%08lX\n",
-            static_cast<unsigned long>(result));
-        releaseAo(presenter);
-        return false;
-    }
-    presenter->ao_width = width;
-    presenter->ao_height = height;
-    presenter->ao_samples = presenter->msaa;
-    std::fprintf(stderr, "recomp d3d presenter: ambient occlusion %ux%u\n", width, height);
-    return true;
-}
-
-/* Applies one frame's occlusion to the main target's RGB. The main depth is
-   read with sample 0, so MSAA edges stay as the scene drew them. */
-bool runAo(RecompD3dPresenter *presenter)
-{
-    presenter->ao_done = true;
-    if (!recomp_ao_projection(presenter->ao_projection)) {
-        static bool reported;
-        if (!reported) {
-            reported = true;
-            std::fprintf(stderr, "recomp d3d presenter: ambient occlusion needs the scene's projection;"
-                " this frame's draws carried none\n");
-        }
-        return false;
-    }
-    if (presenter->depth_sample == nullptr) {
-        std::fprintf(stderr, "recomp d3d presenter: ambient occlusion cannot read this depth buffer;"
-            " it stays off\n");
-        presenter->ao = false;
-        return false;
-    }
-    if (!ensureAo(presenter)) {
-        // A lost device's recovery rebuilds it; only a healthy failure disables AO.
-        if (SUCCEEDED(presenter->device->GetDeviceRemovedReason())) presenter->ao = false;
-        return false;
-    }
-    auto *context = presenter->context;
-    RecompAoConstants constants = recomp_ao_constants(presenter->ao_projection,
-        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height, presenter->ao_fog);
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    const D3D11_VIEWPORT half = {
-        0.0f, 0.0f, static_cast<float>(presenter->ao_width), static_cast<float>(presenter->ao_height),
-        0.0f, 1.0f};
-    const D3D11_RECT whole = {0, 0,
-        static_cast<LONG>(presenter->ao_width), static_cast<LONG>(presenter->ao_height)};
-    const D3D11_VIEWPORT full = fullViewport(mainWidth(presenter), mainHeight(presenter));
-    // The depth view doubles as a texture, so it must leave the output merger first.
-    context->OMSetRenderTargets(0u, nullptr, nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->IASetInputLayout(nullptr);
-    context->VSSetShader(presenter->ao_vertex_shader, nullptr, 0u);
-    context->GSSetShader(nullptr, nullptr, 0u);
-    context->PSSetConstantBuffers(0u, 1u, &presenter->ao_buffer);
-    context->OMSetDepthStencilState(presenter->ao_depth_state, 0u);
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
-    context->RSSetState(presenter->ao_raster);
-    context->RSSetScissorRects(1u, &whole);
-    context->RSSetViewports(1u, &half);
-    ID3D11ShaderResourceView *null_srv = nullptr;
-    ID3D11ShaderResourceView *depth = presenter->depth_sample;
-    // Pass 0: half-res linear view depth into ao_linear_z_target. Its RTV is unbound
-    // before pass 1 reads it as an SRV.
-    context->OMSetRenderTargets(1u, &presenter->ao_linear_z_target, nullptr);
-    context->PSSetShader(presenter->ao_linear_z_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &depth);
-    context->Draw(3u, 0u);
-    // Pass 1: occlusion over that linear depth into ao_target[0].
-    context->OMSetRenderTargets(1u, &presenter->ao_target[0], nullptr);
-    context->PSSetShader(presenter->ao_occlusion_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_linear_z_view);
-    context->Draw(3u, 0u);
-    // Pass 2: horizontal bilateral blur, ao_view[0] -> ao_target[1].
-    constants.blur_step[0] = 1.0f;
-    constants.blur_step[1] = 0.0f;
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    context->OMSetRenderTargets(1u, &presenter->ao_target[1], nullptr);
-    context->PSSetShader(presenter->ao_blur_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_view[0]);
-    context->Draw(3u, 0u);
-    // Pass 3: vertical bilateral blur, ao_view[1] -> ao_target[0] (unbind SRV[0] before RTV switch).
-    constants.blur_step[0] = 0.0f;
-    constants.blur_step[1] = 1.0f;
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    context->PSSetShaderResources(0u, 1u, &null_srv);
-    context->OMSetRenderTargets(1u, &presenter->ao_target[0], nullptr);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_view[1]);
-    context->Draw(3u, 0u);
-    // Pass 4: multiply the scene: dst * occlusion, alpha untouched.
-    ID3D11ShaderResourceView *occlusion = presenter->ao_view[0];
-    context->OMSetRenderTargets(1u, &presenter->render_target_view, nullptr);
-    context->RSSetViewports(1u, &full);
-    const D3D11_RECT whole_full = {0, 0, static_cast<LONG>(mainWidth(presenter)),
-        static_cast<LONG>(mainHeight(presenter))};
-    context->RSSetScissorRects(1u, &whole_full);
-    context->PSSetShader(presenter->ao_apply_pixel, nullptr, 0u);
-    context->PSSetSamplers(0u, 1u, &presenter->ao_sampler);
-    context->PSSetShaderResources(0u, 1u, &occlusion);
-    context->OMSetBlendState(presenter->ao_blend, nullptr, 0xffffffffu);
-    context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 1u, &null_srv);
-    presenter->main_dirty = true;
-    invalidateBoundState(presenter);
-    return true;
-}
-
-// Compatibility aliases for d3d_motion_d3d11.h (included below).
-constexpr auto &aoSceneDraw = recompD3dAoSceneDraw;
 template <typename... Args>
 HRESULT createCachedVertexShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 template <typename... Args>
 HRESULT createCachedPixelShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 
 #include "d3d_motion_d3d11.h"
+#include "d3d_shadow_d3d11.h"
+#include "d3d_ssgi_d3d11.h"
 
 /* SMAA 1x (iryoku/smaa, ultra preset) on the final resolved image. */
 bool createSmaa(RecompD3dPresenter *presenter)
@@ -4650,13 +4482,12 @@ UINT syncInterval(RecompD3dPresenter *presenter)
         monitor.cbSize = sizeof monitor;
         DEVMODEW mode{};
         mode.dmSize = sizeof mode;
-        UINT interval = 1u;
         if (GetMonitorInfoW(MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST), &monitor) &&
             EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
-            interval = fixedRefreshInterval(mode.dmDisplayFrequency, presenter->target_fps);
+            presenter->refresh_hz = mode.dmDisplayFrequency;
         }
-        presenter->sync_interval = interval;
     }
+    presenter->sync_interval = fixedRefreshInterval(presenter->refresh_hz, presenter->target_fps);
     return presenter->sync_interval;
 }
 
@@ -4735,10 +4566,8 @@ void applyQuality(RecompD3dPresenter *presenter)
     if (want.generation == presenter->quality_retry_generation && now < presenter->quality_retry_at) return;
     const bool old_smaa = presenter->smaa;
     const float old_sharpen = presenter->sharpen;
-    const bool old_ao = presenter->ao;
     presenter->smaa = want.smaa;
     presenter->sharpen = want.sharpen;
-    presenter->ao = want.ao;
     const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
     const UINT msaa = supportedSamples(presenter, std::clamp(want.msaa, 1u, 32u));
     if (scale == presenter->scale && msaa == presenter->msaa) {
@@ -4773,7 +4602,6 @@ void applyQuality(RecompD3dPresenter *presenter)
         presenter->msaa = old_msaa;
         presenter->smaa = old_smaa;
         presenter->sharpen = old_sharpen;
-        presenter->ao = old_ao;
         if (presenter->quality_retry_generation == want.generation) {
             presenter->quality_applied = want.generation;
         } else {
@@ -4837,7 +4665,9 @@ void applyQuality(RecompD3dPresenter *presenter)
             lookupBackBufferTexture(presenter, desc, true, false); // remade from this picture
         }
         releaseSmaa(presenter);
-        releaseAo(presenter);  // it pairs with the rebuilt depth
+        releaseShadow(presenter);
+        releaseSsgi(presenter);
+        releaseRtgi(presenter);
         releaseMotion(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
@@ -4989,11 +4819,9 @@ RecompD3dPresenterError submitPresent(
     const D3D11_VIEWPORT viewport = drawn
         ? fitViewport(shown, chain.BufferDesc.Width, chain.BufferDesc.Height)
         : D3D11_VIEWPORT{};
-    /* A frame that never drew a 2D layer ends with the scene; occlude it now,
-       before the output reads the picture. */
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
-    presenter->ao_scene = presenter->ao_done = false;
-    presenter->ao_fog = {};
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
+    resetRtgiCapture(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -5052,14 +4880,16 @@ RecompD3dPresenterError submitPresent(
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
     const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
-    if (desired_fps != presenter->target_fps) {
-        presenter->target_fps = desired_fps;
-        presenter->next_refresh_check = {};
-    }
+    presenter->target_fps = desired_fps;
     const bool immediate = immediatePresent(presenter);
-    const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
+    // Keep the paced flip queue above the display ceiling, without opting
+    // into a mid-scan flip. A blocking refresh wait would stall interpolation.
+    const UINT interval = immediate ? 0u : syncInterval(presenter);
+    const UINT sync_interval = presenter->vrr ? 0u : interval;
+    const bool allow_tearing = presenter->vrr &&
+        recomp_d3d_vrr_in_range(recomp_interp_current().target_fps, static_cast<float>(presenter->refresh_hz));
     const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
-        : presenter->vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        : allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
            became 12-23 ms frames. Present on the target_fps grid. */
@@ -5091,6 +4921,8 @@ RecompD3dPresenterError submitPresent(
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     ++presenter->present_count;
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
     presenter->fingerprint_memo.clear();
     beginDrawLogIfRequested(presenter);
     DXGI_FRAME_STATISTICS stats{};
@@ -5142,6 +4974,8 @@ RecompD3dPresenterError submitPresent(
                 presenter->refresh_holds[3], presenter->refresh_holds[4], presenter->refresh_holds[5],
                 presenter->refresh_holds[6], presenter->refresh_holds[7], presenter->refresh_holds[8],
                 presenter->textures_created, presenter->texture_create_ms);
+            presenter->ssgi_history.report();
+            reportRtgiStats(presenter);
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
             presenter->present_call_max_ms = 0.0;
@@ -5412,15 +5246,14 @@ RecompD3dPresenterError d3d_backend_create(
     }
     created->smaa = recompD3dEnvFlag("RECOMP_D3D_SMAA", false);
     created->sharpen = recomp_cas_env_sharpness();
-    created->ao = recomp_ao_env_enabled();
     created->motion = recomp_motion_env();
     if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
     if (created->motion.vectors) {
         std::fprintf(stderr, "recomp d3d presenter: motion vectors on jitter=%d debug=%d\n",
             created->motion.jitter ? 1 : 0, created->motion.debug ? 1 : 0);
     }
-    /* VRR shows each frame when it is presented, so any VRR display paces 60 Hz
-       evenly. DXGI cannot tell whether VRR is active; without it this tears. */
+    // Allow variable refresh below the monitor ceiling. DXGI reports
+    // tearing support even when the display has adaptive sync disabled.
     if (recompD3dEnvFlag("RECOMP_D3D_VRR", false)) {
         IDXGIFactory5 *factory = nullptr;
         BOOL tearing = FALSE;
@@ -5461,6 +5294,7 @@ RecompD3dPresenterError d3d_backend_create(
         // Shaders then compile on first use, as before.
     }
 
+    prepareRtgi(created);
     active_presenter = created;
     *presenter = created;
     return RECOMP_D3D_PRESENTER_OK;
@@ -5569,6 +5403,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
     const auto released = [base, end](uint32_t data) {
         return data >= base && data < end;
     };
+    recomp_shadow_release(presenter->shadow_scene, base, end, targets);
     const auto colors = presenter->render_targets.size();
     const auto depths = presenter->depth_targets.size();
     bool changed = false;
@@ -5595,17 +5430,14 @@ RecompD3dPresenterError d3d_backend_release_memory(
         TextureEntry &entry = presenter->textures[i];
         if (entry.used && released(entry.data)) {
             unindexTexture(presenter, i);
-            releaseCom(entry.view);
-            entry.has_linear_upload = false;
-            entry.used = false;
+            releaseTextureEntry(presenter, entry);
             changed = true;
         }
     }
     presenter->fingerprint_memo.clear();
     if (changed && presenter->context != nullptr) {
         // The context also owns bound views. Every subsequent draw rebinds them.
-        ID3D11ShaderResourceView *none[4]{};
-        presenter->context->PSSetShaderResources(0u, 4u, none);
+        clearDrawSrvs(presenter);
         presenter->context->OMSetRenderTargets(0u, nullptr, nullptr);
         invalidateBoundState(presenter);
     }
@@ -5627,6 +5459,11 @@ bool d3d_backend_recover_device(RecompD3dPresenter *presenter)
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter)
 {
     return presenter != nullptr && std::strcmp(presenter->driver_name, "warp") == 0;
+}
+
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter)
+{
+    return presenter->rtgi != nullptr && !presenter->rtgi_failed;
 }
 
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
@@ -5695,6 +5532,8 @@ RecompD3dPresenterError d3d_backend_destroy(
     *presenter = nullptr;
     destroyed->precompile_stop = true;
     if (destroyed->precompile.joinable()) destroyed->precompile.join();
+    recomp_texture_pack_end_frame();
+    recomp_texture_pack_flush_dumps();
     /* Destroy runs at process exit (the d3d8 atexit handler). Releasing the
        device there never returned on AMD's D3D11 driver (Radeon 8060S), and
        the process stayed alive after the game quit; the exit frees it. */
@@ -5720,23 +5559,32 @@ void d3d_backend_flush(RecompD3dPresenter *presenter)
     if (presenter != nullptr && presenter->context != nullptr) presenter->context->Flush();
 }
 
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dCapturePacket *packet, bool final_sub)
+{
+    if (presenter == nullptr) return;
+    presenter->shadow_reuse_map = !final_sub;
+    if (packet == nullptr) return;
+    recomp_shadow_prepare_packet(*presenter, *packet, final_sub, true,
+        [presenter] { return presenter->depth_sample != nullptr && ensureShadow(presenter); },
+        [presenter](const RecompShadowConstants &c) { return rasterizeShadow(presenter, c); });
+}
+
 void d3d_backend_discard_present(RecompD3dPresenter *p)
 {
     discardFrame(p);
     d3d_backend_flush(p);
 }
 
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen)
 {
     std::lock_guard<std::mutex> lock(quality_lock);
     quality_request.scale = scale;
     quality_request.msaa = msaa;
     quality_request.smaa = smaa;
     quality_request.sharpen = sharpen;
-    quality_request.ao = ao;
     ++quality_request.generation;
-    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f ao=%d\n",
-        scale, msaa, smaa ? 1 : 0, sharpen, ao ? 1 : 0);
+    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f\n",
+        scale, msaa, smaa ? 1 : 0, sharpen);
 }
 
 bool d3d_backend_quality_live()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Linux launcher: build the game from your Disc 2 ISO and pick resolution,
-// display mode, anti-aliasing, SMAA, sharpening, ambient occlusion, lighting,
+// display mode, anti-aliasing, SMAA, sharpening, lighting, texture filtering, dynamic shadows, global illumination,
 // widescreen, frame rate, VRR, 5.1 surround, DOA4 hit voices, the intro skip,
 // unlocks, costumes, swimsuits, the free camera, texture dumping, keyboard
 // bindings, updates and the Jukebox's Import Disc, then exit 0 so run_game.py
@@ -9,6 +9,7 @@
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
 // Exits 1 when closed without Play.
 #include <SDL3/SDL.h>
+#include "graphics_modes.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
@@ -59,7 +60,7 @@ const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS, VRR,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, GI, WIDESCREEN, FPS, VRR,
     SURROUND, HIT_VOICES, IMPORT_VOICES,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES,
     DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE,
@@ -76,8 +77,10 @@ const Row kRows[] = {
     {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges; falls back to the GPU's highest supported sample count"},
     {"SMAA", 2, true, nullptr, "Applies SMAA Ultra post-process anti-aliasing after MSAA"},
     {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing"},
-    {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves the picture as originally rendered"},
-    {"Lighting", 2, false, nullptr, "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting"},
+    {"Lighting", static_cast<int>(std::size(graphics_modes::lighting_values)), false, nullptr, "Realistic lights per pixel with smooth normals; alters Xbox look"},
+    {"Texture Filtering", 2, false, nullptr, "16x anisotropic filtering sharpens floors at oblique angles"},
+    {"Dynamic Shadows", static_cast<int>(std::size(graphics_modes::shadows_values)), false, nullptr, "Directional shadow map; extra GPU cost and alters Xbox look"},
+    {"Global Illumination", static_cast<int>(std::size(graphics_modes::gi_values)), false, nullptr, "SSGI on all GPUs; RTGI is Windows D3D11 DXR only (uses SSGI on Linux)"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"VRR", 2, true, nullptr, "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled"},
@@ -108,8 +111,8 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
     {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
-    {"Video", "Display, frame rate, anti-aliasing, post-processing, aspect ratio, and variable refresh rate", true,
-        {RESOLUTION, DISPLAY_MODE, VRR, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
+    {"Video", "Display, frame rate, anti-aliasing, lighting, shadows, GI, and variable refresh rate", true,
+        {RESOLUTION, DISPLAY_MODE, VRR, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, GI}},
     {"Audio", "Surround output, DOA4 hit voice volume, and DOA4 voice import", true,
         {SURROUND, HIT_VOICES, IMPORT_VOICES}},
     {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and controls", true,
@@ -128,8 +131,10 @@ struct Settings {
     int msaa = 8;
     bool smaa = true;
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
-    bool ao = false;
-    bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
+    std::string lighting = graphics_modes::lighting_values[0];
+    bool anisotropy = false;
+    std::string shadows = graphics_modes::shadows_values[0];
+    std::string gi = graphics_modes::gi_values[0];
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
     int fps = 60; // 60, 120, 180 or 240
     bool vrr = false; // "vrr"
@@ -467,8 +472,12 @@ Settings loadSettings(const std::string &path)
     settings.msaa = entryInt(entries, "msaa", 8);
     settings.smaa = entryBool(entries, "smaa", true);
     settings.sharpen = entryStr(entries, "sharpen", "off");
-    settings.ao = entryBool(entries, "ambientOcclusion", false);
-    settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
+    settings.lighting = entryStr(entries, "lighting", "");
+    settings.anisotropy = entryBool(entries, "anisotropy", false) ||
+        entryInt(entries, "anisotropy", 0) >= graphics_modes::anisotropy_minimum;
+    settings.shadows = entryStr(entries, "shadows", "");
+    settings.gi = entryStr(entries, "globalIllumination", "");
+
     // Settings saved before 16:10 hold only a widescreen flag.
     settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
     settings.fps = entryInt(entries, "fps", 60);
@@ -516,8 +525,10 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("msaa", std::to_string(settings.msaa));
     put("smaa", settings.smaa ? "true" : "false");
     put("sharpen", std::string("\"") + settings.sharpen + "\"");
-    put("ambientOcclusion", settings.ao ? "true" : "false");
-    put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
+    put("lighting", std::string("\"") + settings.lighting + "\"");
+    put("anisotropy", settings.anisotropy ? "true" : "false");
+    put("shadows", std::string("\"") + settings.shadows + "\"");
+    put("globalIllumination", std::string("\"") + settings.gi + "\"");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
     put("fps", std::to_string(settings.fps));
@@ -910,8 +921,10 @@ struct Launcher {
         case DISPLAY_MODE: return kDisplayLabels[value];
         case MSAA: return kSamples[value] == 1 ? "Off" : std::to_string(kSamples[value]) + "x";
         case SHARPEN: return kSharpenLabels[value];
-        case AO: return value ? "On" : "Off";
-        case LIGHTING: return value ? "Per-pixel" : "Original";
+        case LIGHTING: return graphics_modes::lighting_labels[value];
+        case ANISOTROPY: return graphics_modes::anisotropy_labels[value];
+        case SHADOWS: return graphics_modes::shadows_labels[value];
+        case GI: return graphics_modes::gi_labels[value];
         case WIDESCREEN: return kScreens[value];
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
@@ -3155,8 +3168,10 @@ int main(int argc, char **argv)
     launcher.defaults[MSAA] = static_cast<int>(std::size(kSamples)) - 1;
     launcher.defaults[SMAA] = 1;
     launcher.defaults[SHARPEN] = 0;
-    launcher.defaults[AO] = 0;
     launcher.defaults[LIGHTING] = 0;
+    launcher.defaults[ANISOTROPY] = 0;
+    launcher.defaults[SHADOWS] = 0;
+    launcher.defaults[GI] = 0;
     launcher.defaults[WIDESCREEN] = 1; // 16:9
     launcher.defaults[FPS] = 0; // 60 fps
     launcher.defaults[VRR] = 0; // off
@@ -3178,10 +3193,12 @@ int main(int argc, char **argv)
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
         std::max(settings.msaa, 1)) - std::begin(kSamples)) - 1;
     launcher.choice[SMAA] = settings.smaa ? 1 : 0;
-    launcher.choice[LIGHTING] = settings.per_pixel_lighting ? 1 : 0;
+    launcher.choice[LIGHTING] = graphics_modes::index(settings.lighting, graphics_modes::lighting_values);
+    launcher.choice[ANISOTROPY] = settings.anisotropy ? 1 : 0;
+    launcher.choice[SHADOWS] = graphics_modes::index(settings.shadows, graphics_modes::shadows_values);
+    launcher.choice[GI] = graphics_modes::index(settings.gi, graphics_modes::gi_values);
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
-    launcher.choice[AO] = settings.ao ? 1 : 0;
     launcher.choice[WIDESCREEN] = 3; // a saved 21:9 "W:H"
     for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i)
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
@@ -3373,8 +3390,10 @@ int main(int argc, char **argv)
         settings.msaa = kSamples[launcher.choice[MSAA]];
         settings.smaa = launcher.choice[SMAA] != 0;
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
-        settings.ao = launcher.choice[AO] != 0;
-        settings.per_pixel_lighting = launcher.choice[LIGHTING] != 0;
+        settings.lighting = graphics_modes::lighting_values[launcher.choice[LIGHTING]];
+        settings.anisotropy = launcher.choice[ANISOTROPY] != 0;
+        settings.shadows = graphics_modes::shadows_values[launcher.choice[SHADOWS]];
+        settings.gi = graphics_modes::gi_values[launcher.choice[GI]];
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];
         if (launcher.choice[WIDESCREEN] == 3) {
             const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());

@@ -2,6 +2,7 @@
 #define DOAXBV_RECOMP_D3D_PRESENTER_BACKEND_H
 
 #include "d3d_presenter.h"
+#include "d3d_presenter_capture.h"
 
 #include <string>
 #include <vector>
@@ -55,6 +56,8 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter);
 bool d3d_backend_recover_device(RecompD3dPresenter *presenter);
 /* Direct3D 11 only, for tests: true when creation fell back to WARP. */
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter);
+/* Direct3D 11 only, for tests: true once RTGI traces, false when SSGI stands in. */
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter);
 #endif
 #ifdef RECOMP_PRESENTER_SDL_GPU
 /* D3dInterpReplayHost::replay_draw, SDL_GPU only: names the next DRAW submit
@@ -64,11 +67,15 @@ void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uin
 #endif
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
+/* D3dInterpReplayHost::prepare_shadow_packet: marks an interpolated pass
+   (!final_sub) so shadow and GI reuse 60 Hz state, then builds the shadow map
+   from the packet before its pass draws (final_sub), or keeps the 60 Hz map. */
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dCapturePacket *packet, bool final_sub);
 /* Ends a frame without a flip: sends its other work (offscreen draws, copies,
    visibility tests) and clears what a PRESENT clears for the next frame. */
 void d3d_backend_discard_present(RecompD3dPresenter *presenter);
 /* recomp_d3d_presenter_set_quality, from any thread. */
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao);
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen);
 bool d3d_backend_quality_live();
 /* recomp_d3d_presenter_set_display_mode, from any thread. */
 void d3d_backend_set_display_mode(unsigned mode);

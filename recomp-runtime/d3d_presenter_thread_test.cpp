@@ -1860,6 +1860,102 @@ static bool testDistortion()
     return passed;
 }
 
+// A haze draw reads the back buffer with every earlier draw but other haze in it; a later plain reader sees the haze too.
+static bool testHazeSnapshot()
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "hzs", 0, path)) return false;
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create haze snapshot", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        passed &= expect("haze clear", d3d_backend_submit(presenter, &clear));
+        const uint16_t indices[] = {0, 1, 2, 3};
+        const uint32_t normal = 0xffff8080u;  // n = (1, 0, 0), as testDistortion
+        // A 40x40 quad at x, y: a sprite in color, or one reading the back buffer at from_x, from_y.
+        const auto quad = [&](float x, float y, uint32_t color, float from_x, float from_y, bool haze) {
+            float vertices[4][12]{};
+            uint32_t stride = 5u;
+            for (unsigned i = 0; i < 4; ++i) {
+                const float corner[4] = {x + (i & 1) * 40.0f, y + (i >> 1) * 40.0f, 0.5f, 1.0f};
+                float *v = vertices[0] + i * (haze ? 12u : from_x != 0.0f ? 7u : 5u);
+                std::memcpy(v, corner, sizeof corner);
+                if (haze) {
+                    const float uv[8] = {0.5f, 0.5f, from_x, 4, 0, from_y, 4, 4};
+                    std::memcpy(v + 4, uv, sizeof uv);
+                    stride = 12u;
+                } else {
+                    std::memcpy(v + 4, &color, 4u);
+                    if (from_x != 0.0f) {
+                        v[5] = from_x;
+                        v[6] = from_y;
+                        stride = 7u;
+                    }
+                }
+            }
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4;
+            draw.triangle_count = 2;
+            draw.vertex_stride = stride * 4u;
+            draw.fvf = haze ? 0x404u : from_x != 0.0f ? 0x144u : 0x44u;
+            draw.vertex_bytes = vertices;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = 15;
+            draw.address_u = draw.address_v = 3;
+            if (from_x != 0.0f) {
+                draw.has_texture = draw.texture_is_backbuffer = true;
+                draw.texture.format_byte = 0x12u;
+                draw.texture.bits_per_pixel = 32;
+                draw.texture.width = 320; draw.texture.height = 240; draw.texture.pitch = 1280;
+                draw.texture.linear = true;
+                draw.directional.stage_mode = true;
+                draw.directional.stage[0] = draw.directional.stage[3] = 1;
+            }
+            if (haze) {
+                draw.reflection_texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
+                draw.reflection_texture.bits_per_pixel = 32;
+                draw.reflection_texture.width = draw.reflection_texture.height = 1;
+                draw.reflection_texture.mip_levels = 1;
+                draw.reflection_texture.data = 0x3000u;
+                draw.reflection_bytes = &normal;
+                draw.reflection_byte_count = sizeof normal;
+                draw.reflection_address_u = draw.reflection_address_v = 3;
+                draw.distortion = true;
+            }
+            return expect("haze snapshot draw", d3d_backend_submit(presenter, &command));
+        };
+        passed &= quad(20, 20, 0xffff0000u, 0, 0, false);    // a red sprite, without depth writes
+        passed &= quad(20, 100, 0, 40, 40, true);            // haze over it
+        passed &= quad(20, 20, 0xff00ff00u, 0, 0, false);    // a green sprite on top
+        passed &= quad(80, 100, 0, 40, 40, true);            // haze over that
+        passed &= quad(140, 100, 0, 100, 120, false);        // a plain read of the last haze
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5, 1};
+        passed &= expect("haze snapshot present", d3d_backend_submit(presenter, &present));
+        passed &= expect("destroy haze snapshot", d3d_backend_destroy(&presenter));
+        if (FILE *file = std::fopen(path, "rb")) {
+            const char *names[] = {"haze over red", "haze over green", "plain read of haze"};
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned char bgr[3]{};
+                std::fseek(file, 54 + (239 - 120) * 960 + (40 + i * 60) * 3, SEEK_SET);
+                passed &= std::fread(bgr, 1, 3, file) == 3;
+                const bool pixel_ok = bgr[0] < 10 && (i == 0 ? bgr[2] > 245 && bgr[1] < 10 : bgr[1] > 245 && bgr[2] < 10);
+                if (!pixel_ok) std::fprintf(stderr, "FAIL %s BGR=%u,%u,%u\n", names[i], bgr[0], bgr[1], bgr[2]);
+                passed &= pixel_ok;
+            }
+            std::fclose(file);
+        } else passed = false;
+    }
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    DeleteFileA(path);
+    if (passed) std::puts("PASS haze reads the sprites drawn before it, and later readers see the haze");
+    return passed;
+}
+
 // Stage-effect overlays: unlit SELECTARG1(TEXTURE) over diffuse, texture-factor
 // alpha, a stage-1 UV1 alpha mask with ALPHAKILL, and projected camera-space texgen.
 static bool testStageEffect()
@@ -2871,12 +2967,12 @@ static bool testLiveQuality()
         present.data.present = {5,1};
         passed &= expect("red frame", d3d_backend_submit(presenter, &clear));
         passed &= expect("first present", d3d_backend_submit(presenter, &present));
-        d3d_backend_set_quality(2.0f, 1u, false, 0.0f, false);
+        d3d_backend_set_quality(2.0f, 1u, false, 0.0f);
         passed &= expect("present then rebuild", d3d_backend_submit(presenter, &present));
         passed &= expect("carried present", d3d_backend_submit(presenter, &present));
     }
     d3d_backend_destroy(&presenter);
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
     if (passed) {
         FILE *file = std::fopen(path, "rb");
         int32_t size[2]{};
@@ -3655,7 +3751,7 @@ static bool testSharpen(bool ramp, bool live)
         passed &= expect("sharpen gamma", d3d_backend_submit(presenter, &gamma));
     }
     for (unsigned frame = 0u; passed && frame < (live ? 3u : 1u); ++frame) {
-        if (live && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+        if (live && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
         auto clear = clearCommand();
         clear.data.clear.color = 0xff404040u;
         passed &= expect("sharpen clear", d3d_backend_submit(presenter, &clear));
@@ -3727,266 +3823,6 @@ static bool readFrame(const char *path, std::vector<unsigned char> &pixels)
     return ok;
 }
 
-static unsigned framePixel(const std::vector<unsigned char> &pixels, unsigned x, unsigned y)
-{
-    return pixels[((239u - y) * 320u + x) * 3u + 1u];  // BGR, the scene is grey
-}
-
-/* Ambient occlusion darkens the crease where a wall meets the floor and leaves
-   an open floor, the wall's flat middle, a fighter drawn after the stage's
-   blended layer and a later 2D draw alone. With live,
-   a quality request turns it off by the third frame. */
-static bool testAmbientOcclusion(bool live)
-{
-    struct AoFixture {
-        bool turn_off_live;
-        bool check_extra_scenes;
-        unsigned on_frames;
-        const char *on_dump_count;
-        const char *dark_suffix;
-        const char *final_suffix;
-    };
-    const AoFixture fixture = live
-        ? AoFixture{true, false, 3u, "3", ".000.bmp", ".002.bmp"}
-        : AoFixture{false, true, 1u, "1", "", ""};
-
-    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], msaa_copy_path[MAX_PATH],
-        lit_path[MAX_PATH], fog_path[MAX_PATH], full_fog_path[MAX_PATH];
-    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
-        !GetTempFileNameA(folder, "ao", 0, off_path) ||
-        !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
-        !GetTempFileNameA(folder, "ao", 0, msaa_copy_path) ||
-        !GetTempFileNameA(folder, "ao", 0, lit_path) ||
-        !GetTempFileNameA(folder, "ao", 0, fog_path) ||
-        !GetTempFileNameA(folder, "ao", 0, full_fog_path)) return false;
-
-    const std::string dark_path = std::string(on_path) + fixture.dark_suffix;
-    const std::string final_path = std::string(on_path) + fixture.final_suffix;
-    struct AoCleanup {
-        std::vector<std::string> files;
-        ~AoCleanup()
-        {
-            _putenv_s("RECOMP_D3D_AO", "");
-            _putenv_s("RECOMP_D3D_MSAA", "");
-            _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "");
-            _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
-            _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
-            _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
-            for (const std::string &file : files) DeleteFileA(file.c_str());
-        }
-    } cleanup{{on_path, off_path, msaa_path, msaa_copy_path, lit_path, fog_path, full_fog_path}};
-    if (fixture.on_frames > 1u) {
-        for (unsigned i = 0u; i < fixture.on_frames; ++i) {
-            char burst[MAX_PATH + 16];
-            std::snprintf(burst, sizeof burst, "%s.%03u.bmp", on_path, i);
-            cleanup.files.emplace_back(burst);
-        }
-    }
-
-    /* A floor and a wall at a right angle, then a pretransformed white band.
-       Before them, a depth-only blocker that a depth clear removes and a fully
-       transparent alpha-tested plane must leave the occlusion depth alone. */
-    const auto drawScene = [](RecompD3dPresenter *presenter, bool lit,
-        uint32_t fog_mode = 0u, float fog_start = 0.0f, float fog_end = 0.0f) {
-        struct Vertex { float x, y, z; uint32_t color; };
-        const Vertex floor[] = {{-4,-1,2,~0u}, {4,-1,2,~0u}, {4,-1,6,~0u}, {-4,-1,6,~0u}};
-        const uint16_t floor_indices[] = {0,1,2, 0,2,3};
-        const Vertex wall[] = {{-2,-1,3,~0u}, {2,-1,3,~0u}, {2,0.6f,3,~0u}, {-2,0.6f,3,~0u}};
-        const uint16_t wall_indices[] = {0,1,2, 0,2,3};
-        const Vertex fighter[] = {{2.8f,-1,4,~0u}, {3.6f,-1,4,~0u}, {3.6f,0.6f,4,~0u}, {2.8f,0.6f,4,~0u}};
-        const auto triangle = [](const void *vertices, size_t stride, const uint16_t *indices) {
-            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-            auto &draw = command.data.draw;
-            draw.fvf = 0x42u;
-            draw.vertex_stride = static_cast<uint32_t>(stride);
-            draw.vertex_bytes = vertices;
-            draw.index_bytes = indices;
-            draw.index_count = 6u;
-            draw.triangle_count = 2u;
-            draw.vertex_count = 4u;
-            draw.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
-            draw.cull_mode = RECOMP_D3D_CULL_NONE;
-            draw.blend.color_write_mask = 15u;
-            draw.depth.depth_test_enable = draw.depth.depth_write_enable = true;
-            draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
-            draw.has_transform = true;
-            // Near 0.5 and far 100 in the game's row-vector projection.
-            float *m = draw.transform;
-            m[0] = m[5] = 1.0f;
-            m[10] = 100.0f / 99.5f;
-            m[11] = 1.0f;
-            m[14] = -0.5f * 100.0f / 99.5f;
-            m[15] = 0.0f;
-            std::memcpy(draw.projection, m, sizeof draw.transform);
-            return command;
-        };
-        const Vertex blocker[] = {{-4,-4,1,~0u}, {4,-4,1,~0u}, {4,4,1,~0u}, {-4,4,1,~0u}};
-        const Vertex glass[] = {{-4,-1,2.5f,0x00ffffffu}, {4,-1,2.5f,0x00ffffffu},
-            {4,1,2.5f,0x00ffffffu}, {-4,1,2.5f,0x00ffffffu}};
-        auto clear = clearCommand();
-        clear.data.clear.color = 0xff808080u;
-        bool ok = expect("ao clear", d3d_backend_submit(presenter, &clear));
-        auto floorDraw = triangle(floor, sizeof floor[0], floor_indices);
-        auto wallDraw = triangle(wall, sizeof wall[0], wall_indices);
-        auto fighterDraw = triangle(fighter, sizeof fighter[0], wall_indices);
-        auto blockerDraw = triangle(blocker, sizeof blocker[0], wall_indices);
-        blockerDraw.data.draw.blend.color_write_mask = 0u;
-        auto glassDraw = triangle(glass, sizeof glass[0], wall_indices);
-        glassDraw.data.draw.depth.alpha_test_enable = true;
-        glassDraw.data.draw.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
-        glassDraw.data.draw.depth.alpha_ref = 0;
-        for (auto *draw : {&floorDraw.data.draw, &wallDraw.data.draw, &fighterDraw.data.draw,
-                &blockerDraw.data.draw, &glassDraw.data.draw}) {
-            draw->directional.enabled = lit;
-            const float white[] = {1, 1, 1, 0}, material[] = {1, 1, 1, 1};
-            std::memcpy(draw->directional.ambient_emissive, white, sizeof white);
-            std::memcpy(draw->directional.material_diffuse, material, sizeof material);
-            draw->fog_mode = fog_mode;
-            draw->fog_start = fog_start;
-            draw->fog_end = fog_end;
-            draw->fog_depth[0] = 1.0f;
-            draw->fog_depth[1] = 0.0f;
-            draw->fog_color = 0xffffffffu;
-        }
-        ok &= expect("ao blocker", d3d_backend_submit(presenter, &blockerDraw));
-        auto depth_clear = clearCommand();
-        depth_clear.data.clear.clear_color = false;
-        ok &= expect("ao depth clear", d3d_backend_submit(presenter, &depth_clear));
-        ok &= expect("ao glass", d3d_backend_submit(presenter, &glassDraw));
-        ok &= expect("ao floor", d3d_backend_submit(presenter, &floorDraw));
-        ok &= expect("ao wall", d3d_backend_submit(presenter, &wallDraw));
-        /* The stage's blended layer writes no depth and ends the scene; a
-           fighter standing on the floor after it keeps the game's shading. */
-        auto decal = floorDraw;
-        decal.data.draw.depth.depth_write_enable = false;
-        ok &= expect("ao decal", d3d_backend_submit(presenter, &decal));
-        ok &= expect("ao fighter", d3d_backend_submit(presenter, &fighterDraw));
-        // A coverage probe after the scene must not run occlusion inside its query.
-        auto probe = triangle(floor, sizeof floor[0], floor_indices).data.draw;
-        probe.transform[0] = 0.0f;
-        bool covered = true;
-        ok &= expect("ao coverage", d3d_backend_draw_coverage(presenter, &probe, &covered)) && !covered;
-        struct ScreenVertex { float x, y, z, rhw; uint32_t color; };
-        const ScreenVertex band[] = {{20,30,0.5f,1,~0u}, {300,30,0.5f,1,~0u},
-            {20,70,0.5f,1,~0u}, {300,70,0.5f,1,~0u}};
-        const uint16_t band_indices[] = {0,1,2,3};
-        RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-        auto &draw = command.data.draw;
-        draw.fvf = 0x44u;
-        draw.vertex_stride = sizeof(ScreenVertex);
-        draw.vertex_bytes = band;
-        draw.index_bytes = band_indices;
-        draw.index_count = draw.vertex_count = 4u;
-        draw.triangle_count = 2u;
-        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-        draw.blend.color_write_mask = 15u;
-        ok &= expect("ao band", d3d_backend_submit(presenter, &command));
-        return ok;
-    };
-    const auto run = [&](const char *path, const char *ao, unsigned frames,
-                         const char *dump_count, bool turn_off, bool lit, const char *msaa,
-                         uint32_t fog_mode = 0u, float fog_start = 0.0f, float fog_end = 0.0f) {
-        _putenv_s("RECOMP_D3D_AO", ao);
-        _putenv_s("RECOMP_D3D_MSAA", msaa);
-        _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-        _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "1");
-        _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", dump_count);
-        RecompD3dPresenter *presenter = nullptr;
-        bool ok = expect("create ao", d3d_backend_create(&config, &presenter));
-        for (unsigned frame = 0u; ok && frame < frames; ++frame) {
-            if (turn_off && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-            ok &= drawScene(presenter, lit, fog_mode, fog_start, fog_end);
-            RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-            present.data.present = {5, frame + 1u};
-            ok &= expect("ao present", d3d_backend_submit(presenter, &present));
-        }
-        d3d_backend_destroy(&presenter);
-        return ok;
-    };
-
-    bool passed = run(off_path, "0", 1u, "1", false, false, "");
-    passed &= run(on_path, "1", fixture.on_frames, fixture.on_dump_count, fixture.turn_off_live, false, "");
-
-    std::vector<unsigned char> off, dark_frame, final_frame;
-    passed &= readFrame(off_path, off);
-    passed &= readFrame(final_path.c_str(), final_frame);
-    const std::vector<unsigned char> &dark_ref = fixture.turn_off_live
-        ? (passed &= readFrame(dark_path.c_str(), dark_frame), dark_frame)
-        : final_frame;
-
-    const auto at = [](const std::vector<unsigned char> &pixels, unsigned x, unsigned y) {
-        return pixels.empty() ? 0u : framePixel(pixels, x, y);
-    };
-    const auto close = [](unsigned a, unsigned b) { return a + 2u >= b && a <= b + 2u; };
-    const unsigned crease_off = at(off, 160, 157);
-    const unsigned crease_dark = at(dark_ref, 160, 157);
-    const unsigned crease_final = at(final_frame, 160, 157);
-    const unsigned flat_off = at(off, 160, 120), flat_final = at(final_frame, 160, 120);
-    const unsigned floor_off = at(off, 280, 175), floor_final = at(final_frame, 280, 175);
-    const unsigned band_off = at(off, 160, 50), band_final = at(final_frame, 160, 50);
-
-    // AO darkens the crease (frame 1 in live mode, only frame in static mode).
-    passed &= crease_dark + 8u < crease_off;
-    passed &= close(flat_final, flat_off) && close(floor_final, floor_off);
-    passed &= band_final == band_off && band_off > 200u;
-    if (fixture.turn_off_live) {
-        // Frame 3 returns to baseline after turning AO off live.
-        passed &= close(crease_final, crease_off);
-    }
-
-    unsigned crease_msaa = 0u, crease_msaa_copy = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u,
-        crease_fog = 0u, crease_full_fog = 0u;
-    if (fixture.check_extra_scenes) {
-        // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
-        for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(final_frame, 288, y), at(off, 288, y));
-        /* With MSAA on, the crease darkens the same way: Direct3D 11 reads sample 0
-           of its depth, SDL_GPU the occlusion-sized depth it replays the scene into
-           or, with RECOMP_D3D_AO_DEPTH_REPLAY=0, the resolved copy its draws wrote. */
-        passed &= run(msaa_path, "1", 1u, "1", false, false, "4");
-        _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "0");
-        passed &= run(msaa_copy_path, "1", 1u, "1", false, false, "4");
-        _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "");
-        passed &= run(lit_path, "1", 1u, "1", false, true, "");
-        /* Table fog attenuates AO at the pixel's view depth: at z=3, linear fog
-           from -3 to 5 leaves visibility 0.25 (so darkening weakens clearly),
-           and fog ending at 2 leaves visibility 0 (no darkening of pure fog). */
-        passed &= run(fog_path, "1", 1u, "1", false, false, "", 1u, -3.0f, 5.0f);
-        passed &= run(full_fog_path, "1", 1u, "1", false, false, "", 1u, 0.0f, 2.0f);
-        std::vector<unsigned char> lit_frame, msaa, msaa_copy, fog_frame, full_fog_frame;
-        passed &= readFrame(lit_path, lit_frame);
-        crease_lit = at(lit_frame, 160, 157);
-        passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
-        passed &= readFrame(fog_path, fog_frame);
-        passed &= readFrame(full_fog_path, full_fog_frame);
-        crease_fog = at(fog_frame, 160, 157);
-        crease_full_fog = at(full_fog_frame, 160, 157);
-        passed &= crease_fog > crease_dark + 4u && crease_fog <= crease_off;
-        passed &= close(crease_full_fog, crease_off);
-        passed &= readFrame(msaa_path, msaa);
-        // Direct3D 11 reads depth sample 0, off the pixel centre, so the crease may move a pixel.
-        crease_msaa = 255u;
-        flat_msaa = at(msaa, 160, 120);
-        floor_msaa = at(msaa, 280, 175);
-        for (unsigned y = 153u; y <= 161u; ++y) if (at(msaa, 160, y) < crease_msaa) crease_msaa = at(msaa, 160, y);
-        passed &= crease_msaa + 8u < crease_off && close(flat_msaa, flat_off) && close(floor_msaa, floor_off);
-        passed &= readFrame(msaa_copy_path, msaa_copy);
-        crease_msaa_copy = 255u;
-        for (unsigned y = 153u; y <= 161u; ++y)
-            if (at(msaa_copy, 160, y) < crease_msaa_copy) crease_msaa_copy = at(msaa_copy, 160, y);
-        passed &= crease_msaa_copy + 8u < crease_off && close(at(msaa_copy, 160, 120), flat_off) &&
-            close(at(msaa_copy, 280, 175), floor_off);
-    }
-
-    std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u"
-        " copy %u lit %u fog %u/%u\n",
-        passed ? "PASS" : "FAIL", fixture.turn_off_live ? 1 : 0,
-        crease_off, crease_dark, crease_final, flat_off, flat_final, floor_off, floor_final,
-        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_msaa_copy, crease_lit, crease_fog,
-        crease_full_fog);
-    return passed;
-}
-
 /* With RECOMP_D3D_JITTER, four frames of a plane at depth 3: the first has no
    history, so no motion; the second keeps the camera, so none either although
    its jitter differs; the third moves the camera 0.3 right, which moves the
@@ -4050,7 +3886,7 @@ static bool testMotionVectors(bool msaa)
         _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
         _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
         // An earlier test's quality request would otherwise reach this presenter's first present.
-        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f, false);
+        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f);
         RecompD3dPresenter *presenter = nullptr;
         bool ok = expect("create motion", d3d_backend_create(&config, &presenter));
         for (uint32_t frame = 0u; ok && frame < 4u; ++frame) {
@@ -4076,7 +3912,7 @@ static bool testMotionVectors(bool msaa)
     float first[4][2]{}, second[4][2]{};
     bool passed = run(first_path, "1", first) && run(second_path, "2", second);
     if (msaa) _putenv_s("RECOMP_D3D_MSAA", "");
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
     const auto close = [](const float (&v)[2], float x, float y) {
         return std::fabs(v[0] - x) < 0.05f && std::fabs(v[1] - y) < 0.05f;
     };
@@ -4486,7 +4322,7 @@ static bool testDxilShaders()
         // The fragment shader reads the lighting buffer only for per-pixel lighting.
         const uint32_t ps_buffers = boot.projected_stages ? 4u : lit_fvf && key.per_pixel_lighting ? 3u : 1u;
         const bool vertex = create(source, "vs_main", true, {}, 0u, vs_buffers);
-        const bool fragment = create(source, "ps_main", false, {}, 4u, ps_buffers);
+        const bool fragment = create(source, "ps_main", false, {}, 8u, ps_buffers);
         if (vertex && fragment) ++draws;
     }
     std::string smaa;
@@ -4927,6 +4763,7 @@ int main(int argc, char **argv)
         {"screen_space_offset_scissor", [] { return testScreenSpaceOffsetAndScissor(); }, false},
         {"bright_pass", [] { return testBrightPass(); }, false},
         {"distortion", [] { return testDistortion(); }, false},
+        {"haze_snapshot", [] { return testHazeSnapshot(); }, false},
         {"stage_effect", [] { return testStageEffect(); }, false},
         {"volume", [] { return testVolume(); }, false},
         {"volume_filtered", [] { return testVolume(true); }, false},
@@ -4953,11 +4790,15 @@ int main(int argc, char **argv)
         {"present_downscale", [] { return testPresentDownscale(); }, false},
         {"live_quality", [] { return testLiveQuality(); }, false},
         {"sharpen_live", [] { return testSharpen(false, true); }, false},
-        {"ambient_occlusion", [] { return testAmbientOcclusion(false); }, false},
-        {"ambient_occlusion_live", [] { return testAmbientOcclusion(true); }, false},
         {"motion_vectors", [] { return testMotionVectors(false); }, false},
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
+#ifndef RECOMP_TEST_D3D11
+        {"depth_copy_follows_settings", [] { return testDepthCopyFollowsSettings(); }, false},
+#endif
+        {"realistic_lighting_shadows_gi", [] { return testRealisticLightingShadowsAndGi(); }, false},
+        {"realistic_lighting_shadows_gi_msaa", [] { return testRealisticLightingShadowsAndGi(4u); }, false},
+        {"texture_pack_material_reload", [] { return testTexturePackMaterialAndReload(); }, false},
 #ifndef RECOMP_TEST_D3D11
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
 #endif

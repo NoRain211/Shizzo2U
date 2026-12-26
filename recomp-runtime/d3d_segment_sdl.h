@@ -13,8 +13,6 @@ constexpr uint32_t kPacketVertexBytes = 16u * 1024u * 1024u, kPacketIndexBytes =
 /* One draw for queueDraw. */
 struct SegmentDraw {
     SDL_GPUGraphicsPipeline *pipeline = nullptr;
-    SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;  // its depth into aoReplayDepth
-    bool replay_fragment = true;  // the replay fragment reads samplers and uniforms (alpha discard)
     uint8_t merge_mode = 0u;      // QueuedDraw::merge_mode
     uint32_t stride = 0u;
     const void *vertices = nullptr;
@@ -227,7 +225,7 @@ void queueDraw(Segment &segment, const SegmentDraw &draw)
         QueuedDraw &prev = segment.draws.back();
         const bool strip = merge_mode == 2u;
         if (!prev.packet && prev.merge_mode == merge_mode && prev.pipeline == draw.pipeline &&
-            prev.replay_pipeline == draw.replay_pipeline && prev.vertex_stride == stride &&
+            prev.vertex_stride == stride &&
             prev.uniform_offset == uniform_offset && prev.program_offset == program_offset &&
             prev.lighting_offset == lighting_offset && prev.extra_offset == extra_offset &&
             prev.pixel_lighting == pixel_lighting &&
@@ -288,8 +286,6 @@ void queueDraw(Segment &segment, const SegmentDraw &draw)
     }
     QueuedDraw queued;
     queued.pipeline = draw.pipeline;
-    queued.replay_pipeline = draw.replay_pipeline;
-    queued.replay_fragment = draw.replay_fragment;
     if (draw.packet) {
         queued.packet = true;
         queued.vertex_offset = draw.packet_vertex;
@@ -402,22 +398,13 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
     SDL_GPURenderPass *pass = uploadSegment(presenter, segment, commands, vertex_base, index_base)
         ? beginSegmentPass(presenter, segment, commands) : nullptr;
     const PacketGeometry &packet = presenter->packet_geometry;
-    /* What record draws: the segment's draws as queued or, for ambient
-       occlusion's replay, those that write its depth, depth only and scaled
-       onto ao_replay_depth. */
-    struct RecordPass {
-        SDL_GPUGraphicsPipeline *QueuedDraw::*pipeline;
-        bool color;      // sets blend constants, the stencil reference and per-pixel lighting
-        float sx, sy;    // viewport scale onto the target
-        int width, height;  // the scaled scissor's bounds, or 0 to keep each draw's own
-    };
-    const auto record = [&](SDL_GPURenderPass *render, const RecordPass &config) {
+    const auto record = [&](SDL_GPURenderPass *render) {
         SDL_GPUGraphicsPipeline *pipeline = nullptr;
         uint32_t uniforms = UINT32_MAX, program = UINT32_MAX;
         const float *fragment_core = nullptr;  // the core block the fragment stage last received
         uint32_t lighting_vs = UINT32_MAX, lighting_ps = UINT32_MAX;
         uint32_t extra_vs = UINT32_MAX, extra_ps = UINT32_MAX;
-        SDL_GPUTextureSamplerBinding bound[4]{};
+        SDL_GPUTextureSamplerBinding bound[8]{};
         SDL_FColor constants{-1.0f, -1.0f, -1.0f, -1.0f};
         float sampler_bias[4] = {NAN, NAN, NAN, NAN};
         const bool push_bias = presenter->shader_target == RecompShaderTarget::Msl;
@@ -427,25 +414,10 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
         SDL_GPUBuffer *vertex_buffer = nullptr, *index_buffer = nullptr;
         uint32_t vertex_offset = UINT32_MAX;
         for (const QueuedDraw &draw : segment.draws) {
-            SDL_GPUGraphicsPipeline *const next = draw.*config.pipeline;
+            SDL_GPUGraphicsPipeline *const next = draw.pipeline;
             if (next == nullptr || (draw.packet && packet.failed)) continue;
-            SDL_GPUViewport draw_viewport = draw.viewport;
-            SDL_Rect draw_scissor = draw.scissor;
-            if (config.width != 0) {
-                const float sx = config.sx, sy = config.sy;
-                draw_viewport = {draw.viewport.x * sx, draw.viewport.y * sy, draw.viewport.w * sx,
-                    draw.viewport.h * sy, draw.viewport.min_depth, draw.viewport.max_depth};
-                // A scaled texel is covered when its centre, in main pixels, is inside the scissor.
-                const auto edge = [](int at, float scale, int size) {
-                    return std::clamp(static_cast<int>(std::ceil(at * scale - 0.5f)), 0, size);
-                };
-                const int left = edge(draw.scissor.x, sx, config.width);
-                const int top = edge(draw.scissor.y, sy, config.height);
-                const int right = edge(draw.scissor.x + draw.scissor.w, sx, config.width);
-                const int bottom = edge(draw.scissor.y + draw.scissor.h, sy, config.height);
-                if (right <= left || bottom <= top) continue;
-                draw_scissor = {left, top, right - left, bottom - top};
-            }
+            const SDL_GPUViewport &draw_viewport = draw.viewport;
+            const SDL_Rect &draw_scissor = draw.scissor;
             if (next != pipeline) {
                 SDL_BindGPUGraphicsPipeline(render, next);
                 pipeline = next;
@@ -466,8 +438,6 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 const SDL_GPUBufferBinding binding{index_buffer, 0u};
                 SDL_BindGPUIndexBuffer(render, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
             }
-            // An opaque replay draw's empty fragment takes no samplers or uniforms.
-            const bool fragment_resources = config.color || draw.replay_fragment;
             if (draw.uniform_offset != uniforms) {
                 uniforms = draw.uniform_offset;
                 SDL_PushGPUVertexUniformData(commands, 0u, segment.uniform_data.data() + uniforms,
@@ -476,7 +446,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
             }
             // Consecutive draws often differ only in the vertex-only matrices ahead of the fragment's floats.
             const float *core = segment.uniform_data.data() + draw.uniform_offset;
-            if (fragment_resources && core != fragment_core && (fragment_core == nullptr ||
+            if (core != fragment_core && (fragment_core == nullptr ||
                     std::memcmp(core + kRecompD3dDrawFragmentCoreOffset, fragment_core + kRecompD3dDrawFragmentCoreOffset,
                         (kCoreFloats - kRecompD3dDrawFragmentCoreOffset) * sizeof(float)) != 0)) {
                 fragment_core = core;
@@ -496,7 +466,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                         kLightingFloats * sizeof(float));
                     ++counts[kVertexPushes];
                 }
-                if (config.color && draw.pixel_lighting && draw.lighting_offset != lighting_ps) {
+                if (draw.pixel_lighting && draw.lighting_offset != lighting_ps) {
                     lighting_ps = draw.lighting_offset;
                     SDL_PushGPUFragmentUniformData(commands, 2u, segment.uniform_data.data() + lighting_ps,
                         kLightingFloats * sizeof(float));
@@ -510,7 +480,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                         kExtraFloats * sizeof(float));
                     ++counts[kVertexPushes];
                 }
-                if (draw.extra_ps && fragment_resources && draw.extra_offset != extra_ps) {
+                if (draw.extra_ps && draw.extra_offset != extra_ps) {
                     extra_ps = draw.extra_offset;
                     SDL_PushGPUFragmentUniformData(commands, 3u, segment.uniform_data.data() + extra_ps,
                         kExtraFloats * sizeof(float));
@@ -518,24 +488,24 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 }
             }
             bool rebind = false;
-            for (unsigned slot = 0u; fragment_resources && slot < 4u; ++slot) {
+            for (unsigned slot = 0u; slot < 8u; ++slot) {
                 rebind |= bound[slot].texture != draw.textures[slot] || bound[slot].sampler != draw.samplers[slot];
                 bound[slot] = {draw.textures[slot], draw.samplers[slot]};
             }
             if (rebind) {
-                SDL_BindGPUFragmentSamplers(render, 0u, bound, 4u);
+                SDL_BindGPUFragmentSamplers(render, 0u, bound, 8u);
                 ++counts[kSamplerBinds];
             }
-            if (fragment_resources && push_bias &&
+            if (push_bias &&
                 std::memcmp(draw.sampler_bias, sampler_bias, sizeof sampler_bias) != 0) {
                 std::memcpy(sampler_bias, draw.sampler_bias, sizeof sampler_bias);
                 SDL_PushGPUFragmentUniformData(commands, 1u, sampler_bias, sizeof sampler_bias);
             }
-            if (config.color && std::memcmp(&draw.blend_constants, &constants, sizeof constants) != 0) {
+            if (std::memcmp(&draw.blend_constants, &constants, sizeof constants) != 0) {
                 constants = draw.blend_constants;
                 SDL_SetGPUBlendConstants(render, constants);
             }
-            if (config.color && draw.stencil_ref != stencil) {
+            if (draw.stencil_ref != stencil) {
                 stencil = draw.stencil_ref;
                 SDL_SetGPUStencilReference(render, draw.stencil_ref);
             }
@@ -551,36 +521,13 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
             const uint32_t draw_index = draw.packet ? draw.index_offset : index_base + draw.index_offset;
             SDL_DrawGPUIndexedPrimitives(render, draw.index_count, 1u,
                 draw_index / static_cast<uint32_t>(sizeof(uint16_t)), 0, 0u);
-            if (!config.color) ++counts[kAoDraws];
         }
     };
     if (pass != nullptr) {
         {
             PerfTimer timer(presenter->perf, kMainPassNs);
-            record(pass, {&QueuedDraw::pipeline, true, 1.0f, 1.0f, 0, 0});
+            record(pass);
             SDL_EndGPURenderPass(pass);
-        }
-        if (segment.replay_depth != nullptr && std::any_of(segment.draws.begin(), segment.draws.end(),
-                [](const QueuedDraw &draw) { return draw.replay_pipeline != nullptr; })) {
-            PerfTimer timer(presenter->perf, kAoReplayNs);
-            SDL_GPUDepthStencilTargetInfo replay{};
-            replay.texture = segment.replay_depth;
-            RecompD3dPresenter::PendingDepthClear clear{};
-            replay.load_op = takeDepthClear(presenter, segment.replay_depth, clear) && clear.clear_depth
-                ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
-            replay.clear_depth = clear.z;
-            replay.store_op = SDL_GPU_STOREOP_STORE;
-            replay.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-            replay.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-            uint32_t width = 0u, height = 0u;
-            recomp_ao_target_size(mainWidth(presenter), mainHeight(presenter), width, height);
-            const RecordPass depth_only{&QueuedDraw::replay_pipeline, false,
-                static_cast<float>(width) / mainWidth(presenter), static_cast<float>(height) / mainHeight(presenter),
-                static_cast<int>(width), static_cast<int>(height)};
-            if (SDL_GPURenderPass *depth_pass = SDL_BeginGPURenderPass(commands, nullptr, 0u, &replay)) {
-                record(depth_pass, depth_only);
-                SDL_EndGPURenderPass(depth_pass);
-            }
         }
     } else {
         std::fprintf(stderr, "recomp d3d presenter: dropped %zu draws: %s\n",

@@ -49,6 +49,13 @@ launch after a build or update compiles nothing during play. A failed pass
 only warns; the game then compiles those shaders at boot as before.
 `RECOMP_SHADER_CACHE` names a different folder.
 
+The Windows build also includes the optional DXR 1.1 RTGI backend for the
+Direct3D 11 presenter. CMake option `RECOMP_ENABLE_RTGI` (on by default;
+`-DRECOMP_ENABLE_RTGI=OFF` turns it off) builds it only when a `dxc` executable
+is found, in the DXC binaries the build fetches for SDL_shadercross or on
+`PATH`. Otherwise CMake prints `RTGI disabled: DXC executable not found` and
+builds without it.
+
 ## Build from the launcher
 
 `./launcher.sh` opens on its GAME page. Choose
@@ -117,8 +124,8 @@ into `private/imported-disc`, about 4.1 GB, and moved to `private/play-disc`
 once the build succeeds.
 
 `./launcher.sh` opens the same menu as the Windows launcher: resolution, MSAA,
-SMAA, sharpening, ambient occlusion, lighting, widescreen and the intro skip on
-**VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
+SMAA, sharpening, lighting, texture filtering, dynamic shadows,
+global illumination, widescreen and the intro skip on **VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
 `private/launcher.json` and starts the game. A
 `private/launcher-background.png` (or `.jpg` on macOS) replaces its backdrop.
 `./run_game.sh` starts the game with the saved choices, and
@@ -242,7 +249,7 @@ it cannot find the disc, run it once with the ISO path as before.
 
 - MSAA stops at the 8x SDL_GPU supports (Apple GPUs at 4x); a higher choice
   falls back as on Windows. SMAA runs the same upstream shader, and CAS
-  sharpening follows it. With MSAA, ambient occlusion reads a copy of the
+  sharpening follows it. With MSAA, dynamic shadows, SSGI and motion vectors read a copy of the
   depth that the scene's draws write and resolve, since SDL_GPU cannot sample
   a multisampled depth.
 - SDL_GPU has no geometry shaders or occlusion queries. Wide and antialiased
