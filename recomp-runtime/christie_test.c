@@ -82,6 +82,40 @@ void sub_00123760(void)
     ++changes;
 }
 void sub_0012F970(void) { preview_first = *b(ICON_CHARACTER); }
+enum { PICK_COSTUMES = 0x0087d3b8u, RANDOM_FLAGS = 0x00e0c664u };
+static bool stub_restore_online_mode;
+static void stub_restore_picks(void)
+{
+    const uint32_t index = (*b(RECORD + 0x18u) & 1u) * 7u;
+    const uint8_t pick = *b(RANDOM_FLAGS + index) == 1u ? 0xffu : *b(PICKS + index);
+    const uint8_t cursor = pick == 0xffu ? 15u : pick <= 0x1cu ? *b(CHARACTER_CURSOR + pick) : 15u;
+    const uint8_t gridCharacter = *b(GRID + *b(CURSOR_GRID_ROW + cursor) * 20u);
+    if (gridCharacter == 0xffu) *b(RECORD + 0x13u) = 0u;
+    *b(RECORD + 0x12u) = gridCharacter;
+    *b(RECORD + 0x14u) = cursor;
+    *b(RECORD + 0x31u) = 0u;
+    *b(RECORD + 0x17u) = 0u;
+    *u(RECORD + 0x38u) = stub_restore_online_mode ? 5u : 4u;
+    *b(RECORD + cursor) = gridCharacter == CHRISTIE ? 2u : 0u;
+    *b(PICKS + index) = gridCharacter;
+}
+void sub_001207F0(void) { stub_restore_online_mode = false; stub_restore_picks(); }
+void sub_00121080(void) { stub_restore_online_mode = true; stub_restore_picks(); }
+static void stub_cancel_original(void)
+{
+    uint8_t *record = b(RECORD);
+    if ((int8_t)record[0x17] < 1) return;
+    --record[0x17];
+    const uint32_t index = (record[0x18] & 1u) * 7u + record[0x17];
+    const uint8_t pick = *b(PICKS + index);
+    record[0x38] = 0u;
+    record[0x34] = 1u;
+    const uint8_t cursor = pick == 0xffu ? 15u : pick <= 0x1cu ? *b(CHARACTER_CURSOR + pick) : 15u;
+    record[0x14] = cursor;
+    record[0x12] = pick;
+    record[0x13] = *b(PICK_COSTUMES + index);
+    record[cursor] = 0u;
+}
 uint32_t seen_name, seen_partner, seen_launch, seen_combos, seen_action;
 static void draw_partner(uint32_t caller)
 {
@@ -133,6 +167,7 @@ static uint32_t stub_random_online_count;
 static uint32_t stub_confirm_next_pick_slot = 0xffu;
 static bool stub_confirm_calls_random_online;
 static bool stub_confirm_hides_preview;
+static bool stub_confirm_increment_picks;
 static bool stub_hint_seen, stub_hint_value;
 static void test_hint_hook(bool visible) { stub_hint_seen = true; stub_hint_value = visible; }
 void sub_00134550(void) { recomp_runtime.registers.eax = stub_online ? 1u : 0u; }
@@ -153,6 +188,13 @@ void sub_00122FA0(void)
     if (stub_confirm_hides_preview && pick_slot < SELECT_PANEL_COUNT) {
         *b(SELECT_PREVIEW_VISIBLE_BASE + pick_slot * SELECT_PREVIEW_STRIDE) = 0u;
         *b(RECORD + RECORD_RANDOM_HIDDEN) = 1u;
+    }
+    if (stub_confirm_increment_picks && stub_confirm_ret != 0u) {
+        uint8_t *const rec = b(RECORD);
+        const uint32_t index = (rec[0x18] & 1u) * 7u + rec[0x17];
+        *b(PICKS + index) = stub_confirm_char;
+        *b(PICK_COSTUMES + index) = rec[0x13];
+        ++rec[0x17];
     }
     if (stub_confirm_next_pick_slot != 0xffu) pick_slot = stub_confirm_next_pick_slot;
     if (stub_confirm_calls_random_online) {
@@ -909,6 +951,208 @@ static void remove_files(const char *folder)
     remove_folder(folder);
 }
 
+static void test_random_restores(void)
+{
+    const uint8_t savedRow15 = *b(GRID + 15u * 20u);
+    const uint8_t savedRow16 = *b(GRID + 16u * 20u);
+    *b(GRID + 15u * 20u) = 0xffu;
+    *b(GRID + 16u * 20u) = CHRISTIE;
+    *b(CHARACTER_CURSOR + KASUMI) = 0u;
+    recomp_christie_set_enabled(true);
+
+    const uint32_t modes[] = {TIME_ATTACK, SURVIVAL, TAG_BATTLE, TEAM, VERSUS, SPARRING, 8u, 0x12u};
+    for (unsigned m = 0u; m < sizeof modes / sizeof modes[0]; ++m) {
+        *u(0x00df57b4u) = modes[m];
+        call(0x0011e640u, 1u, modes[m], 0u, 0u);
+        expect("restore grid stays 2x8 with Christie", *u(CURSOR_COUNT) == 16u &&
+            *b(CURSOR_GRID_ROW + 15u) == 16u);
+        uint8_t *record = b(RECORD);
+        memset(record, 0, 0x40u);
+        record[0x18] = 0u;
+        record[0x17] = 1u;
+        record[0x12] = 0x43u;
+        record[0x13] = 7u;
+        record[0x14] = 3u;
+        memset(b(PICKS), 0, 14u);
+        memset(b(RANDOM_FLAGS), 0, 14u);
+        memset(b(PICK_COSTUMES), 0, 14u);
+        *b(PICKS) = KASUMI;
+        *b(PICK_COSTUMES) = 4u;
+        *b(RANDOM_FLAGS) = 1u;
+        call(0x001207f0u, 1u, 0u, 0u, 0u);
+        expect("restore random uses the resolved fighter and costume",
+            record[0x12] == KASUMI && record[0x14] == 0u && record[0x13] == 4u &&
+            *b(PICKS) == KASUMI && *b(RANDOM_FLAGS) == 0u && *u(RECORD + 0x38u) == 4u);
+    }
+
+    /* Online restore uses the same resolved pick and leaves state 5. */
+    *u(0x00df57b4u) = 0x12u;
+    call(0x0011e640u, 1u, 0x12u, 0u, 0u);
+    uint8_t *record = b(RECORD);
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    record[0x12] = 0x43u;
+    record[0x13] = 9u;
+    *b(PICKS) = KASUMI;
+    *b(PICK_COSTUMES) = 2u;
+    *b(RANDOM_FLAGS) = 1u;
+    call(0x00121080u, 1u, 0u, 0u, 0u);
+    expect("online restore random uses the resolved fighter and costume",
+        record[0x12] == KASUMI && record[0x14] == 0u && record[0x13] == 2u &&
+        *b(PICKS) == KASUMI && *b(RANDOM_FLAGS) == 0u && *u(RECORD + 0x38u) == 5u);
+
+    /* A Random draw that really resolved to Christie keeps her and her costume. */
+    *u(0x00df57b4u) = VERSUS;
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    record[0x12] = 0x43u;
+    record[0x13] = 9u;
+    *b(PICKS) = CHRISTIE;
+    *b(PICK_COSTUMES) = 3u;
+    *b(RANDOM_FLAGS) = 1u;
+    call(0x001207f0u, 1u, 0u, 0u, 0u);
+    expect("resolved Christie random restores her own costume",
+        record[0x12] == CHRISTIE && record[0x14] == 15u && record[0x13] == 3u &&
+        *b(PICKS) == CHRISTIE && *b(RANDOM_FLAGS) == 0u);
+
+    /* An unresolved offline Random falls back to the record's pre-shortcut pick. */
+    *u(0x00df57b4u) = VERSUS;
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    record[0x12] = KASUMI;
+    record[0x13] = 5u;
+    record[0x14] = 0u;
+    *b(PICKS) = 0xffu;
+    *b(PICK_COSTUMES) = 0u;
+    *b(RANDOM_FLAGS) = 1u;
+    call(0x001207f0u, 1u, 0u, 0u, 0u);
+    expect("unresolved offline restore keeps pre-shortcut fighter",
+        record[0x12] == KASUMI && record[0x14] == 0u && record[0x13] == 5u &&
+        *b(PICKS) == KASUMI && *b(RANDOM_FLAGS) == 0u);
+
+    /* With Christie disabled the stock Random cursor remains, untouched. */
+    recomp_christie_set_enabled(false);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    expect("disabled grid keeps the stock random cursor", *b(CURSOR_GRID_ROW + 15u) == 15u);
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    *b(PICKS) = KASUMI;
+    *b(PICK_COSTUMES) = 4u;
+    *b(RANDOM_FLAGS) = 1u;
+    call(0x001207f0u, 1u, 0u, 0u, 0u);
+    expect("disabled restore keeps retail random state",
+        record[0x12] == 0xffu && record[0x14] == 15u && *b(PICKS) == 0xffu && *b(RANDOM_FLAGS) == 1u);
+
+    /* Cancelling a confirmed Random pick returns to the pre-shortcut record. */
+    recomp_christie_set_enabled(true);
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    record[0x12] = KASUMI;
+    record[0x13] = 3u;
+    record[0x14] = 0u;
+    record[0] = 5u;
+    record[15] = 9u;
+    record[0x31] = 1u;
+    *b(PICKS) = 0xffu;
+    *b(PICK_COSTUMES) = 0u;
+    *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_RANDOM) = 1u;
+    *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_PREVIEW_ACTIVE) = 0u;
+    *b(SELECT_PREVIEW_VISIBLE_BASE) = 0u;
+    pick_slot = 0u;
+    const uint32_t savedEsp = recomp_runtime.registers.esp;
+    recomp_runtime.registers.esp = STACK;
+    *u(STACK) = 0xdeadbeefu;
+    const bool cancelledRandom = recomp_christie_cancel_confirmation(RECORD, stub_cancel_original);
+    recomp_runtime.registers.esp = savedEsp;
+    expect("cancelled random restores the pre-shortcut record",
+        cancelledRandom &&
+        record[0x12] == KASUMI && record[0x14] == 0u && record[0x13] == 3u &&
+        record[0] == 5u && record[15] == 9u && record[0x31] == 0u &&
+        record[0x38] == 0u && record[0x17] == 0u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_RANDOM) == 0u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_PREVIEW_ACTIVE) == 1u &&
+        *b(SELECT_PREVIEW_VISIBLE_BASE) == 1u);
+
+    /* A cancelled concrete pick still keeps the guest confirmation undo. */
+    memset(record, 0, 0x40u);
+    record[0x18] = 0u;
+    record[0x17] = 1u;
+    record[0x12] = 0xffu;
+    record[0x13] = 9u;
+    record[0x14] = 5u;
+    record[0] = 7u;
+    *b(PICKS) = KASUMI;
+    *b(PICK_COSTUMES) = 6u;
+    recomp_runtime.registers.esp = STACK;
+    *u(STACK) = 0xdeadbeefu;
+    const bool cancelledConcrete = recomp_christie_cancel_confirmation(RECORD, stub_cancel_original);
+    recomp_runtime.registers.esp = savedEsp;
+    expect("cancelled concrete pick keeps the guest undo",
+        !cancelledConcrete &&
+        record[0x12] == KASUMI && record[0x14] == 0u && record[0x13] == 6u &&
+        record[0x38] == 0u && record[0x17] == 0u);
+
+    /* Multi-pick (Tag/Team): confirming Pick 1 via LT Random while hovering Fighter A,
+       then moving cursor to Fighter B for Pick 2 and cancelling Pick 1 restores Fighter A. */
+    *u(0x00df57b4u) = TAG_BATTLE;
+    *b(TAG_MATCH) = 1u;
+    call(0x0011e640u, 1u, TAG_BATTLE, 0u, 0u);
+    memset(record, 0, 0x40u);
+    memset(b(PICKS), 0, 14u);
+    memset(b(PICK_COSTUMES), 0, 14u);
+    record[0x18] = 0u;
+    record[0x17] = 0u;
+    record[0x12] = KASUMI;
+    record[0x13] = 3u;
+    record[0x14] = 0u;
+    record[0] = 5u;
+    *b(0x008a56dcu) = 1u;
+    *b(0x006e2264u + 1u * 8u) = 2u;
+    *u(0x0087d268u + 2u * 0x30u) = 0x4000u;
+    stub_online = false;
+    stub_confirm_ret = 1u;
+    stub_confirm_increment_picks = true;
+    stub_confirm_next_pick_slot = 2u;
+    pick_slot = 0u;
+    call(0x00123760u, 2u, 0x00df5698u, RECORD, 0u);
+    stub_confirm_increment_picks = false;
+    stub_confirm_next_pick_slot = 0xffu;
+    *u(0x0087d268u + 2u * 0x30u) = 0u;
+    /* Move cursor to Fighter B for Pick 2 before cancelling Pick 1. */
+    record[0x12] = *b(GRID + 3u * 20u);
+    record[0x13] = 7u;
+    record[0x14] = 3u;
+    record[0] = 1u;
+    record[3] = 2u;
+    pick_slot = 0u;
+    recomp_runtime.registers.esp = STACK;
+    *u(STACK) = 0xdeadbeefu;
+    const bool cancelledTagPick1 = recomp_christie_cancel_confirmation(RECORD, stub_cancel_original);
+    recomp_runtime.registers.esp = savedEsp;
+    expect("multi-pick cancel random restores pre-random fighter instead of pick 2 hover",
+        cancelledTagPick1 &&
+        record[0x17] == 0u && record[0x12] == KASUMI && record[0x14] == 0u &&
+        record[0x13] == 3u && record[0] == 5u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_RANDOM) == 0u &&
+        *b(SELECT_PANEL_STATE_BASE + SELECT_PANEL_PREVIEW_ACTIVE) == 1u &&
+        *b(SELECT_PREVIEW_VISIBLE_BASE) == 1u);
+    *b(TAG_MATCH) = 0u;
+
+    *b(GRID + 15u * 20u) = savedRow15;
+    *b(GRID + 16u * 20u) = savedRow16;
+    *u(0x00df57b4u) = VERSUS;
+    call(0x0011e640u, 1u, VERSUS, 0u, 0u);
+    pick_slot = 0u;
+}
+
 static void test_random_shortcut(void)
 {
     /* Retail 2x8 grid: row 15 is RANDOM (0xff). */
@@ -1502,6 +1746,7 @@ int main(void)
     *b(SIDE_CHARACTER + 0x94u) = KASUMI;
     expect("bass female intro vs kasumi", call(0x00110b70u, 1u, 0u, 0u, 0u) == 0xdbu);
     test_random_shortcut();
+    test_random_restores();
 
     test_combat_and_subtitles(folder);
 

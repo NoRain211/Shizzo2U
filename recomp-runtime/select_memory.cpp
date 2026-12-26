@@ -453,8 +453,8 @@ void cancel_confirmation()
     const uint32_t record = recomp_runtime.registers.esi;
     const bool track = offline() && pad_of(record) >= 0;
     const int8_t picksBefore = track ? static_cast<int8_t>(guest_byte(record + SELECT_RECORD_PICKS)) : 0;
-    sub_0011FF70();
-    if (!track) return;
+    const bool cancelledRandom = recomp_christie_cancel_confirmation(record, sub_0011FF70);
+    if (!track || cancelledRandom) return;
     const int8_t picksAfter = static_cast<int8_t>(guest_byte(record + SELECT_RECORD_PICKS));
     if (picksAfter >= picksBefore) return;
     const RecompRegisters saved = recomp_runtime.registers;

@@ -382,6 +382,12 @@ RecompFunction recomp_christie_lookup_manual(uint32_t address)
     if (stubChristieHook && address == 0x0011e410u) return stubChristieUnlockedRows;
     return nullptr;
 }
+bool stubChristieCancelledRandom = false;
+bool recomp_christie_cancel_confirmation(uint32_t, RecompFunction original)
+{
+    original();
+    return stubChristieCancelledRandom;
+}
 void sub_0011EE20(void)
 {
     uint8_t *fields = reinterpret_cast<uint8_t *>(recomp_memory(recomp_runtime.registers.ecx, RECORD_STRIDE));
@@ -786,6 +792,25 @@ bool test_virtual_row()
         recomp_runtime.registers.esi == RECORDS &&
         chosen[0] == RECOMP_COSTUME_UNSET,
         "cancel_confirmation clears confirmed swimsuit and preserves ABI");
+
+    /* Cancelling a Random pick that Christie restored to a DOAXBV-eligible
+       fighter must NOT clear that fighter's confirmed DOAXBV swimsuit choice
+       on the team (e.g. Pick 1 Kasumi in swimsuit, Pick 2 Random cancelled). */
+    chosen[0] = 2;
+    record(0)[0x17] = 2;
+    nextCharacter = 5u; /* Kasumi restored to grid */
+    nextCursor = 0u;
+    stubChristieCancelledRandom = true;
+    std::memset(stack, 0, sizeof stack);
+    recomp_runtime.registers.esp = STACK;
+    *recomp_memory_u32(STACK) = 0xdeadbeefu;
+    recomp_runtime.registers.eax = RECORDS - 0x18u;
+    recomp_runtime.registers.esi = RECORDS;
+    recomp_select_memory_lookup_manual(0x0011ff70u)();
+    stubChristieCancelledRandom = false;
+    check(record(0)[0x17] == 1 && chosen[0] == 2,
+        "cancel_confirmation preserves team swimsuit when cancelling a Random pick");
+    record(0)[0x17] = 0;
 
     /* Even if a swimsuit was still active (e.g. Start In Favorite or stale pick),
        opening the costume list on a regular costume restores stock immediately
