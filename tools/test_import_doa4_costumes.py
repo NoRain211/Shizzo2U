@@ -2471,6 +2471,85 @@ class Doa4LayoutTests(unittest.TestCase):
         self.assertEqual(heads["helae"], (b"aa-tpr", b"ae-cat"))
         self.assertNotIn("helac", heads)
 
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_leg_joints_use_continuous_xyzb1_and_skip_section_d(self):
+        np = costume_format.np
+        origins = {
+            0: np.zeros(3, dtype=np.float32),
+            2: np.array([0.0, 0.0, 0.0], dtype=np.float32),
+            6: np.array([0.08, -0.02, -0.02], dtype=np.float32),
+            7: np.array([0.08, -0.42, -0.02], dtype=np.float32),
+            8: np.array([0.14, 0.23, -0.04], dtype=np.float32),
+        }
+        verts = np.array([
+            [0.01, -0.05, -0.05, 0.0, 0.0, -1.0, 0.2, 0.3],
+            [0.01, -0.15, -0.05, 0.0, 0.0, -1.0, 0.2, 0.5],
+            [0.01, -0.30, -0.05, 0.0, 0.0, -1.0, 0.2, 0.8],
+        ], dtype=np.float32)
+        leg_w = np.array([
+            [0.123, 0.877],
+            [0.517, 0.483],
+            [0.931, 0.069],
+        ], dtype=np.float32)
+        knee_w = np.array([
+            [0.10, 0.70, 0.20],
+            [0.55, 0.35, 0.10],
+            [0.95, 0.05, 0.00],
+        ], dtype=np.float32)
+        arm_w = np.full((3, 2), [0.5, 0.5], dtype=np.float32)
+        mat = costume_doa4.x360.Material(
+            indices=np.array([0, 1, 2], dtype=np.int32),
+            texture=None,
+            colors=(1.0,) * 12 + (0.0,),
+            blend=False,
+            cull=False,
+        )
+        model = SimpleNamespace(
+            name="kas01",
+            high={0: 0},
+            low={0: 0},
+            shadow={b: 0 for b in range(15)},
+            extra={1: [], 9: []},
+            joint={6: 1, 7: 2, 8: 0},
+            origins=origins,
+            world=[np.eye(4, dtype=np.float32)] * 3,
+            bone={0: 8, 1: 6, 2: 7},
+            vertices=[verts.copy(), verts.copy(), verts.copy()],
+            mesh=[
+                costume_doa4.x360.Mesh(verts.copy(), arm_w, (8, 0), [mat]),
+                costume_doa4.x360.Mesh(verts.copy(), leg_w, (6, 2), [mat]),
+                costume_doa4.x360.Mesh(verts.copy(), knee_w, (7, 6, 2), [mat]),
+            ],
+            textures={},
+            base=3,
+            entries=[],
+            cats=[],
+            notes=[],
+            shortened=[],
+        )
+        tmpl = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(4)  # no section D joints
+        with mock.patch.object(costume_doa4, "morph_sets", return_value=[]), \
+             mock.patch.object(costume_doa4, "physics_section", return_value=b"\0\0\0\0"), \
+             mock.patch.object(costume_doa4, "physics_pool_bytes", return_value=0), \
+             mock.patch.object(costume_doa4, "apa_block", return_value=b"\0" * 16), \
+             mock.patch.object(costume_doa4, "check_physics_limits"), \
+             mock.patch.object(costume_doa4, "pose_tables", return_value=[]), \
+             mock.patch.object(costume_doa4, "apv_sets", return_value=[]):
+            cat = costume_doa4.make_cat(model, tmpl)
+            xpr = costume_doa4.make_xpr(model)
+            costume_doa4.verify_converted(model, tmpl, xpr, cat)
+        objs = costume_format.parse_xpr(xpr)[3]
+        self.assertEqual([ob.nw for ob in objs], [0, 1, 1])
+        v_thigh = np.frombuffer(xpr, "<f4", 3 * 9, objs[1].slots[0][1]).reshape(3, 9)
+        self.assertTrue(np.allclose(v_thigh[:, 3], [0.123, 0.517, 0.931], atol=1e-6))
+        self.assertTrue(np.array_equal(v_thigh[:, :3], verts[:, :3]))
+        self.assertTrue(np.array_equal(v_thigh[:, 4:9], verts[:, 3:8]))
+        v_knee = np.frombuffer(xpr, "<f4", 3 * 9, objs[2].slots[0][1]).reshape(3, 9)
+        self.assertTrue(np.allclose(v_knee[:, 3], [0.20, 0.60, 0.95], atol=1e-6))
+        dlists = costume_doa4.draws(cat)
+        self.assertEqual([e for e in dlists[1] if e[0] == 2], [(2, 6, 1), (2, 8, 2)])
+        self.assertEqual([a for _r, _fb, _ib, _obj, a, _b in costume_format.read_joints(cat)], [8])
+
 
 if __name__ == "__main__":
     unittest.main()
