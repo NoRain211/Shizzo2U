@@ -665,8 +665,10 @@ whose fight is not at its origin.
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
-- **Tatami.** `AQU` holds two mats and a sky dome, nothing else. The mats hang in
-  the open sky in DOA4's file too.
+- **Tatami.** `AQU` holds two mats (`obj 2` detailed, `obj 1` flat LOD) and a
+  sky dome (`obj 0`); DOA4's `0x8256c450` tiles the mats across `[-128, +128] m`
+  around the camera, and the converter reproduces that grid (`obj 2` within
+  `50 m`, `obj 1` beyond `50 m`).
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
   color levels are left out; bloom is converted (section 4.1). DOA4's
   collision files do not fit these stages (`AQU` and `POL` ship the same test
@@ -767,12 +769,16 @@ lights, or stage transitions exist in DOA4's code.
 alloc `0x8256c348`, shadow pass `0x8256c9b8`.
 - Endless `8 m` tatami mat grid (`0x8256c450`, table `0x82c16e18 = [2, 1]`):
   tiles `[-128, +128] m` around the camera with detailed `obj 2` inside `50 m`
-  (`dist^2 < 2500`) and flat LOD `obj 1` beyond `50 m` (`not converted`).
-- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)` (`not converted`, static dome only).
-- Light 0 `(x, z)` tracking fighter/camera center (`0x8256c160`) (`not converted`).
+  (`dist^2 < 2500`, 121 placements) and flat LOD `obj 1` beyond `50 m` (968
+  batched outer tiles) (`converted`).
+- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)`
+  (`not converted`, static `782 m` dome stays centered on the `8 m` arena).
+- Light 0 `(x, z)` tracking fighter/camera center (`0x8256c160`) (`not converted`;
+  stage uses static daylight lighting).
 - Fighter floor-dust particles (`0x826e3930`/`0x82706050` init, 300-particle
   pool in `0x8256c348`, `0x827061d0`/`0x82706e70` update, `0x8256caf0` draw;
-  scale `0.35`, tint `255, 235, 210` at `0x82ba5ef0`/`0x82ba5ff8`) (`not converted`).
+  scale `0.35`, tint `255, 235, 210` at `0x82ba5ef0`/`0x82ba5ff8`): `converted`
+  via `effects.particles` with a tinted procedural puff billboard.
 
 **Temple Hall (`TS2`) scripts.** Stage ID `30` (vtable `0x8228e500`): init
 `0x826e5860`, reset `0x826e5bc8`, update `0x826e5e80`, draw `0x826e60f8`, pool

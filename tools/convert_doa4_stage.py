@@ -650,6 +650,130 @@ def _shift_vb_y(le_vb: bytes, dy: float, stride: int) -> bytes:
     return bytes(out)
 
 
+def _synth_dust_texture(rgb: Tuple[int, int, int], size: int = 32) -> Tuple[int, bytes]:
+    """Build a Morton-swizzled A8R8G8B8 radial puff texture tinted to DOA4's stage dust RGB."""
+    r, g, b = rgb
+    linear = bytearray(size * size * 4)
+    half = (size - 1) * 0.5
+    for y in range(size):
+        dy = (y - half) / half
+        for x in range(size):
+            dx = (x - half) / half
+            falloff = max(0.0, 1.0 - (dx * dx + dy * dy))
+            alpha = int(round(255.0 * falloff * falloff))
+            struct.pack_into("<4B", linear, (y * size + x) * 4, b, g, r, alpha)
+    fmt = encode_xbox_d3d8_tex_format(XBOX_D3DFMT_A8R8G8B8, size, size, mip_levels=1)
+    return fmt, _morton_swizzle_2d(bytes(linear), size, size, 4)
+
+
+def _synth_dust_candidate() -> List[object]:
+    """Unlit double-sided quad for custom_stage_particles.c billboards (binding 3, 32 B/vert)."""
+    vb = b"".join(
+        struct.pack("<3fI4f", x, y, 0.0, 0xFFFFFFFF, u, v, u, v)
+        for x, y, u, v in ((-0.5, -0.5, 0.0, 1.0), (-0.5, 0.5, 0.0, 0.0), (0.5, -0.5, 1.0, 1.0), (0.5, 0.5, 1.0, 0.0))
+    )
+    ib = struct.pack("<4H", 0, 1, 2, 3)
+    part = _Submesh(0, 2, SYNTH_DUST_TEX, flags=0, blend=True, cutout=False, cull=False)
+    return [vb, ib, [part], (-0.5, 0.5, -0.5, 0.5, 0.0, 0.0), 3]
+
+
+def _batch_tiled_candidate(cand: List[object], offsets: List[Tuple[float, float]]) -> List[List[object]]:
+    """Duplicate one static candidate at XZ offsets into <=65535-vertex batched OBJ blocks."""
+    le_vb, le_ib, parts, _, binding = cand
+    stride = _VERTEX_STRIDE[binding]
+    v_per_tile = len(le_vb) // stride
+    base_idx = struct.unpack(f"<{len(le_ib) // 2}H", le_ib)
+    max_per_batch = max(1, 0xFFFE // max(1, v_per_tile))
+    batches: List[List[object]] = []
+    for start in range(0, len(offsets), max_per_batch):
+        chunk = offsets[start : start + max_per_batch]
+        vb_parts: List[bytes] = []
+        strips_by_part: List[List[List[int]]] = [[] for _ in parts]
+        for tile_i, (dx, dz) in enumerate(chunk):
+            vb_parts.append(_place_vertices(le_vb, stride, False, (*IDENTITY[:12], dx, 0.0, dz, 1.0)))
+            vbase = tile_i * v_per_tile
+            for pi, part in enumerate(parts):
+                strips_by_part[pi].append([n + vbase for n in base_idx[part.start : part.start + part.count + 2]])
+        new_vb = b"".join(vb_parts)
+        new_ib = b""
+        new_parts: List[_Submesh] = []
+        for part, strips in zip(parts, strips_by_part):
+            stitched = _stitch_strips(strips)
+            new_parts.append(part._replace(start=len(new_ib) // 2, count=len(stitched) // 2 - 2))
+            new_ib += stitched
+        batches.append([new_vb, new_ib, new_parts, _vb_bounds(new_vb, stride), binding])
+    return batches
+
+
+def _aqu_mat_grid(candidates: List[List[object]], movers: Dict[int, List[List[object]]]) -> None:
+    """DOA4 AQU 0x8256c450: keep obj 1 as 1x1, 2x2 and 4x4 LOD tiles (2,752 verts max) for instancing."""
+    if 1 not in movers or 2 not in movers:
+        return
+    base = movers[1]
+    for size, key in ((2, -2), (4, -4)):
+        offsets = [(float(ix * 8), float(iz * 8)) for ix in range(size) for iz in range(size)]
+        movers[key] = [batch for cand in base for batch in _batch_tiled_candidate(cand, offsets)]
+
+
+def _floor_dust_manifest(code: str, dust_model: int) -> Dict[str, object]:
+    """effects.particles for DOA4's shared fighter floor dust (0x82706050, 0x82ba5ef0/5ff8).
+
+    shortcut: DOA4's particle curves are approximated on DOA3's custom_stage_particles presets;
+    the scale factor and tint RGB come directly from DOA4 0x82ba5ef0 and 0x82ba5ff8.
+    """
+    scale, _ = FLOOR_DUST[code]
+    def preset(s0: float, s1: float, s2: float, alpha: float, life: int, vy: float = 0.015) -> Dict[str, object]:
+        t0, t1, t2 = max(2, life // 4), max(4, life // 2), max(6, (life * 3) // 4)
+        return {
+            "times": [t0, t1, t2],
+            "velocities": [[0.0, vy, 0.0], [0.0, vy * 0.6, 0.0], [0.0, vy * 0.2, 0.0]],
+            "scales": [[s0, s0], [s1, s1], [s1 * 1.15, s1 * 1.15], [s2, s2], [s2 * 1.1, s2 * 1.1]],
+            "alpha": alpha, "alpha_mul": 1.0, "t_grow": 0, "t_fade": t1, "life": life,
+        }
+    return {
+        "frame_models": [-1] * 16,
+        "cloud_model": dust_model,
+        "speck_models": [-1, -1],
+        "scale_factor": scale,
+        "cloud_sphere_scale": 10.0,
+        "presets": [
+            preset(0.45, 0.95, 1.35, 0.42, 26),        # 0: slide
+            preset(0.70, 1.40, 1.95, 0.50, 32, 0.022), # 1: knockdown
+            preset(0.35, 0.70, 1.00, 0.32, 20),        # 2: step
+            preset(0.45, 0.90, 1.30, 0.38, 22),        # 3: dash
+            preset(0.50, 1.05, 1.45, 0.40, 24, 0.020), # 4: jump
+            preset(0.40, 0.80, 1.15, 0.35, 22),        # 5: hand brace / land
+            preset(0.75, 1.55, 2.15, 0.52, 34, 0.025), # 6: slam
+        ],
+    }
+
+
+def _aqu_placements(movers: Dict[int, List[int]]) -> List[Dict[str, object]]:
+    """DOA4 AQU 0x8256c450: 8 m grid across [-128, +128] m, obj 2 inside 50 m and obj 1 (4x4/2x2/1x1) outside."""
+    placements = [
+        {"model_index": model_index, "pos": [float(dx), 0.0, float(dz)]}
+        for model_index in movers.get(2, ())
+        for dx in range(-48, 56, 8)
+        for dz in range(-48, 56, 8)
+        if dx * dx + dz * dz < 2500
+    ]
+    coords = range(-16, 17)
+    outer = {(ix, iz) for ix in coords for iz in coords if (ix * 8) ** 2 + (iz * 8) ** 2 >= 2500}
+    for size, key in ((4, -4), (2, -2), (1, 1)):
+        models = movers.get(key, ())
+        if not models:
+            continue
+        for ix in coords:
+            for iz in coords:
+                block = [(ix + ox, iz + oz) for ox in range(size) for oz in range(size)]
+                if all(cell in outer for cell in block):
+                    for cell in block:
+                        outer.remove(cell)
+                    for model_index in models:
+                        placements.append({"model_index": model_index, "pos": [float(ix * 8), 0.0, float(iz * 8)]})
+    return placements
+
+
 def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[bytes, Dict[str, object]]:
     """Convert a DOA4 XPR2 stage_<CODE>.tp into a DOA2U XPR0 stage.xpr binary."""
     info = inspector.parse_xpr2(tp_buf)
@@ -662,6 +786,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
     moving = CAR_OBJECTS.get(stage_code, set()).union(*(book[1] for book in FLIPBOOKS.get(stage_code, ())))
+    if stage_code == "AQU":
+        moving |= {1, 2}
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
     for obj_idx, obj in enumerate(info.obj_geos):
         if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
@@ -765,6 +891,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                 cand[0] = _shift_vb_y(vb_bytes, -0.05, stride)
                 cand[3] = (b[0], b[1], b[2] - 0.05, b[3] - 0.05, b[4], b[5])
 
+    if stage_code == "AQU":
+        _aqu_mat_grid(candidates, movers)
+
     if stage_code == "POL":
         # shortcut: the upper gallery is open above its cornice. Mirror the
         # existing fresco across the opening until a separate roof mesh is found.
@@ -791,10 +920,19 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
         mover_models[obj_idx] = list(range(len(candidates), len(candidates) + len(own)))
         candidates.extend(own)
 
+    dust_model: Optional[int] = None
+    if stage_code in FLOOR_DUST:
+        dust_model = len(candidates)
+        candidates.append(_synth_dust_candidate())
+
     # 2. Only textures bound by retained draws consume slot space.
     used = sorted({tex for _, _, parts, _, _ in candidates for part in parts
-                   for tex in (part.diffuse, *(extra.texture for extra in part.maps))})
+                   for tex in (part.diffuse, *(extra.texture for extra in part.maps)) if tex >= 0})
     tex_index = {tex: i for i, tex in enumerate(used)}
+    synth_texs: List[Tuple[int, bytes]] = []
+    if dust_model is not None:
+        tex_index[SYNTH_DUST_TEX] = len(used) + len(synth_texs)
+        synth_texs.append(_synth_dust_texture(FLOOR_DUST[stage_code][1]))
     converted_vbs: List[bytes] = []
     obj_blocks: List[Tuple[bytearray, int, int]] = []
     total_verts = 0
@@ -821,7 +959,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
 
     # 3. Assemble MDL\0 inside XPR0 UserData (starts at file offset 0x14).
     obj_cnt = len(obj_blocks)
-    tex_cnt = len(used)
+    tex_cnt = len(used) + len(synth_texs)
     mdl_header_size = 20 + obj_cnt * 4
     mdl_buf = bytearray(mdl_header_size)
     struct.pack_into("<4sIIII", mdl_buf, 0, b"MDL\x00", obj_cnt, tex_cnt, 0, obj_cnt)
@@ -867,6 +1005,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
                 fmt = encode_xbox_d3d8_tex_format(xfmt, tw, th, mip_levels=len(chain))
             mips.append(tdata)
         converted_texs.append((fmt, b"".join(mips)))
+    converted_texs.extend(synth_texs)
 
     # 4. Build data section (128-byte aligned blobs) and XPR0 D3D8 resource descriptors.
     data_section = bytearray()
@@ -915,6 +1054,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "") -> Tuple[
         "shapes": [{struct.unpack_from("<3f", cand[0], i * _VERTEX_STRIDE[cand[4]])
                     for i in set(struct.unpack(f"<{len(cand[1]) // 2}H", cand[1]))} for cand in candidates],
         "movers": mover_models,
+        "dust_model": dust_model,
     }
     return bytes(out), stats
 
@@ -1053,6 +1193,11 @@ SCROLLS = {"CP": {0x160: 512}}
 IN_PLACE = {"CP": {0x172}}
 # Objects drawn only by custom projection shaders (RAY 146: moving spotlights in 0x82689a70/0x82689b60).
 SKIP_OBJECTS = {"RAY": {146}}
+# Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
+FLOOR_DUST: Dict[str, Tuple[float, Tuple[int, int, int]]] = {
+    "AQU": (0.35, (255, 235, 210)),
+}
+SYNTH_DUST_TEX = -1
 
 
 def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
@@ -1287,12 +1432,18 @@ def _fade_effects(shapes, outline, moving=frozenset()) -> Dict[str, object]:
     return {"fade": {"reach": 0.0, "rate": 0.1, "pieces": pieces}}
 
 
-def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict[int, List[int]]] = None) -> Dict[str, object]:
+def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict[int, List[int]]] = None,
+                   dust_model: Optional[int] = None) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
     outline = ARENAS.get(code, ARENAS["AQU"])
     movers = movers or {}
     moving = {i for models in movers.values() for i in models}
+    if dust_model is not None:
+        moving.add(dust_model)
+    models = [{"model_index": i} for i in range(len(shapes)) if i not in moving]
+    if code == "AQU" and 2 in movers:
+        models.extend(_aqu_placements(movers))
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},
@@ -1300,7 +1451,7 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
         "thumbnail_stage_id": meta.get("thumbnail_stage_id", 18),
         "shadow_intensity": 0.25,
         "lighting": DOA4_LIGHTING.get(code, _DEFAULT_LIGHTING),
-        "models": [{"model_index": i} for i in range(len(shapes)) if i not in moving],
+        "models": models,
         "areas": [{
             "subarea_index": 0, "grid_w": 83, "grid_h": 83, "cell_size": 0.25, "height_scale": 1024.0, "base_y": 0.0,
             "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25, "wall_count": len(outline), "allow_fall": False,
@@ -1308,10 +1459,16 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
     }
     if meta.get("fade_walls"):
         manifest["effects"] = _fade_effects(shapes, outline, moving)
-    if movers:
+    if code in CAR_OBJECTS and movers:
         effects, origin = manifest.setdefault("effects", {}), meta.get("origin", (0.0, 0.0, 0.0))
         effects["traffic"] = _traffic(movers, origin)
-        effects["flipbooks"] = _flipbooks(code, movers, shapes, effects["fade"]["pieces"], origin, outline)
+    if code in FLIPBOOKS and movers:
+        effects, origin = manifest.setdefault("effects", {}), meta.get("origin", (0.0, 0.0, 0.0))
+        pieces = effects.get("fade", {}).get("pieces", ())
+        effects["flipbooks"] = _flipbooks(code, movers, shapes, pieces, origin, outline)
+    if dust_model is not None:
+        effects = manifest.setdefault("effects", {})
+        effects["particles"] = _floor_dust_manifest(code, dust_model)
     return manifest
 
 
@@ -1334,7 +1491,7 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
     (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(outline))
-    manifest = build_manifest(code, name, stats["shapes"], stats["movers"])
+    manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"))
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats
 
