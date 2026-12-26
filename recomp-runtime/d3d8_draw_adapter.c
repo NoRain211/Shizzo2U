@@ -176,9 +176,9 @@ static uint32_t stream_vertices(uint32_t first, uint32_t *stride)
 /* Grow-only buffers. Slots: 0 indices, 1 packed vertices, 2 widened lines or
    point sprites, 3 distortion vertices; a draw can chain 1 -> 3 and 0 -> 2.
    Pieces use their own slot 4 so their index copy cannot clobber a widened
-   line's vertices. */
-static uint8_t *draw_scratch[5];
-static size_t draw_scratch_size[5];
+   line's vertices, and compacted draws use 5 and 6 as their source may be 0 or 1. */
+static uint8_t *draw_scratch[7];
+static size_t draw_scratch_size[7];
 
 typedef struct BoundTexture {
     RecompD3dTextureDesc desc;
@@ -2033,6 +2033,38 @@ static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t in
     }
 }
 
+/* A stage draw can index a few dozen vertices scattered over thousands. Keep
+   only those, in their order: every later pass copies, uploads or scans the
+   whole range, once per output frame. */
+static void compact_vertices(RecompD3dPresenterDrawCommand *draw)
+{
+    static uint16_t remap[65536];
+    uint64_t used[65536u / 64u];
+    const uint32_t stride = draw->vertex_stride, words = (draw->vertex_count + 63u) / 64u;
+    const uint8_t *source = draw->vertex_bytes;
+    const uint16_t *index = draw->index_bytes;
+    memset(used, 0, words * sizeof used[0]);
+    for (uint32_t i = 0u; i < draw->index_count; ++i) used[index[i] / 64u] |= 1ull << (index[i] % 64u);
+    uint8_t *vertices = scratch(5u, (size_t)draw->index_count * stride);
+    uint16_t *indices = (uint16_t *)(void *)scratch(6u, (size_t)draw->index_count * sizeof *indices);
+    uint32_t count = 0u, set = 2166136261u;
+    for (uint32_t w = 0u; w < words; ++w) {
+        set = (set ^ (uint32_t)used[w]) * 16777619u;
+        set = (set ^ (uint32_t)(used[w] >> 32u)) * 16777619u;
+        uint32_t v = w * 64u;
+        for (uint64_t bits = used[w]; bits != 0u; bits >>= 1u, ++v) {
+            if ((bits & 1u) == 0u) continue;
+            memcpy(vertices + (size_t)count * stride, source + (size_t)v * stride, stride);
+            remap[v] = (uint16_t)count++;
+        }
+    }
+    for (uint32_t i = 0u; i < draw->index_count; ++i) indices[i] = remap[index[i]];
+    draw->vertex_bytes = vertices;
+    draw->index_bytes = indices;
+    draw->vertex_count = count;
+    draw->interp_source.vertex_set = set;
+}
+
 static uint32_t count_nonfinite(const float *values, uint32_t count)
 {
     uint32_t nonfinite = 0u;
@@ -2349,6 +2381,10 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
             return;
         }
     }
+    /* After the intercept, which knows the costume draws by their original vertices.
+       A draw uses at most index_count of them, so this always drops over half. */
+    if (index_address != 0u && draw->primitive_type >= 5u && draw->primitive_type <= 7u &&
+        !layout.pretransformed && draw->vertex_count > 2u * draw->index_count) compact_vertices(draw);
     if (native_line) {
         draw->line_width = line_width();
         draw->line_antialias = state->edge_antialias != 0u;

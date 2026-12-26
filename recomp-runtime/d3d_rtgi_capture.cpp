@@ -128,7 +128,7 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         const uint32_t index = indexAt(i);
         if (index < draw.vertex_count) marks[index / 64] |= 1ull << (index % 64);
     }
-    uint64_t usedHash = 14695981039346656037ull;
+    uint64_t usedHash = 14695981039346656037ull ^ draw.interp_source.vertex_set;
     uint32_t vertexCount = 0;
     for (uint32_t w = 0; w < markWords; ++w) {
         usedHash = (usedHash ^ marks[w]) * 1099511628211ull;

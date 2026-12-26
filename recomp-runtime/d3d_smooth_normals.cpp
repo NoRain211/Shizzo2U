@@ -223,7 +223,7 @@ RecompSmoothNormalsResult RecompSmoothNormalsCache::lookup(
     const auto *indices = static_cast<const uint16_t *>(draw.index_bytes);
     const size_t index_size = static_cast<size_t>(draw.index_count) * sizeof(uint16_t);
     const uint32_t shape[] = {
-        draw.interp_source.vertex_address, draw.vertex_count, draw.index_count,
+        draw.interp_source.vertex_address, draw.interp_source.vertex_set, draw.vertex_count, draw.index_count,
         draw.fvf, draw.vertex_stride, draw.primitive_type
     };
     uint64_t slot = 0xcbf29ce484222325ull;

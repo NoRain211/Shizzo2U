@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_smooth_normals.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 int main()
 {
@@ -62,6 +64,24 @@ int main()
     if (!second_lookup.smoothed || cache.hits() != 1u || second_lookup.bytes != first_lookup.bytes) return 14;
     const auto off_lookup = cache.lookup(draw, layout, false);
     if (off_lookup.smoothed || off_lookup.bytes != v) return 15;
+
+    /* Draws left with alike shapes by compaction (vertex_set) take separate slots, so more than
+       a slot's eight of them from one buffer stay cached instead of evicting each other. */
+    {
+        RecompSmoothNormalsCache parts_cache;
+        std::vector<std::array<Vertex, 6>> parts(12u);
+        for (uint32_t pass = 0u; pass < 6u; ++pass) {
+            for (uint32_t i = 0u; i < 12u; ++i) {
+                std::memcpy(parts[i].data(), v, sizeof v);
+                for (Vertex &vertex : parts[i]) vertex.position[0] += static_cast<float>(i);
+                RecompD3dPresenterDrawCommand part = draw;
+                part.vertex_bytes = parts[i].data();
+                part.interp_source.vertex_set = i + 1u;
+                if (!parts_cache.lookup(part, layout, true).smoothed) return 18;
+            }
+        }
+        if (parts_cache.misses() != 12u) return 19;
+    }
 
     /* Dynamic CPU-deformed meshes that mutate every frame bypass welding after 4 consecutive misses. */
     Vertex dyn[6];
