@@ -319,7 +319,12 @@ void test_combat_and_subtitles(const char *folder)
     *b(her + 0x37u) = 13u;
     *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
     call(0x0010eff0u, 1u, 0u, 0u, 0u);
-    expect("her charge ends in its strike", *(uint16_t *)(void *)b(her + 0x32u) == 0x117u);
+    expect("an older import's charge ends in its strike", *(uint16_t *)(void *)b(her + 0x32u) == 0x117u);
+    *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
+    end_entry_move = 0u;
+    call(0x0010eff0u, 1u, 0u, 0u, 0u);
+    end_entry_move = 0x16au;
+    expect("a current import's charge ends standing", *(uint16_t *)(void *)b(her + 0x32u) == 0u);
     *b(her + 0x37u) = 9u;
     *(uint16_t *)(void *)b(her + 0x32u) = 0x116u;
     call(0x0010eff0u, 1u, 0u, 0u, 0u);

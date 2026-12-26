@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic tests for optional game image discovery, prompting, and import hooks."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import disc_source
+import import_christie
 import optional_discs
 from test_import_soundtrack import ctr_image
 
@@ -427,6 +429,18 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertEqual(legacy_plan["doa4"]["missing"], ["christie-slopes"])
         for name in ("tag_ch.mot", "tag_hc.mot", "helena_cameras.bin"):
             (christie_dir / name).write_bytes(b"data")
+
+        # An outdated christie.bin is imported again, with the remembered DOA4 disc for her slope throws.
+        self.assertIn("christie", optional_discs.missing_assets(self.root, "doa3"))
+        refresh = Mock(return_value=0)
+        optional_discs._import_christie(self.root, doa3, refresh, {"doa3": doa3})
+        self.assertEqual(refresh.call_args.args[0][-2:], ["--doa4", str(doa4.resolve())])
+        with patch.object(Path, "read_bytes", side_effect=PermissionError):
+            self.assertTrue(optional_discs._christie_current(self.root))
+        current = hashlib.sha256(b"data").hexdigest()
+        for results in ("RESULTS", "RESULTS_DOA4"):
+            with patch.dict(getattr(import_christie, results), {"christie.bin": current}):
+                self.assertNotIn("christie", optional_discs.missing_assets(self.root, "doa3"))
 
         with patch("optional_discs.discover_discs", return_value={}):
             plan2 = {entry["id"]: entry for entry in optional_discs.plan_optional_discs(self.root)}

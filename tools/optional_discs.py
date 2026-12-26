@@ -7,6 +7,7 @@ entry point shares one fast, targeted search and one extensible per-disc asset r
 """
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,11 +93,24 @@ def _has_christie_core(root):
     return all((out / name).is_file() for name in _CHRISTIE_CORE_FILES)
 
 
+def _christie_current(root):
+    """True when christie.bin is the one this version's importer writes."""
+    import import_christie
+
+    try:
+        data = (Path(root) / "private" / "christie" / "christie.bin").read_bytes()
+    except OSError:
+        return True  # the importer could not replace an unreadable file either
+    return hashlib.sha256(data).hexdigest() in (
+        import_christie.RESULTS["christie.bin"], import_christie.RESULTS_DOA4["christie.bin"])
+
+
 def _has_christie(root):
     if not _christie_available(root):
         return True
     out = Path(root) / "private" / "christie"
-    return _has_christie_core(root) and all((out / name).is_file() for name in _CHRISTIE_PAIR_THROW_FILES)
+    return (_has_christie_core(root) and all((out / name).is_file() for name in _CHRISTIE_PAIR_THROW_FILES)
+            and _christie_current(root))
 
 
 def _has_christie_slope_throws(root):
@@ -261,7 +275,8 @@ def _import_christie(root, disc_path, run, all_discs=None):
         "--disc",
         str(_christie_disc_dir(root)),
     ]
-    doa4 = (all_discs or {}).get("doa4")
+    # Without the DOA4 disc a refresh would drop her slope throws.
+    doa4 = (all_discs or {}).get("doa4") or remembered_discs(root, needed=("doa4",)).get("doa4")
     if doa4:
         cmd.extend(["--doa4", str(doa4)])
     return run(cmd)
