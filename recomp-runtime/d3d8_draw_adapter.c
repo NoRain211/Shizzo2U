@@ -11,6 +11,7 @@
 #include "scene_freeze_adapter.h"
 #include "stop_report.h"
 #include "xbox_memory_layout.h"
+#include "xdk5849_config.h"
 
 #include <float.h>
 #include <math.h>
@@ -28,12 +29,16 @@
 #define RECOMP_NOINLINE __attribute__((noinline))
 #endif
 
-/* 5849 API layout verified from instructions in the selected DOA2 image. */
+/* 5849 API layout verified from instructions in the selected XDK 5849 image. */
 enum {
-    DIRTY = 0x355058u, STAGES = 0x355060u, PIXEL_SHADOW = 0x355260u,
-    STREAMS = 0x3579a8u, PIXEL_HANDLE = 0x784u,
+    PIXEL_HANDLE = 0x784u,
     PIXEL_DEFINITION_SIZE = 0xf0u,
 };
+
+#define DIRTY (recomp_xdk5849_config()->d3d8.dirty)
+#define STAGES (DIRTY + 0x008u)
+#define PIXEL_SHADOW (DIRTY + 0x208u)
+#define STREAMS (recomp_xdk5849_config()->d3d8.streams)
 
 static uint32_t definition(uint32_t handle)
 {
@@ -103,7 +108,7 @@ static void pixel_set(void)
         *recomp_memory_u32(DIRTY) |= 0x4000u;
         if ((*recomp_memory_u32(device + 8u) & 0x10u) == 0u) {
             memcpy(recomp_memory_fast(PIXEL_SHADOW, 0xe4u), w, 0xe4u);
-            *recomp_memory_u32(0x355480u) = w[0xd8u / 4u];
+            *recomp_memory_u32(DIRTY + 0x428u) = w[0xd8u / 4u];
         }
         for (uint32_t i = 0u; i < 8u; ++i) {
             pixel_method(0x40260u + i * 4u, w[i]);
@@ -475,8 +480,8 @@ static bool luminance_tint(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     /* An absent specular attribute reads zero (0x3493de), as for the distortion pass. */
     if (!draw->has_texture || ((draw->fvf >> 8u) & 15u) != 1u ||
         *recomp_memory_u32(device + 0x788u) != 0u || *recomp_memory_u32(device + 0x790u) != 1u ||
-        *recomp_memory_u32(0x3553d0u) != 0u ||
-        ((draw->fvf & 0x80u) != 0u && *recomp_memory_u32(0x3553fcu) != 0u)) return false;
+        *recomp_memory_u32(DIRTY + 0x378u) != 0u ||
+        ((draw->fvf & 0x80u) != 0u && *recomp_memory_u32(DIRTY + 0x3a4u) != 0u)) return false;
     for (uint32_t i = 0u; i < sizeof sampler / sizeof sampler[0]; ++i)
         if (*recomp_memory_u32(STAGES + sampler[i][0] * 4u) != sampler[i][1]) return false;
     const RecompD3dRenderStateModel *state = recomp_d3d8_state_model();
@@ -509,7 +514,7 @@ static bool distortion_shader(uint32_t device)
     const uint32_t data = definition(handle);
     for (uint32_t i = 0u; i < sizeof words / sizeof words[0]; ++i)
         if (*recomp_memory_u32(data + words[i][0]) != words[i][1]) return false;
-    return *recomp_memory_u32(0x3553d0u) == 0u;
+    return *recomp_memory_u32(DIRTY + 0x378u) == 0u;
 }
 
 /* DOT_ST samples t2 at (dot(tc1.str, n), dot(tc2.str, n)) with n the signed
@@ -632,7 +637,7 @@ static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawComma
             map.bits_per_pixel, stage[0][RECOMP_D3D_TSS_COLORSIGN], draw->has_texture, mask.bound);
     /* shortcut: water V1 is oD1 only as observed with SPECULARENABLE on; other
        states stop until the hardware's V1 source without it is known. */
-    if (water && *recomp_memory_u32(0x3553fcu) == 0u) recomp_stop(2, "d3d8:stage-water-specular");
+    if (water && *recomp_memory_u32(DIRTY + 0x3a4u) == 0u) recomp_stop(2, "d3d8:stage-water-specular");
     draw->alpha_mask = map;
     draw->alpha_mask_bytes = map_bytes;
     draw->alpha_mask_byte_count = map_byte_count;
@@ -656,11 +661,11 @@ static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawComma
        fog unit subtracts 1 from the bias: f = bias - 1 + scale * oFog.
        shortcut: the minus-one bias is inferred from D3D fog semantics, not
        measured; compare against a capture if the effect fades wrongly. */
-    const uint32_t fog = *recomp_memory_u32(0x3553d0u), mode = *recomp_memory_u32(0x3553d4u);
+    const uint32_t fog = *recomp_memory_u32(DIRTY + 0x378u), mode = *recomp_memory_u32(DIRTY + 0x37cu);
     float bias = 0.0f, scale = 1.0f;
     if (fog != 0u && mode == 3u) {
         float range[2];
-        recomp_guest_load(range, 0x3553d8u, sizeof range);
+        recomp_guest_load(range, DIRTY + 0x380u, sizeof range);
         scale = range[1] != range[0] ? 1.0f / (range[1] - range[0]) : 8192.0f;
         bias = range[1] * scale;
         scale = -scale;
@@ -673,7 +678,7 @@ static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawComma
     draw->bump_fog[0] = bias;
     draw->bump_fog[1] = scale;
     draw->bump_fog[2] = fog != 0u ? 1.0f : 0.0f;
-    draw->fog_color = *recomp_memory_u32(0x355488u);
+    draw->fog_color = *recomp_memory_u32(DIRTY + 0x430u);
     draw->bump_env = true;
     draw->bump_water = water;
 }
@@ -725,13 +730,13 @@ static bool stage0_select(const uint32_t *stage, float select[4], bool *alpha_tf
 static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw, RecompD3d8SceneLights *scene_lights)
 {
-    if (layout->pretransformed || *recomp_memory_u32(0x3553f8u) == 0u) return;
+    if (layout->pretransformed || *recomp_memory_u32(DIRTY + 0x3a0u) == 0u) return;
     /* Missing FVF colors resolve to material even when COLORVERTEX is enabled. */
     /* shortcut: vertex-color sources and two-sided lighting need additional presenter inputs. */
     if (layout->normal_offset == RECOMP_D3D_FVF_ABSENT ||
         layout->diffuse_offset != RECOMP_D3D_FVF_ABSENT ||
         layout->specular_offset != RECOMP_D3D_FVF_ABSENT ||
-        *recomp_memory_u32(0x355494u) != 0u)
+        *recomp_memory_u32(DIRTY + 0x43cu) != 0u)
         recomp_stop(2, "d3d8:lighting-layout-or-source");
     /* Inline Simple setters bypass the guest shadow; absent state retains the SDK smooth default. */
     uint32_t shade = 0x1d01u;
@@ -757,7 +762,7 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
     /* shortcut: sign saturation is observed for vertex-color passthrough, not
        material alpha; verify on hardware if a lit NaN alpha looks wrong. */
     if (isnan(material[3])) material[3] = signbit(material[3]) ? 0.0f : 1.0f;
-    const bool specular = *recomp_memory_u32(0x3553fcu) != 0u || (*recomp_memory_u32(device + 8u) & 0x40u) != 0u;
+    const bool specular = *recomp_memory_u32(DIRTY + 0x3a4u) != 0u || (*recomp_memory_u32(device + 8u) & 0x40u) != 0u;
     /* The light upload (0x34fb90) reads diffuse, ambient and specular RGB;
        0x34fc80 reads emissive RGB and diffuse alpha; the specular LUT
        (0x34fe40) reads power. Specular terms and the ambient, specular and
@@ -769,7 +774,7 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         memcpy(&bits, &material[i], sizeof bits);
         if (used && !isfinite(material[i])) recomp_stop(2, "d3d8:lighting-material:%u:%08x", i, bits);
     }
-    const uint32_t ambient = *recomp_memory_u32(0x35542cu);
+    const uint32_t ambient = *recomp_memory_u32(DIRTY + 0x3d4u);
     if (scene_lights != NULL) {
         scene_lights->valid = true;
         scene_lights->specular_enabled = specular;
@@ -844,7 +849,7 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         }
     }
     if (specular) {
-        if (*recomp_memory_u32(0x355400u) != 0u) recomp_stop(2, "d3d8:lighting-local-viewer");
+        if (*recomp_memory_u32(DIRTY + 0x3a8u) != 0u) recomp_stop(2, "d3d8:lighting-local-viewer");
         float view_storage[16];
         const float *view = draw->has_interp_transforms ? draw->interp_view : view_storage;
         if (!draw->has_interp_transforms) recomp_guest_load(view_storage, device + 0xc60u, sizeof view_storage);
@@ -854,7 +859,7 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         /* shortcut: zero power uses epsilon until the presenter has a separate specular-enable bit. */
         result->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
     }
-    result->normalize = *recomp_memory_u32(0x355498u) != 0u;
+    result->normalize = *recomp_memory_u32(DIRTY + 0x440u) != 0u;
     result->stage_mode = result->enabled = true;
 }
 
@@ -947,7 +952,7 @@ static bool reflection_inputs(uint32_t device, uint32_t texture_matrix, uint32_t
     float world_storage[16], view_storage[16];
     const float *view = draw->has_interp_transforms ? draw->interp_view : view_storage;
     if (!draw->has_interp_transforms) recomp_guest_load(view_storage, device + 0xc60u, sizeof view_storage);
-    draw->reflection_normalize = *recomp_memory_u32(0x355498u) != 0u;
+    draw->reflection_normalize = *recomp_memory_u32(DIRTY + 0x440u) != 0u;
     /* 0x3502d0 uploads world-view and normal matrices for every blend influence. */
     for (uint32_t i = 0u; i <= draw->blend_weight_count; ++i) {
         float *wv = i == 0u ? draw->reflection_world_view : draw->reflection_blend_world_view[i - 1u];
@@ -1122,7 +1127,7 @@ static void projected_stages(uint32_t device, const uint32_t stage[4][32],
 {
     /* Lighting was skipped, so stage 0 must not read lit RGB: SELECTARG1(TEXTURE) color
        and SELECTARG1(DIFFUSE or CURRENT) alpha. */
-    const bool lit = *recomp_memory_u32(0x3553f8u) != 0u;
+    const bool lit = *recomp_memory_u32(DIRTY + 0x3a0u) != 0u;
     if (stage[0][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0x103u || stage[0][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u ||
         draw->texture.linear ||
         (lit && (stage[0][RECOMP_D3D_TSS_COLOROP] != 2u || stage[0][RECOMP_D3D_TSS_COLORARG1] != 2u ||
@@ -1230,7 +1235,8 @@ static bool fixed_stage0_combine(const uint32_t *s0, const RecompD3dVertexLayout
         (s0[RECOMP_D3D_TSS_COLORARG2] == 0u || s0[RECOMP_D3D_TSS_COLORARG2] == 1u);
     const bool alpha_modulate = s0[RECOMP_D3D_TSS_ALPHAOP] == 4u && s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u &&
         (s0[RECOMP_D3D_TSS_ALPHAARG2] == 0u || s0[RECOMP_D3D_TSS_ALPHAARG2] == 1u);
-    const bool texture_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u;
+    const bool texture_alpha = (s0[RECOMP_D3D_TSS_ALPHAOP] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u) ||
+        (s0[RECOMP_D3D_TSS_ALPHAOP] == 3u && s0[RECOMP_D3D_TSS_ALPHAARG2] == 2u);
     if (texture_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_TEXTURE;
     const bool white = layout->diffuse_offset == RECOMP_D3D_FVF_ABSENT;
     const bool vertex_alpha = !white &&
@@ -1460,7 +1466,7 @@ static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw,
         recomp_stop(2, "d3d8:vertex-program-unsupported:%08x", handle);
     draw->program_count = words[2];
     draw->program = program;
-    recomp_guest_load(program->constants, 0x354440u, sizeof program->constants);
+    recomp_guest_load(program->constants, DIRTY - 0xc18u, sizeof program->constants);
     RecompD3dViewport viewport;
     float scale[2], framebuffer[2], offset[2], depth;
     recomp_guest_load(&viewport, device + 0xee0u, sizeof viewport);
@@ -1474,7 +1480,7 @@ static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw,
         scale[0] /= framebuffer[0];
         scale[1] /= framebuffer[1];
     }
-    if ((*recomp_memory_u32(device + 8u) & 0x8000u) != 0u && *recomp_memory_u32(0x3554c0u) != 0u) {
+    if ((*recomp_memory_u32(device + 8u) & 0x8000u) != 0u && *recomp_memory_u32(DIRTY + 0x468u) != 0u) {
         offset[0] -= 0.5f;
         offset[1] -= 0.5f;
     }
@@ -1569,7 +1575,7 @@ static void program_stages(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 static float line_width(void)
 {
     float width;
-    recomp_guest_load(&width, 0x3554d4u, sizeof width);
+    recomp_guest_load(&width, DIRTY + 0x47cu, sizeof width);
     return fminf(floorf(width * 8.0f + 0.5f), 511.0f) / 8.0f;
 }
 
@@ -1626,11 +1632,11 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw)
 {
     float point[8];
-    recomp_guest_load(point, 0x355430u, sizeof point);
+    recomp_guest_load(point, DIRTY + 0x3d8u, sizeof point);
     const uint32_t *stage = recomp_memory_u32(STAGES + 3u * 128u);
     const uint32_t points = draw->index_count;
     /* shortcut: unscaled sizes multiply by device+0x964, unverified here; bind them when a caller needs one. */
-    if (*recomp_memory_u32(0x355438u) == 0u || *recomp_memory_u32(0x35543cu) == 0u ||
+    if (*recomp_memory_u32(DIRTY + 0x3e0u) == 0u || *recomp_memory_u32(DIRTY + 0x3e4u) == 0u ||
         layout->pretransformed || layout->blend_weight_count != 0u || points > 16384u)
         recomp_stop(2, "d3d8:draw-points-unbound");
     /* A MAX at or below zero, as sizes over a negative camera FOV give (issue
@@ -1669,15 +1675,15 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
             stage[RECOMP_D3D_TSS_COLORSIGN], stage[RECOMP_D3D_TSS_ALPHAKILL], stage[RECOMP_D3D_TSS_RESULTARG],
             stage[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS],
             *recomp_memory_u32(recomp_runtime.registers.esp));
-    const bool lighting = *recomp_memory_u32(0x3553f8u) != 0u;
-    if (lighting && (!(color_texture || color_factor) || *recomp_memory_u32(0x355494u) != 0u))
+    const bool lighting = *recomp_memory_u32(DIRTY + 0x3a0u) != 0u;
+    if (lighting && (!(color_texture || color_factor) || *recomp_memory_u32(DIRTY + 0x43cu) != 0u))
         recomp_stop(2, "d3d8:point-sprite-lighting");
     /* Lit alpha follows NV2A's color-material diffuse source, which 0x34ee70 builds
        from COLORVERTEX (0x355404) and DIFFUSEMATERIALSOURCE (0x35541c), dropping
        COLOR1 without a vertex color: COLOR1 keeps vertex alpha, MATERIAL takes the
        diffuse alpha 0x34fc80 uploads. Koku-An's (0x1ed3a0) and the snowy White
        Storm's (0x1a54a0) snow is lit COLOR1 with material alpha 0. */
-    const uint32_t diffuse_source = *recomp_memory_u32(0x355404u) != 0u ? *recomp_memory_u32(0x35541cu) : 0u;
+    const uint32_t diffuse_source = *recomp_memory_u32(DIRTY + 0x3acu) != 0u ? *recomp_memory_u32(DIRTY + 0x3c4u) : 0u;
     if (lighting && diffuse_source == 2u && layout->specular_offset != RECOMP_D3D_FVF_ABSENT)
         recomp_stop(2, "d3d8:point-sprite-specular-alpha");
     const bool material_alpha = lighting &&
@@ -1767,11 +1773,11 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
    formulas over the SDK's scaled encoding; check a hardware capture if they differ. */
 static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 {
-    const uint32_t mode = *recomp_memory_u32(0x3553d4u);
-    if (*recomp_memory_u32(0x3553d0u) == 0u || *recomp_memory_u32(0x3553e4u) != 0u ||
+    const uint32_t mode = *recomp_memory_u32(DIRTY + 0x37cu);
+    if (*recomp_memory_u32(DIRTY + 0x378u) == 0u || *recomp_memory_u32(DIRTY + 0x38cu) != 0u ||
         mode == 0u || mode > 3u) return;
     float range[3], p_storage[16];
-    recomp_guest_load(range, 0x3553d8u, sizeof range);
+    recomp_guest_load(range, DIRTY + 0x380u, sizeof range);
     const float *p = draw->has_interp_transforms ? draw->projection : p_storage;
     if (!draw->has_interp_transforms) recomp_guest_load(p_storage, device + 0xca0u, sizeof p_storage);
     if (p[3] != 0.0f || p[7] != 0.0f || p[11] == 0.0f || !isfinite(p[11]) || !isfinite(p[15])) return;
@@ -1783,7 +1789,7 @@ static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     draw->fog_density = range[2];
     draw->fog_depth[0] = 1.0f / p[11];
     draw->fog_depth[1] = -p[15] / p[11];
-    draw->fog_color = *recomp_memory_u32(0x355488u);
+    draw->fog_color = *recomp_memory_u32(DIRTY + 0x430u);
 }
 
 /* Stage 1 ADDs a texture over stage 0's camera-space projection, as Tina's Story
@@ -2111,7 +2117,7 @@ static bool attach_draw_transforms(uint32_t device, bool program,
     draw->has_transform = true;
     draw->blend_weight_count = layout->blend_weight_count;
     if (layout->blend_weight_count != 0u &&
-        *recomp_memory_u32(0x355484u) != layout->blend_weight_count * 2u - 1u)
+        *recomp_memory_u32(DIRTY + 0x42cu) != layout->blend_weight_count * 2u - 1u)
         recomp_stop(2, "d3d8:draw-vertex-blend");
     for (uint32_t i = 0u; i < layout->blend_weight_count; ++i)
         multiply(worlds[i + 1u], vp, draw->blend_transforms[i], "blend-world");
@@ -2148,7 +2154,7 @@ static bool attach_viewport_and_raster(uint32_t device, bool program,
     }
     const uint32_t primitive = draw->primitive_type;
     const bool native_line = primitive == 2u && !program && draw->fvf == 0x42u &&
-        *recomp_memory_u32(device + 0xf88u) == 0u && *recomp_memory_u32(0x3553f8u) == 0u;
+        *recomp_memory_u32(device + 0xf88u) == 0u && *recomp_memory_u32(DIRTY + 0x3a0u) == 0u;
     /* shortcut: polygon EdgeAntiAlias (the mirror shards at 0x277950) draws
        without edge alpha coverage; host MSAA smooths the edges instead. */
     if ((state->fill_mode != 0u && state->fill_mode != 0x1b02u) ||
@@ -2390,15 +2396,15 @@ static void draw_indexed(void)
 RecompFunction recomp_d3d8_draw_lookup_manual(uint32_t address)
 {
     /* Whole 5849 SDK APIs; the renderer consumes semantic commands. */
-    switch (address) {
-    case 0x348240u: return draw_up;
-    case 0x3483b0u: return draw_vertices;
-    case 0x348450u: return draw_indexed;
-    case 0x349490u: return pixel_create;
-    case 0x3494e0u: return pixel_delete;
-    case 0x349500u: return pixel_get;
-    case 0x349520u: return pixel_set;
-    case 0x349720u: return pixel_constant;
-    default: return NULL;
-    }
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == 0u) return NULL;
+    if (address == cfg->d3d8.draw_up) return draw_up;
+    if (address == cfg->d3d8.draw_vertices) return draw_vertices;
+    if (address == cfg->d3d8.draw_indexed) return draw_indexed;
+    if (address == cfg->d3d8.pixel_create) return pixel_create;
+    if (address == cfg->d3d8.pixel_delete) return pixel_delete;
+    if (address == cfg->d3d8.pixel_get) return pixel_get;
+    if (address == cfg->d3d8.pixel_set) return pixel_set;
+    if (address == cfg->d3d8.pixel_constant) return pixel_constant;
+    return NULL;
 }

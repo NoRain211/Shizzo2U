@@ -472,6 +472,7 @@ static void ensure_symbolic_links_initialized(void)
 
 /* Supplied by runner.cpp from the directory containing the XBE. */
 const char *recomp_disc_root_path = NULL;
+bool recomp_kernel_hide_doa2_flag = false;
 void (*recomp_kernel_read_hook)(const char *host_path, uint64_t offset);
 
 /* Private proving runs use these fail-loud checkpoints to interrupt real
@@ -1723,6 +1724,11 @@ static const char *resolve_and_open(
     } else {
         if (!normalize_guest_path(path, normalized, sizeof(normalized))) {
             return "pseudo-handle-open";
+        }
+        /* Disc 2 ships d:\doa2.txt, which causes Doa1.xbe to chain-launch DOA2.xbe. */
+        if (recomp_kernel_hide_doa2_flag && strcmp(normalized + 2, "doa2.txt") == 0) {
+            *out_status = RECOMP_STATUS_OBJECT_NAME_NOT_FOUND;
+            return "disc-flag-hidden";
         }
         if (!build_host_path(normalized + 2, host_path, MAX_PATH_LEN)) {
             *out_status = RECOMP_STATUS_INVALID_PARAMETER;

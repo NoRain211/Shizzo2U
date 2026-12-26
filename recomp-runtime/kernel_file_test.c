@@ -472,6 +472,68 @@ int recomp_kernel_file_test(void)
     passed &= test_disc_rewind(open, again);
     passed &= test_refused_profile_mutation();
 
+    /* Opt-in virtual-FS guard: d:\doa2.txt is visible by default and hidden when enabled. */
+    {
+        char disc_dir[MAX_PATH + 32];
+        char flag_file[MAX_PATH + 64];
+        if (GetTempPathA(MAX_PATH, disc_dir) != 0u) {
+            strcat(disc_dir, "recomp_kernel_doa2_flag_test");
+            CreateDirectoryA(disc_dir, NULL);
+            snprintf(flag_file, sizeof flag_file, "%s/doa2.txt", disc_dir);
+            FILE *ff = fopen(flag_file, "wb");
+            if (ff != NULL) {
+                fputs("1", ff);
+                fclose(ff);
+            }
+            const char *saved_root = recomp_disc_root_path;
+            const bool saved_hide = recomp_kernel_hide_doa2_flag;
+            recomp_disc_root_path = disc_dir;
+
+            static uint8_t open_guest[0x200];
+            const RecompMemoryRegion open_region = {0x2b100000u, sizeof open_guest, open_guest};
+            recomp_runtime_init(&open_region, 1u, NULL, 0u, NULL, 0u);
+            RecompFunction open_fn = recomp_kernel_file(202u);
+            passed &= check("NtOpenFile lookup", open_fn != NULL);
+            if (open_fn != NULL) {
+                const char *guest_name = "\\??\\D:\\doa2.txt";
+                const uint16_t name_len = (uint16_t)strlen(guest_name);
+                memcpy(recomp_memory(0x2b100100u, name_len + 1u), guest_name, name_len + 1u);
+                *recomp_memory_u16(0x2b1000e0u) = name_len;
+                *recomp_memory_u16(0x2b1000e2u) = name_len + 1u;
+                *recomp_memory_u32(0x2b1000e4u) = 0x2b100100u;
+                *recomp_memory_u32(0x2b1000c0u) = 0u;           /* RootDirectory */
+                *recomp_memory_u32(0x2b1000c4u) = 0x2b1000e0u;  /* ObjectName */
+                *recomp_memory_u32(0x2b1000c8u) = 0x40u;        /* OBJ_CASE_INSENSITIVE */
+
+                for (int hide = 0; hide <= 1; ++hide) {
+                    recomp_kernel_hide_doa2_flag = (hide != 0);
+                    *recomp_memory_u32(0x2b1000a0u) = 0u; /* FileHandle out */
+                    *recomp_memory_u32(0x2b100080u) = 0u; /* return addr */
+                    *recomp_memory_u32(0x2b100084u) = 0x2b1000a0u; /* FileHandle */
+                    *recomp_memory_u32(0x2b100088u) = 0x80100080u; /* DesiredAccess */
+                    *recomp_memory_u32(0x2b10008cu) = 0x2b1000c0u; /* ObjectAttributes */
+                    *recomp_memory_u32(0x2b100090u) = 0x2b1000b0u; /* IoStatusBlock */
+                    *recomp_memory_u32(0x2b100094u) = 1u;          /* ShareAccess */
+                    *recomp_memory_u32(0x2b100098u) = 0x20u;       /* OpenOptions */
+                    recomp_runtime.registers.esp = 0x2b100080u;
+                    open_fn();
+                    if (hide == 0) {
+                        passed &= check("doa2.txt visible by default", recomp_runtime.registers.eax == 0u);
+                        uint32_t h = *recomp_memory_u32(0x2b1000a0u);
+                        if (h != 0u) (void)recomp_kernel_close_file(h, 0u);
+                    } else {
+                        passed &= check("doa2.txt hidden when enabled",
+                            recomp_runtime.registers.eax == 0xc0000034u);
+                    }
+                }
+            }
+            recomp_disc_root_path = saved_root;
+            recomp_kernel_hide_doa2_flag = saved_hide;
+            remove(flag_file);
+            RemoveDirectoryA(disc_dir);
+        }
+    }
+
 done:
     free(empty);
     free(open);

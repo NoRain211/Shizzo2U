@@ -7,21 +7,21 @@
 #include "sfd_movie.h"
 #include "stop_report.h"
 #include "xapi_time_adapter.h"
+#include "xdk5849_config.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
-/* The CRI MWSFD player calls DOA2U makes, from movie_open (0xf9e10) and its
-   per-frame helpers (movie_upload_frame 0xf98f0, movie_service_frame 0xf99b0,
-   movie_update_subtitle 0xf9810), all cdecl. The guest player
+/* The CRI MWSFD player calls, all cdecl. The guest player
    ran its MPEG decoder on CRI's file server thread, where one burst held every
    other guest thread for up to 250 ms (issue #69); decoding now runs on a host
    thread. The handle is the start of the work buffer the game passes in; its
-   first word points at the player's function table (0x7c6430), so the game's
+   first word points at the player's function table, so the game's
    table calls reach these bindings. mwPlyInitSfdFx and the work-size query
    still run as guest code: they also set up the ADX library music uses. */
-enum { FUNCTION_TABLE = 0x7c6430u, FRAME_WORDS = 19u };
+#define FUNCTION_TABLE (recomp_xdk5849_config()->mwply.function_table)
+enum { FRAME_WORDS = 19u };
 
 typedef struct Player {
     uint32_t handle, pitch, rows, channel;
@@ -246,23 +246,23 @@ static void get_subtitle(void)
 
 RecompFunction recomp_mwply_lookup_manual(uint32_t address)
 {
-    switch (address) {
-    case 0x0030f370u: return create;
-    case 0x0030f290u: return destroy;
-    case 0x0031bbb0u: return start_file;
-    case 0x0031b7d0u: return stop;
-    case 0x0030dff0u: return get_status;
-    case 0x0031b820u: return set_pause;
-    case 0x0030e0e0u: return set_volume;
-    case 0x0030e210u: return get_adx_handle;
-    case 0x0030e1a0u: return set_audio;
-    case 0x0030de60u: return get_frame;
-    case 0x0030d830u: return release_frame;
-    case 0x0030d380u: return set_output_size;
-    case 0x0030cd50u: return convert_frame;
-    case 0x0030c680u: return set_subtitle_channel;
-    case 0x0030ccb0u: return get_subtitle;
-    default: return NULL;
-    }
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == cfg->mwply.create) return create;
+    if (address == cfg->mwply.destroy) return destroy;
+    if (address == cfg->mwply.start_file) return start_file;
+    if (address == cfg->mwply.stop) return stop;
+    if (address == cfg->mwply.get_status) return get_status;
+    if (address == cfg->mwply.set_pause) return set_pause;
+    if (address == cfg->mwply.set_volume) return set_volume;
+    if (address == cfg->mwply.get_adx_handle) return get_adx_handle;
+    if (address == cfg->mwply.set_audio) return set_audio;
+    if (address == cfg->mwply.get_frame) return get_frame;
+    if (address == cfg->mwply.release_frame) return release_frame;
+    if (address == cfg->mwply.set_output_size) return set_output_size;
+    if (address == cfg->mwply.convert_frame) return convert_frame;
+    if (address == cfg->mwply.set_subtitle_channel) return set_subtitle_channel;
+    if (address == cfg->mwply.get_subtitle) return get_subtitle;
+    return NULL;
 }
 

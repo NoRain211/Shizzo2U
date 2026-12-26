@@ -3,25 +3,17 @@
 #include "stop_report.h"
 #include "kernel_abi.h"
 #include "voice_capture.h"
+#include "xdk5849_config.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define XAPI_GAMEPAD_DEVICE_TYPE (recomp_xdk5849_config()->input.gamepad_device_type)
+#define XAPI_VOICE_MIC_DEVICE_TYPE (recomp_xdk5849_config()->input.voice_mic_device_type)
+#define XAPI_VOICE_HEADPHONE_DEVICE_TYPE (recomp_xdk5849_config()->input.voice_headphone_device_type)
+
 enum {
-    XINIT_DEVICES_ADDRESS = 0x003b87b3u,
-    XINIT_DEVICES_THUNK_ADDRESS = 0x003b990eu,
-    XPEEK_DEVICES_ADDRESS = 0x003b98d2u,
-    XGET_DEVICES_ADDRESS = 0x003b9913u,
-    XGET_DEVICE_CHANGES_ADDRESS = 0x003b9935u,
-    XINPUT_OPEN_ADDRESS = 0x003b9e12u,
-    XINPUT_CLOSE_ADDRESS = 0x003b9e68u,
-    XINPUT_GET_CAPABILITIES_ADDRESS = 0x003b9e74u,
-    XINPUT_GET_STATE_ADDRESS = 0x003ba04cu,
-    XINPUT_SET_STATE_ADDRESS = 0x003ba0bfu,
-    XAPI_GAMEPAD_DEVICE_TYPE = 0x003b845cu,
-    XAPI_VOICE_MIC_DEVICE_TYPE = 0x003b8594u,
-    XAPI_VOICE_HEADPHONE_DEVICE_TYPE = 0x003b85a0u,
     XINPUT_CAPABILITIES_SIZE = 25u,
     XINPUT_CAPABILITIES_RUMBLE_OFFSET = 0x15u,
     XINPUT_CAPABILITIES_RUMBLE_SIZE = 4u,
@@ -383,27 +375,17 @@ static void xinput_set_state_adapter(void)
 
 RecompFunction recomp_input_lookup_manual(uint32_t guest_address)
 {
-    switch (guest_address) {
-    case XINIT_DEVICES_ADDRESS:
-    case XINIT_DEVICES_THUNK_ADDRESS:
-        return xinit_devices_adapter;
-    case XPEEK_DEVICES_ADDRESS:
-        return xpeek_devices_adapter;
-    case XGET_DEVICES_ADDRESS:
-        return xget_devices_adapter;
-    case XGET_DEVICE_CHANGES_ADDRESS:
-        return xget_device_changes_adapter;
-    case XINPUT_OPEN_ADDRESS:
-        return xinput_open_adapter;
-    case XINPUT_CLOSE_ADDRESS:
-        return xinput_close_adapter;
-    case XINPUT_GET_CAPABILITIES_ADDRESS:
-        return xinput_get_capabilities_adapter;
-    case XINPUT_GET_STATE_ADDRESS:
-        return xinput_get_state_adapter;
-    case XINPUT_SET_STATE_ADDRESS:
-        return xinput_set_state_adapter;
-    default:
-        return NULL;
-    }
+    if (guest_address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (guest_address == cfg->input.xinit_devices ||
+        guest_address == cfg->input.xinit_devices_thunk) return xinit_devices_adapter;
+    if (guest_address == cfg->input.xpeek_devices) return xpeek_devices_adapter;
+    if (guest_address == cfg->input.xget_devices) return xget_devices_adapter;
+    if (guest_address == cfg->input.xget_device_changes) return xget_device_changes_adapter;
+    if (guest_address == cfg->input.xinput_open) return xinput_open_adapter;
+    if (guest_address == cfg->input.xinput_close) return xinput_close_adapter;
+    if (guest_address == cfg->input.xinput_get_capabilities) return xinput_get_capabilities_adapter;
+    if (guest_address == cfg->input.xinput_get_state) return xinput_get_state_adapter;
+    if (guest_address == cfg->input.xinput_set_state) return xinput_set_state_adapter;
+    return NULL;
 }

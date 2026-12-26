@@ -7,6 +7,7 @@
 #include "audio_output.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
+#include "xdk5849_config.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,9 +196,9 @@ uint32_t recomp_dsound_effects_headroom(uint32_t bin)
     return cached_headroom[bin];
 }
 
-static void download(void)
+static void download_impl(uint32_t public_device)
 {
-    recomp_dsound_require_device(kernel_arg(1u));
+    recomp_dsound_require_device(public_device);
     uint32_t bytes = kernel_arg(3u), loc = kernel_arg(4u), output = kernel_arg(5u);
     uint8_t *input = span(kernel_arg(2u), bytes), *where = loc ? span(loc, 8u) : NULL;
     if (!input || (loc && !where) || (output && !span(output, 4u))) {
@@ -206,9 +207,10 @@ static void download(void)
     uint32_t selected[2] = {NO_EFFECT, NO_EFFECT};
     if (where) memcpy(selected, where, sizeof selected);
     RecompDsoundEffectsImage next = {0};
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
     uint32_t seed[2];
-    memcpy(&seed[0], recomp_memory(0x0036c38cu, 4u), 4u);
-    memcpy(&seed[1], recomp_memory(0x0036c391u, 4u), 4u);
+    memcpy(&seed[0], recomp_memory(cfg->dsound.effects_seed[0], 4u), 4u);
+    memcpy(&seed[1], recomp_memory(cfg->dsound.effects_seed[1], 4u), 4u);
     const uint64_t initializer = (uint64_t)seed[0] << 32u | seed[1];
     uint32_t result = recomp_dsound_effects_parse(input, bytes, initializer, &next);
     if (result != RECOMP_DSOUND_OK) { kernel_return(5u, result); return; }
@@ -376,16 +378,30 @@ static void headroom(void)
     kernel_return(3u, RECOMP_DSOUND_OK);
 }
 
+static void download(void)
+{
+    download_impl(kernel_arg(1u));
+}
+
+static void download_private(void)
+{
+    download_impl(kernel_arg(1u) + 8u);
+}
+
 RecompFunction recomp_dsound_effects_lookup_manual(uint32_t address)
 {
-    switch (address) {
-    case 0x0036473du: return download;
-    case 0x00364764u: return set_effect_data;
-    case 0x00365c6eu: return commit;
-    case 0x0036604au: return set_listener;
-    case 0x0036478eu: return headroom;
-    case 0x00365fe0u: return set_position;
-    case 0x00366015u: return set_velocity;
-    default: return NULL;
-    }
+    if (address == 0u) return NULL;
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (address == cfg->dsound.fx_download) return download;
+    if (address == cfg->dsound.fx_download_private) return download_private;
+    if (address == cfg->dsound.fx_set_effect_data ||
+        address == cfg->dsound.fx_set_effect_data_alt) return set_effect_data;
+    if (address == cfg->dsound.fx_commit) return commit;
+    if (address == cfg->dsound.fx_set_listener) return set_listener;
+    if (address == cfg->dsound.fx_headroom) return headroom;
+    if (address == cfg->dsound.fx_set_position ||
+        address == cfg->dsound.fx_set_position_alt) return set_position;
+    if (address == cfg->dsound.fx_set_velocity ||
+        address == cfg->dsound.fx_set_velocity_alt) return set_velocity;
+    return NULL;
 }
