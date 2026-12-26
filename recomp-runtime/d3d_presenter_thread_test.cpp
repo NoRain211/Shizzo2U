@@ -1582,6 +1582,11 @@ static bool testScreenSpaceOffsetAndScissor()
         draw.has_scissor = false;
         for (auto &vertex : vertices) vertex.x += 152;
         passed &= expect("scissor disabled draw", d3d_backend_submit(presenter, &clipped));
+        // RHW 0 keeps the guest's X and Y, as the season-change quad (0x1df650) needs.
+        const ScreenVertex zero_rhw[] = {{250, 20, 0, 0, 0xffffffffu}, {270, 20, 0, 0, 0xffffffffu},
+            {250, 40, 0, 0, 0xffffffffu}, {270, 40, 0, 0, 0xffffffffu}};
+        draw.vertex_bytes = zero_rhw;
+        passed &= expect("zero RHW draw", d3d_backend_submit(presenter, &clipped));
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
         present.data.present = {5, 1};
         passed &= expect("offset present", d3d_backend_submit(presenter, &present));
@@ -1591,7 +1596,8 @@ static bool testScreenSpaceOffsetAndScissor()
             const unsigned pixels[][3] = {{34, 32, 255}, {22, 22, 0}, {70, 12, 255}, {82, 22, 0},
                 {98, 106, 255}, {80, 120, 0}, {106, 106, 0}, {220, 154, 255}, {240, 140, 0},
                 {40, 192, 255}, {99, 215, 255}, {39, 200, 0}, {100, 200, 0}, {60, 191, 0}, {60, 216, 0},
-                {200, 200, 255}, {280, 224, 255}};
+                {200, 200, 255}, {280, 224, 255},
+                {260, 26, 255}, {276, 42, 255}, {282, 34, 0}};
             for (const auto &pixel : pixels) {
                 unsigned char bgr[3]{};
                 std::fseek(file, 54 + (239 - pixel[1]) * 960 + pixel[0] * 3, SEEK_SET);
@@ -3683,10 +3689,12 @@ static bool testSharpen(bool ramp, bool live)
         std::fseek(file, static_cast<long>(54u + row.size() * 120u), SEEK_SET);
         passed &= std::fread(row.data(), row.size(), 1, file) == 1;
         std::fclose(file);
-        dark = row[80u * 3u];
-        dark_rim = row[159u * 3u];
-        light_rim = row[160u * 3u];
-        light = row[240u * 3u];
+        if (passed) {
+            dark = row[80u * 3u];
+            dark_rim = row[159u * 3u];
+            light_rim = row[160u * 3u];
+            light = row[240u * 3u];
+        }
     } else passed = false;
     const auto within1 = [](unsigned value, unsigned want) { return value + 1u >= want && value <= want + 1u; };
     // An inverting ramp swaps which side is dark; the rims still overshoot outwards.

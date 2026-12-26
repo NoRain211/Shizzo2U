@@ -11,6 +11,7 @@
 #include "d3d_presenter_common.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -68,6 +69,7 @@ inline bool recompD3dTriangleCovers(
         const double inv_w = 1.0 / static_cast<double>(v[3]);
         screen[i][0] = snap(rect[0] + (static_cast<double>(v[0]) * inv_w + 1.0) * 0.5 * (rect[2] - rect[0]));
         screen[i][1] = snap(rect[1] + (1.0 - static_cast<double>(v[1]) * inv_w) * 0.5 * (rect[3] - rect[1]));
+        if (!std::isfinite(screen[i][0]) || !std::isfinite(screen[i][1])) return false;
     }
     double area = 0.0;
     for (unsigned i = 1u; i + 1u < count; ++i) {
@@ -77,7 +79,7 @@ inline bool recompD3dTriangleCovers(
         const double by = screen[i + 1u][1] - screen[0][1];
         area += ax * by - ay * bx;
     }
-    if (area == 0.0) return false;
+    if (!std::isfinite(area) || area == 0.0) return false;
     /* With y down, a positive area is clockwise on screen. D3D11 culls
        clockwise triangles for CULL_CLOCKWISE (FrontCounterClockwise) and
        counterclockwise ones otherwise. */
@@ -91,10 +93,20 @@ inline bool recompD3dTriangleCovers(
         max_y = (std::max)(max_y, screen[i][1]);
     }
     // Pixels whose samples can lie inside both the triangle and the test rectangle.
-    const int x0 = static_cast<int>(std::floor((std::max)(min_x, static_cast<double>(test[0]))));
-    const int y0 = static_cast<int>(std::floor((std::max)(min_y, static_cast<double>(test[1]))));
-    const int x1 = static_cast<int>(std::ceil((std::min)(max_x, static_cast<double>(test[2]))));
-    const int y1 = static_cast<int>(std::ceil((std::min)(max_y, static_cast<double>(test[3]))));
+    const double fx0 = std::floor((std::max)(min_x, static_cast<double>(test[0])));
+    const double fy0 = std::floor((std::max)(min_y, static_cast<double>(test[1])));
+    const double fx1 = std::ceil((std::min)(max_x, static_cast<double>(test[2])));
+    const double fy1 = std::ceil((std::min)(max_y, static_cast<double>(test[3])));
+    if (!std::isfinite(fx0) || !std::isfinite(fy0) || !std::isfinite(fx1) || !std::isfinite(fy1) ||
+        !(fx0 < fx1 && fy0 < fy1) ||
+        fx0 < static_cast<double>(INT_MIN) || fx1 > static_cast<double>(INT_MAX) ||
+        fy0 < static_cast<double>(INT_MIN) || fy1 > static_cast<double>(INT_MAX)) {
+        return false;
+    }
+    const int x0 = static_cast<int>(fx0);
+    const int y0 = static_cast<int>(fy0);
+    const int x1 = static_cast<int>(fx1);
+    const int y1 = static_cast<int>(fy1);
     static const double centers[1][2] = {{0.5, 0.5}};
     static const double two[2][2] = {{0.75, 0.75}, {0.25, 0.25}};
     static const double four[4][2] = {{0.375, 0.125}, {0.875, 0.375}, {0.125, 0.625}, {0.625, 0.875}};

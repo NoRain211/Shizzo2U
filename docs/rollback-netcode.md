@@ -6,7 +6,8 @@ back; the game's pages and its menus run in lockstep. `RECOMP_ROLLBACK=loopback`
 plays the same session against a generated peer for a determinism test. A
 frame-locked clock and SyncTest (`docs/bring-up.md`, Determinism checks) save,
 replay and compare whole frames, with guest RAM in page snapshots
-(`guest_snapshot.c`). Spectating is not built.
+(`guest_snapshot.c`). Watching a fight uses the game's own state stream, not
+rollback ([Xbox Live](xbox-live.md)).
 Game addresses below come from static analysis of `/DOA2.xbe` in Ghidra
 unless a section says otherwise.
 
@@ -60,7 +61,9 @@ session therefore zeroes the batch where it starts
 (`recomp_live_reset_lockstep_batch`), and each session frame adds one on
 both sides, so the reseed waits for session frame 10 on both.
 
-A stall does not freeze the fight. This was traced statically before the Live
+On the Xbox, a stall does not freeze the fight. In the PC port it does: the
+lifted lockstep waits inside the frame for the missing batch. The rest of this
+paragraph is the static trace of the Xbox code, made before the Live
 adapter could reach the online match scene (XNetStartup used to fail and
 there was no XOnline logon). Game logic runs in task fibers resumed by
 `task_fiber_scheduler` (`0xfa440`); the only pause is a per-slot suspend
@@ -104,9 +107,12 @@ SyncTest.
   fight frame's 260 pages, so the list is cleared only once it holds more
   than twice the changed pages plus 64. Linux 6.7+ tracks written pages the
   same way with `userfaultfd` async write-protect (`UFFD_FEATURE_WP_ASYNC`)
-  and `PAGEMAP_SCAN`, falling back to comparing every page on older kernels
-  or when the kernel refuses; macOS and other hosts compare every page. Saves and loads must run while no host thread writes guest RAM, so
-  netplay makes file reads synchronous as SyncTest does.
+  and `PAGEMAP_SCAN`. Older kernels, kernels that refuse it, and macOS
+  protect the pages with `mprotect` instead: the first write to a page faults,
+  and the handler marks the page and makes it writable. If that also fails,
+  every page is compared, which is too slow to rewind inside a frame. The `mprotect`
+  path is tested on Linux only. Saves and loads must run while no host thread
+  writes guest RAM, so netplay makes file reads synchronous as SyncTest does.
 - Each XAPI fiber keeps its C continuation on a native host stack. On
   Windows, parked fibers are saved with their captured context and live
   stack (up to 64 KiB), so a rewind restores the C frames as well as the
@@ -172,8 +178,8 @@ The runner drives the session from the Swap boundary. At the newest frame it
 adds the pads that arrived, then either loads the earliest mispredicted
 frame or saves the frame about to run. A rewind only ever goes back to a
 frame that started before the other player's pad for it arrived, so only
-those frames save, plus every desync check frame, whose hash reads the
-newest save. Lockstep frames and frames whose pad came in time skip the
+those frames save. A desync check hashes live RAM and needs no save.
+Lockstep frames and frames whose pad came in time skip the
 save, and their RAM changes fold into the next one. In a localhost fight of
 2,400 frames the two sides made 79 and 106 saves. The frame's pads become the input
 adapter's sample source, so every XInputGetState in that frame reads the
@@ -241,12 +247,23 @@ The player index comes from the two fighters' virtual addresses, which both
 sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
-runs on the game's own Live messages, unsynced. A desync, a timeout, a
-failed rewind or a profile save on a mispredicted frame hands the fight back
-to the game's Live code without stopping the runner. The window closes to
-lockstep while a Live page that writes the profile (voice or volume
-settings) is open over the fight, so that save runs on confirmed pads. See
+runs on the game's own Live messages, unsynced. A timeout, a failed rewind,
+a profile save on a mispredicted frame or too little memory for the saves
+hands the fight back to the game's Live code without stopping the runner. A
+desync only reports (see "Desync checks"): the game's own lockstep cannot
+continue one fight from two different states, so ending the session made the
+two fights drift apart for good. The window closes to lockstep while a Live
+page that writes the profile (voice or volume settings) is open over the
+fight, so that save runs on confirmed pads. A write that finds itself on a
+mispredicted frame is refused before it reaches the disk. A session that ends
+before the frame carrying the stop bit sends the game's own stop request, since
+a lost one left both players stuck at the end of the match. See
 [Xbox Live](xbox-live.md).
+
+Survival, and Team Battle with more than one fighter on a team, run on the
+game's own lockstep without rollback. Their next fighter comes in from the
+room's own messages in the middle of a match, which the two sides handle on
+different frames, so those sessions broke at the first change of fighter.
 
 The game's own datagrams still arrive during the session, and
 `live_transport.c` logs each by the session frame that received it, so a
@@ -309,7 +326,8 @@ and lifted above the Frame Data bar when both are visible:
   ping and does not measure a stall.
 - `DELAY`: the active local input delay and the frames this side may run ahead
   of the other's pads (`WIN nF`, at most `RECOMP_ROLLBACK_WINDOW`), or
-  `LOCKSTEP` while the window is closed (a Live round's first 10 frames). A
+  `LOCKSTEP` while the window is closed (a Live round's first 10 frames, and
+  from its KO to the next round). A red `DESYNC` mark says a check failed. A
   Loopback run shows its full window; its generated peer's lateness is
   `RECOMP_ROLLBACK_LAG`.
 - `ROLLBACK`: the frames the newest rewind ran again, and the deepest rewind in
@@ -348,12 +366,13 @@ returning to a visible frame (or when the session ends). Runs with
 While the session is outside its window, the newest frame
 waits on socket readability (`recomp_live_transport_wait_readable`, waking as
 soon as a datagram arrives) and sends every 4 ms directly (or every 16 ms
-through the relay), for up to 15 s. After 1 s of waiting, the runner presents its last frame again
+through the relay), for up to 15 s, between rounds too. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
 the frame where the other player went quiet and how long they were gone.
-A save waiting for the other player's pads shows the same panel.
+A save waiting for the other player's pads shows the same panel. The Live client
+keeps running during a wait, so a player whose address changed is found again.
 Shorter hitches in a live round are logged once per second when the second
 had one: the time this side waited for the other player's pads after its
 frame was due, its own slowest frame, how many frames it ran again after
@@ -421,6 +440,17 @@ a late frame may catch up by at most two frames. The local pad is read and
 any rewind taken when the frame's slot arrives, so pacing adds no input lag
 and one rewind covers every pad that came in meanwhile. Hidden frames run
 unpaced.
+
+The frames that catch up fill the presenter's queue, and a 60 Hz display never
+drains it: every later picture would stay two refreshes old for the rest of the
+match. So once a frame started late, after 30 frames in a row that had to wait
+for the queue, one frame gives up its flip while its uploads, copies and
+visibility tests still run (`dropsFlip` in `d3d_presenter_thread.cpp`). That
+repeats until the game is back on its grid, and once more for the frame still
+queued: three flips after a 50 ms hitch. A game on its grid loses none, even
+when its pictures wait for the display on every frame. A GPU too slow for
+60 fps loses one shown frame in 30. Offline play, frame interpolation and the
+macOS presenter keep every flip.
 
 Each side also reports its advantage: its frame minus the peer's last
 reported frame, measured once per new frame and repeated unchanged while it
@@ -493,14 +523,21 @@ and both advantages were back to 0 by frame 420.
 
 Limits of the transport:
 
-- IPv4 only. There is no close handshake: a finished side repeats its last
-  packet for half a second.
+- There is no acknowledged close. A finished side repeats its last packet for
+  half a second, then sends `D2EN` (the session ended, the player stays in the
+  match) or `D2BY` (the player leaves) six times over half a second. A side that
+  gets a normal `D2EN` before its own stop frame still runs up to it on the pads
+  it holds, and does not wait there for the last ack. When neither the ack nor a
+  `D2EN` comes, a side holding every pad finishes after 2 s. For 15 s after a
+  session ends, the transport answers an opponent that still sends with this
+  side's last pads and goodbye (`answer_ended` in `live_transport.c`), so a
+  connection that drops as the match ends removes nobody from the lobby.
 - The grid assumes the 60 Hz progressive mode. With a display slower than
   60 Hz the guest would wait in the presenter queue instead; that is untested.
 
 ## Desync checks
 
-Frame 1 and every 30th frame of a Live session, each runner hashes guest RAM as the
+Frame 1, every 30th frame and the stop frame of a Live session, each runner hashes guest RAM as the
 frame starts, directly over the fight ranges listed below
 (`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
 `RecompDesyncLog::capture` in `netplay_desync_dump.cpp`, without needing a save on
@@ -515,17 +552,17 @@ the matchmaker's 1,200-byte relay limit. Each side keeps its
 last eight and compares the other side's newest with its own for that frame.
 
 A mismatch logs the frame, both hashes, and this side's per-span hashes for
-that frame (fight main, fight tail, battle state and RNG) so reports pinpoint
+that frame (fight main, fight tail, battle state and the RNG's seed inputs) so reports pinpoint
 which region diverged, and the RNG reseed's inputs as guest RAM holds them
 then (session key, token, batch and match sequence, with the session frame);
-sends this side's four span hashes for that frame in a 40-byte `D2SP` packet,
+sends this side's six span hashes for that frame in a 56-byte `D2SP` packet,
 three times and before any goodbye, so the other side's log prints them beside
 its own and names the spans that differ (one log is enough, even when this
 side ends first); writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
-few frames after the checked one), sends this side's hash again so the other
-side finds the desync too, and ends the rollback session, which hands the
-fight back to the game's own Live code (`rollback:desync`). Loopback runs
+few frames after the checked one); and marks the netplay card with `DESYNC`.
+The session goes on with rollback, and later checks of that match stay quiet.
+So a false alarm costs a log line and a dump, not the match. Loopback runs
 make no desync checks. A side stalled on the other still compares. Every 20 matching checks
 the log says so, with the slowest check.
 
@@ -537,13 +574,13 @@ frame 1 matched; a mismatch logs as above with `(session start, report
 only)` and the session goes on to frame 30's check.
 
 Each session start also logs the RNG reseed's inputs before the batch is
-zeroed and the four fight spans' hashes as frame 0 starts. Compare two
+zeroed and the six fight spans' hashes as frame 0 starts. Compare two
 players' lines: equal span hashes before frame 0 with a frame-1 mismatch
 mean frame 0 itself diverged; different ones mean guest RAM differed before
 the session.
 
-Every mismatch, and a session the other runner ended (its own check or
-rewind failed), also writes a compact dump to
+A mismatch at frame 1, the first later mismatch, and a session the other runner
+ended early also write a compact dump to
 `private/play-logs/desync-<unix seconds>-s<session>-f<frame>-p<player>-d<dump>.bin`,
 at most one report-only session-start dump and four session-ending dumps per
 run (with collision suffixes if two launches share the same second): each
@@ -564,10 +601,17 @@ with its first bytes. The dumps hold guest RAM: keep them in `private/` and
 never commit them.
 
 A Live fight hashes only the fight: the match and fighter block, the battle
-state and the game's Mersenne Twister. Everything else, including each side's
+state and the values that seed the game's Mersenne Twister. The generator's own
+state stays out: camera shakes that each machine starts by itself draw from it
+after the fight's logic (the burning Great Opera's debris does so), and the game
+reseeds it before the fight's logic on every frame from batch 10 on. The match
+sequence (`0xf19a57`) stays out too: the host counts it up as the match ends and
+the other side only when it hears of it, so a check at the match end would report
+a desync that is none. Everything else, including each side's
 Live layer, profile, HUD, 2D draw state, cloth and stage effects keyed to
 frames since boot, is ignored (`live_fight_rules.c`). Inside the fight block,
 the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`),
+the side the player picked offline (`0x879bf1`), bytes only draw code uses,
 localized text language (`0x878393`), the XAPI launch/relaunch buffer
 (`0x879cf0`–`0x87a8f0`), and the
 camera, matrices and music track their widescreen and 5.1 choices shape are
@@ -575,7 +619,13 @@ left out too; no fight update reads them. Both peers must run a build with
 the same exclusion table, since differing tables produce different check
 hashes. Without that, pausing either side
 failed the next check, which compared the pauser's `0x878390` with the other
-side's. With the whole of guest
+side's.
+
+One camera byte is not local: `camera_pick_move_camera` (`0x376d0`) picks a
+move's camera side from the picture's shape, and `0x87d49f` holds the result,
+which the fight reads. A 16:9 and a 4:3 player could then play different
+fights. In a session the hook gives both the 4:3 answer, and the byte stays
+checked. With the whole of guest
 RAM hashed, the first live round failed its first check after the HUD
 appeared, at frame 1,500, and both sides' guest RAM at that frame differed in
 15 bytes, all of them HUD colours. SyncTest and the dumps still compare them.
@@ -603,6 +653,14 @@ while the player flag `0x8783a8` is 1, and only the CPU's AI reads it. Two
 runners with different offline histories failed the frame-30 check on that
 one byte, so the round start zeroes it with the bones.
 
+Offline Story and Tag leave three more, and every player who had won such a
+fight failed the frame-30 check against a player who had not. The results page's
+time per ladder opponent (`0x87d0d8`-`0x87d108`) is written when an offline fight
+is won. The cut scenes' text work table (`0x87d648`-`0x87f2b0`) and the flag that
+swaps a fighter's model in a cut scene (`0x87f51c`) are written by Story. No
+fight code reads them, so they stay out of the hash. The next byte, `0x87f51d`,
+is read by the fight and stays in.
+
 A finished Live match leaves more. Players who had just fought stayed in sync
 with each other, but failed the frame-30 check against a fresh runner whose
 match-load history differed. Every match load advances the
@@ -612,7 +670,8 @@ round start also zeroes the KO replay's position (`0x87d25c`, `0x87ae2c`),
 which every replay leaves at 299; the four hurtbox buffers, whose unused
 slots keep the last fight's values; and fighters 2 and 3's bone banks, which
 a Tag match leaves behind. The attack hitbox radii (`0x87d408`-`0x87d480`)
-are read only for the slots a move turns on, so they stay out whole.
+are live fight state, so the round start zeroes them and they stay checked, like
+the other attack and body collision slots.
 
 The match load keeps two stages loaded and puts a new stage in whichever of
 its two slots is free. A runner that had played an offline fight on another
@@ -658,7 +717,7 @@ ignored ranges.
 `RECOMP_ROLLBACK_FLIP=<frame>` is a test hook that flips the low bit of
 fighter 1's life (`0x87ae54`) on that side alone at that frame. With it on
 the joiner at frame 2,000 of a live round, both sides found the desync at
-the next check, frame 2,010, and ended the rollback session.
+the next check, frame 2,010.
 
 Limits of the checks:
 

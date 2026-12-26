@@ -57,7 +57,7 @@ static uint32_t sliding_1s_max(const RecompNetplayStatsMeter *meter)
 /* Follows the session in the meter's numbers; false when none runs, which clears it. */
 bool recomp_netplay_stats_track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
-    const bool in_fallback = sample->fallback != RECOMP_NETPLAY_STATS_NONE;
+    const bool in_fallback = !sample->active && sample->fallback != RECOMP_NETPLAY_STATS_NONE;
     if (!sample->active && !in_fallback) {
         *meter = (RecompNetplayStatsMeter){0};
         return false;
@@ -116,7 +116,7 @@ void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
 {
     if (out == NULL) return;
     memset(out, 0, sizeof *out);
-    const bool in_fallback = sample != NULL && sample->fallback != RECOMP_NETPLAY_STATS_NONE;
+    const bool in_fallback = sample != NULL && !sample->active && sample->fallback != RECOMP_NETPLAY_STATS_NONE;
     if (meter == NULL || sample == NULL || (!sample->active && !in_fallback)) return;
     out->visible = true;
     out->loopback = sample->loopback;

@@ -309,24 +309,122 @@ int main(void)
     const unsigned before_online = submits[1];
     for (unsigned i = 0u; i < 20u; ++i) land(1u, 200u, 60u);
     expect("online follows the row", submits[1] > before_online);
-    /* A rollback re-runs frames: a hit an earlier run of the frame voiced
-       stays silent, and one the corrected pads first land there voices. */
-    recomp_hit_voice_install(root);
-    recomp_hit_voice_advance_clock(2000.0);
-    const unsigned before_shown = submits[1];
-    recomp_hit_voice_set_rollback_frame(40u, false);
-    land(1u, 200u, 60u);
-    expect("the shown frame voices", submits[1] > before_shown);
-    recomp_hit_voice_advance_clock(2000.0);
-    recomp_hit_voice_pump(); /* the frame 40 clip's tail */
-    const unsigned before_replay = submits[1];
-    recomp_hit_voice_set_rollback_frame(40u, true);
-    for (unsigned i = 0u; i < 5u; ++i) land(1u, 200u, 60u);
-    expect("a frame voiced before stays silent", submits[1] == before_replay);
-    recomp_hit_voice_set_rollback_frame(41u, true);
-    land(1u, 200u, 60u);
-    expect("a hit first landed in a re-run frame voices", submits[1] > before_replay);
-    recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+    /* Rollback rewind: hit voices must behave after a rewind as if the removed
+       frames never ran — a removed predicted hit stops playing and frees the
+       gap/replay log, a surviving hit keeps playing smoothly without restarting,
+       and a newly-landed rerun hit voices once the visible frame resumes. */
+    {
+        unsigned char *snap = calloc(1u, recomp_hit_voice_state_size());
+        expect("hit voice rollback buffer allocated", snap != NULL);
+        if (snap != NULL) {
+            /* 1. Phantom predicted hit removed by rewind stops audio and restores gap/KO replay. */
+            recomp_hit_voice_install(root);
+            put16(ring + 0xc, 300u);
+            put16(ring + 0x20, 300u);
+            put16(ring + 0x18, 0u);
+            recomp_hit_voice_frame();
+            recomp_hit_voice_advance_clock(2000.0);
+            recomp_hit_voice_state_save(snap);
+            const unsigned submits_before = submits[1];
+            const unsigned resets_before = resets[1];
+            recomp_hit_voice_set_rollback_frame(40u, false);
+            land(1u, 200u, 60u);
+            expect("predicted frame 40 grunts", submits[1] > submits_before);
+
+            /* Rewind to frame 40: move was held, so frame 40 reruns with no hit. */
+            recomp_hit_voice_state_restore(snap);
+            recomp_hit_voice_set_rollback_frame(40u, true);
+            recomp_hit_voice_frame();
+            /* Returning to visible frame 41 cuts the phantom grunt. */
+            recomp_hit_voice_set_rollback_frame(41u, false);
+            expect("phantom grunt stopped after rewind", resets[1] == resets_before + 1u);
+            /* Because last_grunt was rewound, a real hit 1 frame later still grunts. */
+            const unsigned submits_after_cut = submits[1];
+            land(1u, 200u, 60u);
+            expect("real hit after removed phantom hit still grunts", submits[1] > submits_after_cut);
+
+            /* 2. Same hit survives rewind: continues smoothly without cut or double-play. */
+            recomp_hit_voice_advance_clock(2000.0);
+            recomp_hit_voice_pump();
+            recomp_hit_voice_state_save(snap);
+            const unsigned before_same_submits = submits[1];
+            const unsigned before_same_resets = resets[1];
+            recomp_hit_voice_set_rollback_frame(50u, false);
+            land(1u, 200u, 60u);
+            expect("surviving hit voices on first run", submits[1] > before_same_submits);
+            const unsigned after_first_resets = resets[1];
+            recomp_hit_voice_state_restore(snap);
+            recomp_hit_voice_set_rollback_frame(50u, true);
+            land(1u, 200u, 60u);
+            recomp_hit_voice_set_rollback_frame(51u, false);
+            /* A replay resets the voice first; more submits are only the clip playing on. */
+            expect("surviving hit not cut or replayed on rewind", resets[1] == after_first_resets);
+
+            /* 3. A hit first landed in a hidden rerun frame voices when visible frame resumes. */
+            recomp_hit_voice_advance_clock(2000.0);
+            recomp_hit_voice_pump();
+            recomp_hit_voice_state_save(snap);
+            recomp_hit_voice_set_rollback_frame(60u, false);
+            const unsigned before_rerun_hit = submits[1];
+            recomp_hit_voice_state_restore(snap);
+            recomp_hit_voice_set_rollback_frame(60u, true);
+            land(1u, 200u, 60u);
+            expect("hidden rerun defers host audio until visible frame", submits[1] == before_rerun_hit);
+            recomp_hit_voice_set_rollback_frame(61u, false);
+            expect("a hit first landed in a re-run frame voices", submits[1] > before_rerun_hit);
+
+            /* 4. Phantom KO cry removed by rewind stops and does not silence later grunts. */
+            recomp_hit_voice_advance_clock(2000.0);
+            recomp_hit_voice_pump();
+            recomp_hit_voice_state_save(snap);
+            recomp_hit_voice_set_rollback_frame(70u, false);
+            land(1u, 60u, 60u);
+            const unsigned before_ko_cut = resets[1];
+            recomp_hit_voice_state_restore(snap);
+            recomp_hit_voice_set_rollback_frame(70u, true);
+            recomp_hit_voice_set_rollback_frame(71u, false);
+            expect("phantom KO cry stopped after rewind", resets[1] == before_ko_cut + 1u);
+            const unsigned before_post_ko_hit = submits[1];
+            land(1u, 200u, 60u);
+            expect("hit after removed phantom KO still grunts", submits[1] > before_post_ko_hit);
+
+            /* 5. A rewind to a save where a KO cry still played does not bring back one the host has finished. */
+            recomp_hit_voice_advance_clock(2000.0);
+            recomp_hit_voice_pump();
+            recomp_hit_voice_set_rollback_frame(80u, false);
+            land(1u, 60u, 60u);
+            recomp_hit_voice_state_save(snap);
+            recomp_hit_voice_advance_clock(3000.0);
+            recomp_hit_voice_pump();
+            recomp_hit_voice_state_restore(snap);
+            recomp_hit_voice_set_rollback_frame(81u, true);
+            recomp_hit_voice_set_rollback_frame(82u, false);
+            const unsigned before_post_cry_hit = submits[1];
+            land(1u, 200u, 60u);
+            expect("hit after a finished KO cry and a rewind still grunts", submits[1] > before_post_cry_hit);
+
+            /* 6. A rewind that takes one side's hit away leaves the other side's cry alone. */
+            ram[0x01u] = 5u;
+            for (unsigned i = 0u; i < 16u; ++i) { /* another random clip each time */
+                recomp_hit_voice_install(root);
+                recomp_hit_voice_set_rollback_frame(90u, false);
+                recomp_hit_voice_state_save(snap);
+                land(0u, 200u, 60u);
+                land(1u, 60u, 60u);
+                const unsigned before_other = resets[1];
+                recomp_hit_voice_state_restore(snap);
+                recomp_hit_voice_set_rollback_frame(90u, true);
+                land(1u, 60u, 60u);
+                recomp_hit_voice_set_rollback_frame(91u, false);
+                expect("the other side's cry goes on", resets[1] == before_other);
+                recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+            }
+            ram[0x01u] = 99u;
+
+            recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
+            free(snap);
+        }
+    }
     remove("hit_voice_test_clips/kas/selections/kasumi_HIT_LV3_01.wav");
     remove("hit_voice_test_clips/kas/selections/kasumi_KO_01.wav");
     remove("hit_voice_test_clips/kas/selections/kasumi_KO_02.wav");
@@ -391,6 +489,8 @@ int main(void)
     const unsigned before_preload = submits[1];
     hit(1u, 200u, 40u, 40u);
     expect("bank preloaded when enabled", submits[1] > before_preload);
+    /* Put back: the bank reloads if the folder's whole-second time moved. */
+    write_wav("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav", 24000u);
 
     /* Live mix hint: volume tracks in-game 3D level, mute silences, routing
        applies stereo pan + stage reverb wet send, 5.1 center, and dry fallback. */
@@ -485,6 +585,7 @@ int main(void)
     spectate(1u, 20u);
     expect("spectator first frame after a new stream silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
+    remove("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav");
 
     /* Load-time clip conditioning: leading silence trim, 10.5 kHz low-pass,
        and active-RMS normalization with -1 dBFS peak ceiling. */

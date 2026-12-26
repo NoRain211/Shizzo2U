@@ -247,6 +247,8 @@ def convert_physics(cat, W, *, no_physics=False):
             real = np.abs(nodes[:, 0]) < 900  # (999, 999, 999) sentinel rows stay untouched
             nodes[real, :3] = nodes[real, :3] @ W[physics[off]].T.astype(np.float32)
             physics[first:last] = nodes.tobytes()
+            if off + 0x2C <= len(physics):
+                _rotate_chain_rest(physics, u32(physics, off + 0x28), W[physics[off]], seen_buf)
 
     return physics
 

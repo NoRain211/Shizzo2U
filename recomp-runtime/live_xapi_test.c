@@ -1944,11 +1944,19 @@ int main(void)
     recomp_live_backend_set(&presence_backend);
 
     /* Logging off forgets every peer and route the account introduced. */
+    uint32_t cleanup_logon_args[5] = {USERS, REQUEST, 5u, 0u, TASK_OUT};
+    const unsigned changes_before_cleanup = online_changes;
+    check("logon starts before xonline cleanup", call(thunk_logon, cleanup_logon_args, 5u) == 0u);
+    const uint32_t cleanup_logon_task = peek32(TASK_OUT);
+    check("logon reports online before cleanup", online_changes == changes_before_cleanup + 1u && online_last);
     const unsigned forgotten = forget_calls;
     const unsigned logoffs = logoff_calls;
     check("xonline cleanup", call0(thunk_xonline_cleanup) == 0u && forget_calls == forgotten + 1u &&
         forget_ina == 0u);
     check("xonline cleanup logs the backend off", logoff_calls == logoffs + 1u);
+    check("xonline cleanup reports offline", online_changes == changes_before_cleanup + 2u && !online_last);
+    check("xonline cleanup releases the logon task",
+        call1(thunk_task_continue, cleanup_logon_task) == E_INVALIDARG);
     check("the lobby role survives XOnlineCleanup", tv_role_queued);
 
     /* --- handles the game closes twice, or closes with none --- */

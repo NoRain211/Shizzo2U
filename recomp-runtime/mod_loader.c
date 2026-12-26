@@ -7,6 +7,7 @@
 #include "adx_decoder.h"
 #include "atomic_file.h"
 #include "big_xpr.h"
+#include "host_spinlock.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #include <direct.h>
 #else
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <strings.h>
 #include <unistd.h>
@@ -86,10 +88,16 @@ static bool host_read(const HostFile *file, uint64_t offset, void *buffer, uint3
     if (!ReadFile(file->handle, buffer, length, &got, &at) && GetLastError() != ERROR_HANDLE_EOF) return false;
     *read = got;
 #else
+    uint8_t bounce[16384];
     while (*read < length) {
-        const ssize_t got = pread(file->fd, (char *)buffer + *read, length - *read, (off_t)(offset + *read));
+        uint32_t step = length - *read;
+        if (step > (uint32_t)sizeof bounce) step = (uint32_t)sizeof bounce;
+        const ssize_t got = pread(file->fd, bounce, step, (off_t)(offset + *read));
+        if (got < 0 && errno == EINTR) continue;
         if (got < 0) return false;
         if (got == 0) break;
+        /* Copy in user space so mprotect write-tracking faults instead of EFAULT. */
+        memcpy((uint8_t *)buffer + *read, bounce, (size_t)got);
         *read += (uint32_t)got;
     }
 #endif
@@ -314,7 +322,8 @@ static uint64_t digest;
 static char cache_root[PATH_SIZE];
 static struct { char key[PATH_SIZE]; uint64_t slot; } reserved[4];
 static unsigned reserved_count;
-static volatile bool slots_enabled = true; /* read on the guest's file path, like the slots */
+static bool slots_enabled = true; /* guarded by slot_lock; read on the read worker too */
+static RecompHostSpinlock slot_lock = RECOMP_HOST_SPINLOCK_INIT;
 static RecompModSource **sources;
 static unsigned source_count;
 const RecompModSource *(*recomp_mod_entry_start)(const char *key, unsigned index, const RecompModSource *wanted);
@@ -1064,13 +1073,21 @@ const RecompModOverlay *recomp_mod_overlay(const char *key, uint64_t real_size)
 {
     const RecompModOverlay *base = overlay_of(key);
     if (base == NULL) return NULL;
+    recomp_host_spinlock_lock(&slot_lock);
+    const bool slots = slots_enabled;
+    recomp_host_spinlock_unlock(&slot_lock);
     /* An archive reserved only for the Jukebox is the disc's own while slots are off (online). */
-    if (!slots_enabled && base->slots != NULL && base->replaced == 0u) return NULL;
-    const RecompModOverlay *o = !slots_enabled && base->online != NULL ? base->online : base;
+    if (!slots && base->slots != NULL && base->replaced == 0u) return NULL;
+    const RecompModOverlay *o = !slots && base->online != NULL ? base->online : base;
     return o->base_size == real_size ? o : NULL;
 }
 
-void recomp_mod_loader_enable_slots(bool enabled) { slots_enabled = enabled; }
+void recomp_mod_loader_enable_slots(bool enabled)
+{
+    recomp_host_spinlock_lock(&slot_lock);
+    slots_enabled = enabled;
+    recomp_host_spinlock_unlock(&slot_lock);
+}
 
 bool recomp_mod_entry_offset(const char *key, uint64_t real_size, unsigned index, uint64_t *offset)
 {
@@ -1115,19 +1132,26 @@ bool recomp_mod_overlay_read(const RecompModOverlay *o, RecompModBaseRead base, 
             break;
         case PIECE_SLOT: {
             Slot *slot = &o->slots[piece->source];
+            recomp_host_spinlock_lock(&slot_lock);
             const bool slots = slots_enabled; /* one value for this piece's every decision */
+            const RecompModSource *wanted = slots ? slot->wanted : slot->original;
+            const RecompModSource *playing = slots ? slot->playing : slot->original;
+            recomp_host_spinlock_unlock(&slot_lock);
             if (at == 0u) {
                 /* A track starting: what plays now, or this once (the hook's
                    choice). Slots off (online) play the entry's own track, so
                    two games read the same bytes whatever their albums are. */
-                const RecompModSource *next = slots ? slot->wanted : slot->original;
+                const RecompModSource *next = wanted;
                 if (slots && recomp_mod_entry_start != NULL) {
                     const RecompModSource *once = recomp_mod_entry_start(o->key, (unsigned)piece->source, next);
                     if (once != NULL && once->size <= piece->length) next = once;
                 }
+                recomp_host_spinlock_lock(&slot_lock);
                 slot->playing = next;
+                recomp_host_spinlock_unlock(&slot_lock);
+                playing = next;
             }
-            const RecompModSource *source = slots ? slot->playing : slot->original;
+            const RecompModSource *source = playing;
             uint32_t part = at < source->size ? (uint32_t)(source->size - at < want ? source->size - at : want) : 0u;
             got = 0u;
             if (part != 0u && !(source->file != NULL
@@ -1359,6 +1383,8 @@ bool recomp_mod_assign(const char *key, unsigned index, const RecompModSource *s
     if (o == NULL || o->slots == NULL || index >= o->entries || o->slots[index].original == NULL) return false;
     if (source == NULL) source = o->slots[index].original;
     if (source->size > recomp_mod_slot_size(key, index)) return false;
+    recomp_host_spinlock_lock(&slot_lock);
     o->slots[index].wanted = source;
+    recomp_host_spinlock_unlock(&slot_lock);
     return true;
 }
