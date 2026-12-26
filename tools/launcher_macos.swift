@@ -291,7 +291,7 @@ final class LauncherView: NSView {
                         ["Off", "On"], boolSetting("swimsuits", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let startFavorite = Row("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)",
                             ["Off", "On"], boolSetting("swimsuit_start_favorite", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
-    let disc = Row("DOAXBV Disc", "", ["Choose Disc"], 0)
+    let importCostumes = Row("Import Costumes", "", ["Choose Disc"], 0)
     let cpuCostumes = Row("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", ["Default", "Random"],
                           boolSetting("randomCpuCostumes", false) ? 1 : 0, defaultIndex: 0)
     let dedication = Row("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", ["Show", "Hide"],
@@ -310,7 +310,7 @@ final class LauncherView: NSView {
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume, and the user_music folder",
              rows: [surround, hitVoices, musicFolder], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, disc, textureDump, keyboardPort, christieRow], hasDefaults: true),
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, importCostumes, textureDump, keyboardPort, christieRow], hasDefaults: true),
         Page(name: "Jukebox", info: doa3CostumesAvailable ? "Import soundtracks from other discs and costumes from DOA3"
              : "Import soundtracks from other discs",
              rows: [importDiscRow], hasDefaults: false),
@@ -335,7 +335,7 @@ final class LauncherView: NSView {
     var rowRects: [NSRect] = []
     var segRects: [[NSRect]] = []
 
-    enum TaskKind { case build, christie, soundtrack }
+    enum TaskKind { case build, christie, soundtrack, costumes }
     var buildProcess: Process?
     var taskKind: TaskKind = .build
     var optionalPlanProcess: Process?
@@ -394,7 +394,7 @@ final class LauncherView: NSView {
         playRow.action = { [weak self] in self?.startGame() }
         christieRow.action = { [weak self] in self?.chooseChristie() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
-        disc.action = { [weak self] in self?.chooseDisc() }
+        importCostumes.action = { [weak self] in self?.chooseCostumes() }
         musicFolder.action = { [weak self] in
             guard let self = self else { return }
             let folder = root.appendingPathComponent("user_music", isDirectory: true)
@@ -402,7 +402,7 @@ final class LauncherView: NSView {
             NSWorkspace.shared.open(folder)
         }
         showGame()
-        showDisc()
+        showCostumes()
         registerForDraggedTypes([.fileURL])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
         padTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.pollGamepads() }
@@ -486,27 +486,26 @@ final class LauncherView: NSView {
         return chosen
     }
 
-    func showDisc() {
-        disc.info = doaxbvPath.isEmpty ? "No DOAXBV disc chosen; choose its .iso or folder"
-            : "Disc: " + (doaxbvPath as NSString).lastPathComponent
+    func showCostumes() {
+        doaxbvPath = (try? String(contentsOf: doaxbvPathURL, encoding: .utf8))?
+            .components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        importCostumes.info = doaxbvPath.isEmpty
+            ? "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits"
+            : "Choose a DOA3, DOA4, or DOAXBV disc (DOAXBV: \((doaxbvPath as NSString).lastPathComponent))"
     }
 
-    func chooseDisc() {
+    func chooseCostumes() {
+        guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
         let panel = NSOpenPanel()
-        panel.message = "Choose your DOAXBV disc image (.iso) or its extracted folder"
+        panel.message = "Choose a Dead or Alive 3, 4, or Xtreme Beach Volleyball disc image or extracted folder"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let chosen = url.path
-        do {
-            try FileManager.default.createDirectory(at: doaxbvPathURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try (chosen + "\n").write(to: doaxbvPathURL, atomically: true, encoding: .utf8)
-            doaxbvPath = chosen
-            showDisc()
-        } catch {
-            notice = "Could not save DOAXBV disc path: \(error.localizedDescription)"
-        }
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        let venv = root.appendingPathComponent("private/venv/bin/python3").path
+        let python = FileManager.default.isExecutableFile(atPath: venv) ? venv : "python3"
+        startTask("/usr/bin/env", [python, root.appendingPathComponent("tools/optional_discs.py").path, "--import-costumes", path],
+                  kind: .costumes)
     }
 
     func showGame() {
@@ -705,8 +704,11 @@ final class LauncherView: NSView {
         taskKind = .build
         updateBuild = false
         if kind == .build { showGame() }
-        notice = kind == .christie ? "Christie import cancelled" : kind == .soundtrack ? "Disc import cancelled" : "Build cancelled"
-        if kind == .soundtrack { syncSavedDiscSources() }
+        notice = kind == .christie ? "Christie import cancelled"
+            : kind == .costumes ? "Costume import cancelled"
+            : kind == .soundtrack ? "Disc import cancelled"
+            : "Build cancelled"
+        if kind == .soundtrack || kind == .costumes { syncSavedDiscSources(); showCostumes() }
         needsDisplay = true
     }
 
@@ -823,6 +825,7 @@ final class LauncherView: NSView {
 
     func startTask(_ executable: String, _ args: [String], kind: TaskKind) {
         let logURL = kind == .christie ? root.appendingPathComponent("private/christie-import.log")
+            : kind == .costumes ? root.appendingPathComponent("private/costume-import.log")
             : kind == .soundtrack ? root.appendingPathComponent("private/import.log")
             : buildLogURL
         let manager = FileManager.default
@@ -846,6 +849,7 @@ final class LauncherView: NSView {
         }
         do { try process.run() } catch {
             notice = (kind == .christie ? "Cannot start Christie import: "
+                : kind == .costumes ? "Cannot start costume import: "
                 : kind == .soundtrack ? "Cannot start import: "
                 : "Cannot start the build: ") + error.localizedDescription
             return
@@ -859,7 +863,9 @@ final class LauncherView: NSView {
         stopDeadline = .distantPast
         buildStart = Date()
         if kind != .build {
-            taskProgress = kind == .christie ? "Importing Christie..." : "Importing disc..."
+            taskProgress = kind == .christie ? "Importing Christie..."
+                : kind == .costumes ? "Importing costumes..."
+                : "Importing disc..."
             notice = nil
             needsDisplay = true
             return
@@ -900,6 +906,19 @@ final class LauncherView: NSView {
             notice = exited && status == 0
                 ? "Christie imported. Pick her at the end of the second row on Character Select"
                 : "Christie import failed; see private/christie-import.log"
+            needsDisplay = true
+            return
+        }
+        if kind == .costumes {
+            syncSavedDiscSources()
+            showCostumes()
+            let logURL = root.appendingPathComponent("private/costume-import.log")
+            let tail = logTail(logURL)
+            if exited && status == 0 {
+                notice = tail.isEmpty ? "Costumes imported." : tail
+            } else {
+                notice = "Costume import failed" + (tail.isEmpty ? "" : ": " + tail) + " (see private/costume-import.log)"
+            }
             needsDisplay = true
             return
         }
@@ -971,6 +990,7 @@ final class LauncherView: NSView {
         if Date() < stopDeadline { stopBuild(); return false }
         stopDeadline = Date().addingTimeInterval(4)
         notice = taskKind == .christie ? "Quit again or click Cancel to stop importing Christie"
+            : taskKind == .costumes ? "Quit again or click Cancel to stop importing costumes"
             : taskKind == .soundtrack ? "Quit again to stop the import"
             : "A build is running. Quit again (or click Cancel) to stop it"
         needsDisplay = true

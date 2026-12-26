@@ -100,9 +100,31 @@ HOLD_DAMAGE = {
 COMMON_SOUND_OVERRIDES = {0x4e: 0x4e, 0x58: None}
 # Partner voice cues (>= 0x1000) not present in DOA2U's voice banks, appended to voice_go.wva.
 EXTRA_VOICE_CUES = (0x1c03, 0x1c05, 0x2002, 0x200e, 0x1008)
+# DOA2U-native replacements for DOA3-only common hit/guard reactions, derived
+# from Team Ninja's DOA3 -> DOA2U conversions across the 14 shared fighters
+# (especially Hitomi). Guard-break reactions (0x88 on 4P+K, 0x8a on 3P+KK/7P,
+# all mid strikes) become normal mid guard (0x1); ground and air reactions map
+# per hit-slot column (front vs. back, NH vs. CH).
+GROUND_REACTION_OVERRIDES = {
+    0x88: {2: 0x1},                                             # 30f GB -> mid block (4P+K)
+    0x8a: {2: 0x1},                                             # 20f GB -> mid block (3P+KK, 7P)
+    0x168: {0: 0x164, 3: 0x164},                                # front KD (PP2K6K, 2F+K6K, etc.)
+    0x16a: {0: 0x14c, 1: 0x14e, 3: 0x14c, 4: 0x14e},            # 6F+K Hit 2 KD (Hitomi mapping)
+    0x22f: {5: 0x40, 7: 0x40},                                  # 3P vs. crouching -> critical stun
+    0x230: {0: 0x192, 1: 0x193, 3: 0x192, 4: 0x193},            # PKKK / HP knockback
+    0x231: {0: 0x192, 1: 0x193, 3: 0x82, 4: 0x193,              # 4P+K / HKK / slams (CH -> 0x82)
+            5: 0x192, 6: 0x193, 7: 0x192, 8: 0x82, 9: 0x193},
+}
+AIR_REACTION_OVERRIDES = {
+    0x232: {10: 0x1a6, 11: 0x1af},                              # air slam -> DOA2U air KB (ln=0x3)
+    0x233: {10: 0x1a6, 11: 0x1af},                              # air slam -> DOA2U air KB (ln=0x3)
+    0x234: {10: 0x18c, 11: 0x18d},                              # air slam -> Hitomi DOA2U air KB
+    0x235: {10: 0x166},                                         # air slam -> DOA2U air KB (ln=0xe)
+}
+REACTION_OVERRIDES = {**GROUND_REACTION_OVERRIDES, **AIR_REACTION_OVERRIDES}
 # Expected outputs from both supported releases.
 RESULTS = {
-    "christie.bin": "88b55d73e6e22f684d85031ae1250e3bcc1a21db237ffb910021f45c3ac03bef",
+    "christie.bin": "be40e6f69be47a85ec1addb976a1f4a137976fa181db726df00db465add24b3d",
     "christie.mot": "d8430c6016ac0686e5d8c125810a017e549c42994f497b77357f164e4e8382f4",
     "m_christie.mot": DOA3_FILES[2][1],
     "c_christie.mot": DOA3_FILES[3][1],
@@ -130,8 +152,8 @@ RESULTS = {
     # Her Character Select camera scripts (camera_script), 0xa0 bytes on her and 0xe0 once picked.
     "cameras.bin": "f66dc5671bd3d8701c745eb23b86060dad216f306efa6341b4ca62f2e67c2b6e",
     # DOA2U's common motions and scripts with the DOA3 ones her reactions play.
-    "comon.mot": "bb3bc8e39c70300b28bc986b1c21a37128b7842850c0cb68e5bf53e0d0458ce2",
-    "anime_cm.bin": "74ecd832359475a701d873a3743c9e976ad977fc14cd779620b1ab2de0ab1b9e",
+    "comon.mot": "03ec3db1a16adc9de374c8a7c1c35fcfcde84c34e55b8ce0e3b433d51b1017fc",
+    "anime_cm.bin": "46888dab703adb56dff739905344c6fd1bc271838842bd202c481902eeb4f18a",
     # Her DOA3 throw/hold camera rows, scripts and streams (christie_tables.throw_cameras).
     "throw_cameras.bin": "b8a32886f415f65fcdf130b072bbbe6009df44bf704f40512df93835328bf754",
     # Her DOA3 Pause / Exercise command list (christie_tables.command_list), minus 2P+K / 8P+K sidesteps.
@@ -157,7 +179,7 @@ DOA4_FILES = (
     ("mot.afs", "gokei.mot", 1990400, "52e504d914e0aa368fe954303219cc89c7e9171b5aa66a3dc50dc6a7ba42fa4b"),
 )
 RESULTS_DOA4 = {
-    "christie.bin": "98ee0fd8e859d23d509f8f6aaf3b20cf5f89f1c834e33338b4efbd7a75e10776",
+    "christie.bin": "33eaf354306d98ec40fb30ebeb5903d2d11b4814d634c96c6b6fe13f7729b045",
     "christie.mot": "fc6933cb0d5ded5e52dac027e6941ffdba822e7e3ce63cb45b5854b02e4d0e7e",
     # Her 4-phase slope-throw rows for g_ledge_throw_table (christie_bank.doa4_slope_throws).
     "edges.bin": "d7b4ff14c8c363bf3b311ef034ddfbb83c63b584b7b3d4874628c88bc27f882d",
@@ -366,7 +388,8 @@ def convert(doa3, doa2u, doa4=None):
     tables.sounds.update({cue: christie_bank.OWN_BANK << 8 | (first_sound + i)
                           for i, cue in enumerate(EXTRA_VOICE_CUES)})
     bin2, mot2 = christie_bank.convert(
-        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE, tune_6fk=True)
+        tables, bin3, mot3, mots2, drop_commands=SIDESTEPS, hold_damage=HOLD_DAMAGE,
+        tune_6fk=True, reaction_overrides=REACTION_OVERRIDES)
     files = [christie_ai.convert_ai(bin2, tables.notes, drop_moves=SIDESTEPS), mot2, m_mot, c_mot]
     for index in DOA3_COSTUMES:
         files += christie_model.convert(loadfile.read(index), loadfile.read(index + 1), body)

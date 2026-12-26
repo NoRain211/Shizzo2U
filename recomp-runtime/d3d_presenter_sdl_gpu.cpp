@@ -3848,6 +3848,25 @@ void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dC
         [presenter](const RecompShadowConstants &c) { return rasterizeShadow(presenter, c); });
 }
 
+void d3d_backend_discard_present(RecompD3dPresenter *presenter)
+{
+    if (presenter == nullptr) return;
+    flushAllSegments(presenter);
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
+    // The game's front buffer is this frame, shown or not (submitPresent).
+    if (presenter->previous_frame != nullptr) {
+        copyGuestBuffer(presenter, presenter->previous_frame, false);
+        presenter->previous_frame_mips_valid = false;
+    }
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
+    presenter->motion_scene = presenter->motion_done = false;
+    presenter->motion_camera = {};
+    presenter->fingerprint_memo.clear();
+    submitCommands(presenter);
+}
+
 void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry)
 {
     if (checkOwner(presenter) != RECOMP_D3D_PRESENTER_OK) return;

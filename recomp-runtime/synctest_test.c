@@ -1,7 +1,147 @@
 #include "synctest.h"
 
+#include "big_xpr.h"
+#include "combo_hud.h"
+#include "costume_inject.h"
+#include "d3d8_adapter.h"
+#include "d3d8_resource_adapter.h"
+#include "d3d_vblank.h"
+#include "dsound_api_adapter.h"
+#include "dsound_buffer_adapter.h"
+#include "dsound_effects_adapter.h"
+#include "fiber_adapter.h"
+#include "hit_voice.h"
+#include "hold_feedback.h"
+#include "input_adapter.h"
+#include "kernel_abi.h"
+#include "multi_cloth.h"
+#include "runtime.h"
+#include "save_transaction.h"
+#include "xapi_time_adapter.h"
+#include "xbox_memory_layout.h"
+
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Minimal stubs for synctest_modules.c's default module table. */
+static size_t stub_size(void) { return 4u; }
+static void stub_save(void *state) { memset(state, 0, 4u); }
+static void stub_restore(const void *state) { (void)state; }
+static bool stub_equal(const void *left, const void *right, size_t size)
+{
+    return memcmp(left, right, size) == 0;
+}
+static bool stub_restorable(const void *state) { (void)state; return true; }
+static void stub_release(void *state) { (void)state; }
+static void stub_abort(void) {}
+
+size_t recomp_fiber_adapter_stack_ranges(RecompFiberStackRange *ranges, size_t capacity)
+{
+    (void)ranges; (void)capacity; return 0u;
+}
+size_t recomp_kernel_thread_stack_ranges(RecompGuestStackRange *ranges, size_t capacity)
+{
+    (void)ranges; (void)capacity; return 0u;
+}
+size_t recomp_kernel_memory_stack_ranges(RecompGuestStackRange *ranges, size_t capacity)
+{
+    (void)ranges; (void)capacity; return 0u;
+}
+void recomp_xapi_frame_clock_save(RecompFrameClockState *state) { memset(state, 0, sizeof *state); }
+void recomp_xapi_frame_clock_restore(const RecompFrameClockState *state) { (void)state; }
+void recomp_d3d_vblank_state_save(uint64_t *state)
+{
+    memset(state, 0, RECOMP_D3D_VBLANK_STATE_WORDS * sizeof *state);
+}
+void recomp_d3d_vblank_state_restore(const uint64_t *state) { (void)state; }
+void xbox_HeapStateSave(XboxHeapState *state) { memset(state, 0, sizeof *state); }
+void xbox_HeapStateRestore(const XboxHeapState *state) { (void)state; }
+bool recomp_save_pending(void) { return false; }
+uint32_t recomp_kernel_profile_mutations(void) { return 0u; }
+unsigned recomp_kernel_host_waits(void) { return 0u; }
+
+size_t recomp_runtime_state_size(void) { return stub_size(); }
+void recomp_runtime_state_save(void *state) { stub_save(state); }
+void recomp_runtime_state_restore(const void *state) { stub_restore(state); }
+bool recomp_runtime_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+size_t recomp_fiber_adapter_state_size(void) { return stub_size(); }
+void recomp_fiber_adapter_state_save(void *state) { stub_save(state); }
+void recomp_fiber_adapter_state_restore(const void *state) { stub_restore(state); }
+bool recomp_fiber_adapter_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+bool recomp_fiber_adapter_state_restorable(const void *state) { return stub_restorable(state); }
+size_t recomp_kernel_thread_state_size(void) { return stub_size(); }
+void recomp_kernel_thread_state_save(void *state) { stub_save(state); }
+void recomp_kernel_thread_state_restore(const void *state) { stub_restore(state); }
+bool recomp_kernel_thread_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+bool recomp_kernel_thread_state_restorable(const void *state) { return stub_restorable(state); }
+size_t recomp_kernel_thread_fiber_state_size(void) { return stub_size(); }
+void recomp_kernel_thread_fiber_state_save(void *state) { stub_save(state); }
+void recomp_kernel_thread_fiber_state_restore(const void *state) { stub_restore(state); }
+bool recomp_kernel_thread_fiber_state_restorable(const void *state) { return stub_restorable(state); }
+size_t recomp_kernel_file_state_size(void) { return stub_size(); }
+void recomp_kernel_file_state_save(void *state) { stub_save(state); }
+void recomp_kernel_file_state_restore(const void *state) { stub_restore(state); }
+bool recomp_kernel_file_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+bool recomp_kernel_file_state_restorable(const void *state) { return stub_restorable(state); }
+void recomp_kernel_file_state_abort(void) { stub_abort(); }
+size_t recomp_kernel_memory_state_size(void) { return stub_size(); }
+void recomp_kernel_memory_state_save(void *state) { stub_save(state); }
+void recomp_kernel_memory_state_restore(const void *state) { stub_restore(state); }
+bool recomp_kernel_memory_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+size_t recomp_input_adapter_state_size(void) { return stub_size(); }
+void recomp_input_adapter_state_save(void *state) { stub_save(state); }
+void recomp_input_adapter_state_restore(const void *state) { stub_restore(state); }
+static unsigned costume_cache_resets;
+void recomp_costume_inject_reset_present_cache(void) { ++costume_cache_resets; }
+
+size_t recomp_d3d8_state_size(void) { return stub_size(); }
+void recomp_d3d8_state_save(void *state) { stub_save(state); }
+void recomp_d3d8_state_restore(const void *state) { stub_restore(state); }
+bool recomp_d3d8_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+size_t recomp_d3d8_resource_state_size(void) { return stub_size(); }
+void recomp_d3d8_resource_state_save(void *state) { stub_save(state); }
+void recomp_d3d8_resource_state_restore(const void *state) { stub_restore(state); }
+bool recomp_d3d8_resource_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+size_t recomp_dsound_api_state_size(void) { return stub_size(); }
+void recomp_dsound_api_state_save(void *state) { stub_save(state); }
+void recomp_dsound_api_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_dsound_buffer_state_size(void) { return stub_size(); }
+void recomp_dsound_buffer_state_save(void *state) { stub_save(state); }
+void recomp_dsound_buffer_state_restore(const void *state) { stub_restore(state); }
+bool recomp_dsound_buffer_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+size_t recomp_dsound_effects_state_size(void) { return stub_size(); }
+void recomp_dsound_effects_state_save(void *state) { stub_save(state); }
+void recomp_dsound_effects_state_restore(const void *state) { stub_restore(state); }
+bool recomp_dsound_effects_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+bool recomp_dsound_effects_state_restorable(const void *state) { return stub_restorable(state); }
+size_t recomp_combo_hud_frame_state_size(void) { return stub_size(); }
+void recomp_combo_hud_frame_state_save(void *state) { stub_save(state); }
+void recomp_combo_hud_frame_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_combo_hud_state_size(void) { return stub_size(); }
+void recomp_combo_hud_state_save(void *state) { stub_save(state); }
+void recomp_combo_hud_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_hit_voice_state_size(void) { return stub_size(); }
+void recomp_hit_voice_state_save(void *state) { stub_save(state); }
+void recomp_hit_voice_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_hold_feedback_state_size(void) { return stub_size(); }
+void recomp_hold_feedback_state_save(void *state) { stub_save(state); }
+void recomp_hold_feedback_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_big_xpr_state_size(void) { return stub_size(); }
+void recomp_big_xpr_state_save(void *state) { stub_save(state); }
+void recomp_big_xpr_state_restore(const void *state) { stub_restore(state); }
+bool recomp_big_xpr_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+void recomp_big_xpr_state_release(void *state) { stub_release(state); }
+bool recomp_big_xpr_state_restorable(const void *state, size_t size) { (void)size; return stub_restorable(state); }
+size_t recomp_multi_cloth_state_size(void) { return stub_size(); }
+void recomp_multi_cloth_state_save(void *state) { stub_save(state); }
+void recomp_multi_cloth_state_restore(const void *state) { stub_restore(state); }
+bool recomp_multi_cloth_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
+bool recomp_multi_cloth_state_restorable(const void *state, size_t size)
+{
+    (void)state; (void)size; return true;
+}
+void recomp_multi_cloth_state_release(void *state) { stub_release(state); }
 
 static unsigned char world[64];
 static unsigned char extra[4];
@@ -247,6 +387,14 @@ int main(void)
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
 
+    // No memory for the saves: the ring refuses, and the next session with room works.
+    RecompSyncTestModule huge = modules[0];
+    huge.size = SIZE_MAX / 2u;
+    recomp_synctest_set_modules(&huge, 1u);
+    check("a ring without memory refuses", !recomp_rollback_ring_init(3u));
+    recomp_synctest_set_modules(modules, 1u);
+    check("a ring after a refused one", recomp_rollback_ring_init(3u) && recomp_rollback_ring_save(40u));
+
     const RecompSyncTestModule owned = {
         "owned", sizeof world, world_save, world_restore, NULL, NULL, false, world_release};
     recomp_synctest_set_modules(&owned, 1u);
@@ -273,6 +421,29 @@ int main(void)
     check("reject aborts preparation", prepared_rewinds == 1 && prepared_restores == 0 &&
         rewind_aborts == 1);
     restorable_now = 1;
+
+    // Session end pauses guest RAM tracking while keeping buffers for a rematch.
+    bool alloc_watch = false;
+    uint8_t *alloc_ram = recomp_guest_ram_allocate(sizeof guest, &alloc_watch);
+    check("alloc ram for ring end", alloc_ram != NULL);
+    if (alloc_ram != NULL) {
+        recomp_synctest_set_modules(modules, 1u);
+        recomp_synctest_set_guest_ram(alloc_ram, sizeof guest, alloc_watch);
+        check("ring end init", recomp_rollback_ring_init(2u));
+        alloc_ram[0x1000u] = 1u;
+        check("ring end save 1", recomp_rollback_ring_save(0u));
+        alloc_ram[0x1000u] = 2u;
+        check("ring end save 2", recomp_rollback_ring_save(1u));
+        recomp_rollback_ring_end();
+        alloc_ram[0x2000u] = 0x5au;
+        check("ring rematch init", recomp_rollback_ring_init(2u));
+        check("ring rematch save 1", recomp_rollback_ring_save(0u));
+        alloc_ram[0x2000u] = 0x77u;
+        check("ring rematch load", recomp_rollback_ring_load(0u) && alloc_ram[0x2000u] == 0x5au);
+        recomp_rollback_ring_end();
+        recomp_synctest_set_guest_ram(NULL, 0u, false);
+        recomp_guest_ram_free(alloc_ram);
+    }
 
     // A successful rewind leaves the preparation for restore to consume.
     recomp_synctest_configure(false, 1u, false);
@@ -301,6 +472,44 @@ int main(void)
     check("ram refusal rejects", !recomp_rollback_ring_load(30u));
     check("ram refusal aborts preparation", prepared_rewinds == 1 && prepared_restores == 0 &&
         rewind_aborts == 1);
+
+    // Default module table must fit with room left for future modules.
+    recomp_synctest_install_default_modules();
+    check("default modules leave headroom",
+        recomp_synctest_module_count() > 0u &&
+        recomp_synctest_module_count() < RECOMP_SYNCTEST_MAX_MODULES);
+
+    // SyncTest-only: lens-flare visibility arrays (0xe5d728, 0xe5d748) are masked/ignored,
+    // and SyncTest rewind resets costume_inject's present cache while rollback does not.
+    {
+        uint8_t *flare_ram = malloc(0x00e60000u);
+        check("flare ram allocated", flare_ram != NULL);
+        if (flare_ram != NULL) {
+            memset(flare_ram, 0x5au, 0x00e60000u);
+            recomp_synctest_mask_ignored(flare_ram, 0x00e60000u);
+            check("flare array 0xe5d728 masked", flare_ram[0x00e5d728u] == 0u &&
+                flare_ram[0x00e5d747u] == 0u);
+            check("flare array 0xe5d748 masked", flare_ram[0x00e5d748u] == 0u &&
+                flare_ram[0x00e5d767u] == 0u);
+            check("flare neighbors kept", flare_ram[0x00e5d724u] == 0x5au &&
+                flare_ram[0x00e5d768u] == 0x5au);
+            free(flare_ram);
+        }
+        recomp_synctest_set_guest_ram(NULL, 0u, false);
+        recomp_synctest_set_extra_state(0u, NULL, NULL);
+        costume_cache_resets = 0u;
+        recomp_synctest_configure(true, 1u, false);
+        check("synctest default baseline", recomp_synctest_frame(100u) == RECOMP_SYNCTEST_RUNNING);
+        check("synctest default rewind", recomp_synctest_frame(101u) == RECOMP_SYNCTEST_RUNNING);
+        check("synctest rewind resets costume present cache", costume_cache_resets == 1u);
+
+        costume_cache_resets = 0u;
+        recomp_synctest_configure(false, 1u, false);
+        check("rollback default ring init", recomp_rollback_ring_init(2u));
+        check("rollback default ring save", recomp_rollback_ring_save(1u));
+        check("rollback default ring load", recomp_rollback_ring_load(1u));
+        check("rollback rewind does not reset costume present cache", costume_cache_resets == 0u);
+    }
 
     if (failures != 0) return 1;
     puts("PASS SyncTest saves, replays and compares frame state");

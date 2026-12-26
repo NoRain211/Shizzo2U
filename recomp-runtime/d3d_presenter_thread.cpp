@@ -30,6 +30,7 @@ constexpr unsigned kMaxInFlight = kPacketCount - 1u;
 static_assert(kPacketCount >= 3u && kMaxInFlight == kPacketCount - 1u,
     "presenter packet ring requires one open slot and at least two in-flight slots");
 constexpr auto kShutdownTimeout = std::chrono::seconds(5);
+constexpr unsigned kBlockedFrames = 30u;
 
 struct PresenterThread {
     // Producer-only (owner thread, hot on every submit/present).
@@ -44,6 +45,8 @@ struct PresenterThread {
     unsigned frames = 0u;
     double queue_wait_ms = 0.0;
     ULONGLONG pacing_start = 0u;
+    unsigned blocked_frames = 0u; // PRESENTs in a row that waited for a slot (dropsFlip)
+    bool catch_up = false; // the game fell behind its grid, so waits may cost a flip
 
     // Shared synchronization state, protected by mutex (status is read lock-free, written only on create/failure).
     alignas(64) std::mutex mutex;
@@ -71,7 +74,9 @@ struct PresenterThread {
     D3dInterpRunner interp;
     std::thread worker;
     // Isolate each ring slot on its own cache lines so producer fills never share a line with consumer reads.
-    struct alignas(64) PacketSlot : D3dCapturePacket {};
+    struct alignas(64) PacketSlot : D3dCapturePacket {
+        bool skip_flip = false;
+    };
     static_assert(sizeof(PacketSlot) % 64u == 0u, "packet ring slots must stay cache-line isolated");
     PacketSlot packets[kPacketCount];
 
@@ -147,13 +152,23 @@ PresenterThread &replayThread(void *context)
 }
 
 void execute(PresenterThread &thread, RecompD3dPresenter *backend,
-    const D3dCapturePacket &packet)
+    const PresenterThread::PacketSlot &packet)
 {
     if (status(thread) != RECOMP_D3D_PRESENTER_OK) return;
     thread.interp.syncMode();
     thread.interp_active.store(thread.interp.active(), std::memory_order_relaxed);
     BackendReplayContext ctx{backend, &thread};
     D3dInterpReplayHost host = backendReplayHost(ctx);
+    if (packet.skip_flip && !thread.interp.active()) {
+        // Everything but the flip still runs: uploads, copies, visibility tests, offscreen draws.
+        host.pace_present = nullptr;
+        host.submit = [](void *p, const RecompD3dPresenterCommand *command) {
+            if (command->type != RECOMP_D3D_PRESENTER_COMMAND_PRESENT)
+                return d3d_backend_submit(replayBackend(p), command);
+            d3d_backend_discard_present(replayBackend(p));
+            return RECOMP_D3D_PRESENTER_OK;
+        };
+    }
     host.draw_coverage = [](void *p, const RecompD3dPresenterDrawCommand *draw) {
         bool covered = true;
         const auto err = d3d_backend_draw_coverage(replayBackend(p), draw, &covered);
@@ -256,7 +271,7 @@ thread_local bool in_run_packet;
 bool runPacket(PresenterThread &thread, RecompD3dPresenter *backend, bool &querying)
 {
     if (in_run_packet) return false;
-    D3dCapturePacket *packet = nullptr;
+    PresenterThread::PacketSlot *packet = nullptr;
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
         if (thread.pending != 0u) packet = &thread.packets[thread.front];
@@ -422,10 +437,31 @@ bool canPublish(const PresenterThread &thread, bool destroying, unsigned limit =
     return thread.pending < limit || (!destroying && status(thread) != RECOMP_D3D_PRESENTER_OK);
 }
 
-RecompD3dPresenterError publish(PresenterThread &thread, bool destroying, unsigned limit = 1u)
+/* Under the frame clock up to two quick frames follow a late one. A 60 Hz display never
+   catches up with them: from then on every PRESENT waits here for a refresh, and the
+   picture stays that much older for the rest of the match. So after 30 waits in a row one
+   frame gives up its flip, until the game is back on its grid, and once more then for the
+   frame still queued. Waits alone prove nothing: a game on time whose PRESENT lands just
+   before a refresh waits here every frame too, and would lose flips for no gain. */
+bool dropsFlip(PresenterThread &thread, double waited_ms)
+{
+    const bool late = recomp_xapi_frame_clock_late();
+    if (late) thread.catch_up = true;
+    if (waited_ms < 1.0 || !thread.catch_up || !recomp_xapi_frame_clock_enabled() ||
+        thread.interp_active.load(std::memory_order_relaxed)) {
+        thread.blocked_frames = 0u;
+        return false;
+    }
+    if (++thread.blocked_frames < kBlockedFrames) return false;
+    thread.blocked_frames = 0u;
+    thread.catch_up = late;
+    return true;
+}
+
+RecompD3dPresenterError publish(PresenterThread &thread, bool destroying, unsigned limit = 1u, bool present = false)
 {
     thread.packets[thread.open].seal();
-    const double wait_start_ms = thread.pacing ? clock_ms() : 0.0;
+    const double wait_start_ms = clock_ms();
     std::unique_lock<std::mutex> lock(thread.mutex);
     if (destroying) {
         if (!thread.changed.wait_for(lock, kShutdownTimeout,
@@ -438,6 +474,7 @@ RecompD3dPresenterError publish(PresenterThread &thread, bool destroying, unsign
     if (thread.pacing) notePacing(thread, wait_start_ms, clock_ms());
     const auto current_status = status(thread);
     if (!destroying && current_status != RECOMP_D3D_PRESENTER_OK) return current_status;
+    thread.packets[thread.open].skip_flip = present && dropsFlip(thread, clock_ms() - wait_start_ms);
     thread.open = (thread.open + 1u) % kPacketCount;
     ++thread.pending;
     lock.unlock();
@@ -543,7 +580,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
     /* Under the frame clock Swap skips its guest wait, so this publish blocks
        the host: the spare queued frame absorbs a slow one and keeps netplay at speed. */
     return command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT
-        ? publish(thread, false, recomp_xapi_frame_clock_enabled() ? kMaxInFlight : 1u)
+        ? publish(thread, false, recomp_xapi_frame_clock_enabled() ? kMaxInFlight : 1u, true)
         : RECOMP_D3D_PRESENTER_OK;
 }
 

@@ -121,7 +121,7 @@ int main()
     const RecompRamRange *kept = nullptr, *own = nullptr;
     std::size_t keptCount = 0u, ownCount = 0u;
     recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
-    CHECK(keptCount > 0u && kept[0].start == 0x00863a8cu && kept[0].stop > 0x0087ae02u);
+    CHECK(keptCount == RECOMP_NETPLAY_SPANS && kept[0].start == 0x00863a8cu && kept[0].stop > 0x0087ae02u);
     std::vector<std::uint8_t> ram(RECOMP_XBOX_RAM_SIZE, 0u);
     ram[0x00878390u] = 0x5au; // g_pause_menu_player (in own[])
     ram[0x0087ae02u] = 0xa5u; // g_pause_menu_open (in own[])

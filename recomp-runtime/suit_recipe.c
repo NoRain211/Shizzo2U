@@ -12,6 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <dirent.h>
+#include <strings.h>
+#endif
 
 /* ---- the disc's AFS archives -------------------------------------------- */
 
@@ -57,6 +61,22 @@ static bool open_archive(Archive *a, const char *directory, const char *name)
     char path[2048];
     snprintf(path, sizeof path, "%s/%s", directory, name);
     a->file = fopen(path, "rb");
+#ifndef _WIN32
+    if (!a->file) {
+        DIR *dir = opendir(directory);
+        if (dir) {
+            struct dirent *entry;
+            while ((entry = readdir(dir)) != NULL) {
+                if (strcasecmp(entry->d_name, name) == 0) {
+                    snprintf(path, sizeof path, "%s/%s", directory, entry->d_name);
+                    a->file = fopen(path, "rb");
+                    break;
+                }
+            }
+            closedir(dir);
+        }
+    }
+#endif
     a->base = 0;
     return a->file && read_archive_table(a);
 }

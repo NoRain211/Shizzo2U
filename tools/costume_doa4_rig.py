@@ -16,6 +16,7 @@ from costume_format import (
     require_numpy,
     u32,
 )
+from disc_source import resolve_disc_file
 
 # Stock DOA2U left-eye bone (bone 17) offsets from head (bone 1) in model units;
 # right eye (bone 21) mirrors X. Measured from stock head/eye world matrices.
@@ -112,9 +113,9 @@ def measure_stock_offsets(cat, xpr):
 def load_stock_host_data(disc_dir, hosts):
     """Read stock `<host>00.cat` templates and full 14-joint offsets from DOA2/datahdd2.afs."""
     require_numpy()
-    hdd2 = Path(disc_dir) / "DOA2" / "datahdd2.afs"
-    if not hdd2.is_file():
-        raise FileNotFoundError(f"{hdd2} not found; build the DOA2U game first")
+    hdd2 = resolve_disc_file(disc_dir, "DOA2/datahdd2.afs")
+    if hdd2 is None:
+        raise FileNotFoundError(f"{Path(disc_dir) / 'DOA2' / 'datahdd2.afs'} not found; build the DOA2U game first")
     templates = {}
     offsets = {}
     with AfsReader.open_file(hdd2) as afs:

@@ -312,6 +312,7 @@ enum {
     CHARGE_MOVE = 0x116u,
     CHARGE_CLASS = 13u,              /* 4P+K charge motion class (0xd) */
     CHARGE_STRIKE = 0x117u,
+    CHARGE_THROW = 0x16au,           /* where a 0.8.x import's end entry 0xd0 sends the charge */
     CONTINUE_LINE = 0x000c6750u,
     INTRO_MOVE = 0x00110b70u,
     FEMALE_TABLE = 0x006ac5d0u,

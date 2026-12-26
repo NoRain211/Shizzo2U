@@ -1392,30 +1392,33 @@ runner memory and swaps it into stat slot 0 (`0x447950`/`0x44798c`/`0x4479c8`/
 `0x447914`) while Pause Command List and Exercise functions (`0x28b3a0`,
 `0x28b4c0`, `0x28b590`, `0x28b760`, `0x28b8f0`, `0x28d3c0`, `0x28d580`,
 `0x28d960`) run for her. Her hit slots also name 12 common reaction records that DOA2U
-dropped with their motions. The importer adds the records after her own in
+dropped with their motions: two guard breaks, ground knockdowns and airborne
+slams. `REACTION_OVERRIDES` in `import_christie.py` gives each hit-slot column
+the DOA2U reaction Team Ninja used for the shared fighters, so a guarded 4P+K,
+3P+KK or 7P is a normal mid block. Kept as DOA3's, a 4P+K victim could freeze
+upright in midair. The importer can still add dropped records after her own in
 section 8 (`motion_record_for_fighter`, `0x109910`, has no upper bound) and
-their nine motions to a copy of DOA2U's common motions (`comon.mot`, file id
-2, `christie_bank.common_motions`) and their 11 motion scripts to a copy of
-DOA2U's common move scripts (`anime_cm.bin`, file id 1,
-`christie_bank.common_scripts`) at their DOA3 numbers, which no DOA2U
-record uses (`anime_cm.bin` grows from `0x917e` to `0x94ce` bytes, inside
-`0xd8500`'s `0xa000` buffer, and `christie.c` serves it as file id 1).
+their motions and scripts to the copies of DOA2U's common motions (`comon.mot`,
+file id 2, `christie_bank.common_motions`) and move scripts (`anime_cm.bin`,
+file id 1, `christie_bank.common_scripts`) that `christie.c` serves, but none
+is needed now.
 DOA3 common reaction `0x1d5` (`mot 0x2212`) differs from DOA2U `0x1b5` only in
 its byte-2 end-table entry (`0xc9` vs `0x9a`); `reaction_map` matches it to
 `0x1b5` rather than copying `0xc9`, which in DOA2U indexes `(0, 0x16e)` and
 would run the victim's own move `0x16e` after airborne hits.
-`motion_script_start` (`0xe00d0`) starts a 10-frame height blend (`0x8a6d88`)
-for DOA3's airborne slams `0x2257`, `0x227a` and `0x227b` (such as 236KK's
-second kick), and `fighter_motion_pose_sample` (`0xe3df0`) lowers the victim
-from `0x8a6cfc[side]`; DOA2U dropped DOA3's per-frame write (`0x990f0` ->
-`0x5cbc40`) of `pelvis_y - floor_y(x, z)`, so `christie.c` restores it after
-`fighter_timers_update` (`0xe6090`) while she is in the match.
+An 0.8.0 or 0.8.1 import that is not refreshed still plays the airborne slams
+`0x2257`, `0x227a` and `0x227b`: `motion_script_start` (`0xe00d0`) starts a
+10-frame height blend (`0x8a6d88`) for them, and `fighter_motion_pose_sample`
+(`0xe3df0`) lowers the victim from `0x8a6cfc[side]`. DOA2U dropped DOA3's
+per-frame write (`0x990f0` -> `0x5cbc40`) of `pelvis_y - floor_y(x, z)`, so
+`christie.c` restores it after `fighter_timers_update` (`0xe6090`).
 `motion_common_relocate` (`0xd33a0`) skips a record it has
-moved, so the added ones can follow the disc's. The copy is `0x13a608`
-bytes, but `fighter_bank_memory_alloc` (`0xd8500`) gives
-`g_common_motion_data` (`0x87cfc4`) `0x130000`: `christie.c` grows that
-buffer to `0x140000` at the guest heap's end, or moves it, and serves the
-copy as file id 2. DOA3's command op `0x16` tests the move before the current
+moved, so the added ones can follow the disc's. The copy is `0x12ec88`
+bytes with none added, inside the `0x130000` that
+`fighter_bank_memory_alloc` (`0xd8500`) gives `g_common_motion_data`
+(`0x87cfc4`); added motions can pass that, so `christie.c` grows the buffer to
+`0x140000` at the guest heap's end, or moves it, and serves the copy as file
+id 2. DOA3's command op `0x16` tests the move before the current
 one, in six of her commands (her running 2K slide among them). DOA2U keeps
 that move per side (`g_command_previous_move`, `0x7caa2c`, written at
 `0x12682`) but no op reads it, so the importer writes op `0x13`
@@ -1467,11 +1470,11 @@ when nothing else follows: an entry `{u16 kind, u16 move}` of a table
 (`fighter_command_to_motion`, `0x10eff0`; DOA2U `0x6b23a0`, DOA3 Japan
 `0x2cbfd0`) whose entries past `0xb9` serve each game's own fighters. Left as
 DOA3's, her 236KK's second kick ended in her move `0x167` instead of `0xe5`
-(DOA2U's entry `0x2d`, which the importer writes), and her full 4P+K charge
-(`0x116`, entry `0xd0`) in her throw motion `0x16a` instead of its strike
-`0x117`. DOA2U has no entry for that strike, so `christie.c` ends the charge
-in it. DOA2U Hitomi's charge (`0x144`) ends in entry 0, standing, where DOA3's
-ended in her strike. DOA2U's slope throws are edge throws: near a drop (a stage
+(DOA2U's entry `0x2d`, which the importer writes), and her 4P+K charge
+(`0x116`, entry `0xd0`) in her throw motion `0x16a`. The importer writes entry
+0, standing, as DOA2U does for Hitomi's charge (`0x144`); the charge's own
+script still goes on to its strike `0x117`. For an 0.8.x import, whose entry is
+still `0xd0`, `christie.c` turns that `0x16a` into the strike. DOA2U's slope throws are edge throws: near a drop (a stage
 wall of type `0x21`, such as the Great Wall's and the Shrine's stairs) a basic
 throw, move `0x7f`, becomes the move a row of `g_ledge_throw_table`
 (`0x4417f0`: 28-byte rows `{u16 character, u16 trigger, u16 throw, u16 fall,
@@ -2448,7 +2451,8 @@ Rollback replays frames, so a replayed frame must reproduce the first pass
 exactly. `RECOMP_FRAME_CLOCK=1` replaces the host clock with a frame-locked
 guest clock: every read inside a frame returns the frame's end, plus a 1 us
 tick per read (`RECOMP_FRAME_CLOCK_TICK_NS`) so loops that poll the counter
-reach their deadline. Each Swap advances 1/60 s. A real Present is held to a
+reach their deadline. Live ignores both variables: each changes guest time, so
+two players with different values would play different fights. Each Swap advances 1/60 s. A real Present is held to a
 1/60 s host grid, so a display that accepts presents faster than 60 Hz does
 not run the guest fast. A skipped wait (a vblank wait, or the scheduler
 idling until the next timer) jumps the counter to its deadline; a wait that
@@ -2474,10 +2478,12 @@ and vblank marks with each thread's last refresh, XAPI fibers, guest
 threads, file positions and the handle table, kernel allocations, the guest
 heap cursors, input, the D3D8 device, frame and render-state models with
 completed visibility counts, the resource adapter's table of owned
-resources, and the
-DirectSound device, buffers and effects. Guest RAM rewinds through
+resources, the DirectSound device, buffers and effects, the frame data,
+combo and hold trackers, the hit voices, and the add-on costumes' maps and
+cloth. Guest RAM rewinds through
 `guest_snapshot.c`. The compare skips host-scheduled ranges: audio worker
-counters, QPC bookkeeping, XAPI fiber and guest thread stacks, and the whole
+counters, QPC bookkeeping, the lens flare's visibility counts
+(`0xe5d728`-`0xe5d768`), XAPI fiber and guest thread stacks, and the whole
 reserved final MiB (`0x03f00000`-`0x04000000`): the startup thread's stack,
 kernel data and the PCR page.
 

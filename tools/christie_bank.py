@@ -36,9 +36,9 @@ INSERTED = 55
 # A move row's byte 2 picks the move it ends in from a table (DOA2U 0x6b23a0,
 # DOA3 Japan 0x2cbfd0: u16 kind, u16 move; fighter_command_to_motion, 0x10eff0)
 # whose entries past 0xb9 serve each game's own fighters. Her 236KK's second kick
-# ends in 0xe5 (DOA3 0xf2), DOA2U's entry 0x2d. DOA2U has none for her 4P+K
-# charge's end in its strike (entry 0xd0): christie.c gives it.
-END_ENTRIES = {0xbd: 0x2d}
+# ends in 0xe5 (DOA3 0xf2), DOA2U's entry 0x2d. Her 4P+K charge (entry 0xd0) ends
+# in standing (0x00) like DOA2U Hitomi's 4P+K.
+END_ENTRIES = {0xbd: 0x2d, 0xd0: 0x00}
 COMMON_ROWS = 211                       # DOA2U rows below this are the engine's
 
 
@@ -374,7 +374,15 @@ def patch_6fk(out, h, lengths, hit1_slot=0x59):
     need(dropped_turn and turned, "unexpected 6F+K (mot 0xed) script layout")
 
 
-def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False):
+def resolve_reaction_override(overrides, doa3_id, col):
+    """Return a DOA2U reaction id override for (doa3_id, col), or None."""
+    if not overrides or doa3_id not in overrides:
+        return None
+    target = overrides[doa3_id]
+    return target if isinstance(target, int) else target.get(col)
+
+
+def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False, reaction_overrides=None):
     src = bytes(src)
     out = bytearray(src)
     h = header(src)
@@ -408,14 +416,17 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False)
     need(frames == moves, "move and frame rows differ")
 
     # Section 8 (16-byte motion records, ended by a row whose second byte is 0xff) gains the two
-    # records DOA2U moved out of the common table, then the dropped ones the hit slots use.
+    # records DOA2U moved out of the common table, then any remaining dropped ones the hit slots use.
     rec8 = rows(src, h, 8, 16)
     d8o, d8n = rows(d3, hd3, 8, 16), rows(d2, hd2, 8, 16)
     rec8 = [d8n[i] if i < len(d8o) and rec8[i] == d8o[i] and i < len(d8n) else tables.launch(rec8[i])
             for i in range(len(rec8))]
     slots = range(h[2], section_end(h, 2, len(src)) - 0x23, 0x24)
-    dropped = sorted({x for s in slots for k in range(12) if 0x1e <= (x := u16(src, s + 2 * k) & 0x3fff) < 0x1e + N3
-                      and x not in tables.reactions and x not in NEW_ROWS})
+    dropped = sorted({x for s in slots for k in range(12)
+                      if (v := u16(src, s + 2 * k)) != 0xffff
+                      and 0x1e <= (x := v & 0x3fff) < 0x1e + N3
+                      and x not in tables.reactions and x not in NEW_ROWS
+                      and resolve_reaction_override(reaction_overrides, x, k) is None})
     extra = bytearray(tables.launch(tables.records3[0x237 - 0x1e]))
     extra[2] = 0x07
     added = {x: 0x285 + len(rec8) - 0x1e + i for i, x in enumerate(NEW_ROWS + tuple(dropped))}
@@ -434,7 +445,13 @@ def convert_bin(src, tables, drop_commands=(), hold_damage=None, tune_6fk=False)
     # and at +0x1c the move an attack that hit goes on to (0x1097e0).
     for x in slots:
         for k in range(12):
-            put16(out, x + 2 * k, tables.reaction(u16(src, x + 2 * k), added))
+            v = u16(src, x + 2 * k)
+            override = resolve_reaction_override(reaction_overrides, v & 0x3fff, k) if v != 0xffff else None
+            if override is not None:
+                put16(out, x + 2 * k, override)
+                tables.notes["reactions remapped"] += 1
+            else:
+                put16(out, x + 2 * k, tables.reaction(v, added))
         put16(out, x + 0x1c, own(u16(src, x + 0x1c), "section 2"))
     # Section 3: hold catch rows, 6 moves per hit slot. DOA2U reads row = slot
     # (0x109d80); DOA3 holds every row twice, so DOA2U row k is DOA3 row 2k.
@@ -734,11 +751,12 @@ def common_motions(bin2, com2, com3):
     return bytes(out)
 
 
-def convert(tables, bin3, mot3, mots2, drop_commands=(), hold_damage=None, tune_6fk=False):
+def convert(tables, bin3, mot3, mots2, drop_commands=(), hold_damage=None, tune_6fk=False, reaction_overrides=None):
     """A DOA3 fighter's BIN and main MOT -> DOA2U's. mots2: DOA2U's main MOTs.
     Only motions no DOA2U fighter has and the BIN never plays are dropped."""
     bin2 = convert_bin(
-        bin3, tables, drop_commands=drop_commands, hold_damage=hold_damage, tune_6fk=tune_6fk)
+        bin3, tables, drop_commands=drop_commands, hold_damage=hold_damage,
+        tune_6fk=tune_6fk, reaction_overrides=reaction_overrides)
     keep = stored_motions(mots2) | played_motions(bin2)
     index, _ = mot_parts(mot3)
     default = Counter(index).most_common(1)[0][0]

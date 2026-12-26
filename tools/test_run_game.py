@@ -605,6 +605,16 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(doaxbv_disc(), beach)
                 self.assertEqual(remembered.read_text(), str(beach))
 
+    def test_doaxbv_disc_discovers_uppercase_archive_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "doa2u"
+            upper = root / "private" / "xbv_upper"
+            upper.mkdir(parents=True)
+            (upper / "DATAHDD.AFS").write_bytes(b"")
+            (upper / "DATADVD.AFS").write_bytes(b"")
+            with patch("run_game.ROOT", root), patch.dict(os.environ, RECOMP_DOAXBV_DISC=""):
+                self.assertEqual(doaxbv_disc(), upper)
+
     def test_suit_pack_unpacks_once_and_again_when_the_archive_is_newer(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

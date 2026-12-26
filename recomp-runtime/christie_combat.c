@@ -435,8 +435,7 @@ static void time_attack_tag_select(void) { tag_ladder_select(sub_000C7770, false
 static void tag_battle_select(void) { tag_ladder_select(sub_000C7410, true); }
 
 static const struct { uint32_t table; uint8_t motion_class; uint16_t move; } CONDITIONS[] = {
-    {0x006a8a48u, 0xd, 0xe7}, {0x006a8a48u, 0xd, 0xe6}, {0x006a8a48u, 3, 0x136},
-    {0x006a8a48u, 3, 0x137}, {0x006a8a48u, 3, 0x11c}, {0x006a8a48u, 3, 0x100},
+    {0x006a8a48u, 3, 0x136}, {0x006a8a48u, 3, 0x137}, {0x006a8a48u, 3, 0x11c}, {0x006a8a48u, 3, 0x100},
     {0x006a8ae8u, 2, 0x120}, {0x006a8ae8u, 2, 0x121},
     {0x006a8b28u, 9, 0x285},
     {0x006a8ca4u, 0xb, 0x178},
@@ -479,7 +478,9 @@ static void end_move(void)
     const uint16_t move = christie_get_u16(record + RECORD_MOVE);
     sub_0010EFF0();
     if (!christie.enabled) return;
-    if (*recomp_memory(record + 1u, 1u) == CHRISTIE && cls == CHARGE_CLASS && move == CHARGE_MOVE) {
+    // Only a 0.8.x import still ends her charge in the throw; newer ones end it standing.
+    if (*recomp_memory(record + 1u, 1u) == CHRISTIE && cls == CHARGE_CLASS && move == CHARGE_MOVE &&
+        christie_get_u16(record + RECORD_MOVE) == CHARGE_THROW) {
         christie_put_u16(record + RECORD_MOVE, CHARGE_STRIKE);
         return;
     }
@@ -507,7 +508,8 @@ static void end_move(void)
     }
 }
 
-/* Restore DOA3's per-frame pelvis_y - floor_y(x, z) write for airborne slam height blends. */
+/* Restore DOA3's per-frame pelvis_y - floor_y(x, z) write for airborne slam height blends.
+   Only a 0.8.x import still plays those slams. */
 static void timers_update(void)
 {
     sub_000E6090();

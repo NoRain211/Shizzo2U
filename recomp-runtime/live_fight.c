@@ -11,7 +11,7 @@
 #include <string.h>
 
 /* A Live fight runs on rollback instead of the game's delay-based lockstep
-   (docs/rollback-netcode.md, docs/xbox-live.md). Five guest functions carry it:
+   (docs/rollback-netcode.md, docs/xbox-live.md). Guest hooks carry it:
 
    - online_lockstep_frame 0x298930 (cdecl, 1 argument) hands the fight its
      pads from the lockstep ring. In a session the session's two pads are
@@ -25,6 +25,11 @@
      from the released state. Its last act (0xd1205) resumes the fight tasks,
      which step once before that boundary, so recomp_live_round_started
      clears the pads they read first.
+     Survival (mode 6) and Team Battle (mode 8) with more than one member on
+     either team (0x87ad3c, 0x87ad52) swap fighters mid-match, where only one
+     side re-enters 0xd1000 while the other restarts lockstep in place
+     (0xd1570 / 0xd2070); those fights keep the game's own lockstep from the
+     start. A two-player Team Battle (1v1) keeps rollback.
      The title and menu demo scenes (their manager at 0x87f534) run real
      fights with up to four fighters and leave their poses in
      g_fighter_bone_matrices; a fight writes only the bones its own models
@@ -36,15 +41,18 @@
      different histories fail the first check: g_cpu_ai_level 0x87d0d4, which
      an offline fight sets and a Live fight neither writes nor reads (the
      round's level update skips it while the player flag 0x8783a8 is 1); the
-     KO replay's position, which every replay ends at 299; the hurtbox slots a
-     move leaves off, which nothing clears and only the slots a move turns on
-     are read from; fighters 2 and 3's bone banks, which a Tag match
-     leaves and a Single match never rewrites; g_side_has_two_human_pads
-     (0x878398, 2 bytes), which offline 4P Tag sets and Live never clears;
-     g_team_battle_rosters (0x87ad3c, 44 bytes) outside Team Battle (mode 8),
-     which select_init_new_match_online leaves untouched; and
-     g_round_end_banner_id (0x87d492), which starts at 0x00 on a fresh boot
-     until battle_round_end resets it to the 0xff no-banner sentinel.
+     KO replay's position, which every replay ends at 299; the hurtbox, body
+     collision and attack hitbox buffers (0x877c74, 0x877cb8, 0x877f00,
+     0x878310, 0x87a948, 0x87ad80, 0x87af5c, 0x87d108, 0x87d320, 0x87d408,
+     0x87d4e0), whose unused slots keep earlier fights' values; the move
+     startup window (0x87d238) and g_match_winner_side (0x87d23a, reset to 2);
+     fighters 2 and 3's bone banks, which a Tag match leaves and a Single
+     match never rewrites; g_side_has_two_human_pads (0x878398, 2 bytes),
+     which offline 4P Tag sets and Live never clears; g_team_battle_rosters
+     (0x87ad3c, 44 bytes) outside Team Battle (or its unused places 1..6 plus
+     the companion team lists in 1v1 Team Battle); and g_round_end_banner_id
+     (0x87d492), which starts at 0x00 on a fresh boot until battle_round_end
+     resets it to the 0xff no-banner sentinel.
    - online_lockstep_request_stop 0x293980 (cdecl) asks the game's lockstep to
      stop at the match end. In a session the request rides this side's next
      session pad and both sides reset the lockstep on that frame, so the stop
@@ -72,6 +80,10 @@
      command 'I' (0x49), the winner hits the _rand() coin flip and crouches
      before their victory pose on one peer only. In an active Live session,
      return 0 instead of running the CPU _rand() fallback.
+   - camera_pick_move_camera 0x376d0 (cdecl) picks aspect-specific scripts for
+     17 Tag pair throws from bit 0 of g_video_mode_flags (0xe65a98). Clear
+     bit 0 only across this call during an active Live session so 4:3 and 16:9
+     peers keep the same camera side byte (0x87d49f).
 
    - lockstep_set_requested_delay_batches 0x293a60 and
      lockstep_set_requested_batch_frames 0x293a90 (cdecl, 1 argument each)
@@ -95,13 +107,16 @@ enum {
     REMOTE_PAD_SLOT = 6u,
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
+    LOCKSTEP_STATE = 0x00f191c8u,   /* 0 when no lockstep runs */
     LOCKSTEP_TOKEN = 0x00f09b88u,   /* the lockstep token */
     MSG10_STATE = 0x00f1ac04u,      /* g_msg10_state: 1 while this side sends a fight's records */
     SESSION_KEY = 0x00f21cdcu,      /* two words */
     ONLINE_MATCH_SEQ = 0x00f19a57u, /* g_online_match_seq */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
+    MATCH_SIDE_BANK_SLOT = 0x0087ae51u, /* side 0/1 active bank slot (+0x21 in fighter record) */
     FIGHTER_STRIDE = 0x94u,
+    VIDEO_MODE_FLAGS = 0x00e65a98u, /* g_video_mode_flags (bit 0 = widescreen) */
     BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
     BATTLE_MODE_6 = 6u, /* brings fighters in through slots 2 and 3 (battle_team_member_enter_mode6) */
     BATTLE_MODE_TEAM = 8u,
@@ -110,15 +125,26 @@ enum {
     FIGHTER_BANK_UNLOAD = 0x000d3ac0u, /* fighter_bank_unload (cdecl, 1 argument: the slot) */
     STACK_KEPT = 0x400u,               /* stack below ESP the unload call may write (it used 0x60) */
     TEAM_BATTLE_ROSTERS = 0x0087ad3cu, /* g_team_battle_rosters: 2 teams x 22 bytes */
+    TEAM_BATTLE_ROSTER_STRIDE = 0x16u,
     TEAM_BATTLE_ROSTERS_BYTES = 0x2cu,
+    TEAM_BATTLE_MAX_MEMBERS = 7u,
+    TEAM_ACTIVE_CHARS = 0x0087ae0cu,    /* 2 teams x 7 bytes */
+    TEAM_ACTIVE_COSTUMES = 0x0087d24cu, /* 2 teams x 7 bytes */
+    TEAM_PICK_COSTUMES = 0x0087d3b8u,   /* 2 teams x 7 bytes */
+    TEAM_SELECT_COPY = 0x0087d3d0u,     /* 2 teams x 7 x 2 bytes (frontend_selection_copy_to_side_setup scratch) */
+    TEAM_SELECT_COPY_BYTES = 28u,
+    MATCH_WINNER_SIDE = 0x0087d23au,    /* g_match_winner_side: 2 when undecided */
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
     LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
     LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */
+    FIGHTER_RENDER_OPTIONS = 0x008504ecu, /* g_fighter_render_options */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
 static const struct { uint32_t address, bytes; } leftovers[] = {
     {0x00875c20u, 4u * 0x800u}, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
+    {0x00877c74u, 8u * 4u},     /* body collision capsule radii: 2 fighters, 4 slots */
+    {0x00877cb8u, 30u * 0x10u}, /* attack hitbox positions: 2 fighters, 15 slots */
     {0x00877f00u, 32u * 0x20u}, /* capsule hurtbox ends: 2 fighters, 16 slots */
     {0x00878310u, 32u * 4u},    /* sphere hurtbox radii */
     {0x00878398u, 2u},          /* g_side_has_two_human_pads: offline 4P Tag only */
@@ -127,9 +153,15 @@ static const struct { uint32_t address, bytes; } leftovers[] = {
     {0x0087a948u, 32u * 0x10u}, /* sphere hurtbox centres */
     {0x0087ad80u, 32u * 4u},    /* capsule hurtbox radii */
     {0x0087ae2cu, 2u},          /* the KO replay's frame */
+    {0x0087af5cu, 8u * 4u},     /* body collision sphere radii: 2 fighters, 4 slots */
     {0x0087bfa0u, 2u * 0x800u}, /* fighters 2 and 3's second bone bank */
     {0x0087d0d4u, 1u},          /* g_cpu_ai_level */
+    {0x0087d108u, 8u * 0x20u},  /* body collision capsule endpoints: 2 fighters, 4 slots */
+    {0x0087d238u, 4u},          /* startup window (0x87d238), g_match_winner_side (set to 2 below), pad */
     {0x0087d25cu, 4u},          /* the KO replay's position */
+    {0x0087d320u, 30u * 2u},    /* g_fighter_attack_hitbox_slots: 2 fighters, 15 slots */
+    {0x0087d408u, 30u * 4u},    /* attack hitbox radii: 2 fighters, 15 slots */
+    {0x0087d4e0u, 8u * 0x10u},  /* body collision sphere centres: 2 fighters, 4 slots */
 };
 
 /* The program's own bodies, which every hook falls back to. */
@@ -138,6 +170,7 @@ extern void sub_000D1000(void); /* battle_online_round_start */
 extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
 extern void sub_00011810(void); /* fighter_should_crouch_after_move */
+extern void sub_000376D0(void); /* camera_pick_move_camera */
 extern void sub_00294C90(void); /* online_msg10_load_ring_record */
 extern void sub_00295250(void); /* online_msg10_stream_end */
 extern void sub_00295720(void); /* online_msg10_stream_end_match */
@@ -173,14 +206,16 @@ __attribute__((weak)) void recomp_live_tv_on_msg10_end(void) {}
    writes, exact RET N stack cleanup verified against /DOA2.xbe. 0x288aa0
    and 0x288e40 skip in game_render_draw.c; 0x000b0600 skips in
    game_hud_text.c.
+   fighter_draw_secondary (0x5b9c0) is intentionally NOT skipped so secondary
+   draws still step fighter_accessory_item_update (0x53680) through
+   live_fighter_render_task while skipping mesh/attachment submission.
    Some skipped bodies do call CRT _rand (0x3352a4): draw_stage_twinkle_points
-   directly, and fighter_draw (0x5b490, via 0x60d40) under
-   fighter_draw_secondary and the mirror and shadow passes. Its LCG at
-   ptd+0x14 is snapshotted guest RAM, so a skip leaves it at a different value
-   after a hidden rerun. That is safe only while no gameplay path reads _rand
-   in a Live session: the one known reader, the 0x11810 CPU crouch fallback,
-   is hooked above, and _rand is time-seeded per peer, so it never matched
-   across peers. */
+   directly, and fighter_draw (0x5b490, via 0x60d40) under the mirror and
+   shadow passes. Its LCG at ptd+0x14 is snapshotted guest RAM, so a skip
+   leaves it at a different value after a hidden rerun. That is safe only while
+   no gameplay path reads _rand in a Live session: the one known reader, the
+   0x11810 CPU crouch fallback, is hooked above, and _rand is time-seeded per
+   peer, so it never matched across peers. */
 #define RECOMP_HIDDEN_DRAW_SKIP(hex, ret_bytes) \
     extern void sub_##hex(void); \
     static void skip_##hex(void) \
@@ -201,9 +236,6 @@ RECOMP_HIDDEN_DRAW_SKIP(002883D0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(002880F0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(002887D0, 8u)  /* RET 8 */
 RECOMP_HIDDEN_DRAW_SKIP(00288200, 12u) /* RET 0xc */
-
-/* Secondary fighter draw (tail-jumps to fighter_draw, cdecl RET). */
-RECOMP_HIDDEN_DRAW_SKIP(0005B9C0, 0u)  /* fighter_draw_secondary */
 
 /* Offscreen mirror, shadow-map, bloom and distortion passes (11 functions). */
 RECOMP_HIDDEN_DRAW_SKIP(00278720, 0u)  /* stage_shadow_map_render (RET) */
@@ -255,9 +287,15 @@ RECOMP_HIDDEN_DRAW_SKIP(001AA820, 0u)  /* stage25_draw_uv_scroll_layers */
 
 #undef RECOMP_HIDDEN_DRAW_SKIP
 
+/* True only inside sub_0005A740 when live_fighter_render_task itself set bit 15
+   (0x8000) in param_3; never live across a frame boundary. */
+static bool hidden_nodraw_added;
+
 /* fighter_render_task (0x5a740, cdecl RET): still simulates cloth/hair/strands
    and updates state, while setting bit 15 (0x8000) in param_3 (esp + 12) so
-   mesh draw submission skips on hidden frames. Caller stack is restored. */
+   mesh skinning skips on hidden frames. live_accessory_item_update clears that
+   hook-added bit around 0x53680 so thrown-item pose writeback (0x53ffb-0x54047)
+   runs while model_draw (0x288aa0) still skips. Caller stack is restored. */
 extern void sub_0005A740(void);
 static void live_fighter_render_task(void)
 {
@@ -268,9 +306,39 @@ static void live_fighter_render_task(void)
     const uint32_t options_arg = recomp_runtime.registers.esp + 12u;
     uint32_t *const slot = recomp_memory_u32(options_arg);
     const uint32_t saved = *slot;
+    const bool prev = hidden_nodraw_added;
+    hidden_nodraw_added = (saved & 0x8000u) == 0u;
     *slot = saved | 0x8000u;
     sub_0005A740();
+    hidden_nodraw_added = prev;
     *recomp_memory_u32(options_arg) = saved;
+}
+
+extern void sub_00053680(void); /* fighter_accessory_item_update */
+/* fighter_accessory_item_update (0x53680, cdecl RET): bit 15 of
+   g_fighter_render_options skips the item's rotation/translation writeback at
+   0x53ffb-0x54047 as well as model_draw (0x288aa0). Clear the bit when
+   live_fighter_render_task added it so the item moves identically on hidden
+   frames while model_draw suppresses drawing; keep a caller-supplied 0x8000
+   (fighter_draw's warmup loop). */
+static RecompFunction accessory_item_body = sub_00053680; /* or the decompiled body */
+
+void recomp_live_set_accessory_item_body(RecompFunction body)
+{
+    accessory_item_body = body != NULL ? body : sub_00053680;
+}
+
+static void live_accessory_item_update(void)
+{
+    if (!hidden_nodraw_added) {
+        accessory_item_body();
+        return;
+    }
+    uint32_t *const options = recomp_memory_u32(FIGHTER_RENDER_OPTIONS);
+    const uint32_t saved = *options;
+    *options = saved & ~0x8000u;
+    accessory_item_body();
+    *recomp_memory_u32(FIGHTER_RENDER_OPTIONS) = saved;
 }
 
 /* Both sides, at the start of the session frame whose pads carry the stop. */
@@ -303,31 +371,66 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void)
     return in;
 }
 
-/* A plain fight uses fighter slots 0 and 1 alone. A bank still loaded in slot
-   2 or 3 (the two fighters a spectator watched, or the partners of an earlier
-   Tag match) is on that side only: the game unloads those slots just where it
-   wants their memory (0xaadd0 in the lobby, 0xc5d40 for the stage). The loaded
-   flag is fight state the desync check hashes, so the session ended at its
-   first check, and the round reset (0xc5080) works on every flagged slot.
-   Unload the bank as 0xc5d40 does, and not the slot's model (0xd3fa0), which
-   this fight may use (live_fight_rules.c). A slot whose flag is clear may hold
-   the stage, and is left alone. Only one side makes the call, so it leaves no
-   trace: the fight reads leftover stack words into state the peers compare. */
+/* A plain fight uses fighter slots 0 and 1 alone; a two-player Team Battle
+   (1v1) uses each side's active bank slot (0x87ae51, 0x87aee5; either side or
+   side | 2) and leaves the side's other slot (active ^ 2) idle. A bank still
+   loaded in an idle slot (from spectating, an earlier Tag match, or an earlier
+   Team Battle side slot) is on that side only: the game unloads idle slots just
+   where it wants their memory (0xaadd0 in the lobby, 0xc5d40 for the stage).
+   The loaded flag (0x87ad74[4]) is fight state the desync check hashes, and
+   0xc5080 runs 0x5aeb0 on every flagged slot. Unload each idle flagged slot as
+   0xc5d40 does, and not the slot's model (0xd3fa0), which this fight may use
+   (live_fight_rules.c). A slot whose flag is clear may hold the stage, and is
+   left alone. Only one side makes the call, so it leaves no trace: the fight
+   reads leftover stack words into state the peers compare. */
+static void unload_fighter_bank_slot(uint32_t slot)
+{
+    if (slot >= 4u || *recomp_memory(FIGHTER_BANK_LOADED + slot, 1u) == 0u) return;
+    const RecompRegisters registers = recomp_runtime.registers;
+    uint8_t below[STACK_KEPT];
+    uint8_t *stack = recomp_memory(registers.esp - STACK_KEPT, STACK_KEPT);
+    memcpy(below, stack, STACK_KEPT);
+    kernel_call_guest(FIGHTER_BANK_UNLOAD, &slot, 1u);
+    memcpy(stack, below, STACK_KEPT);
+    recomp_runtime.registers = registers;
+    fprintf(stderr, "recomp live: unloaded the fighter bank left in slot %u\n", slot);
+}
+
 static void unload_idle_partner_banks(void)
 {
     const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
-    if (*recomp_memory(GAME_TAG_MATCH, 1u) != 0u || mode == BATTLE_MODE_6 || mode == BATTLE_MODE_TEAM) return;
-    for (uint32_t slot = 2u; slot < 4u; ++slot) {
-        if (*recomp_memory(FIGHTER_BANK_LOADED + slot, 1u) == 0u) continue;
-        const RecompRegisters registers = recomp_runtime.registers;
-        uint8_t below[STACK_KEPT];
-        uint8_t *stack = recomp_memory(registers.esp - STACK_KEPT, STACK_KEPT);
-        memcpy(below, stack, STACK_KEPT);
-        kernel_call_guest(FIGHTER_BANK_UNLOAD, &slot, 1u);
-        memcpy(stack, below, STACK_KEPT);
-        recomp_runtime.registers = registers;
-        fprintf(stderr, "recomp live: unloaded the fighter bank left in slot %u\n", slot);
+    if (*recomp_memory(GAME_TAG_MATCH, 1u) != 0u || mode == BATTLE_MODE_6) return;
+    if (mode == BATTLE_MODE_TEAM) {
+        const uint32_t active0 = *recomp_memory(MATCH_SIDE_BANK_SLOT, 1u);
+        const uint32_t active1 = *recomp_memory(MATCH_SIDE_BANK_SLOT + FIGHTER_STRIDE, 1u);
+        if (active0 < 4u && (active0 ^ 2u) != active1) unload_fighter_bank_slot(active0 ^ 2u);
+        if (active1 < 4u && (active1 ^ 2u) != active0) unload_fighter_bank_slot(active1 ^ 2u);
+        return;
     }
+    for (uint32_t slot = 2u; slot < 4u; ++slot) unload_fighter_bank_slot(slot);
+}
+
+/* In a two-player Team Battle, select_setup_new_match_online copies each
+   console's own initial pick into unused team places 1..6, and
+   frontend_selection_copy_to_side_setup copies all 7 entries into the active
+   lists and 0x87d3d0-0x87d3eb. Zero every place past each team's count (and
+   the 0x87d3d0 scratch buffer, which nothing outside 0x136370 reads). */
+static void clear_unused_team_slots(void)
+{
+    for (uint32_t team = 0u; team < 2u; ++team) {
+        const uint32_t roster = TEAM_BATTLE_ROSTERS + team * TEAM_BATTLE_ROSTER_STRIDE;
+        uint32_t count = *recomp_memory(roster, 1u);
+        if (count > TEAM_BATTLE_MAX_MEMBERS) count = TEAM_BATTLE_MAX_MEMBERS;
+        const uint32_t unused = TEAM_BATTLE_MAX_MEMBERS - count;
+        if (unused == 0u) continue;
+        memset(recomp_memory(roster + 1u + count, unused), 0, unused);
+        memset(recomp_memory(roster + 8u + count, unused), 0, unused);
+        memset(recomp_memory(roster + 15u + count, unused), 0, unused);
+        memset(recomp_memory(TEAM_ACTIVE_CHARS + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
+        memset(recomp_memory(TEAM_ACTIVE_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
+        memset(recomp_memory(TEAM_PICK_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
+    }
+    memset(recomp_memory(TEAM_SELECT_COPY, TEAM_SELECT_COPY_BYTES), 0, TEAM_SELECT_COPY_BYTES);
 }
 
 static void live_lockstep_frame(void)
@@ -373,10 +476,25 @@ static void live_round_start(void)
     /* Aborted (the peer left or the handshake failed): there is no fight to
        roll back, so leave the game to its own session messages. */
     if (recomp_runtime.registers.eax != 0u) return;
+    /* Survival (mode 6) and multi-member Team Battle (mode 8 with >1 member on
+       either team) swap fighters mid-match; only one side re-enters 0xd1000 at
+       a swap while the other restarts lockstep in place (0xd1570 / 0xd2070),
+       so keep those fights on the game's own lockstep from the start. */
+    const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    const uint8_t team0 = *recomp_memory(TEAM_BATTLE_ROSTERS, 1u);
+    const uint8_t team1 = *recomp_memory(TEAM_BATTLE_ROSTERS + TEAM_BATTLE_ROSTER_STRIDE, 1u);
+    if (mode == BATTLE_MODE_6 || (mode == BATTLE_MODE_TEAM && (team0 > 1u || team1 > 1u))) {
+        fprintf(stderr, "recomp live: battle mode %u (%u vs %u) can change fighters; "
+            "the game keeps its own lockstep\n", mode, team0, team1);
+        return;
+    }
     for (size_t i = 0u; i < sizeof leftovers / sizeof *leftovers; ++i)
         memset(recomp_memory(leftovers[i].address, leftovers[i].bytes), 0, leftovers[i].bytes);
-    if (*recomp_memory(BATTLE_GAME_MODE, 1u) != BATTLE_MODE_TEAM)
+    *recomp_memory(MATCH_WINNER_SIDE, 1u) = 2u;
+    if (mode != BATTLE_MODE_TEAM)
         memset(recomp_memory(TEAM_BATTLE_ROSTERS, TEAM_BATTLE_ROSTERS_BYTES), 0, TEAM_BATTLE_ROSTERS_BYTES);
+    else
+        clear_unused_team_slots();
     *recomp_memory(ROUND_END_BANNER, 1u) = 0xffu;
     unload_idle_partner_banks();
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
@@ -395,6 +513,11 @@ static void live_request_stop(void)
     kernel_return_caller_cleanup(0u);
 }
 
+void recomp_live_send_lockstep_stop(void)
+{
+    kernel_call_guest(0x00293980u, NULL, 0u);
+}
+
 /* The game's seed is the lockstep token plus the session key plus
    g_lockstep_batch. The token and key are shared by both peers, but the batch
    is how many exchanges this side had run when the scene reached the call; it
@@ -409,9 +532,35 @@ static void live_seed_random(void)
     *batch = saved;
 }
 
+/* Both peers run this fight: under rollback, or on the game's own lockstep (Survival and
+   larger Team Battles, or a fight whose session ended). */
+static bool synced_fight(void)
+{
+    return recomp_live_rollback_active() || *recomp_memory_u32(LOCKSTEP_STATE) != 0u;
+}
+
+/* camera_pick_move_camera (0x376d0, cdecl): 17 Tag pair throws have separate
+   4:3 and 16:9 camera scripts (table 0x637908) chosen by bit 0 of
+   g_video_mode_flags (0xe65a98). Different scripts can leave the camera side
+   byte (0x87d49f) opposite across a 4:3 and 16:9 peer, mirroring later stick
+   inputs. Clear bit 0 only around this pick during a Live session so both
+   peers choose the 4:3 script, then restore it. */
+static void live_camera_pick_move_camera(void)
+{
+    if (!synced_fight()) {
+        sub_000376D0();
+        return;
+    }
+    uint32_t *const flags = recomp_memory_u32(VIDEO_MODE_FLAGS);
+    const uint32_t saved = *flags;
+    *flags = saved & ~1u;
+    sub_000376D0();
+    *recomp_memory_u32(VIDEO_MODE_FLAGS) = saved;
+}
+
 static void live_should_crouch_after_move(void)
 {
-    if (recomp_live_rollback_active()) {
+    if (synced_fight()) {
         const uint32_t side = kernel_arg(1u);
         if (side < 2u && *recomp_memory(MATCH_SIDE_SETUP + side * FIGHTER_STRIDE, 1u) == 0u) {
             kernel_return_caller_cleanup(0u);
@@ -462,6 +611,7 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
         case 0x00293a90u: return live_lockstep_set_batch_frames;
         case 0x00127a00u: return live_seed_random;
         case 0x00011810u: return live_should_crouch_after_move;
+        case 0x000376d0u: return live_camera_pick_move_camera;
         case 0x00294c90u: return live_msg10_load_ring_record;
         case 0x00295250u: return live_msg10_end_a;
         case 0x00295720u: return live_msg10_end_b;
@@ -479,8 +629,6 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x002880f0u: return skip_002880F0;
     case 0x002887d0u: return skip_002887D0;
     case 0x00288200u: return skip_00288200;
-    /* Secondary fighter draw. */
-    case 0x0005b9c0u: return skip_0005B9C0;
     /* Offscreen mirror, shadow-map, bloom and distortion passes. */
     case 0x00278720u: return skip_00278720;
     case 0x0026d3e0u: return skip_0026D3E0;
@@ -493,8 +641,10 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x002768a0u: return skip_002768A0;
     case 0x0027be10u: return skip_0027BE10;
     case 0x0027c400u: return skip_0027C400;
-    /* Fighter render task (Option A: keep simulation, set bit 15 skip-draw). */
+    /* Fighter render task (keep simulation, set bit 15 skip-draw; clear bit 15
+       around accessory item update so thrown-item pose writeback runs). */
     case 0x0005a740u: return live_fighter_render_task;
+    case 0x00053680u: return live_accessory_item_update;
     /* Fighter mesh list, attachment skinning and stencil shadows. */
     case 0x0005aef0u: return skip_0005AEF0;
     case 0x00063940u: return skip_00063940;

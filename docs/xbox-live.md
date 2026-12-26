@@ -3,8 +3,9 @@
 Status: the game's own Xbox Live pages run on the PC port against the
 project's matchmaker, and Live fights run on the rollback netcode. Two
 scripted runners on one machine have logged on, found each other with Quick
-Match, met in the game's lobby and played three Team Battle matches without
-a desync. The matchmaker pairs lobby members with each other, which the
+Match, met in the game's lobby and played full matches without a desync.
+Survival, and Team Battle with more than one fighter on a team, use the game's
+own lockstep instead of rollback ([rollback netcode](rollback-netcode.md)). The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
 fighting needs the same path. Friends, invites, rankings, voice chat, text chat
@@ -186,7 +187,8 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   An answer from a moved endpoint takes over the path; any token-checked
   inbound traffic (including a punch request) clears the wait and cancels the
   repunch timer, whereas with no checked inbound traffic the player falls back
-  to the relay. A one-way loss, as in #535, needs that
+  to the relay. A running fight sends every frame, so it does not wait 10 s: it
+  punches again after 0.5 s without an answer and takes the relay after 3 s. A one-way loss, as in #535, needs that
   relay to restore traffic before the game's 20 s silence limit. An introduction
   the game did not ask for never takes the slot of a player heard in the
   last 10 s. The same socket carries the QoS probes: `XNetQosLookup` starts
@@ -218,9 +220,11 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   that has a path a second time: before the next lockstep datagram, or at
   the first pump at least 8 ms after it, which is normally the next
   frame's. The game drops a batch it already has, so an older runner
-  on the other side is helped too. The lockstep's start, stop and requests
-  go out once: the game repeats those itself, and a late second start could
-  restart a lockstep that has ended. The game's own lockstep code, run for
+  on the other side is helped too. The lockstep's stop and requests go out
+  once: the game repeats those itself. A match's start does not repeat itself,
+  since the host's game stands still in the new session, and losing it left the
+  match unstarted. The transport repeats those exact bytes every 100 ms while
+  the session is at frame 0 and the opponent has not answered. The game's own lockstep code, run for
   two emulated peers at a 60 ms round trip, stalls 22% of the frames at 1%
   random loss with each batch sent once, and 0.6% sent twice. Loss in bursts
   takes both copies when a burst lasts a frame: 1% lost in 10 ms bursts
@@ -234,13 +238,15 @@ including its ready handshake. The rollback session starts on the first
 frame after it returns, in `RollbackMode::Live`
 (`recomp-runtime/netplay_session.cpp`), and replaces the game's delay-based
 lockstep for the rest of the match. The game's lockstep stop rides a pad
-bit so both sides end the session on the same frame. The desync check
+bit so both sides end the session on the same frame; if the session ends before
+it, the runner sends the game's own stop request. The desync check
 hashes fight state only, since the Live pages around the fight differ per
 side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
-players with different settings can fight each other. A desync, a timeout, a
-failed rewind or a save on a mispredicted frame ends the session without
+players with different settings can fight each other. A desync is logged, dumped
+and marked on the netplay card, and the match goes on with rollback. A timeout,
+a failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner, and the other runner is told so it ends its session too.
 After a timeout, both games are told that a player left; when a runner quits,
 the game left behind uses type 6 player left with the opponent's XUID. The host
@@ -256,12 +262,11 @@ hostship; if no route to the host is reachable, the game's own silence timer
 ends the fight. An opponent
 already missing from the session table gets nothing, and the game's own silence
 timer ends the fight. Type 17 is the game's join refusal, not a leave, so the
-runner never sends it. After a desync, a failed rewind or a
+runner never sends it. After a failed rewind or a
 mispredicted save on either side, both players stay connected and both games'
-own lockstep carries the match on. A 0.6.0 or older runner does not understand
-that message, so it waits out the timeout and leaves; when such a runner finds
-the desync itself, it still sends the old goodbye, and the game is told that a
-player left. A fight waits 15 s for a silent opponent before it ends.
+own lockstep carries the match on. A fight waits 15 s for a silent opponent
+before it ends, between rounds too, but only 2 s once it has every pad up to its
+last frame.
 Start opens the game's own online pause menu on the side whose player pressed
 it. Its pause poll reads the active guest port (`g_frontend_active_pad`,
 usually port 0), each console's own controller, and the opponent's pad sits on
@@ -278,13 +283,14 @@ when a rematch saves at match start. Backing out of voice settings saves on
 the frame the page starts leaving, while
 it is still open, so the write lands on a frame whose pads are confirmed. A
 save the game writes mid-fight still waits for the other player's input; if
-that input proves a frame before the save mispredicted, the session ends as
-`rollback:save-mispredicted` and, like a failed rewind, hands the fight back
+that input proves a frame before the save mispredicted, the write is refused,
+the session ends as `rollback:save-mispredicted` and, like a failed rewind, hands the fight back
 to the game's own Live code without stopping the runner (the other player gets
 a non-leaving session-ended notice, whose 5th byte names the end so its log
 shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
-runner on it. See [rollback netcode](rollback-netcode.md) for how the
-game's own lockstep works.
+runner on it. If the other player's session ends first, the save goes ahead
+unless input that already arrived proves the frame wrong. See
+[rollback netcode](rollback-netcode.md) for how the game's own lockstep works.
 
 ## Limits
 

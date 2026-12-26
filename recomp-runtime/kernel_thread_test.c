@@ -1,4 +1,5 @@
 #include "kernel_abi.h"
+#include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
@@ -84,22 +85,53 @@ static int test_user_apc(uint8_t *memory)
     return passed;
 }
 
+static uint32_t call_thread_ord(uint8_t *memory, uint32_t ordinal, unsigned count, const uint32_t *args)
+{
+    uint32_t *stack = (uint32_t *)(memory + (TEST_ENTRY_ESP - TEST_MEMORY_BASE));
+    stack[0] = 0x0010abcdu;
+    for (unsigned i = 0u; i < count; ++i) stack[i + 1u] = args[i];
+    recomp_runtime.registers.esp = TEST_ENTRY_ESP;
+    recomp_kernel_thread(ordinal)();
+    return recomp_runtime.registers.eax;
+}
+
 /* The snapshot packs the used slots, so blocks that start as different junk must
-   still compare equal, and a restore must undo what changed after the save. */
+   still compare equal, and a restore must undo what changed after the save
+   (priority, armed timers and timer_high_water). */
 static int test_state_round_trip(uint8_t *memory, RecompFunction query, RecompFunction set)
 {
+    enum {
+        TIMER_OBJ = TEST_MEMORY_BASE + 0x400u,
+        DPC_OBJ = TEST_MEMORY_BASE + 0x480u,
+    };
     const size_t size = recomp_kernel_thread_state_size();
-    uint8_t *first = malloc(size), *second = malloc(size);
-    int passed = expect_u32("thread state buffers", first != NULL && second != NULL, 1u);
+    uint8_t *first = malloc(size), *second = malloc(size), *with_timer = malloc(size);
+    int passed = expect_u32("thread state buffers",
+        first != NULL && second != NULL && with_timer != NULL, 1u);
     if (!passed) goto done;
     memset(first, 0xaa, size);
     memset(second, 0x55, size);
     prepare_stack(memory, 7u, 1);
     set();
+
     recomp_kernel_thread_state_save(first);
     passed &= expect_u32("thread state restorable", recomp_kernel_thread_state_restorable(first), 1u);
+
+    /* Mutate priority and arm a DPC timer after the save. */
     prepare_stack(memory, 9u, 1);
     set();
+
+    const bool had_clock = recomp_xapi_frame_clock_enabled();
+    recomp_xapi_frame_clock_set_enabled(true);
+    const uint32_t init_timer_args[] = {TIMER_OBJ, 0u};
+    call_thread_ord(memory, 113u, 2u, init_timer_args); /* KeInitializeTimerEx */
+    const uint32_t set_timer_args[] = {TIMER_OBJ, 0xffffffffu, 0xffffffffu, DPC_OBJ};
+    call_thread_ord(memory, 149u, 4u, set_timer_args); /* KeSetTimer (-1 relative, with DPC) */
+    const uint64_t saved_due = *recomp_memory_u64(TIMER_OBJ + 0x10u);
+    const uint32_t saved_dpc = *recomp_memory_u32(TIMER_OBJ + 0x20u);
+    recomp_kernel_thread_state_save(with_timer);
+
+    /* Restore to first: priority and armed timers rewind. */
     recomp_kernel_thread_state_restore(first);
     recomp_kernel_thread_state_save(second);
     passed &= expect_u32("thread state equal after restore",
@@ -107,6 +139,24 @@ static int test_state_round_trip(uint8_t *memory, RecompFunction query, RecompFu
     prepare_stack(memory, 0u, 0);
     query();
     passed &= expect_u32("thread priority restored", recomp_runtime.registers.eax, 7u);
+
+    /* Timer armed after first must no longer fire after restoring first. */
+    recomp_xapi_frame_clock_advance();
+    passed &= expect_u32("later armed timer cleared", recomp_kernel_expire_timers(), 0u);
+
+    /* Restore with_timer, cancel it (clearing armed_timers[0] and timer_high_water),
+       then restore with_timer again: both armed_timers[0] and timer_high_water must return. */
+    recomp_kernel_thread_state_restore(with_timer);
+    const uint32_t cancel_timer_args[] = {TIMER_OBJ};
+    call_thread_ord(memory, 97u, 1u, cancel_timer_args);
+    *recomp_memory_u64(TIMER_OBJ + 0x10u) = saved_due;
+    *recomp_memory_u32(TIMER_OBJ + 0x20u) = saved_dpc;
+    recomp_kernel_thread_state_restore(with_timer);
+    passed &= expect_u32("restored timer_high_water fires", recomp_kernel_expire_timers(), 1u);
+    recomp_kernel_remove_dpc(DPC_OBJ);
+    recomp_kernel_thread_state_restore(first);
+    recomp_xapi_frame_clock_set_enabled(had_clock);
+
     prepare_stack(memory, 3u, 1);
     set();
     recomp_kernel_thread_state_save(second);
@@ -115,6 +165,7 @@ static int test_state_round_trip(uint8_t *memory, RecompFunction query, RecompFu
 done:
     free(first);
     free(second);
+    free(with_timer);
     return passed;
 }
 

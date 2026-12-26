@@ -509,7 +509,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, swimsuits, startFavorite, importCostumes, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -531,7 +531,7 @@ class LauncherForm : Form
     bool needsRebuild = File.Exists(Game.Runner) && Game.NeedsUpdateRebuild();
     bool updateBuild;
     Process build, detectProcess;
-    string task = "build"; // "build", soundtrack "import", "voices", or "christie"
+    string task = "build"; // "build", soundtrack "import", "voices", "christie", or "costumes"
     bool detecting, planningOptional;
     readonly object planLock = new object();
     int planToken;
@@ -627,16 +627,17 @@ class LauncherForm : Form
         }
         catch (Exception) { return null; }
     }
-    // The DOAXBV disc the swimsuits are built from, as run_game.py reads it from private\doaxbv-path.txt.
-    string SwimsuitDiscName()
+    // Status for Gameplay > Import Costumes, showing the saved DOAXBV swimsuit disc when set.
+    string CostumeImportInfo()
     {
         string file = Game.Private("doaxbv-path.txt");
         string path = null;
         try { path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null; }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        return !string.IsNullOrWhiteSpace(path) ? "Disc: " + Path.GetFileName(path.Trim().TrimEnd('\\'))
-            : @"Found at start in private\ or doaxbv-re; or choose it here";
+        return !string.IsNullOrWhiteSpace(path)
+            ? "Choose a DOA3, DOA4, or DOAXBV disc (DOAXBV: " + Path.GetFileName(path.Trim().TrimEnd('\\', '/')) + ")"
+            : "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits";
     }
     static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
@@ -700,7 +701,7 @@ class LauncherForm : Form
         freeCamera = Choice("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
         swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
         startFavorite = Choice("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)", new[] { "Off", "On" }, Game.Bool(settings, "swimsuit_start_favorite", false), 0, true);
-        chooseSwimsuitDisc = new Row { Label = "DOAXBV Disc", Info = SwimsuitDiscName(), Action = "swimsuit-disc" };
+        importCostumes = new Row { Label = "Import Costumes", Info = CostumeImportInfo(), Action = "costumes" };
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
@@ -726,7 +727,7 @@ class LauncherForm : Form
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
             new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard controls",
-                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, chooseSwimsuitDisc, textureDump, keyboardPort,
+                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, importCostumes, textureDump, keyboardPort,
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" },
                     new Row { Label = "Import DOA3 Christie", Info = "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws; build the game first", Action = "christie" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
@@ -1000,7 +1001,7 @@ class LauncherForm : Form
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
         if (action == "game" || action == "import" || action == "voices" || action == "christie") return "Choose ISO";
-        if (action == "swimsuit-disc") return "Choose Disc";
+        if (action == "costumes") return "Choose Disc";
         return "Open";
     }
 
@@ -1773,7 +1774,8 @@ class LauncherForm : Form
     }
 
     // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV or DOA4 disc's music into
-    // jukebox\, "voices" a DOA4 disc's hit voices and "christie" a DOA3 disc's Christie.
+    // jukebox\, "voices" a DOA4 disc's hit voices, "christie" a DOA3 disc's Christie, and
+    // "costumes" DOA3/DOA4 costumes or a DOAXBV swimsuit disc.
     void StartImport(string iso, string kind = "import", bool thenVoices = false, string extraArgs = null)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
@@ -1785,14 +1787,25 @@ class LauncherForm : Form
         if (kind == "import") voicesNext = thenVoices ? iso : null;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
-        string script = kind == "voices" ? @"tools\import_doa4_voices.py" : kind == "christie" ? @"tools\import_christie.py" : @"tools\import_soundtrack.py";
-        string args = extraArgs != null ? Game.QuoteArg(iso) + " " + extraArgs : Game.QuoteArg(iso);
+        string script = kind == "voices" ? @"tools\import_doa4_voices.py"
+            : kind == "christie" ? @"tools\import_christie.py"
+            : kind == "costumes" ? @"tools\optional_discs.py"
+            : @"tools\import_soundtrack.py";
+        string args = kind == "costumes" ? "--import-costumes " + Game.QuoteArg(iso)
+            : extraArgs != null ? Game.QuoteArg(iso) + " " + extraArgs
+            : Game.QuoteArg(iso);
         build = Game.StartPython(script, args, line => { lock (buildLines) buildLines.Add(line); });
         task = kind;
-        menu = kind == "voices" ? AudioPage : kind == "christie" ? GameplayPage : JukeboxPage; inPage = true;
-        row = kind == "voices" ? 2 : kind == "christie" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "christie") : 0;
+        menu = kind == "voices" ? AudioPage : (kind == "christie" || kind == "costumes") ? GameplayPage : JukeboxPage; inPage = true;
+        row = kind == "voices" ? 2
+            : kind == "christie" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "christie")
+            : kind == "costumes" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "costumes")
+            : 0;
         ClampScroll();
-        taskProgress = kind == "voices" ? "Importing DOA4 hit voices..." : kind == "christie" ? "Importing Christie..." : "Importing soundtrack...";
+        taskProgress = kind == "voices" ? "Importing DOA4 hit voices..."
+            : kind == "christie" ? "Importing Christie..."
+            : kind == "costumes" ? "Importing costumes..."
+            : "Importing soundtrack...";
         notice = null;
         timer.Start();
     }
@@ -1869,15 +1882,26 @@ class LauncherForm : Form
         lock (buildLines) lines = buildLines.ToArray();
         if (task != "build")
         {
-            bool voices = task == "voices", christie = task == "christie";
+            bool voices = task == "voices", christie = task == "christie", costumes = task == "costumes";
             string kind = task;
             task = "build";
-            string importLog = Game.Private(voices ? "voice-import.log" : christie ? "christie-import.log" : "import.log");
+            string importLog = Game.Private(voices ? "voice-import.log" : christie ? "christie-import.log" : costumes ? "costume-import.log" : "import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
             if (christie)
             {
                 if (code == 0) { notice = "Christie imported. Pick her at the end of the second row on Character Select"; return; }
                 notice = @"Christie import failed; see private\christie-import.log";
+            }
+            else if (costumes)
+            {
+                importCostumes.Info = CostumeImportInfo();
+                if (code == 0)
+                {
+                    string lastLine = lines.LastOrDefault(l => !string.IsNullOrWhiteSpace(l));
+                    notice = lastLine != null ? lastLine.Trim() : "Costumes imported.";
+                    return;
+                }
+                notice = @"Costume import failed; see private\costume-import.log";
             }
             else
             {
@@ -2078,24 +2102,11 @@ class LauncherForm : Form
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName);
         }
-        else if (r.Action == "swimsuit-disc")
+        else if (r.Action == "costumes")
         {
-            using (var dialog = new OpenFileDialog { Title = "DOAXBV disc image (.iso), or datahdd.afs in its extracted folder", Filter = "DOAXBV disc|*.iso;datahdd.afs|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    string file = Game.Private("doaxbv-path.txt");
-                    string target = dialog.FileName.EndsWith(".afs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dialog.FileName) : dialog.FileName;
-                    try
-                    {
-                        Directory.CreateDirectory(Path.GetDirectoryName(file));
-                        File.WriteAllText(file, target);
-                        r.Info = SwimsuitDiscName();
-                    }
-                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                    {
-                        notice = "Could not save DOAXBV disc path: " + error.Message;
-                    }
-                }
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            using (var dialog = new OpenFileDialog { Title = "DOA3, DOA4, or DOAXBV disc (.iso), or datahdd.afs in an extracted DOAXBV folder", Filter = "DOA3 / DOA4 / DOAXBV disc|*.iso;*.xiso;datahdd.afs|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "costumes");
         }
         else if (r.Action == "import")
         {

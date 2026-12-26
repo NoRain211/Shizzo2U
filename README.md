@@ -51,7 +51,8 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
   [DOAXBV swimsuits](docs/doaxbv-swimsuits.md).
 - **Extras**: a dynamic KO replay, combo damage and stun readouts, life bar
   colours, a free camera for screenshots.
-- **Mods and texture packs**: drop files in a folder, no rebuild needed.
+- **Mods and texture packs**: drop files in a folder, no rebuild needed. See
+  [how to use mods](docs/features.md#mods-custom-textures-and-prompts).
 - **Steam Deck** support.
 
 The full list, with every option explained, is in
@@ -59,16 +60,22 @@ The full list, with every option explained, is in
 
 ## How to play
 
-You need **Windows 10/11 (64-bit)**, about **6 GB** free, an internet
-connection for the first setup, and your **Disc 2 ISO**. On macOS, Linux or
-Steam Deck, follow [building on macOS and Linux](docs/building.md) instead.
+You need **Windows 10/11 (64-bit)**, **macOS**, or **Linux / Steam Deck**, about
+**6 GB** free, an internet connection for the first setup, and your **Disc 2 ISO**.
 
-1. Download the ZIP from the
+1. Download your platform's ZIP (`DOA2U-<version>.zip`, `-macOS.zip`, or `-Linux.zip`) from the
    [latest release](https://github.com/NoRain211/Shizzo2U/releases/latest) and
    extract it to a short path, such as `C:\Shizzo2U`.
-2. Open `Launcher.exe` and drag your ISO onto it. Setup takes about 10
-   minutes and needs nothing else installed.
+2. On Windows, open `Launcher.exe` and drag your ISO onto it. Setup takes about 10
+   minutes and needs nothing else installed. On macOS, Linux, or Steam Deck, install
+   the prerequisites in [building on macOS and Linux](docs/building.md) (or the ZIP's
+   `README.txt`) and run `./launcher.sh` or `./build_game.sh`.
 3. Pick your settings and press **Start Game**.
+
+> [!NOTE]
+> For **online matchmaking across platforms**, download the release ZIP rather than
+> cloning `main`. Matchmaking only pairs players with the same build and mod set
+> (including the DOA3 Booster Pack costumes imported during setup).
 
 After that, `DOA2U.exe` starts the game straight away with your settings.
 Press **F11** for fullscreen. Offline, hold **Back** for two seconds to quit.

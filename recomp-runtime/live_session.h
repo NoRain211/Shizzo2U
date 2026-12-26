@@ -28,6 +28,9 @@ void recomp_live_request_stop(void);
 
 /* netplay_session.cpp -> live_fight.c, at the start of the frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void);
+/* netplay_session.cpp -> live_fight.c: the game asked to stop its lockstep, then
+   the session ended before the stop pad ran; send the game's own request (0x293980). */
+void recomp_live_send_lockstep_stop(void);
 
 /* game_mode_match_update (0xdb030) reseeds the fight's Mersenne Twister every frame once
    g_lockstep_batch reaches 10, from the sum of these five words. */

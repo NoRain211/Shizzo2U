@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Direct3D 11 presenter's motion vector passes, included inside its
-   anonymous namespace after the shadow and SSGI passes (d3d_motion.h has the HLSL).
+/* The Direct3D 11 presenter's motion vector passes, and how a frame ends,
+   included inside its anonymous namespace (d3d_motion.h has the HLSL).
    d3d_motion_sdl.h is the SDL_GPU presenter's. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_D3D11_H
 #define DOA2U_RECOMP_D3D_MOTION_D3D11_H
@@ -198,6 +198,30 @@ void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterD
         layout.pretransformed) {
         runMotion(presenter);
     }
+}
+
+/* Keeps the ended guest frame for GetBackBuffer(-1) once a draw has used it.
+   Mips are generated lazily when sampled with mips. */
+void keepGuestFrame(RecompD3dPresenter *presenter)
+{
+    if (presenter->previous_frame == nullptr) return;
+    unbindSrv(presenter, presenter->previous_frame_sample);
+    copyGuestBuffer(presenter, presenter->previous_frame);
+    presenter->previous_frame_mips_valid = false;
+}
+
+/* What submitPresent leaves for the next frame, without its flip. */
+void discardFrame(RecompD3dPresenter *presenter)
+{
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
+    resetRtgiCapture(presenter);
+    keepGuestFrame(presenter);
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
+    presenter->motion_scene = presenter->motion_done = false;
+    presenter->motion_camera = {};
+    presenter->fingerprint_memo.clear();
 }
 
 #endif

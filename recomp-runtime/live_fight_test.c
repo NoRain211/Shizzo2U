@@ -43,8 +43,12 @@ static uint8_t frontend_active_pad;
 static uint8_t stencil_shadow_flag;
 static bool shadow_active;
 bool recomp_d3d_presenter_shadow_active(void) { return shadow_active; }
+/* 0xe65a98: g_video_mode_flags (bit 0 = widescreen). */
+static uint32_t video_mode_flags;
 /* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
 static uint8_t side_setup[2];
+/* 0x8504ec: g_fighter_render_options. */
+static uint32_t fighter_render_options;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -57,9 +61,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address == 0x008504ecu && width == 4u) return (uint8_t *)&fighter_render_options;
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
-    if (address == 0x00854de0u && width == 1u)
-        return &stencil_shadow_flag;
+    if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
+    if (address == 0x00e65a98u && width == 4u) return (uint8_t *)&video_mode_flags;
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -88,11 +93,17 @@ static bool fight_zero(uint32_t start, uint32_t stop)
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
+static unsigned lockstep_stop_requests;
 static unsigned unloaded_slots; /* one bit per slot fighter_bank_unload was called for */
+static unsigned accessory_item_calls;
+static uint32_t accessory_item_options_seen;
+static bool fighter_render_invoke_item;
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
 static unsigned original_crouch_calls;
 static uint32_t crouch_return_eax;
+static unsigned camera_pick_calls;
+static uint32_t camera_pick_video_flags_seen;
 
 bool recomp_netplay_session_live(void) { return live_on; }
 bool recomp_netplay_session_enabled(void) { return session_enabled; }
@@ -125,9 +136,27 @@ void sub_00011810(void)
     ++original_crouch_calls;
     kernel_return_caller_cleanup(crouch_return_eax);
 }
+void sub_000376D0(void)
+{
+    ++camera_pick_calls;
+    camera_pick_video_flags_seen = *recomp_memory_u32(0x00e65a98u);
+    recomp_runtime.registers.esp += 4u;
+}
 void sub_00294C90(void) { recomp_runtime.registers.esp += 4u; }
 void sub_00295250(void) { recomp_runtime.registers.esp += 4u; }
 void sub_00295720(void) { recomp_runtime.registers.esp += 4u; }
+void sub_00053680(void)
+{
+    ++accessory_item_calls;
+    accessory_item_options_seen = *recomp_memory_u32(0x008504ecu);
+    recomp_runtime.registers.esp += 4u;
+}
+static unsigned decomp_item_calls;
+static void decomp_accessory_item(void)
+{
+    ++decomp_item_calls;
+    sub_00053680();
+}
 
 /* Stubs for the 39 hidden-draw hooks in live_fight.c. */
 static unsigned hidden_draw_body_calls;
@@ -152,7 +181,6 @@ DEFINE_HIDDEN_DRAW_STUB(002883D0, 0x002883d0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(002880F0, 0x002880f0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(002887D0, 0x002887d0u, 8u)
 DEFINE_HIDDEN_DRAW_STUB(00288200, 0x00288200u, 12u)
-DEFINE_HIDDEN_DRAW_STUB(0005B9C0, 0x0005b9c0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(00278720, 0x00278720u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(0026D3E0, 0x0026d3e0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(002811E0, 0x002811e0u, 0u)
@@ -187,6 +215,17 @@ void sub_0005A740(void)
 {
     ++fighter_render_calls;
     fighter_render_param3_seen = *recomp_memory_u32(recomp_runtime.registers.esp + 12u);
+    *recomp_memory_u32(0x008504ecu) = fighter_render_param3_seen;
+    if (fighter_render_invoke_item) {
+        const RecompFunction item = recomp_live_fight_lookup(0x00053680u);
+        if (item != NULL) {
+            recomp_runtime.registers.esp -= 4u;
+            item();
+        } else {
+            recomp_runtime.registers.esp -= 4u;
+            sub_00053680();
+        }
+    }
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -214,6 +253,9 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
         ++lockstep_resets;
         *recomp_memory_u32(0x00f0a734u) = 3u;
         *recomp_memory_u32(0x00f09a54u) = 1u;
+    }
+    if (address == 0x00293980u) { /* online_lockstep_request_stop */
+        ++lockstep_stop_requests;
     }
 }
 
@@ -271,7 +313,9 @@ static void test_hash_ranges(void)
         {0x00863a8cu, 0x0087d56cu},
         {0x0087d570u, 0x0087f53cu},
         {0x008a3968u, 0x008a396cu},
-        {0x008a5768u, 0x008a612cu},
+        {0x00f09b88u, 0x00f09b8cu},
+        {0x00f0a560u, 0x00f0a564u},
+        {0x00f21cdcu, 0x00f21ce4u},
     };
     const size_t kept_count = sizeof kept / sizeof *kept;
     size_t kept_bytes = 0u, outside = 0u;
@@ -287,10 +331,11 @@ static void test_hash_ranges(void)
     }
     CHECK(outside + kept_bytes == RECOMP_XBOX_RAM_SIZE);
     /* Frames since boot, what a player's widescreen and 5.1 choices change,
-       each side's own pause menu and what the menu demo scenes leave behind
-       stay out; the fighters, their bones, the round timer, the match's life
-       and tag settings, the bytes the fight reads beside the demo's state, and
-       the random numbers stay in. */
+       each side's own pause menu, the draw-variant byte and demo manager
+       leftovers stay out; the fighters, their bones, attack/body collision
+       state, camera side byte (0x87d49f), match winner, the round timer, and
+       the lockstep's RNG reseed inputs stay in; the MT19937 state itself (0x8a5768-0x8a612c)
+       stays out. */
     static const struct { uint32_t address; bool skipped; } probes[] = {
         {0x0087d56cu, true}, {0x00877c6cu, true}, {0x00879bf8u, true}, {0x00879c10u, true},
         {0x0087a93cu, true}, {0x0087d360u, true}, {0x0087d39cu, true}, {0x0087f538u, true},
@@ -299,27 +344,40 @@ static void test_hash_ranges(void)
         {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_game_mode stays, g_language skips */
         {0x008783a0u, true}, {0x008783a1u, true}, {0x008783a2u, false}, /* battle_round_end write-only */
         {0x00877c98u, true}, {0x00877c99u, true}, {0x00877c9au, false}, /* battle_round_end write-only */
+        {0x00877c9fu, false}, {0x00877ca0u, true}, {0x00877ca3u, true}, /* g_fighter_draw_variant */
         {0x00877ca8u, true}, {0x00877cabu, true}, {0x00877cacu, false}, /* g_launch_info_result */
         {0x00877cb5u, true}, {0x00877cb4u, false}, /* offline 1P write-only */
         {0x00879c58u, true}, {0x00879c59u, false}, /* g_continue_countdown */
         {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data */
         {0x0087cfc0u, true}, {0x0087d0c7u, true}, {0x0087d0c8u, false}, /* dynamic allocator/model pointers */
+        {0x0087d0d4u, false}, {0x0087d0d8u, true}, {0x0087d107u, true}, {0x0087d108u, false}, /* ladder times */
+        {0x0087d644u, false}, {0x0087d648u, true}, {0x0087f2afu, true}, {0x0087f51cu, true}, /* cut scenes */
         {0x0087d22cu, true}, {0x0087d22du, false}, /* g_hud_stage_flash */
         {0x0087d230u, true}, {0x0087d233u, true}, {0x0087d234u, false}, /* g_launch_data_type */
         {0x0087d3ecu, true}, {0x0087d3edu, false}, /* g_tag_stage_rotation_index */
         {0x0087d3f0u, true}, {0x0087d3ffu, true}, {0x0087d400u, false}, /* offline ladder/view-cone/scores */
         {0x0087d48cu, true}, {0x0087d48du, false}, /* g_team_stage_rotation_index */
+        {0x0087d49eu, true}, {0x0087d49fu, false}, /* 0x87d49f camera side byte stays hashed */
         {0x0087f534u, true}, {0x0087f537u, true}, {0x0087f53bu, true}, {0x0087f530u, false}, /* demo manager */
-        {0x00863a8cu, false}, {0x008a3968u, false}, {0x008a5768u, false},
+        {0x00863a8cu, false}, {0x008a3968u, false},
+        {0x008a5768u, true}, {0x008a6128u, true}, /* MT19937 state and draw counter stay out */
+        {0x00f09b88u, false}, {0x00f0a560u, false}, {0x00f21cdcu, false}, {0x00f21ce0u, false},
+        {0x00f19a57u, true}, {0x00f19a5au, true}, /* g_online_match_seq: the host's moves first at the match end */
         {0x00876050u, false}, {0x00877c9cu, false}, {0x0087d498u, false}, {0x0087d49du, false},
         {0x0087d5a4u, false}, {0x0087d63cu, false}, {0x0087f51du, false}, {0x00877ca4u, true}, {0x00877ca6u, false},
-        {0x008785f0u, true}, {0x00877c78u, true}, {0x00877cd8u, true}, {0x0087d128u, true}, {0x0087d23au, true},
-        {0x0087d324u, true}, {0x0087d32eu, true}, {0x0087d3b5u, true}, {0x0087d3b7u, false}, {0x0087d35au, true}, {0x0087f450u, true},
+        {0x008785f0u, true},
+        /* Live fight state cleared at round start stays hashed. */
+        {0x00877c78u, false}, {0x00877cd8u, false}, {0x0087af5cu, false}, {0x0087d128u, false},
+        {0x0087d238u, false}, {0x0087d23au, false}, {0x0087d324u, false}, {0x0087d32eu, false},
+        {0x0087d35au, false}, {0x0087d40cu, false}, {0x0087d44cu, false}, {0x0087d4e0u, false},
+        {0x0087d3b5u, true}, {0x0087d3b7u, false}, {0x0087f450u, true},
         {0x0087d580u, true}, {0x0087f2b0u, true}, {0x0087f50cu, true}, {0x0087bfa0u, true},
-        {0x00879bf0u, true}, {0x00879bf1u, false}, {0x008783b5u, true}, {0x008783b6u, false},
-        {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
+        {0x00879bf0u, true}, {0x00879bf1u, true}, {0x00879bf2u, false}, /* music rotation, g_player_pick_side */
+        {0x008783b5u, true}, {0x008783b6u, false},
+        {0x0087d480u, false},
         {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
         {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_language bounds */
+        {0x0087af87u, false}, {0x0087af88u, true}, {0x0087af8fu, true}, {0x0087af90u, false}, /* slots 2, 3 scale */
         {0x0087ae51u, false}, {0x0087ae52u, true}, {0x0087ae53u, false}, /* side 0's model slot */
         {0x0087aee5u, false}, {0x0087aee6u, true}, {0x0087aee7u, false}, /* side 1's model slot */
         {0x00879cefu, false}, {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data bounds */
@@ -354,7 +412,7 @@ static void test_hash_kept_matches_ignored(void)
     const RecompRamRange *kept, *own;
     size_t kept_count, own_count;
     recomp_live_hash_spans(&kept, &kept_count, &own, &own_count);
-    CHECK(kept_count == 4u && own_count + kept_count + 1u >= count);
+    CHECK(kept_count == 6u && own_count + kept_count + 1u >= count);
     RecompGuestSnapshots snapshots;
     uint64_t slow = 0u, fast = 1u;
     CHECK(recomp_snapshots_init(&snapshots, ram, RECOMP_XBOX_RAM_SIZE, false, 1u));
@@ -363,22 +421,33 @@ static void test_hash_kept_matches_ignored(void)
     CHECK(slow == fast);
     /* A byte in an ignored range or outside the fight changes neither; a kept byte changes both. */
     ram[0x00877c24u] ^= 1u;
+    ram[0x00877ca0u] ^= 1u; /* g_fighter_draw_variant */
+    ram[0x00877ca3u] ^= 1u;
     ram[0x00878393u] ^= 1u; /* g_language */
     ram[0x008783a0u] ^= 5u; /* battle_round_end write-only */
+    ram[0x00879bf1u] ^= 1u; /* g_player_pick_side */
     ram[0x00879cf0u] ^= 1u; /* g_launch_data */
     ram[0x0087cfc0u] ^= 1u; /* dynamic allocator pointer table */
     ram[0x0087d22cu] ^= 1u; /* g_hud_stage_flash */
     ram[0x0087f537u] ^= 1u; /* demo scene manager */
+    ram[0x008a5768u] ^= 1u; /* MT19937 state */
+    ram[0x008a6128u] ^= 1u; /* MT19937 draw counter */
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
-    ram[0x0087d342u] ^= 1u; /* fighter_hitbox_test reads these slot flags */
-    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
-    ram[0x0087d342u] ^= 1u;
-    ram[0x00863a8cu] ^= 1u;
-    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
-        fast != slow);
+    /* Every kept fight range and RNG seed input changes the hash. */
+    static const uint32_t hashed_probes[] = {
+        0x00863a8cu, 0x00877c78u, 0x00877cb8u, 0x0087af5cu, 0x0087d128u,
+        0x0087d238u, 0x0087d23au, 0x0087d320u, 0x0087d342u, 0x0087d35bu,
+        0x0087d408u, 0x0087d49fu, 0x0087d4e0u,
+        0x00f09b88u, 0x00f0a560u, 0x00f21cdcu, 0x00f21ce0u,
+    };
+    for (size_t i = 0u; i < sizeof hashed_probes / sizeof *hashed_probes; ++i) {
+        ram[hashed_probes[i]] ^= 1u;
+        CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+            fast != slow);
+        ram[hashed_probes[i]] ^= 1u;
+    }
     recomp_snapshots_free(&snapshots);
     free(ram);
 }
@@ -548,9 +617,11 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000376d0u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) == NULL);
 
     /* Loopback (session enabled, Live off): Live lockstep stays NULL while
        hidden-draw hooks bind so RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 works. */
@@ -562,9 +633,12 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00293a90u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000376d0u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) != NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x0005b9c0u) == NULL); /* secondary fighter draw stays unskipped */
 
     /* Live: both Live lockstep and hidden-draw hooks bind; do-not-skip
        boundaries stay unbound. */
@@ -574,6 +648,7 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00293980u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00011810u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x000376d0u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00298931u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288aa0u) == NULL);
@@ -582,6 +657,8 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000ae300u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00281e00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000b0600u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00053680u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x0005b9c0u) == NULL);
     /* draw_mesh_chunk: the shared leaf under every model draw, bound by
        game_render_state.c, so its callers decide what skips. */
     CHECK(recomp_live_fight_lookup(0x00287000u) == NULL);
@@ -604,7 +681,6 @@ static void test_hidden_draw_skips(void)
         {0x002880f0u, 8u},
         {0x002887d0u, 8u},
         {0x00288200u, 12u},
-        {0x0005b9c0u, 0u},
         {0x00278720u, 0u},
         {0x0026d3e0u, 0u},
         {0x002811e0u, 0u},
@@ -667,20 +743,28 @@ static void test_hidden_draw_skips(void)
     }
 
     /* fighter_render_task (0x0005a740): Option A ORs 0x8000 into param_3 (esp + 12)
-       during the call and restores the caller's stack slot afterward. */
+       during the call and restores the caller's stack slot afterward. Inside it,
+       fighter_accessory_item_update (0x00053680) clears the hook-added 0x8000 so
+       thrown-item movement (0x53ffb-0x54047) runs while model_draw still skips; a
+       caller-supplied 0x8000 (the warmup loop) stays set. */
     {
         const RecompFunction render_task = recomp_live_fight_lookup(0x0005a740u);
         CHECK(render_task != NULL);
         if (render_task != NULL) {
             const uint32_t orig_options = 0x00000123u;
+            fighter_render_invoke_item = true;
             skip_hidden_draw = false;
             fighter_render_calls = 0u;
             fighter_render_param3_seen = 0u;
+            accessory_item_calls = 0u;
+            accessory_item_options_seen = 0u;
             recomp_runtime.registers.esp = 0x1040u;
             *recomp_memory_u32(0x1040u + 12u) = orig_options;
             render_task();
             CHECK(fighter_render_calls == 1u);
             CHECK(fighter_render_param3_seen == orig_options);
+            CHECK(accessory_item_calls == 1u && accessory_item_options_seen == orig_options);
+            CHECK(*recomp_memory_u32(0x008504ecu) == orig_options);
             CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
 
@@ -690,8 +774,32 @@ static void test_hidden_draw_skips(void)
             render_task();
             CHECK(fighter_render_calls == 2u);
             CHECK(fighter_render_param3_seen == (orig_options | 0x8000u));
+            CHECK(accessory_item_calls == 2u && accessory_item_options_seen == orig_options);
+            CHECK(*recomp_memory_u32(0x008504ecu) == (orig_options | 0x8000u));
             CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
             CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+            /* Caller already set 0x8000: item update keeps 0x8000 set. */
+            const uint32_t caller_nodraw = orig_options | 0x8000u;
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = caller_nodraw;
+            render_task();
+            CHECK(fighter_render_calls == 3u);
+            CHECK(accessory_item_calls == 3u && accessory_item_options_seen == caller_nodraw);
+            /* The decompiled body runs in its place, with the same options. */
+            recomp_live_set_accessory_item_body(decomp_accessory_item);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = orig_options;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_options_seen == orig_options);
+            recomp_live_set_accessory_item_body(NULL);
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = caller_nodraw;
+            render_task();
+            CHECK(decomp_item_calls == 1u && accessory_item_calls == 5u);
+            CHECK(*recomp_memory_u32(0x1040u + 12u) == caller_nodraw);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+            fighter_render_invoke_item = false;
         }
     }
 
@@ -731,6 +839,56 @@ static void test_hidden_draw_skips(void)
         CHECK(stencil_shadow_body_calls == pass);
         CHECK(stencil_shadow_flag == 0u && recomp_runtime.registers.esp == 0x1044u);
     }
+}
+
+static void test_camera_pick_move_camera(void)
+{
+    reset_guest();
+    live_on = true;
+    const RecompFunction pick = recomp_live_fight_lookup(0x000376d0u);
+    CHECK(pick != NULL);
+    if (pick == NULL) return;
+    camera_pick_calls = 0u;
+    camera_pick_video_flags_seen = 0u;
+
+    /* Outside an active Live rollback session, widescreen bit 0 stays untouched. */
+    session_active = false;
+    video_mode_flags = 0x00000011u;
+    recomp_runtime.registers.esp = 0x1040u;
+    pick();
+    CHECK(camera_pick_calls == 1u);
+    CHECK(camera_pick_video_flags_seen == 0x00000011u);
+    CHECK(video_mode_flags == 0x00000011u);
+    CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+    /* Inside an active Live rollback session, bit 0 is cleared for the pick so
+       4:3 and 16:9 peers choose the same move camera, other bits stay set, and
+       bit 0 is restored afterward. */
+    session_active = true;
+    video_mode_flags = 0x00000011u;
+    recomp_runtime.registers.esp = 0x1040u;
+    pick();
+    CHECK(camera_pick_calls == 2u);
+    CHECK(camera_pick_video_flags_seen == 0x00000010u);
+    CHECK(video_mode_flags == 0x00000011u);
+    CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+    /* A 4:3 player (bit 0 already clear) stays clear throughout. */
+    video_mode_flags = 0x00000010u;
+    recomp_runtime.registers.esp = 0x1040u;
+    pick();
+    CHECK(camera_pick_calls == 3u);
+    CHECK(camera_pick_video_flags_seen == 0x00000010u);
+    CHECK(video_mode_flags == 0x00000010u);
+    session_active = false;
+
+    /* A fight on the game's own lockstep (Survival, larger Team Battles) needs the same script too. */
+    *recomp_memory_u32(0x00f191c8u) = 3u;
+    video_mode_flags = 0x00000011u;
+    recomp_runtime.registers.esp = 0x1040u;
+    pick();
+    CHECK(camera_pick_calls == 4u && camera_pick_video_flags_seen == 0x00000010u);
+    CHECK(video_mode_flags == 0x00000011u);
 }
 
 static void test_should_crouch_after_move(void)
@@ -778,6 +936,16 @@ static void test_should_crouch_after_move(void)
         CHECK(recomp_runtime.registers.eax == 0u);
         CHECK(recomp_runtime.registers.esp == 0x1008u);
     }
+
+    /* The game's own lockstep (Survival, larger Team Battles) runs without a session. */
+    session_active = false;
+    *recomp_memory_u32(0x00f191c8u) = 3u;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    crouch();
+    CHECK(original_crouch_calls == 2u && recomp_runtime.registers.eax == 0u);
+    *recomp_memory_u32(0x00f191c8u) = 0u;
+    session_active = true;
 
     /* An out-of-range side index falls back safely without reading past the
        two side flags. */
@@ -961,6 +1129,14 @@ static void test_request_stop(void)
     recomp_runtime.registers.esp = 0x1004u;
     stop();
     CHECK(stop_requests == 2u);
+
+    /* recomp_live_send_lockstep_stop calls 0x293980 (never 0x2936a0). */
+    lockstep_resets = 0u;
+    lockstep_stop_requests = 0u;
+    recomp_runtime.registers.esp = 0x1004u;
+    recomp_live_send_lockstep_stop();
+    CHECK(lockstep_stop_requests == 1u && lockstep_resets == 0u);
+    CHECK(recomp_runtime.registers.esp == 0x1004u);
 }
 
 static void test_stop_lockstep(void)
@@ -1190,12 +1366,14 @@ static void test_round_start(void)
        nothing beside them, and the session is asked for with the other
        fighter's address. */
     static const struct { uint32_t start, stop; } cleared[] = {
-        {0x00875c20u, 0x00877c20u}, {0x00877f00u, 0x00878300u}, {0x00878310u, 0x00878390u},
-        {0x00878398u, 0x0087839au},
+        {0x00875c20u, 0x00877c20u}, {0x00877c74u, 0x00877c94u}, {0x00877cb8u, 0x00877e98u},
+        {0x00877f00u, 0x00878300u}, {0x00878310u, 0x00878390u}, {0x00878398u, 0x0087839au},
         {0x00878bf0u, 0x008793f0u}, {0x008797f0u, 0x00879bf0u}, {0x0087a948u, 0x0087ab48u},
-        {0x0087ad3cu, 0x0087ad68u},
-        {0x0087ad80u, 0x0087ae00u}, {0x0087ae2cu, 0x0087ae2eu}, {0x0087bfa0u, 0x0087cfa0u},
-        {0x0087d0d4u, 0x0087d0d5u}, {0x0087d25cu, 0x0087d260u},
+        {0x0087ad3cu, 0x0087ad68u}, {0x0087ad80u, 0x0087ae00u}, {0x0087ae2cu, 0x0087ae2eu},
+        {0x0087af5cu, 0x0087af7cu}, {0x0087bfa0u, 0x0087cfa0u}, {0x0087d0d4u, 0x0087d0d5u},
+        {0x0087d108u, 0x0087d208u}, {0x0087d238u, 0x0087d23au}, {0x0087d23bu, 0x0087d23cu},
+        {0x0087d25cu, 0x0087d260u}, {0x0087d320u, 0x0087d35cu}, {0x0087d408u, 0x0087d480u},
+        {0x0087d4e0u, 0x0087d560u},
     };
     memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 0u;
@@ -1206,35 +1384,79 @@ static void test_round_start(void)
     CHECK(round_starts == 1u);
     CHECK(started_opponent == their_ina);
     CHECK(bones_clear_at_start);
+    CHECK(fight_ram[0x0087d23au - FIGHT_BASE] == 2u); /* g_match_winner_side = nobody */
     CHECK(fight_ram[0x0087d492u - FIGHT_BASE] == 0xffu);
     CHECK(fight_ram[0x0087d491u - FIGHT_BASE] == 0xa5u);
     CHECK(fight_ram[0x0087d493u - FIGHT_BASE] == 0xa5u);
     size_t zeroed = 0u, cleared_bytes = 0u;
     for (size_t i = 0u; i < sizeof cleared / sizeof *cleared; ++i) {
         CHECK(fight_zero(cleared[i].start, cleared[i].stop));
-        CHECK(fight_ram[cleared[i].start - 1u - FIGHT_BASE] == 0xa5u);
-        CHECK(fight_ram[cleared[i].stop - FIGHT_BASE] == 0xa5u);
+        if (cleared[i].start != 0x0087d23bu) CHECK(fight_ram[cleared[i].start - 1u - FIGHT_BASE] == 0xa5u);
+        if (cleared[i].stop != 0x0087d23au) CHECK(fight_ram[cleared[i].stop - FIGHT_BASE] == 0xa5u);
         cleared_bytes += cleared[i].stop - cleared[i].start;
     }
     for (size_t i = 0u; i < sizeof fight_ram; ++i) zeroed += fight_ram[i] == 0u;
     CHECK(zeroed == cleared_bytes);
 
-    /* Team Battle (g_battle_game_mode == 8) keeps g_team_battle_rosters intact. */
+    /* Two-player Team Battle (mode 8, 1v1) keeps rollback, preserves active
+       team member 0 entries, and clears unused team places (1..6) plus the
+       frontend selection copy buffer (0x87d3d0-0x87d3eb). */
     memset(fight_ram, 0xa5, sizeof fight_ram);
     fight_ram[0x0087cfa0u - FIGHT_BASE] = 8u;
+    fight_ram[0x0087ad3cu - FIGHT_BASE] = 1u; /* team 0 count */
+    fight_ram[0x0087ad52u - FIGHT_BASE] = 1u; /* team 1 count */
+    fight_ram[0x0087ae51u - FIGHT_BASE] = 0u; /* side 0 active bank */
+    fight_ram[0x0087aee5u - FIGHT_BASE] = 1u; /* side 1 active bank */
+    fight_ram[0x0087ad74u - FIGHT_BASE] = 1u;
+    fight_ram[0x0087ad75u - FIGHT_BASE] = 1u;
+    fight_ram[0x0087ad76u - FIGHT_BASE] = 0u;
+    fight_ram[0x0087ad77u - FIGHT_BASE] = 0u;
     round_start_eax = 0u;
     round_start();
     CHECK(original_round_starts == 2u);
     CHECK(round_starts == 2u);
     CHECK(fight_ram[0x0087d492u - FIGHT_BASE] == 0xffu);
-    for (uint32_t a = 0x0087ad3cu; a < 0x0087ad68u; ++a)
-        CHECK(fight_ram[a - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087ad3cu - FIGHT_BASE] == 1u && fight_ram[0x0087ad52u - FIGHT_BASE] == 1u);
+    /* Active member 0 entries stay intact. */
+    CHECK(fight_ram[0x0087ad3du - FIGHT_BASE] == 0xa5u && fight_ram[0x0087ad44u - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087ad4bu - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087ad53u - FIGHT_BASE] == 0xa5u && fight_ram[0x0087ad5au - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087ad61u - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087ae0cu - FIGHT_BASE] == 0xa5u && fight_ram[0x0087ae13u - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087d24cu - FIGHT_BASE] == 0xa5u && fight_ram[0x0087d253u - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087d3b8u - FIGHT_BASE] == 0xa5u && fight_ram[0x0087d3bfu - FIGHT_BASE] == 0xa5u);
+    /* Unused places 1..6 for both teams and 0x87d3d0-0x87d3eb are cleared. */
+    CHECK(fight_zero(0x0087ad3eu, 0x0087ad44u) && fight_zero(0x0087ad45u, 0x0087ad4bu));
+    CHECK(fight_zero(0x0087ad4cu, 0x0087ad52u));
+    CHECK(fight_zero(0x0087ad54u, 0x0087ad5au) && fight_zero(0x0087ad5bu, 0x0087ad61u));
+    CHECK(fight_zero(0x0087ad62u, 0x0087ad68u));
+    CHECK(fight_zero(0x0087ae0du, 0x0087ae13u) && fight_zero(0x0087ae14u, 0x0087ae1au));
+    CHECK(fight_zero(0x0087d24du, 0x0087d253u) && fight_zero(0x0087d254u, 0x0087d25au));
+    CHECK(fight_zero(0x0087d3b9u, 0x0087d3bfu) && fight_zero(0x0087d3c0u, 0x0087d3c6u));
+    CHECK(fight_zero(0x0087d3d0u, 0x0087d3ecu));
+
+    /* Survival (mode 6) and Team Battle with >1 member on either team start no
+       rollback session so fighter changes keep running on the game's lockstep. */
+    static const struct { uint8_t mode, team0, team1; } no_rollback[] = {
+        {6u, 1u, 1u}, {6u, 0u, 0u}, {8u, 2u, 1u}, {8u, 1u, 2u}, {8u, 3u, 3u},
+    };
+    for (size_t i = 0u; i < sizeof no_rollback / sizeof *no_rollback; ++i) {
+        memset(fight_ram, 0xa5, sizeof fight_ram);
+        fight_ram[0x0087cfa0u - FIGHT_BASE] = no_rollback[i].mode;
+        fight_ram[0x0087ad3cu - FIGHT_BASE] = no_rollback[i].team0;
+        fight_ram[0x0087ad52u - FIGHT_BASE] = no_rollback[i].team1;
+        round_start_eax = 0u;
+        round_start();
+        CHECK(round_starts == 2u);
+        /* Untouched leftovers: nothing cleared when no rollback session starts. */
+        CHECK(fight_ram[0x00875c20u - FIGHT_BASE] == 0xa5u);
+    }
 
     /* An aborted handshake starts nothing and leaves the bones. */
     memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 1u;
     round_start();
-    CHECK(original_round_starts == 3u);
+    CHECK(original_round_starts == 8u);
     CHECK(round_starts == 2u);
     size_t untouched = 0u;
     for (size_t i = 0u; i < sizeof fight_ram; ++i) untouched += fight_ram[i] == 0xa5u;
@@ -1242,27 +1464,39 @@ static void test_round_start(void)
 
     /* A plain fight unloads a fighter bank left in slot 2 or 3 (here 3, as a
        former spectator has it) through the game's own unload, and the call
-       leaves the registers and the stack as they were. A Tag match (0x87d49d),
-       mode 6 and Team Battle use those slots and keep them. */
-    static const struct { uint8_t tag, mode; unsigned unloaded; } banks[] = {
-        {0u, 5u, 1u << 3}, {1u, 5u, 0u}, {0u, 6u, 0u}, {0u, 8u, 0u},
+       leaves the registers and the stack as they were. A Tag match (0x87d49d)
+       keeps all 4 slots. A 1v1 Team Battle unloads each side's idle slot
+       (active ^ 2), including slot 1 (0x87ad75) when side 1 is in slot 3. */
+    static const struct {
+        uint8_t tag, mode, active0, active1, loaded[4];
+        unsigned unloaded;
+    } banks[] = {
+        {0u, 5u, 0u, 1u, {1u, 1u, 0u, 1u}, 1u << 3},
+        {1u, 5u, 0u, 1u, {1u, 1u, 0u, 1u}, 0u},
+        {0u, 8u, 0u, 3u, {1u, 1u, 0u, 1u}, 1u << 1},
+        {0u, 8u, 2u, 1u, {1u, 1u, 1u, 0u}, 1u << 0},
+        {0u, 8u, 0u, 1u, {1u, 1u, 1u, 1u}, (1u << 2) | (1u << 3)},
     };
     for (size_t i = 0u; i < sizeof banks / sizeof *banks; ++i) {
         memset(fight_ram, 0, sizeof fight_ram);
         memset(stack_ram, 0x11, sizeof stack_ram);
         fight_ram[0x0087d49du - FIGHT_BASE] = banks[i].tag;
         fight_ram[0x0087cfa0u - FIGHT_BASE] = banks[i].mode;
-        fight_ram[0x0087ad74u - FIGHT_BASE] = fight_ram[0x0087ad75u - FIGHT_BASE] = 1u;
-        fight_ram[0x0087ad77u - FIGHT_BASE] = 1u;
+        fight_ram[0x0087ad3cu - FIGHT_BASE] = 1u;
+        fight_ram[0x0087ad52u - FIGHT_BASE] = 1u;
+        fight_ram[0x0087ae51u - FIGHT_BASE] = banks[i].active0;
+        fight_ram[0x0087aee5u - FIGHT_BASE] = banks[i].active1;
+        for (uint32_t s = 0u; s < 4u; ++s) fight_ram[0x0087ad74u + s - FIGHT_BASE] = banks[i].loaded[s];
         recomp_runtime.registers.esp = 0x1c00u;
         recomp_runtime.registers.ecx = 7u;
         unloaded_slots = 0u;
         round_start_eax = 0u;
         round_start();
         CHECK(unloaded_slots == banks[i].unloaded);
-        CHECK(fight_ram[0x0087ad74u - FIGHT_BASE] == 1u && fight_ram[0x0087ad75u - FIGHT_BASE] == 1u);
-        CHECK(fight_ram[0x0087ad76u - FIGHT_BASE] == 0u);
-        CHECK(fight_ram[0x0087ad77u - FIGHT_BASE] == (banks[i].unloaded != 0u ? 0u : 1u));
+        for (uint32_t s = 0u; s < 4u; ++s) {
+            const uint8_t want = (banks[i].unloaded & (1u << s)) != 0u ? 0u : banks[i].loaded[s];
+            CHECK(fight_ram[0x0087ad74u + s - FIGHT_BASE] == want);
+        }
         CHECK(recomp_runtime.registers.esp == 0x1c00u && recomp_runtime.registers.eax == 0u &&
             recomp_runtime.registers.ecx == 7u);
         size_t kept = 0u;
@@ -1282,6 +1516,7 @@ int main(void)
     test_session_ends();
     test_lookup();
     test_hidden_draw_skips();
+    test_camera_pick_move_camera();
     test_should_crouch_after_move();
     test_seed_random();
     test_seed_inputs_and_batch_reset();

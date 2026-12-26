@@ -243,7 +243,7 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
        the packet first, and the lit floor takes it in its forward pixel shader. */
     const auto submitScene = [&](RecompD3dPresenter *presenter, uint32_t frame_id,
                                  bool use_packet = false, bool mixed_stage = false,
-                                 bool contact = false, bool final_sub = true) -> bool {
+                                 bool contact = false, bool final_sub = true, bool flip = true) -> bool {
         D3dCapturePacket packet;
         const auto submit = [&](const RecompD3dPresenterCommand *command) {
             return use_packet ? packet.add(*command) : d3d_backend_submit(presenter, command);
@@ -344,8 +344,10 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
         packet.seal();
         d3d_backend_prepare_shadow_packet(presenter, &packet, final_sub);
         for (size_t i = 0u; i < packet.count(); ++i) {
-            if (packet.record(i).kind == D3dCapturePacket::COMMAND &&
-                d3d_backend_submit(presenter, &packet.command(i)) != RECOMP_D3D_PRESENTER_OK) return false;
+            if (packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
+            if (!flip && packet.command(i).type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT)
+                d3d_backend_discard_present(presenter);
+            else if (d3d_backend_submit(presenter, &packet.command(i)) != RECOMP_D3D_PRESENTER_OK) return false;
         }
         return true;
     };
@@ -482,6 +484,18 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
                 std::fprintf(stderr, "FAIL GI contact frame=%u changed=%d peak=%d\n", frame + 1u, changed, peak);
                 passed = false;
             }
+        }
+        // A frame dropped without a flip ends its scene too: the next one without a stage gives the game its shadow back.
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= submitScene(presenter, 10u, true, true, false, true, false);
+        const bool kept = recomp_d3d_presenter_shadow_active();
+        auto menu = clearCommand();
+        passed &= expect("clear without a stage", d3d_backend_submit(presenter, &menu));
+        d3d_backend_discard_present(presenter);
+        if (!kept || recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL dropped frames: shadow with a stage %d, without %d\n",
+                kept, recomp_d3d_presenter_shadow_active());
+            passed = false;
         }
 #ifdef RECOMP_TEST_D3D11
         if (!d3d_backend_uses_rtgi(presenter)) {

@@ -20,6 +20,8 @@ extern "C" {
    register for Loopback). Every hook forwards to the game's own body when
    its session or hidden-draw skip is inactive. */
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address);
+/* The body the 0x53680 item hook runs: the decompiled one, or NULL for the generated one. */
+void recomp_live_set_accessory_item_body(RecompFunction body);
 
 /* Shared by the offline shadow-map hook and Live's hidden replay frames. */
 void recomp_fighter_ground_shadow(void);

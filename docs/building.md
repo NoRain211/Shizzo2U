@@ -4,6 +4,17 @@ The runner also builds natively for macOS (Apple Silicon or Intel) and Linux
 x86-64, including SteamOS. It is the same lifted program and runtime as the
 Windows build; only the host layer differs:
 
+> [!IMPORTANT]
+> **To play online with Windows and other release players, download the
+> `-macOS.zip` or `-Linux.zip` asset from the
+> [latest release](https://github.com/NoRain211/Shizzo2U/releases/latest)**
+> instead of cloning `main`. Release ZIPs pin a shared `NETPLAY` build
+> fingerprint across all three platforms and support in-launcher updates; a
+> `git clone` of `main` moves ahead of the release whenever the runtime
+> changes, so its sessions are invisible to release players. Online matchmaking
+> also requires matching `mods/` (including the DOA3 Booster Pack costumes
+> imported automatically during the build) and Christie imports.
+
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Rendering | Direct3D 11, or Vulkan or Direct3D 12 through SDL_GPU | Metal through SDL_GPU | Vulkan through SDL_GPU |
@@ -83,12 +94,18 @@ git clone https://github.com/XboxDev/extract-xiso.git
 cmake -S extract-xiso -B extract-xiso/build && cmake --build extract-xiso/build
 ```
 
-The lifter needs Capstone 5.0.7. Homebrew's Python refuses a global
-`pip install`, so put it in the virtual environment the scripts look for:
+The lifter needs Capstone 5.0.7. Extract the `-macOS.zip` release asset (for
+online play with release players) or clone the repository for development.
+Homebrew's Python refuses a global `pip install`, so put it in the virtual
+environment the scripts look for:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
-cd Shizzo2U
+# Release ZIP (recommended for playing online):
+cd DOA2U-<version>
+# Or for development from source (pairs online only with matching commits):
+# git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
+# cd Shizzo2U
+
 python3.13 -m venv private/venv
 private/venv/bin/pip install capstone==5.0.7
 ```
@@ -142,13 +159,19 @@ glibc 2.34 or newer; on other systems, build `extract-xiso` as in the macOS
 section and pass it with `--extractor`. `build_game.sh` builds SDL3 when the
 distribution has none:
 
-Run these from inside the clone. `build_game.sh` sits at its top level, so
-`No such file or directory` means you are in the wrong folder (`ls` should list
-it). Quote the ISO path if it contains spaces:
+Extract the `-Linux.zip` release asset (for online play with release players)
+or clone the repository for development, then run `build_game.sh` from that
+folder. `build_game.sh` sits at its top level, so `No such file or directory`
+means you are in the wrong folder (`ls` should list it). Quote the ISO path if
+it contains spaces:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
-cd Shizzo2U
+# Release ZIP (recommended for playing online):
+cd DOA2U-<version>
+# Or for development from source (pairs online only with matching commits):
+# git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
+# cd Shizzo2U
+
 ./build_game.sh "/path/to/disc2.iso"
 ```
 
@@ -188,9 +211,14 @@ that shortcut.
 
 ## Updating
 
-Clone once. To update, pull into the same clone and build again without the
-ISO; the build reuses the disc in `private/play-disc`, and your saves stay
-there:
+Release ZIP installs update from the launcher's **Updates** page and rebuild
+automatically on the next launch.
+
+For a source checkout, pull into the same clone and rebuild with `--update`;
+the build reuses the disc in `private/play-disc`, keeps Capstone pinned,
+imports any missing DOA3 Booster Pack costumes, and leaves your saves there.
+Check out the latest release tag (e.g. `git checkout v0.8.1`) if you want a
+clone to match release players in online matchmaking:
 
 ```bash
 cd Shizzo2U  # or doa2u-re, for a clone made before the rename
@@ -198,19 +226,16 @@ before=$(git rev-parse HEAD)
 git pull
 git diff --stat "$before" HEAD -- tools/xboxrecomp tools/doa2u/functions
 git submodule update --init --recursive
-./build_game.sh
+./build_game.sh --update
 ```
 
 On Steam Deck, run the last line in the build container instead (the PATH
 finds the `distrobox` that `build_steamdeck.sh` installed in `~/.local`):
-`PATH="$HOME/.local/bin:$PATH" distrobox enter doa2u-build -- ./build_game.sh`.
+`PATH="$HOME/.local/bin:$PATH" distrobox enter doa2u-build -- ./build_game.sh --update`.
 
 The build lifts again only when the update changed the lifter or the function
-list. Without the ISO it does not install the pinned Capstone or check that
-lift against the validated program hash, so pass the ISO path when an update
-changes either. The `git diff` line shows whether it did: any output means
-the lifter or the function list moved. If it cannot find the disc, run it once with the ISO
-path as before.
+list, and `--update` verifies the lift against the validated program hash. If
+it cannot find the disc, run it once with the ISO path as before.
 
 ## Differences from the Windows build
 
