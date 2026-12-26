@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_OVERLAY_TEXT_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,14 +60,26 @@ typedef struct RecompOverlayCameraHud {
     RecompOverlayControl controls[RECOMP_OVERLAY_CONTROLS];
 } RecompOverlayCameraHud;
 
-enum { RECOMP_SUIT_ROWS = 7 };
+enum {
+    RECOMP_SUIT_TILE_ROWS = 2,
+    RECOMP_SUIT_TILE_COLUMNS = 6,        /* docked in the free portrait box */
+    RECOMP_SUIT_TILE_COLUMNS_NARROW = 3, /* beside the fighter when both boxes are in use */
+    RECOMP_SUIT_TILES = RECOMP_SUIT_TILE_ROWS * RECOMP_SUIT_TILE_COLUMNS,
+    RECOMP_OVERLAY_PICTURE_WIDTH = 128,
+    RECOMP_OVERLAY_PICTURE_HEIGHT = 256,
+};
+typedef struct RecompOverlaySuitTile {
+    uint32_t picture; /* names the picture to its source; 0 has none */
+    char label[RECOMP_OVERLAY_LABEL_SIZE];
+} RecompOverlaySuitTile;
 typedef struct RecompOverlaySuitSlot {
     /* native_list tracks the game's own costume list on a side that has no
        swimsuit overlay, so the browser can avoid docking over it. */
     bool visible, active, browsing, native_list;
-    unsigned row_count, highlight;
+    unsigned columns, tile_count, highlight;
     char title[RECOMP_OVERLAY_LINE_SIZE];
-    char rows[RECOMP_SUIT_ROWS][RECOMP_OVERLAY_LINE_SIZE];
+    char current[RECOMP_OVERLAY_LINE_SIZE]; /* the highlighted costume, or why there is none */
+    RecompOverlaySuitTile tiles[RECOMP_SUIT_TILES];
     char hint[RECOMP_OVERLAY_LINE_SIZE];
 } RecompOverlaySuitSlot;
 
@@ -109,6 +122,12 @@ void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText 
    active (recomp_overlay_empty(text) is true), only the empty-check sentinel
    fields and camera.control_count are guaranteed cleared. */
 void recomp_overlay_take(RecompOverlayText *text);
+
+/* The source copies a tile's picture as top-down R8G8B8A8 of the size above,
+   or returns false while it has none. Called from the presenter's thread. */
+typedef bool (*RecompOverlayPictureSource)(uint32_t picture, uint8_t *rgba);
+void recomp_overlay_set_picture_source(RecompOverlayPictureSource source);
+bool recomp_overlay_picture(uint32_t picture, uint8_t *rgba);
 
 #ifdef __cplusplus
 }

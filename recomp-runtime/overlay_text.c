@@ -65,6 +65,7 @@ bool recomp_overlay_empty(const RecompOverlayText *text)
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
 static unsigned published_mask;
 static RecompHostSpinlock published_lock = RECOMP_HOST_SPINLOCK_INIT;
+static RecompOverlayPictureSource picture_source;
 
 void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText *text)
 {
@@ -102,4 +103,19 @@ void recomp_overlay_take(RecompOverlayText *text)
     text->camera.control_count = 0u;
     text->suits[0].visible = false;
     text->suits[1].visible = false;
+}
+
+void recomp_overlay_set_picture_source(RecompOverlayPictureSource source)
+{
+    recomp_host_spinlock_lock(&published_lock);
+    picture_source = source;
+    recomp_host_spinlock_unlock(&published_lock);
+}
+
+bool recomp_overlay_picture(uint32_t picture, uint8_t *rgba)
+{
+    recomp_host_spinlock_lock(&published_lock);
+    const RecompOverlayPictureSource source = picture_source;
+    recomp_host_spinlock_unlock(&published_lock);
+    return picture != 0u && source != NULL && source(picture, rgba);
 }

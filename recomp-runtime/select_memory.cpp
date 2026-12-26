@@ -55,7 +55,9 @@ enum {
     SELECT_RECORD_STATE = 0x38u, /* 0 choose character, 1 choose costume, 2 confirmed */
     SIDE_SLOT = 0x008a56dcu,      /* side -> controller slot */
     PAD_SLOTS = 0x006e2264u,      /* slot -> physical pad, stride 8 */
-    PAD_PRESSED = 0x0087d268u,    /* pressed edges, stride 0x30 */
+    PAD_HELD = 0x0087d260u,       /* stride 0x30 */
+    PAD_PRESSED = 0x0087d268u,    /* pressed edges */
+    PAD_REPEAT = 0x0087d270u,     /* pressed, or a held direction repeating */
     SIDE_IN_USE = 0x008a56d4u, /* per side: a human pad plays it */
     SELECT_DEFAULT_CURSOR = 0xffu,
     MAX_CHARACTER = 0x1cu,
@@ -497,7 +499,9 @@ void choose_costume()
     CostumeList list{record, slot, false};
     uint32_t result = 1;
     const bool wasActiveBeforeInput = costume_select::active(slot);
-    if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, pressed,
+    const costume_select::PadButtons buttons = {
+        *recomp_memory_u32(PAD_HELD + pad * 0x30), pressed, *recomp_memory_u32(PAD_REPEAT + pad * 0x30)};
+    if (!costume_select::input(slot, guest_byte(record + SELECT_RECORD_CHARACTER), pad, buttons,
             args[0], record, side)) {
         currentList = &list;
         result = kernel_call_lifted(choose_costume_next(), args, 2);
@@ -612,7 +616,9 @@ unsigned extraListOutfits(unsigned character, unsigned side,
         out[i].variant = raw[i].variant;
         out[i].rawId = raw[i].raw_id;
         out[i].source = mapExtraSource(raw[i].source);
-        std::snprintf(out[i].label, sizeof out[i].label, "%s", raw[i].label);
+        /* Tiles are narrow: "COS. 15", then "COS. 15/2" for its other colors. */
+        std::snprintf(out[i].label, sizeof out[i].label, raw[i].variant ? "COS. %u/%u" : "COS. %u",
+            raw[i].group + 1u, raw[i].variant + 1u);
     }
     return total;
 }
