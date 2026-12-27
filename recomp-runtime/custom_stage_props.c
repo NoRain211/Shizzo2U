@@ -24,6 +24,8 @@ enum {
     PROP_SIDE_CLASS = 0x37u,
     PROP_SIDE_HIT = 0x4fu,
     PROP_BATTLE_PHASE = 0x00878394u,
+    PROP_WALL_COUNT = 0x00e0d65cu,    /* the bound area's walls (custom_stage_bind_ground) */
+    PROP_WALL_SEGMENTS = 0x00e0d664u, /* 8 bytes each, the type at 6 */
     PROP_SWING_COOLDOWN = 20u,
     PROP_STATE_MAGIC = 0x504f5250u, /* "PROP" */
 };
@@ -97,10 +99,11 @@ void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int i
     if (cfg->kind == CUSTOM_PROP_BREAK) {
         if (!st->broken && impact_dir != 0) {
             st->broken = 1u;
-            st->vel = cfg->fall_angle >= 0.0f ? cfg->fall_accel : -cfg->fall_accel;
+            st->dir = cfg->wall_count != 0u && impact_dir < 0 ? -1 : 1;
+            st->vel = cfg->fall_angle * (float)st->dir >= 0.0f ? cfg->fall_accel : -cfg->fall_accel;
         }
         if (st->broken) {
-            const float target = cfg->fall_angle;
+            const float target = cfg->fall_angle * (float)st->dir;
             const float accel = target >= 0.0f ? cfg->fall_accel : -cfg->fall_accel;
             if ((target >= 0.0f && (st->angle < target || st->vel > 0.05f)) ||
                 (target < 0.0f && (st->angle > target || st->vel < -0.05f))) {
@@ -139,6 +142,17 @@ void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int i
     }
 }
 
+int custom_props_wall_hit(const CustomProp *cfg, const float pos[3], const float step[3])
+{
+    /* Axis x: it stands along x and falls toward +z; axis z: along z, toward -x. */
+    const bool along_x = cfg->axis == 0u;
+    const float dx = pos[0] - cfg->trigger_pos[0], dz = pos[2] - cfg->trigger_pos[2];
+    const float along = fabsf(along_x ? dx : dz), away = along_x ? dz : -dx, moved = along_x ? step[2] : -step[0];
+    if (along > cfg->trigger_half + 0.25f || fabsf(away) > cfg->trigger_radius) return 0;
+    if (away <= 0.0f) return moved > 0.01f ? 1 : 0;
+    return moved < -0.01f ? -1 : 0;
+}
+
 void custom_props_transform(const CustomProp *cfg, const CustomPropItemState *st, uint32_t frames, float basis[9],
     float offset[3])
 {
@@ -169,7 +183,8 @@ void custom_props_transform(const CustomProp *cfg, const CustomPropItemState *st
     if (cfg->kind == CUSTOM_PROP_BREAK && st->broken && fabsf(cfg->fall_angle) > 1e-4f) {
         float t = fabsf(st->angle / cfg->fall_angle);
         if (t > 1.0f) t = 1.0f;
-        for (unsigned k = 0u; k < 3u; ++k) offset[k] = cfg->fall_slide[k] * t;
+        for (unsigned k = 0u; k < 3u; ++k) offset[k] = cfg->fall_slide[k] * t * (k == 1u ? 1.0f : (float)st->dir);
+        if (st->dir > 0) offset[1] -= cfg->fall_drop * t;
     }
 }
 
@@ -184,6 +199,23 @@ void custom_stage_props_reset(const CustomProps *p, uint8_t stage_id, uint32_t s
 static bool is_impact_motion(uint8_t motion)
 {
     return motion == 8u || motion == 9u || motion == 10u || motion == 15u;
+}
+
+/* A broken wall prop's segments get type 0, which nothing collides with. The table is in guest RAM, so a
+   rollback rewinds it with the props. */
+static void open_walls(const CustomProps *p, const CustomPropState *st)
+{
+    const uint32_t count = *recomp_memory_u32(PROP_WALL_COUNT), segments = *recomp_memory_u32(PROP_WALL_SEGMENTS);
+    if (segments == 0u) return;
+    for (unsigned i = 0u; i < p->count; ++i) {
+        const CustomProp *cfg = &p->items[i];
+        if ((uint32_t)cfg->wall_first + cfg->wall_count > count) continue;
+        const uint8_t type = st->items[i].broken ? 0u : cfg->wall_type;
+        for (unsigned w = 0u; w < cfg->wall_count; ++w) {
+            uint8_t *at = recomp_memory(segments + (cfg->wall_first + w) * 8u + 6u, 1u);
+            if (*at != type) *at = type;
+        }
+    }
 }
 
 void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, uint32_t slot, uint32_t model_table,
@@ -215,7 +247,17 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         for (unsigned i = 0u; i < p->count; ++i) {
             const CustomProp *cfg = &p->items[i];
             int impact = 0;
-            if (fighting && st.prev_valid && cfg->trigger_radius > 0.0f) {
+            if (cfg->wall_count != 0u) {
+                for (unsigned s = 0u; fighting && st.prev_valid && s < 2u && impact == 0; ++s) {
+                    if (!active[s] || (hit[s] == 0u && !is_impact_motion(motion[s]))) continue;
+                    const float step[3] = {fpos[s][0] - st.prev_pos[s][0], 0.0f, fpos[s][2] - st.prev_pos[s][2]};
+                    impact = custom_props_wall_hit(cfg, fpos[s], step);
+                }
+                /* The screens of one wall go together. */
+                for (unsigned k = 0u; k < i && impact == 0; ++k)
+                    if (p->items[k].wall_count != 0u && p->items[k].wall_first == cfg->wall_first && st.items[k].broken)
+                        impact = st.items[k].dir;
+            } else if (fighting && st.prev_valid && cfg->trigger_radius > 0.0f) {
                 const float r2 = cfg->trigger_radius * cfg->trigger_radius;
                 for (unsigned s = 0u; s < 2u; ++s) {
                     if (!active[s]) continue;
@@ -244,6 +286,7 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
             memcpy(st.prev_pos[s], fpos[s], sizeof st.prev_pos[s]);
         }
         st.prev_valid = 1u;
+        open_walls(p, &st);
         memcpy(recomp_memory(addr, sizeof st), &st, sizeof st);
     }
 
@@ -258,7 +301,8 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         };
         uint32_t tr[3];
         memcpy(tr, pos, sizeof tr);
-        const float alpha = (cfg->fade >= 0 && (unsigned)cfg->fade < fade_count && fade_alpha != NULL)
+        /* A broken one lies on the floor, out of the way. */
+        const float alpha = (cfg->fade >= 0 && (unsigned)cfg->fade < fade_count && fade_alpha != NULL && !st.items[i].broken)
             ? fade_alpha[cfg->fade]
             : 1.0f;
         call_ecx(PROP_MATRIX_PUSH, 0u);

@@ -187,12 +187,13 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
 }
 
 /* Calls a hook as the game would: the return address, then two cdecl arguments. */
+static uint32_t call_return = 0x00123456u;
 static uint32_t call(uint32_t address, uint32_t a, uint32_t b)
 {
     RecompFunction function = recomp_custom_stages_lookup_manual(address);
     if (function == NULL) return 0xdeadu;
     recomp_runtime.registers.esp = 0x1000u;
-    *u32(0x1000u) = 0x00123456u;
+    *u32(0x1000u) = call_return;
     *u32(0x1004u) = a;
     *u32(0x1008u) = b;
     function();
@@ -272,7 +273,7 @@ static const char ARENA_JSON[] =
     "  \"areas\": [\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 4, \"height_scale\": 64, \"base_y\": -1,\n"
     "     \"min_x\": -4, \"min_z\": -4, \"max_x\": 4, \"max_z\": 4, \"subarea_index\": 0, \"wall_count\": 1,\n"
-    "     \"danger_walls\": true},\n"
+    "     \"danger_walls\": true, \"danger_slam\": true},\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 8, \"height_scale\": 32, \"base_y\": -9.5,\n"
     "     \"min_x\": -8, \"min_z\": -6, \"max_x\": 8, \"max_z\": 6, \"subarea_index\": 1, \"wall_count\": 1,\n"
     "     \"allow_fall\": true}\n"
@@ -549,6 +550,9 @@ static void test_transitions(void)
     CHECK(call(0x00101d60u, 0x12u, 2u) == 0x1d60u);
     /* Danger walls punish in the areas that say so; retail ids keep theirs. */
     CHECK(call(0x00101b80u, 67u, 0u) == 1u && call(0x00101b80u, 67u, 1u) == 0u && call(0x00101b80u, 67u, 9u) == 0u);
+    call_return = 0x0010777du; /* the fighter is slammed, not sent over the wall */
+    CHECK(call(0x00101b80u, 67u, 0u) == 0u);
+    call_return = 0x00123456u;
     CHECK(call(0x00101b80u, 66u, 0u) == 0u && call(0x00101b80u, 0x0cu, 0u) == 0x1b80u && danger_calls == 2u);
     CHECK(retail_calls[4] == 0u && retail_calls[5] == 2u);
 }

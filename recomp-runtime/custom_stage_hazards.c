@@ -251,13 +251,11 @@ static void draw_orb(uint32_t model, const float pos[3], const float eye[3], flo
     call_ecx(SHOCK_MATRIX_POP, 1u);
 }
 
-static void draw_segment(uint32_t model, const float p0[3], const float p1[3], const float eye[3], float width, float alpha)
+static void draw_with_basis(uint32_t model, const float pos[3], const float basis[9], float alpha)
 {
-    if (model == 0u || width <= 0.0f || alpha <= 0.0f) return;
-    float mid[3], basis[9], m[12], rows[12];
-    custom_ribbons_segment_basis(p0, p1, eye, width, mid, basis);
+    float m[12], rows[12];
     uint32_t tr[3];
-    memcpy(tr, mid, sizeof tr);
+    memcpy(tr, pos, sizeof tr);
     call_ecx(SHOCK_MATRIX_PUSH, 0u);
     call_ecx(SHOCK_MATRIX_LOAD, SHOCK_CAMERA_MATRIX);
     kernel_call_guest(SHOCK_MATRIX_TRANSLATE, tr, 3u);
@@ -269,6 +267,14 @@ static void draw_segment(uint32_t model, const float p0[3], const float p1[3], c
     memcpy(recomp_memory(SHOCK_MATRIX_CURRENT, sizeof rows), rows, sizeof rows);
     draw_nocull(model, alpha);
     call_ecx(SHOCK_MATRIX_POP, 1u);
+}
+
+static void draw_segment(uint32_t model, const float p0[3], const float p1[3], const float eye[3], float width, float alpha)
+{
+    if (model == 0u || width <= 0.0f || alpha <= 0.0f) return;
+    float mid[3], basis[9];
+    custom_ribbons_segment_basis(p0, p1, eye, width, mid, basis);
+    draw_with_basis(model, mid, basis, alpha);
 }
 
 static void draw_arc(const CustomElectrocution *e, const CustomArcs *arcs, const CustomShockArc *a, const float body[3],
@@ -301,12 +307,12 @@ static void draw_arc(const CustomElectrocution *e, const CustomArcs *arcs, const
 
 /* shortcut: a stderr line per wall-state change for diagnostic runs
    (RECOMP_STAGE_EFFECTS_TRACE=1); drop it once danger hits are confirmed in play. */
-static void trace_wall_states(CustomShockState *st, const uint8_t wall_state[CUSTOM_SHOCK_FIGHTERS])
+static void trace_wall_states(uint8_t last[CUSTOM_SHOCK_FIGHTERS], const uint8_t wall_state[CUSTOM_SHOCK_FIGHTERS])
 {
     static int on = -1;
     if (on < 0) on = getenv("RECOMP_STAGE_EFFECTS_TRACE") != NULL;
     for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS; ++f) {
-        if (on && wall_state[f] != st->last_wall_state[f]) {
+        if (on && wall_state[f] != last[f]) {
             uint16_t move, damage;
             uint32_t type;
             float reach;
@@ -317,11 +323,11 @@ static void trace_wall_states(CustomShockState *st, const uint8_t wall_state[CUS
             fprintf(stderr,
                 "recomp stage shock: fighter %u wall state %u -> %u motion %u move %#x hit kind %u aimed %u"
                 " angle %u reach %.2f wall type %#x danger %u danger damage %u\n",
-                f, st->last_wall_state[f], wall_state[f], *recomp_memory(TRACE_MOTION_CLASS + f * SHOCK_FIGHTER_STRIDE, 1u),
+                f, last[f], wall_state[f], *recomp_memory(TRACE_MOTION_CLASS + f * SHOCK_FIGHTER_STRIDE, 1u),
                 move, *recomp_memory(TRACE_HIT_KIND + f, 1u), *recomp_memory(TRACE_WALL_AIMED + f, 1u),
                 *recomp_memory(TRACE_WALL_ANGLE + f, 1u), reach, type, *recomp_memory(TRACE_DANGER + f, 1u), damage);
         }
-        st->last_wall_state[f] = wall_state[f];
+        last[f] = wall_state[f];
     }
 }
 
@@ -349,7 +355,7 @@ uint32_t custom_stage_hazards_update_and_draw(const CustomElectrocution *e, cons
         for (unsigned b = 0u; b < CUSTOM_SHOCK_BONE_MAX; ++b)
             memcpy(bones[f][b], recomp_memory(SHOCK_BONES + f * SHOCK_BONES_STRIDE + b * 16u, 12u), 12u);
     }
-    trace_wall_states(&st, wall_state);
+    trace_wall_states(st.last_wall_state, wall_state);
     const uint32_t shocked = suspended ? 0u : custom_hazards_step(e, arcs, &st, wall_state, bones);
 
     const float eye[3] = {guest_f32(SHOCK_CAMERA_EYE_X), guest_f32(SHOCK_CAMERA_EYE_Y), guest_f32(SHOCK_CAMERA_EYE_Z)};
@@ -377,4 +383,127 @@ uint32_t custom_stage_hazards_update_and_draw(const CustomElectrocution *e, cons
     if (drawing) kernel_call_guest(SHOCK_SET_BLEND_MODE, blend, 2u);
     memcpy(recomp_memory(address, sizeof st), &st, sizeof st);
     return shocked;
+}
+
+/* ---- The wall burst ------------------------------------------------------------ */
+
+enum {
+    BURST_STATE_MAGIC = 0x54535242u, /* "BRST" */
+    /* DOA4 0x82ecc788: how many updates each disc lasts, and how it grows. */
+    BURST_FLASH_LIFE = 20,
+    BURST_ARC_LIFE = 40,
+    BURST_SHARD_LIFE_MIN = 40,
+    BURST_SHARD_LIFE_SPAN = 50,
+};
+_Static_assert(CUSTOM_BURST_WORK_OFFSET + sizeof(CustomBurstState) <= 0x14000u, "the burst overlaps the lighting");
+static const float BURST_FLOOR = 1.02f; /* placements are drawn 1.0 higher */
+
+/* shortcut: DOA4's glass (pool of 2048) was not read; the speeds are chosen to look like its frames. */
+bool custom_burst_shard(uint32_t seed, unsigned i, int32_t age, const float pos[3], const float out[2], float at[3],
+    float basis[9], float *alpha)
+{
+    const uint32_t n = seed + i * 16u;
+    const int32_t life = BURST_SHARD_LIFE_MIN + (int32_t)((noise_at(n) + 1.0f) * 0.5f * BURST_SHARD_LIFE_SPAN);
+    if (age < 0 || age >= life) return false;
+    const float t = (float)age;
+    const float slowed = (1.0f - powf(0.94f, t)) / 0.06f;
+    const float side = noise_at(n + 1u) * 0.5f + noise_at(n + 2u) * 0.075f * slowed;
+    const float in = (0.01f + 0.07f * (noise_at(n + 3u) + 1.0f)) * slowed;
+    at[0] = pos[0] - out[0] * in - out[1] * side;
+    at[1] = pos[1] + noise_at(n + 4u) * 0.8f + (noise_at(n + 5u) + 0.3f) * 0.04f * slowed - 0.0006f * t * t;
+    at[2] = pos[2] - out[1] * in + out[0] * side;
+    float turn = t;
+    if (at[1] < BURST_FLOOR) {
+        at[1] = BURST_FLOOR;
+        turn = 0.0f; /* it lies still */
+    }
+    const float a = noise_at(n + 6u) * 3.14159265f + noise_at(n + 7u) * 0.3f * turn;
+    const float c = noise_at(n + 8u) * 3.14159265f + noise_at(n + 9u) * 0.3f * turn;
+    const float sa = sinf(a), ca = cosf(a), sc = sinf(c), cc = cosf(c);
+    const float turned[9] = {ca, sa * sc, -sa * cc, 0.0f, cc, sc, sa, -ca * sc, ca * cc};
+    for (unsigned k = 0u; k < 9u; ++k) basis[k] = turned[k] * 0.5f;
+    const float left = (float)(life - age) / 12.0f;
+    *alpha = left < 1.0f ? left : 1.0f;
+    return true;
+}
+
+static void burst_state_init(CustomBurstState *st, uint8_t stage_id)
+{
+    memset(st, 0, sizeof *st);
+    st->magic = BURST_STATE_MAGIC;
+    st->stage_id = stage_id;
+    for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS; ++f) st->fighters[f].age = -1;
+}
+
+void custom_stage_burst_reset(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
+{
+    if (!b->enabled) return;
+    CustomBurstState st;
+    burst_state_init(&st, stage_id);
+    memcpy(recomp_memory(work_buffer(slot) + CUSTOM_BURST_WORK_OFFSET, sizeof st), &st, sizeof st);
+}
+
+/* A disc on the wall, its face to the stage's middle. */
+static void draw_disc(uint32_t model, const float pos[3], const float out[2], float scale, float alpha)
+{
+    if (model == 0u) return;
+    const float basis[9] = {out[1] * scale, 0.0f, -out[0] * scale, 0.0f, scale, 0.0f, out[0] * scale, 0.0f, out[1] * scale};
+    draw_with_basis(model, pos, basis, alpha);
+}
+
+void custom_stage_burst_update_and_draw(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot, uint32_t model_table,
+    uint32_t model_count, bool suspended)
+{
+    if (!b->enabled) return;
+    const uint32_t address = work_buffer(slot) + CUSTOM_BURST_WORK_OFFSET;
+    CustomBurstState st;
+    memcpy(&st, recomp_memory(address, sizeof st), sizeof st);
+    if (st.magic != BURST_STATE_MAGIC || st.stage_id != stage_id) burst_state_init(&st, stage_id);
+
+    uint8_t wall_state[CUSTOM_SHOCK_FIGHTERS];
+    for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS; ++f)
+        wall_state[f] = *recomp_memory(SHOCK_WALL_STATE + f * SHOCK_FIGHTER_STRIDE, 1u);
+    for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS && !suspended; ++f) {
+        if (st.fighters[f].age >= 0 && ++st.fighters[f].age >= BURST_SHARD_LIFE_MIN + BURST_SHARD_LIFE_SPAN)
+            st.fighters[f].age = -1;
+        if (wall_state[f] == CUSTOM_SHOCK_DANGER_STATE && st.last_wall_state[f] != CUSTOM_SHOCK_DANGER_STATE) {
+            float *const pos = st.fighters[f].pos, *const out = st.fighters[f].out;
+            memcpy(pos, recomp_memory(SHOCK_BONES + f * SHOCK_BONES_STRIDE, 12u), 12u);
+            const float length = sqrtf(pos[0] * pos[0] + pos[2] * pos[2]);
+            out[0] = length > 0.01f ? pos[0] / length : 0.0f;
+            out[1] = length > 0.01f ? pos[2] / length : 1.0f;
+            pos[0] += out[0] * 0.4f;
+            pos[2] += out[1] * 0.4f;
+            uint32_t bits[2];
+            memcpy(bits, pos, sizeof bits);
+            st.fighters[f].seed = (bits[0] ^ bits[1] * 31u) + st.fighters[f].seed + 0x9e3779b9u;
+            st.fighters[f].age = 0;
+        }
+    }
+    if (!suspended) trace_wall_states(st.last_wall_state, wall_state);
+
+    const uint32_t add[2] = {SHOCK_BLEND_SRCALPHA, SHOCK_BLEND_ONE};
+    const uint32_t blend[2] = {SHOCK_BLEND_SRCALPHA, SHOCK_BLEND_INVSRCALPHA};
+    for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS; ++f) {
+        const int32_t age = st.fighters[f].age;
+        const uint32_t seed = st.fighters[f].seed;
+        const float *const pos = st.fighters[f].pos, *const out = st.fighters[f].out;
+        if (age < 0) continue;
+        kernel_call_guest(SHOCK_SET_BLEND_MODE, add, 2u);
+        if (age < BURST_ARC_LIFE && b->arc_count != 0u) {
+            const unsigned pick = (unsigned)((noise_at(seed + 0x10000u + (uint32_t)age / 2u) + 1.0f) * 0.5f * (float)b->arc_count);
+            draw_disc(model_at(model_table, model_count, (int32_t)b->arc_models[pick % b->arc_count]), pos, out,
+                1.8f + 0.02f * (float)age, 0.5f);
+        }
+        if (age < BURST_FLASH_LIFE)
+            draw_disc(model_at(model_table, model_count, (int32_t)b->flash_model), pos, out, 0.6f + 0.12f * (float)age, 1.0f);
+        for (unsigned i = 0u; i < b->shards && b->shard_model_count != 0u; ++i) {
+            float at[3], basis[9], alpha;
+            const uint32_t model = model_at(model_table, model_count, (int32_t)b->shard_models[i % b->shard_model_count]);
+            if (model != 0u && custom_burst_shard(seed, i, age, pos, out, at, basis, &alpha))
+                draw_with_basis(model, at, basis, alpha);
+        }
+        kernel_call_guest(SHOCK_SET_BLEND_MODE, blend, 2u);
+    }
+    memcpy(recomp_memory(address, sizeof st), &st, sizeof st);
 }

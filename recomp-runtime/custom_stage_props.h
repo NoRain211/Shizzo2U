@@ -42,6 +42,12 @@ typedef struct CustomProp {
     float fall_angle;
     float fall_accel;
     float fall_slide[3];
+    /* A break prop that stands as a wall: its segments in the area's wall table, which open while it
+       is broken. A fighter knocked into it breaks it, and it falls away from them. */
+    uint16_t wall_first, wall_count;
+    uint8_t wall_type;
+    float trigger_half; /* half its length, from trigger_pos */
+    float fall_drop;    /* how much lower the floor is on the side fall_angle turns to */
     int32_t fade; /* CustomFadePiece index, or -1 */
     bool mirror;  /* also draw in the floor mirror pass */
 } CustomProp;
@@ -56,7 +62,8 @@ typedef struct CustomPropItemState {
     float vel;
     uint8_t broken;
     uint8_t rest;
-    uint8_t pad[2];
+    int8_t dir; /* a broken wall's: 1 along fall_angle, -1 against it */
+    uint8_t pad;
 } CustomPropItemState;
 
 typedef struct CustomPropState {
@@ -85,6 +92,10 @@ void custom_stage_props_draw_mirrored(const CustomProps *p, uint8_t stage_id, ui
 
 /* Step one prop for one unsuspended update, applying impact_dir (-1/0/+1). */
 void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int impact_dir);
+
+/* Which way a wall prop falls (1 or -1) when a fighter knocked about at pos, moved by step since the last
+   update, runs into it; 0 when they do not. */
+int custom_props_wall_hit(const CustomProp *cfg, const float pos[3], const float step[3]);
 
 /* Compute the prop's local 3x3 basis and world offset (relative to pos) at frames. */
 void custom_props_transform(const CustomProp *cfg, const CustomPropItemState *st, uint32_t frames, float basis[9],

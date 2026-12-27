@@ -190,11 +190,53 @@ static void test_guest(void)
     CHECK(call_count == 0u);
 }
 
+static void test_burst(void)
+{
+    for (unsigned i = 0u; i < REGION_COUNT; ++i) memset(regions[i].data, 0, regions[i].size);
+    recomp_runtime.registers.esp = 0x00001000u;
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u;
+    for (uint32_t m = 1u; m <= 3u; ++m) *recomp_memory_u32(0x00300000u + m * 4u) = 0x00900000u + m * 0x100u;
+    const float bone[3] = {0.0f, 2.0f, -5.0f};
+    memcpy(recomp_memory(0x008793f0u, 12u), bone, 12u);
+    const CustomWallBurst b = {.enabled = true, .flash_model = 1u, .arc_models = {2u}, .arc_count = 1u,
+        .shard_models = {3u}, .shard_model_count = 1u, .shards = 10u};
+    custom_stage_burst_reset(&b, 66u, 0u);
+
+    call_count = 0u;
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    CHECK(call_count == 0u);
+
+    /* The hit starts it once, however long the wall state lasts. */
+    *recomp_memory(0x0087ae74u, 1u) = CUSTOM_SHOCK_DANGER_STATE;
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    CHECK(count_calls(0x002890f0u) == 2u + 10u && count_calls(0x00289980u) == 2u);
+    CustomBurstState st;
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_BURST_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(st.fighters[0].age == 0 && st.fighters[1].age == -1 && NEAR(st.fighters[0].out[1], -1.0f));
+    for (unsigned i = 0u; i < 20u; ++i) custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    call_count = 0u;
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, true);
+    CHECK(count_calls(0x002890f0u) == 1u + 10u); /* the flash is over */
+    for (unsigned i = 0u; i < 80u; ++i) custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    call_count = 0u;
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    CHECK(call_count == 0u);
+
+    /* The glass flies to the stage's middle and stays above the floor. */
+    for (unsigned i = 0u; i < 96u; ++i)
+        for (int32_t age = 0; age < 90; ++age) {
+            float at[3], basis[9], alpha;
+            if (!custom_burst_shard(5u, i, age, st.fighters[0].pos, st.fighters[0].out, at, basis, &alpha)) break;
+            CHECK(at[1] >= 1.0f && at[2] >= st.fighters[0].pos[2] && at[2] < 0.0f && alpha > 0.0f && alpha <= 1.0f);
+        }
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(1u, regions[i].size);
     test_pure();
     test_guest();
+    test_burst();
     for (unsigned i = 0u; i < REGION_COUNT; ++i) free(regions[i].data);
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);

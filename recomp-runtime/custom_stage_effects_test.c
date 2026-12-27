@@ -240,6 +240,7 @@ static void test_parse(CustomStage *stages)
         "  \"gaps\": [{\"pins\": [[0,2.6,0],[0,2.3,0],[0,2.0,0],[2,2.6,0],[2,2.3,0],[2,2.0,0]], \"fade_models\": [1]}],"
         "  \"pylons\": [{\"pos\": [6.3, 5.07, -6.27], \"gap_index\": 0}]},"
         " \"electrocution\": {\"arcs\": 8, \"life\": 30, \"glow_scale\": 2.5, \"bones\": [0, 5, 11]},"
+        " \"wall_burst\": {\"flash_model\": 7, \"arc_models\": [8, 9], \"shard_models\": [10, 11, 12], \"shards\": 96},"
         " \"particles\": {\"frame_models\": [94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109],"
         "  \"cloud_model\": 110, \"speck_models\": [111, 112], \"scale_factor\": 0.8,"
         "  \"presets\": [{\"times\": [3, 5, 60], \"velocities\": [[0.01,0.02,0.03],[0.04,0.05,0.06],[0.07,0.08,0.09]],"
@@ -257,6 +258,9 @@ static void test_parse(CustomStage *stages)
     const CustomElectrocution *shock = &stages[0].effects.electrocution;
     CHECK(shock->enabled && shock->arcs == 8u && shock->life == 30 && NEAR(shock->glow_scale, 2.5f) &&
         shock->segments == 6u && NEAR(shock->width, 0.275f) && shock->bone_count == 3u && shock->bones[2] == 11u);
+    const CustomWallBurst *burst = &stages[0].effects.wall_burst;
+    CHECK(burst->enabled && burst->flash_model == 7u && burst->arc_count == 2u && burst->arc_models[1] == 9u &&
+        burst->shard_model_count == 3u && burst->shard_models[2] == 12u && burst->shards == 96u);
     CHECK(stages[0].effects.particles.enabled && stages[0].effects.particles.cloud_model == 110 &&
         stages[0].effects.particles.presets[0].enabled && stages[0].effects.particles.presets[0].life == 90 &&
         stages[0].effects.particles.ambient.enabled && stages[0].effects.particles.ambient.spawn_rate == 25);
@@ -272,7 +276,8 @@ static void test_parse(CustomStage *stages)
         " \"props\": [{\"kind\": \"swing\", \"axis\": \"x\", \"models\": [2, 3], \"pos\": [1, 2, 3], \"rot\": [0, 70, 0],"
         "  \"trigger_pos\": [1, 0, 3], \"trigger_radius\": 1.8, \"ambient_amp\": 1.5, \"ambient_period\": 240,"
         "  \"impulse\": 6, \"stiffness\": 0.03, \"damping\": 0.985, \"max_angle\": 30, \"fade_model\": 1},"
-        "  {\"kind\": \"break\", \"models\": [4], \"pos\": [3, 0, 2], \"fall_angle\": 88, \"fall_accel\": 0.8, \"fall_slide\": [0, 0, 0.5]}]}");
+        "  {\"kind\": \"break\", \"models\": [4], \"pos\": [3, 0, 2], \"fall_angle\": 88, \"fall_accel\": 0.8, \"fall_slide\": [0, 0, 0.5],"
+        "   \"walls\": [12, 4, 16], \"trigger_half\": 0.75, \"fall_drop\": 0.1}]}");
     CHECK(load(stages) == 1u);
     CHECK(stages[0].effects.props.count == 2u && stages[0].effects.props.items[0].fade == 0 &&
         stages[0].effects.props.items[0].model_count == 2u && stages[0].effects.props.items[1].kind == CUSTOM_PROP_BREAK);

@@ -419,16 +419,22 @@ static void custom_stage_allows_fall(void)
    wall types 0x14, 0x15 and 0x26 on any stage; while this answers true,
    0x107b60 keeps it there and stage_boundary_constraint_update (0x107550) sets
    the danger flag (0xdf3bf0) and starts the danger bounce (move table
-   0x440e88, kind 2). Otherwise it falls back to an ordinary wall hit. */
+   0x440e88, kind 2). Otherwise it falls back to an ordinary wall hit.
+   That bounce carries the fighter two meters out through the wall and throws them back, as over the
+   ropes of a ring with an exploding floor. "danger_slam" answers false to 0x107550 only: the wall state stays 4,
+   and the fighter gets an ordinary slam with the danger wall's extra damage. */
 static void custom_stage_danger_walls(void)
 {
+    enum { BOUNDARY_CONSTRAINT_RETURN = 0x0010777du };
     const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
     if (s == NULL) {
         sub_00101B80();
         return;
     }
     const uint8_t area = (uint8_t)kernel_arg(2u);
-    kernel_return_caller_cleanup(area < s->area_count && s->areas[area].danger_walls ? 1u : 0u);
+    const CustomArea *a = area < s->area_count ? &s->areas[area] : NULL;
+    kernel_return_caller_cleanup(a != NULL && a->danger_walls &&
+        !(a->danger_slam && kernel_arg(0u) == BOUNDARY_CONSTRAINT_RETURN) ? 1u : 0u);
 }
 
 /* 0x14c430 (void): apply manifest shadow intensity after the retail ambient row. */

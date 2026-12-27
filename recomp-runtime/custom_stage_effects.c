@@ -457,6 +457,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
     custom_stage_ribbons_reset(&s->effects.arcs, s->id, slot);
     custom_stage_particles_reset(&s->effects.particles, s->id, slot);
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
+    custom_stage_burst_reset(&s->effects.wall_burst, s->id, slot);
     custom_stage_props_reset(&s->effects.props, s->id, slot);
     if (s->effects.traffic.vehicle_count != 0u) *recomp_memory_u32(work_buffer(slot) + TRAFFIC_OFFSET) = 0u;
     if (s->effects.rain.enabled) *recomp_memory_u32(work_buffer(slot) + RAIN_OFFSET) = 0u;
@@ -1228,8 +1229,10 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 {
     const CustomEffects *e = &s->effects;
     traffic_draw(s, slot, model_table, model_count);
-    if (e->flipbook_count == 0u && e->props.count == 0u && !e->arcs.enabled && !e->particles.enabled && !e->rain.enabled) return;
-    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->rain.enabled || e->props.count != 0u)
+    if (e->flipbook_count == 0u && e->props.count == 0u && !e->arcs.enabled && !e->particles.enabled && !e->rain.enabled &&
+        !e->wall_burst.enabled) return;
+    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->rain.enabled || e->props.count != 0u ||
+        e->wall_burst.enabled)
         ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u)
         : false;
     EffectState st;
@@ -1248,6 +1251,8 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
        0x12fc30). The arc models it shares were prepared by their first draw. */
     const uint32_t shocked = custom_stage_hazards_update_and_draw(&e->electrocution, &e->arcs, s->id, slot,
         model_table, model_count, suspended);
+
+    custom_stage_burst_update_and_draw(&e->wall_burst, s->id, slot, model_table, model_count, suspended);
 
     if (e->arcs.enabled) {
         CustomRibbonStepContext rctx = {0};

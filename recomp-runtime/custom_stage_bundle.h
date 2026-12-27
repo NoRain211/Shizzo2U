@@ -180,6 +180,7 @@ typedef struct CustomEffects {
     CustomArcs arcs;
     CustomParticles particles;
     CustomElectrocution electrocution;
+    CustomWallBurst wall_burst;
     CustomTraffic traffic;
     CustomProjectors projectors;
     CustomProps props;
@@ -226,6 +227,7 @@ typedef struct CustomArea {
     uint32_t subarea_index, wall_count;
     bool allow_fall;
     bool danger_walls; /* a hit on a danger wall (types 0x14, 0x15, 0x26) punishes */
+    bool danger_slam;  /* and slams the fighter as any wall does, instead of sending them over it */
 } CustomArea;
 
 typedef struct CustomTransition {

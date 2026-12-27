@@ -369,13 +369,17 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
         ((4.0, 9.0), WALL_TYPE),
         ((4.0, -9.0), PLAIN_STOP_TYPE),
     ),
-    # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4.0..2.0; open south veranda x=-1.5..4.5
-    # and north doorway x=0..3.
+    # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4..2, its open north side x=-1.5..4.5, and the
+    # corridor behind it to z=18 with the gallery beside it (x < -1.5). COLLISION_BOXES holds what stands inside.
     "NY": (
         ((-4.2, -4.0), WALL_TYPE),
         ((-4.2, 2.0), WALL_TYPE),
-        ((0.0, 2.0), PLAIN_STOP_TYPE),
-        ((3.0, 2.0), WALL_TYPE),
+        ((-1.5, 2.0), WALL_TYPE),
+        ((-1.5, 5.4), WALL_TYPE),
+        ((-4.7, 5.4), WALL_TYPE),
+        ((-4.7, 18.0), WALL_TYPE),
+        ((4.5, 18.0), WALL_TYPE),
+        ((4.5, 2.0), WALL_TYPE),
         ((7.2, 2.0), WALL_TYPE),
         ((7.2, -4.0), WALL_TYPE),
         ((4.5, -4.0), PLAIN_STOP_TYPE),
@@ -405,6 +409,58 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
     ),
 }
 
+# The Dojo's breakable screens (DOA4 0x834c73f0 shoji[0..23]), by the wall they stand in: (axis, ((obj, x, z), ...)).
+# Axis x: it stands along x and falls toward +-z. Axis z: along z, toward -+x.
+_NY_SCREENS = (
+    ("x", ((14, 3.74, 2.13), (16, 3.74, 2.07))),
+    ("x", ((18, -0.74, 2.07), (20, -0.74, 2.13))),
+    ("x", ((22, 3.74, 5.33), (24, 3.614, 5.27))),
+    ("x", ((26, -0.127, 5.27), (28, -0.74, 5.33))),
+    ("x", ((30, 3.74, 8.53), (32, 3.033, 8.47))),
+    ("x", ((34, -0.557, 8.47), (36, -0.74, 8.53))),
+    ("x", ((38, -0.728, 11.67), (40, -0.728, 11.73))),
+    ("x", ((42, 3.727, 11.73), (44, 3.727, 11.67))),
+    ("z", ((84, -1.57, 7.642), (87, -1.632, 7.642))),
+    ("z", ((89, -1.57, 10.842), (92, -1.632, 10.842))),
+    ("z", ((94, -1.57, 14.043), (97, -1.632, 14.043))),
+    ("x", ((99, -0.743, 14.87),)),
+    ("x", ((101, 3.743, 14.87),)),
+)
+_NY_SCREEN_HALF = 0.75
+
+
+def _screen_box(axis: str, screens) -> Tuple[float, float, float, float, int]:
+    xs, zs = [x for _, x, _ in screens], [z for _, _, z in screens]
+    along, across = (xs, zs) if axis == "x" else (zs, xs)
+    middle = sum(across) / len(across)
+    a0, a1, c0, c1 = min(along) - _NY_SCREEN_HALF, max(along) + _NY_SCREEN_HALF, middle - 0.07, middle + 0.07
+    return (a0, c0, a1, c1, PLAIN_STOP_TYPE) if axis == "x" else (c0, a0, c1, a1, PLAIN_STOP_TYPE)
+
+
+# What stands inside an outline: (x0, z0, x1, z1, wall type). The Dojo's screens come first (_ny_scripts counts
+# on it), then the gallery's posts. The camera passes them all, or it jams where they stand close to a wall.
+COLLISION_BOXES: Dict[str, Tuple[Tuple[float, float, float, float, int], ...]] = {
+    "NY": tuple(_screen_box(*stack) for stack in _NY_SCREENS)
+    + tuple((-1.7, z, -1.5, z + 0.2, WALL_TYPE) for z in (8.4, 11.6, 14.8)),
+}
+
+
+class _Grid(NamedTuple):
+    """A heightmap's quarter-meter grid."""
+    width: int = 83
+    height: int = 83
+    min_x: float = -10.25
+    min_z: float = -10.25
+    base_y: float = 0.0
+
+
+COLLISION_GRIDS = {"NY": _Grid(51, 95, -5.0, -5.0, -0.1)}
+
+
+def _floor_height(code: str, x: float, z: float) -> float:
+    """The Dojo's gallery and the corridor's end lie a step lower."""
+    return -0.1 if code == "NY" and (z > 2 and x < -1.5 or z > 15) else 0.0
+
 
 def collision_outline_and_types(code: str) -> Tuple[Tuple[Tuple[float, float], ...], Tuple[int, ...]]:
     """Return (outline_points, edge_wall_types) for a DOA4 stage's collision.bin."""
@@ -432,27 +488,33 @@ def _point_in_polygon(x: float, z: float, edges) -> bool:
     return inside
 
 
-def build_flat_doa2u_heightmap(outline=ARENAS["AQU"], wall_types=None) -> bytes:
-    """Build the 83x83 quarter-unit grid used by 0x141720, with per-edge wall types."""
+def build_heightmap(code: str) -> bytes:
+    """Build a stage's collision.bin: the quarter-unit grid used by 0x141720 and the walls."""
+    outline, types = collision_outline_and_types(code)
+    grid = COLLISION_GRIDS.get(code, _Grid())
     edges = list(zip(outline, outline[1:] + outline[:1]))
-    types = list(wall_types) if wall_types is not None else [WALL_TYPE] * len(edges)
-    if len(types) != len(edges):
-        raise ValueError("wall_types length must match outline length")
-    vertices = 0x18 + align_up(83 * 83 * 2, 4)
-    walls = vertices + 12 * len(edges)
-    end = walls + 8 * len(edges)
+    corners, segments = list(outline), [(i, (i + 1) % len(edges), wall) for i, wall in enumerate(types)]
+    for x0, z0, x1, z1, wall in COLLISION_BOXES.get(code, ()):  # the other way round: its outside is walkable
+        n = len(corners)
+        corners += [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        segments += [(n + i, n + (i + 1) % 4, wall) for i in range(4)]
+    vertices = 0x18 + align_up(grid.width * grid.height * 2, 4)
+    walls = vertices + 12 * len(corners)
+    end = walls + 8 * len(segments)
     out = bytearray(16 + end)
     struct.pack_into("<4I6I", out, 0, 16, 0, 0, 0, 24, vertices, walls, end, 0, 0)
-    for ix in range(83):
-        x = (ix - 41) * 0.25
-        for iz in range(83):
-            z = (iz - 41) * 0.25
-            if not _point_in_polygon(x, z, edges):
-                struct.pack_into("<H", out, 40 + 2 * (ix * 83 + iz), 0xF000)
-    for i, ((x, z), (nx, nz)) in enumerate(edges):
-        angle = round(math.atan2(z - nz, nx - x) * 65536 / math.tau) & 0xFFFF
+    for ix in range(grid.width):
+        x = grid.min_x + ix * 0.25
+        for iz in range(grid.height):
+            z = grid.min_z + iz * 0.25
+            cell = round((_floor_height(code, x, z) - grid.base_y) * 1024) if _point_in_polygon(x, z, edges) else 0xF000
+            struct.pack_into("<H", out, 40 + 2 * (ix * grid.height + iz), cell)
+    for i, (x, z) in enumerate(corners):
         struct.pack_into("<3f", out, 16 + vertices + i * 12, x, 4.0, z)
-        struct.pack_into("<3HBB", out, 16 + walls + i * 8, i, (i + 1) % len(edges), angle, types[i], 0)
+    for i, (a, b, wall) in enumerate(segments):
+        (x, z), (nx, nz) = corners[a], corners[b]
+        angle = round(math.atan2(z - nz, nx - x) * 65536 / math.tau) & 0xFFFF
+        struct.pack_into("<3HBB", out, 16 + walls + i * 8, a, b, angle, wall, 0)
     return bytes(out)
 
 
@@ -1210,6 +1272,10 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                             for c in crossed
                         ]
                     continue
+            if stage_code == "RAY" and obj_idx == _RAY_LIGHTNING:
+                for i, tex_id in enumerate(_RAY_LIGHTNING_TEXS):
+                    movers[-200 - i] = [[c[0], c[1], [p._replace(diffuse=tex_id) for p in c[2]], c[3], c[4]] for c in own]
+                continue
             movers[obj_idx] = own
         elif own and (obj_idx in IN_PLACE.get(stage_code, ()) or not _is_loose_prop([(vb, ib[part.start * 2 : (part.start + part.count + 2) * 2], _VERTEX_STRIDE[binding])
                                        for vb, ib, parts, _, binding in own for part in parts])):
@@ -1600,7 +1666,7 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "POL": {"name": "DOA4 Opera House", "shadow": 0.0, "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10},
     # The origin is on the median. The fight is in the lane beside it.
     "CP": {"name": "DOA4 Casino Street", "shadow": 0.4, "origin": (4.4, 0.1, 0.0), "fade_walls": True},
-    "NY": {"name": "DOA4 Dojo", "fade_walls": True, "room": 2.3},
+    "NY": {"name": "DOA4 Dojo", "room": 2.3},
     "RAY": {"name": "DOA4 The Crash Club", "fade_walls": True},
     "TS2": {"name": "DOA4 Temple Hall", "shadow": 0.45, "fade_walls": True},
 }
@@ -1880,14 +1946,20 @@ PROJECTORS: Dict[str, Dict[str, object]] = {
 }
 # Scenery at DOA4's origin that is no loose prop: that sign.
 IN_PLACE = {"CP": {0x172}}
+# What a fighter thrown into the Crash Club's wall sets off (0x8268c650, 0x82ecc788): six pieces of glass, a white
+# flash and a disc of lightning with one of 8 textures.
+_RAY_SHARDS, _RAY_FLASH, _RAY_LIGHTNING = tuple(range(114, 120)), 122, 133
+_RAY_LIGHTNING_TEXS = tuple(range(761, 769))
+_RAY_BURST = {*_RAY_SHARDS, _RAY_FLASH, _RAY_LIGHTNING}
 # Objects in Hie that DOA4 never draws in the room pass (RAY 105..134 are dummy texture-holder strips and
 # wall-hit sparks; 143, 196, 197 are absent from 0x826846f8). Obj 146 is driven by PROJECTORS.
 # CP 0x6A..0x7E: unused water-ring quads; 0xDA..0xF1: dummy carriers for wet-road ripple textures 122..145.
 # AQU 0: a sky dome that DOA4 draws but its fog hides.
 SKIP_OBJECTS = {
     "AQU": {0},
-    "NY": {47, 48},  # The doorway's screens as unbroken pairs, over the four that fall (_NY_SHOJI_PIVOT).
-    "RAY": set(range(105, 135)) | {143, 196, 197},
+    # The screens as unbroken pairs, over those that fall (_NY_SCREENS).
+    "NY": set(range(47, 55)) | {85, 90, 95, 103, 104, 105},
+    "RAY": set(range(105, 135)) - _RAY_BURST | {143, 196, 197},
     "CP": set(range(0x6A, 0x7F)) | set(range(0xDA, 0xF2)),
 }
 # Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
@@ -1951,11 +2023,7 @@ _TS2_MOVING = (
 
 
 # Dojo (NY): DOA4 scripted loose objects, planar mirror room (obj 82), lanterns, blinds/tassels, shoji, corridor lamps/flames.
-_NY_SHOJI_PIVOT: Dict[int, Tuple[float, float, float]] = {
-    # DOA4 0x834c73f0 shoji[0..3] on south arena wall (z=2.07..2.13), bottom edge at y=0.02.
-    14: (3.74, 0.02, 2.13), 16: (3.74, 0.02, 2.07),
-    18: (-0.74, 0.02, 2.07), 20: (-0.74, 0.02, 2.13),
-}
+_NY_SHOJI_PIVOT = {obj: (x, 0.02, z) for _, screens in _NY_SCREENS for obj, x, z in screens}  # the bottom edge
 _NY_LANTERNS = (
     # DOA4 0x834c7570 (obj 194): 6 arena + 5 corridor/porch ceiling lanterns.
     (1.5025, 4.12, 0.4951), (1.5025, 4.12, -2.5357), (5.686, 4.12, -2.4662),
@@ -1974,16 +2042,16 @@ _NY_GLOWS = (
     (-3.0255, 2.0569, 20.0343), (-0.1005, 2.0569, 20.0343), (2.8245, 2.0569, 20.0343),
 )
 _NY_BLINDS = (
-    # DOA4 0x834bce70 / 0x82bbd8f0..0x82bbd9d8: (blind_obj, tassel0, tassel1, pos, yaw_deg, fade_side).
-    (109, 110, 111, (4.6025, 2.4221, -3.975), -90.0, None),
-    (112, 113, 114, (4.6025, 2.4221, -1.975), -90.0, None),
-    (115, 116, 117, (4.6025, 2.4221, 0.025), -90.0, None),
-    (119, 120, 121, (0.475, 3.175, -4.0975), 180.0, 3),
-    (122, 123, 124, (2.475, 3.175, -4.0975), 180.0, 3),
-    (125, 126, 127, (4.475, 3.175, -4.0975), 180.0, 3),
-    (128, 129, 130, (-1.6025, 2.425, -2.025), 90.0, None),
-    (131, 132, 133, (-1.6025, 2.425, -0.025), 90.0, None),
-    (134, 135, 136, (-1.6025, 2.425, 1.975), 90.0, None),
+    # DOA4 0x834bce70 / 0x82bbd8f0..0x82bbd9d8: (blind_obj, tassel0, tassel1, pos, yaw_deg).
+    (109, 110, 111, (4.6025, 2.4221, -3.975), -90.0),
+    (112, 113, 114, (4.6025, 2.4221, -1.975), -90.0),
+    (115, 116, 117, (4.6025, 2.4221, 0.025), -90.0),
+    (119, 120, 121, (0.475, 3.175, -4.0975), 180.0),
+    (122, 123, 124, (2.475, 3.175, -4.0975), 180.0),
+    (125, 126, 127, (4.475, 3.175, -4.0975), 180.0),
+    (128, 129, 130, (-1.6025, 2.425, -2.025), 90.0),
+    (131, 132, 133, (-1.6025, 2.425, -0.025), 90.0),
+    (134, 135, 136, (-1.6025, 2.425, 1.975), 90.0),
 )
 _NY_FLAMES_LAMP = (
     # DOA4 0x834c71f0..0x834c72b0: 5 corridor hanging lamp flames (obj 184..188 chains + 189 shade + 190 flame).
@@ -1997,7 +2065,8 @@ _NY_FLAMES_MIRRORED = (
 # 16 evenly-sampled frames from DOA4 0x82bbdef0's 33-texture candle flame cycle (248..281).
 _NY_FLAME_TEXS = (248, 250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, 272, 274, 278, 280)
 _NY_MOVING = (
-    {0, 14, 16, 18, 20, 82, 183, 184, 185, 186, 187, 188, 189, 190, 192, 194}
+    {0, 82, 183, 184, 185, 186, 187, 188, 189, 190, 192, 194}
+    | set(_NY_SHOJI_PIVOT)
     | {obj for b, t0, t1, *_ in _NY_BLINDS for obj in (b, t0, t1)}
 )
 
@@ -2013,6 +2082,8 @@ def _stage_moving_objects(code: str) -> set:
         moving |= _TS2_MOVING
     elif code == "NY":
         moving |= _NY_MOVING
+    elif code == "RAY":
+        moving |= _RAY_BURST
     return moving
 
 
@@ -2020,16 +2091,6 @@ def _rot_y_vec(x: float, y: float, z: float, yaw_deg: float) -> Tuple[float, flo
     r = math.radians(yaw_deg)
     c, s = math.cos(r), math.sin(r)
     return (x * c + z * s, y, -x * s + z * c)
-
-
-def _side_fade_models(shapes, pieces, outline) -> Dict[int, int]:
-    """Map single arena wall side index -> fade piece model_index."""
-    by_side: Dict[int, int] = {}
-    for piece in pieces:
-        sides = _behind(shapes[piece["model_index"]], outline)
-        if len(sides) == 1:
-            by_side.setdefault(sides[0], piece["model_index"])
-    return by_side
 
 
 def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
@@ -2137,12 +2198,11 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
     return extra_models, books, props
 
 
-def _ny_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
     """DOA4 NY mirror room, hanging lanterns/glows, bamboo blinds/tassels, breakable shoji, and corridor lamps/flames."""
     extra_models: List[Dict[str, object]] = []
     books: List[Dict[str, object]] = []
     props: List[Dict[str, object]] = []
-    side_fade = _side_fade_models(shapes, pieces, outline)
 
     # Static intact side shrine/gate (obj 183 at 0x82ebcef0) and far north doorway (obj 0 at 0x82ebcf20).
     for m in movers.get(183, ()):
@@ -2167,12 +2227,9 @@ def _ny_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[
         })
 
     # 9 bamboo blinds and 18 hanging tassels (tassel cloth attachment points from 0x834c76d0: x=0.475 and 1.4625, y=-0.51).
-    for bi, (blind, t0, t1, (bx, by, bz), yaw, fade_side) in enumerate(_NY_BLINDS):
-        fade_id = side_fade.get(fade_side) if fade_side is not None else None
+    for bi, (blind, t0, t1, (bx, by, bz), yaw) in enumerate(_NY_BLINDS):
         for m in movers.get(blind, ()):
             inst: Dict[str, object] = {"pos": [bx, by, bz], "rot": [0.0, yaw, 0.0], "phase": bi * 23}
-            if fade_id is not None:
-                inst["fade_model"] = fade_id
             books.append({"frames": [m], "period": 1, "rot_order": "xyz",
                           "wobble": [1.8, 0.0, 0.0], "wobble_period": [210, 0, 0], "instances": [inst]})
         for ti, (tobj, lx) in enumerate(((t0, 0.475), (t1, 1.4625))):
@@ -2180,8 +2237,6 @@ def _ny_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[
             for m in movers.get(tobj, ()):
                 inst = {"pos": [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)],
                         "rot": [0.0, yaw, 0.0], "phase": bi * 23 + ti * 13}
-                if fade_id is not None:
-                    inst["fade_model"] = fade_id
                 books.append({"frames": [m], "period": 1, "rot_order": "xyz",
                               "wobble": [4.0, 0.0, 2.5], "wobble_period": [160, 0, 195], "instances": [inst]})
 
@@ -2206,21 +2261,30 @@ def _ny_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple[
             books.append({"frames": list(frames), "period": 48,
                           "instances": [{"pos": list(pos), "phase": (i * 11) % 48} for i, pos in enumerate(_NY_FLAMES_MIRRORED)]})
 
-    # 4 breakable south-wall arena shoji panels (shoji[0..3]: obj 14, 16, 18, 20), toppling into +Z corridor.
-    south_fade = side_fade.get(1)
-    for obj, (px, py, pz) in _NY_SHOJI_PIVOT.items():
-        shoji_models = movers.get(obj, [])
-        if not shoji_models:
+    # 24 breakable screens. Each wall of them is a box in the collision that opens when they fall. Until then
+    # it hides while it is between the camera and a fighter.
+    first_wall = len(outline)
+    for n, (axis, screens) in enumerate(_NY_SCREENS):
+        screens = [screen for screen in screens if movers.get(screen[0])]
+        if not screens:
             continue
-        prop: Dict[str, object] = {
-            "kind": "break", "axis": "x", "models": shoji_models[:4],
-            "pos": [px, py, pz], "trigger_pos": [px, 0.0, 1.9], "trigger_radius": 1.5,
-            # shortcut: DOA4 shoji topple physics (0x8265f1a8) mapped to single-axis fall + slide.
-            "fall_angle": 88.0, "fall_accel": 0.7, "fall_slide": [0.0, 0.0, 0.55],
-        }
-        if south_fade is not None:
-            prop["fade_model"] = south_fade
-        props.append(prop)
+        fade_model = movers[screens[0][0]][0]
+        x0, z0, x1, z1, wall_type = COLLISION_BOXES["NY"][n]
+        ends = [(x0, (z0 + z1) / 2), (x1, (z0 + z1) / 2)] if axis == "x" else [((x0 + x1) / 2, z0), ((x0 + x1) / 2, z1)]
+        pieces.append({"model_index": fade_model, "sphere": [(x0 + x1) / 2, 0.7, (z0 + z1) / 2, 2.5],
+                       "vertices": [(x, y, z) for x, z in ends for y in (-1.0, 2.4)],
+                       "triangles": [(0, 1, 2), (1, 3, 2)]})
+        for layer, (obj, x, z) in enumerate(screens):
+            slide_y = 0.06 * layer  # one lies on the other
+            props.append({
+                "kind": "break", "axis": axis, "models": movers[obj][:4], "pos": list(_NY_SHOJI_PIVOT[obj]),
+                "trigger_pos": [x, 0.0, z], "trigger_radius": 0.9, "trigger_half": _NY_SCREEN_HALF,
+                "walls": [first_wall + 4 * n, 4, wall_type], "fade_model": fade_model,
+                # shortcut: DOA4 shoji topple physics (0x8265f1a8) mapped to single-axis fall + slide.
+                "fall_angle": 88.0, "fall_accel": 0.7,
+                "fall_slide": [0.0, slide_y, 0.55] if axis == "x" else [-0.55, slide_y, 0.0],
+                "fall_drop": 0.0 if axis == "x" else 0.1,  # into the gallery
+            })
 
     return extra_models, books, props
 
@@ -2566,13 +2630,15 @@ def build_manifest(
     models = [{"model_index": i} for i in range(len(shapes)) if i not in moving]
     if code == "AQU" and 2 in movers:
         models.extend(_aqu_placements(movers))
+    grid = COLLISION_GRIDS.get(code, _Grid())
     area: Dict[str, object] = {
-        "subarea_index": 0, "grid_w": 83, "grid_h": 83, "cell_size": 0.25, "height_scale": 1024.0, "base_y": 0.0,
-        "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25,
-        "wall_count": len(col_outline), "allow_fall": False,
+        "subarea_index": 0, "grid_w": grid.width, "grid_h": grid.height, "cell_size": 0.25, "height_scale": 1024.0,
+        "base_y": grid.base_y, "min_x": grid.min_x, "min_z": grid.min_z,
+        "max_x": grid.min_x + (grid.width - 1) * 0.25, "max_z": grid.min_z + (grid.height - 1) * 0.25,
+        "wall_count": len(col_outline) + 4 * len(COLLISION_BOXES.get(code, ())), "allow_fall": False,
     }
     if DANGER_WALL_TYPE in col_types:
-        area["danger_walls"] = True
+        area["danger_walls"] = area["danger_slam"] = True
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},
@@ -2603,6 +2669,12 @@ def build_manifest(
         effects["flipbooks"] = _flipbooks(code, movers, shapes, pieces, origin, outline)
     if code in PROJECTORS and movers:
         manifest.setdefault("effects", {})["projectors"] = _projectors(code, movers)
+    if code == "RAY" and _RAY_FLASH in movers:
+        manifest.setdefault("effects", {})["wall_burst"] = {
+            "flash_model": movers[_RAY_FLASH][0],
+            "arc_models": [movers[-200 - i][0] for i in range(len(_RAY_LIGHTNING_TEXS))],
+            "shard_models": [movers[obj][0] for obj in _RAY_SHARDS], "shards": 128,
+        }
     if code == "TS2" and movers:
         effects = manifest.setdefault("effects", {})
         pieces = effects.get("fade", {}).get("pieces", ())
@@ -2614,8 +2686,8 @@ def build_manifest(
             effects.setdefault("props", []).extend(ts2_props)
     if code == "NY" and movers:
         effects = manifest.setdefault("effects", {})
-        pieces = effects.get("fade", {}).get("pieces", ())
-        extra_models, ny_books, ny_props = _ny_scripts(movers, shapes, pieces, outline)
+        pieces = effects.setdefault("fade", {"reach": 0.0, "rate": 0.25, "pieces": []})["pieces"]
+        extra_models, ny_books, ny_props = _ny_scripts(movers, pieces, col_outline)
         models.extend(extra_models)
         if ny_books:
             effects.setdefault("flipbooks", []).extend(ny_books)
@@ -2673,10 +2745,9 @@ def convert_iso_stage(
         fs.close()
 
     xpr, stats = convert_xpr2_to_doa2u_xpr0(tp_buf, stage_code=code, dat_buf=dat_buf)
-    col_outline, col_types = collision_outline_and_types(code)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
-    (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(col_outline, col_types))
+    (out_dir / "collision.bin").write_bytes(build_heightmap(code))
 
     t4_name: Optional[str] = None
     t16_name: Optional[str] = None

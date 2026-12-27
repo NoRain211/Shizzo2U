@@ -27,6 +27,10 @@ enum {
     CUSTOM_SHOCK_WORK_OFFSET = 0xe000u,
     CUSTOM_SHOCK_WORK_SIZE = 0x6000u,
     CUSTOM_SHOCK_DANGER_STATE = 4,
+    CUSTOM_BURST_ARC_MAX = 8,
+    CUSTOM_BURST_SHARD_MODEL_MAX = 6,
+    CUSTOM_BURST_SHARD_MAX = 128,
+    CUSTOM_BURST_WORK_OFFSET = 0x13000u, /* past the props */
 };
 
 typedef struct CustomElectrocution {
@@ -61,6 +65,37 @@ typedef struct CustomShockState {
     uint8_t last_wall_state[CUSTOM_SHOCK_FIGHTERS], pad[2]; /* for the trace */
     CustomShockFighter fighters[CUSTOM_SHOCK_FIGHTERS];
 } CustomShockState;
+
+/* The Crash Club's wall when a fighter is thrown into it (DOA4 0x8268c650, effects 0x82ecc788): a white
+   flash and a disc of lightning on the wall behind them, and the glass in front. It starts when the
+   fighter's wall state becomes the danger state. The stage's middle is its origin. */
+typedef struct CustomWallBurst {
+    bool enabled;
+    uint32_t flash_model;
+    uint32_t arc_models[CUSTOM_BURST_ARC_MAX]; /* one at random every second update */
+    unsigned arc_count;
+    uint32_t shard_models[CUSTOM_BURST_SHARD_MODEL_MAX];
+    unsigned shard_model_count;
+    uint32_t shards;
+} CustomWallBurst;
+
+/* All else follows from the seed and the age, so the state stays small. */
+typedef struct CustomBurstState {
+    uint32_t magic, stage_id;
+    struct {
+        uint32_t seed;
+        int32_t age; /* updates; -1: none */
+        float pos[3], out[2]; /* where, and the way out through the wall (x, z) */
+    } fighters[CUSTOM_SHOCK_FIGHTERS];
+    uint8_t last_wall_state[CUSTOM_SHOCK_FIGHTERS], pad[2];
+} CustomBurstState;
+
+void custom_stage_burst_reset(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot);
+void custom_stage_burst_update_and_draw(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot, uint32_t model_table,
+    uint32_t model_count, bool suspended);
+/* Shard i at an age: false once it is gone. basis is its turned local frame. */
+bool custom_burst_shard(uint32_t seed, unsigned i, int32_t age, const float pos[3], const float out[2], float at[3],
+    float basis[9], float *alpha);
 
 void custom_electrocution_defaults(CustomElectrocution *e);
 

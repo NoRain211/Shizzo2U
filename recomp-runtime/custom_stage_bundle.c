@@ -413,6 +413,7 @@ static void parse_area(Json *j, CustomArea *a)
         else if (strcmp(key, "wall_count") == 0) a->wall_count = json_uint(j, CUSTOM_BIN_LIMIT / 8u);
         else if (strcmp(key, "allow_fall") == 0) a->allow_fall = json_bool(j);
         else if (strcmp(key, "danger_walls") == 0) a->danger_walls = json_bool(j);
+        else if (strcmp(key, "danger_slam") == 0) a->danger_slam = json_bool(j);
         else json_skip(j, 0u);
     }
 }
@@ -1050,6 +1051,30 @@ static void parse_electrocution(Json *j, CustomElectrocution *e)
     }
 }
 
+static unsigned json_model_ids(Json *j, uint32_t *out, unsigned max)
+{
+    int32_t ids[CUSTOM_BURST_ARC_MAX];
+    const unsigned n = json_ints(j, ids, 1u, max, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+    for (unsigned i = 0u; i < n && i < max; ++i) out[i] = (uint32_t)ids[i];
+    return n < max ? n : max;
+}
+
+static void parse_wall_burst(Json *j, CustomWallBurst *b)
+{
+    char key[32];
+    bool first = true;
+    memset(b, 0, sizeof *b);
+    b->enabled = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "flash_model") == 0) b->flash_model = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "arc_models") == 0) b->arc_count = json_model_ids(j, b->arc_models, CUSTOM_BURST_ARC_MAX);
+        else if (strcmp(key, "shard_models") == 0)
+            b->shard_model_count = json_model_ids(j, b->shard_models, CUSTOM_BURST_SHARD_MODEL_MAX);
+        else if (strcmp(key, "shards") == 0) b->shards = json_uint(j, CUSTOM_BURST_SHARD_MAX);
+        else json_skip(j, 0u);
+    }
+}
+
 static unsigned json_vec2s(Json *j, float out[][2], unsigned max)
 {
     bool first = true;
@@ -1369,10 +1394,19 @@ static const char *parse_prop(Json *j, CustomProp *p)
         else if (strcmp(key, "fall_angle") == 0) p->fall_angle = (float)json_number(j);
         else if (strcmp(key, "fall_accel") == 0) p->fall_accel = (float)json_number(j);
         else if (strcmp(key, "fall_slide") == 0) json_vec3(j, p->fall_slide);
+        else if (strcmp(key, "fall_drop") == 0) p->fall_drop = (float)json_number(j);
+        else if (strcmp(key, "walls") == 0) {
+            int32_t walls[3] = {0};
+            json_ints(j, walls, 3u, 3u, 0, 0xffff);
+            p->wall_first = (uint16_t)walls[0];
+            p->wall_count = (uint16_t)walls[1];
+            p->wall_type = (uint8_t)walls[2];
+        } else if (strcmp(key, "trigger_half") == 0) p->trigger_half = (float)json_number(j);
         else if (strcmp(key, "fade_model") == 0) p->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
         else if (strcmp(key, "mirror") == 0) p->mirror = json_bool(j);
         else json_skip(j, 0u);
     }
+    if (p->wall_count != 0u && (p->kind != CUSTOM_PROP_BREAK || p->axis == 1u)) return "only a break prop on axis x or z has walls";
     if (!has_trigger) memcpy(p->trigger_pos, p->pos, sizeof p->trigger_pos);
     if (p->model_count == 0u) return "a prop has no models";
     return NULL;
@@ -1519,6 +1553,8 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             parse_room(j, e);
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
+        } else if (strcmp(key, "wall_burst") == 0) {
+            parse_wall_burst(j, &e->wall_burst);
         } else if (strcmp(key, "wind") == 0) {
             char text[2 * CUSTOM_WIND_BYTES + 2];
             json_string(j, text, sizeof text);

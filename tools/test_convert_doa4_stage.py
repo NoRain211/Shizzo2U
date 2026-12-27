@@ -31,13 +31,16 @@ class TestConvertDoa4Stage(unittest.TestCase):
     def test_fitted_collision(self) -> None:
         for code in conv.ARENAS:
             outline, wall_types = conv.collision_outline_and_types(code)
-            data = conv.build_flat_doa2u_heightmap(outline, wall_types)
+            data = conv.build_heightmap(code)
+            area = conv.build_manifest(code, None, [])["areas"][0]
             _, vertices, walls, end = struct.unpack_from("<4I", data, 16)
             self.assertEqual(end + 16, len(data))
             self.assertEqual(struct.unpack_from("<H", data, 40)[0], 0xF000)
-            self.assertEqual(struct.unpack_from("<H", data, 40 + (41 * 83 + 41) * 2)[0], 0)
-            self.assertEqual((walls - vertices) // 12, len(outline))
-            self.assertEqual((end - walls) // 8, len(outline))
+            column, row = round(-area["min_x"] / 0.25), round(-area["min_z"] / 0.25)
+            height = struct.unpack_from("<H", data, 40 + (column * area["grid_h"] + row) * 2)[0]
+            self.assertAlmostEqual(height / 1024 + area["base_y"], 0, places=3)
+            self.assertEqual((walls - vertices) // 12, len(outline) + 4 * len(conv.COLLISION_BOXES.get(code, ())))
+            self.assertEqual((end - walls) // 8, area["wall_count"])
             for i, (x, z) in enumerate(outline):
                 vx, y, vz = struct.unpack_from("<3f", data, 16 + vertices + 12 * i)
                 self.assertAlmostEqual(vx, x, places=5)
@@ -52,7 +55,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         ray_out, ray_types = conv.collision_outline_and_types("RAY")
         self.assertEqual(len(ray_out), 24)
         self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
-        self.assertTrue(conv.build_manifest("RAY", None, [])["areas"][0]["danger_walls"])
+        self.assertTrue(conv.build_manifest("RAY", None, [])["areas"][0]["danger_slam"])
         cp_out, cp_types = conv.collision_outline_and_types("CP")
         self.assertIn(conv.DANGER_WALL_TYPE, cp_types)
         self.assertIn(conv.PLAIN_STOP_TYPE, cp_types)
@@ -61,7 +64,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(len(ts2_out), 16)
         self.assertIn(conv.PLAIN_STOP_TYPE, ts2_types)
         # Non-convex TS2 check: alcove at (-6.0, 0.35) is inside; pinched column outside (-5.8, -4.5) is out.
-        ts2_data = conv.build_flat_doa2u_heightmap(ts2_out, ts2_types)
+        ts2_data = conv.build_heightmap("TS2")
         def cell_at(hx: float, hz: float) -> int:
             ix = round(hx / 0.25) + 41
             iz = round(hz / 0.25) + 41
@@ -536,6 +539,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertIn(0, conv.SKIP_OBJECTS["AQU"])
         self.assertLessEqual({47, 48}, conv.SKIP_OBJECTS["NY"])
 
+    def test_ray_wall_burst(self) -> None:
+        self.assertFalse(conv._RAY_BURST & conv.SKIP_OBJECTS["RAY"])
+        objs = sorted(conv._stage_moving_objects("RAY") - {conv._RAY_LIGHTNING}) + [-200 - i for i in range(8)]
+        movers = {obj: [i + 1] for i, obj in enumerate(objs)}
+        burst = conv.build_manifest("RAY", None, [{(0, 0, 0), (1, 1, 1)}] * (len(objs) + 1), movers)["effects"]["wall_burst"]
+        self.assertEqual(len(burst["arc_models"]), 8)
+        self.assertEqual(burst["shard_models"], [movers[obj][0] for obj in range(114, 120)])
+
     def test_ts2_and_ny_scripted_manifests(self) -> None:
         # TS2: smoke plumes, candles, chandeliers, banners, side bells, dust.
         ts2_objs = sorted(conv._TS2_MOVING | {125})
@@ -551,16 +562,31 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertTrue(all(p["kind"] == "swing" for p in fx["props"]))
         self.assertIn("particles", fx)
 
-        # NY: mirror room (scene: false), lanterns/glows, blinds/tassels, 4 breakable shoji, flames, light_sway, dust.
+        # NY: mirror room (scene: false), lanterns/glows, blinds/tassels, 24 breakable screens, flames, light_sway, dust.
         ny_objs = sorted(conv._NY_MOVING - {190}) + [-100 - fi for fi in range(len(conv._NY_FLAME_TEXS))]
         ny_movers = {obj: [i + 1] for i, obj in enumerate(ny_objs)}
-        ny_shapes = [{(0, 1, 2.5), (1, 2, 2.5)}] + [{(0, 0, 0), (1, 1, 1)}] * (len(ny_movers) + 1)
+        ny_shapes = [{(0, 0, 0), (1, 1, 1)}] * (len(ny_movers) + 2)
         ny = conv.build_manifest("NY", None, ny_shapes, ny_movers, dust_model=len(ny_shapes) - 1)
         nfx = ny["effects"]
         self.assertLessEqual(len(nfx["flipbooks"]), 64)
         self.assertTrue(any(b.get("scene") is False for b in nfx["flipbooks"]))
-        self.assertEqual(len(nfx["props"]), 4)
-        self.assertTrue(all(p["kind"] == "break" for p in nfx["props"]))
+        self.assertEqual(len(nfx["props"]), 24)
+        self.assertEqual({p["fade_model"] for p in nfx["props"]}, {p["model_index"] for p in nfx["fade"]["pieces"]})
+        # Each screen opens the four sides of the box it stands in.
+        data = conv.build_heightmap("NY")
+        _, vertices, walls, _ = struct.unpack_from("<4I", data, 16)
+        for prop in nfx["props"]:
+            self.assertEqual(prop["kind"], "break")
+            first, count, wall_type = prop["walls"]
+            self.assertEqual(count, 4)
+            corners = []
+            for n in range(first, first + 4):
+                a, _, _, kind, _ = struct.unpack_from("<3HBB", data, 16 + walls + 8 * n)
+                self.assertEqual(kind, wall_type)
+                corners.append(struct.unpack_from("<3f", data, 16 + vertices + 12 * a))
+            for axis in (0, 2):
+                sides = [corner[axis] for corner in corners]
+                self.assertTrue(min(sides) - 0.03 <= prop["pos"][axis] <= max(sides) + 0.03)
         self.assertEqual(len(ny["lighting"]["scenery"]["light_sway"]), 4)
         self.assertIn("particles", nfx)
 

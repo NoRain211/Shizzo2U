@@ -141,11 +141,86 @@ static int test_guest_ram_trigger_and_round_reset(void)
     return 0;
 }
 
+static int test_wall_prop_opens_and_closes(void)
+{
+    memset(guest_ram, 0, sizeof guest_ram);
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u; /* slot 0 work buffer */
+    *recomp_memory_u32(0x00300000u) = 0x00500000u; /* model 0 */
+    *recomp_memory(0x00878394u, 1u) = 2u;          /* BATTLE_PHASE = fighting */
+    *recomp_memory(0x0087ae30u + 0x20u, 1u) = 1u;  /* side 0 active */
+    *recomp_memory_u32(0x00e0d65cu) = 3u;          /* walls */
+    *recomp_memory_u32(0x00e0d664u) = 0x00600000u;
+    uint8_t *const first = recomp_memory(0x00600000u + 6u, 1u);
+    first[0] = 0x12u;
+    first[8] = first[16] = 0x11u;
+
+    CustomProps props = {0};
+    props.count = 2u;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        CustomProp *p = &props.items[i];
+        p->kind = CUSTOM_PROP_BREAK;
+        p->model_count = 1u;
+        p->scale[0] = p->scale[1] = p->scale[2] = 1.0f;
+        strcpy(p->rot_order, "xyz");
+        p->trigger_pos[0] = i == 0u ? 0.0f : 9.0f; /* the second goes with the first */
+        p->trigger_pos[2] = 5.0f;
+        p->trigger_radius = 0.9f;
+        p->trigger_half = 0.75f;
+        p->fall_angle = 88.0f;
+        p->fall_accel = 0.8f;
+        p->fall_slide[2] = 0.5f;
+        p->fall_drop = 0.1f;
+        p->wall_first = 1u;
+        p->wall_count = 2u;
+        p->wall_type = 0x11u;
+        p->fade = -1;
+    }
+    float *const pos = (float *)(void *)recomp_memory(0x0087ae30u + 4u, 12u);
+    CustomPropState st;
+    custom_stage_props_reset(&props, 66u, 0u);
+
+    /* Walking into it does nothing. */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        pos[2] = 5.8f - 0.1f * (float)i;
+        custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, i, NULL, 0u, false);
+    }
+    CHECK(first[8] == 0x11u);
+
+    /* Knocked along it: nothing. Knocked into it from +z: both fall toward -z and the wall opens. */
+    *recomp_memory(0x0087ae30u + 0x37u, 1u) = 9u;
+    pos[0] = 0.2f;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 3u, NULL, 0u, false);
+    CHECK(first[8] == 0x11u);
+    pos[2] = 5.5f;
+    for (unsigned i = 0u; i < 60u; ++i)
+        custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 4u + i, NULL, 0u, false);
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_PROP_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(st.items[0].broken && st.items[1].broken && fabsf(st.items[0].angle + 88.0f) < 1.0f);
+    CHECK(first[0] == 0x12u && first[8] == 0u && first[16] == 0u);
+    float basis[9], offset[3];
+    custom_props_transform(&props.items[0], &st.items[0], 0u, basis, offset);
+    CHECK(fabsf(offset[2] + 0.5f) < 0.02f && offset[1] == 0.0f);
+    st.items[0].dir = 1;
+    custom_props_transform(&props.items[0], &st.items[0], 0u, basis, offset);
+    CHECK(fabsf(offset[1] + 0.1f) < 0.01f);
+
+    /* The next round stands them up again. */
+    *recomp_memory(0x0087ae30u + 0x37u, 1u) = 0u;
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 64u, NULL, 0u, false);
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 1u, 65u, NULL, 0u, false);
+    CHECK(first[0] == 0x12u && first[8] == 0x11u && first[16] == 0x11u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_swing_impulse_and_damping() != 0) return 1;
     if (test_break_topple_and_slide() != 0) return 1;
     if (test_guest_ram_trigger_and_round_reset() != 0) return 1;
+    if (test_wall_prop_opens_and_closes() != 0) return 1;
     printf("custom_stage_props_test: OK\n");
     return 0;
 }

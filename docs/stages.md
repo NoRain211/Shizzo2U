@@ -201,7 +201,7 @@ struct StageCollisionSubArea {
      struct StageWallSegment {
          uint16_t v0;          // index into vertex array
          uint16_t v1;          // index into vertex array
-         uint16_t normal_yaw;  // 16-bit angle (0..65535 -> 0..2pi); (sin, cos) points into arena
+         uint16_t normal_yaw;  // 16-bit angle (0..65535 -> 0..2pi); (sin, cos) points out of the arena
          uint8_t  wall_type;   // 0..14 skipped by fighter collision; 15..253 colliding walls; 0xfe special
          uint8_t  flags;
      };
@@ -417,7 +417,8 @@ Suggested `stage.json` schema (tiered by milestone):
     floors using the existing `floor_mirror_*` pipeline.
 - **Collision (Milestone 1):**
   - `areas[]`: per-area `{grid_w, grid_h, cell_size, height_scale, base_y,
-    min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall}`.
+    min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall,
+    danger_walls, danger_slam}`.
   - `spawns`: P1/P2/Tag starting positions and yaw per area.
 - **Transitions & hazards (Milestone 3):**
   - `transitions[]`: `{from_area, to_stage_slug_or_self, to_area, dx, dy, dz,
@@ -554,11 +555,12 @@ slot load starts them over. No host clock or host random number is read.
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
 | `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
-| `props[]` (up to 32) | `kind` (`"swing"` or `"break"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `fade_model`, `mirror` | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. |
+| `props[]` (up to 32) | `kind` (`"swing"` or `"break"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `walls` (`[first, count, type]`), `trigger_half`, `fall_drop`, `fade_model`, `mirror` | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. One with `walls` stands on those segments of the area's wall table (axis `"x"`: along `x`, axis `"z"`: along `z`): a fighter knocked into it within `trigger_half` of its middle breaks it, it falls away from them, and its segments get type `0`, which nothing collides with, until it stands again. `fall_drop` is how much lower the floor lies on the side `fall_angle` turns to. Props with the same first segment break together. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
+| `wall_burst` | `flash_model`, `arc_models[]` (up to 8), `shard_models[]` (up to 6), `shards` (up to 128) | What a fighter sets off by a danger-wall hit (wall state `4`) in DOA4's Crash Club (`recomp-runtime/custom_stage_hazards.c`, state at `+0x13000` in the slot work buffer): a white disc for 20 updates and a disc of lightning for 40 on the wall behind them, facing the stage's origin, and glass that flies inward and drops to the floor. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_direct`, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
@@ -702,11 +704,15 @@ whose fight is not at its origin.
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
   color levels are not used on these stages; glow is converted (section 4.1). The walls in
   `COLLISION_WALLS` have a type for each side: `0x10` stops a fighter, `0x12` is
-  a wall to be slammed into, `0x14` a danger wall. `CP`, `RAY`, `TS2` and `NY`
+  a wall to be slammed into, `0x14` a danger wall. DOA2U's danger bounce carries a
+  fighter two meters out through the wall and throws them back; in DOA4 they stay
+  at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage. `CP`, `RAY`, `TS2` and `NY`
   take them from DOA4's collision files (`S*_DAT.BIN`). Those of `AQU`, `POL`
-  and `KYR` belong to other arenas, so their walls are measured. Walls that break
-  and ledges to fall from stay solid. The rooms in `effects.room` use the next type up
+  and `KYR` belong to other arenas, so their walls are measured. The Dojo's
+  screens break (section 4.1); other walls that break and ledges to fall from
+  stay solid. The outer walls of the rooms in `effects.room` use the next type up
   (`0x11`, `0x13`), which does the same to a fighter and holds the camera too.
+  The Dojo's screens and posts let it through, or it jams between them and a wall.
 
 ### 4.1 Stage materials, light and scripts
 
@@ -954,18 +960,20 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   131, 134`) and 18 swinging tassels (`obj 110, 111, ..., 135, 136`, ctor
   `0x82a9b8b0 -> 0x82657c20`, cloth attachment `0x834c76d0`, `0x8265a3c8`/
   `0x8265a520`/`0x8265b500`) along the East, North, and West arena walls:
-  `converted` via `effects.flipbooks` wobble (North blinds take North wall's
-  `fade_model`).
+  `converted` via `effects.flipbooks` wobble.
 - Twenty-four breakable shoji/fusuma panels (`0x834be7e0`, `0x8265efd0`/
   `0x8265f1a8`/`0x8265fbf8`/`0x8265ffc0`, positions `0x834c73f0`, panels
   `0x82bbe530`: `14..44, 84..101`, paired low-poly proxies `0x82bbe590`:
-  `15..45, 86..102`, SFX `141/142` and `138/139`): the four arena south-wall
-  panels `shoji[0..3]` (`obj 14, 16, 18, 20`) are `converted` via
-  `effects.props` (`break`, toppling into the `+Z` corridor on nearby fighter
-  impact and resetting each round, with south-wall `fade_model`). `obj 47, 48`
-  hold the same four as unbroken pairs, so they are left out; the 20
-  corridor panels `shoji[4..23]` stay statically placed in their `Hie`
-  positions (corridor break physics `not converted`).
+  `15..45, 86..102`, SFX `141/142` and `138/139`): `converted` via
+  `effects.props` (`break` with `walls`). They stand in 13 walls. Each is a box
+  in `collision.bin`: it stops a fighter who walks, and falls away from one who is
+  knocked into it, which opens the way until the next round. Both screens of a
+  wall fall together, and an unbroken wall hides while it is between the camera and
+  a fighter. `obj 47..54, 85, 90, 95, 103..105` hold the same screens as unbroken
+  pairs, so they are left out. The speed and angle of the fall are chosen, and
+  the sounds are `not converted`.
+- The corridor (`z` 2 to 18) and the gallery beside it are open to the fight, with
+  floors and walls from `SNY_DAT.BIN`.
 - Five swinging corridor hanging lamps (`0x834c24f0`, chains `obj 184..188` and
   shade `obj 189`, `0x82656dd8`/`0x826573a8`) and seven animated candle/lamp
   flames (`0x834c71f0`, loose `obj 190` cycling 16 sampled frames of
@@ -1025,8 +1033,10 @@ opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
   (`0x825a2800..0x825be500`) never starts the water splash system (`0x826fdc40`),
   which six other places do, and names none of the file's ring quads
   (`0x6A..0x7E`). Raindrops show as the water sheet's ripple textures.
-- The Crash Club's distant corridor orbs (`173`), corridor drones (`204`), and
-  wall-hit blackout/spark reactions (`0x8268c650`) are not converted.
+- The Crash Club's distant corridor orbs (`173`) and corridor drones (`204`) are not
+  converted. Its wall burst (`0x8268c650`, `effects.wall_burst`) has DOA4's discs
+  with their sizes and times (`0x82ecc788`), but the paths of the glass are chosen to look
+  like DOA4's, and its sounds (`0x1d0`, `0x1d1`) are left out.
 - Stage-transition areas (Temple Hall upper-balcony drop, Dojo outdoor
   courtyard) and cutscene-only props (Opera House cutscene overlays) remain
   unconverted.
