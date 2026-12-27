@@ -330,7 +330,7 @@ ARENAS = {
             (2.25, 1.25), (3.85, 0.5), (4.55, -0.5), (5.5, -5.65)),
     "CP": ((-4.15, -9.0), (-4.15, 9.0), (4.0, 9.0), (4.0, -9.0)),
     "NY": ((-4.2, -4.0), (-4.2, 2.0), (7.2, 2.0), (7.2, -4.0)),
-    # Six sides, so that each of the lab's curved rails lies behind one for wall fading.
+    # Six sides, so that each of the Crash Club's curved rails lies behind one for wall fading.
     "RAY": tuple((-5.6 * math.cos(i * math.pi / 3), 5.6 * math.sin(i * math.pi / 3)) for i in range(6)),
     "TS2": ((-3.1, -6.6), (-6.95, 2.6), (-2.9, 4.7), (2.9, 4.7), (6.95, 2.6), (3.1, -6.6)),
 }
@@ -381,7 +381,7 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
         ((4.5, -4.0), PLAIN_STOP_TYPE),
         ((-1.5, -4.0), WALL_TYPE),
     ),
-    # RAY (Laboratory, SRAY_DAT.BIN chunk[0]): 24-sided circle r=5.70m, all type 0x25 (danger wall).
+    # RAY (The Crash Club, SRAY_DAT.BIN chunk[0]): 24-sided circle r=5.70m, all type 0x25 (danger wall).
     "RAY": tuple(((-5.7 * math.cos(i * math.tau / 24), 5.7 * math.sin(i * math.tau / 24)), DANGER_WALL_TYPE)
                  for i in range(24)),
     # TS2 (Temple Hall, STS2_DAT.BIN chunk[0]): 16-vertex hall perimeter; south center entrance is 0x10 plain stop.
@@ -1491,7 +1491,7 @@ def _apply_animated_textures(part: _Submesh, spec: Dict[int, Tuple[Tuple[int, ..
 
 
 def _ray_lighting() -> Dict[str, object]:
-    """RAY (Laboratory / Crash Club): DOA4's 3-mood cycle (0x82685bf8 / 0x82685938 over 0x82bb6a28,
+    """RAY (The Crash Club): DOA4's 3-mood cycle (0x82685bf8 / 0x82685938 over 0x82bb6a28,
     0x82bb6b10, 0x82bb6bf8), opposing rotating sirens (-0x100 pitch, +0x100 yaw per update), pulsing
     ambient rig (0x82bb7bd0 / 0x82687680), and orbiting purple fighter light (0x82685720 / 0x82bb718c).
     """
@@ -1590,17 +1590,17 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     # The origin is on the median. The fight is in the lane beside it.
     "CP": {"name": "DOA4 Casino Street", "origin": (4.4, 0.1, 0.0), "fade_walls": True},
     "NY": {"name": "DOA4 Dojo", "fade_walls": True, "room": 2.3},
-    "RAY": {"name": "DOA4 Laboratory", "fade_walls": True},
+    "RAY": {"name": "DOA4 The Crash Club", "fade_walls": True},
     "TS2": {"name": "DOA4 Temple Hall", "fade_walls": True},
 }
 
 # DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).
 # Each pair is (texture_pair_index, y_offset) for a 160x96 Group 8 sprite
 # (sprite defs at 0x82c5e5b8; stage select table at 0x82c22ac8). TS2 and KYR
-# are non-selectable sub-areas in DOA4 and have no Stage Select picture on disc.
+# are non-selectable sub-areas in DOA4, and POL (stage id 0x1c) is not on its menu either:
+# none has a Stage Select picture on disc. 0x82c1a6c8 + 8 * stage id is the stage's own code.
 DOA4_STAGE_THUMBNAILS: Dict[str, Tuple[int, int]] = {
-    "RAY": (3, 0),    # 0x00080008, stage id 0x0c (Biolab Core)
-    "POL": (4, 96),   # 0x0008000b, stage id 0x0d (DOATEC Great Hall)
+    "RAY": (9, 0),    # stage id 0x24 (The Crash Club)
     "CP": (6, 96),    # 0x0008000f, stage id 0x11 (Gambler's Paradise)
     "NY": (7, 96),    # 0x00080011, stage id 0x0f (Ninja Hideout)
     "AQU": (10, 96),  # 0x00080017, stage id 0x17 (Tatami)
@@ -1784,7 +1784,7 @@ SPECTATORS: Dict[str, Tuple[_SpectatorGroup, ...]] = {
         _SpectatorGroup(75, 3, 6, ((17.73, 0.77, -3.3, 180.0),)),
         _SpectatorGroup(75, 4, 6, ((16.31, 0.77, 3.44, 90.0), (23.92, 0.77, 3.44, 90.0))),
     ),
-    # RAY: 53 scientists (38 standing at 0x82bb81c0..0x82bb8410, 15 walking on paths 0x8350e8d0/ec70/f110,
+    # RAY: 53 club-goers (38 standing at 0x82bb81c0..0x82bb8410, 15 walking on paths 0x8350e8d0/ec70/f110,
     # groups 0x82ecbfe8, anims 0x82ecbfb0, init 0x826884b8, SRAY_DAT.BIN[2..6]).
     "RAY": (
         _SpectatorGroup(0, 3, 12, (

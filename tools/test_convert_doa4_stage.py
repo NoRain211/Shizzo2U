@@ -608,7 +608,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         m_pic = conv.build_manifest("CP", None, [], thumbnails=("thumb_4x3.png", "thumb_16x9.png"))
         self.assertEqual(m_pic["thumbnail_4x3"], "thumb_4x3.png")
         self.assertEqual(m_pic["thumbnail_16x9"], "thumb_16x9.png")
-        self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "POL", "CP", "NY", "AQU"})
+        self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "CP", "NY", "AQU"})
 
     def test_spectator_bone_fk_and_flipbooks(self) -> None:
         # Two-bone rigid chain: root at y=1.0 rotated +90 deg around Y, child offset (0, 0.5, 1.0) unrotated.

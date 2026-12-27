@@ -651,7 +651,7 @@ have been played; the others get a small default arena:
 | Code | Name | Code | Name |
 | --- | --- | --- | --- |
 | `AQU` | Tatami | `POL` | Opera House |
-| `CP` | Casino Street | `RAY` | Laboratory |
+| `CP` | Casino Street | `RAY` | The Crash Club |
 | `KYR` | Kyoto Room | `TS2` | Temple Hall |
 | `NY` | Dojo | | |
 
@@ -807,7 +807,7 @@ angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
   spectators (`CP[0..27]`, omitting the 2 distant off-street block walkers
   `CP[28..29]` on `0x82bd0ae0`) into 13 flipbooks (`+108` models, `+6` textures,
   `+774 KB` header, `+6.34 MB` data), excluded from the mirror pass as in DOA4.
-- **`RAY` (Laboratory):** 53 scientists across 7 rigs (`Obj 0..104`, 15 bones
+- **`RAY` (The Crash Club):** 53 club-goers across 7 rigs (`Obj 0..104`, 15 bones
   each; groups `0x82ecbfe8`, standing tables `0x82bb81c0..0x82bb8410`, walking
   loops `0x8350e8d0`/`0x8350ec70`/`0x8350f110`, anim lists `0x82ecbfb0`, init
   `0x826884b8`, animations `SRAY_DAT.BIN[2..6]`). All 53 are baked into 7
@@ -827,8 +827,8 @@ angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
   (`0x82651510..0x8265df20`) makes zero calls to the skeleton/actor runtime and
   `SNY_DAT.BIN` holds only collision, one XVP, and cloth curtains.
 
-**Laboratory (`RAY`) scripts.** `lighting.scenery.keyframes` cycles DOA4's three
-mood records (`0x82bb6a28`, `0x82bb6b10`, `0x82bb6bf8`; `0x82685bf8`, `0x82685938`)
+**The Crash Club (`RAY`) scripts.** Stage ID `36` (vtable `0x8228cf18`).
+`lighting.scenery.keyframes` cycles DOA4's three mood records (`0x82bb6a28`, `0x82bb6b10`, `0x82bb6bf8`; `0x82685bf8`, `0x82685938`)
 over 2760 updates (`A` 420 -> `B` 720 -> `A` 420 -> `C` 720 with 120-update linear
 blends) while the two opposing directional siren lights spin (`-0x100` pitch, `+0x100`
 yaw per update) and fighter light 3 (`0x82bb718c`, `0x82685720`) orbits in a 5 m circle
@@ -979,12 +979,12 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 **Stage Select pictures.** `tools/convert_doa4_stage.py` extracts DOA4's own 4:3
 and 16:9 Stage Select pictures from `spr.afs` (`spStgN.xpr` and `spStgW.xpr`,
 Group 8 sprite defs at `0x82c5e5b8` and stage table at `0x82c22ac8`) for the
-five selectable stages (`RAY`, `POL`, `CP`, `NY`, `AQU`), crops the `135×96`
+four selectable stages (`RAY`, `CP`, `NY`, `AQU`), crops the `135×96`
 opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
 `180×96` square pixels), and writes `thumb_4x3.png` and `thumb_16x9.png` beside
-`stage.json`. `TS2` and `KYR` are non-selectable sub-areas in DOA4 with no
-Stage Select art on disc; pass `--thumbnail <image>` (or `--thumb-4x3` /
-`--thumb-16x9`) to supply captured pictures for them, or omit the flags to keep
+`stage.json`. `TS2` and `KYR` are non-selectable sub-areas in DOA4, and
+`POL` is not on its menu: none has Stage Select art on disc. Pass
+`--thumbnail <image>` (or `--thumb-4x3` / `--thumb-16x9`) to supply captured pictures for them, or omit the flags to keep
 `thumbnail_stage_id`.
 
 **Car hits.** A car hits as in DOA4 (`0x825a81f0`, `0x824eb6b0`, `0x82500190`,
@@ -1014,7 +1014,7 @@ Stage Select art on disc; pass `--thumbnail <image>` (or `--thumb-4x3` /
   (`0x825a2800..0x825be500`) never starts the water splash system (`0x826fdc40`),
   which six other places do, and names none of the file's ring quads
   (`0x6A..0x7E`). Raindrops show as the water sheet's ripple textures.
-- Laboratory's distant corridor orbs (`173`), corridor drones (`204`), and
+- The Crash Club's distant corridor orbs (`173`), corridor drones (`204`), and
   wall-hit blackout/spark reactions (`0x8268c650`) are not converted.
 - Stage-transition areas (Temple Hall upper-balcony drop, Dojo outdoor
   courtyard) and cutscene-only props (Opera House cutscene overlays) remain
