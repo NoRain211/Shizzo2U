@@ -948,12 +948,15 @@ static void traffic_draw(const CustomStage *s, uint32_t slot, uint32_t table, ui
     if (t->vehicle_count == 0u) return;
     TrafficState st;
     load_traffic(s, slot, &st);
+    const float eye[1][3] = {{guest_float(CAMERA_EYE_X), guest_float(CAMERA_EYE_Y), guest_float(CAMERA_EYE_Z)}};
     for (unsigned i = 0u; i < t->vehicle_count; ++i) {
         const TrafficCar *car = &st.cars[i];
         if (!car->active) continue;
         const CustomVehicleType *v = &t->types[t->vehicles[i]];
         float at[3], turn[9];
         vehicle_place(t, car, at, turn);
+        /* The camera can stand on a lane, and from inside a vehicle there is only black to see. */
+        if (custom_effects_vehicle_contact(v, at, turn, eye, 1u) != CUSTOM_VEHICLE_APART) continue;
         draw_models_at(v->models, v->model_count, table, table_count, at, turn);
         for (unsigned w = 0u; w < v->wheel_count; ++w) {
             const float *wheel = v->wheels[w];
