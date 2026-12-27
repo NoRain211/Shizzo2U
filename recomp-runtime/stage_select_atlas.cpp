@@ -101,6 +101,7 @@ struct XprResource {
     uint32_t palette_count = 0u;
 };
 
+/* Decodes the textures kSlotTable uses; the rest stay empty, in place. */
 bool decodeXprTextures(const std::vector<uint8_t> &blob,
     std::vector<DecodedTexture> &out_textures)
 {
@@ -139,8 +140,10 @@ bool decodeXprTextures(const std::vector<uint8_t> &blob,
     for (size_t i = 0u; i < resources.size(); ++i) {
         if (!resources[i].is_texture) continue;
         DecodedTexture tex{};
+        const bool used = std::any_of(std::begin(kSlotTable), std::end(kSlotTable),
+            [&](const StageTexSlot &slot) { return slot.tex_index == out_textures.size(); });
         const uint32_t dfmt = (resources[i].format >> 8u) & 0xFFu;
-        if (dfmt != 0x0Bu || resources[i].size != 0u) {
+        if (!used || dfmt != 0x0Bu || resources[i].size != 0u) {
             out_textures.push_back(std::move(tex));
             continue;
         }

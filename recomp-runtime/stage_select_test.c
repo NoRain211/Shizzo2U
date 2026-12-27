@@ -1218,6 +1218,9 @@ static int test_shattered_glass(void)
         !snap.visible || snap.count != 23u || snap.cursor != 4u ||
         snap.entries[4].entry_id != 4u || snap.entries[4].variant_count != 2u ||
         snap.entries[4].variant_index != 1u)) failed = "shattered snapshot";
+    snap.preview_live = true;
+    recomp_overlay_stage_select_publish(&snap);
+    if (failed == NULL && recomp_overlay_stage_select_shows_scene()) failed = "shattered has no scene card";
     if (failed == NULL && (strcmp(snap.keys[0], "Z") != 0 || strcmp(snap.keys[1], "X") != 0))
         failed = "default keyboard prompts";
     static const char *const rebound[4] = {"Space", "Backspace", "Q", NULL};
@@ -1308,8 +1311,16 @@ static int test_wide_hero(void)
         draw_2d_passthrough = 0u;
         if (call_cdecl(0x0012c880u, 0x00df5698u, 0u) != 0u || draw_2d_passthrough != 0u ||
             !recomp_overlay_stage_select_take(&snap) || snap.style != RECOMP_STAGE_SELECT_WIDE_HERO ||
-            snap.preview_live != previews[i].live) failed = "live preview";
+            snap.preview_live != previews[i].live ||
+            recomp_overlay_stage_select_shows_scene() != previews[i].live) failed = "live preview";
     }
+
+    /* Leaving the screen clears the menu within a few frames, not after the 250 ms expiry. */
+    call_cdecl(0x0012c880u, 0x00df5698u, 0u);
+    for (unsigned i = 0u; i < RECOMP_OVERLAY_STAGE_SELECT_CLEAR_FRAMES; ++i) recomp_overlay_stage_select_on_frame();
+    if (failed == NULL && !recomp_overlay_stage_select_visible()) failed = "a late frame keeps the menu";
+    recomp_overlay_stage_select_on_frame();
+    if (failed == NULL && recomp_overlay_stage_select_visible()) failed = "leaving clears the menu";
 
     /* On Random the scene tours the list, one loaded stage at a time, offline and until a confirm. */
     stage_cursor = 22u;
@@ -1350,6 +1361,9 @@ static int test_wide_hero(void)
     for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
     selected_mode = 0u;
     online_select_flag = 0u;
+    recomp_stage_select_set_online(true); /* a synctest run's own menus */
+    for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+    recomp_stage_select_set_online(false);
     if (failed == NULL && commit_calls != 0u) failed = "no tour after a confirm, off Random or online";
 
     /* The renderer this replaces also marks the online countdown as run out. */

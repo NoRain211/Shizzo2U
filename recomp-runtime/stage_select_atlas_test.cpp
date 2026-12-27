@@ -5,6 +5,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -105,7 +107,14 @@ std::vector<uint8_t> buildSyntheticAfs()
 
 int main()
 {
-    const auto tmp = std::filesystem::temp_directory_path() / "recomp_stage_select_atlas_test.afs";
+    std::random_device random;
+    const auto disc = std::filesystem::temp_directory_path() /
+        ("recomp_stage_select_atlas_" + std::to_string(random()) + std::to_string(random()));
+    if (!std::filesystem::create_directory(disc)) {
+        std::fprintf(stderr, "FAIL stage atlas: temporary folder already exists\n");
+        return 1;
+    }
+    const auto tmp = disc / "test.afs";
     const auto afs = buildSyntheticAfs();
     {
         std::ofstream out(tmp, std::ios::binary);
@@ -117,10 +126,8 @@ int main()
     std::vector<uint8_t> rgba(bytes, 0u);
     const bool ok = recomp_stage_select_atlas_build_from_afs(tmp.u8string().c_str(), rgba.data(), rgba.size());
     /* The disc folder's own case does not matter, on any filesystem. */
-    const auto disc = std::filesystem::temp_directory_path() / "recomp_stage_select_atlas_disc";
     std::error_code ec;
-    std::filesystem::remove_all(disc, ec);
-    std::filesystem::create_directories(disc / "Doa2");
+    std::filesystem::create_directory(disc / "Doa2");
     std::filesystem::rename(tmp, disc / "Doa2" / "DataHdd.Afs");
     recomp_stage_select_atlas_set_disc_root(disc.u8string().c_str());
     std::vector<uint8_t> found(bytes, 0u);

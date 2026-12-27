@@ -12,12 +12,14 @@ extern "C" {
 #endif
 
 /* Rollback-safe Stage Select UI snapshot published by stage_select.c on the
-   game thread and rendered by the presenter's Dear ImGui overlay. Expires after
-   RECOMP_OVERLAY_STAGE_SELECT_STALE_MS so leaving Stage Select never leaves
-   stale HUD pixels behind. */
+   game thread and rendered by the presenter's Dear ImGui overlay. Clears after
+   RECOMP_OVERLAY_STAGE_SELECT_CLEAR_FRAMES game frames without a publish, or
+   RECOMP_OVERLAY_STAGE_SELECT_STALE_MS when the game presents nothing, so
+   leaving Stage Select never leaves stale HUD pixels behind. */
 
 enum {
     RECOMP_OVERLAY_STAGE_SELECT_STALE_MS = 250,
+    RECOMP_OVERLAY_STAGE_SELECT_CLEAR_FRAMES = 3,
 };
 
 typedef enum RecompStageSelectStyle {
@@ -54,10 +56,14 @@ typedef struct RecompOverlayStageSelect {
 void recomp_overlay_stage_select_publish(const RecompOverlayStageSelect *state);
 void recomp_overlay_stage_select_publish_at(const RecompOverlayStageSelect *state, double now_ms);
 void recomp_overlay_stage_select_clear(void);
+/* Call once per frame the game presents. */
+void recomp_overlay_stage_select_on_frame(void);
 
 bool recomp_overlay_stage_select_take(RecompOverlayStageSelect *out);
 bool recomp_overlay_stage_select_take_at(RecompOverlayStageSelect *out, double now_ms);
 bool recomp_overlay_stage_select_visible(void);
+/* The menu is up and its card shows the scene, so the presenter must supply the picture. */
+bool recomp_overlay_stage_select_shows_scene(void);
 
 /* Sets the controller prompt style (RecompOverlayInputStyle) shown on Stage Select. */
 void recomp_overlay_stage_select_set_input_style(uint8_t input_style);

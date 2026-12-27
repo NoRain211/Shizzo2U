@@ -587,8 +587,14 @@ static void stage_preview_request(void)
    It is only a backdrop: confirming Random draws its own stage and waits for it
    (0x135700). Offline only, as online both sides load what the cursor shows. */
 enum { TOUR_LAND_FRAMES = 20, TOUR_STAGE_FRAMES = 300, TOUR_STEP = 5 /* rows; prime to the 23 there are */ };
+static bool tour_off;
 static unsigned tour_wait;
 static uint32_t tour_row;
+
+void recomp_stage_select_set_online(bool online)
+{
+    tour_off = online;
+}
 
 static void stage_random_tour(bool resting)
 {
@@ -603,7 +609,7 @@ static void stage_random_tour(bool resting)
         return;
     }
     const uint32_t count = guest_byte(STAGE_ROW_COUNT);
-    if (loaded == 0xffu) tour_row = (uint32_t)recomp_host_monotonic_ms(); /* the screen just opened */
+    if (loaded == 0xffu) tour_row = (uint32_t)recomp_host_monotonic_ms_u64(); /* the screen just opened */
     for (uint32_t i = 0u; i < count; ++i) {
         tour_row = (tour_row % count + TOUR_STEP) % count;
         const uint8_t id = guest_byte(stage_entry(guest_byte(STAGE_ROWS + tour_row)) + 1u);
@@ -633,7 +639,7 @@ static void stage_select_confirm_input(void)
     const bool white_storm_x = white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
     const bool confirming = stage_confirming();
-    stage_random_tour(shown == 0xffu && !confirming && !online);
+    stage_random_tour(shown == 0xffu && !confirming && !online && !tour_off);
     if (!white_storm || !confirming) {
         *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
         if (!white_storm && !confirming)

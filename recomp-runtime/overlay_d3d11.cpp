@@ -31,7 +31,8 @@ void releaseScene()
 /* The swap chain's buffers cannot be sampled, so Stage Select's card reads a copy. */
 void copyScene(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11RenderTargetView *target)
 {
-    if (!recomp_overlay_stage_select_visible()) return;
+    overlay.scene = 0u;
+    if (!recomp_overlay_stage_select_shows_scene()) return;
     ID3D11Resource *resource = nullptr;
     target->GetResource(&resource);
     ID3D11Texture2D *window = nullptr;

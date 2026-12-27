@@ -2587,7 +2587,7 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
         const bool hdr = hdrActive(presenter);
         const uint32_t main_w = mainWidth(presenter), main_h = mainHeight(presenter);
         // Stage Select shows the picture again in its card, so gamma must already be in it.
-        const bool card_needs_gamma = presenter->gamma_enabled && recomp_overlay_stage_select_visible();
+        const bool card_needs_gamma = presenter->gamma_enabled && recomp_overlay_stage_select_shows_scene();
         if (apply_output_pass && !hdr && !card_needs_gamma && presenter->gamma_enabled && !(presenter->sharpen > 0.0f) &&
             ensurePresentGammaPass(presenter)) {
             const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,

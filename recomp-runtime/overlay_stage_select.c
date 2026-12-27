@@ -8,6 +8,7 @@
 
 static RecompOverlayStageSelect published_state;
 static double published_ms;
+static unsigned missed_frames;
 static uint8_t current_input_style = 1u; /* RECOMP_OVERLAY_INPUT_XBOX */
 static char current_keys[4][16] = {"Z", "X", "A", "S"}; /* the default bindings */
 static RecompHostSpinlock stage_lock = RECOMP_HOST_SPINLOCK_INIT;
@@ -34,6 +35,7 @@ void recomp_overlay_stage_select_publish_at(const RecompOverlayStageSelect *stat
             published_state.cursor = 0u;
         memcpy(published_state.keys, current_keys, sizeof current_keys);
         published_ms = now_ms;
+        missed_frames = 0u;
     }
     recomp_host_spinlock_unlock(&stage_lock);
 }
@@ -46,6 +48,14 @@ void recomp_overlay_stage_select_publish(const RecompOverlayStageSelect *state)
 void recomp_overlay_stage_select_clear(void)
 {
     recomp_overlay_stage_select_publish_at(NULL, 0.0);
+}
+
+void recomp_overlay_stage_select_on_frame(void)
+{
+    recomp_host_spinlock_lock(&stage_lock);
+    if (published_state.visible && ++missed_frames > RECOMP_OVERLAY_STAGE_SELECT_CLEAR_FRAMES)
+        memset(&published_state, 0, sizeof published_state);
+    recomp_host_spinlock_unlock(&stage_lock);
 }
 
 bool recomp_overlay_stage_select_take_at(RecompOverlayStageSelect *out, double now_ms)
@@ -71,6 +81,16 @@ bool recomp_overlay_stage_select_visible(void)
     const bool vis = state_fresh(now_ms);
     recomp_host_spinlock_unlock(&stage_lock);
     return vis;
+}
+
+bool recomp_overlay_stage_select_shows_scene(void)
+{
+    const double now_ms = recomp_host_monotonic_ms();
+    recomp_host_spinlock_lock(&stage_lock);
+    const bool shows = state_fresh(now_ms) && published_state.preview_live &&
+        published_state.style == RECOMP_STAGE_SELECT_WIDE_HERO;
+    recomp_host_spinlock_unlock(&stage_lock);
+    return shows;
 }
 
 void recomp_overlay_stage_select_set_input_style(uint8_t input_style)

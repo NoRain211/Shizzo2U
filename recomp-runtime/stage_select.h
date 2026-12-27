@@ -30,6 +30,8 @@ typedef void (*RecompStageConfirmHook)(uint8_t stage);
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook);
 /* Picks the Stage Select layout; the game's own strip until this is called. */
 void recomp_stage_select_set_style(RecompStageSelectStyle style);
+/* Online, loopback and synctest runs: no Random tour, which keeps its place in host memory. */
+void recomp_stage_select_set_online(bool online);
 
 typedef enum RecompStageVariantKind {
     RECOMP_STAGE_VARIANT_NONE = 0,

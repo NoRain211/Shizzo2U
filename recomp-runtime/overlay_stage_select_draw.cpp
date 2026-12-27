@@ -236,19 +236,15 @@ void drawGlassSheen(ImDrawList *dl, const ImVec2 *pts, int n, ImVec2 center,
     float alpha_scale)
 {
     if (n < 3 || alpha_scale <= 0.01f) return;
-    /* Take upper vertices (y <= center.y) and blend into centroid for a clean crystal facet sheen. */
+    /* The part of the shard above its centre. */
     ImVec2 sheen[RECOMP_STAGE_SHARD_MAX_VERTS + 2];
     int m = 0;
     for (int i = 0; i < n; ++i) {
-        if (pts[i].y <= center.y + 4.0f) {
-            sheen[m++] = pts[i];
-        } else if (m > 0 && pts[(i + n - 1) % n].y <= center.y + 4.0f) {
-            const ImVec2 &a = pts[(i + n - 1) % n];
-            const ImVec2 &b = pts[i];
-            const float denom = b.y - a.y;
-            const float t = std::fabs(denom) > 1e-4f ? (center.y - a.y) / denom : 0.5f;
-            sheen[m++] = ImVec2(a.x + (b.x - a.x) * t, center.y);
-        }
+        const ImVec2 &a = pts[(i + n - 1) % n];
+        const ImVec2 &b = pts[i];
+        if ((a.y <= center.y) != (b.y <= center.y))
+            sheen[m++] = ImVec2(a.x + (b.x - a.x) * (center.y - a.y) / (b.y - a.y), center.y);
+        if (b.y <= center.y) sheen[m++] = b;
     }
     if (m >= 3) {
         const unsigned a = static_cast<unsigned>(std::clamp(alpha_scale * 34.0f, 0.0f, 255.0f));

@@ -257,20 +257,15 @@ static void applyHudScopes(bool online)
     recomp_hold_feedback_set_enabled(hudScopeEnabled(recomp_pc_settings_choice(RECOMP_PC_HOLD_FEEDBACK), online));
 }
 
-// RECOMP_STAGE_SELECT (classic or shattered), or "" to use the saved Stage Select row.
-static const char *stageSelectOverride()
-{
-    const char *style = std::getenv("RECOMP_STAGE_SELECT");
-    return style != nullptr ? style : "";
-}
-
 static void applyStageSelect(unsigned choice)
 {
-    const bool original = choice == 1u;
-    recomp_stage_select_set_style(original ? RECOMP_STAGE_SELECT_CLASSIC
-        : std::strcmp(stageSelectOverride(), "shattered") == 0 ? RECOMP_STAGE_SELECT_SHATTERED
-        : RECOMP_STAGE_SELECT_WIDE_HERO);
-    recomp_stage_variant_hud_install(original); // the other layouts list the variants
+    const char *run = std::getenv("RECOMP_STAGE_SELECT"); // for this run only, so the row keeps the saved choice
+    const RecompStageSelectStyle style =
+        run != nullptr && std::strcmp(run, "classic") == 0 ? RECOMP_STAGE_SELECT_CLASSIC
+        : run != nullptr && std::strcmp(run, "shattered") == 0 ? RECOMP_STAGE_SELECT_SHATTERED
+        : choice == 1u ? RECOMP_STAGE_SELECT_CLASSIC : RECOMP_STAGE_SELECT_WIDE_HERO;
+    recomp_stage_select_set_style(style);
+    recomp_stage_variant_hud_install(style == RECOMP_STAGE_SELECT_CLASSIC); // the other layouts list the variants
 }
 
 static void pcSettingChanged(unsigned setting, unsigned choice, void *)
@@ -449,8 +444,6 @@ static void installPcSettings(bool online)
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
     }
-    if (const char *style = stageSelectOverride(); *style != '\0')
-        choices[RECOMP_PC_STAGE_SELECT] = std::strcmp(style, "classic") == 0 ? 1u : 0u;
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
         choices[RECOMP_PC_FREE_CAMERA] = recomp_free_camera_enabled() ? 1u : 0u;
@@ -702,6 +695,7 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_extra_costumes_set_online(online);
     recomp_select_memory_set_online(online);
+    recomp_stage_select_set_online(online);
     recomp_sparring_dummy_set_online(online);
     recomp_ko_replay_set_online(online);
     // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
@@ -761,6 +755,7 @@ static void onSwap(std::uint32_t frame)
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
     recomp_stage_variant_hud_on_frame();
+    recomp_overlay_stage_select_on_frame();
     updateButtonPrompts(true);
     if (!cardPending) return;
     cardPending = false;
