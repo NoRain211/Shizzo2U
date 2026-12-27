@@ -124,6 +124,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     const std::string chat = text(entries, "textChat", "left");
     choices[RECOMP_PC_TEXT_CHAT] = chat == "stretch" ? 1u : chat == "float" ? 2u : chat == "off" ? 3u : 0u;
     choices[RECOMP_PC_SPARRING_DUMMY] = boolean(entries, "sparringDummy2P", false) ? 1u : 0u;
+    choices[RECOMP_PC_STAGE_SELECT] = boolean(entries, "classicStageSelect", false) ? 1u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -231,6 +232,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const TEXT_CHATS[4] = {"left", "stretch", "float", "off"};
     put(&entries, "textChat", std::string("\"") + TEXT_CHATS[choices[RECOMP_PC_TEXT_CHAT] & 3u] + "\"");
     put(&entries, "sparringDummy2P", flag(choices[RECOMP_PC_SPARRING_DUMMY] == 1u));
+    put(&entries, "classicStageSelect", flag(choices[RECOMP_PC_STAGE_SELECT] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

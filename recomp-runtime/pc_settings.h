@@ -50,6 +50,7 @@ enum RecompPcSetting {
     RECOMP_PC_VOICE_CHAT,    /* Muted, On, Off: Live voice chat and the microphone (voice_capture.h) */
     RECOMP_PC_TEXT_CHAT,     /* Left, Stretch, Float, Off: the Live text chat's placement (live_chat.h) */
     RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: first free pad controls the Sparring dummy (sparring_dummy.h) */
+    RECOMP_PC_STAGE_SELECT,  /* Wide Hero, Original: Stage Select's layout (stage_select.h) */
     RECOMP_PC_SETTING_COUNT
 };
 

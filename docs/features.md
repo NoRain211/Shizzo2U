@@ -228,10 +228,11 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   made from her Character Select icon. Delete `private/christie` to remove her.
 - **Stage Select additions and alternate variants.**
   - **Wide Hero layout:** One wide card shows the highlighted stage live, with
-    its neighbours at the edges and every stage in a filmstrip below. Set
-    `RECOMP_STAGE_SELECT=classic` for the game's own strip or `shattered` for
-    the glass-shard grid (offline). Offline, holding Left or Right scrolls
-    12 stages a second.
+    its neighbours at the edges and every stage in a filmstrip below. Offline,
+    holding Left or Right scrolls 12 stages a second. Set **Stage Select** to
+    **Original** in the launcher's **Gameplay** page or **PC SETTINGS** >
+    **Gameplay** for the game's own strip. `RECOMP_STAGE_SELECT=classic` or
+    `shattered` (a glass-shard grid, offline) overrides the setting for a run.
   - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
     plus **The Miyama**) is selectable in offline and online Tag and Team
     Battle, and included in Tag / Team Battle rematch rotations, Random draws,
@@ -481,8 +482,8 @@ saved `private/launcher.json` settings.
   ISO starts the build automatically), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting), **Audio** (Output, Hit Voices), **Gameplay**
-  (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Free Camera,
-  Swimsuits, Start In Favorite, Import Costumes, Texture Dump, Keyboard Player,
+  (Intro Movies, Unlocks, CPU Costumes, Dedication Card, Stage Select,
+  Free Camera, Swimsuits, Start In Favorite, Import Costumes, Texture Dump, Keyboard Player,
   Import DOA3 Christie), and **Updates** (Release Check, Check at Startup).
 - **Linux and macOS parity:** both launchers mirror the Windows pages and add
   **Video > VRR**, **Audio > Import DOA4 Voices**, **Gameplay > Key Bindings**,
@@ -528,6 +529,7 @@ profile).
 | | Intro Movies | Play, Skip | Next launch |
 | | Dedication | Show, Hide | Immediately |
 | | Remember Picks | Off, On | Immediately offline (after DOA ONLINE if online) |
+| | Stage Select | Wide Hero, Original | Immediately |
 | **HUD** | Life Bar | Default, 16 colours, Custom | Immediately |
 | | Fight HUD | Original, Damage, Stun Meter, Both | Immediately |
 | | Netplay Stats | Off, On | Immediately |

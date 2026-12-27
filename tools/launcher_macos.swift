@@ -293,6 +293,8 @@ final class LauncherView: NSView {
                           boolSetting("randomCpuCostumes", false) ? 1 : 0, defaultIndex: 0)
     let dedication = Row("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", ["Show", "Hide"],
                          boolSetting("dedicationCard", true) ? 0 : 1, defaultIndex: 0)
+    let stageSelect = Row("Stage Select", "Wide Hero shows a large live preview and every stage; Original keeps the game's strip", ["Wide Hero", "Original"],
+                          boolSetting("classicStageSelect", false) ? 1 : 0, defaultIndex: 0)
     let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; may stutter while writing",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0, defaultIndex: 0)
     let keyboardPort = Row("Keyboard Player", "Which player port the keyboard controls when a controller is also plugged in",
@@ -309,7 +311,7 @@ final class LauncherView: NSView {
         Page(name: "Audio", info: "Surround output and DOA4 hit voices",
              rows: [surround, hitVoices, importVoicesRow], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, swimsuits, startFavorite, importCostumes, textureDump, keyboardPort, keyBindingsRow, christieRow], hasDefaults: true),
+             rows: [intro, unlock, cpuCostumes, dedication, stageSelect, freeCamera, swimsuits, startFavorite, importCostumes, textureDump, keyboardPort, keyBindingsRow, christieRow], hasDefaults: true),
         Page(name: "Jukebox", info: jukeboxStatus(),
              rows: [importDiscRow, musicFolder], hasDefaults: false),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
@@ -469,6 +471,7 @@ final class LauncherView: NSView {
             "swimsuits": swimsuits.index == 1,
             "swimsuit_start_favorite": startFavorite.index == 1,
             "dedicationCard": dedication.index == 0,
+            "classicStageSelect": stageSelect.index == 1,
             "textureDump": dumps[textureDump.index],
             "keyboardPort": keyboardPort.index,
         ]

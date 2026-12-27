@@ -62,7 +62,7 @@ enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS, VRR,
     SURROUND, HIT_VOICES, IMPORT_VOICES,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES,
-    DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE,
+    DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE,
     IMPORT_DISC, MUSIC_FOLDER,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, PLAY,
@@ -92,6 +92,7 @@ const Row kRows[] = {
     {"Start In Favorite", 2, true, nullptr, "Each fighter starts in her first favorite swimsuit (L3 + X / B)"},
     {"Import Costumes", 1, false, nullptr, ""}, // shows saved DOAXBV disc when set
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
+    {"Stage Select", 2, false, nullptr, "Wide Hero shows a large live preview and every stage; Original keeps the game's strip"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes each texture once to textures/dumps for editing; may stutter while writing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
     {"Key Bindings", 1, false, nullptr, "View and change the keyboard keys bound to each controller button"},
@@ -113,7 +114,7 @@ const Page kPages[] = {
     {"Audio", "Surround output, DOA4 hit voice volume, and DOA4 voice import", true,
         {SURROUND, HIT_VOICES, IMPORT_VOICES}},
     {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and controls", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE}},
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, STAGE_SELECT, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE}},
     {"Jukebox", "", false, {IMPORT_DISC, MUSIC_FOLDER}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
@@ -144,6 +145,7 @@ struct Settings {
     bool swimsuits = true;        // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
     bool start_favorite = false;  // "swimsuit_start_favorite"
     bool dedication = true;
+    bool classic_stage_select = false;
     int keyboard_port = 0;
     std::string texture_dump = "off"; // "off", "png" or "dds"
     std::string game_source; // the Disc 2 ISO the GAME page builds from, shared with the Windows launcher's key
@@ -484,6 +486,7 @@ Settings loadSettings(const std::string &path)
     settings.start_favorite = entryBool(entries, "swimsuit_start_favorite", false);
     settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
     settings.dedication = entryBool(entries, "dedicationCard", true);
+    settings.classic_stage_select = entryBool(entries, "classicStageSelect", false);
     settings.texture_dump = entryStr(entries, "textureDump", "off");
     const int kb_port = entryInt(entries, "keyboardPort", 0);
     settings.keyboard_port = kb_port >= 0 && kb_port < 4 ? kb_port : 0;
@@ -535,6 +538,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("swimsuit_start_favorite", settings.start_favorite ? "true" : "false");
     put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
+    put("classicStageSelect", settings.classic_stage_select ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
     put("keyboardPort", std::to_string(settings.keyboard_port & 3));
     if (!settings.game_source.empty()) put("game_source", "\"" + jsonEscape(settings.game_source) + "\"");
@@ -920,6 +924,7 @@ struct Launcher {
         case UNLOCKS: return value ? "Earn" : "Everything";
         case CPU_COSTUMES: return value ? "Random" : "Default";
         case DEDICATION: return value ? "Hide" : "Show";
+        case STAGE_SELECT: return value ? "Original" : "Wide Hero";
         case TEXTURE_DUMP: return kDumpLabels[value];
         case KEYBOARD_PORT: return kKeyboardPortLabels[value & 3];
         default: return value ? "On" : "Off";
@@ -3169,6 +3174,7 @@ int main(int argc, char **argv)
     launcher.defaults[SWIMSUITS] = 1;
     launcher.defaults[START_FAVORITE] = 0;
     launcher.defaults[DEDICATION] = 0; // show
+    launcher.defaults[STAGE_SELECT] = 0; // Wide Hero
     launcher.defaults[TEXTURE_DUMP] = 0;
     launcher.defaults[KEYBOARD_PORT] = 0;
     launcher.defaults[CHECK_UPDATES] = 1;
@@ -3201,6 +3207,7 @@ int main(int argc, char **argv)
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
     launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
     launcher.choice[DEDICATION] = settings.dedication ? 0 : 1;
+    launcher.choice[STAGE_SELECT] = settings.classic_stage_select ? 1 : 0;
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
     launcher.choice[KEYBOARD_PORT] = settings.keyboard_port & 3;
@@ -3397,6 +3404,7 @@ int main(int argc, char **argv)
         settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
         settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
         settings.dedication = launcher.choice[DEDICATION] == 0;
+        settings.classic_stage_select = launcher.choice[STAGE_SELECT] != 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;
         settings.game_source = launcher.game_source;

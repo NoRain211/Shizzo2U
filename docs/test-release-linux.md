@@ -66,8 +66,8 @@ Mode. If one controller drives two players, turn Steam Input off for it.
 Play: ./launcher.sh opens a menu mirroring the Windows launcher: resolution,
 display mode, VRR, aspect ratio, frame rate, MSAA, SMAA, sharpening, ambient
 occlusion and lighting on VIDEO; stereo or 5.1, Hit Voices and Import DOA4
-Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, free
-camera, swimsuits, Import Costumes, texture dump, keyboard player, Key
+Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, Stage
+Select layout, free camera, swimsuits, Import Costumes, texture dump, keyboard player, Key
 Bindings and Import DOA3 Christie on GAMEPLAY; and Import Disc and Music
 Folder on JUKEBOX. Disc images can also be dropped on the window: Disc 2
 builds the game, and DOA3, DOA4, DOAXBV or decrypted Dimensions images import

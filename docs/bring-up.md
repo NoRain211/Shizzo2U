@@ -1156,15 +1156,16 @@ that file with only their own keys. Every select-memory hook stands down while
 above) is true, and the runner turns the feature off for rollback and SyncTest
 sessions, so Live selection and fight state keep the game's own values.
 
-Stage Select's 2D renderer (`0x12c880`) is replaced unless
-`RECOMP_STAGE_SELECT=classic`: `stage_select.c` publishes a snapshot and
+Stage Select's 2D renderer (`0x12c880`) is replaced unless **Stage Select** is
+**Original** (`classicStageSelect` in `private/launcher.json`) or
+`RECOMP_STAGE_SELECT=classic`, which outranks it: `stage_select.c` publishes a snapshot and
 `overlay_stage_select_draw.cpp` draws it on the window with Dear ImGui. The
 default Wide Hero layout keeps the game's Up and Down for variants, and steps
 Left and Right in `0x12a480` itself so a held direction moves 12 stages a second
 (the game's 15-frame repeat gives 4); `shattered` replaces both. Online, both
 sides run each other's pad, so every layout keeps the game's input and
 `shattered` draws as Wide Hero. The variant pill shows only with
-`classic`, as the other layouts list the variants themselves. The card
+Original, as the other layouts list the variants themselves. The card
 samples the presented picture, and only once `0xdf5c68` is `0xff` (no load
 waiting, `stage_preview_ready`, `0x12e710`) and `0xdf5c67` (the stage last
 loaded) is the row's id; until then it is an open frame. Random shows its die.
@@ -1874,7 +1875,7 @@ there, so the rows show no arrows.
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
 `RECOMP_LAUNCHER_SETTINGS`), keeping every key they do not own; Unlocks,
-Dedication, the life bar, the fight HUD, frame data, hold feedback, hit voices, the KO replay, the three
+Dedication, Stage Select, the life bar, the fight HUD, frame data, hold feedback, hit voices, the KO replay, the three
 volume rows and the display mode apply at once, as do CPU Costumes and the Free
 Camera offline (both are off while logged on to DOA ONLINE), and the others at
 the next launch. The Audio category's **Music Volume**, **S.E. Volume** and

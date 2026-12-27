@@ -151,8 +151,6 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 
 static bool padRebindActive();
 
-static bool classicStageSelect; // RECOMP_STAGE_SELECT=classic
-
 static RecompInputPromptMode lastPromptMode = static_cast<RecompInputPromptMode>(-1);
 static bool lastPromptLabelsValid;
 static int lastPromptKeys[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
@@ -258,6 +256,22 @@ static void applyHudScopes(bool online)
     recomp_hold_feedback_set_enabled(hudScopeEnabled(recomp_pc_settings_choice(RECOMP_PC_HOLD_FEEDBACK), online));
 }
 
+// RECOMP_STAGE_SELECT (classic or shattered), or "" to use the saved Stage Select row.
+static const char *stageSelectOverride()
+{
+    const char *style = std::getenv("RECOMP_STAGE_SELECT");
+    return style != nullptr ? style : "";
+}
+
+static void applyStageSelect(unsigned choice)
+{
+    const bool original = choice == 1u;
+    recomp_stage_select_set_style(original ? RECOMP_STAGE_SELECT_CLASSIC
+        : std::strcmp(stageSelectOverride(), "shattered") == 0 ? RECOMP_STAGE_SELECT_SHATTERED
+        : RECOMP_STAGE_SELECT_WIDE_HERO);
+    recomp_stage_variant_hud_install(original); // the other layouts list the variants
+}
+
 static void pcSettingChanged(unsigned setting, unsigned choice, void *)
 {
     switch (setting) {
@@ -287,6 +301,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_VOICE_CHAT: recomp_voice_capture_set_chat(choice); break;
     case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
     case RECOMP_PC_SPARRING_DUMMY: recomp_sparring_dummy_set_enabled(choice == 1u); break;
+    case RECOMP_PC_STAGE_SELECT: applyStageSelect(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -433,6 +448,8 @@ static void installPcSettings(bool online)
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
     }
+    if (const char *style = stageSelectOverride(); *style != '\0')
+        choices[RECOMP_PC_STAGE_SELECT] = std::strcmp(style, "classic") == 0 ? 1u : 0u;
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
         choices[RECOMP_PC_FREE_CAMERA] = recomp_free_camera_enabled() ? 1u : 0u;
@@ -446,6 +463,7 @@ static void installPcSettings(bool online)
     recomp_select_memory_set_enabled(choices[RECOMP_PC_REMEMBER_PICKS] == 1u);
     recomp_sparring_dummy_set_online(online);
     recomp_sparring_dummy_set_enabled(choices[RECOMP_PC_SPARRING_DUMMY] == 1u);
+    applyStageSelect(choices[RECOMP_PC_STAGE_SELECT]);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
     recomp_combo_hud_set_frame_data(hudScopeEnabled(choices[RECOMP_PC_FRAME_DATA], online));
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
@@ -971,11 +989,6 @@ int main(int argc, char **argv)
     }
     recomp_disc_root_path = discRoot.c_str();
     recomp_stage_select_atlas_set_disc_root(recomp_disc_root_path);
-    const char *stageStyle = std::getenv("RECOMP_STAGE_SELECT");
-    classicStageSelect = stageStyle != nullptr && std::strcmp(stageStyle, "classic") == 0;
-    recomp_stage_select_set_style(classicStageSelect ? RECOMP_STAGE_SELECT_CLASSIC
-        : stageStyle != nullptr && std::strcmp(stageStyle, "shattered") == 0 ? RECOMP_STAGE_SELECT_SHATTERED
-        : RECOMP_STAGE_SELECT_WIDE_HERO);
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
@@ -1048,7 +1061,6 @@ static void bootGuest()
     recomp_christie_set_enabled(true);
     recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     recomp_language_settings_install(recomp_disc_root_path, online);
-    recomp_stage_variant_hud_install(classicStageSelect); // the other layouts list the variants
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();

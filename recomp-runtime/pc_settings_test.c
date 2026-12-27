@@ -564,6 +564,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(RECOMP_PC_VOICE_CHAT) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_TEXT_CHAT) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_SPARRING_DUMMY) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_STAGE_SELECT) == 2u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -577,6 +578,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_FPS) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_TEXT_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SPARRING_DUMMY) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_STAGE_SELECT) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -717,17 +719,24 @@ int main(void)
     hook(0x00091560u, picks_help, 3u);
     expect("remember picks help", strcmp(help_line(help_text), "Remembers your last fighter and stage selections.") == 0);
     recomp_pc_settings_set_after_online(RECOMP_PC_FREE_CAMERA, false);
-    /* Gameplay holds seven rows; Remember Picks is the seventh and starts Off. */
+    /* Gameplay holds eight rows: Remember Picks, off, then Stage Select, on Wide Hero. */
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("gameplay rows", label_list_counts[1] == 7u && value_count == 7u &&
-        strcmp(label_str[6], "Remember Picks") == 0 && strcmp(value_str[6], "Off") == 0);
+    expect("gameplay rows", label_list_counts[1] == 8u && value_count == 8u &&
+        strcmp(label_str[6], "Remember Picks") == 0 && strcmp(value_str[6], "Off") == 0 &&
+        strcmp(label_str[7], "Stage Select") == 0 && strcmp(value_str[7], "Wide Hero") == 0);
     wr16(CURSORS + 2u, 6u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
     expect("remember picks row", changed_setting == RECOMP_PC_REMEMBER_PICKS && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_REMEMBER_PICKS) == 1u);
+    wr16(CURSORS + 2u, 7u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("stage select row", changed_setting == RECOMP_PC_STAGE_SELECT && changed_choice == 1u &&
+        recomp_pc_settings_choice(RECOMP_PC_STAGE_SELECT) == 1u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
