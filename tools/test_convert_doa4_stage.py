@@ -68,6 +68,13 @@ class TestConvertDoa4Stage(unittest.TestCase):
         for code in ("NY", "KYR", "AQU", "DS"):
             self.assertNotIn("glow", conv.build_manifest(code, None, [])["lighting"])
 
+    def test_a_room_holds_the_camera(self) -> None:
+        for code in conv.DOA4_STAGE_META:
+            effects = conv.build_manifest(code, None, []).get("effects", {})
+            self.assertEqual("room" in effects, code in ("KYR", "NY"))
+        types = [conv.build_flat_doa2u_heightmap(wall_type=t)[-2] for t in (conv.WALL_TYPE, conv.CAMERA_WALL_TYPE)]
+        self.assertEqual(types, [0x12, 0x13])
+
     def test_room_walls_hide_together(self) -> None:
         # West wall, its door behind it, the floor, a lamp, a low table, the next room's floor, a corner
         # pillar. The arena is x -2..3, z -3.5..2.5.
@@ -78,7 +85,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         pieces = conv.build_manifest("KYR", None, shapes)["effects"]["fade"]["pieces"]
         self.assertEqual([p["model_index"] for p in pieces], [0, 1, 3, 6])
         self.assertEqual(pieces[0]["vertices"], pieces[1]["vertices"])
-        self.assertEqual({v[0] for v in pieces[0]["vertices"]}, {-2})
+        self.assertEqual({v[0] for v in pieces[0]["vertices"]}, {-2.5})
         self.assertEqual({v[1] for v in pieces[2]["vertices"]}, {2.0, 3.0})
         self.assertEqual(len(pieces[3]["triangles"]), 4)  # the west wall and the north one
         for piece in pieces:
@@ -111,7 +118,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual([part.diffuse for cand in cut for part in cand[2]], [9] * 3)
         shapes = [{point for tri in triangles(cand) for point in tri} for cand in cut]
         pieces = conv._fade_effects(shapes, outline)["fade"]["pieces"]
-        self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2), (2, 3)])
+        self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2.5), (2, 3.5)])
         # The same parts of a second object join the first one's walls. A prop stays whole.
         prop = [struct.pack("<24f", *[0] * 24), struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 9)], (0,) * 6, 0]
         again = conv._split_walls([room, room, prop], outline)

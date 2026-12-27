@@ -1242,6 +1242,18 @@ static const char *parse_rain(Json *j, CustomRain *r)
     return NULL;
 }
 
+static void parse_room(Json *j, CustomEffects *e)
+{
+    char key[32];
+    bool first = true;
+    e->room = true;
+    e->room_ceiling = 10000.0f; /* none */
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "ceiling") == 0) e->room_ceiling = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+}
+
 static const char *parse_effects(Json *j, CustomEffects *e)
 {
     char key[32];
@@ -1281,6 +1293,8 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_traffic(j, &e->traffic);
         } else if (strcmp(key, "rain") == 0) {
             why = parse_rain(j, &e->rain);
+        } else if (strcmp(key, "room") == 0) {
+            parse_room(j, e);
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
         } else if (strcmp(key, "wind") == 0) {

@@ -335,11 +335,12 @@ ARENAS = {
 
 
 # Stops fighters but not the camera (camera_wall_type_passes, 0x33bc0), as the walls of
-# stock stages do. A type the camera respects pins it inside the fighting area.
+# stock stages do. CAMERA_WALL_TYPE holds the camera inside the fighting area too.
 WALL_TYPE = 0x12
+CAMERA_WALL_TYPE = 0x13
 
 
-def build_flat_doa2u_heightmap(outline=ARENAS["AQU"]) -> bytes:
+def build_flat_doa2u_heightmap(outline=ARENAS["AQU"], wall_type=WALL_TYPE) -> bytes:
     """Build the 83x83 quarter-unit grid used by 0x141720, with solid walls."""
     edges = list(zip(outline, outline[1:] + outline[:1]))
     vertices = 0x18 + align_up(83 * 83 * 2, 4)
@@ -356,7 +357,7 @@ def build_flat_doa2u_heightmap(outline=ARENAS["AQU"]) -> bytes:
     for i, ((x, z), (nx, nz)) in enumerate(edges):
         angle = round(math.atan2(z - nz, nx - x) * 65536 / math.tau) & 0xFFFF
         struct.pack_into("<3f", out, 16 + vertices + i * 12, x, 4.0, z)
-        struct.pack_into("<3HBB", out, 16 + walls + i * 8, i, (i + 1) % len(edges), angle, WALL_TYPE, 0)
+        struct.pack_into("<3HBB", out, 16 + walls + i * 8, i, (i + 1) % len(edges), angle, wall_type, 0)
     return bytes(out)
 
 
@@ -1199,13 +1200,16 @@ _DEFAULT_LIGHTING = _lighting(
     (10000.0, (0, 0, 0), 5000.0, (0, 0, 0), 5000.0, 0.0),
     (0.38, 0.38, 0.38), [_sun(0x1600, 0, (0.95, 0.95, 0.95)), _sun(0xCE00, 0, (0.3, 0.3, 0.3))])
 
+# "room": the camera stays between the walls, as DOA4's does (0x8231f450), and under this height.
+# shortcut: heights chosen to clear the ceiling (KYR, 3.0) and the partitions that hang between the
+# Dojo's rooms (NY, 2.42). DOA4's own limits, if it has any here, were not found.
 DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "AQU": {"name": "DOA4 Tatami", "thumbnail_stage_id": 15},
-    "KYR": {"name": "DOA4 Kyoto Room", "thumbnail_stage_id": 8, "fade_walls": True},
+    "KYR": {"name": "DOA4 Kyoto Room", "thumbnail_stage_id": 8, "fade_walls": True, "room": 2.7},
     "POL": {"name": "DOA4 Opera House", "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10},
     # The origin is on the median. The fight is in the lane beside it.
     "CP": {"name": "DOA4 Casino Street", "origin": (4.4, 0.1, 0.0), "fade_walls": True},
-    "NY": {"name": "DOA4 Dojo", "fade_walls": True},
+    "NY": {"name": "DOA4 Dojo", "fade_walls": True, "room": 2.3},
     "RAY": {"name": "DOA4 Laboratory", "fade_walls": True},
     "TS2": {"name": "DOA4 Temple Hall", "fade_walls": True},
 }
@@ -1521,6 +1525,8 @@ def _fade_effects(shapes, outline, moving=frozenset()) -> Dict[str, object]:
             length = math.hypot(bx - ax, bz - az)
             ux, uz = (bx - ax) / length, (bz - az) / length
             n = len(vertices)
+            # Half a meter out, or a fighter leaning over the edge would hide the wall at their back.
+            ax, az, bx, bz = ax - uz / 2, az + ux / 2, bx - uz / 2, bz + ux / 2
             vertices += [(x, y, z) for x, z in ((ax - ux, az - uz), (bx + ux, bz + uz)) for y in (-1.0, 4.0)]
             triangles += [(n, n + 1, n + 2), (n + 1, n + 3, n + 2)]
         if not vertices:
@@ -1602,6 +1608,8 @@ def build_manifest(
     }
     if meta.get("fade_walls"):
         manifest["effects"] = _fade_effects(shapes, outline, moving)
+    if "room" in meta:
+        manifest.setdefault("effects", {})["room"] = {"ceiling": meta["room"]}
     origin = meta.get("origin", (0.0, 0.0, 0.0))
     if movers:
         effects = manifest.setdefault("effects", {})
@@ -1636,7 +1644,8 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
     outline = ARENAS.get(code, ARENAS["AQU"])
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
-    (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(outline))
+    (out_dir / "collision.bin").write_bytes(
+        build_flat_doa2u_heightmap(outline, CAMERA_WALL_TYPE if "room" in DOA4_STAGE_META.get(code, {}) else WALL_TYPE))
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats["spectators"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats

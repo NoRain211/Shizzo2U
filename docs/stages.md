@@ -548,6 +548,7 @@ slot load starts them over. No host clock or host random number is read.
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A fighter whose position is in a vehicle's box takes `hit_damage` and the game's own hard wall reaction, thrown along the vehicle's way, and is not hit again for 90 updates. Fighters in a throw or a hold are let be. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, so both online players see the same vehicles. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
+| `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside. `camera_constrain_to_stage` (`0x00039390`) holds the eye inside the walls in the camera modes that set the camera object's `+0xa91`; here it does so in every mode (the round's start, throws and replays clear it), and the eye stays at or under `ceiling`. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -667,6 +668,17 @@ whose fight is not at its origin.
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
+- **Closed rooms.** Nothing is drawn outside `KYR` and `NY`, so a hidden wall
+  would show a black void there. DOA4's fight camera (`0x8231f450`) casts a ray from
+  its target to its eye, stops the eye at the first wall (`0x82542628`), and picks
+  another angle when that brings it too near a fighter. DOA2U's
+  `camera_mode8_update` (`0x00046b90`) does the same, but skips walls of
+  type `0x12`. So these two stages get walls of type `0x13` and `effects.room`.
+  Its `ceiling` is a chosen height, under Kyoto Room's ceiling and under the
+  partitions between the Dojo's rooms, which would hide a fight behind them.
+  DOA4 also gives 67 volumes of `SNY_DAT.BIN` an alpha each and ties them to
+  the Dojo's objects (`0x826540b8`). How it uses them was not read, and they
+  are not converted.
 - **Tatami.** `AQU` holds two mats and a sky dome, nothing else. The mats hang in
   the open sky in DOA4's file too.
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
@@ -784,4 +796,8 @@ angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
   a chosen value, not DOA4's.
 - Casino's rain curtains omit DOA4's 1/8-size HDR backbuffer-glow term (`0x821822f0`),
   and fighters do not appear in the mirror image (as in DOA4).
+- Casino has no splash sprites, since none were found in DOA4: the stage's code
+  (`0x825a2800..0x825be500`) never starts the water splash system (`0x826fdc40`),
+  which six other places do, and names none of the file's ring quads
+  (`0x6A..0x7E`). Raindrops show as the water sheet's ripple textures.
 - Only the Casino's scripts are converted.

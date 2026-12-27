@@ -41,6 +41,7 @@ static Region regions[] = {
     {0x003c1de0u, 4u, NULL},      /* the shadow scale */
     {0x006548f8u, 4u, NULL},      /* the shadow level */
     {0x00877c20u, 1u, NULL},      /* collision area */
+    {0x00806000u, 0xd00u, NULL},  /* a camera object */
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
@@ -96,6 +97,12 @@ static void ret(uint32_t eax)
 
 /* The lifted originals: each counts its calls and returns a marker. */
 static unsigned retail_calls[8];
+static uint8_t camera_held;
+void sub_00039390(void)
+{
+    camera_held = *recomp_memory(0x00806a91u, 1u);
+    ret(0x9390u);
+}
 void sub_000D42C0(void) { ++retail_calls[0]; ret(0x42c0u); }
 void sub_00143B10(void) { ++retail_calls[1]; ret(0x3b10u); }
 void sub_00144660(void) { ++retail_calls[2]; ret(0x4660u); }
@@ -246,6 +253,7 @@ static const char ARENA_JSON[] =
     "{\n"
     "  \"name\": \"Test Arena\", \"author\": \"tester\", \"tag_mode_allowed\": true,\n"
     "  \"thumbnail_stage_id\": 10, \"sfx_bank_stage_id\": 5, \"reverb_preset\": 3, \"shadow_intensity\": 1.5,\n"
+    "  \"effects\": {\"room\": {\"ceiling\": 2.5}},\n"
     "  \"future\": {\"nested\": [1, 2.5e1, {\"x\": null}], \"s\": \"a\\\"b\"},\n"
     "  \"lighting\": {\"ambient\": [0.25, 0.5, 0.75],\n"
     "    \"lights\": [{\"type\": \"directional\", \"diffuse\": [1, 0.5, 2], \"pitch\": 1024, \"yaw\": 65535},\n"
@@ -564,6 +572,22 @@ static void test_lighting(void)
     *u8(0x0087ab48u) = 0u;
 }
 
+/* The arena, in slot 0, is a room: its walls hold any camera, and so does its ceiling, drawn at 3.5. */
+static void test_room_camera(void)
+{
+    recomp_runtime.registers.edi = 0x00806000u;
+    put_f32(0x008060acu, 4.0f);
+    CHECK(call(0x00039390u, 0u, 0u) == 0u && camera_held == 1u && *u8(0x00806a91u) == 0u);
+    CHECK(f32(0x008060acu) == 3.5f);
+    put_f32(0x008060acu, 2.0f);
+    CHECK(call(0x00039390u, 0u, 0u) == 0u && f32(0x008060acu) == 2.0f);
+    const uint8_t id = *u8(0x0087cfa4u);
+    *u8(0x0087cfa4u) = 18u;
+    put_f32(0x008060acu, 4.0f);
+    CHECK(call(0x00039390u, 0u, 0u) == 0x9390u && camera_held == 0u && f32(0x008060acu) == 4.0f);
+    *u8(0x0087cfa4u) = id;
+}
+
 static void test_render(void)
 {
     *u8(0x4000u + 0x84u) = 0u;
@@ -749,6 +773,7 @@ int main(void)
     test_transitions();
     test_shadow();
     test_lighting();
+    test_room_camera();
     test_render();
     test_failed_load();
     test_glow_taps();

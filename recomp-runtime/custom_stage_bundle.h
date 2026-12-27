@@ -178,6 +178,8 @@ typedef struct CustomEffects {
     CustomElectrocution electrocution;
     CustomTraffic traffic;
     CustomRain rain;
+    bool room;          /* "room": every camera stays inside the walls, */
+    float room_ceiling; /* and under this stage-space height */
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
