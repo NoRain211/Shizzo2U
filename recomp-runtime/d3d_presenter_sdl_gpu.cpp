@@ -1147,7 +1147,10 @@ void markWritten(RecompD3dPresenter *presenter, const BoundTarget &bound)
 void markDrawWritten(RecompD3dPresenter *presenter, const BoundTarget &bound,
     const RecompD3dPresenterDrawCommand &draw)
 {
-    if (bound.entry != nullptr || !recompD3dSharesSnapshot(draw)) return markWritten(presenter, bound);
+    if (bound.entry != nullptr || !recompD3dSharesSnapshot(draw)) {
+        presenter->back_buffer_copy_dirty |= presenter->back_buffer_copy_haze_dirty;  // an offscreen draw ends the run too
+        return markWritten(presenter, bound);
+    }
     const bool copy_dirty = presenter->back_buffer_copy_dirty;
     markMainWritten(presenter);  // the main target still needs resolving for its next sample
     presenter->back_buffer_copy_dirty = copy_dirty;
@@ -1384,7 +1387,7 @@ RecompD3dDrawTextureTally draw_texture_tally;
    of their texture redrawn larger by texture_upscale.cpp; only 32-bit
    swizzled art qualifies (A8R8G8B8, P8 and A8 unpack to BGRA). */
 SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dTextureSample &sample,
-    bool want_backbuffer_mips = true, bool haze = false)
+    bool haze = false)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -1394,7 +1397,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
     const uint32_t levels = info.levels;
 
     if (sample.is_backbuffer) {
-        SDL_GPUTexture *texture = lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, want_backbuffer_mips, haze);
+        SDL_GPUTexture *texture = lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, true, haze);
         static bool reported;
         if (texture == nullptr && !reported) {
             reported = true;

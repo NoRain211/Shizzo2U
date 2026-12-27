@@ -3099,7 +3099,7 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
     const RecompD3dTextureSample &sample,
-    bool want_backbuffer_mips = true, bool distortion = false)
+    bool distortion = false)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -3113,7 +3113,7 @@ ID3D11ShaderResourceView *lookupTexture(
 
     if (sample.is_backbuffer) {
         ID3D11ShaderResourceView *view =
-            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, want_backbuffer_mips, distortion);
+            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, true, distortion);
         static bool reported;
         if (view == nullptr && !reported) {
             reported = true;

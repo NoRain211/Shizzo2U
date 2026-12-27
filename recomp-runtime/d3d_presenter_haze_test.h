@@ -17,7 +17,7 @@ static bool testHazeSnapshot()
         const uint16_t indices[] = {0, 1, 2, 3};
         const uint32_t normal = 0xffff8080u;  // n = (1, 0, 0), as testDistortion
         // A 40x40 quad at x, y: a sprite in color, or one reading the back buffer at from_x, from_y.
-        const auto quad = [&](float x, float y, uint32_t color, float from_x, float from_y, bool haze) {
+        const auto quad = [&](float x, float y, uint32_t color, float from_x, float from_y, bool haze, bool offscreen = false) {
             float vertices[4][12]{};
             uint32_t stride = 5u;
             for (unsigned i = 0; i < 4; ++i) {
@@ -57,6 +57,12 @@ static bool testHazeSnapshot()
                 draw.directional.stage_mode = true;
                 draw.directional.stage[0] = draw.directional.stage[3] = 1;
             }
+            if (offscreen) {
+                draw.target.offscreen = draw.target.no_depth = true;
+                draw.target.color.data = 0x10000u;
+                draw.target.color.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
+                draw.target.color.width = draw.target.color.height = 64u;
+            }
             if (haze) {
                 draw.reflection_texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
                 draw.reflection_texture.bits_per_pixel = 32;
@@ -75,13 +81,16 @@ static bool testHazeSnapshot()
         passed &= quad(20, 20, 0xff00ff00u, 0, 0, false);    // a green sprite on top
         passed &= quad(80, 100, 0, 40, 40, true);            // haze over that
         passed &= quad(140, 100, 0, 100, 120, false);        // a plain read of the last haze
+        passed &= quad(200, 100, 0, 40, 40, true);           // haze
+        passed &= quad(0, 0, 0xffff0000u, 0, 0, false, true); // a sprite in another target
+        passed &= quad(260, 100, 0, 220, 120, true);         // haze over the haze before it
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
         present.data.present = {5, 1};
         passed &= expect("haze snapshot present", d3d_backend_submit(presenter, &present));
         passed &= expect("destroy haze snapshot", d3d_backend_destroy(&presenter));
         if (FILE *file = std::fopen(path, "rb")) {
-            const char *names[] = {"haze over red", "haze over green", "plain read of haze"};
-            for (unsigned i = 0; i < 3; ++i) {
+            const char *names[] = {"haze over red", "haze over green", "plain read of haze", "haze", "haze after an offscreen draw"};
+            for (unsigned i = 0; i < 5; ++i) {
                 unsigned char bgr[3]{};
                 std::fseek(file, 54 + (239 - 120) * 960 + (40 + i * 60) * 3, SEEK_SET);
                 passed &= std::fread(bgr, 1, 3, file) == 3;

@@ -133,7 +133,6 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
 
     ID3D11ShaderResourceView *texture = nullptr, *mask = nullptr, *bump = nullptr;
     const auto hold = [&](ID3D11ShaderResourceView *view) { references.hold(view); };
-    const bool want_bb_mips = draw.target.offscreen;
     const bool haze = recompD3dHazeDraw(draw) && !draw.target.offscreen;
     const RecompD3dPresenterError texture_result = recompD3dResolveDrawTextures(
         draw, out.layout,
@@ -141,7 +140,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             // Sampling a target resolves it, and 0x12 linear BGRA updates in place mid-frame.
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr)) out.host_texture = true;
-            return lookupTexture(presenter, sample, want_bb_mips, haze);
+            return lookupTexture(presenter, sample, haze);
         },
         hold, hold, texture, mask, bump);
     if (texture_result != RECOMP_D3D_PRESENTER_OK) return texture_result;
@@ -451,8 +450,8 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (presenter->visibility_active != nullptr) presenter->visibility_drew = true;
     /* Any draw makes the next backbuffer reader resolve again, but heat haze after
        heat haze shares one snapshot. */
-    if (!draw.target.offscreen)
-        (recompD3dSharesSnapshot(draw) ? presenter->main_haze_dirty : presenter->main_dirty) = true;
+    if (!draw.target.offscreen && recompD3dSharesSnapshot(draw)) presenter->main_haze_dirty = true;
+    else if (!draw.target.offscreen || presenter->main_haze_dirty) presenter->main_dirty = true;
     ++presenter->draw_count;
     DrawCounts &counts = presenter->draw_counts;
     ++counts.draws;

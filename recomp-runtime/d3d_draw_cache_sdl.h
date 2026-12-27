@@ -192,7 +192,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr))
                 out.host_texture = true;
-            return lookupTexture(presenter, sample, draw.target.offscreen, haze);
+            return lookupTexture(presenter, sample, haze);
         },
         [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
         texture, mask, bump);
