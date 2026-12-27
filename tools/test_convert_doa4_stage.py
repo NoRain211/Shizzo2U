@@ -500,6 +500,9 @@ class TestConvertDoa4Stage(unittest.TestCase):
         fx = ts2["effects"]
         self.assertLessEqual(len(fx["flipbooks"]), 64)
         self.assertEqual(len(fx["props"]), 2)
+        bells = [p["fade_model"] for p in fx["props"]]  # each bell hides by itself
+        self.assertEqual(len(set(bells)), 2)
+        self.assertTrue(set(bells) <= {p["model_index"] for p in fx["fade"]["pieces"]})
         self.assertTrue(all(p["kind"] == "swing" for p in fx["props"]))
         self.assertIn("particles", fx)
 

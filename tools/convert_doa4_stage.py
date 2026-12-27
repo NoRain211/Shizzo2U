@@ -1813,9 +1813,9 @@ _TS2_PLUMES = (
     ((0.50, 2.85, -8.60), (0.7, 0.5, 0.6667), 400),
 )
 _TS2_BELLS = (
-    # DOA4 0x82f34f20: (base_pos, yaw_deg, arena_side, trigger_pos).
-    ((-6.3969, 0.0, 1.8101), -70.0, 0, (-5.8, 0.0, 1.6)),
-    ((6.3550, 0.0, 2.0150), 70.0, 4, (5.8, 0.0, 1.8)),
+    # DOA4 0x82f34f20: (base_pos, yaw_deg, trigger_pos).
+    ((-6.3969, 0.0, 1.8101), -70.0, (-5.8, 0.0, 1.6)),
+    ((6.3550, 0.0, 2.0150), 70.0, (5.8, 0.0, 1.8)),
 )
 _TS2_BELL_FRAME = (
     (128, (-0.0123, 0.12, 0.0239)),
@@ -1931,7 +1931,6 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
     extra_models: List[Dict[str, object]] = []
     books: List[Dict[str, object]] = []
     props: List[Dict[str, object]] = []
-    side_fade = _side_fade_models(shapes, pieces, outline)
 
     # Static candle wax bodies (obj 205), intact upper balcony panels (210..213), and extra obj 125 copies.
     for pos in _TS2_CANDLES:
@@ -1990,21 +1989,30 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
                 "instances": [{"pos": [x, 9.2209, z], "rot": [0.0, yaw, 0.0], "phase": i * 31}],
             })
 
+    # The bells stand inside the arena's edge, so each hides by its own panel and not with the wall behind it.
+    # A piece is known by a model: each bell takes one of its frame's.
+    bell_fade = [m for obj in (128, 114) for m in movers.get(obj, ())[:1]]
+    for m, ((bx, by, bz), yaw, _) in zip(bell_fade, _TS2_BELLS):
+        dx, _, dz = _rot_y_vec(1.5, 0.0, 0.0, yaw)
+        pieces.append({"model_index": m, "sphere": [bx, by + 1.0, bz, 2.5],
+                       "vertices": [(bx + k * dx, by + y, bz + k * dz) for k in (-1, 1) for y in (-1.0, 3.0)],
+                       "triangles": [(0, 1, 2), (1, 3, 2)]})
+
     # 2 side bells: static frames (128, 114, 129, 130) with wall fade, plus reactive swinging gongs (124, 126, 127).
     for obj, (lx, ly, lz) in _TS2_BELL_FRAME:
         for m in movers.get(obj, ()):
             instances = []
-            for (bx, by, bz), yaw, side, _ in _TS2_BELLS:
+            for bi, ((bx, by, bz), yaw, _) in enumerate(_TS2_BELLS):
                 rx, ry, rz = _rot_y_vec(lx, ly, lz, yaw)
                 inst: Dict[str, object] = {"pos": [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)], "rot": [0.0, yaw, 0.0]}
-                if side in side_fade:
-                    inst["fade_model"] = side_fade[side]
+                if bi < len(bell_fade):
+                    inst["fade_model"] = bell_fade[bi]
                 instances.append(inst)
             books.append({"frames": [m], "period": 1, "instances": instances})
 
     gong_models = [m for obj in (124, 126, 127) for m in movers.get(obj, ())]
     if gong_models:
-        for bi, ((bx, by, bz), yaw, side, trig) in enumerate(_TS2_BELLS):
+        for bi, ((bx, by, bz), yaw, trig) in enumerate(_TS2_BELLS):
             rx, ry, rz = _rot_y_vec(0.0, 2.2734, 0.0242, yaw)
             pivot = [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)]
             for start in range(0, len(gong_models), 4):
@@ -2016,8 +2024,8 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
                     # shortcut: DOA4 bell spring/damping (0x82f34e10..4e40) mapped to single-axis pendulum.
                     "impulse": 6.0, "stiffness": 0.03, "damping": 0.985, "max_angle": 30.0,
                 }
-                if side in side_fade:
-                    prop["fade_model"] = side_fade[side]
+                if bi < len(bell_fade):
+                    prop["fade_model"] = bell_fade[bi]
                 props.append(prop)
 
     return extra_models, books, props
@@ -2468,6 +2476,8 @@ def build_manifest(
             manifest["thumbnail_16x9"] = thumbnails[1]
     if meta.get("fade_walls"):
         manifest["effects"] = _fade_effects(shapes, outline, moving)
+        if "room" not in meta:  # A camera in the half meter before the moved test planes hides the wall too.
+            manifest["effects"]["fade"]["near"] = 0.5
     if "room" in meta:
         manifest.setdefault("effects", {})["room"] = {"ceiling": meta["room"]}
     if code in CAR_OBJECTS and movers:
