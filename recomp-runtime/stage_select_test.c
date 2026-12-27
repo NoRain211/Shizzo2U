@@ -1218,6 +1218,13 @@ static int test_shattered_glass(void)
         !snap.visible || snap.count != 23u || snap.cursor != 4u ||
         snap.entries[4].entry_id != 4u || snap.entries[4].variant_count != 2u ||
         snap.entries[4].variant_index != 1u)) failed = "shattered snapshot";
+    if (failed == NULL && (strcmp(snap.keys[0], "Z") != 0 || strcmp(snap.keys[1], "X") != 0))
+        failed = "default keyboard prompts";
+    static const char *const rebound[4] = {"Space", "Backspace", "Q", NULL};
+    recomp_overlay_stage_select_set_keys(rebound);
+    recomp_overlay_stage_select_publish(&snap);
+    if (failed == NULL && (!recomp_overlay_stage_select_take(&snap) || strcmp(snap.keys[0], "Space") != 0 ||
+        strcmp(snap.keys[2], "Q") != 0 || snap.keys[3][0] != '\0')) failed = "rebound keyboard prompts";
 
     /* Online spectator (not actively picking) clears overlay and falls through to retail banner. */
     selected_mode = 0x12u;

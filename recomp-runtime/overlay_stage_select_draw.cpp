@@ -257,8 +257,9 @@ void drawGlassSheen(ImDrawList *dl, const ImVec2 *pts, int n, ImVec2 center,
 }
 
 void drawPromptBadge(ImDrawList *dl, ImFont *font, float font_size, ImVec2 pos,
-    float h, const char *key, RecompOverlayInputStyle style, float s, float *out_w)
+    float h, const char *key, const RecompOverlayStageSelect &state, float s, float *out_w)
 {
+    const RecompOverlayInputStyle style = static_cast<RecompOverlayInputStyle>(state.input_style);
     const float r = h * 0.5f;
     const float border = std::max(1.0f, 1.0f * s);
     float w = h;
@@ -285,9 +286,9 @@ void drawPromptBadge(ImDrawList *dl, ImFont *font, float font_size, ImVec2 pos,
                 IM_COL32(82, 226, 170, 255), th);
         }
     } else if (style == RECOMP_OVERLAY_INPUT_KEYBOARD) {
-        const char *kb = std::strcmp(key, "A") == 0 ? "ENTER"
-                       : std::strcmp(key, "B") == 0 ? "ESC"
-                       : std::strcmp(key, "X") == 0 ? "X" : "Y";
+        const char *kb = state.keys[std::strcmp(key, "A") == 0 ? 0 : std::strcmp(key, "B") == 0 ? 1
+                                  : std::strcmp(key, "X") == 0 ? 2 : 3];
+        if (kb[0] == '\0') kb = "-"; /* unbound */
         const ImVec2 ts = font->CalcTextSizeA(font_size * 0.88f, FLT_MAX, 0.0f, kb);
         w = std::max(h, ts.x + 9.0f * s);
         const float rnd = 3.0f * s;
@@ -393,7 +394,7 @@ void drawThumb(ImDrawList *dl, ImTextureID atlas_tex, uint8_t entry_id, ImVec2 a
         ImVec2(uv.u1 - cut_u, uv.v1 - cut_v), tint, rounding);
 }
 
-/* This frame's picture, scaled down into the card at its full width. */
+/* This frame's picture scaled down into the card, cropped evenly to its shape. */
 void drawLiveScene(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOverlayHudRect &pic,
     ImVec2 a, ImVec2 b, float rounding, float alpha)
 {
@@ -403,10 +404,11 @@ void drawLiveScene(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOve
         uv0 = ImVec2(pic.x0 / window.x, pic.y0 / window.y);
         uv1 = ImVec2(pic.x1 / window.x, pic.y1 / window.y);
     }
-    const float shown = std::min(1.0f, (pic.width() / pic.height()) / ((b.x - a.x) / (b.y - a.y)));
-    const float cut = 0.5f * (uv1.y - uv0.y) * (1.0f - shown);
-    dl->AddImageRounded(static_cast<ImTextureID>(ui.scene), a, b, ImVec2(uv0.x, uv0.y + cut),
-        ImVec2(uv1.x, uv1.y - cut), withAlpha(IM_COL32_WHITE, alpha), rounding);
+    const float wider = (pic.width() / pic.height()) / ((b.x - a.x) / (b.y - a.y));
+    const float cut_u = 0.5f * (uv1.x - uv0.x) * std::max(0.0f, 1.0f - 1.0f / wider);
+    const float cut_v = 0.5f * (uv1.y - uv0.y) * std::max(0.0f, 1.0f - wider);
+    dl->AddImageRounded(static_cast<ImTextureID>(ui.scene), a, b, ImVec2(uv0.x + cut_u, uv0.y + cut_v),
+        ImVec2(uv1.x - cut_u, uv1.y - cut_v), withAlpha(IM_COL32_WHITE, alpha), rounding);
 }
 
 /* One wide card showing the live stage, slivers of its neighbours at the
@@ -539,7 +541,6 @@ void drawWideHero(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOver
     }
 
     /* Prompts: laid out from the left edge, then moved to end at the right one. */
-    const RecompOverlayInputStyle input = static_cast<RecompOverlayInputStyle>(state.input_style);
     const ImU32 prompt_col = IM_COL32(240, 230, 218, 245);
     const float prompt_fs = 13.0f * s, badge_h = 19.0f * s;
     const int first_vertex = dl->VtxBuffer.Size;
@@ -567,7 +568,7 @@ void drawWideHero(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOver
     };
     const auto button = [&](const char *key, const char *text) {
         float w = 0.0f;
-        drawPromptBadge(dl, small_font, prompt_fs, ImVec2(px, row_y), badge_h, key, input, s, &w);
+        drawPromptBadge(dl, small_font, prompt_fs, ImVec2(px, row_y), badge_h, key, state, s, &w);
         px += w + 6.0f * s;
         label(text);
     };
@@ -874,13 +875,12 @@ void recomp_overlay_stage_select_draw(ImDrawList *dl, const RecompOverlayImgui &
     const float prompt_y = hud.y1 - 44.0f * s;
     const float badge_h = 18.0f * s;
     const float prompt_fs = 12.0f * s;
-    const RecompOverlayInputStyle in_style = static_cast<RecompOverlayInputStyle>(state.input_style);
     float px = left_x;
 
     auto drawPromptItem = [&](const char *btn, const char *label) {
         float bw = 0.0f;
         drawPromptBadge(dl, small_font, prompt_fs, ImVec2(px, prompt_y),
-            badge_h, btn, in_style, s, &bw);
+            badge_h, btn, state, s, &bw);
         px += bw + 6.0f * s;
         const ImVec2 ls = body_font->CalcTextSizeA(prompt_fs, FLT_MAX, 0.0f, label);
         recomp_overlay_hud_draw_shadow_text(dl, body_font, prompt_fs,

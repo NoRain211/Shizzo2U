@@ -3,11 +3,13 @@
 #include "host_spinlock.h"
 #include "host_time.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static RecompOverlayStageSelect published_state;
 static double published_ms;
 static uint8_t current_input_style = 1u; /* RECOMP_OVERLAY_INPUT_XBOX */
+static char current_keys[4][16] = {"Z", "X", "A", "S"}; /* the default bindings */
 static RecompHostSpinlock stage_lock = RECOMP_HOST_SPINLOCK_INIT;
 
 static bool state_fresh(double now_ms)
@@ -30,6 +32,7 @@ void recomp_overlay_stage_select_publish_at(const RecompOverlayStageSelect *stat
             published_state.count = RECOMP_STAGE_SHARD_MAX;
         if (published_state.cursor >= published_state.count)
             published_state.cursor = 0u;
+        memcpy(published_state.keys, current_keys, sizeof current_keys);
         published_ms = now_ms;
     }
     recomp_host_spinlock_unlock(&stage_lock);
@@ -74,6 +77,14 @@ void recomp_overlay_stage_select_set_input_style(uint8_t input_style)
 {
     recomp_host_spinlock_lock(&stage_lock);
     current_input_style = input_style;
+    recomp_host_spinlock_unlock(&stage_lock);
+}
+
+void recomp_overlay_stage_select_set_keys(const char *const labels[4])
+{
+    recomp_host_spinlock_lock(&stage_lock);
+    for (unsigned i = 0u; i < 4u; ++i)
+        snprintf(current_keys[i], sizeof current_keys[i], "%s", labels[i] != NULL ? labels[i] : "");
     recomp_host_spinlock_unlock(&stage_lock);
 }
 

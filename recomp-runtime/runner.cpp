@@ -188,6 +188,7 @@ static void updateButtonPrompts(bool forceCheck)
     for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
         labels[i] = recomp_input_host_source_name(false, keys[i]);
     recomp_playstation_buttons_set_keyboard_labels(labels);
+    recomp_overlay_stage_select_set_keys(labels); // A, B, X and Y come first
 }
 
 static const char *rebindConfirmLabel()

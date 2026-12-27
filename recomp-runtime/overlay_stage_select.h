@@ -46,6 +46,7 @@ typedef struct RecompOverlayStageSelect {
     uint8_t input_style;   /* RecompOverlayInputStyle (Keyboard / Xbox / PlayStation) */
     uint8_t game_mode;     /* guest 0x878392 */
     uint8_t count;         /* 1..RECOMP_STAGE_SHARD_MAX */
+    char keys[4][16];      /* keyboard labels for A, B, X and Y; publishing fills them */
     int16_t countdown_sec; /* >=0 when online countdown is active, else -1 */
     RecompOverlayStageEntry entries[RECOMP_STAGE_SHARD_MAX];
 } RecompOverlayStageSelect;
@@ -61,6 +62,8 @@ bool recomp_overlay_stage_select_visible(void);
 /* Sets the controller prompt style (RecompOverlayInputStyle) shown on Stage Select. */
 void recomp_overlay_stage_select_set_input_style(uint8_t input_style);
 uint8_t recomp_overlay_stage_select_input_style(void);
+/* The keys that press A, B, X and Y on this screen, for the keyboard prompts. */
+void recomp_overlay_stage_select_set_keys(const char *const labels[4]);
 
 #ifdef __cplusplus
 }

@@ -116,8 +116,20 @@ int main()
                          static_cast<size_t>(RECOMP_STAGE_ATLAS_HEIGHT) * 4u;
     std::vector<uint8_t> rgba(bytes, 0u);
     const bool ok = recomp_stage_select_atlas_build_from_afs(tmp.u8string().c_str(), rgba.data(), rgba.size());
+    /* The disc folder's own case does not matter, on any filesystem. */
+    const auto disc = std::filesystem::temp_directory_path() / "recomp_stage_select_atlas_disc";
     std::error_code ec;
-    std::filesystem::remove(tmp, ec);
+    std::filesystem::remove_all(disc, ec);
+    std::filesystem::create_directories(disc / "Doa2");
+    std::filesystem::rename(tmp, disc / "Doa2" / "DataHdd.Afs");
+    recomp_stage_select_atlas_set_disc_root(disc.u8string().c_str());
+    std::vector<uint8_t> found(bytes, 0u);
+    const bool any_case = recomp_stage_select_atlas_build_rgba(found.data(), found.size()) && found == rgba;
+    std::filesystem::remove_all(disc, ec);
+    if (!any_case) {
+        std::fprintf(stderr, "FAIL stage atlas: mixed-case disc folder not found\n");
+        return 1;
+    }
 
     if (!ok) {
         std::fprintf(stderr, "FAIL stage atlas: build_from_afs failed\n");

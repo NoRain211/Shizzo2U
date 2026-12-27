@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select_atlas.h"
-#include "host_spinlock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,7 +50,7 @@ constexpr StageTexSlot kSlotTable[RECOMP_STAGE_ATLAS_SLOTS] = {
     { 6u,  0u}, /* 22: The Miyama */
 };
 
-RecompHostSpinlock g_root_lock = RECOMP_HOST_SPINLOCK_INIT;
+std::mutex g_root_lock;
 char g_disc_root[1024];
 
 uint32_t readU32(const uint8_t *p)
@@ -307,33 +307,35 @@ void blitSlotUpscaled(const DecodedTexture &src, uint32_t crop_y, uint8_t slot, 
     }
 }
 
-std::filesystem::path resolveDataHddAfs(const std::string &disc_root)
+/* A folder's entry by name in any case: an extracted disc keeps whatever case its tool wrote. */
+std::filesystem::path findEntry(const std::filesystem::path &folder, const char *lower_name)
 {
-    const std::filesystem::path root = std::filesystem::u8path(disc_root);
-    static const char *const kCandidates[] = {
-        "DOA2/datahdd.afs",
-        "DOA2/DATAHDD.AFS",
-        "doa2/datahdd.afs",
-    };
     std::error_code ec;
-    for (const char *rel : kCandidates) {
-        const std::filesystem::path p = root / rel;
-        if (std::filesystem::is_regular_file(p, ec)) return p;
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string name = it->path().filename().u8string();
+        for (char &c : name)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (name == lower_name) return it->path();
     }
     return {};
+}
+
+std::filesystem::path resolveDataHddAfs(const std::string &disc_root)
+{
+    const std::filesystem::path folder = findEntry(std::filesystem::u8path(disc_root), "doa2");
+    return folder.empty() ? folder : findEntry(folder, "datahdd.afs");
 }
 
 }  // namespace
 
 void recomp_stage_select_atlas_set_disc_root(const char *disc_root)
 {
-    recomp_host_spinlock_lock(&g_root_lock);
+    const std::lock_guard<std::mutex> hold(g_root_lock);
     if (disc_root == nullptr) {
         g_disc_root[0] = '\0';
     } else {
         std::snprintf(g_disc_root, sizeof g_disc_root, "%s", disc_root);
     }
-    recomp_host_spinlock_unlock(&g_root_lock);
 }
 
 bool recomp_stage_select_atlas_build_from_afs(const char *afs_path, uint8_t *rgba_out, size_t rgba_size)
@@ -384,9 +386,10 @@ bool recomp_stage_select_atlas_build_from_afs(const char *afs_path, uint8_t *rgb
 bool recomp_stage_select_atlas_build_rgba(uint8_t *rgba_out, size_t rgba_size)
 {
     std::string root;
-    recomp_host_spinlock_lock(&g_root_lock);
-    root = g_disc_root;
-    recomp_host_spinlock_unlock(&g_root_lock);
+    {
+        const std::lock_guard<std::mutex> hold(g_root_lock);
+        root = g_disc_root;
+    }
     if (root.empty()) return false;
 
     const std::filesystem::path afs = resolveDataHddAfs(root);

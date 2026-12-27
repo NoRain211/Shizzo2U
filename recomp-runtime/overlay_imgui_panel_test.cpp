@@ -8,7 +8,9 @@
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -542,7 +544,21 @@ int main()
         int found = 0;
         for (int l = 0; dd != nullptr && l < dd->CmdListsCount; ++l) {
             for (const ImDrawCmd &cmd : dd->CmdLists[l]->CmdBuffer) {
-                if (cmd.GetTexID() == static_cast<ImTextureID>(0x1234u)) ++found;
+                if (cmd.GetTexID() == static_cast<ImTextureID>(0x1234u)) {
+                    ++found;
+                    ImVec2 p0(1e9f, 1e9f), p1(-1e9f, -1e9f), t0(1e9f, 1e9f), t1(-1e9f, -1e9f);
+                    for (unsigned i = 0u; i < cmd.ElemCount; ++i) {
+                        const ImDrawVert &v = dd->CmdLists[l]->VtxBuffer[
+                            cmd.VtxOffset + dd->CmdLists[l]->IdxBuffer[cmd.IdxOffset + i]];
+                        p0 = ImVec2(std::min(p0.x, v.pos.x), std::min(p0.y, v.pos.y));
+                        p1 = ImVec2(std::max(p1.x, v.pos.x), std::max(p1.y, v.pos.y));
+                        t0 = ImVec2(std::min(t0.x, v.uv.x), std::min(t0.y, v.uv.y));
+                        t1 = ImVec2(std::max(t1.x, v.uv.x), std::max(t1.y, v.uv.y));
+                    }
+                    const float card = (p1.x - p0.x) / (p1.y - p0.y);
+                    const float shown = aspect * (t1.x - t0.x) / (t1.y - t0.y);
+                    expect("the card keeps the scene's proportions", std::abs(shown / card - 1.0f) < 0.005f);
+                }
                 expect("wide hero clips to the window", cmd.ClipRect.x >= 0.0f && cmd.ClipRect.y >= 0.0f &&
                     cmd.ClipRect.z <= static_cast<float>(w) && cmd.ClipRect.w <= static_cast<float>(h));
             }
@@ -561,6 +577,7 @@ int main()
     ss.cursor = 4u;
     ss.preview_live = true;
     expect("live scene fills the card", sceneDraws(1920u, 1080u) == 1);
+    expect("live scene fills the card at 32:9", sceneDraws(5120u, 1440u) == 1);
     ss.preview_live = false;
     expect("no scene while a stage loads", sceneDraws(1920u, 1080u) == 0);
     state.scene = 0u;

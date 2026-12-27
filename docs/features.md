@@ -232,7 +232,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
     holding Left or Right scrolls 12 stages a second. Set **Stage Select** to
     **Original** in the launcher's **Gameplay** page or **PC SETTINGS** >
     **Gameplay** for the game's own strip. `RECOMP_STAGE_SELECT=classic` or
-    `shattered` (a glass-shard grid, offline) overrides the setting for a run.
+    `shattered` (a glass-shard grid, offline) overrides the setting for a run;
+    in `shattered`, **Up / Down** move between stages, **Y** cycles variants and
+    **X** jumps to **Random**.
   - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
     plus **The Miyama**) is selectable in offline and online Tag and Team
     Battle, and included in Tag / Team Battle rematch rotations, Random draws,
