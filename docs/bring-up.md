@@ -1168,7 +1168,11 @@ sides run each other's pad, so every layout keeps the game's input and
 Original, as the other layouts list the variants themselves. The card
 samples the presented picture, and only once `0xdf5c68` is `0xff` (no load
 waiting, `stage_preview_ready`, `0x12e710`) and `0xdf5c67` (the stage last
-loaded) is the row's id; until then it is an open frame. Random shows its die.
+loaded) is the row's id; until then it is an open frame. Random shows its die,
+and offline `stage_random_tour` requests a stage of the list for the scene behind
+it 300 frames after the last one loaded, as a cursor move would. That is only a
+backdrop: confirming Random runs `stage_select_pick_random` (`0x135700`), which
+draws its own stage and waits for `stage_preview_ready`.
 Direct3D 11 copies the window's buffer for this, as swap chain buffers cannot be
 sampled. The replaced renderer also set `0xdf5ce4` when the online countdown ran
 out, so the hook does. Someone online who is not choosing still gets the game's

@@ -2,6 +2,7 @@
 #include "stage_select.h"
 #include "overlay_stage_select.h"
 #include "stage_select_voronoi.h"
+#include "host_time.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 
@@ -581,6 +582,39 @@ static void stage_preview_request(void)
     sub_0012F360();
 }
 
+/* Random has no stage to load, so while the cursor rests on it the scene behind
+   tours the whole list from a random stage, by the request a cursor move makes.
+   It is only a backdrop: confirming Random draws its own stage and waits for it
+   (0x135700). Offline only, as online both sides load what the cursor shows. */
+enum { TOUR_LAND_FRAMES = 20, TOUR_STAGE_FRAMES = 300, TOUR_STEP = 5 /* rows; prime to the 23 there are */ };
+static unsigned tour_wait;
+static uint32_t tour_row;
+
+static void stage_random_tour(bool resting)
+{
+    if (!resting) {
+        tour_wait = TOUR_LAND_FRAMES; /* scrolling past Random loads nothing */
+        return;
+    }
+    if (guest_byte(STAGE_PREVIEW_PENDING) != 0xffu) return; /* still loading */
+    const uint8_t loaded = guest_byte(STAGE_PREVIEW_LOADED);
+    if (loaded != 0xffu && tour_wait > 0u) {
+        --tour_wait;
+        return;
+    }
+    const uint32_t count = guest_byte(STAGE_ROW_COUNT);
+    if (loaded == 0xffu) tour_row = (uint32_t)recomp_host_monotonic_ms(); /* the screen just opened */
+    for (uint32_t i = 0u; i < count; ++i) {
+        tour_row = (tour_row % count + TOUR_STEP) % count;
+        const uint8_t id = guest_byte(stage_entry(guest_byte(STAGE_ROWS + tour_row)) + 1u);
+        if (id == 0xffu || id == loaded) continue;
+        const uint32_t request[4] = {1u, id, STAGE_LOAD_SLOT_DATA, 0xffffffffu};
+        kernel_call_lifted(sub_0012F360, request, 4u);
+        tour_wait = TOUR_STAGE_FRAMES;
+        return;
+    }
+}
+
 /* 0x1357f0 (pad slot): Up/Down steps Miyama (18, 64, 63, 65), The Aerial
    Gardens (15/1), The Great Opera (10/11), and The White Storm (4 storm +
    snowman combinations) both offline and online, reloading the preview and
@@ -599,6 +633,7 @@ static void stage_select_confirm_input(void)
     const bool white_storm_x = white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
     const bool confirming = stage_confirming();
+    stage_random_tour(shown == 0xffu && !confirming && !online);
     if (!white_storm || !confirming) {
         *recomp_memory_u32(WHITE_STORM_SNOWMAN_FORCE) = 0xffffffffu;
         if (!white_storm && !confirming)
@@ -1064,7 +1099,7 @@ static void stage_select_draw_2d(void)
         snap.entries[row].is_tag_arena = (entry_id >= 16u && entry_id <= 20u);
     }
 
-    /* Random keeps the last stage's scene, and its 0xff never loads. */
+    /* Random's 0xff never loads: its card is the die, over the touring scene. */
     const uint8_t shown = count > 0u ? snap.entries[snap.cursor].stage_id : 0xffu;
     snap.preview_live = shown != 0xffu && guest_byte(STAGE_PREVIEW_PENDING) == 0xffu &&
         guest_byte(STAGE_PREVIEW_LOADED) == shown;

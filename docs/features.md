@@ -246,7 +246,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
     Gardens** (day / night), **The Great Opera** (fire / calm) or **The White
     Storm** (clear / snowing, with or without the snowman) offline or online.
   - **Default to Random:** Stage Select starts on **Random** in all modes
-    unless **Remember Picks** restores a previous offline pick.
+    unless **Remember Picks** restores a previous offline pick. Offline, the
+    background tours every stage while the cursor rests on **Random**, a new one
+    about every five seconds; the stage you get is still drawn when you confirm.
 - **Unlocks without touching your save.** **Unlocks: Everything** (default)
   offers every character, costume and mode while your profile only saves what
   you genuinely earn. Switching to **Earn** returns to your earned progress.

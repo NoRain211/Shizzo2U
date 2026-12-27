@@ -1311,6 +1311,47 @@ static int test_wide_hero(void)
             snap.preview_live != previews[i].live) failed = "live preview";
     }
 
+    /* On Random the scene tours the list, one loaded stage at a time, offline and until a confirm. */
+    stage_cursor = 22u;
+    stage_preview[0] = stage_preview[1] = 0xffu;
+    commit_calls = 0u;
+    call_cdecl(0x001357f0u, 0u, 0u);
+    if (failed == NULL && (commit_calls != 1u || commit_id == 0xffu)) failed = "random starts a scene";
+    stage_preview[1] = (uint8_t)commit_id;
+    for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+    if (failed == NULL && commit_calls != 1u) failed = "random waits for its scene to load";
+    uint32_t toured = 0u; /* scenes seen since the last full tour */
+    bool seen[256] = {false};
+    for (unsigned stage = 0u; failed == NULL && stage < 44u; ++stage) {
+        if (seen[commit_id & 0xffu]) failed = "random repeats a scene before the tour ends";
+        seen[commit_id & 0xffu] = true;
+        if (++toured == 22u) {
+            toured = 0u;
+            memset(seen, 0, sizeof seen);
+        }
+        stage_preview[0] = (uint8_t)commit_id;
+        stage_preview[1] = 0xffu;
+        const uint32_t before = commit_calls, last = commit_id;
+        for (unsigned i = 0u; i < 300u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+        if (commit_calls != before) failed = "random holds each scene";
+        call_cdecl(0x001357f0u, 0u, 0u);
+        if (failed == NULL && (commit_calls != before + 1u || commit_id == last || commit_id == 0xffu))
+            failed = "random moves to another scene";
+    }
+    commit_calls = 0u;
+    stage_confirming[0] = 1u;
+    for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+    stage_confirming[0] = 0u;
+    stage_cursor = 5u;
+    for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    stage_cursor = 22u;
+    for (unsigned i = 0u; i < 1000u; ++i) call_cdecl(0x001357f0u, 0u, 0u);
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    if (failed == NULL && commit_calls != 0u) failed = "no tour after a confirm, off Random or online";
+
     /* The renderer this replaces also marks the online countdown as run out. */
     selected_mode = 0x12u;
     online_select_flag = online_timer_on = 1u;
