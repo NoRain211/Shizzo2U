@@ -409,6 +409,9 @@ int main()
     for (const auto &c : sv_cases) {
         const RecompOverlayHudLayout l = recomp_overlay_hud_compute_layout(
             static_cast<float>(c.w), static_cast<float>(c.h), c.aspect, false, false, false, false);
+        /* As above: rebuild the fonts before the snapshot starts to age. */
+        recomp_overlay_imgui_render(state, c.w, c.h, c.aspect, &suits, stubInvalidateFonts, stubNewFrame, nullptr);
+        recomp_overlay_hud_publish_stage_variant(&sv);
         ImDrawData *dd = recomp_overlay_imgui_render(state, c.w, c.h, c.aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("stage variant pill emits draw commands",
@@ -514,6 +517,9 @@ int main()
         ss.entries[i].variant_count = (i == 4u || i == 9u) ? 2u : (i == 8u || i == 21u ? 4u : 1u);
         ss.entries[i].is_tag_arena = (i >= 16u && i <= 20u);
     }
+    /* The fonts rebuild for this size, which can outlast a snapshot on a busy PC: do that first. */
+    recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &suits,
+        stubInvalidateFonts, stubNewFrame, nullptr);
     recomp_overlay_stage_select_publish(&ss);
     expect("stage select marks overlay active", recomp_overlay_imgui_has_content(&empty_text));
     ImDrawData *dd_ss = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
