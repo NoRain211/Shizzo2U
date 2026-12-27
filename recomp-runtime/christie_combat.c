@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
 
-extern void sub_00013DF0(void);
+extern void sub_000140D0(void);
 extern void sub_000149A0(void);
 extern void sub_00016320(void);
 extern void sub_00017E50(void);
+extern void sub_00018C50(void);
 extern void sub_0001A5B0(void);
 extern void sub_00021420(void);
 extern void sub_00021430(void);
@@ -166,8 +167,17 @@ static void stats_loss(void) { with_index(sub_00025710, christie.enabled, NO_REC
 static void stats_draw(void) { with_index(sub_00025850, christie.enabled, NO_RECORD); }
 static void bank_file(void) { with_index(sub_000D46F0, christie.enabled && christie.sound_bank, BANK_INDEX); }
 static void bank_preload(void) { with_index(sub_000D60A0, christie.enabled && christie.sound_bank, BANK_INDEX); }
-static void ai_reply(void) { with_index(sub_00013DF0, christie.enabled, NO_RECORD); }
+static void ai_reply(void) { with_index(sub_000140D0, christie.enabled, NO_RECORD); }
 static void ai_comeback(void) { with_index(sub_000149A0, christie.enabled, NO_RECORD); }
+
+/* Its other branches read more per-stat tables, whose entry 15 is not hers. */
+static void ai_neutral(void)
+{
+    const bool downed = christie.enabled &&
+        *recomp_memory(*recomp_memory_u32(AI_OPPONENT) + MOTION_CLASS, 1u) == CLASS_DOWNED;
+    with_index(sub_00018C50, downed, NO_RECORD);
+}
+
 static void apply_tag_patch(uint32_t slot, uint32_t patch)
 {
     const uint32_t mot_index = *recomp_memory_u32(FIGHTER_MOT_INDEX + slot * 4u);
@@ -780,6 +790,7 @@ RecompFunction christie_lookup_combat(uint32_t guest_address)
     case BANK_PRELOAD: return bank_preload;
     case AI_REPLY: return ai_reply;
     case AI_COMEBACK: return ai_comeback;
+    case AI_NEUTRAL: return ai_neutral;
     default: return NULL;
     }
 }

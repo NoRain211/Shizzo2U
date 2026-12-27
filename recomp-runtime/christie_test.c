@@ -163,7 +163,7 @@ void sub_00122FA0(void)
     recomp_runtime.registers.eax = stub_confirm_ret;
 }
 void sub_00025220(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
-void sub_00013DF0(void) { ai_index = *b(STAT_INDEX + CHRISTIE); }
+void sub_000140D0(void) { ai_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000BD120(void) { recomp_runtime.registers.eax = 0x2a0018u; }
 void sub_000BD240(void) { recomp_runtime.registers.eax = 0x2a0036u; }
 void sub_00110B70(void)
@@ -174,6 +174,7 @@ void sub_00110B70(void)
     recomp_runtime.registers.eax = self == BASS && *b(FEMALE_TABLE + opp) != 0u ? 0xdbu : 0xa7u;
 }
 void sub_000149A0(void) { ai_index = (uint8_t)(*b(STAT_INDEX + CHRISTIE) + 0x10u); }
+void sub_00018C50(void) { ai_index = (uint8_t)(*b(STAT_INDEX + CHRISTIE) + 0x20u); }
 void sub_00025450(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_00025710(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_00025850(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }

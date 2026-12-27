@@ -6,11 +6,19 @@
 static void test_ladders_and_stats(const char *folder)
 {
     /* Her CPU AI reads entry 15 of its per-stat tables, which holds her moves. */
-    call(0x00013df0u, 0u, 0u, 0u, 0u);
+    /* 0x13df0 and 0x149a0 are reached by tail jumps from 0x140d0 and 0x18c50, which skip the lookup: hook the callers. */
+    call(0x000140d0u, 0u, 0u, 0u, 0u);
     expect("ai reply", ai_index == 15u && *(uint16_t *)(void *)b(AI_REPLY_MOVES + 30u) == 0xdfu);
     call(0x000149a0u, 0u, 0u, 0u, 0u);
     expect("ai comeback", ai_index == 0x1fu && *(uint16_t *)(void *)b(AI_COMEBACK_MOVES + 30u) == 0x185u &&
         *b(STAT_INDEX + CHRISTIE) == 0u);
+    *(uint32_t *)(void *)b(0x007ca9d4u) = SIDE_CHARACTER - 1u;
+    *b(SIDE_CHARACTER - 1u + 0x37u) = 12u;
+    call(0x00018c50u, 0u, 0u, 0u, 0u);
+    expect("ai comeback from neutral on a downed opponent", ai_index == 0x2fu && *b(STAT_INDEX + CHRISTIE) == 0u);
+    *b(SIDE_CHARACTER - 1u + 0x37u) = 0u;
+    call(0x00018c50u, 0u, 0u, 0u, 0u);
+    expect("ai neutral keeps the disc index otherwise", ai_index == 0x20u);
 
     /* Her fights change no profile record; awards still run when she is only the CPU opponent. */
     call(0x00025450u, 0u, 0u, 0u, 0u);

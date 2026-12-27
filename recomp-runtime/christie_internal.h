@@ -112,8 +112,12 @@ enum {
     STAT_INDEX = 0x006959c0u,        /* u8 per character: its profile record */
     FIRST_PAIR = 106u,               /* pair 105 is the disc's invalid sentinel */
     NO_RECORD = 15u,
-    AI_REPLY = 0x00013df0u,          /* reads g_cpu_ai_reply_move_by_stat (u16 per stat index) */
+    AI_REPLY = 0x000140d0u,          /* tail-jumps past the lookup to 0x13df0, which reads g_cpu_ai_reply_move_by_stat (u16 per stat index) */
     AI_COMEBACK = 0x000149a0u,       /* reads g_cpu_ai_comeback_move_by_stat, fastcall */
+    AI_NEUTRAL = 0x00018c50u,        /* tail-jumps past the lookup to 0x149a0 when the opponent is downed */
+    AI_OPPONENT = 0x007ca9d4u,       /* g_command_other_record */
+    MOTION_CLASS = 0x37u,            /* its motion class: 12 is downed */
+    CLASS_DOWNED = 12u,
     AI_REPLY_MOVES = 0x003c1a84u,
     AI_COMEBACK_MOVES = 0x003c1aa4u,
     AI_REPLY_MOVE = 0xdfu,           /* DOA3's 0xec and 0x192 for her, renumbered */

@@ -1660,7 +1660,9 @@ in place; a move DOA2U lacks is never issued, picked or matched. Two AI
 tables are per stat index (`g_cpu_ai_reply_move_by_stat` `0x3c1a84`,
 `g_cpu_ai_comeback_move_by_stat` `0x3c1aa4`): `christie.c` writes her DOA3
 moves into their unused entry 15 and gives her index 15 while `0x13df0` and
-`0x149a0` read them. The CPU can pick her in Versus, also with one controller, where Character
+`0x149a0` read them. Tail jumps from `0x140d0` and `0x18c50` reach those two past
+the manual lookup, so the callers are hooked (`0x18c50` only while the opponent
+is downed; its other branches read tables whose entry 15 is not hers). The CPU can pick her in Versus, also with one controller, where Character
 Select is Sparring's (`recomp_vs_cpu_active`), and she joins the CPU opponent
 pools in Story's random bouts (`story_roster.c`, `0x692b84`'s last spare byte,
 clearing stage-9/0 scene ids `0x15` and `0x5d` on bouts that draw her),
