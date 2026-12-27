@@ -53,6 +53,9 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
   colours, a free camera for screenshots.
 - **Mods and texture packs**: drop files in a folder, no rebuild needed. See
   [how to use mods](docs/features.md#mods-custom-textures-and-prompts).
+  Moveset mods work too: put the `.bin` and `.mot` files together in
+  `mods/<mod>/DOA2/datahdd.afs/`, under their original names. Files left loose
+  in `mods/<mod>/` are ignored.
 - **Steam Deck** support.
 
 The full list, with every option explained, is in
