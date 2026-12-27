@@ -14,10 +14,12 @@ extern "C" {
 
 /* UDP transport for a rollback session. Each packet carries every local pad
    the peer has not acknowledged, so a lost packet is covered by the next one
-   and there is no resend. */
+   (and waits repeat the latest packet on a timer). */
 enum {
     RECOMP_NETPLAY_PAD_BYTES = 18u,
-    RECOMP_NETPLAY_HEADER_BYTES = 34u,
+    RECOMP_NETPLAY_HEADER_BYTES = 39u,
+    RECOMP_NETPLAY_GOODBYE_BYTES = 8u,
+    RECOMP_NETPLAY_ENDED_BYTES = 9u,
     /* A run of identical pads: its length, then the pad. */
     RECOMP_NETPLAY_RUN_BYTES = 1u + RECOMP_NETPLAY_PAD_BYTES,
     RECOMP_NETPLAY_MAX_PADS = RECOMP_ROLLBACK_HISTORY,
@@ -30,10 +32,12 @@ enum {
     RECOMP_NETPLAY_MICRO_SLEW_DIV = 16u,
     /* Desync checks a side keeps to compare with the other's newest. */
     RECOMP_NETPLAY_CHECKS = 8u,
+    RECOMP_NETPLAY_CHECK_INTERVAL = 30u,
     /* Per-span hashes of a desync check frame, sent once a side finds a desync. */
     RECOMP_NETPLAY_SPANS = 6u,
-    RECOMP_NETPLAY_SPANS_BYTES = 8u + 8u * RECOMP_NETPLAY_SPANS,
+    RECOMP_NETPLAY_SPANS_BYTES = 12u + 8u * RECOMP_NETPLAY_SPANS,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
+    RECOMP_NETPLAY_DEFAULT_BUDGET = 2u,
 };
 
 /* An IPv4 or IPv6 address and its port. family is 4 with the address in
@@ -86,6 +90,9 @@ typedef struct RecompNetplay {
     uintptr_t socket;
     bool socket_ipv6; /* AF_INET6 with IPV6_V6ONLY off, so it reaches IPv4 peers too */
     RecompNetAddr peer;
+    uint32_t session_id;   /* 32-bit match identifier carried by every session packet */
+    uint8_t local_budget;  /* this side's hidden-frame budget (1..4); 0 sends default 2 */
+    uint8_t peer_budget;   /* the other side's reported budget (1..4); 0 until received */
     bool peer_seen;
     uint32_t peer_ack;     /* local pads the peer holds */
     uint32_t peer_frame;   /* the peer's next frame when it last sent */
@@ -102,11 +109,13 @@ typedef struct RecompNetplay {
     /* When the peer's first packet came; a pad first sent before then would
        time the peer's start-up, not the round trip. */
     uint64_t contact_ms;
+    uint64_t rtt_64, rtt_jitter_64; /* the next two in 1/64 ms */
     uint32_t rtt_ms; /* smoothed over the last few samples */
     uint32_t rtt_jitter_ms; /* smoothed mean deviation of pad round trip */
+    uint32_t rtt_samples; /* number of RTT samples accepted in this session */
     bool rtt_known;
     bool peer_left; /* the other runner said goodbye */
-    bool peer_ended; /* the other runner's session failed, but it stays in the match */
+    bool peer_ended; /* the other runner's session ended, but it stays in the match */
     uint8_t peer_end_reason; /* the reason byte its goodbye carried; 0 when none came */
     /* Desync checks: hashes of guest RAM at frames both sides' pads are
        known for. Each packet carries this side's newest; frame 0 is none. */
@@ -135,6 +144,9 @@ void recomp_netplay_close(RecompNetplay *net);
    desync checks) and keeps the socket, the peer's address and the matchmaker's
    address and tokens. */
 void recomp_netplay_reset_session(RecompNetplay *net);
+/* Deterministic 32-bit session identifier derived from the shared RNG seed
+   inputs both sides hold at session start (excluding the per-side batch). */
+uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq);
 /* True for a profile name that is not allowed online, or one too long to
    check. Takes UTF-8. */
 bool recomp_netplay_name_banned(const char *name);
@@ -145,9 +157,8 @@ bool recomp_netplay_chat_banned(const char *message);
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage);
 /* Tells the peer this runner is quitting or timed out on it (leaving), or
-   that only its session failed, a few times since UDP may drop one. A failed
-   session's nonzero reason byte rides a 5-byte copy ahead of the 4-byte one,
-   which older runners still read. */
+   that its session ended while staying in the match, a few times since UDP
+   may drop one. Each packet carries this session's 32-bit session_id. */
 void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving, uint8_t reason);
 /* Sends this side's per-span hashes of a desync check frame, a few times since UDP may
    drop one, so the other side's log names the spans that differ. */
@@ -178,12 +189,13 @@ bool recomp_netplay_own_check(const RecompNetplay *net, uint64_t *mine);
 
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage, uint8_t *packet);
-/* RECOMP_NETPLAY_SPANS_BYTES: magic, frame, then each span's hash. */
-size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS],
-    uint8_t *packet);
-/* False for a malformed packet, which changes nothing. A goodbye sets peer_left, a failed
-   session's goodbye peer_ended (its 5-byte form sets peer_end_reason), and a
-   spans packet peer_span_frame and peer_spans. */
+/* RECOMP_NETPLAY_SPANS_BYTES: magic, session_id, frame, then each span's hash. */
+size_t recomp_netplay_encode_spans(uint32_t session_id, uint32_t frame,
+    const uint64_t spans[RECOMP_NETPLAY_SPANS], uint8_t *packet);
+/* False for a malformed or wrong-session packet, which changes nothing (and
+   does not count as peer contact). A goodbye sets peer_left, an ended packet
+   sets peer_ended (and peer_end_reason when nonzero), and a spans packet sets
+   peer_span_frame and peer_spans. */
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *session,
     const uint8_t *packet, size_t size);
 

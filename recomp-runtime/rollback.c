@@ -35,15 +35,43 @@ static RecompInputGamepad canonical(RecompInputGamepad pad)
 bool recomp_rollback_add_local(RecompRollbackSession *s, const RecompInputGamepad *pad)
 {
     if (!fits(s, s->local_count)) return false;
-    s->local[s->local_count++ % HISTORY] = canonical(*pad);
+    RecompInputGamepad clean = canonical(*pad);
+    /* Remember the unmerged raw pad so a button held into the next gap is not
+       counted as newly pressed, and a merged tap does not look held. */
+    const uint16_t raw_buttons = (uint16_t)(clean.buttons & (uint16_t)~RECOMP_ROLLBACK_STOP_BUTTON);
+    s->prev_buttons = raw_buttons;
+    for (size_t i = 0u; i < 6u; ++i) s->prev_analog[i] = clean.analog_buttons[i];
+    clean.buttons |= s->gap_buttons;
+    s->gap_buttons = 0u;
+    for (size_t i = 0u; i < 6u; ++i) {
+        if (s->gap_analog[i] > clean.analog_buttons[i]) clean.analog_buttons[i] = s->gap_analog[i];
+        s->gap_analog[i] = 0u;
+    }
+    s->local[s->local_count++ % HISTORY] = clean;
     return true;
+}
+
+void recomp_rollback_note_local(RecompRollbackSession *s, const RecompInputGamepad *pad)
+{
+    const RecompInputGamepad clean = canonical(*pad);
+    const uint16_t buttons = (uint16_t)(clean.buttons & (uint16_t)~RECOMP_ROLLBACK_STOP_BUTTON);
+    s->gap_buttons |= (uint16_t)(buttons & (uint16_t)~s->prev_buttons);
+    s->prev_buttons = buttons;
+    for (size_t i = 0u; i < 6u; ++i) {
+        const bool newly = clean.analog_buttons[i] != 0u && s->prev_analog[i] == 0u;
+        if ((newly || s->gap_analog[i] != 0u) && clean.analog_buttons[i] > s->gap_analog[i])
+            s->gap_analog[i] = clean.analog_buttons[i];
+        s->prev_analog[i] = clean.analog_buttons[i];
+    }
 }
 
 bool recomp_rollback_local_due(RecompRollbackSession *s, uint32_t input_delay)
 {
     const RecompInputGamepad neutral = {0};
-    while (s->local_count < s->frame + input_delay)
-        if (!recomp_rollback_add_local(s, &neutral)) return false;
+    while (s->local_count < s->frame + input_delay) {
+        if (!fits(s, s->local_count)) return false;
+        s->local[s->local_count++ % HISTORY] = neutral;
+    }
     return s->local_count == s->frame + input_delay;
 }
 

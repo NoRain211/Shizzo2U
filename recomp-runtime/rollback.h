@@ -33,6 +33,12 @@ typedef struct RecompRollbackSession {
     RecompInputGamepad local[RECOMP_ROLLBACK_HISTORY];
     RecompInputGamepad remote[RECOMP_ROLLBACK_HISTORY];
     RecompInputGamepad used[RECOMP_ROLLBACK_HISTORY]; /* remote pad each frame ran with */
+    /* Newly pressed buttons seen while queued pads drain after a delay drop;
+       merged into the next pad queued by recomp_rollback_add_local. */
+    uint16_t gap_buttons;
+    uint8_t gap_analog[6];  /* face, Black, White; triggers (6..7) and sticks use the newest value */
+    uint16_t prev_buttons;
+    uint8_t prev_analog[6]; /* last sampled pad before merging gap presses */
 } RecompRollbackSession;
 
 /* Both sides must use the same input delay; its first frames are neutral.
@@ -45,6 +51,11 @@ bool recomp_rollback_add_local(RecompRollbackSession *session, const RecompInput
    the caller reads one pad and adds it. Slots a larger delay opened are
    filled neutral first, never with extra reads of the local pad. */
 bool recomp_rollback_local_due(RecompRollbackSession *session, uint32_t input_delay);
+/* Samples a local pad during a delay-drop gap (when recomp_rollback_local_due
+   is false): latches buttons newly pressed since the previous sample so
+   recomp_rollback_add_local merges them into the next queued pad. Sticks and
+   triggers are not latched and use the newest value. */
+void recomp_rollback_note_local(RecompRollbackSession *session, const RecompInputGamepad *pad);
 bool recomp_rollback_add_remote(RecompRollbackSession *session, const RecompInputGamepad *pad);
 bool recomp_rollback_can_run(const RecompRollbackSession *session);
 /* The frame to load and run again, or RECOMP_ROLLBACK_NONE. The session

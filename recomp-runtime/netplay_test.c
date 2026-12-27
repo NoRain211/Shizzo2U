@@ -89,6 +89,10 @@ int main(void)
         check("identical pads decode", recomp_netplay_decode(&dst_net, &dst, packet, size) &&
             dst.remote_count == 60u && dst.remote[0].buttons == 0x30u && dst.remote[59].buttons == 0x30u &&
             dst.remote[59].thumb_ly == -0x3000 && dst.remote[59].analog_buttons[3] == 0xffu);
+        // The next slot still holds an old pad that looks the same; a pad not read yet must not go out.
+        src.local[60] = src.local[59];
+        size = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("an old pad does not join the run", packet[20] == 60u && packet[RECOMP_NETPLAY_HEADER_BYTES] == 60u);
 
         // identical, distinct, identical: four runs of 7, 1, 1 and 9.
         memset(&src_net, 0, sizeof src_net);
@@ -205,6 +209,8 @@ int main(void)
     // Desync checks: each packet carries the newest; a side compares the frames it also hashed.
     memset(&net_a, 0, sizeof net_a);
     memset(&net_b, 0, sizeof net_b);
+    a.frame = 300u;
+    b.local_count = 300u;
     uint64_t mine = 0u;
     size = recomp_netplay_encode(&net_a, &a, 0, packet);
     check("no check yet", recomp_netplay_decode(&net_b, &b, packet, size) && net_b.peer_check_frame == 0u &&
@@ -233,7 +239,7 @@ int main(void)
             0x1122334455667788ull, 0x99aabbccddeeff00ull,
         };
         uint8_t spans_packet[RECOMP_NETPLAY_SPANS_BYTES + 1u];
-        const size_t spans_size = recomp_netplay_encode_spans(30u, spans, spans_packet);
+        const size_t spans_size = recomp_netplay_encode_spans(net_b.session_id, 30u, spans, spans_packet);
         check("spans packet size", spans_size == RECOMP_NETPLAY_SPANS_BYTES && spans_size < RECOMP_NETPLAY_MAX_PACKET);
         const uint32_t peer_frame = net_b.peer_check_frame;
         const uint32_t remote_count = b.remote_count;
@@ -242,9 +248,142 @@ int main(void)
         check("spans decode", recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
             net_b.peer_span_frame == 30u && memcmp(net_b.peer_spans, spans, sizeof spans) == 0 &&
             net_b.peer_check_frame == peer_frame && b.remote_count == remote_count);
-        put32(spans_packet + 4, 0u);
+        put32(spans_packet + 8, 0u);
         check("spans of frame 0 rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
             net_b.peer_span_frame == 30u);
+        put32(spans_packet + 8, b.local_count + RECOMP_ROLLBACK_WINDOW + 1u);
+        check("spans past local_count + window rejected",
+            !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) && net_b.peer_span_frame == 30u);
+    }
+
+    // session_id filtering (without contact), frame/check/advantage bounds, and budget byte.
+    {
+        static RecompRollbackSession src, dst;
+        static RecompNetplay src_net, dst_net;
+        const uint32_t id1 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u);
+        const uint32_t id2 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 1u);
+        check("session id deterministic and distinct per match",
+            id1 == recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u) && id1 != id2 &&
+            id1 != recomp_netplay_session_id(0x11111112u, 0x22222222u, 0x33333333u, 0u) &&
+            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333334u, 0u));
+
+        recomp_rollback_init(&src, 0u);
+        recomp_rollback_init(&dst, 0u);
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        src_net.session_id = id2;
+        dst_net.session_id = id1;
+        src_net.local_budget = 3u;
+        const RecompInputGamepad g = pad(0x12u, 0);
+        recomp_rollback_add_local(&src, &g);
+        const size_t wrong_sz = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("wrong-session D2R2 dropped and does not count as contact",
+            !recomp_netplay_decode(&dst_net, &dst, packet, wrong_sz) &&
+            !dst_net.peer_seen && dst_net.contact_ms == 0u && dst.remote_count == 0u && dst_net.peer_budget == 0u);
+        uint8_t wrong_by[RECOMP_NETPLAY_GOODBYE_BYTES];
+        put32(wrong_by, GOODBYE_MAGIC);
+        put32(wrong_by + 4, id2);
+        check("wrong-session D2BY dropped",
+            !recomp_netplay_decode(&dst_net, &dst, wrong_by, sizeof wrong_by) &&
+            !dst_net.peer_left && !dst_net.peer_seen);
+        uint8_t wrong_en[RECOMP_NETPLAY_ENDED_BYTES];
+        put32(wrong_en, ENDED_MAGIC);
+        put32(wrong_en + 4, id2);
+        wrong_en[8] = 3u;
+        check("wrong-session D2EN dropped",
+            !recomp_netplay_decode(&dst_net, &dst, wrong_en, sizeof wrong_en) &&
+            !dst_net.peer_ended && dst_net.peer_end_reason == 0u && !dst_net.peer_seen);
+        uint8_t wrong_sp[RECOMP_NETPLAY_SPANS_BYTES];
+        const uint64_t spans[RECOMP_NETPLAY_SPANS] = {1u, 2u, 3u, 4u, 5u, 6u};
+        recomp_netplay_encode_spans(id2, 1u, spans, wrong_sp);
+        check("wrong-session D2SP dropped",
+            !recomp_netplay_decode(&dst_net, &dst, wrong_sp, sizeof wrong_sp) &&
+            dst_net.peer_span_frame == 0u && !dst_net.peer_seen);
+
+        // Matching session_id: budget byte decodes; invalid budget bytes rejected.
+        src_net.session_id = id1;
+        const size_t ok_sz = recomp_netplay_encode(&src_net, &src, 0, packet);
+        packet[38] = 0u;
+        check("budget 0 rejected", !recomp_netplay_decode(&dst_net, &dst, packet, ok_sz) && !dst_net.peer_seen);
+        packet[38] = 5u;
+        check("budget 5 rejected", !recomp_netplay_decode(&dst_net, &dst, packet, ok_sz) && !dst_net.peer_seen);
+        packet[38] = 3u;
+        check("matching D2R2 decodes with budget",
+            recomp_netplay_decode(&dst_net, &dst, packet, ok_sz) && dst_net.peer_seen &&
+            dst_net.peer_budget == 3u && dst.remote_count == 1u);
+
+        // Unset local_budget encodes default 2.
+        src_net.local_budget = 0u;
+        src.frame = 1u;
+        const size_t def_sz = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("unset budget sends default 2", packet[38] == RECOMP_NETPLAY_DEFAULT_BUDGET &&
+            recomp_netplay_decode(&dst_net, &dst, packet, def_sz) && dst_net.peer_budget == 2u);
+
+        // Out-of-order older packet does not overwrite newer peer_budget.
+        src_net.local_budget = 1u;
+        src.frame = 2u;
+        const size_t newer_sz = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("newer frame updates budget",
+            recomp_netplay_decode(&dst_net, &dst, packet, newer_sz) && dst_net.peer_budget == 1u);
+        src_net.local_budget = 4u;
+        src.frame = 1u;
+        const size_t older_sz = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("older out-of-order frame keeps newer budget",
+            recomp_netplay_decode(&dst_net, &dst, packet, older_sz) && dst_net.peer_budget == 1u);
+
+        // Frame bound: local_count + window accepted; local_count + window + 1 rejected.
+        recomp_rollback_init(&src, 0u);
+        recomp_rollback_init(&dst, 0u);
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        src_net.session_id = dst_net.session_id = id1;
+        dst.local_count = 30u;
+        src.frame = 30u + RECOMP_ROLLBACK_WINDOW + 1u;
+        const size_t high_frame = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("frame past local_count + window rejected",
+            !recomp_netplay_decode(&dst_net, &dst, packet, high_frame) && !dst_net.peer_seen && dst_net.peer_frame == 0u);
+        src.frame = 30u + RECOMP_ROLLBACK_WINDOW;
+        const size_t edge_frame = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("frame at local_count + window accepted",
+            recomp_netplay_decode(&dst_net, &dst, packet, edge_frame) && dst_net.peer_frame == 38u);
+
+        // Check frame bounds: > frame or non-check frame below frame rejected; 1, 30*k, and stop (== frame) accepted.
+        src.frame = 35u;
+        recomp_netplay_add_check(&src_net, 36u, 0x1111u);
+        check("check_frame above frame rejected",
+            !recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 0, packet)) &&
+            dst_net.peer_check_frame == 0u);
+        recomp_netplay_add_check(&src_net, 17u, 0x2222u);
+        check("non-check frame below frame rejected",
+            !recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 0, packet)) &&
+            dst_net.peer_check_frame == 0u);
+        recomp_netplay_add_check(&src_net, 1u, 0x3333u);
+        check("check_frame 1 accepted",
+            recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 0, packet)) &&
+            dst_net.peer_check_frame == 1u);
+        recomp_netplay_add_check(&src_net, 30u, 0x4444u);
+        check("check_frame multiple of 30 accepted",
+            recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 0, packet)) &&
+            dst_net.peer_check_frame == 30u);
+        recomp_netplay_add_check(&src_net, 35u, 0x5555u);
+        check("final stop check_frame == frame accepted",
+            recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 0, packet)) &&
+            dst_net.peer_check_frame == 35u && dst_net.peer_check_hash == 0x5555u);
+
+        // Advantage is clamped to +-RECOMP_ROLLBACK_WINDOW without dropping the packet.
+        recomp_rollback_init(&src, 0u);
+        recomp_rollback_init(&dst, 0u);
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        src_net.session_id = dst_net.session_id = id1;
+        src.frame = 1u;
+        check("positive advantage clamped to +window",
+            recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, 1000, packet)) &&
+            dst_net.peer_samples[0] == (int32_t)RECOMP_ROLLBACK_WINDOW);
+        src.frame = 2u;
+        check("negative advantage clamped to -window",
+            recomp_netplay_decode(&dst_net, &dst, packet, recomp_netplay_encode(&src_net, &src, -1000, packet)) &&
+            dst_net.peer_samples[1] == -(int32_t)RECOMP_ROLLBACK_WINDOW);
     }
 
     // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
@@ -265,20 +404,27 @@ int main(void)
         net_b.match.cookie[3] == 0xa5u);
     check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
-        net_b.peer_span_frame == 0u && !recomp_netplay_own_check(&net_b, &mine));
+        net_b.peer_span_frame == 0u && net_b.session_id == 0u && net_b.peer_budget == 0u &&
+        !recomp_netplay_own_check(&net_b, &mine));
 
-    // A failed session's goodbye: 4 bytes from an older runner, 5 with its reason.
+    // A session-ended packet carries session_id and reason (9 bytes).
     {
-        uint8_t ended[6] = {0};
+        uint8_t ended[RECOMP_NETPLAY_ENDED_BYTES + 1u] = {0};
+        net_b.session_id = 0x12345678u;
         put32(ended, ENDED_MAGIC);
-        ended[4] = 2u;
-        check("a 4-byte ended goodbye has no reason", recomp_netplay_decode(&net_b, &b, ended, 4u) &&
+        put32(ended + 4, net_b.session_id);
+        ended[8] = 0u;
+        check("9-byte ended packet with reason 0", recomp_netplay_decode(&net_b, &b, ended, RECOMP_NETPLAY_ENDED_BYTES) &&
             net_b.peer_ended && net_b.peer_end_reason == 0u);
-        check("a 5-byte ended goodbye carries its reason",
-            recomp_netplay_decode(&net_b, &b, ended, 5u) && net_b.peer_end_reason == 2u);
-        check("the 4-byte copy keeps the reason",
-            recomp_netplay_decode(&net_b, &b, ended, 4u) && net_b.peer_end_reason == 2u);
-        check("a 6-byte ended goodbye is malformed", !recomp_netplay_decode(&net_b, &b, ended, 6u));
+        ended[8] = 2u;
+        check("9-byte ended packet carries its reason",
+            recomp_netplay_decode(&net_b, &b, ended, RECOMP_NETPLAY_ENDED_BYTES) && net_b.peer_end_reason == 2u);
+        ended[8] = 0u;
+        check("a reason-0 copy keeps the prior reason",
+            recomp_netplay_decode(&net_b, &b, ended, RECOMP_NETPLAY_ENDED_BYTES) && net_b.peer_end_reason == 2u);
+        check("a 4-byte or 10-byte ended packet is malformed",
+            !recomp_netplay_decode(&net_b, &b, ended, 4u) &&
+            !recomp_netplay_decode(&net_b, &b, ended, RECOMP_NETPLAY_ENDED_BYTES + 1u));
         recomp_netplay_reset_session(&net_b);
         check("reset clears the reason", !net_b.peer_ended && net_b.peer_end_reason == 0u);
     }
@@ -449,6 +595,20 @@ int main(void)
             rx.rtt_jitter_ms > 0u);
         recomp_netplay_reset_session(&rx);
         check("reset clears the jitter", rx.rtt_jitter_ms == 0u && !rx.rtt_known);
+        // Round trips that alternate between 50 and 56 ms: about 53 ms, with 3 ms of jitter.
+        recomp_rollback_init(&sender, 0u);
+        recomp_rollback_init(&receiver, 0u);
+        rx.peer_seen = true;
+        for (uint32_t i = 0u; i < 50u; ++i) {
+            recomp_rollback_add_local(&receiver, &value);
+            recomp_rollback_add_remote(&sender, &value);
+            rx.pads_stamped = i + 1u;
+            rx.pad_sent_ms[i] = netplay_now_ms() - (i % 2u != 0u ? 56u : 50u);
+            size_one = recomp_netplay_encode(&snd, &sender, 0, packet);
+            recomp_netplay_decode(&rx, &receiver, packet, size_one);
+        }
+        check("small jitter counts", rx.rtt_samples == 50u && rx.rtt_ms >= 52u && rx.rtt_ms <= 55u &&
+            rx.rtt_jitter_ms >= 2u && rx.rtt_jitter_ms <= 4u);
     }
 
     // Real sockets on loopback: pads cross both ways.
