@@ -21,6 +21,10 @@ bool recomp_christie_enabled(void);
 /* Her costume for the active Time Attack Tag or Tag Battle ladder, kept
    outside the game's 15-slot stat-indexed table (0x8a388c). */
 bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume);
+/* Runs battle_select_next_opponent (0xcced0) with her among Time Attack's and
+   Tag Battle's opponents. It tail-jumps to each mode's picker, past the manual
+   lookup, and stage_select.c binds it, so that calls this. */
+void recomp_christie_select_opponent(void);
 /* A hash of her installed files, 0 without them: netplay pairs only games
    with the same import. */
 uint64_t recomp_christie_digest(void);

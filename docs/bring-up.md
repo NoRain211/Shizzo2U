@@ -1700,8 +1700,11 @@ costume outside `0x8a388c` via `cpu_costume.c` so Zack's slot stays clean).
 Zack's unlock count for her, single-play usage counters (`0xc48c0`, `0xc8040`)
 save her plays separately, and unlock awards (`0xdc100`..`0xdc640`) check only whether the
 player picked her so beating her as a CPU opponent still awards the player's
-unlocks. These opponent-pool hooks are covered by unit tests and have not yet
-been played live in every ladder mode. The Sparring dummy (`0x28a110`, `0x28a8d0`, `0x97c90`, `0x292050`) receives her
+unlocks. The three Time Attack and Tag Battle pickers are only reached by tail
+jumps from `battle_select_next_opponent` (`0xcced0`), past the manual lookup, so
+`stage_select.c`'s hook there calls `recomp_christie_select_opponent`. Tag Battle's
+fixed pairs (`0x8a3acd == 0`) leave her out when the player picked her, as they
+do every fighter the player picked. The Sparring dummy (`0x28a110`, `0x28a8d0`, `0x97c90`, `0x292050`) receives her
 converted DOA3 dummy actions, 14 combos and menu labels from `dummy.bin`,
 enabling her as a Sparring dummy and in Random (older imports without
 `dummy.bin` keep the player-only restriction).

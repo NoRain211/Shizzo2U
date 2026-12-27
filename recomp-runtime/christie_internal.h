@@ -138,9 +138,7 @@ enum {
     GAME_DATA = 0x0087cfa8u,         /* g_profile_data pointer; single play counts at +0x2c68 */
     PLAY_COUNTS_OFFSET = 0x2c68u,
     SHUFFLE_OPPONENTS = 0x000c3f70u, /* battle_shuffle_opponent_list (Survival Single & Tag) */
-    TIME_ATTACK_SELECT = 0x000ca010u, /* battle_select_opponent_mode4 (Time Attack Single) */
-    TIME_ATTACK_TAG_SELECT = 0x000c7770u, /* battle_select_opponent_mode4_tag */
-    TAG_BATTLE_SELECT = 0x000c7410u, /* battle_select_opponent_mode7 */
+    BATTLE_MODE = 0x0087cfa0u,       /* g_battle_game_mode: 4 Time Attack, 7 Tag Battle */
     FIGHTER_COSTUME = 0x000c6b00u,   /* battle_get_fighter_costume(character, index) */
     TIME_ATTACK_POOL = 0x00692b94u,  /* 14 fighters + 0xff + 1 spare byte before 0x692ba4 */
     STAT_TO_CHAR = 0x006959dcu,      /* 15 characters in stat-index order */

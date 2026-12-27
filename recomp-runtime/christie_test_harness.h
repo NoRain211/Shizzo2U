@@ -21,6 +21,7 @@ enum {
     CHARACTER_ICON = 0x006e1fa8u,
     ICON_CHARACTER = 0x006e1f98u,
     TAG_MATCH = 0x0087d49du,
+    BATTLE_MODE = 0x0087cfa0u,
     PICKS = 0x00855bf4u,
     PLAYER_SIDE = 0x00879bf1u,
     RANKS = 0x008a5730u,

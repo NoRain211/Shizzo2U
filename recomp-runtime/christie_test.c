@@ -207,16 +207,16 @@ void sub_000C8040(void)
     }
 }
 void sub_000C3F70(void) { ++shuffle_calls; }
-void sub_000CA010(void) { ++ta_calls; }
-void sub_000C7770(void)
+/* By game mode, as the game's tail jumps pick 0xca010, 0xc7770 or 0xc7410. */
+void sub_000CCED0(void)
 {
-    ++ta_tag_calls;
-    *b(0x008a3924u) = 0u;
-    for (unsigned i = 0u; i < 10u; ++i) *b(0x008a3a24u + i) = (uint8_t)i;
-}
-void sub_000C7410(void)
-{
-    ++tag_battle_calls;
+    const uint8_t mode = *b(BATTLE_MODE);
+    if (mode == 4u && *b(TAG_MATCH) == 0u) {
+        ++ta_calls;
+        return;
+    }
+    if (mode != 4u && mode != 7u) return;
+    ++*(mode == 7u ? &tag_battle_calls : &ta_tag_calls);
     *b(0x008a3924u) = 0u;
     for (unsigned i = 0u; i < 10u; ++i) *b(0x008a3a24u + i) = (uint8_t)i;
 }

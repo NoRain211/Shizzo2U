@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select.h"
+#include "christie.h"
 #include "overlay_stage_select.h"
 #include "stage_select_voronoi.h"
 #include "host_time.h"
@@ -807,7 +808,6 @@ enum {
 extern void sub_000C4410(void);
 extern void sub_000C60B0(void);
 extern void sub_000C7C80(void);
-extern void sub_000CCED0(void);
 extern void sub_000C7FD0(void);
 
 static uint8_t miyama_current(void)
@@ -855,7 +855,7 @@ static void stage_setup_opponent(void)
     const uint8_t mode = guest_byte(BATTLE_MODE);
     const bool fill = (mode == 7u || (mode == 4u && guest_byte(STAGE_TAG_MATCH))) &&
         guest_byte(OPPONENT_INDEX) == 0u && guest_byte(NEW_COURSE) == 1u;
-    sub_000CCED0();
+    recomp_christie_select_opponent();
     if (fill) {
         const RecompRegisters saved = recomp_runtime.registers;
         const uint32_t flags = recomp_runtime.arithmetic_flags;

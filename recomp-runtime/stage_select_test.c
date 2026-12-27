@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select.h"
+#include "christie.h"
 #include "overlay_stage_select.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
@@ -720,7 +721,7 @@ void sub_000C60B0(void)
     rotation_index = tag_index = team_index = 0u;
     ret(0u);
 }
-void sub_000CCED0(void)
+void recomp_christie_select_opponent(void)
 {
     new_course = 0u;
     ret(123u);

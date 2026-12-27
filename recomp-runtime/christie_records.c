@@ -26,7 +26,7 @@ extern void sub_000C1440(void);
 extern void sub_00127690(void);
 
 enum {
-    BATTLE_MODE = 0x87cfa0u, SURVIVAL_SCORE = 0x878308u,
+    SURVIVAL_SCORE = 0x878308u,
     BONUS_ROWS = 0x8840d0u,
     MAX_TIME = 0x18b820u, TOP = 10, BEST = 3, FIGHTERS = 16,
 };
