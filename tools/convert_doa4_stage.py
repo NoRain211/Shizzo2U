@@ -1371,10 +1371,8 @@ def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None, light_swa
         "scenery": scenery_cfg,
     }
     if glow:
-        # shortcut: half of DOA4's gain, since DOA2U's costumes are brighter than DOA4's and white ones
-        # would glow all over. Use all of it once the glow can leave the fighters out.
         threshold, gain, radius = glow
-        lighting["glow"] = {"threshold": threshold, "gain": [round(c / 2, 4) for c in gain], "radius": radius}
+        lighting["glow"] = {"threshold": threshold, "gain": gain, "radius": radius}
     return lighting
 
 
@@ -1441,7 +1439,8 @@ def _ray_lighting() -> Dict[str, object]:
 
 # Measured in DOA4's light and fog tables (docs/stages.md, section 4.1). AQU's entry is for another
 # place than its file holds: one lamp 20 m off and black fog, over a mat under an open sky.
-# shortcut: the fighters go without fog; DOA2U's has one color, and DOA4's use on fighters is not checked.
+# shortcut: the fighters go without fog. DOA4's materials ask for it (0x34 is 1), but its black clothes show none
+# in Kyoto and at the Opera; find out why before adding it.
 DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
     "NY": _lighting(
         (0.4, 0.35, 0.3), (0.5, 0.45, 0.4), [_sun(0x0A00, yaw, (1.0, 1.0, 1.0)) for yaw in (0x8000, 0xC000, 0, 0x4000)],

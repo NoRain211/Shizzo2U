@@ -411,7 +411,7 @@ Suggested `stage.json` schema (tiered by milestone):
     secondary ambient-only oscillating rigs selected per surface).
     `glow` adds bloom (section 4.1): `threshold` RGB, `gain` RGB (default
     1, all `0` off) and `radius` (blur deviation in 120ths of the screen's width,
-    default `4.0`).
+    default `4.0`). Only stage materials glow, not the fighters.
   - `wind`: now `effects.wind`, a raw `wind_gust_configure` record (section 2.6).
   - `floor_mirror` (optional): reflection plane Y + alpha for water/polished
     floors using the existing `floor_mirror_*` pipeline.
@@ -698,7 +698,7 @@ whose fight is not at its origin.
   around the camera, and the converter reproduces that grid (`obj 2` within
   `50 m`, `obj 1` beyond `50 m`).
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
-  color levels are left out; bloom is converted (section 4.1). DOA4's
+  color levels are not used on these stages; glow is converted (section 4.1). DOA4's
   collision files do not fit these stages (`AQU` and `POL` ship the same test
   arena), so the walls are measured.
 
@@ -747,8 +747,7 @@ and `lighting.glow` for `CP`, `POL`, `TS2` and `RAY` (`NY` and `KYR` have none).
 DOA4 lights the fighters apart from the scenery, and so does the conversion: a stage
 with `scenery` lights also gives its `lights` to the fighters' own light table
 (`0x00116c30`, else the unused ID's row at `0x006cf4b8`). They are half as bright as
-DOA4's, whose materials take half of a light. The glow's gain is halved too, or white
-costumes would glow all over. `AQU`
+DOA4's, whose materials take half of a light. `AQU`
 has a default daylight: its entry, one lamp 20 m away and black fog, is for another
 place than its file holds. A stage that is not measured gets the same default.
 
@@ -765,7 +764,26 @@ pixel into that image and bends its coordinates with the active ripple texture.
 `lighting.glow` runs through the game's bloom at frame hook `5` (`0x0025ef80`,
 per-slot bloom at `0x007ae308`): each channel at or over its `threshold`
 spills `channel * gain`, blurred with deviation `radius` (in 120ths of the screen's
-width) and added over the frame.
+width) and added over the frame. The values are DOA4's (request `0x824470d8`, bright
+pass `0x82447390`, additive composite `0x82447640`). It blurs in 11 (`POL`), 5 (`TS2`),
+3 (`CP`) and 1 (`RAY`) passes; one pass of the combined deviation differs by at most
+5 of 255 levels, so ours has one.
+
+DOA4 filters the finished frame, so its fighters glow a little as well. Ours do not,
+which is a choice: DOA2U's white cloth has a blue tint (its material takes 1.3 of blue
+light and 1.1 of red and green; DOA4's takes the same of each), so blue alone passes the
+threshold and the cloth gets a violet halo. On `POL` and `TS2`, whose thresholds are
+below lit white cloth and skin, fighters would burn out. While the stage is drawn, the
+back buffer's alpha is a mask: stage surfaces write 1 and everything else 0
+(`submit_glow_masked` in `d3d8_adapter.c`), so a sign does not glow through a fighter in
+front of it either. Blended draws, such as hair tips, leave the mask as it is.
+
+**Depth of field and color levels.** These stages use neither. Depth of field
+(`0x8243f828`) needs `0x82c3d380`, which a fight clears (`0x8250dd30`) and only one
+other stage (`0x825fef00`) and the opcode `80` of cinematic scripts (`0x823713e0`) set,
+or `0x8319260c`, set in a state that is not identified. No versus intro or win pose was
+found to start such a script, which is not proof that none does. Only stage `12` asks
+for color levels (`0x82577b38`).
 
 **Casino scripts.** DOA4's stage code draws some objects in turn (tables at
 `0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's

@@ -85,9 +85,11 @@ typedef struct RecompStageScenery {
     RecompStageProjector projectors[STAGE_PROJECTOR_MAX];
 } RecompStageScenery;
 
-/* What the game's bright pass keeps while enabled: channels at or over the threshold, times gain. */
+/* What the game's bright pass keeps while enabled: channels at or over the threshold, times gain.
+   While masked, the back buffer's alpha says which pixels may glow: a stage surface writes 1,
+   anything else 0, so a fighter neither glows nor lets a sign behind it through. */
 typedef struct RecompStageGlow {
-    bool enabled;
+    bool enabled, masked;
     float threshold[3], gain[3];
 } RecompStageGlow;
 

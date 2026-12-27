@@ -257,9 +257,11 @@ typedef struct RecompD3dPresenterDrawCommand {
        The threshold is stage-0 C0 in packed ARGB; UV0 is the only coordinate. */
     bool bright_pass;
     uint32_t bright_pass_threshold;
-    /* Instead: t0 * gain in the channels where t0 is at or over the threshold. */
+    /* Instead: t0 * gain in the channels where t0, times its alpha (glow_alpha), is at or over the threshold. */
     bool bright_pass_linear;
     float bright_pass_gain[3];
+    /* RecompStageGlow.masked: 1 writes alpha 1, 2 writes alpha 0; 0 leaves the draw's own. */
+    uint8_t glow_alpha;
     /* Two-stage tint: l = dot(t0.rgb, c0.rgb), output saturate(c1 * l) for RGB
        and alpha. Factors are stage-0 C0 and stage-1 C0 in packed ARGB. */
     bool luminance_tint;
