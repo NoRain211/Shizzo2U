@@ -84,17 +84,19 @@ static bool testHazeSnapshot()
         passed &= quad(200, 100, 0, 40, 40, true);           // haze
         passed &= quad(0, 0, 0xffff0000u, 0, 0, false, true); // a sprite in another target
         passed &= quad(260, 100, 0, 220, 120, true);         // haze over the haze before it
+        passed &= quad(260, 180, 0, 280, 120, true);         // haze right after: shares that copy, so it misses the last haze
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
         present.data.present = {5, 1};
         passed &= expect("haze snapshot present", d3d_backend_submit(presenter, &present));
         passed &= expect("destroy haze snapshot", d3d_backend_destroy(&presenter));
         if (FILE *file = std::fopen(path, "rb")) {
-            const char *names[] = {"haze over red", "haze over green", "plain read of haze", "haze", "haze after an offscreen draw"};
-            for (unsigned i = 0; i < 5; ++i) {
+            const char *names[] = {"haze over red", "haze over green", "plain read of haze", "haze", "haze after an offscreen draw", "shared copy"};
+            for (unsigned i = 0; i < 6; ++i) {
                 unsigned char bgr[3]{};
-                std::fseek(file, 54 + (239 - 120) * 960 + (40 + i * 60) * 3, SEEK_SET);
+                std::fseek(file, 54 + (239 - (i == 5 ? 200 : 120)) * 960 + (i == 5 ? 280 : 40 + i * 60) * 3, SEEK_SET);
                 passed &= std::fread(bgr, 1, 3, file) == 3;
-                const bool pixel_ok = bgr[0] < 10 && (i == 0 ? bgr[2] > 245 && bgr[1] < 10 : bgr[1] > 245 && bgr[2] < 10);
+                const bool pixel_ok = bgr[0] < 10 && (i == 5 ? bgr[1] < 10 && bgr[2] < 10
+                    : i == 0 ? bgr[2] > 245 && bgr[1] < 10 : bgr[1] > 245 && bgr[2] < 10);
                 if (!pixel_ok) std::fprintf(stderr, "FAIL %s BGR=%u,%u,%u\n", names[i], bgr[0], bgr[1], bgr[2]);
                 passed &= pixel_ok;
             }
