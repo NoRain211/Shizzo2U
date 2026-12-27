@@ -4889,7 +4889,6 @@ int main(int argc, char **argv)
         {"screen_space_offset_scissor", [] { return testScreenSpaceOffsetAndScissor(); }, false},
         {"bright_pass", [] { return testBrightPass(); }, false},
         {"distortion", [] { return testDistortion(); }, false},
-        {"haze_snapshot", [] { return testHazeSnapshot(); }, false},
         {"stage_effect", [] { return testStageEffect(); }, false},
         {"volume", [] { return testVolume(); }, false},
         {"volume_filtered", [] { return testVolume(true); }, false},
@@ -4929,6 +4928,8 @@ int main(int argc, char **argv)
 #ifdef RECOMP_TEST_D3D11
         {"device_recovery", [] { return testDeviceRecovery(); }, false},
 #endif
+        // After visibility, as device_recovery.
+        {"haze_snapshot", [] { return testHazeSnapshot(); }, false},
     };
 
     unsigned ran = 0u;
