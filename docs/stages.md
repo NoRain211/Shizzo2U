@@ -693,8 +693,10 @@ whose fight is not at its origin.
   DOA4 also gives 67 volumes of `SNY_DAT.BIN` an alpha each and ties them to
   the Dojo's objects (`0x826540b8`). How it uses them was not read, and they
   are not converted.
+- **Crash Club floor.** The dots under the glass (`obj 171`) are drawn before the
+  neon grid (`obj 192`), as in DOA4, so they do not cover it.
 - **Tatami.** `AQU` holds two mats (`obj 2` detailed, `obj 1` flat LOD) and a
-  sky dome (`obj 0`); DOA4's `0x8256c450` tiles the mats across `[-128, +128] m`
+  sky dome (`obj 0`, left out); DOA4's `0x8256c450` tiles the mats across `[-128, +128] m`
   around the camera, and the converter reproduces that grid (`obj 2` within
   `50 m`, `obj 1` beyond `50 m`).
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
@@ -751,9 +753,17 @@ and `lighting.glow` for `CP`, `POL`, `TS2` and `RAY` (`NY` and `KYR` have none).
 DOA4 lights the fighters apart from the scenery, and so does the conversion: a stage
 with `scenery` lights also gives its `lights` to the fighters' own light table
 (`0x00116c30`, else the unused ID's row at `0x006cf4b8`). They are half as bright as
-DOA4's, whose materials take half of a light. `AQU`
-has a default daylight: its entry, one lamp 20 m away and black fog, is for another
-place than its file holds. A stage that is not measured gets the same default.
+DOA4's, whose materials take half of a light. A stage that is not measured gets a
+default daylight. `AQU` is a black void with one lamp over the fight and black fog
+from 10 m to 30 m.
+
+DOA4's fog covers the fighters too. DOA2U has one linear ramp for them, so
+`lighting.fog` takes the slope of DOA4's ramp from `near` to `middle`, and the color
+it has 5 m from the camera. It misses the change of color with distance.
+
+**Shadows.** `shadow_intensity` is measured in frames of DOA4 for each stage
+(`DOA4_STAGE_META`), except `RAY`, which has the default `0.25`. The Opera House has no
+visible fighter shadow, so it has `0`. DOA4's shadows have a softer edge than DOA2U's.
 
 **Wet road and glow** (`recomp-runtime/custom_stage_screen.c`). On Casino Street,
 DOA4 draws the half-transparent street (shader 35) over an opaque water sheet
@@ -872,10 +882,10 @@ alloc `0x8256c348`, shadow pass `0x8256c9b8`.
   tiles `[-128, +128] m` around the camera with detailed `obj 2` inside `50 m`
   (`dist^2 < 2500`, 121 placements) and flat LOD `obj 1` beyond `50 m` (968
   batched outer tiles) (`converted`).
-- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)`
-  (`not converted`, static `782 m` dome stays centered on the `8 m` arena).
-- Light 0 `(x, z)` tracking fighter/camera center (`0x8256c160`) (`not converted`;
-  stage uses static daylight lighting).
+- Sky dome `obj 0` (`0x8256c888`) translated to `(camera.x, 0, camera.z)`:
+  left out, since DOA4's black fog hides all of it.
+- Light 0 is put over the middle of the fight at each round reset (`0x8256c160`).
+  The conversion keeps it over the origin, where each round starts.
 - Fighter floor-dust particles (`0x826e3930`/`0x82706050` init, 300-particle
   pool in `0x8256c348`, `0x827061d0`/`0x82706e70` update, `0x8256caf0` draw;
   scale `0.35`, tint `255, 235, 210` at `0x82ba5ef0`/`0x82ba5ff8`): `converted`

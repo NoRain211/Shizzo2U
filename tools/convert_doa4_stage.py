@@ -1221,6 +1221,10 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                     sheet_parts = [p._replace(maps=(), flags=MIRROR | UNFOGGED, blend=False, floor_blend=False) for p in cand[2]]
                     candidates.append([sheet_vb, cand[1], sheet_parts, _vb_bounds(sheet_vb, stride), cand[4]])
                     cand[2] = [p._replace(blend=True, floor_blend=True) for p in cand[2]]
+            if stage_code == "RAY" and obj_idx == 171:
+                # The dance floor's dots lie under its neon grid (obj 192), which the depth sort does not know.
+                for cand in own:
+                    cand[2] = [p._replace(under_floor=True) for p in cand[2]]
             candidates.extend(own)
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
@@ -1456,10 +1460,13 @@ def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None, light_swa
         "middle": middle, "middle_color": [round(c / 255, 4) for c in middle_color], "near": near, "amount": amount}}
     if light_sway:
         scenery_cfg["light_sway"] = light_sway
+    # The fighters stand in the same haze. DOA2U has one straight ramp, so take DOA4's slope, and its color 5 m away.
+    haze = min(1.0, max(0.0, (5.0 - near) / (middle - near))) if amount else 0.0
     lighting = {
         # A DOA4 material takes half of a light (its diffuse color is 0.5); DOA2U's take all of it.
         "ambient": ambient, "lights": [{**light, "diffuse": [round(c / 2, 4) for c in light["diffuse"]]} for light in fighters],
-        "fog": {"mode": 0},
+        "fog": {"mode": 3, "color": [round(c / 255 * haze, 4) for c in middle_color],
+                "near": near, "far": round(near + (middle - near) / amount, 3)} if amount else {"mode": 0},
         "scenery": scenery_cfg,
     }
     if glow:
@@ -1529,11 +1536,14 @@ def _ray_lighting() -> Dict[str, object]:
     return base
 
 
-# Measured in DOA4's light and fog tables (docs/stages.md, section 4.1). AQU's entry is for another
-# place than its file holds: one lamp 20 m off and black fog, over a mat under an open sky.
-# shortcut: the fighters go without fog. DOA4's materials ask for it (0x34 is 1), but its black clothes show none
-# in Kyoto and at the Opera; find out why before adding it.
+# Measured in DOA4's light and fog tables (docs/stages.md, section 4.1).
 DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
+    # A black void: each round DOA4 puts the lamp over the middle of the fight (0x8256c160).
+    "AQU": _lighting(
+        (0.22, 0.25, 0.25), (0.0, 0.0, 0.0), [_lamp((0.0, 5.2, 0.0), (0.85, 0.85, 0.83), (0.03, 0.005, 0.0119), 46.5)],
+        (50.0, (0, 0, 0), 30.0, (0, 0, 0), 10.0, 1.0),
+        (0.41, 0.41, 0.41), [_sun(0, 0x1800, (1.09, 1.06, 0.95)), _sun(0x0400, 0x9A00, (0.35, 0.4, 0.5)),
+                             _sun(0x0200, 0xDA00, (0.58, 0.58, 0.49)), _sun(0x0400, 0x5C00, (0.55, 0.55, 0.48))]),
     "NY": _lighting(
         (0.4, 0.35, 0.3), (0.5, 0.45, 0.4), [_sun(0x0A00, yaw, (1.0, 1.0, 1.0)) for yaw in (0x8000, 0xC000, 0, 0x4000)],
         (12000.0, (255, 255, 255), 200.0, (110, 136, 204), 0.0, 0.5),
@@ -1580,18 +1590,19 @@ _DEFAULT_LIGHTING = _lighting(
     (10000.0, (0, 0, 0), 5000.0, (0, 0, 0), 5000.0, 0.0),
     (0.38, 0.38, 0.38), [_sun(0x1600, 0, (0.95, 0.95, 0.95)), _sun(0xCE00, 0, (0.3, 0.3, 0.3))])
 
+# "shadow": how much of the floor's light a fighter's shadow takes, measured in DOA4 frames.
 # "room": the camera stays between the walls, as DOA4's does (0x8231f450), and under this height.
 # shortcut: heights chosen to clear the ceiling (KYR, 3.0) and the partitions that hang between the
 # Dojo's rooms (NY, 2.42). DOA4's own limits, if it has any here, were not found.
 DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
-    "AQU": {"name": "DOA4 Tatami", "thumbnail_stage_id": 15},
+    "AQU": {"name": "DOA4 Tatami", "shadow": 0.45, "thumbnail_stage_id": 15},
     "KYR": {"name": "DOA4 Kyoto Room", "thumbnail_stage_id": 8, "fade_walls": True, "room": 2.7},
-    "POL": {"name": "DOA4 Opera House", "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10},
+    "POL": {"name": "DOA4 Opera House", "shadow": 0.0, "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10},
     # The origin is on the median. The fight is in the lane beside it.
-    "CP": {"name": "DOA4 Casino Street", "origin": (4.4, 0.1, 0.0), "fade_walls": True},
+    "CP": {"name": "DOA4 Casino Street", "shadow": 0.4, "origin": (4.4, 0.1, 0.0), "fade_walls": True},
     "NY": {"name": "DOA4 Dojo", "fade_walls": True, "room": 2.3},
     "RAY": {"name": "DOA4 The Crash Club", "fade_walls": True},
-    "TS2": {"name": "DOA4 Temple Hall", "fade_walls": True},
+    "TS2": {"name": "DOA4 Temple Hall", "shadow": 0.45, "fade_walls": True},
 }
 
 # DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).
@@ -1872,7 +1883,9 @@ IN_PLACE = {"CP": {0x172}}
 # Objects in Hie that DOA4 never draws in the room pass (RAY 105..134 are dummy texture-holder strips and
 # wall-hit sparks; 143, 196, 197 are absent from 0x826846f8). Obj 146 is driven by PROJECTORS.
 # CP 0x6A..0x7E: unused water-ring quads; 0xDA..0xF1: dummy carriers for wet-road ripple textures 122..145.
+# AQU 0: a sky dome that DOA4 draws but its fog hides.
 SKIP_OBJECTS = {
+    "AQU": {0},
     "RAY": set(range(105, 135)) | {143, 196, 197},
     "CP": set(range(0x6A, 0x7F)) | set(range(0xDA, 0xF2)),
 }
@@ -2564,7 +2577,7 @@ def build_manifest(
         "source": {"game": "doa4", "stage": code},
         "sfx_bank_stage_id": meta.get("sfx_bank_stage_id", 18),
         "thumbnail_stage_id": meta.get("thumbnail_stage_id", 18),
-        "shadow_intensity": 0.25,
+        "shadow_intensity": meta.get("shadow", 0.25),
         "lighting": DOA4_LIGHTING.get(code, _DEFAULT_LIGHTING),
         "models": models,
         "areas": [area],

@@ -75,7 +75,13 @@ class TestConvertDoa4Stage(unittest.TestCase):
     def test_manifest(self) -> None:
         stage = conv.build_manifest("POL", None, [{(0, 0, 0), (1, 1, 1)}] * 3)
         self.assertEqual([m["model_index"] for m in stage["models"]], [0, 1, 2])
-        self.assertEqual(stage["lighting"]["fog"], {"mode": 0})
+        # The fighters' ramp has as much fog as DOA4's where DOA4 has its middle: 35% at 15 m.
+        fog = stage["lighting"]["fog"]
+        self.assertAlmostEqual((15 - fog["near"]) / (fog["far"] - fog["near"]), 0.35, places=4)
+        self.assertAlmostEqual(fog["color"][0], 145 / 255 * 105 / 115, places=3)
+        self.assertEqual(conv.build_manifest("DS", None, [])["lighting"]["fog"], {"mode": 0})
+        self.assertEqual(stage["shadow_intensity"], 0.0)
+        self.assertEqual(conv.build_manifest("RAY", None, [])["shadow_intensity"], 0.25)
         area = stage["areas"][0]
         self.assertEqual(area["wall_count"], len(conv.ARENAS["POL"]))
         self.assertEqual(area["max_x"], area["min_x"] + (area["grid_w"] - 1) * area["cell_size"])
@@ -516,7 +522,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         movers = {2: [1], 1: [2], -2: [3], -4: [4]}
         shapes = [{(0, 0, 0), (1, 1, 1)}] * 6
         stage = conv.build_manifest("AQU", None, shapes, movers, dust_model=5)
-        # 1 static (obj 0) + 121 inner obj-2 placements + outer 4x4/2x2/1x1 tiles covering [-128, +128] m.
+        # 1 static + 121 inner obj-2 placements + outer 4x4/2x2/1x1 tiles covering [-128, +128] m.
         inner = [m for m in stage["models"] if m["model_index"] == 1]
         outer = [m for m in stage["models"] if m["model_index"] in (2, 3, 4)]
         self.assertEqual(len(inner), 121)
@@ -524,6 +530,10 @@ class TestConvertDoa4Stage(unittest.TestCase):
         particles = stage["effects"]["particles"]
         self.assertEqual(particles["cloud_model"], 5)
         self.assertAlmostEqual(particles["scale_factor"], 0.35, places=3)
+        scenery = stage["lighting"]["scenery"]
+        self.assertEqual([light["type"] for light in scenery["lights"]], ["point"])
+        self.assertEqual(scenery["fog"]["far_color"], [0, 0, 0])
+        self.assertIn(0, conv.SKIP_OBJECTS["AQU"])
 
     def test_ts2_and_ny_scripted_manifests(self) -> None:
         # TS2: smoke plumes, candles, chandeliers, banners, side bells, dust.
