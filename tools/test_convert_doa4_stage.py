@@ -534,6 +534,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual([light["type"] for light in scenery["lights"]], ["point"])
         self.assertEqual(scenery["fog"]["far_color"], [0, 0, 0])
         self.assertIn(0, conv.SKIP_OBJECTS["AQU"])
+        self.assertLessEqual({47, 48}, conv.SKIP_OBJECTS["NY"])
 
     def test_ts2_and_ny_scripted_manifests(self) -> None:
         # TS2: smoke plumes, candles, chandeliers, banners, side bells, dust.

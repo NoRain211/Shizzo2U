@@ -1886,6 +1886,7 @@ IN_PLACE = {"CP": {0x172}}
 # AQU 0: a sky dome that DOA4 draws but its fog hides.
 SKIP_OBJECTS = {
     "AQU": {0},
+    "NY": {47, 48},  # The doorway's screens as unbroken pairs, over the four that fall (_NY_SHOJI_PIVOT).
     "RAY": set(range(105, 135)) | {143, 196, 197},
     "CP": set(range(0x6A, 0x7F)) | set(range(0xDA, 0xF2)),
 }

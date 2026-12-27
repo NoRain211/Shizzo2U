@@ -962,7 +962,8 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   `15..45, 86..102`, SFX `141/142` and `138/139`): the four arena south-wall
   panels `shoji[0..3]` (`obj 14, 16, 18, 20`) are `converted` via
   `effects.props` (`break`, toppling into the `+Z` corridor on nearby fighter
-  impact and resetting each round, with south-wall `fade_model`); the 20
+  impact and resetting each round, with south-wall `fade_model`). `obj 47, 48`
+  hold the same four as unbroken pairs, so they are left out; the 20
   corridor panels `shoji[4..23]` stay statically placed in their `Hie`
   positions (corridor break physics `not converted`).
 - Five swinging corridor hanging lamps (`0x834c24f0`, chains `obj 184..188` and
