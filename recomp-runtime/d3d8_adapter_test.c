@@ -5,6 +5,7 @@
 #include "d3d_frame_model.h"
 #include "d3d_tile_model.h"
 #include "d3d_vblank.h"
+#include "stage_material.h"
 #include "stop_report.h"
 #include "xdk5849_config.h"
 
@@ -1029,6 +1030,32 @@ int main(void)
     x8_draw.data.draw.blend.color_write_mask = 15u;
     recomp_d3d8_submit(&x8_draw);
     passed &= expect("X8R8G8B8 draws leave alpha unwritten", submitted.data.draw.blend.color_write_mask == 7u);
+    /* A stage that glows without its fighters keeps the mask in the back buffer's alpha. */
+    RecompD3dPresenterCommand masked = {.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+    RecompD3dPresenterDrawCommand *draw = &masked.data.draw;
+    const RecompD3dPresenterDrawCommand *out = &submitted.data.draw;
+    draw->target.color.format_byte = 0x12u;
+    draw->blend.color_write_mask = 15u;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("no glow mask, no change", out->glow_alpha == 0u);
+    recomp_stage_glow.masked = true;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("a fighter does not glow", out->glow_alpha == 2u);
+    draw->has_stage_material = true;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("a stage surface glows", out->glow_alpha == 1u);
+    draw->blend.blend_enable = true;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("a blended draw keeps the mask", out->glow_alpha == 0u && out->blend.color_write_mask == 7u);
+    draw->target.offscreen = true;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("other targets have no mask", out->glow_alpha == 0u && out->blend.color_write_mask == 15u);
+    draw->target.offscreen = false;
+    draw->blend.color_write_mask = 7u;
+    recomp_stage_glow.enabled = true;
+    recomp_d3d8_submit(&masked);
+    passed &= expect("the glow uses the mask up", out->glow_alpha == 1u && out->blend.color_write_mask == 15u);
+    recomp_stage_glow = (RecompStageGlow){0};
     *recomp_memory_u32(OFFSCREEN + 12u) = offscreen.format;
     arguments[0] = OFFSCREEN; arguments[1] = OFFSCREEN_DEPTH; arguments[2] = 0xf3u;
     passed &= call(0x3447d0u, arguments, 2u, NULL);

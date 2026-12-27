@@ -688,7 +688,7 @@ static void test_screen(const char *mods)
     for (unsigned i = 0u; i < 26u && i < dispatch_count; ++i) CHECK(dispatched[i] == expected_update[i]);
     CHECK(dispatched_ecx[12] == 0x00005010u && dispatched_ecx[24] == 0x00005000u);
     CHECK(dispatched_arg0[18] == 7u && dispatched_arg0[20] == 5u && dispatched_arg1[20] == 0x0025ef80u);
-    CHECK(recomp_stage_scenery.mirror == 0x00e60bdcu);
+    CHECK(recomp_stage_scenery.mirror == 0x00e60bdcu && recomp_stage_glow.masked);
 
     dispatch_count = 0u;
     filter_calls = 0u;
@@ -700,8 +700,8 @@ static void test_screen(const char *mods)
     };
     CHECK(dispatch_count == 9u && glow_retail_calls == 0u && filter_calls == 1u);
     for (unsigned i = 0u; i < 9u && i < dispatch_count; ++i) CHECK(dispatched[i] == expected_glow[i]);
-    CHECK(filter_glow.enabled && filter_glow.gain[0] == 1.25f && filter_glow.gain[1] == 0.0f && fabsf(filter_glow.threshold[0] - 0.8f) < 1e-6f &&
-        fabsf(filter_glow.threshold[2] - 0.4f) < 1e-6f && !recomp_stage_glow.enabled);
+    CHECK(filter_glow.enabled && filter_glow.masked && filter_glow.gain[0] == 1.25f && filter_glow.gain[1] == 0.0f && fabsf(filter_glow.threshold[0] - 0.8f) < 1e-6f &&
+        fabsf(filter_glow.threshold[2] - 0.4f) < 1e-6f && !recomp_stage_glow.enabled && !recomp_stage_glow.masked);
 
     /* Hidden frames (rollback re-simulation) skip both the mirror pass and glow. */
     skip_hidden_draw = true;

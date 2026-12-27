@@ -264,6 +264,7 @@ int buildDrawShaderSource(
         /* NV2A compares rounded 8-bit alpha. Function values follow
            RecompD3dCompareFunc, from NEVER (0) to ALWAYS (7). */
         "%s"
+        "    if (taa_jitter.w > 0.5f) shaded.a = taa_jitter.w > 1.5f ? 0.0f : 1.0f;\n"
         "    return shaded;\n"
         "}\n",
         kDrawShaderPrologue,
@@ -464,10 +465,12 @@ int buildDrawShaderSource(
               "        [unroll] for (int y = -1; y <= 1; ++y)\n"
               "            [unroll] for (int x = -1; x <= 1; ++x)\n"
               "                [loop] for (int j = 0; j < n.y; ++j)\n"
-              "                    [loop] for (int i = 0; i < n.x; ++i)\n"
-              "                        t0 += (2 - abs(x)) * (2 - abs(y)) / (16.0f * n.x * n.y) *\n"
-              "                            guest_texture.SampleLevel(guest_sampler, uv + (float2(x, y) +\n"
-              "                                (float2(i, j) + 0.5f) / float2(n) - 0.5f) * filter_texel.xy, mip);\n"
+              "                    [loop] for (int i = 0; i < n.x; ++i) {\n"
+              "                        float4 s = guest_texture.SampleLevel(guest_sampler, uv + (float2(x, y) +\n"
+              "                            (float2(i, j) + 0.5f) / float2(n) - 0.5f) * filter_texel.xy, mip);\n"
+              "                        if (filter_flags.y > 0.5f) s.rgb *= s.a;\n"
+              "                        t0 += (2 - abs(x)) * (2 - abs(y)) / (16.0f * n.x * n.y) * s;\n"
+              "                    }\n"
               "        shaded = filter_flags.y > 0.5f ? saturate(t0 * filter_constants[1]) * step(filter_constants[0], t0)\n"
               "            : saturate(2.0f * (t0 - filter_constants[0]) - 1.0f);\n"
               "    } else\n" : "",
@@ -636,6 +639,7 @@ std::string stageMaterialSource(const RecompD3dVertexLayout &layout, bool alpha_
         "        }\n"
         "    }\n";
     if (alpha_discard) source += kAlphaTest;
+    source += "    if (taa_jitter.w > 0.5f) shaded.a = taa_jitter.w > 1.5f ? 0.0f : 1.0f;\n";
     source += "    return shaded;\n}\n";
     return source;
 }
@@ -1210,6 +1214,7 @@ bool recomp_d3d_draw_constants(
             jitter[2] = 1.0f;
         }
     }
+    core[163] = static_cast<float>(draw.glow_alpha);
     return true;
 }
 

@@ -595,7 +595,7 @@ endif()
 # transport, rollback and TV seams live in program_manual_test.c.
 target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c netplay_names.c xdk5849_config.c)
 
-add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp xdk5849_config.c
+add_executable(recomp_d3d8_adapter_test d3d8_adapter.c stage_material.c d3d8_adapter_test.c xapi_clock.cpp xdk5849_config.c
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_voronoi.c overlay_stage_select.c stage_select_test.c)

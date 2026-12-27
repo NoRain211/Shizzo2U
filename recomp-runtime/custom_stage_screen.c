@@ -76,6 +76,7 @@ void custom_stage_screen_load(const CustomStage *s, uint32_t slot)
 void custom_stage_screen_unload(uint32_t slot)
 {
     if (slot >= 2u) return;
+    recomp_stage_glow.masked = false;
     uint32_t *ready = recomp_memory_u32(BLOOM + slot * BLOOM_STRIDE + BLOOM_READY);
     if (*ready != 0u) {
         call_with(BLOOM_SHADERS_FREE, slot);
@@ -133,6 +134,7 @@ void custom_stage_screen_update(const CustomStage *s, uint32_t slot, uint32_t mo
     if (s->effects.mirrors)
         draw_mirror(s, slot, model_table, model_count, *recomp_memory_u32(STAGE_MEMORY));
     if (s->glow.enabled) {
+        recomp_stage_glow.masked = true;
         static const uint32_t hook[2] = {FRAME_HOOK_LAST, FRAME_HOOK_GLOW};
         kernel_call_guest(RENDER_SET_FRAME_HOOK, hook, 2u);
     }
@@ -173,6 +175,7 @@ static void blur(uint32_t bloom, uint32_t to, uint32_t from, const CustomGlow *g
 
 void custom_stage_glow(const CustomStage *s, uint32_t slot)
 {
+    recomp_stage_glow.masked = false;
     if (recomp_live_skip_hidden_draw() || slot >= 2u) return;
     const uint32_t bloom = BLOOM + slot * BLOOM_STRIDE;
     if (*recomp_memory_u32(bloom + BLOOM_READY) == 0u) return;
@@ -187,13 +190,13 @@ void custom_stage_glow(const CustomStage *s, uint32_t slot)
     call_with(BLOOM_CREATE, scratch);
     memcpy(recomp_stage_glow.threshold, s->glow.threshold, sizeof recomp_stage_glow.threshold);
     memcpy(recomp_stage_glow.gain, s->glow.gain, sizeof recomp_stage_glow.gain);
-    recomp_stage_glow.enabled = true;
+    recomp_stage_glow.enabled = recomp_stage_glow.masked = true;
     call_ecx(BLOOM_FILTER, bloom, NULL, 0u);
-    recomp_stage_glow.enabled = false;
     blur(bloom, bloom + BLOOM_HALF, bloom + BLOOM_QUARTER, &s->glow, false, scratch);
     blur(bloom, bloom + BLOOM_QUARTER, bloom + BLOOM_HALF, &s->glow, true, scratch);
     static const uint32_t composite[2] = {1u, 0u};
     call_ecx(BLOOM_COMPOSITE, bloom, composite, 2u);
+    recomp_stage_glow.enabled = recomp_stage_glow.masked = false;
     call_with(RENDER_RESET, 1u);
     kernel_call_guest(RENDER_CACHE_RESET, NULL, 0u);
 }

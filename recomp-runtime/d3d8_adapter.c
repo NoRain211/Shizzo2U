@@ -9,6 +9,7 @@
 #include "d3d_tile_model.h"
 #include "d3d_vblank.h"
 #include "kernel_abi.h"
+#include "stage_material.h"
 #include "stop_report.h"
 #include "widescreen.h"
 #include "xapi_time_adapter.h"
@@ -348,11 +349,35 @@ static void submit_opaque_x8(const RecompD3dPresenterCommand *command)
     submit_resolved(&opaque);
 }
 
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void submit_glow_masked(const RecompD3dPresenterCommand *command)
+{
+    RecompD3dPresenterCommand masked = *command;
+    RecompD3dPresenterDrawCommand *draw = &masked.data.draw;
+    if (recomp_stage_glow.enabled) { /* The glow itself, over the whole screen: the mask is used up. */
+        draw->glow_alpha = 1u;
+        draw->blend.color_write_mask |= 8u;
+    } else if (draw->blend.blend_enable) {
+        draw->blend.color_write_mask &= 7u;
+    } else {
+        draw->glow_alpha = draw->has_stage_material ? 1u : 2u;
+    }
+    submit_resolved(&masked);
+}
+
 void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
 {
     if ((command->type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR && command->data.clear.target.color.format_byte == 7u) ||
         (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && command->data.draw.target.color.format_byte == 7u)) {
         submit_opaque_x8(command);
+        return;
+    }
+    if (recomp_stage_glow.masked && command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && !command->data.draw.target.offscreen) {
+        submit_glow_masked(command);
         return;
     }
     submit_resolved(command);
