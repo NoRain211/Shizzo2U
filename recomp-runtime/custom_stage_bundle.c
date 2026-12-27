@@ -1100,6 +1100,7 @@ static const char *parse_vehicle(Json *j, CustomTraffic *t)
         else if (strcmp(key, "wheel_spin") == 0) v->wheel_spin = (float)json_number(j);
         else if (strcmp(key, "hit_low") == 0) json_vec3(j, v->hit_low);
         else if (strcmp(key, "hit_high") == 0) json_vec3(j, v->hit_high);
+        else if (strcmp(key, "hit_direct") == 0) v->hit_direct = (float)json_number(j);
         else if (strcmp(key, "hit_damage") == 0) v->hit_damage = json_uint(j, 1000u);
         else json_skip(j, 0u);
     }

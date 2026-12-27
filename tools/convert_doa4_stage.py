@@ -318,30 +318,120 @@ def _stitch_strips(strips: List[List[int]]) -> bytes:
     return struct.pack(f"<{len(stitched)}H", *stitched)
 
 
-# shortcut: use static perimeter collision until the dynamic stage data is understood.
-# Clockwise outlines measured on the walkable meshes at y=0. AQU and POL
-# ship the same unrelated test arena. KYR's DAT describes a different stage.
+# Clockwise fade-split outlines (kept simple so _fade_effects stays within CUSTOM_OCCLUDER_VERTEX_MAX).
+# AQU and POL ship the same unrelated test arena; KYR's DAT describes a different stage.
 ARENAS = {
     "AQU": ((-4, -4), (-4, 4), (4, 4), (4, -4)),
     "KYR": ((-2, -3.5), (-2, 2.5), (3, 2.5), (3, -3.5)),
     "POL": ((-5.5, -5.65), (-4.55, -0.5), (-3.85, 0.5), (-2.25, 1.25),
             (2.25, 1.25), (3.85, 0.5), (4.55, -0.5), (5.5, -5.65)),
-    "CP": ((-3.2, -6.5), (-3.2, 6.5), (3.0, 6.5), (3.0, -6.5)),
-    "NY": ((-4.3, -3.9), (-4.3, 1.9), (7.1, 1.9), (7.1, -3.9)),
-    # Six sides, so that each of the lab's curved rails lies behind one.
+    "CP": ((-4.15, -9.0), (-4.15, 9.0), (4.0, 9.0), (4.0, -9.0)),
+    "NY": ((-4.2, -4.0), (-4.2, 2.0), (7.2, 2.0), (7.2, -4.0)),
+    # Six sides, so that each of the lab's curved rails lies behind one for wall fading.
     "RAY": tuple((-5.6 * math.cos(i * math.pi / 3), 5.6 * math.sin(i * math.pi / 3)) for i in range(6)),
     "TS2": ((-3.1, -6.6), (-6.95, 2.6), (-2.9, 4.7), (2.9, 4.7), (6.95, 2.6), (3.1, -6.6)),
 }
 
 
-# Stops fighters but not the camera (camera_wall_type_passes, 0x33bc0), as the walls of
-# stock stages do. A type the camera respects pins it inside the fighting area.
+# Wall types that stop fighters but let the camera pass (camera_wall_type_passes, 0x33bc0;
+# fighter wall classifiers 0x102430, 0x102480, 0x1024a0):
+#   PLAIN_STOP_TYPE (0x10): plain barrier, no wall slam (matches DOA4 0x10 / 0x1c / open edges).
+#   WALL_TYPE       (0x12): solid wall slam (matches DOA4 0x12 / 0x1a / 0x1f / 0x22).
+#   DANGER_WALL_TYPE(0x14): danger wall with extra damage & bounce (matches DOA4 0x25 / 0x27).
+PLAIN_STOP_TYPE = 0x10
 WALL_TYPE = 0x12
+DANGER_WALL_TYPE = 0x14
+
+# Per-stage clockwise collision polygons and per-edge DOA2U wall types audited against DOA4's
+# S*_DAT.BIN collision chunks (CP, RAY, TS2, NY) and stage meshes (AQU, KYR, POL).
+COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
+    # AQU (Tatami): open wall-less tatami mat (0 vertical wall tris in stage_AQU.tp).
+    "AQU": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["AQU"]),
+    # KYR (Kyoto Room): solid four-walled room.
+    "KYR": tuple((pt, WALL_TYPE) for pt in ARENAS["KYR"]),
+    # POL (Opera House): raised stage rim with no vertical walls (outer hall walls are at x=+-9.85).
+    "POL": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["POL"]),
+    # CP (Casino Street, SCP_DAT.BIN shifted by origin (4.4, 0.1, 0)):
+    #   west median (x=-4.15): guardrail 0x22, electric neon sign 0x27 (danger!), open crosswalk, guardrail 0x22;
+    #   north/south street ends (z=+-9.0): open street plain stop (DOA4 0x1c);
+    #   east curb/railing (x=4.0): railings 0x1f (wall slam).
+    "CP": (
+        ((-4.15, -9.0), WALL_TYPE),
+        ((-4.15, -6.49), DANGER_WALL_TYPE),
+        ((-4.15, 0.42), PLAIN_STOP_TYPE),
+        ((-4.15, 5.64), WALL_TYPE),
+        ((-4.15, 9.0), PLAIN_STOP_TYPE),
+        ((4.0, 9.0), WALL_TYPE),
+        ((4.0, -9.0), PLAIN_STOP_TYPE),
+    ),
+    # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4.0..2.0; open south veranda x=-1.5..4.5
+    # and north doorway x=0..3.
+    "NY": (
+        ((-4.2, -4.0), WALL_TYPE),
+        ((-4.2, 2.0), WALL_TYPE),
+        ((0.0, 2.0), PLAIN_STOP_TYPE),
+        ((3.0, 2.0), WALL_TYPE),
+        ((7.2, 2.0), WALL_TYPE),
+        ((7.2, -4.0), WALL_TYPE),
+        ((4.5, -4.0), PLAIN_STOP_TYPE),
+        ((-1.5, -4.0), WALL_TYPE),
+    ),
+    # RAY (Laboratory, SRAY_DAT.BIN chunk[0]): 24-sided circle r=5.70m, all type 0x25 (danger wall).
+    "RAY": tuple(((-5.7 * math.cos(i * math.tau / 24), 5.7 * math.sin(i * math.tau / 24)), DANGER_WALL_TYPE)
+                 for i in range(24)),
+    # TS2 (Temple Hall, STS2_DAT.BIN chunk[0]): 16-vertex hall perimeter; south center entrance is 0x10 plain stop.
+    "TS2": (
+        ((-2.70, -6.92), WALL_TYPE),
+        ((-3.32, -6.56), WALL_TYPE),
+        ((-4.80, -2.55), WALL_TYPE),
+        ((-6.85, 0.35), WALL_TYPE),
+        ((-5.87, 3.37), WALL_TYPE),
+        ((-3.40, 4.56), WALL_TYPE),
+        ((-2.40, 4.70), WALL_TYPE),
+        ((2.45, 4.70), WALL_TYPE),
+        ((3.35, 4.58), WALL_TYPE),
+        ((5.78, 3.40), WALL_TYPE),
+        ((6.83, 0.45), WALL_TYPE),
+        ((4.75, -2.65), WALL_TYPE),
+        ((3.35, -6.45), WALL_TYPE),
+        ((2.61, -6.93), WALL_TYPE),
+        ((0.88, -6.93), PLAIN_STOP_TYPE),
+        ((-0.86, -6.92), WALL_TYPE),
+    ),
+}
 
 
-def build_flat_doa2u_heightmap(outline=ARENAS["AQU"]) -> bytes:
-    """Build the 83x83 quarter-unit grid used by 0x141720, with solid walls."""
+def collision_outline_and_types(code: str) -> Tuple[Tuple[Tuple[float, float], ...], Tuple[int, ...]]:
+    """Return (outline_points, edge_wall_types) for a DOA4 stage's collision.bin."""
+    spec = COLLISION_WALLS.get(code)
+    if spec is not None:
+        return tuple(pt for pt, _ in spec), tuple(wt for _, wt in spec)
+    outline = ARENAS.get(code, ARENAS["AQU"])
+    return outline, (WALL_TYPE,) * len(outline)
+
+
+def _point_in_polygon(x: float, z: float, edges) -> bool:
+    """True if (x, z) is inside or on the boundary of a simple polygon (convex or non-convex)."""
+    inside = False
+    for (ax, az), (bx, bz) in edges:
+        # On-segment boundary check (inclusive, matching the previous convex strict-> test).
+        dx, dz = bx - ax, bz - az
+        if abs((x - ax) * dz - (z - az) * dx) <= 1e-9:
+            if min(ax, bx) - 1e-9 <= x <= max(ax, bx) + 1e-9 and min(az, bz) - 1e-9 <= z <= max(az, bz) + 1e-9:
+                return True
+        if (az > z) != (bz > z):
+            x_cross = ax + (z - az) * (bx - ax) / (bz - az)
+            if x < x_cross:
+                inside = not inside
+    return inside
+
+
+def build_flat_doa2u_heightmap(outline=ARENAS["AQU"], wall_types=None) -> bytes:
+    """Build the 83x83 quarter-unit grid used by 0x141720, with per-edge wall types."""
     edges = list(zip(outline, outline[1:] + outline[:1]))
+    types = list(wall_types) if wall_types is not None else [WALL_TYPE] * len(edges)
+    if len(types) != len(edges):
+        raise ValueError("wall_types length must match outline length")
     vertices = 0x18 + align_up(83 * 83 * 2, 4)
     walls = vertices + 12 * len(edges)
     end = walls + 8 * len(edges)
@@ -351,12 +441,12 @@ def build_flat_doa2u_heightmap(outline=ARENAS["AQU"]) -> bytes:
         x = (ix - 41) * 0.25
         for iz in range(83):
             z = (iz - 41) * 0.25
-            if any((b - a) * (z - c) > (d - c) * (x - a) for (a, c), (b, d) in edges):
+            if not _point_in_polygon(x, z, edges):
                 struct.pack_into("<H", out, 40 + 2 * (ix * 83 + iz), 0xF000)
     for i, ((x, z), (nx, nz)) in enumerate(edges):
         angle = round(math.atan2(z - nz, nx - x) * 65536 / math.tau) & 0xFFFF
         struct.pack_into("<3f", out, 16 + vertices + i * 12, x, 4.0, z)
-        struct.pack_into("<3HBB", out, 16 + walls + i * 8, i, (i + 1) % len(edges), angle, WALL_TYPE, 0)
+        struct.pack_into("<3HBB", out, 16 + walls + i * 8, i, (i + 1) % len(edges), angle, types[i], 0)
     return bytes(out)
 
 
@@ -1077,8 +1167,9 @@ def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
         "interval": 150, "chances": [50, 50, 100, 100, 150, 200],
         "vehicles": [{"models": [i for obj in car for i in models[obj]], "count": 4, "wheel_models": models[CAR_WHEEL],
                       "wheels": [(x, 0.01, z) for x in (0.6354, -0.6354) for z in (0.1126, -2.6074)], "wheel_spin": 60.0,
-                      # The car's box, wider by a fighter's body. shortcut: DOA4's damage was not measured.
-                      "hit_low": (-1.2, -1.0, -3.85), "hit_high": (1.2, 0.9, 1.3), "hit_damage": 40}
+                      # DOA4's box (0x825a81f0) and damage (0x824eb778); a full life is 240 in both games.
+                      # shortcut: lengthwise the car's mesh and 0.25 more. DOA4 tests +-3 about its middle.
+                      "hit_low": (-1.0, -1.0, -3.83), "hit_high": (1.0, 1.2, 1.3), "hit_direct": 0.75, "hit_damage": 30}
                      for car in CARS],
         "lanes": lanes,
     }
@@ -1226,8 +1317,16 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
     outline = ARENAS.get(code, ARENAS["AQU"])
+    col_outline, col_types = collision_outline_and_types(code)
     movers = movers or {}
     moving = {i for models in movers.values() for i in models}
+    area: Dict[str, object] = {
+        "subarea_index": 0, "grid_w": 83, "grid_h": 83, "cell_size": 0.25, "height_scale": 1024.0, "base_y": 0.0,
+        "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25,
+        "wall_count": len(col_outline), "allow_fall": False,
+    }
+    if DANGER_WALL_TYPE in col_types:
+        area["danger_walls"] = True
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},
@@ -1236,10 +1335,7 @@ def build_manifest(code: str, name: Optional[str], shapes, movers: Optional[Dict
         "shadow_intensity": 0.25,
         "lighting": DOA4_LIGHTING.get(code, _DEFAULT_LIGHTING),
         "models": [{"model_index": i} for i in range(len(shapes)) if i not in moving],
-        "areas": [{
-            "subarea_index": 0, "grid_w": 83, "grid_h": 83, "cell_size": 0.25, "height_scale": 1024.0, "base_y": 0.0,
-            "min_x": -10.25, "min_z": -10.25, "max_x": 10.25, "max_z": 10.25, "wall_count": len(outline), "allow_fall": False,
-        }],
+        "areas": [area],
     }
     if meta.get("fade_walls"):
         manifest["effects"] = _fade_effects(shapes, outline, moving)
@@ -1265,10 +1361,10 @@ def convert_iso_stage(iso_path: str, stage_code: str, out_dir: Path, name: Optio
         fs.close()
 
     xpr, stats = convert_xpr2_to_doa2u_xpr0(tp_buf, stage_code=code)
-    outline = ARENAS.get(code, ARENAS["AQU"])
+    col_outline, col_types = collision_outline_and_types(code)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
-    (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(outline))
+    (out_dir / "collision.bin").write_bytes(build_flat_doa2u_heightmap(col_outline, col_types))
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats

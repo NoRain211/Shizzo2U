@@ -25,8 +25,33 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
 /* Where a vehicle is on a lane segment, this many updates in, and the way it faces. */
 void custom_effects_lane_point(const CustomLaneSegment *s, uint32_t frame, float at[3], float heading[3]);
-/* Whether a point is in the hit box of a vehicle at at; turn holds its right, up and front axes. */
-bool custom_effects_vehicle_hits(const CustomVehicleType *v, const float at[3], const float turn[9], const float point[3]);
+typedef enum CustomVehicleContact {
+    CUSTOM_VEHICLE_APART,
+    CUSTOM_VEHICLE_FRONT,
+    CUSTOM_VEHICLE_SIDE,
+} CustomVehicleContact;
+
+typedef enum CustomVehicleHit {
+    CUSTOM_VEHICLE_MISS,
+    CUSTOM_VEHICLE_RECOIL, /* knocked aside, unhurt */
+    CUSTOM_VEHICLE_GLANCE, /* thrown aside */
+    CUSTOM_VEHICLE_LAUNCH, /* carried along and thrown over it */
+} CustomVehicleHit;
+
+typedef struct CustomVehicleVictim {
+    CustomVehicleContact contact;
+    CustomVehicleHit struck; /* how a vehicle hit it before, while it still reacts */
+    uint16_t move, life;
+    uint8_t motion, event; /* the game's motion class; 1 in a hold's live frames */
+    bool airborne;
+} CustomVehicleVictim;
+
+/* How a vehicle at at touches a fighter's points; turn holds its right, up and front axes. */
+CustomVehicleContact custom_effects_vehicle_contact(const CustomVehicleType *v, const float at[3], const float turn[9],
+    const float points[][3], unsigned point_count);
+
+/* What a vehicle does to the two fighters. */
+void custom_effects_vehicle_hits(const CustomVehicleVictim victims[2], CustomVehicleHit hits[2]);
 
 /* After wind_reset_for_stage: the stage's own wind_gust_configure record. */
 void custom_stage_effects_wind(const CustomStage *s, uint32_t slot);

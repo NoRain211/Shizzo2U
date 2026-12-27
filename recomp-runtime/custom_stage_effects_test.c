@@ -45,11 +45,15 @@ static Region regions[] = {
     {0x00877ef4u, 4u, NULL},      /* target z */
     {0x00879c00u, 4u, NULL},      /* near plane */
     {0x0087d228u, 4u, NULL},      /* half cos x */
-    {0x008793f0u, 0x200u + 12u, NULL}, /* the fighters' camera focus points */
+    {0x008793f0u, 0x400u, NULL},  /* the fighters' 32 world bone positions */
     {0x00df44a0u, 0x160u, NULL},  /* stage light descriptors */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
     {0x00300000u, 0x100u, NULL},  /* model pointers */
     {0x0087ae30u, 0x128u, NULL},  /* the fighters' state */
+    {0x008a9740u, 0x1a0u, NULL},  /* the fighters' flight */
+    {0x008a61ccu, 40u, NULL},     /* the damage dealt */
+    {0x00df3a90u, 2u, NULL},      /* hit kinds */
+    {0x00df3de0u, 2u, NULL},      /* and their damage */
     {0x00878394u, 1u, NULL},      /* battle phase */
     {0x00877cb4u, 1u, NULL},      /* KO kind */
     {0x0087ae07u, 1u, NULL},      /* KO cause */
@@ -85,7 +89,12 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         c->edx = recomp_runtime.registers.edx;
         c->arg = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     }
-    if (guest_address == 0x00101440u) recomp_runtime.registers.eax = 0xabcd021bu; /* AX: the move */
+    if (guest_address == 0x0010ce00u) { /* the move and its motion class: 9, or 7 for a guard's stagger */
+        const uint32_t move = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+        const uint32_t state = 0x0087ae30u + 0x94u * *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+        memcpy(recomp_memory(state + 0x32u, 2u), &move, 2u);
+        *recomp_memory(state + 0x37u, 1u) = move == 0x27cu ? 7u : 9u;
+    }
     if (guest_address == 0x002836c0u) recomp_runtime.registers.eax = 0xffff4000u;
 }
 
@@ -399,16 +408,112 @@ static uint16_t get16(uint32_t address)
     return value;
 }
 
+static float get_f32(uint32_t address)
+{
+    float value;
+    memcpy(&value, recomp_memory(address, 4u), 4u);
+    return value;
+}
+
+static void test_vehicle_contact(void)
+{
+    const CustomVehicleType v = {.hit_low = {-1.0f, -1.0f, -4.0f}, .hit_high = {1.0f, 1.2f, 1.3f}, .hit_direct = 0.75f,
+        .hit_damage = 30u};
+    const float at[3] = {10.0f, 1.0f, 0.0f}, turn[9] = {0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f}; /* drives along x */
+    const float front[1][3] = {{11.2f, 1.5f, 0.2f}}, ahead[1][3] = {{11.4f, 1.5f, 0.0f}};
+    const float side[2][3] = {{8.0f, 1.5f, 1.5f}, {8.0f, 1.5f, 0.9f}}, above[1][3] = {{10.0f, 2.3f, 0.0f}};
+    CHECK(custom_effects_vehicle_contact(&v, at, turn, front, 1u) == CUSTOM_VEHICLE_FRONT);
+    CHECK(custom_effects_vehicle_contact(&v, at, turn, ahead, 1u) == CUSTOM_VEHICLE_APART);
+    CHECK(custom_effects_vehicle_contact(&v, at, turn, side, 2u) == CUSTOM_VEHICLE_SIDE);
+    CHECK(custom_effects_vehicle_contact(&v, at, turn, side, 1u) == CUSTOM_VEHICLE_APART);
+    CHECK(custom_effects_vehicle_contact(&v, at, turn, above, 1u) == CUSTOM_VEHICLE_APART);
+    CustomVehicleType harmless = v;
+    harmless.hit_damage = 0u;
+    CHECK(custom_effects_vehicle_contact(&harmless, at, turn, front, 1u) == CUSTOM_VEHICLE_APART);
+}
+
+static CustomVehicleHit hit_of(CustomVehicleVictim a, CustomVehicleVictim b, unsigned side)
+{
+    const CustomVehicleVictim victims[2] = {a, b};
+    CustomVehicleHit hits[2];
+    custom_effects_vehicle_hits(victims, hits);
+    return hits[side];
+}
+
+static void test_vehicle_hits(void)
+{
+    enum { FRONT = CUSTOM_VEHICLE_FRONT, SIDE = CUSTOM_VEHICLE_SIDE };
+    const CustomVehicleVictim away = {.life = 100u};
+#define ALONE(...) hit_of((CustomVehicleVictim){.life = 100u, __VA_ARGS__}, away, 0u)
+    CHECK(ALONE(.motion = 0u) == CUSTOM_VEHICLE_MISS);
+    CHECK(ALONE(.contact = FRONT) == CUSTOM_VEHICLE_LAUNCH);
+    CHECK(ALONE(.contact = SIDE) == CUSTOM_VEHICLE_GLANCE);
+    CHECK(ALONE(.contact = SIDE, .airborne = true) == CUSTOM_VEHICLE_LAUNCH);
+    CHECK(ALONE(.contact = SIDE, .motion = 12u) == CUSTOM_VEHICLE_LAUNCH);
+    /* A hold saves only in its live frames. */
+    CHECK(ALONE(.contact = FRONT, .motion = 5u, .event = 1u) == CUSTOM_VEHICLE_RECOIL);
+    CHECK(ALONE(.contact = FRONT, .motion = 5u, .event = 2u) == CUSTOM_VEHICLE_LAUNCH);
+    /* Getting up is safe. Another motion of that class, as a taunt, is not. */
+    CHECK(ALONE(.contact = FRONT, .motion = 13u, .move = 0x50u) == CUSTOM_VEHICLE_MISS);
+    CHECK(ALONE(.contact = FRONT, .motion = 13u, .move = 0xe6u) == CUSTOM_VEHICLE_LAUNCH);
+    /* A vehicle's own reaction is not hit again, one to a blow is. */
+    CHECK(ALONE(.contact = FRONT, .motion = 9u, .struck = CUSTOM_VEHICLE_LAUNCH) == CUSTOM_VEHICLE_MISS);
+    CHECK(ALONE(.contact = FRONT, .motion = 9u) == CUSTOM_VEHICLE_LAUNCH);
+#undef ALONE
+    const CustomVehicleVictim ko = {.contact = CUSTOM_VEHICLE_FRONT};
+    CHECK(hit_of(ko, away, 0u) == CUSTOM_VEHICLE_MISS);
+    /* Two in a throw are both hit, whichever the vehicle touches. */
+    const CustomVehicleVictim thrower = {.life = 100u, .motion = 4u, .contact = CUSTOM_VEHICLE_SIDE};
+    const CustomVehicleVictim thrown = {.life = 100u, .motion = 10u};
+    CHECK(hit_of(thrower, thrown, 0u) == CUSTOM_VEHICLE_RECOIL && hit_of(thrower, thrown, 1u) == CUSTOM_VEHICLE_LAUNCH);
+    CHECK(hit_of(thrown, thrower, 0u) == CUSTOM_VEHICLE_LAUNCH && hit_of(thrown, thrower, 1u) == CUSTOM_VEHICLE_RECOIL);
+    CHECK(hit_of(thrown, away, 0u) == CUSTOM_VEHICLE_MISS);
+}
+
+/* Stands a fighter somewhere, every bone at the same point. */
+static void stand(uint32_t side, float x, float z, uint8_t motion, uint16_t life)
+{
+    const uint32_t state = 0x0087ae30u + side * 0x94u;
+    memset(recomp_memory(state, 0x94u), 0, 0x94u);
+    put_f32(state + 4u, x);
+    put_f32(state + 8u, 1.0f);
+    put_f32(state + 12u, z);
+    memcpy(recomp_memory(state + 0x24u, 2u), &life, 2u);
+    *recomp_memory(state + 0x37u, 1u) = motion;
+    for (uint32_t bone = 0u; bone < 32u; ++bone) {
+        put_f32(0x008793f0u + side * 0x200u + bone * 16u, x);
+        put_f32(0x008793f0u + side * 0x200u + bone * 16u + 4u, 1.5f);
+        put_f32(0x008793f0u + side * 0x200u + bone * 16u + 8u, z);
+    }
+}
+
+/* Ends the fight, and drives six updates into a new one. */
+static void drive(const CustomStage *s, bool draw)
+{
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_effects_begin(s, 0u);
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        if (draw) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+}
+
 static void test_traffic(CustomStage *stages)
 {
+    test_vehicle_contact();
+    test_vehicle_hits();
+
     write_bundle("{\"traffic\": {\"interval\": 5, \"chances\": [1], \"vehicles\": [{\"models\": [3], \"count\": 1,"
-        " \"hit_low\": [-1, -1, -4], \"hit_high\": [1, 1, 1], \"hit_damage\": 40}],"
+        " \"hit_low\": [-1, -1, -4], \"hit_high\": [1, 1.2, 1], \"hit_direct\": 0.75, \"hit_damage\": 30}],"
         " \"lanes\": [[{\"frames\": 10, \"from\": [0, 0, 0], \"to\": [0, 0, 10]},"
         " {\"frames\": 4, \"from\": [0, 0, 10], \"from_tangent\": [0, 0, 5], \"to\": [5, 0, 15], \"to_tangent\": [5, 0, 0]}]]}}");
     CHECK(load(stages) == 1u);
     const CustomStage *s = &stages[0];
     const CustomTraffic *t = &s->effects.traffic;
-    CHECK(t->vehicle_count == 1u && t->lane_count == 1u && t->segment_counts[0] == 2u && t->types[0].hit_damage == 40u);
+    CHECK(t->vehicle_count == 1u && t->lane_count == 1u && t->segment_counts[0] == 2u && t->types[0].hit_damage == 30u);
+    CHECK(NEAR(t->types[0].hit_direct, 0.75f));
 
     /* A straight stretch runs at one speed. A curve starts and ends along its tangents. */
     float at[3], way[3];
@@ -419,44 +524,67 @@ static void test_traffic(CustomStage *stages)
     custom_effects_lane_point(&t->lanes[0][1], 4u, at, way);
     CHECK(NEAR(at[0], 5.0f) && NEAR(way[2], 0.0f) && way[0] > 0.0f);
 
-    /* Side 0 stands in the road, side 1 beside it. */
+    /* Side 0 stands in the road, side 1 beside it. The stub's yaw of the vehicle's way is 0x4000. */
     const uint32_t side0 = 0x0087ae30u, side1 = side0 + 0x94u;
     memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
-    memset(recomp_memory(side0, 0x128u), 0, 0x128u);
-    put_f32(side0 + 4u, 0.5f);
-    put_f32(side0 + 8u, 1.0f);
-    put_f32(side0 + 12u, 3.5f);
-    put_f32(side1 + 4u, 2.0f);
-    put_f32(side1 + 8u, 1.0f);
-    put_f32(side1 + 12u, 3.5f);
-    put16(side0 + 0x24u, 30u);
-    put16(side1 + 0x24u, 30u);
+    memset(recomp_memory(0x008a61ccu, 40u), 0, 40u);
+    stand(0u, 0.25f, 3.5f, 0u, 30u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
     *recomp_memory_u32(0x00300000u + 12u) = 0x7000u;
     *recomp_memory(0x00e0d7b8u, 1u) = 0u;
+    *recomp_memory(0x00877cb4u, 1u) = *recomp_memory(0x0087ae07u, 1u) = 0u;
 
     /* Before the fight a vehicle drives through a fighter. */
     *recomp_memory(0x00878394u, 1u) = 1u;
     call_count = 0u;
-    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
     CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
 
-    /* In it, one hit: the danger wall's knockdown, a yaw, the damage, and the end of the round. */
-    *recomp_memory(0x00878394u, 1u) = 2u;
-    call_count = 0u;
-    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
-    CHECK(count_calls(0x0010ce00u) == 1u && last_call(0x0010ce00u)->arg == 0x021bu);
-    CHECK(last_call(0x00101440u)->arg == side0 && *recomp_memory_u32(side0 + 0x14u) == 0x4000u);
-    CHECK(get16(side0 + 0x26u) == 40u && get16(side1 + 0x26u) == 0u);
+    /* In it, one hit in the back of a fighter with a yaw of 0: the launch along the vehicle's way and faster
+       than its metre an update, the damage once, and the end of the round. Nothing need be drawn. */
+    drive(s, false);
+    CHECK(count_calls(0x00288aa0u) == 0u);
+    CHECK(count_calls(0x0010ce00u) == 1u && last_call(0x0010ce00u)->arg == 0x0195u);
+    CHECK(last_call(0x000fe450u)->arg == 0x5014u);
+    CHECK(*recomp_memory_u32(side0 + 0x14u) == 0x4000u && *recomp_memory(side0 + 0x49u, 1u) == 1u);
+    CHECK(*recomp_memory(side0 + 0x4au, 1u) == 2u && get_f32(0x008a9774u) > 1.0f && get_f32(0x008a98d0u) > 0.0f);
+    CHECK(get16(side0 + 0x26u) == 30u && get16(side0 + 0x2au) == 30u && get16(0x008a61ccu + 20u) == 30u);
+    CHECK(*recomp_memory(0x00df3a90u, 1u) == 5u && *recomp_memory(0x00df3de0u, 1u) == 0u);
+    CHECK(get16(side1 + 0x26u) == 0u && *recomp_memory(side1 + 0x37u, 1u) == 0u);
     CHECK(*recomp_memory(0x00877cb4u, 1u) == 3u && *recomp_memory(0x0087ae07u, 1u) == 5u);
 
-    /* A new fight restarts the road. Two in a throw are let be. */
-    *recomp_memory(0x00878394u, 1u) = 1u;
-    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
-    *recomp_memory(0x00878394u, 1u) = 2u;
-    *recomp_memory(side0 + 0x37u, 1u) = 10u;
-    call_count = 0u;
-    for (unsigned i = 0u; i < 6u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
-    CHECK(count_calls(0x0010ce00u) == 0u);
+    /* The same six updates with drawing end the same. */
+    uint8_t work[0x1000], sides[0x128], flight[0x1a0];
+    memcpy(work, recomp_memory(0x00400000u, sizeof work), sizeof work);
+    memcpy(sides, recomp_memory(side0, sizeof sides), sizeof sides);
+    memcpy(flight, recomp_memory(0x008a9740u, sizeof flight), sizeof flight);
+    memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
+    stand(0u, 0.25f, 3.5f, 0u, 30u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    drive(s, true);
+    CHECK(count_calls(0x00288aa0u) == 6u);
+    CHECK(memcmp(recomp_memory(side0, sizeof sides), sides, sizeof sides) == 0);
+    CHECK(memcmp(recomp_memory(0x008a9740u, sizeof flight), flight, sizeof flight) == 0);
+    CHECK(memcmp(recomp_memory(0x00400000u, sizeof work), work, sizeof work) == 0);
+
+    /* One who faces the vehicle is hit from the front, and lives on. */
+    *recomp_memory(0x00877cb4u, 1u) = 0u;
+    stand(0u, 0.25f, 3.5f, 0u, 31u);
+    *recomp_memory_u32(side0 + 0x14u) = 0xc000u;
+    drive(s, false);
+    CHECK(last_call(0x0010ce00u)->arg == 0x0194u && *recomp_memory_u32(side0 + 0x14u) == 0xc000u);
+    CHECK(*recomp_memory(side0 + 0x49u, 1u) == 0u && *recomp_memory(0x00877cb4u, 1u) == 0u);
+
+    /* The vehicle parts two in a throw: the thrower staggers out of its way unhurt. */
+    stand(0u, 0.25f, 3.5f, 10u, 240u);
+    stand(1u, 0.5f, 3.5f, 4u, 240u);
+    drive(s, false);
+    CHECK(count_calls(0x0010ce00u) == 2u && last_call(0x0010ce00u)->arg == 0x027cu);
+    CHECK(get16(side0 + 0x26u) == 30u && get16(side1 + 0x26u) == 0u);
+    CHECK(get_f32(side1 + 4u) > 1.0f && NEAR(get_f32(side0 + 4u), 0.25f));
 
     write_bundle("{\"traffic\": {\"vehicles\": [{\"models\": [3]}], \"chances\": [1]}}"); /* no lanes */
     CHECK(load(stages) == 0u);
