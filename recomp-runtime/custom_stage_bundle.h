@@ -121,6 +121,7 @@ typedef struct CustomVehicleType {
     unsigned model_count, wheel_model_count, wheel_count;
     float wheels[CUSTOM_WHEEL_MAX][3], wheel_spin; /* degrees an update */
     float hit_low[3], hit_high[3]; /* the box that hits a fighter, around the vehicle's origin */
+    float hit_direct;    /* nearer its middle than this a hit is one from the front */
     uint32_t hit_damage; /* 0: it hits no one */
 } CustomVehicleType;
 

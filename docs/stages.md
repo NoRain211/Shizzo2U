@@ -560,7 +560,7 @@ slot load starts them over. No host clock or host random number is read.
 | `storm` | `delay`, `cooldown`, `chance` and `far_chance` (one in N updates), `duration`, `flash_frames`, `flash_fade`, `flash_peak`, `flash_height`, `strikes[]` and `far_strikes[]` points, `flash_light` and `dim_light` (pool indices), `ambient_dim`, `flash_base`, `flash_flicker`, `light_dim` | After `delay` updates and `cooldown` since the last, a strike may fall on the point most in front of the camera. While it lasts, stage light 0 shines straight down at `(flash_base + flicker × flash_flicker) × t`, the ambient dims by `ambient_dim × t` and lights 1–3 to between `light_dim` and 1 (`t` is the strike's remaining updates over `flash_peak`, at most 1). The flash pool light moves over the strike and flickers, then fades over `flash_fade`; the dim one fades back in. A near strike lets fade pieces fade out whole. |
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
-| `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A fighter whose position is in a vehicle's box takes `hit_damage` and the game's own hard wall reaction, thrown along the vehicle's way, and is not hit again for 90 updates. Fighters in a throw or a hold are let be. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, so both online players see the same vehicles. |
+| `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_direct`, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
 | `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside. `camera_constrain_to_stage` (`0x00039390`) holds the eye inside the walls in the camera modes that set the camera object's `+0xa91`; here it does so in every mode (the round's start, throws and replays clear it), and the eye stays at or under `ceiling`. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
@@ -698,9 +698,13 @@ whose fight is not at its origin.
   around the camera, and the converter reproduces that grid (`obj 2` within
   `50 m`, `obj 1` beyond `50 m`).
 - **Not converted.** The camera is DOA2U's, not DOA4's. Depth of field and
-  color levels are not used on these stages; glow is converted (section 4.1). DOA4's
-  collision files do not fit these stages (`AQU` and `POL` ship the same test
-  arena), so the walls are measured.
+  color levels are not used on these stages; glow is converted (section 4.1). The walls in
+  `COLLISION_WALLS` have a type for each side: `0x10` stops a fighter, `0x12` is
+  a wall to be slammed into, `0x14` a danger wall. `CP`, `RAY`, `TS2` and `NY`
+  take them from DOA4's collision files (`S*_DAT.BIN`). Those of `AQU`, `POL`
+  and `KYR` belong to other arenas, so their walls are measured. Walls that break
+  and ledges to fall from stay solid. The rooms in `effects.room` use the next type up
+  (`0x11`, `0x13`), which does the same to a fighter and holds the camera too.
 
 ### 4.1 Stage materials, light and scripts
 
@@ -983,14 +987,27 @@ Stage Select art on disc; pass `--thumbnail <image>` (or `--thumb-4x3` /
 `--thumb-16x9`) to supply captured pictures for them, or omit the flags to keep
 `thumbnail_stage_id`.
 
+**Car hits.** A car hits as in DOA4 (`0x825a81f0`, `0x824eb6b0`, `0x82500190`,
+`0x824eb778`). It deals 30 damage of 240 life through the game's own fields:
+
+- From the front, or to a fighter who is down or in the air: thrown up and along
+  the car's way (move `0x194`, or `0x195` when hit in the back).
+- From the side: thrown aside (move `0x192` or `0x193`).
+- In the live frames of a hold: pushed out of the way with a guard's stagger
+  (move `0x27c`), without damage. A plain guard does not help.
+- In a throw: both let go. The victim is thrown, and the thrower staggers without
+  damage.
+- While getting up, after a KO, or still reacting to a car: not hit.
+
 **Known limits.**
 
 - A mesh holds two UV sets, so a layer or mask that needs a third is left out
   (Tatami's mats, a Dojo window).
 - Sign pictures cut where DOA4 crossfades them. The flame faces the arena, not
   the camera.
-- Cars do not change lanes and have no shadow. The converter's `hit_damage`, 40, is
-  a chosen value, not DOA4's.
+- Cars do not change lanes, brake, sound their horn or cast shadows, and DOA4's
+  30-frame camera cut on a hit is left out. How far and how high a hit throws a
+  fighter, its moves and its sounds are chosen to look like DOA4's, not measured.
 - Casino's rain curtains omit DOA4's 1/8-size HDR backbuffer-glow term (`0x821822f0`),
   and fighters do not appear in the mirror image (as in DOA4).
 - Casino has no splash sprites, since none were found in DOA4: the stage's code

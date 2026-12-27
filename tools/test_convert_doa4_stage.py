@@ -29,8 +29,9 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertAlmostEqual(nz, 0.0, places=3)
 
     def test_fitted_collision(self) -> None:
-        for code, outline in conv.ARENAS.items():
-            data = conv.build_flat_doa2u_heightmap(outline)
+        for code in conv.ARENAS:
+            outline, wall_types = conv.collision_outline_and_types(code)
+            data = conv.build_flat_doa2u_heightmap(outline, wall_types)
             _, vertices, walls, end = struct.unpack_from("<4I", data, 16)
             self.assertEqual(end + 16, len(data))
             self.assertEqual(struct.unpack_from("<H", data, 40)[0], 0xF000)
@@ -43,9 +44,33 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 self.assertAlmostEqual(vz, z, places=5)
                 self.assertGreater(y, 1)
                 edge = struct.unpack_from("<3HBB", data, 16 + walls + 8 * i)
-                self.assertEqual((edge[0], edge[1], edge[3:]), (i, (i + 1) % len(outline), (0x12, 0)))
+                self.assertEqual((edge[0], edge[1], edge[3:]), (i, (i + 1) % len(outline), (wall_types[i], 0)))
                 if code == "AQU":
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
+        # Audited DOA4 collision types: RAY 24-gon danger walls, CP neon danger wall & plain-stop street ends,
+        # TS2 non-convex hall + plain-stop center door, NY open veranda, AQU/POL wall-less plain stops.
+        ray_out, ray_types = conv.collision_outline_and_types("RAY")
+        self.assertEqual(len(ray_out), 24)
+        self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
+        self.assertTrue(conv.build_manifest("RAY", None, [])["areas"][0]["danger_walls"])
+        cp_out, cp_types = conv.collision_outline_and_types("CP")
+        self.assertIn(conv.DANGER_WALL_TYPE, cp_types)
+        self.assertIn(conv.PLAIN_STOP_TYPE, cp_types)
+        self.assertTrue(conv.build_manifest("CP", None, [])["areas"][0]["danger_walls"])
+        ts2_out, ts2_types = conv.collision_outline_and_types("TS2")
+        self.assertEqual(len(ts2_out), 16)
+        self.assertIn(conv.PLAIN_STOP_TYPE, ts2_types)
+        # Non-convex TS2 check: alcove at (-6.0, 0.35) is inside; pinched column outside (-5.8, -4.5) is out.
+        ts2_data = conv.build_flat_doa2u_heightmap(ts2_out, ts2_types)
+        def cell_at(hx: float, hz: float) -> int:
+            ix = round(hx / 0.25) + 41
+            iz = round(hz / 0.25) + 41
+            return struct.unpack_from("<H", ts2_data, 40 + (ix * 83 + iz) * 2)[0]
+        self.assertEqual(cell_at(-6.0, 0.25), 0)
+        self.assertEqual(cell_at(-5.75, -4.5), 0xF000)
+        self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
+        self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
+        self.assertEqual(set(conv.collision_outline_and_types("POL")[1]), {conv.PLAIN_STOP_TYPE})
 
     def test_manifest(self) -> None:
         stage = conv.build_manifest("POL", None, [{(0, 0, 0), (1, 1, 1)}] * 3)
@@ -72,8 +97,15 @@ class TestConvertDoa4Stage(unittest.TestCase):
         for code in conv.DOA4_STAGE_META:
             effects = conv.build_manifest(code, None, []).get("effects", {})
             self.assertEqual("room" in effects, code in ("KYR", "NY"))
-        types = [conv.build_flat_doa2u_heightmap(wall_type=t)[-2] for t in (conv.WALL_TYPE, conv.CAMERA_WALL_TYPE)]
-        self.assertEqual(types, [0x12, 0x13])
+            # Odd types stop the camera (0x33bc0), even ones let it through.
+            self.assertEqual({t & 1 for t in conv.collision_outline_and_types(code)[1]}, {int("room" in effects)})
+
+    def test_hiding_planes_stand_outside_the_walls(self) -> None:
+        shape = {(x, y, z) for x in (-6.2, -6.0) for y in (0, 3) for z in (-0.5, 0.5)}
+        outline = ((-4, -4), (-4, 4), (4, 4), (4, -4))
+        for walls, plane in (((), -4.5), (((-5.0, 0.0),), -5.5)):
+            piece, = conv._fade_effects([shape], outline, walls=walls)["fade"]["pieces"]
+            self.assertEqual({v[0] for v in piece["vertices"]}, {plane})
 
     def test_room_walls_hide_together(self) -> None:
         # West wall, its door behind it, the floor, a lamp, a low table, the next room's floor, a corner
@@ -358,6 +390,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertFalse(any(b.get("scene") is False and b.get("mirror") is False for b in books))
         traffic = stage["effects"]["traffic"]
         self.assertEqual(sum(car["count"] for car in traffic["vehicles"]), 16)
+        for car in traffic["vehicles"]:
+            self.assertEqual(car["hit_damage"], 30)
         for lane in traffic["lanes"]:
             for before, after in zip(lane, lane[1:]):
                 self.assertEqual(before["to"], after["from"])
