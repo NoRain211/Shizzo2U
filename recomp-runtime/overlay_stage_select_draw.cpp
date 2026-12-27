@@ -405,8 +405,9 @@ void drawLiveScene(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOve
         uv1 = ImVec2(pic.x1 / window.x, pic.y1 / window.y);
     }
     const float wider = (pic.width() / pic.height()) / ((b.x - a.x) / (b.y - a.y));
-    const float cut_u = 0.5f * (uv1.x - uv0.x) * std::max(0.0f, 1.0f - 1.0f / wider);
-    const float cut_v = 0.5f * (uv1.y - uv0.y) * std::max(0.0f, 1.0f - wider);
+    const float tall = std::min(wider, 0.7f); /* the game's header is the picture's top 14% */
+    const float cut_u = 0.5f * (uv1.x - uv0.x) * (1.0f - tall / wider);
+    const float cut_v = 0.5f * (uv1.y - uv0.y) * (1.0f - tall);
     dl->AddImageRounded(static_cast<ImTextureID>(ui.scene), a, b, ImVec2(uv0.x + cut_u, uv0.y + cut_v),
         ImVec2(uv1.x - cut_u, uv1.y - cut_v), withAlpha(IM_COL32_WHITE, alpha), rounding);
 }
