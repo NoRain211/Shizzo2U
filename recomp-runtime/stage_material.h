@@ -21,6 +21,7 @@ enum {
     STAGE_MATERIAL_UNFOGGED = 8u,
     STAGE_MATERIAL_MIRROR = 16u, /* shows the stage's mirror image instead of its first texture */
     STAGE_MATERIAL_PROJECTOR = 32u, /* draws additive projected spotlights from recomp_stage_scenery */
+    STAGE_MATERIAL_RAIN = 64u, /* DOA4 rain curtain: tex0 alpha mask, tex1 scrolling mist, tex2 scrolling streaks */
     /* Secondary scenery rig index (1..15, 0 = primary scenery). Works for deferred alpha blocks too. */
     STAGE_MATERIAL_RIG_SHIFT = 8u,
     STAGE_MATERIAL_RIG_MASK = 0xfu,

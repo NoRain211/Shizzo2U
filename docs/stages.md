@@ -552,10 +552,8 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` (up to 24) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update on each axis), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + spin * (phase + t) + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
-
-| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]`: `pos`, `rot` (added to the flipbook's `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
 | `props[]` (up to 32) | `kind` (`"swing"` or `"break"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `fade_model`, `mirror` | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
@@ -563,6 +561,8 @@ slot load starts them over. No host clock or host random number is read.
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). |
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A fighter whose position is in a vehicle's box takes `hit_damage` and the game's own hard wall reaction, thrown along the vehicle's way, and is not hit again for 90 updates. Fighters in a throw or a hold are let be. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, so both online players see the same vehicles. |
+| `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
+| `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside. `camera_constrain_to_stage` (`0x00039390`) holds the eye inside the walls in the camera modes that set the camera object's `+0xa91`; here it does so in every mode (the round's start, throws and replays clear it), and the eye stays at or under `ceiling`. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -668,8 +668,9 @@ whose fight is not at its origin.
 - **Materials and light.** Layers, highlights, reflections, normal maps, glows,
   lights and fog are DOA4's (section 4.1).
 - **Hierarchy.** The `Hie` block places each object. A node alone in its tree is
-  scenery and takes its matrix. Trees of several nodes are the joints of animals
-  and spectators, which DOA4 animates in code; they are left out.
+  scenery and takes its matrix. Trees of several nodes are the rigid-bone joints
+  of animals and spectators, which DOA4 animates from `S<CODE>_DAT.BIN`
+  (section 4.1); unconfigured actor trees are left out.
 - **Loose props.** Breakables, debris and effect sprites are modelled around the
   origin and placed by code. An object that would stand where the fight starts
   is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
@@ -681,6 +682,17 @@ whose fight is not at its origin.
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
   while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
+- **Closed rooms.** Nothing is drawn outside `KYR` and `NY`, so a hidden wall
+  would show a black void there. DOA4's fight camera (`0x8231f450`) casts a ray from
+  its target to its eye, stops the eye at the first wall (`0x82542628`), and picks
+  another angle when that brings it too near a fighter. DOA2U's
+  `camera_mode8_update` (`0x00046b90`) does the same, but skips walls of
+  type `0x12`. So these two stages get walls of type `0x13` and `effects.room`.
+  Its `ceiling` is a chosen height, under Kyoto Room's ceiling and under the
+  partitions between the Dojo's rooms, which would hide a fight behind them.
+  DOA4 also gives 67 volumes of `SNY_DAT.BIN` an alpha each and ties them to
+  the Dojo's objects (`0x826540b8`). How it uses them was not read, and they
+  are not converted.
 - **Tatami.** `AQU` holds two mats (`obj 2` detailed, `obj 1` flat LOD) and a
   sky dome (`obj 0`); DOA4's `0x8256c450` tiles the mats across `[-128, +128] m`
   around the camera, and the converter reproduces that grid (`obj 2` within
@@ -709,6 +721,7 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 3 | no fog (DOA4 fog switch at `+0x34` is `0`; skies need it) |
 | first | 4 | mirror: shows the stage's mirror image instead of the first texture |
 | first | 5 | projector: additive dual-spotlight projection reading `recomp_stage_scenery.projectors` |
+| first | 6 | rain curtain (`0x821822f0`): `tex0` alpha mask, `tex1` mist scrolling U (`+0.001`/update + station phase), `tex2` rain streaks scrolling V (`-0.05`/update) |
 | first | 8..11 | secondary scenery rig index (`1..15`, `0` = primary scenery); applies to deferred blended blocks too |
 | first | 16..31 | signed `int16_t` updates in which the texture runs once along U, or 0 |
 | later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals), 7 `ANIM0` (animated sequence replacing slot 0), 8 `ANIM1` (animated sequence bound into layer slot 1) |
@@ -757,7 +770,40 @@ width) and added over the frame.
 **Casino scripts.** DOA4's stage code draws some objects in turn (tables at
 `0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's
 message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
-four kinds on four lanes.
+four kinds on four lanes. Falling rain and mist curtains (`0x151` cylinder and
+`0x152` sheet, `0x825b92c8`/`0x825b9508`/`0x825b9b00`) become `effects.rain`
+with flag `64` (`STAGE_MATERIAL_RAIN`).
+
+**Spectators and animals.** Of the seven converted stages, three populate
+animated rigid-bone characters or animals during a fight (all rigid per-bone
+meshes evaluated via `0x825625a0` / `0x82564770` using `Rx * Ry * Rz` Euler
+angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
+
+- **`CP` (Casino Street):** 30 human spectators across 7 rigs (`Obj 0..104`, 15
+  bones each; table `0x82bd01c0`, init `0x825b8258`, behavior→anim `0x825b6040`,
+  animations `SCP_DAT.BIN[2..21]`). The converter bakes all 28 street and casino
+  spectators (`CP[0..27]`, omitting the 2 distant off-street block walkers
+  `CP[28..29]` on `0x82bd0ae0`) into 13 flipbooks (`+108` models, `+6` textures,
+  `+774 KB` header, `+6.34 MB` data), excluded from the mirror pass as in DOA4.
+- **`RAY` (Laboratory):** 53 scientists across 7 rigs (`Obj 0..104`, 15 bones
+  each; groups `0x82ecbfe8`, standing tables `0x82bb81c0..0x82bb8410`, walking
+  loops `0x8350e8d0`/`0x8350ec70`/`0x8350f110`, anim lists `0x82ecbfb0`, init
+  `0x826884b8`, animations `SRAY_DAT.BIN[2..6]`). All 53 are baked into 7
+  flipbooks (`+82` models, `+1` texture, `+631 KB` header, `+4.85 MB` data): 38
+  standing and 15 walking around the circular galleries via `flipbooks[].spin`.
+- **`TS2` (Temple Hall):** 20 Japanese macaques sharing one 16-bone rig
+  (`Obj 0..15`, `tex 105`; 16 perched `0x82f3cb30..0x82f3cfe0` and 4 ledge
+  monkeys `0x82f3d030..0x82f3dfc0`, static ctors `0x82b37f00..0x82b3cc00`,
+  animations `STS2_DAT.BIN[3..47]`). All 20 are baked into 6 flipbooks (`+66`
+  models, `+1` texture, `+500 KB` header, `+3.52 MB` data) at their primary
+  perches.
+- **`POL`, `NY`, `KYR`, `AQU`:** None during a fight. All four `STAGE_*.TP` files
+  have 0 multi-node `Hie` actor trees; `POL` (`0x82667c78`) draws 5 static
+  objects and gates extra actors on `g_83023088 == 1` (Story cutscene); `KYR`
+  (`0x82623070`) draws 34 static room objects with a no-op update (`0x82492830`);
+  `AQU` (`0x8256c240`) draws 3 static objects and footstep dust only; `NY`
+  (`0x82651510..0x8265df20`) makes zero calls to the skeleton/actor runtime and
+  `SNY_DAT.BIN` holds only collision, one XVP, and cloth curtains.
 
 **Laboratory (`RAY`) scripts.** `lighting.scenery.keyframes` cycles DOA4's three
 mood records (`0x82bb6a28`, `0x82bb6b10`, `0x82bb6bf8`; `0x82685bf8`, `0x82685938`)
@@ -850,7 +896,7 @@ event `0x826e6790` (`0x826e6b30`), DOF `0x826eee50`.
   `obj 57` (`0x82f3c5f0`, `0x826edee0`: kept as static, view fade `not converted`),
   ambient dust sprite `obj 59` (`not converted`), and 20 rigged animated monkeys
   (`0x82ba7158`, `obj 0..15` `HIE_TREE`, `0x826ee890`/`0x826ee9e0`/`0x826eec10`,
-  `not converted`).
+  `converted`, see above).
 - Stage-transition breakables (upper-tier drop): the four intact wooden
   upper-balcony panels (`0x82f34740`, `obj 210..213` at `y = 11.1835,
   z = 4.3344`, yaw `180°`) are placed statically (`converted`); the upper-tier
@@ -927,12 +973,14 @@ Stage Select art on disc; pass `--thumbnail <image>` (or `--thumb-4x3` /
   the camera.
 - Cars do not change lanes and have no shadow. The converter's `hit_damage`, 40, is
   a chosen value, not DOA4's.
-- Casino's wet road has no rain splashes, and fighters do not appear in the
-  mirror image (as in DOA4).
+- Casino's rain curtains omit DOA4's 1/8-size HDR backbuffer-glow term (`0x821822f0`),
+  and fighters do not appear in the mirror image (as in DOA4).
+- Casino has no splash sprites, since none were found in DOA4: the stage's code
+  (`0x825a2800..0x825be500`) never starts the water splash system (`0x826fdc40`),
+  which six other places do, and names none of the file's ring quads
+  (`0x6A..0x7E`). Raindrops show as the water sheet's ripple textures.
 - Laboratory's distant corridor orbs (`173`), corridor drones (`204`), and
   wall-hit blackout/spark reactions (`0x8268c650`) are not converted.
-- Only Casino Street and Laboratory scripts are converted.
-
 - Stage-transition areas (Temple Hall upper-balcony drop, Dojo outdoor
-  courtyard), rigged animal/spectator skeletons (Temple Hall monkeys), and
-  cutscene-only props (Opera House cutscene overlays) remain unconverted.
+  courtyard) and cutscene-only props (Opera House cutscene overlays) remain
+  unconverted.

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 import sys
 import unittest
@@ -67,6 +68,13 @@ class TestConvertDoa4Stage(unittest.TestCase):
         for code in ("NY", "KYR", "AQU", "DS"):
             self.assertNotIn("glow", conv.build_manifest(code, None, [])["lighting"])
 
+    def test_a_room_holds_the_camera(self) -> None:
+        for code in conv.DOA4_STAGE_META:
+            effects = conv.build_manifest(code, None, []).get("effects", {})
+            self.assertEqual("room" in effects, code in ("KYR", "NY"))
+        types = [conv.build_flat_doa2u_heightmap(wall_type=t)[-2] for t in (conv.WALL_TYPE, conv.CAMERA_WALL_TYPE)]
+        self.assertEqual(types, [0x12, 0x13])
+
     def test_room_walls_hide_together(self) -> None:
         # West wall, its door behind it, the floor, a lamp, a low table, the next room's floor, a corner
         # pillar. The arena is x -2..3, z -3.5..2.5.
@@ -77,7 +85,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         pieces = conv.build_manifest("KYR", None, shapes)["effects"]["fade"]["pieces"]
         self.assertEqual([p["model_index"] for p in pieces], [0, 1, 3, 6])
         self.assertEqual(pieces[0]["vertices"], pieces[1]["vertices"])
-        self.assertEqual({v[0] for v in pieces[0]["vertices"]}, {-2})
+        self.assertEqual({v[0] for v in pieces[0]["vertices"]}, {-2.5})
         self.assertEqual({v[1] for v in pieces[2]["vertices"]}, {2.0, 3.0})
         self.assertEqual(len(pieces[3]["triangles"]), 4)  # the west wall and the north one
         for piece in pieces:
@@ -110,7 +118,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual([part.diffuse for cand in cut for part in cand[2]], [9] * 3)
         shapes = [{point for tri in triangles(cand) for point in tri} for cand in cut]
         pieces = conv._fade_effects(shapes, outline)["fade"]["pieces"]
-        self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2), (2, 3)])
+        self.assertEqual([(p["model_index"], p["vertices"][0][0]) for p in pieces], [(1, -2.5), (2, 3.5)])
         # The same parts of a second object join the first one's walls. A prop stays whole.
         prop = [struct.pack("<24f", *[0] * 24), struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 9)], (0,) * 6, 0]
         again = conv._split_walls([room, room, prop], outline)
@@ -330,7 +338,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", xpr, block + 0x84)[0], use)
 
     def test_casino_signs_and_cars(self) -> None:
-        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(book[1] for book in conv.FLIPBOOKS["CP"])))
+        objects = sorted(conv.CAR_OBJECTS["CP"].union(*(book[1] for book in conv.FLIPBOOKS["CP"]))
+                         .union(conv.RAIN_OBJECTS["CP"]))
         movers = {obj: [i + 1] for i, obj in enumerate(objects)}
         shapes = [{(-1.4, 0, 9), (1.4, 0, 9)}] + [{(0, 1, 0), (0, 2, 5)}] * len(movers)
         stage = conv.build_manifest("CP", None, shapes, movers)
@@ -355,6 +364,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
             # The road is about 0.05 to 0.1 over DOA4's zero, and the arena's floor is 0.1 over it.
             bottom = lane[1]["from"][1] + traffic["vehicles"][0]["wheels"][0][1] - 0.3
             self.assertAlmostEqual(bottom, -0.03, delta=0.05)
+        rain = stage["effects"]["rain"]
+        self.assertEqual(len(rain["lanes"]), 2)
+        self.assertEqual([len(l["stations"]) for l in rain["lanes"]], [12, 12])
+        self.assertEqual(len(rain["fixed"]), 14)
+        self.assertEqual((rain["lanes"][0]["cylinder_model"], rain["lanes"][0]["sheet_model"]),
+                         (movers[0x151][0], movers[0x152][0]))
+        self.assertAlmostEqual(rain["lanes"][0]["stations"][0][0], 0.4, places=4)
+        self.assertAlmostEqual(rain["lanes"][0]["stations"][0][1], 2.5, places=4)
 
     def test_strip_restart_stitching(self) -> None:
         raw = struct.pack(">9H", 0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7)
@@ -555,6 +572,37 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(m_pic["thumbnail_4x3"], "thumb_4x3.png")
         self.assertEqual(m_pic["thumbnail_16x9"], "thumb_16x9.png")
         self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "POL", "CP", "NY", "AQU"})
+
+    def test_spectator_bone_fk_and_flipbooks(self) -> None:
+        # Two-bone rigid chain: root at y=1.0 rotated +90 deg around Y, child offset (0, 0.5, 1.0) unrotated.
+        tree = [(0, -1, (0.0, 0.0, 0.0)), (1, 0, (0.0, 0.5, 1.0))]
+        frame = (0.0, 1.0, 0.0, 0.0, math.pi / 2, 0.0, 0.0, 0.0, 0.0)
+        mats = conv._eval_actor_bones(tree, frame)
+        # Child origin (0, 0.5, 1.0) rotated +90 around Y in row-vector D3D lands at (+1.0, 1.5, 0.0).
+        self.assertAlmostEqual(mats[1][12], 1.0, places=5)
+        self.assertAlmostEqual(mats[1][13], 1.5, places=5)
+        self.assertAlmostEqual(mats[1][14], 0.0, places=5)
+
+        # Orbit offset places actor at (+10, 0, 0) rotated 180 deg around Y so +spin walks forward along -Z.
+        orbit_mats = conv._eval_actor_bones(tree, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), orbit=(10.0, 180.0, 0.1))
+        self.assertAlmostEqual(orbit_mats[1][12], 10.0, places=5)
+        self.assertAlmostEqual(orbit_mats[1][13], 0.5, places=5)
+        self.assertAlmostEqual(orbit_mats[1][14], -1.0, places=5)
+
+        # Manifest emits spectator flipbooks with per-instance rot, spin, mirror=False, and excludes frames from models.
+        specs = [
+            {"frames": [1, 2], "period": 60, "spin": (0.0, 0.0, 0.0), "instances": ((8.95, 0.1, 0.0, -90.0),), "mirror": False},
+            {"frames": [3, 4], "period": 61, "spin": (0.0, -0.12, 0.0), "instances": ((0.0, -0.24, 0.0, 36.0),), "mirror": False},
+        ]
+        shapes = [{(-4.0, 0.0, 0.0), (4.0, 3.0, 0.0)}] + [{(-0.3, 0.0, -0.3), (0.3, 1.7, 0.3)}] * 4
+        manifest = conv.build_manifest("RAY", None, shapes, spectators=specs)
+        self.assertEqual(manifest["models"], [{"model_index": 0}])
+        books = manifest["effects"]["flipbooks"]
+        self.assertEqual(len(books), 2)
+        self.assertEqual(books[0]["frames"], [1, 2])
+        self.assertEqual(books[0]["mirror"], False)
+        self.assertEqual(books[0]["instances"][0]["rot"], [0.0, -90.0, 0.0])
+        self.assertEqual(books[1]["spin"], [0.0, -0.12, 0.0])
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ enum {
     CUSTOM_OCCLUDER_TRIANGLE_MAX = 1024,
     CUSTOM_FLIPBOOK_MAX = 64,
     CUSTOM_FLIPBOOK_FRAME_MAX = 64,
-    CUSTOM_FLIPBOOK_INSTANCE_MAX = 32,
+    CUSTOM_FLIPBOOK_INSTANCE_MAX = 64,
     CUSTOM_LIGHT_POOL_MAX = 16,
     CUSTOM_LIGHT_RIG_MAX = 8,
     CUSTOM_RIG_MODEL_MAX = 16,
@@ -51,6 +51,9 @@ enum {
     CUSTOM_LANE_MAX = 8,
     CUSTOM_LANE_SEGMENT_MAX = 8,
     CUSTOM_CHANCE_MAX = 8,
+    CUSTOM_RAIN_LANE_MAX = 4,
+    CUSTOM_RAIN_STATION_MAX = 16,
+    CUSTOM_RAIN_FIXED_MAX = 32,
 };
 
 /* A piece that fades out while it hides a fighter from the camera, or sits
@@ -68,9 +71,9 @@ typedef struct CustomFlipbookInstance {
     int32_t fade; /* the CustomFadePiece whose alpha it takes, or -1 */
 } CustomFlipbookInstance;
 
-/* Models drawn in turn as one looping animation, with a sine wobble on each
-   axis. rot_order names the rotations in the order their matrices multiply
-   after the scale, as "xyz" does for a placement's rot. */
+/* Models drawn in turn as one looping animation, with a per-update spin and a
+   sine wobble on each axis. rot_order names the rotations in the order their
+   matrices multiply after the scale, as "xyz" does for a placement's rot. */
 typedef struct CustomFlipbook {
     uint32_t frames[CUSTOM_FLIPBOOK_FRAME_MAX];
     unsigned frame_count, instance_count;
@@ -133,6 +136,32 @@ typedef struct CustomTraffic {
     unsigned chance_count;
 } CustomTraffic;
 
+/* Camera-sorted rain curtain lanes and fixed curtains (DOA4 CP 0x825b9508, 0x825b9b00). */
+typedef struct CustomRainLane {
+    uint32_t cylinder_model, sheet_model;
+    float cylinder_graze[2], sheet_graze[2];
+    float sheet_yaw;
+    float stations[CUSTOM_RAIN_STATION_MAX][3];
+    unsigned station_count;
+} CustomRainLane;
+
+typedef struct CustomRainFixed {
+    uint32_t model;
+    float pos[3], yaw;
+    float graze[2];
+    bool distance_fade;
+} CustomRainFixed;
+
+typedef struct CustomRain {
+    bool enabled;
+    float near_min, near_max, far_min, far_max;
+    float fade_step;
+    CustomRainLane lanes[CUSTOM_RAIN_LANE_MAX];
+    unsigned lane_count;
+    CustomRainFixed fixed[CUSTOM_RAIN_FIXED_MAX];
+    unsigned fixed_count;
+} CustomRain;
+
 typedef struct CustomEffects {
     CustomFadePiece fades[CUSTOM_FADE_MAX];
     unsigned fade_count;
@@ -153,6 +182,9 @@ typedef struct CustomEffects {
     CustomTraffic traffic;
     CustomProjectors projectors;
     CustomProps props;
+    CustomRain rain;
+    bool room;          /* "room": every camera stays inside the walls, */
+    float room_ceiling; /* and under this stage-space height */
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];

@@ -1937,10 +1937,20 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         out->fog[2] = additive ? 2.0f : 1.0f;
     }
 
-    out->layers[0][2] = stage_scroll_offset(scene->frames, (int16_t)(flags >> STAGE_MATERIAL_SCROLL_SHIFT));
+    const bool rain = (flags & STAGE_MATERIAL_RAIN) != 0u;
+    if (rain) {
+        /* DOA4 CP rain curtains (0x825b90b8, 0x825b9508, 0x82bd1018): UV1 mist U +0.001/frame
+           with per-station 0.3 phase; UV2 rain streaks V -0.05/frame. */
+        const float station_u = (float)((int)floorf(world[14] * 0.1f + 100.5f) & 3) * 0.3f;
+        out->layers[0][2] = fmodf((float)(scene->frames % 1000u) * 0.001f + station_u, 1.0f);
+        out->layers[0][3] = 1.0f - (float)(scene->frames % 20u) * 0.05f;
+        out->layers[1][2] = 3.0f;
+    } else {
+        out->layers[0][2] = stage_scroll_offset(scene->frames, (int16_t)(flags >> STAGE_MATERIAL_SCROLL_SHIFT));
+    }
 
     BoundTexture image = {0};
-    const bool mirror = (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
+    const bool mirror = !rain && (flags & STAGE_MATERIAL_MIRROR) != 0u && scene->mirror != 0u &&
         recomp_d3d8_resource_describe(scene->mirror, &image.desc);
     if (mirror) {
         texture_bytes(&image);
@@ -2000,14 +2010,14 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         BoundTexture tex = {0};
         if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
         texture_bytes(&tex);
-        tex.address_u = mirror ? 1u : draw->address_u;
-        tex.address_v = mirror ? 1u : draw->address_v;
+        tex.address_u = mirror || rain ? 1u : draw->address_u;
+        tex.address_v = mirror || rain ? 1u : draw->address_v;
         if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
         else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
         if (role == STAGE_TEXTURE_LAYER || role == STAGE_TEXTURE_ANIM1) {
             out->layers[slot - 1u][0] = (float)((use >> STAGE_TEXTURE_MODE_SHIFT) & 15u);
             out->layers[slot - 1u][1] = second_uv ? 1.0f : 0.0f;
-            if (role == STAGE_TEXTURE_LAYER && !mirror)
+            if (role == STAGE_TEXTURE_LAYER && !mirror && !rain)
                 out->layers[slot - 1u][3] = stage_scroll_offset(scene->frames, (int16_t)(use >> STAGE_TEXTURE_SCROLL_SHIFT));
         } else if (role == STAGE_TEXTURE_RIPPLE && slot == 1u) {
             out->layers[1][3] = 1.0f;

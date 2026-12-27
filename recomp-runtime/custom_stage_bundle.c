@@ -851,7 +851,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
                 return "a flipbook's rot_order is not an order of x, y and z";
         } else if (strcmp(key, "instances") == 0) {
             while (json_element(j, &each)) {
-                if (f->instance_count == CUSTOM_FLIPBOOK_INSTANCE_MAX) return "more than 32 flipbook instances";
+                if (f->instance_count == CUSTOM_FLIPBOOK_INSTANCE_MAX) return "more than 64 flipbook instances";
                 parse_flipbook_instance(j, &f->instances[f->instance_count++]);
             }
         } else {
@@ -1377,6 +1377,97 @@ static const char *parse_prop(Json *j, CustomProp *p)
     return NULL;
 }
 
+static const char *parse_rain_lane(Json *j, CustomRainLane *l)
+{
+    char key[32];
+    bool first = true;
+    l->cylinder_model = CUSTOM_MODEL_TABLE_MAX;
+    l->sheet_model = CUSTOM_MODEL_TABLE_MAX;
+    l->cylinder_graze[0] = 0.9f;
+    l->cylinder_graze[1] = 0.95f;
+    l->sheet_graze[0] = 0.4f;
+    l->sheet_graze[1] = 0.6f;
+    l->sheet_yaw = 90.0f;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "cylinder_model") == 0) l->cylinder_model = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "sheet_model") == 0) l->sheet_model = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "cylinder_graze") == 0) json_floats(j, l->cylinder_graze, 2u, 2u);
+        else if (strcmp(key, "sheet_graze") == 0) json_floats(j, l->sheet_graze, 2u, 2u);
+        else if (strcmp(key, "sheet_yaw") == 0) l->sheet_yaw = (float)json_number(j);
+        else if (strcmp(key, "stations") == 0) l->station_count = json_points(j, l->stations, CUSTOM_RAIN_STATION_MAX);
+        else json_skip(j, 0u);
+    }
+    if (l->station_count == 0u || (l->cylinder_model >= CUSTOM_MODEL_TABLE_MAX && l->sheet_model >= CUSTOM_MODEL_TABLE_MAX))
+        return "a rain lane needs stations and at least one model";
+    return NULL;
+}
+
+static const char *parse_rain_fixed(Json *j, CustomRainFixed *f)
+{
+    char key[32];
+    bool first = true;
+    f->model = CUSTOM_MODEL_TABLE_MAX;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "model") == 0) f->model = json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u);
+        else if (strcmp(key, "pos") == 0) json_vec3(j, f->pos);
+        else if (strcmp(key, "yaw") == 0) f->yaw = (float)json_number(j);
+        else if (strcmp(key, "graze") == 0) json_floats(j, f->graze, 2u, 2u);
+        else if (strcmp(key, "distance_fade") == 0) f->distance_fade = json_bool(j);
+        else json_skip(j, 0u);
+    }
+    if (f->model >= CUSTOM_MODEL_TABLE_MAX) return "a fixed rain curtain needs a model";
+    return NULL;
+}
+
+static const char *parse_rain(Json *j, CustomRain *r)
+{
+    char key[32];
+    bool first = true;
+    r->enabled = true;
+    r->near_min = 2.0f;
+    r->near_max = 4.0f;
+    r->far_min = 45.0f;
+    r->far_max = 50.0f;
+    r->fade_step = 0.2f;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        const char *why = NULL;
+        if (strcmp(key, "near_min") == 0) r->near_min = (float)json_number(j);
+        else if (strcmp(key, "near_max") == 0) r->near_max = (float)json_number(j);
+        else if (strcmp(key, "far_min") == 0) r->far_min = (float)json_number(j);
+        else if (strcmp(key, "far_max") == 0) r->far_max = (float)json_number(j);
+        else if (strcmp(key, "fade_step") == 0) r->fade_step = (float)json_number(j);
+        else if (strcmp(key, "lanes") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (r->lane_count == CUSTOM_RAIN_LANE_MAX) return "more than 4 rain lanes";
+                why = parse_rain_lane(j, &r->lanes[r->lane_count++]);
+            }
+        } else if (strcmp(key, "fixed") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (r->fixed_count == CUSTOM_RAIN_FIXED_MAX) return "more than 32 fixed rain curtains";
+                why = parse_rain_fixed(j, &r->fixed[r->fixed_count++]);
+            }
+        } else {
+            json_skip(j, 0u);
+        }
+        if (why != NULL) return why;
+    }
+    if (r->lane_count == 0u && r->fixed_count == 0u) return "rain needs lanes or fixed curtains";
+    return NULL;
+}
+
+static void parse_room(Json *j, CustomEffects *e)
+{
+    char key[32];
+    bool first = true;
+    e->room = true;
+    e->room_ceiling = 10000.0f; /* none */
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "ceiling") == 0) e->room_ceiling = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+}
+
 static const char *parse_effects(Json *j, CustomEffects *e)
 {
     char key[32];
@@ -1421,6 +1512,10 @@ static const char *parse_effects(Json *j, CustomEffects *e)
                 if (e->props.count == CUSTOM_PROP_MAX) return "more than 32 props";
                 why = parse_prop(j, &e->props.items[e->props.count++]);
             }
+        } else if (strcmp(key, "rain") == 0) {
+            why = parse_rain(j, &e->rain);
+        } else if (strcmp(key, "room") == 0) {
+            parse_room(j, e);
         } else if (strcmp(key, "electrocution") == 0) {
             parse_electrocution(j, &e->electrocution);
         } else if (strcmp(key, "wind") == 0) {

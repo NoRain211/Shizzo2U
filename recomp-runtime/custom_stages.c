@@ -50,6 +50,8 @@ enum {
     FOG_MODE_SCENE = 0x0087ab48u,       /* stage_fog_update reads these three to pick */
     FOG_MODE_FLAG = 0x008a56b0u,        /* another fog than the stage's row */
     FOG_DEMO_FLAG = 0x00df493cu,
+    CAMERA_EYE_WORK_Y = 0xacu,          /* in a camera object: its working eye's height, */
+    CAMERA_WALLS_HOLD = 0xa91u,         /* and whether walls hold that eye */
 };
 
 /* The retail ids with no files, whose descriptors already point at the
@@ -58,6 +60,7 @@ static const uint8_t CUSTOM_STAGE_IDS[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 7
 
 /* The lifted originals each hook runs for a retail stage, and the two calls
    the loader makes: unload a slot's stage (0x149f90) and xpr_bank_load. */
+extern void sub_00039390(void);
 extern void sub_000D42C0(void);
 extern void sub_000D46F0(void);
 extern void sub_00100E50(void);
@@ -508,9 +511,33 @@ static void custom_stage_wind(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* camera_constrain_to_stage (0x39390, the camera object in EDI): the walls hold the eye only in the
+   camera modes that ask for it. A "room" holds the others too (the round's start, throws, replays),
+   as nothing is drawn outside it. */
+static void custom_stage_camera_constrain(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || !s->effects.room) {
+        sub_00039390();
+        return;
+    }
+    const uint32_t camera = recomp_runtime.registers.edi;
+    uint8_t *hold = recomp_memory(camera + CAMERA_WALLS_HOLD, 1u);
+    const uint8_t was = *hold;
+    *hold = 1u;
+    kernel_call_lifted(sub_00039390, NULL, 0u);
+    *hold = was;
+    const float ceiling = s->effects.room_ceiling + 1.0f; /* placements are drawn 1.0 higher */
+    float y;
+    memcpy(&y, recomp_memory(camera + CAMERA_EYE_WORK_Y, sizeof y), sizeof y);
+    if (y > ceiling) memcpy(recomp_memory(camera + CAMERA_EYE_WORK_Y, sizeof y), &ceiling, sizeof ceiling);
+    kernel_return_caller_cleanup(0u);
+}
+
 RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
+    case 0x00039390u: return custom_stage_camera_constrain;
     case 0x000d42c0u: return custom_stage_slot_load_step;
     case 0x00149f90u: return custom_stage_unload;
     case 0x000d46f0u: return custom_stage_sfx_bank;
