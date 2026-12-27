@@ -2586,9 +2586,10 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             static_cast<Uint32>(width) == swap_width && static_cast<Uint32>(height) == swap_height;
         const bool hdr = hdrActive(presenter);
         const uint32_t main_w = mainWidth(presenter), main_h = mainHeight(presenter);
-        // Stage Select shows the picture again in its card, so gamma must already be in it.
-        const bool card_needs_gamma = presenter->gamma_enabled && recomp_overlay_stage_select_shows_scene();
-        if (apply_output_pass && !hdr && !card_needs_gamma && presenter->gamma_enabled && !(presenter->sharpen > 0.0f) &&
+        // Stage Select shows the picture again in its card, so gamma and sharpening must already be in it.
+        const bool card_needs_output = (presenter->gamma_enabled || presenter->sharpen > 0.0f) &&
+            recomp_overlay_stage_select_shows_scene();
+        if (apply_output_pass && !hdr && !card_needs_output && presenter->gamma_enabled && !(presenter->sharpen > 0.0f) &&
             ensurePresentGammaPass(presenter)) {
             const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
                 static_cast<uint32_t>(width), static_cast<uint32_t>(height));
@@ -2623,7 +2624,7 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
                 swapchain, swap_width, swap_height, source_aspect, &overlay, nullptr);
             return;
         }
-        if (apply_output_pass && !hdr && !card_needs_gamma &&
+        if (apply_output_pass && !hdr && !card_needs_output &&
             static_cast<uint32_t>(width) == main_w && static_cast<uint32_t>(height) == main_h &&
             ensurePresentOutputPass(presenter)) {
             SDL_GPUColorTargetInfo target{};

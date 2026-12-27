@@ -518,24 +518,6 @@ void drawWideHero(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOver
     variantLabels(active, heading, labels);
     const bool variants = active.variant_count > 1u && labels[0] != nullptr;
     const float row_y = hud.y0 + 604.0f * s, row_h = 21.0f * s;
-    if (variants) {
-        const float fs = 13.0f * s, pad = 12.0f * s;
-        float widths[4] = {}, total = 0.0f;
-        const unsigned count = std::min<unsigned>(active.variant_count, 4u);
-        for (unsigned i = 0u; i < count; ++i)
-            total += widths[i] = small_font->CalcTextSizeA(fs, FLT_MAX, 0.0f, labels[i]).x + 2.0f * pad;
-        const ImVec2 p0(mid_x - 0.5f * total, row_y), p1(mid_x + 0.5f * total, row_y + row_h);
-        dl->AddRectFilled(p0, p1, IM_COL32(34, 26, 20, 225), row_h * 0.5f);
-        float x = p0.x;
-        for (unsigned i = 0u; i < count; ++i) {
-            const bool on = i == active.variant_index;
-            if (on) dl->AddRectFilled(ImVec2(x, row_y), ImVec2(x + widths[i], p1.y), theme.badge_bg, row_h * 0.5f);
-            dl->AddText(small_font, fs, ImVec2(x + pad, row_y + 0.5f * (row_h - fs)),
-                on ? IM_COL32(255, 250, 242, 255) : IM_COL32(200, 184, 166, 235), labels[i]);
-            x += widths[i];
-        }
-        dl->AddRect(p0, p1, withAlpha(theme.core, 0.4f), row_h * 0.5f, 0, std::max(1.0f, 1.0f * s));
-    }
 
     /* Prompts: laid out from the left edge, then moved to end at the right one. */
     const ImU32 prompt_col = IM_COL32(240, 230, 218, 245);
@@ -575,6 +557,27 @@ void drawWideHero(ImDrawList *dl, const RecompOverlayImgui &ui, const RecompOver
     button("B", "Back");
     const float shift = hud.x1 - 8.0f * s - px;
     for (int i = first_vertex; i < dl->VtxBuffer.Size; ++i) dl->VtxBuffer[i].pos.x += shift;
+
+    if (variants) {
+        const float fs = 13.0f * s, pad = 12.0f * s;
+        float widths[4] = {}, total = 0.0f;
+        const unsigned count = std::min<unsigned>(active.variant_count, 4u);
+        for (unsigned i = 0u; i < count; ++i)
+            total += widths[i] = small_font->CalcTextSizeA(fs, FLT_MAX, 0.0f, labels[i]).x + 2.0f * pad;
+        /* Centred, or as far left as long key names push it. */
+        const float left = std::min(mid_x - 0.5f * total, hud.x0 + shift - 12.0f * s - total);
+        const ImVec2 p0(left, row_y), p1(left + total, row_y + row_h);
+        dl->AddRectFilled(p0, p1, IM_COL32(34, 26, 20, 225), row_h * 0.5f);
+        float x = p0.x;
+        for (unsigned i = 0u; i < count; ++i) {
+            const bool on = i == active.variant_index;
+            if (on) dl->AddRectFilled(ImVec2(x, row_y), ImVec2(x + widths[i], p1.y), theme.badge_bg, row_h * 0.5f);
+            dl->AddText(small_font, fs, ImVec2(x + pad, row_y + 0.5f * (row_h - fs)),
+                on ? IM_COL32(255, 250, 242, 255) : IM_COL32(200, 184, 166, 235), labels[i]);
+            x += widths[i];
+        }
+        dl->AddRect(p0, p1, withAlpha(theme.core, 0.4f), row_h * 0.5f, 0, std::max(1.0f, 1.0f * s));
+    }
 
     /* Filmstrip of the whole list. */
     const float strip_y0 = hud.y0 + 640.0f * s, strip_y1 = hud.y0 + 712.0f * s;
