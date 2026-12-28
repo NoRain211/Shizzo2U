@@ -2038,7 +2038,8 @@ static void rebase_indices(uint16_t *dst, const uint16_t *src, uint32_t count, u
     for (; i < count; ++i) dst[i] = (uint16_t)(src[i] - base);
 }
 
-static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
+/* Returns the guest address of the first vertex it kept. */
+static uint32_t prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
     uint32_t layout_stride, RecompD3dPresenterDrawCommand *draw)
 {
     const uint8_t *streams = recomp_memory_fast(STREAMS, 16u * 12u);
@@ -2117,12 +2118,13 @@ static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t in
         draw->vertex_bytes = packed;
         draw->vertex_stride = layout_stride;
     }
+    return vertices;
 }
 
 /* A stage draw can index a few dozen vertices scattered over thousands. Keep
    only those, in their order: every later pass copies, uploads or scans the
    whole range, once per output frame. */
-static void compact_vertices(RecompD3dPresenterDrawCommand *draw)
+static void compact_vertices(uint32_t first_vertex, RecompD3dPresenterDrawCommand *draw)
 {
     static uint16_t remap[65536];
     uint64_t used[65536u / 64u];
@@ -2134,7 +2136,7 @@ static void compact_vertices(RecompD3dPresenterDrawCommand *draw)
     uint8_t *vertices = scratch(5u, (size_t)draw->index_count * stride);
     uint16_t *indices = (uint16_t *)(void *)scratch(6u, (size_t)draw->index_count * sizeof *indices);
     // Seeded with the range's start: parts of one buffer can use alike vertices.
-    uint32_t count = 0u, set = (2166136261u ^ (uint32_t)(uintptr_t)source) * 16777619u;
+    uint32_t count = 0u, set = (2166136261u ^ first_vertex) * 16777619u;
     for (uint32_t w = 0u; w < words; ++w) {
         set = (set ^ (uint32_t)used[w]) * 16777619u;
         set ^= set >> 15u;  // or the top bits of neighbouring halves cancel out
@@ -2418,7 +2420,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     draw->primitive_type = primitive;
     draw->triangle_count = triangles;
     draw->vertex_stride = stride;
-    prepare_draw_geometry(count, vertices, index_address, layout.stride, draw);
+    const uint32_t first_vertex = prepare_draw_geometry(count, vertices, index_address, layout.stride, draw);
     if (!attach_draw_transforms(device, program, &layout, draw)) return;
     const RecompD3dRenderStateModel *state = recomp_d3d8_state_model();
     const bool native_line = attach_viewport_and_raster(device, program, state, draw);
@@ -2474,7 +2476,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     /* After the intercept, which knows the costume draws by their original vertices.
        A draw uses at most index_count of them, so this always drops over half. */
     if (index_address != 0u && draw->primitive_type >= 5u && draw->primitive_type <= 7u &&
-        !layout.pretransformed && draw->vertex_count > 2u * draw->index_count) compact_vertices(draw);
+        !layout.pretransformed && draw->vertex_count > 2u * draw->index_count) compact_vertices(first_vertex, draw);
     if (native_line) {
         draw->line_width = line_width();
         draw->line_antialias = state->edge_antialias != 0u;
