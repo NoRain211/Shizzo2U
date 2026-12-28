@@ -2753,14 +2753,6 @@ void applyPresentMode(RecompD3dPresenter *presenter)
     presenter->immediate_present_applied = want;
 }
 
-// Whether submitPresent sleeps until the frame's slot.
-bool pacedPresent(RecompD3dPresenter *presenter)
-{
-    return presenter->vrr || (recomp_interp_current().target_fps > 60u &&
-        !immediate_present.load(std::memory_order_relaxed) && !recompD3dUnpacedRun() &&
-        presentMode(presenter) == SDL_GPU_PRESENTMODE_MAILBOX);
-}
-
 RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const RecompD3dPresenterPresentCommand &present)
 {
     if (present.effective_flags != kRecompD3dPresentDefaultFlags || present.swap_counter == 0u) {
@@ -2819,7 +2811,9 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (desired_fps != presenter->target_fps) {
         presenter->target_fps = desired_fps;
     }
-    if (pacedPresent(presenter)) {
+    if (presenter->vrr || (recomp_interp_current().target_fps > 60u &&
+            !immediate_present.load(std::memory_order_relaxed) && !recompD3dUnpacedRun() &&
+            presentMode(presenter) == SDL_GPU_PRESENTMODE_MAILBOX)) {
         /* VRR shows a frame the moment it is presented, and MAILBOX does not block;
            present on the target_fps grid so sub-frames do not overwrite each other. */
         post_timer.stop();
@@ -3857,12 +3851,12 @@ D3dBackendVisibilityPoll d3d_backend_poll_visibility(RecompD3dPresenter *present
 bool d3d_backend_present_ready(RecompD3dPresenter *presenter)
 {
     /* Only the inline presenter (macOS, Linux) calls this; it runs on the guest
-       thread, and submitPresent's pacing sleep stalls every guest thread, CRI's
+       thread, and submitPresent's VRR sleep stalls every guest thread, CRI's
        audio refills too (issue #69). On Windows that sleep is on the worker. The
-       guest's wait for this lets them run, so a paced present waits here until 2 ms before
+       guest's wait for this lets them run, so VRR waits here until 2 ms before
        its slot (the scheduler polls host waits each millisecond); the frame's
        draws render meanwhile. */
-    if (pacedPresent(presenter)) {
+    if (presenter->vrr_requested) {  // also above the refresh limit, where vrr is off
         // Queue the draws still batched, or they would wait for submitPresent.
         flushAllSegments(presenter);
         resolveMain(presenter);
