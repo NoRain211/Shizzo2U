@@ -33,6 +33,7 @@ class Level(NamedTuple):
     starts: Tuple[Point, ...] = ()  # only what a fighter reaches from here; none: all of the floor
     max_x: float = math.inf         # walls past it are out of reach
     allow_fall: bool = False        # a fall only passes through
+    bounce_damage: int = 0          # and bounces once
     zones: Optional[Dict[int, int]] = None  # DOA4 floor tag -> DOA2U zone: 6 a ledge throw's strip, 7 the fall goes on
     next: Tuple[Dict[str, object], ...] = ()
     poles: Tuple[Tuple[float, float, float], ...] = ()  # x, z, radius: thin things to be knocked into, wall ids POLES on
@@ -47,8 +48,9 @@ _BEACH_NEXT = ({"to": 4},)
 # The palms are 0x82f4e850.
 _BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT, lift=0.08, poles=(
     (22.573, -26.425, 0.25), (10.324, -26.441, 0.25), (-0.15, -26.88, 0.25), (-9.55, -27.961, 0.25)))
-# The awning has no zone in DOA4, whose fighters bounce on from it.
-_AWNING = Level(1, 4, 2, 0, (6, 36, -20, -10), 1024.0, allow_fall=True, zones={0: 7}, next=_BEACH_NEXT)
+# The awning has no zone in DOA4, whose fighters bounce on from it, past its edge.
+_AWNING = Level(1, 4, 2, 0, (6, 36, -21, -10), 1024.0, allow_fall=True, bounce_damage=20, zones={0: 7}, next=_BEACH_NEXT,
+                downhill=(0.0, -1.0))
 AREAS: Dict[str, Tuple[Level, ...]] = {
     "MK": (
         Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
@@ -289,6 +291,7 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
         "grid_w": width, "grid_h": height, "cell_size": CELL, "height_scale": level.height_scale, "base_y": base_y,
         "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
         "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs,
+        **({"bounce_damage": level.bounce_damage} if level.bounce_damage else {}),
     }
 
 

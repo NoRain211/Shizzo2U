@@ -62,6 +62,10 @@ static Region regions[] = {
     {0x00877cb4u, 1u, NULL},      /* KO kind */
     {0x0087ae07u, 1u, NULL},      /* KO cause */
     {0x008a5768u, 4u, NULL},      /* the fight's random state */
+    {0x0087d570u, 1u, NULL},      /* area */
+    {0x0087d225u, 1u, NULL},      /* fall state */
+    {0x00df3bc4u, 1u, NULL},      /* and whose */
+    {0x00e0d690u, 0x28u, NULL},   /* g_stage_ground */
 };
 enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
 
@@ -730,6 +734,37 @@ static void test_rain(CustomStage stages[CUSTOM_STAGE_MAX])
     CHECK(count_calls(0x00288aa0u) + count_calls(0x00288e40u) >= 3u);
 }
 
+/* A body that falls onto a floor that bounces, after test_rain's stage. */
+static void test_bounce(CustomStage *stages)
+{
+    CustomStage *s = &stages[0];
+    const uint32_t side1 = 0x0087ae30u + 0x94u;
+    s->area_count = 1u;
+    s->areas[0].bounce_damage = 20u;
+    stand(1u, 0.0f, 0.0f, 9u, 15u);
+    put_f32(0x00e0d690u + 8u, -8.0f); /* the floor is at -7 */
+    put_f32(side1 + 8u, -6.7f);
+    put_f32(0x008a9778u, -0.1f); /* along -z */
+    put_f32(0x008a98d4u, -0.2f);
+    *recomp_memory(0x0087d225u, 1u) = *recomp_memory(0x00df3bc4u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(0x008a98d4u), -0.2f) && get16(side1 + 0x26u) == 0u);
+    put_f32(side1 + 8u, -6.9f);
+    call_count = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(get_f32(0x008a98d4u) > 0.0f && NEAR(get_f32(0x008a9778u), -0.064f) && NEAR(get_f32(0x008a97ecu), 0.0f));
+    CHECK(get16(side1 + 0x26u) == 14u && count_calls(0x000fe450u) == 1u); /* never the last of its life */
+    /* Once in a fall. */
+    put_f32(0x008a98d4u, -0.2f);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(0x008a98d4u), -0.2f));
+    *recomp_memory(0x0087d225u, 1u) = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    *recomp_memory(0x0087d225u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(get_f32(0x008a98d4u) > 0.0f);
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(1u, regions[i].size);
@@ -752,6 +787,7 @@ int main(void)
     stages[0].collision = NULL;
     test_traffic(stages);
     test_rain(stages);
+    test_bounce(stages);
     for (unsigned i = 0u; i < CUSTOM_STAGE_MAX; ++i) free(stages[i].collision);
 
     remove_file("stage.json");

@@ -74,6 +74,9 @@ enum {
     INFO_DAMAGE_STRIDE = 20u,
     BATTLE_PHASE = 0x00878394u,     /* u8, g_battle_phase: 2 while the fighters fight */
     FIGHT_RANDOM = 0x008a5768u,     /* the fight's Mersenne Twister, the same for both online players */
+    FIGHT_AREA = 0x0087d570u,       /* u8 */
+    FALL_STATE = 0x0087d225u,       /* u8: 1 during a fall to another area */
+    FALLING_SIDE = 0x00df3bc4u,     /* u8 */
     KO_KIND = 0x00877cb4u,          /* u8, and 0x87ae07: how a hazard ends a round (0x107170) */
     KO_CAUSE = 0x0087ae07u,
     REACTION_START = 0x0010ce00u,   /* cdecl (move, side) */
@@ -105,7 +108,7 @@ typedef struct EffectState {
     int32_t strike_left;   /* updates left of a strike, -1 when none */
     int32_t flash_left;
     uint32_t since_strike;
-    uint8_t strike_far, strike_target, pad[2];
+    uint8_t strike_far, strike_target, bounced, pad;
     float flicker;
     float last_eye[3], last_target[3];
     float alpha[CUSTOM_FADE_MAX];
@@ -828,6 +831,33 @@ void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage)
     take_damage(side, damage);
 }
 
+/* DOA4's awning (0x824ea228): the falling body bounces off it, up by 1.1 m and 3 m on, and loses some life, but never
+   the last of it. DOA2U's own flight carries it on. */
+static void bounce_update(const CustomStage *s, EffectState *st)
+{
+    const uint8_t area = *recomp_memory(FIGHT_AREA, 1u);
+    if (*recomp_memory(FALL_STATE, 1u) == 0u) st->bounced = 0u;
+    else if (area < s->area_count && s->areas[area].bounce_damage != 0u && !st->bounced) {
+        const uint32_t side = *recomp_memory(FALLING_SIDE, 1u) & 1u, state = SIDE_STATE + side * SIDE_STRIDE;
+        const float x = guest_float(state + SIDE_POSITION), y = guest_float(state + SIDE_POSITION + 4u);
+        const float z = guest_float(state + SIDE_POSITION + 8u), vy = guest_float(FLIGHT_Y + side * 4u);
+        const float vx = guest_float(FLIGHT_X + side * 4u), vz = guest_float(FLIGHT_Z + side * 4u), speed = sqrtf(vx * vx + vz * vz);
+        /* An update before the game would let it land. */
+        if (vy >= 0.0f || y + 1.1f * vy > custom_stage_floor_y(x, z)) return;
+        st->bounced = 1u;
+        set_guest_float(FLIGHT_X + side * 4u, speed > 0.0f ? vx / speed * 0.064f : 0.0f);
+        set_guest_float(FLIGHT_Y + side * 4u, 0.0917f);
+        set_guest_float(FLIGHT_Z + side * 4u, speed > 0.0f ? vz / speed * 0.064f : -0.064f);
+        set_guest_float(FLIGHT_GRAVITY + side * 4u, 0.00382f);
+        set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, 0.00382f);
+        const uint32_t left = guest_u16(state + SIDE_LIFE), gone = guest_u16(state + SIDE_DAMAGE) + 1u;
+        const uint32_t most = left > gone ? left - gone : 0u, damage = s->areas[area].bounce_damage;
+        take_damage(side, damage < most ? damage : most);
+        const uint32_t sound[2] = {VEHICLE_SOUND_BLOW, 0u};
+        kernel_call_guest(SOUND_PLAY, sound, 2u);
+    }
+}
+
 /* Whoever a vehicle struck without launching is moved out of its way, no faster than it drives. */
 static void vehicle_push(uint32_t side, const CustomVehicleType *v, const float at[3], const float turn[9], float speed)
 {
@@ -1267,6 +1297,10 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
     if (e->props.count != 0u) {
         custom_stage_props_update_and_draw(&e->props, s->id, slot, model_table, model_count, st.frames,
             effects_on ? st.alpha : NULL, e->fade_count, suspended);
+    }
+    if (effects_on && !suspended) {
+        bounce_update(s, &st);
+        store_state(slot, &st);
     }
     custom_stage_actors_update_and_draw(&e->actors, s->id, slot, model_table, model_count, st.frames, suspended);
     custom_stage_loose_update_and_draw(&e->loose, s->id, slot, model_table, model_count, st.frames, st.alpha,

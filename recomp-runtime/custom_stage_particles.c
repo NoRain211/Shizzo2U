@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_particles.h"
+#include "custom_stage_sounds.h"
 #include "kernel_abi.h"
 
 #include <math.h>
@@ -452,6 +453,22 @@ static void scale_vec3(float v[3], float target_len)
     }
 }
 
+/* shortcut: in DOA4 a fighter's moves ask for these sounds. Here it is a foot or the hips coming down in the water. */
+static void sound_water(const CustomParticles *p, unsigned f)
+{
+    static const uint8_t PARTS[3] = {0u, 3u, 9u}; /* hips, feet */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        const uint32_t bone = DUST_FIGHTER_BONES + (f * DUST_FIGHTER_BONE_STRIDE + PARTS[i]) * 32u;
+        float now[3], before[3];
+        memcpy(now, recomp_memory(bone, 12u), 12u);
+        memcpy(before, recomp_memory(bone + 16u, 12u), 12u);
+        const float ground = custom_stage_floor_y(now[0], now[2]), over = ground + (i == 0u ? 0.5f : 0.2f), fell = before[1] - now[1];
+        if (ground >= p->water_y + 1.0f || now[1] > over || before[1] <= over) continue;
+        const float at[3] = {now[0], p->water_y, now[2]};
+        custom_stage_sounds_play_named(i == 0u ? "water_fall" : fell > 0.15f ? "water_land_hard" : fell > 0.08f ? "water_land_soft" : "water_step", at);
+    }
+}
+
 static void update_fighter_spawners(const CustomParticles *p, CustomParticleState *st)
 {
     for (unsigned f = 0u; f < 2u; ++f) {
@@ -472,6 +489,7 @@ static void update_fighter_spawners(const CustomParticles *p, CustomParticleStat
         const uint16_t prev_move = st->prev_move_id[f];
         const uint8_t prev_motion = st->prev_motion[f];
         const uint8_t prev_hit = st->prev_hit[f];
+        if (p->ring_count != 0u) sound_water(p, f);
 
         for (unsigned b = 0u; b < 5u; ++b) {
             if (count_alive(st) >= CUSTOM_DUST_MAX - 1u) break;

@@ -11,6 +11,9 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 #define NEAR(a, b) (fabsf((float)(a) - (float)(b)) < 1e-3f)
 
+static const char *last_sound = "";
+void custom_stage_sounds_play_named(const char *name, const float pos[3]) { (void)pos; last_sound = name; }
+
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 
@@ -208,6 +211,13 @@ static void test_ambient_determinism_and_guest_footstep_draw(void)
     memcpy(&wet, recomp_memory(*recomp_memory_u32(0x0087d094u) + CUSTOM_DUST_WORK_OFFSET, sizeof wet), sizeof wet);
     CHECK(wet.particles[0].alive && wet.particles[0].wet && wet.particles[0].pos[0] == 1.0f &&
         fabsf(wet.particles[0].pos[1] - (cfg.water_y + 1.03f)) < 0.001f);
+    /* A foot that comes down through the water sounds, the faster the louder. */
+    const float bed = custom_stage_floor_y(1.0f, 0.0f), foot[2][3] = {{1.0f, bed + 0.1f, 0.0f}, {1.0f, bed + 0.3f, 0.0f}};
+    CHECK(last_sound[0] == '\0');
+    memcpy(recomp_memory(0x008783f0u + 3u * 32u, 12u), foot[0], 12u);
+    memcpy(recomp_memory(0x008783f0u + 3u * 32u + 16u, 12u), foot[1], 12u);
+    custom_stage_particles_update_and_draw(&cfg, 66u, 0u, 0x00300000u, 120u, false);
+    CHECK(strcmp(last_sound, "water_land_hard") == 0);
 
     /* Determinism check: ambient spawn from two identical states matches byte-for-byte. */
     CustomDustAmbient amb = {0};

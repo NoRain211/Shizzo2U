@@ -436,6 +436,7 @@ static void parse_area(Json *j, CustomArea *a)
             }
         } else if (strcmp(key, "danger_walls") == 0) a->danger_walls = json_bool(j);
         else if (strcmp(key, "danger_slam") == 0) a->danger_slam = json_bool(j);
+        else if (strcmp(key, "bounce_damage") == 0) a->bounce_damage = json_uint(j, 0xffu);
         else json_skip(j, 0u);
     }
 }
@@ -1716,7 +1717,7 @@ static const char *parse_balloon_group(Json *j, CustomLoose *l, CustomBalloonGro
             }
         } else json_skip(j, 0u);
     }
-    return g->count == 0u ? "a group of balloons is empty" : NULL;
+    return g->count == 0u && !g->touch ? "a group of balloons is empty" : NULL;
 }
 
 static const char *parse_loose(Json *j, CustomLoose *l)

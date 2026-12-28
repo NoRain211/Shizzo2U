@@ -1753,7 +1753,7 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     # The street and the beach below it are two stages. A fall enters the beach's area 2 or 3 in the other slot
     # (doa4_collision.AREAS), without a shift: both have the same coordinates.
     "MK": {"name": "DOA4 Seaside Market", "shadow": 0.65, "partner": "doa4-mk2", "transitions": [
-        {"from_area": 1, "mode_override": 2}, {"from_area": 3, "swap_slot": 1},
+        {"from_area": 1, "mode_override": 2}, {"from_area": 3, "swap_slot": 1, "land": [9.0, 33.0, -17.0, -16.0]},
         # DOA2U's bodies roll past the stairs' side walls, which would land them behind the beach's.
         {"from_area": 2, "swap_slot": 1, "land": [-8.5, 3.0, -27.0, -23.0]}]},
     "MK2": {"name": "DOA4 Seaside Market Beach", "shadow": 0.65, "lower": True,
@@ -2299,6 +2299,8 @@ def _loose(code: str, movers: Dict[int, List[int]], areas) -> Dict[str, object]:
             "fade_model": cart[0] if cart else next(movers[_FADE_GROUP_MODELS - i][0] for i, other in enumerate(FADE_GROUPS[code])
                                                     if other.volumes == (group.volume,)),
             "items": [[movers[_LOOSE_MODELS - obj][0], *rest] for obj, *rest in group.items], **group.rules})
+    if code == "MK":  # the iron fence at the bay only sounds, which a group without balloons does
+        groups.append({"pos": [22.6, -5.0, -5.0], "walls": [*walls[0x09], areas[0]["wall_count"]], "sound": "fence", "touch": True, "items": []})
     loose: Dict[str, object] = {"balloons": groups}
     if code in COCONUTS:
         coconut, palms = COCONUTS[code]

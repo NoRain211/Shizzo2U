@@ -476,7 +476,10 @@ static void custom_stage_area_shift(void)
     /* The fall camera's default script (0x32a90) ends near the ground. A body that only passes through an area is
        near it all the way down the stairs, so the script goes on until the next area. */
     const uint8_t entered = guest_byte(STAGE_AREA);
-    const bool passes = s != NULL && entered < s->area_count && s->areas[entered].allow_fall;
+    const CustomStage *into = s;
+    for (unsigned i = 0u; s != NULL && i < s->transition_count; ++i)
+        if (s->transitions[i].from_area == entered && s->transitions[i].swap_slot == 1) into = slot_stage(guest_byte(STAGE_SLOT) ^ 1u);
+    const bool passes = into != NULL && entered < into->area_count && into->areas[entered].allow_fall;
     const float never = passes ? -1000.0f : 0.0f;
     *recomp_memory(FALL_SCRIPT_END, 1u) = passes ? 2u : 0u;
     memcpy(recomp_memory(FALL_SCRIPT_END_Y, 4u), &never, 4u);

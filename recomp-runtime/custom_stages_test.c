@@ -53,6 +53,7 @@ static Region regions[] = {
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
     {0x0087d570u, 1u, NULL},      /* fight area */
+    {0x0087d225u, 1u, NULL},      /* fall state */
     {0x0087ab48u, 1u, NULL},      /* fog: scene */
     {0x0087ae30u, 0x128u, NULL},  /* the two fighters */
     {0x00df3bc4u, 1u, NULL},      /* which of them falls */
