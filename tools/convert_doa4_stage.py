@@ -34,6 +34,7 @@ XBOX_D3DFMT_A8R8G8B8 = 0x06
 XBOX_D3DFMT_DXT1 = 0x0C
 XBOX_D3DFMT_DXT3 = 0x0E
 XBOX_D3DFMT_DXT5 = 0x0F
+XBOX_D3DFMT_V8U8 = 0x28
 
 X360_TO_XBOX_D3DFMT: Dict[int, Tuple[int, int, int]] = {
     # x360_fmt: (xbox_d3dfmt, block_dim, bytes_per_block)
@@ -41,6 +42,7 @@ X360_TO_XBOX_D3DFMT: Dict[int, Tuple[int, int, int]] = {
     0x13: (XBOX_D3DFMT_DXT3, 4, 16),
     0x14: (XBOX_D3DFMT_DXT5, 4, 16),
     0x06: (XBOX_D3DFMT_A8R8G8B8, 1, 4),
+    0x0A: (XBOX_D3DFMT_V8U8, 1, 2),  # the sea's signed normals
 }
 
 X360_FMT_8_8 = 0x0A
@@ -56,7 +58,7 @@ SPECULAR_IN_LIGHT_SHADERS = {2, 12, 23}  # the texture darkens the highlight too
 LAST_TEXTURE_ROLE = {12: 3, 32: None, 34: None, 35: None, 40: 2, 41: 2, 42: 2, 52: 4}
 # recomp-runtime/stage_material.h
 STAGE_MATERIAL_FLAG = 0x10000
-LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, PROJECTOR, RAIN = 1, 2, 4, 8, 16, 32, 64
+LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, PROJECTOR, RAIN, SEA = 1, 2, 4, 8, 16, 32, 64, 128
 RIG_SHIFT, SCROLL_SHIFT = 8, 16
 LAYER, MASK, RIPPLE, OPACITY, ANIM0, ANIM1 = 1, 2, 5, 6, 7, 8
 SECOND_UV = 0x100
@@ -1173,6 +1175,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
     moving = _stage_moving_objects(stage_code)
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
+    sea, under_sea = SEAS.get(stage_code), {}
     proj_spec = PROJECTORS.get(stage_code)
     anim_spec = ANIMATED_TEXTURES.get(stage_code, {})
     rain_objs = RAIN_OBJECTS.get(stage_code, ())
@@ -1181,8 +1184,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         if placed and obj_idx not in placed or obj_idx in skipped:
             continue
         scripted = obj_idx in moving
-        # An object with two-channel bump maps only carries the frames of a water effect.
-        if any(0 <= part.diffuse < len(info.textures) and info.textures[part.diffuse].format_code == X360_FMT_8_8
+        # An object with two-channel bump maps only carries the frames of a water effect, or is the sea itself.
+        if not (sea and obj_idx == sea.object) and any(0 <= part.diffuse < len(info.textures) and info.textures[part.diffuse].format_code == X360_FMT_8_8
                for (index, _), parts in submesh_map.items() if index == obj_idx for part in parts):
             continue
         own: List[List[object]] = []
@@ -1203,6 +1206,11 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                 (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
                 if obj_idx == wet:
                     part = part._replace(maps=tuple(_Map(tex, RIPPLE, 0) for tex in ripples), flags=MIRROR | UNFOGGED)
+                elif sea and obj_idx == sea.object:
+                    part = part._replace(
+                        diffuse=sea.reflection, maps=tuple(_Map(tex, RIPPLE, 0) for tex in sea.bumps),
+                        material=(sea.opacity, sea.bend, sea.fresnel, 0.0, *sea.light, 0.0, *sea.color, 0.0, sea.power),
+                        flags=SEA | UNFOGGED | (MIRROR if sea.mirrored else 0) | sea.waves << SCROLL_SHIFT)
                 elif obj_idx in rain_objs:
                     part = part._replace(flags=RAIN | UNFOGGED, cull=False)
                 if proj_spec and obj_idx == proj_spec["object"]:
@@ -1301,9 +1309,15 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                 # The dance floor's dots lie under its neon grid (obj 192), which the depth sort does not know.
                 for cand in own:
                     cand[2] = [p._replace(under_floor=True) for p in cand[2]]
+            if sea and obj_idx in sea.under:
+                under_sea[obj_idx] = [[vb, ib, [p._replace(under_floor=True) for p in parts], *rest] for vb, ib, parts, *rest in own]
+                continue
             candidates.extend(own)
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
+
+    if sea:
+        candidates.extend(cand for obj in sea.under for cand in under_sea.get(obj, ()))
 
     def together(placed):
         return _join([_placed_copy(cand, matrix) for obj, matrix in placed for cand in movers.get(obj, ())])
@@ -1491,8 +1505,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                 raise ValueError("Stage texture exceeds the data section")
             linear = untile_x360_2d(raw, tw, th, block, bpb) if tex.tiled else raw
             tdata = swap_x360_endian(linear, tex.endian)
-            if xfmt == XBOX_D3DFMT_A8R8G8B8:
-                tdata = _morton_swizzle_2d(tdata, tw, th, 4)
+            if block == 1:
+                tdata = _morton_swizzle_2d(tdata, tw, th, bpb)
             if not mips:
                 fmt = encode_xbox_d3d8_tex_format(xfmt, tw, th, mip_levels=len(chain))
             mips.append(tdata)
@@ -1899,6 +1913,32 @@ FLIPBOOKS = {"CP": (
 # The sheet of rain water under the street, and the images of ripples it shows in turn. The street's
 # opacity lets it through in the puddles.
 WET_ROADS = {"CP": (0x183, range(122, 146))}
+
+
+class _Sea(NamedTuple):
+    """DOA4's sea (pixel shader 0x8216fcf0, its copy 0x82172520): a reflection that a normal map bends."""
+    object: int
+    reflection: int  # the texture it shows; a mirror image takes the place of the beach's blank one
+    bumps: range     # normal maps in turn, three updates each
+    opacity: float
+    bend: float
+    fresnel: float
+    power: float
+    light: Tuple[float, float, float]  # the direction to it
+    color: Tuple[float, float, float]
+    under: Tuple[int, ...]  # blended objects that DOA4 draws before it, in that order (0x82630b00, 0x82646b20)
+    waves: int = 0   # updates from one wave that runs in to the next
+    mirrored: Tuple[int, ...] = ()  # what the mirror image shows
+    mirror_y: float = 0.0
+
+
+# Numbers at 0x82f4e770 and 0x82f4e910; the waves' 12.5 m and 0.05 m per update at 0x82f57828 and 0x821b6080.
+SEAS = {
+    "MK": _Sea(334, 291, range(382, 399), 0.4, 1.0, 0.25, 15.0, (0.0, 0.4472, -0.8944), (1.0, 1.0, 1.0),
+                 (106, 336, 104, 103, 107)),
+    "MK2": _Sea(145, 420, range(512, 529), 0.9, 0.7, 0.2, 50.0, (-0.5145, -0.5145, 0.686), (0.78, 0.79, 0.8),
+                 (27, 26, 147, 24, 28, 29), 250, (11, 12, 150, 151, 156, 157), -17.5),
+}
 # Falling rain and mist curtains (DOA4 CP 0x825b92c8, 0x825b9508, 0x825b9b00): cylinder and flat sheet.
 RAIN_OBJECTS = {"CP": (0x151, 0x152)}
 
@@ -2051,7 +2091,7 @@ SKIP_OBJECTS = {
     "MK": _ids("0-80,82,83,85,87,90,100,101,111,112,114,116-120,122,123,128,129,133,134,136,138,140,142,144,146,148,150,"
                "152,153,160-192,197-200,210-262,270-277,279-285,287-291,297-302,305,306,309,312,315,318,321-323,325-333,"
                "335,341,344-346,351,353,355-357,359,360,362,364,370-372,375,377,379,381-438,440-475,477"),
-    "MK2": _ids("0-2,5,7,11,12,14-16,18,30,44-91,134,135,137,138,140,143,144,146,150-152,156,157,159-161"),
+    "MK2": _ids("0-2,5,7,14-16,18,30,44-91,134,135,137,138,140,143,144,146,152,159-161"),
 }
 # Blended objects that hide what is behind them: the sea, sorted by its middle, would cover the palms' trunks.
 DEPTH_WRITERS = {"MK2": {139}}
@@ -2599,6 +2639,8 @@ def _stage_moving_objects(code: str) -> set:
     moving |= set(RAIN_OBJECTS.get(code, ()))
     if code in PROJECTORS:
         moving.add(PROJECTORS[code]["object"])
+    if code in SEAS:
+        moving |= set(SEAS[code].mirrored)
     if code == "AQU":
         moving |= {1, 2}
     elif code == "TS2":
@@ -3123,6 +3165,9 @@ def _market_effects(code: str, movers: Dict[int, List[int]], areas, lying) -> Di
                 instance["fade_model"] = model
             books.append({"frames": [model], "period": 1, "wobble": list(degrees),
                           "wobble_period": [period // 2 if axis == 0 else period for axis in range(3)], "instances": [instance]})
+    sea = SEAS[code]
+    books += [{"frames": [model], "period": 1, "scene": False, "instances": [{"pos": [0.0, 0.0, 0.0]}]}
+              for obj in sea.mirrored for model in movers[obj]]
     area = areas[0]
     props = []
     for i, item in enumerate(BREAKABLES[code]):
@@ -3141,6 +3186,8 @@ def _market_effects(code: str, movers: Dict[int, List[int]], areas, lying) -> Di
             prop.update(wall_stays=True, max_angle=20.0 if item.load.endswith(("cart", "A", "B")) else 0.0)
         props.append(prop)
     effects: Dict[str, object] = {"flipbooks": books, "props": props, "loose": _loose(code, movers, areas)}
+    if sea.mirrored:
+        effects["mirror_y"] = sea.mirror_y
     return effects
 
 

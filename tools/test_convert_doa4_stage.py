@@ -356,6 +356,23 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<4I", xpr, block + 0x90), (1, conv.RIPPLE, 1, 3 << 8))
         self.assertEqual(conv.WET_ROADS["CP"], (0x183, range(122, 146)))
 
+    def test_sea_keeps_its_signed_normals(self) -> None:
+        header = bytearray(inspect_tests._make_synthetic_xpr2(lightmap=True))
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        sea = conv.SEAS["MK2"]._replace(object=0, reflection=1, bumps=range(0, 1), under=())
+        with mock.patch.dict(conv.SEAS, {"SEA": sea}):
+            xpr, _ = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data, stage_code="SEA")
+        block = struct.unpack_from("<I", xpr, 40)[0] + 0xA0
+        values = struct.unpack_from("<17f", xpr, block + 0x20)
+        for got, want in zip(values, (*sea.light, 1.0, 0.9, 0.7, 0.2, 1.0, *sea.color, 1.0, 0.0, 0.0, 0.0, 0.0, 50.0)):
+            self.assertAlmostEqual(got, want, places=5)
+        self.assertEqual(struct.unpack_from("<2I", xpr, block + 0x70),
+                         (1, conv.SEA | conv.UNFOGGED | conv.MIRROR | 250 << conv.SCROLL_SHIFT))
+        self.assertEqual(struct.unpack_from("<2I", xpr, block + 0x80), (0, conv.RIPPLE))
+        self.assertEqual(conv.X360_TO_XBOX_D3DFMT[conv.X360_FMT_8_8], (conv.XBOX_D3DFMT_V8U8, 1, 2))
+
     def test_lit_surface_with_a_mask_or_a_reflection(self) -> None:
         header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True, lightmap=True))
         sub = header.index(b"ObjGeo") + 0x50
@@ -585,6 +602,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
             keys += [conv._BREAKABLE_MODELS - i for i in range(2 * len(breakables))] + [conv._GULL_MODELS - i for i in range(39)]
             keys += [conv._SHARD_MODELS - obj for item in breakables for obj in item_objects(item)]
             keys += [conv._LOOSE_MODELS - obj for obj in conv._loose_objects(code)]
+            keys += conv.SEAS[code].mirrored
             movers = {key: [i + 1] for i, key in enumerate(dict.fromkeys(keys))}
             lying = {obj: conv.IDENTITY for item in breakables for obj in item_objects(item)}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
@@ -613,6 +631,9 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual([len(group["items"]) for group in loose["balloons"]], [24, 24] if code == "MK" else [86])
             self.assertLessEqual({group["fade_model"] for group in loose["balloons"]}, faded)
             self.assertEqual(len(loose.get("palms", ())), 4 if code == "MK2" else 0)
+            hidden = [book["frames"] for book in effects["flipbooks"] if book.get("scene") is False]
+            self.assertEqual(hidden, [movers[obj] for obj in conv.SEAS[code].mirrored])
+            self.assertEqual(effects.get("mirror_y"), -17.5 if code == "MK2" else None)
             for piece in pieces:
                 self.assertLess(max(k for triangle in piece["triangles"] for k in triangle), len(piece["vertices"]))
             # Every area that a fall leads to has a way in.

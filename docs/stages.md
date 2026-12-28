@@ -563,6 +563,7 @@ slot load starts them over. No host clock or host random number is read.
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
 | `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. |
+| `mirror_y` | the height of the mirror's plane | The mirror pass reflects the camera there. Without it, in the game's own plane. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
 | `props[]` (up to 32) | `kind` (`"swing"`, `"break"` or `"shatter"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `walls` (`[first, count, type]`, and the area's `wall_count` on a stage with several areas), `trigger_half`, `fall_drop`, `fade_model`, `mirror`; for `"shatter"` `broken_models[]` (up to 4), `shards[]` (`[model, x, y, z]`, up to 1,024 in a stage), `shard_life`, `wall_stays` | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. One with `walls` stands on those segments of the area's wall table (axis `"x"`: along `x`, axis `"z"`: along `z`): a fighter knocked into it within `trigger_half` of its middle breaks it, it falls away from them, and its segments get type `0`, which nothing collides with, until it stands again. `fall_drop` is how much lower the floor lies on the side `fall_angle` turns to. Props with the same first segment break together. A `"shatter"` prop breaks when a fighter is knocked into its `walls` within `trigger_radius`, from any side: `broken_models` take the place of `models`, the `shards` fly up from where they start, bounce off the ground once and lie there flat for `shard_life` updates (1,800), and it rocks by `max_angle`. It stays broken for the match, and its walls open unless `wall_stays`. A shard's model has its origin under its middle and its thinnest side up. |
 | `runners` | `frames[]` (up to 16), `period`, `prop`, `count` (up to 32), `center` (`x`, `z`), `radius` | Animals that a prop lets out when it breaks (`recomp-runtime/custom_stage_props.c`). They run along fixed paths around `center`, on the ground, and give way to the fighters. |
@@ -746,9 +747,10 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 4 | mirror: shows the stage's mirror image instead of the first texture |
 | first | 5 | projector: additive dual-spotlight projection reading `recomp_stage_scenery.projectors` |
 | first | 6 | rain curtain (`0x821822f0`): `tex0` alpha mask, `tex1` mist scrolling U (`+0.001`/update + station phase), `tex2` rain streaks scrolling V (`-0.05`/update) |
+| first | 7 | sea (`0x8216fcf0`): a reflection that signed normal maps (`V8U8`, role `5`) bend, and a highlight. The reflection is the mirror image with bit 4, else the first texture by the pixel's place on the screen |
 | first | 8..11 | secondary scenery rig index (`1..15`, `0` = primary scenery); applies to deferred blended blocks too |
-| first | 16..31 | signed `int16_t` updates in which the texture runs once along U, or 0 |
-| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each), 6 opacity (floor opacity; UV set stored in place of the normals), 7 `ANIM0` (animated sequence replacing slot 0), 8 `ANIM1` (animated sequence bound into layer slot 1) |
+| first | 16..31 | signed `int16_t` updates in which the texture runs once along U, or 0; on the sea, updates between waves, or 0 for none |
+| later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each, or three on the sea), 6 opacity (floor opacity; UV set stored in place of the normals), 7 `ANIM0` (animated sequence replacing slot 0), 8 `ANIM1` (animated sequence bound into layer slot 1) |
 | later | 4..7 | a layer's (`1` or `8`) DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
 | later | 8 | uses the second UV set |
 | later | 16..31 | signed `int16_t` layer U-scroll period (role `1`), or 8-bit frame `step` + 8-bit `phase` offset (roles `7`/`8`) |
@@ -793,6 +795,8 @@ only what DOA4 puts in it: mirror-only objects (`0x15F`, `0x17B`), mirror
 variants of a changing sign (`0x104`/`0x107`/`0x10A`), the other changing signs,
 the median sign's message (`0x160`) and the cars. The shader projects each water
 pixel into that image and bends its coordinates with the active ripple texture.
+The image is taken in the game's own plane, or in the one at `effects.mirror_y`
+(`0x0027a070`).
 `lighting.glow` runs through the game's bloom at frame hook `5` (`0x0025ef80`,
 per-slot bloom at `0x007ae308`): each channel at or over its `threshold`
 spills `channel * gain`, blurred with deviation `radius` (in 120ths of the screen's
@@ -1031,13 +1035,17 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
 - Seagulls (`0x82bbf0e0`): `converted` as flocks of 25 that circle as one.
 - Shore foam and wet sand (`0x82bbf1b0`, `0x82bbf3c0`): `converted` via `ANIMATED_TEXTURES`. Ripples and
   drops around a fighter in the sea: `converted` via `effects.particles`.
+- The sea (`0x8243ed40`, pixel shader `0x8216fcf0` and its copy `0x82172520`): `converted` via `SEAS`. 17 normal
+  maps, three updates each, bend a reflection: a picture of the sky from the street, and on the beach the mirror
+  image of six objects (`0x82bbf194`) in the plane `y = -17.5`. The mesh's vertex alpha lets it end at the shore.
+  On the beach, waves 0.25 m high run in 12.5 m apart (`0x8216f900`).
 - The fall camera follows a body past the awning too: a transition within one stage makes `0x3c8d0` start it
   anew, as a change of stage does. On the stairs its script does not end near the ground, as it does elsewhere,
   but when the body reaches the beach.
 - Camera: what stands between it and a fighter fades by DOA4's own volumes, an XVP block of
   `S*_DAT.BIN`, one per group of objects (`FADE_GROUPS`): `converted` via `effects.fade`.
 - `Not converted`: the sounds of what breaks, balloons that fly away, the cafe tables behind the fence (out of
-  reach), the sea's own shader, the coconut, throws that become their water versions, and the awning's bounce.
+  reach), the mirror image in the wet sand (`0x8244d928`), the foam's fade-out, the coconut, throws that become their water versions, and the awning's bounce.
 
 **Stage Select pictures.** `tools/convert_doa4_stage.py` extracts DOA4's own 4:3
 and 16:9 Stage Select pictures from `spr.afs` (`spStgN.xpr` and `spStgW.xpr`,
