@@ -8,13 +8,14 @@ import struct
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 CELL = 0.25
+POLES = 0x100  # past DOA4's own wall ids
 OUTSIDE = 0xF
 DROP_EDGE = 0x16
 STALL_FRONT = 0x23
 # DOA4 wall type -> DOA2U wall type. 0x21 (a ledge) and 0x26 (a railing to fall over) are DOA2U's drop edge, as in the
 # White Storm; its own 0x26 is a danger wall.
 WALL_TYPES = {0x10: 0x10, 0x1C: 0x10, 0x12: 0x12, 0x17: 0x12, 0x1A: 0x12, 0x1F: 0x12, 0x22: 0x12, STALL_FRONT: 0x12,
-              0x24: 0x12, 0x21: DROP_EDGE, 0x26: DROP_EDGE}
+              0x24: 0x12, 0x21: 0x21, 0x26: DROP_EDGE}
 # DOA4's wall groups: a set bit is an open one. 1 and 11 are open when the fight starts; a broken stall opens its own.
 AT_START, ALL_OPEN = 0x401, 0xFFF
 
@@ -34,13 +35,18 @@ class Level(NamedTuple):
     allow_fall: bool = False        # a fall only passes through
     zones: Optional[Dict[int, int]] = None  # DOA4 floor tag -> DOA2U zone: 6 a ledge throw's strip, 7 the fall goes on
     next: Tuple[Dict[str, object], ...] = ()
+    poles: Tuple[Tuple[float, float, float], ...] = ()  # x, z, radius: thin things to be knocked into, wall ids POLES on
+    # shortcut: DOA4's floor lies some 0.1 m in the sand, and DOA2U's fighters lie flatter than its own: they would vanish.
+    lift: float = 0.0
     downhill: Optional[Point] = None  # a slope's direction: beside its floor it goes on, at the same height and zone
 
 
 # Seaside Market (stage 0x0e) and the beach below it (0x16), in one set of coordinates. The bind functions are 0x82632928,
 # 0x82632af8, 0x826454a8 and 0x82645660, the fight starts 0x82c55770, the next areas 0x82633148 and 0x82661028.
 _BEACH_NEXT = ({"to": 4},)
-_BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT)
+# The palms are 0x82f4e850.
+_BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT, lift=0.08, poles=(
+    (22.573, -26.425, 0.25), (10.324, -26.441, 0.25), (-0.15, -26.88, 0.25), (-9.55, -27.961, 0.25)))
 # The awning has no zone in DOA4, whose fighters bounce on from it.
 _AWNING = Level(1, 4, 2, 0, (6, 36, -20, -10), 1024.0, allow_fall=True, zones={0: 7}, next=_BEACH_NEXT)
 AREAS: Dict[str, Tuple[Level, ...]] = {
@@ -230,6 +236,9 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
     broken = _walls(chunk, ALL_OPEN)
     walls = _walls(chunk, AT_START)
     walls += [wall for wall in broken if wall not in walls]
+    for i, (x, z, r) in enumerate(level.poles):
+        ring = ((x - r, z - r), (x + r, z - r), (x + r, z + r), (x - r, z + r))
+        walls += [_Wall(ring[k - 1], ring[k], 0x12, POLES + i) for k in range(4)]
     play = set(floor)
     if level.starts:
         starts = [(round((x - box[0]) / CELL), round((z - box[2]) / CELL)) for x, z in level.starts]
@@ -245,6 +254,7 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
     if level.downhill:
         _widen(floor, width, height, level.downhill)
         heights = {at: y for at, (y, _) in floor.items()}
+    heights = {at: y + level.lift for at, y in heights.items()}
     base_y = math.floor(min(heights.values()) * 4) / 4
     top = max(heights.values()) + 4.0
     _spread(heights, width, height)

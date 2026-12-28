@@ -8,9 +8,10 @@ AQU, KYR and POL use flat collision fitted to their playable floor meshes.
 from __future__ import annotations
 
 import argparse
+import base64
+import functools
 import json
 import math
-import random
 import struct
 import sys
 import zlib
@@ -23,6 +24,8 @@ if str(_TOOLS_DIR) not in sys.path:
 
 from disc_source import Xdvdfs  # noqa: E402
 import doa4_collision  # noqa: E402
+import doa4_market_goods  # noqa: E402
+import doa4_stage_sounds  # noqa: E402
 import inspect_doa4_stage as inspector  # noqa: E402
 
 
@@ -857,6 +860,47 @@ def _eval_actor_bones(
     return mats
 
 
+def _bone_parts(tp_buf: bytes, info: inspector.Xpr2StageInfo, submesh_map, obj_id: int) -> List[Tuple[bytes, _Submesh, Tuple[int, ...]]]:
+    """Each draw of an actor's bone: its vertices, material and strip."""
+    out: List[Tuple[bytes, _Submesh, Tuple[int, ...]]] = []
+    for gi, gd in enumerate(info.obj_geos[obj_id].geodecls):
+        parts = [p for p in submesh_map.get((obj_id, gi), []) if p.count >= 3 and p.diffuse != 0xFFFFFFFF]
+        if not parts:
+            continue
+        vb_desc, ib_desc = info.vertex_buffers[gd.vertex_buffer], info.index_buffers[gd.index_buffer]
+        raw_vb = tp_buf[info.data_base + vb_desc.data_offset :][: vb_desc.size_bytes]
+        raw_ib = tp_buf[info.data_base + ib_desc.data_offset :][: ib_desc.size_bytes]
+        for part in parts:
+            (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
+            le_vb = convert_vertex_buffer(raw_vb, gd, first, second, 0, None)
+            strip = convert_index_buffer(raw_ib[part.start * 2 : (part.start + part.count) * 2], max_vertex=gd.vertex_count)
+            if len(strip) < 6:
+                continue
+            le_vb, strip = _used_vertices(le_vb, strip, _VERTEX_STRIDE[0])
+            out.append((le_vb, part, struct.unpack(f"<{len(strip) // 2}H", strip)))
+    return out
+
+
+def _merged(parts: Sequence[Tuple[bytes, _Submesh, Sequence[int]]]) -> Optional[List[object]]:
+    """One object of these draws, a part a material."""
+    stride = _VERTEX_STRIDE[0]
+    by_mat: Dict[Tuple[object, ...], Tuple[_Submesh, List[List[int]]]] = {}
+    vert_base = 0
+    for local_vb, part, idxs in parts:
+        key = (part.diffuse, part.flags, part.blend, part.cutout, part.cull, part.maps, part.material)
+        by_mat.setdefault(key, (part, []))[1].append([i + vert_base for i in idxs])
+        vert_base += len(local_vb) // stride
+    merged_vb = b"".join(vb for vb, _, _ in parts)
+    merged_ib = b""
+    subblocks: List[_Submesh] = []
+    for part, strips in by_mat.values():
+        strip = _stitch_strips(strips)
+        if len(strip) >= 6:
+            subblocks.append(part._replace(start=len(merged_ib) // 2, count=len(strip) // 2 - 2))
+            merged_ib += strip
+    return [merged_vb, merged_ib, subblocks, _vb_bounds(merged_vb, stride), 0] if subblocks else None
+
+
 def _bake_spectators(
     tp_buf: bytes,
     info: inspector.Xpr2StageInfo,
@@ -869,32 +913,8 @@ def _bake_spectators(
     if not groups or not dat_buf:
         return []
     trees = _hie_actor_trees(tp_buf)
-    data_base = info.data_base
     # Pre-extract each bone's converted local VB and per-material strip index lists once.
-    bone_cache: Dict[int, List[Tuple[bytes, _Submesh, Tuple[int, ...]]]] = {}
-
-    def bone_parts(obj_id: int) -> List[Tuple[bytes, _Submesh, Tuple[int, ...]]]:
-        if obj_id in bone_cache:
-            return bone_cache[obj_id]
-        out: List[Tuple[bytes, _Submesh, Tuple[int, ...]]] = []
-        obj = info.obj_geos[obj_id]
-        for gi, gd in enumerate(obj.geodecls):
-            parts = [p for p in submesh_map.get((obj_id, gi), []) if p.count >= 3 and p.diffuse != 0xFFFFFFFF]
-            if not parts:
-                continue
-            vb_desc, ib_desc = info.vertex_buffers[gd.vertex_buffer], info.index_buffers[gd.index_buffer]
-            raw_vb = tp_buf[data_base + vb_desc.data_offset :][: vb_desc.size_bytes]
-            raw_ib = tp_buf[data_base + ib_desc.data_offset :][: ib_desc.size_bytes]
-            for part in parts:
-                (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
-                le_vb = convert_vertex_buffer(raw_vb, gd, first, second, 0, None)
-                strip = convert_index_buffer(raw_ib[part.start * 2 : (part.start + part.count) * 2], max_vertex=gd.vertex_count)
-                if len(strip) < 6:
-                    continue
-                le_vb, strip = _used_vertices(le_vb, strip, _VERTEX_STRIDE[0])
-                out.append((le_vb, part, struct.unpack(f"<{len(strip) // 2}H", strip)))
-        bone_cache[obj_id] = out
-        return out
+    bone_parts = functools.lru_cache(None)(lambda obj_id: _bone_parts(tp_buf, info, submesh_map, obj_id))
 
     baked = []
     stride = _VERTEX_STRIDE[0]
@@ -913,26 +933,10 @@ def _bake_spectators(
             fi = s * frame_count // samples
             floats = struct.unpack_from(f">{needed}f", blob, 8 + fi * frame_bytes)
             mats = _eval_actor_bones(tree, floats, grp.orbit)
-            vb_chunks: List[bytes] = []
-            by_mat: Dict[Tuple[object, ...], Tuple[_Submesh, List[List[int]]]] = {}
-            vert_base = 0
-            for obj_id, _, _ in tree:
-                m = mats[obj_id]
-                for local_vb, part, idxs in bone_parts(obj_id):
-                    vb_chunks.append(_place_vertices(local_vb, stride, True, m))
-                    key = (part.diffuse, part.flags, part.blend, part.cutout, part.cull, part.maps, part.material)
-                    by_mat.setdefault(key, (part, []))[1].append([i + vert_base for i in idxs])
-                    vert_base += len(local_vb) // stride
-            merged_vb = b"".join(vb_chunks)
-            merged_ib = b""
-            subblocks: List[_Submesh] = []
-            for part, strips in by_mat.values():
-                strip = _stitch_strips(strips)
-                if len(strip) >= 6:
-                    subblocks.append(part._replace(start=len(merged_ib) // 2, count=len(strip) // 2 - 2))
-                    merged_ib += strip
-            if subblocks:
-                frame_cands.append([merged_vb, merged_ib, subblocks, _vb_bounds(merged_vb, stride), 0])
+            cand = _merged([(_place_vertices(local_vb, stride, True, mats[obj_id]), part, idxs)
+                            for obj_id, _, _ in tree for local_vb, part, idxs in bone_parts(obj_id)])
+            if cand is not None:
+                frame_cands.append(cand)
         if frame_cands:
             spin = (0.0, grp.orbit[2], 0.0) if grp.orbit is not None else (0.0, 0.0, 0.0)
             baked.append((frame_count, frame_cands, spin, grp.instances, grp.mirror))
@@ -1310,15 +1314,18 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             [cand for obj in group.objects for cand in movers.get(obj, ())]
             + [_placed_copy(cand, (*matrix[:12], *(a - b for a, b in zip(matrix[12:15], pivot)), 1.0))
                for obj, matrix in group.placed for cand in movers.get(obj, ())])
+    lying: Dict[int, Tuple[float, ...]] = {}
     for i, item in enumerate(BREAKABLES.get(stage_code, ())):
-        turned = _euler_xyz_mat4(*item.place[3:]) if item.place else IDENTITY
+        turned = _euler_xyz_mat4(*item.place[3:])
         for broken, objects in enumerate((item.whole, item.broken)):
             movers[_BREAKABLE_MODELS - 2 * i - broken] = together(_breakable_parts(item, objects, turned))
-        for obj in {shard[0] for shard in _breakable_shards(item)}:
-            movers[_SHARD_MODELS - obj] = [_lying(cand) for cand in movers.get(obj, ())][:1]
+        for obj in {shard.obj for shard in _breakable_shards(item)}:
+            whole = movers[obj][0]
+            lying[obj] = _upright(_lying_matrix(whole))
+            movers[_SHARD_MODELS - obj] = [_placed_copy(whole, _lying_matrix(whole))]
     if stage_code in GULLS:
-        for frame in range(13):
-            movers[_GULL_MODELS - frame] = together(_flock(stage_code, frame))
+        for i, frame in enumerate(_GULL_FRAMES):
+            movers[_GULL_MODELS - i] = together([(GULLS[stage_code][0] + frame, IDENTITY)])
     if stage_code in SPLASHES:
         ring, ring_texs, drop, drop_texs, _ = SPLASHES[stage_code]
         # The ripples' haze would show as dark squares if it were not added.
@@ -1326,8 +1333,15 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                                            (_DROP_MODELS, drop, drop_texs, UNFOGGED, True)):
             for i, tex in enumerate(texs):
                 movers[base - i] = [_sprite(movers[obj][0], tex, flags, up)]
+    for obj in _loose_objects(stage_code):
+        movers[_LOOSE_MODELS - obj] = together([(obj, IDENTITY)])
     for obj in _ingredients(stage_code):
         movers.pop(obj, None)
+    if stage_code in ACTORS:
+        trees = _hie_actor_trees(tp_buf)
+        for root in (*ACTORS[stage_code].roots, *ACTORS[stage_code].chickens[:1]):
+            for obj, _, _ in trees[root]:
+                movers[_ACTOR_MODELS - obj] = [_merged(_bone_parts(tp_buf, info, submesh_map, obj))]
 
     # Offset flat Y=0 base planes slightly downward when a detailed 3D relief floor
     # overlaps the same XZ bounds (prevents Z-fighting on stages like DOA4 AQU).
@@ -1534,6 +1548,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         "movers": mover_models,
         "dust_model": dust_model,
         "spectators": spectator_books,
+        "lying": lying,
+        "actors": _actors(stage_code, mover_models, trees, dat_buf) if stage_code in ACTORS else None,
     }
     return bytes(out), stats
 
@@ -1723,7 +1739,9 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     # The street and the beach below it are two stages. A fall enters the beach's area 2 or 3 in the other slot
     # (doa4_collision.AREAS), without a shift: both have the same coordinates.
     "MK": {"name": "DOA4 Seaside Market", "shadow": 0.65, "partner": "doa4-mk2", "transitions": [
-        {"from_area": 1, "mode_override": 2}, {"from_area": 2, "swap_slot": 1}, {"from_area": 3, "swap_slot": 1}]},
+        {"from_area": 1, "mode_override": 2}, {"from_area": 3, "swap_slot": 1},
+        # DOA2U's bodies roll past the stairs' side walls, which would land them behind the beach's.
+        {"from_area": 2, "swap_slot": 1, "land": [-8.5, 3.0, -27.0, -23.0]}]},
     "MK2": {"name": "DOA4 Seaside Market Beach", "shadow": 0.65, "lower": True,
             "transitions": [{"from_area": 4, "mode_override": 2}]},
 }
@@ -1966,12 +1984,6 @@ SPECTATORS: Dict[str, Tuple[_SpectatorGroup, ...]] = {
         _SpectatorGroup(0, 11, 10, ((6.38, 1.011, -0.806, -61.9),)),
     ),
     # MK: six of the vendors (0x82bc2580), and a chicken that runs, which its baskets let out.
-    "MK": (
-        _SpectatorGroup(38, 64, 12, ((-7.938, -3.646, 7.338, -158.1), (5.891, -4.527, -8.396, -377.4))),
-        _SpectatorGroup(53, 64, 12, ((5.738, -4.16, 3.897, -170.6), (-7.564, -4.035, -5.502, -320.4))),
-        _SpectatorGroup(17, 63, 12, ((-3.679, -3.894, 5.661, -169.3), (10.74, -4.372, 3.204, -176.2))),
-        _SpectatorGroup(0, 23, 10, ()),
-    ),
 }
 # The updates in which an object's texture runs past once (signed U-scroll; per-submesh dicts give (slot0, slot1)):
 # CP: median sign's message; RAY (0x82686268): outer/upper wall screens (145/147) and glass pillars (205..213).
@@ -2108,12 +2120,6 @@ def _bunting(rope: int, x: float, y: float, z: float, yaw: float):
                  for i, d in ((i, 0.5 + 0.6 * i) for i in range(16)))
 
 
-def _balloon(balloon: int, string: int, x: float, y: float, z: float, length: float = 1.25):
-    """A balloon on its string, which starts at a place and is modelled 1.25 m long."""
-    longer = (length / 1.25, *IDENTITY[1:])
-    return (string, _mat4_mul(longer, _euler_xyz_mat4(0.0, 0.0, math.pi / 2, x, y, z))), _put(balloon, x, y + length, z)
-
-
 # The street's two balloon carts (0x82bc1440, 0x82bc1740): x, y, z on the cart and the colour. The first 10
 # strings are 1.25 m long, the next 6 1 m and the others 1.5 m.
 _MK_BALLOONS = (
@@ -2124,20 +2130,16 @@ _MK_BALLOONS = (
     (0.85, 0.56, 0.25, 3), (0.71, 0.56, 0.29, 8), (0.83, 0.56, -0.17, 1), (0.36, 1.29, -0.32, 3),
 )
 _MK_BALLOON_COLOURS = (217, 211, 216, 214, 218, 212, 219, 215, 213)
-# The beach stand's, in rows of 12 under its roof (from the constants at 0x822afd24).
-_MK2_BALLOON_ROWS = (
-    (-3.35, -23.71, -8.51, -22.65), (-2.99, -22.47, -8.0, -21.38), (-3.24, -23.3, -8.36, -22.22), (-3.44, -24.13, -8.69, -23.11),
-    (-3.33, -22.78, -8.35, -21.71), (-3.15, -22.03, -8.11, -20.9), (-3.58, -24.58, -8.29, -23.7),
+# The beach stand's hang on seven ropes under its roof (from the constants at 0x822afd24): x and z of both ends, how many.
+_MK2_BALLOON_ROPES = (
+    (-8.719, -23.616, -3.58, -24.58, 13), (-8.112, -20.9, -3.148, -22.034, 12), (-8.346, -21.715, -3.332, -22.78, 12),
+    (-8.689, -23.113, -3.437, -24.128, 13), (-8.36, -22.219, -3.237, -23.295, 12), (-8.004, -21.38, -2.986, -22.466, 12),
+    (-8.513, -22.647, -3.346, -23.715, 12),
 )
-
-
-def _balloon_cart(cart: Tuple[int, Tuple[float, ...]], lower: float):
-    return tuple((obj, _mat4_mul(matrix, cart[1])) for i, (x, y, z, colour) in enumerate(_MK_BALLOONS)
-                 for obj, matrix in _balloon(_MK_BALLOON_COLOURS[colour], 220, x, y - lower * (y > 1.0), z,
-                                             1.25 if i < 10 else 1.0 if i < 16 else 1.5))
-
-
-_MK_BALLOON_CARTS = (_put(478, -4.149, -3.719, -6.112, 0.0, 0.584), _put(479, 17.654, -4.4, -9.987, 0.0, 0.028))
+_MK2_PALMS = (
+    (22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003), (10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586),
+    (-0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456), (-9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017),
+)
 _PALM_SWAY = ((1.8, 0.0, 3.0), 1024)
 _FLAG_SWAY = ((0.0, 5.0, 0.0), 140)
 
@@ -2154,12 +2156,9 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((5,), (303,)),
         _FadeGroup((6,), (316, 317, 319, 320, 354, 366)),
         _FadeGroup((9,), (307, 308, 310, 311, 313, 314, 365)),
-        _FadeGroup((13,), (109, 126), (_MK_BALLOON_CARTS[0],)),
-        _FadeGroup((13,), (), _balloon_cart(_MK_BALLOON_CARTS[0], 0.0), ((2.0, 0.0, 3.0), 300)),
+        _FadeGroup((13,), (109, 126)),
         _FadeGroup((16,), (131, 132, 209)),
         _FadeGroup((20,), (193,)),
-        _FadeGroup((23,), (), (_MK_BALLOON_CARTS[1],)),
-        _FadeGroup((23,), (), _balloon_cart(_MK_BALLOON_CARTS[1], 0.3), ((2.0, 0.0, 3.0), 340)),
         _FadeGroup((24,), (194,)),
         _FadeGroup((26,), (476,)),
         _FadeGroup((40,), (367,)),
@@ -2181,17 +2180,10 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((3,), (), (_put(22, 20.705, -17.174, -29.887, 0.0749, -3.359, 0.0267),)),
         _FadeGroup((4,), (), (_put(22, 27.813, -16.973, -27.526, 0.0787, -3.1639, -0.0036),)),
         _FadeGroup((6,), (43,)),
-        _FadeGroup((6,), (), tuple(
-            part for row, (x0, z0, x1, z1) in enumerate(_MK2_BALLOON_ROWS) for i in range(12)
-            for part in _balloon(44 + (row * 3 + i) % 7, 51, x0 + (x1 - x0) * i / 11, -13.2, z0 + (z1 - z0) * i / 11)),
-            ((0.5, 0.0, 0.7), 260)),
         _FadeGroup((7,), (13, 113, 115, 116, 131)),
         _FadeGroup((8,), (103, 112, 114)),
         _FadeGroup((9,), (111,)),
-        _FadeGroup((10,), (), _palm(139, _MK2_FRONDS, 22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003), _PALM_SWAY),
-        _FadeGroup((11,), (), _palm(139, _MK2_FRONDS, 10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586), _PALM_SWAY),
-        _FadeGroup((12,), (), _palm(139, _MK2_FRONDS, -0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456), _PALM_SWAY),
-        _FadeGroup((13,), (), _palm(139, _MK2_FRONDS, -9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017), _PALM_SWAY),
+        *(_FadeGroup((10 + i,), (), _palm(139, _MK2_FRONDS, *palm), _PALM_SWAY) for i, palm in enumerate(_MK2_PALMS)),
         _FadeGroup((14,), (124,)),
         _FadeGroup((15,), (125, 126)),
         _FadeGroup((16,), (104, 107, 127)),
@@ -2214,6 +2206,147 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
                                  for i, y in enumerate((-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))), _FLAG_SWAY),
     ),
 }
+
+
+# Balloons (0x82637f70, 0x8264cfc0), which come loose and fly away: what they are tied to (an object, x, y, z and its turn),
+# DOA4's id of the wall whose hits they feel, their fade volume, the string's object, theirs with the string's foot and
+# length, and the rest as custom_stage_loose.h has it. The flight was fitted to DOA4's balloons in its wind.
+class _Balloons(NamedTuple):
+    cart: Optional[int]
+    place: Tuple[float, float, float, float]
+    wall: int
+    volume: int
+    string: int
+    items: Tuple[Tuple[float, ...], ...]
+    rules: Dict[str, object]
+
+
+def _cart_balloons(lower: float) -> Tuple[Tuple[float, ...], ...]:
+    return tuple((_MK_BALLOON_COLOURS[colour], x, round(y - lower * (y > 1.0), 3), z, 1.25 if i < 10 else 1.0 if i < 16 else 1.5)
+                 for i, (x, y, z, colour) in enumerate(_MK_BALLOONS))
+
+
+_STREET_WIND = {"sound": "balloons", "lift": 0.000195, "drift": [0.000075, 0.00006], "drift_time": 430}
+BALLOONS: Dict[str, Tuple[_Balloons, ...]] = {
+    "MK": (_Balloons(478, (-4.149, -3.719, -6.112, 0.584), 0x07, 13, 220, _cart_balloons(0.0), _STREET_WIND),
+           _Balloons(479, (17.654, -4.4, -9.987, 0.028), 0x12, 23, 220, _cart_balloons(0.3), _STREET_WIND)),
+    # A fall down the stairs, or on along them, lets all of the stand's go.
+    "MK2": (_Balloons(None, (0.0, 0.0, 0.0, 0.0), 0x00, 6, 51, tuple(
+        (44 + (row * 3 + i) % 7, round(x0 + (x1 - x0) * i / (n - 1), 3), -13.549, round(z0 + (z1 - z0) * i / (n - 1), 3), 0.25)
+        for row, (x0, z0, x1, z1, n) in enumerate(_MK2_BALLOON_ROPES) for i in range(n)),
+        {"sound": "balloon_stand", "touch": True, "pop_sound": "balloon_pop", "fall_areas": [2, 5],
+         "lift": 0.0001675, "drift": [0.0, -0.00013], "drift_time": 360}),),
+}
+# The coconut's object, and the palms that have two each; they hang 7.5 m up the trunk (0x8264f468).
+COCONUTS = {"MK2": (138, _MK2_PALMS)}
+_LOOSE_MODELS = -1600  # movers[_LOOSE_MODELS - object]
+
+
+def _loose_objects(code: str) -> set:
+    return ({obj for group in BALLOONS.get(code, ()) for obj in (group.cart, group.string, *(item[0] for item in group.items))
+             if obj is not None} | ({COCONUTS[code][0]} if code in COCONUTS else set()))
+
+
+def _loose(code: str, movers: Dict[int, List[int]], areas) -> Dict[str, object]:
+    """effects.loose: the balloons and coconuts."""
+    walls = areas[0]["wall_runs"]
+    groups = []
+    for group in BALLOONS.get(code, ()):
+        cart = movers[_LOOSE_MODELS - group.cart] if group.cart is not None else []
+        groups.append({
+            "cart_models": cart, "pos": group.place[:3], "yaw": round(math.degrees(group.place[3]), 3),
+            "string_model": movers[_LOOSE_MODELS - group.string][0], "walls": [*walls[group.wall], areas[0]["wall_count"]],
+            "fade_model": cart[0] if cart else next(movers[_FADE_GROUP_MODELS - i][0] for i, other in enumerate(FADE_GROUPS[code])
+                                                    if other.volumes == (group.volume,)),
+            "items": [[movers[_LOOSE_MODELS - obj][0], *rest] for obj, *rest in group.items], **group.rules})
+    loose: Dict[str, object] = {"balloons": groups}
+    if code in COCONUTS:
+        coconut, palms = COCONUTS[code]
+        loose.update(coconut_model=movers[_LOOSE_MODELS - coconut][0], palm_walls_of=areas[0]["wall_count"], palms=[{
+            "foot": palm[:3], "top": [round(v, 3) for v in _mat4_mul(_euler_xyz_mat4(0, 0, 0, 0, 7.5, 0), _palm(0, (), *palm)[0][1])[12:15]],
+            "walls": walls[doa4_collision.POLES + i]} for i, palm in enumerate(palms)])
+    return loose
+
+
+# People with a mind of their own (0x8263e648): the roots of their skeletons; who stands where: skeleton, wall id of the stall
+# whose breaking startles them, x, y, z, yaw, and the idle clip with its updates; what they then do at random (no updates:
+# nothing), and the clip in which they stand still now and then. The clips are entries of S*_DAT.BIN.
+class _Actors(NamedTuple):
+    roots: Tuple[int, ...]
+    vendors: Tuple[Tuple[int, int, Tuple[float, ...], Tuple[int, int]], ...]
+    reactions: Tuple[Tuple[int, int], ...]
+    still: Tuple[int, int]
+    chickens: Tuple[int, ...] = ()  # their skeleton's root, and the clips of what they do in custom_stage_actors.h's order
+
+
+ACTORS: Dict[str, _Actors] = {
+    "MK": _Actors((38, 17, 53), (
+        (38, 0x1F, (-7.938, -3.646, 7.338, -158.1), (64, 122)), (17, 0x1B, (-3.679, -3.894, 5.661, -169.3), (63, 121)),
+        (53, 0x11, (5.738, -4.16, 3.897, -170.6), (64, 122)), (17, 0x14, (10.74, -4.372, 3.204, -176.2), (63, 121)),
+        (53, 0x17, (-7.564, -4.035, -5.502, -320.4), (64, 122)), (38, 0x01, (5.891, -4.527, -8.396, -377.4), (64, 122))),
+        ((55, 586), (56, 0), (58, 1023), (59, 530), (61, 535), (62, 1300)), (56, 586),
+        (0, 16, 17, 18, 33, 19, 20, 34, 21, 22, 23, 35, 24, 31, 32, 26)),
+}
+_ACTOR_MODELS = -2200  # movers[_ACTOR_MODELS - object]: a bone's
+_CLIP_STEP = 4         # frames from one stored pose to the next
+
+
+def _actor_clip(blob: bytes, bones: int) -> Dict[str, object]:
+    """A clip of DOA4's as custom_stage_actors.h reads it: the root's place and each bone's turn as a quaternion."""
+    count, size = struct.unpack_from(">2I", blob, 0)
+    if count < 2 or size < 12 + 12 * bones or 8 + count * size > len(blob):
+        raise ValueError("an actor's clip does not fit their skeleton")
+    keys = []
+    for frame in (*range(0, count - 1, _CLIP_STEP), count - 1):
+        values = struct.unpack_from(f">{3 + 3 * bones}f", blob, 8 + frame * size)
+        keys += [round(v * 8192) for v in values[:3]]
+        for bone in range(bones):
+            (sx, cx), (sy, cy), (sz, cz) = ((math.sin(v / 2), math.cos(v / 2)) for v in values[3 + 3 * bone : 6 + 3 * bone])
+            keys += [round(v * 32767) for v in (sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz,
+                                                cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz)]
+    return {"frames": count, "step": _CLIP_STEP, "bones": bones,
+            "keys": base64.b64encode(struct.pack(f"<{len(keys)}h", *keys)).decode("ascii")}
+
+
+def _actors(code: str, movers: Dict[int, List[int]], trees, dat: bytes) -> Dict[str, object]:
+    """effects.actors: the skeletons, the clips they play and who they are."""
+    spec = ACTORS[code]
+    rigs = []
+    roots = (*spec.roots, *spec.chickens[:1])
+    for root in roots:
+        tree = trees[root]
+        rigs.append({"models": [movers[_ACTOR_MODELS - obj][0] for obj, _, _ in tree],
+                     "parents": [parent - root if parent >= 0 else -1 for _, parent, _ in tree],
+                     "binds": [[round(v, 4) for v in bind] for _, _, bind in tree]})
+    people = sorted({clip for clip, time in (*spec.reactions, spec.still, *(vendor[3] for vendor in spec.vendors))})
+    entries = [*people, *spec.chickens[1:]]
+    walls = [item.wall for item in BREAKABLES[code]]
+
+    def act(clip: Tuple[int, int]) -> List[int]:
+        return [entries.index(clip[0]), clip[1]]
+
+    actors = {"rigs": rigs, "clips": [_actor_clip(_dat_entry(dat, entry), len(rigs[-1 if n >= len(people) else 0]["models"]))
+                                      for n, entry in enumerate(entries)],
+            "reactions": [act(clip) for clip in spec.reactions],
+            "vendors": [{"rig": spec.roots.index(root), "prop": walls.index(wall), "pos": at[:3], "yaw": at[3],
+                         "idle": act(idle), "still": act(spec.still)} for root, wall, at, idle in spec.vendors]}
+    if spec.chickens:  # 0x8263b580
+        baskets = next(i for i, item in enumerate(BREAKABLES[code]) if item.load == "baskets")
+        x, y, z = BREAKABLES[code][baskets].place[:3]
+        actors["chickens"] = {
+            "rig": len(rigs) - 1, "prop": baskets, "clips": [entries.index(clip) for clip in spec.chickens[1:]],
+            "homes": [[round(x + bx + 0.05 * (i // 2 % 2 * 2 - 1), 3), y + by, round(z + bz + 0.05 * (i // 4 * 2 - 1), 3)]
+                      for i in range(8) for bx, by, bz in (_BASKETS[i % 2],)],
+            "scatter": [-10.5, 2.5, 5.0], "roam": [16.0, -3.0, 10.0]}
+    return actors
+
+
+def _gulls(code: str, movers: Dict[int, List[int]]) -> Dict[str, object]:
+    return {"gull_frames": [movers[_GULL_MODELS - i][0] for i in range(39)], "flocks": [
+        {"count": count, "center": center, "stretch": stretch, "turn": round(36408 * 360 / 65536, 2), "radius": radius, "height": height,
+         "speed": speed} for count, center, stretch, radius, height, speed in GULLS[code][1]]}
+
+
 _FADE_GROUP_MODELS = -300  # movers[_FADE_GROUP_MODELS - i] holds the i'th group
 
 
@@ -2222,122 +2355,146 @@ def _fade_group_objects(code: str) -> set:
 
 
 # What a fighter knocked into it breaks in Seaside Market (0x8263fe98, 0x8264eac0): DOA4's id of its walls, its fade volume,
-# its objects whole and broken, and the crates (0x83490690...) or goods that fly about. A stall opens its walls.
+# its objects whole and broken, and for a cart where it stands and what it carries (doa4_market_goods.PARTS). A stall opens
+# its walls, and its crates (doa4_market_goods.CRATES) burst.
 class _Breakable(NamedTuple):
     wall: int
     volume: int
     whole: Tuple[int, ...]
     broken: Tuple[int, ...]
-    crates: Tuple[Tuple[object, ...], ...] = ()  # kind (_CRATES), x, y, z, yaw
-    place: Optional[Tuple[float, ...]] = None    # a cart's x, y, z, rx, ry, rz; its walls stay, and the crates are on it
+    load: str = ""
+    place: Tuple[float, ...] = (0.0,) * 6  # x, y, z, rx, ry, rz
 
 
-# What a crate of each kind breaks into, and the box (half its width, bottom, top, half its depth) that they start in.
-_PLANKS = tuple(range(172, 180))
-_CRATES: Dict[str, Tuple[Tuple[int, ...], Tuple[float, float, float, float]]] = {
-    "wood": (tuple(range(397, 428)), (0.47, 0.04, 0.49, 0.28)),
-    "tomatoes": ((77,) * 15 + _PLANKS, (0.3, 0.0, 0.29, 0.23)),
-    "fruit": ((298,) * 15 + _PLANKS, (0.3, 0.0, 0.29, 0.23)),
-    "box": (tuple(n for n in range(383, 397) if n not in (388, 393)), (0.26, 0.01, 0.42, 0.18)),
-    "bread": ((325,) * 14, (0.36, 0.58, 0.63, 0.2)),
-    "small fish": ((301,) * 16 + tuple(range(185, 193)), (0.33, 0.0, 0.05, 0.24)),
-    "large fish": ((332,) * 10 + (116,), (0.13, 0.0, 0.08, 0.13)),
-    "street cart": ((77,) * 11 + (101,) * 4 + (116,) * 3 + (117,) * 7 + (221,) * 2 + (297,) * 7 + (323,) * 8 + (440,) * 8,
-                    (1.5, 0.95, 1.95, 0.5)),
-    "umbrella cart": ((77,) * 8 + (101,) * 3 + (323,) * 5 + (325,) * 4 + (440,) * 3 + (446,) * 5 + (453,) * 6, (0.75, 0.8, 1.2, 0.5)),
-    "beach cart": ((160,) * 12 + (14,) * 11 + (137,) * 8 + (161,) * 8 + (134,) * 7 + (30,) * 7 + (18,) * 4 + (144,) * 3 + (52,) * 2,
-                   (1.5, 0.95, 1.95, 0.5)),
-    "barrels": ((375,) * 3 + (446,) * 5 + (118,) * 8 + (119,) * 4, (1.1, 0.0, 0.25, 0.22)),
-    "basket": ((376,), (0.0, 0.0, 0.0, 0.0)),
-}
+_BASKETS = ((0.0, 0.0, 0.0), (0.0, -0.067, -0.918))  # the chickens', from its place
 BREAKABLES: Dict[str, Tuple[_Breakable, ...]] = {
     "MK": (
-        _Breakable(0x11, 31, (91, 135, 350), (136, 351), (
-            ("tomatoes", 5.04, -3.89, 1.39, 0.12), ("tomatoes", 5.28, -3.93, 0.7, 3.14), ("tomatoes", 5.73, -3.9, 1.31, 0.2),
-            ("tomatoes", 6.37, -3.87, 1.41, 0.17), ("wood", 5.16, -4.48, 1.38, 0.19), ("wood", 6.25, -4.5, 1.18, 0.17),
-            ("wood", 5.36, -4.5, 0.69, 0.06), ("fruit", 4.21, -3.95, 1.49, -1.93), ("fruit", 3.72, -3.96, 1.35, 1.39),
-            ("box", 3.94, -4.0, 1.4, 1.3), ("box", 4.31, -4.0, 1.5, 1.23), ("box", 3.57, -4.01, 1.32, 1.37))),
-        _Breakable(0x14, 30, (92, 137, 352), (138, 353), (
-            ("tomatoes", 9.87, -4.0, 0.95, 0.2), ("wood", 9.89, -4.37, 1.21, 0.09), ("bread", 10.85, -4.7, 0.89, -3.07),
-            ("wood", 10.85, -4.7, 0.89, -3.07))),
-        _Breakable(0x02, 34, (93, 139), (140,), (
-            ("tomatoes", 10.77, -4.17, -5.64, 0.2), ("tomatoes", 10.45, -4.07, -6.67, 0.44), ("tomatoes", 11.1, -4.11, -6.83, -2.7),
-            ("tomatoes", 11.67, -4.13, -7.12, 0.42), ("wood", 10.75, -4.75, -5.68, 0.14), ("wood", 10.69, -4.67, -6.55, 0.44),
-            ("wood", 11.58, -4.71, -7.01, 0.44))),
-        _Breakable(0x17, 36, (94, 141), (142,), (
-            ("tomatoes", -6.28, -3.46, -2.58, 0.44), ("tomatoes", -6.21, -3.46, -3.42, 3.74), ("tomatoes", -6.76, -3.44, -3.06, 3.67),
-            ("tomatoes", -7.38, -3.39, -2.79, 0.61), ("wood", -6.3, -4.04, -2.58, 0.5), ("wood", -6.39, -4.04, -3.3, 0.6),
-            ("wood", -7.19, -4.02, -2.72, 0.6))),
-        _Breakable(0x16, 37, (95, 143), (144,), (
-            ("tomatoes", -10.16, -3.36, -0.25, 3.36), ("tomatoes", -10.42, -3.26, -0.95, 1.98), ("tomatoes", -9.84, -3.36, -0.97, 1.89),
-            ("wood", -10.17, -3.94, -0.22, 0.28), ("wood", -10.12, -3.92, -0.92, 0.38))),
-        _Breakable(0x01, 35, (96, 145), (146,), (
-            ("fruit", 5.62, -3.96, -5.58, -1.17), ("fruit", 5.15, -3.92, -5.48, -4.48), ("box", 5.02, -3.97, -5.5, 1.75),
-            ("box", 5.41, -4.0, -5.5, 1.78), ("box", 5.76, -4.01, -5.66, 1.86), ("bread", 3.86, -4.4, -6.64, -0.35),
-            ("wood", 3.86, -4.4, -6.64, -0.35), ("bread", 4.83, -4.42, -6.26, -0.34), ("wood", 4.83, -4.42, -6.26, -0.34))),
-        _Breakable(0x1B, 32, (97, 147, 358), (148, 359), (
-            ("bread", -4.19, -4.02, 3.61, -2.82), ("wood", -4.19, -4.02, 3.61, -2.82), ("wood", -5.2, -3.68, 4.1, 0.0))),
-        _Breakable(0x1D, 38, (98, 149), (150,), (
-            ("small fish", -13.89, -3.11, 0.01, -1.82), ("small fish", -14.4, -3.1, 0.1, -4.46), ("small fish", -14.95, -3.08, 0.17, -7.55),
-            ("large fish", -13.43, -3.07, -0.12, -0.19), ("large fish", -13.01, -3.11, -0.18, 0.22), ("wood", -14.0, -3.71, 0.2, 0.19),
-            ("wood", -15.01, -3.65, 0.3, 0.21), ("box", -13.36, -3.29, -0.05, 1.76), ("box", -12.95, -3.31, -0.1, 1.82))),
-        _Breakable(0x1F, 33, (99, 151, 361), (152, 362), (("wood", -8.22, -3.8, 5.14, 0.27), ("wood", -9.05, -3.44, 5.74, 0.71))),
-        _Breakable(0x06, 41, (115,), (114,), (("street cart", 0.0, 0.0, 0.0, 0.0),), (1.617, -4.36, -6.513, -0.008, -0.158, -0.029)),
-        _Breakable(0x04, 21, (113,), (112,), (("street cart", 0.0, 0.0, 0.0, 0.0),), (15.418, -4.937, 1.907, 0.0, 3.116, -0.065)),
-        _Breakable(0x08, 22, (373,), (372,), (("umbrella cart", 0.0, 0.0, 0.0, 0.0),), (21.234, -5.4, 1.614, -0.022, 3.217, 0.001)),
-        _Breakable(0x23, 40, (324, 363), (364,), (("barrels", 18.72, -4.37, 3.02, 0.0),), (0.0,) * 6),
-        _Breakable(0x2A, 46, (376,), (), (("basket", 0.0, 0.0, 0.0, 0.0), ("basket", 0.0, -0.067, -0.918, 0.0)),
-                   (-22.22, -2.787, 7.482, 0.0, 0.0, 0.0)),
+        _Breakable(0x11, 31, (91, 135, 350), (136, 351)),
+        _Breakable(0x14, 30, (92, 137, 352), (138, 353)),
+        _Breakable(0x02, 34, (93, 139), (140,)),
+        _Breakable(0x17, 36, (94, 141), (142,)),
+        _Breakable(0x16, 37, (95, 143), (144,)),
+        _Breakable(0x01, 35, (96, 145), (146,)),
+        _Breakable(0x1B, 32, (97, 147, 358), (148, 359)),
+        _Breakable(0x1D, 38, (98, 149), (150,)),
+        _Breakable(0x1F, 33, (99, 151, 361), (152, 362)),
+        _Breakable(0x06, 41, (115,), (114,), "cart A", (1.617, -4.36, -6.513, -0.008, -0.158, -0.029)),
+        _Breakable(0x04, 21, (113,), (112,), "cart B", (15.418, -4.937, 1.907, 0.0, 3.116, -0.065)),
+        _Breakable(0x08, 22, (373,), (372,), "umbrella cart", (21.234, -5.4, 1.614, -0.022, 3.217, 0.001)),
+        _Breakable(0x23, 40, (324, 363), (364,), "barrels"),
+        _Breakable(0x2A, 46, (376,), (), "baskets", (-22.22, -2.787, 7.482, 0.0, 0.0, 0.0)),
     ),
     "MK2": (
-        _Breakable(0x0D, 22, (6,), (5,), (("beach cart", 0.0, 0.0, 0.0, 0.0),), (5.159, -16.481, -23.819, 0.017, -3.004, -0.002)),
+        _Breakable(0x0D, 22, (6,), (5,), "beach cart", (5.159, -16.481, -23.819, 0.017, -3.004, -0.002)),
     ),
 }
-BREAKABLE_SHARDS = 64  # of one; DOA4's largest stall has 267
+# The event of doa4_stage_sounds that plays when it breaks (0x8263d440), and where, if not at its own place.
+_BREAK_SOUNDS: Dict[str, Dict[int, Tuple[object, ...]]] = {
+    "MK": {
+        0x11: ("stall_apple", 4.859, -4.132, 0.93), 0x14: ("stall_apple", 10.366, -4.099, 0.766),
+        0x02: ("stall_apple", 10.852, -4.406, -6.402), 0x17: ("stall_apple", -6.741, -3.806, -2.872),
+        0x16: ("stall_apple", -10.209, -3.646, -1.041), 0x01: ("stall_cheese", 4.888, -4.159, -6.176),
+        0x1B: ("stall_cheese", -4.759, -3.652, 3.483), 0x1D: ("stall_fish", -14.052, -3.386, 0.171),
+        0x1F: ("stall_wood", -8.639, -3.552, 5.064), 0x06: ("cart",), 0x04: ("cart",), 0x08: ("cart",),
+        0x23: ("barrel", 18.72, -4.37, 3.02), 0x2A: ("basket",)},
+    "MK2": {0x0D: ("cart",)},
+}
 _BREAKABLE_MODELS, _SHARD_MODELS = -400, -1000  # movers[_BREAKABLE_MODELS - 2 * i - broken], movers[_SHARD_MODELS - object]
 
 
-def _breakable_shards(item: _Breakable) -> List[Tuple[int, float, float, float]]:
-    """The objects that fly from it, and where they start."""
-    parts = [(obj, crate) for crate in item.crates for obj in _CRATES[crate[0]][0]]
-    parts = [parts[i * len(parts) // BREAKABLE_SHARDS] for i in range(BREAKABLE_SHARDS)] if len(parts) > BREAKABLE_SHARDS else parts
-    rng = random.Random(item.wall)
+class _Shard(NamedTuple):
+    """A piece of debris (CustomPropShard): where it starts, turned how, and how fast it may fly."""
+    obj: int
+    at: Tuple[float, ...]  # its matrix
+    launch: Tuple[float, ...]
+    spread: Tuple[float, ...]
+    vary: float
+    bounce: float
+    flags: int             # 1: it may stay on its cart, 2: it breaks where it lands
+    parent: int = 0        # 1 + the shard it is a part of
+
+
+def _burst(rows, at: Tuple[float, ...], mass: float, parent: int = 0) -> List[_Shard]:
+    """The parts of a crate: they fly from its middle, the farther out the faster (0x825332f8)."""
     shards = []
-    for obj, (kind, x, y, z, yaw) in parts:
-        half_x, low, high, half_z = _CRATES[kind][1]
-        dx, dz = rng.uniform(-half_x, half_x), rng.uniform(-half_z, half_z)
-        at = (x + dx * math.cos(yaw) + dz * math.sin(yaw), y + rng.uniform(low, high), z - dx * math.sin(yaw) + dz * math.cos(yaw))
-        if item.place:
-            at = _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, *at), _euler_xyz_mat4(*item.place[3:], *item.place[:3]))[12:15]
-        shards.append((obj, *(round(v, 3) for v in at)))
+    for part in rows:
+        place = _mat4_mul(_euler_xyz_mat4(*part[4:7], *part[1:4]), at)
+        way = [place[12 + k] - at[12 + k] for k in range(3)]
+        far = math.hypot(*way) or 1.0
+        speed = min(4.0 * far, 0.25) * mass / (part.mass * len(rows))
+        shards.append(_Shard(part.obj, place, tuple(v / far * speed for v in way), (0.0,) * 3, 0.5 if 4.0 * far < 0.25 else 0.2,
+                             part.bounce, 0, parent))
     return shards
+
+
+def _breakable_shards(item: _Breakable) -> List[_Shard]:
+    """What flies from it. A bottle is followed by its parts."""
+    goods = doa4_market_goods
+    place = _euler_xyz_mat4(*item.place[3:], *item.place[:3])
+    if item.load == "baskets":
+        return [_Shard(376, _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, *at), place), (0.0,) * 3, (0.08,) * 3, 0.0, 0.5, 0) for at in _BASKETS]
+    if not item.load:
+        return [shard for crate in goods.CRATES[item.wall]
+                for shard in _burst(goods.PARTS[crate.kind], _euler_xyz_mat4(*crate[4:7], *crate[1:4]), crate.mass)]
+    shards: List[_Shard] = []
+    for part in goods.PARTS[item.load]:
+        at = _mat4_mul(_euler_xyz_mat4(*part[4:7], *part[1:4]), place)
+        k = 0.04 / part.mass
+        if item.load != "barrels":  # 0x8262a210, along the cart
+            launch, spread, flags = _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, 0.0, 0.1875 * k, 0.25 * k), (*place[:12], 0.0, 0.0, 0.0, 1.0))[12:15], (
+                0.5 * k, 0.125 * k, 0.1 * k), 1
+        elif part.obj == 118:       # 0x82533510
+            launch, spread, flags = (0.0,) * 3, (0.5 * k,) * 3, 0
+        else:                       # 0x8262d0e8
+            launch, spread, flags = (0.0, 0.01, -0.0375 if part.obj == 446 else 0.05), (0.025, 0.0, 0.025), 0
+        breaks = goods.BREAKS.get(part.obj)
+        shards.append(_Shard(part.obj, at, launch, spread, 0.0, part.bounce, flags | (2 if breaks else 0)))
+        if breaks:
+            shards += _burst(goods.PARTS[breaks], IDENTITY, part.mass, len(shards))
+    return shards
+
+
+def _quaternion(m: Sequence[float]) -> Tuple[float, float, float, float]:
+    """The turn of a matrix of row vectors."""
+    rows = [m[0:3], m[4:7], m[8:11]]
+    w = 0.5 * math.sqrt(max(0.0, 1.0 + rows[0][0] + rows[1][1] + rows[2][2]))
+    x, y, z = (0.5 * math.sqrt(max(0.0, 1.0 + 2.0 * rows[k][k] - rows[0][0] - rows[1][1] - rows[2][2])) for k in range(3))
+    return (math.copysign(x, rows[1][2] - rows[2][1]), math.copysign(y, rows[2][0] - rows[0][2]),
+            math.copysign(z, rows[0][1] - rows[1][0]), w)
+
+
+def _shard_rows(shards: Sequence[_Shard], movers: Dict[int, List[int]], shapes_lying) -> str:
+    """The shards as custom_stage_bundle.c reads them."""
+    data = b""
+    for shard in shards:
+        # Its model lies flat; this stands it up as it was.
+        at = _mat4_mul(shapes_lying[shard.obj], shard.at)
+        turn = _quaternion(at)
+        data += struct.pack("<18h", movers[_SHARD_MODELS - shard.obj][0], *(round(v * 1024) for v in at[12:15]),
+                            *(round(max(-1.0, min(1.0, v)) * 32767) for v in turn), *(round(v * 65536) for v in shard.launch),
+                            *(round(v * 65536) for v in shard.spread), round(shard.vary * 1000), round(shard.bounce * 1000),
+                            shard.flags, shard.parent)
+    return base64.b64encode(data).decode("ascii")
 
 
 def _breakable_objects(code: str) -> set:
     return {obj for item in BREAKABLES.get(code, ())
-            for obj in (*item.whole, *item.broken, *(obj for kind, *_ in item.crates for obj in _CRATES[kind][0]))}
+            for obj in (*item.whole, *item.broken, *(shard.obj for shard in _breakable_shards(item)))}
 
 
-# Seagulls (0x82bbf0e0): the first of their 39 frames, one an update, and where flocks of them fly around (x, y, z).
-GULLS = {"MK": (224, ((100.0, 45.0, -110.0), (-110.5, 72.5, -270.0))),
-         "MK2": (53, ((100.0, 45.0, -110.0), (-110.5, 72.5, -270.0), (208.5, 35.0, 73.5)))}
+# Seagulls (0x82bbf0e0): the first of their 39 frames, one an update, and their flocks (0x82632050): how many, the centre
+# (x, z), the stretch along z, the ellipses' radii, the heights and the speed (custom_stage_actors.h).
+_STREET_GULLS = (50, (100.0, -110.0), -1.455, (50, 95), (15, 65), 34)
+GULLS = {"MK": (224, (_STREET_GULLS, (50, (-110.5, -270.0), -1.405, (75, 100), (10, 55), 24))),
+         "MK2": (53, (_STREET_GULLS, (50, (208.5, 73.5), -1.405, (75, 100), (20, 65), 27),
+                      (50, (-110.5, -270.0), -1.405, (75, 100), (10, 55), 24)))}
 _GULL_FRAMES = (0, 11, 22, 33, *range(34, 39), *range(1, 11), *range(12, 22), *range(23, 33))
-_GULL_MODELS = -700  # movers[_GULL_MODELS - i]: every third frame of a flock
+_GULL_MODELS = -700  # movers[_GULL_MODELS - i]: a frame
 # The beach's ripples (object 1, textures 1 to 15) and drops (object 0, 16 to 18), and the height of the water.
 SPLASHES = {"MK2": (1, range(1, 16), 0, range(16, 19), -17.5)}
 _RING_MODELS, _DROP_MODELS = -800, -850
 
 
-def _flock(code: str, frame: int):
-    """25 birds around the origin, which the flock turns about."""
-    rng = random.Random(25)
-    for bird in range(25):
-        a, radius, y = rng.uniform(0.0, math.tau), rng.uniform(55.0, 95.0), rng.uniform(-12.0, 12.0)
-        x, z = radius * math.cos(a), radius * math.sin(a)
-        yield GULLS[code][0] + _GULL_FRAMES[(frame * 3 + bird * 7) % 39], _euler_xyz_mat4(0.0, math.atan2(z, -x), 0.0, x, y, z)
-
-# Temple Hall (TS2): DOA4 scripted loose objects and Y offsets relative to their swing pivots.
-# Chandelier hook y=9.2303 (0x83548c90/0x82f3aa50), banner rod y=9.2209 (0x82f3b020), bell hinge y=2.2734 (0x82f34df0).
 _TS2_BANNERS = (
     (-1.8, -8.3, 0.0, 157), (1.8, -8.3, 0.0, 165),
     (-1.8, -6.5, 45.0, 170), (1.8, -6.5, -45.0, 175),
@@ -2456,7 +2613,7 @@ def _stage_moving_objects(code: str) -> set:
 def _ingredients(code: str) -> set:
     """The objects of Seaside Market that only go into models put together from several."""
     first = GULLS[code][0] if code in GULLS else 0
-    return (_fade_group_objects(code) | _breakable_objects(code) | {first + i for i in _GULL_FRAMES if first}
+    return (_fade_group_objects(code) | _breakable_objects(code) | _loose_objects(code) | {first + i for i in _GULL_FRAMES if first}
             | {SPLASHES[code][i] for i in (0, 2) if code in SPLASHES})
 
 
@@ -2879,9 +3036,9 @@ def _sway_pivot(group: _FadeGroup) -> Tuple[float, ...]:
 
 def _breakable_parts(item: _Breakable, objects: Tuple[int, ...], turned: Tuple[float, ...]):
     """A breakable's objects around its place, which is the origin for what is modelled where it stands."""
-    if item.crates[0][0] != "basket":
+    if item.load != "baskets":
         return [(obj, turned) for obj in objects]
-    return [(obj, _euler_xyz_mat4(0.0, 0.0, 0.0, x, y, z)) for obj in objects for _, x, y, z, _ in item.crates]
+    return [(obj, _euler_xyz_mat4(0.0, 0.0, 0.0, *at)) for obj in objects for at in _BASKETS]
 
 
 def _sprite(cand: List[object], texture: int, flags: int, up: bool) -> List[object]:
@@ -2900,14 +3057,21 @@ def _sprite(cand: List[object], texture: int, flags: int, up: bool) -> List[obje
     return [square, struct.pack("<4H", 0, 1, 2, 3), [part], _vb_bounds(square, stride), binding]
 
 
-def _lying(cand: List[object]) -> List[object]:
-    """A piece of debris on its flattest side, its origin under its middle."""
+def _lying_matrix(cand: List[object]) -> Tuple[float, ...]:
+    """What lays a piece of debris on its flattest side, its origin under its middle."""
     x0, x1, y0, y1, z0, z1 = cand[3]
     size = (x1 - x0, y1 - y0, z1 - z0)
     flat = size.index(min(size))
     turn = _euler_xyz_mat4(math.pi / 2 if flat == 2 else 0.0, 0.0, math.pi / 2 if flat == 0 else 0.0)
     middle = _euler_xyz_mat4(0.0, 0.0, 0.0, -(x0 + x1) / 2, -(y0 + y1) / 2, -(z0 + z1) / 2)
-    return _placed_copy(cand, _mat4_mul(_mat4_mul(middle, turn), _euler_xyz_mat4(0.0, 0.0, 0.0, 0.0, size[flat] / 2, 0.0)))
+    return _mat4_mul(_mat4_mul(middle, turn), _euler_xyz_mat4(0.0, 0.0, 0.0, 0.0, size[flat] / 2, 0.0))
+
+
+def _upright(m: Tuple[float, ...]) -> Tuple[float, ...]:
+    """The inverse of a matrix that turns and moves."""
+    turn = tuple(m[c * 4 + r] if r < 3 and c < 3 else 0.0 for r in range(4) for c in range(4))
+    back = [-sum(m[12 + k] * m[r * 4 + k] for k in range(3)) for r in range(3)]
+    return (*turn[:12], *back, 1.0)
 
 
 def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], List[Tuple[int, ...]]]]:
@@ -2929,6 +3093,7 @@ def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, 
     pieces = []
     groups = [(group.volumes, movers[_FADE_GROUP_MODELS - i]) for i, group in enumerate(FADE_GROUPS[code])]
     groups += [((item.volume,), movers[_BREAKABLE_MODELS - 2 * i][:1]) for i, item in enumerate(BREAKABLES.get(code, ()))]
+    groups += [((group.volume,), movers[_LOOSE_MODELS - group.cart][:1]) for group in BALLOONS.get(code, ()) if group.cart is not None]
     for numbers, models in groups:
         vertices: List[Tuple[float, ...]] = []
         triangles: List[Tuple[int, ...]] = []
@@ -2945,7 +3110,7 @@ def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, 
     return {"reach": 0.0, "rate": 0.1, "near": 0.5, "pieces": pieces}
 
 
-def _market_effects(code: str, movers: Dict[int, List[int]], areas, runners) -> Dict[str, object]:
+def _market_effects(code: str, movers: Dict[int, List[int]], areas, lying) -> Dict[str, object]:
     """What moves and breaks in Seaside Market."""
     books: List[Dict[str, object]] = []
     for i, group in enumerate(FADE_GROUPS[code]):
@@ -2958,33 +3123,24 @@ def _market_effects(code: str, movers: Dict[int, List[int]], areas, runners) -> 
                 instance["fade_model"] = model
             books.append({"frames": [model], "period": 1, "wobble": list(degrees),
                           "wobble_period": [period // 2 if axis == 0 else period for axis in range(3)], "instances": [instance]})
-    for frames in zip(*(movers[_GULL_MODELS - frame] for frame in range(13))):
-        # shortcut: DOA4 flies each bird on its own. These circle together, as fast as its speed of 34 suggests.
-        books.append({"frames": list(frames), "period": 39, "spin": [0.0, 0.4, 0.0], "mirror": False,
-                      "instances": [{"pos": list(at), "phase": i * 17} for i, at in enumerate(GULLS[code][1])]})
     area = areas[0]
     props = []
     for i, item in enumerate(BREAKABLES[code]):
         whole, broken = (movers[_BREAKABLE_MODELS - 2 * i - n] for n in (0, 1))
         prop: Dict[str, object] = {
-            "kind": "shatter", "models": whole, "pos": list(item.place[:3]) if item.place else [0.0, 0.0, 0.0],
+            "kind": "shatter", "models": whole, "pos": list(item.place[:3]),
             "walls": [*area["wall_runs"][item.wall], doa4_collision.WALL_TYPES[doa4_collision.STALL_FRONT], area["wall_count"]],
             "trigger_radius": 0.9, "fade_model": whole[0],
-            "shards": [[movers[_SHARD_MODELS - obj][0], *at] for obj, *at in _breakable_shards(item)],
+            "shards": _shard_rows(_breakable_shards(item), movers, lying),
         }
+        sound, *at = _BREAK_SOUNDS[code][item.wall]
+        prop.update(sound=sound, sound_pos=at or prop["pos"], land_sound="bottle")
         if broken:
             prop["broken_models"] = broken
-        if item.place:
-            prop.update(wall_stays=True, max_angle=2.0 if item.crates[0][0].endswith("cart") else 0.0)
-        if item.crates[0][0] == "basket":
-            prop["shard_life"] = 150  # as large as they are, they would hide the fight
+        if item.load:
+            prop.update(wall_stays=True, max_angle=20.0 if item.load.endswith(("cart", "A", "B")) else 0.0)
         props.append(prop)
-    effects: Dict[str, object] = {"flipbooks": books, "props": props}
-    for spec in runners:
-        baskets = next(i for i, item in enumerate(BREAKABLES[code]) if item.crates[0][0] == "basket")
-        # shortcut: DOA4's chickens (0x826385a0) decide where to go. These run along fixed paths that give way to a fighter.
-        effects["runners"] = {"frames": spec["frames"], "period": spec["period"], "prop": baskets, "count": 8,
-                              "center": [-10.5, 2.5], "radius": 3.0}
+    effects: Dict[str, object] = {"flipbooks": books, "props": props, "loose": _loose(code, movers, areas)}
     return effects
 
 
@@ -3131,6 +3287,8 @@ def build_manifest(
     spectators: Optional[List[Dict[str, object]]] = None,
     areas: Optional[List[Dict[str, object]]] = None,
     fade_volumes=None,
+    actors: Optional[Dict[str, object]] = None,
+    lying: Optional[Dict[int, Tuple[float, ...]]] = None,
 ) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
@@ -3171,10 +3329,11 @@ def build_manifest(
     if fade_volumes is not None:
         models += [{"model_index": i} for n, group in enumerate(FADE_GROUPS[code]) if not group.sway
                    for i in movers[_FADE_GROUP_MODELS - n]]
-        runners = [spec for spec in spectators if not spec["instances"]]
-        spectators = [spec for spec in spectators if spec["instances"]]
         manifest["effects"] = {"fade": _group_fades(code, movers, fade_volumes),
-                               **_market_effects(code, movers, areas, runners)}
+                               **_market_effects(code, movers, areas, lying)}
+        manifest["effects"]["actors"] = {**(actors or {}), **_gulls(code, movers)}
+        if actors:
+            actors["chickens"]["walls_of"] = areas[0]["wall_count"]
         for row in areas:
             row.pop("wall_runs", None)
     if thumbnails is not None:
@@ -3303,8 +3462,14 @@ def convert_iso_stage(
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
                               (t4_name, t16_name) if (t4_name or t16_name) else None, stats["spectators"], areas,
-                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None)
+                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    # In a file of its own: players must have the same stage.json to meet online, and sounds need ffmpeg.
+    files, sounds = doa4_stage_sounds.stage_sounds(iso_path, code)
+    for file_name, data in files.items():
+        (out_dir / file_name).write_bytes(data)
+    if sounds:
+        (out_dir / "sounds.json").write_text(json.dumps(sounds, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats
 
 

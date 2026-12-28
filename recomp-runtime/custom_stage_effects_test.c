@@ -27,6 +27,8 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 #define NEAR(a, b) (fabsf((float)(a) - (float)(b)) < 1e-4f)
 
+void custom_stage_sounds_play_named(const char *name, const float pos[3]) { (void)name; (void)pos; }
+
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static bool skip_hidden_draw;
@@ -286,20 +288,37 @@ static void test_parse(CustomStage *stages)
     CHECK(NEAR(basis[0], cosf(45.0f * 3.14159265358979f / 180.0f)));
     write_bundle("{\"props\": [{\"kind\": \"swing\", \"models\": [2], \"fade_model\": 99}]}");
     CHECK(load(stages) == 0u);
-    /* A shatter prop needs walls to be hit, and runners need the prop that lets them out. */
+    /* A shatter prop needs walls to be hit, and its shards are rows of 18 numbers. */
     write_bundle("{\"props\": [{\"kind\": \"break\", \"models\": [1]},"
         " {\"kind\": \"shatter\", \"models\": [2, 3], \"broken_models\": [4], \"walls\": [5, 2, 18, 40], \"trigger_radius\": 0.9,"
-        "  \"wall_stays\": true, \"shard_life\": 150, \"shards\": [[6, 1, 2, 3], [7, 4, 5, 6]]}],"
-        " \"runners\": {\"frames\": [8, 9], \"period\": 30, \"prop\": 1, \"count\": 8, \"center\": [-10.5, 2.5], \"radius\": 3}}");
+        "  \"wall_stays\": true, \"shard_life\": 150, \"land_sound\": \"bottle\","
+        "  \"shards\": \"BgAABAAIAAwAAAAAAAD/fwAAAAAAAAAAAAAAAAAAyAAAAAAA"
+        "BwAAEAAUABgAAAAAAAD/fwAAzQwAAAAAAAAAAAAAyAADAAEA\"}]}");
     CHECK(load(stages) == 1u);
     const CustomProps *props = &stages[0].effects.props;
     CHECK(props->items[1].kind == CUSTOM_PROP_SHATTER && props->items[1].wall_total == 40u && props->items[1].wall_stays &&
         props->items[1].broken_count == 1u && props->items[1].shard_count == 2u && props->items[1].shard_life == 150u);
-    CHECK(props->shard_count == 2u && props->shards[1].model == 7u && props->shards[1].pos[2] == 6.0f);
-    CHECK(props->runners.count == 8u && props->runners.frame_count == 2u && props->runners.center[0] == -10.5f);
+    CHECK(props->shard_count == 2u && props->shards[1].model == 7u && props->shards[1].pos[2] == 6.0f &&
+        NEAR(props->shards[1].launch[1], 0.05f) && props->shards[1].stays && props->shards[1].breaks && props->shards[1].parent == 1u);
+    CHECK(strcmp(props->items[1].land_sound, "bottle") == 0);
     write_bundle("{\"props\": [{\"kind\": \"shatter\", \"models\": [2]}]}");
     CHECK(load(stages) == 0u);
-    write_bundle("{\"runners\": {\"frames\": [8], \"period\": 30, \"count\": 8}}");
+    write_bundle("{\"props\": [{\"kind\": \"shatter\", \"models\": [2], \"walls\": [5, 2, 18], \"trigger_radius\": 1, \"shards\": \"AAAA\"}]}");
+    CHECK(load(stages) == 0u);
+    /* Clips must fit the skeletons that play them, and the keys that they have. */
+    write_bundle("{\"props\": [{\"kind\": \"swing\", \"models\": [2]}], \"actors\": {"
+        "\"rigs\": [{\"models\": [3], \"parents\": [-1], \"binds\": [[0, 1, 0]]}],"
+        "\"clips\": [{\"frames\": 2, \"step\": 4, \"bones\": 1, \"keys\": \"AAAAIAAAAAAAAAAA/38AAAAgAAAAAAAAAAD/fw==\"}],"
+        "\"reactions\": [[0, 50]], \"vendors\": [{\"rig\": 0, \"prop\": 0, \"pos\": [1, 2, 3], \"idle\": [0, 9], \"still\": [0, 9]}],"
+        "\"flocks\": [{\"count\": 50, \"center\": [1, 2]}]}, \"loose\": {\"coconut_model\": 5, \"palm_walls_of\": 9,"
+        "\"balloons\": [{\"walls\": [1, 2, 3], \"fall_areas\": [2, 5], \"items\": [[4, 1, 2, 3, 0.5]]}],"
+        "\"palms\": [{\"foot\": [1, 2, 3], \"top\": [1, 9, 3], \"walls\": [4, 4]}]}}");
+    CHECK(load(stages) == 1u);
+    CHECK(stages[0].effects.actors.key_values == 14u && stages[0].effects.actors.keys[1] == 8192 &&
+        stages[0].effects.actors.keys[13] == 32767 && stages[0].effects.actors.flocks[0].count == 50u);
+    CHECK(stages[0].effects.loose.groups[0].fall_areas == 0x24u && stages[0].effects.loose.balloons[0].length == 0.5f &&
+        stages[0].effects.loose.trees[0].top[1] == 9.0f && stages[0].effects.loose.trees[0].wall_first == 4u);
+    write_bundle("{\"actors\": {\"vendors\": [{\"rig\": 0}]}}");
     CHECK(load(stages) == 0u);
     write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"
         " \"instances\": [{\"pos\": [1, 0, 2], \"rot\": [0, 90, 0]}]}]}");

@@ -16,9 +16,9 @@ enum {
     CUSTOM_PROP_SWING = 0,
     CUSTOM_PROP_BREAK = 1,
     CUSTOM_PROP_SHATTER = 2,
-    CUSTOM_PROP_SHARD_MAX = 1024, /* of all props */
+    CUSTOM_PROP_SHARD_MAX = 2048, /* of all props */
     CUSTOM_PROP_SHARD_LIFE = 1800,
-    CUSTOM_PROP_RUNNER_FRAMES = 16,
+    CUSTOM_PROP_SOUND_SIZE = 24,
     CUSTOM_PROP_WORK_OFFSET = 0x10000u,
 };
 
@@ -57,34 +57,33 @@ typedef struct CustomProp {
     bool mirror;  /* also draw in the floor mirror pass */
     /* A shatter prop (DOA4's market stalls and carts): a fighter knocked into its walls, which may turn, swaps
        its models for the broken ones and throws the shards about. It rocks by max_angle, and stays broken
-       until the next match. Its walls open unless wall_stays. */
+       until the next match. Its walls open unless wall_stays. Shards that break again sound land_sound. */
     uint32_t broken_models[CUSTOM_PROP_MODEL_MAX];
     unsigned broken_count;
     uint16_t shard_first, shard_count, shard_life; /* the longest a shard lies there, in updates */
     bool wall_stays;
+    char sound[CUSTOM_PROP_SOUND_SIZE]; /* the event of the stage's sounds that plays when it breaks, or "" */
+    char land_sound[CUSTOM_PROP_SOUND_SIZE];
+    float sound_pos[3];
 } CustomProp;
 
+/* A model whose origin is under its middle, and which is thin from top to bottom, as it comes to lie. */
 typedef struct CustomPropShard {
-    uint32_t model; /* its origin under its middle, and thin from top to bottom, as it comes to lie */
-    float pos[3];
+    uint32_t model;
+    float pos[3], turn[4]; /* where it starts, and a quaternion */
+    /* Metres an update: launch, more or less by vary of it, and anything up to half of spread either way. */
+    float launch[3], spread[3], vary;
+    float bounce;    /* of its speed, when it lands */
+    uint16_t parent; /* 0, or 1 + which of the prop's shards it is a part of, once that has landed */
+    bool stays;      /* on a cart: only some of those near the hit fly off */
+    bool breaks;     /* into its parts, where it lands */
 } CustomPropShard;
-
-/* Animals that a prop lets out once it is broken (DOA4's chickens). They run about a place and give way to the
-   fighters. */
-typedef struct CustomPropRunners {
-    uint32_t frames[CUSTOM_PROP_RUNNER_FRAMES];
-    unsigned frame_count;
-    uint32_t period; /* updates that the frames take */
-    unsigned count, prop;
-    float center[2], radius; /* x, z */
-} CustomPropRunners;
 
 typedef struct CustomProps {
     CustomProp items[CUSTOM_PROP_MAX];
     unsigned count;
     CustomPropShard shards[CUSTOM_PROP_SHARD_MAX];
     unsigned shard_count;
-    CustomPropRunners runners;
 } CustomProps;
 
 typedef struct CustomPropItemState {
@@ -96,7 +95,7 @@ typedef struct CustomPropItemState {
     uint8_t pad;
     /* A shatter prop's: all of its shards follow from these. */
     uint32_t seed, age;
-    float push[2]; /* the way the fighter flew (x, z) */
+    float hit[2]; /* where the fighter ran into it (x, z) */
 } CustomPropItemState;
 
 typedef struct CustomPropState {
@@ -118,6 +117,21 @@ void custom_stage_props_reset(const CustomProps *p, uint8_t stage_id, uint32_t s
 void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, uint32_t slot, uint32_t model_table,
     uint32_t model_count, uint32_t frames, const float *fade_alpha, unsigned fade_count, bool suspended);
 
+/* Whether a prop is broken, for what depends on it. */
+bool custom_stage_prop_broken(uint32_t slot, unsigned prop);
+
+/* Draws a stage's model at a place in world space (stage space with y one higher), turned by rows. */
+void custom_stage_draw_model_at(uint32_t model_table, uint32_t model_count, uint32_t index, const float pos[3],
+    const float basis[9], float alpha);
+
+/* Whether a fighter is being knocked about, and whether they then run into one of count walls from first on, moved by
+   step since the last update. total is the walls of the area that these are in; 0: any. */
+bool custom_stage_fighter_knocked(uint32_t side);
+bool custom_stage_walls_hit(unsigned first, unsigned count, unsigned total, float reach, const float pos[3],
+    const float step[3]);
+/* Whether the camera may see something of a radius there; it takes the middle of the view for its corners. */
+bool custom_stage_in_view(const float at[3], float radius);
+
 void custom_stage_props_draw_mirrored(const CustomProps *p, uint8_t stage_id, uint32_t slot, uint32_t model_table,
     uint32_t model_count, uint32_t frames);
 
@@ -133,12 +147,18 @@ int custom_props_wall_hit(const CustomProp *cfg, const float pos[3], const float
 /* Whether that fighter runs into the wall from a to b (x, z) within reach. */
 bool custom_props_segment_hit(const float a[2], const float b[2], float reach, const float pos[3], const float step[3]);
 
-/* Shard i of a prop at an age: false once it is gone. floor_at gives the height it comes to lie at. */
-bool custom_props_shard(const CustomPropItemState *st, unsigned i, unsigned longest, const float start[3],
+/* Whether shard i stays on its cart. */
+bool custom_props_shard_stays(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i);
+/* The update in which a shard that flies lands, and the place. floor_at gives the ground's height. */
+float custom_props_shard_lands(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i,
+    float (*floor_at)(float x, float z), float at[3]);
+/* Shard i of a prop at its age: false while or once it is not there. */
+bool custom_props_shard(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i, unsigned longest,
     float (*floor_at)(float x, float z), float at[3], float basis[9], float *alpha);
 
-/* Where runner i is after some updates, without the fighters. */
-void custom_props_runner(const CustomPropRunners *r, unsigned i, float updates, float at[2]);
+/* How something on feet x and z from its middle rocks, part (0 to 1) of the time since a hit: turns of up to rx and rz
+   degrees about x and z, and the lift that keeps its lowest foot on the ground. */
+void custom_props_rock(float part, float rx, float rz, const float foot[2], float basis[9], float *lift);
 
 /* Compute the prop's local 3x3 basis and world offset (relative to pos) at frames. */
 void custom_props_transform(const CustomProp *cfg, const CustomPropItemState *st, uint32_t frames, float basis[9],

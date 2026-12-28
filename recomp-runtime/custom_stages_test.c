@@ -27,6 +27,11 @@
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
+void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t bytes, uint32_t rate, uint32_t channels,
+    uint32_t bits, int32_t volume) { (void)slot; (void)pcm; (void)bytes; (void)rate; (void)channels; (void)bits; (void)volume; }
+void recomp_audio_output_reset_voice(uint32_t slot) { (void)slot; }
+void recomp_dsound_buffer_mix_hint(int32_t *volume, float *wet, bool *muted) { (void)volume; (void)wet; (void)muted; }
+
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 
@@ -49,6 +54,8 @@ static Region regions[] = {
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
     {0x0087d570u, 1u, NULL},      /* fight area */
     {0x0087ab48u, 1u, NULL},      /* fog: scene */
+    {0x0087ae30u, 0x128u, NULL},  /* the two fighters */
+    {0x00df3bc4u, 1u, NULL},      /* which of them falls */
     {0x008a56b0u, 1u, NULL},      /* fog: scene flag */
     {0x00df493cu, 1u, NULL},      /* fog: demo flag */
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
@@ -284,7 +291,8 @@ static const char ARENA_JSON[] =
     "  ],\n"
     "  \"transitions\": [\n"
     "    {\"from_area\": 1, \"dx\": 1.5, \"dy\": -2, \"dz\": 0.25, \"yaw\": 16384, \"swap_slot\": 0,\n"
-    "     \"mode_override\": 2, \"skip_xform\": 1}\n"
+    "     \"mode_override\": 2, \"skip_xform\": 1},\n"
+    "    {\"from_area\": 5, \"land\": [-9, 3, -26, -23]}\n"
     "  ]\n"
     "}\n";
 static const char BEACH_JSON[] =
@@ -551,6 +559,12 @@ static void test_transitions(void)
     CHECK(f32(0x3000u) == 1.5f && f32(0x3004u) == -2.0f && f32(0x3008u) == 0.25f);
     CHECK(*u8(0x300cu) == 0x00u && *u8(0x300du) == 0x40u && *u8(0x300eu) == 0u && *u8(0x300fu) == 2u &&
         *u8(0x3010u) == 1u && *u8(0x3011u) == 0u && *u8(0x3013u) == 0u && *u8(0x3014u) == 0xccu);
+    /* A fall from outside the landing place is moved into it: here the second fighter's. */
+    const float at[3] = {-18.0f, -9.0f, -24.0f};
+    *u8(0x0087d570u) = 5u;
+    *u8(0x00df3bc4u) = 1u;
+    memcpy(recomp_memory(0x0087aec8u, sizeof at), at, sizeof at);
+    CHECK(call(0x00100e50u, 0x3000u, 0u) == 0u && f32(0x3000u) == -9.0f && f32(0x3004u) == 0.0f && f32(0x3008u) == 0.0f);
     *u8(0x0087d570u) = 0u;
     CHECK(call(0x00100e50u, 0x3000u, 0u) == 0xffu);
     CHECK(*u8(0x006473dcu) == 0u && f32(0x006473e0u) == 0.0f);

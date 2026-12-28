@@ -1024,7 +1024,7 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   carts' and the beach stand's balloons sway as `flipbooks` (`_FadeGroup.sway`), each as one piece.
 - Nine stalls, three carts, the barrels and the chicken baskets on the street, and a cart on the beach
   break (`0x8263fe98`, `0x8264eac0`): `converted` via `effects.props` (`shatter`, `BREAKABLES`). A stall's
-  wall opens; the others' stay. The debris is DOA4's, up to 64 parts of a stall's 267, and starts at random
+  wall opens; the others' stay. The debris is DOA4's, all 267 parts of the largest stall, and starts at random
   places in its crates (`0x83490690`).
 - Six vendors (`0x82bc2580`), and the eight chickens that the baskets let out (`0x826385a0`): `converted`
   via `flipbooks` and `runners`. The vendors do not react to a broken stall.

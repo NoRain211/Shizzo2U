@@ -132,10 +132,15 @@ _Static_assert(TRAFFIC_OFFSET + sizeof(TrafficState) <= RAIN_OFFSET, "the traffi
 _Static_assert(RAIN_OFFSET + sizeof(RainState) <= CUSTOM_ARC_WORK_OFFSET, "the rain overlaps the arcs");
 _Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overlaps the rig descriptors");
 
+static bool has_movers(const CustomEffects *e)
+{
+    return e->props.count != 0u || e->actors.vendor_count != 0u || e->actors.flock_count != 0u || e->loose.group_count != 0u || e->loose.tree_count != 0u;
+}
+
 static bool has_effects(const CustomEffects *e)
 {
     return e->fade_count != 0u || e->flipbook_count != 0u || e->rig_count != 0u || e->storm.enabled ||
-        e->props.count != 0u || e->rain.enabled;
+        has_movers(e) || e->rain.enabled;
 }
 
 static uint32_t work_buffer(uint32_t slot) { return *recomp_memory_u32(SLOT_WORK + slot * SLOT_STRIDE); }
@@ -459,6 +464,8 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
     custom_stage_burst_reset(&s->effects.wall_burst, s->id, slot);
     custom_stage_props_reset(&s->effects.props, s->id, slot);
+    custom_stage_actors_reset(&s->effects.actors, s->id, slot);
+    custom_stage_loose_reset(&s->effects.loose, s->id, slot);
     if (s->effects.traffic.vehicle_count != 0u) *recomp_memory_u32(work_buffer(slot) + TRAFFIC_OFFSET) = 0u;
     if (s->effects.rain.enabled) *recomp_memory_u32(work_buffer(slot) + RAIN_OFFSET) = 0u;
     if (!has_effects(&s->effects)) return;
@@ -751,6 +758,18 @@ static void vehicle_hit_no_more(uint32_t side)
     *recomp_memory(HIT_KIND_DAMAGE + side, 1u) = 0u;
 }
 
+static void take_damage(uint32_t side, uint32_t damage)
+{
+    const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
+    add_u16(state + SIDE_DAMAGE, damage);
+    add_u16(state + SIDE_COMBO_DAMAGE, damage);
+    add_u16(INFO_DAMAGE + (side ^ 1u) * INFO_DAMAGE_STRIDE, damage);
+    if (guest_u16(state + SIDE_LIFE) <= guest_u16(state + SIDE_DAMAGE)) {
+        *recomp_memory(KO_KIND, 1u) = 3u;
+        *recomp_memory(KO_CAUSE, 1u) = 5u;
+    }
+}
+
 /* Starts the reaction as the game's own hit from the stage does (0x10eab0), damages as
    fighter_hit_frame_process (0x107170) does, and throws the fighter with the vehicle's speed. */
 static void vehicle_hit(uint32_t side, CustomVehicleHit hit, uint32_t damage, const float at[3], const float turn[9], float speed)
@@ -797,13 +816,16 @@ static void vehicle_hit(uint32_t side, CustomVehicleHit hit, uint32_t damage, co
     set_guest_float(FLIGHT_BRAKE_Z + side * 4u, 0.0f);
     memset(recomp_memory(FLIGHT_MOVED + side * 16u, 12u), 0, 12u);
 
-    add_u16(state + SIDE_DAMAGE, damage);
-    add_u16(state + SIDE_COMBO_DAMAGE, damage);
-    add_u16(INFO_DAMAGE + (side ^ 1u) * INFO_DAMAGE_STRIDE, damage);
-    if (guest_u16(state + SIDE_LIFE) <= guest_u16(state + SIDE_DAMAGE)) {
-        *recomp_memory(KO_KIND, 1u) = 3u;
-        *recomp_memory(KO_CAUSE, 1u) = 5u;
-    }
+    take_damage(side, damage);
+}
+
+void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage)
+{
+    *recomp_memory(SIDE_STATE + side * SIDE_STRIDE + SIDE_REACTION_KIND, 1u) = 0u;
+    const uint32_t start[2] = {reaction, side};
+    kernel_call_guest(REACTION_START, start, 2u);
+    vehicle_hit_no_more(side);
+    take_damage(side, damage);
 }
 
 /* Whoever a vehicle struck without launching is moved out of its way, no faster than it drives. */
@@ -1229,9 +1251,9 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 {
     const CustomEffects *e = &s->effects;
     traffic_draw(s, slot, model_table, model_count);
-    if (e->flipbook_count == 0u && e->props.count == 0u && !e->arcs.enabled && !e->particles.enabled && !e->rain.enabled &&
+    if (e->flipbook_count == 0u && !has_movers(e) && !e->arcs.enabled && !e->particles.enabled && !e->rain.enabled &&
         !e->wall_burst.enabled) return;
-    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->rain.enabled || e->props.count != 0u ||
+    const bool suspended = (e->arcs.enabled || e->particles.enabled || e->rain.enabled || has_movers(e) ||
         e->wall_burst.enabled)
         ? (*recomp_memory(STAGE_SUSPENDED, 1u) != 0u)
         : false;
@@ -1246,6 +1268,9 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
         custom_stage_props_update_and_draw(&e->props, s->id, slot, model_table, model_count, st.frames,
             effects_on ? st.alpha : NULL, e->fade_count, suspended);
     }
+    custom_stage_actors_update_and_draw(&e->actors, s->id, slot, model_table, model_count, st.frames, suspended);
+    custom_stage_loose_update_and_draw(&e->loose, s->id, slot, model_table, model_count, st.frames, st.alpha,
+        e->fade_count, suspended);
 
     /* Before the stage's arcs, so a shocked gap sparks this update (DOA3
        0x12fc30). The arc models it shares were prepared by their first draw. */

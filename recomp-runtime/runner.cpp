@@ -745,6 +745,7 @@ static void onSwap(std::uint32_t frame)
             spatialHint.speakers, spatialHint.valid);
     }
     recomp_hit_voice_frame();
+    recomp_custom_stages_frame();
     recomp_jukebox_pump();
     recomp_extras_import_pump();
     recomp_unlock_profile_frame(unlockAll);

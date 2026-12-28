@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_props.h"
 #include "custom_stage_particles.h"
+#include "custom_stage_sounds.h"
 #include "kernel_abi.h"
 
 #include <math.h>
@@ -25,6 +26,8 @@ enum {
     PROP_SIDE_CLASS = 0x37u,
     PROP_SIDE_HIT = 0x4fu,
     PROP_BATTLE_PHASE = 0x00878394u,
+    PROP_VIEW_HALF_COS_X = 0x0087d228u, /* g_view_half_cos_x */
+    PROP_ROCK_UPDATES = 210, /* DOA4: 180 to 239 */
     PROP_WALL_COUNT = 0x00e0d65cu,    /* the bound area's walls (custom_stage_bind_ground) */
     PROP_WALL_VERTICES = 0x00e0d660u, /* x, y, z */
     PROP_WALL_SEGMENTS = 0x00e0d664u, /* 8 bytes each, two vertices at 0 and the type at 6 */
@@ -36,6 +39,9 @@ enum {
 _Static_assert(sizeof(CustomPropState) <= 0x2000u, "prop state exceeds its work buffer slice");
 
 static uint32_t work_buffer(uint32_t slot) { return *recomp_memory_u32(PROP_SLOT_WORK + slot * PROP_SLOT_STRIDE); }
+
+static const uint32_t PROP_EYE[3] = {0x0087ad6cu, 0x0087ae20u, 0x008783e8u};
+static const uint32_t PROP_TARGET[3] = {0x0087d214u, 0x00877c24u, 0x00877ef4u};
 
 static uint32_t float_bits(float value)
 {
@@ -102,8 +108,6 @@ void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int i
     if (cfg->kind == CUSTOM_PROP_SHATTER) {
         if (st->broken) ++st->age;
         else st->broken = impact_dir != 0;
-        const float t = (float)st->age;
-        st->angle = st->broken ? cfg->max_angle * expf(-t / 40.0f) * sinf(t * 0.25f) : 0.0f;
         return;
     }
     if (cfg->kind == CUSTOM_PROP_BREAK) {
@@ -180,47 +184,121 @@ static float noise_at(uint32_t n)
     return (float)((n ^ n >> 16) & 0xffffu) * (2.0f / 65535.0f) - 1.0f;
 }
 
-/* shortcut: DOA4's parts collide with the scenery. These bounce off the ground once and go through the rest. */
-bool custom_props_shard(const CustomPropItemState *st, unsigned i, unsigned longest, const float start[3],
+static void turn_rows(const float q[4], float out[9])
+{
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    const float rows[9] = {
+        1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + z * w), 2.0f * (x * z - y * w),
+        2.0f * (x * y - z * w), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + x * w),
+        2.0f * (x * z + y * w), 2.0f * (y * z - x * w), 1.0f - 2.0f * (x * x + y * y),
+    };
+    memcpy(out, rows, sizeof rows);
+}
+
+bool custom_props_shard_stays(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i)
+{
+    const CustomPropShard *s = &shards[i];
+    const float dx = s->pos[0] - st->hit[0], dz = s->pos[2] - st->hit[1];
+    /* 3 in 4 of those within a metre of the hit fly, of the others 1 in 4. */
+    return s->stays && noise_at(st->seed + i * 16u + 8u) > (dx * dx + dz * dz <= 1.0f ? 0.5f : -0.5f);
+}
+
+static const float SHARD_GRAVITY = 0.00272f; /* DOA4's, per update */
+
+/* From a place to the ground: the speed, the update in which it lands and where. */
+static float shard_fall(const CustomPropShard *s, uint32_t n, const float from[3], float (*floor_at)(float x, float z),
+    float v[3], float land[3])
+{
+    const float some = 1.0f + s->vary * noise_at(n + 1u);
+    for (unsigned k = 0u; k < 3u; ++k) v[k] = s->launch[k] * some + 0.5f * s->spread[k] * noise_at(n + 2u + k);
+    float floor = floor_at(from[0], from[2]), fall = 0.0f;
+    for (unsigned k = 0u; k < 2u; ++k) { /* twice, as the ground may slope */
+        const float drop = from[1] > floor ? from[1] - floor : 0.0f;
+        fall = (v[1] + sqrtf(v[1] * v[1] + 2.0f * SHARD_GRAVITY * drop)) / SHARD_GRAVITY;
+        floor = floor_at(from[0] + v[0] * fall, from[2] + v[2] * fall);
+    }
+    land[0] = from[0] + v[0] * fall;
+    land[1] = floor;
+    land[2] = from[2] + v[2] * fall;
+    return fall;
+}
+
+float custom_props_shard_lands(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i,
+    float (*floor_at)(float x, float z), float at[3])
+{
+    const float from[3] = {shards[i].pos[0], shards[i].pos[1] + 1.0f, shards[i].pos[2]};
+    float v[3];
+    return shard_fall(&shards[i], st->seed + i * 16u, from, floor_at, v, at);
+}
+
+/* shortcut: like DOA4's parts these know no walls or fighters, but they lie still after one bounce, not after ten. */
+bool custom_props_shard(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i, unsigned longest,
     float (*floor_at)(float x, float z), float at[3], float basis[9], float *alpha)
 {
+    const CustomPropShard *s = &shards[i];
     const uint32_t n = st->seed + i * 16u;
-    const float gravity = 0.00272f; /* DOA4's, per update */
-    const float life = (float)longest * (0.75f + 0.25f * noise_at(n)), t = (float)st->age;
-    if (t >= life) return false;
-    const float push = 0.012f + 0.02f * noise_at(n + 1u);
-    const float vx = st->push[0] * push + 0.022f * noise_at(n + 2u), vz = st->push[1] * push + 0.022f * noise_at(n + 3u);
-    const float vy = 0.035f + 0.035f * noise_at(n + 4u);
-
-    /* When it lands, twice, as the ground may slope. */
-    float floor = floor_at(start[0], start[2]), fall = 0.0f;
-    for (unsigned k = 0u; k < 2u; ++k) {
-        const float drop = start[1] > floor ? start[1] - floor : 0.0f;
-        fall = (vy + sqrtf(vy * vy + 2.0f * gravity * drop)) / gravity;
-        floor = floor_at(start[0] + vx * fall, start[2] + vz * fall);
+    float t = (float)st->age, from[3] = {s->pos[0], s->pos[1] + 1.0f, s->pos[2]};
+    const float life = (float)longest * (0.75f + 0.25f * noise_at(n));
+    *alpha = 1.0f;
+    if (custom_props_shard_stays(st, shards, i)) {
+        memcpy(at, from, sizeof from);
+        turn_rows(s->turn, basis);
+        return true;
     }
-    const float bounce = 0.3f * (gravity * fall - vy), hop = 2.0f * bounce / gravity;
-    const float flown = t < fall ? t : fall, hopped = t < fall ? 0.0f : t - fall < hop ? t - fall : hop;
-    at[0] = start[0] + vx * (flown + 0.4f * hopped);
-    at[1] = t < fall ? start[1] + (vy - 0.5f * gravity * t) * t : floor + (bounce - 0.5f * gravity * hopped) * hopped;
-    at[2] = start[2] + vz * (flown + 0.4f * hopped);
+    if (t >= life) return false;
+    if (life - t < 60.0f) *alpha = (life - t) / 60.0f;
+    if (s->parent != 0u) {
+        const unsigned whole = s->parent - 1u;
+        if (custom_props_shard_stays(st, shards, whole)) return false;
+        t -= custom_props_shard_lands(st, shards, whole, floor_at, from);
+        if (t < 0.0f) return false;
+        for (unsigned k = 0u; k < 3u; ++k) from[k] += k == 1u ? fabsf(s->pos[k]) : s->pos[k];
+    }
+    float v[3], land[3];
+    const float fall = shard_fall(s, n, from, floor_at, v, land);
+    if (s->breaks && t >= fall) return false;
 
-    /* It tumbles, and lies flat after the hop. */
-    const float left = hop > 0.0f ? 1.0f - hopped / hop : 0.0f;
-    const float turn = noise_at(n + 5u) * 180.0f, tilt = left * (noise_at(n + 6u) * 180.0f + noise_at(n + 7u) * 6.0f * flown);
-    float yaw[9], pitch[9];
-    rotation('y', turn, yaw);
-    rotation(noise_at(n + 8u) < 0.0f ? 'x' : 'z', tilt, pitch);
-    mul3(pitch, yaw, basis);
-    *alpha = life - t < 60.0f ? (life - t) / 60.0f : 1.0f;
+    const float impact = SHARD_GRAVITY * fall - v[1], up = s->bounce * impact, hop = 2.0f * up / SHARD_GRAVITY;
+    const float speed = sqrtf(v[0] * v[0] + v[2] * v[2]), rubbed = 0.35f * (1.0f + s->bounce) * impact;
+    const float kept = speed > rubbed ? 1.0f - rubbed / speed : 0.0f;
+    const float flown = t < fall ? t : fall, hopped = t < fall ? 0.0f : t - fall < hop ? t - fall : hop;
+    at[0] = from[0] + v[0] * (flown + kept * hopped);
+    at[1] = t < fall ? from[1] + (v[1] - 0.5f * SHARD_GRAVITY * t) * t : land[1] + (up - 0.5f * SHARD_GRAVITY * hopped) * hopped;
+    at[2] = from[2] + v[2] * (flown + kept * hopped);
+
+    /* It tumbles, and comes down flat, turned about y as it was. */
+    float q[4], flat[4] = {0.0f, s->turn[1], 0.0f, s->turn[3]}, start[9], x[9], z[9], tumbled[9];
+    const float done = fall > 0.0f ? flown / fall : 1.0f, part = done * done;
+    float length = sqrtf(flat[1] * flat[1] + flat[3] * flat[3]);
+    if (length < 0.01f) flat[3] = length = 1.0f;
+    float size = 0.0f;
+    for (unsigned k = 0u; k < 4u; ++k) {
+        q[k] = s->turn[k] * (1.0f - part) + flat[k] / length * part;
+        size += q[k] * q[k];
+    }
+    size = sqrtf(size);
+    for (unsigned k = 0u; k < 4u; ++k) q[k] /= size;
+    turn_rows(q, start);
+    const float spin = 1.43f * flown * (1.0f - part); /* degrees: 0.025 a radian an update */
+    rotation('x', spin * noise_at(n + 5u), x);
+    rotation('z', spin * noise_at(n + 6u), z);
+    mul3(start, x, tumbled);
+    mul3(tumbled, z, basis);
     return true;
 }
 
-void custom_props_runner(const CustomPropRunners *r, unsigned i, float updates, float at[2])
+void custom_props_rock(float part, float rx, float rz, const float foot[2], float basis[9], float *lift)
 {
-    const float a = (float)i * 2.4f, t = updates * 0.004f;
-    at[0] = r->center[0] + r->radius * 0.5f * (sinf(t * (1.7f + 0.13f * (float)i) + a) + sinf(t * 3.1f + a * 1.7f));
-    at[1] = r->center[1] + r->radius * 0.5f * (cosf(t * (1.3f + 0.17f * (float)i) + a) + cosf(t * 2.7f + a * 2.3f));
+    /* DOA4 0x82636210 and 0x82629a38: a swing that quickens and dies away. */
+    const float turn = 3.14159265358979f, left = part < 1.0f ? 1.0f - sinf(0.5f * turn * part) : 0.0f;
+    const float now = left * left * left * left;
+    float x[9], z[9];
+    rx *= now * sinf(30.0f * turn * part * part);
+    rz *= now * sinf(20.0f * turn * part * part);
+    rotation('x', rx, x);
+    rotation('z', rz, z);
+    mul3(x, z, basis);
+    *lift = foot[1] * fabsf(sinf(rx * turn / 180.0f)) + foot[0] * fabsf(sinf(rz * turn / 180.0f));
 }
 
 void custom_props_transform(const CustomProp *cfg, const CustomPropItemState *st, uint32_t frames, float basis[9],
@@ -271,10 +349,10 @@ static bool is_impact_motion(uint8_t motion)
     return motion == 8u || motion == 9u || motion == 10u || motion == 15u;
 }
 
-/* Whether a prop's walls are in the bound area's table of so many. */
-static bool has_walls(const CustomProp *cfg, uint32_t count)
+/* Whether these walls are in the bound area's table of so many. */
+static bool has_walls(unsigned first, unsigned walls, unsigned total, uint32_t count)
 {
-    return (uint32_t)cfg->wall_first + cfg->wall_count <= count && (cfg->wall_total == 0u || cfg->wall_total == count);
+    return first + walls <= count && (total == 0u || total == count);
 }
 
 /* A broken wall prop's segments get type 0, which nothing collides with. The table is in guest RAM, so a
@@ -285,7 +363,7 @@ static void open_walls(const CustomProps *p, const CustomPropState *st)
     if (segments == 0u) return;
     for (unsigned i = 0u; i < p->count; ++i) {
         const CustomProp *cfg = &p->items[i];
-        if (!has_walls(cfg, count)) continue;
+        if (!has_walls(cfg->wall_first, cfg->wall_count, cfg->wall_total, count)) continue;
         const uint8_t type = st->items[i].broken && !cfg->wall_stays ? 0u : cfg->wall_type;
         for (unsigned w = 0u; w < cfg->wall_count; ++w) {
             uint8_t *at = recomp_memory(segments + (cfg->wall_first + w) * 8u + 6u, 1u);
@@ -294,31 +372,55 @@ static void open_walls(const CustomProps *p, const CustomPropState *st)
     }
 }
 
-/* The way a knocked-back fighter flies who runs into one of a shatter prop's walls. */
-static bool shatter_hit(const CustomProp *cfg, const float pos[3], const float step[3], float push[2])
+bool custom_stage_fighter_knocked(uint32_t side)
+{
+    const uint32_t base = PROP_SIDE_STATE + side * PROP_SIDE_STRIDE;
+    return *recomp_memory(base + PROP_SIDE_ACTIVE, 1u) != 0u &&
+        (*recomp_memory(base + PROP_SIDE_HIT, 1u) != 0u || is_impact_motion(*recomp_memory(base + PROP_SIDE_CLASS, 1u)));
+}
+
+bool custom_stage_walls_hit(unsigned first, unsigned walls, unsigned total, float reach, const float pos[3],
+    const float step[3])
 {
     const uint32_t count = *recomp_memory_u32(PROP_WALL_COUNT), segments = *recomp_memory_u32(PROP_WALL_SEGMENTS);
     const uint32_t vertices = *recomp_memory_u32(PROP_WALL_VERTICES);
-    if (segments == 0u || vertices == 0u || !has_walls(cfg, count)) return false;
-    for (unsigned w = 0u; w < cfg->wall_count; ++w) {
+    if (segments == 0u || vertices == 0u || !has_walls(first, walls, total, count)) return false;
+    if (temp_force(0)) return true; /*TEMP*/
+    for (unsigned w = 0u; w < walls; ++w) {
         uint16_t ends[2];
         float a[3], b[3];
-        memcpy(ends, recomp_memory(segments + (cfg->wall_first + w) * 8u, sizeof ends), sizeof ends);
+        memcpy(ends, recomp_memory(segments + (first + w) * 8u, sizeof ends), sizeof ends);
         memcpy(a, recomp_memory(vertices + ends[0] * 12u, sizeof a), sizeof a);
         memcpy(b, recomp_memory(vertices + ends[1] * 12u, sizeof b), sizeof b);
         a[1] = a[2];
         b[1] = b[2];
-        if (!custom_props_segment_hit(a, b, cfg->trigger_radius, pos, step)) continue;
-        const float speed = sqrtf(step[0] * step[0] + step[2] * step[2]);
-        push[0] = step[0] / speed;
-        push[1] = step[2] / speed;
-        return true;
+        if (custom_props_segment_hit(a, b, reach, pos, step)) return true;
     }
     return false;
 }
 
-static void draw_at(uint32_t model_table, uint32_t model_count, uint32_t index, const float pos[3], const float basis[9],
-    float alpha)
+bool custom_stage_in_view(const float at[3], float radius)
+{
+    float eye[3], look[3], length = 0.0f, ahead = 0.0f, away = 0.0f, cos_x;
+    for (unsigned k = 0u; k < 3u; ++k) {
+        memcpy(&eye[k], recomp_memory(PROP_EYE[k], 4u), 4u);
+        memcpy(&look[k], recomp_memory(PROP_TARGET[k], 4u), 4u);
+        look[k] -= eye[k];
+        length += look[k] * look[k];
+    }
+    memcpy(&cos_x, recomp_memory(PROP_VIEW_HALF_COS_X, 4u), 4u);
+    if (!(cos_x > 0.0f && cos_x < 1.0f) || !(length > 0.0f)) return true;
+    length = sqrtf(length);
+    for (unsigned k = 0u; k < 3u; ++k) {
+        ahead += (at[k] - eye[k]) * look[k] / length;
+        away += (at[k] - eye[k]) * (at[k] - eye[k]);
+    }
+    const float aside = away > ahead * ahead ? sqrtf(away - ahead * ahead) : 0.0f, slope = 1.3f * sqrtf(1.0f - cos_x * cos_x) / cos_x;
+    return ahead > -radius && aside < (ahead > 0.0f ? ahead : 0.0f) * slope + radius * (1.0f + slope);
+}
+
+void custom_stage_draw_model_at(uint32_t model_table, uint32_t model_count, uint32_t index, const float pos[3],
+    const float basis[9], float alpha)
 {
     const uint32_t model = index < model_count ? *recomp_memory_u32(model_table + index * 4u) : 0u;
     if (model == 0u) return;
@@ -332,41 +434,52 @@ static void draw_at(uint32_t model_table, uint32_t model_count, uint32_t index, 
     call_ecx(PROP_MATRIX_POP, 1u);
 }
 
+/* A shatter prop as it rocks: false for one that stands still. */
+static bool rocks(const CustomProp *cfg, const CustomPropItemState *st, float basis[9], float *lift)
+{
+    static const float FEET[2] = {1.15f, 0.915f}; /* of DOA4's street carts, in metres */
+    if (cfg->kind != CUSTOM_PROP_SHATTER || !st->broken || cfg->max_angle == 0.0f || st->age >= PROP_ROCK_UPDATES) return false;
+    custom_props_rock((float)st->age / (float)PROP_ROCK_UPDATES, -cfg->max_angle, 0.25f * cfg->max_angle, FEET, basis, lift);
+    return true;
+}
+
+/* The bottles that hit the ground in this update. */
+static void land_shards(const CustomProps *p, const CustomProp *cfg, const CustomPropItemState *st)
+{
+    const CustomPropShard *shards = &p->shards[cfg->shard_first];
+    for (unsigned k = 0u; k < cfg->shard_count; ++k) {
+        float at[3];
+        if (!shards[k].breaks || custom_props_shard_stays(st, shards, k)) continue;
+        if ((uint32_t)custom_props_shard_lands(st, shards, k, custom_stage_floor_y, at) + 1u != st->age) continue;
+        at[1] -= 1.0f;
+        custom_stage_sounds_play_named(cfg->land_sound, at);
+    }
+}
+
 static void draw_shards(const CustomProps *p, const CustomPropState *st, uint32_t model_table, uint32_t model_count)
 {
     for (unsigned i = 0u; i < p->count; ++i) {
         const CustomProp *cfg = &p->items[i];
-        for (unsigned k = 0u; st->items[i].broken && k < cfg->shard_count; ++k) {
-            const CustomPropShard *shard = &p->shards[cfg->shard_first + k];
-            const float start[3] = {shard->pos[0], shard->pos[1] + 1.0f, shard->pos[2]};
+        const CustomPropItemState *own = &st->items[i];
+        const CustomPropShard *shards = &p->shards[cfg->shard_first];
+        float rock[9], lift;
+        const bool rocking = rocks(cfg, own, rock, &lift);
+        for (unsigned k = 0u; own->broken && k < cfg->shard_count; ++k) {
             float at[3], basis[9], alpha;
-            if (custom_props_shard(&st->items[i], k, cfg->shard_life, start, custom_stage_floor_y, at, basis, &alpha))
-                draw_at(model_table, model_count, shard->model, at, basis, alpha);
+            if (!custom_props_shard(own, shards, k, cfg->shard_life, custom_stage_floor_y, at, basis, &alpha)) continue;
+            if (!custom_stage_in_view(at, 0.6f)) continue;
+            if (rocking && custom_props_shard_stays(own, shards, k)) {
+                float turned[9];
+                const float foot[3] = {cfg->pos[0], cfg->pos[1] + 1.0f, cfg->pos[2]};
+                const float from[3] = {at[0] - foot[0], at[1] - foot[1], at[2] - foot[2]};
+                for (unsigned c = 0u; c < 3u; ++c)
+                    at[c] = foot[c] + from[0] * rock[c] + from[1] * rock[3u + c] + from[2] * rock[6u + c];
+                at[1] += lift;
+                mul3(basis, rock, turned);
+                memcpy(basis, turned, sizeof basis);
+            }
+            custom_stage_draw_model_at(model_table, model_count, shards[k].model, at, basis, alpha);
         }
-    }
-}
-
-static void draw_runners(const CustomPropRunners *r, const CustomPropState *st, uint32_t model_table, uint32_t model_count)
-{
-    if (r->count == 0u || !st->items[r->prop].broken) return;
-    const uint32_t age = st->items[r->prop].age;
-    for (unsigned i = 0u; i < r->count; ++i) {
-        float now[2], next[2];
-        custom_props_runner(r, i, (float)age, now);
-        custom_props_runner(r, i, (float)age + 1.0f, next);
-        const float yaw = atan2f(next[0] - now[0], next[1] - now[1]) * (180.0f / 3.14159265358979f);
-        for (unsigned s = 0u; s < 2u; ++s) {
-            const float dx = now[0] - st->prev_pos[s][0], dz = now[1] - st->prev_pos[s][2];
-            const float away = sqrtf(dx * dx + dz * dz), room = 1.2f;
-            if (away >= room || away < 0.001f) continue;
-            now[0] += dx / away * (room - away);
-            now[1] += dz / away * (room - away);
-        }
-        const float at[3] = {now[0], custom_stage_floor_y(now[0], now[1]), now[1]};
-        const uint32_t frame = (age + i * 7u) % r->period * r->frame_count / r->period;
-        float basis[9];
-        rotation('y', yaw, basis);
-        draw_at(model_table, model_count, r->frames[frame], at, basis, 1.0f);
     }
 }
 
@@ -405,11 +518,14 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
             int impact = 0;
             if (cfg->kind == CUSTOM_PROP_SHATTER) {
                 for (unsigned s = 0u; fighting && st.prev_valid && !st.items[i].broken && s < 2u && impact == 0; ++s) {
-                    if (!active[s] || (hit[s] == 0u && !is_impact_motion(motion[s]))) continue;
+                    if (!custom_stage_fighter_knocked(s)) continue;
                     const float step[3] = {fpos[s][0] - st.prev_pos[s][0], 0.0f, fpos[s][2] - st.prev_pos[s][2]};
-                    impact = shatter_hit(cfg, fpos[s], step, st.items[i].push);
+                    impact = custom_stage_walls_hit(cfg->wall_first, cfg->wall_count, cfg->wall_total, cfg->trigger_radius,
+                        fpos[s], step);
+                    st.items[i].hit[0] = fpos[s][0];
+                    st.items[i].hit[1] = fpos[s][2];
                 }
-                if (impact != 0) st.items[i].seed = float_bits(st.items[i].push[0]) + i * 0x9e3779b9u + frames;
+                if (impact != 0) st.items[i].seed = float_bits(st.items[i].hit[0]) + i * 0x9e3779b9u + frames;
             } else if (cfg->wall_count != 0u) {
                 for (unsigned s = 0u; fighting && st.prev_valid && s < 2u && impact == 0; ++s) {
                     if (!active[s] || (hit[s] == 0u && !is_impact_motion(motion[s]))) continue;
@@ -440,7 +556,10 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
                     }
                 }
             }
+            const bool stood = !st.items[i].broken;
             custom_props_step_one(cfg, &st.items[i], impact);
+            if (stood && st.items[i].broken) custom_stage_sounds_play_named(cfg->sound, cfg->sound_pos);
+            if (!stood && cfg->land_sound[0] != '\0' && st.items[i].age < 600u) land_shards(p, cfg, &st.items[i]);
         }
 
         for (unsigned s = 0u; s < 2u; ++s) {
@@ -457,6 +576,7 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         const CustomProp *cfg = &p->items[i];
         float basis[9], offset[3];
         custom_props_transform(cfg, &st.items[i], frames, basis, offset);
+        rocks(cfg, &st.items[i], basis, &offset[1]);
         const float pos[3] = {
             cfg->pos[0] + offset[0],
             cfg->pos[1] + offset[1] + 1.0f,
@@ -483,7 +603,13 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         call_ecx(PROP_MATRIX_POP, 1u);
     }
     draw_shards(p, &st, model_table, model_count);
-    draw_runners(&p->runners, &st, model_table, model_count);
+}
+
+bool custom_stage_prop_broken(uint32_t slot, unsigned prop)
+{
+    CustomPropState st;
+    memcpy(&st, recomp_memory(work_buffer(slot) + CUSTOM_PROP_WORK_OFFSET, sizeof st), sizeof st);
+    return st.magic == PROP_STATE_MAGIC && prop < CUSTOM_PROP_MAX && st.items[prop].broken != 0u;
 }
 
 void custom_stage_props_draw_mirrored(const CustomProps *p, uint8_t stage_id, uint32_t slot, uint32_t model_table,

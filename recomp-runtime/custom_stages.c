@@ -4,6 +4,8 @@
 #include "custom_stage_effects.h"
 #include "custom_stage_lighting.h"
 #include "custom_stage_screen.h"
+#include "dsound_buffer_adapter.h"
+#include "host_time.h"
 #include "kernel_abi.h"
 #include "stage_material.h"
 #include "xpr_header.h"
@@ -55,6 +57,13 @@ enum {
     CAMERA_LAST_STAGE = 0x00806aa4u,    /* the stage that a camera object last saw */
     CAMERA_STRIDE = 0xce0u,
     CAMERA_COUNT = 5u,
+    VIEW_MATRIX = 0x00879c10u,
+    PROFILE = 0x0087cfa8u,               /* a pointer; */
+    PROFILE_EFFECTS_VOLUME = 0x1bu,      /* u8: the S.E. Volume option in it, 0 to 100 */
+    PAUSE_MENU_OPEN = 0x0087ae02u,
+    FALLING_SIDE = 0x00df3bc4u,          /* u8: the fighter whose fall shifts the area */
+    FIGHTER_POSITION = 0x0087ae34u,
+    FIGHTER_STRIDE = 0x94u,
     FALL_SCRIPT_END = 0x006473dcu,       /* of the fall camera's default script: the kind of its end, */
     FALL_SCRIPT_END_Y = 0x006473e0u,     /* and for kind 2 the height that the body has to fall to */
 };
@@ -93,6 +102,7 @@ static uint64_t digest;
 /* Whether the custom stage in each slot loaded; a failed load falls back to
    the retail path of its unused id. */
 static bool slot_ready[2];
+static unsigned drawn_frames; /* presented frames until the stage counts as no longer drawn */
 
 /* ---- Registry -------------------------------------------------------------- */
 
@@ -111,6 +121,7 @@ void recomp_custom_stages_shutdown(void)
     stage_count = 0u;
     digest = 0u;
     slot_ready[0] = slot_ready[1] = false;
+    custom_stage_sounds_unload();
 }
 
 unsigned recomp_custom_stages_count(void) { return stage_count; }
@@ -249,6 +260,10 @@ static void custom_stage_slot_load_step(void)
         custom_stage_lighting_reset(s, slot);
         custom_stage_effects_reset(s, slot);
         custom_stage_screen_load(s, slot);
+        char folder[CUSTOM_PATH_SIZE];
+        snprintf(folder, sizeof folder, "%s", s->xpr_path);
+        folder[strlen(folder) - strlen("/stage.xpr")] = '\0';
+        custom_stage_sounds_load(slot, &s->sounds, folder);
     }
     slot_ready[slot] = ok;
     load[0] = 0xffu;
@@ -262,6 +277,7 @@ static void custom_stage_unload(void)
     const uint32_t id = kernel_arg(1u), slot = kernel_arg(2u);
     if (slot < 2u && id < CUSTOM_RETAIL_STAGE_LIMIT && find_stage((uint8_t)id) != NULL) {
         custom_stage_screen_unload(slot);
+        custom_stage_sounds_load(slot, NULL, NULL);
         slot_ready[slot] = false;
         kernel_return_caller_cleanup(0u);
         return;
@@ -388,6 +404,7 @@ static void custom_stage_update(void)
         sub_0025EE10();
         return;
     }
+    drawn_frames = 3u;
     const uint32_t bank = XPR_BANKS + slot * XPR_BANK_STRIDE;
     const uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
     const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
@@ -417,6 +434,27 @@ static void custom_stage_update(void)
     custom_stage_lighting_draw(s, slot, table, count);
     custom_stage_effects_end(s, slot, table, count);
     kernel_return_caller_cleanup(0u);
+}
+
+void recomp_custom_stages_frame(void)
+{
+    if (stage_count == 0u) return;
+    /* The stage stays loaded in the menus after a fight, but is not drawn there. */
+    const bool shown = drawn_frames != 0u && active_stage() != NULL;
+    if (drawn_frames != 0u) --drawn_frames;
+    float eye[3], right[3];
+    static const uint32_t EYE[3] = {0x0087ad6cu, 0x0087ae20u, 0x008783e8u};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        memcpy(&eye[i], recomp_memory(EYE[i], 4u), 4u);
+        memcpy(&right[i], recomp_memory(VIEW_MATRIX + i * 16u, 4u), 4u); /* row vectors: the first column */
+    }
+    bool muted = false;
+    recomp_dsound_buffer_mix_hint(NULL, NULL, &muted);
+    custom_stage_sounds_show(shown ? (int)guest_byte(STAGE_SLOT) : -1);
+    custom_stage_sounds_listener(eye, right);
+    const uint32_t profile = *recomp_memory_u32(PROFILE);
+    custom_stage_sounds_set_mix(profile != 0u ? guest_byte(profile + PROFILE_EFFECTS_VOLUME) : 0u, muted);
+    custom_stage_sounds_pump(recomp_host_monotonic_ms(), guest_byte(PAUSE_MENU_OPEN) != 0u);
 }
 
 /* 0x25ef80 (void): the bloom two retail stages run once a frame's scene is drawn. */
@@ -451,9 +489,16 @@ static void custom_stage_area_shift(void)
         if (t->from_area != entered) continue;
         uint8_t record[20] = {0};
         const uint16_t yaw = (uint16_t)t->yaw;
-        memcpy(record, &t->dx, 4u);
+        float dx = t->dx, dz = t->dz;
+        if (t->land[0] < t->land[1] && t->land[2] < t->land[3]) {
+            float at[3];
+            memcpy(at, recomp_memory(FIGHTER_POSITION + (guest_byte(FALLING_SIDE) & 1u) * FIGHTER_STRIDE, sizeof at), sizeof at);
+            dx = at[0] - fminf(fmaxf(at[0] - dx, t->land[0]), t->land[1]);
+            dz = at[2] - fminf(fmaxf(at[2] - dz, t->land[2]), t->land[3]);
+        }
+        memcpy(record, &dx, 4u);
         memcpy(record + 4u, &t->dy, 4u);
-        memcpy(record + 8u, &t->dz, 4u);
+        memcpy(record + 8u, &dz, 4u);
         memcpy(record + 12u, &yaw, 2u);
         record[14] = (uint8_t)t->swap_slot;
         record[15] = (uint8_t)t->mode_override;

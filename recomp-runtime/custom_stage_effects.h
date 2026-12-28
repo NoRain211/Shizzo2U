@@ -20,6 +20,8 @@ void custom_stage_effects_begin(const CustomStage *s, uint32_t slot);
    piece, under its own lights when a light rig names it. */
 void custom_stage_effects_draw_model(const CustomStage *s, uint32_t slot, uint32_t model_index, uint32_t model);
 /* After the placements: the flipbooks. */
+/* Starts a reaction (a move) on a fighter whom something of the stage hits, and takes its damage off them. */
+void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage);
 void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
 /* What a wet road mirrors. Vehicles are where the last update left them. */
 void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);

@@ -31,6 +31,7 @@ extern "C" {
 #include "xbox_memory_layout.h"
 extern "C" {
 #include "kernel_abi.h"
+#include "custom_stage_sounds.h"
 #include "hit_voice.h"
 #include "live_client.h"
 #include "live_fight_rules.h"
@@ -140,6 +141,7 @@ void recomp_d3d8_set_present_suppressed(bool on) { presentSuppressed = on; }
 void recomp_d3d8_set_gpu_work_suppressed(bool on) { gpuSuppressed = on; }
 void recomp_d3d8_set_save_waits_for_visibility(bool on) { saveWaits = on; }
 void recomp_dsound_buffer_set_output_suppressed(bool on) { outputSuppressed = on; }
+void custom_stage_sounds_set_rollback_frame(std::uint32_t) {}
 void recomp_hit_voice_set_rollback_frame(std::uint32_t frame, bool replaying)
 {
     voiceFrame = frame;

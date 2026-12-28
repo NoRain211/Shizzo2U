@@ -1,10 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_props.h"
+#include "custom_stage_sounds.h"
 #include "kernel_abi.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static unsigned sounds_played;
+void custom_stage_sounds_play_named(const char *name, const float pos[3])
+{
+    (void)pos;
+    if (name[0] != '\0') ++sounds_played;
+}
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -224,21 +232,64 @@ static float flat_floor(float x, float z)
 
 static int test_shards_land_and_lie_flat(void)
 {
-    CustomPropItemState st = {0};
-    st.seed = 77u;
-    st.push[0] = 1.0f;
-    const float start[3] = {0.0f, 1.0f, 0.0f};
+    CustomPropItemState st = {.seed = 77u};
+    static CustomPropShard shards[34];
+    for (unsigned i = 0u; i < 34u; ++i)
+        shards[i] = (CustomPropShard){.pos = {0.0f, 0.5f, 0.0f}, .turn = {0.7071f, 0.0f, 0.0f, 0.7071f},
+            .launch = {0.02f, 0.03f, 0.0f}, .spread = {0.02f, 0.02f, 0.02f}, .bounce = 0.3f};
     for (unsigned i = 0u; i < 32u; ++i) {
-        float at[3], basis[9], alpha, last[3] = {start[0], start[1], start[2]};
+        float at[3], basis[9], alpha, last[3] = {0.0f, 1.5f, 0.0f};
         for (st.age = 0u; st.age < 600u; ++st.age) {
-            CHECK(custom_props_shard(&st, i, CUSTOM_PROP_SHARD_LIFE, start, flat_floor, at, basis, &alpha));
+            CHECK(custom_props_shard(&st, shards, i, CUSTOM_PROP_SHARD_LIFE, flat_floor, at, basis, &alpha));
             CHECK(at[1] >= -2.001f && fabsf(at[0] - last[0]) < 0.1f && fabsf(at[1] - last[1]) < 0.25f);
+            CHECK(st.age != 0u || basis[5] > 0.99f);
             memcpy(last, at, sizeof last);
         }
-        CHECK(fabsf(at[1] + 2.0f) < 0.001f && fabsf(basis[4] - 1.0f) < 0.001f && alpha == 1.0f);
+        CHECK(at[0] > 0.5f && fabsf(at[1] + 2.0f) < 0.001f && fabsf(basis[4] - 1.0f) < 0.001f && alpha == 1.0f);
         st.age = CUSTOM_PROP_SHARD_LIFE;
-        CHECK(!custom_props_shard(&st, i, CUSTOM_PROP_SHARD_LIFE, start, flat_floor, at, basis, &alpha));
+        CHECK(!custom_props_shard(&st, shards, i, CUSTOM_PROP_SHARD_LIFE, flat_floor, at, basis, &alpha));
     }
+
+    /* A bottle is one thing until it lands, and its parts from there on. */
+    shards[32].breaks = true;
+    shards[33].parent = 33u;
+    float at[3], basis[9], alpha;
+    const float lands = custom_props_shard_lands(&st, shards, 32u, flat_floor, at);
+    CHECK(lands > 20.0f && lands < 120.0f && at[1] == -2.0f);
+    st.age = (uint32_t)lands;
+    CHECK(custom_props_shard(&st, shards, 32u, 1800u, flat_floor, at, basis, &alpha));
+    CHECK(!custom_props_shard(&st, shards, 33u, 1800u, flat_floor, at, basis, &alpha));
+    st.age += 2u;
+    CHECK(!custom_props_shard(&st, shards, 32u, 1800u, flat_floor, at, basis, &alpha));
+    CHECK(custom_props_shard(&st, shards, 33u, 1800u, flat_floor, at, basis, &alpha));
+
+    /* Of a cart's goods most of those near the hit fly off, and most of the others stay. */
+    unsigned stay = 0u;
+    for (unsigned i = 0u; i < 32u; ++i) shards[i].stays = true;
+    for (unsigned i = 0u; i < 32u; ++i) stay += custom_props_shard_stays(&st, shards, i);
+    CHECK(stay > 0u && stay < 16u);
+    st.hit[0] = 5.0f;
+    stay = 0u;
+    for (unsigned i = 0u; i < 32u; ++i) stay += custom_props_shard_stays(&st, shards, i);
+    CHECK(stay > 16u && stay < 32u);
+
+    const float feet[2] = {1.0f, 1.0f};
+    float lift;
+    custom_props_rock(1.0f, -20.0f, 5.0f, feet, basis, &lift);
+    CHECK(lift == 0.0f && basis[0] == 1.0f && basis[4] == 1.0f);
+    return 0;
+}
+
+static int test_view(void)
+{
+    memset(guest_ram, 0, sizeof guest_ram);
+    const float ahead[3] = {0.0f, 0.0f, 9.0f}, behind[3] = {0.0f, 0.0f, -9.0f}, aside[3] = {30.0f, 0.0f, 9.0f}, edge[3] = {9.0f, 0.0f, 9.0f};
+    CHECK(custom_stage_in_view(behind, 1.0f)); /* no camera yet */
+    const float one = 1.0f, half = 0.7071f;
+    memcpy(recomp_memory(0x00877ef4u, 4u), &one, 4u); /* it looks along z */
+    memcpy(recomp_memory(0x0087d228u, 4u), &half, 4u);
+    CHECK(custom_stage_in_view(ahead, 1.0f) && custom_stage_in_view(edge, 1.0f));
+    CHECK(!custom_stage_in_view(behind, 1.0f) && !custom_stage_in_view(aside, 1.0f));
     return 0;
 }
 
@@ -278,9 +329,9 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     p->fade = -1;
     p->shard_count = 3u;
     p->shard_life = 60u;
-    for (unsigned i = 0u; i < 3u; ++i) props.shards[i].model = 3u;
+    strcpy(p->sound, "cart");
+    for (unsigned i = 0u; i < 3u; ++i) props.shards[i] = (CustomPropShard){.model = 3u, .turn = {0.0f, 0.0f, 0.0f, 1.0f}};
     props.shard_count = 3u;
-    props.runners = (CustomPropRunners){.frames = {3u}, .frame_count = 1u, .period = 30u, .count = 4u, .radius = 3.0f};
 
     float *const pos = (float *)(void *)recomp_memory(0x0087ae30u + 4u, 12u);
     pos[0] = 2.0f;
@@ -300,7 +351,7 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     pos[2] += 0.1f;
     draw_count = 0u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 4u, NULL, 0u, false);
-    CHECK(*type == 0u && draw_count == 2u + 3u + 4u);
+    CHECK(*type == 0u && draw_count == 2u + 3u);
 
     /* It stays through the next round, and stands again in the next match. */
     *recomp_memory(0x0087ae30u + 0x37u, 1u) = 0u;
@@ -309,7 +360,7 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     *round = 1u;
     *phase = 2u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 6u, NULL, 0u, false);
-    CHECK(*type == 0u);
+    CHECK(*type == 0u && sounds_played == 1u);
     *phase = 1u;
     *round = 0u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 7u, NULL, 0u, false);
@@ -324,6 +375,7 @@ int main(void)
     if (test_guest_ram_trigger_and_round_reset() != 0) return 1;
     if (test_wall_prop_opens_and_closes() != 0) return 1;
     if (test_shards_land_and_lie_flat() != 0) return 1;
+    if (test_view() != 0) return 1;
     if (test_shatter_prop_stays_broken_for_the_match() != 0) return 1;
     printf("custom_stage_props_test: OK\n");
     return 0;

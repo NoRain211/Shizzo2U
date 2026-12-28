@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import math
 import struct
 import sys
@@ -551,45 +552,67 @@ class TestConvertDoa4Stage(unittest.TestCase):
         points = [(x, y, z) for x in (2.0, 2.1) for y in (0.0, 1.0) for z in (0.0, 0.5)]  # thin along x
         vb = b"".join(struct.pack("<8f", *p, 1, 0, 0, 0, 0) for p in points)
         cand = [vb, struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 5)], conv._vb_bounds(vb), 0]
-        x0, x1, y0, y1, z0, z1 = conv._lying(cand)[3]
+        lying = conv._lying_matrix(cand)
+        x0, x1, y0, y1, z0, z1 = conv._placed_copy(cand, lying)[3]
         self.assertAlmostEqual(y0, 0.0, places=5)
         self.assertAlmostEqual(y1, 0.1, places=5)
         self.assertAlmostEqual(x0 + x1, 0.0, places=5)
         self.assertAlmostEqual(z0 + z1, 0.0, places=5)
+        for got, want in zip(conv._mat4_mul(lying, conv._upright(lying)), conv.IDENTITY):
+            self.assertAlmostEqual(got, want, places=5)
+
+    def test_turns_as_quaternions(self) -> None:
+        def rows(x, y, z, w):  # as custom_stage_actors.c builds them
+            return (1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 2 * (x * y - z * w), 1 - 2 * (x * x + z * z),
+                    2 * (y * z + x * w), 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y))
+
+        angles = (0.3, -1.1, 2.4)
+        matrix = conv._euler_xyz_mat4(*angles)
+        clip = conv._actor_clip(struct.pack(">2I", 2, 24) + struct.pack(">6f", 0.5, 1.0, -0.25, *angles) * 2, 1)
+        keys = struct.unpack("<14h", base64.b64decode(clip["keys"]))
+        self.assertEqual(keys[:3], (4096, 8192, -2048))
+        for turn in (conv._quaternion(matrix), [v / 32767 for v in keys[3:7]]):
+            for got, want in zip(rows(*turn), (*matrix[0:3], *matrix[4:7], *matrix[8:11])):
+                self.assertAlmostEqual(got, want, places=3)
 
     def test_seaside_market_fades_and_falls(self) -> None:
         def item_objects(item) -> set:
-            return {shard[0] for shard in conv._breakable_shards(item)}
+            return {shard.obj for shard in conv._breakable_shards(item)}
 
         for code in ("MK", "MK2"):
             groups, breakables = conv.FADE_GROUPS[code], conv.BREAKABLES[code]
             keys = [conv._FADE_GROUP_MODELS - i for i in range(len(groups))]
-            keys += [conv._BREAKABLE_MODELS - i for i in range(2 * len(breakables))] + [conv._GULL_MODELS - i for i in range(13)]
+            keys += [conv._BREAKABLE_MODELS - i for i in range(2 * len(breakables))] + [conv._GULL_MODELS - i for i in range(39)]
             keys += [conv._SHARD_MODELS - obj for item in breakables for obj in item_objects(item)]
+            keys += [conv._LOOSE_MODELS - obj for obj in conv._loose_objects(code)]
             movers = {key: [i + 1] for i, key in enumerate(dict.fromkeys(keys))}
+            lying = {obj: conv.IDENTITY for item in breakables for obj in item_objects(item)}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
             runs = {item.wall: (2 * i, 2) for i, item in enumerate(breakables)}
+            runs.update({wall: (30, 1) for wall in (0x00, 0x07, 0x12, *range(0x100, 0x104))})
             areas = [{"subarea_index": 0, "wall_count": 40, "wall_runs": runs}]
-            chickens = {"frames": [7, 8], "period": 30, "spin": (0.0, 0.0, 0.0), "instances": (), "mirror": False}
-            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(movers) + 1), movers, areas=areas, fade_volumes=volumes,
-                                    spectators=[chickens] if code == "MK" else None)
+            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(movers) + 1), movers, areas=areas, fade_volumes=volumes, lying=lying)
             self.assertEqual(m["areas"], [{"subarea_index": 0, "wall_count": 40}])
             still = [i + 1 for i, group in enumerate(groups) if not group.sway]
             self.assertEqual(sorted(model["model_index"] for model in m["models"]), [0, *still])
             effects = m["effects"]
             pieces = effects["fade"]["pieces"]
-            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes) + len(breakables))
+            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes) + len(breakables) + 2 * (code == "MK"))
             faded = {piece["model_index"] for piece in pieces}
             for book in effects["flipbooks"]:
                 self.assertLessEqual({i["fade_model"] for i in book["instances"] if "fade_model" in i}, faded)
             for item, prop in zip(breakables, effects["props"]):
                 self.assertEqual(prop["walls"], [*runs[item.wall], 0x12, 40])
                 self.assertIn(prop["fade_model"], faded)
-                self.assertLessEqual(len(prop["shards"]), conv.BREAKABLE_SHARDS)
-            self.assertLessEqual(sum(len(prop["shards"]) for prop in effects["props"]), 1024)  # CUSTOM_PROP_SHARD_MAX
-            if code == "MK":
-                self.assertEqual(effects["runners"]["frames"], [7, 8])
-                self.assertIn(376, item_objects(breakables[effects["runners"]["prop"]]))
+            self.assertLessEqual(sum(len(base64.b64decode(prop["shards"])) // 36 for prop in effects["props"]), 2048)  # CUSTOM_PROP_SHARD_MAX
+            for item in breakables:
+                for i, shard in enumerate(conv._breakable_shards(item)):
+                    self.assertLessEqual(shard.parent, i)
+                    self.assertLess(max(map(abs, (*shard.launch, *shard.spread))), 0.5)
+            loose = effects["loose"]
+            self.assertEqual([len(group["items"]) for group in loose["balloons"]], [24, 24] if code == "MK" else [86])
+            self.assertLessEqual({group["fade_model"] for group in loose["balloons"]}, faded)
+            self.assertEqual(len(loose.get("palms", ())), 4 if code == "MK2" else 0)
             for piece in pieces:
                 self.assertLess(max(k for triangle in piece["triangles"] for k in triangle), len(piece["vertices"]))
             # Every area that a fall leads to has a way in.

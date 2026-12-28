@@ -5,8 +5,11 @@
 #include "custom_stage_hazards.h"
 #include "custom_stage_lighting.h"
 #include "custom_stage_particles.h"
+#include "custom_stage_actors.h"
+#include "custom_stage_loose.h"
 #include "custom_stage_props.h"
 #include "custom_stage_ribbons.h"
+#include "custom_stage_sounds.h"
 #include "xbox_memory_layout.h"
 
 #include <stdbool.h>
@@ -186,6 +189,8 @@ typedef struct CustomEffects {
     CustomTraffic traffic;
     CustomProjectors projectors;
     CustomProps props;
+    CustomActors actors;
+    CustomLoose loose;
     CustomRain rain;
     bool room;          /* "room": every camera stays inside the walls, */
     float room_ceiling; /* and under this stage-space height */
@@ -252,6 +257,7 @@ typedef struct CustomTransition {
     float dx, dy, dz;
     uint32_t yaw;
     int32_t swap_slot, mode_override, skip_xform;
+    float land[4]; /* min x, max x, min z, max z: the shift puts the falling fighter inside; none if empty */
 } CustomTransition;
 
 typedef struct CustomStage {
@@ -275,6 +281,7 @@ typedef struct CustomStage {
     CustomLightMotion light_motion[CUSTOM_LIGHT_COUNT];
     uint32_t fog[CUSTOM_FOG_WORDS];
     CustomScenery scenery;
+    CustomStageSounds sounds;
     CustomGlow glow;
     CustomModel models[CUSTOM_MODEL_MAX];
     CustomArea areas[CUSTOM_AREA_MAX];

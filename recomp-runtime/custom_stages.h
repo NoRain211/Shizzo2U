@@ -44,6 +44,8 @@ const char *recomp_custom_stage_thumb_path(uint8_t stage_id, bool widescreen);
    pictures; false when the stage falls back to thumbnail_stage_id. */
 bool recomp_custom_stage_thumb_sprites(uint8_t stage_id, uint32_t *normal, uint32_t *wide);
 void recomp_custom_stage_set_thumb_sprites(uint8_t stage_id, uint32_t normal, uint32_t wide);
+/* Once a presented frame: feeds the sounds of the stage on screen. */
+void recomp_custom_stages_frame(void);
 /* A digest of every bundle's id and files (0 with none), for netplay pairing. */
 uint64_t recomp_custom_stages_digest(void);
 /* The stage loader, collision, render, transition, SFX, shadow, light and fog
