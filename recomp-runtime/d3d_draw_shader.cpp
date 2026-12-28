@@ -561,14 +561,15 @@ bool recomp_d3d_draw_shader_source(
                 std::to_string(layout.blend_weight_count)+"]).xyz; }\n";
         }
         lighting += "        if (directional_flags.y > 0.5f && dot(n,n)>0) n *= rsqrt(dot(n,n));\n";
-        if (pipeline.per_pixel_lighting) {
+        const bool per_pixel = pipeline.per_pixel_lighting || pipeline.material_maps;
+        if (per_pixel) {
             lighting += "        float n_len = length(n);\n"
                 "        output.pixel_normal = float4(n, n_len);\n"
                 "        output.pixel_world = world_pos;\n";
         }
         lighting += "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n";
         // A per-pixel draw lights in ps_main unless raster_bias.w is off or its normal is zero.
-        lighting += pipeline.per_pixel_lighting ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
+        lighting += per_pixel ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
         lighting += "            float3 rgb, spec;\n"
             "            fixed_lights(n, world_pos, rgb, spec);\n"
             "            output.color.rgb=saturate(rgb);\n"
@@ -607,7 +608,7 @@ bool recomp_d3d_draw_shader_source(
         const auto vs = compiled_source.find("VSOut vs_main(");
         if (vs == std::string::npos) return false;
         compiled_source.insert(vs, lights);
-        if (pipeline.per_pixel_lighting) {
+        if (per_pixel) {
             const std::string declaration = "struct VSOut {";
             const auto fields = compiled_source.find(declaration);
             if (fields == std::string::npos) return false;
@@ -616,13 +617,75 @@ bool recomp_d3d_draw_shader_source(
             const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
             const auto ps = compiled_source.find(pixel);
             if (ps == std::string::npos) return false;
-            compiled_source.insert(ps + pixel.size(),
-                "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
-                "        float3 rgb, spec;\n"
-                "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
-                "        input.color.rgb = saturate(rgb);\n"
-                "        input.lit_specular = saturate(spec);\n"
-                "    }\n");
+            compiled_source.insert(ps + pixel.size(), !pipeline.material_maps
+                ? "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
+                  "        float3 rgb, spec;\n"
+                  "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
+                  "        input.color.rgb = saturate(rgb);\n"
+                  "        input.lit_specular = saturate(spec);\n"
+                  "    }\n"
+                /* The stage-0 texture's normal map (slot 1) turns the normal in a
+                   tangent frame from the derivatives of world position and UV
+                   (cotangent frame, so mirrored UVs and either face work); its
+                   specular map (slot 2) adds a highlight from the same lights. */
+                : "\n    float2 material_uv = input.texcoord * texture_flags.xy;\n"
+                  "    float3 material_dpx = ddx(input.pixel_world), material_dpy = ddy(input.pixel_world);\n"
+                  "    float2 material_dux = ddx(material_uv), material_duy = ddy(material_uv);\n"
+                  "    float2 material_xy = alpha_mask.Sample(mask_sampler, material_uv).rg * 2.0f - 1.0f;\n"
+                  "    float4 material_spec = bump_map.Sample(bump_sampler, material_uv);\n"
+                  "    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
+                  "        float3 n = normalize(input.pixel_normal.xyz);\n"
+                  "        if (material_maps.x > 0.5f) {\n"
+                  "            float3 px = cross(n, material_dpx), py = cross(material_dpy, n);\n"
+                  "            float3 t = py * material_dux.x + px * material_duy.x;\n"
+                  "            float3 b = py * material_dux.y + px * material_duy.y;\n"
+                  "            float frame = max(dot(t, t), dot(b, b));\n"
+                  /* The frame's determinant sign: screen Y runs down, and back faces flip it. */
+                  "            float side = dot(n, cross(material_dpx, material_dpy)) < 0 ? -1.0f : 1.0f;\n"
+                  "            float3 m = n * sqrt(saturate(1.0f - dot(material_xy, material_xy)));\n"
+                  /* Green is up the image: -v. */
+                  "            if (frame > 0) m += (t * material_xy.x - b * material_xy.y) * (side * rsqrt(frame));\n"
+                  "            if (dot(m, m) > 0) n = normalize(m);\n"
+                  "        }\n"
+                  "        float3 rgb, spec;\n"
+                  "        fixed_lights(n * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
+                  "        if (material_maps.y > 0.5f) spec += material_specular(n, input.pixel_world, material_spec);\n"
+                  "        input.color.rgb = saturate(rgb);\n"
+                  "        input.lit_specular = saturate(spec);\n"
+                  "    }\n");
+        }
+        if (pipeline.material_maps) {
+            const std::string view = "    float4 light_view;\n";
+            const auto field = compiled_source.find(view);
+            const auto vs = compiled_source.find("VSOut vs_main(");
+            if (field == std::string::npos || vs == std::string::npos) return false;
+            /* A highlight from each guest light on the mapped normal: the
+               specular map's red is its strength, alpha (or 0.45) its gloss. */
+            compiled_source.insert(vs,
+                "float3 material_specular(float3 n, float3 world_pos, float4 map) {\n"
+                "    float3 sum = 0;\n"
+                "    float power = exp2(1.0f + 8.0f * (material_maps.z > 0.5f ? map.a : 0.45f));\n"
+                "    uint count = (uint)directional_flags.z;\n"
+                "    for (uint i = 0; i < count; ++i) {\n"
+                "        float3 l = directional_directions[i].xyz; float atten = 1;\n"
+                "        if (light_positions[i].w > 0.5f) {\n"
+                "            l = light_positions[i].xyz - world_pos;\n"
+                "            float d2 = dot(l, l);\n"
+                "            float d = sqrt(d2);\n"
+                "            float denominator = dot(light_attenuation[i].xyz, float3(1, d, d2));\n"
+                "            atten = d <= light_attenuation[i].w && denominator > 0 ? rcp(denominator) : 0;\n"
+                "            l = d > 0 ? l * rcp(d) : float3(0, 0, 0);\n"
+                "        }\n"
+                "        float ndl = dot(n, l);\n"
+                "        float3 h = l + light_view.xyz;\n"
+                "        float h2 = dot(h, h);\n"
+                "        float ndh = h2 > 0.0f ? dot(n, h) * rsqrt(h2) : 0.0f;\n"
+                "        if (ndl > 0.0f && ndh > 0.0f)\n"
+                "            sum += atten * directional_colors[i].rgb * saturate(4.0f * ndl) * pow(ndh, power);\n"
+                "    }\n"
+                "    return sum * map.r * material_maps.w;\n"
+                "}\n");
+            compiled_source.insert(field + view.size(), "    float4 material_maps;\n");
         }
     }
     if (pipeline.program_count != 0u) {
@@ -781,7 +844,7 @@ bool recomp_d3d_draw_per_pixel_lighting()
 bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
-    RecompD3dDrawConstants &out)
+    RecompD3dDrawConstants &out, uint32_t material)
 {
     const bool screen_offset = draw.screen_space_offset[0] != 0.0f || draw.screen_space_offset[1] != 0.0f;
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
@@ -879,7 +942,8 @@ bool recomp_d3d_draw_constants(
     if (draw.directional.enabled && !draw.program_count) {
         const auto &light = draw.directional;
         if (light.count > 8u) return false;
-        const bool ppl = perPixelLighting();
+        // Material maps light per pixel whatever the setting.
+        const bool ppl = perPixelLighting() || material != 0u;
         out.has_lighting = true;
         out.has_pixel_lighting = ppl;
         core[92] = 1.0f;
@@ -900,6 +964,10 @@ bool recomp_d3d_draw_constants(
         std::memcpy(dst + 264, light.ambient, sizeof light.ambient);
         std::memcpy(dst + 296, light.specular, sizeof light.specular);
         std::memcpy(dst + 328, light.view, sizeof light.view);
+        dst[332] = (material & RECOMP_D3D_MATERIAL_NORMAL) != 0u ? 1.0f : 0.0f;
+        dst[333] = (material & RECOMP_D3D_MATERIAL_SPECULAR) != 0u ? 1.0f : 0.0f;
+        dst[334] = (material & RECOMP_D3D_MATERIAL_GLOSS) != 0u ? 1.0f : 0.0f;
+        dst[335] = 0.5f;  // specular strength: the stage's lights stay in charge
     } else if (draw.directional.stage_mode) {
         // Unlit stage-0 selection: input.color is the vertex diffuse or a program's oD0.
         core[95] = 1.0f;

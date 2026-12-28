@@ -4,6 +4,7 @@
 
 #include "d3d_draw_shader.h"
 #include "d3d_presenter.h"
+#include "texture_pack.h"
 
 #include <cstdint>
 
@@ -17,6 +18,8 @@ bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, boo
     uint32_t samples, Build &&build)
 {
     const bool per_pixel = recomp_d3d_draw_per_pixel_lighting();
+    // Material maps only exist when a mod ships them; their shaders boot only then.
+    const bool materials = recomp_texture_pack_materials();
     for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {
         /* Only a scaled target draws the receiver depth bias, and with MSAA the
            shader is built for the sample count. Output 1 counts occlusion. */
@@ -34,6 +37,18 @@ bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, boo
             if (!build(key, boot.output)) return false;
             key.alpha_discard = false;
             if (!build(key, boot.output)) return false;
+        }
+        RecompD3dVertexLayout layout{};
+        if (materials && boot.output == 0u && !boot.depth_bias && !boot.projected_stages &&
+            recomp_d3d_fvf_layout(boot.fvf, &layout) && recomp_d3d_draw_lit_layout(layout) &&
+            layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT) {
+            key.per_pixel_lighting = false;
+            key.material_maps = true;
+            key.alpha_discard = true;
+            if (!build(key, boot.output)) return false;
+            key.alpha_discard = false;
+            if (!build(key, boot.output)) return false;
+            key.material_maps = false;
         }
     }
     for (uint32_t i = 0u; i < config->program_count; ++i) {

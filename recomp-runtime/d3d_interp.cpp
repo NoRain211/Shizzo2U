@@ -1133,7 +1133,9 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
                 }
             }
         }
-        if (out.directional.view[3] != 0.0f) {
+        // xyz alone (no specular) is the viewer direction material maps light with.
+        const float *dir = out.directional.view;
+        if (dir[0] != 0.0f || dir[1] != 0.0f || dir[2] != 0.0f || dir[3] != 0.0f) {
             const float len = std::sqrt(view_interp[2] * view_interp[2] +
                 view_interp[6] * view_interp[6] + view_interp[10] * view_interp[10]);
             if (std::isfinite(len) && len > 0.0f) {

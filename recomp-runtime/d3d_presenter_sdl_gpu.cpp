@@ -173,6 +173,14 @@ uint64_t hashBytes(const void *bytes, size_t count, uint64_t hash = 0xcbf29ce484
 
 enum class DepthCopyState : uint8_t { Discarded, Dirty, Resolved };
 
+/* A texture's material maps (texture_pack.h) by its pack key, shared by every
+   texture with that key. shortcut: kept for the session; evict with the
+   textures if many costumes' maps ever crowd video memory. */
+struct MaterialMaps {
+    SDL_GPUTexture *normal = nullptr, *specular = nullptr;
+    uint32_t flags = 0u;  // RECOMP_D3D_MATERIAL_*
+};
+
 struct TextureEntry {
     bool used = false;
     uint32_t data = 0u;
@@ -189,6 +197,7 @@ struct TextureEntry {
     bool prompt_checked = false;  // whether playstation_buttons was checked for this entry
     uint32_t prompt_generation = 0u;  // button prompt art version when uploaded
     uint64_t upscale_job = 0u;  // while that copy is drawn, texture is the plain one
+    const MaterialMaps *material = nullptr;
     SDL_GPUTexture *texture = nullptr;
 };
 
@@ -271,7 +280,7 @@ struct ShaderKey {
     uint64_t program_hash;
     uint8_t scaled_depth_bias, sample_depth_bias, output, projected_stages;  // output: a DrawOutput
     uint32_t samples;
-    bool alpha_discard = true, per_pixel_lighting = true;
+    bool alpha_discard = true, per_pixel_lighting = true, material_maps = false;
 };
 
 struct ShaderKeyHash {
@@ -371,6 +380,7 @@ struct ResolvedDraw {
     SDL_GPUGraphicsPipeline *count_pipeline = nullptr;  // its visibility count draw, while a test is open
     uint32_t count_ps_buffers = 1u;
     bool host_texture = false;  // it samples a render target, the frame buffer or linear BGRA
+    uint32_t material = 0u;  // RECOMP_D3D_MATERIAL_*: slots 1 and 2 hold its maps
 };
 
 /* A draw record of the packet replayed over several passes
@@ -398,6 +408,7 @@ struct LastDraw {
     // What recomp_d3d_draw_constants read beyond the draw, and what it wrote.
     RecompD3dDrawTargetState target_state{};
     bool constants_texture = false, constants_bias = false;
+    uint32_t constants_material = 0u;
     RecompD3dDrawConstants constants;
     float line_transform[16];  // a widened line's transform; constants.core holds identity
 };
@@ -585,6 +596,7 @@ struct RecompD3dPresenter {
 
     std::vector<TextureEntry> textures = std::vector<TextureEntry>(kTextureSlots);
     std::unordered_multimap<uint32_t, uint32_t> texture_index;
+    std::unordered_map<uint64_t, MaterialMaps> materials;
     RecompD3dFingerprintMemo fingerprint_memo;
     uint32_t texture_count = 0u;
     uint32_t next_texture_slot = 0u;
@@ -1349,12 +1361,92 @@ SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
 
 RecompD3dDrawTextureTally draw_texture_tally;
 
+/* A texture pack image as a host texture: a PNG gets a generated mip chain,
+   a DDS keeps the levels it carries. Null when it cannot be created. */
+SDL_GPUTexture *createPackTexture(RecompD3dPresenter *presenter, const RecompTexturePackImage &replacement)
+{
+    SDL_GPUTextureFormat replacement_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    switch (replacement.format) {
+    case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM; break;
+    case RECOMP_TEXTURE_PACK_BC1: replacement_format = SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM; break;
+    case RECOMP_TEXTURE_PACK_BC2: replacement_format = SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM; break;
+    case RECOMP_TEXTURE_PACK_BC3: replacement_format = SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM; break;
+    }
+    if (replacement_format == SDL_GPU_TEXTUREFORMAT_INVALID || replacement.levels.empty() ||
+        replacement.width == 0u || replacement.height == 0u ||
+        replacement.width > kMaxTextureSize || replacement.height > kMaxTextureSize) return nullptr;
+    uint32_t pack_levels = static_cast<uint32_t>(replacement.levels.size());
+    if (replacement.generate_mips) {
+        pack_levels = 1u;
+        while ((std::max(replacement.width, replacement.height) >> pack_levels) != 0u)
+            ++pack_levels;
+    }
+    SDL_GPUTexture *pack_texture = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
+        replacement_format, replacement.generate_mips
+            ? SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
+            : SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        replacement.width, replacement.height, 1u, pack_levels);
+    if (pack_texture == nullptr) return nullptr;
+    bool uploaded = true;
+    if (replacement.generate_mips) {
+        uploaded = uploadTexture(presenter, pack_texture,
+            replacement.levels[0].bytes.data(),
+            static_cast<uint32_t>(replacement.levels[0].bytes.size()), 0u,
+            replacement.width, replacement.height);
+        if (uploaded && pack_levels > 1u)
+            SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), pack_texture);
+    } else {
+        for (uint32_t level = 0u; level < pack_levels && uploaded; ++level) {
+            const uint32_t width = std::max(replacement.width >> level, 1u);
+            const uint32_t height = std::max(replacement.height >> level, 1u);
+            uploaded = uploadTexture(presenter, pack_texture,
+                replacement.levels[level].bytes.data(),
+                static_cast<uint32_t>(replacement.levels[level].bytes.size()),
+                level, width, height);
+        }
+    }
+    if (uploaded) return pack_texture;
+    SDL_ReleaseGPUTexture(presenter->device, pack_texture);
+    return nullptr;
+}
+
+/* The material maps of the texture with this pack key, loaded on first use;
+   null without any. */
+const MaterialMaps *materialMaps(RecompD3dPresenter *presenter, uint64_t key)
+{
+    if (key == 0u || !recomp_texture_pack_materials()) return nullptr;
+    MaterialMaps *maps = nullptr;
+    bool inserted = false;
+    try {
+        const auto result = presenter->materials.try_emplace(key);
+        maps = &result.first->second;
+        inserted = result.second;
+    } catch (const std::bad_alloc &) {
+        return nullptr;
+    }
+    for (const bool specular : {false, true}) {
+        RecompTexturePackImage image;
+        if (!inserted || !recomp_texture_pack_find_material(key, specular, image)) continue;
+        SDL_GPUTexture *texture = createPackTexture(presenter, image);
+        if (texture == nullptr) {
+            std::fprintf(stderr, "recomp d3d presenter: material map of %016llx did not upload\n",
+                static_cast<unsigned long long>(key));
+            continue;
+        }
+        (specular ? maps->specular : maps->normal) = texture;
+        maps->flags |= !specular ? RECOMP_D3D_MATERIAL_NORMAL : RECOMP_D3D_MATERIAL_SPECULAR |
+            (image.format != RECOMP_TEXTURE_PACK_BC1 ? RECOMP_D3D_MATERIAL_GLOSS : 0u);
+    }
+    return maps->flags != 0u ? maps : nullptr;
+}
+
 #include "d3d_upscale_sdl.h"
 
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp; only 32-bit
    swizzled art qualifies (A8R8G8B8, P8 and A8 unpack to BGRA). */
-SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dTextureSample &sample)
+SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dTextureSample &sample,
+    const MaterialMaps **material = nullptr)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -1472,6 +1564,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
                 if (updated) entry.fingerprint = fingerprint;
             }
             if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+            if (material != nullptr) *material = entry.material;
             return entry.texture;
         }
     }
@@ -1486,7 +1579,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
     uint64_t pack_key = cached_pack_key;
     if (pack_key == 0u && can_pack_key &&
         (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
-            (two_d && recomp_playstation_buttons_replacing()))) {
+            (two_d && recomp_playstation_buttons_replacing()) || (!two_d && recomp_texture_pack_materials()))) {
         pack_key = computePackKey();
     }
 
@@ -1526,6 +1619,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.texture = created;
+        entry.material = two_d ? nullptr : materialMaps(presenter, pack_key);
+        if (material != nullptr) *material = entry.material;
         // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
         if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
         return entry.texture;
@@ -1548,49 +1643,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         }
         if (!found) continue;
         if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
-            SDL_GPUTextureFormat replacement_format = SDL_GPU_TEXTUREFORMAT_INVALID;
-            switch (replacement.format) {
-            case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC1: replacement_format = SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC2: replacement_format = SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC3: replacement_format = SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM; break;
-            }
-            if (replacement_format != SDL_GPU_TEXTUREFORMAT_INVALID &&
-                replacement.width <= kMaxTextureSize && replacement.height <= kMaxTextureSize) {
-                uint32_t pack_levels = static_cast<uint32_t>(replacement.levels.size());
-                if (replacement.generate_mips) {
-                    pack_levels = 1u;
-                    while ((std::max(replacement.width, replacement.height) >> pack_levels) != 0u)
-                        ++pack_levels;
-                }
-                SDL_GPUTexture *pack_texture = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
-                    replacement_format, replacement.generate_mips
-                        ? SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
-                        : SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                    replacement.width, replacement.height, 1u, pack_levels);
-                if (pack_texture != nullptr) {
-                    bool uploaded = true;
-                    if (replacement.generate_mips) {
-                        uploaded = uploadTexture(presenter, pack_texture,
-                            replacement.levels[0].bytes.data(),
-                            static_cast<uint32_t>(replacement.levels[0].bytes.size()), 0u,
-                            replacement.width, replacement.height);
-                        if (uploaded && pack_levels > 1u)
-                            SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), pack_texture);
-                    } else {
-                        for (uint32_t level = 0u; level < pack_levels && uploaded; ++level) {
-                            const uint32_t width = std::max(replacement.width >> level, 1u);
-                            const uint32_t height = std::max(replacement.height >> level, 1u);
-                            uploaded = uploadTexture(presenter, pack_texture,
-                                replacement.levels[level].bytes.data(),
-                                static_cast<uint32_t>(replacement.levels[level].bytes.size()),
-                                level, width, height);
-                        }
-                    }
-                    if (uploaded) return storeTexture(pack_texture, !from_pack, true);
-                    SDL_ReleaseGPUTexture(presenter->device, pack_texture);
-                }
-            }
+            if (SDL_GPUTexture *pack_texture = createPackTexture(presenter, replacement))
+                return storeTexture(pack_texture, !from_pack, true);
             if (from_pack) recomp_texture_pack_reject(pack_key);
             else recompD3dReportPlayStationButtonFailure(pack_key);
         }
@@ -2923,6 +2977,11 @@ void releasePresenter(RecompD3dPresenter *presenter)
     for (TextureEntry &entry : presenter->textures) {
         if (entry.texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, entry.texture);
     }
+    for (auto &entry : presenter->materials) {
+        if (entry.second.normal != nullptr) SDL_ReleaseGPUTexture(presenter->device, entry.second.normal);
+        if (entry.second.specular != nullptr) SDL_ReleaseGPUTexture(presenter->device, entry.second.specular);
+    }
+    presenter->materials.clear();
     releaseRetiredResources(presenter);
     for (RenderTargetEntry &entry : presenter->render_targets) {
         if (entry.resolve != nullptr && entry.resolve != entry.render) SDL_ReleaseGPUTexture(presenter->device, entry.resolve);

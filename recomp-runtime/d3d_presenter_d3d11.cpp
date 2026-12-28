@@ -158,6 +158,7 @@ struct DrawPipeline {
     bool projected_stages;
     bool alpha_discard;
     bool per_pixel_lighting;
+    bool material_maps;
     ID3D11VertexShader *vertex_shader;
     ID3D11GeometryShader *geometry_shader;
     ID3D11PixelShader *pixel_shader;
@@ -215,6 +216,14 @@ struct SamplerEntry {
 constexpr uint32_t kTextureSlots = kRecompD3dTextureSlots;
 constexpr uint32_t kPaletteBytes = kRecompD3dPaletteBytes;
 
+/* A texture's material maps (texture_pack.h) by its pack key, shared by every
+   texture with that key. shortcut: kept until the device goes; evict with the
+   textures if many costumes' maps ever crowd video memory. */
+struct MaterialMaps {
+    ID3D11ShaderResourceView *normal = nullptr, *specular = nullptr;
+    uint32_t flags = 0u;  // RECOMP_D3D_MATERIAL_*
+};
+
 struct TextureEntry {
     bool used;
     uint32_t data;
@@ -236,6 +245,7 @@ struct TextureEntry {
     uint64_t last_linear_fingerprint;
     uint32_t last_linear_present;
     bool has_linear_upload;
+    const MaterialMaps *material;
     ID3D11ShaderResourceView *view;
 };
 
@@ -427,6 +437,7 @@ struct RecompD3dPresenter {
     uint32_t last_blend_state = ~0u;
     std::vector<TextureEntry> textures = std::vector<TextureEntry>(kTextureSlots);
     std::unordered_multimap<uint32_t, uint32_t> texture_index; // guest address -> slot
+    std::unordered_map<uint64_t, MaterialMaps> materials;
     uint32_t texture_count = 0u;
     uint32_t next_texture_slot = 0u;
     RecompTextureUpscaler upscaler;
@@ -1000,6 +1011,11 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     presenter->texture_index.clear();
     presenter->texture_count = 0u;
     presenter->next_texture_slot = 0u;
+    for (auto &entry : presenter->materials) {
+        releaseCom(entry.second.normal);
+        releaseCom(entry.second.specular);
+    }
+    presenter->materials.clear();
     for (uint32_t i = 0u; i < presenter->render_targets.size(); ++i) {
         releaseCom(presenter->render_targets[i].sample_view);
         releaseCom(presenter->render_targets[i].render_view);
@@ -2283,7 +2299,7 @@ bool createDrawPipeline(
     std::string compiled_source;
     const RecompD3dDrawShaderKey key{fvf, pipeline.program_count, program,
         pipeline.coverage_only, pipeline.scaled_depth_bias, pipeline.sample_depth_bias,
-        pipeline.projected_stages, pipeline.alpha_discard, pipeline.per_pixel_lighting};
+        pipeline.projected_stages, pipeline.alpha_discard, pipeline.per_pixel_lighting, pipeline.material_maps};
     if (!recomp_d3d_draw_shader_source(key, layout, compiled_source)) {
         return false;
     }
@@ -2464,7 +2480,7 @@ bool ensureSharedDrawState(RecompD3dPresenter *presenter)
 const DrawPipeline *lookupDrawPipeline(
     RecompD3dPresenter *presenter,
     uint32_t fvf, const RecompD3dPresenterDrawCommand *draw = nullptr, bool coverage_only = false,
-    bool alpha_discard = true, bool per_pixel_lighting = true)
+    bool alpha_discard = true, bool per_pixel_lighting = true, bool material_maps = false)
 {
     const uint32_t count = draw ? draw->program_count : 0u;
     const bool scaled_bias = draw && presenter->scale != 1.0f &&
@@ -2483,6 +2499,7 @@ const DrawPipeline *lookupDrawPipeline(
             pipeline.projected_stages == projected &&
             pipeline.alpha_discard == alpha_discard &&
             pipeline.per_pixel_lighting == per_pixel_lighting &&
+            pipeline.material_maps == material_maps &&
             pipeline.program_hash == program_hash &&
             (!count || std::memcmp(presenter->draw_pipeline_programs[i], draw->program->tokens, count * 16u) == 0);
     };
@@ -2521,6 +2538,7 @@ const DrawPipeline *lookupDrawPipeline(
     pipeline.projected_stages = projected;
     pipeline.alpha_discard = alpha_discard;
     pipeline.per_pixel_lighting = per_pixel_lighting;
+    pipeline.material_maps = material_maps;
     pipeline.program_count = count;
     pipeline.program_hash = program_hash;
     if (count) std::memcpy(presenter->draw_pipeline_programs[slot], draw->program->tokens, count * 16u);
@@ -3052,12 +3070,15 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
     entry.view = view;
 }
 
+#include "d3d_material_d3d11.h"
+
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp, as the Vulkan
    renderer does; only 32-bit swizzled art qualifies (A8R8G8B8 and P8). */
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
-    const RecompD3dTextureSample &sample)
+    const RecompD3dTextureSample &sample,
+    const MaterialMaps **material = nullptr)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -3188,6 +3209,7 @@ ID3D11ShaderResourceView *lookupTexture(
                 }
             }
             if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+            if (material != nullptr) *material = entry.material;
             return entry.view;
         }
     }
@@ -3212,7 +3234,7 @@ ID3D11ShaderResourceView *lookupTexture(
     uint64_t pack_key = cached_pack_key;
     if (pack_key == 0u && can_pack_key &&
         (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
-            (two_d && recomp_playstation_buttons_replacing()))) {
+            (two_d && recomp_playstation_buttons_replacing()) || (!two_d && recomp_texture_pack_materials()))) {
         pack_key = computePackKey();
     }
 
@@ -3251,6 +3273,8 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.last_linear_fingerprint = linear_bgra ? fingerprint : 0u;
         entry.last_linear_present = presenter->present_count;
         entry.has_linear_upload = linear_bgra;
+        entry.material = two_d ? nullptr : materialMaps(presenter, pack_key);
+        if (material != nullptr) *material = entry.material;
         entry.view = view;
         try {
             presenter->texture_index.emplace(desc.data, slot);
@@ -3279,53 +3303,8 @@ ID3D11ShaderResourceView *lookupTexture(
                       : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
             continue;
         if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
-            DXGI_FORMAT replacement_format = DXGI_FORMAT_UNKNOWN;
-            switch (replacement.format) {
-            case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC1: replacement_format = DXGI_FORMAT_BC1_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC2: replacement_format = DXGI_FORMAT_BC2_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC3: replacement_format = DXGI_FORMAT_BC3_UNORM; break;
-            }
-            if (replacement_format != DXGI_FORMAT_UNKNOWN &&
-                replacement.width <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
-                replacement.height <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
-                D3D11_TEXTURE2D_DESC pack_desc{};
-                pack_desc.Width = replacement.width;
-                pack_desc.Height = replacement.height;
-                pack_desc.MipLevels = static_cast<UINT>(replacement.levels.size());
-                pack_desc.ArraySize = 1u;
-                pack_desc.Format = replacement_format;
-                pack_desc.SampleDesc.Count = 1u;
-                pack_desc.Usage = D3D11_USAGE_IMMUTABLE;
-                pack_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                std::vector<D3D11_SUBRESOURCE_DATA> pack_data(replacement.levels.size());
-                for (size_t i = 0u; i < replacement.levels.size(); ++i) {
-                    pack_data[i].pSysMem = replacement.levels[i].bytes.data();
-                    pack_data[i].SysMemPitch = replacement.levels[i].pitch;
-                }
-                const bool generated = replacement.generate_mips;
-                if (generated) {
-                    pack_desc.MipLevels = 0u;
-                    pack_desc.Usage = D3D11_USAGE_DEFAULT;
-                    pack_desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-                    pack_desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-                }
-                ID3D11Texture2D *created = nullptr;
-                if (SUCCEEDED(presenter->device->CreateTexture2D(&pack_desc,
-                        generated ? nullptr : pack_data.data(), &created))) {
-                    if (generated) presenter->context->UpdateSubresource(created, 0u, nullptr,
-                        replacement.levels[0].bytes.data(), replacement.levels[0].pitch, 0u);
-                    ID3D11ShaderResourceView *pack_view = nullptr;
-                    const HRESULT view_result =
-                        presenter->device->CreateShaderResourceView(created, nullptr, &pack_view);
-                    releaseCom(created);
-                    if (SUCCEEDED(view_result) && pack_view != nullptr) {
-                        if (generated) presenter->context->GenerateMips(pack_view);
-                        return storeTexture(pack_view, !from_pack, true);
-                    }
-                    releaseCom(pack_view);
-                }
-            }
+            if (ID3D11ShaderResourceView *pack_view = createPackTexture(presenter, replacement))
+                return storeTexture(pack_view, !from_pack, true);
             if (from_pack) {
                 // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
                 if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
@@ -3579,6 +3558,7 @@ struct ResolvedDrawTextures {
     ID3D11ShaderResourceView *texture = nullptr;
     ID3D11ShaderResourceView *mask = nullptr;
     ID3D11ShaderResourceView *bump = nullptr;
+    uint32_t material = 0u;  // RECOMP_D3D_MATERIAL_*: mask and bump hold its maps
     std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_texture;
     std::unique_ptr<ID3D11ShaderResourceView, DrawTextureReleaser> retained_mask;
 };
@@ -3623,10 +3603,13 @@ RecompD3dPresenterError resolveDrawTextures(
     const RecompD3dVertexLayout &layout,
     ResolvedDrawTextures &resolved)
 {
-    return recompD3dResolveDrawTextures(
+    // Only such a draw's first lookup is its stage-0 texture, the one whose maps it takes.
+    const MaterialMaps *material = nullptr;
+    bool wants_material = recomp_d3d_draw_takes_material(draw);
+    const RecompD3dPresenterError result = recompD3dResolveDrawTextures(
         draw, layout,
-        [presenter](const RecompD3dTextureSample &sample) {
-            return lookupTexture(presenter, sample);
+        [&](const RecompD3dTextureSample &sample) {
+            return lookupTexture(presenter, sample, std::exchange(wants_material, false) ? &material : nullptr);
         },
         [&resolved](ID3D11ShaderResourceView *view) {
             view->AddRef();
@@ -3637,6 +3620,12 @@ RecompD3dPresenterError resolveDrawTextures(
             resolved.retained_mask.reset(view);
         },
         resolved.texture, resolved.mask, resolved.bump);
+    if (result == RECOMP_D3D_PRESENTER_OK && material != nullptr) {
+        resolved.material = material->flags;
+        resolved.mask = material->normal;
+        resolved.bump = material->specular;
+    }
+    return result;
 }
 
 RecompD3dPresenterError bindDrawState(
@@ -3714,7 +3703,9 @@ RecompD3dPresenterError bindDrawState(
         context->PSSetSamplers(0u, 1u, &sampler);
         bound.samplers[0] = sampler;
     }
-    sampler = draw.program_alpha_mask ? presenter->program_mask_sampler
+    // Material maps sample with the stage-0 sampler.
+    ID3D11SamplerState *const stage0 = textures.material != 0u ? sampler : nullptr;
+    sampler = stage0 != nullptr ? stage0 : draw.program_alpha_mask ? presenter->program_mask_sampler
             : draw.has_reflection || draw.distortion || draw.stage1_alpha_mask || draw.bump_env
                 || draw.projected_stage_count != 0u
             ? lookupDrawSampler(presenter, draw.reflection_address_u,
@@ -3725,6 +3716,10 @@ RecompD3dPresenterError bindDrawState(
     if (bound.samplers[1] != sampler) {
         context->PSSetSamplers(1u, 1u, &sampler);
         bound.samplers[1] = sampler;
+    }
+    if (stage0 != nullptr && bound.samplers[2] != stage0) {
+        context->PSSetSamplers(2u, 1u, &stage0);
+        bound.samplers[2] = stage0;
     }
     if (draw.bump_env || draw.reflection_stage2 || draw.projected_stage_count != 0u) {
         sampler = draw.reflection_stage2 || draw.projected_stage_count != 0u
@@ -3806,14 +3801,6 @@ RecompD3dPresenterError submitDraw(
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
 
-    const bool alpha_discard = recomp_d3d_draw_uses_discard(draw);
-    const bool per_pixel_lighting = recomp_d3d_draw_uses_per_pixel_lighting(draw);
-    const DrawPipeline *pipeline = lookupDrawPipeline(presenter, draw.fvf, &draw, coverage_only,
-        alpha_discard, per_pixel_lighting);
-    if (pipeline == nullptr) {
-        return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    }
-
     ID3D11RenderTargetView *color_view;
     ID3D11DepthStencilView *depth_view;
     const RecompD3dPresenterError target_result =
@@ -3872,6 +3859,15 @@ RecompD3dPresenterError submitDraw(
     if (texture_result != RECOMP_D3D_PRESENTER_OK) {
         return texture_result;
     }
+    // After the textures: the stage-0 texture's material maps select the shader.
+    const bool alpha_discard = recomp_d3d_draw_uses_discard(draw);
+    const bool material_maps = textures.material != 0u && !coverage_only;
+    const bool per_pixel_lighting = !material_maps && recomp_d3d_draw_uses_per_pixel_lighting(draw);
+    const DrawPipeline *pipeline = lookupDrawPipeline(presenter, draw.fvf, &draw, coverage_only,
+        alpha_discard, per_pixel_lighting, material_maps);
+    if (pipeline == nullptr) {
+        return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
+    }
     /* Observation only: bind counts say what the guest selected, not what a
        draw actually consumed, and only the latter can explain the frame. */
     if (!coverage_only) recompD3dCountDrawTexture(draw_texture_tally, draw, textures.texture != nullptr);
@@ -3896,7 +3892,7 @@ RecompD3dPresenterError submitDraw(
             target.jitter[1] = presenter->motion_jitter[1];
         }
         if (!recomp_d3d_draw_constants(draw, layout, target, textures.texture != nullptr,
-                pipeline->scaled_depth_bias, draw_constants)) {
+                pipeline->scaled_depth_bias, draw_constants, material_maps ? textures.material : 0u)) {
             return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
         }
     }

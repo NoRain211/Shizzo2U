@@ -848,16 +848,19 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
             memset(result->normal_transforms[i], 0, sizeof result->normal_transforms[i]);
         }
     }
-    if (specular) {
-        if (*recomp_memory_u32(DIRTY + 0x3a8u) != 0u) recomp_stop(2, "d3d8:lighting-local-viewer");
+    {
+        /* The viewer direction also serves the presenter's material-map
+           highlights, so it is filled without specular; w stays 0 then. */
+        if (specular && *recomp_memory_u32(DIRTY + 0x3a8u) != 0u) recomp_stop(2, "d3d8:lighting-local-viewer");
         float view_storage[16];
         const float *view = draw->has_interp_transforms ? draw->interp_view : view_storage;
         if (!draw->has_interp_transforms) recomp_guest_load(view_storage, device + 0xc60u, sizeof view_storage);
         const float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
-        if (!isfinite(length) || length <= 0.0f) recomp_stop(2, "d3d8:lighting-view");
-        for (uint32_t c = 0u; c < 3u; ++c) result->view[c] = -view[2u + 4u * c] / length;
+        const bool valid = isfinite(length) && length > 0.0f;
+        if (specular && !valid) recomp_stop(2, "d3d8:lighting-view");
+        for (uint32_t c = 0u; valid && c < 3u; ++c) result->view[c] = -view[2u + 4u * c] / length;
         /* shortcut: zero power uses epsilon until the presenter has a separate specular-enable bit. */
-        result->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
+        if (specular) result->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
     }
     result->normalize = *recomp_memory_u32(DIRTY + 0x440u) != 0u;
     result->stage_mode = result->enabled = true;

@@ -15,7 +15,7 @@
    core block (656 B) and shader stages bind only what they read:
      b0 Transform         (164 floats,  656 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter
      b1 ProgramConstants  (768 floats, 3072 B): vertex program vc[192] (VS only)
-     b2 LightingConstants (332 floats, 1328 B): normal/world matrices & 8 lights (VS; PS if per-pixel)
+     b2 LightingConstants (336 floats, 1344 B): normal/world matrices, 8 lights, material maps (VS; PS if per-pixel)
      b3 ExtraTransform    (232 floats,  928 B): reflection & projected matrices (VS/PS only when used) */
 constexpr uint32_t kRecompD3dDrawCoreFloats = 164u;
 constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
@@ -23,7 +23,7 @@ constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
    fragment shader can read is at or after it (d3d_draw_shader_test checks). */
 constexpr uint32_t kRecompD3dDrawFragmentCoreOffset = 64u;
 constexpr uint32_t kRecompD3dDrawProgramFloats = 192u * 4u;
-constexpr uint32_t kRecompD3dDrawLightingFloats = 332u;
+constexpr uint32_t kRecompD3dDrawLightingFloats = 336u;
 constexpr uint32_t kRecompD3dDrawExtraFloats = 232u;
 
 struct RecompD3dDrawConstants {
@@ -74,6 +74,16 @@ struct RecompD3dDrawShaderKey {
     bool alpha_discard = true;
     /* True relights lit fixed-function color per pixel; see recomp_d3d_draw_per_pixel_lighting. */
     bool per_pixel_lighting = false;
+    /* True lights per pixel with the stage-0 texture's normal and specular
+       maps in slots 1 and 2 (recomp_d3d_draw_takes_material). */
+    bool material_maps = false;
+};
+
+/* What the stage-0 texture's material maps give a draw (texture_pack.h). */
+enum : uint32_t {
+    RECOMP_D3D_MATERIAL_NORMAL = 1u,
+    RECOMP_D3D_MATERIAL_SPECULAR = 2u,
+    RECOMP_D3D_MATERIAL_GLOSS = 4u,  // the specular map's alpha is its gloss
 };
 
 /* Whether fixed-function lighting colours a layout's vertices (and, per
@@ -113,7 +123,7 @@ void recomp_d3d_draw_uv_clamp(const RecompD3dPresenterDrawCommand &draw, const R
 bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
-    RecompD3dDrawConstants &constants);
+    RecompD3dDrawConstants &constants, uint32_t material = 0u);
 
 /* The host rasterizer slope factor for a guest slope-scaled bias on a target
    scaled scale_x by scale_y (RECOMP_D3D_NATIVE_DEPTH_BIAS). The host depth
@@ -153,6 +163,21 @@ inline bool recomp_d3d_draw_uses_per_pixel_lighting(const RecompD3dPresenterDraw
     return draw.program_count == 0u && draw.directional.enabled &&
         recomp_d3d_draw_fvf_supports_lighting(draw.fvf) &&
         recomp_d3d_draw_per_pixel_lighting();
+}
+
+/* Whether a draw may light per pixel with its stage-0 texture's material
+   maps: a lit, textured fixed-function draw to the main target whose slots
+   1 and 2 are free. Everything else keeps its look. */
+inline bool recomp_d3d_draw_takes_material(const RecompD3dPresenterDrawCommand &draw)
+{
+    RecompD3dVertexLayout layout{};
+    return draw.has_texture && draw.directional.enabled && draw.program_count == 0u && !draw.target.offscreen &&
+        recomp_d3d_fvf_layout(draw.fvf, &layout) && recomp_d3d_draw_lit_layout(layout) &&
+        layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT && draw.texture.volume_depth == 0u &&
+        !draw.has_alpha_mask && !draw.has_reflection && !draw.program_alpha_mask && !draw.distortion &&
+        !draw.stage1_alpha_mask && !draw.bump_env && !draw.reflection_stage2 && draw.projected_stage_count == 0u &&
+        !draw.texgen_reflection && !draw.texgen_projected && !draw.texture_transform_uv &&
+        !draw.four_tap_filter && !draw.bright_pass && !draw.luminance_tint;
 }
 
 #endif

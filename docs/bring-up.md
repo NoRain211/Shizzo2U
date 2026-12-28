@@ -260,6 +260,22 @@ height/480. The presenter's existing display-size and downsampling behavior
 applies. A 1080p GPU test requests 32 samples and checks the resolved output
 and shared depth after capability fallback.
 
+Material maps (`texture_pack.h`; a mod's `materials/` folder) light a draw
+per pixel with its stage-0 texture's normal and specular maps, bound in slots
+1 and 2 with the stage-0 sampler, whatever the **Lighting** setting. Only a
+lit, textured fixed-function draw to the main target whose slots 1 and 2 are
+free takes them (`recomp_d3d_draw_takes_material`); reflections, masks, bump,
+projected stages, texgen, vertex programs, offscreen passes such as the floor
+mirror, and unlit or 2D draws keep their look. The tangent frame comes from the
+screen derivatives of the interpolated world position and UV, so there is no
+tangent stream, and mirrored UVs and back faces need nothing; on large,
+coarsely mapped triangles it follows each triangle. The highlight takes each
+guest light's diffuse colour and the non-local viewer direction, which the
+adapter now fills for every lit draw (its power stays 0 without specular), at
+strength 0.5 and power 2^(1 + 8 gloss). Maps load on the presenter thread when
+their diffuse first uploads, like a replacement, and stay for the session;
+their shaders boot only when a mod ships maps. `RECOMP_MATERIALS=0` skips them.
+
 Graphics work keeps the authentic look (see `GLOSSARY.md`), one PR each.
 Two accuracy fixes have landed in both presenters: uncompressed textures keep
 their guest mip levels, and point min/mag filtering no longer stops the

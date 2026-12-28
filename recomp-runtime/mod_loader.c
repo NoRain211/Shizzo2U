@@ -312,6 +312,9 @@ static unsigned replacement_count;
 typedef struct BigXpr { const char *path; uint32_t total, header; } BigXpr;
 static BigXpr *big_xprs;
 static unsigned big_xpr_count;
+/* The mods' materials/ folders, in load order; texture_pack.cpp indexes them. */
+static char **material_folders;
+static unsigned material_folder_count;
 /* The mod file whose first bytes the game last read into each guest buffer.
    Its load names the file only by those header bytes, and two recolors of one
    model can share them, so the read that filled the buffer says which file. */
@@ -507,9 +510,22 @@ static void walk_entry(void *context, const char *name, bool directory)
     if (w->relative[0] == '\0' && (strcmp(lower_name, "mod.ini") == 0 || strncmp(lower_name, "readme", 6u) == 0))
         return;
     char key[PATH_SIZE], path[PATH_SIZE];
+    join(path, sizeof path, w->folder, name);
+    /* Material maps are the presenter's, not the disc's: no file to serve, nor part of the digest. */
+    if (w->relative[0] == '\0' && directory && strcmp(lower_name, "materials") == 0) {
+        char *copy = copy_string(path);
+        char **grown = copy != NULL ? realloc(material_folders, (material_folder_count + 1u) * sizeof *grown) : NULL;
+        if (grown == NULL) {
+            free(copy);
+            if (w->failed != NULL) *w->failed = true;
+            return;
+        }
+        material_folders = grown;
+        material_folders[material_folder_count++] = copy;
+        return;
+    }
     if (w->relative[0] == '\0') snprintf(key, sizeof key, "%s", lower_name);
     else snprintf(key, sizeof key, "%s/%s", w->relative, lower_name);
-    join(path, sizeof path, w->folder, name);
     if (directory) {
         /* A folder named after one of the disc's archives holds its entries. */
         if (ends_with(lower_name, ".afs") && disc_has_file(w->disc_root, key)) {
@@ -1290,6 +1306,10 @@ void recomp_mod_loader_shutdown(void)
     free(replacements);
     free(big_xprs);
     free(changes);
+    for (unsigned i = 0u; i < material_folder_count; ++i) free(material_folders[i]);
+    free(material_folders);
+    material_folders = NULL;
+    material_folder_count = 0u;
     overlays = NULL;
     files = NULL;
     replacements = NULL;
@@ -1302,6 +1322,11 @@ void recomp_mod_loader_shutdown(void)
 }
 
 unsigned recomp_mod_loader_count(void) { return mods_on; }
+unsigned recomp_mod_material_folder_count(void) { return material_folder_count; }
+const char *recomp_mod_material_folder(unsigned index)
+{
+    return index < material_folder_count ? material_folders[index] : NULL;
+}
 bool recomp_mod_loader_active(void) { return overlay_count != 0u || replacement_count != 0u; }
 uint64_t recomp_mod_loader_digest(void) { return digest; }
 

@@ -60,6 +60,21 @@ bool recomp_texture_pack_find(uint64_t key, RecompTexturePackImage &out);
    message on stderr when it cannot. The runtime's own art uses this too. */
 bool recomp_texture_pack_read_png(const std::string &path, RecompTexturePackImage &out);
 
+/* Material maps: a file in a mod's materials/ folder named like the diffuse
+   texture's pack file with _n (normal) or _s (specular) before its extension,
+   <width>x<height>_<key>_<FORMAT>_n.dds, gives that texture a map for
+   per-pixel lighting. A DDS (DXT1, DXT3, DXT5 or 32-bit BGRA, levels as
+   stored) or a PNG (host mip chain). A normal map holds tangent-space X in
+   red and Y in green, X along +u and Y along -v (green up), 128 = 0; the
+   shader rebuilds Z. A specular map holds the intensity in red; with an
+   alpha channel (not DXT1) alpha is the gloss. Folders added later win. Call
+   after recomp_texture_pack_configure, before the presenter's worker starts. */
+void recomp_texture_pack_add_materials(const std::string &materials_folder);
+bool recomp_texture_pack_materials();
+/* True and fills out when the key has that map; false with a message when its
+   file does not load. */
+bool recomp_texture_pack_find_material(uint64_t key, bool specular, RecompTexturePackImage &out);
+
 /* The presenter could not create the replacement found for key: use the guest
    texture for the rest of the session. */
 void recomp_texture_pack_reject(uint64_t key);

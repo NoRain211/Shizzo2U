@@ -609,8 +609,10 @@ struct State {
     fs::path dumps;
     std::atomic<bool> replacing{false};
     std::atomic<bool> dumping{false};
+    std::atomic<bool> materials{false};
     bool dds = false;
     std::unordered_map<uint64_t, fs::path> files;
+    std::unordered_map<uint64_t, fs::path> maps[2];  // normal, specular
     std::unordered_set<uint64_t> failed;
     std::unordered_set<uint64_t> logged;
     std::unordered_set<uint64_t> dumped;
@@ -638,6 +640,9 @@ void recomp_texture_pack_configure(const std::string &textures_folder)
     s.replacement = root / "replacement";
     s.dumps = root / "dumps";
     s.files.clear();
+    s.maps[0].clear();
+    s.maps[1].clear();
+    s.materials.store(false, std::memory_order_release);
     s.failed.clear();
     s.logged.clear();
     s.dumped.clear();
@@ -672,6 +677,57 @@ void recomp_texture_pack_configure(const std::string &textures_folder)
     s.replacing.store(!s.files.empty(), std::memory_order_release);
     std::fprintf(stderr, "recomp texture pack: %zu replacement image(s) in %s%s\n", s.files.size(),
         pathText(s.replacement).c_str(), dumping ? s.dds ? ", dumping DDS" : ", dumping PNG" : "");
+}
+
+void recomp_texture_pack_add_materials(const std::string &materials_folder)
+{
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.lock);
+    const fs::path root = fs::u8path(materials_folder);
+    size_t found = 0u;
+    std::error_code error;
+    fs::recursive_directory_iterator it(root, error);
+    const fs::recursive_directory_iterator end;
+    for (; !error && it != end; it.increment(error)) {
+        std::error_code file_error;
+        if (!it->is_regular_file(file_error) || file_error) continue;
+        const std::string extension = lowerAscii(it->path().extension().u8string());
+        const std::string stem = lowerAscii(it->path().stem().u8string());
+        if ((extension != ".png" && extension != ".dds") || stem.size() < 2u ||
+            stem[stem.size() - 2u] != '_' || (stem.back() != 'n' && stem.back() != 's')) continue;
+        const uint64_t key = recomp_texture_pack_key_in_name(stem);
+        if (key == 0u) continue;
+        s.maps[stem.back() == 's' ? 1 : 0][key] = it->path();
+        ++found;
+    }
+    s.materials.store(!s.maps[0].empty() || !s.maps[1].empty(), std::memory_order_release);
+    std::fprintf(stderr, "recomp texture pack: %zu material map(s) in %s\n", found, pathText(root).c_str());
+}
+
+bool recomp_texture_pack_materials()
+{
+    return state().materials.load(std::memory_order_acquire);
+}
+
+bool recomp_texture_pack_find_material(uint64_t key, bool specular, RecompTexturePackImage &out)
+{
+    State &s = state();
+    fs::path path;
+    {
+        std::lock_guard<std::mutex> lock(s.lock);
+        const auto it = s.maps[specular ? 1 : 0].find(key);
+        if (it == s.maps[specular ? 1 : 0].end()) return false;
+        path = it->second;
+    }
+    // shortcut: loads on the presenter thread like a replacement; the presenter keeps the result.
+    RecompTexturePackImage image;
+    const bool ok = lowerAscii(path.extension().u8string()) == ".dds" ? readDds(path, image) : readPng(path, image);
+    if (!ok) {
+        std::fprintf(stderr, "recomp texture pack: material map %s did not load; skipped\n", pathText(path).c_str());
+        return false;
+    }
+    out = std::move(image);
+    return true;
 }
 
 bool recomp_texture_pack_replacing()

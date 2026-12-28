@@ -645,6 +645,22 @@ fighter has no room for are skipped.
 - Enable **Texture Dump** (`PNG` or `DDS`) on the launcher's **Gameplay** page
   (or `RECOMP_TEXTURE_DUMP=png|dds`) to dump each texture once to
   `textures/dumps/` for editing.
+- **Material maps:** a mod's `mods/<mod>/materials/` folder (any subfolders)
+  gives a texture a normal map and a specular map, named like that texture's
+  dump with `_n` or `_s` added: `256x256_90b9f6d015002a1c_DXT1_n.dds` and
+  `..._s.dds`. The key is the texture as the game uploads it (a costume's own
+  diffuse in its `.xpr`, at its converted size), so every costume that shares
+  a skin or hair texture shares its maps. Maps are DDS (DXT1, DXT3, DXT5 or
+  32-bit BGRA, with their mip levels) or PNG, at any resolution. A normal map
+  is tangent space with X in red and Y in green (X along the texture's
+  rightward axis, Y up the image, 128 for zero); blue is ignored. A specular
+  map holds its strength in red, and its alpha (not DXT1, which uses a default)
+  is the gloss, sharper toward 255. Lit costume draws whose texture has maps
+  then light per pixel with the game's own lights, whatever the **Lighting**
+  setting; other draws keep their look. `tools/costume_materials.py` computes
+  keys and names and writes the files for importers. Maps change only the
+  picture, so they are not part of the netplay mod digest.
+  `RECOMP_MATERIALS=0` turns them off.
 
 ### Dynamic button prompts
 

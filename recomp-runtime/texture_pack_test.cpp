@@ -228,6 +228,36 @@ int main()
             image.levels.size() == 1u && image.levels[0].bytes == expected);
     }
 
+    /* Material maps: _n and _s files in a materials folder, a later folder
+       winning, and a malformed file refused. */
+    {
+        const fs::path first = root / "mod_a" / "materials", second = root / "mod_b" / "materials";
+        fs::create_directories(first / "fighter", error);
+        fs::create_directories(second, error);
+        const fs::path dxt_dump = root / "textures" / "dumps" / dxt_name;
+        const std::string stem = dxt_name.substr(0u, dxt_name.size() - 4u);
+        fs::copy_file(dxt_dump, first / "fighter" / (stem + "_n.dds"), fs::copy_options::overwrite_existing, error);
+        fs::copy_file(dxt_dump, first / (stem + "_s.dds"), fs::copy_options::overwrite_existing, error);
+        fs::copy_file(dxt_dump, first / (stem + ".dds"), fs::copy_options::overwrite_existing, error);
+        {
+            std::ofstream bad(second / (stem + "_s.dds"), std::ios::binary);
+            bad << "DDS not really";
+        }
+        recomp_texture_pack_configure((root / "textures").u8string());
+        expect("no materials before a folder", !recomp_texture_pack_materials());
+        recomp_texture_pack_add_materials(first.u8string());
+        expect("materials indexed", recomp_texture_pack_materials());
+        expect("normal map", recomp_texture_pack_find_material(dxt_key, false, image) &&
+            image.format == RECOMP_TEXTURE_PACK_BC1 && image.levels.size() == 2u);
+        expect("specular map", recomp_texture_pack_find_material(dxt_key, true, image));
+        expect("no map for another key", !recomp_texture_pack_find_material(bgra_key, false, image));
+        recomp_texture_pack_add_materials(second.u8string());
+        expect("malformed later map refused", !recomp_texture_pack_find_material(dxt_key, true, image));
+        expect("earlier normal map kept", recomp_texture_pack_find_material(dxt_key, false, image));
+        recomp_texture_pack_add_materials((root / "missing").u8string());
+        expect("missing folder harmless", recomp_texture_pack_materials());
+    }
+
     setDump("");
     fs::remove_all(root, error);
     if (failures == 0) std::printf("texture pack: all tests passed\n");

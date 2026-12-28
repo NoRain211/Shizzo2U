@@ -23,6 +23,9 @@ extern "C" {
                                            that name with any extension, and
                                            a .wav only an .adx of that name
      mods/<mod>/mod.ini                    optional: name=, author=, version=
+     mods/<mod>/materials/                 normal and specular maps for the
+                                           presenter (texture_pack.h); never
+                                           served to the game
 
    An entry given as a .wav (8- to 32-bit PCM, mono or stereo, any rate) is
    encoded to ADX once and kept in mods/.cache; it loops where its smpl chunk
@@ -50,6 +53,9 @@ void recomp_mod_loader_shutdown(void);
 unsigned recomp_mod_loader_count(void);
 /* Anything to serve: a mod's file or an overlay (the Jukebox's slots count). */
 bool recomp_mod_loader_active(void);
+/* The materials/ folders of the mods that are on, in load order. */
+unsigned recomp_mod_material_folder_count(void);
+const char *recomp_mod_material_folder(unsigned index);
 uint64_t recomp_mod_loader_digest(void);
 
 /* Keys are disc paths in lower case with '/', no leading slash: doa2/bgm.afs. */

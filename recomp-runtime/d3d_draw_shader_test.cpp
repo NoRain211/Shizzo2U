@@ -201,6 +201,15 @@ int main()
     const size_t ps_at = source.find("float4 ps_main(");
     ok &= expect_flag("lit-vertex-ps-no-lights", ps_at != std::string::npos && source.find("fixed_lights", ps_at) == std::string::npos, true);
     ok &= expect_flag("no-projected-eye-default", source.find("projected_eye") == std::string::npos, true);
+    ok &= expect_flag("lit-vertex-no-material", source.find("material_maps") == std::string::npos, true);
+
+    /* Material maps light per pixel: the normal map turns the normal, the specular map adds a highlight. */
+    RecompD3dDrawShaderKey mapped{0x112u, 0u, nullptr, false, false, false, false};
+    mapped.material_maps = true;
+    ok &= expect_flag("material-shader", recomp_d3d_draw_shader_source(mapped, shader_layout, source), true);
+    ok &= expect_flag("material-normal", source.find("alpha_mask.Sample(mask_sampler, material_uv)") != std::string::npos, true);
+    ok &= expect_flag("material-specular", source.find("material_specular(n, input.pixel_world") != std::string::npos, true);
+    ok &= expect_flag("material-constants", source.find("float4 material_maps;") != std::string::npos, true);
 
     /* Pretransformed 2D FVFs trim unused 3D texgen/lit interpolants and keep VSOut directive-free. */
     RecompD3dDrawShaderKey hud{0x144u, 0u, nullptr, false, false, false, false};
@@ -229,9 +238,9 @@ int main()
        kRecompD3dDrawFragmentCoreOffset on, so wvp[4] must stay vertex-only. */
     static_assert(kRecompD3dDrawFragmentCoreOffset == 64u, "wvp[4] is the core block's first 64 floats");
     for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {
-        for (unsigned variant = 0u; variant < 4u; ++variant) {
+        for (unsigned variant = 0u; variant < 6u; ++variant) {
             RecompD3dDrawShaderKey boot_key{boot.fvf, 0u, nullptr, false, boot.depth_bias, boot.depth_bias,
-                boot.projected_stages, (variant & 1u) == 0u, (variant & 2u) == 0u};
+                boot.projected_stages, (variant & 1u) == 0u, (variant & 2u) == 0u, (variant & 4u) != 0u};
             bool vertex_only = recomp_d3d_draw_shader_source(boot_key, shader_layout, source);
             const size_t vs = source.find("VSOut vs_body(");
             const size_t ps_color = source.find("float4 ps_"), ps_depth = source.find("DepthOutput ps_main");
@@ -264,6 +273,24 @@ int main()
     draw.fvf = 0x112u;
     recomp_d3d_presenter_set_per_pixel_lighting(false);
     ok &= expect_flag("ppl-disabled", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
+
+    /* Material maps go only to a plain lit, textured draw to the main target. */
+    reset();
+    draw.fvf = 0x112u;
+    draw.has_texture = true;
+    draw.directional.enabled = true;
+    ok &= expect_flag("material-lit-fighter", recomp_d3d_draw_takes_material(draw), true);
+    draw.has_reflection = true;
+    ok &= expect_flag("material-reflection", recomp_d3d_draw_takes_material(draw), false);
+    draw.has_reflection = false;
+    draw.target.offscreen = true;
+    ok &= expect_flag("material-offscreen", recomp_d3d_draw_takes_material(draw), false);
+    draw.target.offscreen = false;
+    draw.directional.enabled = false;
+    ok &= expect_flag("material-unlit", recomp_d3d_draw_takes_material(draw), false);
+    draw.directional.enabled = true;
+    draw.fvf = 0x012u;
+    ok &= expect_flag("material-untextured-fvf", recomp_d3d_draw_takes_material(draw), false);
 
     /* AO stays half-res up to 1440p and steps to quarter-res at 4K. */
     uint32_t ao_w = 0u, ao_h = 0u;

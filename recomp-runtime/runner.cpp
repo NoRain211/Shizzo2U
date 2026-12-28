@@ -986,6 +986,10 @@ int main(int argc, char **argv)
     recomp_stage_select_atlas_set_disc_root(recomp_disc_root_path);
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
+    const char *materials = std::getenv("RECOMP_MATERIALS");  // 0 turns material maps off
+    for (unsigned i = 0u; (materials == nullptr || std::strcmp(materials, "0") != 0) &&
+            i < recomp_mod_material_folder_count(); ++i)
+        recomp_texture_pack_add_materials(recomp_mod_material_folder(i));
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
     recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam,
         std::filesystem::u8path(privateFolder()) / "play-logs"});

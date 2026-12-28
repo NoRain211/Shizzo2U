@@ -16,7 +16,7 @@ enum DrawOutput : uint8_t { kOutputShaded, kOutputOne, kOutputDepthCopy, kOutput
 RecompD3dDrawShaderKey depthOnlyKey(RecompD3dDrawShaderKey key)
 {
     key.scaled_depth_bias = key.sample_depth_bias = false;
-    key.per_pixel_lighting = false;
+    key.per_pixel_lighting = key.material_maps = false;
     return key;
 }
 
@@ -36,7 +36,7 @@ void drawShaderUniformCounts(const RecompD3dDrawShaderKey &key, const RecompD3dV
     /* Only per-pixel lighting reads the lighting block in the fragment shader. */
     if (key.projected_stages) {
         ps_buffers = 4u;
-    } else if (lit_fvf && key.per_pixel_lighting) {
+    } else if (lit_fvf && (key.per_pixel_lighting || key.material_maps)) {
         ps_buffers = 3u;
     } else {
         ps_buffers = msl ? 2u : 1u;
@@ -119,6 +119,7 @@ ShaderKey drawShaderKey(RecompD3dPresenter *presenter, const RecompD3dDrawShader
     key.projected_stages = draw_key.projected_stages;
     key.alpha_discard = draw_key.alpha_discard;
     key.per_pixel_lighting = draw_key.per_pixel_lighting;
+    key.material_maps = draw_key.material_maps;
     key.samples = draw_key.sample_depth_bias ? samples : 0u;
     return key;
 }
@@ -138,7 +139,7 @@ ShaderKey withOutput(ShaderKey key, uint8_t output)
 ShaderKey depthOnlyKey(ShaderKey key)
 {
     key.scaled_depth_bias = key.sample_depth_bias = 0u;
-    key.per_pixel_lighting = false;
+    key.per_pixel_lighting = key.material_maps = false;
     key.output = kOutputDepthOnly;
     key.samples = 0u;
     return key;

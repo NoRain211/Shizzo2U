@@ -117,12 +117,12 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     // Widened lines draw as the pretransformed XYZRHW|DIFFUSE triangles they expand to.
     const uint32_t shader_fvf = geometry_line ? 0x44u : draw.fvf;
     /* Opaque draws take the discard-free shader so the GPU keeps early-Z/Hi-Z. */
-    const RecompD3dDrawShaderKey shader_key{shader_fvf, draw.program_count,
+    RecompD3dDrawShaderKey shader_key{shader_fvf, draw.program_count,
         draw.program_count != 0u && draw.program != nullptr ? draw.program->tokens : nullptr, false,
         out.scaled_bias, out.scaled_bias && presenter->msaa_count > 1u, draw.projected_stage_count != 0u,
         recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_uses_per_pixel_lighting(draw)};
-    const ShaderKey key = drawShaderKey(presenter, shader_key, kOutputShaded, presenter->msaa_count);
-    const ShaderPair shaders = lookupShaders(presenter, shader_key, key);
+    ShaderKey key = drawShaderKey(presenter, shader_key, kOutputShaded, presenter->msaa_count);
+    ShaderPair shaders = lookupShaders(presenter, shader_key, key);
     if (shaders.vertex == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
 
     const RecompD3dPresenterError target_error = bindTarget(presenter, draw.target, bound);
@@ -160,6 +160,34 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         }
     }
     useTarget(presenter, bound.color, bound.depth);
+
+    SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
+    // Only such a draw's first lookup is its stage-0 texture, the one whose maps it takes.
+    const MaterialMaps *material = nullptr;
+    bool wants_material = recomp_d3d_draw_takes_material(draw);
+    const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
+        draw, layout,
+        [&](const RecompD3dTextureSample &sample) {
+            // Sampling a target resolves it, and 0x12 linear BGRA updates in place mid-frame.
+            if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
+                    findRenderTarget(presenter, sample.desc) != nullptr))
+                out.host_texture = true;
+            return lookupTexture(presenter, sample, std::exchange(wants_material, false) ? &material : nullptr);
+        },
+        [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
+        texture, mask, bump);
+    if (texture_error != RECOMP_D3D_PRESENTER_OK) return texture_error;
+    out.has_texture = texture != nullptr;
+    out.material = material != nullptr ? material->flags : 0u;
+    if (out.material != 0u) {
+        shader_key.per_pixel_lighting = false;
+        shader_key.material_maps = true;
+        key = drawShaderKey(presenter, shader_key, kOutputShaded, presenter->msaa_count);
+        shaders = lookupShaders(presenter, shader_key, key);
+        if (shaders.vertex == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
+        mask = material->normal;
+        bump = material->specular;
+    }
     out.drawn = shaders;
     if (presenter->segment.depth_copy != nullptr) {
         const uint8_t copy_output = presenter->ao_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
@@ -169,21 +197,6 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             out.drawn = shaders;
         }
     }
-
-    SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
-    const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
-        draw, layout,
-        [&](const RecompD3dTextureSample &sample) {
-            // Sampling a target resolves it, and 0x12 linear BGRA updates in place mid-frame.
-            if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
-                    findRenderTarget(presenter, sample.desc) != nullptr))
-                out.host_texture = true;
-            return lookupTexture(presenter, sample);
-        },
-        [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
-        texture, mask, bump);
-    if (texture_error != RECOMP_D3D_PRESENTER_OK) return texture_error;
-    out.has_texture = texture != nullptr;
 
     PipelineState state{};
     state.draw = &draw;
@@ -240,8 +253,9 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         : draw.bump_env ? lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v,
             false, false, false, 0.0f)
         : presenter->filter_sampler;
-    // The volume samples with the stage-0 sampler, as guest_sampler on D3D11.
+    // The volume samples with the stage-0 sampler, as guest_sampler on D3D11; so do material maps.
     bindings.samplers[3] = bindings.samplers[0];
+    if (out.material != 0u) bindings.samplers[1] = bindings.samplers[2] = bindings.samplers[0];
     // The LOD bias each chosen sampler carries; Metal applies it in the shader.
     const auto biasOf = [&](unsigned slot, float bias) {
         bindings.sampler_bias[slot] = bindings.samplers[slot] == presenter->filter_sampler ||
@@ -253,6 +267,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     biasOf(2u, draw.reflection_stage2 || draw.projected_stage_count != 0u
         ? draw.reflection_stage2_mip_lod_bias : 0.0f);
     bindings.sampler_bias[3] = bindings.sampler_bias[0];
+    if (out.material != 0u) bindings.sampler_bias[1] = bindings.sampler_bias[2] = bindings.sampler_bias[0];
     for (SDL_GPUSampler *sampler : bindings.samplers) {
         if (sampler == nullptr) {
             // Each later draw repeats it; the worker's decline line counts them.
@@ -379,7 +394,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
     out.line_transform = lookup.consecutive ? last.line_transform : out.local_line;
     if (lookup.same_state && last.constants_valid && !(resolved.layout.pretransformed && resolved.has_texture) &&
         recompD3dSameDrawMatrices(draw, last.draw) && last.constants_texture == resolved.has_texture &&
-        last.constants_bias == resolved.scaled_bias &&
+        last.constants_bias == resolved.scaled_bias && last.constants_material == resolved.material &&
         std::memcmp(&last.target_state, &target_state, sizeof target_state) == 0) {
         ++presenter->perf.counts[kConstantsHits];
         return true;
@@ -390,7 +405,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
     }
     RecompD3dDrawConstants &constants = *out.values;
     if (!recomp_d3d_draw_constants(draw, resolved.layout, target_state, resolved.has_texture, resolved.scaled_bias,
-            constants)) {
+            constants, resolved.material)) {
         return false;
     }
     if (recomp_d3d_draw_geometry_line(draw)) {
@@ -404,6 +419,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
         last.target_state = target_state;
         last.constants_texture = resolved.has_texture;
         last.constants_bias = resolved.scaled_bias;
+        last.constants_material = resolved.material;
     }
     return true;
 }

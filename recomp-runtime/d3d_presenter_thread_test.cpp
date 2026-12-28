@@ -4467,13 +4467,14 @@ static bool testDxilShaders()
         return true;
     };
     unsigned draws = 0u;
-    // Every boot FVF with each discard and per-pixel lighting combination, as the presenter builds them.
+    // Every boot FVF with each discard, per-pixel lighting and material map combination, as the presenter builds them.
     for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders)
-    for (unsigned variant = 0u; variant < 4u; ++variant) {
+    for (unsigned variant = 0u; variant < 6u; ++variant) {
         const uint32_t fvf = boot.fvf;
         RecompD3dDrawShaderKey key{fvf, 0u, nullptr, false, boot.depth_bias, false, boot.projected_stages};
         key.alpha_discard = (variant & 1u) != 0u;
         key.per_pixel_lighting = (variant & 2u) != 0u;
+        key.material_maps = (variant & 4u) != 0u;
         RecompD3dVertexLayout layout{};
         std::string source;
         if (!recomp_d3d_draw_shader_source(key, layout, source)) {
@@ -4486,7 +4487,8 @@ static bool testDxilShaders()
         const bool lit_fvf = recomp_d3d_draw_lit_layout(layout);
         const uint32_t vs_buffers = layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT ? 4u : lit_fvf ? 3u : 1u;
         // The fragment shader reads the lighting buffer only for per-pixel lighting.
-        const uint32_t ps_buffers = boot.projected_stages ? 4u : lit_fvf && key.per_pixel_lighting ? 3u : 1u;
+        const uint32_t ps_buffers = boot.projected_stages ? 4u
+            : lit_fvf && (key.per_pixel_lighting || key.material_maps) ? 3u : 1u;
         const bool vertex = create(source, "vs_main", true, {}, 0u, vs_buffers);
         const bool fragment = create(source, "ps_main", false, {}, 4u, ps_buffers);
         if (vertex && fragment) ++draws;
@@ -4914,6 +4916,7 @@ int main(int argc, char **argv)
         {"lines", [] { return testLines(); }, false},
         {"lighting", [] { return testLighting(); }, false},
         {"per_pixel_lighting", [] { return testPerPixelLighting(); }, false},
+        {"material_maps", [] { return testMaterialMaps(); }, false},
         {"reflection_stage2", [] { return testReflectionStage2(); }, false},
         {"reflection_stage2_swap", [] { return testReflectionStage2(true); }, false},
         {"reflection_stage2_skip", [] { return testReflectionStage2(false, true); }, false},
