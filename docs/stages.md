@@ -759,6 +759,8 @@ texture record (`+0x74`, `+0x84`, ...), which the game does not read, holds:
 | first | 6 | rain curtain (`0x821822f0`): `tex0` alpha mask, `tex1` mist scrolling U (`+0.001`/update + station phase), `tex2` rain streaks scrolling V (`-0.05`/update) |
 | first | 7 | sea (`0x8216fcf0`): a reflection that signed normal maps (`V8U8`, role `5`) bend, and a highlight. The reflection is the mirror image with bit 4, else the first texture by the pixel's place on the screen |
 | first | 8..11 | secondary scenery rig index (`1..15`, `0` = primary scenery); applies to deferred blended blocks too |
+| first | 12 | wet sand (built at `0x8244dab8`): the one layer multiplies the first texture and, by its alpha, adds the mirror image first |
+| first | 13 | shore foam: its `ANIM0` sequence fades out from the 76th image on |
 | first | 16..31 | signed `int16_t` updates in which the texture runs once along U, or 0; on the sea, updates between waves, or 0 for none |
 | later | 0..3 | role: 1 layer, 2 highlight mask, 3 environment (sphere map), 4 normal map, 5 ripple (bends a mirror image, two updates each, or three on the sea), 6 opacity (floor opacity; UV set stored in place of the normals), 7 `ANIM0` (animated sequence replacing slot 0), 8 `ANIM1` (animated sequence bound into layer slot 1) |
 | later | 4..7 | a layer's (`1` or `8`) DOA4 mode plus one: 0 blend, 1 add, 2 subtract, 4 overlay, 5 screen, 6 multiply |
@@ -1048,8 +1050,10 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   `converted` via `effects.loose`.
 - Sounds: what breaks, falls and splashes, the fence and a door that a fighter is knocked into, the sea, gulls and
   awnings all the time: `converted` via `sounds.json` (`tools/doa4_stage_sounds.py`, which needs `ffmpeg`).
-- Shore foam and wet sand (`0x82bbf1b0`, `0x82bbf3c0`): `converted` via `ANIMATED_TEXTURES`. Ripples and
-  drops around a fighter in the sea: `converted` via `effects.particles`.
+- Shore foam and wet sand (`0x82bbf1b0`, `0x82bbf3c0`): `converted` via `ANIMATED_TEXTURES`. From its 76th image
+  on the foam loses 1/56 of its alpha per image, less up to 0.05 at random (`0x82646b20`).
+- The sand at the water's edge (object 25, `0x8244d928`) adds 0.05 of the mirror image (`0x82647128`): `converted`.
+- Ripples and drops around a fighter in the sea: `converted` via `effects.particles`.
 - The sea (`0x8243ed40`, pixel shader `0x8216fcf0` and its copy `0x82172520`): `converted` via `SEAS`. 17 normal
   maps, three updates each, bend a reflection: a picture of the sky from the street, and on the beach the mirror
   image of six objects (`0x82bbf194`) in the plane `y = -17.5`. The mesh's vertex alpha lets it end at the shore.
@@ -1061,7 +1065,7 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   `S*_DAT.BIN`, one per group of objects (`FADE_GROUPS`): `converted` via `effects.fade`.
 - The cafe tables behind the fence (walls `0x0c`, `0x21`, `0x22`) break in DOA4's code, but its walls keep every
   fighter from them, there and here.
-- `Not converted`: the mirror image in the wet sand (`0x8244d928`) and its steps' sounds, the foam's fade-out, the flags'
+- `Not converted`: the dry sand that feet press down (object 23, `0x82647d80`), the wet sand's steps' sounds, the flags'
   cloth (`0x82633508`), a second hit on a broken cart, two vendors who stay away for some costumes, and the water
   versions of two throws, Bayman's `0x1a2` and Leon's `0x1e1`: each needs a pair of motions that DOA2U does not have.
 
