@@ -232,21 +232,21 @@ static float flat_floor(float x, float z)
 
 static int test_shards_land_and_lie_flat(void)
 {
-    CustomPropItemState st = {.seed = 77u};
+    CustomPropItemState st = {.hit_count = 1u, .hits = {{.seed = 77u}}};
     static CustomPropShard shards[34];
     for (unsigned i = 0u; i < 34u; ++i)
         shards[i] = (CustomPropShard){.pos = {0.0f, 0.5f, 0.0f}, .turn = {0.7071f, 0.0f, 0.0f, 0.7071f},
             .launch = {0.02f, 0.03f, 0.0f}, .spread = {0.02f, 0.02f, 0.02f}, .bounce = 0.3f};
     for (unsigned i = 0u; i < 32u; ++i) {
         float at[3], basis[9], alpha, last[3] = {0.0f, 1.5f, 0.0f};
-        for (st.age = 0u; st.age < 600u; ++st.age) {
+        for (st.hits[0].age = 0u; st.hits[0].age < 600u; ++st.hits[0].age) {
             CHECK(custom_props_shard(&st, shards, i, CUSTOM_PROP_SHARD_LIFE, flat_floor, at, basis, &alpha));
             CHECK(at[1] >= -2.001f && fabsf(at[0] - last[0]) < 0.1f && fabsf(at[1] - last[1]) < 0.25f);
-            CHECK(st.age != 0u || basis[5] > 0.99f);
+            CHECK(st.hits[0].age != 0u || basis[5] > 0.99f);
             memcpy(last, at, sizeof last);
         }
         CHECK(at[0] > 0.5f && fabsf(at[1] + 2.0f) < 0.001f && fabsf(basis[4] - 1.0f) < 0.001f && alpha == 1.0f);
-        st.age = CUSTOM_PROP_SHARD_LIFE;
+        st.hits[0].age = CUSTOM_PROP_SHARD_LIFE;
         CHECK(!custom_props_shard(&st, shards, i, CUSTOM_PROP_SHARD_LIFE, flat_floor, at, basis, &alpha));
     }
 
@@ -256,10 +256,10 @@ static int test_shards_land_and_lie_flat(void)
     float at[3], basis[9], alpha;
     const float lands = custom_props_shard_lands(&st, shards, 32u, flat_floor, at);
     CHECK(lands > 20.0f && lands < 120.0f && at[1] == -2.0f);
-    st.age = (uint32_t)lands;
+    st.hits[0].age = (uint32_t)lands;
     CHECK(custom_props_shard(&st, shards, 32u, 1800u, flat_floor, at, basis, &alpha));
     CHECK(!custom_props_shard(&st, shards, 33u, 1800u, flat_floor, at, basis, &alpha));
-    st.age += 2u;
+    st.hits[0].age += 2u;
     CHECK(!custom_props_shard(&st, shards, 32u, 1800u, flat_floor, at, basis, &alpha));
     CHECK(custom_props_shard(&st, shards, 33u, 1800u, flat_floor, at, basis, &alpha));
 
@@ -268,10 +268,22 @@ static int test_shards_land_and_lie_flat(void)
     for (unsigned i = 0u; i < 32u; ++i) shards[i].stays = true;
     for (unsigned i = 0u; i < 32u; ++i) stay += custom_props_shard_stays(&st, shards, i);
     CHECK(stay > 0u && stay < 16u);
-    st.hit[0] = 5.0f;
+    st.hits[0].at[0] = 5.0f;
     stay = 0u;
     for (unsigned i = 0u; i < 32u; ++i) stay += custom_props_shard_stays(&st, shards, i);
     CHECK(stay > 16u && stay < 32u);
+    /* Another hit near them throws off most of the rest, and the first ones fly on. */
+    CustomPropItemState again = st;
+    custom_props_hit(&again, 99u, (const float[2]){0.0f, 0.0f});
+    unsigned left = 0u;
+    for (unsigned i = 0u; i < 32u; ++i) {
+        left += custom_props_shard_stays(&again, shards, i);
+        if (custom_props_shard_stays(&st, shards, i)) continue;
+        float then[3], now[3];
+        CHECK(custom_props_shard_lands(&st, shards, i, flat_floor, then) == custom_props_shard_lands(&again, shards, i, flat_floor, now) &&
+            then[0] == now[0]);
+    }
+    CHECK(left * 2u < stay);
 
     const float feet[2] = {1.0f, 1.0f};
     float lift;
@@ -361,6 +373,16 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     *phase = 2u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 6u, NULL, 0u, false);
     CHECK(*type == 0u && sounds_played == 1u);
+    /* A cart can be hit again, once each time that a fighter is knocked about. */
+    *recomp_memory(0x0087ae30u + 0x37u, 1u) = 9u;
+    for (unsigned cart = 0u; cart < 2u; ++cart)
+        for (unsigned i = 0u; i < 2u; ++i) {
+            p->max_angle = cart != 0u ? 20.0f : 0.0f;
+            pos[0] -= 0.03f;
+            pos[2] += 0.03f;
+            custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 7u, NULL, 0u, false);
+            CHECK(sounds_played == 1u + cart);
+        }
     *phase = 1u;
     *round = 0u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 7u, NULL, 0u, false);

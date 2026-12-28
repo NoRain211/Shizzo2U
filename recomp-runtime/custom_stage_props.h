@@ -17,6 +17,7 @@ enum {
     CUSTOM_PROP_BREAK = 1,
     CUSTOM_PROP_SHATTER = 2,
     CUSTOM_PROP_SHARD_MAX = 2048, /* of all props */
+    CUSTOM_PROP_HIT_MAX = 6,      /* a cart's later ones only rock it */
     CUSTOM_PROP_SHARD_LIFE = 1800,
     CUSTOM_PROP_SOUND_SIZE = 24,
     CUSTOM_PROP_WORK_OFFSET = 0x10000u,
@@ -86,16 +87,22 @@ typedef struct CustomProps {
     unsigned shard_count;
 } CustomProps;
 
+/* A fighter's hit on a shatter prop. All of the shards that it throws about follow from it. */
+typedef struct CustomPropHit {
+    uint32_t seed, age;
+    float at[2]; /* where the fighter ran into it (x, z) */
+} CustomPropHit;
+
 typedef struct CustomPropItemState {
     float angle;
     float vel;
     uint8_t broken;
     uint8_t rest;
     int8_t dir; /* a broken wall's: 1 along fall_angle, -1 against it */
-    uint8_t pad;
-    /* A shatter prop's: all of its shards follow from these. */
-    uint32_t seed, age;
-    float hit[2]; /* where the fighter ran into it (x, z) */
+    uint8_t hit_count;
+    uint8_t held[2]; /* a fighter who hit it is still knocked about by that */
+    uint16_t age;    /* since the last hit */
+    CustomPropHit hits[CUSTOM_PROP_HIT_MAX];
 } CustomPropItemState;
 
 typedef struct CustomPropState {
@@ -147,6 +154,8 @@ int custom_props_wall_hit(const CustomProp *cfg, const float pos[3], const float
 /* Whether that fighter runs into the wall from a to b (x, z) within reach. */
 bool custom_props_segment_hit(const float a[2], const float b[2], float reach, const float pos[3], const float step[3]);
 
+/* Counts a hit. A cart, which rocks, can be hit again: that throws off more of what is left on it. */
+void custom_props_hit(CustomPropItemState *st, uint32_t seed, const float at[2]);
 /* Whether shard i stays on its cart. */
 bool custom_props_shard_stays(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i);
 /* The update in which a shard that flies lands, and the place. floor_at gives the ground's height. */

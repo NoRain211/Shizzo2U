@@ -106,8 +106,10 @@ void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int i
 {
     if (st->rest != 0u) --st->rest;
     if (cfg->kind == CUSTOM_PROP_SHATTER) {
-        if (st->broken) ++st->age;
-        else st->broken = impact_dir != 0;
+        if (st->broken && st->age < PROP_ROCK_UPDATES) ++st->age;
+        for (unsigned h = 0u; h < st->hit_count; ++h)
+            if (impact_dir == 0 || h + 1u < st->hit_count) ++st->hits[h].age; /* but for the one of this update */
+        if (impact_dir != 0) st->broken = 1u;
         return;
     }
     if (cfg->kind == CUSTOM_PROP_BREAK) {
@@ -195,12 +197,29 @@ static void turn_rows(const float q[4], float out[9])
     memcpy(out, rows, sizeof rows);
 }
 
-bool custom_props_shard_stays(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i)
+void custom_props_hit(CustomPropItemState *st, uint32_t seed, const float at[2])
+{
+    st->age = 0u;
+    if (st->hit_count < CUSTOM_PROP_HIT_MAX) st->hits[st->hit_count++] = (CustomPropHit){seed, 0u, {at[0], at[1]}};
+}
+
+/* The hit that threw a shard off, or NULL. */
+static const CustomPropHit *shard_hit(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i)
 {
     const CustomPropShard *s = &shards[i];
-    const float dx = s->pos[0] - st->hit[0], dz = s->pos[2] - st->hit[1];
-    /* 3 in 4 of those within a metre of the hit fly, of the others 1 in 4. */
-    return s->stays && noise_at(st->seed + i * 16u + 8u) > (dx * dx + dz * dz <= 1.0f ? 0.5f : -0.5f);
+    if (s->parent != 0u) return shard_hit(st, shards, s->parent - 1u);
+    for (unsigned h = 0u; h < st->hit_count; ++h) {
+        const CustomPropHit *hit = &st->hits[h];
+        const float dx = s->pos[0] - hit->at[0], dz = s->pos[2] - hit->at[1];
+        /* 3 in 4 of those within a metre of the hit fly, of the others 1 in 4. */
+        if (!s->stays || noise_at(hit->seed + i * 16u + 8u) <= (dx * dx + dz * dz <= 1.0f ? 0.5f : -0.5f)) return hit;
+    }
+    return NULL;
+}
+
+bool custom_props_shard_stays(const CustomPropItemState *st, const CustomPropShard *shards, unsigned i)
+{
+    return shard_hit(st, shards, i) == NULL;
 }
 
 static const float SHARD_GRAVITY = 0.00272f; /* DOA4's, per update */
@@ -227,8 +246,9 @@ float custom_props_shard_lands(const CustomPropItemState *st, const CustomPropSh
     float (*floor_at)(float x, float z), float at[3])
 {
     const float from[3] = {shards[i].pos[0], shards[i].pos[1] + 1.0f, shards[i].pos[2]};
+    const CustomPropHit *hit = shard_hit(st, shards, i);
     float v[3];
-    return shard_fall(&shards[i], st->seed + i * 16u, from, floor_at, v, at);
+    return shard_fall(&shards[i], (hit != NULL ? hit->seed : 0u) + i * 16u, from, floor_at, v, at);
 }
 
 /* shortcut: like DOA4's parts these know no walls or fighters, but they lie still after one bounce, not after ten. */
@@ -236,11 +256,13 @@ bool custom_props_shard(const CustomPropItemState *st, const CustomPropShard *sh
     float (*floor_at)(float x, float z), float at[3], float basis[9], float *alpha)
 {
     const CustomPropShard *s = &shards[i];
-    const uint32_t n = st->seed + i * 16u;
-    float t = (float)st->age, from[3] = {s->pos[0], s->pos[1] + 1.0f, s->pos[2]};
+    const CustomPropHit *hit = shard_hit(st, shards, i);
+    const uint32_t n = (hit != NULL ? hit->seed : 0u) + i * 16u;
+    float t = hit != NULL ? (float)hit->age : 0.0f, from[3] = {s->pos[0], s->pos[1] + 1.0f, s->pos[2]};
     const float life = (float)longest * (0.75f + 0.25f * noise_at(n));
     *alpha = 1.0f;
-    if (custom_props_shard_stays(st, shards, i)) {
+    if (hit == NULL) {
+        if (s->parent != 0u) return false;
         memcpy(at, from, sizeof from);
         turn_rows(s->turn, basis);
         return true;
@@ -248,9 +270,7 @@ bool custom_props_shard(const CustomPropItemState *st, const CustomPropShard *sh
     if (t >= life) return false;
     if (life - t < 60.0f) *alpha = (life - t) / 60.0f;
     if (s->parent != 0u) {
-        const unsigned whole = s->parent - 1u;
-        if (custom_props_shard_stays(st, shards, whole)) return false;
-        t -= custom_props_shard_lands(st, shards, whole, floor_at, from);
+        t -= custom_props_shard_lands(st, shards, s->parent - 1u, floor_at, from);
         if (t < 0.0f) return false;
         for (unsigned k = 0u; k < 3u; ++k) from[k] += k == 1u ? fabsf(s->pos[k]) : s->pos[k];
     }
@@ -449,7 +469,7 @@ static void land_shards(const CustomProps *p, const CustomProp *cfg, const Custo
     for (unsigned k = 0u; k < cfg->shard_count; ++k) {
         float at[3];
         if (!shards[k].breaks || custom_props_shard_stays(st, shards, k)) continue;
-        if ((uint32_t)custom_props_shard_lands(st, shards, k, custom_stage_floor_y, at) + 1u != st->age) continue;
+        if ((uint32_t)custom_props_shard_lands(st, shards, k, custom_stage_floor_y, at) + 1u != shard_hit(st, shards, k)->age) continue;
         at[1] -= 1.0f;
         custom_stage_sounds_play_named(cfg->land_sound, at);
     }
@@ -516,15 +536,20 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
             const CustomProp *cfg = &p->items[i];
             int impact = 0;
             if (cfg->kind == CUSTOM_PROP_SHATTER) {
-                for (unsigned s = 0u; fighting && st.prev_valid && !st.items[i].broken && s < 2u && impact == 0; ++s) {
-                    if (!custom_stage_fighter_knocked(s)) continue;
+                /* A cart may be hit again (DOA4 0x8263d440), once each time that a fighter is knocked about. */
+                const bool again = cfg->max_angle != 0.0f;
+                for (unsigned s = 0u; s < 2u; ++s) {
+                    const bool knocked = custom_stage_fighter_knocked(s);
+                    if (!knocked) st.items[i].held[s] = 0u;
+                    if (!knocked || !fighting || !st.prev_valid || impact != 0 || st.items[i].held[s] != 0u ||
+                        (st.items[i].broken && !again)) continue;
                     const float step[3] = {fpos[s][0] - st.prev_pos[s][0], 0.0f, fpos[s][2] - st.prev_pos[s][2]};
                     impact = custom_stage_walls_hit(cfg->wall_first, cfg->wall_count, cfg->wall_total, cfg->trigger_radius,
                         fpos[s], step);
-                    st.items[i].hit[0] = fpos[s][0];
-                    st.items[i].hit[1] = fpos[s][2];
+                    if (impact == 0) continue;
+                    st.items[i].held[s] = 1u;
+                    custom_props_hit(&st.items[i], float_bits(fpos[s][0]) + i * 0x9e3779b9u + frames, (const float[2]){fpos[s][0], fpos[s][2]});
                 }
-                if (impact != 0) st.items[i].seed = float_bits(st.items[i].hit[0]) + i * 0x9e3779b9u + frames;
             } else if (cfg->wall_count != 0u) {
                 for (unsigned s = 0u; fighting && st.prev_valid && s < 2u && impact == 0; ++s) {
                     if (!active[s] || (hit[s] == 0u && !is_impact_motion(motion[s]))) continue;
@@ -557,8 +582,8 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
             }
             const bool stood = !st.items[i].broken;
             custom_props_step_one(cfg, &st.items[i], impact);
-            if (stood && st.items[i].broken) custom_stage_sounds_play_named(cfg->sound, cfg->sound_pos);
-            if (!stood && cfg->land_sound[0] != '\0' && st.items[i].age < 600u) land_shards(p, cfg, &st.items[i]);
+            if (st.items[i].broken && (stood || (cfg->kind == CUSTOM_PROP_SHATTER && impact != 0))) custom_stage_sounds_play_named(cfg->sound, cfg->sound_pos);
+            if (!stood && cfg->land_sound[0] != '\0') land_shards(p, cfg, &st.items[i]);
         }
 
         for (unsigned s = 0u; s < 2u; ++s) {
