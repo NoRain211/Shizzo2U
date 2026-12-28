@@ -21,6 +21,8 @@ enum {
     CUSTOM_MODEL_MAX = 640,
     CUSTOM_AREA_MAX = 16,
     CUSTOM_TRANSITION_MAX = 16,
+    CUSTOM_NEXT_AREA_MAX = 4,
+    CUSTOM_START_MAX = 8,
     CUSTOM_MODEL_TABLE_MAX = 640,
     CUSTOM_PATH_SIZE = 1024,
     CUSTOM_NAME_SIZE = 64,
@@ -221,11 +223,26 @@ typedef struct CustomModel {
     float basis[9]; /* scale, then X, Y and Z rotations */
 } CustomModel;
 
+/* Where a fight can start: the middle between the fighters, as the game's own table has it (0x693230). */
+typedef struct CustomStart {
+    float x, z;
+    uint32_t yaw;
+    float distance;
+} CustomStart;
+
+typedef struct CustomNextArea {
+    uint8_t to;
+    float min_x, max_z;
+} CustomNextArea;
+
 typedef struct CustomArea {
     uint32_t grid_w, grid_h;
     float cell_size, height_scale, base_y, min_x, min_z, max_x, max_z;
     uint32_t subarea_index, wall_count;
     bool allow_fall;
+    /* Where a fall from here leads: the first that holds the fighter's place. None: nowhere. */
+    CustomNextArea next[CUSTOM_NEXT_AREA_MAX];
+    unsigned next_count;
     bool danger_walls; /* a hit on a danger wall (types 0x14, 0x15, 0x26) punishes */
     bool danger_slam;  /* and slams the fighter as any wall does, instead of sending them over it */
 } CustomArea;
@@ -240,6 +257,10 @@ typedef struct CustomTransition {
 typedef struct CustomStage {
     uint8_t id;
     char name[CUSTOM_NAME_SIZE];
+    char slug[CUSTOM_NAME_SIZE];
+    char partner[CUSTOM_NAME_SIZE]; /* the folder of the stage below it, or "" */
+    uint8_t partner_id;             /* 0 without one; a lower stage has its upper stage's */
+    bool lower;                     /* reached by a fall only, so not on Stage Select */
     char xpr_path[CUSTOM_PATH_SIZE];
     char thumb_4x3_path[CUSTOM_PATH_SIZE];
     char thumb_16x9_path[CUSTOM_PATH_SIZE];
@@ -262,6 +283,8 @@ typedef struct CustomStage {
     CustomEffects effects;
     uint8_t *collision; /* validated at install, copied at each load */
     size_t collision_size;
+    CustomStart starts[CUSTOM_START_MAX];
+    unsigned start_count;
 } CustomStage;
 
 uint8_t *custom_stage_read_file(const char *path, size_t limit, size_t *size);

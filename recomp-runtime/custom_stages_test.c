@@ -40,6 +40,7 @@ static Region regions[] = {
     {0x00006000u, 0x160u, NULL},  /* four light descriptors */
     {0x003c1de0u, 4u, NULL},      /* the shadow scale */
     {0x006548f8u, 4u, NULL},      /* the shadow level */
+    {0x00695978u, 0x47u, NULL},   /* g_stage_partner_ids */
     {0x00877c20u, 1u, NULL},      /* collision area */
     {0x00806000u, 0xd00u, NULL},  /* a camera object */
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
@@ -105,7 +106,9 @@ void sub_00039390(void)
 }
 void sub_000D42C0(void) { ++retail_calls[0]; ret(0x42c0u); }
 void sub_00143B10(void) { ++retail_calls[1]; ret(0x3b10u); }
+void sub_000C3DB0(void) { ret(0x3db0u); }
 void sub_00144660(void) { ++retail_calls[2]; ret(0x4660u); }
+void sub_001441B0(void) { ret(0x41b0u); }
 void sub_0025EE10(void) { ++retail_calls[3]; ret(0xee10u); }
 static unsigned glow_retail_calls;
 void sub_0025EF80(void) { ++glow_retail_calls; ret(0xef80u); }
@@ -790,6 +793,69 @@ static void test_screen(const char *mods)
     CHECK(recomp_stage_scenery.frames == 2u && fabsf(recomp_stage_scenery.lights[0].at[2] - 1.0f) < 1e-4f);
 }
 
+static uint32_t bits(float value)
+{
+    uint32_t v;
+    memcpy(&v, &value, 4u);
+    return v;
+}
+
+/* A street over a shore, and a street whose shore is not there. */
+static void test_partners(const char *root)
+{
+    static const char STREET[] =
+        "{\"partner\": \"%s\", \"starts\": [{}, {\"x\": 3, \"z\": -4.5, \"yaw\": 49152, \"distance\": 1.5}], \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+        " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1,"
+        " \"next\": [{\"to\": 3, \"min_x\": 4}, {\"to\": 2, \"max_z\": -13}, {\"to\": 1}]}]}";
+    static const char SHORE[] =
+        "{\"lower\": true, \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+        " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+    char mods[512], folder[512], stages[512], street[sizeof STREET + 8u];
+    path_join(mods, root, "partners");
+    dir_at(mods);
+    path_join(folder, mods, "tiers");
+    dir_at(folder);
+    path_join(stages, folder, "stages");
+    dir_at(stages);
+    collision[8u + SUBAREA_SIZE + 50u] = 0x16u; /* the wall is a drop edge */
+    snprintf(street, sizeof street, STREET, "shore");
+    bundle(stages, "a-street", street, true);
+    snprintf(street, sizeof street, STREET, "gone");
+    bundle(stages, "b-street", street, true);
+    bundle(stages, "shore", SHORE, true);
+    memset(recomp_memory(0x00695978u, 0x47u), 0xff, 0x47u);
+    CHECK(recomp_custom_stages_install(mods) == 3u);
+    recomp_custom_stages_write_partners();
+    CHECK(*u8(0x00695978u + 66u) == 68u && *u8(0x00695978u + 67u) == 0xffu && *u8(0x00695978u + 68u) == 0xfeu &&
+        *u8(0x00695978u) == 0xffu);
+    CHECK(recomp_custom_stage_id(0u) == 66u && recomp_custom_stage_id(1u) == 67u && recomp_custom_stage_id(2u) == 0xffu &&
+        recomp_custom_stage_is_custom(68u));
+
+    *u8(0x008783a9u) = 0u;
+    *u8(0x0087d570u) = 0u;
+    uint8_t *load = u8(0x008a3fecu);
+    for (uint8_t id = 66u; id <= 68u; ++id) {
+        load[0] = 0u; load[2] = id; load[3] = 0xffu;
+        CHECK(call(0x000d42c0u, 0u, 0u) == 0u);
+        CHECK(*u8(0x00200000u + 8u + SUBAREA_SIZE + 50u) == (id == 67u ? 0x12u : 0x16u));
+        CHECK(call(0x001441b0u, bits(16.0f), bits(-20.0f)) == (id == 68u ? 0u : 3u)); /* no fall leaves the shore */
+        CHECK(call(0x001441b0u, bits(1.0f), bits(-20.0f)) == (id == 68u ? 0u : 2u));
+        CHECK(call(0x001441b0u, bits(1.0f), bits(-9.0f)) == (id == 68u ? 0u : 1u));
+    }
+    *u8(0x0087cfa4u) = 1u;
+    CHECK(call(0x001441b0u, 0u, 0u) == 0x41b0u);
+
+    /* Fights start where the stage says. */
+    CHECK(call(0x000c3db0u, 68u, 0u) == 0x3db0u && call(0x000c3db0u, 1u, 0u) == 0x3db0u);
+    load[0] = 0u; load[2] = 66u;
+    CHECK(call(0x000d42c0u, 0u, 0u) == 0u);
+    const uint32_t set = call(0x000c3db0u, 66u, 0u);
+    CHECK(set == ((0x00200000u + COLLISION_SIZE + 15u) & ~15u) && *u8(set) == 66u && *u8(set + 1u) == 0xffu && *u8(set + 2u) == 2u);
+    const uint32_t start = *u32(set + 4u);
+    CHECK(f32(start) == 0.0f && f32(start + 12u) == 2.0f && f32(start + 16u) == 3.0f && f32(start + 20u) == -4.5f &&
+        *u32(start + 24u) == 0xc000u && f32(start + 28u) == 1.5f);
+}
+
 int main(void)
 {
     for (unsigned i = 0u; i < REGION_COUNT; ++i) regions[i].data = calloc(regions[i].size, 1u);
@@ -815,6 +881,7 @@ int main(void)
     test_failed_load();
     test_glow_taps();
     test_screen(mods);
+    test_partners(root);
     recomp_custom_stages_shutdown();
     CHECK(recomp_custom_stages_count() == 0u && recomp_custom_stages_digest() == 0u);
     CHECK(call(0x00101d60u, 67u, 1u) == 0x1d60u);

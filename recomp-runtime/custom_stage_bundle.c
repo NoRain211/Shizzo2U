@@ -395,6 +395,20 @@ static void parse_model(Json *j, CustomModel *m)
     model_basis(rot, sc, m->basis);
 }
 
+static void parse_next_area(Json *j, CustomNextArea *n)
+{
+    char key[32];
+    bool first = true;
+    n->min_x = -INFINITY;
+    n->max_z = INFINITY;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "to") == 0) n->to = (uint8_t)json_uint(j, CUSTOM_AREA_MAX - 1u);
+        else if (strcmp(key, "min_x") == 0) n->min_x = (float)json_number(j);
+        else if (strcmp(key, "max_z") == 0) n->max_z = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+}
+
 static void parse_area(Json *j, CustomArea *a)
 {
     char key[32];
@@ -412,7 +426,15 @@ static void parse_area(Json *j, CustomArea *a)
         else if (strcmp(key, "subarea_index") == 0) a->subarea_index = json_uint(j, CUSTOM_BIN_LIMIT / 4u);
         else if (strcmp(key, "wall_count") == 0) a->wall_count = json_uint(j, CUSTOM_BIN_LIMIT / 8u);
         else if (strcmp(key, "allow_fall") == 0) a->allow_fall = json_bool(j);
-        else if (strcmp(key, "danger_walls") == 0) a->danger_walls = json_bool(j);
+        else if (strcmp(key, "next") == 0) {
+            bool each = true;
+            while (json_element(j, &each)) {
+                CustomNextArea next = {0};
+                parse_next_area(j, &next);
+                if (a->next_count == CUSTOM_NEXT_AREA_MAX) json_fail(j);
+                else a->next[a->next_count++] = next;
+            }
+        } else if (strcmp(key, "danger_walls") == 0) a->danger_walls = json_bool(j);
         else if (strcmp(key, "danger_slam") == 0) a->danger_slam = json_bool(j);
         else json_skip(j, 0u);
     }
@@ -431,6 +453,20 @@ static void parse_transition(Json *j, CustomTransition *t)
         else if (strcmp(key, "swap_slot") == 0) t->swap_slot = json_int(j, 0, 1);
         else if (strcmp(key, "mode_override") == 0) t->mode_override = json_int(j, -128, 127);
         else if (strcmp(key, "skip_xform") == 0) t->skip_xform = json_int(j, 0, 1);
+        else json_skip(j, 0u);
+    }
+}
+
+static void parse_start(Json *j, CustomStart *start)
+{
+    char key[32];
+    bool first = true;
+    start->distance = 2.0f;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "x") == 0) start->x = (float)json_number(j);
+        else if (strcmp(key, "z") == 0) start->z = (float)json_number(j);
+        else if (strcmp(key, "yaw") == 0) start->yaw = json_uint(j, 0xffffu);
+        else if (strcmp(key, "distance") == 0) start->distance = (float)json_number(j);
         else json_skip(j, 0u);
     }
 }
@@ -1621,6 +1657,8 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s,
     while (json_member(j, &first, key, sizeof key)) {
         bool each = true;
         if (strcmp(key, "name") == 0) json_string(j, s->name, sizeof s->name);
+        else if (strcmp(key, "partner") == 0) json_string(j, s->partner, sizeof s->partner);
+        else if (strcmp(key, "lower") == 0) s->lower = json_bool(j);
         else if (strcmp(key, "tag_mode_allowed") == 0) s->tag_allowed = json_bool(j);
         else if (strcmp(key, "sfx_bank_stage_id") == 0)
             s->sfx_bank = (uint8_t)json_uint(j, CUSTOM_RETAIL_STAGE_LIMIT - 1u);
@@ -1650,6 +1688,11 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s,
             while (json_element(j, &each)) {
                 if (s->transition_count == CUSTOM_TRANSITION_MAX) return "more than 16 transitions";
                 parse_transition(j, &s->transitions[s->transition_count++]);
+            }
+        } else if (strcmp(key, "starts") == 0) {
+            while (json_element(j, &each)) {
+                if (s->start_count == CUSTOM_START_MAX) return "more than 8 starts";
+                parse_start(j, &s->starts[s->start_count++]);
             }
         } else if (strcmp(key, "effects") == 0) {
             const char *why = parse_effects(j, &s->effects);
@@ -1745,6 +1788,7 @@ static bool load_bundle(const char *folder, const char *mod, const char *slug, u
         if (!collision_valid(bin, bin_size, &s->areas[i])) why = "collision.bin does not hold an area's data";
     if (why == NULL) {
         s->id = id;
+        snprintf(s->slug, sizeof s->slug, "%s", slug);
         if (s->name[0] == '\0') snprintf(s->name, sizeof s->name, "%s", slug);
         if (thumb_4x3[0] != '\0') join(s->thumb_4x3_path, sizeof s->thumb_4x3_path, folder, thumb_4x3);
         if (thumb_16x9[0] != '\0') join(s->thumb_16x9_path, sizeof s->thumb_16x9_path, folder, thumb_16x9);
@@ -1765,6 +1809,31 @@ static bool load_bundle(const char *folder, const char *mod, const char *slug, u
     free(xpr);
     free(bin);
     return why == NULL;
+}
+
+/* A stage with a "partner" and the stage of that folder name fall into each other. An upper stage whose partner
+   did not load would wait for it forever (0xc91e0), so its falls are closed. */
+static void link_partners(CustomStage *stages, unsigned count)
+{
+    for (unsigned i = 0u; i < count; ++i) {
+        CustomStage *s = &stages[i];
+        if (s->partner[0] == '\0') continue;
+        for (unsigned k = 0u; k < count; ++k) {
+            if (k == i || !stages[k].lower || stages[k].partner_id != 0u || strcmp(stages[k].slug, s->partner) != 0) continue;
+            s->partner_id = stages[k].id;
+            stages[k].partner_id = s->id;
+            break;
+        }
+        if (s->partner_id != 0u) continue;
+        fprintf(stderr, "recomp stages: %s has no falls: its lower stage %s is not installed\n", s->slug, s->partner);
+        for (unsigned a = 0u; a < s->area_count; ++a) {
+            const CustomArea *area = &s->areas[a];
+            const uint32_t sub = custom_stage_le32(s->collision + area->subarea_index * 4u);
+            uint8_t *walls = s->collision + sub + custom_stage_le32(s->collision + sub + 8u);
+            for (uint32_t w = 0u; w < area->wall_count; ++w)
+                if (walls[w * 8u + 6u] == 0x16u || walls[w * 8u + 6u] == 0x21u) walls[w * 8u + 6u] = 0x12u;
+        }
+    }
 }
 
 unsigned custom_stage_scan_mods(const char *mods_root, CustomStage out[CUSTOM_STAGE_MAX],
@@ -1799,6 +1868,7 @@ unsigned custom_stage_scan_mods(const char *mods_root, CustomStage out[CUSTOM_ST
         free_names(&slugs);
     }
     free_names(&mods);
+    link_partners(out, count);
     *digest_out = count != 0u ? hash : 0u;
     return count;
 }

@@ -418,12 +418,21 @@ Suggested `stage.json` schema (tiered by milestone):
 - **Collision (Milestone 1):**
   - `areas[]`: per-area `{grid_w, grid_h, cell_size, height_scale, base_y,
     min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall,
-    danger_walls, danger_slam}`.
-  - `spawns`: P1/P2/Tag starting positions and yaw per area.
+    danger_walls, danger_slam, next}`. `allow_fall` is for an area a fall only
+    passes through, such as a slope. `next[]` (up to 4 of `{to, min_x, max_z}`)
+    is the area a fall from here leads to: the first whose limits hold the
+    fighter (`0x001441b0`). A fall starts at a wall of type `0x16`.
+  - `starts[]` (up to 8 of `{x, z, yaw, distance}`): where a fight can start, the
+    middle between the fighters (`battle_find_spawn_set` `0x000c3db0`). The game
+    picks one at random; without any, fights start at the origin.
 - **Transitions & hazards (Milestone 3):**
-  - `transitions[]`: `{from_area, to_stage_slug_or_self, to_area, dx, dy, dz,
-    yaw, trigger_zone}` — feeds `stage_area_shift_lookup` and partner slot
-    preloading.
+  - `transitions[]`: `{from_area, dx, dy, dz, yaw, swap_slot, mode_override,
+    skip_xform}` — feeds `stage_area_shift_lookup`. `from_area` is the area being
+    entered. `mode_override: 2` stays in the stage; `swap_slot: 1` goes to its partner.
+  - `partner`: the folder name of the stage below. Both take a stage id, and the
+    game loads the lower one into the other slot. If it is not installed, the upper
+    stage's drops become walls.
+  - `lower: true`: a stage that only a fall reaches. Stage Select leaves it out.
   - `breakables[]`: `{wall_type_or_id, intact_model, broken_model, sfx_id,
     unlock_area}` — feeds `FUN_0014a260`.
 
@@ -655,10 +664,12 @@ have been played; the others get a small default arena:
 | `AQU` | Tatami | `POL` | Opera House |
 | `CP` | Casino Street | `RAY` | The Crash Club |
 | `KYR` | Kyoto Room | `TS2` | Temple Hall |
-| `NY` | Dojo | | |
+| `NY` | Dojo | `MK` | Seaside Market, with `MK2`, the beach below it |
 
-To fit another, add its outline to `ARENAS` (convex, clockwise from above) and
-its name to `DOA4_STAGE_META`. The floor must be flat. `origin` moves a stage
+Convert `MK` and `MK2` into folders named `doa4-mk` and `doa4-mk2`. Together they
+take two of the eight custom stage ids. Their floors and walls come whole from
+`S*_DAT.BIN` (`tools/doa4_collision.py`). To fit another flat one, add its outline to `ARENAS` (convex, clockwise from above) and
+its name to `DOA4_STAGE_META`. `origin` moves a stage
 whose fight is not at its origin.
 
 - **Draw states.** A DOA4 draw carries fog (`+0x34`), blend (`+0x50`, factors
@@ -709,7 +720,7 @@ whose fight is not at its origin.
   at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage. `CP`, `RAY`, `TS2` and `NY`
   take them from DOA4's collision files (`S*_DAT.BIN`). Those of `AQU`, `POL`
   and `KYR` belong to other arenas, so their walls are measured. The Dojo's
-  screens break (section 4.1); other walls that break and ledges to fall from
+  screens break and Seaside Market has ledges to fall from (section 4.1); others
   stay solid. The outer walls of the rooms in `effects.room` use the next type up
   (`0x11`, `0x13`), which does the same to a fighter and holds the camera too.
   The Dojo's screens and posts let it through, or it jams between them and a wall.
@@ -995,10 +1006,30 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   and 11 outdoor swaying trees/cloth (`0x82655c08`/`0x82655f58`/`0x82656480`)
   are `not converted`.
 
+**Seaside Market (`MK`, `MK2`) scripts.** Stage IDs `14` and `22` (vtables
+`0x8228b818`, `0x8228c390`; partner table `0x82c49ddc`). One set of coordinates
+holds both, so no fall shifts anything (`0x82c2a3e0`).
+- Four levels: the street (area 0), the stairs below the open ledge (area 1), the
+  beach (area 2, 4, 5) and the awning under the three railings (area 3): `converted`.
+  A fighter knocked over the ledge tumbles down the stairs to the beach; one knocked over a
+  railing falls past the awning. The fight goes on there, and so does the next round.
+  DOA4's next areas are at `0x82633148` and `0x82661028`, its walls' types as in
+  `tools/doa4_collision.py`.
+- The stairs' floor goes on beside the stairs, down to where the fall goes on: DOA2U's bodies roll wide of
+  DOA4's.
+- Five fight starts (`0x82c55770`): `converted` via `starts`.
+- Carts, pennants, flags, palms (a trunk and 18 to 21 fronds each), loungers: placed
+  by code in DOA4, baked where they stand (`converted`, without their sway).
+- Camera: what stands between it and a fighter fades by DOA4's own volumes, an XVP block of
+  `S*_DAT.BIN`, one per group of objects (`FADE_GROUPS`): `converted` via `effects.fade`.
+- `Not converted`: the nine stalls, the carts and the barrels that break (they stand as solid
+  walls), vendors, chickens, gulls, balloons of the beach, shore foam and the sea's own shader,
+  splashes, the coconut, and the awning's bounce.
+
 **Stage Select pictures.** `tools/convert_doa4_stage.py` extracts DOA4's own 4:3
 and 16:9 Stage Select pictures from `spr.afs` (`spStgN.xpr` and `spStgW.xpr`,
 Group 8 sprite defs at `0x82c5e5b8` and stage table at `0x82c22ac8`) for the
-four selectable stages (`RAY`, `CP`, `NY`, `AQU`), crops the `135×96`
+five selectable stages (`RAY`, `CP`, `NY`, `AQU`, `MK`), crops the `135×96`
 opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
 `180×96` square pixels), and writes `thumb_4x3.png` and `thumb_16x9.png` beside
 `stage.json`. `TS2` and `KYR` are non-selectable sub-areas in DOA4, and

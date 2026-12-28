@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Turn DOA4's own stage collision (S*_DAT.BIN) into the custom stage runtime's collision.bin (docs/stages.md, 1.3 B)."""
+
+from __future__ import annotations
+
+import math
+import struct
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+CELL = 0.25
+OUTSIDE = 0xF
+DROP_EDGE = 0x16
+STALL_FRONT = 0x23
+# DOA4 wall type -> DOA2U wall type. 0x21 (a ledge) and 0x26 (a railing to fall over) are DOA2U's drop edge, as in the
+# White Storm; its own 0x26 is a danger wall.
+WALL_TYPES = {0x10: 0x10, 0x1C: 0x10, 0x12: 0x12, 0x17: 0x12, 0x1A: 0x12, 0x1F: 0x12, 0x22: 0x12, STALL_FRONT: 0x12,
+              0x24: 0x12, 0x21: DROP_EDGE, 0x26: DROP_EDGE}
+# DOA4's wall groups: a set bit is an open one. 1 and 11 are open when the fight starts; a broken stall opens its own.
+AT_START, ALL_OPEN = 0x401, 0xFFF
+
+Point = Tuple[float, float]
+
+
+class Level(NamedTuple):
+    """One floor of a stage: a chunk of S*_DAT.BIN, with the counts that DOA4's code passes beside it."""
+    chunk: int
+    vertices: int
+    triangles: int
+    walls: int
+    box: Tuple[int, int, int, int]  # min x, max x, min z, max z
+    height_scale: float
+    starts: Tuple[Point, ...] = ()  # only what a fighter reaches from here; none: all of the floor
+    max_x: float = math.inf         # walls past it are out of reach
+    allow_fall: bool = False        # a fall only passes through
+    zones: Optional[Dict[int, int]] = None  # DOA4 floor tag -> DOA2U zone: 6 a ledge throw's strip, 7 the fall goes on
+    next: Tuple[Dict[str, object], ...] = ()
+    downhill: Optional[Point] = None  # a slope's direction: beside its floor it goes on, at the same height and zone
+
+
+# Seaside Market (stage 0x0e) and the beach below it (0x16), in one set of coordinates. The bind functions are 0x82632928,
+# 0x82632af8, 0x826454a8 and 0x82645660, the fight starts 0x82c55770, the next areas 0x82633148 and 0x82661028.
+_BEACH_NEXT = ({"to": 4},)
+_BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT)
+# The awning has no zone in DOA4, whose fighters bounce on from it.
+_AWNING = Level(1, 4, 2, 0, (6, 36, -20, -10), 1024.0, allow_fall=True, zones={0: 7}, next=_BEACH_NEXT)
+AREAS: Dict[str, Tuple[Level, ...]] = {
+    "MK": (
+        Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
+              ((-0.67, -0.25),), max_x=22.7,
+              next=({"to": 3, "min_x": 4.0}, {"to": 2, "max_z": -13.0}, {"to": 1})),
+        Level(1, 0x10, 0xE, 0x17, (-19, 6, -28, 0), 512.0, allow_fall=True, zones={6: 6, 7: 7}, next=({"to": 2},),
+              downhill=(-0.2281, -0.9736)),
+    ),
+    # By DOA4's area numbers. Every one but the awning is the beach.
+    "MK2": (_BEACH, _BEACH, _BEACH, _AWNING, _BEACH, _BEACH),
+}
+# Where a fight can start: x, z, heading, distance (0x82c55770). None starts on the beach.
+STARTS = {"MK": ((-0.67, -0.25, 0x0000, 2.0), (-1.6, -2.97, 0xC000, 2.0), (-0.3, -2.73, 0x4E38, 2.0),
+                 (-13.3, 4.11, 0xC000, 2.0), (16.69, -2.35, 0x8000, 2.0))}
+
+
+class _Wall(NamedTuple):
+    a: Point
+    b: Point
+    kind: int
+    ident: int
+
+
+class _Chunk(NamedTuple):
+    vertices: List[Tuple[float, float, float]]
+    triangles: List[Tuple[int, int, int, int]]
+    corners: List[Point]
+    walls: List[Tuple[int, ...]]
+
+
+def _read_chunk(dat: bytes, level: Level) -> _Chunk:
+    base = struct.unpack_from(">I", dat, 4 * level.chunk)[0]
+    offsets = struct.unpack_from(">10I", dat, base)
+
+    def rows(table: int, layout: str, size: int, count: int):
+        return [struct.unpack_from(layout, dat, base + offsets[table] + size * i) for i in range(count)]
+
+    walls = rows(4, ">3H6B", 12, level.walls)
+    corners = rows(3, ">3f", 12, max((max(wall[:2]) for wall in walls), default=-1) + 1)
+    return _Chunk(rows(0, ">3f", 16, level.vertices), rows(1, ">4H", 8, level.triangles),
+                  [(x, z) for x, _, z in corners], walls)
+
+
+def _wall_kind(wall: Sequence[int], open_groups: int) -> int:
+    """The type a wall has while these groups are open (DOA4 0x825435e8); 0 is none."""
+    closed, opened, _, group, other = wall[3:8]
+
+    def is_open(g: int) -> bool:
+        return g > 0 and bool(open_groups >> (g - 1) & 1)
+
+    if group == other:
+        return closed if group == 0 or is_open(group) else 0
+    if is_open(group):
+        return 0 if is_open(other) else closed
+    return opened if is_open(other) else 0
+
+
+def _walls(chunk: _Chunk, open_groups: int) -> List[_Wall]:
+    """What stops a fighter, each wall in the order that has the arena on its left."""
+    out = []
+    for wall in chunk.walls:
+        kind = _wall_kind(wall, open_groups)
+        if kind < 0xF or kind == 0xFE:
+            continue
+        a, b = chunk.corners[wall[0]], chunk.corners[wall[1]]
+        if 0x4000 < (wall[2] - _yaw(a, b)) & 0xFFFF < 0xC000:
+            a, b = b, a
+        out.append(_Wall(a, b, kind, wall[5]))
+    return out
+
+
+def _yaw(a: Point, b: Point) -> int:
+    return round(math.atan2(a[1] - b[1], b[0] - a[0]) * 65536 / math.tau) & 0xFFFF
+
+
+def _cells(low: float, high: float, origin: float, count: int) -> range:
+    """The grid lines between two places."""
+    return range(max(math.ceil((low - origin) / CELL - 1e-5), 0), min(math.floor((high - origin) / CELL + 1e-5) + 1, count))
+
+
+def _floor(chunk: _Chunk, box, width: int, height: int) -> Dict[Tuple[int, int], Tuple[float, int]]:
+    """The highest floor over each grid point, and its tag."""
+    floor: Dict[Tuple[int, int], Tuple[float, int]] = {}
+    for *corners, tag in chunk.triangles:
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = (chunk.vertices[i] for i in corners)
+        d = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
+        if abs(d) < 1e-7:
+            continue
+        for i in _cells(min(ax, bx, cx), max(ax, bx, cx), box[0], width):
+            x = box[0] + i * CELL - ax
+            for j in _cells(min(az, bz, cz), max(az, bz, cz), box[2], height):
+                z = box[2] + j * CELL - az
+                u, v = (x * (cz - az) - (cx - ax) * z) / d, ((bx - ax) * z - x * (bz - az)) / d
+                if min(u, v) < -1e-6 or u + v > 1 + 1e-6:
+                    continue
+                y = ay + u * (by - ay) + v * (cy - ay)
+                if (i, j) not in floor or y > floor[i, j][0]:
+                    floor[i, j] = y, tag >> 8
+    return floor
+
+
+def _side(a: Point, b: Point, p: Point) -> float:
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+
+def _blocked_steps(walls: Sequence[_Wall], box, width: int, height: int) -> set:
+    """The steps between neighbouring grid points, as (i, j, di, dj), that a wall crosses."""
+    blocked = set()
+    for a, b, *_ in walls:
+        (x0, x1), (z0, z1) = sorted((a[0], b[0])), sorted((a[1], b[1]))
+        for i in _cells(x0 - CELL, x1 + CELL, box[0], width):
+            for j in _cells(z0 - CELL, z1 + CELL, box[2], height):
+                p = box[0] + i * CELL, box[2] + j * CELL
+                for di, dj in ((1, 0), (0, 1)):
+                    q = p[0] + di * CELL, p[1] + dj * CELL
+                    if (_side(a, b, p) < 0) != (_side(a, b, q) < 0) and _side(p, q, a) * _side(p, q, b) <= 0:
+                        blocked |= {(i, j, di, dj), (i + di, j + dj, -di, -dj)}
+    return blocked
+
+
+def _reached(floor, blocked, starts) -> set:
+    seen = {start for start in starts if start in floor}
+    todo = list(seen)
+    while todo:
+        i, j = todo.pop()
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            there = i + di, j + dj
+            if there in floor and there not in seen and (i, j, di, dj) not in blocked:
+                seen.add(there)
+                todo.append(there)
+    return seen
+
+
+def _spread(heights: Dict[Tuple[int, int], float], width: int, height: int) -> None:
+    """Carry the heights outward: the game blends four cells (0x146e90), so an empty one would pull down the floor
+    beside a wall."""
+    edge = list(heights)
+    while edge:
+        ring = {}
+        for i, j in edge:
+            for there in ((i + di, j + dj) for di in (-1, 0, 1) for dj in (-1, 0, 1)):
+                if there in heights or there in ring or not (0 <= there[0] < width and 0 <= there[1] < height):
+                    continue
+                near = [heights[k] for di in (-1, 0, 1) for dj in (-1, 0, 1)
+                        if (k := (there[0] + di, there[1] + dj)) in heights]
+                ring[there] = sum(near) / len(near)
+        heights.update(ring)
+        edge = list(ring)
+
+
+def _widen(floor: Dict[Tuple[int, int], Tuple[float, int]], width: int, height: int, downhill: Point) -> None:
+    """Carry a slope's floor sideways, so that a body that leaves it still tumbles down to where the fall goes on."""
+    def row(i: int, j: int) -> int:
+        return round(i * downhill[0] + j * downhill[1])
+
+    rows: Dict[int, List[Tuple[float, int]]] = {}
+    for at, cell in floor.items():
+        rows.setdefault(row(*at), []).append(cell)
+    for i in range(width):
+        for j in range(height):
+            if (i, j) not in floor and (cells := rows.get(row(i, j))):
+                tags = [tag for _, tag in cells]
+                floor[i, j] = sum(y for y, _ in cells) / len(cells), max(set(tags), key=tags.count)
+
+
+def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
+    steps = max(2, int(math.dist(wall.a, wall.b) / 0.1))
+    for k in range(steps + 1):
+        x, z = (a + (b - a) * k / steps for a, b in zip(wall.a, wall.b))
+        i, j = int((x - min_x) / CELL), int((z - min_z) / CELL)
+        if any((i + di, j + dj) in play for di in range(-1, 3) for dj in range(-1, 3)):
+            return True
+    return False
+
+
+def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
+    """One sub-area of collision.bin and the numbers stage.json gives with it."""
+    chunk, box = _read_chunk(dat, level), level.box
+    width, height = (round((box[k + 1] - box[k]) / CELL) + 1 for k in (0, 2))
+    floor = _floor(chunk, box, width, height)
+    # Where a stall stands is out of reach until it breaks, but its floor and what is behind it are there from the start.
+    broken = _walls(chunk, ALL_OPEN)
+    walls = _walls(chunk, AT_START)
+    walls += [wall for wall in broken if wall not in walls]
+    play = set(floor)
+    if level.starts:
+        starts = [(round((x - box[0]) / CELL), round((z - box[2]) / CELL)) for x, z in level.starts]
+        play = _reached(floor, _blocked_steps(broken, box, width, height), starts)
+
+    # Keep what is in play, with two cells to spare, or a slope's whole box.
+    i0, i1 = (0, width) if level.downhill else (max(min(i for i, _ in play) - 2, 0), min(max(i for i, _ in play) + 3, width))
+    j0, j1 = max(min(j for _, j in play) - 2, 0), min(max(j for _, j in play) + 3, height)
+    width, height = i1 - i0, j1 - j0
+    min_x, min_z = box[0] + i0 * CELL, box[2] + j0 * CELL
+    floor = {(i - i0, j - j0): floor[i, j] for i, j in play}
+    heights = {at: y for at, (y, _) in floor.items()}
+    if level.downhill:
+        _widen(floor, width, height, level.downhill)
+        heights = {at: y for at, (y, _) in floor.items()}
+    base_y = math.floor(min(heights.values()) * 4) / 4
+    top = max(heights.values()) + 4.0
+    _spread(heights, width, height)
+    cells = bytearray()
+    for i in range(width):
+        for j in range(height):
+            zone = (level.zones or {}).get(floor[i, j][1], 0) if (i, j) in floor else OUTSIDE
+            value = round((heights[i, j] - base_y) * level.height_scale)
+            if not 0 <= value < 0x1000:
+                raise ValueError(f"floor height {heights[i, j]:.2f} does not fit height_scale {level.height_scale}")
+            cells += struct.pack("<H", zone << 12 | value)
+    cells += bytes(-len(cells) % 4)
+
+    # The stalls come first, each one's front in a run, for props that open walls.
+    kept = sorted((wall for wall in walls if max(wall.a[0], wall.b[0]) <= level.max_x
+                   and (level.downhill or _touches(wall, floor.keys(), min_x, min_z))),
+                  key=lambda wall: (wall.kind != STALL_FRONT, wall.ident if wall.kind == STALL_FRONT else 0))
+    corners: Dict[Point, int] = {}
+    segments = b""
+    for a, b, kind, _ in kept:
+        ends = [corners.setdefault((round(x, 4), round(z, 4)), len(corners)) for x, z in (a, b)]
+        segments += struct.pack("<3HBB", *ends, _yaw(a, b), WALL_TYPES[kind], 0)
+    vertices = b"".join(struct.pack("<3f", x, top, z) for x, z in corners)
+    at = 16 + len(cells)
+    data = struct.pack("<4I", 16, at, at + len(vertices), at + len(vertices) + len(segments)) + cells + vertices + segments
+    return data + bytes(-len(data) % 16), {
+        "grid_w": width, "grid_h": height, "cell_size": CELL, "height_scale": level.height_scale, "base_y": base_y,
+        "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
+        "wall_count": len(kept), "allow_fall": level.allow_fall,
+    }
+
+
+def build_collision(dat: bytes, areas: Sequence[Level]) -> Tuple[bytes, List[Dict[str, object]]]:
+    """collision.bin and stage.json's "areas". Areas that are the same level share its data."""
+    levels = list(dict.fromkeys(level.chunk for level in areas))
+    built = [build_level(dat, next(level for level in areas if level.chunk == chunk)) for chunk in levels]
+    table, parts = [], b""
+    head = 4 * _whole_row(len(levels))
+    for data, _ in built:
+        table.append(head + len(parts))
+        parts += data
+    rows = []
+    for level in areas:
+        index = levels.index(level.chunk)
+        rows.append({"subarea_index": index, **built[index][1], **({"next": list(level.next)} if level.next else {})})
+    return struct.pack(f"<{head // 4}I", *table, *[0] * (head // 4 - len(table))) + parts, rows
+
+
+def _whole_row(value: int) -> int:
+    return (value + 3) & ~3

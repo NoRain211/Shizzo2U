@@ -29,8 +29,10 @@ unsigned recomp_custom_stages_install(const char *mods_root);
 void recomp_custom_stages_shutdown(void);
 unsigned recomp_custom_stages_count(void);
 bool recomp_custom_stage_is_custom(uint8_t stage_id);
-/* The stage id of the index'th custom stage, or 0xff past the last. */
+/* The stage id of the index'th custom stage, or 0xff past the last and for a lower stage, which only a fall reaches. */
 uint8_t recomp_custom_stage_id(unsigned index);
+/* Once the game's image is in guest memory: tell it which stage lies below which. */
+void recomp_custom_stages_write_partners(void);
 /* The manifest's name, or NULL for a retail stage id. */
 const char *recomp_custom_stage_name(uint8_t stage_id);
 bool recomp_custom_stage_tag_allowed(uint8_t stage_id);

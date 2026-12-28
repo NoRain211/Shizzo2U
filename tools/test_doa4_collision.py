@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""doa4_collision.py on a made-up S*_DAT.BIN: a sloping floor with a wall, a stall, a ledge and an open wall group."""
+
+from __future__ import annotations
+
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doa4_collision as collision  # noqa: E402
+
+
+def _dat(vertices, triangles, corners, walls) -> bytes:
+    tables = {
+        0: b"".join(struct.pack(">3f4x", *v) for v in vertices),
+        1: b"".join(struct.pack(">4H", *t) for t in triangles),
+        3: b"".join(struct.pack(">3f", x, 0.0, z) for x, z in corners),
+        4: b"".join(struct.pack(">3H6B", a, b, collision._yaw(corners[a], corners[b]), kind, 0, ident, group, other, 0)
+                    for a, b, kind, ident, group, other in walls),
+    }
+    offsets, body = [40] * 10, b""
+    for table, data in tables.items():
+        offsets[table] = 40 + len(body)
+        body += data
+    return struct.pack(">4I", 16, 0, 0, 0) + struct.pack(">10I", *offsets) + body
+
+
+# 8 m along x by 4 m along z, rising 1 m with x. Tag 6 on one half, 7 on the other.
+_FLOOR = [(0.0, 0.0, 0.0), (8.0, 1.0, 0.0), (8.0, 1.0, 4.0), (0.0, 0.0, 4.0)]
+_TRIANGLES = [(0, 1, 2, 0x600), (0, 2, 3, 0x700)]
+_CORNERS = [(4.0, -1.0), (4.0, 5.0), (0.5, 0.5), (3.5, 0.5), (1.0, 3.0), (2.0, 3.0)]
+
+
+def _level(walls: int, **more) -> collision.Level:
+    return collision.Level(0, 4, 2, walls, (-1, 9, -1, 5), 512.0, **more)
+
+
+def _walls(data: bytes, row) -> list:
+    at = struct.unpack_from("<3I", data)[2]
+    return [struct.unpack_from("<3HBB", data, at + 8 * i) for i in range(row["wall_count"])]
+
+
+def _cell(data: bytes, row, x: float, z: float) -> tuple:
+    i, j = round((x - row["min_x"]) / 0.25), round((z - row["min_z"]) / 0.25)
+    value = struct.unpack_from("<H", data, 16 + 2 * (i * row["grid_h"] + j))[0]
+    return value >> 12, (value & 0xFFF) / row["height_scale"] + row["base_y"]
+
+
+class TestDoa4Collision(unittest.TestCase):
+    def test_floor_and_what_a_fighter_reaches(self) -> None:
+        dat = _dat(_FLOOR, _TRIANGLES, _CORNERS, [(0, 1, 0x12, 1, 0, 0)])
+        data, row = collision.build_level(dat, _level(1, starts=((1.0, 1.0),)))
+        self.assertAlmostEqual(_cell(data, row, 2.0, 2.0)[1], 0.25, places=2)
+        self.assertEqual(_cell(data, row, 2.0, 2.0)[0], 0)
+        self.assertLess(row["max_x"], 5.0)  # the other side of the wall is left out
+        zone, height = _cell(data, row, row["max_x"], 2.0)
+        self.assertEqual(zone, collision.OUTSIDE)
+        self.assertAlmostEqual(height, 0.5, delta=0.05)  # and holds the height beside it
+        (a, b, yaw, kind, _), = _walls(data, row)
+        self.assertEqual(kind, 0x12)
+        self.assertEqual(yaw, collision._yaw(_CORNERS[0], _CORNERS[1]))
+
+    def test_walls_by_type_and_group(self) -> None:
+        walls = [(2, 3, 0x26, 9, 0, 0), (4, 5, collision.STALL_FRONT, 3, 2, 0), (0, 1, 0x10, 4, 3, 3), (0, 1, 5, 7, 0, 0)]
+        data, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, walls), _level(4))
+        # The stall's front comes first; a wall of a closed group is there once it opens; type 5 stops nobody.
+        self.assertEqual([wall[3] for wall in _walls(data, row)], [0x12, collision.DROP_EDGE, 0x10])
+
+    def test_a_slope_goes_on_beside_its_floor(self) -> None:
+        level = _level(0, zones={6: 6, 7: 7}, downhill=(-1.0, 0.0), allow_fall=True)
+        data, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), level)
+        self.assertTrue(row["allow_fall"])
+        for z in (row["min_z"], row["max_z"]):
+            zone, height = _cell(data, row, 4.0, z)
+            self.assertIn(zone, (6, 7))
+            self.assertAlmostEqual(height, 0.5, delta=0.01)
+        self.assertEqual(_cell(data, row, -1.0, 2.0)[0], collision.OUTSIDE)
+
+    def test_areas_share_a_level(self) -> None:
+        level = _level(0, next=({"to": 4},))
+        data, rows = collision.build_collision(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), (level, level))
+        self.assertEqual([row["subarea_index"] for row in rows], [0, 0])
+        self.assertEqual(rows[1]["next"], [{"to": 4}])
+        self.assertEqual(struct.unpack_from("<I", data)[0], 16)
+
+    def test_a_height_too_large_for_the_scale(self) -> None:
+        with self.assertRaisesRegex(ValueError, "does not fit"):
+            collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), _level(0)._replace(height_scale=8192.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

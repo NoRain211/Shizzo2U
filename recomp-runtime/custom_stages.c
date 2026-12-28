@@ -63,10 +63,12 @@ static const uint8_t CUSTOM_STAGE_IDS[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 7
 extern void sub_00039390(void);
 extern void sub_000D42C0(void);
 extern void sub_000D46F0(void);
+extern void sub_000C3DB0(void);
 extern void sub_00100E50(void);
 extern void sub_00101B80(void);
 extern void sub_00101D60(void);
 extern void sub_00143B10(void);
+extern void sub_001441B0(void);
 extern void sub_00144660(void);
 extern void sub_0014C430(void);
 extern void sub_00116C30(void);
@@ -120,7 +122,17 @@ bool recomp_custom_stage_is_custom(uint8_t stage_id) { return find_stage(stage_i
 
 uint8_t recomp_custom_stage_id(unsigned index)
 {
-    return index < stage_count ? stages[index].id : 0xffu;
+    return index < stage_count && !stages[index].lower ? stages[index].id : 0xffu;
+}
+
+/* g_stage_partner_ids (0x695978): the lower stage's id, -2 for a lower stage, -1 for one alone. The game loads the
+   partner beside a stage and swaps the slots in a fall. */
+void recomp_custom_stages_write_partners(void)
+{
+    enum { STAGE_PARTNERS = 0x00695978u };
+    for (unsigned i = 0u; i < stage_count; ++i)
+        *recomp_memory(STAGE_PARTNERS + stages[i].id, 1u) =
+            stages[i].partner_id == 0u ? 0xffu : stages[i].lower ? 0xfeu : stages[i].partner_id;
 }
 
 const char *recomp_custom_stage_name(uint8_t stage_id)
@@ -309,6 +321,46 @@ static void custom_stage_collision_area(void)
     const uint8_t area = guest_byte(STAGE_AREA);
     *recomp_memory(STAGE_COLLISION_AREA, 1u) = (uint8_t)(area < s->area_count ? area : s->area_count - 1u);
     kernel_return_caller_cleanup(0u);
+}
+
+/* battle_find_spawn_set (0xc3db0, cdecl (stage id, variant)): where a fight can start. The game picks one at random.
+   The set goes behind the stage's own collision data, in the slot's buffer. */
+static void custom_stage_starts(void)
+{
+    for (uint32_t slot = 0u; slot < 2u; ++slot) {
+        const CustomStage *s = slot_stage(slot);
+        if (s == NULL || s->id != (uint8_t)kernel_arg(1u) || s->start_count == 0u) continue;
+        const uint32_t offset = ((uint32_t)s->collision_size + 15u) & ~15u, size = s->start_count * sizeof(CustomStart);
+        if (offset + 16u + size > CUSTOM_BIN_LIMIT) break;
+        const uint32_t set = *recomp_memory_u32(SLOT_BUFFERS + slot * SLOT_BUFFER_STRIDE) + offset;
+        const uint32_t head[2] = {s->id | 0xff00u | s->start_count << 16, set + 16u};
+        memcpy(recomp_memory(set, sizeof head), head, sizeof head);
+        memcpy(recomp_memory(set + 16u, size), s->starts, size);
+        kernel_return_caller_cleanup(set);
+        return;
+    }
+    sub_000C3DB0();
+}
+
+/* 0x1441b0 (cdecl (x, z, side), area): the area a fall from here leads to. */
+static void custom_stage_next_area(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL) {
+        sub_001441B0();
+        return;
+    }
+    const uint32_t bits[2] = {kernel_arg(1u), kernel_arg(2u)};
+    float at[2];
+    memcpy(at, bits, sizeof at);
+    uint8_t area = guest_byte(STAGE_AREA);
+    const CustomArea *a = area < s->area_count ? &s->areas[area] : NULL;
+    for (unsigned i = 0u; a != NULL && i < a->next_count; ++i) {
+        if (at[0] < a->next[i].min_x || at[1] > a->next[i].max_z) continue;
+        area = a->next[i].to;
+        break;
+    }
+    kernel_return_caller_cleanup(area);
 }
 
 static void apply_basis(const float basis[9])
@@ -548,6 +600,8 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x00149f90u: return custom_stage_unload;
     case 0x000d46f0u: return custom_stage_sfx_bank;
     case 0x00143b10u: return custom_stage_bind_ground;
+    case 0x000c3db0u: return custom_stage_starts;
+    case 0x001441b0u: return custom_stage_next_area;
     case 0x00144660u: return custom_stage_collision_area;
     case 0x0025ee10u: return custom_stage_update;
     case 0x0025ef80u: return custom_stage_scene_drawn;

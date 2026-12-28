@@ -21,6 +21,7 @@ if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
 from disc_source import Xdvdfs  # noqa: E402
+import doa4_collision  # noqa: E402
 import inspect_doa4_stage as inspector  # noqa: E402
 
 
@@ -797,7 +798,8 @@ def _dat_entry(dat_buf: bytes, index: int) -> bytes:
         return b""
     offs = struct.unpack_from(f">{count}I", dat_buf, 0)
     start = offs[index]
-    end = offs[index + 1] if index + 1 < count else len(dat_buf)
+    # The table can end early, in zeros.
+    end = next((off for off in offs[index + 1 :] if off), len(dat_buf))
     return dat_buf[start:end]
 
 
@@ -1205,6 +1207,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                         flags=PROJECTOR | ADDITIVE | UNFOGGED,
                         blend=True, cutout=False, cull=True,
                     )
+                if obj_idx in DEPTH_WRITERS.get(stage_code, ()):
+                    part = part._replace(cutout=True)
                 if obj_idx in anim_spec:
                     part = _apply_animated_textures(part, anim_spec[obj_idx])
                 kind = (part.flags & LIT, _opacity_uv(part))
@@ -1294,6 +1298,13 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             candidates.extend(own)
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
+
+    for i, group in enumerate(FADE_GROUPS.get(stage_code, ())):
+        movers[_FADE_GROUP_MODELS - i] = _join(
+            [cand for obj in group.objects for cand in movers.get(obj, ())]
+            + [_placed_copy(cand, matrix) for obj, matrix in group.placed for cand in movers.get(obj, ())])
+    for obj in _fade_group_objects(stage_code):
+        movers.pop(obj, None)
 
     # Offset flat Y=0 base planes slightly downward when a detailed 3D relief floor
     # overlaps the same XZ bounds (prevents Z-fighting on stages like DOA4 AQU).
@@ -1649,6 +1660,23 @@ DOA4_LIGHTING: Dict[str, Dict[str, object]] = {
         (71.0, (145, 75, 0), 25.0, (145, 75, 0), -35.0, 0.5),
         (0.32, 0.32, 0.32), [_sun(0x0200, 0x5600, (0.66, 0.68, 0.75)), _sun(0xF800, 0xDC00, (0.25, 0.25, 0.48)),
                              _sun(0x0400, 0x9E00, (0.38, 0.36, 0.34)), _sun(0x0200, 0x2600, (0.45, 0.45, 0.26))]),
+    # Scenery 0x82c35360, fighters 0x82c38198, fog 0x82c340e8, glow 0x826310f8.
+    "MK": _lighting(
+        (0.44, 0.4, 0.4), (0.36, 0.4, 0.44),
+        [_sun(0x0C00, 0x9000, (1.44, 1.38, 1.34)), _sun(0x3000, 0x9600, (1.0, 0.98, 0.9)),
+         _sun(0x8C00, 0xC200, (0.3, 0.34, 0.38)), _sun(0x0200, 0xEA00, (0.32, 0.34, 0.4))],
+        (1279.6, (200, 235, 255), 28.3, (116, 180, 179), 12.6, 0.2),
+        (0.4, 0.4, 0.4), [_sun(0, 0x9400, (1.01, 0.97, 0.93)), _sun(0x0200, 0x1400, (0.6, 0.65, 0.7)),
+                          _sun(0x0400, 0xD400, (0.47, 0.47, 0.36)), _sun(0x0400, 0x5200, (0.47, 0.47, 0.42))],
+        ((0.9, 0.9, 0.9), (0.2, 0.2, 0.2), 5.2)),
+    # 0x82c35aa0, 0x82c388d8, 0x82c34228; no glow.
+    "MK2": _lighting(
+        (0.4, 0.4, 0.4), (0.34, 0.36, 0.38),
+        [_sun(0x0800, 0x9800, (1.13, 1.08, 1.05)), _sun(0x4200, 0x2800, (0.9, 0.83, 0.72)),
+         _sun(0x7E00, 0xAA00, (0.38, 0.5, 0.48)), _sun(0x0200, 0xEA00, (0.22, 0.26, 0.3))],
+        (630.0, (80, 130, 198), 330.0, (118, 160, 190), 30.5, 0.1),
+        (0.39, 0.39, 0.39), [_sun(0, 0x9400, (1.12, 1.05, 1.0)), _sun(0x0200, 0x1400, (0.6, 0.65, 0.7)),
+                             _sun(0x0400, 0xD400, (0.67, 0.67, 0.56)), _sun(0x0400, 0x5200, (0.65, 0.65, 0.6))]),
 }
 # For a stage not measured yet: a soft light from above.
 _DEFAULT_LIGHTING = _lighting(
@@ -1669,6 +1697,12 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "NY": {"name": "DOA4 Dojo", "room": 2.3},
     "RAY": {"name": "DOA4 The Crash Club", "fade_walls": True},
     "TS2": {"name": "DOA4 Temple Hall", "shadow": 0.45, "fade_walls": True},
+    # The street and the beach below it are two stages. A fall enters the beach's area 2 or 3 in the other slot
+    # (doa4_collision.AREAS), without a shift: both have the same coordinates.
+    "MK": {"name": "DOA4 Seaside Market", "shadow": 0.65, "partner": "doa4-mk2", "transitions": [
+        {"from_area": 1, "mode_override": 2}, {"from_area": 2, "swap_slot": 1}, {"from_area": 3, "swap_slot": 1}]},
+    "MK2": {"name": "DOA4 Seaside Market Beach", "shadow": 0.65, "lower": True,
+            "transitions": [{"from_area": 4, "mode_override": 2}]},
 }
 
 # DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).
@@ -1680,6 +1714,7 @@ DOA4_STAGE_THUMBNAILS: Dict[str, Tuple[int, int]] = {
     "RAY": (9, 0),    # stage id 0x24 (The Crash Club)
     "CP": (6, 96),    # 0x0008000f, stage id 0x11 (Gambler's Paradise)
     "NY": (7, 96),    # 0x00080011, stage id 0x0f (Ninja Hideout)
+    "MK": (5, 0),     # 0x0008000c, stage id 0x0e (Seaside Market)
     "AQU": (10, 96),  # 0x00080017, stage id 0x17 (Tatami)
 }
 _DOA4_THUMB_CROP_X = 12   # 135x96 interior inside 160x96: exact 90:64 ratio, clear of DOA4's corner mask
@@ -1955,20 +1990,154 @@ _RAY_BURST = {*_RAY_SHARDS, _RAY_FLASH, _RAY_LIGHTNING}
 # wall-hit sparks; 143, 196, 197 are absent from 0x826846f8). Obj 146 is driven by PROJECTORS.
 # CP 0x6A..0x7E: unused water-ring quads; 0xDA..0xF1: dummy carriers for wet-road ripple textures 122..145.
 # AQU 0: a sky dome that DOA4 draws but its fog hides.
+def _ids(ranges: str) -> set:
+    pairs = (part.partition("-") for part in ranges.split(","))
+    return {i for low, _, high in pairs for i in range(int(low), int(high or low) + 1)}
+
+
 SKIP_OBJECTS = {
     "AQU": {0},
     # The screens as unbroken pairs, over those that fall (_NY_SCREENS).
     "NY": set(range(47, 55)) | {85, 90, 95, 103, 104, 105},
     "RAY": set(range(105, 135)) - _RAY_BURST | {143, 196, 197},
     "CP": set(range(0x6A, 0x7F)) | set(range(0xDA, 0xF2)),
+    # Seaside Market: story props, actors' parts, broken stalls and loose goods, birds, frames, unused coarse twins.
+    "MK": _ids("0-80,82,83,85,87,90,100,101,111,112,114,116-120,122,123,128,129,133,134,136,138,140,142,144,146,148,150,"
+               "152,153,160-192,197-200,210-262,270-277,279-285,287-291,297-302,305,306,309,312,315,318,321-323,325-333,"
+               "335,341,344-346,351,353,355-357,359,360,362,364,370-372,375,377,379,381-438,440-475,477"),
+    "MK2": _ids("0-2,5,7,11,12,14-16,18,30,44-91,134,135,137,138,140,143,144,146,150-152,156,157,159-161"),
 }
+# Blended objects that hide what is behind them: the sea, sorted by its middle, would cover the palms' trunks.
+DEPTH_WRITERS = {"MK2": {139}}
 # Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
 FLOOR_DUST: Dict[str, Tuple[float, Tuple[int, int, int]]] = {
     "AQU": (0.35, (255, 235, 210)),
     "NY": (0.35, (255, 235, 210)),
     "TS2": (0.70, (205, 190, 170)),
+    "MK": (0.70, (215, 215, 215)),
+    "MK2": (0.70, (215, 215, 215)),
 }
 SYNTH_DUST_TEX = -1
+
+# Seaside Market: what DOA4's code places, as (object, (x, y, z, rx, ry, rz)). The street's carts (0x82630668), pennants
+# and flags; the beach's cart, loungers, flags and palms (0x82644ca0), a palm being a trunk with its fronds (0x82a8c600).
+_MK2_FRONDS = (
+    (0.0883, 7.8474, -0.117, 0.4167, 2.7494, 0.0088), (-0.0587, 7.806, -0.2678, -0.3035, 3.4308, -0.079),
+    (0.0075, 7.9425, -0.111, -0.343, 2.5161, 0.0523), (0.2133, 7.9246, -0.05, -0.0426, 2.4494, -0.1611),
+    (0.0854, 7.8268, -0.079, 0.6596, 2.0541, 0.0848), (0.193, 7.8012, -0.0907, -1.3158, 1.8696, -0.8875),
+    (0.1103, 7.7479, 0.0898, -3.4157, 2.2868, -3.1683), (-0.0394, 7.8298, -0.0878, -3.1122, 2.6701, -3.1374),
+    (-0.0633, 7.793, 0.1874, -3.7909, 3.5018, -3.1297), (0.0421, 7.7712, -0.0983, -2.8362, 3.8621, -3.1158),
+    (0.0687, 7.793, 0.0265, -3.545, 4.935, -3.2684), (0.0175, 7.6114, -0.0108, 0.1884, 3.5165, -0.2066),
+    (0.0203, 7.7953, 0.0755, -2.6824, 2.8823, -3.123), (0.0439, 7.6535, 0.0663, -2.7591, 2.0934, -3.1674),
+    (-0.0513, 7.793, 0.1765, -3.173, 3.3444, -3.135), (0.0437, 7.6429, 0.0265, 0.4808, 4.9672, -6.8842),
+    (-0.1649, 7.6788, 0.0735, 2.1553, 4.148, -1.7453), (0.0175, 7.6114, 0.0028, -0.2094, 4.1087, 0.7185),
+)
+_MK2_BENT_FRONDS = (
+    (0.0883, 5.4628, 9.8864, 0.2291, 2.7541, -0.0626), (-0.0587, 5.4214, 9.7356, -0.4845, 3.44, -0.0265),
+    (0.0075, 5.4214, 9.8108, -1.1679, 2.4647, -0.2196), (0.0075, 5.5579, 9.8924, -0.557, 2.5179, -0.0732),
+    (0.2133, 5.54, 9.9534, -0.2587, 2.4889, -0.2961), (0.0854, 5.4422, 9.9244, 0.2905, 2.0679, -0.2417),
+    (0.193, 5.4166, 9.9127, -1.5709, 2.0174, -1.1259), (0.1103, 5.3633, 10.0932, -3.1535, 2.2993, -2.971),
+    (-0.0394, 5.4452, 9.9156, -2.918, 2.6785, -3.0497), (-0.0633, 5.4084, 10.1908, -3.6056, 3.4982, -3.1949),
+    (0.0421, 5.3866, 9.9051, -2.6063, 3.8534, -3.2672), (0.0687, 5.4084, 10.0299, -4.2626, 4.9758, -2.57),
+    (0.0175, 5.2268, 9.9926, 0.0035, 3.5462, -0.1362), (0.0203, 5.4107, 10.0789, -2.5032, 2.8895, -3.0776),
+    (-0.1867, 5.3968, 9.9887, -0.5079, 4.5593, 0.7309), (0.0439, 5.2689, 10.0697, -2.4191, 2.1146, -2.8738),
+    (-0.0513, 5.4084, 10.1799, -2.9959, 3.3425, -3.1706), (0.0437, 5.2583, 10.0299, 0.8745, 5.0926, -7.2595),
+    (-0.041, 5.2689, 10.0147, -1.205, 1.7055, -1.8051), (-0.1649, 5.2942, 10.0769, 2.2333, 4.3178, -1.8148),
+    (0.0175, 5.2268, 10.0062, -0.406, 3.9842, 0.8736),
+)
+
+
+def _palm(trunk: int, fronds, *place: float) -> Tuple[Tuple[int, Tuple[float, ...]], ...]:
+    at = _euler_xyz_mat4(*place[3:], *place[:3])
+    return (trunk, at), *((141, _mat4_mul(_euler_xyz_mat4(*frond[3:], *frond[:3]), at)) for frond in fronds)
+
+
+def _put(obj: int, x: float, y: float, z: float, rx: float = 0.0, ry: float = 0.0, rz: float = 0.0):
+    return obj, _euler_xyz_mat4(rx, ry, rz, x, y, z)
+
+
+# What fades out while it hides a fighter: DOA4's own volumes (an XVP block of S*_DAT.BIN, 0x82644ca0's records at +0x20), by
+# number, the objects that go with them, and what code places there. Volumes past the camera's reach are left out, and
+# none means it never fades.
+class _FadeGroup(NamedTuple):
+    volumes: Tuple[int, ...]
+    objects: Tuple[int, ...] = ()
+    placed: Tuple[Tuple[int, Tuple[float, ...]], ...] = ()
+
+
+FADE_VOLUMES_ENTRY = {"MK": 6, "MK2": 3}
+FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
+    "MK": (
+        _FadeGroup((0,), (84, 91, 124, 342, 347, 348, 350, 352)),
+        _FadeGroup((2,), (81, 99, 121, 338, 339, 343, 358, 361)),
+        _FadeGroup((3,), (88, 296), (
+            _put(156, 7.7218, 1.0547, -0.8297, -1.9145, 4.1137, 1.7074), _put(157, 12.9707, 0.7362, -1.0271, -1.7863, 4.1197, 1.6012),
+            _put(158, -7.3531, 1.6167, 2.8349, -2.376, 4.0062, 2.0788), _put(159, -11.9649, 2.0733, 4.7963, -2.4681, 3.9798, 2.1478))),
+        _FadeGroup((5,), (303,)),
+        _FadeGroup((6,), (316, 317, 319, 320, 354, 366)),
+        _FadeGroup((9,), (307, 308, 310, 311, 313, 314, 365)),
+        _FadeGroup((13,), (109, 126), (_put(478, -4.149, -3.719, -6.112, 0.0, 0.584),)),
+        _FadeGroup((16,), (131, 132, 209)),
+        _FadeGroup((20,), (193,)),
+        _FadeGroup((21,), (), (_put(113, 15.418, -4.937, 1.907, 0.0, 3.116, -0.065),)),
+        _FadeGroup((22,), (), (_put(373, 21.234, -5.4, 1.614, -0.022, 3.217, 0.001),)),
+        _FadeGroup((23,), (), (_put(479, 17.654, -4.4, -9.987, 0.0, 0.028),)),
+        _FadeGroup((24,), (194,)),
+        _FadeGroup((26,), (476,)),
+        *(_FadeGroup((volume,), (obj,)) for volume, obj in ((30, 92), (32, 97), (34, 93), (35, 96), (36, 94), (37, 95), (38, 98))),
+        _FadeGroup((40,), (363, 367)),
+        _FadeGroup((41,), (110, 127), (_put(115, 1.617, -4.36, -6.513, -0.008, -0.158, -0.029),)),
+        _FadeGroup((46,), (), (_put(376, -22.22, -2.787, 7.482), _put(376, -22.22, -2.854, 6.564))),
+        _FadeGroup((4, 3), (86, 337)),
+        _FadeGroup((15, 5), (439,)),
+        _FadeGroup((26, 5), (378,)),
+        _FadeGroup((29, 2, 44), (340,)),
+        _FadeGroup((27, 0, 28), (349,)),
+        _FadeGroup((45, 1), (108, 125)),
+        _FadeGroup((), (), (
+            _put(201, 7.95, 3.0135, 1.5589, 0.0, 1.6358), _put(202, 12.9771, 2.6793, 1.1809, 0.0, 1.5867),
+            _put(203, -6.4913, 3.7613, 4.9088, 0.0, 1.9639), _put(204, -10.8436, 3.9305, 6.9219, 0.0, 2.0447))),
+    ),
+    "MK2": (
+        _FadeGroup((0,), (), (_put(20, 0.997, -17.177, -31.393, 0.1426, -2.9514, -0.0201),)),
+        _FadeGroup((1,), (), (_put(20, 4.691, -16.806, -28.5, 0.0111, -3.2372, 0.0018),)),
+        _FadeGroup((2,), (), (_put(21, 16.464, -17.021, -27.785, 0.0921, -3.0662, 0.0012),)),
+        _FadeGroup((3,), (), (_put(22, 20.705, -17.174, -29.887, 0.0749, -3.359, 0.0267),)),
+        _FadeGroup((4,), (), (_put(22, 27.813, -16.973, -27.526, 0.0787, -3.1639, -0.0036),)),
+        _FadeGroup((6,), (43,)),
+        _FadeGroup((7,), (13, 113, 115, 116, 131)),
+        _FadeGroup((8,), (103, 112, 114)),
+        _FadeGroup((9,), (111,)),
+        _FadeGroup((10,), (), _palm(139, _MK2_FRONDS, 22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003)),
+        _FadeGroup((11,), (), _palm(139, _MK2_FRONDS, 10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586)),
+        _FadeGroup((12,), (), _palm(139, _MK2_FRONDS, -0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456)),
+        _FadeGroup((13,), (), _palm(139, _MK2_FRONDS, -9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017)),
+        _FadeGroup((14,), (124,)),
+        _FadeGroup((15,), (125, 126)),
+        _FadeGroup((16,), (104, 107, 127)),
+        _FadeGroup((17,), (128, 129)),
+        _FadeGroup((18,), (102, 106)),
+        _FadeGroup((19,), (130,)),
+        _FadeGroup((20,), (154,)),
+        _FadeGroup((21,), (155,)),
+        _FadeGroup((22,), (), (_put(6, 5.159, -16.481, -23.819, 0.017, -3.004, -0.002),)),
+        _FadeGroup((), (), (
+            *_palm(139, _MK2_FRONDS, -20.639, -17.037, -24.086, 0.0705, 1.0785, 0.0872),
+            *_palm(139, _MK2_FRONDS, -31.41, -16.95, -16.148, 0.1017, -2.1815, -0.0628),
+            *_palm(139, _MK2_FRONDS, -42.95, -16.94, -12.343, 0.1378, -3.1725, 0.0385),
+            *_palm(139, _MK2_FRONDS, -54.382, -16.94, -10.481, -0.0287, -4.625, -0.0068),
+            *_palm(142, _MK2_BENT_FRONDS, 35.574, -16.965, -22.503, -0.1512, 2.4816, -0.0932),
+            _put(93, -25.352, -10.475, -30.9), _put(94, -27.034, -10.475, -30.335), _put(95, -61.785, -9.762, -8.836),
+            _put(96, -63.258, -9.689, -8.691), _put(97, 44.908, -10.506, -25.783), _put(98, 43.452, -10.396, -23.501),
+            _put(99, 44.245, -10.326, -24.207), _put(100, -23.924, -10.475, -31.357),
+            *(_put(117 + i, 7.639, y, -22.784) for i, y in enumerate((-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))))),
+    ),
+}
+_FADE_GROUP_MODELS = -300  # movers[_FADE_GROUP_MODELS - i] holds the i'th group
+
+
+def _fade_group_objects(code: str) -> set:
+    return {obj for group in FADE_GROUPS.get(code, ()) for obj in (*group.objects, *(obj for obj, _ in group.placed))}
 
 # Temple Hall (TS2): DOA4 scripted loose objects and Y offsets relative to their swing pivots.
 # Chandelier hook y=9.2303 (0x83548c90/0x82f3aa50), banner rod y=9.2209 (0x82f3b020), bell hinge y=2.2734 (0x82f34df0).
@@ -2084,7 +2253,7 @@ def _stage_moving_objects(code: str) -> set:
         moving |= _NY_MOVING
     elif code == "RAY":
         moving |= _RAY_BURST
-    return moving
+    return moving | _fade_group_objects(code)
 
 
 def _rot_y_vec(x: float, y: float, z: float, yaw_deg: float) -> Tuple[float, float, float]:
@@ -2476,6 +2645,63 @@ def _split_under_floor(candidates: List[List[object]]) -> List[List[object]]:
     return out + floors
 
 
+def _join(candidates) -> List[List[object]]:
+    """The candidates that share a vertex layout as one each."""
+    joined: List[List[object]] = []
+    for vb, ib, parts, _, binding in candidates:
+        stride = _VERTEX_STRIDE[binding]
+        whole = next((c for c in joined if c[4] == binding and (len(c[0]) + len(vb)) // stride <= 0xFFFF), None)
+        if whole is None:
+            whole = [b"", b"", [], None, binding]
+            joined.append(whole)
+        base, first = len(whole[0]) // stride, len(whole[1]) // 2
+        whole[0] += vb
+        whole[1] += struct.pack(f"<{len(ib) // 2}H", *(n + base for n in struct.unpack(f"<{len(ib) // 2}H", ib)))
+        whole[2] += [part._replace(start=part.start + first) for part in parts]
+        whole[3] = _vb_bounds(whole[0], stride)
+    return joined
+
+
+def _placed_copy(cand: List[object], matrix: Tuple[float, ...]) -> List[object]:
+    vb, ib, parts, _, binding = cand
+    stride = _VERTEX_STRIDE[binding]
+    vb = _place_vertices(vb, stride, binding != 3 and all(_opacity_uv(part) is None for part in parts), matrix)
+    return [vb, ib, parts, _vb_bounds(vb, stride), binding]
+
+
+def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], List[Tuple[int, ...]]]]:
+    """The corners and triangles of DOA4's own fade volumes."""
+    block = _dat_entry(dat, FADE_VOLUMES_ENTRY[code])
+    if block[1:4] != b"XVP":
+        raise ValueError("the stage's fade volumes are missing")
+    volumes = []
+    for i in range(struct.unpack_from(">I", block, 0x10)[0]):
+        at = struct.unpack_from(">I", block, 0x14 + 4 * i)[0]
+        faces = at + struct.unpack_from(">I", block, at + 0xC)[0]
+        volumes.append(([tuple(round(v, 3) for v in struct.unpack_from(">3f", block, at + 0x24 + 12 * k))
+                         for k in range(struct.unpack_from(">I", block, at + 0x20)[0])],
+                        [struct.unpack_from(">3I", block, faces + 4 + 12 * k) for k in range(struct.unpack_from(">I", block, faces)[0])]))
+    return volumes
+
+
+def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, object]:
+    pieces = []
+    for i, group in enumerate(FADE_GROUPS[code]):
+        vertices: List[Tuple[float, ...]] = []
+        triangles: List[Tuple[int, ...]] = []
+        for volume in group.volumes:
+            corners, faces = volumes[volume]
+            triangles += [tuple(k + len(vertices) for k in face) for face in faces]
+            vertices += corners
+        if not vertices:
+            continue
+        center = [(min(axis) + max(axis)) / 2 for axis in zip(*vertices)]
+        for model in movers[_FADE_GROUP_MODELS - i]:
+            pieces.append({"model_index": model, "sphere": [*center, max(math.dist(center, v) for v in vertices)],
+                           "vertices": vertices, "triangles": triangles})
+    return {"reach": 0.0, "rate": 0.1, "near": 0.5, "pieces": pieces}
+
+
 def _split_walls(candidates: List[List[object]], outline) -> List[List[object]]:
     """Cut out what stands behind each side of the arena, so that the side can hide on its own.
 
@@ -2617,6 +2843,8 @@ def build_manifest(
     dust_model: Optional[int] = None,
     thumbnails: Optional[Tuple[Optional[str], Optional[str]]] = None,
     spectators: Optional[List[Dict[str, object]]] = None,
+    areas: Optional[List[Dict[str, object]]] = None,
+    fade_volumes=None,
 ) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
@@ -2647,8 +2875,16 @@ def build_manifest(
         "shadow_intensity": meta.get("shadow", 0.25),
         "lighting": DOA4_LIGHTING.get(code, _DEFAULT_LIGHTING),
         "models": models,
-        "areas": [area],
+        "areas": areas or [area],
     }
+    if code in doa4_collision.STARTS:
+        manifest["starts"] = [dict(zip(("x", "z", "yaw", "distance"), start)) for start in doa4_collision.STARTS[code]]
+    for key in ("partner", "lower", "transitions"):
+        if key in meta:
+            manifest[key] = meta[key]
+    if fade_volumes is not None:
+        models += [{"model_index": i} for group in range(len(FADE_GROUPS[code])) for i in movers[_FADE_GROUP_MODELS - group]]
+        manifest["effects"] = {"fade": _group_fades(code, movers, fade_volumes)}
     if thumbnails is not None:
         if thumbnails[0]:
             manifest["thumbnail_4x3"] = thumbnails[0]
@@ -2739,7 +2975,7 @@ def convert_iso_stage(
             if want_disc_16x9 and "SPSTGW.XPR" in spr_by_name:
                 e = spr_by_name["SPSTGW.XPR"]
                 sp_stg_w = fs.read_at("spr.afs", e.offset, e.size)
-        dat_entry = by_name.get(f"S{code}_DAT.BIN") if code in SPECTATORS else None
+        dat_entry = by_name.get(f"S{code}_DAT.BIN") if code in SPECTATORS or code in doa4_collision.AREAS else None
         dat_buf = fs.read_at("stg.afs", dat_entry.offset, dat_entry.size) if dat_entry is not None else b""
     finally:
         fs.close()
@@ -2747,7 +2983,9 @@ def convert_iso_stage(
     xpr, stats = convert_xpr2_to_doa2u_xpr0(tp_buf, stage_code=code, dat_buf=dat_buf)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
-    (out_dir / "collision.bin").write_bytes(build_heightmap(code))
+    levels = doa4_collision.AREAS.get(code)
+    collision, areas = doa4_collision.build_collision(dat_buf, levels) if levels else (build_heightmap(code), None)
+    (out_dir / "collision.bin").write_bytes(collision)
 
     t4_name: Optional[str] = None
     t16_name: Optional[str] = None
@@ -2767,7 +3005,8 @@ def convert_iso_stage(
         t16_name = "thumb_16x9.png"
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
-                              (t4_name, t16_name) if (t4_name or t16_name) else None, stats["spectators"])
+                              (t4_name, t16_name) if (t4_name or t16_name) else None, stats["spectators"], areas,
+                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None)
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return stats
 
@@ -2786,7 +3025,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     s = convert_iso_stage(args.iso, code, Path(args.out), args.name, args.thumb_4x3, args.thumb_16x9, args.thumbnail)
     print(f"Converted DOA4 {code} -> {args.out}: stage.xpr ({s['xpr0_total_size']:,} B, {s['objects']} objs, "
           f"{s['total_vertices']:,} verts, {s['total_indices']:,} idx, {s['textures']} tex)"
-          + ("" if code in ARENAS else "; its walls are not fitted to the stage"))
+          + ("" if code in ARENAS or code in doa4_collision.AREAS else "; its walls are not fitted to the stage"))
     return 0
 
 

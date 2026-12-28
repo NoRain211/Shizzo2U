@@ -1087,6 +1087,7 @@ static void bootGuest()
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
     recomp_custom_stage_thumbs_install();
+    recomp_custom_stages_write_partners();
     recomp_big_xpr_reset();
     recomp_multi_cloth_reset();
     recomp_fighter_props_reset();

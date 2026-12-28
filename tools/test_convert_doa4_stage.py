@@ -547,6 +547,43 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(len(burst["arc_models"]), 8)
         self.assertEqual(burst["shard_models"], [movers[obj][0] for obj in range(114, 120)])
 
+    def test_seaside_market_fades_and_falls(self) -> None:
+        for code in ("MK", "MK2"):
+            self.assertFalse(conv._fade_group_objects(code) & conv.SKIP_OBJECTS[code])
+            groups = conv.FADE_GROUPS[code]
+            movers = {conv._FADE_GROUP_MODELS - i: [i + 1] for i in range(len(groups))}
+            volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
+            area = {"subarea_index": 0}
+            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(groups) + 1), movers, areas=[area], fade_volumes=volumes)
+            self.assertEqual(m["areas"], [area])
+            self.assertEqual(sorted(model["model_index"] for model in m["models"]), list(range(len(groups) + 1)))
+            pieces = m["effects"]["fade"]["pieces"]
+            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes))
+            for piece in pieces:
+                self.assertLess(max(k for triangle in piece["triangles"] for k in triangle), len(piece["vertices"]))
+            # Every area that a fall leads to has a way in.
+            entered = {way["to"] for level in conv.doa4_collision.AREAS[code] for way in level.next}
+            self.assertEqual(entered, {way["from_area"] for way in m["transitions"]})
+        self.assertEqual(len(m.get("starts", ())), 0)
+
+    def test_fade_volumes(self) -> None:
+        volume = bytearray(0x24 + 36 + 16)
+        struct.pack_into(">I", volume, 0xC, 0x24 + 36)
+        struct.pack_into(">I9f", volume, 0x20, 3, *range(9))
+        struct.pack_into(">4I", volume, 0x24 + 36, 1, 0, 1, 2)
+        block = b"\0XVP" + bytes(12) + struct.pack(">2I", 1, 0x18) + bytes(volume)
+        dat = struct.pack(">8I", 32, 32, 32, 32, 0, 0, 0, 0) + block  # the table ends early
+        self.assertEqual(conv._fade_volumes(dat, "MK2"), [([(0, 1, 2), (3, 4, 5), (6, 7, 8)], [(0, 1, 2)])])
+
+    def test_joined_parts_keep_their_triangles(self) -> None:
+        vb = b"".join(struct.pack("<8f", n, 0, 0, 0, 1, 0, 0, 0) for n in range(3))
+        cand = [vb, struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 5)], None, 0]
+        turned = conv._placed_copy(cand, conv._euler_xyz_mat4(0.0, 0.0, 0.0, 10.0))
+        (whole,) = conv._join([cand, turned])
+        self.assertEqual(struct.unpack("<6H", whole[1]), (0, 1, 2, 3, 4, 5))
+        self.assertEqual([part.start for part in whole[2]], [0, 3])
+        self.assertEqual(struct.unpack_from("<f", whole[0], 5 * 32)[0], 12.0)
+
     def test_ts2_and_ny_scripted_manifests(self) -> None:
         # TS2: smoke plumes, candles, chandeliers, banners, side bells, dust.
         ts2_objs = sorted(conv._TS2_MOVING | {125})
@@ -645,7 +682,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         m_pic = conv.build_manifest("CP", None, [], thumbnails=("thumb_4x3.png", "thumb_16x9.png"))
         self.assertEqual(m_pic["thumbnail_4x3"], "thumb_4x3.png")
         self.assertEqual(m_pic["thumbnail_16x9"], "thumb_16x9.png")
-        self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "CP", "NY", "AQU"})
+        self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "CP", "NY", "AQU", "MK"})
 
     def test_spectator_bone_fk_and_flipbooks(self) -> None:
         # Two-bone rigid chain: root at y=1.0 rotated +90 deg around Y, child offset (0, 0.5, 1.0) unrotated.
