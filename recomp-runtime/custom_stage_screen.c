@@ -32,6 +32,7 @@ enum {
     MIRROR_PROJECTION = 0x00e60b50u,
     MIRROR_TEXTURE = 0x00e60bdcu,
     MIRROR_STENCIL = 0x00e60bf0u,      /* the stencil state MIRROR_CAMERA kept */
+    QUEUE_STENCIL = 0x00ea6834u,       /* the mark of shadowed ground, which every queued draw keeps */
     SUPERSAMPLE_MODE = 0x00e65948u,
     BLOOM = 0x007ae308u,               /* per slot */
     BLOOM_STRIDE = 0xb0u,
@@ -107,7 +108,7 @@ static void publish_mirror(void)
 /* As stage 3 draws its fighters under its floor (0x1af520). */
 static void draw_mirror(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t count, uint32_t memory)
 {
-    const uint32_t viewport = memory + SCRATCH_OFFSET;
+    const uint32_t viewport = memory + SCRATCH_OFFSET, stencil = *recomp_memory_u32(QUEUE_STENCIL);
     static const uint32_t whole[2] = {0u, 0u};
     kernel_call_guest(MIRROR_CREATE, whole, 2u);
     call_ecx(MATRIX_PUSH, 0u, NULL, 0u);
@@ -124,6 +125,7 @@ static void draw_mirror(const CustomStage *s, uint32_t slot, uint32_t table, uin
     call_with(SET_VIEWPORT, viewport);
     kernel_call_guest(MIRROR_END, NULL, 0u);
     call_with(SET_STENCIL_ENABLE, *recomp_memory_u32(MIRROR_STENCIL));
+    *recomp_memory_u32(QUEUE_STENCIL) = stencil; /* MIRROR_CAMERA clears it: no shadow would show */
     call_ecx(MATRIX_POP, 1u, NULL, 0u);
     publish_mirror();
 }

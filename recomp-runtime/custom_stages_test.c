@@ -64,6 +64,7 @@ static Region regions[] = {
     {0x00e0d7b8u, 1u, NULL},      /* stage suspended flag */
     {0x00877eb0u, 0x40u, NULL},   /* camera matrix */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
+    {0x00ea6834u, 4u, NULL},      /* the mark queued draws put on the ground */
     {0x00ea6888u, 0x98u, NULL},   /* xpr banks */
     {0x007ae308u, 0x160u, NULL},  /* bloom state for both slots */
     {0x00e60b50u, 0x100u, NULL},  /* mirror projection, texture, stencil, view */
@@ -183,6 +184,7 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         dispatched_arg1[dispatch_count] = pushed >= 12u ? *u32(recomp_runtime.registers.esp + 8u) : 0u;
         ++dispatch_count;
     }
+    if (guest_address == 0x00279d60u) *u32(0x00ea6834u) = 0u; /* as its render reset does */
     if (guest_address == 0x00283ea0u) { /* the camera: identity here */
         static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         memcpy(recomp_memory(0x00ea6080u, 64u), identity, 64u);
@@ -742,6 +744,7 @@ static void test_screen(const char *mods)
     memcpy(recomp_memory(0x00e60b50u, sizeof identity), identity, sizeof identity);
     memcpy(recomp_memory(0x00e60c00u, sizeof identity), identity, sizeof identity);
     *u32(0x00e60bf0u) = 7u;
+    *u32(0x00ea6834u) = 8u;
     *u8(0x008783a9u) = 0u;
     *u8(0x4000u + 0x84u) = 0u;
     *u32(0x00300000u) = 0x00005000u;
@@ -761,6 +764,7 @@ static void test_screen(const char *mods)
     CHECK(dispatched_ecx[12] == 0x00005010u && dispatched_ecx[24] == 0x00005000u);
     CHECK(dispatched_arg0[18] == 7u && dispatched_arg0[20] == 5u && dispatched_arg1[20] == 0x0025ef80u);
     CHECK(recomp_stage_scenery.mirror == 0x00e60bdcu && recomp_stage_glow.masked);
+    CHECK(*u32(0x00ea6834u) == 8u); /* the ground still takes shadows */
 
     dispatch_count = 0u;
     filter_calls = 0u;
