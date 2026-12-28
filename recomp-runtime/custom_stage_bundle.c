@@ -1895,6 +1895,9 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_loose(j, &e->loose);
         } else if (strcmp(key, "rain") == 0) {
             why = parse_rain(j, &e->rain);
+        } else if (strcmp(key, "mirror_y") == 0) {
+            e->has_mirror_y = true;
+            e->mirror_y = (float)json_number(j);
         } else if (strcmp(key, "room") == 0) {
             parse_room(j, e);
         } else if (strcmp(key, "electrocution") == 0) {

@@ -26,6 +26,7 @@ enum {
     STAGE_MEMORY = 0x0087d0bcu,        /* the 1.5 MB a stage keeps its render targets in */
     MIRROR_CREATE = 0x00279b60u,       /* cdecl (unused, size or 0): 512x256 at STAGE_MEMORY */
     MIRROR_CAMERA = 0x00279d60u,
+    MIRROR_CAMERA_AT = 0x0027a070u,    /* cdecl (point, normal) */
     MIRROR_BEGIN = 0x0027a430u,
     MIRROR_END = 0x0027a690u,
     MIRROR_VIEW = 0x00e60c00u,
@@ -114,7 +115,14 @@ static void draw_mirror(const CustomStage *s, uint32_t slot, uint32_t table, uin
     call_ecx(MATRIX_PUSH, 0u, NULL, 0u);
     call_ecx(MATRIX_LOAD, CAMERA_MATRIX, NULL, 0u);
     kernel_call_guest(RENDER_CACHE_RESET, NULL, 0u);
-    kernel_call_guest(MIRROR_CAMERA, NULL, 0u);
+    if (s->effects.has_mirror_y) {
+        const float plane[8] = {0.0f, s->effects.mirror_y + 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}; /* placements are drawn 1.0 higher */
+        const uint32_t at[2] = {viewport + 0x20u, viewport + 0x30u};
+        memcpy(recomp_memory(at[0], sizeof plane), plane, sizeof plane);
+        kernel_call_guest(MIRROR_CAMERA_AT, at, 2u);
+    } else {
+        kernel_call_guest(MIRROR_CAMERA, NULL, 0u);
+    }
     call_with(GET_VIEWPORT, viewport);
     kernel_call_guest(MIRROR_BEGIN, NULL, 0u);
     kernel_call_guest(RENDER_CACHE_RESET, NULL, 0u);

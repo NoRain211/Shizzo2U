@@ -195,6 +195,8 @@ typedef struct CustomEffects {
     bool room;          /* "room": every camera stays inside the walls, */
     float room_ceiling; /* and under this stage-space height */
     bool mirrors; /* a flipbook is only for the mirror image of a wet road, so there is one */
+    bool has_mirror_y;
+    float mirror_y; /* the stage-space height that mirrors; without it, the ground's under the camera's target */
     bool has_wind;
     uint8_t wind[CUSTOM_WIND_BYTES];
 } CustomEffects;

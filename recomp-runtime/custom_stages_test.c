@@ -184,7 +184,7 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         dispatched_arg1[dispatch_count] = pushed >= 12u ? *u32(recomp_runtime.registers.esp + 8u) : 0u;
         ++dispatch_count;
     }
-    if (guest_address == 0x00279d60u) *u32(0x00ea6834u) = 0u; /* as its render reset does */
+    if (guest_address == 0x00279d60u || guest_address == 0x0027a070u) *u32(0x00ea6834u) = 0u; /* as its render reset does */
     if (guest_address == 0x00283ea0u) { /* the camera: identity here */
         static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         memcpy(recomp_memory(0x00ea6080u, 64u), identity, 64u);
@@ -310,7 +310,7 @@ static const char GLOW_MIRROR_JSON[] =
     "{\"lighting\": {\"glow\": {\"threshold\": [0.8, 0.6, 0.4], \"gain\": [1.25, 0, 0.5], \"radius\": 3.5}},"
     " \"effects\": {\"flipbooks\": ["
     "   {\"frames\": [1], \"period\": 1, \"scene\": false, \"instances\": [{\"pos\": [0, 0, 0]}]},"
-    "   {\"frames\": [0], \"period\": 1, \"mirror\": false, \"instances\": [{\"pos\": [0, 0, 0]}]}]},"
+    "   {\"frames\": [0], \"period\": 1, \"mirror\": false, \"instances\": [{\"pos\": [0, 0, 0]}]}], \"mirror_y\": -17.5},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 static const char SWAY_JSON[] =
@@ -712,6 +712,7 @@ static void test_glow_taps(void)
 static void test_screen(const char *mods)
 {
     static const uint8_t ids[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 70u, 4u, 6u, 22u};
+    static CustomStage stock_mirror;
     CustomStage *parsed = calloc(CUSTOM_STAGE_MAX, sizeof *parsed);
     CHECK(parsed != NULL);
     if (parsed != NULL) {
@@ -725,6 +726,8 @@ static void test_screen(const char *mods)
         CHECK(parsed[3].effects.flipbook_count == 2u && parsed[3].effects.mirrors);
         CHECK(parsed[3].effects.flipbooks[0].hidden && !parsed[3].effects.flipbooks[0].unmirrored);
         CHECK(!parsed[3].effects.flipbooks[1].hidden && parsed[3].effects.flipbooks[1].unmirrored);
+        CHECK(parsed[3].effects.has_mirror_y && parsed[3].effects.mirror_y == -17.5f);
+        stock_mirror.effects.mirrors = parsed[3].effects.mirrors;
         for (unsigned i = 0u; i < count; ++i) free(parsed[i].collision);
         free(parsed);
     }
@@ -752,7 +755,7 @@ static void test_screen(const char *mods)
     dispatch_count = 0u;
     CHECK(call(0x0025ee10u, 0x4000u, 0u) == 0u);
     static const uint32_t expected_update[26] = {
-        0x00279b60u, 0x002840d0u, 0x00283ea0u, 0x002895f0u, 0x00279d60u,
+        0x00279b60u, 0x002840d0u, 0x00283ea0u, 0x002895f0u, 0x0027a070u,
         0x00344360u, 0x0027a430u, 0x002895f0u, 0x00285ba0u,
         0x002840d0u, 0x00283ea0u, 0x00283fc0u, 0x00288aa0u, 0x00284140u,
         0x00285bb0u, 0x002895f0u, 0x00344e10u, 0x0027a690u, 0x00347520u,
@@ -764,7 +767,13 @@ static void test_screen(const char *mods)
     CHECK(dispatched_ecx[12] == 0x00005010u && dispatched_ecx[24] == 0x00005000u);
     CHECK(dispatched_arg0[18] == 7u && dispatched_arg0[20] == 5u && dispatched_arg1[20] == 0x0025ef80u);
     CHECK(recomp_stage_scenery.mirror == 0x00e60bdcu && recomp_stage_glow.masked);
+    CHECK(f32(dispatched_arg0[4] + 4u) == -16.5f && f32(dispatched_arg1[4] + 4u) == 1.0f && f32(dispatched_arg1[4]) == 0.0f);
     CHECK(*u32(0x00ea6834u) == 8u); /* the ground still takes shadows */
+
+    /* Without mirror_y the game's own plane is used. */
+    dispatch_count = 0u;
+    custom_stage_screen_update(&stock_mirror, 0u, 0u, 0u);
+    CHECK(dispatched[4] == 0x00279d60u && *u32(0x00ea6834u) == 8u);
 
     dispatch_count = 0u;
     filter_calls = 0u;
