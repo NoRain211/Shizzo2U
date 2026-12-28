@@ -632,13 +632,18 @@ class TestConvertDoa4Stage(unittest.TestCase):
             keys += conv.SEAS[code].mirrored
             keys += sorted(conv._PENNANT_OBJECTS) if code == "MK" else []
             movers = {key: [i + 1] for i, key in enumerate(dict.fromkeys(keys))}
+            flags = conv.FLAGS[code]
+            for i, kind in enumerate(flags):  # the cloths and the poses
+                first = sum(map(len, movers.values())) + 1
+                count = conv._FLAG_POSES + (len(kind.places) if kind.volume else 1)
+                movers[conv._FLAG_MODELS - i] = list(range(first, first + count))
             lying = {obj: conv.IDENTITY for item in breakables for obj in item_objects(item)}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
             runs = {item.wall: (2 * i, 2) for i, item in enumerate(breakables)}
             runs.update({wall: (30, 1) for wall in (0x00, 0x07, 0x12, *range(0x100, 0x104))})
             runs.update({wall: (31, 1) for wall in (0x09, 0x8E)})
             areas = [{"subarea_index": 0, "wall_count": 40, "wall_runs": runs}]
-            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(movers) + 1), movers, areas=areas, fade_volumes=volumes, lying=lying)
+            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (sum(map(len, movers.values())) + 1), movers, areas=areas, fade_volumes=volumes, lying=lying)
             self.assertEqual(m["areas"], [{"subarea_index": 0, "wall_count": 40}])
             still = [i + 1 for i, group in enumerate(groups) if not group.sway]
             self.assertEqual(sorted(model["model_index"] for model in m["models"]), [0, *still])
@@ -660,6 +665,12 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual([len(group["items"]) for group in loose["balloons"]], [24, 24, 0, 0] if code == "MK" else [86])
             self.assertLessEqual({group["fade_model"] for group in loose["balloons"] if group["items"]}, faded)
             self.assertEqual(len(loose.get("palms", ())), 4 if code == "MK2" else 0)
+            waving = [book for book in effects["flipbooks"] if "blend_into" in book]
+            self.assertEqual([len(book["instances"]) for book in waving], [1] * 4 if code == "MK" else [8, 6])
+            self.assertEqual(len({book["blend_into"] for book in waving}), len(waving))
+            for book in waving:
+                self.assertEqual(len(book["frames"]), conv._FLAG_POSES)
+                self.assertNotIn(book["blend_into"], book["frames"])
             pennants = [book for book in effects["flipbooks"] if book.get("wobble_period") == [120, 0, 0]]
             if code == "MK":  # two from each of 8 points of 4 ropes, hanging: their second row points up
                 self.assertEqual([len(book["instances"]) for book in pennants], [16] * 4)

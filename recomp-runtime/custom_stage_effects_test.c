@@ -53,6 +53,7 @@ static Region regions[] = {
     {0x00df44a0u, 0x160u, NULL},  /* stage light descriptors */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
     {0x00300000u, 0x100u, NULL},  /* model pointers */
+    {0x00500000u, 0x400u, NULL},  /* a cloth's models, their buffers and vertices */
     {0x0087ae30u, 0x128u, NULL},  /* the fighters' state */
     {0x008a9740u, 0x1a0u, NULL},  /* the fighters' flight */
     {0x008a61ccu, 40u, NULL},     /* the damage dealt */
@@ -210,8 +211,10 @@ static void test_parse(CustomStage *stages)
     write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"
         " \"instances\": [{\"pos\": [1, 0, 2], \"rot\": [0, 90, 0]}]}]}");
     CHECK(load(stages) == 1u);
-    CHECK(NEAR(stages[0].effects.flipbooks[0].spin[1], 1.5f));
+    CHECK(NEAR(stages[0].effects.flipbooks[0].spin[1], 1.5f) && stages[0].effects.flipbooks[0].blend_into == -1);
     CHECK(NEAR(stages[0].effects.flipbooks[0].instances[0].rot[1], 90.0f));
+    write_bundle("{\"flipbooks\": [{\"frames\": [1, 2], \"blend_into\": 3}]}");
+    CHECK(load(stages) == 1u && stages[0].effects.flipbooks[0].blend_into == 3);
 
     write_bundle(EFFECTS);
     CHECK(load(stages) == 1u);
@@ -403,6 +406,25 @@ static void test_flipbook(const CustomEffects *e)
     custom_effects_flipbook_basis(&spun, &inst, 22u, basis);
     const float rad = (10.0f + 35.0f + 44.0f) * pi / 180.0f;
     CHECK(NEAR(basis[0], cosf(rad)) && NEAR(basis[2], -sinf(rad)) && NEAR(basis[6], sinf(rad)) && NEAR(basis[8], cosf(rad)));
+}
+
+/* Three quarters of the way from pose 0 to pose 1; model 2 keeps its own UVs. */
+static void test_blend(void)
+{
+    for (uint32_t m = 0u; m < 3u; ++m) {
+        const uint32_t model = 0x00500000u + m * 0x40u, buffer = 0x00500100u + m * 16u, data = 0x00500200u + m * 0x40u;
+        *recomp_memory_u32(model + 0x20u) = 2u;
+        *recomp_memory_u32(model + 0x24u) = buffer;
+        *recomp_memory_u32(buffer + 4u) = 0x80000000u | data;
+        for (uint32_t k = 0u; k < 16u; ++k) put_f32(data + k * 4u, (float)(k + m * 100u));
+    }
+    CHECK(custom_effects_blend_models(0x00500000u, 0x00500040u, 0.75f, 0x00500080u));
+    float out[16];
+    memcpy(out, recomp_memory(0x00500280u, sizeof out), sizeof out);
+    CHECK(NEAR(out[0], 75.0f) && NEAR(out[5], 80.0f) && NEAR(out[13], 88.0f));
+    CHECK(NEAR(out[6], 206.0f) && NEAR(out[15], 215.0f));
+    *recomp_memory_u32(0x00500060u) = 3u; /* a pose of another cloth */
+    CHECK(!custom_effects_blend_models(0x00500000u, 0x00500040u, 0.5f, 0x00500080u));
 }
 
 static void set_camera(float x, float y, float z)
@@ -785,6 +807,7 @@ int main(void)
     test_parse(stages);
     test_geometry(&stages[0].effects);
     test_flipbook(&stages[0].effects);
+    test_blend();
     test_guest(&stages[0]);
     free(stages[0].collision);
     stages[0].collision = NULL;

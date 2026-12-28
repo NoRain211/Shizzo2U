@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_effects.h"
+#include "d3d_texture_model.h"
 #include "kernel_abi.h"
 #include "live_session.h"
 #include "stage_material.h"
@@ -331,6 +332,35 @@ uint32_t custom_effects_flipbook_frame(const CustomFlipbook *f, const CustomFlip
 {
     const uint64_t step = (in->phase + (uint64_t)frames) % f->period;
     return f->frames[step * f->frame_count / f->period];
+}
+
+/* A model's vertices of its first layout (position, normal and UV, 32 bytes), which the presenter reads at each draw. */
+static uint32_t model_vertices(uint32_t model, uint32_t *count)
+{
+    uint32_t address = 0u;
+    *count = *recomp_memory_u32(model + 0x20u);
+    const uint32_t buffer = *recomp_memory_u32(model + 0x24u);
+    if (*count == 0u || buffer == 0u ||
+        !recomp_d3d_texture_resolve_cpu_address(*recomp_memory_u32(buffer + 4u), &address)) return 0u;
+    return address;
+}
+
+bool custom_effects_blend_models(uint32_t from, uint32_t to, float share, uint32_t into)
+{
+    uint32_t count, to_count, into_count;
+    const uint32_t a = model_vertices(from, &count), b = model_vertices(to, &to_count);
+    const uint32_t out = model_vertices(into, &into_count);
+    if (a == 0u || b == 0u || out == 0u || to_count != count || into_count != count || count > 0xffffu) return false;
+    const uint8_t *pa = recomp_memory(a, count * 32u), *pb = recomp_memory(b, count * 32u);
+    uint8_t *po = recomp_memory(out, count * 32u);
+    for (uint32_t i = 0u; i < count * 32u; i += 32u) {
+        float va[6], vb[6];
+        memcpy(va, pa + i, sizeof va);
+        memcpy(vb, pb + i, sizeof vb);
+        for (unsigned k = 0u; k < 6u; ++k) va[k] += (vb[k] - va[k]) * share;
+        memcpy(po + i, va, sizeof va);
+    }
+    return true;
 }
 
 static void mul3(const float a[9], const float b[9], float out[9])
@@ -1249,8 +1279,16 @@ static void draw_flipbooks(const CustomEffects *e, const EffectState *st, uint32
             const CustomFlipbookInstance *in = &book->instances[i];
             const uint32_t index = custom_effects_flipbook_frame(book, in, st->frames);
             if (index >= model_count) continue;
-            const uint32_t model = *recomp_memory_u32(model_table + index * 4u);
+            uint32_t model = *recomp_memory_u32(model_table + index * 4u);
             if (model == 0u) continue;
+            if (book->blend_into >= 0 && (uint32_t)book->blend_into < model_count) {
+                const uint64_t at = (in->phase + (uint64_t)st->frames) % book->period * book->frame_count;
+                const uint32_t next = book->frames[(at / book->period + 1u) % book->frame_count];
+                const uint32_t to = next < model_count ? *recomp_memory_u32(model_table + next * 4u) : 0u;
+                const uint32_t into = *recomp_memory_u32(model_table + (uint32_t)book->blend_into * 4u);
+                const float share = (float)(at % book->period) / (float)book->period;
+                if (to != 0u && into != 0u && custom_effects_blend_models(model, to, share, into)) model = into;
+            }
             float basis[9];
             custom_effects_flipbook_basis(book, in, st->frames, basis);
             const float pos[3] = {in->pos[0], in->pos[1] + 1.0f, in->pos[2]};

@@ -612,12 +612,12 @@ add_executable(recomp_stage_select_atlas_test stage_select_atlas.cpp stage_selec
 add_test(NAME recomp-runtime-stage-select-atlas COMMAND recomp_stage_select_atlas_test)
 add_executable(recomp_custom_stages_test custom_stages.c stage_material.c custom_stage_bundle.c custom_stage_effects.c
     custom_stage_lighting.c custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c custom_stage_screen.c
-    custom_stage_sounds.c custom_stages_test.c)
+    custom_stage_sounds.c d3d_texture_model.c custom_stages_test.c)
 add_test(NAME recomp-runtime-custom-stages COMMAND recomp_custom_stages_test)
 add_executable(recomp_custom_stage_lighting_test custom_stage_lighting.c stage_material.c custom_stage_lighting_test.c)
 add_test(NAME recomp-runtime-custom-stage-lighting COMMAND recomp_custom_stage_lighting_test)
 add_executable(recomp_custom_stage_effects_test custom_stage_effects.c custom_stage_bundle.c
-    custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c stage_material.c custom_stage_effects_test.c)
+    custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c stage_material.c d3d_texture_model.c custom_stage_effects_test.c)
 add_test(NAME recomp-runtime-custom-stage-effects COMMAND recomp_custom_stage_effects_test)
 add_executable(recomp_custom_stage_ribbons_test custom_stage_ribbons.c custom_stage_ribbons_test.c)
 add_test(NAME recomp-runtime-custom-stage-ribbons COMMAND recomp_custom_stage_ribbons_test)

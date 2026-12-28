@@ -24,6 +24,7 @@ if str(_TOOLS_DIR) not in sys.path:
 
 from disc_source import Xdvdfs  # noqa: E402
 import doa4_collision  # noqa: E402
+import doa4_flags  # noqa: E402
 import doa4_market_goods  # noqa: E402
 import doa4_stage_sounds  # noqa: E402
 import inspect_doa4_stage as inspector  # noqa: E402
@@ -1334,6 +1335,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             [cand for obj in group.objects for cand in movers.get(obj, ())]
             + [_placed_copy(cand, (*matrix[:12], *(a - b for a, b in zip(matrix[12:15], pivot)), 1.0))
                for obj, matrix in group.placed for cand in movers.get(obj, ())])
+    for i, flags in enumerate(FLAGS.get(stage_code, ())):
+        movers[_FLAG_MODELS - i] = _flag_models(flags, movers[flags.objects[0]][0])
     lying: Dict[int, Tuple[float, ...]] = {}
     for i, item in enumerate(BREAKABLES.get(stage_code, ())):
         turned = _euler_xyz_mat4(*item.place[3:])
@@ -2213,7 +2216,72 @@ _MK2_PALMS = (
     (-0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456), (-9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017),
 )
 _PALM_SWAY = ((1.8, 0.0, 3.0), 1024)
-_FLAG_SWAY = ((0.0, 5.0, 0.0), 140)
+
+
+class _Flags(NamedTuple):
+    """Flags of one mesh that hang alike and wave as one cloth: its columns, the points that hold it, its weight and how it
+    catches the wind (0x82633508, 0x82644ca0), the fade volume they go with, and the place of each. Their turns differ by a
+    few degrees at most, so they share the cloth of the first."""
+    objects: Tuple[int, ...]
+    columns: int
+    pins: Tuple[int, ...]
+    gravity: float
+    catch: float
+    volume: Optional[int]
+    places: Tuple[Tuple[float, ...], ...]
+
+
+_FLAG_POSES = 60
+FLAGS: Dict[str, Tuple[_Flags, ...]] = {
+    "MK": (
+        _Flags((156, 157), 13, (0, 6, 12), 0.0125, 1.0, 3, (
+            (7.7218, 1.0547, -0.8297, -1.9145, 4.1137, 1.7074), (12.9707, 0.7362, -1.0271, -1.7863, 4.1197, 1.6012))),
+        _Flags((158, 159), 13, (0, 6, 12), 0.0125, 1.0, 3, (
+            (-7.3531, 1.6167, 2.8349, -2.376, 4.0062, 2.0788), (-11.9649, 2.0733, 4.7963, -2.4681, 3.9798, 2.1478))),
+    ),
+    # shortcut: DOA4 gives each beach flag a weight of its own (0.0092 to 0.0147, the small ones 0.0008 to 0.002); these
+    # are the middle ones, and the flags only differ in when they move. A cloth for each would take 60 models more.
+    "MK2": (
+        _Flags(tuple(range(93, 101)), 14, (0, 84, 168), 0.012, 0.95, None, tuple((*at, 0.0, -1.277, 0.0) for at in (
+            (-25.352, -10.475, -30.9), (-27.034, -10.475, -30.335), (-61.785, -9.762, -8.836), (-63.258, -9.689, -8.691),
+            (44.908, -10.506, -25.783), (43.452, -10.396, -23.501), (44.245, -10.326, -24.207), (-23.924, -10.475, -31.357)))),
+        _Flags(tuple(range(117, 123)), 9, (0, 63), 0.0014, 1.03, None, tuple(
+            (7.639, y, -22.784, 0.0, -1.299, 0.0) for y in (-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))),
+    ),
+}
+
+
+def _flag_models(flags: _Flags, cand: List[object]) -> List[List[object]]:
+    """The cloth to draw, one for each flag that can fade (those are drawn late, from what the model holds then), and its poses."""
+    vb, ib, parts, _, binding = cand
+    rows = [struct.unpack_from("<8f", vb, at) for at in range(0, len(vb), 32)]
+    order = sorted(range(len(rows)), key=lambda i: (round(-rows[i][1], 2), rows[i][0]))
+    turn = _euler_xyz_mat4(*flags.places[0][3:])
+    rest = [tuple(sum(rows[i][k] * turn[4 * k + axis] for k in range(3)) for axis in range(3)) for i in order]
+    poses = []
+    for points in doa4_flags.loop(rest, flags.columns, flags.pins, flags.gravity, flags.catch, _FLAG_POSES):
+        out = bytearray(vb)
+        for i, *both in zip(order, points, doa4_flags.normals(points, flags.columns)):
+            struct.pack_into("<6f", out, 32 * i, *(sum(v[axis] * turn[4 * k + axis] for axis in range(3)) for v in both for k in range(3)))
+        poses.append([bytes(out), ib, parts, _vb_bounds(bytes(out)), binding])
+    return [list(poses[0]) for _ in flags.places[: None if flags.volume is not None else 1]] + poses
+
+
+def _flag_books(code: str, movers: Dict[int, List[int]]) -> List[Dict[str, object]]:
+    books = []
+    for i, flags in enumerate(FLAGS.get(code, ())):
+        models = movers[_FLAG_MODELS - i]
+        cloths, poses = models[:-_FLAG_POSES], models[-_FLAG_POSES:]
+        hung: List[Dict[str, object]] = [
+            {"pos": list(at[:3]), "rot": [round(math.degrees(v), 3) for v in at[3:]], "phase": 7 * n} for n, at in enumerate(flags.places)]
+        if flags.volume is not None:
+            wall = next(n for n, group in enumerate(FADE_GROUPS[code]) if group.volumes == (flags.volume,))
+            for flag in hung:
+                flag["fade_model"] = movers[_FADE_GROUP_MODELS - wall][0]
+        for n, cloth in enumerate(cloths):
+            books.append({"frames": poses, "period": doa4_flags.LOOP, "blend_into": cloth,
+                          "instances": hung if len(cloths) == 1 else [hung[n]]})
+    return books
 
 
 FADE_VOLUMES_ENTRY = {"MK": 6, "MK2": 3}
@@ -2222,9 +2290,6 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((0,), (84, 124, 342, 347, 348)),
         _FadeGroup((2,), (81, 121, 338, 339, 343)),
         _FadeGroup((3,), (88, 296)),
-        *(_FadeGroup((3,), (), (flag,), _FLAG_SWAY) for flag in (
-            _put(156, 7.7218, 1.0547, -0.8297, -1.9145, 4.1137, 1.7074), _put(157, 12.9707, 0.7362, -1.0271, -1.7863, 4.1197, 1.6012),
-            _put(158, -7.3531, 1.6167, 2.8349, -2.376, 4.0062, 2.0788), _put(159, -11.9649, 2.0733, 4.7963, -2.4681, 3.9798, 2.1478))),
         _FadeGroup((5,), (303,)),
         _FadeGroup((6,), (316, 317, 319, 320, 354, 366)),
         _FadeGroup((9,), (307, 308, 310, 311, 313, 314, 365)),
@@ -2268,12 +2333,6 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
             _palm(139, _MK2_FRONDS, -42.95, -16.94, -12.343, 0.1378, -3.1725, 0.0385),
             _palm(139, _MK2_FRONDS, -54.382, -16.94, -10.481, -0.0287, -4.625, -0.0068),
             _palm(142, _MK2_BENT_FRONDS, 35.574, -16.965, -22.503, -0.1512, 2.4816, -0.0932))),
-        *(_FadeGroup((), (), (_put(*flag),), _FLAG_SWAY) for flag in (
-            (93, -25.352, -10.475, -30.9), (94, -27.034, -10.475, -30.335), (95, -61.785, -9.762, -8.836),
-            (96, -63.258, -9.689, -8.691), (97, 44.908, -10.506, -25.783), (98, 43.452, -10.396, -23.501),
-            (99, 44.245, -10.326, -24.207), (100, -23.924, -10.475, -31.357))),
-        _FadeGroup((), (), tuple(_put(117 + i, 7.639, y, -22.784)
-                                 for i, y in enumerate((-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))), _FLAG_SWAY),
     ),
 }
 
@@ -2421,6 +2480,7 @@ def _gulls(code: str, movers: Dict[int, List[int]]) -> Dict[str, object]:
 
 
 _FADE_GROUP_MODELS = -300  # movers[_FADE_GROUP_MODELS - i] holds the i'th group
+_FLAG_MODELS = -870
 
 
 def _fade_group_objects(code: str) -> set:
@@ -2696,7 +2756,8 @@ def _ingredients(code: str) -> set:
     """The objects of Seaside Market that only go into models put together from several."""
     first = GULLS[code][0] if code in GULLS else 0
     return (_fade_group_objects(code) | _breakable_objects(code) | _loose_objects(code) | {first + i for i in _GULL_FRAMES if first}
-            | {SPLASHES[code][i] for i in (0, 2) if code in SPLASHES})
+            | {SPLASHES[code][i] for i in (0, 2) if code in SPLASHES}
+            | {obj for flags in FLAGS.get(code, ()) for obj in flags.objects})
 
 
 def _rot_y_vec(x: float, y: float, z: float, yaw_deg: float) -> Tuple[float, float, float]:
@@ -3205,6 +3266,7 @@ def _market_effects(code: str, movers: Dict[int, List[int]], areas, lying) -> Di
                 instance["fade_model"] = model
             books.append({"frames": [model], "period": 1, "wobble": list(degrees),
                           "wobble_period": [period // 2 if axis == 0 else period for axis in range(3)], "instances": [instance]})
+    books += _flag_books(code, movers)
     if code == "MK":
         books += _pennant_books(movers)
     sea = SEAS[code]

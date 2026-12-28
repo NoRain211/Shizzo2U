@@ -866,6 +866,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
     char key[32];
     bool first = true;
     f->period = 1u;
+    f->blend_into = -1;
     strcpy(f->rot_order, "xyz");
     while (json_member(j, &first, key, sizeof key)) {
         bool each = true;
@@ -874,6 +875,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
             f->frame_count = json_ints(j, frames, 1u, CUSTOM_FLIPBOOK_FRAME_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
             for (unsigned i = 0u; i < f->frame_count && i < CUSTOM_FLIPBOOK_FRAME_MAX; ++i) f->frames[i] = (uint32_t)frames[i];
         } else if (strcmp(key, "period") == 0) f->period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "blend_into") == 0) f->blend_into = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
         else if (strcmp(key, "scene") == 0) f->hidden = !json_bool(j);
         else if (strcmp(key, "mirror") == 0) f->unmirrored = !json_bool(j);
         else if (strcmp(key, "rot") == 0) json_vec3(j, f->rot);

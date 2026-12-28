@@ -69,6 +69,9 @@ float custom_effects_point_triangle_distance(const float p[3], const float a[3],
    near of it (pancratium_occluder_fade_update, DOA3 0x12e130). */
 bool custom_effects_piece_hides(const CustomEffects *e, const CustomFadePiece *p, const float eye[3],
     const float fighters[][3], unsigned fighter_count, float near);
+/* Set the vertices of model into between those of two poses of it, for a cloth. False if they do not match. */
+bool custom_effects_blend_models(uint32_t from, uint32_t to, float share, uint32_t into);
+
 /* The flipbook frame (a model index) an instance shows after frames updates. */
 uint32_t custom_effects_flipbook_frame(const CustomFlipbook *f, const CustomFlipbookInstance *in, uint32_t frames);
 /* An instance's local basis (scale, then the rotations in rot_order, with the
