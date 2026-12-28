@@ -45,7 +45,8 @@ static void free_layer(McLayer *layer)
 void mc_clear_slot(unsigned slot)
 {
     if (slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
-    if (mc_slots[slot].layer_count > 0u) ++mc_slots[slot].generation;
+    if (mc_slots[slot].layer_count > 0u || mc_slots[slot].chain_count > 0u) ++mc_slots[slot].generation;
+    mc_chain_free(&mc_slots[slot]);
     for (uint32_t i = 0u; i < mc_slots[slot].layer_count; ++i) {
         free_layer(&mc_slots[slot].layers[i]);
     }
@@ -55,7 +56,7 @@ void mc_clear_slot(unsigned slot)
     mc_slots[slot].layer_count = 0u;
     mc_any_loaded = false;
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
-        if (mc_slots[s].layer_count > 0u) {
+        if (mc_slots[s].layer_count > 0u || mc_slots[s].chain_count > 0u) {
             mc_any_loaded = true;
             break;
         }
@@ -555,9 +556,18 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
 bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t size)
 {
     if (slot >= RECOMP_MULTI_CLOTH_SLOTS || data == NULL || size < 16u) return false;
-    if (rd_u32(data) != RECOMP_MULTI_CLOTH_MAGIC || rd_u32(data + 4u) != RECOMP_MULTI_CLOTH_VERSION) {
-        return false;
+    if (rd_u32(data) != RECOMP_MULTI_CLOTH_MAGIC) return false;
+    if (rd_u32(data + 4u) == RECOMP_MULTI_CLOTH_CHAIN_VERSION) {
+        mc_clear_slot(slot);
+        if (!mc_chain_parse(&mc_slots[slot], data, size)) {
+            mc_clear_slot(slot);
+            return false;
+        }
+        ++mc_slots[slot].generation;
+        mc_any_loaded = true;
+        return true;
     }
+    if (rd_u32(data + 4u) != RECOMP_MULTI_CLOTH_VERSION) return false;
     const uint32_t layer_count = rd_u32(data + 8u);
     if (layer_count == 0u || layer_count > RECOMP_MULTI_CLOTH_MAX_LAYERS) return false;
 
@@ -611,7 +621,7 @@ bool mc_load_mcl_file(unsigned slot, const char *path)
     free(buf);
     if (loaded) {
         fprintf(stderr, "recomp multi-cloth: slot %u loaded %u layers from %s\n",
-            slot, mc_slots[slot].layer_count, path);
+            slot, mc_slots[slot].layer_count + mc_slots[slot].chain_count, path);
     }
     return loaded;
 }

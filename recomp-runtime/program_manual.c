@@ -407,6 +407,7 @@ static void fighter_render_task_dispatch(void)
     /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
        multi_cloth so hidden rollback reruns skip GPU draw while still stepping
        deterministic cloth physics identically to visible frames. */
+    recomp_multi_cloth_set_hidden_frame(recomp_live_skip_hidden_draw());
     recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
 }
 

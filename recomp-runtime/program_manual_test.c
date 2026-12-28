@@ -307,6 +307,7 @@ RecompFunction recomp_multi_cloth_lookup_manual(uint32_t address)
 {
     return address == 0x0005a740u ? stub_multi_cloth_render_task : NULL;
 }
+void recomp_multi_cloth_set_hidden_frame(bool hidden) { (void)hidden; }
 void recomp_multi_cloth_render_task_with_base(RecompFunction base)
 {
     if (base != NULL) base();

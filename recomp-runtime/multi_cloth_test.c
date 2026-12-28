@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "multi_cloth.h"
 
+enum { MC_CHAIN_MAX_NODES_FOR_TEST = 1024u };
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,6 +169,57 @@ static size_t build_test_mcl(uint8_t *buf, uint8_t col_type, const float p0[3], 
         for (unsigned k = 0u; k < 3u; ++k) put_f32(w + 28 + k * 4, p2[k]);
         put_f32(w + 40, radius);
         w += 44;
+    }
+    return (size_t)(w - buf);
+}
+
+typedef struct ChainFixture {
+    float stiff;
+    float max_angle;
+    int collider; /* 1 = capsule under the chain, thicker toward +Z */
+    unsigned links;
+} ChainFixture;
+
+/* Version-2 chain: a static root on bone 1 at (0,1,0) with a dynamic chain
+   along +X, and one object of four vertices on bone 1: one for each of the
+   first three nodes and one halfway between the dynamic ones of these. */
+static size_t build_chain_mcl(uint8_t *buf, ChainFixture f)
+{
+    uint8_t *w = buf;
+    put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); w += 4;
+    put_u32(w, RECOMP_MULTI_CLOTH_CHAIN_VERSION); w += 4;
+    put_u32(w, 1u); w += 4;
+    put_u32(w, 0u); w += 4;
+    put_u32(w, f.links + 1u); put_u32(w + 4, 0u); put_u32(w + 8, f.collider ? 1u : 0u); put_u32(w + 12, 1u);
+    put_f32(w + 16, -0.002f); put_f32(w + 20, 0.9f); put_f32(w + 24, 0.5f); put_u32(w + 28, 0u);
+    w += 32;
+    for (unsigned i = 0u; i <= f.links; ++i) {
+        put_u16(w, i == 0u ? 0xffffu : (uint16_t)(i - 1u));
+        w[2] = 1u;
+        w[3] = i == 0u ? 0u : 1u;
+        put_f32(w + 4, 0.1f * (float)i); put_f32(w + 8, 1.0f); put_f32(w + 12, 0.0f);
+        put_f32(w + 16, i == 0u ? 0.0f : 0.1f * (float)i); put_f32(w + 20, i == 0u ? 1.0f : 0.0f); put_f32(w + 24, 0.0f);
+        put_f32(w + 28, f.stiff); put_f32(w + 32, f.max_angle); put_f32(w + 36, 0.0f);
+        put_u32(w + 40, 1u);
+        w += 44;
+    }
+    if (f.collider) {
+        memset(w, 0, 4u);
+        w[0] = 1u;
+        put_f32(w + 4, 0.2f); put_f32(w + 8, 0.92f); put_f32(w + 12, -0.5f);
+        put_f32(w + 16, 0.2f); put_f32(w + 20, 0.92f); put_f32(w + 24, 0.5f);
+        put_f32(w + 28, 0.03f); put_f32(w + 32, 0.07f);
+        memset(w + 36, 0, 12u); /* the bone's joint in the rest pose */
+        w += 48;
+    }
+    put_u16(w, 5u); w[2] = 1u; w[3] = 0u; put_u32(w + 4, 4u); w += 8;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const float x = i < 3u ? 0.1f * (float)i : 0.15f;
+        put_f32(w, x); put_f32(w + 4, 1.0f); put_f32(w + 8, 0.0f);
+        put_f32(w + 12, 0.0f); put_f32(w + 16, 0.0f); put_f32(w + 20, 1.0f);
+        put_u16(w + 24, (uint16_t)(i < 3u ? i : 1u)); put_u16(w + 26, 2u); put_u16(w + 28, 0u); put_u16(w + 30, 0u);
+        w[32] = i < 3u ? 255u : 128u; w[33] = i < 3u ? 0u : 127u; w[34] = 0u; w[35] = 0u;
+        w += 36;
     }
     return (size_t)(w - buf);
 }
@@ -842,6 +895,133 @@ int main(void)
         memset(recomp_memory(vb_data, sizeof canary), 0, sizeof canary);
         recomp_multi_cloth_step_slot(0u, 0u, true);
         ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "packed OBJ still receives cloth writes");
+    }
+
+    /* Version-2 bone chains: hang under gravity, keep link lengths, honour
+       the bend cone, collide, skin blended vertices and replay bit-for-bit. */
+    {
+        uint8_t chain[1024];
+        const uint32_t cvb = 0x00120000u;
+        memset(g_ram, 0, sizeof g_ram);
+        set_identity_bones(0u);
+        setup_vb(0u, 5u, 0x00110000u, 0x00110100u, cvb, 4u);
+        const float *cv = (const float *)recomp_memory(cvb, 128u);
+
+        size_t csz = build_chain_mcl(chain, (ChainFixture){ 0.0f, 3.0f, 0, 2u });
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load chain mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        const float l1 = hypotf(cv[8] - cv[0], cv[9] - cv[1]);
+        const float l2 = hypotf(cv[16] - cv[8], cv[17] - cv[9]);
+        ok &= check(fabsf(cv[1] - 1.0f) < 1e-5f && fabsf(cv[0]) < 1e-5f, "static chain root follows its bone");
+        ok &= check(cv[17] < 0.9f, "free chain hangs under gravity");
+        ok &= check(fabsf(l1 - 0.1f) < 1e-3f && fabsf(l2 - 0.1f) < 1e-3f, "chain keeps its link lengths");
+        ok &= check(fabsf(cv[24] - 0.5f * (cv[8] + cv[16])) < 1e-3f && fabsf(cv[25] - 0.5f * (cv[9] + cv[17])) < 2e-3f,
+            "blended vertex skins between its two nodes");
+        ok &= check(fabsf(cv[3]) + fabsf(cv[4]) < 1e-4f && fabsf(cv[5] - 1.0f) < 1e-4f, "chain normal stays unit +Z");
+
+        csz = build_chain_mcl(chain, (ChainFixture){ 1.0f, 3.0f, 0, 2u });
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load stiff chain mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        ok &= check(fabsf(cv[17] - 1.0f) < 0.01f, "full shape stiffness holds the rest pose");
+
+        csz = build_chain_mcl(chain, (ChainFixture){ 0.0f, 0.3f, 0, 2u });
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load cone-limited chain mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        /* A link eases back to its cone, so gravity holds it a little outside. */
+        ok &= check(cv[9] >= 1.0f - 0.1f * sinf(0.45f) && cv[17] >= 1.0f - 0.1f * sinf(0.45f) - 0.1f * sinf(0.9f),
+            "bend cone limits each link");
+
+        csz = build_chain_mcl(chain, (ChainFixture){ 0.0f, 3.0f, 1, 2u });
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load collider chain mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        ok &= check(hypotf(cv[16] - 0.2f, cv[17] - 0.92f) >= 0.05f - 2e-3f, "capsule pushes the chain tip out");
+        /* A tip resting 0.08 from the axis of a 0.10 capsule is not pushed out of it, and does not sink deeper. */
+        for (unsigned loose = 0u; loose < 2u; ++loose) {
+            csz = build_chain_mcl(chain, (ChainFixture){ loose ? 0.0f : 1.0f, 3.0f, 1, 2u });
+            put_f32(chain + 16u + 32u + 2u * 44u + 36u, 0.01f);
+            put_f32(chain + 16u + 32u + 3u * 44u + 28u, 0.1f);
+            put_f32(chain + 16u + 32u + 3u * 44u + 32u, 0.1f);
+            ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load tight chain mcl");
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+            const float gap = hypotf(cv[16] - 0.2f, cv[17] - 0.92f);
+            ok &= check(gap >= 0.078f && (loose || gap <= 0.082f), "a tight node keeps its rest distance");
+        }
+        /* A wobble at the root dies out on its way down a long chain. */
+        csz = build_chain_mcl(chain, (ChainFixture){ 0.42f, 0.47f, 0, 16u });
+        put_f32(chain + csz - 2u * 36u, 1.6f); /* the third vertex shows the tip */
+        put_u16(chain + csz - 2u * 36u + 24u, 16u);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load long chain mcl");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        float tip[3] = { 0.0f, 0.0f, 0.0f }, shake = 0.0f;
+        for (int f = 0; f < 150; ++f) {
+            set_bone_translation(0u, 1u, 0.0f, f < 10 && f % 2 == 0 ? 0.01f : 0.0f, 0.0f);
+            recomp_multi_cloth_step_slot(0u, 0u, false);
+            if (f >= 140) shake = fmaxf(shake, hypotf(cv[16] - tip[0], cv[17] - tip[1]));
+            memcpy(tip, cv + 16, sizeof tip);
+        }
+        ok &= check(shake < 1e-3f, "a long chain comes to rest");
+        set_identity_bones(0u);
+        csz = build_chain_mcl(chain, (ChainFixture){ 1.0f, 3.0f, 1, 2u });
+        ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load chain mcl for bad copies");
+        recomp_multi_cloth_step_slot(0u, 0u, true);
+        memset(recomp_memory(cvb, 128u), 0, 128u);
+        recomp_multi_cloth_set_hidden_frame(true);
+        recomp_multi_cloth_step_slot(0u, 0u, false);
+        recomp_multi_cloth_set_hidden_frame(false);
+        ok &= check(cv[17] == 0.0f && cv[1] == 0.0f, "hidden rollback frame leaves chain vertices alone");
+
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, chain, csz - 1u), "reject truncated chain");
+        uint8_t bad[512];
+        memcpy(bad, chain, csz);
+        bad[csz] = 0u;
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz + 1u), "reject trailing chain bytes");
+        memcpy(bad, chain, csz);
+        put_u16(bad + 16u + 32u + 44u, 1u); /* node 1 is its own parent */
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz), "reject chain parent after child");
+        memcpy(bad, chain, csz);
+        put_u16(bad + csz - 36u + 26u, 3u); /* weighted influence past the node table */
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz), "reject chain vertex node index");
+        memcpy(bad, chain, csz);
+        put_u32(bad + 16u + 16u, 0x7fc00000u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz), "reject NaN chain gravity");
+        memcpy(bad, chain, csz);
+        put_u32(bad + 16u, MC_CHAIN_MAX_NODES_FOR_TEST + 1u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz), "reject oversized chain node count");
+        memcpy(bad, chain, csz);
+        put_u16(bad + csz - 4u * 36u - 8u, 128u);
+        ok &= check(!recomp_multi_cloth_load_bytes(0u, bad, csz), "reject chain object past the table");
+
+        /* Rollback: rewind and replay a moving bone. */
+        const size_t st_size = recomp_multi_cloth_state_size();
+        void *st0 = calloc(1u, st_size), *st1 = calloc(1u, st_size), *st2 = calloc(1u, st_size);
+        ok &= check(st0 != NULL && st1 != NULL && st2 != NULL, "alloc chain snapshots");
+        if (st0 != NULL && st1 != NULL && st2 != NULL) {
+            csz = build_chain_mcl(chain, (ChainFixture){ 0.1f, 1.2f, 1, 2u });
+            ok &= check(recomp_multi_cloth_load_bytes(0u, chain, csz), "load chain for rollback");
+            set_identity_bones(0u);
+            recomp_multi_cloth_step_slot(0u, 0u, true);
+            recomp_multi_cloth_state_save(st0);
+            for (int f = 0; f < 6; ++f) {
+                set_bone_translation(0u, 1u, 0.03f * (float)f, 0.0f, 0.0f);
+                recomp_multi_cloth_step_slot(0u, 0u, false);
+            }
+            recomp_multi_cloth_state_save(st1);
+            uint8_t ref[128];
+            memcpy(ref, cv, sizeof ref);
+            ok &= check(!recomp_multi_cloth_state_equal(st0, st1, st_size), "moving chain changes snapshot");
+            recomp_multi_cloth_state_restore(st0);
+            for (int f = 0; f < 6; ++f) {
+                set_bone_translation(0u, 1u, 0.03f * (float)f, 0.0f, 0.0f);
+                recomp_multi_cloth_step_slot(0u, 0u, false);
+            }
+            recomp_multi_cloth_state_save(st2);
+            ok &= check(recomp_multi_cloth_state_equal(st1, st2, st_size), "replayed chain state equals original");
+            ok &= check(memcmp(ref, cv, sizeof ref) == 0, "replayed chain skinning equals original");
+            recomp_multi_cloth_state_release(st0);
+            recomp_multi_cloth_state_release(st1);
+            recomp_multi_cloth_state_release(st2);
+        }
+        free(st0); free(st1); free(st2);
     }
 
     recomp_multi_cloth_reset();

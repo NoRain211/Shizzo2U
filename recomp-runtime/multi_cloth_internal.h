@@ -118,12 +118,96 @@ typedef struct McLayer {
     bool initialized;
 } McLayer;
 
+enum {
+    MC_CHAIN_MAX_NODES = 1024u,
+    MC_CHAIN_MAX_LINKS = 8192u,
+    MC_CHAIN_MAX_COLLIDERS = 32u,
+    MC_CHAIN_MAX_OBJECTS = 32u,
+    MC_CHAIN_MAX_SLOT_NODES = 2048u,
+    MC_CHAIN_MAX_SLOT_VERTICES = 65536u,
+    MC_CHAIN_MAX_SLOT_COLLIDER_WORK = 32768u, /* sum(dynamic nodes * colliders) */
+    MC_CHAIN_RATES = 3u, /* a frame takes 2, 4 or 8 steps */
+};
+
+typedef struct McChainNode {
+    uint16_t parent;   /* 0xffff, or an earlier node */
+    uint16_t child;    /* first dynamic child, 0xffff when none (derived) */
+    uint16_t root;     /* nearest static ancestor (derived) */
+    uint8_t bone;      /* static nodes follow this bone */
+    uint8_t dynamic;
+    float rest[3];     /* T-pose model space */
+    float local[3];    /* static nodes: offset in the bone's frame */
+    float keep[MC_CHAIN_RATES]; /* distance from the parent-relative rest pose left after a step */
+    float cos_limit;   /* cosine of the largest bend away from that pose */
+    float sin_limit;
+    float radius;
+    uint32_t collide;  /* colliders this node is pushed out of, bit per collider */
+    float length;      /* rest distance to the parent (derived) */
+} McChainNode;
+
+typedef struct McChainLink {
+    uint16_t a;
+    uint16_t b;
+    float rest_len;
+    float pull[MC_CHAIN_RATES]; /* share of the length error a step removes */
+} McChainLink;
+
+typedef struct McChainCollider {
+    uint8_t bone;
+    float p0[3]; /* capsule segment in the bone's frame */
+    float p1[3];
+    float radius[2]; /* at p0 and p1 */
+    float origin[3]; /* the bone in the T-pose */
+} McChainCollider;
+
+typedef struct McChainVertex {
+    float pos[3]; /* T-pose model space */
+    float nrm[3];
+    uint16_t node[4];
+    float weight[4];
+} McChainVertex;
+
+typedef struct McChainObject {
+    uint16_t obj;
+    uint8_t bone; /* the bone the object is drawn with */
+    uint32_t vertex_count;
+    McChainVertex *vertices;
+    float *room; /* per vertex and collider */
+} McChainObject;
+
+typedef struct McChain {
+    uint32_t node_count;
+    uint32_t link_count;
+    uint32_t collider_count;
+    uint32_t object_count;
+    float gravity;
+    float damping[MC_CHAIN_RATES];
+    float carry;
+    McChainNode *nodes;
+    McChainLink *links;
+    McChainCollider *colliders;
+    McChainObject *objects;
+    /* How far from each collider a node, and the middle of its link and of a cross link, must stay. */
+    float *room, *mid_room, *link_room;
+    uint32_t room_stride; /* colliders, rounded up to a multiple of four */
+    uint32_t meets;       /* colliders that any node is pushed out of */
+    /* Runtime state: pos/prev are rollback state, frame is derived each step. */
+    float *pos;
+    float *prev;
+    float *frame; /* 9 floats per node, row-vector rotation */
+    float *skin;  /* 2 x 12 floats per node (world, then object frame): rotation rows, translation */
+    bool initialized;
+} McChain;
+
 typedef struct McSlot {
     uint32_t generation;
     uint32_t layer_count;
     uint32_t layer_link_count;
     McLayerLink *layer_links;
     McLayer layers[RECOMP_MULTI_CLOTH_MAX_LAYERS];
+    uint32_t chain_count;
+    McChain chains[RECOMP_MULTI_CLOTH_MAX_LAYERS];
+    float chain_bones[MC_BONE_COUNT][16]; /* where the chains last saw the fighter: rollback state */
 } McSlot;
 
 extern McSlot mc_slots[RECOMP_MULTI_CLOTH_SLOTS];
@@ -131,5 +215,18 @@ extern bool mc_any_loaded;
 
 void mc_clear_slot(unsigned slot);
 bool mc_load_mcl_file(unsigned slot, const char *path);
+
+/* Guest RAM offset and byte size of a fighter object's 32-byte vertex buffer,
+   or false when the object table entry does not hold a valid one. */
+bool mc_object_vertex_buffer(uint32_t obj_table, uint16_t obj, uint32_t *vb, uint32_t *vb_bytes);
+
+/* Bone-chain layers (multi_cloth_chain.c). */
+bool mc_chain_parse(McSlot *slot, const uint8_t *data, size_t size);
+void mc_chain_free(McSlot *slot);
+void mc_chain_step(McSlot *slot, const float bone_fwd[MC_BONE_COUNT][16], const float bone_inv[MC_BONE_COUNT][16],
+    uint32_t obj_table, float floor_y, bool force_reset, bool paused, bool skin);
+size_t mc_chain_state_bytes(const McSlot *slot);
+uint8_t *mc_chain_state_save(const McSlot *slot, uint8_t *p);
+const uint8_t *mc_chain_state_restore(McSlot *slot, const uint8_t *p);
 
 #endif

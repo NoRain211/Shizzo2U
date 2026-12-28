@@ -33,6 +33,7 @@ McSlot mc_slots[RECOMP_MULTI_CLOTH_SLOTS];
 bool mc_any_loaded;
 
 static CatRecord g_cats[CAT_HISTORY];
+static bool g_hidden_frame;
 static unsigned g_cat_next;
 static uint32_t g_cat_gen;
 
@@ -44,6 +45,7 @@ void recomp_multi_cloth_reset(void)
     memset(g_cats, 0, sizeof g_cats);
     g_cat_next = 0u;
     ++g_cat_gen;
+    g_hidden_frame = false;
     mc_any_loaded = false;
 }
 
@@ -624,6 +626,21 @@ static bool guest_span_valid(uint32_t address, size_t width, uint32_t alignment)
         window == RECOMP_XBOX_PHYSICAL_ALIAS) && width <= RECOMP_XBOX_RAM_SIZE - offset;
 }
 
+bool mc_object_vertex_buffer(uint32_t obj_table, uint16_t obj, uint32_t *vb, uint32_t *vb_bytes)
+{
+    const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)obj * 4u);
+    /* XPR objects follow packed 16-bit index lists, so their fields
+       may straddle a word boundary. The resource handles stay aligned. */
+    if (!guest_span_valid(obj_ptr, 0x28u, 2u)) return false;
+    uint32_t vn, vb_handle;
+    memcpy(&vn, recomp_memory(obj_ptr + 0x20u, 4u), sizeof vn);
+    memcpy(&vb_handle, recomp_memory(obj_ptr + 0x24u, 4u), sizeof vb_handle);
+    if (!guest_span_valid(vb_handle, 8u, 4u) || vn == 0u || vn > RECOMP_XBOX_RAM_SIZE / 32u) return false;
+    *vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
+    *vb_bytes = vn * 32u;
+    return true;
+}
+
 static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], uint32_t obj_table,
     bool is_reset, bool active)
 {
@@ -679,20 +696,9 @@ static void finalize_layer(McLayer *l, const float bone_inv[MC_BONE_COUNT][16], 
         const McWrite *wr = &l->writes[w];
         if (wr->obj != cached_obj) {
             cached_obj = wr->obj;
-            cached_vb = 0u;
-            cached_vb_bytes = 0u;
-            const uint32_t obj_ptr = *recomp_memory_u32(obj_table + (uint32_t)wr->obj * 4u);
-            /* XPR objects follow packed 16-bit index lists, so their fields
-               may straddle a word boundary. The resource handles stay aligned. */
-            if (guest_span_valid(obj_ptr, 0x28u, 2u)) {
-                uint32_t vn, vb_handle;
-                memcpy(&vn, recomp_memory(obj_ptr + 0x20u, 4u), sizeof vn);
-                memcpy(&vb_handle, recomp_memory(obj_ptr + 0x24u, 4u), sizeof vb_handle);
-                if (guest_span_valid(vb_handle, 8u, 4u) &&
-                    vn > 0u && vn <= RECOMP_XBOX_RAM_SIZE / 32u) {
-                    cached_vb = *recomp_memory_u32(vb_handle + 4u) & (RECOMP_XBOX_RAM_SIZE - 1u);
-                    cached_vb_bytes = vn * 32u;
-                }
+            if (!mc_object_vertex_buffer(obj_table, wr->obj, &cached_vb, &cached_vb_bytes)) {
+                cached_vb = 0u;
+                cached_vb_bytes = 0u;
             }
         }
         if (cached_vb == 0u || cached_vb_bytes < 24u) continue;
@@ -722,7 +728,7 @@ void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool f
 {
     if (phys_slot >= RECOMP_MULTI_CLOTH_SLOTS || bone_slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
     McSlot *slot = &mc_slots[phys_slot];
-    if (slot->layer_count == 0u) return;
+    if (slot->layer_count == 0u && slot->chain_count == 0u) return;
 
     const bool paused = *recomp_memory(GUEST_TASKS_SUSPENDED, 1u) != 0u;
     const uint32_t obj_table = GUEST_OBJECTS_BASE + (phys_slot << 9);
@@ -734,6 +740,10 @@ void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool f
     float floor_y = bone_fwd[3][13];
     if (bone_fwd[9][13] < floor_y) floor_y = bone_fwd[9][13];
     floor_y -= 0.04f;
+    if (slot->chain_count > 0u) {
+        mc_chain_step(slot, bone_fwd, bone_inv, obj_table, floor_y, force_reset, paused, !g_hidden_frame);
+        return;
+    }
 
     bool layer_reset[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { false };
     bool layer_active[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { false };
@@ -803,13 +813,18 @@ void recomp_multi_cloth_render_task_with_base(RecompFunction base)
     const unsigned bone_slot = (uint8_t)kernel_arg(1u);
     const unsigned phys_slot = (uint8_t)kernel_arg(2u);
     bool force_reset = false;
-    if (phys_slot < RECOMP_MULTI_CLOTH_SLOTS && mc_slots[phys_slot].layer_count > 0u) {
+    if (phys_slot < RECOMP_MULTI_CLOTH_SLOTS && (mc_slots[phys_slot].layer_count > 0u || mc_slots[phys_slot].chain_count > 0u)) {
         force_reset = *recomp_memory(GUEST_PHYSICS_BASE + phys_slot * GUEST_PHYSICS_STRIDE, 1u) == 0xffu;
     }
     (base != NULL ? base : sub_0005A740)();
     if (mc_any_loaded) {
         recomp_multi_cloth_step_slot(bone_slot, phys_slot, force_reset);
     }
+}
+
+void recomp_multi_cloth_set_hidden_frame(bool hidden)
+{
+    g_hidden_frame = hidden;
 }
 
 static void render_task_hook(void)
@@ -848,6 +863,7 @@ static size_t current_blob_bytes(void)
         for (uint32_t i = 0u; i < mc_slots[s].layer_count; ++i) {
             total += layer_state_bytes(&mc_slots[s].layers[i]);
         }
+        total += mc_chain_state_bytes(&mc_slots[s]);
     }
     return total;
 }
@@ -895,6 +911,7 @@ void recomp_multi_cloth_state_save(void *state)
             memcpy(p, l->prev, vec_bytes); p += vec_bytes;
             memcpy(p, l->norm, vec_bytes); p += vec_bytes;
         }
+        p = mc_chain_state_save(&mc_slots[s], p);
     }
     out->blob_bytes = total;
 }
@@ -939,6 +956,7 @@ void recomp_multi_cloth_state_restore(const void *state)
             memcpy(l->prev, p, vec_bytes); p += vec_bytes;
             memcpy(l->norm, p, vec_bytes); p += vec_bytes;
         }
+        p = mc_chain_state_restore(&mc_slots[s], p);
     }
 }
 

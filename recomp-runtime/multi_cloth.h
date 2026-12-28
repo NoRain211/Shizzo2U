@@ -3,7 +3,10 @@
    Loads a companion <costume>.mcl file beside a converted .cat when the game
    initialises a fighter's physics (0x587f0), then steps Verlet/PBD cloth
    sheets with DOA4 capsule/sphere/ellipsoid/OBB bone colliders and smooth
-   normal recomputation at the end of fighter_render_task (0x5a740). */
+   normal recomputation at the end of fighter_render_task (0x5a740).
+   Version 2 files instead hold bone-chain layers (DOA5 hair and skirts):
+   Verlet chain links with angle limits and capsule colliders, which skin
+   their objects' vertices with up to four node weights each. */
 #ifndef RECOMP_MULTI_CLOTH_H
 #define RECOMP_MULTI_CLOTH_H
 
@@ -20,6 +23,7 @@ extern "C" {
 enum {
     RECOMP_MULTI_CLOTH_MAGIC = 0x304c434du, /* "MCL0" */
     RECOMP_MULTI_CLOTH_VERSION = 1u,
+    RECOMP_MULTI_CLOTH_CHAIN_VERSION = 2u, /* bone-chain layers with skinned objects */
     RECOMP_MULTI_CLOTH_SLOTS = 4u,
     RECOMP_MULTI_CLOTH_MAX_LAYERS = 16u,
 };
@@ -34,6 +38,10 @@ void recomp_multi_cloth_reset(void);
 /* Runs the fighter render task (0x5a740) through an optional base hook (such as
    live_fight's hidden-frame skip-draw wrapper) and then steps loaded multi-cloth. */
 void recomp_multi_cloth_render_task_with_base(RecompFunction base);
+
+/* Marks the next render task as a hidden rollback rerun: chain layers then
+   step their state but leave the vertex buffers to the next drawn frame. */
+void recomp_multi_cloth_set_hidden_frame(bool hidden);
 
 /* Returns the manual hooks for 0x587f0 (physics init) and 0x5a740 (render task). */
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t guest_address);
