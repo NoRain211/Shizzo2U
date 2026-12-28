@@ -1339,7 +1339,11 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             movers[_SHARD_MODELS - obj] = [_placed_copy(whole, _lying_matrix(whole))]
     if stage_code in GULLS:
         for i, frame in enumerate(_GULL_FRAMES):
-            movers[_GULL_MODELS - i] = together([(GULLS[stage_code][0] + frame, IDENTITY)])
+            gull = together([(GULLS[stage_code][0] + frame, IDENTITY)])
+            # Blended, they do not show before the sky and the sea.
+            for cand in gull:
+                cand[2] = [p._replace(blend=False) for p in cand[2]]
+            movers[_GULL_MODELS - i] = gull
     if stage_code in SPLASHES:
         ring, ring_texs, drop, drop_texs, _ = SPLASHES[stage_code]
         # The ripples' haze would show as dark squares if it were not added.
@@ -2299,8 +2303,9 @@ def _loose(code: str, movers: Dict[int, List[int]], areas) -> Dict[str, object]:
             "fade_model": cart[0] if cart else next(movers[_FADE_GROUP_MODELS - i][0] for i, other in enumerate(FADE_GROUPS[code])
                                                     if other.volumes == (group.volume,)),
             "items": [[movers[_LOOSE_MODELS - obj][0], *rest] for obj, *rest in group.items], **group.rules})
-    if code == "MK":  # the iron fence at the bay only sounds, which a group without balloons does
-        groups.append({"pos": [22.6, -5.0, -5.0], "walls": [*walls[0x09], areas[0]["wall_count"]], "sound": "fence", "touch": True, "items": []})
+    if code == "MK":  # the iron fence at the bay and a door only sound (0x8263fe98), which a group without balloons does
+        groups += [{"pos": at, "walls": [*walls[wall], areas[0]["wall_count"]], "sound": sound, "touch": True, "items": []}
+                   for wall, sound, at in ((0x09, "fence", [22.6, -5.0, -5.0]), (0x8E, "door", [1.75, -2.5, 7.35]))]
     loose: Dict[str, object] = {"balloons": groups}
     if code in COCONUTS:
         coconut, palms = COCONUTS[code]
