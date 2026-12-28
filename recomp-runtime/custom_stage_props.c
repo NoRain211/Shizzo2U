@@ -475,7 +475,8 @@ static void land_shards(const CustomProps *p, const CustomProp *cfg, const Custo
     }
 }
 
-static void draw_shards(const CustomProps *p, const CustomPropState *st, uint32_t model_table, uint32_t model_count)
+static void draw_shards(const CustomProps *p, const CustomPropState *st, uint32_t model_table, uint32_t model_count,
+    const float *fade_alpha, unsigned fade_count)
 {
     for (unsigned i = 0u; i < p->count; ++i) {
         const CustomProp *cfg = &p->items[i];
@@ -487,7 +488,10 @@ static void draw_shards(const CustomProps *p, const CustomPropState *st, uint32_
             float at[3], basis[9], alpha;
             if (!custom_props_shard(own, shards, k, cfg->shard_life, custom_stage_floor_y, at, basis, &alpha)) continue;
             if (!custom_stage_in_view(at, 0.6f)) continue;
-            if (rocking && custom_props_shard_stays(own, shards, k)) {
+            const bool stays = custom_props_shard_stays(own, shards, k);
+            /* What still lies on a stall or cart hides with it. */
+            if (stays && cfg->fade >= 0 && (unsigned)cfg->fade < fade_count && fade_alpha != NULL) alpha = fade_alpha[cfg->fade];
+            if (rocking && stays) {
                 float turned[9];
                 const float foot[3] = {cfg->pos[0], cfg->pos[1] + 1.0f, cfg->pos[2]};
                 const float from[3] = {at[0] - foot[0], at[1] - foot[1], at[2] - foot[2]};
@@ -626,7 +630,7 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         }
         call_ecx(PROP_MATRIX_POP, 1u);
     }
-    draw_shards(p, &st, model_table, model_count);
+    draw_shards(p, &st, model_table, model_count, fade_alpha, fade_count);
 }
 
 bool custom_stage_prop_broken(uint32_t slot, unsigned prop)

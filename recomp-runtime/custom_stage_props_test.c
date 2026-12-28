@@ -364,6 +364,24 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     draw_count = 0u;
     custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 4u, NULL, 0u, false);
     CHECK(*type == 0u && draw_count == 2u + 3u);
+    /* While it hides a fighter, what it lost still shows, but not what still lies on it. */
+    const CustomPropState *const state = (const CustomPropState *)(const void *)recomp_memory(
+        *recomp_memory_u32(0x0087d094u) + CUSTOM_PROP_WORK_OFFSET, sizeof *state);
+    const float hidden[1] = {0.0f};
+    unsigned flying = 0u;
+    for (unsigned i = 0u; i < 3u; ++i) {
+        props.shards[i].stays = true;
+        props.shards[i].pos[0] = i == 0u ? 0.0f : 50.0f;
+        flying += !custom_props_shard_stays(&state->items[0], props.shards, i);
+    }
+    CHECK(flying < 3u);
+    p->fade = 0;
+    draw_count = 0u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 4u, hidden, 1u, true);
+    CHECK(draw_count == flying);
+    p->fade = -1;
+    memset(props.shards, 0, sizeof props.shards);
+    for (unsigned i = 0u; i < 3u; ++i) props.shards[i] = (CustomPropShard){.model = 3u, .turn = {0.0f, 0.0f, 0.0f, 1.0f}};
 
     /* It stays through the next round, and stands again in the next match. */
     *recomp_memory(0x0087ae30u + 0x37u, 1u) = 0u;
