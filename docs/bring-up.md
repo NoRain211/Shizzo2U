@@ -1659,6 +1659,14 @@ and transform readers (`0x633f0`, `0x63460`) stop on `0`, so `christie.c`
 zeroes the outer sentinel after `0x638e0` for Christie's C1 (`cos00.cat`)
 `0x11`/`0x21` joint lists.
 
+A costume's forearm is split between two matrices: bones 4/10, and copies that
+turn with the hand. The copy is 24/25 (its origin at the elbow) for the wrist
+joint's far side and for the rigid draws `0x80`/`0x81` (stock gloves and
+cuffs), and 28/29 (its origin at the hand) for the joints `(4, 28)` and
+`(10, 29)` that twist Kasumi's and Leon's bare forearms from the one to the
+other. A converted forearm left wholly on 4/10 opens a crack at the wrist
+joint; `tools/costume_doa5.py` (`twist_forearms`) builds both kinds.
+
 Her grunts, kiai and cries are script cues (op 3) of her own sound bank, the
 cue's high byte naming the bank. DOA3's bank `0x1f` is hers, `voice_go.wva` in
 its `loadfile.afs`, in the same format as DOA2U's banks (`{count, offsets}`,

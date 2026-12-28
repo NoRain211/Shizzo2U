@@ -603,8 +603,8 @@ game. Your disc files are never changed.
 | `03` | Ein | `07` | Helena | `13` | Ayane | `24` | Bayman |
 
 Each fighter can have up to 160 extra costumes, counting colour and hairstyle
-variants, and shows at most 127 costume rows, stock rows included. A model can hold up to 8 MB of vertex and texture data beyond the
-game's 2 MiB costume slot.
+variants, and shows at most 127 costume rows, stock rows included. A model can
+hold up to 8 MB of vertex and texture data beyond the game's 2 MiB costume slot.
 
 Online, two players need not have the same added costumes: one the other player
 lacks shows to them as a stock costume, and a message says what you are missing
@@ -623,6 +623,7 @@ also need `Pillow>=11.2.1`):
 python tools/import_doa1_costumes.py
 python tools/import_doa3_costumes.py --doa3 <DOA3 ISO or folder>
 python tools/import_doa4_costumes.py <DOA4 ISO or folder>
+python tools/import_doa5_costumes.py <DOA5LR folder with game.exe>
 ```
 
 Run any of these with `--help` for more options. If you have an older flat
@@ -636,6 +637,20 @@ Hands and faces switch between DOA1U's few poses. Add `--include-duplicates`
 for the DOA1U versions of the 18 outfits DOA2U already has, or
 `--only kas06 rai00` for single costumes with their colours. Costumes a
 fighter has no room for are skipped.
+
+The DOA5 import reads your own PC copy of *Dead or Alive 5 Last Round* with its
+installed DLC (requires `numpy` and `Pillow>=11.2.1`) and adds every costume of
+the DOA2U fighters: about 650 with all DLC, in about 5 GB of `mods/doa5-<fighter>/`
+folders. Delete such a folder to remove that fighter's costumes, or import a few
+with `--only kas00 aya03`. Hayate's costumes go on Ein, and Christie's need an
+imported Christie. The bodies keep DOA5's shape, cloth movement and
+normal and specular maps. DOA5's other color sets and its wet and torn states
+are not imported.
+
+An added costume can have hair and cloth movement in a `<slot>.mcl` beside its
+`.cat`: version 1 holds DOA4 cloth sheets, version 2 bone chains for DOA5 hair,
+skirts, sleeves and ribbons. The game rejects a file with an out-of-range count
+or index; without one the same parts hang rigidly.
 
 ### Custom textures
 

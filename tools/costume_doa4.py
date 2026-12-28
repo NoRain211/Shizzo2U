@@ -500,8 +500,8 @@ def object_data(model, i, at, vo, tex_ids, *, nw=0):
         blend = 0
         if mat.texture is not None:
             key = (int(i >= model.base), mat.texture)
-            # Both eye maps have an opaque DXT5 alpha plane.
-            blend = int(mat.blend and model.bone[i] not in (17, 21))
+            # DOA4's eye maps both have an opaque DXT5 alpha plane.
+            blend = int(mat.blend and (model.bone[i] not in (17, 21) or not getattr(model, "opaque_eyes", True)))
             tex = struct.pack("<4I", tex_ids[key], 0, blend, 0x400)
         colors = list(mat.colors[:12]) + [0.0, 0.0, 0.0, 0.0, mat.colors[12]]
         colors[3] = colors[7] = colors[11] = 1.0
@@ -923,6 +923,8 @@ def pose_keys(model, template, slot, size):
 
 
 def morph_sets(model, template):
+    if getattr(model, "morphs", None) is not None:
+        return list(model.morphs)
     sizes = [len(s[3]) for s in apv_sets(template)]
     sets = []
     if mpp_info(model, 0) and mpp_info(model, 1):
@@ -1012,7 +1014,7 @@ def _weld_morph_vertices(model, sets):
     removed = 0
     for k, (mesh, vi, poses) in enumerate(sets):
         obj = objects[k]
-        if obj in protected or objects.count(obj) != 1 or len(vi) < 2:
+        if obj in protected or objects.count(obj) != 1 or len(vi) < 2 or obj >= len(model.mesh):
             continue
         # Unwind any duplicate indices added by hand-set padding before welding.
         u_vi, u_first = np.unique(vi, return_index=True)
@@ -1096,16 +1098,28 @@ def _shoulder_pivot(vertices, weights, mesh, delta):
     return struct.pack("<16f", *r6, 1.0, *r7, 1.0, *(r7 + span), 1.0, *(r6 - span), 1.0)
 
 
+# Forearm -> its bone at the wrist end, which turns with the hand but has its origin at the hand, and that hand.
+# Leon's and Kasumi's stock forearms bend from one to the other.
+TWIST = {4: (28, 5), 10: (29, 11)}
+
+
+def joint_objects(model):
+    """(bone, the bone its joint blends toward, object, that bone's origin from the first's)."""
+    at = model.origins
+    out = [(a, WRIST.get(a, b), model.joint[a], at[b] - at[a]) for a, b in PARENT.items() if a in model.joint]
+    twist = getattr(model, "twist", {})
+    return out + [(a, b, twist[a], at[hand] - at[a]) for a, (b, hand) in TWIST.items() if a in twist]
+
+
 def joint_section(model, template):
     anchors = {(a, b): template[f + 96:f + 160]
                for r, f, _, _, a, b in read_joints(template) if r != u32(template, 16) + 1}
     leg_bones = leg_blend_objects(model)
-    pairs = [(a, b) for a, b in PARENT.items() if a in model.joint and a not in leg_bones]
-    out = bytearray(4 * (len(pairs) + 1))
-    for j, (a, parent) in enumerate(pairs):
-        i, b = model.joint[a], WRIST.get(a, parent)
+    pairs = [pair for pair in joint_objects(model) if pair[0] not in leg_bones]
+    stock = getattr(model, "stock_joints", ())
+    out = bytearray(4 * (len(pairs) + len(stock) + 1))
+    for j, (a, b, i, delta) in enumerate(pairs):
         v, weights = model.vertices[i], quantize(model.mesh[i].weights)
-        delta = model.origins[parent] - model.origins[a]
         # DOA2.xbe's joint solver (0x63940/0x63510/0x63630/0x63780) blends
         # the four frame rows 6..9; stock data sets r6 to the unique centroid of
         # weight-0 boundary vertices and r7 to the weight-16 centroid in parent
@@ -1140,6 +1154,13 @@ def joint_section(model, template):
             indices += b"\xff" * 4
         struct.pack_into("<2I4B", out, r, len(out), fb, i, a, b, 1)
         out += indices + bytes(4)
+    for j, (i, floats, indices) in enumerate(stock, len(pairs)):  # a stock head's neck
+        r = len(out)
+        struct.pack_into("<I", out, 4 * j, r)
+        out += bytes(12)
+        out += bytes(-len(out) % 16)
+        struct.pack_into("<2I4B", out, r, len(out) + len(floats), len(out), i, 1, 0, 1)
+        out += floats + indices
     return out
 
 
@@ -1149,7 +1170,8 @@ def make_cat(model, template, *, joint_template=None):
     check_object_limit(model)
     effect_pack = getattr(model, "effect_pack", None)
     has_skeleton = bool(getattr(model, "skeleton", None))
-    pair_slots = 6 + int(has_skeleton) + int(effect_pack is not None)
+    has_effects = effect_pack is not None and bool(effect_pack.tag10_local)
+    pair_slots = 6 + int(has_skeleton) + int(has_effects)
     section = bytearray(max(0x40, 8 * (pair_slots + 1)))
     pairs = [(2, 0xFFFFFFFF)]
 
@@ -1161,7 +1183,7 @@ def make_cat(model, template, *, joint_template=None):
 
     def draws_bytes(objects, key):
         out = b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key])
-        if key == 1:
+        if key == 1 or model.low == model.high:  # without far-away models of their own, far legs need these too
             out += b"".join(bytes((2, LEG_BLEND_PALETTE[b], obj)) for b, obj in sorted(leg_bones.items()))
         return out + b"\0"
 
@@ -1174,6 +1196,7 @@ def make_cat(model, template, *, joint_template=None):
         add(8, model.skeleton)
     if effect_pack is not None:
         base_obj = len(model.mesh)
+    if has_effects:
         add(0x10, bytes(base_obj + i for i in effect_pack.tag10_local))
     for j, pair in enumerate(pairs):
         struct.pack_into("<2I", section, 8 * j, *pair)
@@ -1184,7 +1207,7 @@ def make_cat(model, template, *, joint_template=None):
     while True:
         model.notes, model.shortened = list(base_notes), []
         model.max_links = limit
-        phy_bytes = physics_section(model)
+        phy_bytes = getattr(model, "stock_physics", None) or physics_section(model)
         used = physics_pool_bytes(
             struct.pack("<5I", 0x20, 20, 20, 20 + len(phy_bytes), 20 + len(phy_bytes)) + phy_bytes
         )
@@ -1443,10 +1466,11 @@ def verify_converted(model, template, xpr, cat):
         raise ValueError("draw list references invalid OBJ index")
     expected_op2 = [(2, LEG_BLEND_PALETTE[b], obj) for b, obj in sorted(leg_bones.items())]
     got_op2 = [entry for entry in dlists[1] if entry[0] == 2]
-    if got_op2 != expected_op2:
+    if got_op2 != expected_op2 or (model.low == model.high
+                                   and [entry for entry in dlists[9] if entry[0] == 2] != expected_op2):
         raise ValueError(f"tag 1 op=2 leg blend mismatch: {got_op2} != {expected_op2}")
     got_tag10 = tag10_objects(cat)
-    if effect_pack is None:
+    if effect_pack is None or not effect_pack.tag10_local:
         if got_tag10 is not None:
             raise ValueError("unexpected tag 0x10 without effect pack")
     else:
@@ -1460,20 +1484,28 @@ def verify_converted(model, template, xpr, cat):
             raise ValueError(f"APV set {k} mirror flag {flip} violates DOA2U convention")
         if len(ps) != len(ref[3]) or not np.isfinite(ps).all():
             raise ValueError(f"APV set {k} shape count or finiteness invalid")
-        if not np.allclose(ps[0] * ([-1, 1, 1] if flip else 1), model.vertices[mesh][vi, :3], atol=2e-5):
+        count, at = objects[mesh].slots[0][:2]
+        rest = np.frombuffer(xpr, "<f4", count * 8, at).reshape(count, 8)
+        # Two stock heads rest up to 0.1 mm off their own first shape.
+        near = 2e-5 if mesh < len(model.mesh) else 2e-4
+        if not np.allclose(ps[0] * ([-1, 1, 1] if flip else 1), rest[vi, :3], atol=near):
             raise ValueError(f"APV set {k} rest pose mismatch")
-        if len(ni) and (max(ni) >= len(model.vertices[mesh]) or not np.isfinite(ns).all()):
+        if len(ni) and (max(ni) >= count or not np.isfinite(ns).all()):
             raise ValueError(f"APV set {k} normals invalid")
-    for _r, fb, ib, obj, a, _b in read_joints(cat):
+    joints = {(a, b): (obj, delta) for a, b, obj, delta in joint_objects(model)}
+    stock = {entry[0] for entry in getattr(model, "stock_joints", ())}
+    for _r, fb, ib, obj, a, b in read_joints(cat):
+        if obj in stock:
+            continue
         if a in leg_bones:
             raise ValueError(f"leg bone {a} should use tag-1 op=2, not section D")
-        if model.joint[a] != obj:
+        if (a, b) not in joints or joints[a, b][0] != obj:
             raise ValueError(f"joint bone {a} object mismatch")
+        delta = joints[a, b][1]
         rows = np.frombuffer(cat, "<f4", (ib - fb) // 4, fb).reshape(-1, 4)
         p, row = ib, 10
         v = model.vertices[obj]
         seen = np.zeros(len(v), int)
-        delta = model.origins[PARENT[a]] - model.origins[a]
         while u32(cat, p):
             w = u32(cat, p)
             if not 1 <= w <= 16:
@@ -1546,9 +1578,10 @@ def tag10_objects(cat):
     return None
 
 
-def stock_effect_pack(template_cat, template_xpr):
-    """Extract stock tag-0x10 effect meshes and textures (e.g. Tengu's 14 wind objects), or None."""
-    tag10 = tag10_objects(template_cat)
+def stock_effect_pack(template_cat, template_xpr, numbers=None):
+    """Extract stock tag-0x10 effect meshes and textures (e.g. Tengu's 14 wind objects), or None.
+    With object `numbers`, those objects instead, without a tag."""
+    tag10 = tag10_objects(template_cat) if numbers is None else numbers
     if tag10 is None:
         return None
     res, _mdl, _mdlsize, objects = parse_xpr(template_xpr)
@@ -1646,7 +1679,7 @@ def stock_effect_pack(template_cat, template_xpr):
         effect_texs.append((fmt_word, size_word, bytes(template_xpr[hsize + doff:hsize + doff + nbytes])))
 
     return EffectPack(
-        tag10_local=tuple(obj_remap[oi] for oi in tag10),
+        tag10_local=tuple(obj_remap[oi] for oi in tag10) if numbers is None else (),
         objects=tuple(effect_objs),
         textures=tuple(effect_texs),
     )

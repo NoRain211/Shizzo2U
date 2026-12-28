@@ -1172,29 +1172,30 @@ class Doa4LayoutTests(unittest.TestCase):
             [0x1000 * (i + 1) for i in range(rows)],
         )
 
-    def test_layout_enforces_shared_48_pair_limit_across_variants(self):
-        # 46 existing pairs for Hitomi (21): kor02 + kor05 fit (48), adding kor06 or stock variant kor03 overflows.
-        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+    def test_layout_enforces_shared_pair_limit_across_variants(self):
+        limit = costume_format.MAX_EXTRA_SLOTS
+        # limit - 2 existing pairs for Hitomi (21): kor02 + kor05 fit, adding kor06 or stock variant kor03 overflows.
+        with self.assertRaisesRegex(ValueError, f"{limit} extra costume pairs"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kor02", "kor05", "kor06"],
-                existing_next_slots={21: 46},
-                existing_pair_counts={21: 46},
+                existing_next_slots={21: limit - 2},
+                existing_pair_counts={21: limit - 2},
             )
-        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+        with self.assertRaisesRegex(ValueError, f"{limit} extra costume pairs"):
             import_doa4_costumes.plan_doa4_layout(
                 ["kor02", "kor05", "kor03"],
-                existing_next_slots={21: 46},
-                existing_pair_counts={21: 46},
+                existing_next_slots={21: limit - 2},
+                existing_pair_counts={21: limit - 2},
             )
-        # 45 existing pairs: primary kor02 + variant kor05 + stock variant kor03 reach 48 exactly.
+        # limit - 3 existing pairs: primary kor02 + variant kor05 + stock variant kor03 reach the limit exactly.
         planned = import_doa4_costumes.plan_doa4_layout(
             ["kor02", "kor05", "kor03"],
-            existing_next_slots={21: 45},
-            existing_pair_counts={21: 45},
+            existing_next_slots={21: limit - 3},
+            existing_pair_counts={21: limit - 3},
         )
         self.assertEqual(
             {name: stem.as_posix() for name, _, stem in planned},
-            {"kor02": "costumes/21/45", "kor05": "costumes/21/45_1", "kor03": "costumes/21/s00_0"},
+            {"kor02": f"costumes/21/{limit - 3}", "kor05": f"costumes/21/{limit - 3}_1", "kor03": "costumes/21/s00_0"},
         )
 
     def test_import_doa4_replaces_legacy_rNN_with_stock_variant_on_reimport(self):
@@ -1518,12 +1519,13 @@ class Doa4LayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"Pillow>=11\.2\.1"):
                 costume_doa4._halve_texture((15, 8, 8, bytes(64)))
 
-    def test_layout_uses_free_rows_below_47_and_resolves_loose_variant_against_installed_primary(self):
-        # Row 47 occupied alone -> kas02 allocates free row 00 while honoring 48-pair budget.
+    def test_layout_uses_free_rows_below_last_and_resolves_loose_variant_against_installed_primary(self):
+        last = costume_format.MAX_EXTRA_SLOTS - 1
+        # Last row occupied alone -> kas02 allocates free row 00 while honoring the pair budget.
         planned = import_doa4_costumes.plan_doa4_layout(
             ["kas02"],
-            existing_next_slots={5: 48},
-            existing_occupied_slots={5: {47}},
+            existing_next_slots={5: last + 1},
+            existing_occupied_slots={5: {last}},
             existing_pair_counts={5: 1},
         )
         self.assertEqual(planned[0][2].as_posix(), "costumes/05/00")
@@ -1549,9 +1551,10 @@ class Doa4LayoutTests(unittest.TestCase):
         bodies = {"kor02": (b"t", cat), "kor05": (b"t", cat)}
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp) / "mods"
-            # 47 existing Hitomi pairs (00..46): 1 pair remains, so --only kor02 must succeed
+            # One pair below the limit for Hitomi: 1 pair remains, so --only kor02 must succeed
             # even though kor05 is also in the source!
-            for s in range(47):
+            last = costume_format.MAX_EXTRA_SLOTS - 1
+            for s in range(last):
                 p = mods / "full" / "costumes" / "21" / f"{s:02d}.xpr"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"X")
@@ -1562,7 +1565,7 @@ class Doa4LayoutTests(unittest.TestCase):
                  mock.patch.object(import_doa4_costumes, "run_parallel", return_value=[("kor02", b"X2", b"C2", b"", [], None)]):
                 rc = import_doa4_costumes.import_doa4(tmp, tmp, mods, only=["kor02"], jobs=1)
             self.assertEqual(rc, 0)
-            self.assertEqual((mods / "kor02" / "costumes" / "21" / "47.xpr").read_bytes(), b"X2")
+            self.assertEqual((mods / "kor02" / "costumes" / "21" / f"{last}.xpr").read_bytes(), b"X2")
 
     def test_morph_sets_handles_one_sided_hand_mpp_slots(self):
         if costume_format.np is None:
