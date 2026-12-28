@@ -607,7 +607,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
             lying = {obj: conv.IDENTITY for item in breakables for obj in item_objects(item)}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
             runs = {item.wall: (2 * i, 2) for i, item in enumerate(breakables)}
-            runs.update({wall: (30, 1) for wall in (0x00, 0x07, 0x09, 0x12, 0x8E, *range(0x100, 0x104))})
+            runs.update({wall: (30, 1) for wall in (0x00, 0x07, 0x12, *range(0x100, 0x104))})
+            runs.update({wall: (31, 1) for wall in (0x09, 0x8E)})
             areas = [{"subarea_index": 0, "wall_count": 40, "wall_runs": runs}]
             m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(movers) + 1), movers, areas=areas, fade_volumes=volumes, lying=lying)
             self.assertEqual(m["areas"], [{"subarea_index": 0, "wall_count": 40}])
