@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -891,22 +892,100 @@ static int by_overlay_key(const void *a, const void *b)
     return strcmp((*(RecompModOverlay *const *)a)->key, (*(RecompModOverlay *const *)b)->key);
 }
 
+/* FNV over eight bytes at a time: imported costumes run to gigabytes. The shift
+   carries high bytes down, which the multiply never does. */
+static uint64_t fnv_words(uint64_t hash, const uint8_t *p, size_t size)
+{
+    for (; size >= 8u; p += 8u, size -= 8u) {
+        uint64_t word;
+        memcpy(&word, p, sizeof word);
+        hash = (hash ^ word) * 0x100000001b3ull;
+        hash ^= hash >> 32;
+    }
+    return fnv(hash, p, size);
+}
+
+/* Contents hashed on an earlier start, kept in mods/.cache by path, size and
+   time, so only new and changed files are read again. */
+typedef struct Digested { uint64_t id, content; } Digested;
+static struct { Digested *known, *used; size_t known_count, used_count, next; bool changed; } digested;
+
+static void digested_open(char *path, size_t path_size)
+{
+    size_t bytes = 0u;
+    join(path, path_size, cache_root, "digests");
+    memset(&digested, 0, sizeof digested);
+    digested.known = (Digested *)read_whole(path, &bytes);
+    digested.known_count = bytes / sizeof *digested.known;
+}
+
+static void digested_close(const char *path)
+{
+    if (digested.changed || digested.used_count != digested.known_count) {
+        char temporary[PATH_SIZE + 64];
+        make_directory(cache_root);
+        FILE *file = recomp_atomic_open(path, temporary, sizeof temporary);
+        const bool written = file != NULL &&
+            fwrite(digested.used, sizeof *digested.used, digested.used_count, file) == digested.used_count;
+        if (file != NULL) recomp_atomic_commit(file, temporary, path, written);
+    }
+    free(digested.known);
+    free(digested.used);
+    memset(&digested, 0, sizeof digested);
+}
+
+static void digested_keep(uint64_t id, uint64_t content)
+{
+    if (digested.used_count % 256u == 0u) {
+        Digested *grown = realloc(digested.used, (digested.used_count + 256u) * sizeof *grown);
+        if (grown == NULL) return;
+        digested.used = grown;
+    }
+    digested.used[digested.used_count++] = (Digested){id, content};
+}
+
+/* False when the file cannot be read to its end. */
+static bool content_digest(const HostFile *file, uint64_t *content)
+{
+    static uint8_t buffer[1u << 18];
+    uint64_t size = 0u, hash = 0xcbf29ce484222325ull;
+    long long modified = 0;
+    const bool dated = is_file(file->path, &size, &modified) && size == file->size;
+    uint64_t id = fnv(hash, file->path, strlen(file->path));
+    id = fnv(fnv(id, &size, sizeof size), &modified, sizeof modified);
+    for (size_t i = 0u; dated && i < digested.known_count; ++i) {
+        const Digested *d = &digested.known[(digested.next + i) % digested.known_count];
+        if (d->id != id) continue;
+        digested.next = (size_t)(d - digested.known) + 1u;
+        *content = d->content;
+        digested_keep(id, d->content);
+        return true;
+    }
+    for (uint64_t at = 0u; at < file->size;) {
+        uint32_t got = 0u;
+        if (!host_read(file, at, buffer, sizeof buffer, &got) || got == 0u) return false;
+        hash = fnv_words(hash, buffer, got);
+        at += got;
+    }
+    *content = hash;
+    /* A file this new could change again within the same second. */
+    if (dated && modified + 2 < (long long)time(NULL)) {
+        digested.changed = true;
+        digested_keep(id, hash);
+    }
+    return true;
+}
+
 /* What a file adds to the digest: its key, size and every byte of it, so mod
    sets that differ anywhere pair apart. */
 static uint64_t digest_file(uint64_t hash, const char *key, const char *entry, const HostFile *file)
 {
-    uint8_t buffer[32768];
+    uint64_t content = 0u;
+    const bool whole = content_digest(file, &content);
     hash = fnv(hash, key, strlen(key));
     hash = fnv(hash, entry, strlen(entry));
     hash = fnv(hash, &file->size, sizeof file->size);
-    uint64_t at = 0u;
-    while (at < file->size) {
-        uint32_t got = 0u;
-        if (!host_read(file, at, buffer, sizeof buffer, &got) || got == 0u) break;
-        hash = fnv(hash, buffer, got);
-        at += got;
-    }
-    const bool whole = at == file->size;
+    hash = fnv(hash, &content, sizeof content);
     return fnv(hash, &whole, sizeof whole);
 }
 
@@ -1098,6 +1177,8 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     /* Whole files: the last mod's wins. */
     static const uint64_t basis = 0xcbf29ce484222325ull;
     digest = basis;
+    char digests_path[PATH_SIZE];
+    digested_open(digests_path, sizeof digests_path);
     for (unsigned c = 0u; c < change_count; ++c) {
         if (changes[c].entry[0] != '\0') continue;
         unsigned r = 0u;
@@ -1171,6 +1252,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         for (unsigned p = 0u; p < o->count; ++p)
             if (o->pieces[p].kind == PIECE_FILE) digest = digest_file(digest, o->key, "entry", o->pieces[p].file);
     }
+    digested_close(digests_path);
     mods_on = 0u;
     if (mod_applied != NULL) {
         for (unsigned i = 0u; i < list.count; ++i)

@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
+#include <sys/utime.h>
 #define make_dir(p) _mkdir(p)
 /* Mod paths are compared as strings, and the loader joins them with the host's
    separator. */
@@ -22,6 +23,7 @@
 #else
 #include <unistd.h>
 #include <dirent.h>
+#include <utime.h>
 #define make_dir(p) mkdir(p, 0777)
 #define MOD_SEP "/"
 #endif
@@ -362,6 +364,19 @@ static void test_digest_interior(const char *root)
     const uint64_t second = recomp_mod_loader_digest();
     CHECK(first != 0u && second != 0u && first != second);
     recomp_mod_loader_shutdown();
+    /* A file is read again only when its size or time changed. */
+    struct utimbuf old = {1000000000, 1000000000};
+    uint64_t seen[4];
+    for (unsigned i = 0u; i < 4u; ++i) {
+        data[1] = (uint8_t)('0' + i);
+        write_file(path, data, sizeof data);
+        if (i == 3u) old.modtime += 1;
+        if (i > 0u) CHECK(utime(path, &old) == 0);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        seen[i] = recomp_mod_loader_digest();
+        recomp_mod_loader_shutdown();
+    }
+    CHECK(seen[0] != seen[1] && seen[1] == seen[2] && seen[2] != seen[3]);
 }
 
 /* Online, a reserved archive that mods also change plays each entry's own
