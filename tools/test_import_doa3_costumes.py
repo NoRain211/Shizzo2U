@@ -919,32 +919,34 @@ class BoosterLayoutTests(unittest.TestCase):
         records = (c - 0x80) // 8
         self.assertLessEqual(reads, 6 * records + 64)
 
-    def test_allocate_primary_slot_reuses_gaps_when_max_slot_is_47(self):
+    def test_allocate_primary_slot_reuses_gaps_when_max_slot_is_last(self):
+        last = costume_format.MAX_EXTRA_SLOTS - 1
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp)
-            p = mods / "manual" / "costumes" / "05" / "47.xpr"
+            p = mods / "manual" / "costumes" / "05" / f"{last:02d}.xpr"
             p.parent.mkdir(parents=True)
             p.write_bytes(b"XPR0")
             next_s = costume_format.next_slots_in(mods)
             occ = costume_format.occupied_slots_in(mods)
-            self.assertEqual(next_s, {5: 48})
+            self.assertEqual(next_s, {5: last + 1})
             self.assertEqual(costume_format.allocate_primary_slot(next_s, occ, 5), 0)
             self.assertEqual(costume_format.allocate_primary_slot(next_s, occ, 5), 1)
 
-    def test_plan_booster_and_import_pairs_enforce_shared_48_pair_budget(self):
-        # 47 existing pairs (slots 00..45 + 00_1) leaves only 1 pair; baya0 + baya1 needs 2 -> ValueError.
-        with self.assertRaisesRegex(ValueError, "48 extra costume pairs"):
+    def test_plan_booster_and_import_pairs_enforce_shared_pair_budget(self):
+        limit = costume_format.MAX_EXTRA_SLOTS
+        # One pair below the limit (primaries + 00_1); baya0 + baya1 needs 2 -> ValueError.
+        with self.assertRaisesRegex(ValueError, f"{limit} extra costume pairs"):
             import_doa3_costumes.plan_booster_layout(
                 ["baya0", "baya1"],
-                existing_next_slots={8: 46},
-                existing_occupied_slots={8: set(range(46))},
-                existing_pair_counts={8: 47},
+                existing_next_slots={8: limit - 2},
+                existing_occupied_slots={8: set(range(limit - 2))},
+                existing_pair_counts={8: limit - 1},
             )
 
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp) / "mods"
-            # 47 primaries (00..46) + 1 color variant (00_1) = 48 existing pairs for Kasumi (05).
-            for slot in range(47):
+            # limit - 1 primaries + 1 color variant (00_1) = limit existing pairs for Kasumi (05).
+            for slot in range(limit - 1):
                 p = mods / "full" / "costumes" / "05" / f"{slot:02d}.xpr"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"XPR0")
@@ -1317,8 +1319,8 @@ class BoosterLayoutTests(unittest.TestCase):
                 ])
             )
             mods = Path(tmp) / "mods"
-            # Fill Leon (08) to 48 complete pairs; --only ayaa0 (Ayane 13) must still succeed!
-            for s in range(48):
+            # Fill Leon (08) to the pair limit; --only ayaa0 (Ayane 13) must still succeed!
+            for s in range(costume_format.MAX_EXTRA_SLOTS):
                 p = mods / "full-leo" / "costumes" / "08" / f"{s:02d}.xpr"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"X")
@@ -1489,15 +1491,15 @@ class BoosterLayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overflows declared size"):
             costume_format.compact_mats(bytes(mat), 0, len(mat))
 
-        # Undiscoverable filenames (junk.xpr/cat) do not consume the 48-pair runtime budget.
+        # Undiscoverable filenames (junk, 099, out-of-range 160) do not consume the runtime pair budget.
         with tempfile.TemporaryDirectory() as tmp:
             mods = Path(tmp)
-            for stem in ("00", "junk", "s03_0", "99"):
+            for stem in ("00", "junk", "s03_0", "099", "100", "160"):
                 p = mods / "m1" / "costumes" / "05" / f"{stem}.xpr"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"X")
                 p.with_suffix(".cat").write_bytes(b"C")
-            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 2})
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 3})
 
         # Booster variant conflict and contested preserved primary with installed dependent variant rejected.
         with self.assertRaisesRegex(ValueError, "conflicts with another active mod"):

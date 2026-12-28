@@ -41,20 +41,21 @@ enum {
     /* A type-16 record's subtypes: the two headers and two frames. */
     HEADER_SINGLE = 2u, HEADER_TAG = 3u, FRAME_SINGLE = 4u, FRAME_TAG = 5u, FIGHT_END = 10u,
 };
-_Static_assert(MAX_PARTS <= 32u && MAX_BLEND_PARTS <= 8u, "a part has a bit");
+_Static_assert(MAX_PARTS <= 63u && MAX_BLEND_PARTS <= 16u, "a part has a bit");
 _Static_assert(9u + 4u * PIN_BYTES <= RECOMP_LIVE_COSTUMES_NOTE, "a note names four fighters' outfits");
 
 typedef struct Peer {
     uint32_t ina;
     uint32_t revision;
     uint64_t christie;
-    uint32_t got;      /* a bit per part */
+    uint64_t got;      /* a bit per part */
     uint8_t parts;     /* 0 until the first arrives */
     uint16_t count;
     uint64_t asked_ms;
     bool holds_mine;   /* it said it has this player's whole list */
     uint32_t held_by;  /* its revision when it said so */
-    uint8_t blends_got, blend_parts; /* as got and parts */
+    uint16_t blends_got; /* as got and parts */
+    uint8_t blend_parts;
     bool told;
     RecompCostumeUnit units[MAX_UNITS];
     uint32_t blends[RECOMP_COSTUME_IDS];
@@ -98,7 +99,7 @@ static Peer *peer_of(uint32_t ina)
 
 static bool whole(const Peer *peer)
 {
-    return peer->parts != 0u && peer->got == (uint32_t)((1ull << peer->parts) - 1u);
+    return peer->parts != 0u && peer->got == (1ull << peer->parts) - 1u;
 }
 
 static bool blended(const Peer *peer)
@@ -109,7 +110,7 @@ static bool blended(const Peer *peer)
 /* Asks for the next part of its list, then of its blending. */
 static void ask(Peer *peer, uint64_t now)
 {
-    const uint32_t got = whole(peer) ? peer->blends_got : peer->got;
+    const uint64_t got = whole(peer) ? peer->blends_got : peer->got;
     unsigned part = 0u;
     while (got >> part & 1u) ++part;
     uint8_t message[ASK_BYTES] = {ASK, (uint8_t)(whole(peer) ? BLENDS_ASK + part : part)};
@@ -180,7 +181,7 @@ static void take_part(Peer *peer, const uint8_t *data, size_t size)
     peer->revision = get32(data + 3u);
     peer->christie = get64(data + 7u);
     peer->parts = (uint8_t)parts;
-    peer->got |= 1u << part;
+    peer->got |= 1ull << part;
     for (size_t i = 0u; i < units; ++i) peer->units[part * PART_UNITS + i] = get_unit(data + PART_HEAD + i * UNIT_BYTES);
     if (part + 1u == parts) peer->count = (uint16_t)(part * PART_UNITS + units);
     if (!whole(peer)) {
@@ -205,7 +206,7 @@ static void take_blends(Peer *peer, const uint8_t *data, size_t size)
     if (peer->blend_parts != parts) peer->blends_got = 0u;
     if (peer->blends_got >> part & 1u) return;
     peer->blend_parts = (uint8_t)parts;
-    peer->blends_got |= (uint8_t)(1u << part);
+    peer->blends_got |= (uint16_t)(1u << part);
     for (size_t i = 0u; i < count; ++i) peer->blends[part * PART_BLENDS + i] = get32(data + BLENDS_HEAD + 4u * i);
     if (!blended(peer)) ask(peer, netplay_now_ms());
 }
@@ -350,8 +351,9 @@ static void follow_fighters(void)
    DOA1U's from the DOA2U disc). */
 static bool list_missing(const Peer *peer, char *out, size_t size, bool *on_disc)
 {
-    static const char *const NAMES[] = {"custom costumes", "DOA1U costumes", "DOA3 costumes", "DOA4 costumes", "Christie"};
-    enum { CUSTOM, DOA1U, DOA3, DOA4, HER, KINDS };
+    static const char *const NAMES[] = {"custom costumes", "DOA1U costumes", "DOA3 costumes", "DOA4 costumes", "DOA5 costumes",
+        "Christie"};
+    enum { CUSTOM, DOA1U, DOA3, DOA4, DOA5, HER, KINDS };
     bool lacks[KINDS] = {false};
     const RecompCostumeUnit *mine;
     const unsigned count = recomp_extra_costumes_units(&mine);
@@ -361,7 +363,8 @@ static bool list_missing(const Peer *peer, char *out, size_t size, bool *on_disc
         while (at < count && (mine[at].hash != unit->hash || mine[at].character != unit->character)) ++at;
         if (at == count)
             lacks[unit->source == RECOMP_COSTUME_SOURCE_DOA1U ? DOA1U : unit->source == RECOMP_COSTUME_SOURCE_DOA3 ? DOA3 :
-                unit->source == RECOMP_COSTUME_SOURCE_DOA4 ? DOA4 : CUSTOM] = true;
+                unit->source == RECOMP_COSTUME_SOURCE_DOA4 ? DOA4 :
+                unit->source == RECOMP_COSTUME_SOURCE_DOA5 ? DOA5 : CUSTOM] = true;
     }
     lacks[HER] = peer->christie != 0u && my_christie == 0u;
     unsigned left = 0u, said = 0u;
@@ -381,7 +384,7 @@ static bool tell(const Peer *peer)
 {
     const uint64_t now = recomp_host_monotonic_ms_u64(); /* the chat's clock */
     bool on_disc;
-    char missing[80], text[RECOMP_LIVE_CHAT_TEXT_MAX + 1];
+    char missing[112], text[RECOMP_LIVE_CHAT_TEXT_MAX + 1];
     if (my_christie != 0u && peer->christie != my_christie &&
         !recomp_live_chat_notice(peer->christie == 0u
             ? "Another player doesn't have Christie, so nobody can pick her in a match with them."

@@ -593,7 +593,7 @@ game. Your disc files are never changed.
 
 #### Costumes
 
-`<slot>` is `00`–`47`, and `<fighter>` is one of these numbers:
+`<slot>` is `00`–`99`, then `100`–`159`, and `<fighter>` is one of these numbers:
 
 | No. | Fighter | No. | Fighter | No. | Fighter | No. | Fighter |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -602,8 +602,8 @@ game. Your disc files are never changed.
 | `02` | Jann Lee | `06` | Gen Fu | `12` | Lei Fang | `21` | Hitomi |
 | `03` | Ein | `07` | Helena | `13` | Ayane | `24` | Bayman |
 
-Each fighter can have up to 48 extra costumes, counting colour and hairstyle
-variants. A model can hold up to 8 MB of vertex and texture data beyond the
+Each fighter can have up to 160 extra costumes, counting colour and hairstyle
+variants, and shows at most 127 costume rows, stock rows included. A model can hold up to 8 MB of vertex and texture data beyond the
 game's 2 MiB costume slot.
 
 Online, two players need not have the same added costumes: one the other player

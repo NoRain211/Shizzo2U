@@ -47,14 +47,19 @@ enum {
     BANK_SLOTS = 0x008a3f92u, BANK_SLOT_BYTES = 6u, MODEL_SLOTS = 0x008a3facu, MODEL_SLOT_BYTES = 0x10u,
     FIGHTER_SLOTS = 4u, SLOT_IDLE = 0xffu, NO_COSTUME = 0xfeu, /* 0xff matches any costume */
     MAX_SIDES = 4u,
-    /* Stock IDs end at 79. Stay below the signed byte boundary. */
+    /* Stock IDs end at 79; extras use 80..239. Guest reads that sign-extend
+       an ID only store it or compare it with stock IDs, so IDs past 127 are
+       safe. Stay below the scene costume codes 0xfb..0xff (0x66ac0) and keep
+       stock + extra IDs within the byte count at 0x6e0ee8. */
     FIRST_EXTRA = RECOMP_EXTRA_COSTUME_FIRST, SLOTS = RECOMP_EXTRA_COSTUME_SLOTS, FIRST_FILE = 0x4000u,
     FIRST_STOCK_FILE = FIRST_FILE + 2u * CHARACTERS * SLOTS, MAX_STOCK_REPLACEMENTS = 256u,
     MAX_STOCK_GROUPS = 24u, MAX_STOCK_EXTRAS = 8u,
     MAX_COLS = 8u, /* Left/Right color variants per standalone extra row */
     MAX_HAIRS = 4u, /* Held-button hairstyles per color variant (h0..h3) */
-    MAX_VARIANTS = 56u, /* Max Left/Right color variants per visible Cos. row (<= 5 merged stock + 48 extra) */
-    MAX_GROUPS = MAX_STOCK_GROUPS + SLOTS,
+    MAX_VARIANTS = 56u, /* Max Left/Right color variants per visible Cos. row (<= 5 merged stock + 5 x 8 attached) */
+    /* Cos. rows, stock included: select_cycle_costume (0x122b20) and
+       select_draw_costume_list (0x128a60) treat the row index and count as signed bytes. */
+    MAX_GROUPS = 127u,
     COMPLETE = 3u, /* outside the three async slots */
 };
 
@@ -739,6 +744,7 @@ static RecompCostumeSource detect_manifest_source(const char *xpr_path, const ch
         { "._doa1_manifest.json", RECOMP_COSTUME_SOURCE_DOA1U },
         { "._doa3_manifest.json", RECOMP_COSTUME_SOURCE_DOA3 },
         { "._doa4_manifest.json", RECOMP_COSTUME_SOURCE_DOA4 },
+        { "._doa5_manifest.json", RECOMP_COSTUME_SOURCE_DOA5 },
     };
     char path[1024], orig[20] = {0};
     if (dir_len + 32u >= sizeof path) return RECOMP_COSTUME_SOURCE_UNKNOWN;
@@ -785,6 +791,12 @@ static bool unit_fits(const RecompCostumeUnit *unit, const CostumeRow *row, unsi
     const bool standalone = unit->group == RECOMP_COSTUME_STANDALONE;
     return row->pairs != 0u && (standalone || (unit->group < row->stock_groups && unit->group < MAX_STOCK_GROUPS)) &&
         unit->variants >= 1u && unit->variants <= (standalone ? MAX_COLS : 1u) && first + unit_ids(unit) <= SLOTS;
+}
+
+/* A line of its own needs one of the menu's. */
+static bool has_line(const CostumeRow *row, const RecompCostumeUnit *unit)
+{
+    return unit->group != RECOMP_COSTUME_STANDALONE || row->stock_groups + row->added_groups < MAX_GROUPS;
 }
 
 /* The stock outfit that shows for one missing here: its line's, or the first. */
@@ -914,6 +926,14 @@ static void install_row(unsigned c)
     /* Standalone extra rows: costumes/<cc>/<slot>[_<col>][h<h>]. */
     for (unsigned slot = 0u; slot < SLOTS && row->added < SLOTS; ++slot) {
         RecompCostumeUnit unit = {.character = (uint8_t)c, .group = RECOMP_COSTUME_STANDALONE};
+        if (!has_line(row, &unit)) {
+            char stem[20];
+            CostumeFile probe[2];
+            snprintf(stem, sizeof stem, "%02u", slot);
+            if (costume_pair_inspect(c, stem, "costume", probe))
+                fprintf(stderr, "recomp mods: %02u/%s skipped: %u Cos. rows per fighter\n", c, stem, (unsigned)MAX_GROUPS);
+            continue;
+        }
         const unsigned first = row->added;
         for (unsigned col = 0u; col < MAX_COLS && row->added < SLOTS; ++col) {
             char stem[20];
@@ -1221,7 +1241,7 @@ void recomp_extra_costumes_share(const RecompCostumeShare *share)
             const bool both = find_unit(share->units[other], share->count[other], unit) >= 0;
             if (both && player == 1u) continue; /* placed with the first player's */
             CostumeRow *row = &next_rows[unit->character];
-            if (!unit_fits(unit, row, row->added)) continue;
+            if (!unit_fits(unit, row, row->added) || !has_line(row, unit)) continue;
             /* Its bones move the fight: without the files, its stand-in's must be the same. */
             if (!both && unit->bones != row->stock_bones[stand_in(row, unit)]) continue;
             place_unit(row, unit, row->added, both ? BOTH_OWN : (uint8_t)(1u << player), local_file(unit));

@@ -30,6 +30,7 @@ enum class Filter : int {
     Doa1u,
     Doa3,
     Doa4,
+    Doa5,
     Other,
     DoaxbvKasumi,
     DoaxbvAyane,
@@ -93,6 +94,7 @@ const char *filterLabel(Filter f)
     case Filter::Doa1u: return "DOA1U";
     case Filter::Doa3: return "DOA3";
     case Filter::Doa4: return "DOA4";
+    case Filter::Doa5: return "DOA5";
     case Filter::Other: return "Other";
     case Filter::DoaxbvKasumi: return "Kasumi's suits";
     case Filter::DoaxbvAyane: return "Ayane's suits";
@@ -122,6 +124,7 @@ Filter groupOf(const Item &item)
     case OutfitSource::Doa1u: return Filter::Doa1u;
     case OutfitSource::Doa3: return Filter::Doa3;
     case OutfitSource::Doa4: return Filter::Doa4;
+    case OutfitSource::Doa5: return Filter::Doa5;
     default: return Filter::Other;
     }
 }

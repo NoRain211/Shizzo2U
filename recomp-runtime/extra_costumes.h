@@ -9,12 +9,13 @@ extern "C" {
 #endif
 
 /* Each complete costumes/CC/NN.xpr + .cat pair adds one group after character
-   CC's unlocked groups. Both numbers are decimal. */
+   CC's unlocked groups. Both numbers are decimal; NN has two digits below 100
+   and three above. */
 void recomp_extra_costumes_install(void);
 
 /* One installed outfit with its colors and hairstyles, as two players compare
    it: equal hash and shape is the same outfit, whatever its file name. */
-enum { RECOMP_COSTUME_STANDALONE = 0xffu, RECOMP_COSTUME_IDS = 25u * 48u /* the most a player can add */ };
+enum { RECOMP_COSTUME_STANDALONE = 0xffu, RECOMP_COSTUME_IDS = 25u * 160u /* the most a player can add */ };
 typedef struct RecompCostumeUnit {
     uint64_t hash;     /* of its files' contents */
     uint32_t bones;    /* recomp_mod_cat_bones */
@@ -64,8 +65,8 @@ void recomp_extra_costumes_show_pins(const RecompCostumePin *pins, unsigned coun
 /* Resets transient Character Select variant state across online/offline transitions. */
 void recomp_extra_costumes_set_online(bool online);
 /* Remember Picks persists extra costumes by stem and stock outfits by raw ID,
-   with legacy fallback for numeric IDs 80..127 and pre-folding stock groups. */
-enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 48u };
+   with legacy fallback for numeric extra IDs and pre-folding stock groups. */
+enum { RECOMP_EXTRA_COSTUME_FIRST = 80u, RECOMP_EXTRA_COSTUME_SLOTS = 160u };
 const char *recomp_extra_costume_stem(unsigned character, unsigned id);
 
 #define RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA 1
@@ -76,6 +77,7 @@ typedef enum RecompCostumeSource {
     RECOMP_COSTUME_SOURCE_DOA3 = 2,
     RECOMP_COSTUME_SOURCE_DOA4 = 3,
     RECOMP_COSTUME_SOURCE_DOA1U = 4,
+    RECOMP_COSTUME_SOURCE_DOA5 = 5,
 } RecompCostumeSource;
 
 typedef struct RecompCostumeEntry {

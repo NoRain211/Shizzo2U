@@ -191,6 +191,7 @@ void recomp_mod_note_xpr_read(uint32_t address, const char *path)
 
 static bool christie_mods = false;
 static bool christie_team_mods = false;
+static bool many_mods = false; /* Christie: slots 00..127, plus _1 colors from slot 100 */
 static unsigned christie_base_count = 5u;
 static bool manifest_mods = false;
 static const char *manifest_paths[8];
@@ -220,6 +221,15 @@ const char *recomp_mod_replacement(const char *key)
         if (strcmp(key, "costumes/20/00.cat") == 0) return test_paths[3];
         if (strcmp(key, "costumes/20/01.xpr") == 0) return test_paths[0];
         if (strcmp(key, "costumes/20/01.cat") == 0) return test_paths[1];
+    }
+    if (many_mods && strncmp(key, "costumes/20/", 12u) == 0) {
+        char *end = NULL;
+        const unsigned long slot = strtoul(key + 12, &end, 10);
+        const bool canonical = end - (key + 12) == (slot < 100u ? 2 : 3) && slot < 128u;
+        if (canonical && slot >= 100u && strncmp(end, "_1", 2u) == 0) end += 2;
+        if (canonical && strcmp(end, ".xpr") == 0) return test_paths[0];
+        if (canonical && strcmp(end, ".cat") == 0) return test_paths[1];
+        return NULL;
     }
     if (christie_team_mods && strncmp(key, "costumes/20/", 12u) == 0) {
         const char *name = key + 12u;
@@ -911,7 +921,7 @@ int main(void)
     stub_pick_slot = 0u;
     /* Stock replacement r02 on Zack raw ID 2 notes .cat and stays active both offline and online. */
     const uint32_t zack_pair2 = WORD(WORD(0x693b54u) + 2u * 4u);
-    CHECK((zack_pair2 & 0xffffu) >= 0x4960u && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
+    CHECK((zack_pair2 & 0xffffu) >= 0x4000u + 2u * 25u * RECOMP_EXTRA_COSTUME_SLOTS && ((zack_pair2 >> 16) & 0xffffu) == (zack_pair2 & 0xffffu) + 1u);
     last_noted_cat_path = NULL;
     CHECK(call(0xd6f60u, (zack_pair2 >> 16) & 0xffffu, BUFFER, 0x94u) == 3u);
     CHECK(ram[BUFFER + 4u] == 4u && last_noted_cat_path == test_paths[3]);
@@ -1219,6 +1229,19 @@ int main(void)
             CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
         }
 
+        /* The DOA5 importer's manifest names its source too. */
+        {
+            FILE *mf = fopen("ec_src_test/kas06/costumes/._doa5_manifest.json", "wb");
+            CHECK(mf != NULL);
+            if (mf) { fputs("{\"stems\": {\"kas61\": \"costumes/05/02\"}}\n", mf); fclose(mf); }
+            WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+            ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+            recomp_extra_costumes_install();
+            recomp_extra_costumes_set_online(false);
+            CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+            CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA5 && strstr(list[4].label, "kas61") != NULL);
+        }
+
         /* Stock-only preview must reset selected_var[side] after a nonzero modded variant on the same side. */
         WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
         ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
@@ -1302,6 +1325,7 @@ int main(void)
         remove("ec_src_test/kas06/costumes/._doa1_manifest.json");
         remove("ec_src_test/m_doa3/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_doa4/costumes/._doa4_manifest.json");
+        remove("ec_src_test/kas06/costumes/._doa5_manifest.json");
         remove("ec_src_test/m_both/costumes/._doa3_manifest.json");
         remove("ec_src_test/m_both/costumes/._doa4_manifest.json");
         test_rmdir("ec_src_test/m_cat_override/costumes/05");
@@ -1517,6 +1541,41 @@ int main(void)
         christie_team_mods = false;
         ram[0x00878392u] = 0u;
         WORD(0x00df57b4u) = 0u;
+
+        /* IDs past 127 and three-digit stems: 2 stock rows + 125 extra rows hit the
+           127-row cap at slot 125; slots 100..124 carry a _1 color, so 150 pairs use IDs 80..229. */
+        many_mods = true;
+        ram[0x6e0ee8u + 20u] = 2u;
+        ram[0x6e0f08u + 20u] = 2u;
+        WORD(0x6e0f28u + 20u * 4u) = CRI_IDS;
+        WORD(0x6e0fa0u + 20u * 4u) = CRI_WIDTHS;
+        WORD(0x693b54u + 20u * 8u) = CRI_PAIRS;
+        WORD(0x6b2870u + 20u * 4u) = CRI_VALUES;
+        recomp_extra_costumes_install();
+        recomp_extra_costumes_set_online(false);
+        recomp_runtime.registers.esp = 0x2000u;
+        WORD(0x2004u) = 20u;
+        WORD(0x2008u) = 0u;
+        recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
+        CHECK((recomp_runtime.registers.eax & 0xffu) == 127u);
+        CHECK(ram[0x6e0ee8u + 20u] == 152u);
+        const char *stem128 = recomp_extra_costume_stem(20u, 128u);
+        const char *stem180 = recomp_extra_costume_stem(20u, 180u);
+        const char *stem229 = recomp_extra_costume_stem(20u, 229u);
+        CHECK(stem128 != NULL && strcmp(stem128, "48") == 0);
+        CHECK(stem180 != NULL && strcmp(stem180, "100") == 0);
+        CHECK(stem229 != NULL && strcmp(stem229, "124_1") == 0);
+        CHECK(recomp_extra_costume_stem(20u, 230u) == NULL);
+        CHECK(recomp_extra_costume_resolve_stem(20u, "124_1", 2u, &team_g, &team_c) &&
+              team_g == 126u && team_c == 1u);
+        CHECK(call(0x11e490u, 20u, 229u, 0x90u) == 126u && ram[0x90] == 1u);
+        CHECK(call(0x11e490u, 20u, 128u, 0x90u) == 50u && ram[0x90] == 0u);
+        const uint32_t high_pair = WORD(WORD(0x693b54u + 20u * 8u) + 229u * 4u);
+        CHECK((high_pair & 0xffffu) >= 0x4000u);
+        memset(ram + BUFFER, 0xee, 2048u);
+        CHECK(call(0xd6f60u, high_pair & 0xffffu, BUFFER, 0x94u) == 3u &&
+              memcmp(ram + BUFFER, "XPR0", 4u) == 0);
+        many_mods = false;
     }
 
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);

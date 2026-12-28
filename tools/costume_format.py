@@ -59,7 +59,7 @@ XPR_SLOT_LIMIT = 0x200000
 XPR_DATA_LIMIT = 0x800000
 CAT_LIMIT = 0xC0000
 PHYSICS_POOL_LIMIT = 0xC800
-MAX_EXTRA_SLOTS = 48
+MAX_EXTRA_SLOTS = 160  # RECOMP_EXTRA_COSTUME_SLOTS
 MAX_CHAIN_LINKS = 16
 SLOT_OBJECTS = 128  # g_fighter_slot_objects (0x00eb34a0) is u32[4][128]
 
@@ -498,7 +498,10 @@ def apa_block(template, at):
     start = 0x14 + old
     pointers = list(range(8, 8 + 4 * u32(template, start + 4), 4))
     tables = [u32(template, start + k) - old for k in pointers]
-    block = bytearray(template[start:start + max(tables) + 20])
+    size = max(tables) + 20
+    if max(u32(template, start + t + k) - old for t in tables for k in (4, 12)) >= size:
+        size = u32(template, 8) - start  # an imported Christie has the tables first, and the block last
+    block = bytearray(template[start:start + size])
     if block[:4] != b"apa\0":
         raise ValueError("unexpected pose block")
     for t in tables:
@@ -822,13 +825,13 @@ def occupied_slots_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
     return occupied
 
 
-_STANDALONE_EXTRA_RE = re.compile(r"^([0-9]{2})(?:_([1-7]))?(?:h([1-3]))?$")
+_STANDALONE_EXTRA_RE = re.compile(r"^([0-9]{2}|[1-9][0-9]{2})(?:_([1-7]))?(?:h([1-3]))?$")
 _STOCK_EXTRA_RE = re.compile(r"^s([0-9]{2})_([0-7])(?:h([1-3]))?$")
 
 
 def is_canonical_primary_stem(stem):
-    """True when `stem` is a canonical 2-digit runtime primary slot (`00`..`47`)."""
-    return len(stem) == 2 and stem.isdigit() and 0 <= int(stem) < MAX_EXTRA_SLOTS
+    """True when `stem` is a canonical runtime primary slot (`00`..`99`, then `100`..`159`)."""
+    return stem.isascii() and stem.isdigit() and int(stem) < MAX_EXTRA_SLOTS and stem == f"{int(stem):02d}"
 
 
 def is_discoverable_extra_stem(stem):
@@ -989,7 +992,8 @@ def publish_mod_files(out_dir, mod_name, files, *, remove_paths=(), receipt=None
         rel_path = Path(rel_path)
         if rel_path.is_absolute() or ".." in rel_path.parts:
             raise ValueError(f"invalid relative path {rel_path}")
-        parent_resolved = (mod_dir / rel_path).parent.resolve()
+        # resolve() can keep Windows' long-path prefix while another worker creates a parent folder.
+        parent_resolved = Path(str((mod_dir / rel_path).parent.resolve()).removeprefix("\\\\?\\"))
         try:
             parent_resolved.relative_to(mod_root)
         except ValueError as err:
