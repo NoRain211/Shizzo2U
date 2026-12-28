@@ -40,9 +40,10 @@ static Region regions[] = {
     {0x00006000u, 0x160u, NULL},  /* four light descriptors */
     {0x003c1de0u, 4u, NULL},      /* the shadow scale */
     {0x006548f8u, 4u, NULL},      /* the shadow level */
+    {0x006473dcu, 8u, NULL},      /* the end of the fall camera's default script */
     {0x00695978u, 0x47u, NULL},   /* g_stage_partner_ids */
     {0x00877c20u, 1u, NULL},      /* collision area */
-    {0x00806000u, 0xd00u, NULL},  /* a camera object */
+    {0x00806000u, 0x4000u, NULL}, /* the camera objects */
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
@@ -544,11 +545,15 @@ static void test_transitions(void)
     *u8(0x0087d570u) = 1u;
     memset(recomp_memory(0x3000u, 0x20u), 0xcc, 0x20u);
     CHECK(call(0x00100e50u, 0x3000u, 0u) == 2u);
+    /* Both the first and the last camera forget the stage, so that the fall camera starts anew. */
+    CHECK(*u8(0x00806aa4u) == 0xffu && *u8(0x00806aa4u + 4u * 0xce0u) == 0xffu);
+    CHECK(*u8(0x006473dcu) == 2u && f32(0x006473e0u) == -1000.0f); /* and goes on, as the area lets a fall pass */
     CHECK(f32(0x3000u) == 1.5f && f32(0x3004u) == -2.0f && f32(0x3008u) == 0.25f);
     CHECK(*u8(0x300cu) == 0x00u && *u8(0x300du) == 0x40u && *u8(0x300eu) == 0u && *u8(0x300fu) == 2u &&
         *u8(0x3010u) == 1u && *u8(0x3011u) == 0u && *u8(0x3013u) == 0u && *u8(0x3014u) == 0xccu);
     *u8(0x0087d570u) = 0u;
     CHECK(call(0x00100e50u, 0x3000u, 0u) == 0xffu);
+    CHECK(*u8(0x006473dcu) == 0u && f32(0x006473e0u) == 0.0f);
     CHECK(call(0x00101d60u, 67u, 1u) == 1u && call(0x00101d60u, 67u, 0u) == 0u && call(0x00101d60u, 67u, 9u) == 0u);
     CHECK(call(0x00101d60u, 0x12u, 2u) == 0x1d60u);
     /* Danger walls punish in the areas that say so; retail ids keep theirs. */

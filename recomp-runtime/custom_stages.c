@@ -52,6 +52,11 @@ enum {
     FOG_DEMO_FLAG = 0x00df493cu,
     CAMERA_EYE_WORK_Y = 0xacu,          /* in a camera object: its working eye's height, */
     CAMERA_WALLS_HOLD = 0xa91u,         /* and whether walls hold that eye */
+    CAMERA_LAST_STAGE = 0x00806aa4u,    /* the stage that a camera object last saw */
+    CAMERA_STRIDE = 0xce0u,
+    CAMERA_COUNT = 5u,
+    FALL_SCRIPT_END = 0x006473dcu,       /* of the fall camera's default script: the kind of its end, */
+    FALL_SCRIPT_END_Y = 0x006473e0u,     /* and for kind 2 the height that the body has to fall to */
 };
 
 /* The retail ids with no files, whose descriptors already point at the
@@ -430,14 +435,20 @@ static void custom_stage_scene_drawn(void)
 static void custom_stage_area_shift(void)
 {
     const CustomStage *s = active_stage();
+    /* The fall camera's default script (0x32a90) ends near the ground. A body that only passes through an area is
+       near it all the way down the stairs, so the script goes on until the next area. */
+    const uint8_t entered = guest_byte(STAGE_AREA);
+    const bool passes = s != NULL && entered < s->area_count && s->areas[entered].allow_fall;
+    const float never = passes ? -1000.0f : 0.0f;
+    *recomp_memory(FALL_SCRIPT_END, 1u) = passes ? 2u : 0u;
+    memcpy(recomp_memory(FALL_SCRIPT_END_Y, 4u), &never, 4u);
     if (s == NULL) {
         sub_00100E50();
         return;
     }
-    const uint8_t area = guest_byte(STAGE_AREA);
     for (unsigned i = 0u; i < s->transition_count; ++i) {
         const CustomTransition *t = &s->transitions[i];
-        if (t->from_area != area) continue;
+        if (t->from_area != entered) continue;
         uint8_t record[20] = {0};
         const uint16_t yaw = (uint16_t)t->yaw;
         memcpy(record, &t->dx, 4u);
@@ -448,6 +459,10 @@ static void custom_stage_area_shift(void)
         record[15] = (uint8_t)t->mode_override;
         record[16] = (uint8_t)t->skip_xform;
         memcpy(recomp_memory(kernel_arg(1u), sizeof record), record, sizeof record);
+        /* The fall camera (0x3c8d0) starts anew in the next area only when the stage changes with it. Without that
+           the fight camera takes over, and looks at the sky until the body is down. */
+        for (unsigned c = 0u; t->swap_slot == 0 && c < CAMERA_COUNT; ++c)
+            *recomp_memory(CAMERA_LAST_STAGE + c * CAMERA_STRIDE, 1u) = 0xffu;
         kernel_return_caller_cleanup(t->swap_slot == 1 ? 0u : (uint8_t)t->mode_override);
         return;
     }

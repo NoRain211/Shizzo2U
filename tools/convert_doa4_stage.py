@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import struct
 import sys
 import zlib
@@ -1171,8 +1172,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     proj_spec = PROJECTORS.get(stage_code)
     anim_spec = ANIMATED_TEXTURES.get(stage_code, {})
     rain_objs = RAIN_OBJECTS.get(stage_code, ())
+    skipped = SKIP_OBJECTS.get(stage_code, set()) - _ingredients(stage_code)
     for obj_idx, obj in enumerate(info.obj_geos):
-        if placed and obj_idx not in placed or obj_idx in SKIP_OBJECTS.get(stage_code, ()):
+        if placed and obj_idx not in placed or obj_idx in skipped:
             continue
         scripted = obj_idx in moving
         # An object with two-channel bump maps only carries the frames of a water effect.
@@ -1299,11 +1301,32 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
 
+    def together(placed):
+        return _join([_placed_copy(cand, matrix) for obj, matrix in placed for cand in movers.get(obj, ())])
+
     for i, group in enumerate(FADE_GROUPS.get(stage_code, ())):
+        pivot = _sway_pivot(group)
         movers[_FADE_GROUP_MODELS - i] = _join(
             [cand for obj in group.objects for cand in movers.get(obj, ())]
-            + [_placed_copy(cand, matrix) for obj, matrix in group.placed for cand in movers.get(obj, ())])
-    for obj in _fade_group_objects(stage_code):
+            + [_placed_copy(cand, (*matrix[:12], *(a - b for a, b in zip(matrix[12:15], pivot)), 1.0))
+               for obj, matrix in group.placed for cand in movers.get(obj, ())])
+    for i, item in enumerate(BREAKABLES.get(stage_code, ())):
+        turned = _euler_xyz_mat4(*item.place[3:]) if item.place else IDENTITY
+        for broken, objects in enumerate((item.whole, item.broken)):
+            movers[_BREAKABLE_MODELS - 2 * i - broken] = together(_breakable_parts(item, objects, turned))
+        for obj in {shard[0] for shard in _breakable_shards(item)}:
+            movers[_SHARD_MODELS - obj] = [_lying(cand) for cand in movers.get(obj, ())][:1]
+    if stage_code in GULLS:
+        for frame in range(13):
+            movers[_GULL_MODELS - frame] = together(_flock(stage_code, frame))
+    if stage_code in SPLASHES:
+        ring, ring_texs, drop, drop_texs, _ = SPLASHES[stage_code]
+        # The ripples' haze would show as dark squares if it were not added.
+        for base, obj, texs, flags, up in ((_RING_MODELS, ring, ring_texs, ADDITIVE | UNFOGGED, False),
+                                           (_DROP_MODELS, drop, drop_texs, UNFOGGED, True)):
+            for i, tex in enumerate(texs):
+                movers[base - i] = [_sprite(movers[obj][0], tex, flags, up)]
+    for obj in _ingredients(stage_code):
         movers.pop(obj, None)
 
     # Offset flat Y=0 base planes slightly downward when a detailed 3D relief floor
@@ -1942,6 +1965,13 @@ SPECTATORS: Dict[str, Tuple[_SpectatorGroup, ...]] = {
         _SpectatorGroup(0, 9, 10, ((4.726, 1.011, -3.703, -61.9),)),
         _SpectatorGroup(0, 11, 10, ((6.38, 1.011, -0.806, -61.9),)),
     ),
+    # MK: six of the vendors (0x82bc2580), and a chicken that runs, which its baskets let out.
+    "MK": (
+        _SpectatorGroup(38, 64, 12, ((-7.938, -3.646, 7.338, -158.1), (5.891, -4.527, -8.396, -377.4))),
+        _SpectatorGroup(53, 64, 12, ((5.738, -4.16, 3.897, -170.6), (-7.564, -4.035, -5.502, -320.4))),
+        _SpectatorGroup(17, 63, 12, ((-3.679, -3.894, 5.661, -169.3), (10.74, -4.372, 3.204, -176.2))),
+        _SpectatorGroup(0, 23, 10, ()),
+    ),
 }
 # The updates in which an object's texture runs past once (signed U-scroll; per-submesh dicts give (slot0, slot1)):
 # CP: median sign's message; RAY (0x82686268): outer/upper wall screens (145/147) and glass pillars (205..213).
@@ -1953,6 +1983,9 @@ SCROLLS: Dict[str, Dict[int, object]] = {
 SCENERY_RIG_OBJECTS: Dict[str, Dict[int, int]] = {
     "RAY": {obj: 1 for obj in (*range(137, 142), 153, 192, *range(180, 192), *range(205, 214))},
 }
+# The beach's foam (0x82bbf1b0) and wet sand (0x82bbf3c0).
+_FOAM = (*range(51, 61), 71, 82, 93, *range(96, 182), *range(61, 71), *range(72, 82), *range(83, 93), 94, 95)
+_WET = (*range(19, 29), *range(30, 51))
 # Animated texture-swap sequences (DOA4 0x82bb79c8 / 0x826866d0): {obj: {slot: (frames, step, phase)}}.
 ANIMATED_TEXTURES: Dict[str, Dict[int, Dict[int, Tuple[Tuple[int, ...], int, int]]]] = {
     "RAY": {
@@ -1962,6 +1995,7 @@ ANIMATED_TEXTURES: Dict[str, Dict[int, Dict[int, Tuple[Tuple[int, ...], int, int
         **{obj: {1: (tuple(range(6, 36)), 4, (i * 5) % 30)} for i, obj in enumerate(range(180, 192, 2))},
         **{obj: {1: (tuple(range(38, 70)), 2, (i * 5) % 32)} for i, obj in enumerate(range(181, 192, 2))},
     },
+    "MK2": {28: {0: (_FOAM, 2, 0)}, 29: {0: (_FOAM, 2, 65)}, **{obj: {0: (_WET, 1, 0)} for obj in (26, 125, 129)}},
 }
 # Moving additive projected spotlights (DOA4 RAY 0x82689548..0x8268a3c0, Obj 146, textures 72..296).
 PROJECTORS: Dict[str, Dict[str, object]] = {
@@ -2063,40 +2097,82 @@ class _FadeGroup(NamedTuple):
     volumes: Tuple[int, ...]
     objects: Tuple[int, ...] = ()
     placed: Tuple[Tuple[int, Tuple[float, ...]], ...] = ()
+    sway: Optional[Tuple[Tuple[float, float, float], int]] = None  # degrees, and updates; it hangs from the first placed one
+
+
+def _bunting(rope: int, x: float, y: float, z: float, yaw: float):
+    """One of the street's ropes with its little flags."""
+    at = _put(rope, x, y, z, 0.0, yaw)
+    # shortcut: where the flags hang was not read. The rope sags in a parabola; they follow it as in DOA4's frames.
+    return at, *((161 + i % 4, _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, d, 2.44 * (((d - 9.0) / 9.0) ** 2 - 1.0), 0.0), at[1]))
+                 for i, d in ((i, 0.5 + 0.6 * i) for i in range(16)))
+
+
+def _balloon(balloon: int, string: int, x: float, y: float, z: float, length: float = 1.25):
+    """A balloon on its string, which starts at a place and is modelled 1.25 m long."""
+    longer = (length / 1.25, *IDENTITY[1:])
+    return (string, _mat4_mul(longer, _euler_xyz_mat4(0.0, 0.0, math.pi / 2, x, y, z))), _put(balloon, x, y + length, z)
+
+
+# The street's two balloon carts (0x82bc1440, 0x82bc1740): x, y, z on the cart and the colour. The first 10
+# strings are 1.25 m long, the next 6 1 m and the others 1.5 m.
+_MK_BALLOONS = (
+    (-0.71, 1.29, -0.32, 5), (0.61, 1.3, -0.3, 0), (-0.05, 1.29, -0.31, 1), (0.78, 1.3, -0.31, 7), (0.67, 0.54, -0.3, 5),
+    (-0.15, 0.55, -0.31, 7), (-0.73, 0.56, -0.31, 6), (-0.73, 0.55, 0.29, 0), (0.77, 0.54, 0.29, 0), (0.84, 0.55, -0.19, 8),
+    (-0.6, 1.3, -0.31, 0), (0.42, 1.31, -0.31, 8), (0.28, 1.3, -0.31, 5), (0.26, 0.55, -0.3, 1), (0.82, 0.54, 0.24, 5),
+    (0.84, 0.55, -0.13, 6), (0.75, 1.31, -0.31, 8), (0.32, 1.31, -0.3, 6), (0.74, 1.31, -0.31, 1), (0.08, 0.56, -0.31, 3),
+    (0.85, 0.56, 0.25, 3), (0.71, 0.56, 0.29, 8), (0.83, 0.56, -0.17, 1), (0.36, 1.29, -0.32, 3),
+)
+_MK_BALLOON_COLOURS = (217, 211, 216, 214, 218, 212, 219, 215, 213)
+# The beach stand's, in rows of 12 under its roof (from the constants at 0x822afd24).
+_MK2_BALLOON_ROWS = (
+    (-3.35, -23.71, -8.51, -22.65), (-2.99, -22.47, -8.0, -21.38), (-3.24, -23.3, -8.36, -22.22), (-3.44, -24.13, -8.69, -23.11),
+    (-3.33, -22.78, -8.35, -21.71), (-3.15, -22.03, -8.11, -20.9), (-3.58, -24.58, -8.29, -23.7),
+)
+
+
+def _balloon_cart(cart: Tuple[int, Tuple[float, ...]], lower: float):
+    return tuple((obj, _mat4_mul(matrix, cart[1])) for i, (x, y, z, colour) in enumerate(_MK_BALLOONS)
+                 for obj, matrix in _balloon(_MK_BALLOON_COLOURS[colour], 220, x, y - lower * (y > 1.0), z,
+                                             1.25 if i < 10 else 1.0 if i < 16 else 1.5))
+
+
+_MK_BALLOON_CARTS = (_put(478, -4.149, -3.719, -6.112, 0.0, 0.584), _put(479, 17.654, -4.4, -9.987, 0.0, 0.028))
+_PALM_SWAY = ((1.8, 0.0, 3.0), 1024)
+_FLAG_SWAY = ((0.0, 5.0, 0.0), 140)
 
 
 FADE_VOLUMES_ENTRY = {"MK": 6, "MK2": 3}
 FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
     "MK": (
-        _FadeGroup((0,), (84, 91, 124, 342, 347, 348, 350, 352)),
-        _FadeGroup((2,), (81, 99, 121, 338, 339, 343, 358, 361)),
-        _FadeGroup((3,), (88, 296), (
+        _FadeGroup((0,), (84, 124, 342, 347, 348)),
+        _FadeGroup((2,), (81, 121, 338, 339, 343)),
+        _FadeGroup((3,), (88, 296)),
+        *(_FadeGroup((3,), (), (flag,), _FLAG_SWAY) for flag in (
             _put(156, 7.7218, 1.0547, -0.8297, -1.9145, 4.1137, 1.7074), _put(157, 12.9707, 0.7362, -1.0271, -1.7863, 4.1197, 1.6012),
             _put(158, -7.3531, 1.6167, 2.8349, -2.376, 4.0062, 2.0788), _put(159, -11.9649, 2.0733, 4.7963, -2.4681, 3.9798, 2.1478))),
         _FadeGroup((5,), (303,)),
         _FadeGroup((6,), (316, 317, 319, 320, 354, 366)),
         _FadeGroup((9,), (307, 308, 310, 311, 313, 314, 365)),
-        _FadeGroup((13,), (109, 126), (_put(478, -4.149, -3.719, -6.112, 0.0, 0.584),)),
+        _FadeGroup((13,), (109, 126), (_MK_BALLOON_CARTS[0],)),
+        _FadeGroup((13,), (), _balloon_cart(_MK_BALLOON_CARTS[0], 0.0), ((2.0, 0.0, 3.0), 300)),
         _FadeGroup((16,), (131, 132, 209)),
         _FadeGroup((20,), (193,)),
-        _FadeGroup((21,), (), (_put(113, 15.418, -4.937, 1.907, 0.0, 3.116, -0.065),)),
-        _FadeGroup((22,), (), (_put(373, 21.234, -5.4, 1.614, -0.022, 3.217, 0.001),)),
-        _FadeGroup((23,), (), (_put(479, 17.654, -4.4, -9.987, 0.0, 0.028),)),
+        _FadeGroup((23,), (), (_MK_BALLOON_CARTS[1],)),
+        _FadeGroup((23,), (), _balloon_cart(_MK_BALLOON_CARTS[1], 0.3), ((2.0, 0.0, 3.0), 340)),
         _FadeGroup((24,), (194,)),
         _FadeGroup((26,), (476,)),
-        *(_FadeGroup((volume,), (obj,)) for volume, obj in ((30, 92), (32, 97), (34, 93), (35, 96), (36, 94), (37, 95), (38, 98))),
-        _FadeGroup((40,), (363, 367)),
-        _FadeGroup((41,), (110, 127), (_put(115, 1.617, -4.36, -6.513, -0.008, -0.158, -0.029),)),
-        _FadeGroup((46,), (), (_put(376, -22.22, -2.787, 7.482), _put(376, -22.22, -2.854, 6.564))),
+        _FadeGroup((40,), (367,)),
+        _FadeGroup((41,), (110, 127)),
         _FadeGroup((4, 3), (86, 337)),
         _FadeGroup((15, 5), (439,)),
         _FadeGroup((26, 5), (378,)),
         _FadeGroup((29, 2, 44), (340,)),
         _FadeGroup((27, 0, 28), (349,)),
         _FadeGroup((45, 1), (108, 125)),
-        _FadeGroup((), (), (
-            _put(201, 7.95, 3.0135, 1.5589, 0.0, 1.6358), _put(202, 12.9771, 2.6793, 1.1809, 0.0, 1.5867),
-            _put(203, -6.4913, 3.7613, 4.9088, 0.0, 1.9639), _put(204, -10.8436, 3.9305, 6.9219, 0.0, 2.0447))),
+        *(_FadeGroup((), (), _bunting(*rope), ((0.0, 0.0, 6.0), 220)) for rope in (
+            (201, 7.95, 3.0135, 1.5589, 1.6358), (202, 12.9771, 2.6793, 1.1809, 1.5867),
+            (203, -6.4913, 3.7613, 4.9088, 1.9639), (204, -10.8436, 3.9305, 6.9219, 2.0447))),
     ),
     "MK2": (
         _FadeGroup((0,), (), (_put(20, 0.997, -17.177, -31.393, 0.1426, -2.9514, -0.0201),)),
@@ -2105,13 +2181,17 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((3,), (), (_put(22, 20.705, -17.174, -29.887, 0.0749, -3.359, 0.0267),)),
         _FadeGroup((4,), (), (_put(22, 27.813, -16.973, -27.526, 0.0787, -3.1639, -0.0036),)),
         _FadeGroup((6,), (43,)),
+        _FadeGroup((6,), (), tuple(
+            part for row, (x0, z0, x1, z1) in enumerate(_MK2_BALLOON_ROWS) for i in range(12)
+            for part in _balloon(44 + (row * 3 + i) % 7, 51, x0 + (x1 - x0) * i / 11, -13.2, z0 + (z1 - z0) * i / 11)),
+            ((0.5, 0.0, 0.7), 260)),
         _FadeGroup((7,), (13, 113, 115, 116, 131)),
         _FadeGroup((8,), (103, 112, 114)),
         _FadeGroup((9,), (111,)),
-        _FadeGroup((10,), (), _palm(139, _MK2_FRONDS, 22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003)),
-        _FadeGroup((11,), (), _palm(139, _MK2_FRONDS, 10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586)),
-        _FadeGroup((12,), (), _palm(139, _MK2_FRONDS, -0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456)),
-        _FadeGroup((13,), (), _palm(139, _MK2_FRONDS, -9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017)),
+        _FadeGroup((10,), (), _palm(139, _MK2_FRONDS, 22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003), _PALM_SWAY),
+        _FadeGroup((11,), (), _palm(139, _MK2_FRONDS, 10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586), _PALM_SWAY),
+        _FadeGroup((12,), (), _palm(139, _MK2_FRONDS, -0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456), _PALM_SWAY),
+        _FadeGroup((13,), (), _palm(139, _MK2_FRONDS, -9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017), _PALM_SWAY),
         _FadeGroup((14,), (124,)),
         _FadeGroup((15,), (125, 126)),
         _FadeGroup((16,), (104, 107, 127)),
@@ -2120,17 +2200,18 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((19,), (130,)),
         _FadeGroup((20,), (154,)),
         _FadeGroup((21,), (155,)),
-        _FadeGroup((22,), (), (_put(6, 5.159, -16.481, -23.819, 0.017, -3.004, -0.002),)),
-        _FadeGroup((), (), (
-            *_palm(139, _MK2_FRONDS, -20.639, -17.037, -24.086, 0.0705, 1.0785, 0.0872),
-            *_palm(139, _MK2_FRONDS, -31.41, -16.95, -16.148, 0.1017, -2.1815, -0.0628),
-            *_palm(139, _MK2_FRONDS, -42.95, -16.94, -12.343, 0.1378, -3.1725, 0.0385),
-            *_palm(139, _MK2_FRONDS, -54.382, -16.94, -10.481, -0.0287, -4.625, -0.0068),
-            *_palm(142, _MK2_BENT_FRONDS, 35.574, -16.965, -22.503, -0.1512, 2.4816, -0.0932),
-            _put(93, -25.352, -10.475, -30.9), _put(94, -27.034, -10.475, -30.335), _put(95, -61.785, -9.762, -8.836),
-            _put(96, -63.258, -9.689, -8.691), _put(97, 44.908, -10.506, -25.783), _put(98, 43.452, -10.396, -23.501),
-            _put(99, 44.245, -10.326, -24.207), _put(100, -23.924, -10.475, -31.357),
-            *(_put(117 + i, 7.639, y, -22.784) for i, y in enumerate((-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))))),
+        *(_FadeGroup((), (), palm, _PALM_SWAY) for palm in (
+            _palm(139, _MK2_FRONDS, -20.639, -17.037, -24.086, 0.0705, 1.0785, 0.0872),
+            _palm(139, _MK2_FRONDS, -31.41, -16.95, -16.148, 0.1017, -2.1815, -0.0628),
+            _palm(139, _MK2_FRONDS, -42.95, -16.94, -12.343, 0.1378, -3.1725, 0.0385),
+            _palm(139, _MK2_FRONDS, -54.382, -16.94, -10.481, -0.0287, -4.625, -0.0068),
+            _palm(142, _MK2_BENT_FRONDS, 35.574, -16.965, -22.503, -0.1512, 2.4816, -0.0932))),
+        *(_FadeGroup((), (), (_put(*flag),), _FLAG_SWAY) for flag in (
+            (93, -25.352, -10.475, -30.9), (94, -27.034, -10.475, -30.335), (95, -61.785, -9.762, -8.836),
+            (96, -63.258, -9.689, -8.691), (97, 44.908, -10.506, -25.783), (98, 43.452, -10.396, -23.501),
+            (99, 44.245, -10.326, -24.207), (100, -23.924, -10.475, -31.357))),
+        _FadeGroup((), (), tuple(_put(117 + i, 7.639, y, -22.784)
+                                 for i, y in enumerate((-8.354, -8.831, -9.292, -9.742, -10.179, -10.625))), _FLAG_SWAY),
     ),
 }
 _FADE_GROUP_MODELS = -300  # movers[_FADE_GROUP_MODELS - i] holds the i'th group
@@ -2138,6 +2219,122 @@ _FADE_GROUP_MODELS = -300  # movers[_FADE_GROUP_MODELS - i] holds the i'th group
 
 def _fade_group_objects(code: str) -> set:
     return {obj for group in FADE_GROUPS.get(code, ()) for obj in (*group.objects, *(obj for obj, _ in group.placed))}
+
+
+# What a fighter knocked into it breaks in Seaside Market (0x8263fe98, 0x8264eac0): DOA4's id of its walls, its fade volume,
+# its objects whole and broken, and the crates (0x83490690...) or goods that fly about. A stall opens its walls.
+class _Breakable(NamedTuple):
+    wall: int
+    volume: int
+    whole: Tuple[int, ...]
+    broken: Tuple[int, ...]
+    crates: Tuple[Tuple[object, ...], ...] = ()  # kind (_CRATES), x, y, z, yaw
+    place: Optional[Tuple[float, ...]] = None    # a cart's x, y, z, rx, ry, rz; its walls stay, and the crates are on it
+
+
+# What a crate of each kind breaks into, and the box (half its width, bottom, top, half its depth) that they start in.
+_PLANKS = tuple(range(172, 180))
+_CRATES: Dict[str, Tuple[Tuple[int, ...], Tuple[float, float, float, float]]] = {
+    "wood": (tuple(range(397, 428)), (0.47, 0.04, 0.49, 0.28)),
+    "tomatoes": ((77,) * 15 + _PLANKS, (0.3, 0.0, 0.29, 0.23)),
+    "fruit": ((298,) * 15 + _PLANKS, (0.3, 0.0, 0.29, 0.23)),
+    "box": (tuple(n for n in range(383, 397) if n not in (388, 393)), (0.26, 0.01, 0.42, 0.18)),
+    "bread": ((325,) * 14, (0.36, 0.58, 0.63, 0.2)),
+    "small fish": ((301,) * 16 + tuple(range(185, 193)), (0.33, 0.0, 0.05, 0.24)),
+    "large fish": ((332,) * 10 + (116,), (0.13, 0.0, 0.08, 0.13)),
+    "street cart": ((77,) * 11 + (101,) * 4 + (116,) * 3 + (117,) * 7 + (221,) * 2 + (297,) * 7 + (323,) * 8 + (440,) * 8,
+                    (1.5, 0.95, 1.95, 0.5)),
+    "umbrella cart": ((77,) * 8 + (101,) * 3 + (323,) * 5 + (325,) * 4 + (440,) * 3 + (446,) * 5 + (453,) * 6, (0.75, 0.8, 1.2, 0.5)),
+    "beach cart": ((160,) * 12 + (14,) * 11 + (137,) * 8 + (161,) * 8 + (134,) * 7 + (30,) * 7 + (18,) * 4 + (144,) * 3 + (52,) * 2,
+                   (1.5, 0.95, 1.95, 0.5)),
+    "barrels": ((375,) * 3 + (446,) * 5 + (118,) * 8 + (119,) * 4, (1.1, 0.0, 0.25, 0.22)),
+    "basket": ((376,), (0.0, 0.0, 0.0, 0.0)),
+}
+BREAKABLES: Dict[str, Tuple[_Breakable, ...]] = {
+    "MK": (
+        _Breakable(0x11, 31, (91, 135, 350), (136, 351), (
+            ("tomatoes", 5.04, -3.89, 1.39, 0.12), ("tomatoes", 5.28, -3.93, 0.7, 3.14), ("tomatoes", 5.73, -3.9, 1.31, 0.2),
+            ("tomatoes", 6.37, -3.87, 1.41, 0.17), ("wood", 5.16, -4.48, 1.38, 0.19), ("wood", 6.25, -4.5, 1.18, 0.17),
+            ("wood", 5.36, -4.5, 0.69, 0.06), ("fruit", 4.21, -3.95, 1.49, -1.93), ("fruit", 3.72, -3.96, 1.35, 1.39),
+            ("box", 3.94, -4.0, 1.4, 1.3), ("box", 4.31, -4.0, 1.5, 1.23), ("box", 3.57, -4.01, 1.32, 1.37))),
+        _Breakable(0x14, 30, (92, 137, 352), (138, 353), (
+            ("tomatoes", 9.87, -4.0, 0.95, 0.2), ("wood", 9.89, -4.37, 1.21, 0.09), ("bread", 10.85, -4.7, 0.89, -3.07),
+            ("wood", 10.85, -4.7, 0.89, -3.07))),
+        _Breakable(0x02, 34, (93, 139), (140,), (
+            ("tomatoes", 10.77, -4.17, -5.64, 0.2), ("tomatoes", 10.45, -4.07, -6.67, 0.44), ("tomatoes", 11.1, -4.11, -6.83, -2.7),
+            ("tomatoes", 11.67, -4.13, -7.12, 0.42), ("wood", 10.75, -4.75, -5.68, 0.14), ("wood", 10.69, -4.67, -6.55, 0.44),
+            ("wood", 11.58, -4.71, -7.01, 0.44))),
+        _Breakable(0x17, 36, (94, 141), (142,), (
+            ("tomatoes", -6.28, -3.46, -2.58, 0.44), ("tomatoes", -6.21, -3.46, -3.42, 3.74), ("tomatoes", -6.76, -3.44, -3.06, 3.67),
+            ("tomatoes", -7.38, -3.39, -2.79, 0.61), ("wood", -6.3, -4.04, -2.58, 0.5), ("wood", -6.39, -4.04, -3.3, 0.6),
+            ("wood", -7.19, -4.02, -2.72, 0.6))),
+        _Breakable(0x16, 37, (95, 143), (144,), (
+            ("tomatoes", -10.16, -3.36, -0.25, 3.36), ("tomatoes", -10.42, -3.26, -0.95, 1.98), ("tomatoes", -9.84, -3.36, -0.97, 1.89),
+            ("wood", -10.17, -3.94, -0.22, 0.28), ("wood", -10.12, -3.92, -0.92, 0.38))),
+        _Breakable(0x01, 35, (96, 145), (146,), (
+            ("fruit", 5.62, -3.96, -5.58, -1.17), ("fruit", 5.15, -3.92, -5.48, -4.48), ("box", 5.02, -3.97, -5.5, 1.75),
+            ("box", 5.41, -4.0, -5.5, 1.78), ("box", 5.76, -4.01, -5.66, 1.86), ("bread", 3.86, -4.4, -6.64, -0.35),
+            ("wood", 3.86, -4.4, -6.64, -0.35), ("bread", 4.83, -4.42, -6.26, -0.34), ("wood", 4.83, -4.42, -6.26, -0.34))),
+        _Breakable(0x1B, 32, (97, 147, 358), (148, 359), (
+            ("bread", -4.19, -4.02, 3.61, -2.82), ("wood", -4.19, -4.02, 3.61, -2.82), ("wood", -5.2, -3.68, 4.1, 0.0))),
+        _Breakable(0x1D, 38, (98, 149), (150,), (
+            ("small fish", -13.89, -3.11, 0.01, -1.82), ("small fish", -14.4, -3.1, 0.1, -4.46), ("small fish", -14.95, -3.08, 0.17, -7.55),
+            ("large fish", -13.43, -3.07, -0.12, -0.19), ("large fish", -13.01, -3.11, -0.18, 0.22), ("wood", -14.0, -3.71, 0.2, 0.19),
+            ("wood", -15.01, -3.65, 0.3, 0.21), ("box", -13.36, -3.29, -0.05, 1.76), ("box", -12.95, -3.31, -0.1, 1.82))),
+        _Breakable(0x1F, 33, (99, 151, 361), (152, 362), (("wood", -8.22, -3.8, 5.14, 0.27), ("wood", -9.05, -3.44, 5.74, 0.71))),
+        _Breakable(0x06, 41, (115,), (114,), (("street cart", 0.0, 0.0, 0.0, 0.0),), (1.617, -4.36, -6.513, -0.008, -0.158, -0.029)),
+        _Breakable(0x04, 21, (113,), (112,), (("street cart", 0.0, 0.0, 0.0, 0.0),), (15.418, -4.937, 1.907, 0.0, 3.116, -0.065)),
+        _Breakable(0x08, 22, (373,), (372,), (("umbrella cart", 0.0, 0.0, 0.0, 0.0),), (21.234, -5.4, 1.614, -0.022, 3.217, 0.001)),
+        _Breakable(0x23, 40, (324, 363), (364,), (("barrels", 18.72, -4.37, 3.02, 0.0),), (0.0,) * 6),
+        _Breakable(0x2A, 46, (376,), (), (("basket", 0.0, 0.0, 0.0, 0.0), ("basket", 0.0, -0.067, -0.918, 0.0)),
+                   (-22.22, -2.787, 7.482, 0.0, 0.0, 0.0)),
+    ),
+    "MK2": (
+        _Breakable(0x0D, 22, (6,), (5,), (("beach cart", 0.0, 0.0, 0.0, 0.0),), (5.159, -16.481, -23.819, 0.017, -3.004, -0.002)),
+    ),
+}
+BREAKABLE_SHARDS = 64  # of one; DOA4's largest stall has 267
+_BREAKABLE_MODELS, _SHARD_MODELS = -400, -1000  # movers[_BREAKABLE_MODELS - 2 * i - broken], movers[_SHARD_MODELS - object]
+
+
+def _breakable_shards(item: _Breakable) -> List[Tuple[int, float, float, float]]:
+    """The objects that fly from it, and where they start."""
+    parts = [(obj, crate) for crate in item.crates for obj in _CRATES[crate[0]][0]]
+    parts = [parts[i * len(parts) // BREAKABLE_SHARDS] for i in range(BREAKABLE_SHARDS)] if len(parts) > BREAKABLE_SHARDS else parts
+    rng = random.Random(item.wall)
+    shards = []
+    for obj, (kind, x, y, z, yaw) in parts:
+        half_x, low, high, half_z = _CRATES[kind][1]
+        dx, dz = rng.uniform(-half_x, half_x), rng.uniform(-half_z, half_z)
+        at = (x + dx * math.cos(yaw) + dz * math.sin(yaw), y + rng.uniform(low, high), z - dx * math.sin(yaw) + dz * math.cos(yaw))
+        if item.place:
+            at = _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, *at), _euler_xyz_mat4(*item.place[3:], *item.place[:3]))[12:15]
+        shards.append((obj, *(round(v, 3) for v in at)))
+    return shards
+
+
+def _breakable_objects(code: str) -> set:
+    return {obj for item in BREAKABLES.get(code, ())
+            for obj in (*item.whole, *item.broken, *(obj for kind, *_ in item.crates for obj in _CRATES[kind][0]))}
+
+
+# Seagulls (0x82bbf0e0): the first of their 39 frames, one an update, and where flocks of them fly around (x, y, z).
+GULLS = {"MK": (224, ((100.0, 45.0, -110.0), (-110.5, 72.5, -270.0))),
+         "MK2": (53, ((100.0, 45.0, -110.0), (-110.5, 72.5, -270.0), (208.5, 35.0, 73.5)))}
+_GULL_FRAMES = (0, 11, 22, 33, *range(34, 39), *range(1, 11), *range(12, 22), *range(23, 33))
+_GULL_MODELS = -700  # movers[_GULL_MODELS - i]: every third frame of a flock
+# The beach's ripples (object 1, textures 1 to 15) and drops (object 0, 16 to 18), and the height of the water.
+SPLASHES = {"MK2": (1, range(1, 16), 0, range(16, 19), -17.5)}
+_RING_MODELS, _DROP_MODELS = -800, -850
+
+
+def _flock(code: str, frame: int):
+    """25 birds around the origin, which the flock turns about."""
+    rng = random.Random(25)
+    for bird in range(25):
+        a, radius, y = rng.uniform(0.0, math.tau), rng.uniform(55.0, 95.0), rng.uniform(-12.0, 12.0)
+        x, z = radius * math.cos(a), radius * math.sin(a)
+        yield GULLS[code][0] + _GULL_FRAMES[(frame * 3 + bird * 7) % 39], _euler_xyz_mat4(0.0, math.atan2(z, -x), 0.0, x, y, z)
 
 # Temple Hall (TS2): DOA4 scripted loose objects and Y offsets relative to their swing pivots.
 # Chandelier hook y=9.2303 (0x83548c90/0x82f3aa50), banner rod y=9.2209 (0x82f3b020), bell hinge y=2.2734 (0x82f34df0).
@@ -2253,7 +2450,14 @@ def _stage_moving_objects(code: str) -> set:
         moving |= _NY_MOVING
     elif code == "RAY":
         moving |= _RAY_BURST
-    return moving | _fade_group_objects(code)
+    return moving | _ingredients(code)
+
+
+def _ingredients(code: str) -> set:
+    """The objects of Seaside Market that only go into models put together from several."""
+    first = GULLS[code][0] if code in GULLS else 0
+    return (_fade_group_objects(code) | _breakable_objects(code) | {first + i for i in _GULL_FRAMES if first}
+            | {SPLASHES[code][i] for i in (0, 2) if code in SPLASHES})
 
 
 def _rot_y_vec(x: float, y: float, z: float, yaw_deg: float) -> Tuple[float, float, float]:
@@ -2669,6 +2873,43 @@ def _placed_copy(cand: List[object], matrix: Tuple[float, ...]) -> List[object]:
     return [vb, ib, parts, _vb_bounds(vb, stride), binding]
 
 
+def _sway_pivot(group: _FadeGroup) -> Tuple[float, ...]:
+    return tuple(group.placed[0][1][12:15]) if group.sway else (0.0, 0.0, 0.0)
+
+
+def _breakable_parts(item: _Breakable, objects: Tuple[int, ...], turned: Tuple[float, ...]):
+    """A breakable's objects around its place, which is the origin for what is modelled where it stands."""
+    if item.crates[0][0] != "basket":
+        return [(obj, turned) for obj in objects]
+    return [(obj, _euler_xyz_mat4(0.0, 0.0, 0.0, x, y, z)) for obj in objects for _, x, y, z, _ in item.crates]
+
+
+def _sprite(cand: List[object], texture: int, flags: int, up: bool) -> List[object]:
+    """One texture on a square of 2 m, flat on the ground or standing on it.
+
+    The object that holds the textures shows a part of each on a square of its own.
+    """
+    vb, _, parts, _, binding = cand
+    stride = _VERTEX_STRIDE[binding]
+    square = b""
+    for u, v in ((0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0)):
+        x, y = 2.0 * u - 1.0, 2.0 * v - 1.0
+        square += struct.pack("<3f", *((x, 1.0 - y, 0.0) if up else (x, 0.0, y))) + vb[12:16] + struct.pack("<4f", u, v, u, v)
+    assert len(square) == 4 * stride
+    part = parts[0]._replace(start=0, count=2, diffuse=texture, flags=flags, cull=False)
+    return [square, struct.pack("<4H", 0, 1, 2, 3), [part], _vb_bounds(square, stride), binding]
+
+
+def _lying(cand: List[object]) -> List[object]:
+    """A piece of debris on its flattest side, its origin under its middle."""
+    x0, x1, y0, y1, z0, z1 = cand[3]
+    size = (x1 - x0, y1 - y0, z1 - z0)
+    flat = size.index(min(size))
+    turn = _euler_xyz_mat4(math.pi / 2 if flat == 2 else 0.0, 0.0, math.pi / 2 if flat == 0 else 0.0)
+    middle = _euler_xyz_mat4(0.0, 0.0, 0.0, -(x0 + x1) / 2, -(y0 + y1) / 2, -(z0 + z1) / 2)
+    return _placed_copy(cand, _mat4_mul(_mat4_mul(middle, turn), _euler_xyz_mat4(0.0, 0.0, 0.0, 0.0, size[flat] / 2, 0.0)))
+
+
 def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], List[Tuple[int, ...]]]]:
     """The corners and triangles of DOA4's own fade volumes."""
     block = _dat_entry(dat, FADE_VOLUMES_ENTRY[code])
@@ -2686,20 +2927,65 @@ def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], 
 
 def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, object]:
     pieces = []
-    for i, group in enumerate(FADE_GROUPS[code]):
+    groups = [(group.volumes, movers[_FADE_GROUP_MODELS - i]) for i, group in enumerate(FADE_GROUPS[code])]
+    groups += [((item.volume,), movers[_BREAKABLE_MODELS - 2 * i][:1]) for i, item in enumerate(BREAKABLES.get(code, ()))]
+    for numbers, models in groups:
         vertices: List[Tuple[float, ...]] = []
         triangles: List[Tuple[int, ...]] = []
-        for volume in group.volumes:
+        for volume in numbers:
             corners, faces = volumes[volume]
             triangles += [tuple(k + len(vertices) for k in face) for face in faces]
             vertices += corners
         if not vertices:
             continue
         center = [(min(axis) + max(axis)) / 2 for axis in zip(*vertices)]
-        for model in movers[_FADE_GROUP_MODELS - i]:
+        for model in models:
             pieces.append({"model_index": model, "sphere": [*center, max(math.dist(center, v) for v in vertices)],
                            "vertices": vertices, "triangles": triangles})
     return {"reach": 0.0, "rate": 0.1, "near": 0.5, "pieces": pieces}
+
+
+def _market_effects(code: str, movers: Dict[int, List[int]], areas, runners) -> Dict[str, object]:
+    """What moves and breaks in Seaside Market."""
+    books: List[Dict[str, object]] = []
+    for i, group in enumerate(FADE_GROUPS[code]):
+        if not group.sway:
+            continue
+        degrees, period = group.sway
+        for model in movers[_FADE_GROUP_MODELS - i]:
+            instance: Dict[str, object] = {"pos": [round(v, 4) for v in _sway_pivot(group)], "phase": i * 97 % period}
+            if group.volumes:
+                instance["fade_model"] = model
+            books.append({"frames": [model], "period": 1, "wobble": list(degrees),
+                          "wobble_period": [period // 2 if axis == 0 else period for axis in range(3)], "instances": [instance]})
+    for frames in zip(*(movers[_GULL_MODELS - frame] for frame in range(13))):
+        # shortcut: DOA4 flies each bird on its own. These circle together, as fast as its speed of 34 suggests.
+        books.append({"frames": list(frames), "period": 39, "spin": [0.0, 0.4, 0.0], "mirror": False,
+                      "instances": [{"pos": list(at), "phase": i * 17} for i, at in enumerate(GULLS[code][1])]})
+    area = areas[0]
+    props = []
+    for i, item in enumerate(BREAKABLES[code]):
+        whole, broken = (movers[_BREAKABLE_MODELS - 2 * i - n] for n in (0, 1))
+        prop: Dict[str, object] = {
+            "kind": "shatter", "models": whole, "pos": list(item.place[:3]) if item.place else [0.0, 0.0, 0.0],
+            "walls": [*area["wall_runs"][item.wall], doa4_collision.WALL_TYPES[doa4_collision.STALL_FRONT], area["wall_count"]],
+            "trigger_radius": 0.9, "fade_model": whole[0],
+            "shards": [[movers[_SHARD_MODELS - obj][0], *at] for obj, *at in _breakable_shards(item)],
+        }
+        if broken:
+            prop["broken_models"] = broken
+        if item.place:
+            prop.update(wall_stays=True, max_angle=2.0 if item.crates[0][0].endswith("cart") else 0.0)
+        if item.crates[0][0] == "basket":
+            prop["shard_life"] = 150  # as large as they are, they would hide the fight
+        props.append(prop)
+    effects: Dict[str, object] = {"flipbooks": books, "props": props}
+    for spec in runners:
+        baskets = next(i for i, item in enumerate(BREAKABLES[code]) if item.crates[0][0] == "basket")
+        # shortcut: DOA4's chickens (0x826385a0) decide where to go. These run along fixed paths that give way to a fighter.
+        effects["runners"] = {"frames": spec["frames"], "period": spec["period"], "prop": baskets, "count": 8,
+                              "center": [-10.5, 2.5], "radius": 3.0}
+    return effects
 
 
 def _split_walls(candidates: List[List[object]], outline) -> List[List[object]]:
@@ -2883,8 +3169,14 @@ def build_manifest(
         if key in meta:
             manifest[key] = meta[key]
     if fade_volumes is not None:
-        models += [{"model_index": i} for group in range(len(FADE_GROUPS[code])) for i in movers[_FADE_GROUP_MODELS - group]]
-        manifest["effects"] = {"fade": _group_fades(code, movers, fade_volumes)}
+        models += [{"model_index": i} for n, group in enumerate(FADE_GROUPS[code]) if not group.sway
+                   for i in movers[_FADE_GROUP_MODELS - n]]
+        runners = [spec for spec in spectators if not spec["instances"]]
+        spectators = [spec for spec in spectators if spec["instances"]]
+        manifest["effects"] = {"fade": _group_fades(code, movers, fade_volumes),
+                               **_market_effects(code, movers, areas, runners)}
+        for row in areas:
+            row.pop("wall_runs", None)
     if thumbnails is not None:
         if thumbnails[0]:
             manifest["thumbnail_4x3"] = thumbnails[0]
@@ -2932,11 +3224,16 @@ def build_manifest(
     if dust_model is not None:
         effects = manifest.setdefault("effects", {})
         effects["particles"] = _floor_dust_manifest(code, dust_model)
+        if code in SPLASHES:
+            effects["particles"].update(
+                ring_models=[movers[_RING_MODELS - i][0] for i in range(len(SPLASHES[code][1]))],
+                splash_models=[movers[_DROP_MODELS - i][0] for i in range(len(SPLASHES[code][3]))], water_y=SPLASHES[code][4])
     if code in RAIN_OBJECTS and all(obj in movers for obj in RAIN_OBJECTS[code]):
         manifest.setdefault("effects", {})["rain"] = _rain(movers, meta.get("origin", (0.0, 0.0, 0.0)))
     if spectators:
         effects = manifest.setdefault("effects", {})
-        pieces = effects.get("fade", {}).get("pieces", ())
+        # The outline and the pieces of a stage with its own fade volumes do not belong together.
+        pieces = () if fade_volumes is not None else effects.get("fade", {}).get("pieces", ())
         effects.setdefault("flipbooks", []).extend(_spectator_flipbooks(
             spectators, shapes, pieces, meta.get("origin", (0.0, 0.0, 0.0)), outline))
     return manifest

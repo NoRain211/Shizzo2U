@@ -48,7 +48,7 @@ AREAS: Dict[str, Tuple[Level, ...]] = {
         Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
               ((-0.67, -0.25),), max_x=22.7,
               next=({"to": 3, "min_x": 4.0}, {"to": 2, "max_z": -13.0}, {"to": 1})),
-        Level(1, 0x10, 0xE, 0x17, (-19, 6, -28, 0), 512.0, allow_fall=True, zones={6: 6, 7: 7}, next=({"to": 2},),
+        Level(1, 0x10, 0xE, 0x17, (-19, 11, -32, 0), 512.0, allow_fall=True, zones={6: 6, 7: 7}, next=({"to": 2},),
               downhill=(-0.2281, -0.9736)),
     ),
     # By DOA4's area numbers. Every one but the awning is the beach.
@@ -194,16 +194,18 @@ def _spread(heights: Dict[Tuple[int, int], float], width: int, height: int) -> N
 
 
 def _widen(floor: Dict[Tuple[int, int], Tuple[float, int]], width: int, height: int, downhill: Point) -> None:
-    """Carry a slope's floor sideways, so that a body that leaves it still tumbles down to where the fall goes on."""
+    """Carry a slope's floor sideways and past its end, so that a body that leaves it still tumbles down to where the
+    fall goes on."""
     def row(i: int, j: int) -> int:
         return round(i * downhill[0] + j * downhill[1])
 
     rows: Dict[int, List[Tuple[float, int]]] = {}
     for at, cell in floor.items():
         rows.setdefault(row(*at), []).append(cell)
+    last = max(rows)
     for i in range(width):
         for j in range(height):
-            if (i, j) not in floor and (cells := rows.get(row(i, j))):
+            if (i, j) not in floor and (cells := rows.get(min(row(i, j), last))):
                 tags = [tag for _, tag in cells]
                 floor[i, j] = sum(y for y, _ in cells) / len(cells), max(set(tags), key=tags.count)
 
@@ -219,7 +221,8 @@ def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
 
 
 def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
-    """One sub-area of collision.bin and the numbers stage.json gives with it."""
+    """One sub-area of collision.bin and the numbers stage.json gives with it, and "wall_runs": where the walls of each of
+    DOA4's ids are, as (first, count)."""
     chunk, box = _read_chunk(dat, level), level.box
     width, height = (round((box[k + 1] - box[k]) / CELL) + 1 for k in (0, 2))
     floor = _floor(chunk, box, width, height)
@@ -234,7 +237,7 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
 
     # Keep what is in play, with two cells to spare, or a slope's whole box.
     i0, i1 = (0, width) if level.downhill else (max(min(i for i, _ in play) - 2, 0), min(max(i for i, _ in play) + 3, width))
-    j0, j1 = max(min(j for _, j in play) - 2, 0), min(max(j for _, j in play) + 3, height)
+    j0, j1 = (0, height) if level.downhill else (max(min(j for _, j in play) - 2, 0), min(max(j for _, j in play) + 3, height))
     width, height = i1 - i0, j1 - j0
     min_x, min_z = box[0] + i0 * CELL, box[2] + j0 * CELL
     floor = {(i - i0, j - j0): floor[i, j] for i, j in play}
@@ -255,10 +258,15 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
             cells += struct.pack("<H", zone << 12 | value)
     cells += bytes(-len(cells) % 4)
 
-    # The stalls come first, each one's front in a run, for props that open walls.
+    # The stalls come first, and each wall id's segments in a run, for props that break.
     kept = sorted((wall for wall in walls if max(wall.a[0], wall.b[0]) <= level.max_x
                    and (level.downhill or _touches(wall, floor.keys(), min_x, min_z))),
-                  key=lambda wall: (wall.kind != STALL_FRONT, wall.ident if wall.kind == STALL_FRONT else 0))
+                  key=lambda wall: (wall.kind != STALL_FRONT, wall.ident))
+    runs: Dict[int, Tuple[int, int]] = {}
+    for index, wall in enumerate(kept):
+        first, count = runs.get(wall.ident, (index, 0))
+        if index == first + count:
+            runs[wall.ident] = first, count + 1
     corners: Dict[Point, int] = {}
     segments = b""
     for a, b, kind, _ in kept:
@@ -270,7 +278,7 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
     return data + bytes(-len(data) % 16), {
         "grid_w": width, "grid_h": height, "cell_size": CELL, "height_scale": level.height_scale, "base_y": base_y,
         "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
-        "wall_count": len(kept), "allow_fall": level.allow_fall,
+        "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs,
     }
 
 

@@ -215,12 +215,116 @@ static int test_wall_prop_opens_and_closes(void)
     return 0;
 }
 
+static float flat_floor(float x, float z)
+{
+    (void)x;
+    (void)z;
+    return -2.0f;
+}
+
+static int test_shards_land_and_lie_flat(void)
+{
+    CustomPropItemState st = {0};
+    st.seed = 77u;
+    st.push[0] = 1.0f;
+    const float start[3] = {0.0f, 1.0f, 0.0f};
+    for (unsigned i = 0u; i < 32u; ++i) {
+        float at[3], basis[9], alpha, last[3] = {start[0], start[1], start[2]};
+        for (st.age = 0u; st.age < 600u; ++st.age) {
+            CHECK(custom_props_shard(&st, i, CUSTOM_PROP_SHARD_LIFE, start, flat_floor, at, basis, &alpha));
+            CHECK(at[1] >= -2.001f && fabsf(at[0] - last[0]) < 0.1f && fabsf(at[1] - last[1]) < 0.25f);
+            memcpy(last, at, sizeof last);
+        }
+        CHECK(fabsf(at[1] + 2.0f) < 0.001f && fabsf(basis[4] - 1.0f) < 0.001f && alpha == 1.0f);
+        st.age = CUSTOM_PROP_SHARD_LIFE;
+        CHECK(!custom_props_shard(&st, i, CUSTOM_PROP_SHARD_LIFE, start, flat_floor, at, basis, &alpha));
+    }
+    return 0;
+}
+
+static int test_shatter_prop_stays_broken_for_the_match(void)
+{
+    memset(guest_ram, 0, sizeof guest_ram);
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x0087d094u) = 0x00400000u; /* slot 0 work buffer */
+    for (unsigned i = 0u; i < 4u; ++i) *recomp_memory_u32(0x00300000u + 4u * i) = 0x00500000u;
+    uint8_t *const phase = recomp_memory(0x00878394u, 1u), *const round = recomp_memory(0x0087ad68u, 1u);
+    *phase = 2u;
+    *recomp_memory(0x0087ae30u + 0x20u, 1u) = 1u; /* side 0 active */
+    *recomp_memory(0x0087ae30u + 0x37u, 1u) = 9u; /* knocked back */
+    *recomp_memory_u32(0x00e0d65cu) = 1u;
+    *recomp_memory_u32(0x00e0d660u) = 0x00610000u;
+    *recomp_memory_u32(0x00e0d664u) = 0x00600000u;
+    const float ends[2][3] = {{0.0f, 9.0f, 0.0f}, {2.0f, 9.0f, 2.0f}}; /* a slanted front */
+    memcpy(recomp_memory(0x00610000u, sizeof ends), ends, sizeof ends);
+    const uint16_t wall[4] = {0u, 1u, 0u, 0x12u};
+    memcpy(recomp_memory(0x00600000u, sizeof wall), wall, sizeof wall);
+    const uint8_t *const type = recomp_memory(0x00600000u + 6u, 1u);
+
+    static CustomProps props;
+    memset(&props, 0, sizeof props);
+    props.count = 1u;
+    CustomProp *p = &props.items[0];
+    p->kind = CUSTOM_PROP_SHATTER;
+    p->model_count = 1u;
+    p->broken_count = 2u;
+    p->broken_models[0] = 1u;
+    p->broken_models[1] = 2u;
+    p->scale[0] = p->scale[1] = p->scale[2] = 1.0f;
+    strcpy(p->rot_order, "xyz");
+    p->trigger_radius = 0.8f;
+    p->wall_count = 1u;
+    p->wall_type = 0x12u;
+    p->fade = -1;
+    p->shard_count = 3u;
+    p->shard_life = 60u;
+    for (unsigned i = 0u; i < 3u; ++i) props.shards[i].model = 3u;
+    props.shard_count = 3u;
+    props.runners = (CustomPropRunners){.frames = {3u}, .frame_count = 1u, .period = 30u, .count = 4u, .radius = 3.0f};
+
+    float *const pos = (float *)(void *)recomp_memory(0x0087ae30u + 4u, 12u);
+    pos[0] = 2.0f;
+    custom_stage_props_reset(&props, 66u, 0u);
+    /* Along the front: nothing. */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        pos[0] += 0.05f;
+        pos[2] += 0.05f;
+        draw_count = 0u;
+        custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, i, NULL, 0u, false);
+        CHECK(*type == 0x12u && draw_count == 1u);
+    }
+    pos[0] = 1.4f;
+    pos[2] = 0.9f;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 3u, NULL, 0u, false);
+    pos[0] -= 0.1f;
+    pos[2] += 0.1f;
+    draw_count = 0u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 4u, NULL, 0u, false);
+    CHECK(*type == 0u && draw_count == 2u + 3u + 4u);
+
+    /* It stays through the next round, and stands again in the next match. */
+    *recomp_memory(0x0087ae30u + 0x37u, 1u) = 0u;
+    *phase = 1u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 5u, NULL, 0u, false);
+    *round = 1u;
+    *phase = 2u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 6u, NULL, 0u, false);
+    CHECK(*type == 0u);
+    *phase = 1u;
+    *round = 0u;
+    custom_stage_props_update_and_draw(&props, 66u, 0u, 0x00300000u, 4u, 7u, NULL, 0u, false);
+    CHECK(*type == 0x12u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_swing_impulse_and_damping() != 0) return 1;
     if (test_break_topple_and_slide() != 0) return 1;
     if (test_guest_ram_trigger_and_round_reset() != 0) return 1;
     if (test_wall_prop_opens_and_closes() != 0) return 1;
+    if (test_shards_land_and_lie_flat() != 0) return 1;
+    if (test_shatter_prop_stays_broken_for_the_match() != 0) return 1;
     printf("custom_stage_props_test: OK\n");
     return 0;
 }

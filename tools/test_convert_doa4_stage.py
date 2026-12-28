@@ -547,18 +547,49 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(len(burst["arc_models"]), 8)
         self.assertEqual(burst["shard_models"], [movers[obj][0] for obj in range(114, 120)])
 
+    def test_debris_lies_on_its_flat_side(self) -> None:
+        points = [(x, y, z) for x in (2.0, 2.1) for y in (0.0, 1.0) for z in (0.0, 0.5)]  # thin along x
+        vb = b"".join(struct.pack("<8f", *p, 1, 0, 0, 0, 0) for p in points)
+        cand = [vb, struct.pack("<3H", 0, 1, 2), [conv._Submesh(0, 1, 5)], conv._vb_bounds(vb), 0]
+        x0, x1, y0, y1, z0, z1 = conv._lying(cand)[3]
+        self.assertAlmostEqual(y0, 0.0, places=5)
+        self.assertAlmostEqual(y1, 0.1, places=5)
+        self.assertAlmostEqual(x0 + x1, 0.0, places=5)
+        self.assertAlmostEqual(z0 + z1, 0.0, places=5)
+
     def test_seaside_market_fades_and_falls(self) -> None:
+        def item_objects(item) -> set:
+            return {shard[0] for shard in conv._breakable_shards(item)}
+
         for code in ("MK", "MK2"):
-            self.assertFalse(conv._fade_group_objects(code) & conv.SKIP_OBJECTS[code])
-            groups = conv.FADE_GROUPS[code]
-            movers = {conv._FADE_GROUP_MODELS - i: [i + 1] for i in range(len(groups))}
+            groups, breakables = conv.FADE_GROUPS[code], conv.BREAKABLES[code]
+            keys = [conv._FADE_GROUP_MODELS - i for i in range(len(groups))]
+            keys += [conv._BREAKABLE_MODELS - i for i in range(2 * len(breakables))] + [conv._GULL_MODELS - i for i in range(13)]
+            keys += [conv._SHARD_MODELS - obj for item in breakables for obj in item_objects(item)]
+            movers = {key: [i + 1] for i, key in enumerate(dict.fromkeys(keys))}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
-            area = {"subarea_index": 0}
-            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(groups) + 1), movers, areas=[area], fade_volumes=volumes)
-            self.assertEqual(m["areas"], [area])
-            self.assertEqual(sorted(model["model_index"] for model in m["models"]), list(range(len(groups) + 1)))
-            pieces = m["effects"]["fade"]["pieces"]
-            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes))
+            runs = {item.wall: (2 * i, 2) for i, item in enumerate(breakables)}
+            areas = [{"subarea_index": 0, "wall_count": 40, "wall_runs": runs}]
+            chickens = {"frames": [7, 8], "period": 30, "spin": (0.0, 0.0, 0.0), "instances": (), "mirror": False}
+            m = conv.build_manifest(code, None, [{(0, 0, 0)}] * (len(movers) + 1), movers, areas=areas, fade_volumes=volumes,
+                                    spectators=[chickens] if code == "MK" else None)
+            self.assertEqual(m["areas"], [{"subarea_index": 0, "wall_count": 40}])
+            still = [i + 1 for i, group in enumerate(groups) if not group.sway]
+            self.assertEqual(sorted(model["model_index"] for model in m["models"]), [0, *still])
+            effects = m["effects"]
+            pieces = effects["fade"]["pieces"]
+            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes) + len(breakables))
+            faded = {piece["model_index"] for piece in pieces}
+            for book in effects["flipbooks"]:
+                self.assertLessEqual({i["fade_model"] for i in book["instances"] if "fade_model" in i}, faded)
+            for item, prop in zip(breakables, effects["props"]):
+                self.assertEqual(prop["walls"], [*runs[item.wall], 0x12, 40])
+                self.assertIn(prop["fade_model"], faded)
+                self.assertLessEqual(len(prop["shards"]), conv.BREAKABLE_SHARDS)
+            self.assertLessEqual(sum(len(prop["shards"]) for prop in effects["props"]), 1024)  # CUSTOM_PROP_SHARD_MAX
+            if code == "MK":
+                self.assertEqual(effects["runners"]["frames"], [7, 8])
+                self.assertIn(376, item_objects(breakables[effects["runners"]["prop"]]))
             for piece in pieces:
                 self.assertLess(max(k for triangle in piece["triangles"] for k in triangle), len(piece["vertices"]))
             # Every area that a fall leads to has a way in.

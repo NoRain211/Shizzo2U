@@ -66,7 +66,13 @@ class TestDoa4Collision(unittest.TestCase):
         walls = [(2, 3, 0x26, 9, 0, 0), (4, 5, collision.STALL_FRONT, 3, 2, 0), (0, 1, 0x10, 4, 3, 3), (0, 1, 5, 7, 0, 0)]
         data, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, walls), _level(4))
         # The stall's front comes first; a wall of a closed group is there once it opens; type 5 stops nobody.
-        self.assertEqual([wall[3] for wall in _walls(data, row)], [0x12, collision.DROP_EDGE, 0x10])
+        self.assertEqual([wall[3] for wall in _walls(data, row)], [0x12, 0x10, collision.DROP_EDGE])
+        self.assertEqual(row["wall_runs"], {3: (0, 1), 4: (1, 1), 9: (2, 1)})
+
+    def test_a_wall_id_has_one_run(self) -> None:
+        walls = [(2, 3, 0x12, 9, 0, 0), (4, 5, 0x12, 3, 0, 0), (0, 1, 0x10, 9, 0, 0), (1, 0, collision.STALL_FRONT, 9, 0, 0)]
+        _, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, walls), _level(4))
+        self.assertEqual(row["wall_runs"], {9: (0, 1), 3: (1, 1)})  # a stall's own front, not the plain wall further on
 
     def test_a_slope_goes_on_beside_its_floor(self) -> None:
         level = _level(0, zones={6: 6, 7: 7}, downhill=(-1.0, 0.0), allow_fall=True)
@@ -76,7 +82,10 @@ class TestDoa4Collision(unittest.TestCase):
             zone, height = _cell(data, row, 4.0, z)
             self.assertIn(zone, (6, 7))
             self.assertAlmostEqual(height, 0.5, delta=0.01)
-        self.assertEqual(_cell(data, row, -1.0, 2.0)[0], collision.OUTSIDE)
+        zone, height = _cell(data, row, -1.0, 2.0)  # past the bottom
+        self.assertIn(zone, (6, 7))
+        self.assertAlmostEqual(height, 0.0, delta=0.05)
+        self.assertEqual(_cell(data, row, 9.0, 2.0)[0], collision.OUTSIDE)
 
     def test_areas_share_a_level(self) -> None:
         level = _level(0, next=({"to": 4},))

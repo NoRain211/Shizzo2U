@@ -625,7 +625,7 @@ add_test(NAME recomp-runtime-custom-stage-particles COMMAND recomp_custom_stage_
 add_executable(recomp_custom_stage_hazards_test custom_stage_hazards.c custom_stage_ribbons.c
     custom_stage_hazards_test.c)
 add_test(NAME recomp-runtime-custom-stage-hazards COMMAND recomp_custom_stage_hazards_test)
-add_executable(recomp_custom_stage_props_test custom_stage_props.c custom_stage_props_test.c)
+add_executable(recomp_custom_stage_props_test custom_stage_props.c custom_stage_particles.c custom_stage_props_test.c)
 add_test(NAME recomp-runtime-custom-stage-props COMMAND recomp_custom_stage_props_test)
 if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_custom_stage_thumbs_test custom_stage_thumbs.c runner_assets.c d3d_texture_model.c

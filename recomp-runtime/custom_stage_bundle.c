@@ -1232,6 +1232,12 @@ static const char *parse_particles(Json *j, CustomParticles *p)
             }
         } else if (strcmp(key, "ambient") == 0) {
             parse_dust_ambient(j, &p->ambient);
+        } else if (strcmp(key, "ring_models") == 0) {
+            p->ring_count = json_ints(j, p->ring_models, 1u, CUSTOM_DUST_RINGS, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        } else if (strcmp(key, "splash_models") == 0) {
+            p->splash_count = json_ints(j, p->splash_models, 1u, CUSTOM_DUST_SPLASHES, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        } else if (strcmp(key, "water_y") == 0) {
+            p->water_y = (float)json_number(j);
         } else {
             json_skip(j, 0u);
         }
@@ -1381,7 +1387,7 @@ static const char *parse_projectors(Json *j, CustomProjectors *p)
     return NULL;
 }
 
-static const char *parse_prop(Json *j, CustomProp *p)
+static const char *parse_prop(Json *j, CustomProps *all, CustomProp *p)
 {
     char key[32], text[16];
     bool first = true, has_trigger = false;
@@ -1389,12 +1395,14 @@ static const char *parse_prop(Json *j, CustomProp *p)
     p->scale[0] = p->scale[1] = p->scale[2] = 1.0f;
     strcpy(p->rot_order, "xyz");
     p->fade = -1;
+    p->shard_life = CUSTOM_PROP_SHARD_LIFE;
     while (json_member(j, &first, key, sizeof key)) {
         if (strcmp(key, "kind") == 0) {
             json_string(j, text, sizeof text);
             if (strcmp(text, "swing") == 0) p->kind = CUSTOM_PROP_SWING;
             else if (strcmp(text, "break") == 0) p->kind = CUSTOM_PROP_BREAK;
-            else return "a prop's kind is not swing or break";
+            else if (strcmp(text, "shatter") == 0) p->kind = CUSTOM_PROP_SHATTER;
+            else return "a prop's kind is not swing, break or shatter";
         } else if (strcmp(key, "axis") == 0) {
             json_string(j, text, sizeof text);
             if (strcmp(text, "x") == 0) p->axis = 0u;
@@ -1405,6 +1413,23 @@ static const char *parse_prop(Json *j, CustomProp *p)
             int32_t ids[CUSTOM_PROP_MODEL_MAX];
             p->model_count = json_ints(j, ids, 1u, CUSTOM_PROP_MODEL_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
             for (unsigned i = 0u; i < p->model_count && i < CUSTOM_PROP_MODEL_MAX; ++i) p->models[i] = (uint32_t)ids[i];
+        } else if (strcmp(key, "broken_models") == 0) {
+            int32_t ids[CUSTOM_PROP_MODEL_MAX];
+            p->broken_count = json_ints(j, ids, 1u, CUSTOM_PROP_MODEL_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < p->broken_count && i < CUSTOM_PROP_MODEL_MAX; ++i) p->broken_models[i] = (uint32_t)ids[i];
+        } else if (strcmp(key, "shards") == 0) {
+            bool each = true;
+            p->shard_first = (uint16_t)all->shard_count;
+            while (json_element(j, &each)) {
+                float row[4] = {0}; /* model, x, y, z */
+                json_floats(j, row, 4u, 4u);
+                if (all->shard_count == CUSTOM_PROP_SHARD_MAX) return "more than 1024 shards";
+                if (!(row[0] >= 0.0f && row[0] < (float)CUSTOM_MODEL_TABLE_MAX)) return "a shard's model is out of range";
+                CustomPropShard *const shard = &all->shards[all->shard_count++];
+                shard->model = (uint32_t)row[0];
+                memcpy(shard->pos, row + 1, sizeof shard->pos);
+                ++p->shard_count;
+            }
         } else if (strcmp(key, "pos") == 0) json_vec3(j, p->pos);
         else if (strcmp(key, "rot") == 0) json_vec3(j, p->rot);
         else if (strcmp(key, "scale") == 0) {
@@ -1432,20 +1457,46 @@ static const char *parse_prop(Json *j, CustomProp *p)
         else if (strcmp(key, "fall_slide") == 0) json_vec3(j, p->fall_slide);
         else if (strcmp(key, "fall_drop") == 0) p->fall_drop = (float)json_number(j);
         else if (strcmp(key, "walls") == 0) {
-            int32_t walls[3] = {0};
-            json_ints(j, walls, 3u, 3u, 0, 0xffff);
+            int32_t walls[4] = {0};
+            json_ints(j, walls, 3u, 4u, 0, 0xffff);
             p->wall_first = (uint16_t)walls[0];
             p->wall_count = (uint16_t)walls[1];
             p->wall_type = (uint8_t)walls[2];
-        } else if (strcmp(key, "trigger_half") == 0) p->trigger_half = (float)json_number(j);
+            p->wall_total = (uint16_t)walls[3];
+        } else if (strcmp(key, "shard_life") == 0) p->shard_life = (uint16_t)json_uint(j, 0xffffu);
+        else if (strcmp(key, "wall_stays") == 0) p->wall_stays = json_bool(j);
+        else if (strcmp(key, "trigger_half") == 0) p->trigger_half = (float)json_number(j);
         else if (strcmp(key, "fade_model") == 0) p->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
         else if (strcmp(key, "mirror") == 0) p->mirror = json_bool(j);
         else json_skip(j, 0u);
     }
-    if (p->wall_count != 0u && (p->kind != CUSTOM_PROP_BREAK || p->axis == 1u)) return "only a break prop on axis x or z has walls";
+    if (p->kind == CUSTOM_PROP_SHATTER) {
+        if (p->wall_count == 0u || !(p->trigger_radius > 0.0f)) return "a shatter prop needs walls and a trigger_radius";
+    } else if (p->wall_count != 0u && (p->kind != CUSTOM_PROP_BREAK || p->axis == 1u))
+        return "only a break prop on axis x or z has walls";
     if (!has_trigger) memcpy(p->trigger_pos, p->pos, sizeof p->trigger_pos);
     if (p->model_count == 0u) return "a prop has no models";
     return NULL;
+}
+
+static const char *parse_runners(Json *j, CustomPropRunners *r)
+{
+    char key[32];
+    bool first = true;
+    memset(r, 0, sizeof *r);
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "frames") == 0) {
+            int32_t ids[CUSTOM_PROP_RUNNER_FRAMES] = {0};
+            r->frame_count = json_ints(j, ids, 1u, CUSTOM_PROP_RUNNER_FRAMES, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+            for (unsigned i = 0u; i < CUSTOM_PROP_RUNNER_FRAMES; ++i) r->frames[i] = (uint32_t)ids[i];
+        } else if (strcmp(key, "period") == 0) r->period = json_uint(j, 0xffffu);
+        else if (strcmp(key, "count") == 0) r->count = json_uint(j, 32u);
+        else if (strcmp(key, "prop") == 0) r->prop = json_uint(j, CUSTOM_PROP_MAX - 1u);
+        else if (strcmp(key, "center") == 0) json_floats(j, r->center, 2u, 2u);
+        else if (strcmp(key, "radius") == 0) r->radius = (float)json_number(j);
+        else json_skip(j, 0u);
+    }
+    return r->count != 0u && (r->frame_count == 0u || r->period == 0u) ? "runners need frames and a period" : NULL;
 }
 
 static const char *parse_rain_lane(Json *j, CustomRainLane *l)
@@ -1581,8 +1632,10 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         } else if (strcmp(key, "props") == 0) {
             while (why == NULL && json_element(j, &each)) {
                 if (e->props.count == CUSTOM_PROP_MAX) return "more than 32 props";
-                why = parse_prop(j, &e->props.items[e->props.count++]);
+                why = parse_prop(j, &e->props, &e->props.items[e->props.count++]);
             }
+        } else if (strcmp(key, "runners") == 0) {
+            why = parse_runners(j, &e->props.runners);
         } else if (strcmp(key, "rain") == 0) {
             why = parse_rain(j, &e->rain);
         } else if (strcmp(key, "room") == 0) {
@@ -1624,6 +1677,7 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         if (p == e->fade_count) return "a prop fades with a model that is not a fade piece";
         pr->fade = (int32_t)p;
     }
+    if (e->props.runners.count != 0u && e->props.runners.prop >= e->props.count) return "the runners name a missing prop";
     const CustomStorm *s = &e->storm;
     if (s->enabled && (s->flash_light >= (int32_t)e->light_pool_count || s->dim_light >= (int32_t)e->light_pool_count))
         return "the storm names a missing pool light";

@@ -17,6 +17,8 @@
 enum {
     CUSTOM_DUST_FRAMES = 16,
     CUSTOM_DUST_SPECKS = 2,
+    CUSTOM_DUST_RINGS = 15,
+    CUSTOM_DUST_SPLASHES = 3,
     CUSTOM_DUST_PRESETS = 7, /* 0:slide, 1:knockdown, 2:step, 3:dash, 4:jump, 5:land, 6:slam */
     CUSTOM_DUST_MAX = 50,
     CUSTOM_DUST_WORK_OFFSET = 0x8000u,
@@ -58,6 +60,12 @@ typedef struct CustomParticles {
     float cloud_sphere_scale;                 /* DOA3 0x41200000 = 10.0 */
     CustomDustPreset presets[CUSTOM_DUST_PRESETS];
     CustomDustAmbient ambient;
+    /* Where the floor lies under water a fighter raises a splash instead (DOA4's beach): a ring that spreads over
+       the surface, in turn, and drops that stand up from it. */
+    int32_t ring_models[CUSTOM_DUST_RINGS];
+    int32_t splash_models[CUSTOM_DUST_SPLASHES];
+    unsigned ring_count, splash_count;
+    float water_y; /* in the stage's space, for ring_count != 0 */
 } CustomParticles;
 
 typedef struct CustomDustParticle {
@@ -84,7 +92,7 @@ typedef struct CustomDustParticle {
     uint8_t alive;
     uint8_t visible;
     uint8_t has_specks;
-    uint8_t pad;
+    uint8_t wet;
 } CustomDustParticle;
 
 typedef struct CustomParticleState {
@@ -106,6 +114,9 @@ void custom_particles_config_defaults(CustomParticles *p);
 
 /* Reset guest-RAM particle state on stage slot load. */
 void custom_stage_particles_reset(const CustomParticles *p, uint8_t stage_id, uint32_t slot);
+
+/* The bound area's floor at a place, as high as the fighters stand on it. */
+float custom_stage_floor_y(float x, float z);
 
 /* Step fighter/ambient spawners, integrate particles, sort back-to-front, and
    draw using DOA2U's model draw path. */

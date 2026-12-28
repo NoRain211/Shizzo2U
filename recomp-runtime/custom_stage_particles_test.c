@@ -195,6 +195,20 @@ static void test_ambient_determinism_and_guest_footstep_draw(void)
     custom_stage_particles_update_and_draw(&cfg, 66u, 0u, 0x00300000u, 120u, false);
     CHECK(count_calls(0x002890f0u) >= 1u);
 
+    /* Over a floor under water the foot raises a ring and drops on the surface instead. */
+    cfg.ring_count = CUSTOM_DUST_RINGS;
+    for (unsigned i = 0u; i < CUSTOM_DUST_RINGS; ++i) cfg.ring_models[i] = 94 + (int32_t)i;
+    cfg.splash_count = 1u;
+    cfg.splash_models[0] = 110;
+    cfg.water_y = custom_stage_floor_y(1.0f, 0.0f) - 1.0f + 0.04f;
+    custom_stage_particles_reset(&cfg, 66u, 0u);
+    custom_stage_particles_update_and_draw(&cfg, 66u, 0u, 0x00300000u, 120u, false);
+    custom_stage_particles_update_and_draw(&cfg, 66u, 0u, 0x00300000u, 120u, false);
+    CustomParticleState wet;
+    memcpy(&wet, recomp_memory(*recomp_memory_u32(0x0087d094u) + CUSTOM_DUST_WORK_OFFSET, sizeof wet), sizeof wet);
+    CHECK(wet.particles[0].alive && wet.particles[0].wet && wet.particles[0].pos[0] == 1.0f &&
+        fabsf(wet.particles[0].pos[1] - (cfg.water_y + 1.03f)) < 0.001f);
+
     /* Determinism check: ambient spawn from two identical states matches byte-for-byte. */
     CustomDustAmbient amb = {0};
     amb.enabled = true;

@@ -286,6 +286,21 @@ static void test_parse(CustomStage *stages)
     CHECK(NEAR(basis[0], cosf(45.0f * 3.14159265358979f / 180.0f)));
     write_bundle("{\"props\": [{\"kind\": \"swing\", \"models\": [2], \"fade_model\": 99}]}");
     CHECK(load(stages) == 0u);
+    /* A shatter prop needs walls to be hit, and runners need the prop that lets them out. */
+    write_bundle("{\"props\": [{\"kind\": \"break\", \"models\": [1]},"
+        " {\"kind\": \"shatter\", \"models\": [2, 3], \"broken_models\": [4], \"walls\": [5, 2, 18, 40], \"trigger_radius\": 0.9,"
+        "  \"wall_stays\": true, \"shard_life\": 150, \"shards\": [[6, 1, 2, 3], [7, 4, 5, 6]]}],"
+        " \"runners\": {\"frames\": [8, 9], \"period\": 30, \"prop\": 1, \"count\": 8, \"center\": [-10.5, 2.5], \"radius\": 3}}");
+    CHECK(load(stages) == 1u);
+    const CustomProps *props = &stages[0].effects.props;
+    CHECK(props->items[1].kind == CUSTOM_PROP_SHATTER && props->items[1].wall_total == 40u && props->items[1].wall_stays &&
+        props->items[1].broken_count == 1u && props->items[1].shard_count == 2u && props->items[1].shard_life == 150u);
+    CHECK(props->shard_count == 2u && props->shards[1].model == 7u && props->shards[1].pos[2] == 6.0f);
+    CHECK(props->runners.count == 8u && props->runners.frame_count == 2u && props->runners.center[0] == -10.5f);
+    write_bundle("{\"props\": [{\"kind\": \"shatter\", \"models\": [2]}]}");
+    CHECK(load(stages) == 0u);
+    write_bundle("{\"runners\": {\"frames\": [8], \"period\": 30, \"count\": 8}}");
+    CHECK(load(stages) == 0u);
     write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"
         " \"instances\": [{\"pos\": [1, 0, 2], \"rot\": [0, 90, 0]}]}]}");
     CHECK(load(stages) == 1u);

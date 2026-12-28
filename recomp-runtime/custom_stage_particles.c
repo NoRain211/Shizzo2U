@@ -370,7 +370,7 @@ static void call_ecx(uint32_t address, uint32_t ecx)
 
 /* Evaluate DOA2U's g_stage_ground (0xe0d690) heightmap in pure C (matches
    stage_floor_height_at 0x146e90, docs/stages.md 1.3B). */
-static float stage_floor_y(float x, float z)
+float custom_stage_floor_y(float x, float z)
 {
     float g[7];
     memcpy(g, recomp_memory(DUST_GROUND, sizeof g), sizeof g);
@@ -424,6 +424,10 @@ static void prepare_all_models(const CustomParticles *p, uint32_t model_table, u
     for (unsigned i = 0u; i < CUSTOM_DUST_FRAMES; ++i)
         prepare_dust_model(model_table, model_count, p->frame_models[i], 1.0f);
     prepare_dust_model(model_table, model_count, p->cloud_model, p->cloud_sphere_scale);
+    for (unsigned i = 0u; i < p->ring_count; ++i)
+        prepare_dust_model(model_table, model_count, p->ring_models[i], 1.0f);
+    for (unsigned i = 0u; i < p->splash_count; ++i)
+        prepare_dust_model(model_table, model_count, p->splash_models[i], 1.0f);
     for (unsigned i = 0u; i < CUSTOM_DUST_SPECKS; ++i)
         prepare_dust_model(model_table, model_count, p->speck_models[i], 1.0f);
 }
@@ -479,7 +483,9 @@ static void update_fighter_spawners(const CustomParticles *p, CustomParticleStat
             float curr[3], prev[3];
             memcpy(curr, recomp_memory(bone_addr, 12u), 12u);
             memcpy(prev, recomp_memory(bone_addr + 16u, 12u), 12u);
-            const float floor_y = stage_floor_y(curr[0], curr[2]);
+            const float ground_y = custom_stage_floor_y(curr[0], curr[2]);
+            const bool wet = p->ring_count != 0u && ground_y < p->water_y + 1.0f;
+            const float floor_y = wet ? p->water_y + 1.0f : ground_y;
             const float h = curr[1] - floor_y;
             const float prev_h = prev[1] - floor_y;
             const float d[3] = {curr[0] - prev[0], curr[1] - prev[1], curr[2] - prev[2]};
@@ -549,8 +555,15 @@ static void update_fighter_spawners(const CustomParticles *p, CustomParticleStat
             }
 
             if (preset_idx >= 0 && preset_idx < CUSTOM_DUST_PRESETS && p->presets[preset_idx].enabled) {
-                if (custom_particles_spawn_preset(st, &p->presets[preset_idx], spawn_pos, use_vel, false) >= 0) {
+                const int spawned = custom_particles_spawn_preset(st, &p->presets[preset_idx], spawn_pos,
+                    wet ? (const float[3]){0.0f, 0.0f, 0.0f} : use_vel, false);
+                if (spawned >= 0) {
                     st->bone_cooldown[f][b] = cooldown;
+                    if (wet) {
+                        CustomDustParticle *const pt = &st->particles[spawned];
+                        pt->wet = 1u;
+                        memset(pt->v_tgt, 0, sizeof pt->v_tgt);
+                    }
                 }
             }
         }
@@ -587,7 +600,7 @@ static void update_ambient_spawner(const CustomParticles *p, CustomParticleState
         0.0f,
         target[2] + cosf(angle) * radius + p->ambient.spawn_offset[2],
     };
-    const float floor_y = stage_floor_y(center[0], center[2]);
+    const float floor_y = custom_stage_floor_y(center[0], center[2]);
     (void)custom_particles_spawn_ambient(st, &p->ambient, center, floor_y);
 }
 
@@ -679,7 +692,7 @@ void custom_stage_particles_update_and_draw(const CustomParticles *p, uint8_t st
         guest_f32(DUST_CAMERA_EYE_Y),
         guest_f32(DUST_CAMERA_EYE_Z),
     };
-    const float eye_floor_y = stage_floor_y(eye[0], eye[2]);
+    const float eye_floor_y = custom_stage_floor_y(eye[0], eye[2]);
     uint8_t order[CUSTOM_DUST_MAX];
     const unsigned visible_count = custom_particles_sort_and_fade(&st, eye, eye_floor_y, order);
 
@@ -701,6 +714,16 @@ void custom_stage_particles_update_and_draw(const CustomParticles *p, uint8_t st
             const float sy = pt->scale[1] * sf;
             const float sz = sf;
             const float a = pt->alpha * pt->cam_fade;
+
+            if (pt->wet) {
+                const float grown = (float)pt->age / (float)(pt->life > 0 ? pt->life + 1 : 1), size = pt->scale[0] * 0.7f;
+                draw_billboard(resolve_model(model_table, model_count, p->ring_models[(unsigned)(grown * (float)p->ring_count)]),
+                    pt->pos, 0u, 0u, false, size, size, size, pt->cam_fade * fminf(1.0f, 2.0f * (1.0f - grown)));
+                if (p->splash_count != 0u)
+                    draw_billboard(resolve_model(model_table, model_count, p->splash_models[order[k] % p->splash_count]),
+                        pt->pos, cam_yaw, 0u, false, size, size * (0.4f + 0.5f * grown), size, pt->cam_fade * (1.0f - grown) * (1.0f - grown));
+                continue;
+            }
 
             if (pt->has_specks) draw_specks(p, pt, model_table, model_count, cam_yaw);
 
