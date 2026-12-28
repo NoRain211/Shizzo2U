@@ -2153,7 +2153,7 @@ static void compact_vertices(uint32_t first_vertex, RecompD3dPresenterDrawComman
     draw->vertex_bytes = vertices;
     draw->index_bytes = indices;
     draw->vertex_count = count;
-    draw->interp_source.vertex_set = set | 1u;  // 0 means the draw was left alone
+    draw->interp_source.vertex_set = set != 0u ? set : 1u;  // 0 means the draw was left alone
 }
 
 static uint32_t count_nonfinite(const float *values, uint32_t count)
