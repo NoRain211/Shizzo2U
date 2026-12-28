@@ -1179,7 +1179,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     proj_spec = PROJECTORS.get(stage_code)
     anim_spec = ANIMATED_TEXTURES.get(stage_code, {})
     rain_objs = RAIN_OBJECTS.get(stage_code, ())
-    skipped = SKIP_OBJECTS.get(stage_code, set()) - _ingredients(stage_code)
+    skipped = SKIP_OBJECTS.get(stage_code, set()) - moving
     for obj_idx, obj in enumerate(info.obj_geos):
         if placed and obj_idx not in placed or obj_idx in skipped:
             continue
@@ -2156,12 +2156,34 @@ class _FadeGroup(NamedTuple):
     sway: Optional[Tuple[Tuple[float, float, float], int]] = None  # degrees, and updates; it hangs from the first placed one
 
 
-def _bunting(rope: int, x: float, y: float, z: float, yaw: float):
-    """One of the street's ropes with its little flags."""
-    at = _put(rope, x, y, z, 0.0, yaw)
-    # shortcut: where the flags hang was not read. The rope sags in a parabola; they follow it as in DOA4's frames.
-    return at, *((161 + i % 4, _mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, d, 2.44 * (((d - 9.0) / 9.0) ** 2 - 1.0), 0.0), at[1]))
-                 for i, d in ((i, 0.5 + 0.6 * i) for i in range(16)))
+# The street's ropes of little flags (0x82633508): the object, its place and its turn. The points they hang through are
+# 0x82bc12e0. Two flags hang from each point but the ends, the second 0.75 m on.
+_ROPES = ((201, 7.95, 3.0135, 1.5589, 1.6358), (202, 12.9771, 2.6793, 1.1809, 1.5867),
+          (203, -6.4913, 3.7613, 4.9088, 1.9639), (204, -10.8436, 3.9305, 6.9219, 2.0447))
+_ROPE_SAG = (0.01, -0.48, -0.93, -1.33, -1.68, -1.96, -2.2, -2.34, -2.41, -2.42, -2.4)
+_PENNANTS = (((164, 0.0, 30.0, 0.0), (161, 0.75, 25.0, 20.0)), ((162, 0.0, 30.0, 0.0), (163, 0.75, 25.0, 20.0)))
+
+
+_PENNANT_OBJECTS = {flag[0] for pair in _PENNANTS for flag in pair}
+
+
+def _pennant_books(movers: Dict[int, List[int]]) -> List[Dict[str, object]]:
+    """Each flag swings on its own, 3 degrees of the sine an update, 10 later at the next point and 150 at the next rope."""
+    instances: Dict[Tuple[int, float], List[Dict[str, object]]] = {}
+    for k, (_, x, y, z, yaw) in enumerate(_ROPES):
+        rope = _euler_xyz_mat4(0.0, yaw, 0.0, x, y, z)
+        points = [_mat4_mul(_euler_xyz_mat4(0.0, 0.0, 0.0, d, sag), rope)[12:15] for d, sag in enumerate(_ROPE_SAG)]
+        for i in range(1, len(points) - 2):
+            dx, dy, dz = (q - p for p, q in zip(points[i], points[i + 1]))
+            along = _euler_xyz_mat4(math.atan2(-dy, math.hypot(dx, dz)), math.atan2(dx, dz), 0.0, *points[i])
+            for obj, on, swing, later in _PENNANTS[i % 2]:
+                at = _mat4_mul(_euler_xyz_mat4(0.0, math.pi / 2, 0.0, 0.0, 0.0, on), along)
+                rot = math.atan2(at[6], at[10]), math.atan2(-at[2], math.hypot(at[0], at[1])), math.atan2(at[1], at[0])
+                instances.setdefault((obj, swing), []).append({
+                    "pos": [round(v, 4) for v in at[12:15]], "rot": [round(math.degrees(v), 3) for v in rot],
+                    "phase": round((10 * i + 150 * k + later) / 3) % 120})
+    return [{"frames": [model], "period": 1, "wobble": [swing, 0.0, 0.0], "wobble_period": [120, 0, 0], "instances": hung}
+            for (obj, swing), hung in instances.items() for model in movers[obj]]
 
 
 # The street's two balloon carts (0x82bc1440, 0x82bc1740): x, y, z on the cart and the colour. The first 10
@@ -2213,9 +2235,7 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((29, 2, 44), (340,)),
         _FadeGroup((27, 0, 28), (349,)),
         _FadeGroup((45, 1), (108, 125)),
-        *(_FadeGroup((), (), _bunting(*rope), ((0.0, 0.0, 6.0), 220)) for rope in (
-            (201, 7.95, 3.0135, 1.5589, 1.6358), (202, 12.9771, 2.6793, 1.1809, 1.5867),
-            (203, -6.4913, 3.7613, 4.9088, 1.9639), (204, -10.8436, 3.9305, 6.9219, 2.0447))),
+        _FadeGroup((), (), tuple(_put(obj, x, y, z, 0.0, yaw) for obj, x, y, z, yaw in _ROPES)),
     ),
     "MK2": (
         _FadeGroup((0,), (), (_put(20, 0.997, -17.177, -31.393, 0.1426, -2.9514, -0.0201),)),
@@ -2661,6 +2681,8 @@ def _stage_moving_objects(code: str) -> set:
         moving |= _NY_MOVING
     elif code == "RAY":
         moving |= _RAY_BURST
+    elif code == "MK":
+        moving |= _PENNANT_OBJECTS
     return moving | _ingredients(code)
 
 
@@ -3177,6 +3199,8 @@ def _market_effects(code: str, movers: Dict[int, List[int]], areas, lying) -> Di
                 instance["fade_model"] = model
             books.append({"frames": [model], "period": 1, "wobble": list(degrees),
                           "wobble_period": [period // 2 if axis == 0 else period for axis in range(3)], "instances": [instance]})
+    if code == "MK":
+        books += _pennant_books(movers)
     sea = SEAS[code]
     books += [{"frames": [model], "period": 1, "scene": False, "instances": [{"pos": [0.0, 0.0, 0.0]}]}
               for obj in sea.mirrored for model in movers[obj]]

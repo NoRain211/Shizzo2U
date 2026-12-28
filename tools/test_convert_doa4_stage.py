@@ -603,6 +603,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
             keys += [conv._SHARD_MODELS - obj for item in breakables for obj in item_objects(item)]
             keys += [conv._LOOSE_MODELS - obj for obj in conv._loose_objects(code)]
             keys += conv.SEAS[code].mirrored
+            keys += sorted(conv._PENNANT_OBJECTS) if code == "MK" else []
             movers = {key: [i + 1] for i, key in enumerate(dict.fromkeys(keys))}
             lying = {obj: conv.IDENTITY for item in breakables for obj in item_objects(item)}
             volumes = [([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])] * 57
@@ -632,6 +633,12 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual([len(group["items"]) for group in loose["balloons"]], [24, 24, 0, 0] if code == "MK" else [86])
             self.assertLessEqual({group["fade_model"] for group in loose["balloons"] if group["items"]}, faded)
             self.assertEqual(len(loose.get("palms", ())), 4 if code == "MK2" else 0)
+            pennants = [book for book in effects["flipbooks"] if book.get("wobble_period") == [120, 0, 0]]
+            if code == "MK":  # two from each of 8 points of 4 ropes, hanging: their second row points up
+                self.assertEqual([len(book["instances"]) for book in pennants], [16] * 4)
+                for hung in (i for book in pennants for i in book["instances"]):
+                    up = conv._euler_xyz_mat4(*map(math.radians, hung["rot"]))[4:7]
+                    self.assertGreater(up[1], 0.85)
             hidden = [book["frames"] for book in effects["flipbooks"] if book.get("scene") is False]
             self.assertEqual(hidden, [movers[obj] for obj in conv.SEAS[code].mirrored])
             self.assertEqual(effects.get("mirror_y"), -17.5 if code == "MK2" else None)
