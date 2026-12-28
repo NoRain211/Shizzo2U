@@ -148,7 +148,9 @@ typedef struct RecompD3dDirectionalLighting {
    are not clamped, the world and normal matrices, the material diffuse, and the view
    matrix as world_transforms[1]. Slots and layer modes of zero or less are absent.
    A mirror shows the base texture where sky, ground and specular put the world position (two
-   coordinates and their divisor), bent by slot 1's G and B.
+   coordinates and their divisor), bent by slot 1's G and B. The sea (4 in layers[1][2]) does
+   too; its light is in fog_far (color, power) and fog_middle (direction), its opacity, bend and
+   fresnel in fog, and layers[0] ends with how far its waves have run and 1 if it has any.
    The shader reads the rows below in this order. */
 typedef struct RecompD3dStageMaterial {
     float sky[4], ground[4]; /* light on a normal facing up and down */

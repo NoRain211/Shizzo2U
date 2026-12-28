@@ -1344,6 +1344,27 @@ static int stage_material_tests(void)
     CHECK(draw->texture.data == 0x8000u && stage->layers[1][2] == 0.0f &&
         stage->layers[1][3] == 0.0f && !draw->has_reflection);
 
+    /* SEA looks its clamped picture up by the screen, holds each ripple for three frames, and keeps
+       its light in the fog rows. */
+    recomp_guest_store(DEVICE + 0xca0u, identity, sizeof identity);
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_SEA | STAGE_MATERIAL_UNFOGGED;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8000u && draw->address_u == 3u && draw->address_v == 3u);
+    CHECK(stage->sky[0] == 0.5f && stage->sky[3] == 0.5f && stage->ground[1] == 0.5f &&
+        stage->ground[3] == -0.5f && stage->specular[3] == 1.0f && stage->specular[0] == 0.0f);
+    CHECK(stage->layers[1][2] == 4.0f && stage->layers[0][3] == 0.0f);
+    CHECK(stage->fog[0] == 0.2f && stage->fog[2] == 0.6f && stage->fog_middle[1] == 0.75f &&
+        stage->fog_far[0] == 0.1f && stage->fog_far[3] == 16.0f);
+    CHECK(draw->reflection_texture.data == 0x8800u && draw->reflection_address_u == 1u);
+    /* A mirror image takes the picture's place; the scroll is the time between waves. */
+    recomp_stage_scenery.mirror = 0x7200u;
+    recomp_stage_scenery.frames = 3u;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_SEA | STAGE_MATERIAL_MIRROR | 250u << STAGE_MATERIAL_SCROLL_SHIFT;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8400u && stage->ground[1] == 6.0f && stage->layers[1][2] == 4.0f &&
+        stage->layers[0][3] == 1.0f && draw->reflection_texture.data == 0x8c00u);
+    recomp_stage_scenery.mirror = 0u;
+
     /* Secondary scenery rig selects rig sky/ground and zeroes lights; signed negative scroll works on slot 0 and layer 1. */
     recomp_stage_scenery.rigs[0] = (RecompStageSceneryRig){.valid = true, .sky = {1.5f, 2.5f, 4.5f}, .ground = {4.5f, 2.5f, 1.5f}};
     recomp_stage_scenery.frames = 2u;

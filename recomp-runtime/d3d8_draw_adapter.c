@@ -1961,6 +1961,29 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         memcpy(out->specular, scene->mirror_at[2], sizeof out->specular);
         out->layers[1][2] = 1.0f;
     }
+    const bool sea = (flags & STAGE_MATERIAL_SEA) != 0u;
+    if (sea) {
+        if (!mirror) {
+            /* A picture of the sky, looked up by the pixel's place on the screen, upside down. */
+            float projection[16];
+            recomp_guest_load(projection, device + 0xca0u, sizeof projection);
+            for (unsigned row = 0u; row < 4u; ++row) {
+                float clip[4] = {0.0f};
+                for (unsigned lane = 0u; lane < 4u; ++lane)
+                    for (unsigned k = 0u; k < 4u; ++k) clip[lane] += view[row * 4u + k] * projection[k * 4u + lane];
+                out->sky[row] = 0.5f * (clip[3] + clip[0]);
+                out->ground[row] = 0.5f * (clip[3] + clip[1]);
+                out->specular[row] = clip[3];
+            }
+            draw->address_u = draw->address_v = 3u; /* clamp */
+        }
+        memcpy(out->fog_far, material + 8, 12u);
+        out->fog_far[3] = material[16];
+        memcpy(out->fog_middle, material, 12u);
+        memcpy(out->fog, material + 4, 12u);
+        out->layers[0][3] = (flags >> STAGE_MATERIAL_SCROLL_SHIFT) != 0u ? 1.0f : 0.0f;
+        out->layers[1][2] = 4.0f;
+    }
     uint32_t anim0_count = 0u, anim1_count = 0u;
     uint32_t anim0_step = 1u, anim0_phase = 0u, anim1_step = 1u, anim1_phase = 0u;
     for (uint32_t i = 1u; i < count; ++i) {
@@ -1984,7 +2007,7 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
     }
     const uint32_t anim0_pick = anim0_count != 0u ? (scene->frames / anim0_step + anim0_phase) % anim0_count : 0u;
     const uint32_t anim1_pick = anim1_count != 0u ? (scene->frames / anim1_step + anim1_phase) % anim1_count : 0u;
-    const uint32_t ripple = mirror && count > 1u ? 1u + scene->frames / 2u % (count - 1u) : 0u;
+    const uint32_t ripple = (mirror || sea) && count > 1u ? 1u + scene->frames / (sea ? 3u : 2u) % (count - 1u) : 0u;
     uint32_t anim0_seen = 0u, anim1_seen = 0u;
     unsigned slot = 0u;
     for (uint32_t i = 1u; i < count; ++i) {
@@ -2010,8 +2033,8 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         BoundTexture tex = {0};
         if (resource == 0u || !recomp_d3d8_resource_describe(resource, &tex.desc)) continue;
         texture_bytes(&tex);
-        tex.address_u = mirror || rain ? 1u : draw->address_u;
-        tex.address_v = mirror || rain ? 1u : draw->address_v;
+        tex.address_u = mirror || rain || sea ? 1u : draw->address_u;
+        tex.address_v = mirror || rain || sea ? 1u : draw->address_v;
         if (++slot == 1u) set_reflection_texture(draw, &tex, false, draw->mip_lod_bias);
         else set_reflection_stage2_texture(draw, &tex, false, draw->mip_lod_bias);
         if (role == STAGE_TEXTURE_LAYER || role == STAGE_TEXTURE_ANIM1) {

@@ -546,8 +546,15 @@ std::string stageMaterialSource(const RecompD3dVertexLayout &layout, bool alpha_
         "#define stage_maps directional_normals[3][3]\n"
         "VSOut vs_main(VSIn input) {\n"
         "    VSOut output = (VSOut)0;\n"
-        "    output.position = mul(float4(input.position, 1.0f), wvp[0]);\n"
         "    output.world = mul(float4(input.position, 1), light_world[0]).xyz;\n"
+        /* The sea's waves run in 12.5 m apart and flatten toward the shore (0x8216f900). */
+        "    if (stage_layer2.z > 3.5f && stage_layer1.w > 0.5f && output.world.z >= -100.0f) {\n"
+        "        float run = frac(stage_layer1.z + 0.04f - output.world.z / 12.5f);\n"
+        "        float rise = 0.25f * saturate(1.0f - 5.0f * min(run, 1.0f - run)) * saturate((-10.0f - output.world.z) / 50.0f);\n"
+        "        input.position.y += rise;\n"
+        "        output.world.y += rise;\n"
+        "    }\n"
+        "    output.position = mul(float4(input.position, 1.0f), wvp[0]);\n"
         "    output.texcoord = input.texcoord;\n";
     source += second ? "    output.texcoord1 = input.texcoord1;\n" : "    output.texcoord1 = input.texcoord;\n";
     source += lit ? "    output.color = 1.0f;\n    output.normal = stage_maps.w > 0.5f ? input.normal\n"
@@ -581,7 +588,18 @@ std::string stageMaterialSource(const RecompD3dVertexLayout &layout, bool alpha_
         "float2 stage_uv(VSOut input, float set) { return set > 0.5f ? input.texcoord1 : input.texcoord; }\n"
         "float4 ps_main(VSOut input) : SV_TARGET {\n"
         "    float4 shaded;\n"
-        "    if (stage_layer2.z > 2.5f) {\n"
+        "    if (stage_layer2.z > 3.5f) {\n"
+        /* DOA4's sea (0x8216fcf0, 0x82172520): the image moves by the signed normal map, whose two channels are
+           the normal's Y and Z. X is always 0. */
+        "        float4 at = float4(input.world, 1);\n"
+        "        float2 bump = alpha_mask.Sample(mask_sampler, input.texcoord).rg - 0.5f;\n"
+        "        float2 place = float2(dot(at, stage_sky), dot(at, stage_ground)) / max(dot(at, stage_specular), 1e-3f);\n"
+        "        float3 to_eye = normalize(stage_eye.xyz - input.world);\n"
+        "        float3 n = float3(0.0f, bump * rsqrt(max(dot(bump, bump), 1e-8f)));\n"
+        "        float shine = pow(max(dot(reflect(-to_eye, n), stage_fog_middle.xyz), 1e-4f), stage_fog_far.w);\n"
+        "        shaded = float4(guest_texture.Sample(guest_sampler, place + bump * stage_fog.y).rgb + shine * stage_fog_far.rgb,\n"
+        "            input.color.a * stage_fog.x * (1.0f - stage_fog.z * dot(n, to_eye)) * stage_ambient.w);\n"
+        "    } else if (stage_layer2.z > 2.5f) {\n"
         /* DOA4 rain curtain shader (0x821822f0): mask alpha, scrolling mist and falling streaks.
            Fold HDR > 1 streak luminance into alpha so 8-bit UNORM blending preserves raindrop brightness. */
         "        float4 m0 = guest_texture.Sample(guest_sampler, input.texcoord);\n"

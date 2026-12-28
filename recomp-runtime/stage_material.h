@@ -22,6 +22,9 @@ enum {
     STAGE_MATERIAL_MIRROR = 16u, /* shows the stage's mirror image instead of its first texture */
     STAGE_MATERIAL_PROJECTOR = 32u, /* draws additive projected spotlights from recomp_stage_scenery */
     STAGE_MATERIAL_RAIN = 64u, /* DOA4 rain curtain: tex0 alpha mask, tex1 scrolling mist, tex2 scrolling streaks */
+    /* DOA4's sea: the mirror image or, without MIRROR, a picture of the sky, bent by RIPPLE normals. Its scroll
+       is the period of the waves that run in to the shore. The material's colors hold the shader's numbers. */
+    STAGE_MATERIAL_SEA = 128u,
     /* Secondary scenery rig index (1..15, 0 = primary scenery). Works for deferred alpha blocks too. */
     STAGE_MATERIAL_RIG_SHIFT = 8u,
     STAGE_MATERIAL_RIG_MASK = 0xfu,
@@ -35,7 +38,7 @@ enum {
     STAGE_TEXTURE_MASK = 2u,
     STAGE_TEXTURE_ENVIRONMENT = 3u,
     STAGE_TEXTURE_NORMALS = 4u,
-    STAGE_TEXTURE_RIPPLE = 5u, /* one of the images in turn that bend a mirror's; each lasts two updates */
+    STAGE_TEXTURE_RIPPLE = 5u, /* one of the images in turn that bend a mirror's; each lasts two updates, or three on the sea */
     /* The surface's opacity, for a floor over a mirror image. Its UV set is in place of the normals: the floor faces up. */
     STAGE_TEXTURE_OPACITY = 6u,
     STAGE_TEXTURE_ANIM0 = 7u, /* animated texture sequence replacing slot 0 */

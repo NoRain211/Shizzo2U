@@ -703,7 +703,9 @@ RecompD3dPresenterError recompD3dResolveDrawTextures(
             (draw.has_reflection && draw.program_alpha_mask) ||
             (draw.program_alpha_mask && layout.normal_offset == RECOMP_D3D_FVF_ABSENT) ||
             layout.texcoord_count == 0u) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-        mask = lookupSecondary(draw.reflection_texture, draw.reflection_bytes, draw.reflection_byte_count);
+        // A stage's sea has signed normals here.
+        mask = lookupSecondary(draw.reflection_texture, draw.reflection_bytes, draw.reflection_byte_count,
+            draw.has_stage_material);
         if (mask == nullptr || texture == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
     if (draw.distortion) {
