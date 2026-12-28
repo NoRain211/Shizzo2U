@@ -385,7 +385,6 @@ bool custom_stage_walls_hit(unsigned first, unsigned walls, unsigned total, floa
     const uint32_t count = *recomp_memory_u32(PROP_WALL_COUNT), segments = *recomp_memory_u32(PROP_WALL_SEGMENTS);
     const uint32_t vertices = *recomp_memory_u32(PROP_WALL_VERTICES);
     if (segments == 0u || vertices == 0u || !has_walls(first, walls, total, count)) return false;
-    if (temp_force(0)) return true; /*TEMP*/
     for (unsigned w = 0u; w < walls; ++w) {
         uint16_t ends[2];
         float a[3], b[3];
