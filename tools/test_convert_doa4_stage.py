@@ -373,6 +373,33 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<2I", xpr, block + 0x80), (0, conv.RIPPLE))
         self.assertEqual(conv.X360_TO_XBOX_D3DFMT[conv.X360_FMT_8_8], (conv.XBOX_D3DFMT_V8U8, 1, 2))
 
+    def test_wet_sand_and_foam(self) -> None:
+        header = bytearray(inspect_tests._make_synthetic_xpr2(lightmap=True))
+        data = bytearray(0x22000)
+        struct.pack_into(">f", data, 0x4000, 9.0)
+        struct.pack_into(">3H", data, 0x5000, 0, 1, 2)
+        extract = conv._extract_mdlgeo_submeshes
+
+        def with_mirror(*args):
+            maps = (conv._Map(0, conv.LAYER, 0, mode=2), conv._Map(0, conv.LAYER, 0, mode=1), conv._Map(0, conv.LAYER, 0))
+            return {key: [part._replace(maps=maps) for part in parts] for key, parts in extract(*args).items()}
+
+        sea = conv.SEAS["MK2"]._replace(object=9, reflection=0, under=())
+        with mock.patch.dict(conv.SEAS, {"SEA": sea}), mock.patch.object(conv, "_extract_mdlgeo_submeshes", with_mirror):
+            xpr, _ = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data, stage_code="SEA")
+        block = struct.unpack_from("<I", xpr, 40)[0] + 0xA0
+        self.assertEqual(struct.unpack_from("<I", xpr, block + 0x64)[0], 2)
+        self.assertEqual(struct.unpack_from("<I", xpr, block + 0x74)[0] & conv.WET, conv.WET)
+        self.assertEqual(struct.unpack_from("<2I", xpr, block + 0x80), (0, conv.LAYER))
+
+        foam = (0, 0, 0)
+        for frames, flag in ((foam, conv.FOAM), ((0, 0), 0)):
+            with mock.patch.object(conv, "_FOAM", foam), \
+                    mock.patch.dict(conv.ANIMATED_TEXTURES, {"FOM": {0: {0: (frames, 2, 0)}}}):
+                xpr, _ = conv.convert_xpr2_to_doa2u_xpr0(bytes(header) + data, stage_code="FOM")
+            block = struct.unpack_from("<I", xpr, 40)[0] + 0xA0
+            self.assertEqual(struct.unpack_from("<I", xpr, block + 0x74)[0] & conv.FOAM, flag)
+
     def test_lit_surface_with_a_mask_or_a_reflection(self) -> None:
         header = bytearray(inspect_tests._make_synthetic_xpr2(floor=True, lightmap=True))
         sub = header.index(b"ObjGeo") + 0x50

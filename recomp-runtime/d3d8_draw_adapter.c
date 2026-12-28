@@ -1984,6 +1984,18 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         out->layers[0][3] = (flags >> STAGE_MATERIAL_SCROLL_SHIFT) != 0u ? 1.0f : 0.0f;
         out->layers[1][2] = 4.0f;
     }
+    const bool wet = (flags & STAGE_MATERIAL_WET) != 0u;
+    const bool wet_mirror = wet && scene->mirror != 0u && recomp_d3d8_resource_describe(scene->mirror, &image.desc);
+    if (wet) out->layers[1][2] = -1.0f;
+    if (wet_mirror) {
+        texture_bytes(&image);
+        image.address_u = image.address_v = 3u; /* clamp */
+        set_reflection_stage2_texture(draw, &image, false, draw->mip_lod_bias);
+        memcpy(out->fog_far, scene->mirror_at[0], sizeof out->fog_far);
+        memcpy(out->fog_middle, scene->mirror_at[1], sizeof out->fog_middle);
+        memcpy(out->fog, scene->mirror_at[2], sizeof out->fog);
+        out->layers[1][3] = 0.05f; /* 0x82647128, whose counter at 0x834bb678 never runs */
+    }
     uint32_t anim0_count = 0u, anim1_count = 0u;
     uint32_t anim0_step = 1u, anim0_phase = 0u, anim1_step = 1u, anim1_phase = 0u;
     for (uint32_t i = 1u; i < count; ++i) {
@@ -2006,6 +2018,12 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
         }
     }
     const uint32_t anim0_pick = anim0_count != 0u ? (scene->frames / anim0_step + anim0_phase) % anim0_count : 0u;
+    if ((flags & STAGE_MATERIAL_FOAM) != 0u && anim0_pick >= 75u) {
+        /* 0x82646b20, whose random number per update is a hash of the update here. */
+        const float flicker = (float)(scene->frames * 2654435761u >> 16u) / 65536.0f;
+        const float left = 1.0f - 0.05f * flicker - (float)(anim0_pick - 75u) / 56.0f;
+        out->ambient[3] *= left > 0.0f ? left : 0.0f;
+    }
     const uint32_t anim1_pick = anim1_count != 0u ? (scene->frames / anim1_step + anim1_phase) % anim1_count : 0u;
     const uint32_t ripple = (mirror || sea) && count > 1u ? 1u + scene->frames / (sea ? 3u : 2u) % (count - 1u) : 0u;
     uint32_t anim0_seen = 0u, anim1_seen = 0u;
@@ -2027,7 +2045,7 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
             }
             continue;
         }
-        if (slot >= 2u) continue;
+        if (slot >= (wet ? 1u : 2u)) continue;
         if (role == STAGE_TEXTURE_ANIM1 && anim1_seen++ != anim1_pick) continue;
         if (role == STAGE_TEXTURE_RIPPLE && i != ripple) continue;
         BoundTexture tex = {0};
@@ -2052,7 +2070,7 @@ static void attach_stage_material(uint32_t device, uint32_t block, const RecompD
     }
     zero_reflection_slice(draw);
     draw->has_reflection = slot >= 1u;
-    draw->reflection_stage2 = slot >= 2u;
+    draw->reflection_stage2 = slot >= 2u || (wet_mirror && slot == 1u);
 }
 
 static bool projected_add_stages(uint32_t device)

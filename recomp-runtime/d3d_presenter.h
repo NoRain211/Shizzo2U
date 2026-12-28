@@ -151,6 +151,8 @@ typedef struct RecompD3dDirectionalLighting {
    coordinates and their divisor), bent by slot 1's G and B. The sea (4 in layers[1][2]) does
    too; its light is in fog_far (color, power) and fog_middle (direction), its opacity, bend and
    fresnel in fog, and layers[0] ends with how far its waves have run and 1 if it has any.
+   Wet sand (-1 in layers[1][2]) has the mirror in slot 2, how much of it shows in layers[1][3]
+   and the rows that place it in fog_far, fog_middle and fog.
    The shader reads the rows below in this order. */
 typedef struct RecompD3dStageMaterial {
     float sky[4], ground[4]; /* light on a normal facing up and down */

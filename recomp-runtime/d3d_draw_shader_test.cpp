@@ -214,6 +214,7 @@ int main()
     ok &= expect_flag("stage-ripple-gate", source.find("stage_layer2.w > 0.5f") != std::string::npos, true);
     ok &= expect_flag("stage-projector-gate", source.find("stage_layer2.z > 1.5f") != std::string::npos, true);
     ok &= expect_flag("stage-sea-gate", source.find("stage_layer2.z > 3.5f") != std::string::npos, true);
+    ok &= expect_flag("stage-wet-gate", source.find("stage_layer2.z < -0.5f") != std::string::npos, true);
     ok &= expect_flag("stage-layer-scroll", source.find("float2(stage_layer1.w, 0)") != std::string::npos, true);
     stage.fvf = 0x242u;
     ok &= expect_flag("stage-unlit", recomp_d3d_draw_shader_source(stage, shader_layout, source), true);

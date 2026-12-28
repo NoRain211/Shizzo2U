@@ -1363,7 +1363,19 @@ static int stage_material_tests(void)
     invoke(0x348240u, 5u, 3u, VERTICES, 40u);
     CHECK(draw->texture.data == 0x8400u && stage->ground[1] == 6.0f && stage->layers[1][2] == 4.0f &&
         stage->layers[0][3] == 1.0f && draw->reflection_texture.data == 0x8c00u);
+
+    /* WET keeps its first texture, takes one layer and binds the mirror image after it. */
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_WET;
+    *recomp_memory_u32(block + 0x84u) = *recomp_memory_u32(block + 0x94u) = STAGE_TEXTURE_LAYER;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->texture.data == 0x8000u && draw->has_reflection && draw->reflection_texture.data == 0x8800u);
+    CHECK(draw->reflection_stage2 && draw->reflection_stage2_texture.data == 0x8400u &&
+        draw->reflection_stage2_address_u == 3u && draw->reflection_stage2_address_v == 3u);
+    CHECK(stage->layers[1][2] == -1.0f && stage->layers[1][3] == 0.05f && stage->fog_far[0] == 1.0f &&
+        stage->fog_middle[1] == 6.0f && stage->fog[3] == 12.0f);
     recomp_stage_scenery.mirror = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(draw->has_reflection && !draw->reflection_stage2 && stage->layers[1][2] == -1.0f && stage->layers[1][3] == 0.0f);
 
     /* Secondary scenery rig selects rig sky/ground and zeroes lights; signed negative scroll works on slot 0 and layer 1. */
     recomp_stage_scenery.rigs[0] = (RecompStageSceneryRig){.valid = true, .sky = {1.5f, 2.5f, 4.5f}, .ground = {4.5f, 2.5f, 1.5f}};
@@ -1391,6 +1403,25 @@ static int stage_material_tests(void)
     invoke(0x348240u, 5u, 3u, VERTICES, 40u);
     CHECK(draw->texture.data == 0x8800u && draw->has_reflection && !draw->reflection_stage2 &&
         draw->reflection_texture.data == 0x8c00u && stage->layers[0][0] == 2.0f && stage->layers[0][1] == 1.0f);
+
+    /* FOAM is whole up to its 75th image, then loses 1/56 per image and up to 0.05 more. */
+    enum { FOAM_IMAGES = 131 };
+    *recomp_memory_u32(block + 0x64u) = 1u + FOAM_IMAGES;
+    *recomp_memory_u32(block + 0x74u) = STAGE_MATERIAL_FOAM;
+    for (uint32_t i = 0u; i < FOAM_IMAGES; ++i) {
+        *recomp_memory_u32(block + 0x80u + i * 0x10u) = 0x7200u;
+        *recomp_memory_u32(block + 0x84u + i * 0x10u) = STAGE_TEXTURE_ANIM0 | (1u << STAGE_TEXTURE_ANIM_STEP_SHIFT);
+    }
+    recomp_stage_scenery.frames = 74u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    const float whole = stage->ambient[3];
+    CHECK(whole > 0.0f);
+    recomp_stage_scenery.frames = 103u; /* halfway */
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(stage->ambient[3] <= whole * 0.5f && stage->ambient[3] > whole * 0.449f);
+    recomp_stage_scenery.frames = 130u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 40u);
+    CHECK(stage->ambient[3] >= 0.0f && stage->ambient[3] < whole * 0.02f);
 
     /* PROJECTOR binds two clamped spotlight textures, packs 3x4 projection rows + colors, and forces additive blend. */
     *recomp_memory_u32(block + 0x64u) = 3u;

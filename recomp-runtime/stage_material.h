@@ -25,6 +25,9 @@ enum {
     /* DOA4's sea: the mirror image or, without MIRROR, a picture of the sky, bent by RIPPLE normals. Its scroll
        is the period of the waves that run in to the shore. The material's colors hold the shader's numbers. */
     STAGE_MATERIAL_SEA = 128u,
+    /* DOA4's wet sand: its one layer multiplies the first texture and, by its alpha, adds some of the mirror image. */
+    STAGE_MATERIAL_WET = 0x1000u,
+    STAGE_MATERIAL_FOAM = 0x2000u, /* an ANIM0 sequence that fades out from its 76th image on */
     /* Secondary scenery rig index (1..15, 0 = primary scenery). Works for deferred alpha blocks too. */
     STAGE_MATERIAL_RIG_SHIFT = 8u,
     STAGE_MATERIAL_RIG_MASK = 0xfu,

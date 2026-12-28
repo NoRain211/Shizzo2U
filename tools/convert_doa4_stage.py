@@ -59,6 +59,7 @@ LAST_TEXTURE_ROLE = {12: 3, 32: None, 34: None, 35: None, 40: 2, 41: 2, 42: 2, 5
 # recomp-runtime/stage_material.h
 STAGE_MATERIAL_FLAG = 0x10000
 LIT, SPECULAR_IN_LIGHT, ADDITIVE, UNFOGGED, MIRROR, PROJECTOR, RAIN, SEA = 1, 2, 4, 8, 16, 32, 64, 128
+WET, FOAM = 0x1000, 0x2000
 RIG_SHIFT, SCROLL_SHIFT = 8, 16
 LAYER, MASK, RIPPLE, OPACITY, ANIM0, ANIM1 = 1, 2, 5, 6, 7, 8
 SECOND_UV = 0x100
@@ -1203,6 +1204,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             for part in parts:
                 if any(tex >= len(info.textures) for tex in (part.diffuse, *(extra.texture for extra in part.maps))):
                     raise ValueError("Invalid stage texture index")
+                if sea and sea.mirrored and len(part.maps) > 1 and part.maps[0].texture == sea.reflection:
+                    # The wet sand (0x82647128): its shader reads the mirror image and the next texture, not the last.
+                    part = part._replace(maps=(part.maps[1]._replace(mode=-1),), flags=part.flags | WET)
                 (first, second), part = _two_uv_sets(part, raw_vb, raw_ib, gd)
                 if obj_idx == wet:
                     part = part._replace(maps=tuple(_Map(tex, RIPPLE, 0) for tex in ripples), flags=MIRROR | UNFOGGED)
@@ -1225,6 +1229,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                     part = part._replace(cutout=True)
                 if obj_idx in anim_spec:
                     part = _apply_animated_textures(part, anim_spec[obj_idx])
+                    if anim_spec[obj_idx].get(0, ((),))[0] is _FOAM:
+                        part = part._replace(flags=part.flags | FOAM)
                 kind = (part.flags & LIT, _opacity_uv(part))
                 for n, (known, uv, other, members) in enumerate(groups):
                     if known == kind and uv == first and (None in (second, other) or second == other):
