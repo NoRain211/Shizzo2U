@@ -1305,13 +1305,8 @@ bool createWindow(RecompD3dPresenter *presenter)
         ? (presenter->scale > 1.0f ? 1u : 0u) : (requested > 2u ? 1u : requested);
     presenter->fullscreen = presenter->display_mode != 0u;
     if (presenter->fullscreen) presenter->preferred_fullscreen = presenter->display_mode;
-    const uint32_t client_width = windowWidth(presenter);
-    RECT window_rect = {
-        0,
-        0,
-        static_cast<LONG>(client_width),
-        static_cast<LONG>(windowHeight(presenter)),
-    };
+    const LONG window_width = windowWidth(presenter), window_height = windowHeight(presenter);
+    RECT window_rect = {0, 0, window_width, window_height};
     /* Decorations would not fit a window that fills the screen. */
     const DWORD style = presenter->fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW;
 
@@ -1356,12 +1351,12 @@ bool createWindow(RecompD3dPresenter *presenter)
         return false;
     }
 
-    RECT client_rect{};
-    if (!GetClientRect(presenter->window, &client_rect) ||
-        client_rect.right - client_rect.left != static_cast<LONG>(client_width) ||
-        client_rect.bottom - client_rect.top != static_cast<LONG>(windowHeight(presenter))) {
-        return false;
-    }
+    // AdjustWindowRectEx used the system DPI; this monitor's borders may differ.
+    RECT client{}, frame{};
+    if (!GetClientRect(presenter->window, &client) || !GetWindowRect(presenter->window, &frame)) return false;
+    SetWindowPos(presenter->window, nullptr, 0, 0,
+        frame.right - frame.left + window_width - client.right,
+        frame.bottom - frame.top + window_height - client.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     /* Fullscreen from the first frame, without keeping this default placement as
        where leaving it returns: a window that starts fullscreen leaves it for a
        centered window of its picture. */
