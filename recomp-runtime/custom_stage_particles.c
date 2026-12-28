@@ -21,6 +21,9 @@ enum {
     DUST_GROUND = 0x00e0d690u,          /* g_stage_ground: 7 floats, grid_w, grid_h, ptr */
     DUST_FIGHTER_BONES = 0x008783f0u,   /* 2 fighters x 32 bones x 32 B (curr vec4 + prev vec4) */
     DUST_FIGHTER_BONE_STRIDE = 0x20u,
+    DUST_FIGHTER_POSITION = 0x0087ae34u, /* 3 floats, stride 0x94 */
+    DUST_FIGHTER_MUTED_A = 0x008a7610u, /* u8, stride 2: no sounds from a fighter's moves */
+    DUST_FIGHTER_MUTED_B = 0x008a75e4u, /* u8, stride 2 */
     DUST_FIGHTER_ACTIVE = 0x0087ae50u,  /* stride 0x94 */
     DUST_FIGHTER_MOVE_ID = 0x0087ae62u, /* u16, stride 0x94 */
     DUST_FIGHTER_MOTION = 0x0087ae67u,  /* u8, stride 0x94 */
@@ -453,20 +456,60 @@ static void scale_vec3(float v[3], float target_len)
     }
 }
 
-/* shortcut: in DOA4 a fighter's moves ask for these sounds. Here it is a foot or the hips coming down in the water. */
-static void sound_water(const CustomParticles *p, unsigned f)
+/* DOA4 0x82645898 and 0x82647030. A wave is 131 frames of two updates, and a second one follows 65 frames behind.
+   shortcut: the distance to the shoreline is along z, which it never leaves by more than 30 degrees. */
+CustomGround custom_particles_ground(const CustomParticles *p, float x, float z, uint32_t frames)
 {
-    static const uint8_t PARTS[3] = {0u, 3u, 9u}; /* hips, feet */
-    for (unsigned i = 0u; i < 3u; ++i) {
-        const uint32_t bone = DUST_FIGHTER_BONES + (f * DUST_FIGHTER_BONE_STRIDE + PARTS[i]) * 32u;
-        float now[3], before[3];
-        memcpy(now, recomp_memory(bone, 12u), 12u);
-        memcpy(before, recomp_memory(bone + 16u, 12u), 12u);
-        const float ground = custom_stage_floor_y(now[0], now[2]), over = ground + (i == 0u ? 0.5f : 0.2f), fell = before[1] - now[1];
-        if (ground >= p->water_y + 1.0f || now[1] > over || before[1] <= over) continue;
-        const float at[3] = {now[0], p->water_y, now[2]};
-        custom_stage_sounds_play_named(i == 0u ? "water_fall" : fell > 0.15f ? "water_land_hard" : fell > 0.08f ? "water_land_soft" : "water_step", at);
+    enum { WAVE = 131, SECOND = 65, RISES = 75, GONE = 100 };
+    if (p->shore_count == 0u) return CUSTOM_GROUND_DRY;
+    unsigned i = 0u;
+    while (i + 2u < p->shore_count && x > p->shore[i + 1u][0]) ++i;
+    const float *a = p->shore[i], *b = p->shore[i + 1u];
+    const float t = fminf(fmaxf((x - a[0]) / (b[0] - a[0]), 0.0f), 1.0f);
+    if (z > a[1] + (b[1] - a[1]) * t) return CUSTOM_GROUND_DRY;
+    const float seaward = a[2] + (b[2] - a[2]) * t - z;
+    if (seaward > 2.25f) return CUSTOM_GROUND_WATER;
+    if (seaward < 0.25f) return CUSTOM_GROUND_SAND;
+    float wave = 0.0f; /* 0: it has run up; 1: it is out */
+    for (unsigned k = 0u; k < 2u; ++k) {
+        const uint32_t at = (frames / 2u + k * SECOND) % WAVE;
+        wave = fmaxf(wave, at < RISES ? (float)at / (float)RISES : at < GONE ? 1.0f - (float)(at - RISES) * 0.04f : 0.0f);
     }
+    return wave < 0.5f && seaward > 2.25f - 2.0f * wave ? CUSTOM_GROUND_WATER : CUSTOM_GROUND_SAND;
+}
+
+/* Where a fighter who may sound (0xdd290's own conditions) stands. */
+static CustomGround fighter_ground(const CustomParticles *p, uint32_t side, uint32_t frames, float at[3])
+{
+    if (p->shore_count == 0u || side > 1u) return CUSTOM_GROUND_DRY;
+    memcpy(at, recomp_memory(DUST_FIGHTER_POSITION + side * DUST_FIGHTER_STRIDE, 12u), 12u);
+    return custom_particles_ground(p, at[0], at[2], frames);
+}
+
+static bool fighter_sounds(uint32_t side)
+{
+    return *recomp_memory(DUST_FIGHTER_ACTIVE + side * DUST_FIGHTER_STRIDE, 1u) != 0u &&
+        *recomp_memory(DUST_FIGHTER_MUTED_A + side * 2u, 1u) == 0u && *recomp_memory(DUST_FIGHTER_MUTED_B + side * 2u, 1u) == 0u;
+}
+
+bool custom_stage_particles_step(const CustomParticles *p, uint32_t side, int strength, uint32_t frames)
+{
+    float at[3];
+    const CustomGround ground = fighter_ground(p, side, frames, at);
+    if (ground == CUSTOM_GROUND_DRY || strength < 1 || strength > 8) return false;
+    static const char *const names[2][3] = {{"sand_step", "sand_land_soft", "sand_land_hard"},
+        {"water_step", "water_land_soft", "water_land_hard"}};
+    /* DOA4 0x82c47a68: 2 a soft landing, 3 to 5 a hard one, the others a step. */
+    if (fighter_sounds(side))
+        custom_stage_sounds_play_named(names[ground == CUSTOM_GROUND_WATER][strength == 2 ? 1u : strength >= 3 && strength <= 5 ? 2u : 0u], at);
+    return true;
+}
+
+void custom_stage_particles_fall(const CustomParticles *p, uint32_t side, uint32_t frames)
+{
+    float at[3];
+    if (fighter_ground(p, side, frames, at) == CUSTOM_GROUND_WATER && fighter_sounds(side))
+        custom_stage_sounds_play_named("water_fall", at);
 }
 
 static void update_fighter_spawners(const CustomParticles *p, CustomParticleState *st)
@@ -489,7 +532,6 @@ static void update_fighter_spawners(const CustomParticles *p, CustomParticleStat
         const uint16_t prev_move = st->prev_move_id[f];
         const uint8_t prev_motion = st->prev_motion[f];
         const uint8_t prev_hit = st->prev_hit[f];
-        if (p->ring_count != 0u) sound_water(p, f);
 
         for (unsigned b = 0u; b < 5u; ++b) {
             if (count_alive(st) >= CUSTOM_DUST_MAX - 1u) break;

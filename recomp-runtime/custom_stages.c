@@ -80,6 +80,8 @@ extern void sub_000D46F0(void);
 extern void sub_000C3DB0(void);
 extern void sub_00100E50(void);
 extern void sub_00101B80(void);
+extern void sub_000E5AD0(void);
+extern void sub_000E5B60(void);
 extern void sub_00101D60(void);
 extern void sub_00143B10(void);
 extern void sub_001441B0(void);
@@ -655,6 +657,25 @@ static void custom_stage_camera_constrain(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* 0xe5b60 and 0xe5ad0 (cdecl (side, u16 strength)): a move's step or landing, and a body's fall, each with the sound
+   of the floor. A stage's shore has sounds of its own; the splash of a fall comes on top. */
+static void custom_stage_step(void)
+{
+    const CustomStage *s = active_stage();
+    if (s != NULL && custom_stage_particles_step(&s->effects.particles, kernel_arg(1u), (int16_t)kernel_arg(2u), recomp_stage_scenery.frames)) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    sub_000E5B60();
+}
+
+static void custom_stage_body_fall(void)
+{
+    const CustomStage *s = active_stage();
+    if (s != NULL) custom_stage_particles_fall(&s->effects.particles, kernel_arg(1u), recomp_stage_scenery.frames);
+    sub_000E5AD0();
+}
+
 RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
@@ -668,6 +689,8 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x00144660u: return custom_stage_collision_area;
     case 0x0025ee10u: return custom_stage_update;
     case 0x0025ef80u: return custom_stage_scene_drawn;
+    case 0x000e5b60u: return custom_stage_step;
+    case 0x000e5ad0u: return custom_stage_body_fall;
     case 0x00100e50u: return custom_stage_area_shift;
     case 0x00101d60u: return custom_stage_allows_fall;
     case 0x00101b80u: return custom_stage_danger_walls;

@@ -2540,6 +2540,11 @@ _GULL_MODELS = -700  # movers[_GULL_MODELS - i]: a frame
 # The beach's ripples (object 1, textures 1 to 15) and drops (object 0, 16 to 18), and the height of the water.
 SPLASHES = {"MK2": (1, range(1, 16), 0, range(16, 19), -17.5)}
 _RING_MODELS, _DROP_MODELS = -800, -850
+# Where steps sound wet: x, the z where the floor of S*_DAT.BIN turns into wet sand (material 7), the z of the shoreline
+# (0x82bbee00), by which 0x82645898 tells whether a wave is there.
+SHORES = {"MK2": ((-20, -38.75, -37.0), (-17, -29.5, -35.6), (-14, -21.5, -34.86), (-8, -23.0, -35.4), (-2, -24.0, -36.31),
+                  (4, -23.75, -36.2), (16, -23.25, -35.76), (25, -23.0, -35.33), (31, -23.0, -34.33), (37, -22.5, -32.21),
+                  (41, -22.5, -30.1), (45, -22.25, -28.0))}
 
 
 _TS2_BANNERS = (
@@ -3440,7 +3445,8 @@ def build_manifest(
         if code in SPLASHES:
             effects["particles"].update(
                 ring_models=[movers[_RING_MODELS - i][0] for i in range(len(SPLASHES[code][1]))],
-                splash_models=[movers[_DROP_MODELS - i][0] for i in range(len(SPLASHES[code][3]))], water_y=SPLASHES[code][4])
+                splash_models=[movers[_DROP_MODELS - i][0] for i in range(len(SPLASHES[code][3]))], water_y=SPLASHES[code][4],
+                shore=[list(point) for point in SHORES[code]])
     if code in RAIN_OBJECTS and all(obj in movers for obj in RAIN_OBJECTS[code]):
         manifest.setdefault("effects", {})["rain"] = _rain(movers, meta.get("origin", (0.0, 0.0, 0.0)))
     if spectators:

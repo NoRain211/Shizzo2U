@@ -1240,6 +1240,14 @@ static const char *parse_particles(Json *j, CustomParticles *p)
             p->splash_count = json_ints(j, p->splash_models, 1u, CUSTOM_DUST_SPLASHES, 0, CUSTOM_MODEL_TABLE_MAX - 1);
         } else if (strcmp(key, "water_y") == 0) {
             p->water_y = (float)json_number(j);
+        } else if (strcmp(key, "shore") == 0) {
+            while (json_element(j, &each)) {
+                if (p->shore_count == CUSTOM_SHORE_POINTS) return "more than 16 shore points";
+                json_vec3(j, p->shore[p->shore_count++]);
+            }
+            if (p->shore_count < 2u) return "a shore has fewer than 2 points";
+            for (unsigned i = 1u; i < p->shore_count; ++i)
+                if (!(p->shore[i][0] > p->shore[i - 1u][0])) return "the shore's points are not in the order of x";
         } else {
             json_skip(j, 0u);
         }

@@ -19,6 +19,7 @@ enum {
     CUSTOM_DUST_SPECKS = 2,
     CUSTOM_DUST_RINGS = 15,
     CUSTOM_DUST_SPLASHES = 3,
+    CUSTOM_SHORE_POINTS = 16,
     CUSTOM_DUST_PRESETS = 7, /* 0:slide, 1:knockdown, 2:step, 3:dash, 4:jump, 5:land, 6:slam */
     CUSTOM_DUST_MAX = 50,
     CUSTOM_DUST_WORK_OFFSET = 0x8000u,
@@ -66,6 +67,9 @@ typedef struct CustomParticles {
     int32_t splash_models[CUSTOM_DUST_SPLASHES];
     unsigned ring_count, splash_count;
     float water_y; /* in the stage's space, for ring_count != 0 */
+    /* Where steps sound wet, along x: x, the z where the wet sand ends, the z of the shoreline. The sea is at -z. */
+    float shore[CUSTOM_SHORE_POINTS][3];
+    unsigned shore_count;
 } CustomParticles;
 
 typedef struct CustomDustParticle {
@@ -117,6 +121,13 @@ void custom_stage_particles_reset(const CustomParticles *p, uint8_t stage_id, ui
 
 /* The bound area's floor at a place, as high as the fighters stand on it. */
 float custom_stage_floor_y(float x, float z);
+
+typedef enum CustomGround { CUSTOM_GROUND_DRY, CUSTOM_GROUND_SAND, CUSTOM_GROUND_WATER } CustomGround;
+/* What a fighter steps on, frames updates after the stage loaded: the waves run up the sand. */
+CustomGround custom_particles_ground(const CustomParticles *p, float x, float z, uint32_t frames);
+/* A move's step or landing (0xe5b60) and a body's fall (0xe5ad0). True when it needs no sound of the game's own. */
+bool custom_stage_particles_step(const CustomParticles *p, uint32_t side, int strength, uint32_t frames);
+void custom_stage_particles_fall(const CustomParticles *p, uint32_t side, uint32_t frames);
 
 /* Step fighter/ambient spawners, integrate particles, sort back-to-front, and
    draw using DOA2U's model draw path. */

@@ -256,8 +256,8 @@ static void test_parse(CustomStage *stages)
         "   \"v_max\": [[0.1,0.002,0.02],[0.11,0.002,0.05],[0.09,0.002,0.04]], \"s_min\": [[0.1,0.1],[1,0.4],[2,0.5],[3,2],[5,2.7]],"
         "   \"s_max\": [[0.2,0.2],[2,0.5],[3,0.9],[5,2.5],[8,3.7]], \"alpha\": [0.045, 0.1], \"alpha_mul\": [1.005, 1.015],"
         "   \"t_grow\": [1, 3], \"t_fade\": [120, 125], \"life\": [140, 145], \"spawn_radius\": 15, \"spawn_rate\": 25,"
-        "   \"spawn_offset\": [-3.5, 0.1, -1.5]}}}");
-    CHECK(load(stages) == 1u);
+        "   \"spawn_offset\": [-3.5, 0.1, -1.5]}, \"shore\": [[-9, -20, -30], [9, -21, -31]]}}");
+    CHECK(load(stages) == 1u && stages[0].effects.particles.shore_count == 2u && stages[0].effects.particles.shore[1][2] == -31.0f);
     CHECK(stages[0].effects.arcs.enabled && stages[0].effects.arcs.orb_model == 8 &&
         stages[0].effects.arcs.gap_count == 1u && stages[0].effects.arcs.pylon_count == 1u &&
         stages[0].effects.arcs.gaps[0].fade_model_count == 1u && stages[0].effects.arcs.gaps[0].fade_models[0] == 1u);
@@ -270,6 +270,9 @@ static void test_parse(CustomStage *stages)
     CHECK(stages[0].effects.particles.enabled && stages[0].effects.particles.cloud_model == 110 &&
         stages[0].effects.particles.presets[0].enabled && stages[0].effects.particles.presets[0].life == 90 &&
         stages[0].effects.particles.ambient.enabled && stages[0].effects.particles.ambient.spawn_rate == 25);
+
+    write_bundle("{\"particles\": {\"shore\": [[9, -20, -30], [-9, -21, -31]]}}"); /* not in the order of x */
+    CHECK(load(stages) == 0u);
 
     /* Electrocution draws toward the arcs' gaps, so it needs them. */
     write_bundle("{\"electrocution\": {}}");

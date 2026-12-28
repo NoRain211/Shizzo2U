@@ -125,6 +125,9 @@ void sub_0025EF80(void) { ++glow_retail_calls; ret(0xef80u); }
 static bool skip_hidden_draw;
 bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 void sub_00100E50(void) { ++retail_calls[4]; ret(0x0e50u); }
+static unsigned step_calls, body_fall_calls;
+void sub_000E5B60(void) { ++step_calls; ret(0u); }
+void sub_000E5AD0(void) { ++body_fall_calls; ret(0u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
 static unsigned danger_calls;
 void sub_00101B80(void) { ++danger_calls; ret(0x1b80u); }
@@ -571,6 +574,10 @@ static void test_transitions(void)
     *u8(0x0087d570u) = 0u;
     CHECK(call(0x00100e50u, 0x3000u, 0u) == 0xffu);
     CHECK(*u8(0x006473dcu) == 0u && f32(0x006473e0u) == 0.0f);
+    /* A stage without a shore keeps the game's own step sounds. */
+    call(0x000e5b60u, 0u, 1u);
+    call(0x000e5ad0u, 0u, 2u);
+    CHECK(step_calls == 1u && body_fall_calls == 1u);
     CHECK(call(0x00101d60u, 67u, 1u) == 1u && call(0x00101d60u, 67u, 0u) == 0u && call(0x00101d60u, 67u, 9u) == 0u);
     CHECK(call(0x00101d60u, 0x12u, 2u) == 0x1d60u);
     /* Danger walls punish in the areas that say so; retail ids keep theirs. */

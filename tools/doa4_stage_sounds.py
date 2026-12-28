@@ -30,7 +30,7 @@ def _market(cue, volume):
     return MARKET, "mk_" + cue, volume
 
 
-def _water(cue):
+def _step(cue):
     # Fighters' steps play at 0.28 where a stage's sounds play at 0.4.
     return Event(((SYSTEM, cue, 0.28 / 0.4),), 5.0, 40.0, 0.75)
 
@@ -58,10 +58,13 @@ EVENTS = {
         "balloon_pop": Event((_market("balloon_break", 0.8),), 40.0, 200.0),
         "coconut": Event((_market("coconut_hit", 0.8),), 16.0, 200.0),
         "coconut_land": Event((_market("coconut_fall", 0.8),), 16.0, 200.0),
-        "water_step": _water("SE_FOOT_WA1"),
-        "water_land_soft": _water("SE_LAND_WA1_S"),
-        "water_land_hard": _water("SE_LAND_WA1_H"),
-        "water_fall": _water("SE_DOWN_WA1"),
+        "water_step": _step("SE_FOOT_WA1"),
+        "water_land_soft": _step("SE_LAND_WA1_S"),
+        "water_land_hard": _step("SE_LAND_WA1_H"),
+        "water_fall": _step("SE_DOWN_WA1"),
+        "sand_step": _step("SE_FOOT_SND"),
+        "sand_land_soft": _step("SE_LAND_SND_S"),
+        "sand_land_hard": _step("SE_LAND_SND_H"),
     },
 }
 

@@ -34,6 +34,7 @@ static Region regions[] = {
     {0x00e0d690u, 0x28u, NULL},     /* g_stage_ground */
     {0x008783f0u, 2u * 32u * 32u, NULL}, /* fighter bones */
     {0x0087ae34u, 0x94u * 2u, NULL},     /* fighter records */
+    {0x008a75e4u, 0x30u, NULL},          /* fighters who must not sound */
     {0x00300000u, 0x200u, NULL},         /* model pointers */
 };
 enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
@@ -211,13 +212,42 @@ static void test_ambient_determinism_and_guest_footstep_draw(void)
     memcpy(&wet, recomp_memory(*recomp_memory_u32(0x0087d094u) + CUSTOM_DUST_WORK_OFFSET, sizeof wet), sizeof wet);
     CHECK(wet.particles[0].alive && wet.particles[0].wet && wet.particles[0].pos[0] == 1.0f &&
         fabsf(wet.particles[0].pos[1] - (cfg.water_y + 1.03f)) < 0.001f);
-    /* A foot that comes down through the water sounds, the faster the louder. */
-    const float bed = custom_stage_floor_y(1.0f, 0.0f), foot[2][3] = {{1.0f, bed + 0.1f, 0.0f}, {1.0f, bed + 0.3f, 0.0f}};
     CHECK(last_sound[0] == '\0');
-    memcpy(recomp_memory(0x008783f0u + 3u * 32u, 12u), foot[0], 12u);
-    memcpy(recomp_memory(0x008783f0u + 3u * 32u + 16u, 12u), foot[1], 12u);
-    custom_stage_particles_update_and_draw(&cfg, 66u, 0u, 0x00300000u, 120u, false);
-    CHECK(strcmp(last_sound, "water_land_hard") == 0);
+
+    /* The sand is dry, then wet, then the waves run over it, then it is sea. */
+    cfg.shore_count = 3u;
+    const float shore[3][3] = {{-10.0f, -4.0f, -10.0f}, {0.0f, -4.0f, -10.0f}, {10.0f, -4.0f, -20.0f}};
+    memcpy(cfg.shore, shore, sizeof shore);
+    CHECK(custom_particles_ground(&cfg, -50.0f, -3.9f, 0u) == CUSTOM_GROUND_DRY);
+    CHECK(custom_particles_ground(&cfg, -5.0f, -4.1f, 0u) == CUSTOM_GROUND_SAND);
+    CHECK(custom_particles_ground(&cfg, 5.0f, -14.0f, 0u) == CUSTOM_GROUND_SAND); /* the shoreline is at -15 */
+    CHECK(custom_particles_ground(&cfg, 5.0f, -17.5f, 0u) == CUSTOM_GROUND_WATER);
+    CHECK(custom_particles_ground(&cfg, 50.0f, -22.5f, 0u) == CUSTOM_GROUND_WATER);
+    /* Update 180: frame 90 of one wave (.4) and 24 of the other (.32), so the water is 1.45 m out. */
+    CHECK(custom_particles_ground(&cfg, -5.0f, -11.4f, 180u) == CUSTOM_GROUND_SAND);
+    CHECK(custom_particles_ground(&cfg, -5.0f, -11.5f, 180u) == CUSTOM_GROUND_WATER);
+    CHECK(custom_particles_ground(&cfg, -5.0f, -12.2f, 140u) == CUSTOM_GROUND_SAND); /* frame 70: far out */
+
+    /* A move's steps and landings, and a body's fall, sound as the ground does. */
+    float at[3] = {-5.0f, 1.0f, -3.0f};
+    memcpy(recomp_memory(0x0087ae34u, 12u), at, 12u);
+    CHECK(!custom_stage_particles_step(&cfg, 0u, 1, 0u) && last_sound[0] == '\0');
+    at[2] = -5.0f;
+    memcpy(recomp_memory(0x0087ae34u, 12u), at, 12u);
+    CHECK(custom_stage_particles_step(&cfg, 0u, 1, 0u) && strcmp(last_sound, "sand_step") == 0);
+    CHECK(custom_stage_particles_step(&cfg, 0u, 2, 0u) && strcmp(last_sound, "sand_land_soft") == 0);
+    CHECK(custom_stage_particles_step(&cfg, 0u, 5, 0u) && strcmp(last_sound, "sand_land_hard") == 0);
+    custom_stage_particles_fall(&cfg, 0u, 0u);
+    CHECK(strcmp(last_sound, "sand_land_hard") == 0 && !custom_stage_particles_step(&cfg, 0u, 9, 0u));
+    at[2] = -15.0f;
+    memcpy(recomp_memory(0x0087ae34u, 12u), at, 12u);
+    CHECK(custom_stage_particles_step(&cfg, 0u, 6, 0u) && strcmp(last_sound, "water_step") == 0);
+    *recomp_memory(0x008a7610u, 1u) = 1u; /* a silent fighter */
+    custom_stage_particles_fall(&cfg, 0u, 0u);
+    CHECK(strcmp(last_sound, "water_step") == 0);
+    *recomp_memory(0x008a7610u, 1u) = 0u;
+    custom_stage_particles_fall(&cfg, 0u, 0u);
+    CHECK(strcmp(last_sound, "water_fall") == 0);
 
     /* Determinism check: ambient spawn from two identical states matches byte-for-byte. */
     CustomDustAmbient amb = {0};
