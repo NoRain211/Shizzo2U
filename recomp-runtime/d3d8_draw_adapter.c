@@ -2133,7 +2133,8 @@ static void compact_vertices(RecompD3dPresenterDrawCommand *draw)
     for (uint32_t i = 0u; i < draw->index_count; ++i) used[index[i] / 64u] |= 1ull << (index[i] % 64u);
     uint8_t *vertices = scratch(5u, (size_t)draw->index_count * stride);
     uint16_t *indices = (uint16_t *)(void *)scratch(6u, (size_t)draw->index_count * sizeof *indices);
-    uint32_t count = 0u, set = 2166136261u;
+    // Seeded with the range's start: parts of one buffer can use alike vertices.
+    uint32_t count = 0u, set = 2166136261u ^ (uint32_t)(uintptr_t)source;
     for (uint32_t w = 0u; w < words; ++w) {
         set = (set ^ (uint32_t)used[w]) * 16777619u;
         set ^= set >> 15u;  // or the top bits of neighbouring halves cancel out

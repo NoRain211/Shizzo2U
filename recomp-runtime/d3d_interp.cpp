@@ -349,8 +349,8 @@ bool D3dFrameInterpolator::classify(const RecompD3dPresenterDrawCommand &draw, M
     } else {
         return false;
     }
-    match.index_hash = fnvMix(hash_memo_.hash(draw.index_bytes,
-        static_cast<size_t>(draw.index_count) * sizeof(uint16_t)), draw.interp_source.vertex_set);
+    match.index_hash = hash_memo_.hash(draw.index_bytes,
+        static_cast<size_t>(draw.index_count) * sizeof(uint16_t));
     if (draw.vertex_bytes != nullptr && vertexBytes(draw) != 0u) {
         match.vertex_hash = hash_memo_.hash(draw.vertex_bytes, vertexBytes(draw));
     }
