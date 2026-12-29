@@ -101,6 +101,17 @@ controllers SDL3 supports). The keyboard drives player 1:
     A = X    S = Y    Z = A    X = B
     Q = White    W = Black    E = Left trigger    R = Right trigger
 
+DOA4 stages (test): seven Dead or Alive 4 stages for Stage Select, made from
+your own DOA4 disc: Casino Street, Kyoto Room, Seaside Market (with the beach
+below it), Dojo, Opera House, The Crash Club and Temple Hall. This ZIP holds
+none of their data. Build the game first, then run this in the release folder
+with the path of your DOA4 ISO:
+
+    for s in cp kyr mk mk2 ny pol ray ts2; do python3 tools/convert_doa4_stage.py ~/DOA4.iso --stage $s --out mods/doa4-stages/stages/doa4-$s; done
+
+They are at the end of Stage Select, before Random. For online play both
+players need the same stages. Delete mods/doa4-stages to remove them.
+
 Online play (test, work in progress): DOA ONLINE on the main menu opens the
 game's own Xbox Live pages, which run on the project's server. The first
 start writes `live-identity.bin` to the play folder's `.recomp-storage`, next
