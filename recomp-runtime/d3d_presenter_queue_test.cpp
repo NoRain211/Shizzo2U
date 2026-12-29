@@ -188,6 +188,7 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 {
     presenter->display.discarded_presents.fetch_add(1u, std::memory_order_release);
 }
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *, const D3dCapturePacket *, bool) {}
 void d3d_backend_set_quality(float, uint32_t, bool, float) {}
 bool d3d_backend_quality_live() { return false; }
 void d3d_backend_set_display_mode(unsigned) {}

@@ -160,7 +160,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + ',"versusCpuLevel":' + $(if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { '8' } else { '"options"' }) + '}')
-foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'lighting', 'anisotropy', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'addedCostumes', 'christie', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
+foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'lighting', 'anisotropy', 'shadows', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'addedCostumes', 'christie', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -173,11 +173,11 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", lighting="realistic", aniso=True, vrr=True, fps=240,
+            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", lighting="realistic", aniso=True, shadows="map", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True,
                                                 ui_upscale=True, menu_categories=False)),
-                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", lighting="original", aniso=False, widescreen=False, vrr=False, fps=60,
+                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", lighting="original", aniso=False, shadows="original", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False,
                                                 ui_upscale=False, menu_categories=True))):
@@ -518,11 +518,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_UI_UPSCALE"], "0")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_MENU_CATEGORIES"], "0")
                 self.assertEqual(run(None, vrr=True, dump_textures="png", fps=120, lighting="realistic",
-                                     aniso=True), 0)
+                                     aniso=True, shadows="map"), 0)
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_VRR"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_FPS"], "120")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_LIGHTING"], "realistic")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_ANISOTROPY"], "1")
+                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_SHADOWS"], "map")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_TEXTURE_DUMP"], "png")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_LAUNCHER_SETTINGS"],
                                  str(root / "private/launcher.json"))

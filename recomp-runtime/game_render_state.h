@@ -20,6 +20,11 @@ extern "C" {
    sphere_address intersects the camera's view cone. */
 bool game_render_sphere_in_view_cone(uint32_t sphere_address);
 
+/* While set, the model draws see every bounding sphere as visible. Other
+   callers still get the real answer: a thrown accessory (0x53fba) comes to
+   rest once it leaves the view, which is game state. */
+extern bool game_render_draw_offscreen;
+
 /* 0x00286c00: binds a material record and updates dirty render-state shadows.
    When spec_spill_slot is non-zero, writes the pre-fade specular power there
    to preserve the original x86 argument-slot spill for lifted callers. */

@@ -155,6 +155,10 @@ typedef struct RecompD3dInterpSource {
     uint32_t vertex_set;
 } RecompD3dInterpSource;
 
+/* Drawn by fighter_draw, or by the queue flush after it, which holds the
+   fighters' translucent parts and also the stage's. */
+enum { RECOMP_D3D_FIGHTER_DRAW = 1, RECOMP_D3D_FIGHTER_QUEUE = 2 };
+
 typedef struct RecompD3dPresenterDrawCommand {
     RecompD3dCullMode cull_mode;
     /* D24 depth-buffer units and slope factor, resolved by the adapter. */
@@ -183,7 +187,7 @@ typedef struct RecompD3dPresenterDrawCommand {
     const void *index_bytes;
     /* World-view-projection rows, already composed by the adapter. */
     float transform[16];
-    /* The guest projection these were composed with, for
+    /* The guest projection these were composed with, for the shadows'
        view-space reconstruction; zeros when the draw carries none. */
     float projection[16];
     /* View times projection of a fixed-function draw, the camera that motion
@@ -204,6 +208,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     float blend_transforms[3][16];
     uint32_t blend_weight_count;
     bool has_transform;
+    /* RECOMP_D3D_FIGHTER_*, or 0 for the stage and everything else. */
+    uint8_t fighter;
     /* Depth, stencil, and alpha-test state for this draw, already decoded by
        the render-state model so the presenter never sees a method number. */
     RecompD3dDepthState depth;
@@ -489,14 +495,24 @@ typedef enum RecompD3dLightingMode {
     RECOMP_D3D_LIGHTING_REALISTIC = 1u,
 } RecompD3dLightingMode;
 
+typedef enum RecompD3dShadowsMode {
+    RECOMP_D3D_SHADOWS_ORIGINAL = 0u,
+    RECOMP_D3D_SHADOWS_MAP = 1u,
+} RecompD3dShadowsMode;
+
 void recomp_d3d_presenter_set_lighting_mode(uint32_t mode);
 /* Opt-in anisotropic filtering on 3D textured draws (0 or 1 = original, 2-16 = AF with
    trilinear mip override so point-mip stage floors sharpen). Starts from RECOMP_D3D_ANISOTROPY. */
 void recomp_d3d_presenter_set_anisotropy(uint32_t max_aniso);
-/* The RECOMP_D3D_LIGHTING and _ANISOTROPY spellings, shared by the
+/* Opt-in dynamic directional shadow map (RECOMP_D3D_SHADOWS=map). */
+void recomp_d3d_presenter_set_shadows_mode(uint32_t mode);
+/* The guest can skip its stencil pass only while the renderer has a usable map. */
+bool recomp_d3d_presenter_shadow_active(void);
+/* The RECOMP_D3D_LIGHTING / _SHADOWS / _ANISOTROPY spellings, shared by the
    presenter's startup defaults and the runner's overrides; a null value reads as unset.
-   Lighting returns the enum value above; anisotropy returns 0 or 2-16. */
+   Lighting and shadows return the enum value above; anisotropy returns 0 or 2-16. */
 uint32_t recomp_d3d_parse_lighting(const char *value);
+uint32_t recomp_d3d_parse_shadows(const char *value);
 uint32_t recomp_d3d_parse_anisotropy(const char *value);
 
 /* PC Settings Frame Rate: presenter-side semantic frame interpolation

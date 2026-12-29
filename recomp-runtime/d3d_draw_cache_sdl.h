@@ -28,11 +28,11 @@ struct DrawLookup {
 };
 
 // Whether r was resolved in this packet replay and nothing it names has retired since.
-bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, uint32_t lighting_mode, uint32_t anisotropy)
+bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, uint32_t lighting_state, uint32_t anisotropy)
 {
     return r.serial != 0u && r.serial == presenter->replay_serial &&
         r.generation == presenter->resource_generation &&
-        r.lighting_mode == lighting_mode && r.anisotropy == anisotropy;
+        r.lighting_state == lighting_state && r.anisotropy == anisotropy;
 }
 
 /* Takes the record d3d_backend_replay_draw named for this draw and finds what
@@ -51,11 +51,11 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     // Counted draws feed a visibility test, and offscreen draws resolve and track their targets.
     lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen && !recomp_texture_pack_frame_dumping();
     if (!lookup.cacheable) return lookup;
-    const uint32_t lighting_mode = recomp_d3d_draw_lighting_mode();
+    const uint32_t lighting_state = recomp_d3d_draw_lighting_state();
     const uint32_t anisotropy = recomp_d3d_draw_anisotropy();
     if (lookup.slot != nullptr) {
         const ReplayDraw &slot = *lookup.slot;
-        if (fresh(presenter, slot.resolved, lighting_mode, anisotropy) && slot.fvf == draw.fvf &&
+        if (fresh(presenter, slot.resolved, lighting_state, anisotropy) && slot.fvf == draw.fvf &&
             slot.primitive_type == draw.primitive_type && slot.index_count == draw.index_count &&
             slot.vertex_count == draw.vertex_count && slot.vertex_stride == draw.vertex_stride) {
             lookup.cached = &slot.resolved;
@@ -64,7 +64,7 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     lookup.consecutive = draw.program_count == 0u;
     if (!lookup.consecutive) return lookup;
     LastDraw &last = presenter->last_draw;
-    lookup.same_state = last.valid && last.lighting_mode == lighting_mode && last.anisotropy == anisotropy &&
+    lookup.same_state = last.valid && last.lighting_state == lighting_state && last.anisotropy == anisotropy &&
         recompD3dSameDrawState(draw, last.draw);
     if (last.valid && last.index < presenter->replay_draws.size()) {
         ReplayDraw &previous = presenter->replay_draws[last.index];
@@ -76,11 +76,11 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
         last.valid = lookup.slot == nullptr || lookup.slot->next_serial != presenter->replay_serial ||
             lookup.slot->next_same_state;
         if (last.valid) recompD3dCopyDrawCommandForSubmit(last.draw, draw);
-        last.lighting_mode = lighting_mode;
+        last.lighting_state = lighting_state;
         last.anisotropy = anisotropy;
         last.resolved.serial = 0u;
         last.constants_valid = false;
-    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, lighting_mode, anisotropy)) {
+    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, lighting_state, anisotropy)) {
         lookup.cached = &last.resolved;
     }
     return lookup;
@@ -105,7 +105,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     const RecompD3dVertexLayout &layout, bool track_host, BoundTarget &bound, ResolvedDraw &out)
 {
     // Read before their use: the game thread can change them during the draw, which leaves it stale.
-    out.lighting_mode = recomp_d3d_draw_lighting_mode();
+    out.lighting_state = recomp_d3d_draw_lighting_state();
     out.anisotropy = recomp_d3d_draw_anisotropy();
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     SDL_GPUPrimitiveType primitive;
@@ -237,6 +237,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     bindings.textures[4] = sidecars.normal != nullptr ? sidecars.normal : presenter->white_texture;
     bindings.textures[5] = sidecars.material != nullptr ? sidecars.material : presenter->white_texture;
     bindings.textures[6] = sidecars.emissive != nullptr ? sidecars.emissive : presenter->white_texture;
+    bindings.textures[7] = presenter->white_texture;  // applyShadowForward binds the live shadow map
     bindings.samplers[0] = draw.four_tap_filter || draw.has_alpha_mask ||
             (draw.program_count && (!draw.address_u || !draw.address_v))
         ? presenter->filter_sampler
@@ -260,6 +261,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     bindings.samplers[4] = bindings.samplers[0];
     bindings.samplers[5] = bindings.samplers[0];
     bindings.samplers[6] = bindings.samplers[0];
+    bindings.samplers[7] = presenter->point_sampler;
     // The LOD bias each chosen sampler carries; Metal applies it in the shader.
     const auto biasOf = [&](unsigned slot, float bias) {
         bindings.sampler_bias[slot] = bindings.samplers[slot] == presenter->filter_sampler ||

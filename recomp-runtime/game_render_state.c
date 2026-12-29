@@ -389,9 +389,15 @@ bool game_render_sphere_in_view_cone(uint32_t sphere_address)
     }
 }
 
+bool game_render_draw_offscreen;
+
 static void sphere_in_view_cone(void)
 {
-    kernel_return_caller_cleanup(
+    /* The model draw functions, 0x2878b0 to 0x2890f0. */
+    const uint32_t caller = *recomp_memory_u32(recomp_runtime.registers.esp);
+    const bool model_draw = caller >= 0x002878b0u && caller < 0x002890f0u;
+
+    kernel_return_caller_cleanup((game_render_draw_offscreen && model_draw) ||
         game_render_sphere_in_view_cone(recomp_runtime.registers.ecx) ? 1u : 0u);
 }
 

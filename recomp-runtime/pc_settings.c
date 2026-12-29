@@ -190,7 +190,7 @@ static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_
     COUNT(RECOMP_PC_SHARPNESS), 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
     101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES), 3u, 4u, 2u, 2u,
     RECOMP_VS_CPU_LEVEL_CHOICES, 2u, RECOMP_PC_CHAT_VOLUMES, 1u, /* the microphone's Default; choices_of counts the devices */
-    RECOMP_INPUT_SOCD_MODES, COUNT(RECOMP_PC_DEADZONES), 2u};
+    RECOMP_INPUT_SOCD_MODES, COUNT(RECOMP_PC_DEADZONES), 2u, 2u};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -215,12 +215,14 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_SOCD] = true,
     [RECOMP_PC_STICK_DEADZONE] = true,
     [RECOMP_PC_ANISOTROPY] = true,
+    [RECOMP_PC_SHADOWS] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      RECOMP_PC_FPS, RECOMP_PC_ANISOTROPY, -1, -1, -1},
-    {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_LIGHTING, -1, -1, -1, -1, -1, -1},
+    {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_LIGHTING, RECOMP_PC_SHADOWS,
+     -1, -1, -1, -1, -1},
     {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
      RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, RECOMP_PC_VOICE_CHAT, RECOMP_PC_CHAT_VOLUME,
      RECOMP_PC_MICROPHONE, -1},
@@ -246,7 +248,7 @@ static bool live[PC_ROWS], after_online[PC_ROWS];
    row shows when it has no name, and the selected setting's help line, which
    format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + 2 + RECOMP_PC_CHAT_VOLUMES + 1 + RECOMP_INPUT_SOCD_MODES + COUNT(RECOMP_PC_DEADZONES) + 2,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + 2 + RECOMP_PC_CHAT_VOLUMES + 1 + RECOMP_INPUT_SOCD_MODES + COUNT(RECOMP_PC_DEADZONES) + 2 + 2,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,

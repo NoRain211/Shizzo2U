@@ -85,8 +85,8 @@ bool runMotion(RecompD3dPresenter *presenter)
     presenter->segment.depth_copy = nullptr;
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
     if (commands == nullptr) return false;
-    if (copy) resolveDepthCopy(presenter);
-    else flushPendingClearFor(presenter, presenter->main_depth);
+    if (copy && !resolveDepthCopy(presenter)) return false;
+    if (!copy) flushPendingClearFor(presenter, presenter->main_depth);
     const RecompMotionConstants constants =
         recomp_motion_constants(presenter->motion_camera, presenter->motion_previous);
     const SDL_GPUTextureSamplerBinding depth = {copy ? presenter->msaa_depth_copy_resolved : presenter->main_depth,

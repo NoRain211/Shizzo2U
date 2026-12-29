@@ -31,7 +31,7 @@ bool ensureMotion(RecompD3dPresenter *presenter)
         kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
         "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "motion",
         &presenter->motion_vertex_shader);
-    // An unsized Texture2DMS needs shader model 4.1.
+    // An unsized Texture2DMS needs shader model 4.1, as the shadow depth reads do.
     if (SUCCEEDED(result)) {
         result = createCachedPixelShader(presenter->device,
             motion_source, sizeof motion_source - 1u,
@@ -213,6 +213,8 @@ void keepGuestFrame(RecompD3dPresenter *presenter)
 /* What submitPresent leaves for the next frame, without its flip. */
 void discardFrame(RecompD3dPresenter *presenter)
 {
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
     keepGuestFrame(presenter);
     recomp_texture_pack_end_frame();
     presenter->pack_frame_started = false;

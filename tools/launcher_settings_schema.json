@@ -153,6 +153,19 @@
       {"value": true, "label": "16x"}
     ]
   },
+  "shadows": {
+    "page": "Video",
+    "label": "Dynamic Shadows",
+    "description": "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
+    "type": "enum",
+    "default": "original",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "original", "label": "Original"},
+      {"value": "map", "label": "Shadow Map"}
+    ]
+  },
   "uiUpscale": {
     "page": "Video",
     "label": "UI Upscaling",

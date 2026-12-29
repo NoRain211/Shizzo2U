@@ -196,7 +196,13 @@ int main()
     ok &= expect_flag("lit-per-pixel", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-per-pixel-relight",
         source.find("float3 p_n = normalize(input.pixel_normal.xyz);") != std::string::npos &&
-        source.find("realistic_lights(p_n * input.pixel_normal.w") != std::string::npos, true);
+        source.find("fixed_lights(p_n * input.pixel_normal.w") != std::string::npos, true);
+    // The forward fighter shadow samples on the smooth normal, before any normal map perturbs it.
+    const size_t char_shadow_at = source.find("float sun_vis = recomp_char_shadow(p_n, input.pixel_world);");
+    ok &= expect_flag("lit-per-pixel-forward-shadow", char_shadow_at != std::string::npos &&
+        char_shadow_at < source.find("pack_normal.Sample(guest_sampler") &&
+        source.find("Texture2D<float> shadow_map : register(t7);") != std::string::npos &&
+        source.find("SamplerState shadow_sampler : register(s3);") != std::string::npos, true);
     // A pack's maps sample the projected coordinate, as the texture itself does.
     {
         RecompD3dDrawShaderKey textured{0x112u, 0u, nullptr, false, false, false, false};
@@ -209,7 +215,7 @@ int main()
     lit.per_pixel_lighting = false;
     ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);
-    ok &= expect_flag("lit-vertex-lights", source.find("fixed_lights(n, world_pos, rgb, spec);") != std::string::npos, true);
+    ok &= expect_flag("lit-vertex-lights", source.find("fixed_lights(n, world_pos, 1.0f, rgb, spec);") != std::string::npos, true);
     const size_t ps_at = source.find("float4 ps_main(");
     ok &= expect_flag("lit-vertex-ps-no-lights", ps_at != std::string::npos && source.find("fixed_lights", ps_at) == std::string::npos, true);
     ok &= expect_flag("no-projected-eye-default", source.find("projected_eye") == std::string::npos, true);
@@ -263,8 +269,9 @@ int main()
     ok &= expect_flag("native-slope-4k", near(recomp_d3d_native_slope_bias(-0.25f, 4.0f, 4.5f), -1.125f), true);
     ok &= expect_flag("native-slope-wide", near(recomp_d3d_native_slope_bias(0.5f, 3.0f, 2.0f), 1.5f), true);
 
-    /* Only lit fixed-function draws with normals bind the per-pixel lighting variant. */
-    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
+    /* Only lit fixed-function draws with normals bind the per-pixel lighting variant; Shadows: Map
+       turns it on in Original lighting. */
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
     reset();
     draw.fvf = 0x112u;
     draw.directional.enabled = false;
@@ -274,10 +281,10 @@ int main()
     draw.fvf = 0x142u;
     ok &= expect_flag("ppl-diffuse-fvf", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
     draw.fvf = 0x112u;
-    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
     ok &= expect_flag("ppl-disabled", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
 
-    /* Realistic lighting enables per-pixel lighting, emits realistic_lights, packs raster_bias.w=1
+    /* Realistic lighting enables per-pixel lighting, emits realistic_lights, packs raster_bias.w=2
        and extracts the camera world eye position from draw.interp_view. */
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     ok &= expect_flag("realistic-uses-ppl", recomp_d3d_draw_uses_per_pixel_lighting(draw), true);
@@ -308,22 +315,56 @@ int main()
         target.scale_x = target.scale_y = 1.0f;
         RecompD3dDrawConstants c{};
         ok &= expect_flag("realistic-constants", recomp_d3d_draw_constants(rdraw, rlayout, target, false, false, c), true);
-        ok &= expect_flag("realistic-bias-w", near(c.core[147], 1.0f), true);
+        ok &= expect_flag("realistic-bias-w", near(c.core[147], 2.0f), true);
         const float *eye = c.lighting + kRecompD3dDrawEyeOffset;
         ok &= expect_flag("realistic-eye-pos", near(eye[0], 1.0f) && near(eye[1], 2.0f) &&
             near(eye[2], -5.0f) && near(eye[3], 1.0f), true);
     }
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
 
-    /* The live anisotropy setter clamps/round-trips cleanly. */
+    /* Live setters for anisotropy and shadows clamp/round-trip cleanly. */
     recomp_d3d_presenter_set_anisotropy(16u);
     ok &= expect_flag("aniso-16", recomp_d3d_draw_anisotropy() == 16u, true);
     recomp_d3d_presenter_set_anisotropy(0u);
     ok &= expect_flag("aniso-0", recomp_d3d_draw_anisotropy() == 0u, true);
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+    ok &= expect_flag("shadows-map", recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP, true);
+    ok &= expect_flag("stencil until first map", recomp_d3d_presenter_shadow_active(), false);
+    recomp_d3d_publish_shadow_map(true);
+    ok &= expect_flag("map replaces stencil", recomp_d3d_presenter_shadow_active(), true);
+    recomp_d3d_publish_shadow_map(false);
+    ok &= expect_flag("stencil after map loss", recomp_d3d_presenter_shadow_active(), false);
+    /* Shadows: Map relights fighters per pixel even in Original lighting, and the
+       forward shadow constants start off until the presenter has a map. */
+    ok &= expect_flag("shadows-map-per-pixel", recomp_d3d_draw_per_pixel_lighting(), true);
+    {
+        RecompD3dPresenterDrawCommand sdraw{};
+        sdraw.fvf = 0x112u;
+        sdraw.directional.enabled = true;
+        sdraw.directional.count = 1u;
+        RecompD3dVertexLayout slayout{};
+        recomp_d3d_fvf_layout(sdraw.fvf, &slayout);
+        RecompD3dDrawTargetState target{};
+        target.viewport[2] = 640.0f; target.viewport[3] = 480.0f;
+        target.scale_x = target.scale_y = 1.0f;
+        RecompD3dDrawConstants c{};
+        std::fill(std::begin(c.lighting), std::end(c.lighting), 7.0f);
+        ok &= expect_flag("shadow-forward-constants", recomp_d3d_draw_constants(sdraw, slayout, target, false, false, c), true);
+        ok &= expect_flag("shadow-forward-pixel", c.has_pixel_lighting && near(c.core[147], 1.0f), true);
+        bool zeroed = true;
+        for (uint32_t i = kRecompD3dDrawShadowOffset; i < kRecompD3dDrawLightingFloats; ++i) zeroed &= c.lighting[i] == 0.0f;
+        ok &= expect_flag("shadow-forward-zeroed", zeroed, true);
+    }
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+
     /* One spelling per environment value, shared by the presenter defaults and the runner. */
     ok &= expect_flag("parse-lighting", recomp_d3d_parse_lighting("realistic") == RECOMP_D3D_LIGHTING_REALISTIC &&
         recomp_d3d_parse_lighting("on") == RECOMP_D3D_LIGHTING_ORIGINAL &&
         recomp_d3d_parse_lighting(nullptr) == RECOMP_D3D_LIGHTING_ORIGINAL, true);
+    ok &= expect_flag("parse-shadows", recomp_d3d_parse_shadows("map") == RECOMP_D3D_SHADOWS_MAP &&
+        recomp_d3d_parse_shadows("1") == RECOMP_D3D_SHADOWS_MAP && recomp_d3d_parse_shadows("on") == RECOMP_D3D_SHADOWS_MAP &&
+        recomp_d3d_parse_shadows("off") == RECOMP_D3D_SHADOWS_ORIGINAL &&
+        recomp_d3d_parse_shadows(nullptr) == RECOMP_D3D_SHADOWS_ORIGINAL, true);
     ok &= expect_flag("parse-aniso", recomp_d3d_parse_anisotropy("on") == 16u &&
         recomp_d3d_parse_anisotropy("1") == 16u && recomp_d3d_parse_anisotropy("4") == 4u &&
         recomp_d3d_parse_anisotropy("64") == 16u && recomp_d3d_parse_anisotropy("off") == 0u &&

@@ -1887,6 +1887,7 @@ static bool projected_add_stages(uint32_t device)
 }
 
 static uint32_t draw_submitted;
+uint8_t recomp_d3d8_drawing_fighter;
 
 /* 2D art at a larger size: the presenter keeps a draw's samples inside its
    texcoords' box (d3d_draw_shader.cpp), which only works when the draw is one
@@ -2174,8 +2175,8 @@ static bool attach_draw_transforms(uint32_t device, bool program,
     const RecompD3dVertexLayout *layout, RecompD3dPresenterDrawCommand *draw)
 {
     if (layout->pretransformed) return true;
-    /* The projection alone, for view-space reconstruction: a composed
-       world-view-projection cannot give back near and far. Program draws use
+    /* The projection alone, for view-space reconstruction
+       (shadows): a composed world-view-projection cannot give back near and far. Program draws use
        the same device projection, so it is captured for them too. */
     recomp_guest_load(draw->projection, device + 0xca0u, sizeof draw->projection);
     const uint32_t projection_nonfinite = count_nonfinite(draw->projection, 16u);
@@ -2397,6 +2398,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     RecompD3dPresenterDrawCommand *draw = &draw_command_scratch.data.draw;
     zero_draw_command(draw);
     draw->target = target;
+    draw->fighter = recomp_d3d8_drawing_fighter;
     draw->fvf = *recomp_memory_u32(device + 0x798u);
     const bool program = (draw->fvf & 1u) != 0u;
     if (program) attach_program(device, draw, &draw_program_scratch);

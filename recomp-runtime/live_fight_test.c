@@ -47,6 +47,8 @@ static uint8_t frontend_active_pad;
 static uint8_t stencil_shadow_flag;
 /* 0x8a3a00..0x8a3d00: the match's ranking points and streak from before it. */
 static uint8_t match_ram[0x300];
+static bool shadow_active;
+bool recomp_d3d_presenter_shadow_active(void) { return shadow_active; }
 /* 0xe65a98: g_video_mode_flags (bit 0 = widescreen). */
 static uint32_t video_mode_flags;
 /* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
@@ -280,6 +282,7 @@ void sub_0005A740(void)
 void sub_000632E0(void)
 {
     ++stencil_shadow_body_calls;
+    *recomp_memory(0x00854de0u, 1u) = 0u;  /* the guest consumes it before drawing */
     recomp_runtime.registers.esp += 4u;
 }
 
@@ -702,7 +705,6 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000376d0u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) == NULL);
-    CHECK(recomp_live_fight_lookup(0x000632e0u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00053680u) == NULL);
 
     /* Loopback (session enabled, Live off): Live lockstep stays NULL while
@@ -718,7 +720,6 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000376d0u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) != NULL);
-    CHECK(recomp_live_fight_lookup(0x000632e0u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00053680u) != NULL);
     CHECK(recomp_live_fight_lookup(0x0005b9c0u) == NULL); /* secondary fighter draw stays unskipped */
 
@@ -887,29 +888,36 @@ static void test_hidden_draw_skips(void)
 
     /* fighter_stencil_shadow_draw_hook (0x000632e0): clears u8[0x00854de0] = 0 on skip. */
     {
-        const RecompFunction stencil = recomp_live_fight_lookup(0x000632e0u);
-        CHECK(stencil != NULL);
-        if (stencil != NULL) {
-            skip_hidden_draw = false;
-            stencil_shadow_body_calls = 0u;
-            stencil_shadow_flag = 1u;
-            recomp_runtime.registers.esp = 0x1040u;
-            stencil();
-            CHECK(stencil_shadow_body_calls == 1u);
-            CHECK(stencil_shadow_flag == 1u);
-            CHECK(recomp_runtime.registers.esp == 0x1044u);
+        skip_hidden_draw = false;
+        stencil_shadow_body_calls = 0u;
+        stencil_shadow_flag = 1u;
+        recomp_runtime.registers.esp = 0x1040u;
+        recomp_fighter_ground_shadow();
+        CHECK(stencil_shadow_body_calls == 1u);
+        CHECK(stencil_shadow_flag == 0u);
+        CHECK(recomp_runtime.registers.esp == 0x1044u);
 
-            skip_hidden_draw = true;
-            stencil_shadow_flag = 1u;
-            recomp_runtime.registers.esp = 0x1040u;
-            stencil();
-            CHECK(stencil_shadow_body_calls == 1u);
-            CHECK(stencil_shadow_flag == 0u);
-            CHECK(recomp_runtime.registers.esp == 0x1044u);
-        }
+        skip_hidden_draw = true;
+        stencil_shadow_flag = 1u;
+        recomp_runtime.registers.esp = 0x1040u;
+        recomp_fighter_ground_shadow();
+        CHECK(stencil_shadow_body_calls == 1u);
+        CHECK(stencil_shadow_flag == 0u);
+        CHECK(recomp_runtime.registers.esp == 0x1044u);
     }
 
     skip_hidden_draw = false;
+    session_enabled = false;
+    /* Offline, losing a map must restore the original draw. */
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        shadow_active = pass == 0u;
+        stencil_shadow_flag = 1u;
+        stencil_shadow_body_calls = 0;
+        recomp_runtime.registers.esp = 0x1040u;
+        recomp_fighter_ground_shadow();
+        CHECK(stencil_shadow_body_calls == pass);
+        CHECK(stencil_shadow_flag == 0u && recomp_runtime.registers.esp == 0x1044u);
+    }
 }
 
 static void test_camera_pick_move_camera(void)

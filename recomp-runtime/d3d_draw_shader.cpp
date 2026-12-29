@@ -77,6 +77,9 @@ constexpr char kDrawShaderPrologue[] =
     "    float4 light_specular[8];\n"
     "    float4 light_view;\n"
     "    float4 light_eye_pos;\n"
+    "    row_major float4x4 shadow_light_vp;\n"
+    "    float4 shadow_params;\n"
+    "    float4 shadow_sun;\n"
     "}\n"
     "cbuffer ExtraTransform : register(b3) {\n"
     "    row_major float4x4 reflection_world_view;\n"
@@ -100,6 +103,8 @@ constexpr char kDrawShaderPrologue[] =
     "Texture2D pack_normal : register(t4);\n"
     "Texture2D pack_material : register(t5);\n"
     "Texture2D pack_emissive : register(t6);\n"
+    "Texture2D<float> shadow_map : register(t7);\n"
+    "SamplerState shadow_sampler : register(s3);\n"
     /* A 2D draw samples only inside its own piece of the texture sheet. */
     "float2 clamp_uv(float2 uv) { return uv_clamp.z >= uv_clamp.x ? clamp(uv, uv_clamp.xy, uv_clamp.zw) : uv; }\n";
 
@@ -514,12 +519,32 @@ int buildDrawShaderSource(
             : "");
 }
 
-/* fixed_lights is the Xbox's own lighting, per vertex. Realistic lighting
-   (raster_bias.w) reruns those lights on the interpolated normal with linear-space
+/* Per-pixel lighting (raster_bias.w == 1) reruns Xbox lights on the
+   interpolated normal; Realistic mode (raster_bias.w > 1.5) adds linear-space
    wrap diffuse, hemisphere ambient fill, local-viewer GGX/Fresnel specular,
    and soft filmic highlight roll-off. */
+/* recomp_char_shadow samples the forward shadow map (d3d_shadow.h) on the smooth
+   interpolated normal, so a lit fighter never takes the flat screen-space pass;
+   the minimum clearance (~27 cm) keeps limbs and pose lag from self-shadowing. */
 constexpr char kDrawLightFunctions[] =
-    "void fixed_lights(float3 n, float3 world_pos, out float3 rgb, out float3 spec) {\n"
+    "float recompShadowMapAt(float2 uv) { return shadow_map.SampleLevel(shadow_sampler, uv, 0.0f).x; }\n"
+    RECOMP_SHADOW_PCF_HLSL
+    "float recomp_char_shadow(float3 smooth_n, float3 world_pos) {\n"
+    "        if (shadow_params.x < 0.5f) return 1.0f;\n"
+    "        float3 sp = world_pos + smooth_n * (shadow_params.z * 3.0f) + shadow_sun.xyz * (shadow_params.z * 4.0f);\n"
+    "        float4 lp = mul(float4(sp, 1.0f), shadow_light_vp);\n"
+    "        float2 suv = lp.xy * float2(0.5f, -0.5f) + 0.5f;\n"
+    "        if (suv.x <= 0.0f || suv.x >= 1.0f || suv.y <= 0.0f || suv.y >= 1.0f || lp.z <= 0.0f || lp.z >= 1.0f) return 1.0f;\n"
+    "        float edge = saturate(min(min(suv.x, 1.0f - suv.x), min(suv.y, 1.0f - suv.y)) * 8.0f);\n"
+    "        float bias = max(0.0038f, shadow_params.z * 5.0f * shadow_params.w);\n"
+    "        float occ = recompShadowOcclusion(suv, lp.z - bias, shadow_params.y);\n"
+    "        return 1.0f - occ * edge;\n"
+    "}\n"
+    /* Only the sun's diffuse and specular dim in shadow; ambient and fill stay. */
+    "float recomp_sun_scale(float3 l, float is_point, float sun_vis) {\n"
+    "        return is_point < 0.5f && dot(l, shadow_sun.xyz) > 0.85f * length(l) ? lerp(shadow_sun.w, 1.0f, sun_vis) : 1.0f;\n"
+    "}\n"
+    "void fixed_lights(float3 n, float3 world_pos, float sun_vis, out float3 rgb, out float3 spec) {\n"
     "        rgb=directional_base.rgb; spec=0;\n"
     "        uint count=(uint)directional_flags.z;\n"
     "        bool want_spec=light_view.w > 0;\n"
@@ -534,19 +559,20 @@ constexpr char kDrawLightFunctions[] =
     "                l = d > 0 ? l * rcp(d) : float3(0,0,0);\n"
     "            }\n"
     "            float ndl = dot(n,l);\n"
-    "            rgb += (directional_material.rgb * directional_colors[i].rgb * max(0.0f,ndl) + light_ambient[i].rgb) * atten;\n"
+    "            float sun_k = recomp_sun_scale(l, light_positions[i].w, sun_vis);\n"
+    "            rgb += (directional_material.rgb * directional_colors[i].rgb * max(0.0f,ndl) * sun_k + light_ambient[i].rgb) * atten;\n"
     "            if (want_spec && ndl > 0.0f && any(light_specular[i].rgb > 0.0f)) {\n"
     "                float3 h = l + light_view.xyz;\n"
     "                float h2 = dot(h, h);\n"
     "                float ndh = h2 > 0.0f ? dot(n, h) * rsqrt(h2) : 0.0f;\n"
-    "                if (ndh > 0.0f) spec += atten*light_specular[i].rgb*pow(ndh,light_view.w);\n"
+    "                if (ndh > 0.0f) spec += atten*sun_k*light_specular[i].rgb*pow(ndh,light_view.w);\n"
     "            }\n"
     "        }\n"
     "}\n"
     "float3 rl_to_lin(float3 c) { float3 m = max(c, 0.0f); return m * m; }\n"
     "float3 rl_to_srgb(float3 c) { return sqrt(max(c, 0.0f)); }\n"
     "float3 rl_filmic(float3 x) { return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f)); }\n"
-    "void realistic_lights(float3 n_in, float3 world_pos, float3 mat_p, out float3 rgb, out float3 spec) {\n"
+    "void realistic_lights(float3 n_in, float3 world_pos, float3 mat_p, float sun_vis, out float3 rgb, out float3 spec) {\n"
     "        float n_len = length(n_in);\n"
     "        float3 n = n_len > 1e-6f ? n_in / n_len : float3(0, 1, 0);\n"
     "        float3 v = light_eye_pos.w > 0.5f ? light_eye_pos.xyz - world_pos : light_view.xyz;\n"
@@ -583,7 +609,9 @@ constexpr char kDrawLightFunctions[] =
     "            float wrap_ndl = saturate((raw_ndl + 0.12f) / 1.12f);\n"
     "            float ndl = saturate(raw_ndl);\n"
     "            float3 lc = rl_to_lin(directional_colors[i].rgb);\n"
-    "            diff_lin += (mat_lin * (1.0f - metallic * 0.75f) * lc * wrap_ndl + rl_to_lin(light_ambient[i].rgb) * mat_ao) * atten;\n"
+    "            float sun_k = recomp_sun_scale(l, light_positions[i].w, sun_vis);\n"
+    "            sun_k *= sun_k;\n"
+    "            diff_lin += (mat_lin * (1.0f - metallic * 0.75f) * lc * wrap_ndl * sun_k + rl_to_lin(light_ambient[i].rgb) * mat_ao) * atten;\n"
     "            if (ndl > 0.0f) {\n"
     "                float3 h = l + v;\n"
     "                float h2 = dot(h, h);\n"
@@ -599,7 +627,7 @@ constexpr char kDrawLightFunctions[] =
     "                float3 sc = want_spec && any(light_specular[i].rgb > 0.0f)\n"
     "                    ? rl_to_lin(light_specular[i].rgb)\n"
     "                    : lerp(lc * (mat_p.y >= 0.0f ? 0.28f : 0.14f), mat_lin * lc, metallic);\n"
-    "                spec_lin += atten * sc * min(brdf * ndl * 1.35f, 1.5f);\n"
+    "                spec_lin += atten * sun_k * sc * min(brdf * ndl * 1.35f, 1.5f);\n"
     "            }\n"
     "        }\n"
     "        spec_lin += amb_lin * fresnel_rim * lerp(0.08f, 0.22f, metallic);\n"
@@ -612,6 +640,7 @@ constexpr char kDrawLightFunctions[] =
 constexpr char kDrawPixelRelight[] =
     "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
     "        float3 p_n = normalize(input.pixel_normal.xyz);\n"
+    "        float sun_vis = recomp_char_shadow(p_n, input.pixel_world);\n"
     "        float2 p_uv = clamp_uv(input.texcoord * texture_flags.xy);\n"
     "        if (material_flags.x > 0.5f) {\n"
     "            float3 dp1 = ddx(input.pixel_world);\n"
@@ -641,7 +670,15 @@ constexpr char kDrawPixelRelight[] =
     "            else p_mat = float3(1.0f, clamp(ms.r, 0.06f, 0.98f), 0.0f);\n"
     "        }\n"
     "        float3 rgb, spec;\n"
-    "        realistic_lights(p_n * input.pixel_normal.w, input.pixel_world, p_mat, rgb, spec);\n"
+    "        if (raster_bias.w > 1.5f)\n"
+    "            realistic_lights(p_n * input.pixel_normal.w, input.pixel_world, p_mat, sun_vis, rgb, spec);\n"
+    "        else {\n"
+    "            fixed_lights(p_n * input.pixel_normal.w, input.pixel_world, sun_vis, rgb, spec);\n"
+    "            if (material_flags.y > 0.5f) {\n"
+    "                rgb *= lerp(1.0f, p_mat.x, 0.5f);\n"
+    "                spec *= saturate(1.2f - p_mat.y);\n"
+    "            }\n"
+    "        }\n"
     "        input.color.rgb = saturate(rgb);\n"
     "        input.lit_specular = saturate(spec);\n"
     "    }\n";
@@ -715,7 +752,7 @@ bool recomp_d3d_draw_shader_source(
         // A per-pixel draw lights in ps_main unless raster_bias.w is off or its normal is zero.
         lighting += pipeline.per_pixel_lighting ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
         lighting += "            float3 rgb, spec;\n"
-            "            fixed_lights(n, world_pos, rgb, spec);\n"
+            "            fixed_lights(n, world_pos, 1.0f, rgb, spec);\n"
             "            output.color.rgb=saturate(rgb);\n"
             "            output.lit_specular=saturate(spec);\n"
             "        }\n"
@@ -873,6 +910,8 @@ namespace {
 // -1 until the first draw or setter: env vars are read then, after the host set them.
 std::atomic<int> lighting_mode{-1};
 std::atomic<int> anisotropy_level{-1};
+std::atomic<int> shadows_mode{-1};
+std::atomic<bool> shadow_available{false};
 std::atomic<int> smooth_normals_env{-1};
 
 uint32_t currentLightingMode()
@@ -884,6 +923,25 @@ uint32_t currentLightingMode()
         if (!lighting_mode.compare_exchange_strong(unset, mode, std::memory_order_relaxed)) mode = unset;
     }
     return static_cast<uint32_t>(mode);
+}
+
+uint32_t currentShadowsMode()
+{
+    int mode = shadows_mode.load(std::memory_order_relaxed);
+    if (mode < 0) {
+        mode = static_cast<int>(recomp_d3d_parse_shadows(std::getenv("RECOMP_D3D_SHADOWS")));
+        int unset = -1;
+        if (!shadows_mode.compare_exchange_strong(unset, mode, std::memory_order_relaxed)) mode = unset;
+    }
+    return static_cast<uint32_t>(mode);
+}
+
+/* Realistic lighting is per pixel. Shadows: Map lights fighters per pixel even in
+   Original lighting, so they take the forward shadow (recomp_char_shadow) instead
+   of the screen-space pass. */
+bool perPixelLighting()
+{
+    return currentLightingMode() == RECOMP_D3D_LIGHTING_REALISTIC || currentShadowsMode() == RECOMP_D3D_SHADOWS_MAP;
 }
 
 bool smoothNormalsEnv()
@@ -916,6 +974,12 @@ uint32_t recomp_d3d_parse_lighting(const char *value)
         ? RECOMP_D3D_LIGHTING_REALISTIC : RECOMP_D3D_LIGHTING_ORIGINAL;
 }
 
+uint32_t recomp_d3d_parse_shadows(const char *value)
+{
+    return value != nullptr && (std::strcmp(value, "map") == 0 || std::strcmp(value, "1") == 0 ||
+        std::strcmp(value, "on") == 0) ? RECOMP_D3D_SHADOWS_MAP : RECOMP_D3D_SHADOWS_ORIGINAL;
+}
+
 uint32_t recomp_d3d_parse_anisotropy(const char *value)
 {
     if (value == nullptr || value[0] == '\0' || std::strcmp(value, "0") == 0 || std::strcmp(value, "off") == 0)
@@ -934,7 +998,7 @@ void recomp_d3d_presenter_set_lighting_mode(uint32_t mode)
 
 bool recomp_d3d_draw_per_pixel_lighting()
 {
-    return currentLightingMode() == RECOMP_D3D_LIGHTING_REALISTIC;
+    return perPixelLighting();
 }
 
 uint32_t recomp_d3d_draw_lighting_mode()
@@ -956,6 +1020,28 @@ void recomp_d3d_presenter_set_anisotropy(uint32_t max_aniso)
 uint32_t recomp_d3d_draw_anisotropy()
 {
     return currentAnisotropy();
+}
+
+void recomp_d3d_presenter_set_shadows_mode(uint32_t mode)
+{
+    if (mode != RECOMP_D3D_SHADOWS_MAP) recomp_d3d_publish_shadow_map(false);
+    shadows_mode.store(mode == RECOMP_D3D_SHADOWS_MAP ? RECOMP_D3D_SHADOWS_MAP : RECOMP_D3D_SHADOWS_ORIGINAL,
+        std::memory_order_relaxed);
+}
+
+void recomp_d3d_publish_shadow_map(bool ready)
+{
+    shadow_available.store(ready, std::memory_order_relaxed);
+}
+
+bool recomp_d3d_presenter_shadow_active()
+{
+    return currentShadowsMode() == RECOMP_D3D_SHADOWS_MAP && shadow_available.load(std::memory_order_relaxed);
+}
+
+uint32_t recomp_d3d_draw_shadows_mode()
+{
+    return currentShadowsMode();
 }
 
 bool recomp_d3d_draw_constants(
@@ -1059,7 +1145,8 @@ bool recomp_d3d_draw_constants(
     if (draw.directional.enabled && !draw.program_count) {
         const auto &light = draw.directional;
         if (light.count > 8u) return false;
-        const bool ppl = recomp_d3d_draw_per_pixel_lighting();
+        const uint32_t lmode = currentLightingMode();
+        const bool ppl = perPixelLighting();
         out.has_lighting = true;
         out.has_pixel_lighting = ppl;
         core[92] = 1.0f;
@@ -1067,7 +1154,7 @@ bool recomp_d3d_draw_constants(
         core[94] = static_cast<float>(light.count);
         core[95] = light.stage_mode ? 1.0f : 0.0f;
         std::memcpy(core + 96, light.stage, sizeof light.stage);
-        core[147] = ppl ? 1.0f : 0.0f;
+        core[147] = lmode == RECOMP_D3D_LIGHTING_REALISTIC ? 2.0f : ppl ? 1.0f : 0.0f;
         float *const dst = out.lighting;
         std::memcpy(dst + 0, light.normal_transforms, sizeof light.normal_transforms);
         std::memcpy(dst + 64, light.world_transforms, sizeof light.world_transforms);

@@ -303,6 +303,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_lighting_mode(choice); break;
     case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
     case RECOMP_PC_ANISOTROPY: recomp_d3d_presenter_set_anisotropy(choice ? 16u : 0u); break;
+    case RECOMP_PC_SHADOWS: recomp_d3d_presenter_set_shadows_mode(choice); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_REMEMBER_PICKS:
@@ -370,7 +371,7 @@ static void listMicrophones(const std::string &saved)
 /* The graphics rows an environment variable can override for this run. Closing the
    page keeps their saved choice until the player picks one. */
 constexpr unsigned kPcOverridable[] = {
-    RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY};
+    RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY, RECOMP_PC_SHADOWS};
 
 static void pcSettingsClosed(void *)
 {
@@ -493,6 +494,9 @@ static void installPcSettings(bool online)
     }
     if (const char *aniso_env = std::getenv("RECOMP_D3D_ANISOTROPY"); aniso_env != nullptr && *aniso_env != '\0') {
         choices[RECOMP_PC_ANISOTROPY] = recomp_d3d_parse_anisotropy(aniso_env) != 0u ? 1u : 0u;
+    }
+    if (const char *shadow_env = std::getenv("RECOMP_D3D_SHADOWS"); shadow_env != nullptr && *shadow_env != '\0') {
+        choices[RECOMP_PC_SHADOWS] = static_cast<std::uint8_t>(recomp_d3d_parse_shadows(shadow_env));
     }
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;

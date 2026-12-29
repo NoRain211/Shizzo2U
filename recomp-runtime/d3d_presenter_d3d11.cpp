@@ -10,6 +10,7 @@
 #include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
+#include "d3d_shadow.h"
 #include "d3d_smooth_normals.h"
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
@@ -71,7 +72,7 @@ constexpr wchar_t kWindowTitle[] = L"DOA2U Recomp";
 constexpr auto &kFullscreenTriangleVsHlsl = kRecompD3dFullscreenTriangleVsHlsl;
 constexpr auto &kBlitPsHlsl = kRecompD3dBlitPsHlsl;
 
-constexpr UINT kDrawSrvSlots = 7u;
+constexpr UINT kDrawSrvSlots = 8u;
 
 struct BoundState {
     ID3D11RenderTargetView *rtv = nullptr;
@@ -95,7 +96,7 @@ struct BoundState {
     ID3D11PixelShader *ps = nullptr;
     ID3D11ShaderResourceView *srvs[kDrawSrvSlots]{};
     bool has_srvs = false;
-    ID3D11SamplerState *samplers[3]{};
+    ID3D11SamplerState *samplers[4]{};
     ID3D11RasterizerState *raster = nullptr;
     ID3D11DepthStencilState *depth_state = nullptr;
     UINT stencil_ref = 0u;
@@ -283,7 +284,7 @@ struct DepthTargetEntry {
    resource_generation, not references, keeps what it names alive. */
 struct ResolvedDraw {
     bool valid = false;
-    uint32_t lighting_mode = 0u, anisotropy = 0u;  // the settings then
+    uint32_t lighting_state = 0u, anisotropy = 0u;  // the settings then
     bool host_texture = false;  // it samples a render target, the frame buffer or linear BGRA
     bool has_texture = false;
     bool scaled_slope = false;  // scaledSlopeBias
@@ -319,6 +320,7 @@ struct ReplayDraw {
     UINT vertex_offset = 0u, index_offset = 0u;
     bool smooth_normals = false;  // the setting its vertices went to the ring with
     ConstantSlots constants;
+    float shadow[kRecompD3dDrawShadowFloats]{};  // the forward shadow constants in them
 };
 
 // Counted per performance line: draws, replay cache hits and draws biased by slope on a scaled target.
@@ -415,6 +417,28 @@ struct RecompD3dPresenter {
     ID3D11BlendState *motion_blend = nullptr;
     ID3D11DepthStencilState *motion_depth_state = nullptr;
     uint32_t motion_width = 0u, motion_height = 0u, motion_samples = 0u;
+    /* Opt-in dynamic directional shadow map (d3d_shadow.h / d3d_shadow_d3d11.h). */
+    RecompShadowScene shadow_scene;
+    ID3D11VertexShader *shadow_caster_vs = nullptr;
+    ID3D11InputLayout *shadow_caster_layout = nullptr;
+    ID3D11RasterizerState *shadow_caster_raster = nullptr;
+    ID3D11DepthStencilState *shadow_caster_depth = nullptr;
+    ID3D11VertexShader *shadow_apply_vs = nullptr;
+    ID3D11PixelShader *shadow_apply_ps = nullptr;
+    ID3D11BlendState *shadow_apply_blend = nullptr;
+    ID3D11RasterizerState *shadow_apply_raster = nullptr;
+    ID3D11DepthStencilState *shadow_apply_depth = nullptr;
+    ID3D11SamplerState *shadow_sampler = nullptr;
+    ID3D11Buffer *shadow_cb = nullptr;
+    ID3D11Texture2D *shadow_texture = nullptr;
+    ID3D11DepthStencilView *shadow_dsv = nullptr;
+    ID3D11ShaderResourceView *shadow_srv = nullptr;
+    ID3D11Buffer *shadow_vb = nullptr, *shadow_ib = nullptr;
+    UINT shadow_vb_cap = 0u, shadow_ib_cap = 0u;
+    uint32_t shadow_samples = 0u;
+    bool shadow_failed = false;
+    bool shadow_reuse_map = false;
+    bool shadow_map_ready = false, shadow_packet_prepared = false;
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
@@ -541,6 +565,11 @@ static bool release_device;
 /* d3d_motion.h: writes the vectors at the first 2D draw and at PRESENT. */
 bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
+void releaseShadow(RecompD3dPresenter *presenter);
+bool runShadow(RecompD3dPresenter *presenter);
+void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
+void finishSceneLighting(RecompD3dPresenter *presenter);
 
 void invalidateBoundState(RecompD3dPresenter *presenter)
 {
@@ -998,6 +1027,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseCom(presenter->gamma_pixel_shader);
     releaseCom(presenter->gamma_buffer);
     releaseSmaa(presenter);
+    releaseShadow(presenter);
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -1499,7 +1529,7 @@ HRESULT createColorTarget(RecompD3dPresenter *presenter, UINT width, UINT height
    its depth. They replace the presenter's only once all of them exist. The
    window blit picks the output's mip by its own scale, so a CRT mode below the
    render resolution averages the pixels it drops. The depth is typeless so
-   motion vectors can sample the values it holds. */
+   shadows and motion vectors can sample the values it holds. */
 HRESULT createMainTargets(RecompD3dPresenter *presenter)
 {
     const UINT width = mainWidth(presenter), height = mainHeight(presenter);
@@ -1996,6 +2026,7 @@ RecompD3dPresenterError submitCopyMainColor(
         destination.height != presenter->config.height) {
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
+    finishSceneLighting(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
@@ -2033,6 +2064,7 @@ RecompD3dPresenterError submitClear(
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
+        recompSceneLightingReset(*presenter, false);
     }
 
     ID3D11RenderTargetView *color_view;
@@ -3794,6 +3826,19 @@ template <typename... Args>
 HRESULT createCachedPixelShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 
 #include "d3d_motion_d3d11.h"
+#include "d3d_shadow_d3d11.h"
+
+void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout)
+{
+    recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
+        [presenter] { return runShadow(presenter); });
+}
+
+void finishSceneLighting(RecompD3dPresenter *presenter)
+{
+    recompSceneLightingFinish(*presenter, [presenter] { return runShadow(presenter); });
+}
 
 /* SMAA 1x (iryoku/smaa, ultra preset) on the final resolved image. */
 bool createSmaa(RecompD3dPresenter *presenter)
@@ -4231,6 +4276,7 @@ void applyQuality(RecompD3dPresenter *presenter)
             lookupBackBufferTexture(presenter, desc, true, false); // remade from this picture
         }
         releaseSmaa(presenter);
+        releaseShadow(presenter);
         releaseMotion(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
@@ -4399,6 +4445,8 @@ RecompD3dPresenterError submitPresent(
     const D3D11_VIEWPORT viewport = drawn
         ? fitViewport(shown, chain.BufferDesc.Width, chain.BufferDesc.Height)
         : D3D11_VIEWPORT{};
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -4988,6 +5036,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
     const auto released = [base, end](uint32_t data) {
         return data >= base && data < end;
     };
+    recomp_shadow_release(presenter->shadow_scene, base, size);
     const auto colors = presenter->render_targets.size();
     const auto depths = presenter->depth_targets.size();
     bool changed = false;
@@ -5158,6 +5207,16 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter)
 void d3d_backend_flush(RecompD3dPresenter *presenter)
 {
     if (presenter != nullptr && presenter->context != nullptr) presenter->context->Flush();
+}
+
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dCapturePacket *packet, bool final_sub)
+{
+    if (presenter == nullptr) return;
+    presenter->shadow_reuse_map = !final_sub;
+    if (packet == nullptr) return;
+    recomp_shadow_prepare_packet(*presenter, *packet, final_sub, presenter->shadow_srv != nullptr,
+        [presenter] { return presenter->depth_sample != nullptr && ensureShadow(presenter); },
+        [presenter](const RecompShadowConstants &c) { return rasterizeShadow(presenter, c); });
 }
 
 void d3d_backend_discard_present(RecompD3dPresenter *p)

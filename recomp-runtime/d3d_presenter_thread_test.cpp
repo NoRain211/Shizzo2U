@@ -4658,6 +4658,11 @@ int main(int argc, char **argv)
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
         {"replay_settings", [] { return testReplaySettings(); }, false},
+#ifndef RECOMP_TEST_D3D11
+        {"depth_copy_follows_settings", [] { return testDepthCopyFollowsSettings(); }, false},
+#endif
+        {"realistic_lighting_shadows", [] { return testRealisticLightingAndShadows(); }, false},
+        {"realistic_lighting_shadows_msaa", [] { return testRealisticLightingAndShadows(4u); }, false},
         {"texture_pack_material_reload", [] { return testTexturePackMaterialAndReload(); }, false},
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
 #ifndef RECOMP_TEST_D3D11

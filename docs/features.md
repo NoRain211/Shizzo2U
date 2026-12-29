@@ -82,6 +82,11 @@ so and DOA2 Ultimate still builds.
   viewed at an angle.
 - **Lighting** defaults to the Xbox vertex lighting. **Realistic** uses smooth
   area-weighted normals and per-pixel highlights on fighters and stages.
+- **Dynamic Shadows** offers a 2048×2048 directional shadow map with PCF
+  filtering. The game keeps its projected fighter shadows until the presenter
+  applies a replacement. If the pass fails, the original shadows return on
+  subsequent draws. Toggle shadow mapping or rebuild the graphics targets
+  to retry. Players in the same Live fight can use different shadow settings.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
@@ -582,7 +587,7 @@ saved `private/launcher.json` settings.
   or Dimensions disc imports its soundtrack and supported extras, and choosing
   or dropping a DOAX2 disc imports its swimsuits and accessories), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Lighting, Texture Filtering, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
+  Lighting, Texture Filtering, Dynamic Shadows, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
   Voice Chat, Text Chat), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Added Costumes, Christie,
   Dedication Card, Stage Select, Free Camera, Swimsuits, Start In Favorite, Texture Dump, Keyboard Player,
@@ -626,6 +631,7 @@ profile).
 | | SMAA | Off, On | Immediately |
 | | Sharpening | Off, Low, Medium, High | Immediately |
 | | Lighting | Original, Realistic | Immediately |
+| | Shadows | Original, Shadow Map | Immediately |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
