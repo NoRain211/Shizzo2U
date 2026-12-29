@@ -420,6 +420,17 @@ uint32_t recomp_kernel_video_flags(void) { return video_flags; }
 float recomp_kernel_widescreen_aspect(void) { return screen_aspect; }
 void sub_00034280(void) {}
 void sub_000216E0(void) {}
+static bool frame_clock;
+static unsigned file_reads, blocks_left, stream_ticks;
+bool recomp_xapi_frame_clock_enabled(void) { return frame_clock; }
+unsigned recomp_kernel_file_reads(void) { return file_reads; }
+void sub_002FD990(void)
+{
+    ++stream_ticks;
+    if (blocks_left != 0u) --blocks_left, ++file_reads;
+    recomp_runtime.registers.eax = 0u;
+    recomp_runtime.registers.esp += 4u;
+}
 static unsigned guest_talk_calls;
 static uint64_t asked_xuid;
 static bool host_answers;
@@ -872,6 +883,31 @@ static int test_extra_costumes_christie_chaining(void)
     return ok;
 }
 
+/* One vblank drains a file offline, one block on the frame clock, and a file
+   that never ends still hands the thread back. */
+static int test_stream_middleware_tick(void)
+{
+    const struct { bool clock; unsigned blocks, ticks, left; } cases[] = {
+        {false, 0u, 1u, 0u}, {false, 5u, 6u, 0u}, {true, 5u, 1u, 4u}, {false, 100u, 32u, 68u},
+    };
+    RecompFunction tick = recomp_lookup_manual(0x002fd990u);
+    if (tick == NULL) return 0;
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        frame_clock = cases[i].clock;
+        blocks_left = cases[i].blocks;
+        stream_ticks = 0u;
+        recomp_runtime.registers.esp = 0x1000u;
+        tick();
+        if (stream_ticks != cases[i].ticks || blocks_left != cases[i].left ||
+            recomp_runtime.registers.esp != 0x1004u) {
+            fprintf(stderr, "FAIL stream tick %u: %u ticks, %u left\n", i, stream_ticks, blocks_left);
+            return 0;
+        }
+    }
+    frame_clock = false;
+    return 1;
+}
+
 int main(void)
 {
     /* The movie skips are opt-in. */
@@ -881,7 +917,7 @@ int main(void)
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
         !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
-        !test_extra_costumes_christie_chaining()) return 1;
+        !test_extra_costumes_christie_chaining() || !test_stream_middleware_tick()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

@@ -391,6 +391,24 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+/* CRI's middleware thread runs this once per vblank, and each run asks the disc
+   for at most one block, so a load took a frame per block however fast the disc.
+   Offline, run it again while blocks arrive. The thread sleeps in each read, so
+   the other guest threads, audio refills included, run as before. On the frame
+   clock the count would follow host timing, so netplay keeps one per frame. */
+static void stream_middleware_tick(void)
+{
+    enum { MAX_TICKS = 32 }; /* leaves the thread for the vblank even with a cached disc */
+    extern void sub_002FD990(void);
+    const uint32_t entry = recomp_runtime.registers.esp;
+    for (unsigned i = 0u; i < MAX_TICKS; ++i) {
+        const unsigned reads = recomp_kernel_file_reads();
+        recomp_runtime.registers.esp = entry;
+        sub_002FD990();
+        if (recomp_xapi_frame_clock_enabled() || recomp_kernel_file_reads() == reads) break;
+    }
+}
+
 static void file_queue_start_read(void)
 {
     recomp_extra_costumes_start_read_with_fallback(recomp_christie_lookup_manual(0x000d6f60u));
@@ -456,6 +474,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
     if (guest_address == 0x002bab9du) return launch_new_image;
+    if (guest_address == 0x002fd990u) return stream_middleware_tick;
     if (guest_address == 0x002a6bd0u) return voice_is_talking;
     if (guest_address == 0x002a8760u) return lobby_voice_icon;
     if (guest_address == 0x002d6250u) return voice_codec_cpu_check;
