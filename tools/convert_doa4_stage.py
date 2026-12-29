@@ -22,7 +22,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
-from disc_source import Xdvdfs  # noqa: E402
+from disc_source import open_source  # noqa: E402
 import doa4_collision  # noqa: E402
 import doa4_flags  # noqa: E402
 import doa4_market_goods  # noqa: E402
@@ -3566,7 +3566,7 @@ def convert_iso_stage(
     want_disc_16x9 = thumb_16x9 is None and thumbnail is None and thumb_spec is not None
     sp_stg_n: Optional[bytes] = None
     sp_stg_w: Optional[bytes] = None
-    fs = Xdvdfs(iso_path)
+    fs = open_source(iso_path)
     try:
         entries = inspector.parse_afs_directory(lambda off, length: fs.read_at("stg.afs", off, length))
         by_name = {e.name.upper(): e for e in entries}
@@ -3625,16 +3625,28 @@ def convert_iso_stage(
     return stats
 
 
+# The stages an import makes: as many as the game's 8 custom stage ids hold. MK2 is the beach below MK.
+IMPORTED_STAGES = ("CP", "KYR", "MK", "MK2", "NY", "POL", "RAY", "TS2")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Convert a DOA4 stage into a custom stage folder.")
-    parser.add_argument("iso", help="Path to DOA4 ISO")
-    parser.add_argument("--stage", required=True, help="DOA4 stage code (e.g. AQU, POL, KYR)")
+    parser.add_argument("iso", help="Path to DOA4 ISO or extracted disc folder")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--stage", help="DOA4 stage code (e.g. AQU, POL, KYR)")
+    which.add_argument("--all", action="store_true",
+                       help="Convert the stages an import makes, each into its own folder doa4-<code> in --out")
     parser.add_argument("--out", required=True, help="Output folder, e.g. mods/doa4-stages/stages/doa4-pol")
     parser.add_argument("--name", help="Display name for stage.json")
     parser.add_argument("--thumbnail", type=Path, help="Stage picture image to crop into thumb_4x3.png and thumb_16x9.png")
     parser.add_argument("--thumb-4x3", type=Path, help="4:3 stage picture override")
     parser.add_argument("--thumb-16x9", type=Path, help="16:9 stage picture override")
     args = parser.parse_args(argv)
+    if args.all:
+        for number, code in enumerate(IMPORTED_STAGES, 1):
+            print(f"DOA4 stage {number} of {len(IMPORTED_STAGES)}...", flush=True)
+            convert_iso_stage(args.iso, code, Path(args.out) / f"doa4-{code.lower()}")
+        return 0
     code = args.stage.upper()
     s = convert_iso_stage(args.iso, code, Path(args.out), args.name, args.thumb_4x3, args.thumb_16x9, args.thumbnail)
     print(f"Converted DOA4 {code} -> {args.out}: stage.xpr ({s['xpr0_total_size']:,} B, {s['objects']} objs, "

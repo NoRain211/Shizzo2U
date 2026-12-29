@@ -1286,6 +1286,24 @@ class JukeboxSyncTests(unittest.TestCase):
                 self.assertIn("DOA4 hit voices imported.", out.getvalue())
                 self.assertEqual(soundtrack.HIT_VOICES_KEPT in out.getvalue(), saved_during is not None)
 
+    def test_doa4_import_makes_the_stages(self):
+        import contextlib
+        import io
+        discs = soundtrack.optional_discs
+        for present, refresh, code, line in ((False, False, 0, "DOA4 stages imported."), (True, False, 0, None),
+                                             (True, True, 0, "DOA4 stages imported."),
+                                             (False, True, 1, "Warning: DOA4 stages import failed (1)."),
+                                             (False, True, discs.RUNNING_EXIT,
+                                              "DOA4 stages are imported when the game next starts.")):
+            with self.subTest(present=present, refresh=refresh, code=code), \
+                    mock.patch.object(discs, "_has_doa4_stages", return_value=present), \
+                    mock.patch.object(discs, "_doa4_stages_available", return_value=True), \
+                    mock.patch.object(discs, "_import_doa4_stages", return_value=code) as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                soundtrack._sync_doa4_stages("doa4.iso", refresh=refresh)
+                self.assertEqual(run.called, line is not None)
+                self.assertEqual(out.getvalue().splitlines()[1:], [line] if line else [])
+
     def test_doa4_import_keeps_a_hit_voices_save_made_during_the_album(self):
         import contextlib
         import io

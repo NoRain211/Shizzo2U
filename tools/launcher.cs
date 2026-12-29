@@ -2080,6 +2080,7 @@ class LauncherForm : Form
                 {
                     var failed = new List<string>();
                     if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
+                    if (lines.Any(l => l.Contains("Warning: DOA4 stages"))) failed.Add("stages");
                     if (lines.Any(l => l.Contains("Warning: DOA4 slope throws"))) failed.Add("slope throws");
                     notice = failed.Count > 0
                         ? "DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed, and soundtrack/voices need FFmpeg; see private\import.log"
@@ -2102,6 +2103,7 @@ class LauncherForm : Form
                     var failed = new List<string>();
                     if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
                     if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
+                    if (lines.Any(l => l.Contains("Warning: DOA4 stages"))) failed.Add("stages");
                     if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || l.Contains("Warning: DOA4 costumes and slope throws"))) failed.Add("slope throws");
                     notice = failed.Count > 0
                         ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
@@ -2123,6 +2125,7 @@ class LauncherForm : Form
                     var extras = new List<string>();
                     if (doa4Voices || lines.Any(l => l.Trim() == "DOA4 hit voices refreshed.")) extras.Add("hit voices");
                     if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
+                    if (lines.Any(l => l.Trim() == "DOA4 stages imported.")) extras.Add("stages");
                     if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
                     notice = extras.Count > 0
                         ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray())

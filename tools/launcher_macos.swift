@@ -1062,6 +1062,7 @@ final class LauncherView: NSView {
                 } else if logText.contains("Warning: DOA4 soundtrack and hit voices need FFmpeg") {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 stages") }) { failed.append("stages") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") }) { failed.append("slope throws") }
                     notice = failed.isEmpty
                         ? "DOA4 extras imported, but soundtrack and hit voices need FFmpeg; see private/import.log"
@@ -1083,6 +1084,7 @@ final class LauncherView: NSView {
                     var failed: [String] = []
                     if lines.contains(where: { $0.contains("Warning: DOA4 hit voices") }) { failed.append("hit voices") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 costumes") }) { failed.append("costumes") }
+                    if lines.contains(where: { $0.contains("Warning: DOA4 stages") }) { failed.append("stages") }
                     if lines.contains(where: { $0.contains("Warning: DOA4 slope throws") || $0.contains("Warning: DOA4 costumes and slope throws") }) { failed.append("slope throws") }
                     var message = failed.isEmpty
                         ? "Soundtrack imported, but a DOA4 extra failed; see private/import.log"
@@ -1107,6 +1109,7 @@ final class LauncherView: NSView {
                     var extras: [String] = []
                     if voicesImported || logText.contains("DOA4 hit voices refreshed.") { extras.append("hit voices") }
                     if logText.contains("DOA4 costumes imported.") { extras.append("costumes") }
+                    if logText.contains("DOA4 stages imported.") { extras.append("stages") }
                     if logText.contains("Christie DOA4 slope throws imported.") { extras.append("slope throws") }
                     notice = extras.isEmpty
                         ? "Disc imported. Open the Jukebox in-game to play it"

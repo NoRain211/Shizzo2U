@@ -2287,6 +2287,7 @@ struct Launcher {
                 } else if (logged("Warning: DOA4 soundtrack and hit voices need FFmpeg")) {
                     std::string failed;
                     if (logged("Warning: DOA4 costumes")) join(failed, " and ", "costumes");
+                    if (logged("Warning: DOA4 stages")) join(failed, " and ", "stages");
                     if (logged("Warning: DOA4 slope throws")) join(failed, " and ", "slope throws");
                     notice = failed.empty()
                         ? "DOA4 extras imported, but soundtrack and hit voices need FFmpeg; see private/import.log"
@@ -2306,6 +2307,7 @@ struct Launcher {
                     std::string failed;
                     if (logged("Warning: DOA4 hit voices")) join(failed, " and ", "hit voices");
                     if (logged("Warning: DOA4 costumes")) join(failed, " and ", "costumes");
+                    if (logged("Warning: DOA4 stages")) join(failed, " and ", "stages");
                     if (logged("Warning: DOA4 slope throws") || logged("Warning: DOA4 costumes and slope throws"))
                         join(failed, " and ", "slope throws");
                     notice = (failed.empty() ? "Soundtrack imported, but a DOA4 extra failed"
@@ -2331,6 +2333,7 @@ struct Launcher {
                     std::string extras;
                     if (voices || logged("DOA4 hit voices refreshed.")) join(extras, ", ", "hit voices");
                     if (logged("DOA4 costumes imported.")) join(extras, ", ", "costumes");
+                    if (logged("DOA4 stages imported.")) join(extras, ", ", "stages");
                     if (logged("Christie DOA4 slope throws imported.")) join(extras, ", ", "slope throws");
                     notice = extras.empty() ? "Disc imported. Open JUKEBOX in the game's main menu"
                                             : "DOA4 soundtrack imported with " + extras;

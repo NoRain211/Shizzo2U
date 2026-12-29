@@ -407,7 +407,7 @@ def _doa4_import_pending(key, label, saved):
 
 
 def sync_pending_doa4_extras(disc):
-    """Import missing DOA4 costumes and Christie slope throws from a remembered DOA4 source before boot.
+    """Import missing DOA4 costumes, stages and Christie slope throws from a remembered DOA4 source before boot.
 
     Covers DOA4 discs added via the in-game Jukebox (where mods/ and private/christie/
     cannot be updated while the runner is live) as well as invalidated DOA4 costume receipts.
@@ -415,7 +415,8 @@ def sync_pending_doa4_extras(disc):
     costumes_needed = (optional_discs._doa4_costumes_available(ROOT)
                        and not optional_discs._has_doa4_costumes(ROOT))
     slopes_needed = not optional_discs._has_christie_slope_throws(ROOT)
-    if not costumes_needed and not slopes_needed:
+    stages_needed = not optional_discs._has_doa4_stages(ROOT)
+    if not costumes_needed and not slopes_needed and not stages_needed:
         return
     if resolve_disc_file(disc, "DOA2/datahdd2.afs") is None:
         return
@@ -424,7 +425,8 @@ def sync_pending_doa4_extras(disc):
         return
     costumes_needed = costumes_needed and _doa4_import_pending("costumes", "DOA4 costumes", saved)
     slopes_needed = slopes_needed and _doa4_import_pending("christie-slopes", "DOA4 slope throws", saved)
-    if not costumes_needed and not slopes_needed:
+    stages_needed = stages_needed and _doa4_import_pending("stages", "DOA4 stages", saved)
+    if not costumes_needed and not slopes_needed and not stages_needed:
         return
     if not _can_write_pending_mods("DOA4 extras"):
         return
@@ -447,6 +449,16 @@ def sync_pending_doa4_extras(disc):
         else:
             if code:
                 print(f"DOA4 slope throws import exited with {code}; the game still plays.",
+                      file=sys.stderr, flush=True)
+    if stages_needed:
+        print(f"Importing DOA4 stages from {saved.name}...", flush=True)
+        try:
+            code = optional_discs._import_doa4_stages(ROOT, saved, subprocess.call)
+        except OSError as error:
+            print(f"DOA4 stages skipped: {error}", file=sys.stderr, flush=True)
+        else:
+            if code:
+                print(f"DOA4 stages import exited with {code}; the game still plays.",
                       file=sys.stderr, flush=True)
 
 

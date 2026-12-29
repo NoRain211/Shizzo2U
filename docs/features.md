@@ -478,7 +478,8 @@ DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
   Windows, macOS, or Linux launcher, or run
   `python tools/import_doa4_voices.py <DOA4 ISO, folder or snd.afs>`. (Importing
   a DOA4 disc from **Game > Import Disc** or the in-game Jukebox also imports
-  its soundtrack, hit voices, DOA4 costumes and Christie's slope throws.) Clips
+  its soundtrack, hit voices, DOA4 costumes, DOA4 stages and Christie's slope
+  throws.) Clips
   decode to
   `private/doa4-voice-all/<fighter>` and populate each
   fighter's `selections` folder from `tools/doa4_voice_selections.json` (which

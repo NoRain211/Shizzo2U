@@ -260,9 +260,28 @@ def _has_doa4_costumes(root):
     return False
 
 
-# The DOA4 disc whose costumes or slope throws failed, so the next starts do not each try it again.
+DOA4_STAGES_RECEIPT = ".doa4-stages.json"  # beside the stages' folder, so a player who deletes that stays without them
+DOA4_STAGES_LAYOUT = 1  # raise it when convert_doa4_stage.py makes something new of the disc
+
+
+def _doa4_stages_available(root):
+    return (Path(root) / "tools" / "convert_doa4_stage.py").is_file()
+
+
+def _has_doa4_stages(root):
+    if not _doa4_stages_available(root):
+        return True
+    try:
+        data = json.loads((Path(root) / "mods" / DOA4_STAGES_RECEIPT).read_text(encoding="utf-8"))
+        return data["layout"] >= DOA4_STAGES_LAYOUT
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+# The DOA4 disc whose costumes, slope throws or stages failed, so the next starts do not each try it again.
 FAILED_DOA4 = {"costumes": "private/doa4-costumes-failed.txt",
-               "christie-slopes": "private/doa4-slope-throws-failed.txt"}
+               "christie-slopes": "private/doa4-slope-throws-failed.txt",
+               "stages": "private/doa4-stages-failed.txt"}
 # Ends that say nothing about the disc; negative codes are POSIX signal exits (matching
 # import_queued_extras), and the last one is Windows' Ctrl+C or closed window.
 _UNFINISHED_EXITS = (RUNNING_EXIT, PACKAGES_EXIT, -signal.SIGINT, -signal.SIGTERM, 0xC000013A)
@@ -575,6 +594,24 @@ def _import_doa4_costumes_locked(root, disc_path, run, disc_dir):
     return code
 
 
+def _import_doa4_stages(root, disc_path, run, _all_discs=None):
+    if not _doa4_stages_available(root):
+        return 0
+    return _publish_costumes(root, _has_doa4_stages, lambda: _import_doa4_stages_locked(root, disc_path, run))
+
+
+def _import_doa4_stages_locked(root, disc_path, run):
+    receipt = Path(root) / "mods" / DOA4_STAGES_RECEIPT
+    receipt.unlink(missing_ok=True)  # stages converted halfway are converted again
+    code = run([sys.executable, str(Path(root) / "tools" / "convert_doa4_stage.py"), str(disc_path), "--all",
+                "--out", str(Path(root) / "mods" / "doa4-stages" / "stages")])
+    if code == 0:
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(json.dumps({"layout": DOA4_STAGES_LAYOUT}) + "\n", encoding="utf-8", newline="\n")
+    _note_doa4_import(root, "stages", disc_path, code)
+    return code
+
+
 def _disc_summary(root, spec):
     christie = _christie_available(root)
     doa3_costumes = _doa3_costumes_available(root)
@@ -595,6 +632,8 @@ def _disc_summary(root, spec):
             parts.append("DOA4 costumes")
         if christie:
             parts.append("Christie slope throws")
+        if _doa4_stages_available(root):
+            parts.append("DOA4 stages")
         if len(parts) > 2:
             return ", ".join(parts[:-1]) + ", and " + parts[-1]
     return spec["summary"]
@@ -623,6 +662,7 @@ OPTIONAL_DISCS = (
             ("voices", "DOA4 hit voices", _has_doa4_voices, _import_doa4_voices),
             ("christie-slopes", "Christie DOA4 slope throws", _has_christie_slope_throws, _import_christie_slope_throws),
             ("costumes", "DOA4 costumes", _has_doa4_costumes, _import_doa4_costumes),
+            ("stages", "DOA4 stages", _has_doa4_stages, _import_doa4_stages),
         ),
     },
     {

@@ -1056,6 +1056,25 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 sync_pending_doa4_extras(disc)
                 call.assert_not_called()
 
+    def test_a_start_imports_missing_doa4_stages_once(self):
+        from test_optional_discs import make_doa4_iso
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "tools").mkdir()
+            (root / "tools/convert_doa4_stage.py").write_text("# stub\n", encoding="utf-8")
+            disc = root / "private/play-disc"
+            (disc / "DOA2").mkdir(parents=True)
+            (disc / "DOA2/datahdd2.afs").write_bytes(b"AFS\0")
+            make_doa4_iso(root / "doa4.iso")
+            (root / "private/launcher.json").write_text(json.dumps({"doa4_source": str(root / "doa4.iso")}),
+                                                        encoding="utf-8")
+            with patch("run_game.ROOT", root), patch("game_process.game_running", return_value=False), \
+                    patch("optional_discs._has_christie_slope_throws", return_value=True), \
+                    patch("run_game.subprocess.call", return_value=0) as call:
+                sync_pending_doa4_extras(disc)
+                sync_pending_doa4_extras(disc)
+            self.assertEqual([Path(c.args[0][1]).name for c in call.call_args_list], ["convert_doa4_stage.py"])
+
     def test_a_failed_doa4_import_is_not_repeated_at_each_start(self):
         import optional_discs
         from test_optional_discs import make_doa3_iso, make_doa4_iso

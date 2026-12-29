@@ -645,6 +645,25 @@ class ImportAndCliTests(unittest.TestCase):
             self.assertIn("soundtrack and costumes", out2.getvalue())
             self.assertIn("Japan (3.1) or Europe (3.2)", out2.getvalue())
 
+    def test_import_doa4_stages(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        self.assertTrue(optional_discs._has_doa4_stages(self.root))  # an install without the converter
+        (self.root / "tools" / "convert_doa4_stage.py").write_text("# stub\n", encoding="utf-8")
+        doa4 = self.base / "doa4.iso"
+        make_doa4_iso(doa4)
+        run = Mock(return_value=1)
+        with patch("optional_discs.time.sleep"), patch("game_process.game_running", return_value=False):
+            self.assertEqual(optional_discs._import_doa4_stages(self.root, doa4, run), 1)
+            self.assertFalse(optional_discs._has_doa4_stages(self.root))
+            self.assertTrue(optional_discs.doa4_import_failed(self.root, "stages", doa4))
+            run.return_value = 0
+            self.assertEqual(optional_discs._import_doa4_stages(self.root, doa4, run), 0)
+        self.assertEqual(run.call_args.args[0][2:], [
+            str(doa4), "--all", "--out", str(self.root / "mods" / "doa4-stages" / "stages")])
+        # The stub made no folder, as after a player deleted it: the stages stay away until a disc is chosen again.
+        self.assertTrue(optional_discs._has_doa4_stages(self.root))
+        self.assertFalse(optional_discs.doa4_import_failed(self.root, "stages", doa4))
+
     def test_import_doa4_costumes_when_script_exists_and_upgrades_after_christie(self):
         (self.root / "tools").mkdir(exist_ok=True)
         (self.root / "tools" / "import_doa4_costumes.py").write_text("# stub\n", encoding="utf-8")
@@ -1126,7 +1145,7 @@ class ImportAndCliTests(unittest.TestCase):
                     if optional_discs.doa4_import_failed(self.root, key, doa4)]
 
         self.assertEqual(failed_after(doa4), [])
-        self.assertEqual(failed_after(doa3), ["costumes"])  # her slope throws come from both discs
+        self.assertEqual(failed_after(doa3), ["costumes", "stages"])  # her slope throws come from both discs
 
     def test_a_start_goes_on_when_the_importing_one_died(self):
         script = ("import sys, time; sys.path.insert(0, sys.argv[1]); import optional_discs\n"

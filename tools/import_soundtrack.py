@@ -1056,6 +1056,25 @@ def _has_christie_doa3_source(root):
                 and optional_discs._doa3_supports_christie(Path(queued)))
 
 
+def _sync_doa4_stages(source_path, *, refresh=False):
+    """Import the stages of a DOA4 disc added via the launcher or Jukebox. Play does it when this cannot."""
+    missing = not optional_discs._has_doa4_stages(ROOT)
+    if not missing and not (refresh and optional_discs._doa4_stages_available(ROOT)):
+        return
+    print("Importing DOA4 stages...", flush=True)
+    try:
+        code = optional_discs._import_doa4_stages(ROOT, Path(source_path).resolve(), subprocess.call)
+    except OSError as error:
+        code = error
+    if code == 0:
+        print("DOA4 stages imported.", flush=True)
+    elif code == optional_discs.RUNNING_EXIT:
+        print("DOA4 stages are imported when the game next starts." if missing
+              else "Kept the existing DOA4 stages.", flush=True)
+    else:
+        print(f"Warning: DOA4 stages import failed ({code}).", flush=True)
+
+
 def _sync_doa4(source_path, settings_before, *, refresh=False, ffmpeg_error=None):
     """Import a DOA4 disc added via the launcher or Jukebox: its voices, costumes and Christie slope throws.
 
@@ -1603,6 +1622,7 @@ def main():
             print(f"Warning: DOA3 extras import failed ({error}); soundtrack was still imported.", flush=True)
     if sync_doa4:
         try:
+            _sync_doa4_stages(source_arg, refresh=args.refresh)
             _sync_doa4(source_arg, settings_before, refresh=args.refresh, ffmpeg_error=doa4_ffmpeg_error)
         except OSError as error:
             if doa4_ffmpeg_error is not None:

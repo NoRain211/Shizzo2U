@@ -669,6 +669,9 @@ to preserve clean-room custody):
 
 `tools/convert_doa4_stage.py <doa4.iso> --stage POL --out
 mods/doa4-stages/stages/doa4-pol` writes a custom stage folder (section 2.1).
+Importing a DOA4 disc runs it with `--all`, which makes the eight folders the
+runtime has stage ids for, and notes them in `mods/.doa4-stages.json`; raise
+`DOA4_STAGES_LAYOUT` in `optional_discs.py` to have players' stages made again.
 `tools/inspect_doa4_stage.py` prints what a stage file holds. All 24 stage files
 convert with their full textures. Seven have an arena fitted to their floor and
 have been played; the others get a small default arena:

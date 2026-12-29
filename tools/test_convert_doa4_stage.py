@@ -837,5 +837,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(books[1]["spin"], [0.0, -0.12, 0.0])
 
 
+class TestImportedStages(unittest.TestCase):
+    def test_all_makes_a_folder_for_each_stage_id(self):
+        with mock.patch.object(conv, "convert_iso_stage") as convert, mock.patch("builtins.print"):
+            self.assertEqual(conv.main(["doa4.iso", "--all", "--out", "stages"]), 0)
+        folders = [call.args[2].name for call in convert.call_args_list]
+        self.assertEqual(len(folders), 8)  # CUSTOM_STAGE_MAX in recomp-runtime/custom_stage_bundle.h
+        self.assertIn(conv.DOA4_STAGE_META["MK"]["partner"], folders)
+
+
 if __name__ == "__main__":
     unittest.main()
