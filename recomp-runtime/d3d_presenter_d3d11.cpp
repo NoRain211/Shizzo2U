@@ -71,6 +71,8 @@ constexpr wchar_t kWindowTitle[] = L"DOA2U Recomp";
 constexpr auto &kFullscreenTriangleVsHlsl = kRecompD3dFullscreenTriangleVsHlsl;
 constexpr auto &kBlitPsHlsl = kRecompD3dBlitPsHlsl;
 
+constexpr UINT kDrawSrvSlots = 7u;
+
 struct BoundState {
     ID3D11RenderTargetView *rtv = nullptr;
     ID3D11DepthStencilView *dsv = nullptr;
@@ -91,7 +93,7 @@ struct BoundState {
     ID3D11GeometryShader *gs = nullptr;
     bool has_gs = false;
     ID3D11PixelShader *ps = nullptr;
-    ID3D11ShaderResourceView *srvs[4]{};
+    ID3D11ShaderResourceView *srvs[kDrawSrvSlots]{};
     bool has_srvs = false;
     ID3D11SamplerState *samplers[3]{};
     ID3D11RasterizerState *raster = nullptr;
@@ -224,6 +226,8 @@ struct SamplerEntry {
 constexpr uint32_t kTextureSlots = kRecompD3dTextureSlots;
 constexpr uint32_t kPaletteBytes = kRecompD3dPaletteBytes;
 
+using PackSidecars = RecompPackSidecars<ID3D11ShaderResourceView *>;
+
 struct TextureEntry {
     bool used;
     uint32_t data;
@@ -239,6 +243,8 @@ struct TextureEntry {
     bool prompt_rule;  // texture key matched a playstation_buttons rule
     bool prompt_checked;  // whether playstation_buttons was checked for this entry
     uint32_t prompt_generation;  // button prompt art version when uploaded
+    uint32_t pack_generation;  // texture_pack generation when uploaded
+    uint64_t pack_key;
     uint64_t upscale_job;  // while that copy is drawn, view is the plain texture
     const void *last_linear_bytes;
     uint32_t last_linear_byte_count;
@@ -246,6 +252,7 @@ struct TextureEntry {
     uint32_t last_linear_present;
     bool has_linear_upload;
     ID3D11ShaderResourceView *view;
+    PackSidecars sidecars;
 };
 
 constexpr uint64_t kTargetByteLimit = kRecompD3dTargetByteLimit;
@@ -288,7 +295,8 @@ struct ResolvedDraw {
     float scale_x = 1.0f, scale_y = 1.0f;
     D3D11_RECT scissor{};
     const DrawPipeline *pipeline = nullptr;
-    ID3D11ShaderResourceView *views[4]{};
+    ID3D11ShaderResourceView *views[kDrawSrvSlots]{};
+    float material_flags[4]{};  // RecompPackSidecars::flags
     ID3D11SamplerState *samplers[3]{};  // null leaves the slot as it is
     ID3D11RasterizerState *raster = nullptr;
     ID3D11DepthStencilState *depth_state = nullptr;
@@ -492,6 +500,8 @@ struct RecompD3dPresenter {
     const char *driver_name = "unknown";
     HRESULT create_result = E_FAIL;
     uint32_t present_count = 0;
+    bool pack_frame_started = false;
+    uint32_t pack_generation = 0u;  // recomp_texture_pack_generation as last drawn with
     bool performance_counter = false;
     RecompD3dFrameRateCounter frame_rate;
     // RECOMP_PERF_COUNTER pacing: present-to-present gaps within the second.
@@ -552,6 +562,14 @@ void setViewport(RecompD3dPresenter *presenter, const D3D11_VIEWPORT &viewport)
     presenter->bound.has_viewport = true;
 }
 
+void clearDrawSrvs(RecompD3dPresenter *presenter)
+{
+    ID3D11ShaderResourceView *none[kDrawSrvSlots]{};
+    presenter->context->PSSetShaderResources(0u, kDrawSrvSlots, none);
+    std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
+    presenter->bound.has_srvs = true;
+}
+
 void unbindSrv(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *view)
 {
     bool bound = !presenter->bound.has_srvs;
@@ -561,11 +579,7 @@ void unbindSrv(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *view)
             break;
         }
     }
-    if (!bound) return;
-    ID3D11ShaderResourceView *none[4]{};
-    presenter->context->PSSetShaderResources(0u, 4u, none);
-    std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
-    presenter->bound.has_srvs = true;
+    if (bound) clearDrawSrvs(presenter);
 }
 
 bool compileCachedShader(
@@ -877,6 +891,15 @@ LRESULT CALLBACK presenterWindowProc(
             if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr) presenter->toggle_requested = true;
             return 0;
         }
+        // Ctrl+F12 hot-reloads texture packs; Ctrl+Shift+F12 dumps the next frame's textures.
+        // The release goes on to the game, which may have seen F12 pressed before Ctrl.
+        if (message == WM_KEYDOWN && wparam == VK_F12 && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            if ((lparam & (1 << 30)) == 0) {
+                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) recomp_texture_pack_request_frame_dump();
+                else recomp_texture_pack_request_reload();
+            }
+            return 0;
+        }
         if (message == WM_KEYDOWN || message == WM_KEYUP)
             recomp_input_keyboard_event(static_cast<uint32_t>(wparam), message == WM_KEYDOWN);
         if (message == WM_CHAR) recomp_input_keyboard_char(static_cast<uint32_t>(wparam));
@@ -1022,6 +1045,10 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
         entry.upscale_job = 0u;
         entry.has_linear_upload = false;
         releaseCom(entry.view);
+        releaseCom(entry.sidecars.normal);
+        releaseCom(entry.sidecars.material);
+        releaseCom(entry.sidecars.emissive);
+        entry.sidecars = {};
         entry.used = false;
     }
     presenter->texture_index.clear();
@@ -1945,12 +1972,7 @@ RecompD3dPresenterError bindTarget(
                 break;
             }
         }
-        if (any_srv) {
-            ID3D11ShaderResourceView *none[4]{};
-            presenter->context->PSSetShaderResources(0u, 4u, none);
-            std::memset(presenter->bound.srvs, 0, sizeof presenter->bound.srvs);
-            presenter->bound.has_srvs = true;
-        }
+        if (any_srv) clearDrawSrvs(presenter);
         presenter->context->OMSetRenderTargets(1u, &color_view, depth_view);
         presenter->bound.rtv = color_view;
         presenter->bound.dsv = depth_view;
@@ -3122,13 +3144,17 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
     entry.view = view;
 }
 
+#include "d3d_pack_d3d11.h"
+
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp, as the Vulkan
    renderer does; only 32-bit swizzled art qualifies (A8R8G8B8 and P8). */
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
-    const RecompD3dTextureSample &sample)
+    const RecompD3dTextureSample &sample,
+    PackSidecars *out_sidecars = nullptr)
 {
+    if (out_sidecars != nullptr) *out_sidecars = {};
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
     if (!recompD3dPrepareTextureLookup(sample, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION,
@@ -3183,6 +3209,7 @@ ID3D11ShaderResourceView *lookupTexture(
     const auto cached = presenter->texture_index.equal_range(desc.data);
     const bool two_d = sample.pretransformed;
     const uint32_t prompt_gen = recomp_playstation_buttons_generation();
+    const uint32_t pack_gen = recomp_texture_pack_generation();
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
         ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
@@ -3208,17 +3235,16 @@ ID3D11ShaderResourceView *lookupTexture(
             entry.width == desc.width && entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
             entry.mip_levels == levels && entry.scale == scale && entry.two_d == two_d &&
             (!palettized || std::memcmp(entry.palette, sample.palette_bytes, kPaletteBytes) == 0)) {
-            if (fingerprinted && entry.fingerprint != fingerprint) {
+            const bool texels_changed = fingerprinted && entry.fingerprint != fingerprint;
+            if (texels_changed || (can_pack_key && entry.pack_generation != pack_gen)) {
                 static unsigned reported;
-                if (reported < 32u) {
+                if (texels_changed && reported < 32u) {
                     ++reported;
                     std::fprintf(stderr, "recomp d3d presenter: texels changed data=0x%08X "
                         "fmt=0x%02X size=%ux%u\n", desc.data, desc.format_byte, desc.width, desc.height);
                 }
                 unindexTexture(presenter, it->second);
-                releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-                entry.has_linear_upload = false;
-                entry.used = false;
+                releaseTextureEntry(presenter, entry);
                 break;
             }
             if (two_d && entry.prompt_generation != prompt_gen) {
@@ -3233,10 +3259,17 @@ ID3D11ShaderResourceView *lookupTexture(
                 if (entry.prompt_rule) {
                     reused_prompt_rule = true;
                     unindexTexture(presenter, it->second);
-                    releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-                    entry.has_linear_upload = false;
-                    entry.used = false;
+                    releaseTextureEntry(presenter, entry);
                     break;
+                }
+            }
+            if (can_pack_key && recomp_texture_pack_frame_dumping()) {
+                const uint64_t dump_key = entry.pack_key != 0u ? entry.pack_key : computePackKey();
+                if (dump_key != 0u) {
+                    entry.pack_key = dump_key;
+                    recomp_texture_pack_dump(dump_key, desc.format_byte, desc.width, desc.height,
+                        levels, sample.bytes, sample.byte_count,
+                        palettized ? sample.palette_bytes : nullptr);
                 }
             }
             if (linear_bgra) {
@@ -3258,6 +3291,7 @@ ID3D11ShaderResourceView *lookupTexture(
                 }
             }
             if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+            if (out_sidecars != nullptr) *out_sidecars = entry.sidecars;
             return entry.view;
         }
     }
@@ -3281,7 +3315,7 @@ ID3D11ShaderResourceView *lookupTexture(
     /* The key is only worth hashing when a pack or 2D button prompt can change the result. */
     uint64_t pack_key = cached_pack_key;
     if (pack_key == 0u && can_pack_key &&
-        (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+        (recomp_texture_pack_active() ||
             (two_d && recomp_playstation_buttons_replacing()))) {
         pack_key = computePackKey();
     }
@@ -3293,7 +3327,7 @@ ID3D11ShaderResourceView *lookupTexture(
         const uint32_t slot = presenter->next_texture_slot;
         TextureEntry &entry = presenter->textures[slot];
         if (entry.used) unindexTexture(presenter, slot);
-        releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
+        releaseTextureEntry(presenter, entry);
         presenter->next_texture_slot =
             (presenter->next_texture_slot + 1u) % kTextureSlots;
         if (presenter->texture_count < kTextureSlots) {
@@ -3315,6 +3349,8 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.prompt_rule = prompt_rule;
         entry.prompt_checked = prompt_checked;
         entry.prompt_generation = prompt_gen;
+        entry.pack_generation = pack_gen;
+        entry.pack_key = pack_key;
         entry.upscale_job = upscale_job;
         entry.last_linear_bytes = linear_bgra ? sample.bytes : nullptr;
         entry.last_linear_byte_count = linear_bgra ? sample.byte_count : 0u;
@@ -3322,20 +3358,26 @@ ID3D11ShaderResourceView *lookupTexture(
         entry.last_linear_present = presenter->present_count;
         entry.has_linear_upload = linear_bgra;
         entry.view = view;
+        recompLoadPackSidecars(pack_key, entry.sidecars,
+            [presenter](const RecompTexturePackImage &image) { return uploadPackImage(presenter, image); },
+            [presenter] { return FAILED(presenter->device->GetDeviceRemovedReason()); });
         try {
             presenter->texture_index.emplace(desc.data, slot);
         } catch (const std::bad_alloc &) {
             presenter->upscaler.cancel(entry.upscale_job);
             entry.upscale_job = 0u;
-            releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
-            entry.has_linear_upload = false;
-            entry.used = false;
+            releaseTextureEntry(presenter, entry);
             return nullptr;
         }
         // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
         if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        if (out_sidecars != nullptr) *out_sidecars = entry.sidecars;
         return entry.view;
     };
+
+    if (pack_key != 0u && (recomp_texture_pack_dumping() || recomp_texture_pack_frame_dumping()))
+        recomp_texture_pack_dump(pack_key, desc.format_byte, desc.width, desc.height, levels,
+            sample.bytes, sample.byte_count, palettized ? sample.palette_bytes : nullptr);
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
        a generated host mip chain; a DDS keeps the levels it carries. A
@@ -3348,67 +3390,17 @@ ID3D11ShaderResourceView *lookupTexture(
         if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
                       : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
             continue;
-        if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
-            DXGI_FORMAT replacement_format = DXGI_FORMAT_UNKNOWN;
-            switch (replacement.format) {
-            case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC1: replacement_format = DXGI_FORMAT_BC1_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC2: replacement_format = DXGI_FORMAT_BC2_UNORM; break;
-            case RECOMP_TEXTURE_PACK_BC3: replacement_format = DXGI_FORMAT_BC3_UNORM; break;
-            }
-            if (replacement_format != DXGI_FORMAT_UNKNOWN &&
-                replacement.width <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
-                replacement.height <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
-                D3D11_TEXTURE2D_DESC pack_desc{};
-                pack_desc.Width = replacement.width;
-                pack_desc.Height = replacement.height;
-                pack_desc.MipLevels = static_cast<UINT>(replacement.levels.size());
-                pack_desc.ArraySize = 1u;
-                pack_desc.Format = replacement_format;
-                pack_desc.SampleDesc.Count = 1u;
-                pack_desc.Usage = D3D11_USAGE_IMMUTABLE;
-                pack_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                std::vector<D3D11_SUBRESOURCE_DATA> pack_data(replacement.levels.size());
-                for (size_t i = 0u; i < replacement.levels.size(); ++i) {
-                    pack_data[i].pSysMem = replacement.levels[i].bytes.data();
-                    pack_data[i].SysMemPitch = replacement.levels[i].pitch;
-                }
-                const bool generated = replacement.generate_mips;
-                if (generated) {
-                    pack_desc.MipLevels = 0u;
-                    pack_desc.Usage = D3D11_USAGE_DEFAULT;
-                    pack_desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-                    pack_desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-                }
-                ID3D11Texture2D *created = nullptr;
-                if (SUCCEEDED(presenter->device->CreateTexture2D(&pack_desc,
-                        generated ? nullptr : pack_data.data(), &created))) {
-                    if (generated) presenter->context->UpdateSubresource(created, 0u, nullptr,
-                        replacement.levels[0].bytes.data(), replacement.levels[0].pitch, 0u);
-                    ID3D11ShaderResourceView *pack_view = nullptr;
-                    const HRESULT view_result =
-                        presenter->device->CreateShaderResourceView(created, nullptr, &pack_view);
-                    releaseCom(created);
-                    if (SUCCEEDED(view_result) && pack_view != nullptr) {
-                        if (generated) presenter->context->GenerateMips(pack_view);
-                        return storeTexture(pack_view, !from_pack, true);
-                    }
-                    releaseCom(pack_view);
-                }
-            }
-            if (from_pack) {
-                // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
-                if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
-                    recomp_texture_pack_reject(pack_key);
-            } else {
-                recompD3dReportPlayStationButtonFailure(pack_key);
-            }
+        if (ID3D11ShaderResourceView *pack_view = uploadPackImage(presenter, replacement)) {
+            return storeTexture(pack_view, !from_pack, true);
+        }
+        if (from_pack) {
+            // A lost device's recovery uploads the replacement again; only a healthy failure rejects it.
+            if (SUCCEEDED(presenter->device->GetDeviceRemovedReason()))
+                recomp_texture_pack_reject(pack_key);
+        } else {
+            recompD3dReportPlayStationButtonFailure(pack_key);
         }
     }
-
-    if (pack_key != 0u && recomp_texture_pack_dumping())
-        recomp_texture_pack_dump(pack_key, desc.format_byte, desc.width, desc.height, levels,
-            sample.bytes, sample.byte_count, palettized ? sample.palette_bytes : nullptr);
 
     D3D11_TEXTURE2D_DESC texture_desc{};
     texture_desc.Width = desc.width;
@@ -4507,6 +4499,8 @@ RecompD3dPresenterError submitPresent(
     ++presenter->present_count;
     // Subframes replay one packet whose texture bytes do not change; release_memory clears it too.
     if (!present.pacing.intermediate) presenter->fingerprint_memo.clear();
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
     beginDrawLogIfRequested(presenter);
     DXGI_FRAME_STATISTICS stats{};
     const HRESULT stats_result = presenter->present_log != nullptr || presenter->performance_counter
@@ -5020,9 +5014,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
         TextureEntry &entry = presenter->textures[i];
         if (entry.used && released(entry.data)) {
             unindexTexture(presenter, i);
-            releaseCom(entry.view);
-            entry.has_linear_upload = false;
-            entry.used = false;
+            releaseTextureEntry(presenter, entry);
             changed = true;
         }
     }
@@ -5030,8 +5022,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
     if (changed) ++resource_generation;
     if (changed && presenter->context != nullptr) {
         // The context also owns bound views. Every subsequent draw rebinds them.
-        ID3D11ShaderResourceView *none[4]{};
-        presenter->context->PSSetShaderResources(0u, 4u, none);
+        clearDrawSrvs(presenter);
         presenter->context->OMSetRenderTargets(0u, nullptr, nullptr);
         invalidateBoundState(presenter);
     }
@@ -5142,6 +5133,8 @@ RecompD3dPresenterError d3d_backend_destroy(
     foldReplayCounts(destroyed);
     destroyed->precompile_stop = true;
     if (destroyed->precompile.joinable()) destroyed->precompile.join();
+    recomp_texture_pack_end_frame();
+    recomp_texture_pack_flush_dumps();
     /* Destroy runs at process exit (the d3d8 atexit handler). Releasing the
        device there never returned on AMD's D3D11 driver (Radeon 8060S), and
        the process stayed alive after the game quit; the exit frees it. */

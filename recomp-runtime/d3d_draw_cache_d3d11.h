@@ -13,9 +13,10 @@
 #define DOA2U_RECOMP_D3D_DRAW_CACHE_D3D11_H
 
 /* References to the textures a draw looked up before its last one, whose lookup
-   may evict them from the cache. */
+   may evict them from the cache: the first texture, its pack's normal, material
+   and emissive maps, and the mask. */
 struct DrawReferences {
-    IUnknown *held[2]{};
+    IUnknown *held[5]{};
     unsigned count = 0u;
 
     DrawReferences() = default;
@@ -37,7 +38,9 @@ struct DrawReferences {
 ReplayDraw *takeReplayRecord(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw)
 {
     const uint32_t index = std::exchange(presenter->replay_index, UINT32_MAX);
-    if (index == UINT32_MAX || draw.target.offscreen || presenter->visibility_active != nullptr) return nullptr;
+    // A dumped frame looks every texture up, which is what dumps it.
+    if (index == UINT32_MAX || draw.target.offscreen || presenter->visibility_active != nullptr ||
+        recomp_texture_pack_frame_dumping()) return nullptr;
     if (index >= presenter->replay_draws.size()) presenter->replay_draws.resize(index + 1u);
     ReplayDraw &record = presenter->replay_draws[index];
     if (record.serial != presenter->replay_serial) {
@@ -134,6 +137,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     }
 
     ID3D11ShaderResourceView *texture = nullptr, *mask = nullptr, *bump = nullptr;
+    PackSidecars sidecars{};
+    bool first_sample = draw.has_texture;
     const auto hold = [&](ID3D11ShaderResourceView *view) { references.hold(view); };
     const RecompD3dPresenterError texture_result = recompD3dResolveDrawTextures(
         draw, out.layout,
@@ -141,7 +146,14 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             // Sampling a target resolves it, and 0x12 linear BGRA updates in place mid-frame.
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr)) out.host_texture = true;
-            return lookupTexture(presenter, sample);
+            ID3D11ShaderResourceView *const view =
+                lookupTexture(presenter, sample, first_sample ? &sidecars : nullptr);
+            if (std::exchange(first_sample, false)) {
+                for (ID3D11ShaderResourceView *map : {sidecars.normal, sidecars.material, sidecars.emissive}) {
+                    if (map != nullptr) references.hold(map);
+                }
+            }
+            return view;
         },
         hold, hold, texture, mask, bump);
     if (texture_result != RECOMP_D3D_PRESENTER_OK) return texture_result;
@@ -151,6 +163,10 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.views[1] = mask;
     out.views[2] = bump;
     out.views[3] = volume ? texture : nullptr;
+    out.views[4] = sidecars.normal;
+    out.views[5] = sidecars.material;
+    out.views[6] = sidecars.emissive;
+    std::memcpy(out.material_flags, sidecars.flags, sizeof out.material_flags);
 
     const uint32_t aniso = recompD3dDrawAnisotropy(draw, out.layout.pretransformed, out.anisotropy);
     // Bind each before the next lookup, which may evict it from the cache.
@@ -251,7 +267,7 @@ void bindDrawState(
         bound.ps = pipeline->pixel_shader;
     }
     if (!bound.has_srvs || std::memcmp(bound.srvs, resolved.views, sizeof bound.srvs) != 0) {
-        context->PSSetShaderResources(0u, 4u, resolved.views);
+        context->PSSetShaderResources(0u, kDrawSrvSlots, resolved.views);
         std::memcpy(bound.srvs, resolved.views, sizeof bound.srvs);
         bound.has_srvs = true;
     }
@@ -318,6 +334,8 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
             resolved.pipeline->scaled_depth_bias, constants)) {
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
+    std::memcpy(constants.core + kRecompD3dDrawMaterialOffset, resolved.material_flags,
+        sizeof resolved.material_flags);
     ConstantSlots slots;
     if (!bindDrawConstants(presenter, constants, geometry_line, slots)) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     // Without the ring every draw overwrites the same buffers.
@@ -380,6 +398,7 @@ RecompD3dPresenterError uploadDrawGeometry(RecompD3dPresenter *presenter, const 
 
 RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw)
 {
+    ensurePackFrame(presenter);
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     ReplayDraw *const record = takeReplayRecord(presenter, draw);
     ResolvedDraw &resolved = record != nullptr ? record->resolved : presenter->unrecorded_draw;

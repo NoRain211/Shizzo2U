@@ -197,6 +197,15 @@ int main()
     ok &= expect_flag("lit-per-pixel-relight",
         source.find("float3 p_n = normalize(input.pixel_normal.xyz);") != std::string::npos &&
         source.find("realistic_lights(p_n * input.pixel_normal.w") != std::string::npos, true);
+    // A pack's maps sample the projected coordinate, as the texture itself does.
+    {
+        RecompD3dDrawShaderKey textured{0x112u, 0u, nullptr, false, false, false, false};
+        textured.per_pixel_lighting = true;
+        ok &= expect_flag("lit-projected", recomp_d3d_draw_shader_source(textured, shader_layout, source), true);
+        const size_t divide = source.find("input.texcoord /= input.projected_q;");
+        const size_t maps = source.find("float2 p_uv = clamp_uv(input.texcoord");
+        ok &= expect_flag("lit-projected-maps", maps != std::string::npos && divide < maps, true);
+    }
     lit.per_pixel_lighting = false;
     ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);
@@ -276,6 +285,12 @@ int main()
     lit.per_pixel_lighting = true;
     ok &= expect_flag("realistic-shader-src", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("realistic-fn-present", source.find("realistic_lights(") != std::string::npos, true);
+    ok &= expect_flag("pack-sidecar-decls",
+        source.find("Texture2D pack_normal : register(t4);") != std::string::npos &&
+        source.find("Texture2D pack_material : register(t5);") != std::string::npos &&
+        source.find("Texture2D pack_emissive : register(t6);") != std::string::npos &&
+        source.find("material_flags") != std::string::npos, true);
+    ok &= expect_flag("material-offset-fits", kRecompD3dDrawMaterialOffset + 4u <= kRecompD3dDrawCoreFloats, true);
     {
         RecompD3dPresenterDrawCommand rdraw{};
         rdraw.fvf = 0x112u;

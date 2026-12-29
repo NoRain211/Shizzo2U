@@ -618,23 +618,6 @@ inline bool recompD3dValidateLinearBgra(
         static_cast<uint64_t>(desc.height - 1u) * desc.pitch + desc.width * 4u <= byte_count;
 }
 
-/* The key is only worth hashing when a pack can change the result. */
-inline uint64_t recompD3dTexturePackKey(
-    const RecompD3dTextureSample &sample, const RecompD3dTextureLookupInfo &info)
-{
-    const RecompD3dTextureDesc &desc = sample.desc;
-    if (!(recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
-          recomp_playstation_buttons_replacing()) ||
-        info.volume || desc.linear || desc.depth || desc.render_target ||
-        (info.palettized && sample.palette_bytes == nullptr)) {
-        return 0u;
-    }
-    const uint32_t level0 = recomp_texture_pack_level0_bytes(desc.format_byte, desc.width, desc.height);
-    if (level0 == 0u || level0 > sample.byte_count) return 0u;
-    return recomp_texture_pack_key(desc.format_byte, desc.width, desc.height,
-        sample.bytes, level0, info.palettized ? sample.palette_bytes : nullptr);
-}
-
 inline bool recompD3dUnswizzleVolumeRgba(
     const void *source, const RecompD3dTextureDesc &desc, std::vector<uint8_t> &out)
 {
@@ -644,6 +627,59 @@ inline bool recompD3dUnswizzleVolumeRgba(
     /* RGBA8 is supported for native 3D textures; guest words are BGRA. */
     for (size_t i = 0u; i < out.size(); i += 4u) std::swap(out[i], out[i + 2u]);
     return true;
+}
+
+/* A texture pack entry's material sidecars, by the backend's texture handle H.
+   flags: normal, material (1 roughness, 2 ORM), emissive, normal strength. */
+template <typename H>
+struct RecompPackSidecars {
+    H normal = nullptr;
+    H material = nullptr;
+    H emissive = nullptr;
+    float flags[4]{};
+};
+
+/* Loads pack_key's sidecars through upload(image), which returns a null H on
+   failure; a kind that fails to upload is rejected so it is not read again,
+   unless lost() says the device is gone: its recovery uploads them again. */
+template <typename H, typename Upload, typename Lost>
+void recompLoadPackSidecars(uint64_t pack_key, RecompPackSidecars<H> &out, Upload &&upload, Lost &&lost)
+{
+    out = {};
+    const uint32_t mask = recomp_texture_pack_sidecar_mask(pack_key);
+    if (mask == 0u) return;
+    const auto loadOne = [&](RecompTexturePackKind kind, H &dst) -> bool {
+        RecompTexturePackImage image;
+        bool found = false;
+        try {
+            found = recomp_texture_pack_find_kind(pack_key, kind, image);
+        } catch (const std::bad_alloc &) {
+            found = false;
+        }
+        if (!found) return false;
+        dst = upload(image);
+        if (dst == nullptr) {
+            if (!lost()) recomp_texture_pack_reject_kind(pack_key, kind);
+            return false;
+        }
+        return true;
+    };
+    if ((mask & RECOMP_TEXTURE_SIDECAR_NORMAL) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_NORMAL, out.normal)) {
+        out.flags[0] = 1.0f;
+        out.flags[3] = recomp_texture_pack_normal_strength();
+    }
+    if ((mask & RECOMP_TEXTURE_SIDECAR_ORM) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_ORM, out.material)) {
+        out.flags[1] = 2.0f;
+    } else if ((mask & RECOMP_TEXTURE_SIDECAR_ROUGHNESS) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_ROUGHNESS, out.material)) {
+        out.flags[1] = 1.0f;
+    }
+    if ((mask & RECOMP_TEXTURE_SIDECAR_EMISSIVE) != 0u &&
+        loadOne(RECOMP_TEXTURE_PACK_EMISSIVE, out.emissive)) {
+        out.flags[2] = 1.0f;
+    }
 }
 
 inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)

@@ -49,7 +49,7 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
         lookup.slot = &presenter->replay_draws[index];
     }
     // Counted draws feed a visibility test, and offscreen draws resolve and track their targets.
-    lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen;
+    lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen && !recomp_texture_pack_frame_dumping();
     if (!lookup.cacheable) return lookup;
     const uint32_t lighting_mode = recomp_d3d_draw_lighting_mode();
     const uint32_t anisotropy = recomp_d3d_draw_anisotropy();
@@ -188,6 +188,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     }
 
     SDL_GPUTexture *texture = nullptr, *mask = nullptr, *bump = nullptr;
+    PackSidecars sidecars{};
+    bool first_sample = draw.has_texture;
     const RecompD3dPresenterError texture_error = recompD3dResolveDrawTextures(
         draw, layout,
         [&](const RecompD3dTextureSample &sample) {
@@ -195,12 +197,17 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             if (track_host && (sample.desc.format_byte == 0x12u || sample.is_backbuffer ||
                     findRenderTarget(presenter, sample.desc) != nullptr))
                 out.host_texture = true;
+            if (first_sample) {
+                first_sample = false;
+                return lookupTexture(presenter, sample, &sidecars);
+            }
             return lookupTexture(presenter, sample);
         },
         [](SDL_GPUTexture *) {}, [](SDL_GPUTexture *) {},
         texture, mask, bump);
     if (texture_error != RECOMP_D3D_PRESENTER_OK) return texture_error;
     out.has_texture = texture != nullptr;
+    std::memcpy(out.material_flags, sidecars.flags, sizeof out.material_flags);
 
     PipelineState state{};
     state.draw = &draw;
@@ -227,6 +234,9 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     bindings.textures[1] = mask != nullptr ? mask : presenter->white_texture;
     bindings.textures[2] = bump != nullptr ? bump : presenter->white_texture;
     bindings.textures[3] = volume && texture != nullptr ? texture : presenter->white_volume;
+    bindings.textures[4] = sidecars.normal != nullptr ? sidecars.normal : presenter->white_texture;
+    bindings.textures[5] = sidecars.material != nullptr ? sidecars.material : presenter->white_texture;
+    bindings.textures[6] = sidecars.emissive != nullptr ? sidecars.emissive : presenter->white_texture;
     bindings.samplers[0] = draw.four_tap_filter || draw.has_alpha_mask ||
             (draw.program_count && (!draw.address_u || !draw.address_v))
         ? presenter->filter_sampler
@@ -245,8 +255,11 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         : draw.bump_env ? lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v,
             false, false, false, 0.0f, 1u, aniso)
         : presenter->filter_sampler;
-    // The volume samples with the stage-0 sampler, as guest_sampler on D3D11.
+    // The volume and texture pack material sidecars share stage 0's sampler, as on D3D11.
     bindings.samplers[3] = bindings.samplers[0];
+    bindings.samplers[4] = bindings.samplers[0];
+    bindings.samplers[5] = bindings.samplers[0];
+    bindings.samplers[6] = bindings.samplers[0];
     // The LOD bias each chosen sampler carries; Metal applies it in the shader.
     const auto biasOf = [&](unsigned slot, float bias) {
         bindings.sampler_bias[slot] = bindings.samplers[slot] == presenter->filter_sampler ||
@@ -385,6 +398,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
     if (lookup.same_state && last.constants_valid && !(resolved.layout.pretransformed && resolved.has_texture) &&
         recompD3dSameDrawMatrices(draw, last.draw) && last.constants_texture == resolved.has_texture &&
         last.constants_bias == resolved.scaled_bias &&
+        std::memcmp(last.constants_material_flags, resolved.material_flags, sizeof resolved.material_flags) == 0 &&
         std::memcmp(&last.target_state, &target_state, sizeof target_state) == 0) {
         ++presenter->perf.counts[kConstantsHits];
         return true;
@@ -398,6 +412,8 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
             constants)) {
         return false;
     }
+    std::memcpy(constants.core + kRecompD3dDrawMaterialOffset, resolved.material_flags,
+        sizeof resolved.material_flags);
     if (recomp_d3d_draw_geometry_line(draw)) {
         // The expanded vertices are clip space already; the lines transform with the original.
         std::memcpy(out.line_transform, constants.core, 16u * sizeof(float));
@@ -409,6 +425,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
         last.target_state = target_state;
         last.constants_texture = resolved.has_texture;
         last.constants_bias = resolved.scaled_bias;
+        std::memcpy(last.constants_material_flags, resolved.material_flags, sizeof resolved.material_flags);
     }
     return true;
 }

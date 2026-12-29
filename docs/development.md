@@ -145,6 +145,8 @@ SETTINGS index order; `tools/test_launcher_schema.py` checks the launchers,
 `run_game.py` and `pc_settings_store.cpp` against it. An older numeric
 anisotropy level of 2 or more loads as 16x.
 
+See [features.md](features.md) for custom texture packs.
+`RECOMP_TEXTURE_NORMAL_STRENGTH` tunes normal-map intensity.
 The launcher, PC SETTINGS and `run_game.py` stop
 MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11 for more on a GPU that has
