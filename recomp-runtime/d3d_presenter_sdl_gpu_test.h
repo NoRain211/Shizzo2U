@@ -12,4 +12,8 @@
    draw's resolution, and draws that took its constants. */
 void d3d_backend_replay_counts(uint64_t counts[5]);
 
+/* After the boot precompile: pipelines draws have used, and those built from
+   an earlier run's records that no draw has taken yet. */
+void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting);
+
 #endif

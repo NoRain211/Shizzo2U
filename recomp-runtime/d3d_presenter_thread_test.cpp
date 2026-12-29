@@ -4903,6 +4903,7 @@ int main(int argc, char **argv)
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
 #ifndef RECOMP_TEST_D3D11
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
+        {"pipeline_cache", [] { return testPipelineCache(); }, true},
 #endif
 #ifdef RECOMP_TEST_D3D11
         {"device_recovery", [] { return testDeviceRecovery(); }, false},

@@ -300,6 +300,7 @@ uint32_t vertexAttributes(const RecompD3dVertexLayout &layout,
 struct PipelineState {
     const RecompD3dPresenterDrawCommand *draw;
     ShaderPair shaders;
+    ShaderKey shader_key;  // shaders' own key
     uint32_t fvf;
     uint32_t stride;
     SDL_GPUPrimitiveType primitive;
@@ -312,6 +313,202 @@ struct PipelineState {
     bool depth_copy;  // a second R32_FLOAT target takes the depth the draw writes (aoDepthCopy)
     bool depth_only;  // no color target and no stencil (aoReplayDepth); color_format is INVALID
 };
+
+/* Builds key's pipeline. The key holds everything it depends on beyond the
+   vertex layout its shaders fix, so a saved one builds without its draw. */
+SDL_GPUGraphicsPipeline *createPipeline(SDL_GPUDevice *device, const PipelineKey &key,
+    const RecompD3dVertexLayout &layout)
+{
+    const auto color_format = static_cast<SDL_GPUTextureFormat>(key.color_format);
+    const auto depth_format = static_cast<SDL_GPUTextureFormat>(key.depth_format);
+    SDL_GPUGraphicsPipelineCreateInfo info{};
+    info.vertex_shader = key.vertex;
+    info.fragment_shader = key.fragment;
+    info.primitive_type = static_cast<SDL_GPUPrimitiveType>(key.primitive);
+    info.multisample_state.sample_count = static_cast<SDL_GPUSampleCount>(key.samples);
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    /* D3D11's BACK culling with FrontCounterClockwise for CULL_CLOCKWISE. */
+    info.rasterizer_state.cull_mode = key.cull == RECOMP_D3D_CULL_NONE
+        ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK;
+    info.rasterizer_state.front_face = key.cull == RECOMP_D3D_CULL_CLOCKWISE
+        ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
+    info.rasterizer_state.enable_depth_clip = true;
+    if (key.depth_bias != 0 || key.slope_bias != 0.0f) {
+        info.rasterizer_state.enable_depth_bias = true;
+        info.rasterizer_state.depth_bias_constant_factor = static_cast<float>(key.depth_bias);
+        info.rasterizer_state.depth_bias_slope_factor = key.slope_bias;
+    }
+    info.depth_stencil_state.enable_depth_test = key.depth_test;
+    info.depth_stencil_state.enable_depth_write = key.depth_write;
+    info.depth_stencil_state.compare_op = hostCompareOp(static_cast<RecompD3dCompareFunc>(key.depth_func));
+    info.depth_stencil_state.enable_stencil_test = key.stencil_enable;
+    if (key.stencil_enable) {
+        info.depth_stencil_state.compare_mask = key.stencil_read;
+        info.depth_stencil_state.write_mask = key.stencil_write;
+        SDL_GPUStencilOpState &face = info.depth_stencil_state.front_stencil_state;
+        face.fail_op = hostStencilOp(static_cast<RecompD3dStencilOp>(key.stencil_fail));
+        face.pass_op = hostStencilOp(static_cast<RecompD3dStencilOp>(key.stencil_pass));
+        face.depth_fail_op = hostStencilOp(static_cast<RecompD3dStencilOp>(key.stencil_zfail));
+        face.compare_op = hostCompareOp(static_cast<RecompD3dCompareFunc>(key.stencil_func));
+        info.depth_stencil_state.back_stencil_state = face;
+    }
+    SDL_GPUColorTargetDescription color{};
+    color.format = color_format;
+    color.blend_state.enable_color_write_mask = true;
+    color.blend_state.color_write_mask = key.write_mask;
+    if (key.count_pass) {
+        color.blend_state.enable_blend = true;
+        color.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        color.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        color.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+        color.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        color.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        color.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    } else if (key.blend_enable) {
+        const auto src_factor = static_cast<RecompD3dBlendFactor>(key.src_factor);
+        const auto dst_factor = static_cast<RecompD3dBlendFactor>(key.dst_factor);
+        color.blend_state.enable_blend = true;
+        color.blend_state.src_color_blendfactor = hostBlendFactor(src_factor, false);
+        color.blend_state.dst_color_blendfactor = hostBlendFactor(dst_factor, false);
+        color.blend_state.color_blend_op = hostBlendOp(static_cast<RecompD3dBlendOp>(key.blend_op));
+        color.blend_state.src_alpha_blendfactor = hostBlendFactor(src_factor, true);
+        color.blend_state.dst_alpha_blendfactor = hostBlendFactor(dst_factor, true);
+        color.blend_state.alpha_blend_op = hostBlendOp(static_cast<RecompD3dBlendOp>(key.blend_op));
+    }
+    SDL_GPUColorTargetDescription colors[2] = {color, {}};
+    if (key.depth_copy) {
+        // Only a fragment that writes the depth target writes the copy.
+        colors[1].format = static_cast<SDL_GPUTextureFormat>(key.depth_copy_format);
+        colors[1].blend_state.enable_color_write_mask = true;
+        colors[1].blend_state.color_write_mask = key.depth_test && key.depth_write ? SDL_GPU_COLORCOMPONENT_R : 0u;
+    }
+    info.target_info.color_target_descriptions = colors;
+    info.target_info.num_color_targets = color_format == SDL_GPU_TEXTUREFORMAT_INVALID ? 0u : key.depth_copy ? 2u : 1u;
+    info.target_info.has_depth_stencil_target = depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
+    info.target_info.depth_stencil_format = depth_format;
+
+    SDL_GPUVertexBufferDescription buffer{};
+    buffer.slot = 0u;
+    buffer.pitch = key.stride;
+    buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    SDL_GPUVertexAttribute attributes[8]{};
+    info.vertex_input_state.vertex_buffer_descriptions = &buffer;
+    info.vertex_input_state.num_vertex_buffers = 1u;
+    info.vertex_input_state.vertex_attributes = attributes;
+    info.vertex_input_state.num_vertex_attributes =
+        vertexAttributes(layout, attributes);
+
+    return SDL_CreateGPUGraphicsPipeline(device, &info);
+}
+
+/* A pipeline an earlier run drew with, as RECOMP_SHADER_CACHE keeps it
+   (<hash of these bytes>.pipeline): the shaders by key instead of pointer, and
+   the backend and settings it was built for, since another resolution, sample
+   count or depth format draws with different ones. Written and read as bytes. */
+constexpr uint32_t kPipelineRecordVersion = 1u;  // bump when a key field's meaning changes
+struct PipelineRecord {
+    uint32_t version, shader_format, msaa, depth_format;
+    float scale;
+    ShaderKey shader;
+    PipelineKey key;  // vertex and fragment are null
+};
+
+// The boot program a shader key names, or null when it has none or it is not a boot program.
+const RecompD3dBootProgram *bootProgram(const RecompD3dPresenter *presenter, const ShaderKey &key)
+{
+    for (uint32_t i = 0u; key.program_count != 0u && i < presenter->program_count; ++i) {
+        const RecompD3dBootProgram &program = presenter->programs[i];
+        if (program.count == key.program_count && hashBytes(program.tokens, program.count * 16u) == key.program_hash)
+            return &program;
+    }
+    return nullptr;
+}
+
+void fillPipelineSettings(const RecompD3dPresenter *presenter, float scale, uint32_t msaa, PipelineRecord &record)
+{
+    std::memset(static_cast<void *>(&record), 0, sizeof record);  // hashed as bytes, padding included
+    record.version = kPipelineRecordVersion;
+    record.shader_format = presenter->shader_format;
+    record.msaa = msaa;
+    record.depth_format = presenter->depth_format;
+    record.scale = scale;
+}
+
+/* Saves a pipeline a draw needed for the next start's precompilePipelines. One
+   with a vertex program from outside the boot list cannot be rebuilt there. */
+void savePipeline(const RecompD3dPresenter *presenter, const ShaderKey &shader, const PipelineKey &key)
+{
+    if (!recompD3dShaderCacheEnabled() || (shader.program_count != 0u && bootProgram(presenter, shader) == nullptr))
+        return;
+    PipelineRecord record;
+    fillPipelineSettings(presenter, presenter->scale, presenter->msaa_count, record);
+    std::memcpy(static_cast<void *>(&record.shader), &shader, sizeof shader);
+    std::memcpy(static_cast<void *>(&record.key), &key, sizeof key);
+    record.key.vertex = record.key.fragment = nullptr;
+    recompD3dShaderCacheWrite("pipeline", recompD3dShaderCacheHexKey(hashBytes(&record, sizeof record)).c_str(),
+        &record, sizeof record);
+}
+
+/* Builds the pipelines earlier runs saved for these settings, on the precompile
+   thread, for lookupPipeline to take. SDL documents no thread safety for
+   SDL_CreateGPUGraphicsPipeline. In the pinned SDL 3.4 the Vulkan backend locks
+   the layout tables it shares, and the Direct3D 12 and Metal ones share nothing
+   but the device, which is free-threaded; recheck when SDL's version moves. */
+void precompilePipelines(RecompD3dPresenter *presenter, float scale, uint32_t msaa)
+{
+    const auto start = std::chrono::steady_clock::now();
+    PipelineRecord settings;
+    fillPipelineSettings(presenter, scale, msaa, settings);
+    unsigned built = 0u;
+    for (const std::string &name : recompD3dShaderCacheList("pipeline")) {
+        if (presenter->precompile_stop.load()) return;
+        std::vector<uint8_t> bytes;
+        PipelineRecord record;
+        if (!recompD3dShaderCacheRead("pipeline", name.c_str(), bytes) || bytes.size() != sizeof record ||
+            recompD3dShaderCacheHexKey(hashBytes(bytes.data(), bytes.size())) != name) continue;
+        std::memcpy(static_cast<void *>(&record), bytes.data(), sizeof record);
+        if (std::memcmp(&record, &settings, offsetof(PipelineRecord, shader)) != 0) continue;
+        const ShaderKey &shader = record.shader;
+        const RecompD3dBootProgram *program = bootProgram(presenter, shader);
+        if (shader.program_count != 0u && program == nullptr) continue;
+        const RecompD3dDrawShaderKey draw_key{shader.fvf, shader.program_count,
+            program != nullptr ? program->tokens : nullptr, false, shader.scaled_depth_bias != 0u,
+            shader.sample_depth_bias != 0u, shader.projected_stages != 0u, shader.alpha_discard,
+            shader.per_pixel_lighting};
+        const ShaderPair shaders = lookupShaders(presenter, draw_key, shader, false);
+        if (shaders.vertex == nullptr) continue;
+        PipelineKey &key = record.key;
+        key.vertex = shaders.vertex;
+        key.fragment = shaders.fragment;
+        {
+            std::lock_guard<std::mutex> lock(presenter->shader_lock);
+            if (!presenter->warm_pipelines.emplace(key, nullptr).second) continue;  // a draw got here first
+            presenter->warming_pipeline = &key;
+        }
+        SDL_GPUGraphicsPipeline *const pipeline = createPipeline(presenter->device, key, shaders.layout);
+        built += pipeline != nullptr;
+        {
+            std::lock_guard<std::mutex> lock(presenter->shader_lock);
+            presenter->warm_pipelines[key] = pipeline;
+            presenter->warming_pipeline = nullptr;
+        }
+        presenter->shader_ready.notify_all();
+    }
+    std::fprintf(stderr, "recomp d3d presenter: precompiled %u pipelines in %lld ms\n", built,
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count()));
+}
+
+/* The pipeline the precompile thread built for key, once it finishes one it is
+   building, or null. Its entry stays, empty, so that thread skips the key. */
+SDL_GPUGraphicsPipeline *takeWarmPipeline(RecompD3dPresenter *presenter, const PipelineKey &key)
+{
+    std::unique_lock<std::mutex> lock(presenter->shader_lock);
+    presenter->shader_ready.wait(lock, [&] {
+        return presenter->warming_pipeline == nullptr || !PipelineKeyEqual()(*presenter->warming_pipeline, key);
+    });
+    return std::exchange(presenter->warm_pipelines[key], nullptr);
+}
 
 SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const PipelineState &state)
 {
@@ -368,95 +565,25 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
         return found->second;
     }
 
-    SDL_GPUGraphicsPipelineCreateInfo info{};
-    info.vertex_shader = state.shaders.vertex;
-    info.fragment_shader = state.shaders.fragment;
-    info.primitive_type = state.primitive;
-    info.multisample_state.sample_count = state.samples;
-    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-    /* D3D11's BACK culling with FrontCounterClockwise for CULL_CLOCKWISE. */
-    info.rasterizer_state.cull_mode = state.cull == RECOMP_D3D_CULL_NONE
-        ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK;
-    info.rasterizer_state.front_face = state.cull == RECOMP_D3D_CULL_CLOCKWISE
-        ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
-    info.rasterizer_state.enable_depth_clip = true;
-    if (draw.depth_bias != 0 || state.slope_bias != 0.0f) {
-        info.rasterizer_state.enable_depth_bias = true;
-        info.rasterizer_state.depth_bias_constant_factor = static_cast<float>(draw.depth_bias);
-        info.rasterizer_state.depth_bias_slope_factor = state.slope_bias;
-    }
-    info.depth_stencil_state.enable_depth_test = key.depth_test;
-    info.depth_stencil_state.enable_depth_write = key.depth_write;
-    info.depth_stencil_state.compare_op = hostCompareOp(draw.depth.depth_func);
-    info.depth_stencil_state.enable_stencil_test = key.stencil_enable;
-    if (key.stencil_enable) {
-        info.depth_stencil_state.compare_mask = key.stencil_read;
-        info.depth_stencil_state.write_mask = key.stencil_write;
-        SDL_GPUStencilOpState &face = info.depth_stencil_state.front_stencil_state;
-        face.fail_op = hostStencilOp(draw.depth.stencil_fail);
-        face.pass_op = hostStencilOp(draw.depth.stencil_pass);
-        face.depth_fail_op = hostStencilOp(draw.depth.stencil_zfail);
-        face.compare_op = hostCompareOp(draw.depth.stencil_func);
-        info.depth_stencil_state.back_stencil_state = face;
-    }
-    SDL_GPUColorTargetDescription color{};
-    color.format = state.color_format;
-    color.blend_state.enable_color_write_mask = true;
-    color.blend_state.color_write_mask = key.write_mask;
-    if (state.count_pass) {
-        color.blend_state.enable_blend = true;
-        color.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        color.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        color.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-        color.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        color.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        color.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-    } else if (key.blend_enable) {
-        color.blend_state.enable_blend = true;
-        color.blend_state.src_color_blendfactor = hostBlendFactor(draw.blend.src_factor, false);
-        color.blend_state.dst_color_blendfactor = hostBlendFactor(draw.blend.dst_factor, false);
-        color.blend_state.color_blend_op = hostBlendOp(draw.blend.op);
-        color.blend_state.src_alpha_blendfactor = hostBlendFactor(draw.blend.src_factor, true);
-        color.blend_state.dst_alpha_blendfactor = hostBlendFactor(draw.blend.dst_factor, true);
-        color.blend_state.alpha_blend_op = hostBlendOp(draw.blend.op);
-    }
-    SDL_GPUColorTargetDescription colors[2] = {color, {}};
-    if (state.depth_copy) {
-        // Only a fragment that writes the depth target writes the copy.
-        colors[1].format = presenter->ao_copy_format;
-        colors[1].blend_state.enable_color_write_mask = true;
-        colors[1].blend_state.color_write_mask = key.depth_test && key.depth_write ? SDL_GPU_COLORCOMPONENT_R : 0u;
-    }
-    info.target_info.color_target_descriptions = colors;
-    info.target_info.num_color_targets = state.depth_only ? 0u : state.depth_copy ? 2u : 1u;
-    info.target_info.has_depth_stencil_target = state.depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
-    info.target_info.depth_stencil_format = state.depth_format;
-
-    SDL_GPUVertexBufferDescription buffer{};
-    buffer.slot = 0u;
-    buffer.pitch = state.stride;
-    buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-    SDL_GPUVertexAttribute attributes[8]{};
-    info.vertex_input_state.vertex_buffer_descriptions = &buffer;
-    info.vertex_input_state.num_vertex_buffers = 1u;
-    info.vertex_input_state.vertex_attributes = attributes;
-    info.vertex_input_state.num_vertex_attributes =
-        vertexAttributes(state.shaders.layout, attributes);
-
-    const auto start = std::chrono::steady_clock::now();
-    SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(presenter->device, &info);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-    ++presenter->perf.counts[kPipelines];
-    presenter->perf.ns[kPipelineNs] += std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
-    if (ms >= 20) {
-        ++presenter->perf.counts[kSlowPipelines];
-        std::fprintf(stderr, "recomp d3d presenter: slow pipeline fvf=0x%03X in %lld ms (%zu cached)\n",
-            state.fvf, static_cast<long long>(ms), presenter->pipelines.size());
-    }
+    SDL_GPUGraphicsPipeline *pipeline = takeWarmPipeline(presenter, key);
     if (pipeline == nullptr) {
-        std::fprintf(stderr, "recomp d3d presenter: draw pipeline fvf=0x%08X failed: %s\n",
-            state.fvf, SDL_GetError());
+        const auto start = std::chrono::steady_clock::now();
+        pipeline = createPipeline(presenter->device, key, state.shaders.layout);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        ++presenter->perf.counts[kPipelines];
+        presenter->perf.ns[kPipelineNs] += std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+        if (ms >= 20) {
+            ++presenter->perf.counts[kSlowPipelines];
+            std::fprintf(stderr, "recomp d3d presenter: slow pipeline fvf=0x%03X in %lld ms (%zu cached)\n",
+                state.fvf, static_cast<long long>(ms), presenter->pipelines.size());
+        }
+        if (pipeline == nullptr) {
+            std::fprintf(stderr, "recomp d3d presenter: draw pipeline fvf=0x%08X failed: %s\n",
+                state.fvf, SDL_GetError());
+        } else {
+            savePipeline(presenter, state.shader_key, key);
+        }
     }
     // Like the D3D11 backend, a failed state is not retried every draw.
     presenter->pipelines.emplace(key, pipeline);

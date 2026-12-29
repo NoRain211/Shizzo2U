@@ -18,6 +18,14 @@ void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
     if (presenter->precompile.joinable()) presenter->precompile.join();
 }
 
+void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting)
+{
+    d3d_backend_join_precompile(presenter);
+    drawn = static_cast<unsigned>(presenter->pipelines.size());
+    waiting = 0u;
+    for (const auto &entry : presenter->warm_pipelines) waiting += entry.second != nullptr;
+}
+
 void d3d_backend_wait_upscales(RecompD3dPresenter *presenter)
 {
     presenter->upscaler.wait();

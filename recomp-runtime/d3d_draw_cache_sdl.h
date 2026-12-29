@@ -170,12 +170,15 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     }
     useTarget(presenter, bound.color, bound.depth);
     out.drawn = shaders;
+    ShaderKey drawn_key = key;
     if (presenter->segment.depth_copy != nullptr) {
         const uint8_t copy_output = presenter->ao_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
-        out.drawn = lookupShaders(presenter, shader_key, withOutput(key, copy_output));
+        drawn_key = withOutput(key, copy_output);
+        out.drawn = lookupShaders(presenter, shader_key, drawn_key);
         if (out.drawn.vertex == nullptr) {
             dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Copy);
             out.drawn = shaders;
+            drawn_key = key;
         }
     }
 
@@ -197,6 +200,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     PipelineState state{};
     state.draw = &draw;
     state.shaders = out.drawn;
+    state.shader_key = drawn_key;
     state.depth_copy = presenter->segment.depth_copy != nullptr;
     state.fvf = shader_fvf;
     state.stride = geometry_line ? static_cast<uint32_t>(sizeof(WideVertex)) : draw.vertex_stride;
@@ -215,7 +219,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
         draw.depth.depth_write_enable && !stencil_tested) {
         PipelineState replay_state = state;
-        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), depthOnlyKey(key));
+        replay_state.shader_key = depthOnlyKey(key);
+        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), replay_state.shader_key);
         replay_state.depth_only = true;
         replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         replay_state.depth_format = presenter->ao_replay_format;
@@ -289,9 +294,11 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         (draw.depth.depth_write_enable || (draw.depth.stencil_enable && draw.depth.stencil_write_mask != 0u));
     // An open visibility test counts the draw in its count segment, in the same state.
     if (presenter->visibility_open) {
-        const ShaderPair counting = lookupShaders(presenter, shader_key, withOutput(key, kOutputOne));
+        const ShaderKey count_key = withOutput(key, kOutputOne);
+        const ShaderPair counting = lookupShaders(presenter, shader_key, count_key);
         PipelineState count_state = state;
         count_state.shaders = counting;
+        count_state.shader_key = count_key;
         count_state.color_format = kCountFormat;
         count_state.count_pass = true;
         count_state.depth_copy = false;

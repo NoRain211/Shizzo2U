@@ -22,6 +22,7 @@
 #include "d3d_presenter_capture.h"
 #include "d3d_motion.h"
 #include "d3d_sdl_gpu_state.h"
+#include "d3d_shader_cache.h"
 #include "d3d_shader_compiler.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
@@ -577,6 +578,11 @@ struct RecompD3dPresenter {
     std::unordered_set<ShaderKey, ShaderKeyHash, ShaderKeyEqual> shaders_in_flight;
     std::unordered_map<ShaderKey, ShaderPair, ShaderKeyHash, ShaderKeyEqual> shaders;
     std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> pipelines;
+    /* Pipelines the precompile thread built from an earlier run's records, until a
+       draw takes one (precompilePipelines, takeWarmPipeline), and the one it is
+       building; both under shader_lock. */
+    std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> warm_pipelines;
+    const PipelineKey *warming_pipeline = nullptr;
     // Owner-thread 1-entry-per-slot fast caches (precompileDrawShaders bypasses last_shader_*).
     bool last_shader_valid[5]{};
     ShaderKey last_shader_key[5]{};
@@ -2938,8 +2944,10 @@ void releasePresenter(RecompD3dPresenter *presenter)
         if (entry.render != nullptr) SDL_ReleaseGPUTexture(presenter->device, entry.render);
     }
     for (DepthTargetEntry &entry : presenter->depth_targets) SDL_ReleaseGPUTexture(presenter->device, entry.texture);
-    for (auto &entry : presenter->pipelines) {
-        if (entry.second != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, entry.second);
+    for (const auto *pipelines : {&presenter->pipelines, &presenter->warm_pipelines}) {
+        for (const auto &entry : *pipelines) {
+            if (entry.second != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, entry.second);
+        }
     }
     std::fill(std::begin(presenter->last_pipeline_valid), std::end(presenter->last_pipeline_valid), false);
     for (auto &entry : presenter->shaders) {
@@ -3516,9 +3524,11 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
     try {
-        created->precompile = std::thread(precompileDrawShaders, created,
-            created->scale != 1.0f && !created->native_depth_bias, created->msaa_count,
-            (created->ao || created->motion.vectors) && created->msaa_count > 1u);
+        created->precompile = std::thread([created, scale = created->scale, msaa = created->msaa_count,
+                depth_copy = (created->ao || created->motion.vectors) && created->msaa_count > 1u] {
+            precompileDrawShaders(created, scale != 1.0f && !created->native_depth_bias, msaa, depth_copy);
+            precompilePipelines(created, scale, msaa);
+        });
     } catch (const std::system_error &) {
         // Shaders then compile on first use.
     }
