@@ -220,6 +220,84 @@ static int test_ftol2(void)
     return 1;
 }
 
+/* FISTP qword written with libm, independent of the host's convert. */
+static int64_t ref_fist64(double value, unsigned mode)
+{
+    double rounded = floor(value);
+    const double fraction = value - rounded;
+
+    if (!isfinite(value)) return INT64_MIN;
+    if (mode == 2u) rounded = ceil(value);
+    else if (mode == 3u) rounded = trunc(value);
+    else if (mode == 0u &&
+        (fraction > 0.5 || (fraction == 0.5 && fmod(rounded, 2.0) != 0.0)))
+        rounded += 1.0;
+    return rounded >= -9223372036854775808.0 && rounded < 9223372036854775808.0
+        ? (int64_t)rounded : INT64_MIN;
+}
+
+/* __ftol2 truncates in every rounding mode; the FISTP result it corrects stays
+   in its frame, so both words are checked. */
+static int check_ftol2(RecompFunction fn, double value, unsigned mode)
+{
+    const uint32_t esp = 0x00100000u;
+    const bool in_range =
+        value >= -9223372036854775808.0 && value < 9223372036854775808.0;
+    const int64_t want = in_range ? (int64_t)value : INT64_MIN;
+    int64_t got;
+    int64_t spilled;
+
+    recomp_runtime.registers.esp = esp;
+    recomp_runtime.fpu_control_word = (uint16_t)(0x037fu | mode << 10);
+    recomp_runtime.fpu_top = 3u;
+    recomp_runtime.fpu_stack[3] = value;
+    fn();
+    got = (int64_t)((uint64_t)recomp_runtime.registers.edx << 32 |
+        recomp_runtime.registers.eax);
+    memcpy(&spilled, recomp_memory(((esp - 0x24u) & 0xfffffff0u) + 0x10u, 8u), 8u);
+    if (got == want && spilled == ref_fist64(value, mode)) return 1;
+    fprintf(stderr, "FAIL ftol2 mode=%u value=%a got=%lld want=%lld spilled=%lld want=%lld\n",
+        mode, value, (long long)got, (long long)want, (long long)spilled,
+        (long long)ref_fist64(value, mode));
+    return 0;
+}
+
+static int test_ftol2_rounding(void)
+{
+    static const double edges[] = {
+        0.5, 1.5, 2.5, 0.49999999999999994, 0.5000000000000001,
+        2147483647.5, 2147483648.5, 4294967295.5, 4294967296.5,
+        4503599627370495.5, 4503599627370496.0, 9007199254740991.0,
+        9007199254740992.0, 4611686018427387904.0, 9223372036854774784.0,
+        9223372036854775808.0, 9223372036854777856.0, 1e300, 4.9e-324,
+        2.2250738585072014e-308, INFINITY, NAN,
+    };
+    RecompFunction fn = recomp_library_hot_lookup_manual(0x003354e0u);
+    uint64_t seed = UINT64_C(88172645463325252);
+
+    memset(&recomp_runtime, 0, sizeof recomp_runtime);
+    for (unsigned mode = 0u; mode < 4u; ++mode) {
+        for (unsigned i = 0u; i < sizeof edges / sizeof edges[0]; ++i) {
+            if (!check_ftol2(fn, edges[i], mode) || !check_ftol2(fn, -edges[i], mode)) return 0;
+        }
+        for (int n = -2000; n <= 2000; ++n) {
+            if (!check_ftol2(fn, n + 0.5, mode)) return 0;
+        }
+    }
+    /* Raw bit patterns, then magnitudes the game converts, with ties. */
+    for (unsigned n = 0u; n < 2000000u; ++n) {
+        double value;
+
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        if ((n & 1u) != 0u) memcpy(&value, &seed, sizeof value);
+        else value = (double)((int64_t)seed >> (n >> 1 & 63u)) * 0.5;
+        if (!check_ftol2(fn, value, n % 5u == 0u ? n / 5u & 3u : 0u)) return 0;
+    }
+    return 1;
+}
+
 static int test_world_matrix_orthonormalize_and_node_list(void)
 {
     RecompFunction ortho_fn = recomp_game_math_lookup_manual(0x00063630u);
@@ -1110,6 +1188,7 @@ int main(void)
         recomp_fast_ram = mode == 0 ? test_ram : NULL;
         if (!test_enabled_list() ||
             !test_ftol2() ||
+            !test_ftol2_rounding() ||
             !test_world_matrix_orthonormalize_and_node_list() ||
             !test_bone_segment_distance() ||
             !test_stage_lagrange_interp4() ||

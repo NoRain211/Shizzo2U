@@ -4,12 +4,7 @@
    register results and float rounding, so rollback peers and SyncTest see the
    same state. The dispatcher at 0x30c280 is bound too because its tail jumps
    go straight to the lifted bodies, so binding the decoder alone never ran. */
-#include "game_decomp.h"
-#include "kernel_abi.h"
-
-#include <limits.h>
-#include <math.h>
-#include <string.h>
+#include "game_decomp_abi.h"
 
 static inline uint8_t *fast_mem(uint32_t address, size_t width)
 {
@@ -31,7 +26,16 @@ static inline double ftol2_x87_round(double value)
     return ldexp((double)(float)value, exponent);
 }
 
-static inline int64_t ftol2_fist64(double value, uint16_t control)
+#ifdef _MSC_VER
+#define RECOMP_NOINLINE __declspec(noinline)
+#else
+#define RECOMP_NOINLINE __attribute__((noinline))
+#endif
+
+/* FISTP qword in any rounding mode; out of line so its libm calls do not make
+   the usual path save registers. */
+RECOMP_NOINLINE
+static int64_t ftol2_fist64_portable(double value, uint16_t control)
 {
     double rounded;
     const double limit = 9223372036854775808.0; /* 2^63 */
@@ -56,6 +60,16 @@ static inline int64_t ftol2_fist64(double value, uint16_t control)
         return INT64_MIN;
     }
     return (int64_t)rounded;
+}
+
+static inline int64_t ftol2_fist64(double value, uint16_t control)
+{
+#if RECOMP_HOST_X86 && (defined(__x86_64__) || defined(_M_X64))
+    /* CVTSD2SI rounds to nearest even, as the host MXCSR stays at its default,
+       and returns the same integer indefinite for NaN and out of range. */
+    if (RECOMP_LIKELY((control & 0x0c00u) == 0u)) return _mm_cvtsd_si64(_mm_set_sd(value));
+#endif
+    return ftol2_fist64_portable(value, control);
 }
 
 /* 0x0030bc30, the mono-downmix decoder, stays lifted: the dispatcher below
@@ -251,11 +265,12 @@ static void crt_ftol2(void)
     uint32_t eax_out = (uint32_t)(uint64_t)q;
     uint32_t edx_out = (uint32_t)((uint64_t)q >> 32);
     uint32_t sign_word;
+    uint8_t *const frame = fast_mem(frame_address, 0x1cu);
 
     memcpy(&u_fx, &fx, sizeof u_fx);
     *recomp_memory_u32(entry_esp - 4u) = recomp_runtime.registers.ebp;
-    memcpy(fast_mem(frame_address + 0x10u, sizeof q), &q, sizeof q);
-    memcpy(fast_mem(frame_address + 0x18u, sizeof u_fx), &u_fx, sizeof u_fx);
+    memcpy(frame + 0x10u, &q, sizeof q);
+    memcpy(frame + 0x18u, &u_fx, sizeof u_fx);
     recomp_runtime.fpu_stack[prev_slot] = (double)q;
 
     sign_word = u_fx;
@@ -272,26 +287,21 @@ static void crt_ftol2(void)
     {
         const double diff = ftol2_x87_round(x - (double)q);
         const float fdiff = (float)diff;
+        const uint32_t negative = sign_word >> 31;
         uint32_t u_fdiff;
+        uint32_t flipped;
+        uint64_t overshot;
         uint64_t adjusted;
 
         memcpy(&u_fdiff, &fdiff, sizeof u_fdiff);
-        memcpy(fast_mem(frame_address, sizeof u_fdiff), &u_fdiff, sizeof u_fdiff);
+        memcpy(frame, &u_fdiff, sizeof u_fdiff);
         recomp_runtime.fpu_stack[top0] = diff;
         recomp_runtime.fpu_top = (top0 + 1u) & 7u;
 
-        if ((int32_t)sign_word < 0) {
-            const uint32_t flipped = u_fdiff ^ 0x80000000u;
-            const uint32_t carry = flipped > 0x80000000u ? 1u : 0u;
-
-            recomp_runtime.registers.ecx = flipped + 0x7fffffffu;
-            adjusted = (uint64_t)q + carry;
-        } else {
-            const uint32_t borrow = u_fdiff > 0x80000000u ? 1u : 0u;
-
-            recomp_runtime.registers.ecx = u_fdiff + 0x7fffffffu;
-            adjusted = (uint64_t)q - borrow;
-        }
+        flipped = u_fdiff ^ (negative << 31);
+        overshot = flipped > 0x80000000u ? 1u : 0u;
+        recomp_runtime.registers.ecx = flipped + 0x7fffffffu;
+        adjusted = negative != 0u ? (uint64_t)q + overshot : (uint64_t)q - overshot;
         eax_out = (uint32_t)adjusted;
         edx_out = (uint32_t)(adjusted >> 32);
     }
