@@ -513,7 +513,11 @@ static void stage_select_row_entry(void)
 static void stage_select_row_stage(void)
 {
     const int8_t row = (int8_t)*recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
-    const uint8_t variant = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
+    uint8_t variant = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
+    /* The callers read a row's variant from the bytes at 0xdf5698. The costumes that player 1 last picked, one per place
+       in the character grid, follow at 0xdf56b0, so from row 24 on they pass a costume. Those rows, custom stages and
+       Random, have one id for all variants. */
+    if (variant > 2u) variant = 0u;
     kernel_return(0u, guest_byte(stage_entry(stage_row_entry(row < 0 ? 0u : (uint32_t)row)) + 1u + variant));
 }
 

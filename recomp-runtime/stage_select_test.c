@@ -1470,6 +1470,8 @@ static int test_custom_stages_rows(void)
     else if (call_cdecl(0x00135510u, 22u, 0u) != 66u || call_cdecl(0x00135510u, 23u, 0u) != 67u)
         failed = "regular custom ids";
     else if (call_cdecl(0x00135510u, 24u, 0u) != 0xffu) failed = "regular random last";
+    else if (call_cdecl(0x00135510u, 23u, 19u) != 67u || call_cdecl(0x00135510u, 24u, 19u) != 0xffu)
+        failed = "a costume in place of a variant"; /* the bytes from row 24 on are player 1's costumes */
     else if (call_cdecl(0x00135580u, 67u, 0x3000u) != 23u) failed = "find custom stage";
     else if (recomp_stage_select_row_for_stage(66u) != 22u || recomp_stage_select_row_for_stage(67u) != 23u)
         failed = "row_for_stage regular";
