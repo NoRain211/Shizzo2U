@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import shutil
 from pathlib import Path
 import struct
 import tempfile
@@ -67,6 +68,22 @@ class LayoutTests(unittest.TestCase):
         again, _output = self.plan(previous=first, include_duplicates=True)
         self.assertEqual({stem: again[stem] for stem in first}, first)
         self.assertEqual(again["zac03"], "costumes/00/s02_1")  # zac04 holds the first column
+
+    def test_three_digit_slots_count_and_are_kept(self):
+        for slot in range(110):
+            add_pair(self.mods, "other", KASUMI, f"{slot:02d}")
+        (self.mods / "other" / "costumes" / f"{KASUMI:02d}" / "110.cat").write_bytes(b"theirs")
+        first, _output = self.plan()
+        self.assertEqual((first["kas00"], first["kas01"]), ("costumes/05/111", "costumes/05/111_1"))
+        manifest = self.mods / importer.MOD_NAME / importer.MANIFEST_REL
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"stems": first}), encoding="utf-8")
+        previous = importer.installed(self.mods / importer.MOD_NAME)
+        self.assertEqual(previous, first)
+        for rel in first.values():
+            add_pair(self.mods, importer.MOD_NAME, int(rel.split("/")[1]), rel.split("/")[2])
+        shutil.rmtree(self.mods / "other")
+        self.assertEqual(self.plan(previous=previous)[0], first)
 
     def test_a_full_fighter_is_skipped_and_the_others_continue(self):
         for slot in range(costume_format.MAX_EXTRA_SLOTS - 2):

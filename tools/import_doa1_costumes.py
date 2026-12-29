@@ -105,7 +105,7 @@ def installed(mod_dir):
     """Return {stem: "costumes/<fighter>/<name>"} of an earlier import."""
     try:
         stems = json.loads((Path(mod_dir) / MANIFEST_REL).read_text(encoding="utf-8"))["stems"]
-        return {stem: rel for stem, rel in stems.items() if re.fullmatch(r"costumes/\d\d/s?\d\d(_\d)?", rel)}
+        return {stem: rel for stem, rel in stems.items() if re.fullmatch(r"costumes/\d\d/(\d{2,3}|s\d\d)(_\d)?", rel)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
 
@@ -122,8 +122,8 @@ def plan_layout(rows, stock, mods_dir, previous):
     taken = active_costume_keys_in(mods_dir, ignore_rel_by_mod=ours)
     # occupied_slots_in reads only XPRs, but publishing over a lone CAT would replace the player's file.
     for char_id, name in taken:
-        if re.fullmatch(r"\d\d(_\d)?", name):
-            occupied.setdefault(char_id, set()).add(int(name[:2]))
+        if re.fullmatch(r"\d{2,3}(_\d)?", name):
+            occupied.setdefault(char_id, set()).add(int(name.partition("_")[0]))
     plan = {}
 
     def place(stem, char_id, name):
@@ -141,7 +141,7 @@ def plan_layout(rows, stock, mods_dir, previous):
     slots = {}
     for row in rows:
         char_id = FIGHTERS[host_of(row[0])][0]
-        name = kept_name(row[0], char_id, r"\d\d")
+        name = kept_name(row[0], char_id, r"\d{2,3}")
         used = occupied.setdefault(char_id, set())
         if name and int(name) < MAX_EXTRA_SLOTS and int(name) not in used:
             slots[row[0]] = int(name)
