@@ -91,14 +91,16 @@ void reportPerformance(RecompD3dPresenter *presenter)
     std::fprintf(stderr, "recomp cpu_split: hit_ms=%.3f miss_ms=%.3f copy_ms=%.3f main_ms=%.3f "
         "ao_ms=%.3f post_ms=%.3f cmd_ms=%.3f | seg=%.1f qdraws=%u hit=%u miss=%u "
         "geo_hit=%u geo_overflow=%u geo_kb=%.0f ao_draws=%u vs_push=%u fs_push=%u samp=%u interp_vb=%u "
-        "consec=%u cbuf=%u\n",
+        "consec=%u cbuf=%u release_ms=%.3f releases=%u | second: pipelines=%u slow=%u pipeline_ms=%.1f\n",
         ms(kSubmitHitNs), ms(kSubmitMissNs), ms(kCopyNs), ms(kMainPassNs), ms(kAoReplayNs), ms(kPostNs),
         ms(kCommandSubmitNs), frames ? static_cast<double>(perf.counts[kSegments]) / frames : 0.0,
         perFrame(kQueuedDraws), perFrame(kReplayHits) + perFrame(kConsecutiveHits), perFrame(kResolves),
         perFrame(kGeometryHits), perFrame(kGeometryOverflows),
         frames ? perf.counts[kGeometryBytes] / (frames * 1024.0) : 0.0, perFrame(kAoDraws),
         perFrame(kVertexPushes), perFrame(kFragmentPushes), perFrame(kSamplerBinds),
-        perFrame(kInterpolatedVertices), perFrame(kConsecutiveHits), perFrame(kConstantsHits));
+        perFrame(kInterpolatedVertices), perFrame(kConsecutiveHits), perFrame(kConstantsHits),
+        ms(kReleaseNs), perFrame(kReleases), static_cast<unsigned>(perf.counts[kPipelines]),
+        static_cast<unsigned>(perf.counts[kSlowPipelines]), perf.ns[kPipelineNs] / 1e6);
     perf.second_presents = 1u;
     perf.second_start = now;
     perf.second_max_ms = 0.0;

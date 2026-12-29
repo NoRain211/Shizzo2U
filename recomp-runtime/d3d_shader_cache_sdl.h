@@ -445,9 +445,12 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
 
     const auto start = std::chrono::steady_clock::now();
     SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(presenter->device, &info);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    ++presenter->perf.counts[kPipelines];
+    presenter->perf.ns[kPipelineNs] += std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
     if (ms >= 20) {
+        ++presenter->perf.counts[kSlowPipelines];
         std::fprintf(stderr, "recomp d3d presenter: slow pipeline fvf=0x%03X in %lld ms (%zu cached)\n",
             state.fvf, static_cast<long long>(ms), presenter->pipelines.size());
     }

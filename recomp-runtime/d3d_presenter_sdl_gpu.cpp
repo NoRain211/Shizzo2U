@@ -410,12 +410,13 @@ struct LastDraw {
 enum PerfCount : unsigned {
     kReplayHits, kGeometryHits, kGeometryOverflows, kConsecutiveHits, kConstantsHits, kReplayCounts,
     kResolves = kReplayCounts, kDraws, kScaledBiasDraws, kScaledBiasIndices, kSegments, kQueuedDraws,
-    kGeometryBytes, kInterpolatedVertices, kAoDraws, kVertexPushes, kFragmentPushes, kSamplerBinds, kPerfCounts
+    kGeometryBytes, kInterpolatedVertices, kAoDraws, kVertexPushes, kFragmentPushes, kSamplerBinds, kReleases,
+    kPipelines, kSlowPipelines, kPerfCounts
 };
 // CPU time per stage, under RECOMP_PERF_COUNTER (PerfTimer).
 enum PerfStage : unsigned {
     kCpuNs, kGpuWaitNs, kSleepNs, kPresentSubmitNs, kSubmitHitNs, kSubmitMissNs, kCopyNs, kMainPassNs,
-    kAoReplayNs, kPostNs, kCommandSubmitNs, kFlushNs, kPerfStages
+    kAoReplayNs, kPostNs, kCommandSubmitNs, kFlushNs, kReleaseNs, kPipelineNs, kPerfStages
 };
 
 struct PresenterPerf {
@@ -3593,6 +3594,8 @@ RecompD3dPresenterError d3d_backend_release_memory(
 {
     const RecompD3dPresenterError owner = checkOwner(presenter);
     if (owner != RECOMP_D3D_PRESENTER_OK) return owner;
+    PerfTimer timer(presenter->perf, kReleaseNs, kFlushNs);
+    ++presenter->perf.counts[kReleases];
     if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
         base -= RECOMP_XBOX_CACHED_ALIAS;
     }
