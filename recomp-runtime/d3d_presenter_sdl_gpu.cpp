@@ -585,6 +585,9 @@ struct RecompD3dPresenter {
     std::atomic<bool> precompile_stop{false};
 
     std::vector<TextureEntry> textures = std::vector<TextureEntry>(kTextureSlots);
+    /* Each slot's guest address, for d3d_backend_release_memory: textures[] spans
+       megabytes, this 16 KB. A slot emptied elsewhere keeps its old address. */
+    std::vector<uint32_t> texture_addresses = std::vector<uint32_t>(kTextureSlots);
     std::unordered_multimap<uint32_t, uint32_t> texture_index;
     RecompD3dFingerprintMemo fingerprint_memo;
     uint32_t texture_count = 0u;
@@ -1510,7 +1513,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         presenter->next_texture_slot = (slot + 1u) % kTextureSlots;
         if (presenter->texture_count < kTextureSlots) ++presenter->texture_count;
         entry.used = true;
-        entry.data = desc.data;
+        entry.data = presenter->texture_addresses[slot] = desc.data;
         entry.format_byte = desc.format_byte;
         entry.width = desc.width;
         entry.height = desc.height;
@@ -3602,7 +3605,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     const auto released = [base, end](uint32_t data) { return data >= base && data < end; };
-    bool any_rt = false, any_dt = false, any_tex = false;
+    bool any_rt = false, any_dt = false;
     if (targets) {
         for (const RenderTargetEntry &entry : presenter->render_targets) {
             if (released(entry.desc.data)) { any_rt = true; break; }
@@ -3611,12 +3614,12 @@ RecompD3dPresenterError d3d_backend_release_memory(
             if (released(entry.desc.data)) { any_dt = true; break; }
         }
     }
-    for (uint32_t i = 0u; i < presenter->texture_count; ++i) {
-        const TextureEntry &entry = presenter->textures[i];
-        if (entry.used && released(entry.data)) { any_tex = true; break; }
-    }
+    // No early exit, so the compiler vectorizes it.
+    const uint32_t *const addresses = presenter->texture_addresses.data();
+    uint32_t any_tex = 0u;
+    for (uint32_t i = 0u, count = presenter->texture_count; i < count; ++i) any_tex |= addresses[i] - base < size;
     presenter->fingerprint_memo.clear();
-    if (!any_rt && !any_dt && !any_tex) return RECOMP_D3D_PRESENTER_OK;
+    if (!any_rt && !any_dt && any_tex == 0u) return RECOMP_D3D_PRESENTER_OK;
     // Queued draws may still bind what is released here.
     flushAllSegments(presenter);
     const auto colors = presenter->render_targets.size();
@@ -3638,9 +3641,11 @@ RecompD3dPresenterError d3d_backend_release_memory(
         entry = presenter->depth_targets.back();
         presenter->depth_targets.pop_back();
     }
-    for (uint32_t i = 0u; i < presenter->texture_count; ++i) {
+    for (uint32_t i = 0u; any_tex != 0u && i < presenter->texture_count; ++i) {
+        if (!released(addresses[i])) continue;
         TextureEntry &entry = presenter->textures[i];
-        if (entry.used && released(entry.data)) {
+        presenter->texture_addresses[i] = 0u;
+        if (entry.used) {
             unindexTexture(presenter, i);
             retireTexture(presenter, entry.texture);
             entry.used = false;
