@@ -51,6 +51,15 @@ auto recompD3dQueryData(Context *context, Device *device, Query *query, uint64_t
     return removed < 0 ? removed : result;
 }
 
+/* Whether two D3D11_VIEWPORTs are the same. */
+template <typename Viewport>
+bool recompD3dViewportsEqual(const Viewport &a, const Viewport &b)
+{
+    return a.TopLeftX == b.TopLeftX && a.TopLeftY == b.TopLeftY &&
+        a.Width == b.Width && a.Height == b.Height &&
+        a.MinDepth == b.MinDepth && a.MaxDepth == b.MaxDepth;
+}
+
 // Waits for the count, or for the device to be lost.
 template <typename Context, typename Device, typename Query>
 auto recompD3dWaitQuery(Context *context, Device *device, Query *query, uint64_t *count)

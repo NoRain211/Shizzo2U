@@ -494,16 +494,9 @@ void invalidateBoundState(RecompD3dPresenter *presenter)
     presenter->bound = {};
 }
 
-bool viewportsEqual(const D3D11_VIEWPORT &a, const D3D11_VIEWPORT &b)
-{
-    return a.TopLeftX == b.TopLeftX && a.TopLeftY == b.TopLeftY &&
-        a.Width == b.Width && a.Height == b.Height &&
-        a.MinDepth == b.MinDepth && a.MaxDepth == b.MaxDepth;
-}
-
 void setViewport(RecompD3dPresenter *presenter, const D3D11_VIEWPORT &viewport)
 {
-    if (presenter->bound.has_viewport && viewportsEqual(presenter->bound.viewport, viewport)) return;
+    if (presenter->bound.has_viewport && recompD3dViewportsEqual(presenter->bound.viewport, viewport)) return;
     presenter->context->RSSetViewports(1u, &viewport);
     presenter->bound.viewport = viewport;
     presenter->bound.has_viewport = true;
