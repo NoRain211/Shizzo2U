@@ -1166,10 +1166,44 @@ if(WIN32)
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${imgui_SOURCE_DIR}")
+    option(RECOMP_ENABLE_RTGI "Build optional DXR 1.1 RTGI backend for the Direct3D 11 presenter" ON)
+    if(RECOMP_ENABLE_RTGI)
+        find_program(RECOMP_DXC_EXECUTABLE NAMES dxc
+            HINTS "${_dxc_dir}/bin/x64")
+        if(NOT RECOMP_DXC_EXECUTABLE)
+            message(STATUS "RTGI disabled: DXC executable not found")
+        endif()
+    endif()
     add_library(recomp_d3d_presenter STATIC
         d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(RECOMP_ENABLE_RTGI AND RECOMP_DXC_EXECUTABLE)
+        set(_rtgi_headers)
+        foreach(_stage IN ITEMS Trace Temporal Spatial)
+            string(TOLOWER "${_stage}" _name)
+            set(_header "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.h")
+            add_custom_command(OUTPUT "${_header}"
+                COMMAND "${RECOMP_DXC_EXECUTABLE}" -T cs_6_5 -E ${_name}Main -WX -O3
+                    -Fh "${_header}" -Vn kRtgi${_stage}Shader
+                    "${CMAKE_CURRENT_SOURCE_DIR}/d3d_rtgi.hlsl"
+                DEPENDS d3d_rtgi.hlsl "${RECOMP_DXC_EXECUTABLE}"
+                VERBATIM)
+            list(APPEND _rtgi_headers "${_header}")
+        endforeach()
+        add_custom_target(recomp_rtgi_shaders DEPENDS ${_rtgi_headers})
+        target_sources(recomp_d3d_presenter PRIVATE d3d_rtgi.cpp d3d_rtgi_capture.cpp)
+        add_dependencies(recomp_d3d_presenter recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_presenter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_compile_definitions(recomp_d3d_presenter PRIVATE RECOMP_RTGI)
+        target_link_libraries(recomp_d3d_presenter PUBLIC d3d12)
+        add_executable(recomp_d3d_rtgi_test d3d_rtgi_test.cpp d3d_rtgi.cpp d3d_rtgi_capture.cpp d3d_draw_model.c)
+        add_dependencies(recomp_d3d_rtgi_test recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_rtgi_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(recomp_d3d_rtgi_test PRIVATE d3d11 d3d12 d3dcompiler dxgi)
+        add_test(NAME recomp-runtime-d3d-rtgi COMMAND recomp_d3d_rtgi_test)
+        set_tests_properties(recomp-runtime-d3d-rtgi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endif()
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
         recomp_keyboard recomp_live_chat recomp_imgui)

@@ -570,7 +570,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_ANISOTROPY) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_SHADOWS) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_GI) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_GI) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&

@@ -357,6 +357,8 @@ int main()
         ok &= expect_flag("shadow-forward-zeroed", zeroed, true);
     }
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_RTGI);
+    ok &= expect_flag("gi-rtgi", recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI, true);
     recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
     ok &= expect_flag("gi-ssgi", recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_SSGI, true);
     recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
@@ -369,7 +371,8 @@ int main()
         recomp_d3d_parse_shadows("1") == RECOMP_D3D_SHADOWS_MAP && recomp_d3d_parse_shadows("on") == RECOMP_D3D_SHADOWS_MAP &&
         recomp_d3d_parse_shadows("off") == RECOMP_D3D_SHADOWS_ORIGINAL &&
         recomp_d3d_parse_shadows(nullptr) == RECOMP_D3D_SHADOWS_ORIGINAL, true);
-    ok &= expect_flag("parse-gi", recomp_d3d_parse_gi("ssgi") == RECOMP_D3D_GI_SSGI &&
+    ok &= expect_flag("parse-gi", recomp_d3d_parse_gi("rtgi") == RECOMP_D3D_GI_RTGI &&
+        recomp_d3d_parse_gi("ssgi") == RECOMP_D3D_GI_SSGI &&
         recomp_d3d_parse_gi("1") == RECOMP_D3D_GI_SSGI && recomp_d3d_parse_gi("bogus") == RECOMP_D3D_GI_OFF &&
         recomp_d3d_parse_gi("") == RECOMP_D3D_GI_OFF && recomp_d3d_parse_gi(nullptr) == RECOMP_D3D_GI_OFF, true);
     ok &= expect_flag("parse-aniso", recomp_d3d_parse_anisotropy("on") == 16u &&

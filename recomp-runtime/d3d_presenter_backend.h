@@ -59,6 +59,8 @@ bool d3d_backend_recover_device(RecompD3dPresenter *presenter);
 void d3d_backend_set_release_device(bool enabled);
 /* Direct3D 11 only, for tests: true when creation fell back to WARP. */
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter);
+/* Direct3D 11 only, for tests: true once RTGI traces, false when SSGI stands in. */
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter);
 #endif
 /* D3dInterpReplayHost::replay_draw: names the next DRAW submit as record index
    of the packet replayed as serial, so later passes of that packet reuse what

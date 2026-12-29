@@ -113,7 +113,8 @@ parts the camera culls, so a fighter's shadow stays whole at the edge of the
 screen. Only the model draws skip the view-cone test: a thrown accessory uses
 the same test to come to rest, which is fight state. The hook also marks the
 fighters' draws; every other caster is stage and stays cached off screen.
-Interpolated frames reuse 60 Hz shadow and GI results.
+Interpolated frames reuse 60 Hz shadow and GI results. Hardware RTGI needs
+Windows Direct3D 11 and DXR 1.1. Other configurations use SSGI.
 See [development.md](development.md) for settings and diagnostics.
 
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180

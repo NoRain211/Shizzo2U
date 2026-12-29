@@ -906,11 +906,11 @@ bool transformCacheAndSubmitCopy()
             fresh.prepare(c1);
             CHECK(fresh.tryInterpolateDraw(i, curr, alpha, want));
             CHECK(std::memcmp(&got, &want, sizeof got) == 0);
-            // The worlds are left out of the copy; the view is the interpolated camera's, for the eye.
+            // The view is the interpolated camera's, for the eye; an unlit draw carries its world, for RTGI.
             float view[16], proj_mid[16];
             CHECK(recomp_interp_camera(view0, proj, view1, proj, alpha, view, proj_mid));
             CHECK(std::memcmp(got.interp_view, view, 64u) == 0 && std::memcmp(view, curr.interp_view, 64u) != 0);
-            CHECK(std::memcmp(got.interp_world[0], zero, 64u) == 0);
+            if (i == 0u) CHECK(std::memcmp(got.interp_world[0], id, 64u) == 0);
         }
     }
     // The submit copy equals the full copy outside interp_view/interp_world.

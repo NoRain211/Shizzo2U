@@ -169,14 +169,15 @@
   "globalIllumination": {
     "page": "Video",
     "label": "Global Illumination",
-    "description": "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look",
+    "description": "SSGI works on all GPUs; RTGI needs Windows, Direct3D 11 and a DXR 1.1 GPU and falls back to SSGI",
     "type": "enum",
     "default": "off",
     "platforms": ["windows", "macos", "linux"],
     "doa1u": true,
     "choices": [
       {"value": "off", "label": "Off"},
-      {"value": "ssgi", "label": "SSGI"}
+      {"value": "ssgi", "label": "SSGI"},
+      {"value": "rtgi", "label": "RTGI (DXR)"}
     ]
   },
   "uiUpscale": {

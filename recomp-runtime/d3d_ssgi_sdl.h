@@ -144,6 +144,12 @@ bool ensureSsgi(RecompD3dPresenter *presenter)
 bool runSsgi(RecompD3dPresenter *presenter)
 {
     presenter->ssgi_done = true;
+    if (recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI && !presenter->rtgi_fallback_logged) {
+        presenter->rtgi_fallback_logged = true;
+        std::fprintf(stderr,
+            "recomp d3d presenter: DXR RTGI requires Windows Direct3D 11 + DXR 1.1; "
+            "falling back to cross-platform SSGI on SDL_GPU\n");
+    }
     if (!presenter->shadow_scene.has_projection || !recomp_scene_projection(presenter->shadow_scene.projection))
         return false;
     const bool copy = presenter->msaa_count > 1u;

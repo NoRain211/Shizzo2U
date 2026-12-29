@@ -688,6 +688,7 @@ struct RecompD3dPresenter {
     RecompSsgiHistory ssgi_history;
     bool ssgi_done = false;
     bool ssgi_failed = false;
+    bool rtgi_fallback_logged = false;
     SDL_GPUGraphicsPipeline *smaa_pipelines[3]{};  // edges, weights, blend
     SDL_GPUTexture *smaa_textures[5]{};  // edges, area, search, weights, output
     SDL_GPUTexture *smaa_stencil = nullptr;  // edges mark kept pixels in it, weights tests them

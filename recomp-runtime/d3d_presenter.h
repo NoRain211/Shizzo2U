@@ -503,6 +503,7 @@ typedef enum RecompD3dShadowsMode {
 typedef enum RecompD3dGiMode {
     RECOMP_D3D_GI_OFF = 0u,
     RECOMP_D3D_GI_SSGI = 1u,
+    RECOMP_D3D_GI_RTGI = 2u,
 } RecompD3dGiMode;
 
 void recomp_d3d_presenter_set_lighting_mode(uint32_t mode);
@@ -513,7 +514,8 @@ void recomp_d3d_presenter_set_anisotropy(uint32_t max_aniso);
 void recomp_d3d_presenter_set_shadows_mode(uint32_t mode);
 /* The guest can skip its stencil pass only while the renderer has a usable map. */
 bool recomp_d3d_presenter_shadow_active(void);
-/* Opt-in global illumination (0 = off, 1 = SSGI). Starts from RECOMP_D3D_GI. */
+/* Opt-in global illumination (0 = off, 1 = cross-platform SSGI, 2 = Windows DXR 1.1 RTGI
+   with graceful fallback). Starts from RECOMP_D3D_GI. */
 void recomp_d3d_presenter_set_gi_mode(uint32_t mode);
 /* The RECOMP_D3D_LIGHTING / _SHADOWS / _GI / _ANISOTROPY spellings, shared by the
    presenter's startup defaults and the runner's overrides; a null value reads as unset.

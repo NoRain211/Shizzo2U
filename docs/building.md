@@ -56,6 +56,13 @@ and builds one itself that the background pass has not reached or that has no
 record.
 `RECOMP_SHADER_CACHE` names a different folder.
 
+The Windows build also includes the optional DXR 1.1 RTGI backend for the
+Direct3D 11 presenter. CMake option `RECOMP_ENABLE_RTGI` (on by default;
+`-DRECOMP_ENABLE_RTGI=OFF` turns it off) builds it only when a `dxc` executable
+is found, in the DXC binaries the build fetches for SDL_shadercross or on
+`PATH`. Otherwise CMake prints `RTGI disabled: DXC executable not found` and
+builds without it.
+
 ## Build from the launcher
 
 `./launcher.sh` opens on its GAME page. Choose
