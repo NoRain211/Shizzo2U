@@ -128,6 +128,11 @@ void recomp_kernel_wait_for_vblank(uint64_t deadline_ns);
    other guest threads meanwhile. done runs on the guest thread. Returns false
    without waiting before the scheduler starts. */
 bool recomp_kernel_wait_host(bool (*done)(void *context), void *context);
+#ifdef _WIN32
+/* Any host thread: wakes an idle scheduler to test its host waits now, not at
+   the next millisecond. */
+void recomp_kernel_signal_host_wait(void);
+#endif
 /* Guest file reads that returned bytes, for a caller to compare. */
 unsigned recomp_kernel_file_reads(void);
 /* Offer a scheduler slice while any recomp_kernel_wait_host is pending. */

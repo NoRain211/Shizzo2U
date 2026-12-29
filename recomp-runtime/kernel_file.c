@@ -88,7 +88,6 @@ static HostRead *reads_queued;
 static unsigned reads_running; /* taken off the queue, not yet done */
 static int read_worker_state; /* 0 not started, 1 running, -1 failed */
 #ifdef _WIN32
-void recomp_kernel_signal_host_wait(void);
 bool recomp_kernel_wait_host_signaled(bool (*done)(void *context), void *context);
 static SRWLOCK read_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE read_queued = CONDITION_VARIABLE_INIT;

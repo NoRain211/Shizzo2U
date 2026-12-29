@@ -18,6 +18,8 @@
 #include <vector>
 
 extern "C" void recomp_kernel_wait_for_vblank(uint64_t) {}
+static std::atomic<unsigned> slot_signals{0u};
+extern "C" void recomp_kernel_signal_host_wait(void) { ++slot_signals; }
 extern "C" uint32_t recomp_kernel_current_thread_id(void) { return 1u; }
 
 namespace {
@@ -590,5 +592,9 @@ int main()
     ok &= testLateFrameWithoutQueueIsForgotten();
     ok &= testSlowGpuKeepsItsPicture();
     ok &= testSkippedFlipKeepsOtherWork();
+    const unsigned signals = slot_signals.load();
+    std::printf("%s the worker wakes Swap's guest wait for each freed slot (%u signals)\n",
+        signals != 0u ? "PASS" : "FAIL", signals);
+    ok &= signals != 0u;
     return ok ? 0 : 1;
 }
