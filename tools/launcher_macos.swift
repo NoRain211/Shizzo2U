@@ -530,14 +530,14 @@ final class LauncherView: NSView {
         doaxbvPath = (try? String(contentsOf: doaxbvPathURL, encoding: .utf8))?
             .components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
         importCostumes.info = doaxbvPath.isEmpty
-            ? "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits"
-            : "Choose a DOA3, DOA4, or DOAXBV disc (DOAXBV: \((doaxbvPath as NSString).lastPathComponent))"
+            ? "Choose a DOA3, DOA4, or DOAXBV disc, or your DOA5LR folder, for costumes or swimsuits"
+            : "Choose a DOA3, DOA4, or DOAXBV disc, or your DOA5LR folder (DOAXBV: \((doaxbvPath as NSString).lastPathComponent))"
     }
 
     func chooseCostumes() {
         guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
         let panel = NSOpenPanel()
-        panel.message = "Choose a Dead or Alive 3, 4, or Xtreme Beach Volleyball disc image or extracted folder"
+        panel.message = "Choose a Dead or Alive 3, 4, or Xtreme Beach Volleyball disc image or extracted folder, or your Dead or Alive 5 Last Round (PC) folder"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false

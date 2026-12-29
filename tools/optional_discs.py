@@ -406,7 +406,7 @@ def ensure_numpy(run):
         return True
     except ImportError:
         pass
-    print("Installing NumPy for DOA3 and DOA4 costumes...", flush=True)
+    print("Installing NumPy for costumes...", flush=True)
     if run([sys.executable, "-m", "pip", "install", "--only-binary", "numpy", "numpy>=2.2.0"]):
         print("Could not install NumPy. Check the pip error above. The game still plays.", flush=True)
         return False
@@ -414,7 +414,7 @@ def ensure_numpy(run):
 
 
 def ensure_pillow(run):
-    """Install a prebuilt Pillow wheel for DOA4 costume texture downscaling if needed."""
+    """Install a prebuilt Pillow wheel for DOA4 and DOA5 costume textures if needed."""
     try:
         import PIL
         match = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", str(getattr(PIL, "__version__", "")))
@@ -423,17 +423,17 @@ def ensure_pillow(run):
         version = None
     if version is not None and version >= tuple(int(part) for part in PILLOW_VERSION.split(".")):
         return True
-    print("Installing Pillow for DOA4 costumes...", flush=True)
+    print("Installing Pillow for costume textures...", flush=True)
     if run([sys.executable, "-m", "pip", "install", "--only-binary", "pillow",
             f"pillow>={PILLOW_VERSION}"]):
         print("Could not install Pillow. Check the pip error above. DOA4 costumes with large "
-              "textures may fail; the game still plays.", flush=True)
+              "textures and DOA5 costumes may fail; the game still plays.", flush=True)
         return False
     return True
 
 
-def _is_doa4_costume_import(args):
-    return any(os.path.basename(str(arg).replace("\\", "/")) == "import_doa4_costumes.py"
+def _needs_pillow(args):
+    return any(os.path.basename(str(arg).replace("\\", "/")) in ("import_doa4_costumes.py", "import_doa5_costumes.py")
                for arg in args)
 
 
@@ -445,7 +445,7 @@ def run_costume_import(root, run, args):
             and Path(sys.prefix).resolve() == (Path(root) / "private/venv").resolve()):
         if not ensure_numpy(run):
             return PACKAGES_EXIT
-        if _is_doa4_costume_import(args) and not ensure_pillow(run):
+        if _needs_pillow(args) and not ensure_pillow(run):
             return PACKAGES_EXIT
     return run([sys.executable, *args])
 
@@ -1496,14 +1496,40 @@ def _has_swimsuit_archives(path):
         source.close()
 
 
+def _import_doa5_costumes(root, folder, run, out):
+    """Only ever on request: every fighter's costumes take a while and several gigabytes."""
+    disc_dir = _christie_disc_dir(root)
+    if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
+        print("Build the game first, then import DOA5 costumes.", file=out, flush=True)
+        return 1
+    print(f"Importing DOA5 costumes from {folder.name}...", file=out, flush=True)
+    code = _publish_costumes(root, lambda _root: False, lambda: run_costume_import(root, run, [
+        str(root / "tools" / "import_doa5_costumes.py"),
+        str(folder),
+        "--disc",
+        str(disc_dir),
+        "--christie-dir",
+        str(root / "private" / "christie"),
+        "--out",
+        str(root / "mods"),
+    ]))
+    if code == 0:
+        print("DOA5 costumes imported.", file=out, flush=True)
+    return code
+
+
 def import_costumes(root, path, *, run=subprocess.call, output=None):
-    """Import DOA3 or DOA4 costumes, or save a DOAXBV disc for swimsuits."""
+    """Import DOA3, DOA4 or DOA5LR (PC) costumes, or save a DOAXBV disc for swimsuits."""
     root = Path(root)
     out = sys.stdout if output is None else output
     target = Path(path)
     if not target.exists():
         print(f"{path} was not found.", file=out, flush=True)
         return 1
+
+    doa5 = target.parent if target.name.lower() == "game.exe" else target
+    if (doa5 / "game.exe").is_file():
+        return _import_doa5_costumes(root, doa5.resolve(), run, out)
 
     disc_id = probe_disc(target)
     if disc_id is None and _is_doaxbv_folder(target):
@@ -1523,7 +1549,8 @@ def import_costumes(root, path, *, run=subprocess.call, output=None):
 
     if disc_id not in ("doa3", "doa4", "doaxbv"):
         print(
-            "Choose a Dead or Alive 3, Dead or Alive 4, or Dead or Alive Xtreme Beach Volleyball disc.",
+            "Choose a Dead or Alive 3, Dead or Alive 4, or Dead or Alive Xtreme Beach Volleyball disc, "
+            "or game.exe in your Dead or Alive 5 Last Round folder.",
             file=out,
             flush=True,
         )
@@ -1597,7 +1624,7 @@ def main(argv=None):
     group.add_argument("--plan", action="store_true", help="Report imported, auto-found, and missing optional discs")
     group.add_argument("--check", nargs=2, metavar=("DISC_ID", "PATH"), help="Validate PATH as DISC_ID (doa3, doa4, doaxbv or doad)")
     group.add_argument("--queue-extras", metavar="PATH", help="Import PATH's costumes and Christie when the game next starts")
-    group.add_argument("--import-costumes", metavar="PATH", help="Import DOA3/DOA4 costumes or set a DOAXBV disc for swimsuits")
+    group.add_argument("--import-costumes", metavar="PATH", help="Import DOA3/DOA4/DOA5LR costumes or set a DOAXBV disc for swimsuits")
     parser.add_argument("--iso", type=Path, help="Reference Disc 2 ISO to search beside")
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="Print plan as JSON")

@@ -305,7 +305,7 @@ show.
   Camera, **D-Pad Left** selects the next fighter and **LB + D-Pad Left/Right**
   browses that selected fighter's suit.
 - **Setup.** **Gameplay > Import Costumes** in the Windows, macOS, and Linux
-  launchers (also imports DOA3 and DOA4 costumes); or put a DOAXBV ISO in
+  launchers (also imports DOA3, DOA4 and DOA5 Last Round costumes); or put a DOAXBV ISO in
   `private/` or its path in `private/doaxbv-path.txt`. `--swimsuits` /
   `--no-swimsuits` on `tools/run_game.py`; `swimsuits` and
   `swimsuit_start_favorite` in `private/launcher.json`.
@@ -638,13 +638,19 @@ for the DOA1U versions of the 18 outfits DOA2U already has, or
 `--only kas06 rai00` for single costumes with their colours. Costumes a
 fighter has no room for are skipped.
 
-The DOA5 import reads your own PC copy of *Dead or Alive 5 Last Round* with its
+The DOA5 import never runs on its own: choose `game.exe` in your DOA5LR folder
+under **Gameplay > Import Costumes** (on macOS, the folder), or use the command
+above. It takes 10 to 20 minutes.
+It reads your own PC copy of *Dead or Alive 5 Last Round* with its
 installed DLC (requires `numpy` and `Pillow>=11.2.1`) and adds every costume of
 the DOA2U fighters: about 650 with all DLC, in about 5 GB of `mods/doa5-<fighter>/`
 folders. Delete such a folder to remove that fighter's costumes, or import a few
 with `--only kas00 aya03`. Hayate's costumes go on Ein, and Christie's need an
-imported Christie. The bodies keep DOA5's shape, cloth movement and
-normal and specular maps. DOA5's other color sets and its wet and torn states
+imported Christie. Fighters keep their DOA2U head, face and hair, and the DOA5
+body's skin takes that head's color; Hayabusa's masked costumes keep their DOA5
+hood. `--doa5-heads` imports DOA5's heads and hair instead, into the same slots.
+The bodies keep DOA5's cloth movement and normal and specular maps, and with a
+DOA2U head the women's ribs, arms and thighs are slimmed towards DOA2U's. DOA5's other color sets and its wet and torn states
 are not imported.
 
 An added costume can have hair and cloth movement in a `<slot>.mcl` beside its

@@ -633,8 +633,8 @@ class LauncherForm : Form
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         return !string.IsNullOrWhiteSpace(path)
-            ? "Choose a DOA3, DOA4, or DOAXBV disc (DOAXBV: " + Path.GetFileName(path.Trim().TrimEnd('\\', '/')) + ")"
-            : "Choose a DOA3, DOA4, or DOAXBV disc for costumes or swimsuits";
+            ? "Choose a DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe (DOAXBV: " + Path.GetFileName(path.Trim().TrimEnd('\\', '/')) + ")"
+            : "Choose a DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe, for costumes or swimsuits";
     }
     static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
@@ -1804,7 +1804,8 @@ class LauncherForm : Form
         ClampScroll();
         taskProgress = kind == "voices" ? "Importing DOA4 hit voices..."
             : kind == "christie" ? "Importing Christie..."
-            : kind == "costumes" ? "Importing costumes..."
+            : kind == "costumes" ? iso.EndsWith("game.exe", StringComparison.OrdinalIgnoreCase)
+                ? "Importing DOA5 costumes (this can take 15 minutes)..." : "Importing costumes..."
             : "Importing soundtrack...";
         notice = null;
         timer.Start();
@@ -2155,7 +2156,7 @@ class LauncherForm : Form
         else if (r.Action == "costumes")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "DOA3, DOA4, or DOAXBV disc (.iso), or datahdd.afs in an extracted DOAXBV folder", Filter = "DOA3 / DOA4 / DOAXBV disc|*.iso;*.xiso;datahdd.afs|All files|*.*" })
+            using (var dialog = new OpenFileDialog { Title = "DOA3, DOA4, or DOAXBV disc (.iso), datahdd.afs in an extracted DOAXBV folder, or game.exe in your DOA5 Last Round folder", Filter = "DOA3 / DOA4 / DOAXBV disc, DOA5LR game.exe|*.iso;*.xiso;datahdd.afs;game.exe|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "costumes");
         }
         else if (r.Action == "import")

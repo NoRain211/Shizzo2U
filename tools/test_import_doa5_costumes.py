@@ -98,7 +98,7 @@ class ImportTest(ModsTest):
 
     def test_import_and_reimport(self):
         # 09 is a leftover body of one polygon, and Christie needs an imported Christie.
-        code, _ = self.run_import({5: (0, 1, 9), 11: (0,), 20: (0,)})
+        code, _ = self.run_import({5: (0, 1, 9), 11: (0,), 20: (0,)}, stock_heads=False)
         self.assertEqual(code, 0)
         self.assertEqual(self.files(), {
             "doa5-kas/costumes/._doa5_manifest.json", "doa5-kas/costumes/05/00.xpr", "doa5-kas/costumes/05/00.cat",
@@ -108,8 +108,8 @@ class ImportTest(ModsTest):
             "doa5-hyt/costumes/03/00.mcl",
             "doa5-hyt/materials/hyt00/a_n.dds"})
         self.assertEqual((self.mods / "doa5-hyt/costumes/03/00.cat").read_bytes(), b"Cein")
-        # DOA2U's heads go into the same slots.
-        self.assertEqual(self.run_import({11: (0,)}, stock_heads=True)[0], 0)
+        # DOA2U's heads, the default, go into the same slots.
+        self.assertEqual(self.run_import({11: (0,)})[0], 0)
         self.assertEqual((self.mods / "doa5-hyt/costumes/03/00.cat").read_bytes(), b"C2u")
         # A costume that is gone takes its files along; the others keep their slots.
         self.assertEqual(self.run_import({5: (1, 3)}, map_name="b")[0], 0)

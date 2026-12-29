@@ -1329,6 +1329,20 @@ class ImportAndCliTests(unittest.TestCase):
             optional_discs.import_costumes(self.root, doa4_iso, run=Mock(return_value=0), output=io.StringIO()), 0)
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
+        # A DOA5LR folder, or the game.exe in it, goes to its own importer.
+        doa5 = self.base / "Last Round"
+        doa5.mkdir()
+        (doa5 / "game.exe").write_bytes(b"MZ")
+        for path in (doa5, doa5 / "game.exe"):
+            doa5_run, out = Mock(return_value=0), io.StringIO()
+            self.assertEqual(optional_discs.import_costumes(self.root, path, run=doa5_run, output=out), 0)
+            self.assertIn("DOA5 costumes imported.", out.getvalue())
+            command = doa5_run.call_args.args[0]
+            self.assertEqual(command[1:3], [str(self.root / "tools/import_doa5_costumes.py"), str(doa5.resolve())])
+        out = io.StringIO()
+        self.assertEqual(optional_discs.import_costumes(self.root, doa5, run=Mock(return_value=1), output=out), 1)
+        self.assertNotIn("DOA5 costumes imported.", out.getvalue())
+
         # Unsupported discs and missing paths fail cleanly.
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doa2u_iso, output=out), 1)

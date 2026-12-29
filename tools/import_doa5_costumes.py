@@ -3,8 +3,9 @@
 """Import Dead or Alive 5 Last Round costumes from your own PC copy into DOA2U's mods/ folder.
 
 Reads the installed game (game.exe and its .lnk/.bin archives, DLC included),
-gives every costume of the fighters DOA2U has its default hair and face, moves
-it onto the fighter's stock DOA2U skeleton, and writes
+keeps DOA2U's own head and hair on every costume of the fighters DOA2U has (or
+with --doa5-heads its default DOA5 ones), moves it onto the fighter's stock
+DOA2U skeleton, and writes
 mods/doa5-<fighter>/costumes/<number>/<slot>.{xpr,cat,mcl}, with its normal and
 specular maps in mods/doa5-<fighter>/materials/<costume>/. Hayate's costumes go
 on Ein, and Christie's need an imported Christie (private/christie).
@@ -14,7 +15,7 @@ Pillow>=11.2.1. Nothing written into mods/ may be committed.
 
     python tools/import_doa5_costumes.py "C:/Games/Dead or Alive 5 Last Round"
     python tools/import_doa5_costumes.py "C:/Games/Dead or Alive 5 Last Round" --only kas00 aya03
-    python tools/import_doa5_costumes.py "C:/Games/Dead or Alive 5 Last Round" --doa2u-heads
+    python tools/import_doa5_costumes.py "C:/Games/Dead or Alive 5 Last Round" --doa5-heads
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -145,7 +146,7 @@ def _convert(task):
         return name, None, traceback.format_exc()
 
 
-def host_inputs(disc_dir, christie_dir, hosts, stock_heads=False):
+def host_inputs(disc_dir, christie_dir, hosts, stock_heads=True):
     """{host: conversion arguments}. Christie has her own skeleton, and Hitomi's pose tables. With `stock_heads`
     the shapes and pose tables come from the stock costume that gives the head, for Christie her own."""
     stock = {("kor" if h == "cri" else h) for h in hosts}
@@ -171,7 +172,7 @@ def host_inputs(disc_dir, christie_dir, hosts, stock_heads=False):
     return out
 
 
-def import_doa5(folder, disc_dir, out_dir, *, only=None, jobs=4, christie_dir=None, stock_heads=False):
+def import_doa5(folder, disc_dir, out_dir, *, only=None, jobs=4, christie_dir=None, stock_heads=True):
     require_numpy()
     out_dir = Path(out_dir)
     game = Game(folder)
@@ -225,15 +226,15 @@ def main(argv=None):
     parser.add_argument("--out", default=str(ROOT / "mods"), help="mods output directory (default: mods/)")
     parser.add_argument("--christie-dir", help="imported Christie folder (default: <disc>/../christie)")
     parser.add_argument("--only", nargs="+", help="convert only these costumes (e.g. kas00 aya03)")
-    parser.add_argument("--doa2u-heads", action="store_true",
-                        help="keep DOA2U's own heads and hair on the fighters instead of DOA5's")
+    parser.add_argument("--doa5-heads", action="store_true",
+                        help="use DOA5's heads and hair instead of DOA2U's own")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="parallel worker count")
     args = parser.parse_args(argv)
     if Path(args.out).resolve() == (ROOT / "mods").resolve() and refuse_if_running(ROOT):
         return 1
     try:
         return import_doa5(args.source, args.disc, args.out, only=args.only, jobs=args.jobs,
-                           christie_dir=args.christie_dir, stock_heads=args.doa2u_heads)
+                           christie_dir=args.christie_dir, stock_heads=not args.doa5_heads)
     except (OSError, ValueError, KeyError, ImportError) as error:
         print(f"DOA5 costume import failed: {error}", file=sys.stderr)
         return 1
